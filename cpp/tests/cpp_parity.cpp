@@ -120,6 +120,37 @@ struct OwnError : TypeError {
   int tag;
   explicit OwnError(int n) : TypeError("author exception"), tag(n) {}
 };
+void declarations() {
+  using namespace rlmesh::adapters;
+  StateTag position{EEF_POS};
+  position.frame = Frame::World;
+  Actuator gripper{ACTION_GRIPPER, 1};
+  gripper.range = Range{-1, 1};
+  const EnvTags tags({{"camera", ImageTag{IMAGE_PRIMARY}}, {"arm", {{"pos", position}}}},
+                     {{{ACTION_DELTA_POS, 3}, gripper}});
+  assert(tags == EnvTags::from_json(R"({
+    "observation": {
+      "camera": {"type": "image", "role": "image/primary"},
+      "arm": {"pos": {"type": "state", "role": "proprio/eef_pos", "frame": "world"}}
+    },
+    "action": {"components": [
+      {"role": "action/delta_eef_pos", "dim": 3},
+      {"role": "action/gripper", "dim": 1, "range": [-1, 1]}
+    ]}
+  })"));
+  try {
+    EnvTags({{"arm", {{"pos", StateTag{}}}}}, {});
+    assert(false);
+  } catch (const rlmesh::ValueError& error) {
+    assert(std::string(error.what()).find("observation.arm.pos") == 0);
+  }
+  try {
+    ModelSpec(rlmesh::adapters::Text{INSTRUCTION}, {},
+              std::vector<Projection>(9, Projection::DropAction));
+    assert(false);
+  } catch (const rlmesh::ValueError&) {
+  }
+}
 void values_spaces() {
   assert(rlmesh::trial_index({{"trial_index", 3}}) == 3 && !rlmesh::trial_index({}));
   Value zero(0);
@@ -1256,6 +1287,7 @@ void adapters_readers_recorder() {
 }
 }  // namespace
 int main() try {
+  declarations();
   values_spaces();
   vector_and_chunks();
   vector_lane_count_is_fixed();

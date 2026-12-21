@@ -993,9 +993,9 @@ def check(
         if (
             path not in OUTPUT_ENUMS
             and path != "RLMeshStatus"
-            and (len(zero) != 1 or not zero[0].endswith("_INVALID"))
+            and (len(zero) != 1 or not zero[0].endswith(("_INVALID", "_UNSET")))
         ):
-            fail(6, f"{path}: input enum has no INVALID = 0")
+            fail(6, f"{path}: input enum has no INVALID or UNSET = 0")
         if path == "RLMeshStatus" and item.values.get("RLMESH_OK") != 0:
             fail(6, "RLMeshStatus: RLMESH_OK must be zero")
         if path not in TOLERANT and any(n.endswith("_OTHER") for n in item.values):

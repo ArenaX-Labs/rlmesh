@@ -11,8 +11,9 @@ path = "rlmesh::adapters::Actuator::polarity"
 params = {}
 
 ["rlmesh.adapters:Actuator.polarity".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshActuator::polarity"
+params = {}
 
 ["rlmesh.adapters:Actuator.polarity".cpp]
 status = "missing"
@@ -29,8 +30,9 @@ path = "rlmesh::adapters::Actuator::unit"
 params = {}
 
 ["rlmesh.adapters:Actuator.unit".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshActuator::unit"
+params = {}
 
 ["rlmesh.adapters:Actuator.unit".cpp]
 status = "missing"
@@ -47,12 +49,14 @@ path = "rlmesh::adapters::Field::polarity"
 params = {}
 
 ["rlmesh.adapters:Field.polarity".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshField::polarity"
+params = {}
 
 ["rlmesh.adapters:Field.polarity".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::Field::polarity"
+params = {}
 
 ["rlmesh.adapters:ModelSpec.allow"]
 area = "adapters"
@@ -65,8 +69,9 @@ path = "rlmesh::adapters::ModelSpec::allow"
 params = {}
 
 ["rlmesh.adapters:ModelSpec.allow".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshModelSpecDesc::allow"
+params = {}
 
 ["rlmesh.adapters:ModelSpec.allow".cpp]
 status = "missing"
@@ -82,8 +87,9 @@ status = "missing"
 gap = "G-33"
 
 ["rlmesh.adapters:State.polarity".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshStatePart::polarity"
+params = {}
 
 ["rlmesh.adapters:State.polarity".cpp]
 status = "missing"
@@ -100,12 +106,14 @@ path = "rlmesh::adapters::StateTag::polarity"
 params = {}
 
 ["rlmesh.adapters:StateTag.polarity".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshStateTag::polarity"
+params = {}
 
 ["rlmesh.adapters:StateTag.polarity".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::StateTag::polarity"
+params = {}
 
 ["rlmesh.numpy:Model.preprocess"]
 area = "model"
@@ -9993,12 +10001,14 @@ path = "rlmesh::adapters::Action::clip"
 params = {}
 
 ["rlmesh.adapters:Action.clip".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshEnvTagsDesc::clip"
+params = {}
 
 ["rlmesh.adapters:Action.clip".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::Action::clip"
+params = {}
 
 ["rlmesh.adapters:Action.components"]
 area = "adapters"
@@ -10015,8 +10025,9 @@ status = "missing"
 gap = "G-33"
 
 ["rlmesh.adapters:Action.components".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::Action::components"
+params = {}
 
 ["rlmesh.adapters:Action.dim"]
 area = "adapters"
@@ -10075,8 +10086,9 @@ path = "rlmesh::adapters::Actuator::binary"
 params = {}
 
 ["rlmesh.adapters:Actuator.binary".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshActuator::binary"
+params = {}
 
 ["rlmesh.adapters:Actuator.binary".cpp]
 status = "missing"
@@ -10093,8 +10105,9 @@ path = "rlmesh::adapters::Actuator::clip"
 params = {}
 
 ["rlmesh.adapters:Actuator.clip".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshActuator::clip"
+params = {}
 
 ["rlmesh.adapters:Actuator.clip".cpp]
 status = "missing"
@@ -10111,8 +10124,9 @@ path = "rlmesh::adapters::Actuator::dim"
 params = {}
 
 ["rlmesh.adapters:Actuator.dim".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshActuator::dim"
+params = {}
 
 ["rlmesh.adapters:Actuator.dim".cpp]
 status = "missing"
@@ -10131,8 +10145,9 @@ also = ["rlmesh::adapters::ActionEncoding"]
 rule = ["R-3"]
 
 ["rlmesh.adapters:Actuator.encoding".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshActuator::encoding"
+params = {}
 
 ["rlmesh.adapters:Actuator.encoding".cpp]
 status = "missing"
@@ -10149,8 +10164,9 @@ path = "rlmesh::adapters::Actuator::fill"
 params = {}
 
 ["rlmesh.adapters:Actuator.fill".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshActuator::fill"
+params = {}
 
 ["rlmesh.adapters:Actuator.fill".cpp]
 status = "missing"
@@ -10167,8 +10183,9 @@ path = "rlmesh::adapters::Actuator::frame"
 params = {}
 
 ["rlmesh.adapters:Actuator.frame".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshActuator::frame"
+params = {}
 
 ["rlmesh.adapters:Actuator.frame".cpp]
 status = "missing"
@@ -10185,8 +10202,9 @@ path = "rlmesh::adapters::Actuator::invert"
 params = {}
 
 ["rlmesh.adapters:Actuator.invert".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshActuator::invert"
+params = {}
 
 ["rlmesh.adapters:Actuator.invert".cpp]
 status = "missing"
@@ -10203,8 +10221,9 @@ path = "rlmesh::adapters::Actuator::labels"
 params = {}
 
 ["rlmesh.adapters:Actuator.labels".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshActuator::labels"
+params = {}
 
 ["rlmesh.adapters:Actuator.labels".cpp]
 status = "missing"
@@ -10221,8 +10240,9 @@ path = "rlmesh::adapters::Actuator::offset"
 params = {}
 
 ["rlmesh.adapters:Actuator.offset".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshActuator::offset"
+params = {}
 
 ["rlmesh.adapters:Actuator.offset".cpp]
 status = "missing"
@@ -10239,8 +10259,9 @@ path = "rlmesh::adapters::Actuator::optional"
 params = {}
 
 ["rlmesh.adapters:Actuator.optional".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshActuator::optional"
+params = {}
 
 ["rlmesh.adapters:Actuator.optional".cpp]
 status = "missing"
@@ -10257,8 +10278,9 @@ path = "rlmesh::adapters::Actuator::part"
 params = {}
 
 ["rlmesh.adapters:Actuator.part".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshActuator::part"
+params = {}
 
 ["rlmesh.adapters:Actuator.part".cpp]
 status = "missing"
@@ -10275,8 +10297,9 @@ path = "rlmesh::adapters::Actuator::range"
 params = {}
 
 ["rlmesh.adapters:Actuator.range".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshActuator::range"
+params = {}
 
 ["rlmesh.adapters:Actuator.range".cpp]
 status = "missing"
@@ -10293,8 +10316,9 @@ path = "rlmesh::adapters::Actuator::reference"
 params = {}
 
 ["rlmesh.adapters:Actuator.reference".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshActuator::reference"
+params = {}
 
 ["rlmesh.adapters:Actuator.reference".cpp]
 status = "missing"
@@ -10311,12 +10335,14 @@ path = "rlmesh::adapters::Actuator::role"
 params = {}
 
 ["rlmesh.adapters:Actuator.role".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshActuator::role"
+params = {}
 
 ["rlmesh.adapters:Actuator.role".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::Actuator::role"
+params = {}
 
 ["rlmesh.adapters:Actuator.scale"]
 area = "adapters"
@@ -10329,8 +10355,9 @@ path = "rlmesh::adapters::Actuator::scale"
 params = {}
 
 ["rlmesh.adapters:Actuator.scale".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshActuator::scale"
+params = {}
 
 ["rlmesh.adapters:Actuator.scale".cpp]
 status = "missing"
@@ -10347,8 +10374,9 @@ path = "rlmesh::adapters::Actuator::threshold"
 params = {}
 
 ["rlmesh.adapters:Actuator.threshold".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshActuator::threshold"
+params = {}
 
 ["rlmesh.adapters:Actuator.threshold".cpp]
 status = "missing"
@@ -11095,12 +11123,14 @@ status = "missing"
 gap = "G-33"
 
 ["rlmesh.adapters:ChannelOrder".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshChannelOrder"
+params = {}
 
 ["rlmesh.adapters:ChannelOrder".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::ChannelOrder"
+params = {}
 
 ["rlmesh.adapters:Concat"]
 area = "adapters"
@@ -11129,8 +11159,9 @@ status = "missing"
 gap = "G-33"
 
 ["rlmesh.adapters:Concat.clip".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshState::clip"
+params = {}
 
 ["rlmesh.adapters:Concat.clip".cpp]
 status = "missing"
@@ -11146,8 +11177,9 @@ status = "missing"
 gap = "G-33"
 
 ["rlmesh.adapters:Concat.container".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshState::container"
+params = {}
 
 ["rlmesh.adapters:Concat.container".cpp]
 status = "missing"
@@ -11163,12 +11195,14 @@ status = "missing"
 gap = "G-33"
 
 ["rlmesh.adapters:Concat.dtype".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshState::dtype"
+params = {}
 
 ["rlmesh.adapters:Concat.dtype".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::State::dtype"
+params = {}
 
 ["rlmesh.adapters:Concat.pad_to"]
 area = "adapters"
@@ -11180,12 +11214,14 @@ status = "missing"
 gap = "G-33"
 
 ["rlmesh.adapters:Concat.pad_to".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshState::pad_to"
+params = {}
 
 ["rlmesh.adapters:Concat.pad_to".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::State::pad_to"
+params = {}
 
 ["rlmesh.adapters:Concat.parts"]
 area = "adapters"
@@ -11214,8 +11250,9 @@ status = "missing"
 gap = "G-33"
 
 ["rlmesh.adapters:Concat.reshape".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshState::reshape"
+params = {}
 
 ["rlmesh.adapters:Concat.reshape".cpp]
 status = "missing"
@@ -11275,8 +11312,9 @@ status = "missing"
 gap = "G-33"
 
 ["rlmesh.adapters:Constant.dim".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshStatePart::dim"
+params = {}
 
 ["rlmesh.adapters:Constant.dim".cpp]
 status = "missing"
@@ -11292,8 +11330,9 @@ status = "missing"
 gap = "G-33"
 
 ["rlmesh.adapters:Constant.fill".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshStatePart::fill"
+params = {}
 
 ["rlmesh.adapters:Constant.fill".cpp]
 status = "missing"
@@ -11309,12 +11348,14 @@ status = "missing"
 gap = "G-33"
 
 ["rlmesh.adapters:CropMode".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshCropMode"
+params = {}
 
 ["rlmesh.adapters:CropMode".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::CropMode"
+params = {}
 
 ["rlmesh.adapters:Custom"]
 area = "adapters"
@@ -11361,12 +11402,14 @@ path = "rlmesh::adapters::Custom::transform"
 params = {}
 
 ["rlmesh.adapters:Custom.transform".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshCustom::transform"
+params = {}
 
 ["rlmesh.adapters:Custom.transform".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::Custom::transform"
+params = {}
 
 ["rlmesh.adapters:CustomEncoding"]
 area = "adapters"
@@ -11410,12 +11453,14 @@ path = "rlmesh::adapters::CustomEncoding::base"
 params = {}
 
 ["rlmesh.adapters:CustomEncoding.base".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshCustomEncoding::base"
+params = {}
 
 ["rlmesh.adapters:CustomEncoding.base".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::CustomEncoding::base"
+params = {}
 
 ["rlmesh.adapters:CustomEncoding.from_base"]
 area = "adapters"
@@ -11429,12 +11474,14 @@ params = {}
 rule = ["R-3"]
 
 ["rlmesh.adapters:CustomEncoding.from_base".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshCustomEncoding::from_base"
+params = {}
 
 ["rlmesh.adapters:CustomEncoding.from_base".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::CustomEncoding::from_base"
+params = {}
 
 ["rlmesh.adapters:CustomEncoding.is_entrypoint"]
 area = "adapters"
@@ -11464,12 +11511,14 @@ path = "rlmesh::adapters::CustomEncoding::name"
 params = {}
 
 ["rlmesh.adapters:CustomEncoding.name".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshCustomEncoding::name"
+params = {}
 
 ["rlmesh.adapters:CustomEncoding.name".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::CustomEncoding::name"
+params = {}
 
 ["rlmesh.adapters:CustomEncoding.to_base"]
 area = "adapters"
@@ -11482,12 +11531,14 @@ path = "rlmesh::adapters::CustomEncoding::to_base"
 params = {}
 
 ["rlmesh.adapters:CustomEncoding.to_base".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshCustomEncoding::to_base"
+params = {}
 
 ["rlmesh.adapters:CustomEncoding.to_base".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::CustomEncoding::to_base"
+params = {}
 
 ["rlmesh.adapters:CustomEncoding.width"]
 area = "adapters"
@@ -11634,8 +11685,9 @@ path = "rlmesh::adapters::EnvTags::action"
 params = {}
 
 ["rlmesh.adapters:EnvTags.action".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshEnvTagsDesc::action"
+params = {}
 
 ["rlmesh.adapters:EnvTags.action".cpp]
 status = "missing"
@@ -11673,11 +11725,1013 @@ gap = "G-33"
 status = "present"
 path = "rlmesh_env_tags_from_json"
 params = { "payload" = "rlmesh_env_tags_from_json#payload" }
+also = [
+  "RLMESH_ACTUATOR",
+  "RLMeshActuator",
+  "RLMeshActuator::axis_offset",
+  "RLMeshActuator::axis_offset_len",
+  "RLMeshActuator::axis_scale",
+  "RLMeshActuator::axis_scale_len",
+  "RLMeshActuator::custom_encoding",
+  "RLMeshActuator::extra",
+  "RLMeshActuator::labels_len",
+  "RLMESH_ACTUATORS",
+  "RLMeshActuators",
+  "RLMeshActuators::items",
+  "RLMeshActuators::len",
+  "RLMeshActuator::struct_size",
+  "RLMeshChannelOrder::RLMESH_ORDER_BGR",
+  "RLMeshChannelOrder::RLMESH_ORDER_RGB",
+  "RLMeshChannelOrder::RLMESH_ORDER_UNSET",
+  "RLMeshCropMode::RLMESH_CROP_SLICE",
+  "RLMeshCropMode::RLMESH_CROP_UNSET",
+  "RLMeshCropMode::RLMESH_CROP_ZOOM",
+  "RLMESH_CUSTOM",
+  "RLMeshCustom",
+  "RLMeshCustomEncoding",
+  "RLMeshCustom::extra",
+  "RLMeshCustom::struct_size",
+  "RLMESH_DICT",
+  "RLMeshEnvTagsDesc",
+  "RLMeshEnvTagsDesc::struct_size",
+  "rlmesh_env_tags_new",
+  "RLMESH_FIELD",
+  "RLMeshField",
+  "RLMeshField::extra",
+  "RLMeshField::labels_len",
+  "RLMESH_FIELDS",
+  "RLMeshFields",
+  "RLMeshFields::items",
+  "RLMeshFields::len",
+  "RLMeshField::struct_size",
+  "RLMeshFitMode::RLMESH_FIT_CROP",
+  "RLMeshFitMode::RLMESH_FIT_PAD",
+  "RLMeshFitMode::RLMESH_FIT_STRETCH",
+  "RLMeshFitMode::RLMESH_FIT_UNSET",
+  "RLMeshFrame::RLMESH_FRAME_ROBOT_BASE",
+  "RLMeshFrame::RLMESH_FRAME_TOOL",
+  "RLMeshFrame::RLMESH_FRAME_UNSET",
+  "RLMeshFrame::RLMESH_FRAME_WORLD",
+  "RLMESH_IMAGE",
+  "RLMeshImage",
+  "RLMeshImage::extra",
+  "RLMeshImageLayout::RLMESH_LAYOUT_CHW",
+  "RLMeshImageLayout::RLMESH_LAYOUT_HWC",
+  "RLMeshImageLayout::RLMESH_LAYOUT_UNSET",
+  "RLMeshImage::offsets_len",
+  "RLMeshImage::struct_size",
+  "RLMESH_IMAGE_TAG",
+  "RLMeshImageTag",
+  "RLMeshImageTag::extra",
+  "RLMeshImageTag::struct_size",
+  "RLMESH_ITEMS_",
+  "RLMESH_LEAF_",
+  "RLMESH_LITERAL_",
+  "RLMeshModelSpecDesc",
+  "RLMeshModelSpecDesc::struct_size",
+  "rlmesh_model_spec_new",
+  "RLMeshNode",
+  "RLMeshNodeEntry",
+  "RLMeshNodeEntry::key",
+  "RLMeshNodeEntry::node",
+  "RLMeshNodeKind",
+  "RLMeshNode::kind",
+  "RLMeshNodeKind::RLMESH_NODE_CUSTOM",
+  "RLMeshNodeKind::RLMESH_NODE_DICT",
+  "RLMeshNodeKind::RLMESH_NODE_IMAGE",
+  "RLMeshNodeKind::RLMESH_NODE_IMAGE_TAG",
+  "RLMeshNodeKind::RLMESH_NODE_INVALID",
+  "RLMeshNodeKind::RLMESH_NODE_SPLIT",
+  "RLMeshNodeKind::RLMESH_NODE_STATE",
+  "RLMeshNodeKind::RLMESH_NODE_STATE_TAG",
+  "RLMeshNodeKind::RLMESH_NODE_TEXT",
+  "RLMeshNodeKind::RLMESH_NODE_TEXT_TAG",
+  "RLMeshNodeKind::RLMESH_NODE_TUPLE",
+  "RLMeshNodeList",
+  "RLMeshNodeList::entries",
+  "RLMeshNodeList::len",
+  "RLMESH_NODES_",
+  "RLMeshNode::value",
+  "RLMESH_NUMBER",
+  "RLMeshPartSource",
+  "RLMeshPartSource::RLMESH_SOURCE_ACTION",
+  "RLMeshPartSource::RLMESH_SOURCE_OBSERVATION",
+  "RLMeshPartSource::RLMESH_SOURCE_UNSET",
+  "RLMeshPolarity::RLMESH_POLARITY_CLOSE",
+  "RLMeshPolarity::RLMESH_POLARITY_OPEN",
+  "RLMeshPolarity::RLMESH_POLARITY_UNSET",
+  "RLMeshProjection",
+  "RLMeshProjection::RLMESH_ALLOW_CONVERT_UNITS",
+  "RLMeshProjection::RLMESH_ALLOW_DROP_ACTION",
+  "RLMeshProjection::RLMESH_ALLOW_FLIP_GRIPPER",
+  "RLMeshProjection::RLMESH_ALLOW_REBIND_CAMERA",
+  "RLMeshProjection::RLMESH_ALLOW_SELECT_STATE",
+  "RLMeshProjection::RLMESH_ALLOW_UNSET",
+  "RLMeshProvenance::RLMESH_PROVENANCE_ESTIMATED",
+  "RLMeshProvenance::RLMESH_PROVENANCE_PRIVILEGED",
+  "RLMeshProvenance::RLMESH_PROVENANCE_SENSED",
+  "RLMeshProvenance::RLMESH_PROVENANCE_UNSET",
+  "RLMESH_RANGE",
+  "RLMeshReference::RLMESH_REFERENCE_CURRENT",
+  "RLMeshReference::RLMESH_REFERENCE_TARGET",
+  "RLMeshReference::RLMESH_REFERENCE_UNSET",
+  "RLMeshResample::RLMESH_RESAMPLE_AREA",
+  "RLMeshResample::RLMESH_RESAMPLE_BICUBIC_AA",
+  "RLMeshResample::RLMESH_RESAMPLE_BILINEAR",
+  "RLMeshResample::RLMESH_RESAMPLE_BILINEAR_AA",
+  "RLMeshResample::RLMESH_RESAMPLE_LANCZOS3_AA",
+  "RLMeshResample::RLMESH_RESAMPLE_UNSET",
+  "RLMeshRotation",
+  "RLMeshRotationEncoding::RLMESH_ROTATION_AXIS_ANGLE",
+  "RLMeshRotationEncoding::RLMESH_ROTATION_EULER_XYZ",
+  "RLMeshRotationEncoding::RLMESH_ROTATION_GRAVITY_XYZ",
+  "RLMeshRotationEncoding::RLMESH_ROTATION_QUAT_WXYZ",
+  "RLMeshRotationEncoding::RLMESH_ROTATION_QUAT_XYZW",
+  "RLMeshRotationEncoding::RLMESH_ROTATION_ROT6D",
+  "RLMeshRotationEncoding::RLMESH_ROTATION_ROT6D_ROWMAJOR",
+  "RLMeshRotationEncoding::RLMESH_ROTATION_UNSET",
+  "RLMESH_SPLIT",
+  "RLMeshSplit",
+  "RLMeshSplit::extra",
+  "RLMeshSplit::struct_size",
+  "RLMeshStackPad::RLMESH_STACK_PAD_BLACK",
+  "RLMeshStackPad::RLMESH_STACK_PAD_FIRST",
+  "RLMeshStackPad::RLMESH_STACK_PAD_UNSET",
+  "RLMESH_STATE",
+  "RLMeshState",
+  "RLMeshStateContainer",
+  "RLMeshStateContainer::RLMESH_STATE_AS_ARRAY",
+  "RLMeshStateContainer::RLMESH_STATE_AS_LIST",
+  "RLMeshStateContainer::RLMESH_STATE_AS_UNSET",
+  "RLMeshState::extra",
+  "RLMESH_STATE_PART",
+  "RLMeshStatePart",
+  "RLMeshStatePart::axis_offset",
+  "RLMeshStatePart::axis_offset_len",
+  "RLMeshStatePart::axis_scale",
+  "RLMeshStatePart::axis_scale_len",
+  "RLMeshStatePart::custom_encoding",
+  "RLMeshStatePart::extra",
+  "RLMeshStatePart::labels_len",
+  "RLMESH_STATE_PARTS",
+  "RLMeshStateParts",
+  "RLMeshStateParts::items",
+  "RLMeshStateParts::len",
+  "RLMeshStatePart::struct_size",
+  "RLMeshState::reshape_len",
+  "RLMeshState::struct_size",
+  "RLMESH_STATE_TAG",
+  "RLMeshStateTag",
+  "RLMeshStateTag::extra",
+  "RLMeshStateTag::labels_len",
+  "RLMeshStateTag::struct_size",
+  "RLMESH_TEXT",
+  "RLMeshText",
+  "RLMeshTextContainer",
+  "RLMeshTextContainer::RLMESH_TEXT_AS_LIST",
+  "RLMeshTextContainer::RLMESH_TEXT_AS_STR",
+  "RLMeshTextContainer::RLMESH_TEXT_AS_UNSET",
+  "RLMeshText::extra",
+  "RLMeshText::struct_size",
+  "RLMESH_TEXT_TAG",
+  "RLMeshTextTag",
+  "RLMeshTextTag::extra",
+  "RLMeshTextTag::struct_size",
+  "RLMESH_TUPLE",
+  "RLMeshState::components",
+  "RLMeshEnvTagsDesc::action",
+]
+also_rules = { "RLMESH_ACTUATOR" = [
+  "R-15",
+], "RLMeshActuator" = [
+  "R-15",
+], "RLMeshActuator::axis_offset" = [
+  "R-15",
+], "RLMeshActuator::axis_offset_len" = [
+  "R-15",
+], "RLMeshActuator::axis_scale" = [
+  "R-15",
+], "RLMeshActuator::axis_scale_len" = [
+  "R-15",
+], "RLMeshActuator::custom_encoding" = [
+  "R-15",
+], "RLMeshActuator::extra" = [
+  "R-15",
+], "RLMeshActuator::labels_len" = [
+  "R-15",
+], "RLMESH_ACTUATORS" = [
+  "R-15",
+], "RLMeshActuators" = [
+  "R-15",
+], "RLMeshActuators::items" = [
+  "R-15",
+], "RLMeshActuators::len" = [
+  "R-15",
+], "RLMeshActuator::struct_size" = [
+  "R-15",
+], "RLMeshChannelOrder::RLMESH_ORDER_BGR" = [
+  "R-15",
+], "RLMeshChannelOrder::RLMESH_ORDER_RGB" = [
+  "R-15",
+], "RLMeshChannelOrder::RLMESH_ORDER_UNSET" = [
+  "R-15",
+], "RLMeshCropMode::RLMESH_CROP_SLICE" = [
+  "R-15",
+], "RLMeshCropMode::RLMESH_CROP_UNSET" = [
+  "R-15",
+], "RLMeshCropMode::RLMESH_CROP_ZOOM" = [
+  "R-15",
+], "RLMESH_CUSTOM" = [
+  "R-15",
+], "RLMeshCustom" = [
+  "R-15",
+], "RLMeshCustomEncoding" = [
+  "R-15",
+], "RLMeshCustom::extra" = [
+  "R-15",
+], "RLMeshCustom::struct_size" = [
+  "R-15",
+], "RLMESH_DICT" = [
+  "R-15",
+], "RLMeshEnvTagsDesc" = [
+  "R-15",
+], "RLMeshEnvTagsDesc::struct_size" = [
+  "R-15",
+], "rlmesh_env_tags_new" = [
+  "R-15",
+], "RLMESH_FIELD" = [
+  "R-15",
+], "RLMeshField" = [
+  "R-15",
+], "RLMeshField::extra" = [
+  "R-15",
+], "RLMeshField::labels_len" = [
+  "R-15",
+], "RLMESH_FIELDS" = [
+  "R-15",
+], "RLMeshFields" = [
+  "R-15",
+], "RLMeshFields::items" = [
+  "R-15",
+], "RLMeshFields::len" = [
+  "R-15",
+], "RLMeshField::struct_size" = [
+  "R-15",
+], "RLMeshFitMode::RLMESH_FIT_CROP" = [
+  "R-15",
+], "RLMeshFitMode::RLMESH_FIT_PAD" = [
+  "R-15",
+], "RLMeshFitMode::RLMESH_FIT_STRETCH" = [
+  "R-15",
+], "RLMeshFitMode::RLMESH_FIT_UNSET" = [
+  "R-15",
+], "RLMeshFrame::RLMESH_FRAME_ROBOT_BASE" = [
+  "R-15",
+], "RLMeshFrame::RLMESH_FRAME_TOOL" = [
+  "R-15",
+], "RLMeshFrame::RLMESH_FRAME_UNSET" = [
+  "R-15",
+], "RLMeshFrame::RLMESH_FRAME_WORLD" = [
+  "R-15",
+], "RLMESH_IMAGE" = [
+  "R-15",
+], "RLMeshImage" = [
+  "R-15",
+], "RLMeshImage::extra" = [
+  "R-15",
+], "RLMeshImageLayout::RLMESH_LAYOUT_CHW" = [
+  "R-15",
+], "RLMeshImageLayout::RLMESH_LAYOUT_HWC" = [
+  "R-15",
+], "RLMeshImageLayout::RLMESH_LAYOUT_UNSET" = [
+  "R-15",
+], "RLMeshImage::offsets_len" = [
+  "R-15",
+], "RLMeshImage::struct_size" = [
+  "R-15",
+], "RLMESH_IMAGE_TAG" = [
+  "R-15",
+], "RLMeshImageTag" = [
+  "R-15",
+], "RLMeshImageTag::extra" = [
+  "R-15",
+], "RLMeshImageTag::struct_size" = [
+  "R-15",
+], "RLMESH_ITEMS_" = [
+  "R-15",
+], "RLMESH_LEAF_" = [
+  "R-15",
+], "RLMESH_LITERAL_" = [
+  "R-15",
+], "RLMeshModelSpecDesc" = [
+  "R-15",
+], "RLMeshModelSpecDesc::struct_size" = [
+  "R-15",
+], "rlmesh_model_spec_new" = [
+  "R-15",
+], "RLMeshNode" = [
+  "R-15",
+], "RLMeshNodeEntry" = [
+  "R-15",
+], "RLMeshNodeEntry::key" = [
+  "R-15",
+], "RLMeshNodeEntry::node" = [
+  "R-15",
+], "RLMeshNodeKind" = [
+  "R-15",
+], "RLMeshNode::kind" = [
+  "R-15",
+], "RLMeshNodeKind::RLMESH_NODE_CUSTOM" = [
+  "R-15",
+], "RLMeshNodeKind::RLMESH_NODE_DICT" = [
+  "R-15",
+], "RLMeshNodeKind::RLMESH_NODE_IMAGE" = [
+  "R-15",
+], "RLMeshNodeKind::RLMESH_NODE_IMAGE_TAG" = [
+  "R-15",
+], "RLMeshNodeKind::RLMESH_NODE_INVALID" = [
+  "R-15",
+], "RLMeshNodeKind::RLMESH_NODE_SPLIT" = [
+  "R-15",
+], "RLMeshNodeKind::RLMESH_NODE_STATE" = [
+  "R-15",
+], "RLMeshNodeKind::RLMESH_NODE_STATE_TAG" = [
+  "R-15",
+], "RLMeshNodeKind::RLMESH_NODE_TEXT" = [
+  "R-15",
+], "RLMeshNodeKind::RLMESH_NODE_TEXT_TAG" = [
+  "R-15",
+], "RLMeshNodeKind::RLMESH_NODE_TUPLE" = [
+  "R-15",
+], "RLMeshNodeList" = [
+  "R-15",
+], "RLMeshNodeList::entries" = [
+  "R-15",
+], "RLMeshNodeList::len" = [
+  "R-15",
+], "RLMESH_NODES_" = [
+  "R-15",
+], "RLMeshNode::value" = [
+  "R-15",
+], "RLMESH_NUMBER" = [
+  "R-15",
+], "RLMeshPartSource" = [
+  "R-15",
+], "RLMeshPartSource::RLMESH_SOURCE_ACTION" = [
+  "R-15",
+], "RLMeshPartSource::RLMESH_SOURCE_OBSERVATION" = [
+  "R-15",
+], "RLMeshPartSource::RLMESH_SOURCE_UNSET" = [
+  "R-15",
+], "RLMeshPolarity::RLMESH_POLARITY_CLOSE" = [
+  "R-15",
+], "RLMeshPolarity::RLMESH_POLARITY_OPEN" = [
+  "R-15",
+], "RLMeshPolarity::RLMESH_POLARITY_UNSET" = [
+  "R-15",
+], "RLMeshProjection" = [
+  "R-15",
+], "RLMeshProjection::RLMESH_ALLOW_CONVERT_UNITS" = [
+  "R-15",
+], "RLMeshProjection::RLMESH_ALLOW_DROP_ACTION" = [
+  "R-15",
+], "RLMeshProjection::RLMESH_ALLOW_FLIP_GRIPPER" = [
+  "R-15",
+], "RLMeshProjection::RLMESH_ALLOW_REBIND_CAMERA" = [
+  "R-15",
+], "RLMeshProjection::RLMESH_ALLOW_SELECT_STATE" = [
+  "R-15",
+], "RLMeshProjection::RLMESH_ALLOW_UNSET" = [
+  "R-15",
+], "RLMeshProvenance::RLMESH_PROVENANCE_ESTIMATED" = [
+  "R-15",
+], "RLMeshProvenance::RLMESH_PROVENANCE_PRIVILEGED" = [
+  "R-15",
+], "RLMeshProvenance::RLMESH_PROVENANCE_SENSED" = [
+  "R-15",
+], "RLMeshProvenance::RLMESH_PROVENANCE_UNSET" = [
+  "R-15",
+], "RLMESH_RANGE" = [
+  "R-15",
+], "RLMeshReference::RLMESH_REFERENCE_CURRENT" = [
+  "R-15",
+], "RLMeshReference::RLMESH_REFERENCE_TARGET" = [
+  "R-15",
+], "RLMeshReference::RLMESH_REFERENCE_UNSET" = [
+  "R-15",
+], "RLMeshResample::RLMESH_RESAMPLE_AREA" = [
+  "R-15",
+], "RLMeshResample::RLMESH_RESAMPLE_BICUBIC_AA" = [
+  "R-15",
+], "RLMeshResample::RLMESH_RESAMPLE_BILINEAR" = [
+  "R-15",
+], "RLMeshResample::RLMESH_RESAMPLE_BILINEAR_AA" = [
+  "R-15",
+], "RLMeshResample::RLMESH_RESAMPLE_LANCZOS3_AA" = [
+  "R-15",
+], "RLMeshResample::RLMESH_RESAMPLE_UNSET" = [
+  "R-15",
+], "RLMeshRotation" = [
+  "R-15",
+], "RLMeshRotationEncoding::RLMESH_ROTATION_AXIS_ANGLE" = [
+  "R-15",
+], "RLMeshRotationEncoding::RLMESH_ROTATION_EULER_XYZ" = [
+  "R-15",
+], "RLMeshRotationEncoding::RLMESH_ROTATION_GRAVITY_XYZ" = [
+  "R-15",
+], "RLMeshRotationEncoding::RLMESH_ROTATION_QUAT_WXYZ" = [
+  "R-15",
+], "RLMeshRotationEncoding::RLMESH_ROTATION_QUAT_XYZW" = [
+  "R-15",
+], "RLMeshRotationEncoding::RLMESH_ROTATION_ROT6D" = [
+  "R-15",
+], "RLMeshRotationEncoding::RLMESH_ROTATION_ROT6D_ROWMAJOR" = [
+  "R-15",
+], "RLMeshRotationEncoding::RLMESH_ROTATION_UNSET" = [
+  "R-15",
+], "RLMESH_SPLIT" = [
+  "R-15",
+], "RLMeshSplit" = [
+  "R-15",
+], "RLMeshSplit::extra" = [
+  "R-15",
+], "RLMeshSplit::struct_size" = [
+  "R-15",
+], "RLMeshStackPad::RLMESH_STACK_PAD_BLACK" = [
+  "R-15",
+], "RLMeshStackPad::RLMESH_STACK_PAD_FIRST" = [
+  "R-15",
+], "RLMeshStackPad::RLMESH_STACK_PAD_UNSET" = [
+  "R-15",
+], "RLMESH_STATE" = [
+  "R-15",
+], "RLMeshState" = [
+  "R-15",
+], "RLMeshStateContainer" = [
+  "R-15",
+], "RLMeshStateContainer::RLMESH_STATE_AS_ARRAY" = [
+  "R-15",
+], "RLMeshStateContainer::RLMESH_STATE_AS_LIST" = [
+  "R-15",
+], "RLMeshStateContainer::RLMESH_STATE_AS_UNSET" = [
+  "R-15",
+], "RLMeshState::extra" = [
+  "R-15",
+], "RLMESH_STATE_PART" = [
+  "R-15",
+], "RLMeshStatePart" = [
+  "R-15",
+], "RLMeshStatePart::axis_offset" = [
+  "R-15",
+], "RLMeshStatePart::axis_offset_len" = [
+  "R-15",
+], "RLMeshStatePart::axis_scale" = [
+  "R-15",
+], "RLMeshStatePart::axis_scale_len" = [
+  "R-15",
+], "RLMeshStatePart::custom_encoding" = [
+  "R-15",
+], "RLMeshStatePart::extra" = [
+  "R-15",
+], "RLMeshStatePart::labels_len" = [
+  "R-15",
+], "RLMESH_STATE_PARTS" = [
+  "R-15",
+], "RLMeshStateParts" = [
+  "R-15",
+], "RLMeshStateParts::items" = [
+  "R-15",
+], "RLMeshStateParts::len" = [
+  "R-15",
+], "RLMeshStatePart::struct_size" = [
+  "R-15",
+], "RLMeshState::reshape_len" = [
+  "R-15",
+], "RLMeshState::struct_size" = [
+  "R-15",
+], "RLMESH_STATE_TAG" = [
+  "R-15",
+], "RLMeshStateTag" = [
+  "R-15",
+], "RLMeshStateTag::extra" = [
+  "R-15",
+], "RLMeshStateTag::labels_len" = [
+  "R-15",
+], "RLMeshStateTag::struct_size" = [
+  "R-15",
+], "RLMESH_TEXT" = [
+  "R-15",
+], "RLMeshText" = [
+  "R-15",
+], "RLMeshTextContainer" = [
+  "R-15",
+], "RLMeshTextContainer::RLMESH_TEXT_AS_LIST" = [
+  "R-15",
+], "RLMeshTextContainer::RLMESH_TEXT_AS_STR" = [
+  "R-15",
+], "RLMeshTextContainer::RLMESH_TEXT_AS_UNSET" = [
+  "R-15",
+], "RLMeshText::extra" = [
+  "R-15",
+], "RLMeshText::struct_size" = [
+  "R-15",
+], "RLMESH_TEXT_TAG" = [
+  "R-15",
+], "RLMeshTextTag" = [
+  "R-15",
+], "RLMeshTextTag::extra" = [
+  "R-15",
+], "RLMeshTextTag::struct_size" = [
+  "R-15",
+], "RLMESH_TUPLE" = [
+  "R-15",
+], "RLMeshState::components" = [
+  "R-15",
+], "RLMeshEnvTagsDesc::action" = [
+  "R-15",
+] }
 
 ["rlmesh.adapters:EnvTags.from_json".cpp]
 status = "present"
 path = "rlmesh::adapters::EnvTags::from_json"
 params = { "payload" = "rlmesh::adapters::EnvTags::from_json#payload" }
+also = [
+  "rlmesh::adapters::Action",
+  "rlmesh::adapters::Actuator",
+  "rlmesh::adapters::Actuator::axis_offset",
+  "rlmesh::adapters::Actuator::axis_scale",
+  "rlmesh::adapters::Actuator::binary",
+  "rlmesh::adapters::Actuator::clip",
+  "rlmesh::adapters::Actuator::custom_encoding",
+  "rlmesh::adapters::Actuator::dim",
+  "rlmesh::adapters::Actuator::encoding",
+  "rlmesh::adapters::Actuator::extra",
+  "rlmesh::adapters::Actuator::fill",
+  "rlmesh::adapters::Actuator::frame",
+  "rlmesh::adapters::Actuator::invert",
+  "rlmesh::adapters::Actuator::labels",
+  "rlmesh::adapters::Actuator::offset",
+  "rlmesh::adapters::Actuator::optional",
+  "rlmesh::adapters::Actuator::part",
+  "rlmesh::adapters::Actuator::polarity",
+  "rlmesh::adapters::Actuator::range",
+  "rlmesh::adapters::Actuator::raw",
+  "rlmesh::adapters::Actuator::reference",
+  "rlmesh::adapters::Actuator::scale",
+  "rlmesh::adapters::Actuator::threshold",
+  "rlmesh::adapters::Actuator::unit",
+  "rlmesh::adapters::ChannelOrder::Bgr",
+  "rlmesh::adapters::ChannelOrder::Rgb",
+  "rlmesh::adapters::CropMode::Slice",
+  "rlmesh::adapters::CropMode::Zoom",
+  "rlmesh::adapters::Custom",
+  "rlmesh::adapters::CustomEncoding",
+  "rlmesh::adapters::Custom::extra",
+  "rlmesh::adapters::Custom::raw",
+  "rlmesh::adapters::Field",
+  "rlmesh::adapters::Field::extra",
+  "rlmesh::adapters::Field::raw",
+  "rlmesh::adapters::FitMode::Crop",
+  "rlmesh::adapters::FitMode::Pad",
+  "rlmesh::adapters::FitMode::Stretch",
+  "rlmesh::adapters::Frame::RobotBase",
+  "rlmesh::adapters::Frame::Tool",
+  "rlmesh::adapters::Frame::World",
+  "rlmesh::adapters::Image",
+  "rlmesh::adapters::Image::allow_upscale",
+  "rlmesh::adapters::Image::channel_order",
+  "rlmesh::adapters::Image::channels",
+  "rlmesh::adapters::Image::crop",
+  "rlmesh::adapters::Image::crop_area",
+  "rlmesh::adapters::Image::crop_mode",
+  "rlmesh::adapters::Image::dtype",
+  "rlmesh::adapters::Image::extra",
+  "rlmesh::adapters::Image::fill",
+  "rlmesh::adapters::Image::fit",
+  "rlmesh::adapters::Image::jpeg_quality",
+  "rlmesh::adapters::Image::layout",
+  "rlmesh::adapters::ImageLayout::Chw",
+  "rlmesh::adapters::ImageLayout::Hwc",
+  "rlmesh::adapters::Image::lead_dims",
+  "rlmesh::adapters::Image::normalize",
+  "rlmesh::adapters::Image::offsets",
+  "rlmesh::adapters::Image::optional",
+  "rlmesh::adapters::Image::raw",
+  "rlmesh::adapters::Image::render",
+  "rlmesh::adapters::Image::resample",
+  "rlmesh::adapters::Image::stack",
+  "rlmesh::adapters::Image::stack_pad",
+  "rlmesh::adapters::ImageTag",
+  "rlmesh::adapters::ImageTag::extra",
+  "rlmesh::adapters::ImageTag::raw",
+  "rlmesh::adapters::ImageTag::upside_down",
+  "rlmesh::adapters::Image::upside_down",
+  "rlmesh::adapters::InputNode",
+  "rlmesh::adapters::Node",
+  "rlmesh::adapters::Node::Dict",
+  "rlmesh::adapters::Node::Node<Leaf...>",
+  "rlmesh::adapters::Node::raw",
+  "rlmesh::adapters::Node::Tuple",
+  "rlmesh::adapters::ObsNode",
+  "rlmesh::adapters::PartSource",
+  "rlmesh::adapters::PartSource::Action",
+  "rlmesh::adapters::PartSource::Observation",
+  "rlmesh::adapters::Polarity::Close",
+  "rlmesh::adapters::Polarity::Open",
+  "rlmesh::adapters::Projection",
+  "rlmesh::adapters::Projection::ConvertUnits",
+  "rlmesh::adapters::Projection::DropAction",
+  "rlmesh::adapters::Projection::FlipGripper",
+  "rlmesh::adapters::Projection::RebindCamera",
+  "rlmesh::adapters::Projection::SelectState",
+  "rlmesh::adapters::Provenance::Estimated",
+  "rlmesh::adapters::Provenance::Privileged",
+  "rlmesh::adapters::Provenance::Sensed",
+  "rlmesh::adapters::Range",
+  "rlmesh::adapters::Range::high",
+  "rlmesh::adapters::Range::low",
+  "rlmesh::adapters::Reference::Current",
+  "rlmesh::adapters::Reference::Target",
+  "rlmesh::adapters::Resample::Area",
+  "rlmesh::adapters::Resample::BicubicAa",
+  "rlmesh::adapters::Resample::Bilinear",
+  "rlmesh::adapters::Resample::BilinearAa",
+  "rlmesh::adapters::Resample::Lanczos3Aa",
+  "rlmesh::adapters::Rotation",
+  "rlmesh::adapters::RotationEncoding::AxisAngle",
+  "rlmesh::adapters::RotationEncoding::EulerXyz",
+  "rlmesh::adapters::RotationEncoding::GravityXyz",
+  "rlmesh::adapters::RotationEncoding::QuatWxyz",
+  "rlmesh::adapters::RotationEncoding::QuatXyzw",
+  "rlmesh::adapters::RotationEncoding::Rot6d",
+  "rlmesh::adapters::RotationEncoding::Rot6dRowmajor",
+  "rlmesh::adapters::Split",
+  "rlmesh::adapters::Split::extra",
+  "rlmesh::adapters::Split::raw",
+  "rlmesh::adapters::StackPad::Black",
+  "rlmesh::adapters::StackPad::First",
+  "rlmesh::adapters::State",
+  "rlmesh::adapters::State::clip",
+  "rlmesh::adapters::StateContainer",
+  "rlmesh::adapters::State::container",
+  "rlmesh::adapters::StateContainer::Array",
+  "rlmesh::adapters::StateContainer::List",
+  "rlmesh::adapters::State::extra",
+  "rlmesh::adapters::StatePart",
+  "rlmesh::adapters::StatePart::axis_offset",
+  "rlmesh::adapters::StatePart::axis_scale",
+  "rlmesh::adapters::StatePart::custom_encoding",
+  "rlmesh::adapters::StatePart::dim",
+  "rlmesh::adapters::StatePart::encoding",
+  "rlmesh::adapters::StatePart::extra",
+  "rlmesh::adapters::StatePart::fill",
+  "rlmesh::adapters::StatePart::frame",
+  "rlmesh::adapters::StatePart::index",
+  "rlmesh::adapters::StatePart::labels",
+  "rlmesh::adapters::StatePart::offset",
+  "rlmesh::adapters::StatePart::optional",
+  "rlmesh::adapters::StatePart::part",
+  "rlmesh::adapters::StatePart::polarity",
+  "rlmesh::adapters::StatePart::post_rotate",
+  "rlmesh::adapters::StatePart::provenance",
+  "rlmesh::adapters::StatePart::range",
+  "rlmesh::adapters::StatePart::raw",
+  "rlmesh::adapters::StatePart::scale",
+  "rlmesh::adapters::StatePart::source",
+  "rlmesh::adapters::State::raw",
+  "rlmesh::adapters::State::reshape",
+  "rlmesh::adapters::StateTag",
+  "rlmesh::adapters::StateTag::extra",
+  "rlmesh::adapters::StateTag::raw",
+  "rlmesh::adapters::Text",
+  "rlmesh::adapters::TextContainer",
+  "rlmesh::adapters::TextContainer::List",
+  "rlmesh::adapters::TextContainer::Str",
+  "rlmesh::adapters::Text::extra",
+  "rlmesh::adapters::Text::fill",
+  "rlmesh::adapters::Text::raw",
+  "rlmesh::adapters::TextTag",
+  "rlmesh::adapters::TextTag::extra",
+  "rlmesh::adapters::TextTag::raw",
+  "rlmesh::adapters::State::components",
+]
+also_rules = { "rlmesh::adapters::Action" = [
+  "R-15",
+], "rlmesh::adapters::Actuator" = [
+  "R-15",
+], "rlmesh::adapters::Actuator::axis_offset" = [
+  "R-15",
+], "rlmesh::adapters::Actuator::axis_scale" = [
+  "R-15",
+], "rlmesh::adapters::Actuator::binary" = [
+  "R-15",
+], "rlmesh::adapters::Actuator::clip" = [
+  "R-15",
+], "rlmesh::adapters::Actuator::custom_encoding" = [
+  "R-15",
+], "rlmesh::adapters::Actuator::dim" = [
+  "R-15",
+], "rlmesh::adapters::Actuator::encoding" = [
+  "R-15",
+], "rlmesh::adapters::Actuator::extra" = [
+  "R-15",
+], "rlmesh::adapters::Actuator::fill" = [
+  "R-15",
+], "rlmesh::adapters::Actuator::frame" = [
+  "R-15",
+], "rlmesh::adapters::Actuator::invert" = [
+  "R-15",
+], "rlmesh::adapters::Actuator::labels" = [
+  "R-15",
+], "rlmesh::adapters::Actuator::offset" = [
+  "R-15",
+], "rlmesh::adapters::Actuator::optional" = [
+  "R-15",
+], "rlmesh::adapters::Actuator::part" = [
+  "R-15",
+], "rlmesh::adapters::Actuator::polarity" = [
+  "R-15",
+], "rlmesh::adapters::Actuator::range" = [
+  "R-15",
+], "rlmesh::adapters::Actuator::raw" = [
+  "R-15",
+], "rlmesh::adapters::Actuator::reference" = [
+  "R-15",
+], "rlmesh::adapters::Actuator::scale" = [
+  "R-15",
+], "rlmesh::adapters::Actuator::threshold" = [
+  "R-15",
+], "rlmesh::adapters::Actuator::unit" = [
+  "R-15",
+], "rlmesh::adapters::ChannelOrder::Bgr" = [
+  "R-15",
+], "rlmesh::adapters::ChannelOrder::Rgb" = [
+  "R-15",
+], "rlmesh::adapters::CropMode::Slice" = [
+  "R-15",
+], "rlmesh::adapters::CropMode::Zoom" = [
+  "R-15",
+], "rlmesh::adapters::Custom" = [
+  "R-15",
+], "rlmesh::adapters::CustomEncoding" = [
+  "R-15",
+], "rlmesh::adapters::Custom::extra" = [
+  "R-15",
+], "rlmesh::adapters::Custom::raw" = [
+  "R-15",
+], "rlmesh::adapters::Field" = [
+  "R-15",
+], "rlmesh::adapters::Field::extra" = [
+  "R-15",
+], "rlmesh::adapters::Field::raw" = [
+  "R-15",
+], "rlmesh::adapters::FitMode::Crop" = [
+  "R-15",
+], "rlmesh::adapters::FitMode::Pad" = [
+  "R-15",
+], "rlmesh::adapters::FitMode::Stretch" = [
+  "R-15",
+], "rlmesh::adapters::Frame::RobotBase" = [
+  "R-15",
+], "rlmesh::adapters::Frame::Tool" = [
+  "R-15",
+], "rlmesh::adapters::Frame::World" = [
+  "R-15",
+], "rlmesh::adapters::Image" = [
+  "R-15",
+], "rlmesh::adapters::Image::allow_upscale" = [
+  "R-15",
+], "rlmesh::adapters::Image::channel_order" = [
+  "R-15",
+], "rlmesh::adapters::Image::channels" = [
+  "R-15",
+], "rlmesh::adapters::Image::crop" = [
+  "R-15",
+], "rlmesh::adapters::Image::crop_area" = [
+  "R-15",
+], "rlmesh::adapters::Image::crop_mode" = [
+  "R-15",
+], "rlmesh::adapters::Image::dtype" = [
+  "R-15",
+], "rlmesh::adapters::Image::extra" = [
+  "R-15",
+], "rlmesh::adapters::Image::fill" = [
+  "R-15",
+], "rlmesh::adapters::Image::fit" = [
+  "R-15",
+], "rlmesh::adapters::Image::jpeg_quality" = [
+  "R-15",
+], "rlmesh::adapters::Image::layout" = [
+  "R-15",
+], "rlmesh::adapters::ImageLayout::Chw" = [
+  "R-15",
+], "rlmesh::adapters::ImageLayout::Hwc" = [
+  "R-15",
+], "rlmesh::adapters::Image::lead_dims" = [
+  "R-15",
+], "rlmesh::adapters::Image::normalize" = [
+  "R-15",
+], "rlmesh::adapters::Image::offsets" = [
+  "R-15",
+], "rlmesh::adapters::Image::optional" = [
+  "R-15",
+], "rlmesh::adapters::Image::raw" = [
+  "R-15",
+], "rlmesh::adapters::Image::render" = [
+  "R-15",
+], "rlmesh::adapters::Image::resample" = [
+  "R-15",
+], "rlmesh::adapters::Image::stack" = [
+  "R-15",
+], "rlmesh::adapters::Image::stack_pad" = [
+  "R-15",
+], "rlmesh::adapters::ImageTag" = [
+  "R-15",
+], "rlmesh::adapters::ImageTag::extra" = [
+  "R-15",
+], "rlmesh::adapters::ImageTag::raw" = [
+  "R-15",
+], "rlmesh::adapters::ImageTag::upside_down" = [
+  "R-15",
+], "rlmesh::adapters::Image::upside_down" = [
+  "R-15",
+], "rlmesh::adapters::InputNode" = [
+  "R-15",
+], "rlmesh::adapters::Node" = [
+  "R-15",
+], "rlmesh::adapters::Node::Dict" = [
+  "R-15",
+], "rlmesh::adapters::Node::Node<Leaf...>" = [
+  "R-15",
+], "rlmesh::adapters::Node::raw" = [
+  "R-15",
+], "rlmesh::adapters::Node::Tuple" = [
+  "R-15",
+], "rlmesh::adapters::ObsNode" = [
+  "R-15",
+], "rlmesh::adapters::PartSource" = [
+  "R-15",
+], "rlmesh::adapters::PartSource::Action" = [
+  "R-15",
+], "rlmesh::adapters::PartSource::Observation" = [
+  "R-15",
+], "rlmesh::adapters::Polarity::Close" = [
+  "R-15",
+], "rlmesh::adapters::Polarity::Open" = [
+  "R-15",
+], "rlmesh::adapters::Projection" = [
+  "R-15",
+], "rlmesh::adapters::Projection::ConvertUnits" = [
+  "R-15",
+], "rlmesh::adapters::Projection::DropAction" = [
+  "R-15",
+], "rlmesh::adapters::Projection::FlipGripper" = [
+  "R-15",
+], "rlmesh::adapters::Projection::RebindCamera" = [
+  "R-15",
+], "rlmesh::adapters::Projection::SelectState" = [
+  "R-15",
+], "rlmesh::adapters::Provenance::Estimated" = [
+  "R-15",
+], "rlmesh::adapters::Provenance::Privileged" = [
+  "R-15",
+], "rlmesh::adapters::Provenance::Sensed" = [
+  "R-15",
+], "rlmesh::adapters::Range" = [
+  "R-15",
+], "rlmesh::adapters::Range::high" = [
+  "R-15",
+], "rlmesh::adapters::Range::low" = [
+  "R-15",
+], "rlmesh::adapters::Reference::Current" = [
+  "R-15",
+], "rlmesh::adapters::Reference::Target" = [
+  "R-15",
+], "rlmesh::adapters::Resample::Area" = [
+  "R-15",
+], "rlmesh::adapters::Resample::BicubicAa" = [
+  "R-15",
+], "rlmesh::adapters::Resample::Bilinear" = [
+  "R-15",
+], "rlmesh::adapters::Resample::BilinearAa" = [
+  "R-15",
+], "rlmesh::adapters::Resample::Lanczos3Aa" = [
+  "R-15",
+], "rlmesh::adapters::Rotation" = [
+  "R-15",
+], "rlmesh::adapters::RotationEncoding::AxisAngle" = [
+  "R-15",
+], "rlmesh::adapters::RotationEncoding::EulerXyz" = [
+  "R-15",
+], "rlmesh::adapters::RotationEncoding::GravityXyz" = [
+  "R-15",
+], "rlmesh::adapters::RotationEncoding::QuatWxyz" = [
+  "R-15",
+], "rlmesh::adapters::RotationEncoding::QuatXyzw" = [
+  "R-15",
+], "rlmesh::adapters::RotationEncoding::Rot6d" = [
+  "R-15",
+], "rlmesh::adapters::RotationEncoding::Rot6dRowmajor" = [
+  "R-15",
+], "rlmesh::adapters::Split" = [
+  "R-15",
+], "rlmesh::adapters::Split::extra" = [
+  "R-15",
+], "rlmesh::adapters::Split::raw" = [
+  "R-15",
+], "rlmesh::adapters::StackPad::Black" = [
+  "R-15",
+], "rlmesh::adapters::StackPad::First" = [
+  "R-15",
+], "rlmesh::adapters::State" = [
+  "R-15",
+], "rlmesh::adapters::State::clip" = [
+  "R-15",
+], "rlmesh::adapters::StateContainer" = [
+  "R-15",
+], "rlmesh::adapters::State::container" = [
+  "R-15",
+], "rlmesh::adapters::StateContainer::Array" = [
+  "R-15",
+], "rlmesh::adapters::StateContainer::List" = [
+  "R-15",
+], "rlmesh::adapters::State::extra" = [
+  "R-15",
+], "rlmesh::adapters::StatePart" = [
+  "R-15",
+], "rlmesh::adapters::StatePart::axis_offset" = [
+  "R-15",
+], "rlmesh::adapters::StatePart::axis_scale" = [
+  "R-15",
+], "rlmesh::adapters::StatePart::custom_encoding" = [
+  "R-15",
+], "rlmesh::adapters::StatePart::dim" = [
+  "R-15",
+], "rlmesh::adapters::StatePart::encoding" = [
+  "R-15",
+], "rlmesh::adapters::StatePart::extra" = [
+  "R-15",
+], "rlmesh::adapters::StatePart::fill" = [
+  "R-15",
+], "rlmesh::adapters::StatePart::frame" = [
+  "R-15",
+], "rlmesh::adapters::StatePart::index" = [
+  "R-15",
+], "rlmesh::adapters::StatePart::labels" = [
+  "R-15",
+], "rlmesh::adapters::StatePart::offset" = [
+  "R-15",
+], "rlmesh::adapters::StatePart::optional" = [
+  "R-15",
+], "rlmesh::adapters::StatePart::part" = [
+  "R-15",
+], "rlmesh::adapters::StatePart::polarity" = [
+  "R-15",
+], "rlmesh::adapters::StatePart::post_rotate" = [
+  "R-15",
+], "rlmesh::adapters::StatePart::provenance" = [
+  "R-15",
+], "rlmesh::adapters::StatePart::range" = [
+  "R-15",
+], "rlmesh::adapters::StatePart::raw" = [
+  "R-15",
+], "rlmesh::adapters::StatePart::scale" = [
+  "R-15",
+], "rlmesh::adapters::StatePart::source" = [
+  "R-15",
+], "rlmesh::adapters::State::raw" = [
+  "R-15",
+], "rlmesh::adapters::State::reshape" = [
+  "R-15",
+], "rlmesh::adapters::StateTag" = [
+  "R-15",
+], "rlmesh::adapters::StateTag::extra" = [
+  "R-15",
+], "rlmesh::adapters::StateTag::raw" = [
+  "R-15",
+], "rlmesh::adapters::Text" = [
+  "R-15",
+], "rlmesh::adapters::TextContainer" = [
+  "R-15",
+], "rlmesh::adapters::TextContainer::List" = [
+  "R-15",
+], "rlmesh::adapters::TextContainer::Str" = [
+  "R-15",
+], "rlmesh::adapters::Text::extra" = [
+  "R-15",
+], "rlmesh::adapters::Text::fill" = [
+  "R-15",
+], "rlmesh::adapters::Text::raw" = [
+  "R-15",
+], "rlmesh::adapters::TextTag" = [
+  "R-15",
+], "rlmesh::adapters::TextTag::extra" = [
+  "R-15",
+], "rlmesh::adapters::TextTag::raw" = [
+  "R-15",
+], "rlmesh::adapters::State::components" = [
+  "R-15",
+] }
 
 ["rlmesh.adapters:EnvTags.from_metadata"]
 area = "adapters"
@@ -11709,8 +12763,9 @@ path = "rlmesh::adapters::EnvTags::observation"
 params = {}
 
 ["rlmesh.adapters:EnvTags.observation".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshEnvTagsDesc::observation"
+params = {}
 
 ["rlmesh.adapters:EnvTags.observation".cpp]
 status = "missing"
@@ -11830,12 +12885,14 @@ path = "rlmesh::adapters::Field::dim"
 params = {}
 
 ["rlmesh.adapters:Field.dim".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshField::dim"
+params = {}
 
 ["rlmesh.adapters:Field.dim".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::Field::dim"
+params = {}
 
 ["rlmesh.adapters:Field.encoding"]
 area = "adapters"
@@ -11848,12 +12905,14 @@ path = "rlmesh::adapters::Field::encoding"
 params = {}
 
 ["rlmesh.adapters:Field.encoding".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshField::encoding"
+params = {}
 
 ["rlmesh.adapters:Field.encoding".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::Field::encoding"
+params = {}
 
 ["rlmesh.adapters:Field.frame"]
 area = "adapters"
@@ -11866,12 +12925,14 @@ path = "rlmesh::adapters::Field::frame"
 params = {}
 
 ["rlmesh.adapters:Field.frame".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshField::frame"
+params = {}
 
 ["rlmesh.adapters:Field.frame".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::Field::frame"
+params = {}
 
 ["rlmesh.adapters:Field.labels"]
 area = "adapters"
@@ -11884,12 +12945,14 @@ path = "rlmesh::adapters::Field::labels"
 params = {}
 
 ["rlmesh.adapters:Field.labels".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshField::labels"
+params = {}
 
 ["rlmesh.adapters:Field.labels".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::Field::labels"
+params = {}
 
 ["rlmesh.adapters:Field.part"]
 area = "adapters"
@@ -11902,12 +12965,14 @@ path = "rlmesh::adapters::Field::part"
 params = {}
 
 ["rlmesh.adapters:Field.part".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshField::part"
+params = {}
 
 ["rlmesh.adapters:Field.part".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::Field::part"
+params = {}
 
 ["rlmesh.adapters:Field.provenance"]
 area = "adapters"
@@ -11920,12 +12985,14 @@ path = "rlmesh::adapters::Field::provenance"
 params = {}
 
 ["rlmesh.adapters:Field.provenance".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshField::provenance"
+params = {}
 
 ["rlmesh.adapters:Field.provenance".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::Field::provenance"
+params = {}
 
 ["rlmesh.adapters:Field.range"]
 area = "adapters"
@@ -11938,12 +13005,14 @@ path = "rlmesh::adapters::Field::range"
 params = {}
 
 ["rlmesh.adapters:Field.range".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshField::range"
+params = {}
 
 ["rlmesh.adapters:Field.range".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::Field::range"
+params = {}
 
 ["rlmesh.adapters:Field.role"]
 area = "adapters"
@@ -11956,12 +13025,14 @@ path = "rlmesh::adapters::Field::role"
 params = {}
 
 ["rlmesh.adapters:Field.role".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshField::role"
+params = {}
 
 ["rlmesh.adapters:Field.role".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::Field::role"
+params = {}
 
 ["rlmesh.adapters:FitMode"]
 area = "adapters"
@@ -11988,12 +13059,14 @@ also = [
 rule = ["R-3"]
 
 ["rlmesh.adapters:FitMode".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshFitMode"
+params = {}
 
 ["rlmesh.adapters:FitMode".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::FitMode"
+params = {}
 
 ["rlmesh.adapters:Frame"]
 area = "adapters"
@@ -12005,12 +13078,14 @@ status = "missing"
 gap = "G-33"
 
 ["rlmesh.adapters:Frame".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshFrame"
+params = {}
 
 ["rlmesh.adapters:Frame".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::Frame"
+params = {}
 
 ["rlmesh.adapters:GRIPPER_POS"]
 area = "adapters"
@@ -12177,8 +13252,9 @@ path = "rlmesh::adapters::Image::allow_upscale"
 params = {}
 
 ["rlmesh.adapters:Image.allow_upscale".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshImage::allow_upscale"
+params = {}
 
 ["rlmesh.adapters:Image.allow_upscale".cpp]
 status = "missing"
@@ -12195,8 +13271,9 @@ path = "rlmesh::adapters::Image::channel_order"
 params = {}
 
 ["rlmesh.adapters:Image.channel_order".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshImage::channel_order"
+params = {}
 
 ["rlmesh.adapters:Image.channel_order".cpp]
 status = "missing"
@@ -12213,8 +13290,9 @@ path = "rlmesh::adapters::Image::channels"
 params = {}
 
 ["rlmesh.adapters:Image.channels".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshImage::channels"
+params = {}
 
 ["rlmesh.adapters:Image.channels".cpp]
 status = "missing"
@@ -12231,8 +13309,9 @@ path = "rlmesh::adapters::Image::crop"
 params = {}
 
 ["rlmesh.adapters:Image.crop".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshImage::crop"
+params = {}
 
 ["rlmesh.adapters:Image.crop".cpp]
 status = "missing"
@@ -12249,8 +13328,9 @@ path = "rlmesh::adapters::Image::crop_area"
 params = {}
 
 ["rlmesh.adapters:Image.crop_area".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshImage::crop_area"
+params = {}
 
 ["rlmesh.adapters:Image.crop_area".cpp]
 status = "missing"
@@ -12267,8 +13347,9 @@ path = "rlmesh::adapters::Image::crop_mode"
 params = {}
 
 ["rlmesh.adapters:Image.crop_mode".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshImage::crop_mode"
+params = {}
 
 ["rlmesh.adapters:Image.crop_mode".cpp]
 status = "missing"
@@ -12285,8 +13366,9 @@ path = "rlmesh::adapters::Image::dtype"
 params = {}
 
 ["rlmesh.adapters:Image.dtype".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshImage::dtype"
+params = {}
 
 ["rlmesh.adapters:Image.dtype".cpp]
 status = "missing"
@@ -12303,8 +13385,9 @@ path = "rlmesh::adapters::Image::fill"
 params = {}
 
 ["rlmesh.adapters:Image.fill".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshImage::fill"
+params = {}
 
 ["rlmesh.adapters:Image.fill".cpp]
 status = "missing"
@@ -12321,8 +13404,9 @@ path = "rlmesh::adapters::Image::fit"
 params = {}
 
 ["rlmesh.adapters:Image.fit".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshImage::fit"
+params = {}
 
 ["rlmesh.adapters:Image.fit".cpp]
 status = "missing"
@@ -12339,12 +13423,14 @@ path = "rlmesh::adapters::Image::height"
 params = {}
 
 ["rlmesh.adapters:Image.height".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshImage::height"
+params = {}
 
 ["rlmesh.adapters:Image.height".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::Image::height"
+params = {}
 
 ["rlmesh.adapters:Image.jpeg_quality"]
 area = "adapters"
@@ -12357,8 +13443,9 @@ path = "rlmesh::adapters::Image::jpeg_quality"
 params = {}
 
 ["rlmesh.adapters:Image.jpeg_quality".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshImage::jpeg_quality"
+params = {}
 
 ["rlmesh.adapters:Image.jpeg_quality".cpp]
 status = "missing"
@@ -12375,8 +13462,9 @@ path = "rlmesh::adapters::Image::layout"
 params = {}
 
 ["rlmesh.adapters:Image.layout".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshImage::layout"
+params = {}
 
 ["rlmesh.adapters:Image.layout".cpp]
 status = "missing"
@@ -12393,8 +13481,9 @@ path = "rlmesh::adapters::Image::lead_dims"
 params = {}
 
 ["rlmesh.adapters:Image.lead_dims".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshImage::lead_dims"
+params = {}
 
 ["rlmesh.adapters:Image.lead_dims".cpp]
 status = "missing"
@@ -12424,8 +13513,9 @@ also = [
 rule = ["R-3"]
 
 ["rlmesh.adapters:Image.normalize".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshImage::normalize"
+params = {}
 
 ["rlmesh.adapters:Image.normalize".cpp]
 status = "missing"
@@ -12442,8 +13532,9 @@ path = "rlmesh::adapters::Image::offsets"
 params = {}
 
 ["rlmesh.adapters:Image.offsets".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshImage::offsets"
+params = {}
 
 ["rlmesh.adapters:Image.offsets".cpp]
 status = "missing"
@@ -12460,8 +13551,9 @@ path = "rlmesh::adapters::Image::optional"
 params = {}
 
 ["rlmesh.adapters:Image.optional".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshImage::optional"
+params = {}
 
 ["rlmesh.adapters:Image.optional".cpp]
 status = "missing"
@@ -12478,12 +13570,14 @@ path = "rlmesh::adapters::Image::part"
 params = {}
 
 ["rlmesh.adapters:Image.part".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshImage::part"
+params = {}
 
 ["rlmesh.adapters:Image.part".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::Image::part"
+params = {}
 
 ["rlmesh.adapters:Image.render"]
 area = "adapters"
@@ -12496,8 +13590,9 @@ path = "rlmesh::adapters::Image::render"
 params = {}
 
 ["rlmesh.adapters:Image.render".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshImage::render"
+params = {}
 
 ["rlmesh.adapters:Image.render".cpp]
 status = "missing"
@@ -12514,8 +13609,9 @@ path = "rlmesh::adapters::Image::resample"
 params = {}
 
 ["rlmesh.adapters:Image.resample".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshImage::resample"
+params = {}
 
 ["rlmesh.adapters:Image.resample".cpp]
 status = "missing"
@@ -12532,12 +13628,14 @@ path = "rlmesh::adapters::Image::role"
 params = {}
 
 ["rlmesh.adapters:Image.role".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshImage::role"
+params = {}
 
 ["rlmesh.adapters:Image.role".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::Image::role"
+params = {}
 
 ["rlmesh.adapters:Image.stack"]
 area = "adapters"
@@ -12550,8 +13648,9 @@ path = "rlmesh::adapters::Image::stack"
 params = {}
 
 ["rlmesh.adapters:Image.stack".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshImage::stack"
+params = {}
 
 ["rlmesh.adapters:Image.stack".cpp]
 status = "missing"
@@ -12568,8 +13667,9 @@ path = "rlmesh::adapters::Image::stack_pad"
 params = {}
 
 ["rlmesh.adapters:Image.stack_pad".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshImage::stack_pad"
+params = {}
 
 ["rlmesh.adapters:Image.stack_pad".cpp]
 status = "missing"
@@ -12586,8 +13686,9 @@ path = "rlmesh::adapters::Image::upside_down"
 params = {}
 
 ["rlmesh.adapters:Image.upside_down".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshImage::upside_down"
+params = {}
 
 ["rlmesh.adapters:Image.upside_down".cpp]
 status = "missing"
@@ -12604,12 +13705,14 @@ path = "rlmesh::adapters::Image::width"
 params = {}
 
 ["rlmesh.adapters:Image.width".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshImage::width"
+params = {}
 
 ["rlmesh.adapters:Image.width".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::Image::width"
+params = {}
 
 ["rlmesh.adapters:ImageLayout"]
 area = "adapters"
@@ -12637,12 +13740,14 @@ also = [
 rule = ["R-3"]
 
 ["rlmesh.adapters:ImageLayout".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshImageLayout"
+params = {}
 
 ["rlmesh.adapters:ImageLayout".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::ImageLayout"
+params = {}
 
 ["rlmesh.adapters:ImageTag"]
 area = "adapters"
@@ -12687,12 +13792,14 @@ path = "rlmesh::adapters::ImageTag::layout"
 params = {}
 
 ["rlmesh.adapters:ImageTag.layout".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshImageTag::layout"
+params = {}
 
 ["rlmesh.adapters:ImageTag.layout".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::ImageTag::layout"
+params = {}
 
 ["rlmesh.adapters:ImageTag.part"]
 area = "adapters"
@@ -12705,12 +13812,14 @@ path = "rlmesh::adapters::ImageTag::part"
 params = {}
 
 ["rlmesh.adapters:ImageTag.part".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshImageTag::part"
+params = {}
 
 ["rlmesh.adapters:ImageTag.part".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::ImageTag::part"
+params = {}
 
 ["rlmesh.adapters:ImageTag.role"]
 area = "adapters"
@@ -12723,12 +13832,14 @@ path = "rlmesh::adapters::ImageTag::role"
 params = {}
 
 ["rlmesh.adapters:ImageTag.role".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshImageTag::role"
+params = {}
 
 ["rlmesh.adapters:ImageTag.role".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::ImageTag::role"
+params = {}
 
 ["rlmesh.adapters:ImageTag.upside_down"]
 area = "adapters"
@@ -12741,8 +13852,9 @@ path = "rlmesh::adapters::ImageTag::upside_down"
 params = {}
 
 ["rlmesh.adapters:ImageTag.upside_down".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshImageTag::upside_down"
+params = {}
 
 ["rlmesh.adapters:ImageTag.upside_down".cpp]
 status = "missing"
@@ -12993,8 +14105,9 @@ path = "rlmesh::adapters::ModelSpec::input"
 params = {}
 
 ["rlmesh.adapters:ModelSpec.input".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshModelSpecDesc::input"
+params = {}
 
 ["rlmesh.adapters:ModelSpec.input".cpp]
 status = "missing"
@@ -13011,8 +14124,9 @@ path = "rlmesh::adapters::ModelSpec::output"
 params = {}
 
 ["rlmesh.adapters:ModelSpec.output".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshModelSpecDesc::output"
+params = {}
 
 ["rlmesh.adapters:ModelSpec.output".cpp]
 status = "missing"
@@ -13304,12 +14418,14 @@ also = [
 rule = ["R-3"]
 
 ["rlmesh.adapters:Polarity".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshPolarity"
+params = {}
 
 ["rlmesh.adapters:Polarity".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::Polarity"
+params = {}
 
 ["rlmesh.adapters:Previous"]
 area = "adapters"
@@ -13353,12 +14469,14 @@ also = [
 rule = ["R-3"]
 
 ["rlmesh.adapters:Provenance".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshProvenance"
+params = {}
 
 ["rlmesh.adapters:Provenance".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::Provenance"
+params = {}
 
 ["rlmesh.adapters:RESAMPLES"]
 area = "adapters"
@@ -13445,12 +14563,14 @@ status = "missing"
 gap = "G-33"
 
 ["rlmesh.adapters:Reference".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshReference"
+params = {}
 
 ["rlmesh.adapters:Reference".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::Reference"
+params = {}
 
 ["rlmesh.adapters:Resample"]
 area = "adapters"
@@ -13462,12 +14582,14 @@ status = "missing"
 gap = "G-33"
 
 ["rlmesh.adapters:Resample".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshResample"
+params = {}
 
 ["rlmesh.adapters:Resample".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::Resample"
+params = {}
 
 ["rlmesh.adapters:Rotation"]
 area = "adapters"
@@ -13496,12 +14618,14 @@ status = "missing"
 gap = "G-33"
 
 ["rlmesh.adapters:Rotation.encoding".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshRotation::encoding"
+params = {}
 
 ["rlmesh.adapters:Rotation.encoding".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::Rotation::encoding"
+params = {}
 
 ["rlmesh.adapters:Rotation.from_matrix"]
 area = "adapters"
@@ -13530,12 +14654,14 @@ status = "missing"
 gap = "G-33"
 
 ["rlmesh.adapters:Rotation.value".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshRotation::value"
+params = {}
 
 ["rlmesh.adapters:Rotation.value".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::Rotation::value"
+params = {}
 
 ["rlmesh.adapters:RotationForm"]
 area = "adapters"
@@ -13602,12 +14728,14 @@ also = [
 rule = ["R-3"]
 
 ["rlmesh.adapters:RotationEncoding".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshRotationEncoding"
+params = {}
 
 ["rlmesh.adapters:RotationEncoding".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::RotationEncoding"
+params = {}
 
 ["rlmesh.adapters:RotationTransform"]
 area = "adapters"
@@ -13653,12 +14781,14 @@ status = "missing"
 gap = "G-33"
 
 ["rlmesh.adapters:Split.fields".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshSplit::fields"
+params = {}
 
 ["rlmesh.adapters:Split.fields".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::Split::fields"
+params = {}
 
 ["rlmesh.adapters:StackPad"]
 area = "adapters"
@@ -13685,12 +14815,14 @@ also = [
 rule = ["R-3"]
 
 ["rlmesh.adapters:StackPad".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshStackPad"
+params = {}
 
 ["rlmesh.adapters:StackPad".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::StackPad"
+params = {}
 
 ["rlmesh.adapters:StackSpec"]
 area = "adapters"
@@ -13737,8 +14869,9 @@ path = "rlmesh::adapters::State::clip"
 params = {}
 
 ["rlmesh.adapters:State.clip".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshState::clip"
+params = {}
 
 ["rlmesh.adapters:State.clip".cpp]
 status = "missing"
@@ -13770,8 +14903,9 @@ also = [
 rule = ["R-3"]
 
 ["rlmesh.adapters:State.container".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshState::container"
+params = {}
 
 ["rlmesh.adapters:State.container".cpp]
 status = "missing"
@@ -13787,8 +14921,9 @@ status = "missing"
 gap = "G-33"
 
 ["rlmesh.adapters:State.dim".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshStatePart::dim"
+params = {}
 
 ["rlmesh.adapters:State.dim".cpp]
 status = "missing"
@@ -13805,12 +14940,14 @@ path = "rlmesh::adapters::State::dtype"
 params = {}
 
 ["rlmesh.adapters:State.dtype".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshState::dtype"
+params = {}
 
 ["rlmesh.adapters:State.dtype".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::State::dtype"
+params = {}
 
 ["rlmesh.adapters:State.encoding"]
 area = "adapters"
@@ -13822,8 +14959,9 @@ status = "missing"
 gap = "G-33"
 
 ["rlmesh.adapters:State.encoding".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshStatePart::encoding"
+params = {}
 
 ["rlmesh.adapters:State.encoding".cpp]
 status = "missing"
@@ -13839,8 +14977,9 @@ status = "missing"
 gap = "G-33"
 
 ["rlmesh.adapters:State.fill".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshStatePart::fill"
+params = {}
 
 ["rlmesh.adapters:State.fill".cpp]
 status = "missing"
@@ -13856,8 +14995,9 @@ status = "missing"
 gap = "G-33"
 
 ["rlmesh.adapters:State.frame".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshStatePart::frame"
+params = {}
 
 ["rlmesh.adapters:State.frame".cpp]
 status = "missing"
@@ -13873,8 +15013,9 @@ status = "missing"
 gap = "G-33"
 
 ["rlmesh.adapters:State.index".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshStatePart::index"
+params = {}
 
 ["rlmesh.adapters:State.index".cpp]
 status = "missing"
@@ -13890,8 +15031,9 @@ status = "missing"
 gap = "G-33"
 
 ["rlmesh.adapters:State.labels".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshStatePart::labels"
+params = {}
 
 ["rlmesh.adapters:State.labels".cpp]
 status = "missing"
@@ -13907,8 +15049,9 @@ status = "missing"
 gap = "G-33"
 
 ["rlmesh.adapters:State.offset".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshStatePart::offset"
+params = {}
 
 ["rlmesh.adapters:State.offset".cpp]
 status = "missing"
@@ -13924,8 +15067,9 @@ status = "missing"
 gap = "G-33"
 
 ["rlmesh.adapters:State.optional".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshStatePart::optional"
+params = {}
 
 ["rlmesh.adapters:State.optional".cpp]
 status = "missing"
@@ -13942,12 +15086,14 @@ path = "rlmesh::adapters::State::pad_to"
 params = {}
 
 ["rlmesh.adapters:State.pad_to".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshState::pad_to"
+params = {}
 
 ["rlmesh.adapters:State.pad_to".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::State::pad_to"
+params = {}
 
 ["rlmesh.adapters:State.part"]
 area = "adapters"
@@ -13959,8 +15105,9 @@ status = "missing"
 gap = "G-33"
 
 ["rlmesh.adapters:State.part".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshStatePart::part"
+params = {}
 
 ["rlmesh.adapters:State.part".cpp]
 status = "missing"
@@ -13976,8 +15123,9 @@ status = "missing"
 gap = "G-33"
 
 ["rlmesh.adapters:State.post_rotate".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshStatePart::post_rotate"
+params = {}
 
 ["rlmesh.adapters:State.post_rotate".cpp]
 status = "missing"
@@ -13993,8 +15141,9 @@ status = "missing"
 gap = "G-33"
 
 ["rlmesh.adapters:State.provenance".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshStatePart::provenance"
+params = {}
 
 ["rlmesh.adapters:State.provenance".cpp]
 status = "missing"
@@ -14010,8 +15159,9 @@ status = "missing"
 gap = "G-33"
 
 ["rlmesh.adapters:State.range".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshStatePart::range"
+params = {}
 
 ["rlmesh.adapters:State.range".cpp]
 status = "missing"
@@ -14028,8 +15178,9 @@ path = "rlmesh::adapters::State::reshape"
 params = {}
 
 ["rlmesh.adapters:State.reshape".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshState::reshape"
+params = {}
 
 ["rlmesh.adapters:State.reshape".cpp]
 status = "missing"
@@ -14045,12 +15196,14 @@ status = "missing"
 gap = "G-33"
 
 ["rlmesh.adapters:State.role".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshStatePart::role"
+params = {}
 
 ["rlmesh.adapters:State.role".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::StatePart::role"
+params = {}
 
 ["rlmesh.adapters:State.scale"]
 area = "adapters"
@@ -14062,8 +15215,9 @@ status = "missing"
 gap = "G-33"
 
 ["rlmesh.adapters:State.scale".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshStatePart::scale"
+params = {}
 
 ["rlmesh.adapters:State.scale".cpp]
 status = "missing"
@@ -14079,8 +15233,9 @@ status = "missing"
 gap = "G-33"
 
 ["rlmesh.adapters:State.source".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshStatePart::source"
+params = {}
 
 ["rlmesh.adapters:State.source".cpp]
 status = "missing"
@@ -14129,12 +15284,14 @@ path = "rlmesh::adapters::StateTag::encoding"
 params = {}
 
 ["rlmesh.adapters:StateTag.encoding".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshStateTag::encoding"
+params = {}
 
 ["rlmesh.adapters:StateTag.encoding".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::StateTag::encoding"
+params = {}
 
 ["rlmesh.adapters:StateTag.frame"]
 area = "adapters"
@@ -14147,12 +15304,14 @@ path = "rlmesh::adapters::StateTag::frame"
 params = {}
 
 ["rlmesh.adapters:StateTag.frame".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshStateTag::frame"
+params = {}
 
 ["rlmesh.adapters:StateTag.frame".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::StateTag::frame"
+params = {}
 
 ["rlmesh.adapters:StateTag.labels"]
 area = "adapters"
@@ -14165,12 +15324,14 @@ path = "rlmesh::adapters::StateTag::labels"
 params = {}
 
 ["rlmesh.adapters:StateTag.labels".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshStateTag::labels"
+params = {}
 
 ["rlmesh.adapters:StateTag.labels".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::StateTag::labels"
+params = {}
 
 ["rlmesh.adapters:StateTag.part"]
 area = "adapters"
@@ -14183,12 +15344,14 @@ path = "rlmesh::adapters::StateTag::part"
 params = {}
 
 ["rlmesh.adapters:StateTag.part".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshStateTag::part"
+params = {}
 
 ["rlmesh.adapters:StateTag.part".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::StateTag::part"
+params = {}
 
 ["rlmesh.adapters:StateTag.provenance"]
 area = "adapters"
@@ -14201,12 +15364,14 @@ path = "rlmesh::adapters::StateTag::provenance"
 params = {}
 
 ["rlmesh.adapters:StateTag.provenance".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshStateTag::provenance"
+params = {}
 
 ["rlmesh.adapters:StateTag.provenance".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::StateTag::provenance"
+params = {}
 
 ["rlmesh.adapters:StateTag.range"]
 area = "adapters"
@@ -14219,12 +15384,14 @@ path = "rlmesh::adapters::StateTag::range"
 params = {}
 
 ["rlmesh.adapters:StateTag.range".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshStateTag::range"
+params = {}
 
 ["rlmesh.adapters:StateTag.range".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::StateTag::range"
+params = {}
 
 ["rlmesh.adapters:StateTag.role"]
 area = "adapters"
@@ -14237,12 +15404,14 @@ path = "rlmesh::adapters::StateTag::role"
 params = {}
 
 ["rlmesh.adapters:StateTag.role".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshStateTag::role"
+params = {}
 
 ["rlmesh.adapters:StateTag.role".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::StateTag::role"
+params = {}
 
 ["rlmesh.adapters:TORSO"]
 area = "adapters"
@@ -14321,12 +15490,14 @@ also = [
 rule = ["R-3"]
 
 ["rlmesh.adapters:Text.container".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshText::container"
+params = {}
 
 ["rlmesh.adapters:Text.container".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::Text::container"
+params = {}
 
 ["rlmesh.adapters:Text.fill"]
 area = "adapters"
@@ -14339,8 +15510,9 @@ path = "rlmesh::adapters::Text::fill"
 params = {}
 
 ["rlmesh.adapters:Text.fill".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshText::fill"
+params = {}
 
 ["rlmesh.adapters:Text.fill".cpp]
 status = "missing"
@@ -14357,12 +15529,14 @@ path = "rlmesh::adapters::Text::role"
 params = {}
 
 ["rlmesh.adapters:Text.role".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshText::role"
+params = {}
 
 ["rlmesh.adapters:Text.role".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::Text::role"
+params = {}
 
 ["rlmesh.adapters:TextTag"]
 area = "adapters"
@@ -14405,12 +15579,14 @@ path = "rlmesh::adapters::TextTag::role"
 params = {}
 
 ["rlmesh.adapters:TextTag.role".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshTextTag::role"
+params = {}
 
 ["rlmesh.adapters:TextTag.role".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::TextTag::role"
+params = {}
 
 ["rlmesh.adapters:resolve"]
 area = "adapters"
@@ -20317,8 +21493,9 @@ status = "present"
 path = "rlmesh::adapters::Timing::execution"
 params = {}
 ["rlmesh.adapters:Timing.execution".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshModelSpecDesc::execution"
+params = {}
 
 ["rlmesh.adapters:Timing.execution".cpp]
 status = "missing"

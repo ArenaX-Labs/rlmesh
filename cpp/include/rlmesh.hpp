@@ -1912,6 +1912,57 @@ inline std::optional<int64_t> trial_index(const InfoDict& options,
   detail::check_status(rlmesh_trial_index(Value(options).raw(), detail::ptr(lane), &has, &n));
   return has ? std::optional(n) : std::nullopt;
 }
+namespace detail {
+/// Owns what a description points at while the library reads it.
+class Arena {
+  std::vector<std::shared_ptr<void>> kept_{};
+
+ public:
+  template <class T>
+  T* keep(T value) {
+    auto kept = std::make_shared<T>(std::move(value));
+    kept_.push_back(kept);
+    return kept.get();
+  }
+  template <class C>
+  C sized() {
+    C c{};
+    c.struct_size = sizeof(C);
+    return c;
+  }
+  template <class R>
+  const double* range(const std::optional<R>& range) {
+    return range ? keep(std::array<double, 2>{range->low, range->high})->data() : nullptr;
+  }
+  const char* const* strings(const std::vector<std::string>& values) {
+    std::vector<const char*> pointers;
+    for (const auto& value : values) pointers.push_back(value.c_str());
+    return values.empty() ? nullptr : keep(std::move(pointers))->data();
+  }
+  template <class List, class T>
+  List leaves(const std::vector<T>& values) {
+    using C = decltype(values[0].raw(*this));
+    std::vector<const C*> pointers;
+    for (const auto& value : values) pointers.push_back(keep(value.raw(*this)));
+    return {keep(std::move(pointers))->data(), values.size()};
+  }
+};
+inline const char* given(const std::string& text) { return text.empty() ? nullptr : text.c_str(); }
+template <class C, class E>
+C word(const std::optional<E>& value) {
+  return value ? static_cast<C>(*value) : C{};
+}
+template <class C, size_t N, class E>
+void words(const char* field, const std::vector<E>& values, C (&out)[N]) {
+  if (values.size() > N)
+    throw ValueError(std::string(field) + " takes at most " + std::to_string(N) + " values");
+  std::transform(values.begin(), values.end(), out, [](E value) { return static_cast<C>(value); });
+}
+template <class T>
+const T* data(const std::vector<T>& values) {
+  return values.empty() ? nullptr : values.data();
+}
+}  // namespace detail
 namespace adapters {
 enum class AdvisorySeverity {
   Info = RLMESH_ADVISORY_SEVERITY_INFO,
@@ -1974,11 +2025,462 @@ struct Advisory {
 };
 inline std::string to_string(const Advisory& a) { return a.message; }
 inline std::ostream& operator<<(std::ostream& s, const Advisory& a) { return s << a.message; }
+// Env tags and model specs as structs. An unset field keeps its default, which its comment
+// names. `extra` holds a JSON object of fields these structs do not have.
+//
+// ```cpp
+// const EnvTags tags({{"camera", ImageTag{.role = IMAGE_PRIMARY}},
+//                     {"pos", StateTag{.role = EEF_POS, .frame = Frame::World}}},
+//                    {.components = {{.role = ACTION_DELTA_POS, .dim = 3},
+//                                    {.role = ACTION_GRIPPER, .dim = 1, .range = Range{-1, 1}}}});
+// ```
+/// A rotation's packing. `GravityXyz` is for observations only.
+enum class RotationEncoding {
+  QuatXyzw = RLMESH_ROTATION_QUAT_XYZW,
+  QuatWxyz = RLMESH_ROTATION_QUAT_WXYZ,
+  AxisAngle = RLMESH_ROTATION_AXIS_ANGLE,
+  Rot6d = RLMESH_ROTATION_ROT6D,
+  Rot6dRowmajor = RLMESH_ROTATION_ROT6D_ROWMAJOR,
+  EulerXyz = RLMESH_ROTATION_EULER_XYZ,
+  GravityXyz = RLMESH_ROTATION_GRAVITY_XYZ
+};
+enum class Frame {
+  World = RLMESH_FRAME_WORLD,
+  RobotBase = RLMESH_FRAME_ROBOT_BASE,
+  Tool = RLMESH_FRAME_TOOL
+};
+enum class Reference { Current = RLMESH_REFERENCE_CURRENT, Target = RLMESH_REFERENCE_TARGET };
+enum class Provenance {
+  Sensed = RLMESH_PROVENANCE_SENSED,
+  Estimated = RLMESH_PROVENANCE_ESTIMATED,
+  Privileged = RLMESH_PROVENANCE_PRIVILEGED
+};
+/// What a larger gripper value does.
+enum class Polarity { Open = RLMESH_POLARITY_OPEN, Close = RLMESH_POLARITY_CLOSE };
+enum class ImageLayout { Hwc = RLMESH_LAYOUT_HWC, Chw = RLMESH_LAYOUT_CHW };
+enum class Resample {
+  Bilinear = RLMESH_RESAMPLE_BILINEAR,
+  BilinearAa = RLMESH_RESAMPLE_BILINEAR_AA,
+  BicubicAa = RLMESH_RESAMPLE_BICUBIC_AA,
+  Lanczos3Aa = RLMESH_RESAMPLE_LANCZOS3_AA,
+  Area = RLMESH_RESAMPLE_AREA
+};
+enum class FitMode { Stretch = RLMESH_FIT_STRETCH, Crop = RLMESH_FIT_CROP, Pad = RLMESH_FIT_PAD };
+enum class CropMode { Zoom = RLMESH_CROP_ZOOM, Slice = RLMESH_CROP_SLICE };
+enum class ChannelOrder { Rgb = RLMESH_ORDER_RGB, Bgr = RLMESH_ORDER_BGR };
+enum class StackPad { First = RLMESH_STACK_PAD_FIRST, Black = RLMESH_STACK_PAD_BLACK };
+enum class StateContainer { Array = RLMESH_STATE_AS_ARRAY, List = RLMESH_STATE_AS_LIST };
+enum class TextContainer { Str = RLMESH_TEXT_AS_STR, List = RLMESH_TEXT_AS_LIST };
+enum class PartSource { Observation = RLMESH_SOURCE_OBSERVATION, Action = RLMESH_SOURCE_ACTION };
+/// A lossy fit a model accepts.
+enum class Projection {
+  DropAction = RLMESH_ALLOW_DROP_ACTION,
+  SelectState = RLMESH_ALLOW_SELECT_STATE,
+  RebindCamera = RLMESH_ALLOW_REBIND_CAMERA,
+  FlipGripper = RLMESH_ALLOW_FLIP_GRIPPER,
+  ConvertUnits = RLMESH_ALLOW_CONVERT_UNITS
+};
+/// A low and a high value.
+struct Range {
+  double low = 0, high = 0;
+};
+/// A rotation packing of your own: "module:function" entrypoints convert it from and to `base`.
+struct CustomEncoding {
+  RotationEncoding base{};
+  std::optional<std::string> name{}, from_base{}, to_base{};
+};
+/// A rotation and as many values as its encoding has.
+struct Rotation {
+  RotationEncoding encoding{};
+  std::array<double, 6> value{};
+};
+struct ImageTag {
+  std::string role{};
+  std::optional<std::string> part{};
+  std::optional<ImageLayout> layout{};  ///< `Hwc`
+  bool upside_down = false;
+  std::optional<std::string> extra{};
+
+  RLMeshImageTag raw(detail::Arena& arena) const {
+    RLMeshImageTag c = arena.sized<RLMeshImageTag>();
+    c.role = detail::given(role);
+    c.part = detail::ptr(part);
+    c.layout = detail::word<decltype(c.layout)>(layout);
+    c.upside_down = upside_down;
+    c.extra = detail::ptr(extra);
+    return c;
+  }
+};
+struct StateTag {
+  std::string role{};
+  std::optional<RotationEncoding> encoding{};
+  std::optional<Frame> frame{};
+  std::optional<Range> range{};
+  std::optional<std::string> part{};
+  std::optional<Provenance> provenance{};
+  std::optional<Polarity> polarity{};
+  std::vector<std::string> labels{};  ///< one per element
+  std::optional<std::string> extra{};
+
+  RLMeshStateTag raw(detail::Arena& arena) const {
+    RLMeshStateTag c = arena.sized<RLMeshStateTag>();
+    c.role = detail::given(role);
+    c.encoding = detail::word<decltype(c.encoding)>(encoding);
+    c.frame = detail::word<decltype(c.frame)>(frame);
+    c.range = arena.range(range);
+    c.part = detail::ptr(part);
+    c.provenance = detail::word<decltype(c.provenance)>(provenance);
+    c.polarity = detail::word<decltype(c.polarity)>(polarity);
+    c.labels = arena.strings(labels);
+    c.labels_len = labels.size();
+    c.extra = detail::ptr(extra);
+    return c;
+  }
+};
+/// One run of elements in a flat vector. No role skips it.
+struct Field {
+  std::optional<std::string> role{};
+  uint32_t dim = 0;
+  std::optional<RotationEncoding> encoding{};
+  std::optional<Frame> frame{};
+  std::optional<Range> range{};
+  std::optional<std::string> part{};
+  std::optional<Provenance> provenance{};
+  std::optional<Polarity> polarity{};
+  std::vector<std::string> labels{};  ///< one per element
+  std::optional<std::string> extra{};
+
+  RLMeshField raw(detail::Arena& arena) const {
+    RLMeshField c = arena.sized<RLMeshField>();
+    c.role = detail::ptr(role);
+    c.dim = dim;
+    c.encoding = detail::word<decltype(c.encoding)>(encoding);
+    c.frame = detail::word<decltype(c.frame)>(frame);
+    c.range = arena.range(range);
+    c.part = detail::ptr(part);
+    c.provenance = detail::word<decltype(c.provenance)>(provenance);
+    c.polarity = detail::word<decltype(c.polarity)>(polarity);
+    c.labels = arena.strings(labels);
+    c.labels_len = labels.size();
+    c.extra = detail::ptr(extra);
+    return c;
+  }
+};
+/// A flat vector that holds several state fields.
+struct Split {
+  std::vector<Field> fields{};
+  std::optional<std::string> extra{};
+
+  RLMeshSplit raw(detail::Arena& arena) const {
+    RLMeshSplit c = arena.sized<RLMeshSplit>();
+    c.fields = arena.leaves<decltype(c.fields)>(fields);
+    c.extra = detail::ptr(extra);
+    return c;
+  }
+};
+struct TextTag {
+  std::string role{};
+  std::optional<std::string> extra{};
+
+  RLMeshTextTag raw(detail::Arena& arena) const {
+    RLMeshTextTag c = arena.sized<RLMeshTextTag>();
+    c.role = detail::given(role);
+    c.extra = detail::ptr(extra);
+    return c;
+  }
+};
+/// An image a model reads. A `std::vector` of enum values is in order of preference.
+struct Image {
+  std::string role{};
+  std::optional<std::string> part{};
+  uint32_t height = 0, width = 0;       ///< the env's
+  std::vector<FitMode> fit{};           ///< `{Stretch}`
+  std::optional<ImageLayout> layout{};  ///< `Hwc`
+  std::optional<DType> dtype{};         ///< `Uint8`
+  std::optional<Range> normalize{};     ///< map 0..255 to it
+  std::optional<Resample> resample{};   ///< `Bilinear`
+  std::array<uint32_t, 2> render{};     ///< the height and width to render at, for an env that can
+  std::optional<ChannelOrder> channel_order{};  ///< `Rgb`
+  uint32_t channels = 0, lead_dims = 0;
+  bool upside_down = false, allow_upscale = false, optional = false;
+  std::optional<uint8_t> fill{};        ///< a missing optional image's value
+  uint32_t stack = 1;                   ///< frames
+  std::optional<StackPad> stack_pad{};  ///< `First`
+  std::vector<int32_t> offsets{};       ///< the steps to stack, 0 the newest
+  double crop = 0, crop_area = 0;       ///< keep this fraction of each side, or of the area
+  std::optional<CropMode> crop_mode{};  ///< `Zoom`
+  uint32_t jpeg_quality = 0;
+  std::optional<std::string> extra{};
+
+  RLMeshImage raw(detail::Arena& arena) const {
+    RLMeshImage c = arena.sized<RLMeshImage>();
+    c.role = detail::given(role);
+    c.part = detail::ptr(part);
+    c.height = height;
+    c.width = width;
+    detail::words("fit", fit, c.fit);
+    c.layout = detail::word<decltype(c.layout)>(layout);
+    c.dtype = detail::word<decltype(c.dtype)>(dtype);
+    c.normalize = arena.range(normalize);
+    c.resample = detail::word<decltype(c.resample)>(resample);
+    c.render[0] = render[0];
+    c.render[1] = render[1];
+    c.channel_order = detail::word<decltype(c.channel_order)>(channel_order);
+    c.channels = channels;
+    c.lead_dims = lead_dims;
+    c.upside_down = upside_down;
+    c.allow_upscale = allow_upscale;
+    c.optional = optional;
+    c.fill = detail::ptr(fill);
+    c.stack = stack;
+    c.stack_pad = detail::word<decltype(c.stack_pad)>(stack_pad);
+    c.offsets = detail::data(offsets);
+    c.offsets_len = offsets.size();
+    c.crop = crop;
+    c.crop_area = crop_area;
+    c.crop_mode = detail::word<decltype(c.crop_mode)>(crop_mode);
+    c.jpeg_quality = jpeg_quality;
+    c.extra = detail::ptr(extra);
+    return c;
+  }
+};
+struct StatePart {
+  std::optional<std::string> role{};  ///< unset: a constant `fill`
+  uint32_t dim = 0;
+  std::vector<RotationEncoding> encoding{};
+  std::optional<Frame> frame{};
+  std::optional<Range> range{};
+  std::optional<std::string> part{};
+  std::optional<PartSource> source{};  ///< `Observation`; `Action` is the previous action
+  std::vector<Provenance> provenance{};
+  std::optional<Polarity> polarity{};
+  bool optional = false;
+  double fill = 0;
+  std::optional<uint32_t> index{};
+  std::optional<double> scale{}, offset{};
+  std::vector<double> axis_scale{}, axis_offset{};  ///< one per element
+  std::optional<Rotation> post_rotate{};
+  std::vector<std::string> labels{};
+  std::optional<CustomEncoding> custom_encoding{};  ///< in place of `encoding`
+  std::optional<std::string> extra{};
+
+  RLMeshStatePart raw(detail::Arena& arena) const {
+    RLMeshStatePart c = arena.sized<RLMeshStatePart>();
+    c.role = detail::ptr(role);
+    c.dim = dim;
+    detail::words("encoding", encoding, c.encoding);
+    c.frame = detail::word<decltype(c.frame)>(frame);
+    c.range = arena.range(range);
+    c.part = detail::ptr(part);
+    c.source = detail::word<decltype(c.source)>(source);
+    detail::words("provenance", provenance, c.provenance);
+    c.polarity = detail::word<decltype(c.polarity)>(polarity);
+    c.optional = optional;
+    c.fill = fill;
+    c.index = detail::ptr(index);
+    c.scale = detail::ptr(scale);
+    c.offset = detail::ptr(offset);
+    c.axis_scale = detail::data(axis_scale);
+    c.axis_scale_len = axis_scale.size();
+    c.axis_offset = detail::data(axis_offset);
+    c.axis_offset_len = axis_offset.size();
+    if (post_rotate) {
+      auto* rotation = arena.keep(RLMeshRotation{});
+      rotation->encoding = static_cast<RLMeshRotationEncoding>(post_rotate->encoding);
+      std::copy(post_rotate->value.begin(), post_rotate->value.end(), rotation->value);
+      c.post_rotate = rotation;
+    }
+    c.labels = arena.strings(labels);
+    c.labels_len = labels.size();
+    if (custom_encoding)
+      c.custom_encoding = arena.keep(RLMeshCustomEncoding{
+          static_cast<RLMeshRotationEncoding>(custom_encoding->base),
+          detail::ptr(custom_encoding->name), detail::ptr(custom_encoding->from_base),
+          detail::ptr(custom_encoding->to_base)});
+    c.extra = detail::ptr(extra);
+    return c;
+  }
+};
+/// A vector of its components, in order.
+struct State {
+  std::vector<StatePart> components{};
+  uint32_t pad_to = 0;
+  std::optional<DType> dtype{};  ///< `Float32`
+  std::vector<int64_t> reshape{};
+  std::optional<StateContainer> container{};  ///< `Array`
+  std::optional<Range> clip{};
+  std::optional<std::string> extra{};
+
+  RLMeshState raw(detail::Arena& arena) const {
+    RLMeshState c = arena.sized<RLMeshState>();
+    c.components = arena.leaves<decltype(c.components)>(components);
+    c.pad_to = pad_to;
+    c.dtype = detail::word<decltype(c.dtype)>(dtype);
+    c.reshape = detail::data(reshape);
+    c.reshape_len = reshape.size();
+    c.container = detail::word<decltype(c.container)>(container);
+    c.clip = arena.range(clip);
+    c.extra = detail::ptr(extra);
+    return c;
+  }
+};
+struct Text {
+  std::string role{};
+  std::optional<TextContainer> container{};  ///< `Str`
+  std::optional<std::string> fill{};
+  std::optional<std::string> extra{};
+
+  RLMeshText raw(detail::Arena& arena) const {
+    RLMeshText c = arena.sized<RLMeshText>();
+    c.role = detail::given(role);
+    c.container = detail::word<decltype(c.container)>(container);
+    c.fill = detail::ptr(fill);
+    c.extra = detail::ptr(extra);
+    return c;
+  }
+};
+struct Custom {
+  std::string transform{};  ///< a registered "module:function"
+  std::optional<std::string> extra{};
+
+  RLMeshCustom raw(detail::Arena& arena) const {
+    RLMeshCustom c = arena.sized<RLMeshCustom>();
+    c.transform = detail::given(transform);
+    c.extra = detail::ptr(extra);
+    return c;
+  }
+};
+/// One run of elements in an action.
+struct Actuator {
+  std::optional<std::string> role{};  ///< unset: elements the model does not set
+  uint32_t dim = 0;
+  std::optional<RotationEncoding> encoding{};
+  std::optional<Frame> frame{};
+  std::optional<Range> range{};
+  std::optional<std::string> part{};
+  std::optional<Reference> reference{};
+  std::optional<Polarity> polarity{};
+  double unit = 0;  ///< the SI size of one command unit
+  bool binary = false, invert = false, clip = false, optional = false;
+  double fill = 0;
+  std::optional<double> threshold{}, scale{}, offset{};
+  std::vector<double> axis_scale{}, axis_offset{};  ///< one per element
+  std::vector<std::string> labels{};
+  std::optional<CustomEncoding> custom_encoding{};  ///< in place of `encoding`
+  std::optional<std::string> extra{};
+
+  RLMeshActuator raw(detail::Arena& arena) const {
+    RLMeshActuator c = arena.sized<RLMeshActuator>();
+    c.role = detail::ptr(role);
+    c.dim = dim;
+    c.encoding = detail::word<decltype(c.encoding)>(encoding);
+    c.frame = detail::word<decltype(c.frame)>(frame);
+    c.range = arena.range(range);
+    c.part = detail::ptr(part);
+    c.reference = detail::word<decltype(c.reference)>(reference);
+    c.polarity = detail::word<decltype(c.polarity)>(polarity);
+    c.unit = unit;
+    c.binary = binary;
+    c.invert = invert;
+    c.clip = clip;
+    c.optional = optional;
+    c.fill = fill;
+    c.threshold = detail::ptr(threshold);
+    c.scale = detail::ptr(scale);
+    c.offset = detail::ptr(offset);
+    c.axis_scale = detail::data(axis_scale);
+    c.axis_scale_len = axis_scale.size();
+    c.axis_offset = detail::data(axis_offset);
+    c.axis_offset_len = axis_offset.size();
+    c.labels = arena.strings(labels);
+    c.labels_len = labels.size();
+    if (custom_encoding)
+      c.custom_encoding = arena.keep(RLMeshCustomEncoding{
+          static_cast<RLMeshRotationEncoding>(custom_encoding->base),
+          detail::ptr(custom_encoding->name), detail::ptr(custom_encoding->from_base),
+          detail::ptr(custom_encoding->to_base)});
+    c.extra = detail::ptr(extra);
+    return c;
+  }
+};
+struct Action {
+  std::vector<Actuator> components{};
+  std::optional<Range> clip{};
+};
+
+/// A tree shaped as the observation is: a leaf, a dict (`{{"key", node}, ...}`) or a tuple.
+template <class... Leaf>
+class Node {
+ public:
+  using Dict = std::vector<std::pair<std::string, Node>>;
+  using Tuple = std::vector<Node>;
+
+  template <class T, std::enable_if_t<(std::is_same_v<T, Leaf> || ...), int> = 0>
+  Node(T leaf) : value_(std::move(leaf)) {}
+  Node(Dict dict) : value_(std::move(dict)) {}
+  Node(Tuple tuple) : value_(std::move(tuple)) {}
+  Node(std::initializer_list<std::pair<std::string, Node>> dict) : value_(Dict(dict)) {}
+
+  RLMeshNode raw(detail::Arena& arena) const {
+    return std::visit([&](const auto& value) { return write(arena, value); }, value_);
+  }
+
+ private:
+  std::variant<Leaf..., Dict, Tuple> value_;
+
+  static RLMeshNode list(detail::Arena& arena, RLMeshNodeKind kind,
+                         std::vector<RLMeshNodeEntry> entries) {
+    const auto* kept = arena.keep(std::move(entries));
+    return {kind, arena.keep(RLMeshNodeList{kept->data(), kept->size()})};
+  }
+  static RLMeshNode write(detail::Arena& arena, const Dict& dict) {
+    std::vector<RLMeshNodeEntry> entries;
+    for (const auto& [key, node] : dict) entries.push_back({key.c_str(), node.raw(arena)});
+    return list(arena, RLMESH_NODE_DICT, std::move(entries));
+  }
+  static RLMeshNode write(detail::Arena& arena, const Tuple& tuple) {
+    std::vector<RLMeshNodeEntry> entries;
+    for (const auto& node : tuple) entries.push_back({nullptr, node.raw(arena)});
+    return list(arena, RLMESH_NODE_TUPLE, std::move(entries));
+  }
+  template <class T>
+  static RLMeshNode write(detail::Arena& arena, const T& leaf) {
+    return {kind<T>(), arena.keep(leaf.raw(arena))};
+  }
+  template <class T>
+  static constexpr RLMeshNodeKind kind() {
+    if constexpr (std::is_same_v<T, ImageTag>) return RLMESH_NODE_IMAGE_TAG;
+    if constexpr (std::is_same_v<T, StateTag>) return RLMESH_NODE_STATE_TAG;
+    if constexpr (std::is_same_v<T, Split>) return RLMESH_NODE_SPLIT;
+    if constexpr (std::is_same_v<T, TextTag>) return RLMESH_NODE_TEXT_TAG;
+    if constexpr (std::is_same_v<T, Image>) return RLMESH_NODE_IMAGE;
+    if constexpr (std::is_same_v<T, State>) return RLMESH_NODE_STATE;
+    if constexpr (std::is_same_v<T, Text>) return RLMESH_NODE_TEXT;
+    if constexpr (std::is_same_v<T, Custom>) return RLMESH_NODE_CUSTOM;
+    return RLMESH_NODE_INVALID;
+  }
+};
+using ObsNode = Node<ImageTag, StateTag, Split, TextTag>;
+using InputNode = Node<Image, State, Text, Custom>;
+
 class ModelSpec {
   std::shared_ptr<RLMeshModelSpec> handle_{};
 
  public:
   explicit ModelSpec(RLMeshModelSpec* p) : handle_(p, rlmesh_model_spec_free) {}
+  /// `execution` is the actions of a chunk to play before the next predict.
+  ModelSpec(const InputNode& input, const Action& output, const std::vector<Projection>& allow = {},
+            uint32_t execution = 0) {
+    detail::Arena arena;
+    auto c = arena.sized<RLMeshModelSpecDesc>();
+    c.input = input.raw(arena);
+    c.output = arena.leaves<RLMeshActuators>(output.components);
+    detail::words("allow", allow, c.allow);
+    c.execution = execution;
+    RLMeshModelSpec* p = nullptr;
+    detail::check_status(rlmesh_model_spec_new(&c, &p));
+    handle_ = {p, rlmesh_model_spec_free};
+  }
   const RLMeshModelSpec* raw() const { return handle_.get(); }
   Metadata to_dict() const {
     RLMeshValue* p = nullptr;
@@ -2027,6 +2529,16 @@ class EnvTags {
 
  public:
   explicit EnvTags(RLMeshEnvTags* p) : handle_(p, rlmesh_env_tags_free) {}
+  EnvTags(const ObsNode& observation, const Action& action) {
+    detail::Arena arena;
+    auto c = arena.sized<RLMeshEnvTagsDesc>();
+    c.observation = observation.raw(arena);
+    c.action = arena.leaves<RLMeshActuators>(action.components);
+    c.clip = arena.range(action.clip);
+    RLMeshEnvTags* p = nullptr;
+    detail::check_status(rlmesh_env_tags_new(&c, &p));
+    handle_ = {p, rlmesh_env_tags_free};
+  }
   const RLMeshEnvTags* raw() const { return handle_.get(); }
   Metadata to_dict() const {
     RLMeshValue* p = nullptr;
