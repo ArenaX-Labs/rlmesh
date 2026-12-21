@@ -148,12 +148,6 @@ pub(super) fn observe_err(err: ObserveError) -> Error {
     }
 }
 
-#[napi(object)]
-pub struct RefusalInfo {
-    pub status: String,
-    pub message: String,
-}
-
 pub(super) fn record_err(err: RecordError) -> Error {
     match err {
         RecordError::Session(err) => session_err(err),

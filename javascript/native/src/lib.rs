@@ -34,7 +34,6 @@ pub use controller::{
     ActionInfo, BindOptions, HeldLease, NativeController, NativeStep, RunEventInfo, SentChunk,
     StepEntry, bind_controller,
 };
-pub use errors::RefusalInfo;
 pub use health::{
     EdgeClockRefusal, EdgeStats, HealthClockRefusal, HealthLink, HealthPublished, HealthRun,
     HealthSeen, ModeCount, RejectionCount, SessionHealth,
