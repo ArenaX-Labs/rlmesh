@@ -72,6 +72,29 @@ public sealed class DispatcherTests
     }
 
     [Fact]
+    public async Task AWrappedEnvironmentIsClosedOnTheMainThread()
+    {
+        using var dispatcher = new MainThreadDispatcher(CancellationToken.None);
+        var env = new ClosingEnv();
+        var close = Task.Run(() => new MainThreadEnv(dispatcher, env).Close());
+        AwaitQueued(dispatcher);
+        dispatcher.Pump();
+        await close.WaitAsync(Deadline);
+        Assert.Equal(1, env.Closes);
+    }
+
+    private sealed class ClosingEnv : IEnv, IClose
+    {
+        private readonly int thread = Thread.CurrentThread.ManagedThreadId;
+        internal int Closes;
+        public Space ObservationSpace => null;
+        public Space ActionSpace => null;
+        public ResetResult Reset(long? seed, Metadata options) => default;
+        public StepResult Step(Value action) => default;
+        public void Close() { Assert.Equal(thread, Thread.CurrentThread.ManagedThreadId); Closes++; }
+    }
+
+    [Fact]
     public async Task ShutdownRacingAdmissionNeverStrandsARequest()
     {
         for (int i = 0; i < 100; i++)
