@@ -413,7 +413,11 @@ class Robot(Generic[ArrayT]):
         self._live.estop(reason)
 
     def clear_estop(self) -> None:
-        """Clear the local e-stop latch and tell the host (after any unsent e-stop); then disarm and arm."""
+        """Clear the local e-stop latch and tell the host (after any unsent e-stop); then disarm and arm.
+
+        A robot that was away from its host waits for a disarm and an arm
+        after it is back: one done while it was away does not count.
+        """
         self._live.clear_estop()
 
     def report_safe(self, reason: str) -> None:

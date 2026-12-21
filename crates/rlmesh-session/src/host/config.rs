@@ -54,7 +54,8 @@ pub struct HostConfig {
     pub tick: Duration,
     /// Republish the snapshot this often, so clock mappings stay fresh. While
     /// any lease is held the host also republishes every quarter of
-    /// `lease_grace`, so edges see renewed expiries in time.
+    /// `lease_grace`, so edges see renewed expiries in time. Keep it well under 5 s: a robot
+    /// that hears nothing from its host for that long joins again.
     pub republish: Duration,
     /// Log every participant's link health this often (`None`: never).
     pub health_log: Option<Duration>,
