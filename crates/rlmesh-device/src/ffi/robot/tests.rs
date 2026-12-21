@@ -188,10 +188,6 @@ fn every_refusal_has_a_name_and_a_code_past_them_has_none() {
         assert!(name(refusal_code(reason)).is_some(), "{reason:?}");
     }
     assert_eq!(
-        unsafe { rlmesh_device_robot_refusals(core::ptr::null(), 1) },
-        0
-    );
-    assert_eq!(
         unsafe { rlmesh_device_robot_refusals_total(core::ptr::null(), 0) },
         0
     );

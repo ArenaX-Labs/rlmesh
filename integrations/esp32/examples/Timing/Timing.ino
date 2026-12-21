@@ -1,10 +1,6 @@
 #include <RLMesh.h>
 #include <WiFi.h>
 
-#if defined(ARDUINO_PARTITION_default)
-#error "RLMesh examples: select Tools > Partition Scheme > Minimal SPIFFS and keep the bundled partitions.csv"
-#endif
-
 const uint32_t kTickUs = 10000;
 
 void row(const char* what, uint32_t us) {

@@ -1,10 +1,38 @@
 # RLMesh for ESP32
 
-Two servos, Wi-Fi, and a policy on your PC. Install **one Arduino library**,
-include `<RLMesh.h>`, and use the `rlmesh::` C++ API. The library contains
-RLMesh's Rust device runtime and a private copy of
-[zenoh-pico](https://github.com/eclipse-zenoh/zenoh-pico); no second library
-or `-DZENOH_*` flags are needed.
+Make an ESP32 a robot that a policy on your PC drives over Wi-Fi. This is a
+whole sketch, less the Wi-Fi and the pins:
+
+```cpp
+#include <RLMesh.h>
+
+rlmesh::Robot robot;
+auto wheels = robot.add("wheels", rlmesh::Joints<2>{
+                                      .names = {"left", "right"},
+                                      .hz = 50,
+                                      .command = rlmesh::Command::Velocity,
+                                  });
+
+void setup() {
+  // Join Wi-Fi first.
+  robot.begin("192.168.1.20:7447#secret.hostkey", "cart-1");
+}
+
+void loop() {
+  robot.poll();
+  if (auto speed = wheels.due()) {  // 50 times a second, zero when nothing drives them
+    drive(*speed);
+    wheels.publish(readSpeeds());
+  }
+}
+```
+
+Two examples are ready to flash. `PanTilt` points two hobby servos, and
+`Wheels` drives two DC motors by speed.
+
+ESP32 support is experimental. The library is one Arduino library: it carries
+RLMesh's device runtime and a private copy of
+[zenoh-pico](https://github.com/eclipse-zenoh/zenoh-pico).
 
 ## Board quickstart
 
@@ -18,7 +46,7 @@ or `-DZENOH_*` flags are needed.
    Library**. Replace an older RLMesh installation when changing chips.
 2. Start `rlmesh host` on your PC. It prints the address boards join by,
    `{host}:{port}#{secret}.{host key}`.
-3. Open **File → Examples → RLMesh → Robot**. Set the Wi-Fi credentials,
+3. Open **File → Examples → RLMesh → PanTilt**. Set the Wi-Fi credentials,
    `kAddress` to the address the host printed and `kName` to this board's
    robot name, select your board and **Minimal SPIFFS** partition scheme, and
    upload. Connect pan to GPIO 18 and tilt to GPIO 19, adjusting pins for your
@@ -26,7 +54,7 @@ or `-DZENOH_*` flags are needed.
    common ground.
 4. The board joins the host's session after every reboot. Run your policy on
    the PC (`Controller.bind()` with no robot drives every mount at once);
-   `Robot` applies pan/tilt targets at 50 Hz.
+   `PanTilt` applies its targets at 50 Hz.
 
 [Real-time sessions](https://rlmesh.dev/docs/robots/realtime/) walks through the whole setup: the host, two pan-tilt mounts, a camera and one policy driving both.
 
@@ -38,19 +66,24 @@ the sketch's source as private as the host's state directory. See the
 
 ## A blocked loop cannot stop a motor
 
-A motor keeps the last command it was given. The library tells your sketch
-when to stop it, and it can only do so when your sketch asks. While `loop()`
-waits on Wi-Fi, a sensor or a print, nothing asks and the last command stands.
+A motor keeps the last command your sketch wrote. `due()` gives a value to
+write on every control tick, connected or not, so a sketch that always writes
+it also stops when it should. When nothing drives a part, a velocity or a
+torque is zero and a position is the last one. That holds while the board is
+away from its host, after an e-stop, and on the first tick after it joins again.
 
-- A position servo holds its last target.
-- A velocity or torque motor keeps turning. Give it a hardware watchdog, or a
-  motor driver that stops when commands stop arriving.
+Nothing writes while `loop()` is blocked. A sketch that waits on a sensor, on
+Wi-Fi or on a print leaves the last command standing. A servo holds its place,
+but a velocity or torque motor keeps turning. **Give it a hardware watchdog, or
+a motor driver that stops when commands stop arriving.**
 
-Call `due()` for every commanded part on every control tick, whether or not
-`robot.running()`, and act on `safe()`. When the board loses its host, a part
-that was driven asks for its safe behaviour until the board joins again, and
-once more on the first tick after that. A latched e-stop asks for it in every
-state, also on a board that has never joined a host.
+Two more things happen before your first command:
+
+- Between reset and `setup()`, a pin can float or be pulled high. Give each
+  motor pin a pull-down resistor, and write a stop as the first line of
+  `setup()`, as `Wheels` does.
+- A servo goes to its `start`, also when the board boots e-stopped. Cut its
+  power if it must not move.
 
 ## Flash layout
 
@@ -63,46 +96,57 @@ Keep `partitions.csv` when copying an example into another sketch folder.
 
 ## The sketch
 
-A sketch describes its parts with `robot.add()` before it begins: a
-`Gripper`, a `Joints<N>`, or a `Custom<T>` of your own kind. A commanded
-part names its safe behaviour, and joint limits cover every joint or none;
-`robot.begin()` returns false for a part it can't describe. After Wi-Fi
-starts, call `robot.begin(address, name)` with the address the host printed
-and this board's robot name.
+`robot.add()` describes a part and returns its handle. Add every part before
+`robot.begin()`.
+
+| Part        | What it is                                                  | A value of it                      |
+| ----------- | ----------------------------------------------------------- | ---------------------------------- |
+| `Gripper`   | One position from 0, closed, to 1, open                     | `float`                            |
+| `Joints<N>` | N joints by name, commanded by position, velocity or torque | `std::array<float, N>`             |
+| `Custom<T>` | A kind of your own, such as `light/led`                     | `T`, a `float` or an array of them |
+
+| Field     | What it does                                                      | Default                                                                      |
+| --------- | ----------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `hz`      | How often `due()` gives a value                                   | Required                                                                     |
+| `command` | How the part is commanded. Without one it only publishes.         | None                                                                         |
+| `safe`    | What it does when nothing drives it: `Safe::Hold` or `Safe::Stop` | A position holds, a velocity or torque stops. A `Custom` part names its own. |
+| `limits`  | Each joint's lowest and highest command, for every joint or none  | None                                                                         |
+| `start`   | Where a position goes before its first command                    | 0                                                                            |
+
+A handle has three calls:
+
+- `due()` gives the value to write now, `hz` times a second, and nothing in
+  between.
+- `publish(value)` sends what the part measures. Without a sensor, publish what
+  you wrote.
+- `stopped()` says whether the last `due()` was no command. A position part
+  with `Safe::Stop` cuts its power there.
+
+`robot.log(Serial)`, before `begin()`, prints a line when the robot joins, when
+it loses its host or is refused and why, and when it is e-stopped. `begin()`
+returns false for an address, a name or a part it can't use, and the log says
+which.
+
+`robot.begin(address, name, robotJson, heartbeatMs)` takes a map written by
+hand, for parts these types can't describe, such as a command group.
+`robot.part()`, `robot.tick()`, `robot.publish()` and `robot.handoverDone()`
+then address its parts by index.
+
+### Add an e-stop button
+
+Wire a normally closed button between a pin and ground, so a cut wire stops the
+robot too. Set the pin to `INPUT_PULLUP` in `setup()`, and check it in `loop()`:
 
 ```cpp
-#include <RLMesh.h>
-
-rlmesh::Robot robot;
-auto servos = robot.add("servos", rlmesh::Joints<2>{
-                                      .names = {"pan", "tilt"},
-                                      .hz = 50,
-                                      .command = rlmesh::Command::Position,
-                                      .safe = rlmesh::Safe::Hold,
-                                      .limits = {{-0.6, 0.6}, {-0.4, 0.4}},
-                                  });
-// After Wi-Fi starts, begin the robot as in examples/Robot.
-// Call robot.poll() every loop. Call this at the part's control rate, connected or not:
-void controlTick(std::array<float, 2>& target) {
-  if (auto command = servos.due()) {
-    target = *command;
-  } else if (servos.safe()) {
-    // Run the declared safe behaviour. Safe::Hold keeps the target.
-  }
-  servos.publish(target);
-}
+if (digitalRead(kStopPin) == HIGH) robot.estop();
 ```
 
-`robot.begin(address, name, robotJson)` takes a hand-written map instead;
-`robot.part()`, `robot.tick()` and `robot.publish()` then address its parts
-by index, and a tick's `handover` asks for `handoverDone()`.
+The stop stays latched across a reboot. Call `robot.clearEstop()` only from
+something a person does at the board, with the button released. Then disarm and
+arm the session, once the board is back in it. If the log then says the session
+is still e-stopped, clear it again. An e-stop from the PC latches the board in the same way.
 
-A part's `publish()` returns false, and `robot.publish()`
-`RLMESH_DEVICE_ERR_NOT_READY`, until the robot runs and its stream key
-arrives. `robot.status()` reports the phase, fault, mode, accepted and refused
-chunks, and heartbeat echoes; `robot.lastRefusal()` says why the
-last chunk was refused. `examples/Timing` measures the crypto costs on the
-board; build sizes and a host test do not establish real-board timing.
+### Stack and network
 
 The library runs on Arduino's loop task and sets that task's stack to 12 KB
 in place of the default 8 KB, because checking one host signature alone needs
@@ -110,11 +154,6 @@ in place of the default 8 KB, because checking one host signature alone needs
 sketch replaces the library's value, so keep it at 12 KB or more, and add what
 the sketch's own `loop()` needs below `robot.poll()`. Call `robot.begin()` and
 `robot.poll()` from the loop task, or from a task with a stack at least as big.
-
-An optional normally closed e-stop button in `Robot` latches the board's
-stop. The example clears it only after BOOT is held for two seconds with
-the e-stop released. Disarm and arm the session before driving again.
-A controller's e-stop also reaches the board through the session transport.
 
 The board dials the host at its address, authenticating it by the host key
 the address carries. The host's one TCP port (7447 by default) must be
@@ -134,7 +173,8 @@ loop is away.
 default: a print waits for the port, 87 microseconds a character at 115200
 baud, and the loop waits with it. A status report of 900 characters holds the
 loop for about 75 ms, longer than a chunk lives at 30 Hz with four actions.
-Set a buffer before `Serial.begin()`, as the `Robot` example does:
+If your sketch prints more than a line now and then, set a buffer before
+`Serial.begin()`:
 
 ```cpp
 Serial.setTxBufferSize(2048);
@@ -182,72 +222,22 @@ Restart the host with `--board-data tcp` to put every board back on TCP:
 they switch as they re-attach, with no reflash. A board built from a library
 before this path takes no part in it and stays on TCP.
 
-## Reading the board's reports
+## Diagnostics
 
-The `Robot` example prints these every 5 s while the robot runs, and
-`printRefusals` and `printDropped` when their counts change. Each takes any
-`Print` (`Serial`). The numbers below are an example.
+`robot.printStats(Serial)` prints the counters behind the link and the loop.
+They count from the start, except where the table says otherwise.
 
-`robot.printChunkTiming(Serial, part)`, for one commanded part this attach:
+| Line                 | What it tells you                                                                                                         |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `robot`              | Whether it is joined, how many times it has joined, the session's mode, and commands taken                                |
+| `loop`               | The longest time between two `poll()` calls since the last print. Near a chunk's life, the sketch's own work is too slow. |
+| `send queue`         | Samples a newer one replaced, and ones dropped, because the link is slower than the board publishes                       |
+| `refused`, `dropped` | Commands the board refused, and messages it could not use, by reason                                                      |
+| `part`               | Samples sent of those published, and how its commands arrived since it joined                                             |
+| `path`               | Whether commands and samples ride UDP or TCP, with the datagrams lost, and the moves between the two                      |
 
-```text
-  chunks received 1500 accepted 1497 lost 3 late max 41.2 ms gap max 118.0 ms, by ms: <1 1210 1-2 230 2-4 40 32-64 17
-```
-
-`lost` counts gaps in the chunks' sequence numbers. The buckets count
-accepted chunks by how late they arrived against their first slot, in
-milliseconds, and `late max` is the latest. `gap max` is the longest time
-between two accepted chunks.
-
-`robot.printDatagram(Serial)` prints three lines:
-
-```text
-  wifi power save off, channel 6 HT20, rssi -58, listen interval 3; on the beacon: sends 0.04 of 250, receives 0.06 of 250
-  loop: longest between polls 12.4 ms, 0 over 50 ms
-  realtime parts over udp: sent 3000, received 1500, lost 2, reordered 0, unopened 0, fallbacks 0, returns 0, on udp 300 s, on tcp 0 s
-```
-
-The first line is the radio. The two "on the beacon" figures say how closely
-the board's sends, and the messages it received, lined up with the access
-point's 102.4 ms beacon since the last print: 0 not at all, 1 every one, and
-about 0.05 for unrelated timing. Received messages that line up, with power
-save off, mean the access point holds frames for the board as if it slept;
-sends that line up mean the board's own send path waits on the radio.
-
-The second line is the loop since the last print: the longest time between
-two calls to `poll()`, and how many were over 50 ms. Anything near a chunk's
-life here is the sketch's own work, usually unbuffered prints.
-
-The third line is the datagram path this attach: datagrams sent and received,
-received ones lost or out of order, ones that did not open, the host's moves
-back to TCP (`fallbacks`) and onto UDP again (`returns`), and the seconds on
-each. It reads `realtime parts over tcp` when the host offered no path.
-
-`robot.printDropped(Serial)` says what the board did not take or send, over
-every attach:
-
-```text
-  dropped: views too_large 1; unsent 0, send queue replaced 12 dropped 0
-  part 0 published: state 1500 of 1500 at every sample, applied 1500 of 1500 at every sample
-```
-
-The first line counts what it received and dropped, by what (`views`,
-`replies`, `chunks`, `other`) and why (`unopened`, `replayed`, `malformed`,
-`too_large`, `no_memory`, `stale`), or `none`. `unsent` counts heartbeats and
-samples it skipped because the heap had no room. `send queue replaced` counts
-samples a newer one on the same key replaced while the link was slower than
-the board publishes, and `dropped` publications dropped from a full send
-queue. Each part's line gives the state and `_applied` samples sent of those
-offered, and the rate its delivery plan allows.
-
-`robot.printRefusals(Serial)` counts refused chunks by reason, this attach
-and then over every attach, as
-`  refused 4 chunks, last stale_token: stale_token 4; 9 over 3 attaches: stale_token 7 expired 2`.
-
-The host sees the same figures from its side: `host/health` (in
-recordings) carries the board's counters and its own end's, and `rlmesh
-host`'s health log and Python's `Host.health()` the seconds on each path and
-the moves.
+The host counts the same from its side, in `rlmesh host`'s health log and
+Python's `Host.health()`.
 
 ## Building and verifying from source
 
@@ -267,7 +257,7 @@ Other chips are unsupported; the C3 lacks the atomics the runtime needs.
 
 Pass `ARDUINO_CLI=/path/to/arduino-cli` to use another Arduino CLI, and
 `ESP_EXPORT=/path/to/export-esp.sh` for a nonstandard toolchain installation.
-The task stages archives in `src/<chip>/`, compiles both examples without
+The task stages archives in `src/<chip>/`, compiles the examples without
 transport flags, and writes installable ZIPs in `target/esp32/dist/`.
 It checks that private transport symbols are local and firmware `memcpy`
 comes from ESP-IDF's IRAM or ROM, and `test/check_stack.py` holds the firmware's

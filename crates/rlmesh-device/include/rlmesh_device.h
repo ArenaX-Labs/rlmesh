@@ -228,10 +228,6 @@ uint64_t rlmesh_device_robot_next_due(const rlmesh_device_robot_t* robot, uint64
 /* Whether the transport should still check signed views (1) or drop them
  * unchecked (0). */
 int rlmesh_device_robot_wants_signed_views(const rlmesh_device_robot_t* robot);
-/* Sealed views taken, signed views taken, and views refused, over every attach;
- * any pointer may be NULL. */
-int rlmesh_device_robot_view_counts(const rlmesh_device_robot_t* robot, uint64_t* sealed,
-                                    uint64_t* signed_, uint64_t* refused);
 /* Drop reasons, 1 to RLMESH_DEVICE_DROPPED: what a robot received and dropped,
  * counted, keeping what it held (its last good view). */
 #define RLMESH_DEVICE_DROPPED 6
@@ -298,8 +294,6 @@ int rlmesh_device_robot_status(const rlmesh_device_robot_t* robot,
 #define RLMESH_DEVICE_REFUSALS 17
 /* The name of a refusal's code ("stale_token"), static, or NULL for any other. */
 const char* rlmesh_device_refusal_name(uint8_t code);
-/* Chunks refused this attach for the refusal code; 0 for any other. */
-uint64_t rlmesh_device_robot_refusals(const rlmesh_device_robot_t* robot, uint8_t code);
 /* Chunks refused for the refusal code over every attach, this one included;
  * code 0 counts every reason. */
 uint64_t rlmesh_device_robot_refusals_total(const rlmesh_device_robot_t* robot, uint8_t code);

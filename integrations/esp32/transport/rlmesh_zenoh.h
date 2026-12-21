@@ -101,14 +101,6 @@ typedef struct rlmesh_zenoh_view_stats_t {
   uint32_t superseded;
 } rlmesh_zenoh_view_stats_t;
 
-/* Times against the usual Wi-Fi beacon interval (102.4 ms): the sum of each
- * one's phase on that period, and how many. */
-typedef struct rlmesh_zenoh_phase_t {
-  float c;
-  float s;
-  uint32_t n;
-} rlmesh_zenoh_phase_t;
-
 /* A subscription's callback context. */
 typedef struct rlmesh_zenoh_sub_t {
   struct rlmesh_zenoh_t* z;
@@ -148,11 +140,6 @@ typedef struct rlmesh_zenoh_t {
   rlmesh_device_checker_t* next_checker;
   bool stopping;
   rlmesh_zenoh_view_stats_t views;
-  /* When publications left the network task, and when messages arrived from the
-   * host (samples and datagrams), since rlmesh_zenoh_beacon_lock read them, under
-   * `lock`. */
-  rlmesh_zenoh_phase_t sends;
-  rlmesh_zenoh_phase_t receives;
   /* The loop's calls to rlmesh_zenoh_poll: the last, and since
    * rlmesh_zenoh_poll_gaps read them the longest time between two and how many
    * were over 50 ms (the poll's own thread only). */
@@ -211,20 +198,9 @@ void rlmesh_zenoh_view_stats(rlmesh_zenoh_t* z, rlmesh_zenoh_view_stats_t* out);
  * link slower than the robot publishes, a stream's rate drops here. */
 void rlmesh_zenoh_send_counts(rlmesh_zenoh_t* z, uint32_t* replaced, uint32_t* dropped);
 
-/* How closely this board's sends (as each left the network task) and the
- * messages it received lined up with a 102.4 ms period, the usual Wi-Fi beacon
- * interval, since the last call: 0 not at all, 1 every one at the same phase;
- * and how many of each. */
-void rlmesh_zenoh_beacon_lock(rlmesh_zenoh_t* z, float* sends, uint32_t* sent, float* receives,
-                              uint32_t* received);
-
 /* The longest time between two calls to rlmesh_zenoh_poll, in microseconds, and
  * how many were over 50 ms, since the last call (from the loop's thread). */
 void rlmesh_zenoh_poll_gaps(rlmesh_zenoh_t* z, uint32_t* longest_us, uint32_t* over_50ms);
-
-/* Tasks zenoh-pico started and has not ended (each holds its stack until it
- * has): the transport's own and one per open session. */
-uint32_t rlmesh_zenoh_tasks(void);
 
 /* The transport's tasks' stacks, for the firmware's stack check. */
 size_t rlmesh_zenoh_verify_stack(void);

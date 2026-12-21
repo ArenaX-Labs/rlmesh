@@ -1,7 +1,6 @@
 #include "rlmesh_zenoh.h"
 
 #include <errno.h>
-#include <math.h>
 #include <netdb.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,14 +10,6 @@
 #include <unistd.h>
 
 size_t rlmesh_zenoh_size(void) { return sizeof(rlmesh_zenoh_t); }
-
-void zp_rlmesh_tasks(uint32_t* started, uint32_t* ended);
-
-uint32_t rlmesh_zenoh_tasks(void) {
-  uint32_t started = 0, ended = 0;
-  zp_rlmesh_tasks(&started, &ended);
-  return started - ended;
-}
 
 void rlmesh_zenoh_send_counts(rlmesh_zenoh_t* z, uint32_t* replaced, uint32_t* dropped) {
   z_mutex_lock(z_loan_mut(z->lock));
@@ -62,30 +53,6 @@ typedef struct {
   rlmesh_zenoh_t* z;
   uint32_t id;
 } query_t;
-
-#define RLMESH_ZENOH_BEACON_US 102400u
-
-static void phase_add(rlmesh_zenoh_phase_t* p, uint64_t at_us) {
-  float angle = (float)(at_us % RLMESH_ZENOH_BEACON_US) * (6.2831853f / RLMESH_ZENOH_BEACON_US);
-  p->c += cosf(angle);
-  p->s += sinf(angle);
-  p->n++;
-}
-
-static float phase_take(rlmesh_zenoh_phase_t* p, uint32_t* n) {
-  *n = p->n;
-  float lock = p->n > 0 ? sqrtf(p->c * p->c + p->s * p->s) / (float)p->n : 0.0f;
-  memset(p, 0, sizeof *p);
-  return lock;
-}
-
-void rlmesh_zenoh_beacon_lock(rlmesh_zenoh_t* z, float* sends, uint32_t* sent, float* receives,
-                              uint32_t* received) {
-  z_mutex_lock(z_loan_mut(z->lock));
-  *sends = phase_take(&z->sends, sent);
-  *receives = phase_take(&z->receives, received);
-  z_mutex_unlock(z_loan_mut(z->lock));
-}
 
 static void count_failed(rlmesh_zenoh_t* z) {
   z_mutex_lock(z_loan_mut(z->lock));
@@ -168,7 +135,6 @@ static void push(rlmesh_zenoh_t* z, uint8_t kind, uint8_t sub, uint32_t query_id
   } else {
     if (kind == EV_SAMPLE) {
       z->queued += size;
-      phase_add(&z->receives, e->arrived_us);
     }
     if (z->tail == NULL) {
       z->head = z->tail = e;
@@ -236,7 +202,6 @@ static void push_datagram(rlmesh_zenoh_t* z, const uint8_t* data, size_t len) {
   } else {
     z->views.dgram_received++;
     z->queued += size;
-    phase_add(&z->receives, e->arrived_us);
     if (z->tail == NULL) {
       z->head = z->tail = e;
       if (z->wake != NULL) z->wake(z->wake_arg);
@@ -538,8 +503,7 @@ static int send_one(rlmesh_zenoh_t* z, const rlmesh_txq_item_t* t, bool express)
   return z_put(z_loan(z->sessions[t->class_]), z_loan(ke), z_move(payload), &opts) == Z_OK ? 0 : -1;
 }
 
-static void send_all(rlmesh_zenoh_t* z, rlmesh_txq_item_t* list, const char* host, uint16_t port,
-                     rlmesh_zenoh_phase_t* sent) {
+static void send_all(rlmesh_zenoh_t* z, rlmesh_txq_item_t* list, const char* host, uint16_t port) {
   for (uint8_t c = 0; c < RLMESH_DEVICE_CLASSES; ++c) {
     size_t n = 0;
     for (rlmesh_txq_item_t* t = list; t != NULL; t = t->next) n += t->class_ == c;
@@ -552,18 +516,13 @@ static void send_all(rlmesh_zenoh_t* z, rlmesh_txq_item_t* list, const char* hos
     bool batch = n > 1 && zp_batch_start(s) == Z_OK;
     for (rlmesh_txq_item_t* t = list; t != NULL; t = t->next) {
       if (t->class_ != c) continue;
-      if (send_one(z, t, !batch) != 0) {
-        count_failed(z);
-      } else {
-        phase_add(sent, z->now_us());
-      }
+      if (send_one(z, t, !batch) != 0) count_failed(z);
     }
     if (batch) zp_batch_stop(s);
   }
 }
 
-static void send_datagrams(rlmesh_zenoh_t* z, const rlmesh_txq_item_t* list,
-                           rlmesh_zenoh_phase_t* phases) {
+static void send_datagrams(rlmesh_zenoh_t* z, const rlmesh_txq_item_t* list) {
   uint32_t sent = 0, unsent = 0;
   bool failed = false;
   z_mutex_lock(z_loan_mut(z->dgram_lock));
@@ -575,7 +534,6 @@ static void send_datagrams(rlmesh_zenoh_t* z, const rlmesh_txq_item_t* list,
     }
     ssize_t n = send(z->dgram_fd, t->data + t->key_len, t->len, MSG_DONTWAIT);
     if (n >= 0 && (size_t)n == t->len) {
-      phase_add(phases, z->now_us());
       sent++;
       z->dgram_refused = 0;
       continue;
@@ -643,7 +601,6 @@ static void* tx_task(void* arg) {
       z_condvar_wait(z_loan_mut(z->tx_wake), z_loan_mut(z->lock));
     }
     if (z->stopping) break;
-    rlmesh_zenoh_phase_t sent = {0.0f, 0.0f, 0};
     op_t* ops = z->ops;
     z->ops = z->ops_tail = NULL;
     rlmesh_txq_item_t* list = rlmesh_txq_take(&z->txq);
@@ -656,9 +613,9 @@ static void* tx_task(void* arg) {
         if (t->class_ != RLMESH_ZENOH_DATAGRAM_CLASS) count_failed(z);
       }
     } else {
-      send_all(z, list, host, port, &sent);
+      send_all(z, list, host, port);
     }
-    send_datagrams(z, list, &sent);
+    send_datagrams(z, list);
     while (list != NULL) {
       rlmesh_txq_item_t* next = list->next;
       free(list);
@@ -666,9 +623,6 @@ static void* tx_task(void* arg) {
     }
     z_mutex_lock(z_loan_mut(z->lock));
     rlmesh_txq_sent(&z->txq);
-    z->sends.c += sent.c;
-    z->sends.s += sent.s;
-    z->sends.n += sent.n;
   }
   z_mutex_unlock(z_loan_mut(z->lock));
   return NULL;

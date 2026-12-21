@@ -31,6 +31,10 @@ class String {
     out += text;
     return out;
   }
+  String& operator=(const char* text) {
+    s_ = text;
+    return *this;
+  }
   unsigned length() const { return static_cast<unsigned>(s_.size()); }
   const char* c_str() const { return s_.c_str(); }
 

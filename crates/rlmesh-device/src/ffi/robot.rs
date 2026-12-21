@@ -753,33 +753,6 @@ pub unsafe extern "C" fn rlmesh_device_robot_wants_signed_views(
     unsafe { robot.as_ref() }.map_or(1, |r| c_int::from(r.robot.wants_signed_views()))
 }
 
-/// Sealed views taken, signed views taken, and views refused, over every attach; any out-
-/// pointer may be null.
-///
-/// # Safety
-/// `robot` is null or from `rlmesh_device_robot_new`; each pointer null or
-/// valid for a write.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_device_robot_view_counts(
-    robot: *const DeviceRobot,
-    sealed: *mut u64,
-    signed: *mut u64,
-    refused: *mut u64,
-) -> c_int {
-    // SAFETY: per the contract.
-    let Some(r) = (unsafe { robot.as_ref() }) else {
-        return RLMESH_DEVICE_ERR_ARG;
-    };
-    let (s, g, f) = r.robot.view_counts();
-    for (out, value) in [(sealed, s), (signed, g), (refused, f)] {
-        if !out.is_null() {
-            // SAFETY: per the contract.
-            unsafe { out.write(value) };
-        }
-    }
-    RLMESH_DEVICE_OK
-}
-
 /// `rlmesh_device_checker_t`: a verifier of a robot's signed broadcasts.
 #[derive(Debug)]
 pub struct DeviceChecker(SignedChecker);
@@ -1213,19 +1186,6 @@ pub unsafe extern "C" fn rlmesh_device_robot_dropped(
         _ => return 0,
     };
     dropped(code).map_or(0, |why| r.robot.dropped(what, why))
-}
-
-/// Chunks refused this attach for the refusal `code`; 0 for any other code.
-///
-/// # Safety
-/// `robot` is null or from `rlmesh_device_robot_new`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_device_robot_refusals(robot: *const DeviceRobot, code: u8) -> u64 {
-    // SAFETY: per the contract.
-    let Some(r) = (unsafe { robot.as_ref() }) else {
-        return 0;
-    };
-    refusal(code).map_or(0, |reason| r.robot.refusals(reason))
 }
 
 /// Chunks refused for the refusal `code` over every attach, this one included; `code` 0

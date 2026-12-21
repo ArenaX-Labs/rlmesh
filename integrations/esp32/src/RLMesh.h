@@ -1,3 +1,17 @@
+// An ESP32 as a robot in an RLMesh session, over Wi-Fi.
+//
+//   rlmesh::Robot robot;
+//   auto wheels = robot.add("wheels", rlmesh::Joints<2>{
+//                                         .names = {"left", "right"},
+//                                         .hz = 50,
+//                                         .command = rlmesh::Command::Velocity,
+//                                     });
+//
+//   void loop() {
+//     robot.poll();
+//     if (auto speed = wheels.due()) drive(*speed);
+//   }
+
 #ifndef RLMESH_H_
 #define RLMESH_H_
 
@@ -5,40 +19,40 @@
 
 #if !defined(CONFIG_IDF_TARGET_ESP32) && !defined(CONFIG_IDF_TARGET_ESP32C6) && \
     !defined(CONFIG_IDF_TARGET_ESP32S3)
-#error "RLMesh runs on the classic ESP32 (ESP32-WROOM-32) ESP32-C6 and ESP32-S3"
+#error "RLMesh runs on the classic ESP32, the ESP32-S3 and the ESP32-C6"
+#endif
+
+#if defined(ARDUINO_PARTITION_default)
+#error "RLMesh needs a larger app slot: select Tools > Partition Scheme > Minimal SPIFFS"
 #endif
 
 #include <Print.h>
-#include <Stream.h>
 
 #include <cstring>
 
 #include "rlmesh_device.h"
 #include "rlmesh_map.h"
 
-// The transport (rlmesh_zenoh.h): opaque here, so a sketch never sees zenoh-
-// pico's headers.
+// The transport, opaque here: a sketch never sees zenoh-pico's headers.
 struct rlmesh_zenoh_t;
 
 namespace rlmesh {
+
+class Robot;
+
 namespace esp32 {
-
-// The board's microsecond clock (esp_timer).
+// The board's microsecond clock.
 uint64_t nowUs();
-
-// The hardware RNG. It is cryptographic only with the radio on (Wi-Fi or
-// Bluetooth): start Wi-Fi before anything draws keys.
+// The hardware RNG, cryptographic only with the radio on: start Wi-Fi first.
 int fillRandom(uint8_t* buf, size_t len);
-
 // What the session's crypto costs on this board (rlmesh_device_timing): about a
 // second, blocking.
 inline int timing(rlmesh_device_timing_t& out) {
   return rlmesh_device_timing(&nowUs, &fillRandom, &out);
 }
-
 }  // namespace esp32
 
-// The C ABI's tick result, including the reason no tick was produced.
+// What Robot::tick answers.
 enum class TickResult : int {
   Ready = 1,
   Idle = 0,
@@ -46,7 +60,40 @@ enum class TickResult : int {
   NotReady = RLMESH_DEVICE_ERR_NOT_READY,
 };
 
-// The board as a robot in a session, over Wi-Fi.
+// One part of a robot: what Robot::add returns.
+template <typename T>
+class Part {
+ public:
+  // The value to write to the hardware now, `hz` times a second, and nothing in
+  // between. Always write it: it is the command while a policy drives, and what
+  // the part does otherwise. A velocity or torque is then zero. A position is
+  // the last one, or `start` before the first.
+  std::optional<T> due();
+  // Whether the last due() was no command: nothing drives the part, or it is
+  // e-stopped. A position part declared Safe::Stop cuts its power here.
+  bool stopped() const { return stopped_; }
+  // Publishes the part's state, measured now. Call it when due() gives a value.
+  // False until the robot has joined.
+  bool publish(const T& value);
+
+ private:
+  friend class Robot;
+  Part(Robot& robot, int index, float hz, T start, bool holds)
+      : robot_(&robot),
+        index_(index),
+        periodUs_(hz > 0 ? uint32_t(1e6f / hz) : 1000000),
+        value_(holds ? start : T{}),
+        holds_(holds) {}
+  Robot* robot_;
+  int index_;
+  uint32_t periodUs_;
+  uint64_t nextUs_ = 0;
+  T value_;
+  bool holds_;
+  bool stopped_ = true;
+};
+
+// The board as a robot in a session.
 class Robot {
  public:
   Robot() = default;
@@ -54,126 +101,92 @@ class Robot {
   Robot& operator=(const Robot&) = delete;
   ~Robot();
 
-  // Joins the session at `address`, as `rlmesh host` prints it
-  // ("192.168.1.20:7447#secret.hostkey"), as robot `name` with the map
-  // `robotJson` (authored JSON, copied).
-  bool begin(const char* address, const char* name, const char* robotJson,
-             uint32_t heartbeatMs = 50);
-  // Adds a part to the robot's map, before begin(): a Gripper, a Joints<N>, a
-  // Custom<T>. Returns its handle.
+  // Adds a part before begin(): a Gripper, a Joints<N> or a Custom<T>.
   template <typename P>
   Part<typename P::Value> add(const char* path, const P& part) {
     detail::write(map_, path, part);
-    return Part<typename P::Value>(*this, map_.parts() - 1);
+    return Part<typename P::Value>(*this, map_.parts() - 1, part.hz, detail::first(part),
+                                   detail::holds(part));
   }
-  // Joins as begin(address, name, robotJson) does, with the parts given to
-  // add(). False if one of them is invalid: a missing name, a commanded part
-  // without a safe behaviour, or limits for only some joints.
-  bool begin(const char* address, const char* name, uint32_t heartbeatMs = 50) {
-    return map_.ok() && begin(address, name, map_.json().c_str(), heartbeatMs);
-  }
+
+  // Joins the session at `address`, as `rlmesh host` prints it
+  // ("192.168.1.20:7447#secret.hostkey"), as robot `name`, and keeps it joined
+  // from then on. False if the address, the name or a part is invalid: log()
+  // says which.
+  bool begin(const char* address, const char* name, uint32_t heartbeatMs = 50);
+  // The same, with a map written by hand (authored JSON) in place of add().
+  bool begin(const char* address, const char* name, const char* robotJson, uint32_t heartbeatMs);
   // Runs the robot: call it every loop().
   void poll();
-  // Leaves the session and closes its links. Keep ticking: a part that was
-  // driven answers with its safe behaviour until begin() joins again.
+  // Leaves the session. Every part that was driven is due its stop.
   void end();
+  // Whether it is in the session now.
+  bool joined() const { return status().phase == 4; }
 
-  // The index of the part at `path` in the map, which tick() and publish()
-  // take, or -1.
-  int part(const char* path) const;
-  // One control tick of `part`'s command group, at the part's control rate,
-  // whether or not the robot runs: Ready with `out` filled (valid until the next
-  // call) when there is an action to dispatch, a safe behaviour to run, or a
-  // handover. Once a part was driven, losing the host is Ready with its safe
-  // behaviour, and so is a latched e-stop in every state.
-  TickResult tick(int part, rlmesh_device_tick_t& out);
-  // The robot switched its control mode for a handover: the group may dispatch
-  // again.
-  void handoverDone(int part);
-  // Publishes a sample of `part`, its packed value captured now:
-  // RLMESH_DEVICE_OK, or _ERR_NOT_READY before the robot runs.
-  int publish(int part, const void* value, size_t len);
-  template <typename T>
-  int publish(int part, const T& value) {
-    return publish(part, &value, sizeof value);
-  }
-
-  // Latches this robot's e-stop (an e-stop pin): every commanded part's next tick
-  // is its safe behaviour, with or without the host, and the host is told. Call
-  // it after begin().
-  void estop(const char* reason = "e-stop pin");
-  // Clears the e-stop latch, whoever set it: call it only from a local action
-  // on the board, with the e-stop released.
-  void clearEstop();
-  bool estopLatched() const { return status().estop != 0; }
-
+  // Prints what happens to the robot, a line each: joined, lost or refused by
+  // the host and why, e-stopped.
+  // Call it before begin().
+  void log(Print& out) { log_ = &out; }
+  // Prints the counters behind the link and the loop: README, "Diagnostics".
+  void printStats(Print& out);
   rlmesh_device_robot_status_t status() const;
-  bool running() const { return status().phase == 4; }
-  // Actions the transport failed to carry out.
-  uint32_t transportFailures() const;
-  // Network tasks running now (the transport's and zenoh-pico's, one per open
-  // session): flat across re-attaches, or each one is leaking a stack.
-  uint32_t transportTasks() const;
-  // Why the edges last refused a command chunk ("stale_token"), or nullptr
-  // while none has been refused this attach.
-  const char* lastRefusal() const;
-  // Chunks refused this attach for one reason, by its code (1 to
-  // RLMESH_DEVICE_REFUSALS; rlmesh_device_refusal_name names them).
-  uint64_t refusals(uint8_t code) const;
-  // Prints the refusals on one line, with a count per reason.
-  void printRefusals(Print& out) const;
-  // What the robot received and dropped over every attach, keeping what it
-  // held: `what` 0 its views, 1 replies, 2 chunks that did not open, 3 anything
-  // else; `code` 1 to RLMESH_DEVICE_DROPPED (rlmesh_device_dropped_name names
-  // them).
-  uint64_t dropped(uint8_t what, uint8_t code) const;
-  // Prints what was dropped on one line, by what and why.
-  void printDropped(Print& out) const;
-  // Sealed views taken, signed views taken, and views dropped, over every
-  // attach.
-  void viewCounts(uint64_t& sealed, uint64_t& signedViews, uint64_t& droppedViews) const;
-  // Chunks refused for one reason over every attach, this one included (code 0:
-  // every reason).
-  uint64_t refusalsTotal(uint8_t code) const;
-  // Attaches the host accepted: one more each time the robot joined again.
-  uint32_t attaches() const;
-  // How `part`'s command chunks arrived this attach (received, accepted, lost,
-  // lateness on arrival by bucket, the longest gap): false before the robot
-  // runs or for a part that takes no commands.
-  bool chunkTiming(int part, rlmesh_device_chunk_timing_t& out) const;
-  // Prints one part's chunk timing on one line.
-  void printChunkTiming(Print& out, int part) const;
-  // Whether the robot takes the host's datagram path (UDP) when the host offers
-  // it (as `rlmesh host` does by default): true, the default, follows the host;
-  // false keeps every part on TCP.
+
+  // Latches an e-stop, from a button: every commanded part stops on its next
+  // due(), with or without a host, and stays stopped across a reboot.
+  void estop(const char* reason = "e-stop button");
+  // Clears it, whoever set it. Call it only from a local action on the board,
+  // with the button released. The session needs a disarm and an arm after it.
+  void clearEstop();
+  // Whether an e-stop holds it: its own latch, or the session's until that is
+  // disarmed.
+  bool estopped() const;
+
+  // Keeps every part on TCP (false) though the host offers UDP. Call it between
+  // begin() and the first poll().
   void useDatagram(bool on);
-  // The datagram path this attach (active, sent, received, lost, reordered,
-  // unopened, fallbacks): false when the host offered none.
-  bool datagramStats(rlmesh_device_datagram_stats_t& out) const;
-  // Prints the datagram path's counters on one line, or the path in use.
-  void printDatagram(Print& out) const;
+
+  // For a hand-written map, by the part's index in it (or -1): one control tick
+  // of its command group, a sample of it, and the end of a handover between two
+  // members of a group (rlmesh_device.h).
+  int part(const char* path) const;
+  TickResult tick(int part, rlmesh_device_tick_t& out);
+  int publish(int part, const void* value, size_t len);
+  void handoverDone(int part);
 
  private:
-  bool start(const rlmesh_device_robot_config_t& config);
+  // Its own frame, for the build's stack check.
+  __attribute__((noinline)) bool start(const char* address, const char* name, const char* robotJson,
+                                       uint32_t heartbeatMs);
+  void say(const char* what, const char* detail = "") const;
+  void sayFault();
   // Keeps the e-stop latch in NVS, writing only when it changes.
   void persistLatch();
-  int8_t persisted_ = -1;
 
   detail::MapWriter map_;
   rlmesh_device_robot_t* robot_ = nullptr;
-  struct rlmesh_zenoh_t* zenoh_ = nullptr;
+  rlmesh_zenoh_t* zenoh_ = nullptr;
+  Print* log_ = nullptr;
+  String name_;
+  String fault_;
+  bool joined_ = false;
+  int8_t persisted_ = -1;
 };
 
 template <typename T>
 std::optional<T> Part<T>::due() {
-  safe_ = false;
+  uint64_t now = esp32::nowUs();
+  if (now < nextUs_) return std::nullopt;
+  nextUs_ += periodUs_;
+  if (nextUs_ <= now) nextUs_ = now + periodUs_;
   rlmesh_device_tick_t tick;
-  if (robot_->tick(index_, tick) != TickResult::Ready) return std::nullopt;
-  safe_ = tick.safe != nullptr;
-  if (!tick.has_action || tick.value_len != sizeof(T)) return std::nullopt;
-  T value;
-  memcpy(&value, tick.value, sizeof value);
-  return value;
+  stopped_ = robot_->tick(index_, tick) != TickResult::Ready || !tick.has_action ||
+             tick.value_len != sizeof(T);
+  if (!stopped_) {
+    memcpy(&value_, tick.value, sizeof value_);
+  } else if (!holds_) {
+    value_ = T{};
+  }
+  return value_;
 }
 
 template <typename T>

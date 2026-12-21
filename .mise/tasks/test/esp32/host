@@ -76,6 +76,14 @@ log="$out/host-address.log"
 start_host tcp soak
 "$out/robot_test" "$address"
 stop_host
+echo "==> the example sketches with no host: servos centred, wheels still"
+for sketch in PanTilt:1228 Wheels:0; do
+  c++ -std=gnu++20 -O1 -g -Wall -Wextra -Werror -Iintegrations/esp32/test/arduino -Iintegrations/esp32/src \
+    -DSKETCH="\"../examples/${sketch%:*}/${sketch%:*}.ino\"" -DRESTING="${sketch#*:}" \
+    integrations/esp32/test/sketch_test.cpp integrations/esp32/src/robot.cpp \
+    "$target_dir/debug/librlmesh_device.a" -lpthread -ldl -lm -o "$out/sketch_test"
+  "$out/sketch_test"
+done
 echo "==> the board's loop"
 for test in host_robot soak_robot; do
   cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -DZENOH_LINUX -DZENOH_C_STANDARD=11 \
