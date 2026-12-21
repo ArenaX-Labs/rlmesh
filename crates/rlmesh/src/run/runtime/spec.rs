@@ -230,7 +230,7 @@ impl RuntimeSessionSpec {
         }
         if self.num_envs > 1
             && !self.subset_step
-            && self.env_contract.autoreset_mode != AutoresetMode::NextStep
+            && (driver_owns_resets || self.env_contract.autoreset_mode != AutoresetMode::NextStep)
         {
             return Err(
                 "vectorized runtime sessions (num_envs > 1) require NEXT_STEP autoreset unless \

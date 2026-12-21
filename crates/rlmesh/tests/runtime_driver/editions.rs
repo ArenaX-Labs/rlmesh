@@ -60,3 +60,41 @@ fn a_published_driver_resets_flag_wins_over_the_drivers_own_rule() {
     let refused = spec.validate().expect_err("the env issues its own resets");
     assert!(refused.contains("trial_index_base"), "{refused}");
 }
+
+#[tokio::test]
+async fn a_vector_stepped_whole_whose_driver_would_reset_it_is_refused() {
+    for ends_episodes in [false, true] {
+        let hooks = Arc::new(RecordingHooks {
+            ends_episodes,
+            ..Default::default()
+        });
+        let mut spec = vector_spec(2, 4);
+        spec.driver_defaults.driver_resets = Some(true);
+        let env = VectorTestEnv::new(vec![1, 3]);
+        let refused = new_driver(spec, env.clone(), TestModel::default(), hooks.clone())
+            .run()
+            .await
+            .expect_err("one lane's end would reset the other lane's running episode");
+        assert!(refused.to_string().contains("per-lane reset"), "{refused}");
+        assert!(env.reset_seeds.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_hook_cannot_end_one_lane_of_a_vector_that_resets_itself() {
+    let hooks = Arc::new(RecordingHooks {
+        ends_episodes: true,
+        ..Default::default()
+    });
+    let env = VectorTestEnv::new(vec![2, 3]);
+    let report = new_driver(vector_spec(2, 4), env, TestModel::default(), hooks.clone())
+        .run()
+        .await
+        .unwrap();
+    let started = hooks.started_seeds.lock().unwrap().len();
+    assert_eq!((started, hooks.completed_ids().len()), (4, 4));
+    for episode in &report.episodes {
+        assert!(episode.terminated && !episode.truncated, "{episode:?}");
+        assert_eq!(episode.step_count, [2, 3][episode.env_index as usize]);
+    }
+}

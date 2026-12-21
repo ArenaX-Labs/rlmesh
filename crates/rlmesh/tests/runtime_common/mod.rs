@@ -371,6 +371,7 @@ pub struct RecordingHooks {
     pub failure_reasons: Mutex<Vec<String>>,
     pub observation_marker: Option<u8>,
     pub fail_transform_on: Option<String>,
+    pub ends_episodes: bool,
     pub emitted_observations: Mutex<Vec<EmittedObservation>>,
     pub step_infos: Mutex<Vec<Option<MetaMap>>>,
     pub step_flags: Mutex<Vec<StepFlags>>,
@@ -416,6 +417,13 @@ impl RecordingHooks {
 
 #[async_trait]
 impl RuntimeHooks for RecordingHooks {
+    fn directive(&self, episode_id: Option<&str>) -> rlmesh::Flow {
+        match episode_id {
+            Some(_) if self.ends_episodes => rlmesh::Flow::EndEpisode(None),
+            _ => rlmesh::Flow::Continue,
+        }
+    }
+
     async fn action_received(&self, _event: ActionReceivedEvent) -> Result<(), HookError> {
         self.actions.fetch_add(1, Ordering::SeqCst);
         Ok(())
