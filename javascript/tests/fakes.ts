@@ -32,7 +32,7 @@ export class FakeWorker implements WorkerLike {
   }
 }
 
-const field = (name: string, len: number, offset = 0) => ({ name, dtype: 'f32', shape: [len], unit: '', offset, len });
+const field = (name: string, len: number, offset = 0) => ({ name, dtype: 'float32', shape: [len], unit: '', offset, len });
 
 export const STREAMS: StreamDecl[] = [
   { path: 'arm7/arm', robot: 'arm7', part: 'arm', applied: false, channel: 1, class: 'state', kind: 'f64', rate_hz: 1000, max_age_ms: 20, fields: [field('pos', 7), field('vel', 7, 7)], width: 0, height: 0 },

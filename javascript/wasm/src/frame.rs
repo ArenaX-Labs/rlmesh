@@ -2,8 +2,8 @@
 //!
 //! Binary frames are one tag byte and the message, so the gateway forwards
 //! the bytes a session peer sent without re-encoding them. Text frames are
-//! the gateway's own JSON (hello, subscribe, errors). `rlmesh-gateway`
-//! defines the same tags and checks them against these in its tests.
+//! the gateway's own JSON (hello, subscribe, errors). The gateway in
+//! `rlmesh-session` keeps its own copy of the tags: change both together.
 //!
 //! | tag | socket | direction | body |
 //! |---|---|---|---|

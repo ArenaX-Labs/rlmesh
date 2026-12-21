@@ -15,8 +15,7 @@ keywords = { workspace = true }
 publish = false
 
 [lib]
-# cdylib for wasm-bindgen; rlib so the gateway's tests can check the frame
-# tags against this crate's.
+# cdylib for wasm-bindgen; rlib for the tests in `tests/`.
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]

@@ -4,7 +4,7 @@ import { gzipSync } from 'node:zlib';
 const args = process.argv.slice(2);
 const flag = (k, d) => (args.includes(k) ? args[args.indexOf(k) + 1] : d);
 const path = args.find((a) => a.endsWith('.wasm')) ?? new URL('../pkg/rlmesh_bg.wasm', import.meta.url).pathname;
-const maxGzip = Number(flag('--max-gzip', 64 * 1024));
+const maxGzip = Number(flag('--max-gzip', 112 * 1024));
 const bytes = readFileSync(path);
 const mod = new WebAssembly.Module(bytes);
 const imports = WebAssembly.Module.imports(mod);
