@@ -70,7 +70,8 @@ const MAX_HINT_BYTES: usize = 1024;
 pub const DEFAULT_HANDSHAKE_TIMEOUT_NS: u64 = 10_000_000_000;
 /// A connection with no authenticated message for this long is closed.
 pub const DEFAULT_IDLE_TIMEOUT_MS: u32 = 30_000;
-/// The shortest idle timeout a server states and a client accepts.
+/// The shortest idle timeout an env or model server states and its client accepts. The floor
+/// belongs to those two server kinds; another kind may state its own.
 pub const MIN_IDLE_TIMEOUT_MS: u32 = 5_000;
 /// Completed requests whose replies a server keeps per connection.
 pub const DEFAULT_REPLY_WINDOW: u32 = 8;
