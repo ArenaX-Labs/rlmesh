@@ -87,8 +87,8 @@ class EpisodeResult:
             on ``run()``. Delivered as ``reset(options={"trial_index": ...})``
             only to an env that declared the option, but recorded either way so
             the sweep can be read off the result. ``None`` for a hand-driven
-            :meth:`Session.reset` that passed no ``trial_index``, and for an env
-            that owns its resets (``NEXT_STEP`` autoreset on the native loop).
+            :meth:`Binding.reset` that passed no ``trial_index``, and for an env
+            that owns its resets (``NEXT_STEP`` autoreset).
         end_reason: Why a hook ended the episode: the reason of the
             :class:`EndEpisode` or :class:`StopRun` it raised, or
             ``"ended by a run hook"`` / ``"stopped by a run hook"`` when it gave
@@ -447,11 +447,10 @@ class StopRun(Exception):  # noqa: N818
 class StepEvent:
     """One env step of a run, passed to :meth:`RunHooks.on_step`.
 
-    The same event on both loops, with one timing definition: ``step_ms`` is
-    the wall time of this step's env round trip, and ``predict_ms`` the wall
-    time of the model predict(s) that produced an action since the previous
-    step -- the session loop's synchronous ``predict``; on the native loop the
-    runtime's own measurement, which is zero for a step served from chunk
+    The same event in a run and on a :class:`Binding`, with one timing
+    definition: ``step_ms`` is the wall time of this step's env round trip, and
+    ``predict_ms`` the wall time of the model predict(s) that produced an action
+    since the previous step. In a run it is zero for a step served from chunk
     replay (``replan_every > 1``: the chunk's predict lands on the step
     that first consumed it) and, with a clock ``latency > 0``, the next chunk's
     predict on the step it landed on. On a vectorized env every lane of a
@@ -474,7 +473,7 @@ class StepEvent:
             milliseconds (see above); zero on a chunk-replay step.
         step_ms: Wall time of the env ``step`` round trip, in milliseconds.
         read: Lazy role reader bound to ``observation`` -- ``event.read(item)``
-            delegates to :meth:`Session.read`, so resolution is cached per item
+            delegates to :meth:`Binding.read`, so resolution is cached per item
             and never triggered unless called.
         final_observation: The observation this step returned when the step
             ended the episode (``terminated`` or ``truncated``): the episode's

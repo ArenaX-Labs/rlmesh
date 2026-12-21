@@ -189,8 +189,7 @@ class EnvFactory(ABC):
         Your override returns a plain env; the returned env is automatically
         stamped with this factory's ``tags`` (in ``env.metadata``), so the tag
         rides the environment -- a spec'd model can resolve its adapter from the
-        env alone, whether it is served or driven locally via
-        :func:`rlmesh.session`.
+        env alone, whether it is served or driven locally.
         """
         raise NotImplementedError
 
@@ -240,7 +239,7 @@ def trial_index(
     can sweep a fixed list of initial states / goals exactly as its upstream
     benchmark does instead of re-deriving one from a hashed seed. Delivered only
     to an env that declared ``"trial_index"`` in
-    :attr:`EnvFactory.reset_options`; absent on a hand-driven ``Session.reset()``
+    :attr:`EnvFactory.reset_options`; absent on a :meth:`Binding.reset`
     that passed none::
 
         class MyEnv(rlmesh.EnvFactory):

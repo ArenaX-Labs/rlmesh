@@ -26,7 +26,7 @@ __all__ = [
 
 
 def classify_env_target(target: object) -> tuple[str, Any]:
-    """Classify a session/run env target under ONE duck-type precedence.
+    """Classify the env target of a run or a bind under ONE duck-type precedence.
 
     Returns ``(kind, payload)``:
 
@@ -36,12 +36,6 @@ def classify_env_target(target: object) -> tuple[str, Any]:
       (a remote/served handle such as ``RemoteEnv`` / ``RemoteVectorEnv``).
     * ``("env", env)`` -- a plain local env exposing ``reset``/``step``.
     * ``("factory", factory)`` -- an :class:`~rlmesh.EnvFactory` (``make``).
-
-    Both :func:`connect_env` (the session loop) and ``Model.run`` (the native
-    loop) resolve their targets through this single classifier, so an object
-    never classifies differently between the two entry points -- what differs
-    is only what each loop *does* with a kind (a session drives a handle
-    in-process; the native loop dials its address).
     """
     if isinstance(target, str):
         return ("address", target)

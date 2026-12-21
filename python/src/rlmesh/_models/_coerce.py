@@ -20,7 +20,7 @@ class _RandomSample:
 
 
 RANDOM_SAMPLE = _RandomSample()
-"""Pass as the model to :func:`rlmesh.session`/:func:`rlmesh.run` to sample actions."""
+"""Pass as the model to :func:`rlmesh.run` to sample actions."""
 
 
 class CoercedModel(NamedTuple):
