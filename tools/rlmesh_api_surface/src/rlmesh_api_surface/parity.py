@@ -880,7 +880,7 @@ def check(
                         continue
                     if name in mapping.get("injected", {}) and mapping["injected"][
                         name
-                    ] in ("MDL-3", "MDL-4"):
+                    ] in ("MDL-3", "MDL-4", "RUN-39"):
                         continue
                     fail(
                         2,
@@ -891,6 +891,7 @@ def check(
                 and native
                 and not protocol
                 and not mapping.get("collection")
+                and mapping.get("renamed") not in decisions
             ):
                 name = path.partition(":")[2].rsplit(".", 1)[-1]
                 tail = native.rsplit("::", 1)[-1]
@@ -1144,6 +1145,8 @@ def check_defaults(
                 default = row.get("parameters", {}).get(param, {}).get("default")
                 owner, _, name = target.partition("#")
                 if default is None or owner not in surfaces[language]:
+                    continue
+                if param in mapping.get("default_skip", {}):
                     continue
                 item = surfaces[language].get(owner + "::" + name)
                 if (
