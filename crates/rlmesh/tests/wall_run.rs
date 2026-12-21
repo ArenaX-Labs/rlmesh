@@ -101,11 +101,11 @@ trait Pipe: Sized {
 
 impl<T> Pipe for T {}
 
-fn model(policy: &(impl Policy + Clone + Send + 'static)) -> Model {
+fn model(policy: &(impl Policy + Clone)) -> Model {
     spec_model(policy, VLA_SPEC)
 }
 
-fn spec_model(policy: &(impl Policy + Clone + Send + 'static), spec: &str) -> Model {
+fn spec_model(policy: &(impl Policy + Clone), spec: &str) -> Model {
     Model::new(
         policy.clone(),
         ModelOptions {

@@ -470,7 +470,6 @@ fn run_wall(
     let ended = hooks.map_or(Ok(()), |hooks| hooks.on_run_end(&result));
     let _ = watch.finish(Ok(()));
     context.set_presentation(None);
-    context.close();
     let released = target.as_mut().map_or(Ok(()), |target| target.release());
     outcome.and(ended).and(released).map(|()| result)
 }

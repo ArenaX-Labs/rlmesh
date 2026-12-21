@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use rlmesh_session::spec::{ControllerSpec, RunOptions};
 use rlmesh_session::wire::path::is_identifier;
-use rlmesh_session::wire::{PartPath, PartSpec, ParticipantId};
+use rlmesh_session::wire::{FieldSpec, PartPath, PartSpec, ParticipantId};
 use serde_json::{Map, Value as Json, json};
 
 use crate::clock::{Span, Wall};
@@ -111,6 +111,14 @@ fn entry_names(prefix: &str, paths: &[&str]) -> Vec<String> {
         .collect()
 }
 
+/// The field schema a custom kind (`ns/name`) binds with: `{name: [dtype, shape]}`.
+fn schema(fields: &[FieldSpec]) -> Json {
+    let fields = fields
+        .iter()
+        .map(|f| (f.name.clone(), json!([f.dtype.name(), f.shape])));
+    Json::Object(fields.collect())
+}
+
 /// A wall-clock run's controller spec and bind options, and each input's and action's name
 /// beside the contract entry it stands for.
 pub(crate) struct Controlled {
@@ -151,6 +159,9 @@ pub(crate) fn controlled(
     let mut inputs = Map::new();
     for (name, (_, part)) in in_names.iter().zip(read) {
         let mut entry = json!({"kind": part.kind});
+        if part.kind.contains('/') {
+            entry["fields"] = schema(&part.fields);
+        }
         if let Some(age) = max_age {
             entry["max_age_ms"] = json!(age.as_secs_f64() * 1000.0);
         }
@@ -168,6 +179,9 @@ pub(crate) fn controlled(
             "hz": cadence.tick_hz,
             "chunk": cadence.chunk,
         });
+        if part.kind.contains('/') {
+            entry["fields"] = schema(&command.fields);
+        }
         if let Some(rotation) = command.fields.iter().find(|f| !f.rotation.is_empty()) {
             entry["rotation"] = json!(rotation.rotation);
         }

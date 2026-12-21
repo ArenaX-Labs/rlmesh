@@ -12,8 +12,8 @@
 //! - The run states which part gave each role before it takes a lease: one log line per role,
 //!   and an info advisory on the result.
 //! - The session's controller loop runs it: it takes the leases once the inputs are warm, again
-//!   after a lapse, a disarm or a re-arm, parks parts a higher class takes, and when the run
-//!   ends hands the parts it took from a lower class back.
+//!   after a lapse, a disarm or a re-arm, parks parts a higher class takes, and hands the parts
+//!   it took from a lower class back when the run ends without an error.
 
 mod predictor;
 mod settings;

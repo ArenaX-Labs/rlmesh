@@ -1,7 +1,7 @@
 //! A robot as the one-lane env a model runs.
 //!
 //! - The observation is every part, keyed by entry (its dotted path): its
-//!   fields as [`part_space`](super::part_space) gives them, except that a
+//!   fields as [`part_space`] gives them, except that a
 //!   part whose role reads several fields as one vector is that vector.
 //! - The action is one flat float `Box`: each commanded part's command
 //!   fields, in part order, bounded by the part's declared limits.

@@ -385,42 +385,218 @@ fn floats(tensor: &rlmesh_spaces::Tensor) -> Result<Vec<f64>> {
     }
 }
 
-/// One entry's actions, frame by frame, as the array its action takes: a leading chunk axis,
-/// then its fields' elements in order (a part's fields share one dtype).
+/// One entry's actions, frame by frame, as the value its action takes, with a leading chunk
+/// axis: one array when it has one field or every field is 1-D of one dtype (their elements in
+/// order), else an array per field, as the session's binder lays an action out.
 fn stacked(frames: Vec<PartValue>) -> Result<PartValue> {
     let count = frames.len() as u32;
-    let mut dtype = None;
-    let mut width = None;
-    let mut data = Vec::new();
+    let mut columns: Vec<(String, Vec<Tensor>)> = Vec::new();
     for frame in frames {
-        let tensors = match frame {
-            PartValue::Tensor(tensor) => vec![tensor],
-            PartValue::Dict(fields) => fields.into_iter().map(|(_, t)| t).collect(),
-            PartValue::Text(_) => {
-                return Err(Error::Internal("a text action".into()));
-            }
+        let fields = match frame {
+            PartValue::Tensor(tensor) => vec![(String::new(), tensor)],
+            PartValue::Dict(fields) => fields,
+            PartValue::Text(_) => return Err(Error::Internal("a text action".into())),
         };
-        let elements: u32 = tensors
-            .iter()
-            .map(|t| t.shape.iter().product::<u32>())
-            .sum();
-        let single = (tensors.len() == 1).then(|| tensors[0].shape.clone());
-        for tensor in tensors {
-            if dtype
-                .replace(tensor.dtype)
-                .is_some_and(|d| d != tensor.dtype)
-            {
-                return Err(Error::Internal("an action's fields differ in dtype".into()));
+        if columns.is_empty() {
+            columns = fields.into_iter().map(|(n, t)| (n, vec![t])).collect();
+        } else {
+            for ((_, column), (_, tensor)) in columns.iter_mut().zip(fields) {
+                column.push(tensor);
             }
-            data.extend(tensor.data);
         }
-        width.get_or_insert(single.unwrap_or_else(|| vec![elements]));
     }
-    let mut shape = vec![count];
-    shape.extend(width.unwrap_or_default());
-    Ok(PartValue::Tensor(Tensor {
-        dtype: dtype.ok_or_else(|| Error::Internal("an empty chunk".into()))?,
-        shape,
-        data,
-    }))
+    let Some(first) = columns.first().and_then(|(_, column)| column.first()) else {
+        return Err(Error::Internal("an empty chunk".into()));
+    };
+    let (dtype, single) = (first.dtype, columns.len() == 1);
+    let one_array = single
+        || columns
+            .iter()
+            .all(|(_, c)| c[0].dtype == dtype && c[0].shape.len() == 1);
+    let lead = |shape: &[u32]| -> Vec<u32> {
+        std::iter::once(count)
+            .chain(shape.iter().copied())
+            .collect()
+    };
+    if !one_array {
+        return Ok(PartValue::Dict(
+            columns
+                .into_iter()
+                .map(|(name, column)| {
+                    let tensor = Tensor {
+                        dtype: column[0].dtype,
+                        shape: lead(&column[0].shape),
+                        data: column.into_iter().flat_map(|t| t.data).collect(),
+                    };
+                    (name, tensor)
+                })
+                .collect(),
+        ));
+    }
+    let shape = match columns.as_slice() {
+        [(_, column)] => lead(&column[0].shape),
+        fields => lead(&[fields.iter().map(|(_, c)| c[0].shape[0]).sum()]),
+    };
+    let data = (0..count as usize)
+        .flat_map(|i| columns.iter().flat_map(move |(_, c)| c[i].data.clone()))
+        .collect();
+    Ok(PartValue::Tensor(Tensor { dtype, shape, data }))
+}
+
+#[cfg(test)]
+mod tests {
+    use rlmesh_session::spec::apply::unpack_actions;
+    use rlmesh_session::wire::PartSpec;
+
+    use super::super::spec::{self, Cadence};
+    use super::super::tests::parts;
+    use super::*;
+    use crate::lockstep::view::dotted;
+
+    const EVERY_KIND: &str = r#"{
+        "arm": {"kind": "joints", "count": 3, "hz": 100, "fields": ["pos", "vel", "effort"],
+                "command": "velocity", "safe": "stop"},
+        "left/hand": {"kind": "hand", "names": ["a", "b"], "hz": 100, "command": "position",
+                      "safe": "hold"},
+        "tcp": {"kind": "pose", "frame": "robot_base", "child": "tool0", "hz": 100,
+                "rotation": "quat_wxyz", "command": "absolute", "safe": "hold"},
+        "gripper": {"kind": "gripper", "hz": 100, "command": "position", "safe": "hold"},
+        "wrist/ft": {"kind": "wrench", "frame": "tool", "hz": 100, "command": "wrench",
+                     "safe": "stop"},
+        "base/twist": {"kind": "velocity", "frame": "robot_base", "hz": 100,
+                       "command": "velocity", "safe": "stop"},
+        "dial": {"kind": "value", "hz": 100, "command": "set", "safe": "hold"},
+        "fan": {"kind": "acme/fan", "hz": 100, "command": "go", "safe": "stop",
+                "fields": {"rpm": ["float64", []], "tilt": ["float64", [2, 2]]}},
+        "base/imu": {"kind": "imu", "frame": "robot_base", "hz": 100,
+                     "fields": ["orientation", "ang_vel", "lin_acc", "gravity"]},
+        "scene/depth": {"kind": "depth", "width": 4, "height": 2, "hz": 30},
+        "skin": {"kind": "tactile", "shape": [2, 3], "hz": 50},
+        "scene/cam": {"kind": "camera", "width": 4, "height": 2, "hz": 30}
+    }"#;
+
+    fn all(parts: &[PartSpec]) -> Vec<(String, &PartSpec)> {
+        parts.iter().map(|p| (dotted(p.path.as_str()), p)).collect()
+    }
+
+    /// One sample of `part` as its robot packs it, each float element its place plus `salt`.
+    fn sample(part: &PartSpec, salt: usize) -> Vec<u8> {
+        let layout = rlmesh_session::wire::Layout::of(&part.fields).unwrap();
+        let mut out = vec![0; layout.stride().unwrap()];
+        for (i, field) in part.fields.iter().enumerate() {
+            let n = field.elements().unwrap() as usize;
+            let values: Vec<f64> = (0..n).map(|k| ((i * 20 + k + salt) % 200) as f64).collect();
+            let bytes = rlmesh_session::spec::apply::encode(field.dtype, &values);
+            out[layout.field(i).unwrap()].copy_from_slice(&bytes);
+        }
+        out
+    }
+
+    #[test]
+    fn every_kind_s_values_reach_the_model_and_its_commands_reach_the_part_unchanged() {
+        const CHUNK: usize = 3;
+        let parts = parts(EVERY_KIND);
+        let contract = RobotContract::from_parts("arm", &parts).unwrap();
+        let entries = all(&parts);
+        let read: Vec<(&str, &PartSpec)> = entries.iter().map(|(e, p)| (e.as_str(), *p)).collect();
+        let commanded: Vec<(&str, &PartSpec)> = read
+            .iter()
+            .copied()
+            .filter(|(_, p)| p.command.is_some())
+            .collect();
+        let cadence = Cadence {
+            tick_hz: 10.0,
+            tick_hz_given: true,
+            replan_every: 2,
+            chunk: CHUNK as u32,
+        };
+        let robot = rlmesh_session::wire::ParticipantId::new("arm").unwrap();
+        let controlled =
+            spec::controlled("model-x", &robot, &read, &commanded, &cadence, None).unwrap();
+        let binding =
+            rlmesh_session::spec::bind(&controlled.spec, &parts, &controlled.options).unwrap();
+
+        let mut values = Vec::new();
+        for (salt, (entry, part)) in read.iter().enumerate() {
+            let (name, _) = controlled.inputs.iter().find(|(_, e)| e == entry).unwrap();
+            let row = binding.inputs.iter().find(|r| r.entry == *name).unwrap();
+            let sample = sample(part, salt);
+            let delivered = row.apply(&[&sample]).unwrap();
+            let value = by_field(delivered, &part.fields).unwrap();
+            let expected = |i: usize| {
+                let layout = rlmesh_session::wire::Layout::of(&part.fields).unwrap();
+                sample[layout.field(i).unwrap()].to_vec()
+            };
+            match &value {
+                PartValue::Tensor(tensor) => {
+                    assert_eq!(tensor.shape, part.fields[0].shape, "{entry}");
+                    assert_eq!(tensor.data, expected(0), "{entry}");
+                }
+                PartValue::Dict(fields) => {
+                    assert_eq!(fields.len(), part.fields.len(), "{entry}");
+                    for (i, (field, (name, tensor))) in part.fields.iter().zip(fields).enumerate() {
+                        assert_eq!(
+                            (name, &tensor.shape),
+                            (&field.name, &field.shape),
+                            "{entry}"
+                        );
+                        assert_eq!(tensor.data, expected(i), "{entry}.{name}");
+                    }
+                }
+                PartValue::Text(_) => panic!("{entry}: a text"),
+            }
+            values.push(((*entry).to_string(), value));
+        }
+        let observation = contract.observation(values).unwrap();
+        let space = contract.contract.observation_space.as_ref().unwrap();
+        rlmesh_spaces::leaves::encode_leaf_slab(std::slice::from_ref(&observation), space).unwrap();
+
+        let width: usize = contract
+            .commands
+            .iter()
+            .flat_map(|c| &c.fields)
+            .map(|f| f.len)
+            .sum();
+        assert_eq!(contract.dtype, DType::F64);
+        let mut per_entry: Vec<(String, Vec<PartValue>)> = contract
+            .commands
+            .iter()
+            .map(|c| (c.entry.clone(), Vec::new()))
+            .collect();
+        for frame in 0..CHUNK {
+            let vector: Vec<u8> = (0..width)
+                .flat_map(|i| ((frame * 100 + i) as f64).to_le_bytes())
+                .collect();
+            for ((_, values), (_, value)) in
+                per_entry.iter_mut().zip(contract.actions(&vector).unwrap())
+            {
+                values.push(value);
+            }
+        }
+        for ((entry, frames), slice) in per_entry.into_iter().zip(&contract.commands) {
+            let (name, _) = controlled
+                .actions
+                .iter()
+                .find(|(_, e)| *e == entry)
+                .unwrap();
+            let row = binding.actions.iter().find(|r| r.entry == *name).unwrap();
+            let packed = row
+                .pack(&stacked(frames).unwrap())
+                .unwrap_or_else(|e| panic!("{entry}: {e}"));
+            let command = row.part.as_ref().unwrap().command.as_ref().unwrap();
+            let PartValue::Dict(fields) = unpack_actions(&command.fields, &packed).unwrap() else {
+                panic!("{entry}: fields");
+            };
+            for (field, (name, tensor)) in slice.fields.iter().zip(&fields) {
+                assert_eq!(&field.name, name, "{entry}");
+                let expected: Vec<f64> = (0..CHUNK)
+                    .flat_map(|frame| {
+                        (field.offset..field.offset + field.len)
+                            .map(move |i| (frame * 100 + i) as f64)
+                    })
+                    .collect();
+                assert_eq!(tensor.to_f64(), expected, "{entry}.{name}");
+            }
+        }
+    }
 }

@@ -6,7 +6,7 @@ use super::spec::{self, Cadence};
 use super::*;
 use crate::clock::{Clock, Span};
 
-fn parts(robot_json: &str) -> Vec<PartSpec> {
+pub(super) fn parts(robot_json: &str) -> Vec<PartSpec> {
     let map = crate::lockstep::session::lockstep_robot_map(robot_json).unwrap();
     let mut parts = rlmesh_session::spec::normalise(
         &ParticipantId::new("arm").unwrap(),
