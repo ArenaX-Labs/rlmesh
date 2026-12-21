@@ -55,7 +55,11 @@ impl PyModel {
         let resolver: Option<Arc<dyn RouteResolver>> =
             self.configure_fn.as_ref().map(|configure| {
                 let configure_fn = Python::attach(|py| configure.clone_ref(py));
-                Arc::new(PyRouteResolver { configure_fn, envs }) as Arc<dyn RouteResolver>
+                Arc::new(PyRouteResolver {
+                    configure_fn,
+                    envs,
+                    drives: self.drives.clone(),
+                }) as Arc<dyn RouteResolver>
             });
         let handler = Box::new(AdaptedModelHandler::new(Arc::new(predict), resolver));
         match nested {

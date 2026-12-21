@@ -228,6 +228,12 @@ impl ModelHandler for NestedHandler {
         self.outer.take_group_size()
     }
 
+    async fn action_targets(
+        &mut self,
+    ) -> rlmesh::Result<Option<rlmesh::binding::model::ActionTargets>> {
+        self.outer.action_targets().await
+    }
+
     fn route_setup(&self) -> Option<Arc<dyn ModelRouteSetup>> {
         Some(Arc::new(NestedSetup {
             outer: self.outer.route_setup(),

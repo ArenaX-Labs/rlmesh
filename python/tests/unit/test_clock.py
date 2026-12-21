@@ -165,7 +165,7 @@ def test_the_schedule_rules_refuse_naming_both_numbers() -> None:
 
 def test_the_wall_clock_refuses_an_env_and_what_the_stepped_clock_owns() -> None:
     wall = rlmesh.Clock.wall(replan_every="100ms")
-    with pytest.raises(ValueError, match=r"this is an env object: .*Clock\.stepped"):
+    with pytest.raises(ValueError, match=r"this is an\s+env object: .*stepped clock"):
         _Chunks().run(_Env(), clock=wall)
     for setting in (
         {"episodes": 2},
@@ -179,7 +179,7 @@ def test_the_wall_clock_refuses_an_env_and_what_the_stepped_clock_owns() -> None
         {"view": "http"},
     ):
         (name,) = setting
-        with pytest.raises(ValueError, match=rf"{name}= is refused: .*Clock\.wall"):
+        with pytest.raises(ValueError, match=rf"{name} is refused: .*wall clock"):
             _Chunks().run("127.0.0.1:1/arm", clock=wall, **setting)  # type: ignore[arg-type]
 
 
@@ -191,7 +191,7 @@ def test_the_stepped_clock_refuses_what_the_wall_clock_owns() -> None:
         {"resume": "auto"},
     ):
         (name,) = setting
-        with pytest.raises(ValueError, match=rf"{name}= is refused: .*Clock\.wall"):
+        with pytest.raises(ValueError, match=rf"{name} is refused: .*wall clock"):
             _Chunks().run(_Env(), **setting)  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="scripted, model, operator, safety"):
         _Chunks().run(_Env(), priority="boss")  # type: ignore[arg-type]

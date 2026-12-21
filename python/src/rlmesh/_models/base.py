@@ -736,6 +736,17 @@ class ModelBase(Generic[ObsT, ActT]):
             setattr(self, "edition", declared)  # noqa: B010
             setattr(self, "workflow_edition", declared)  # noqa: B010
 
+    def _action_targets(self) -> tuple[list[tuple[str, str | None]] | None, bool]:
+        """The spec's output roles, and whether it lets one with no taker be dropped."""
+        from ..adapters import ModelSpec
+
+        spec = self.spec
+        if not isinstance(spec, ModelSpec):
+            return None, False
+        components = spec.output.components
+        roles = [(c.role, c.part) for c in components if c.role is not None]
+        return roles, "drop_action" in spec.allow
+
     def _timing_execution(self) -> object:
         """The cadence this model's spec declares (``timing.execution``), as given.
 
@@ -1285,6 +1296,7 @@ class ModelBase(Generic[ObsT, ActT]):
             if defines is not ModelBase
             else None,
         )
+        drives, drops_actions = self._action_targets()
         worker: PyModel = load_native("PyModel")(
             predict_fn=predict_neutral,
             reset_options_fn=reset_options,
@@ -1299,6 +1311,8 @@ class ModelBase(Generic[ObsT, ActT]):
             native_chunk=self._native_chunk(),
             execution_horizon=self._loaded_execution_horizon,
             timing_execution=self._timing_execution(),
+            drives=drives,
+            drops_actions=drops_actions,
             on_route_drop=self._drop_env_entries,
             name=self._error_name(),
             **preprocess_fns,
@@ -1376,9 +1390,11 @@ class ModelBase(Generic[ObsT, ActT]):
         pose is ``proprio/eef_pos`` and ``proprio/eef_rot``, a joint set is
         ``proprio/joint_pos`` and a gripper is ``proprio/gripper``. When two
         parts give one role, the spec's ``part=`` picks one. A part that gives
-        no role is read through :class:`rlmesh.adapters.Custom`. The model's
-        action is split over every commanded part. The run logs which part gave
-        each role before it takes the robot, and lists them in
+        no role is read through :class:`rlmesh.adapters.Custom`. The run
+        commands only the parts the spec's output roles drive, so two runs can
+        drive two parts of one robot. A model without a spec drives every
+        commandable part. The run logs which part each role is read from or
+        commands before it takes the robot, and lists them in
         :attr:`RunResult.advisories <rlmesh.RunResult.advisories>`.
 
         - ``duration`` is how long the run drives the robot, in seconds. Unset,
@@ -1390,7 +1406,7 @@ class ModelBase(Generic[ObsT, ActT]):
         - ``priority`` is the class the run holds the robot at: ``"scripted"``,
           ``"model"`` (the default), ``"operator"`` or ``"safety"``. A run at a
           higher class takes the robot from a lower one, and gives it back when
-          it ends without an error. A human operator is a model at
+          it ends, unless it failed. A human operator is a model at
           ``"operator"`` whose ``predict`` reads the operator's device.
         - ``resume`` is what the run does once a higher class let the robot go
           without giving it back. ``"manual"`` (the default) waits, and

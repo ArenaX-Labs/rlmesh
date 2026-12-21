@@ -160,9 +160,7 @@ def test_a_model_run_refuses_a_wall_clock_robot() -> None:
         robot.connect()
         model = rlmesh.numpy.Model(lambda obs: np.zeros(3, np.float32))
         try:
-            with pytest.raises(
-                ValueError, match=r"wall-clock time.*clock=Clock\.wall\(\)"
-            ):
+            with pytest.raises(ValueError, match=r"wall-clock time.*on the wall clock"):
                 model.run(f"{host.address}/ur10e")
         finally:
             model.close()

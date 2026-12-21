@@ -54,10 +54,15 @@ impl RouteEnvs {
 pub(super) struct PyRouteResolver {
     pub(super) configure_fn: Py<PyAny>,
     pub(super) envs: RouteEnvs,
+    pub(super) drives: Option<rlmesh::binding::model::ActionTargets>,
 }
 
 #[async_trait]
 impl RouteResolver for PyRouteResolver {
+    fn action_targets(&self) -> Option<rlmesh::binding::model::ActionTargets> {
+        self.drives.clone()
+    }
+
     async fn resolve(
         &self,
         route_key: &str,

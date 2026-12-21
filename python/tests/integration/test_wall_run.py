@@ -5,11 +5,12 @@ Every wait is on an event or a condition; nothing asserts on how long anything t
 
 from __future__ import annotations
 
+import signal
 import threading
 from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -216,7 +217,7 @@ def test_a_vla_spec_drives_a_robot_by_the_roles_its_parts_give(arm: Arm) -> None
     assert [event.step for event in hooks.events] == [0, 1, 2]
     np.testing.assert_allclose(hooks.events[0].action[6], 1.0)
     np.testing.assert_allclose(
-        hooks.events[0].read(adapt.EEF_POS), [0.1, 0.2, 0.3], atol=1e-6
+        cast("Any", hooks.events[0].read(adapt.EEF_POS)), [0.1, 0.2, 0.3], atol=1e-6
     )
     assert hooks.results == [result]
 
@@ -285,6 +286,77 @@ def test_an_operator_run_takes_the_robot_and_gives_it_back(arm: Arm) -> None:
     assert drove.wall.parked > 0
 
 
+@pytest.mark.parametrize("where", ["predict", "between"])
+def test_ctrl_c_ends_an_operator_run_and_gives_the_robot_back(
+    arm: Arm, where: str
+) -> None:
+    arm.robot.arm()
+    interrupted = threading.Event()
+
+    class Interrupts(Policy):
+        def predict_chunk(self, observation: Any, horizon: int) -> Any:
+            if where == "predict" and len(self.seen) == 2:
+                signal.raise_signal(signal.SIGINT)
+            return super().predict_chunk(observation, horizon)
+
+    class Operating(Record):
+        def on_step(self, event: rlmesh.StepEvent) -> None:
+            super().on_step(event)
+            if where == "between" and len(self.events) == 2:
+                signal.raise_signal(signal.SIGINT)
+
+    class Driving(Record):
+        def on_step(self, event: rlmesh.StepEvent) -> None:
+            self.first.set()
+            if interrupted.is_set():
+                raise rlmesh.StopRun
+
+    driving, operating = Driving(), Operating(steps=1000)
+    with (
+        ThreadPoolExecutor(1) as pool,
+        closing(Policy()) as model,
+        closing(Interrupts()) as operator,
+    ):
+        run = pool.submit(model.run, arm.robot.address, clock=CLOCK, hooks=driving)
+        assert driving.first.wait(WAIT)
+        with pytest.raises(KeyboardInterrupt) as stopped:
+            operator.run(
+                arm.robot.address, clock=CLOCK, priority="operator", hooks=operating
+            )
+        interrupted.set()
+        drove = run.result(WAIT)
+    assert isinstance(stopped.value, rlmesh.Interrupted)
+    assert stopped.value.result.wall is not None
+    assert operating.calls.count("run_end") == 1
+    assert drove.wall is not None
+
+
+def test_a_run_commands_only_the_parts_its_spec_drives(arm: Arm) -> None:
+    arm.robot.arm()
+    spec = adapt.ModelSpec(
+        input={"grip": adapt.State(adapt.GRIPPER_POS, dim=1)},
+        output=adapt.Action(adapt.Actuator(adapt.ACTION_GRIPPER, dim=1)),
+    )
+    grip = rlmesh.numpy.Model(lambda obs: np.ones(1, np.float32), spec=spec)
+    with closing(grip) as model:
+        result = model.run(
+            arm.robot.address, clock=rlmesh.Clock.wall(tick_hz=20), hooks=GripperOnly()
+        )
+    assert [note for note in notes(result) if " commands " in note] == [
+        "action/gripper commands arm:gripper (gripper, position)"
+    ]
+    assert result.wall is not None
+    assert result.wall.chunks_sent == 2
+    assert arm.tcp.edge_stats()["received"] == 0
+
+
+class GripperOnly(rlmesh.RunHooks):
+    def on_step(self, event: rlmesh.StepEvent) -> None:
+        assert event.action.shape == (1,)
+        if event.step == 1:
+            raise rlmesh.StopRun
+
+
 def test_a_role_no_part_gives_names_the_parts_a_custom_input_reads() -> None:
     spec = adapt.ModelSpec(
         input={"pose": adapt.State(adapt.EEF_POS, dim=3)},
@@ -303,5 +375,5 @@ def test_a_role_no_part_gives_names_the_parts_a_custom_input_reads() -> None:
     message = str(refused.value)
     assert "proprio/eef_pos" in message
     assert "skin (tactile)" in message
-    assert "adapters.Custom" in message
+    assert "custom input" in message
     assert hooks.calls == ["run_start", "run_end"]
