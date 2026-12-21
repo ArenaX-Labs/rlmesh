@@ -93,7 +93,7 @@ namespace RLMesh.Unity.Editor
         private static bool WantsToQuit()
         {
             if (!State.IsLocked || State.Completed) return true;
-            bool safe = QuitPreflight.TryShutdown(TimeSpan.FromSeconds(5), UnityEnvHost.Shutdown, UnityEnvHost.Pending, Debug.LogWarning);
+            bool safe = QuitPreflight.TryShutdown(TimeSpan.FromSeconds(5), UnityEnvHost.Shutdown, UnityEnvHost.Pending, UnityEnvHost.Pump, Debug.LogWarning);
             return safe || Application.isBatchMode || EditorUtility.DisplayDialog("RLMesh shutdown incomplete",
                 "Native work is still pending (see Console). Quit anyway, or cancel and release the blocked environment?",
                 "Quit anyway", "Cancel");
@@ -111,7 +111,7 @@ namespace RLMesh.Unity.Editor
         {
             State.DiagnoseUnload();
             if (State.NeedsUnloadPreflight)
-                QuitPreflight.TryShutdown(TimeSpan.FromSeconds(1), UnityEnvHost.Shutdown, UnityEnvHost.Pending, Debug.LogError);
+                QuitPreflight.TryShutdown(TimeSpan.FromSeconds(1), UnityEnvHost.Shutdown, UnityEnvHost.Pending, UnityEnvHost.Pump, Debug.LogError);
         }
 
         private static void OnQuitting()

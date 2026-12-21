@@ -23,11 +23,20 @@ public sealed class PreflightTests
                 Assert.NotEqual(main, Thread.CurrentThread.ManagedThreadId);
                 try { release.Wait(); return false; }
                 finally { finished.Set(); }
-            }, () => new[] { "stuck callback" }, messages.Add));
+            }, () => new[] { "stuck callback" }, () => { }, messages.Add));
             Assert.True(clock.Elapsed < TimeSpan.FromSeconds(1));
             Assert.Contains("stuck callback", Assert.Single(messages));
         }
         finally { release.Set(); Assert.True(finished.Wait(TimeSpan.FromSeconds(5))); }
+    }
+
+    [Fact]
+    public void QuitPumpsTheMainThreadWhileShutdownWaitsForIt()
+    {
+        using var pumped = new ManualResetEventSlim();
+        int main = Thread.CurrentThread.ManagedThreadId;
+        Assert.True(QuitPreflight.TryShutdown(TimeSpan.FromSeconds(10), timeout => pumped.Wait(timeout), Array.Empty<string>,
+            () => { Assert.Equal(main, Thread.CurrentThread.ManagedThreadId); pumped.Set(); }, text => Assert.Fail(text)));
     }
 
     [Fact]

@@ -22,7 +22,7 @@ namespace RLMesh.Unity
         }
         private bool WantsToQuit()
         {
-            QuitPreflight.TryShutdown(TimeSpan.FromSeconds(5), UnityEnvHost.Shutdown, UnityEnvHost.Pending, Debug.LogWarning);
+            QuitPreflight.TryShutdown(TimeSpan.FromSeconds(5), UnityEnvHost.Shutdown, UnityEnvHost.Pending, UnityEnvHost.Pump, Debug.LogWarning);
             return true;
         }
         private void Update() { UnityEnvHost.Pump(); }
