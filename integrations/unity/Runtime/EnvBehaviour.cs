@@ -63,7 +63,9 @@ namespace RLMesh.Unity
                 if (server == null)
                 {
                     // A step that disabled the component left its server to stop later, and it may hold the address.
-                    StopServing();
+                    if (!StopServing()) enabled = false;
+                    // Waiting for that ran other components' steps, which may disable this one.
+                    if (!isActiveAndEnabled) return;
                     server = new EnvServer(new MainThreadEnv(new Scene(this)), address);
                     server.Start();
                     ServedAddress = server.Address;
@@ -79,13 +81,29 @@ namespace RLMesh.Unity
             }
         }
 
-        private void StopServing()
+        /// <summary>Logs how the server that a step stopped has ended. False while it has not.</summary>
+        internal bool Finished()
+        {
+            try { return stopping == null || stopping.Wait(TimeSpan.Zero); }
+            catch (Exception error) { Debug.LogException(error, this); return true; }
+        }
+
+        /// <summary>Whether no server of this component is left. It returns at once inside a step.</summary>
+        private bool StopServing()
         {
             stopping = server ?? stopping;
             server = null;
             ServedAddress = null;
-            try { if (stopping != null) MainThread.Stop(stopping); }
+            if (stopping == null) return true;
+            var last = stopping;
+            try
+            {
+                if (!MainThread.Stop(last)) { EnvHost.Watch(this); return false; }
+            }
+            catch (TimeoutException error) { Debug.LogException(error, this); return false; }
             catch (Exception error) { Debug.LogException(error, this); }
+            stopping = null;
+            return true;
         }
 
         /// <summary>The component as the environment a server takes.</summary>

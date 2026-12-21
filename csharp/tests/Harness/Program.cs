@@ -12,7 +12,7 @@ using RLMesh.Tests;
 Action[] checks =
 {
     Checks.CollectionDuringACall, Checks.DisposeWaitsForTheStepInProgress, Checks.StoppingInsideAStep, Checks.TwoServersShareAProcess,
-    Checks.AForgottenServerStops, Checks.AWaitKeepsItsServer, Checks.DisposeEndsAWait, Checks.AWaitReportsAFailedCloseThatAStepAskedFor, Checks.CloseRunsOnceWhereverTheServerFails, Checks.ShutdownAllEndsEverything,
+    Checks.AForgottenServerStops, Checks.AWaitKeepsItsServer, Checks.DisposeEndsAWait, Checks.AWaitReportsAFailedCloseThatAStepAskedFor, Checks.CloseRunsOnceWhereverTheServerFails, Checks.ShutdownAllEndsEverything, Checks.ACloseThatHangsHoldsUpNobody,
 };
 if (args.Length != 0)
 {
@@ -209,12 +209,44 @@ static class Checks
         catch (IOException) { }
         Must(made.Count == 2 && made.All(env => env.Closes == 1), "a failed factory closes the copies it made");
 
+        var served = new Probe();
+        using (new EnvServer(served))
+        {
+            var spare = new List<Probe>();
+            Probe Next() { spare.Add(new Probe()); return spare[^1]; }
+            int calls = 0;
+            try { _ = new EnvServer(() => ++calls == 2 ? served : Next(), 3); Must(false, "one copy has a server already"); } catch (ArgumentException) { }
+            Must(spare.Count == 2 && spare.All(env => env.Closes == 1) && served.Closes == 0, "a refused factory closes its own copies only");
+            calls = 0;
+            try { _ = new EnvServer(() => ++calls == 1 ? served : throw new IOException("no more"), 2); Must(false, "the factory failed"); } catch (IOException) { }
+            Must(served.Closes == 0, "a failed factory leaves another server's environment open");
+        }
+
         var throws = new Probe(what => { if (what == "closed") throw new InvalidOperationException("stuck valve"); });
         using var failing = new EnvServer(throws);
         try { failing.Shutdown(); Must(false, "a failed close is reported"); }
         catch (RLMeshException error) { Must(error.Message.Contains("stuck valve"), error.Message); }
         failing.Dispose();
         Must(throws.Closes == 1, "a close that throws runs once");
+    }
+
+    internal static void ACloseThatHangsHoldsUpNobody()
+    {
+        using var release = new ManualResetEventSlim(); using var closing = new ManualResetEventSlim();
+        EnvServer? server = null;
+        var env = new Probe(what => { if (what == "closed") { closing.Set(); release.Wait(Deadline); } }, _ => server!.Dispose());
+        server = new EnvServer(env, options: new() { CloseTimeout = TimeSpan.FromMilliseconds(50) });
+        server.Start();
+        var client = Client(server.Address);
+        Must(closing.Wait(Deadline), "the close began");
+        try { while (!server.Wait(TimeSpan.FromMilliseconds(5))) { } Must(false, "the close timed out"); }
+        catch (RLMeshException error) { Must(error.Message.Contains("timed out"), error.Message); }
+        Must(server.Wait(TimeSpan.Zero), "asking does not wait for the close");
+        Must(!EnvServer.ShutdownAll(TimeSpan.FromMilliseconds(50)), "ShutdownAll gives up in time");
+        using (new EnvServer(new Probe())) { }
+        release.Set();
+        Must(EnvServer.ShutdownAll(Deadline) && env.Closes == 1, "it stops once the close returns");
+        client.Join(Deadline);
     }
 
     internal static void ShutdownAllEndsEverything()

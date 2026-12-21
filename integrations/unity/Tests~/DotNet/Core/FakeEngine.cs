@@ -15,6 +15,7 @@ namespace UnityEngine
         public HideFlags hideFlags;
         internal bool destroyed;
         public static void DontDestroyOnLoad(Object target) { }
+        public static void Destroy(Object target) { target.destroyed = true; }
         public static bool operator ==(Object left, Object right) => left is null || left.destroyed ? right is null || right.destroyed : ReferenceEquals(left, right);
         public static bool operator !=(Object left, Object right) => !(left == right);
         public override bool Equals(object other) => ReferenceEquals(this, other);
@@ -33,6 +34,7 @@ namespace UnityEngine
     public abstract class MonoBehaviour : Object
     {
         public Transform transform = new Transform();
+        public GameObject gameObject;
         private bool on;
         public bool isActiveAndEnabled => on;
         public bool enabled { get => on; set { if (on == value) return; on = value; Send(value ? "OnEnable" : "OnDisable"); } }
@@ -50,7 +52,7 @@ namespace UnityEngine
     public sealed class GameObject : Object
     {
         public GameObject(string name) { this.name = name; }
-        public T AddComponent<T>() where T : MonoBehaviour, new() { var added = new T { name = name }; Engine.Objects.Add(added); added.enabled = true; return added; }
+        public T AddComponent<T>() where T : MonoBehaviour, new() { var added = new T { name = name, gameObject = this }; Engine.Objects.Add(added); added.enabled = true; return added; }
     }
     public static class Application { public static bool runInBackground; }
     public static class Debug

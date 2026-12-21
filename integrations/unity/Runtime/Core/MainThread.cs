@@ -46,10 +46,10 @@ namespace RLMesh.Unity
             }
         }
 
-        /// <summary>Stops a server and returns once its environment has closed. Inside a call the server stops after that call.</summary>
-        internal static void Stop(EnvServer server)
+        /// <summary>Stops a server and returns once its environment has closed. Inside a call it returns false, and the server stops after it.</summary>
+        internal static bool Stop(EnvServer server)
         {
-            if (Callbacks.Inside) { server.Dispose(); return; }
+            if (Callbacks.Inside) { server.Shutdown(); return false; }
             if (!PumpUntilDone(() =>
             {
                 try { server.Shutdown(); }
@@ -57,6 +57,7 @@ namespace RLMesh.Unity
                 finally { server.Dispose(); }
             }, StopTimeout))
                 throw new TimeoutException("the server did not stop: an environment call has not returned");
+            return true;
         }
 
         /// <summary>Does work that waits for environments, such as stopping a server, and runs their calls meanwhile.</summary>

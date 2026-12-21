@@ -18,8 +18,8 @@ internal sealed unsafe class ServerHandle : SafeHandle
     private static readonly TimeSpan Longest = TimeSpan.FromHours(1);
     private readonly List<Env> authored;
     private readonly List<(IntPtr Native, GCHandle Root)> envs = new();
-    private bool ready;
-    private Thread? stopper;
+    private readonly ManualResetEventSlim down = new();
+    private bool ready, asked;
     private Exception? failure;
 
     internal string Address { get; } = "";
@@ -31,9 +31,7 @@ internal sealed unsafe class ServerHandle : SafeHandle
         this.authored = authored;
         lock (Live)
         {
-            // Another server owns such an environment and closes it, so this one must not.
-            if (Live.Any(server => server.authored.Any(served => authored.Any(env => ReferenceEquals(env, served)))))
-                throw new ArgumentException("another server already serves this environment");
+            if (authored.Any(env => HasServer(env))) { CloseAll(authored); throw new ArgumentException("another server already serves this environment"); }
             if (Live.Count == 0) AppDomain.CurrentDomain.ProcessExit += OnProcessExit;
             Live.Add(this);
         }
@@ -42,16 +40,23 @@ internal sealed unsafe class ServerHandle : SafeHandle
             foreach (var env in authored) envs.Add(Wrap(env));
             SetHandle((IntPtr)Bind(address, options));
         }
-        catch { CloseAll(authored); Free(); throw; }
+        catch { CloseAll(authored, this); Free(); throw; }
         Address = Utf8.Take(bytes => Native.rlmesh_env_server_address((RLMeshEnvServer*)handle, bytes));
         lock (Live) { ready = true; Monitor.PulseAll(Live); }
     }
 
     public override bool IsInvalid => handle == IntPtr.Zero;
 
-    internal static void CloseAll(List<Env> authored)
+    private static bool HasServer(Env env, ServerHandle? but = null) => Live.Any(server => server != but && server.authored.Any(served => ReferenceEquals(served, env)));
+
+    /// <summary>Closes environments that got no server. One that another server owns is left to it.</summary>
+    internal static void CloseAll(List<Env> authored, ServerHandle? owner = null)
     {
-        foreach (var env in authored) { try { env.Close(); } catch { /* The failure that got here is the one to report. */ } }
+        foreach (var env in authored)
+        {
+            lock (Live) if (HasServer(env, owner)) continue;
+            try { env.Close(); } catch { /* The failure that got here is the one to report. */ }
+        }
     }
 
     internal static (IntPtr Native, GCHandle Root) Wrap(Env env)
@@ -100,7 +105,7 @@ internal sealed unsafe class ServerHandle : SafeHandle
         var serve = new RLMeshServeOptions
         {
             struct_size = (UIntPtr)sizeof(RLMeshServeOptions), suites = pins.Texts(options.Suites), suites_len = pins.Length(options.Suites),
-            has_close_timeout_seconds = (byte)(options.CloseTimeout.HasValue ? 1 : 0), close_timeout_seconds = options.CloseTimeout?.TotalSeconds ?? 0,
+            has_close_timeout_seconds = (byte)(options.CloseTimeout.HasValue ? 1 : 0), close_timeout_seconds = (options.CloseTimeout == Timeout.InfiniteTimeSpan ? TimeSpan.FromDays(3650) : options.CloseTimeout.GetValueOrDefault()).TotalSeconds,
             has_protection = (byte)(options.Protection.HasValue ? 1 : 0), protection = (RLMeshProtection)options.Protection.GetValueOrDefault(),
             post_quantum_integrity = (byte)(options.PostQuantumIntegrity ? 1 : 0),
         };
@@ -126,13 +131,42 @@ internal sealed unsafe class ServerHandle : SafeHandle
     }
 
     internal void Start() => Use(server => Status.Check(Native.rlmesh_env_server_start((RLMeshEnvServer*)server)));
+    /// <summary>Has another thread shut down, once, and keep a failure for <see cref="Report"/>.</summary>
+    internal void Ask()
+    {
+        lock (down)
+        {
+            if (asked) return;
+            asked = true;
+            bool held = false;
+            DangerousAddRef(ref held);
+        }
+        Go(() =>
+        {
+            try { Status.Check(Native.rlmesh_env_server_shutdown((RLMeshEnvServer*)handle)); }
+            catch (Exception error) { failure = error; }
+            finally { down.Set(); DangerousRelease(); }
+        });
+    }
+    private static void Go(ThreadStart work) => new Thread(work) { IsBackground = true, Name = "RLMesh stop" }.Start();
+    private void Report()
+    {
+        if (Interlocked.Exchange(ref failure, null) is { } error) ExceptionDispatchInfo.Capture(error).Throw();
+    }
+
     internal void Shutdown()
     {
-        Use(server => Status.Check(Native.rlmesh_env_server_shutdown((RLMeshEnvServer*)server)));
+        if (IsClosed) throw new ObjectDisposedException(nameof(EnvServer));
+        Ask();
+        // The shutdown waits for the calls in progress, and this may be one.
+        if (Callbacks.Inside) return;
+        down.Wait();
         Report();
     }
+
     internal bool Wait(TimeSpan? timeout)
     {
+        if (timeout == Timeout.InfiniteTimeSpan) timeout = null;
         bool stopped = false;
         try
         {
@@ -144,52 +178,27 @@ internal sealed unsafe class ServerHandle : SafeHandle
                 stopped = result;
             });
         }
-        catch (ObjectDisposedException) { stopped = true; }
-        if (stopped) Report();
-        return stopped;
+        catch (ObjectDisposedException) { stopped = down.Wait(timeout is { } limit && limit < Longest ? limit : Longest); }
+        if (!stopped || Callbacks.Inside) return stopped;
+        // A shutdown that someone asked for has returned from the library, and is about to say how it went.
+        if (asked) down.Wait();
+        Report();
+        return true;
     }
 
-    /// <summary>Shuts down on another thread, for a caller that the shutdown would wait for. The next Shutdown or Wait reports a failure.</summary>
-    internal void ShutdownLater()
-    {
-        lock (envs)
-        {
-            if (stopper != null) return;
-            bool held = false;
-            try { DangerousAddRef(ref held); }
-            catch (ObjectDisposedException) { return; }
-            stopper = new Thread(() =>
-            {
-                try { Status.Check(Native.rlmesh_env_server_shutdown((RLMeshEnvServer*)handle)); }
-                catch (Exception error) { failure = error; }
-                finally { DangerousRelease(); }
-            }) { IsBackground = true, Name = "RLMesh stop" };
-            stopper.Start();
-        }
-    }
-    // The library hands out a failure once, and it may have gone to the stopper.
-    private void Report()
-    {
-        if (Callbacks.Inside) return;
-        Thread? late;
-        lock (envs) late = stopper;
-        late?.Join();
-        if (Interlocked.Exchange(ref failure, null) is { } error) ExceptionDispatchInfo.Capture(error).Throw();
-    }
-
-    /// <summary>Stops, and returns once the server is freed.</summary>
+    /// <summary>Stops, and returns once the server is freed, unless this thread runs a call the server waits for.</summary>
     internal void Stop()
     {
-        try { Shutdown(); } catch (Exception error) when (error is not OutOfMemoryException) { }
-        Dispose();
+        StopLater();
+        if (Callbacks.Inside) return;
         lock (Live) while (Live.Contains(this)) Monitor.Wait(Live);
     }
-    internal void StopLater() { ShutdownLater(); Dispose(); }
+    internal void StopLater() { Ask(); Dispose(); }
 
     protected override bool ReleaseHandle()
     {
-        // The free joins every callback, so a callback that made the last call must not run it.
-        if (Callbacks.Inside) new Thread(Free) { IsBackground = true, Name = "RLMesh free" }.Start(); else Free();
+        // The free waits for every callback, however long it takes, and any thread can be the one that lets go last.
+        Go(Free);
         return true;
     }
     private void Free()

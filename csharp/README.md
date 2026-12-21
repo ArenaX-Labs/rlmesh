@@ -146,6 +146,12 @@ public override EnvSpace ActionSpace { get; } = new BoxSpace(-1, 1, [1]);
 public override EnvTags? Tags => new(
     Observation: new Split(new Field(Roles.JointPos, 1), new Field(Roles.JointVel, 1)),
     Action: new Actuator(Roles.ActionJointVel, 1));
+
+public override StepResult Step(Value action)
+{
+    velocity += 0.1f * action.AsArray<float>()[0];
+    ...
+}
 ```
 
 A Python model that names the same roles then runs on it, in its own order and format:

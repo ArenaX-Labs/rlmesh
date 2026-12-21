@@ -58,10 +58,12 @@ any other message.
 - `ServerHandle` is a `SafeHandle`, so its native free waits for the calls in progress.
   `rlmesh_env_server_free` then waits for every callback, however long it takes. Only after it does
   C# release the environments' handles.
-- `Callbacks.Inside` marks a thread that runs an environment's call. Stopping a server there would
-  wait for that same call, so it moves to another thread.
-- An `EnvServer` that nobody disposed stops from its finalizer, on another thread. A process that
-  exits normally stops its servers first, for up to 5 seconds.
+- `Callbacks.Inside` marks a thread that runs an environment's call. Waiting for a server to stop there
+  would wait for that same call, so `Shutdown` and `Dispose` return at once instead.
+- One thread shuts a server down, and another frees it. No caller does either itself, so a `Close` that
+  hangs holds up only those who wait for that server.
+- An `EnvServer` that nobody disposed stops from its finalizer. A process that exits normally stops its
+  servers first, for up to 5 seconds.
 - A `Value`, `Tensor` or `EnvSpace` owns one native reference and frees it in its finalizer. A method
   that passes the pointer on ends with `GC.KeepAlive(this)`.
 - `Native`'s static constructor checks the library's version before the first call.

@@ -103,12 +103,12 @@ public sealed class EnvServer : IDisposable
             // The first Ctrl-C stops the server, and a second ends the process.
             key.Cancel = !asked;
             asked = true;
-            handle.ShutdownLater();
+            handle.Ask();
         };
         Console.CancelKeyPress += onCancel;
 #if NET
         // Older runtimes turn SIGTERM into a process exit, which stops every server.
-        using var term = PosixSignalRegistration.Create(PosixSignal.SIGTERM, signal => { signal.Cancel = true; handle.ShutdownLater(); });
+        using var term = PosixSignalRegistration.Create(PosixSignal.SIGTERM, signal => { signal.Cancel = true; handle.Ask(); });
 #endif
         try { Start(); Wait(); }
         finally { Console.CancelKeyPress -= onCancel; }
@@ -137,18 +137,13 @@ public sealed class EnvServer : IDisposable
     /// the server stops after that call. A failed close then comes from the next <see cref="Wait"/> or <see cref="Shutdown"/>.
     /// </summary>
     /// <exception cref="RLMeshException">The environment failed to close.</exception>
-    public void Shutdown()
-    {
-        if (Callbacks.Inside) handle.ShutdownLater();
-        else handle.Shutdown();
-    }
+    public void Shutdown() => handle.Shutdown();
 
     /// <summary>Does what <see cref="Shutdown"/> does and releases the server and its address. It never throws, also when called again.</summary>
     public void Dispose()
     {
         GC.SuppressFinalize(this);
-        if (Callbacks.Inside) handle.StopLater();
-        else handle.Stop();
+        handle.Stop();
     }
 
     /// <summary>

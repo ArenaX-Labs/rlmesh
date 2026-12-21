@@ -50,7 +50,7 @@ internal sealed unsafe class Pins : IDisposable
     internal sbyte* Text(string? text) => text == null ? null : (sbyte*)Add(Utf8.Encode(text)!);
     /// <summary>An empty list keeps an address, since null means that there is none.</summary>
     internal sbyte** Texts(IReadOnlyList<string>? texts) => texts == null ? null : (sbyte**)Add(texts.Select(text => (IntPtr)Text(text)).Append(IntPtr.Zero).ToArray());
-    internal double* Numbers(IReadOnlyList<double>? numbers) => numbers == null ? null : (double*)Add(numbers.ToArray());
+    internal double* Numbers(IReadOnlyList<double>? numbers) => numbers == null ? null : (double*)Add(numbers.Append(0).ToArray());
     internal double* Range((double Low, double High)? range) => range is var (low, high) ? Numbers(new[] { low, high }) : null;
     internal UIntPtr Length<T>(IReadOnlyList<T>? items) => (UIntPtr)(items?.Count ?? 0);
     internal RLMeshNode Node<T>(RLMeshNodeKind kind, T value) where T : unmanaged => new() { kind = kind, value = (void*)Struct(value) };

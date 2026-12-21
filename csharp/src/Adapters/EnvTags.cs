@@ -19,7 +19,7 @@ public sealed unsafe record EnvTags(ObservationTag Observation, params Actuator[
 
     internal RLMeshEnvTagsDesc Write(Pins pins) => new()
     {
-        struct_size = pins.Size<RLMeshEnvTagsDesc>(), observation = Observation.Write(pins), clip = pins.Range(Clip),
+        struct_size = pins.Size<RLMeshEnvTagsDesc>(), observation = Observation?.Write(pins) ?? default, clip = pins.Range(Clip),
         action = new() { items = (RLMeshActuator**)pins.Add(Action.Select(actuator => pins.Struct(actuator.Write(pins))).ToArray()), len = (System.UIntPtr)Action.Length },
     };
 }
@@ -35,13 +35,13 @@ public abstract record ObservationTag
 public sealed unsafe record DictTag(Dictionary<string, ObservationTag> Entries) : ObservationTag
 {
     internal override RLMeshNode Write(Pins pins) => pins.Node(RLMeshNodeKind.RLMESH_NODE_DICT,
-        Entries.Select(entry => new RLMeshNodeEntry { key = pins.Text(entry.Key), node = entry.Value.Write(pins) }));
+        Entries.Select(entry => new RLMeshNodeEntry { key = pins.Text(entry.Key), node = entry.Value?.Write(pins) ?? default }));
 }
 
 /// <summary>Tags for the entries of a <see cref="TupleSpace"/>, in order.</summary>
 public sealed unsafe record TupleTag(params ObservationTag[] Entries) : ObservationTag
 {
-    internal override RLMeshNode Write(Pins pins) => pins.Node(RLMeshNodeKind.RLMESH_NODE_TUPLE, Entries.Select(entry => new RLMeshNodeEntry { node = entry.Write(pins) }));
+    internal override RLMeshNode Write(Pins pins) => pins.Node(RLMeshNodeKind.RLMESH_NODE_TUPLE, Entries.Select(entry => new RLMeshNodeEntry { node = entry?.Write(pins) ?? default }));
 }
 
 /// <summary>A camera image.</summary>
@@ -141,7 +141,7 @@ public sealed unsafe record Field(string? Role, int Dim)
 
     internal RLMeshField Write(Pins pins) => new()
     {
-        struct_size = pins.Size<RLMeshField>(), role = pins.Text(Role), dim = checked((uint)Dim), encoding = (RLMeshRotationEncoding)Encoding.GetValueOrDefault(),
+        struct_size = pins.Size<RLMeshField>(), role = pins.Text(Role), dim = (uint)System.Math.Max(Dim, 0), encoding = (RLMeshRotationEncoding)Encoding.GetValueOrDefault(),
         frame = (RLMeshFrame)Frame.GetValueOrDefault(), range = pins.Range(Range), part = pins.Text(Part), provenance = (RLMeshProvenance)Provenance.GetValueOrDefault(),
         polarity = (RLMeshPolarity)Polarity.GetValueOrDefault(), labels = pins.Texts(Labels), labels_len = pins.Length(Labels), extra = pins.Text(Extra),
     };
@@ -189,12 +189,12 @@ public sealed unsafe record Actuator(string? Role, int Dim)
 
     internal RLMeshActuator Write(Pins pins) => new()
     {
-        struct_size = pins.Size<RLMeshActuator>(), role = pins.Text(Role), dim = checked((uint)Dim), encoding = (RLMeshRotationEncoding)Encoding.GetValueOrDefault(),
+        struct_size = pins.Size<RLMeshActuator>(), role = pins.Text(Role), dim = (uint)System.Math.Max(Dim, 0), encoding = (RLMeshRotationEncoding)Encoding.GetValueOrDefault(),
         frame = (RLMeshFrame)Frame.GetValueOrDefault(), range = pins.Range(Range), part = pins.Text(Part), reference = (RLMeshReference)Reference.GetValueOrDefault(),
-        polarity = (RLMeshPolarity)Polarity.GetValueOrDefault(), unit = Unit.GetValueOrDefault(), binary = pins.Flag(Binary), threshold = pins.Numbers(Threshold is { } split ? new[] { split } : null),
+        polarity = (RLMeshPolarity)Polarity.GetValueOrDefault(), unit = Unit is 0 ? double.NaN : Unit.GetValueOrDefault(), binary = pins.Flag(Binary), threshold = pins.Numbers(Threshold is { } split ? new[] { split } : null),
         invert = pins.Flag(Invert), clip = pins.Flag(Clip), optional = pins.Flag(Optional), fill = Fill,
-        scale = Scale is { Count: 1 } ? pins.Numbers(Scale) : null, axis_scale = Scale is { Count: > 1 } ? pins.Numbers(Scale) : null, axis_scale_len = Scale is { Count: > 1 } ? pins.Length(Scale) : default,
-        offset = Offset is { Count: 1 } ? pins.Numbers(Offset) : null, axis_offset = Offset is { Count: > 1 } ? pins.Numbers(Offset) : null, axis_offset_len = Offset is { Count: > 1 } ? pins.Length(Offset) : default,
+        scale = Scale is { Count: 1 } ? pins.Numbers(Scale) : null, axis_scale = Scale is { Count: 1 } ? null : pins.Numbers(Scale), axis_scale_len = Scale is { Count: 1 } ? default : pins.Length(Scale),
+        offset = Offset is { Count: 1 } ? pins.Numbers(Offset) : null, axis_offset = Offset is { Count: 1 } ? null : pins.Numbers(Offset), axis_offset_len = Offset is { Count: 1 } ? default : pins.Length(Offset),
         labels = pins.Texts(Labels), labels_len = pins.Length(Labels), extra = pins.Text(Extra),
     };
 }

@@ -95,6 +95,16 @@ public sealed unsafe class TagTests
         var wrong = new Tagged(new(new DictTag(new() { ["state"] = new Split(new Field(Roles.JointPos, 3)) }), new Actuator(Roles.ActionJointPos, 1)));
         Assert.Contains("state", Assert.Throws<ArgumentException>(() => new EnvServer(wrong)).Message);
         Assert.Equal(1, wrong.Closes);
-        Assert.Throws<ArgumentException>(() => new EnvServer(new Tagged(new(new StateTag(null!), new Actuator(null, 1)))));
+        var arm = new Actuator(Roles.ActionJointPos, 1);
+        EnvTags[] refused =
+        {
+            new(new StateTag(null!), arm), new(null!, arm), new(new TupleTag(null!, null!), arm), new(new TextTag("t"), arm with { Dim = -1 }),
+            new(new TextTag("t"), arm with { Scale = [] }), new(new TextTag("t"), arm with { Offset = [] }), new(new TextTag("t"), arm with { Unit = 0 }), new(new TextTag("t"), arm with { Labels = [] }),
+        };
+        for (int i = 0; i < refused.Length; i++)
+        {
+            var error = Record.Exception(() => new EnvServer(new Tagged(refused[i])));
+            Assert.True(error is ArgumentException, $"case {i}: {error}");
+        }
     }
 }

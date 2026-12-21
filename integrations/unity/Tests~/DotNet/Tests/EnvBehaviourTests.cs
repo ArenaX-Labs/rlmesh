@@ -123,6 +123,42 @@ public sealed class EnvBehaviourTests : IDisposable
     }
 
     [Fact]
+    public void AFailedCloseAfterAStepStoppedTheServerIsLoggedOnce()
+    {
+        var counter = Add();
+        counter.OnStep = () => counter.enabled = false;
+        counter.OnClose = () => throw new InvalidOperationException("stuck valve");
+        string address = counter.ServedAddress;
+        var client = new Thread(() => Record.Exception(() => NativeClient.Run(address))) { IsBackground = true };
+        client.Start();
+        FramesUntil(() => Debug.Exceptions.Count > 0);
+        Assert.Contains("stuck valve", Assert.Single(Debug.Exceptions).Message);
+        counter.OnClose = () => { };
+        counter.enabled = true;
+        TwoFrames();
+        Assert.Single(Debug.Exceptions); Assert.NotNull(counter.ServedAddress);
+        client.Join(Deadline);
+    }
+
+    [Fact]
+    public void AComponentDisabledWhileItWaitedToServeStaysDown()
+    {
+        var first = Add(); var second = Add();
+        string one = first.ServedAddress, two = second.ServedAddress;
+        first.OnStep = () => first.enabled = false;
+        var client = new Thread(() => Record.Exception(() => NativeClient.Run(one))) { IsBackground = true };
+        client.Start();
+        FramesUntil(() => !first.enabled);
+        first.enabled = true;
+        // Closing the old server is what the first component waits for, and it disables it again.
+        first.OnClose = () => first.enabled = false;
+        TwoFrames(); TwoFrames();
+        Assert.False(first.enabled); Assert.Null(first.ServedAddress);
+        client.Join(Deadline);
+        Drive(two);
+    }
+
+    [Fact]
     public void AWarningAboutTagsReachesTheConsole()
     {
         Debug.Warnings.Clear();
