@@ -25,51 +25,21 @@ use rlmesh_session::edge::command::CommandCheck;
 use rlmesh_session::spec::apply::{Tensor, Value};
 use rlmesh_session::spec::bind::{ActionRow, Binding, InputRow};
 use rlmesh_session::spec::explain;
-use rlmesh_session::spec::normalise::attrs;
 use rlmesh_session::spec::plan::Delivery;
 use rlmesh_session::spec::{ControllerSpec, RunOptions};
 use rlmesh_session::wire::{
     ChannelId, DType, Epoch, FieldSpec, Layout, LeaseToken, LockstepReply, LockstepReset,
     LockstepStep, PartSpec, PartValues, ParticipantId,
 };
-use serde_json::Value as Json;
 
-use rlmesh_spaces::{
-    BoxBounds, BoxSpec, DictSpec, ElementwiseBounds, MetaMap, MetaValue, Scalar, SpaceKind,
-    SpaceSpec, SpaceValue, TextSpec, TypedUniformBounds, UniformBounds,
-};
+use rlmesh_spaces::{MetaMap, MetaValue, SpaceSpec, SpaceValue};
 
 use crate::lockstep::client::Keep;
 use crate::lockstep::error::GymError;
 use crate::lockstep::exchange::{LockstepLink, Request};
 use crate::lockstep::meta_json;
-
-/// What one observation or action entry is.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Entry {
-    /// One array.
-    Array { dtype: DType, shape: Vec<u32> },
-    /// Arrays by field name.
-    Dict(Vec<(String, DType, Vec<u32>)>),
-    /// A `str`.
-    Text,
-}
-
-fn entry_of(fields: &[FieldSpec]) -> Entry {
-    match fields {
-        [field] if field.dtype == DType::Utf8 => Entry::Text,
-        [field] => Entry::Array {
-            dtype: field.dtype,
-            shape: field.shape.clone(),
-        },
-        fields => Entry::Dict(
-            fields
-                .iter()
-                .map(|f| (f.name.clone(), f.dtype, f.shape.clone()))
-                .collect(),
-        ),
-    }
-}
+pub use crate::lockstep::part_space::Entry;
+use crate::lockstep::part_space::{self, entry_of, entry_space};
 
 fn entry_of_delivery(delivery: &Delivery, squeeze: bool) -> Entry {
     let cut = |shape: &[u32]| -> Vec<u32> {
@@ -520,42 +490,25 @@ impl GymView {
     /// observation field's its part's declared `range`.
     pub fn spaces(&self) -> (SpaceSpec, SpaceSpec) {
         let observation = self.inputs.iter().map(|input| match input {
-            Input::Raw { name, part } => {
-                let ranges = ranges(part);
-                let bounds = |field: &str| ranges.get(field).map(|r| vec![*r]);
-                let entry = entry_of(&part.fields);
-                (name.clone(), entry_space(&entry, &part.fields, bounds))
-            }
+            Input::Raw { name, part } => (name.clone(), part_space::observed_space(part)),
             Input::Bound(row) => (
                 row.entry.clone(),
                 entry_space(&entry_of_delivery(&row.delivers, false), &[], |_| None),
             ),
         });
         let action = self.outputs.iter().filter_map(|output| match output {
-            Output::Raw { name, part } => part.command.as_ref().map(|command| {
-                let bounds = |field: &str| {
-                    let limit = command.limit(field)?;
-                    let pairs: Vec<(f64, f64)> = limit
-                        .low
-                        .iter()
-                        .copied()
-                        .zip(limit.high.iter().copied())
-                        .collect();
-                    (!pairs.is_empty()).then_some(pairs)
-                };
-                let entry = entry_of(&command.fields);
-                (name.clone(), entry_space(&entry, &command.fields, bounds))
-            }),
+            Output::Raw { name, part } => {
+                part_space::command_space(part).map(|space| (name.clone(), space))
+            }
             Output::Bound(row) => row.part.as_ref().map(|_| {
                 let entry = entry_of_delivery(&row.delivers, row.chunk == 1);
                 (row.entry.clone(), entry_space(&entry, &[], |_| None))
             }),
         });
-        let space = |entries: Vec<(String, SpaceSpec)>| {
-            let (keys, spaces) = entries.into_iter().unzip();
-            dict_space(keys, spaces)
-        };
-        (space(observation.collect()), space(action.collect()))
+        (
+            part_space::dict_of(observation.collect()),
+            part_space::dict_of(action.collect()),
+        )
     }
 
     /// Lane 0's frame (PNG bytes), if the robot renders one.
@@ -926,115 +879,6 @@ fn zeros(fields: &[FieldSpec]) -> Value {
         [field] if field.dtype == DType::Utf8 => Value::Text(String::new()),
         [field] => Value::Tensor(tensor(field)),
         fields => Value::Dict(fields.iter().map(|f| (f.name.clone(), tensor(f))).collect()),
-    }
-}
-
-fn dict_space(keys: Vec<String>, spaces: Vec<SpaceSpec>) -> SpaceSpec {
-    SpaceSpec {
-        shape: Vec::new(),
-        dtype: rlmesh_spaces::DType::Unspecified,
-        spec: Some(SpaceKind::Dict(DictSpec { keys, spaces })),
-    }
-}
-
-fn ranges(part: &PartSpec) -> BTreeMap<String, (f64, f64)> {
-    let Some(Ok(Json::Object(ranges))) = part
-        .attrs
-        .get(attrs::RANGE)
-        .map(|text| serde_json::from_str::<Json>(text))
-    else {
-        return BTreeMap::new();
-    };
-    ranges
-        .into_iter()
-        .filter_map(|(field, pair)| Some((field, (pair.get(0)?.as_f64()?, pair.get(1)?.as_f64()?))))
-        .collect()
-}
-
-fn float_bounds(pairs: &[(f64, f64)], numel: usize) -> Option<BoxBounds> {
-    match pairs {
-        [(low, high)] => Some(BoxBounds::Uniform(UniformBounds {
-            low: *low,
-            high: *high,
-        })),
-        pairs if pairs.len() == numel => Some(BoxBounds::Elementwise(ElementwiseBounds {
-            low: pairs.iter().map(|p| p.0).collect(),
-            high: pairs.iter().map(|p| p.1).collect(),
-        })),
-        _ => None,
-    }
-}
-
-fn array_space(dtype: DType, shape: &[u32], bounds: Option<Vec<(f64, f64)>>) -> SpaceSpec {
-    let native = rlmesh_spaces::DType::from_name(dtype.name()).unwrap_or_default();
-    let numel = shape.iter().map(|d| *d as usize).product();
-    let declared = bounds
-        .filter(|_| matches!(dtype, DType::F32 | DType::F64))
-        .and_then(|pairs| float_bounds(&pairs, numel));
-    let typed = |low: Scalar, high: Scalar| {
-        let bytes = |s| rlmesh_spaces::encode_scalars(&[s], native).unwrap_or_default();
-        BoxBounds::TypedUniform(TypedUniformBounds {
-            low: bytes(low),
-            high: bytes(high),
-        })
-    };
-    let bounds = match (declared, dtype) {
-        (Some(declared), _) => declared,
-        (None, DType::F16 | DType::F32 | DType::F64) => BoxBounds::Uniform(UniformBounds {
-            low: f64::NEG_INFINITY,
-            high: f64::INFINITY,
-        }),
-        (None, DType::Bool) => typed(Scalar::Bool(false), Scalar::Bool(true)),
-        (None, DType::U64) => typed(Scalar::Int(0), Scalar::Int(-1)),
-        (None, _) => {
-            let bits = dtype.size() * 8;
-            let signed = matches!(dtype, DType::I8 | DType::I16 | DType::I32 | DType::I64);
-            let (low, high) = if signed {
-                (-(1_i128 << (bits - 1)), (1_i128 << (bits - 1)) - 1)
-            } else {
-                (0, (1_i128 << bits) - 1)
-            };
-            typed(Scalar::Int(low as i64), Scalar::Int(high as i64))
-        }
-    };
-    SpaceSpec {
-        shape: shape.iter().map(|d| i64::from(*d)).collect(),
-        dtype: native,
-        spec: Some(SpaceKind::Box(BoxSpec {
-            bounds: Some(bounds),
-        })),
-    }
-}
-
-fn entry_space(
-    entry: &Entry,
-    fields: &[FieldSpec],
-    bounds: impl Fn(&str) -> Option<Vec<(f64, f64)>>,
-) -> SpaceSpec {
-    match entry {
-        Entry::Array { dtype, shape } => {
-            let field = match fields {
-                [field] => bounds(&field.name),
-                _ => None,
-            };
-            array_space(*dtype, shape, field)
-        }
-        Entry::Text => SpaceSpec {
-            shape: Vec::new(),
-            dtype: rlmesh_spaces::DType::Uint8,
-            spec: Some(SpaceKind::Text(TextSpec {
-                min_length: 1,
-                max_length: 4096,
-                charset: String::new(),
-            })),
-        },
-        Entry::Dict(fields) => dict_space(
-            fields.iter().map(|(name, _, _)| name.clone()).collect(),
-            fields
-                .iter()
-                .map(|(name, dtype, shape)| array_space(*dtype, shape, bounds(name)))
-                .collect(),
-        ),
     }
 }
 

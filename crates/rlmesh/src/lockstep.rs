@@ -33,6 +33,7 @@ pub mod meta_json;
 pub mod model;
 pub mod pair;
 pub mod part_roles;
+pub mod part_space;
 pub mod record;
 pub mod robot_env;
 pub mod served;
