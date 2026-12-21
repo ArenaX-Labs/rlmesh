@@ -13,7 +13,7 @@ internal static class HandleMetrics
     internal static long LiveHandles;
 }
 
-internal enum HandleKind { Value, Tensor, Space, Env, EnvServer }
+internal enum HandleKind { Value, Tensor, Space, EnvTags, Env, EnvServer }
 internal enum OwnershipState { Idle, InUse, Transferring, Transferred, Closing, Freeing, Freed }
 
 // Inert records are their own SafeHandle. Strong records have no finalizer;
@@ -184,6 +184,7 @@ internal sealed unsafe class NativeHandle : SafeHandle
                 case HandleKind.Value: Native.rlmesh_value_free((RLMeshValue*)handle); break;
                 case HandleKind.Tensor: Native.rlmesh_tensor_free((RLMeshTensor*)handle); break;
                 case HandleKind.Space: Native.rlmesh_space_free((RLMeshSpace*)handle); break;
+                case HandleKind.EnvTags: Native.rlmesh_env_tags_free((RLMeshEnvTags*)handle); break;
                 case HandleKind.Env: Native.rlmesh_env_free((RLMeshEnv*)handle); break;
                 case HandleKind.EnvServer: Native.rlmesh_env_server_free((RLMeshEnvServer*)handle); JoinedNativeReturn.CompleteJoin(); break;
             }
@@ -234,6 +235,7 @@ internal readonly unsafe struct HandleLease : IDisposable
     internal RLMeshValue* Value => (RLMeshValue*)Pointer;
     internal RLMeshTensor* Tensor => (RLMeshTensor*)Pointer;
     internal RLMeshSpace* Space => (RLMeshSpace*)Pointer;
+    internal RLMeshEnvTags* Tags => (RLMeshEnvTags*)Pointer;
     internal RLMeshEnv* Env => (RLMeshEnv*)Pointer;
     internal RLMeshEnvServer* Server => (RLMeshEnvServer*)Pointer;
     public void Dispose()

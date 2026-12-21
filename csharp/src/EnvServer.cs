@@ -1,15 +1,26 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using RLMesh.Internal;
 using RLMesh.Interop;
 
 namespace RLMesh;
 
-/// <summary>Experimental. Options for serving one authored environment.</summary>
+/// <summary>Experimental. How a server stops.</summary>
+public sealed class ServeOptions
+{
+    /// <summary>The longest the server waits for the environment to close. Null is 5 seconds.</summary>
+    public TimeSpan? CloseTimeout { get; set; }
+}
+
+/// <summary>Experimental. Options for serving environments.</summary>
 public sealed class EnvServerOptions
 {
     /// <summary>The session participant address to serve at (":0/env", "host:port/session/name"); null is ":0/env", a session of its own on an OS-assigned local port.</summary>
     public string? Address { get; set; }
+    public ServeOptions? Options { get; set; }
+    /// <summary>Tags to publish in the environment's metadata, so a model with a spec can adapt to it. They are checked against the environment's spaces.</summary>
+    public Adapters.EnvTags? Tags { get; set; }
     public bool CloseEnvOnShutdown { get; set; } = true;
     public Ext.EnvServerOptions? Ext { get; set; }
 }
@@ -21,62 +32,99 @@ public sealed unsafe partial class EnvServer : IDisposable
     private readonly OwnerToken owner;
     public EnvServer(Env env, EnvServerOptions? options = null)
     {
+        if (env == null) throw new ArgumentNullException(nameof(env));
         using var operation = Admission.Enter("EnvServer constructor");
-        (Record, owner) = Create(env, options, false);
+        (Record, owner) = Create(new List<Lane> { new(env, false) }, options);
     }
-    public EnvServer(IEnv env, EnvServerOptions? options = null)
+    public EnvServer(IEnv env, EnvServerOptions? options = null) : this(new[] { env }, options) { }
+    /// <summary>Serves several environments as the lanes of one address. Each lane is stepped on its own thread, so a slow one never holds the others.</summary>
+    public EnvServer(IReadOnlyList<IEnv> lanes, EnvServerOptions? options = null)
     {
+        if (lanes == null) throw new ArgumentNullException(nameof(lanes));
         using var operation = Admission.Enter("EnvServer constructor");
-        Env wrapper = Env.ForServer(env, out bool owns);
-        (Record, owner) = Create(wrapper, options, owns);
+        (Record, owner) = Create(Wrap(lanes), options);
     }
-    private static (NativeHandle, OwnerToken) Create(Env env, EnvServerOptions? options, bool owns)
+    private sealed class Lane
+    {
+        internal readonly Env Env;
+        private readonly bool owned;
+        internal HandleLease Borrow;
+        internal Lane(Env env, bool owned) { Env = env; this.owned = owned; }
+        internal void Release()
+        {
+            Borrow.Dispose();
+            Borrow = default;
+            if (owned) Env.Dispose();
+        }
+    }
+    private static List<Lane> Wrap(IReadOnlyList<IEnv> envs)
+    {
+        var lanes = new List<Lane>(envs.Count);
+        try
+        {
+            foreach (var env in envs)
+            {
+                var wrapper = Env.ForServer(env, out bool owned);
+                lanes.Add(new Lane(wrapper, owned));
+            }
+            return lanes;
+        }
+        catch { foreach (var lane in lanes) lane.Release(); throw; }
+    }
+    private static (NativeHandle, OwnerToken) Create(List<Lane> lanes, EnvServerOptions? options)
     {
         NativeHandle? record = null;
-        if (env == null) throw new ArgumentNullException(nameof(env));
-        HandleLease borrow = default;
-        bool acquired = false;
         try
         {
             record = NativeGate.Call(() =>
             {
-                // Encode before acquiring so an invalid option still releases the env via the outer catch.
                 byte[] address = Utf8.Encode(options?.Address ?? ":0/env", true);
                 byte[] host = Utf8.Encode(options?.Ext?.HostRuntimeJson ?? HostRuntime(), true);
-                borrow = env.Record.Acquire(env);
-                acquired = true;
+                var envs = new IntPtr[lanes.Count];
+                for (int i = 0; i < envs.Length; i++)
+                {
+                    lanes[i].Borrow = lanes[i].Env.Record.Acquire(lanes[i].Env);
+                    envs[i] = lanes[i].Borrow.Pointer;
+                }
+                var serve = Initializers.ServeOptions();
+                if (options?.Options?.CloseTimeout is { } closeTimeout)
+                {
+                    serve.has_close_timeout_seconds = 1;
+                    serve.close_timeout_seconds = closeTimeout.TotalSeconds;
+                }
+                using var tags = options?.Tags is { } declared ? declared.Handle.Acquire(declared) : default;
                 RLMeshEnvServer* output = null;
                 fixed (byte* addressData = address)
                 fixed (byte* hostData = host)
+                fixed (IntPtr* envData = envs)
                 {
                     var ext = Initializers.ExtEnvServerOptions((sbyte*)hostData);
                     var init = Initializers.EnvServerOptions();
                     init.address = (sbyte*)addressData;
+                    init.options = &serve;
+                    if (options?.Tags != null) init.tags = tags.Tags;
                     init.close_env_on_shutdown = (options?.CloseEnvOnShutdown ?? true) ? (byte)1 : (byte)0;
                     init.ext = &ext;
-                    RLMeshEnv* nativeEnv = borrow.Env;
-                    Status.Check(Native.rlmesh_env_server_new(&nativeEnv, (UIntPtr)1, &init, &output));
+                    Status.Check(Native.rlmesh_env_server_new((RLMeshEnv**)envData, (UIntPtr)envs.Length, &init, &output));
                 }
                 var created = new NativeHandle((IntPtr)output, HandleKind.EnvServer, () =>
                 {
-                    System.Threading.Interlocked.CompareExchange(ref env.Record.HostedBy, null, record);
-                    borrow.Dispose();
-                    if (owns) env.Dispose();
+                    foreach (var lane in lanes)
+                    {
+                        System.Threading.Interlocked.CompareExchange(ref lane.Env.Record.HostedBy, null, record);
+                        lane.Release();
+                    }
                 });
-                System.Threading.Volatile.Write(ref env.Record.HostedBy, created);
+                foreach (var lane in lanes) System.Threading.Volatile.Write(ref lane.Env.Record.HostedBy, created);
                 return created;
             });
             return (record, new OwnerToken(record, 0));
         }
         catch
         {
-            // Once the record owns the borrow, release the server first; this also covers OwnerToken allocation failure.
+            // Once the record owns the lanes, release the server first; this also covers OwnerToken allocation failure.
             if (record != null) record.CloseOwner(0, true);
-            else
-            {
-                if (acquired) borrow.Dispose();
-                if (owns) env.Dispose();
-            }
+            else foreach (var lane in lanes) lane.Release();
             throw;
         }
     }

@@ -10,6 +10,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using RLMesh.Adapters;
 using RLMesh.Internal;
 using RLMesh.Interop;
 using RLMesh.Spaces;
@@ -579,6 +580,46 @@ public sealed unsafe class FoundationTests
     {
         using var server = new EnvServer(new Counter()); server.Start();
         Python(server.Address, "undeclared");
+    }
+    [Fact]
+    public void LanesShareOneAddressAndAreReleasedTogether()
+    {
+        var a = new Counter(); var b = new Counter();
+        using (var server = new EnvServer(new IEnv[] { a, b }))
+        {
+            Assert.Throws<RuntimeError>(() => Env.For(b));
+            server.Start();
+            Python(server.Address, "lanes");
+            server.Shutdown();
+        }
+        Assert.True(a.Steps > 0 && b.Steps > 0); Assert.Equal(1, a.Closes); Assert.Equal(1, b.Closes);
+        var repeated = new Counter();
+        Assert.Throws<RuntimeError>(() => new EnvServer(new IEnv[] { repeated, repeated }));
+        Assert.Throws<ArgumentNullException>(() => new EnvServer(new IEnv[] { repeated, null! }));
+        Assert.Throws<ValueError>(() => new EnvServer(Array.Empty<IEnv>()));
+        foreach (var authored in new[] { a, b, repeated }) { using var env = Env.For(authored); }
+    }
+    [Fact]
+    public void ServeOptionsReachTheServer()
+    {
+        using var release = new ManualResetEventSlim();
+        var server = new EnvServer(new BlockingCloseCounter(release), new() { Options = new() { CloseTimeout = TimeSpan.FromMilliseconds(50) } });
+        try { Assert.Contains("close timed out after 50ms", Assert.Throws<RLMeshException>(server.Shutdown).Message); }
+        finally { release.Set(); server.Dispose(); }
+        Assert.Throws<ValueError>(() => new EnvServer(new Counter(), new() { Options = new() { CloseTimeout = TimeSpan.Zero } }));
+    }
+    private const string Tags = "{\"action\":{\"clip\":null,\"components\":[{\"binary\":false,\"dim\":2,\"encoding\":null,\"range\":null,\"role\":\"action/joint_pos\"}]},\"observation\":{\"encoding\":null,\"range\":null,\"role\":\"proprio/joint_pos\",\"type\":\"state\"}}";
+    [Fact]
+    public void EnvTagsConvertAndAreServedInTheMetadata()
+    {
+        var tags = EnvTags.FromJson(Tags);
+        Assert.Equal(tags.ToJson(), EnvTags.FromDict(tags.ToDict()).ToJson());
+        Assert.Equal(tags.ToJson(), EnvTags.FromMetadata(tags.ToMetadata())!.ToJson());
+        Assert.Null(EnvTags.FromMetadata(new()));
+        Assert.Throws<ValueError>(() => EnvTags.FromJson("{"));
+        using var server = new EnvServer(new DescribedEnv(), new() { Tags = tags }); server.Start();
+        Python(server.Address, "tags", Tags);
+        Assert.ThrowsAny<ValueError>(() => new EnvServer(new Counter(), new() { Tags = tags }));
     }
     private sealed class ImageStateEnv : IEnv
     {

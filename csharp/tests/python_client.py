@@ -77,6 +77,20 @@ elif scenario == "described":
     assert result.clock.replan_every == 3, result.clock
     assert [episode.steps for episode in result.episodes] == [6, 6], result
     assert [episode.reward for episode in result.episodes] == [3.0, 3.0], result
+elif scenario == "lanes":
+    with rlmesh.numpy.RemoteVectorEnv(address) as env:
+        assert env.num_envs == 2, env.num_envs
+        observations, _ = env.reset()
+        assert list(observations) == [0, 0], observations
+        observations, rewards, *_ = env.step(env.action_space.sample())
+        assert list(observations) == [1, 1] and list(rewards) == [1, 1]
+elif scenario == "tags":
+    from rlmesh.adapters import EnvTags
+
+    with remote_env() as env:
+        published = EnvTags.from_metadata(env.metadata)
+        assert published == EnvTags.from_json(expected_text[0]), published
+        assert env.metadata["author"] == "test", env.metadata
 else:
     with remote_env() as env:
         env.reset()

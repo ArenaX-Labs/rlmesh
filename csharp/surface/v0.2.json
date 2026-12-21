@@ -398,6 +398,97 @@
     "generics": [],
     "attributes": []
   },
+  "M:RLMesh.Adapters.EnvTags.FromDict(RLMesh.Metadata)": {
+    "kind": "method",
+    "signature": "RLMesh.Adapters.EnvTags",
+    "flags": "Public, Static, HideBySig",
+    "params": [
+      {
+        "name": "data",
+        "sequence": 1,
+        "type": "RLMesh.Metadata",
+        "flags": "None",
+        "default": null,
+        "attributes": []
+      }
+    ],
+    "generics": [],
+    "attributes": []
+  },
+  "M:RLMesh.Adapters.EnvTags.FromJson(System.String)": {
+    "kind": "method",
+    "signature": "RLMesh.Adapters.EnvTags",
+    "flags": "Public, Static, HideBySig",
+    "params": [
+      {
+        "name": "payload",
+        "sequence": 1,
+        "type": "System.String",
+        "flags": "None",
+        "default": null,
+        "attributes": []
+      }
+    ],
+    "generics": [],
+    "attributes": []
+  },
+  "M:RLMesh.Adapters.EnvTags.FromMetadata(RLMesh.Metadata)": {
+    "kind": "method",
+    "signature": "RLMesh.Adapters.EnvTags",
+    "flags": "Public, Static, HideBySig",
+    "params": [
+      {
+        "name": "",
+        "sequence": 0,
+        "type": "RLMesh.Adapters.EnvTags",
+        "flags": "None",
+        "default": null,
+        "attributes": ["System.Runtime.CompilerServices.NullableAttribute:0100020000"]
+      },
+      {
+        "name": "metadata",
+        "sequence": 1,
+        "type": "RLMesh.Metadata",
+        "flags": "None",
+        "default": null,
+        "attributes": []
+      }
+    ],
+    "generics": [],
+    "attributes": []
+  },
+  "M:RLMesh.Adapters.EnvTags.ToDict()": {
+    "kind": "method",
+    "signature": "RLMesh.Metadata",
+    "flags": "Public, HideBySig",
+    "params": [],
+    "generics": [],
+    "attributes": []
+  },
+  "M:RLMesh.Adapters.EnvTags.ToJson()": {
+    "kind": "method",
+    "signature": "System.String",
+    "flags": "Public, HideBySig",
+    "params": [],
+    "generics": [],
+    "attributes": []
+  },
+  "M:RLMesh.Adapters.EnvTags.ToMetadata()": {
+    "kind": "method",
+    "signature": "RLMesh.Metadata",
+    "flags": "Public, HideBySig",
+    "params": [],
+    "generics": [],
+    "attributes": []
+  },
+  "M:RLMesh.Adapters.EnvTags.ToString()": {
+    "kind": "method",
+    "signature": "System.String",
+    "flags": "Public, Virtual, HideBySig",
+    "params": [],
+    "generics": [],
+    "attributes": []
+  },
   "M:RLMesh.ConnectionError.#ctor(System.String)": {
     "kind": "method",
     "signature": "System.Void",
@@ -499,6 +590,31 @@
         "name": "env",
         "sequence": 1,
         "type": "RLMesh.IEnv",
+        "flags": "None",
+        "default": null,
+        "attributes": []
+      },
+      {
+        "name": "options",
+        "sequence": 2,
+        "type": "RLMesh.EnvServerOptions",
+        "flags": "Optional, HasDefault",
+        "default": null,
+        "attributes": ["System.Runtime.CompilerServices.NullableAttribute:0100020000"]
+      }
+    ],
+    "generics": [],
+    "attributes": []
+  },
+  "M:RLMesh.EnvServer.#ctor(System.Collections.Generic.IReadOnlyList`1{RLMesh.IEnv},RLMesh.EnvServerOptions)": {
+    "kind": "method",
+    "signature": "System.Void",
+    "flags": "Public, HideBySig, SpecialName, RTSpecialName",
+    "params": [
+      {
+        "name": "lanes",
+        "sequence": 1,
+        "type": "System.Collections.Generic.IReadOnlyList`1{RLMesh.IEnv}",
         "flags": "None",
         "default": null,
         "attributes": []
@@ -624,6 +740,22 @@
     "generics": [],
     "attributes": ["System.Runtime.CompilerServices.CompilerGeneratedAttribute:01000000"]
   },
+  "M:RLMesh.EnvServerOptions.get_Options()": {
+    "kind": "method",
+    "signature": "RLMesh.ServeOptions",
+    "flags": "Public, HideBySig, SpecialName",
+    "params": [],
+    "generics": [],
+    "attributes": ["System.Runtime.CompilerServices.CompilerGeneratedAttribute:01000000"]
+  },
+  "M:RLMesh.EnvServerOptions.get_Tags()": {
+    "kind": "method",
+    "signature": "RLMesh.Adapters.EnvTags",
+    "flags": "Public, HideBySig, SpecialName",
+    "params": [],
+    "generics": [],
+    "attributes": ["System.Runtime.CompilerServices.CompilerGeneratedAttribute:01000000"]
+  },
   "M:RLMesh.EnvServerOptions.set_Address(System.String)": {
     "kind": "method",
     "signature": "System.Void",
@@ -667,6 +799,40 @@
         "name": "value",
         "sequence": 1,
         "type": "RLMesh.Ext.EnvServerOptions",
+        "flags": "None",
+        "default": null,
+        "attributes": []
+      }
+    ],
+    "generics": [],
+    "attributes": ["System.Runtime.CompilerServices.CompilerGeneratedAttribute:01000000"]
+  },
+  "M:RLMesh.EnvServerOptions.set_Options(RLMesh.ServeOptions)": {
+    "kind": "method",
+    "signature": "System.Void",
+    "flags": "Public, HideBySig, SpecialName",
+    "params": [
+      {
+        "name": "value",
+        "sequence": 1,
+        "type": "RLMesh.ServeOptions",
+        "flags": "None",
+        "default": null,
+        "attributes": []
+      }
+    ],
+    "generics": [],
+    "attributes": ["System.Runtime.CompilerServices.CompilerGeneratedAttribute:01000000"]
+  },
+  "M:RLMesh.EnvServerOptions.set_Tags(RLMesh.Adapters.EnvTags)": {
+    "kind": "method",
+    "signature": "System.Void",
+    "flags": "Public, HideBySig, SpecialName",
+    "params": [
+      {
+        "name": "value",
+        "sequence": 1,
+        "type": "RLMesh.Adapters.EnvTags",
         "flags": "None",
         "default": null,
         "attributes": []
@@ -1649,6 +1815,39 @@
     ],
     "generics": [],
     "attributes": []
+  },
+  "M:RLMesh.ServeOptions.#ctor()": {
+    "kind": "method",
+    "signature": "System.Void",
+    "flags": "Public, HideBySig, SpecialName, RTSpecialName",
+    "params": [],
+    "generics": [],
+    "attributes": []
+  },
+  "M:RLMesh.ServeOptions.get_CloseTimeout()": {
+    "kind": "method",
+    "signature": "System.Nullable`1{System.TimeSpan}",
+    "flags": "Public, HideBySig, SpecialName",
+    "params": [],
+    "generics": [],
+    "attributes": ["System.Runtime.CompilerServices.CompilerGeneratedAttribute:01000000"]
+  },
+  "M:RLMesh.ServeOptions.set_CloseTimeout(System.Nullable`1{System.TimeSpan})": {
+    "kind": "method",
+    "signature": "System.Void",
+    "flags": "Public, HideBySig, SpecialName",
+    "params": [
+      {
+        "name": "value",
+        "sequence": 1,
+        "type": "System.Nullable`1{System.TimeSpan}",
+        "flags": "None",
+        "default": null,
+        "attributes": []
+      }
+    ],
+    "generics": [],
+    "attributes": ["System.Runtime.CompilerServices.CompilerGeneratedAttribute:01000000"]
   },
   "M:RLMesh.Spaces.Bound.op_Implicit(System.Boolean)~RLMesh.Spaces.Bound": {
     "kind": "method",
@@ -3132,6 +3331,22 @@
     "set": true,
     "attributes": []
   },
+  "P:RLMesh.EnvServerOptions.Options": {
+    "kind": "property",
+    "signature": "RLMesh.ServeOptions",
+    "params": [],
+    "get": true,
+    "set": true,
+    "attributes": []
+  },
+  "P:RLMesh.EnvServerOptions.Tags": {
+    "kind": "property",
+    "signature": "RLMesh.Adapters.EnvTags",
+    "params": [],
+    "get": true,
+    "set": true,
+    "attributes": []
+  },
   "P:RLMesh.EnvironmentException.Code": {
     "kind": "property",
     "signature": "RLMesh.ErrorCode",
@@ -3274,6 +3489,14 @@
     "params": [],
     "get": true,
     "set": false,
+    "attributes": []
+  },
+  "P:RLMesh.ServeOptions.CloseTimeout": {
+    "kind": "property",
+    "signature": "System.Nullable`1{System.TimeSpan}",
+    "params": [],
+    "get": true,
+    "set": true,
     "attributes": []
   },
   "P:RLMesh.Spaces.BoxOptions.Dtype": {
@@ -3448,6 +3671,17 @@
     "kind": "class",
     "signature": "Public, BeforeFieldInit",
     "base": "RLMesh.ValueError",
+    "protocols": [],
+    "generics": [],
+    "attributes": [
+      "System.Runtime.CompilerServices.NullableAttribute:0100000000",
+      "System.Runtime.CompilerServices.NullableContextAttribute:0100010000"
+    ]
+  },
+  "T:RLMesh.Adapters.EnvTags": {
+    "kind": "class",
+    "signature": "Public, Sealed, BeforeFieldInit",
+    "base": "System.Object",
     "protocols": [],
     "generics": [],
     "attributes": [
@@ -3731,6 +3965,14 @@
       "System.Runtime.CompilerServices.NullableAttribute:0100000000",
       "System.Runtime.CompilerServices.NullableContextAttribute:0100010000"
     ]
+  },
+  "T:RLMesh.ServeOptions": {
+    "kind": "class",
+    "signature": "Public, Sealed, BeforeFieldInit",
+    "base": "System.Object",
+    "protocols": [],
+    "generics": [],
+    "attributes": []
   },
   "T:RLMesh.Spaces.Bound": {
     "kind": "struct",

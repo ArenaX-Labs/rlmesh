@@ -6,6 +6,15 @@ class RLMesh.AdapterResolutionError : RLMesh.ValueError
   #ctor(System.String) : System.Void
   #ctor(System.String,System.Exception) : System.Void
 
+class RLMesh.Adapters.EnvTags
+  FromDict(RLMesh.Metadata) : RLMesh.Adapters.EnvTags
+  FromJson(System.String) : RLMesh.Adapters.EnvTags
+  FromMetadata(RLMesh.Metadata) : RLMesh.Adapters.EnvTags
+  ToDict() : RLMesh.Metadata
+  ToJson() : System.String
+  ToMetadata() : RLMesh.Metadata
+  ToString() : System.String
+
 class RLMesh.ConnectionError : RLMesh.OSError
   #ctor(System.String) : System.Void
   #ctor(System.String,System.Exception) : System.Void
@@ -34,6 +43,7 @@ class RLMesh.EnvServer
   implements System.IDisposable
   #ctor(RLMesh.Env,RLMesh.EnvServerOptions) : System.Void
   #ctor(RLMesh.IEnv,RLMesh.EnvServerOptions) : System.Void
+  #ctor(System.Collections.Generic.IReadOnlyList`1{RLMesh.IEnv},RLMesh.EnvServerOptions) : System.Void
   Dispose() : System.Void
   Shutdown() : System.Void
   ShutdownAsync(System.Threading.CancellationToken) : System.Threading.Tasks.Task
@@ -47,6 +57,8 @@ class RLMesh.EnvServerOptions
   Address : System.String { get; set; }
   CloseEnvOnShutdown : System.Boolean { get; set; }
   Ext : RLMesh.Ext.EnvServerOptions { get; set; }
+  Options : RLMesh.ServeOptions { get; set; }
+  Tags : RLMesh.Adapters.EnvTags { get; set; }
 
 class RLMesh.EnvironmentException : RLMesh.RLMeshException
   #ctor(System.String) : System.Void
@@ -183,6 +195,10 @@ struct RLMesh.ResetResult
 class RLMesh.RuntimeError : System.InvalidOperationException
   #ctor(System.String) : System.Void
   #ctor(System.String,System.Exception) : System.Void
+
+class RLMesh.ServeOptions
+  #ctor() : System.Void
+  CloseTimeout : System.Nullable`1{System.TimeSpan} { get; set; }
 
 struct RLMesh.Spaces.Bound
   op_Implicit(System.Boolean)~RLMesh.Spaces.Bound : RLMesh.Spaces.Bound
