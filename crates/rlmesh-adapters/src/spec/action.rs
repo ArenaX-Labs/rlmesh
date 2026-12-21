@@ -75,9 +75,9 @@ pub struct Actuator {
     /// actuator.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub optional: bool,
-    /// The coordinate frame a Cartesian command's axes are expressed in. Required
-    /// of an absolute pose (`action/eef_*`) under the require-frames tier; a delta
-    /// may declare it too, and when both sides do they must agree.
+    /// The coordinate frame a Cartesian command's axes are expressed in, optional on an
+    /// absolute pose (`action/eef_*`) and on a delta: when both sides declare one they
+    /// must agree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<FrameRef>,
     /// What a *delta* command is integrated against (`action/delta_eef_*`): the

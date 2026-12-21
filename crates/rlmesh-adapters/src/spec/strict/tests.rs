@@ -134,55 +134,6 @@ fn inner_leaf_unknown_field_fails_the_gate() {
 }
 
 #[test]
-fn require_frames_rejects_only_the_roles_that_owe_one() {
-    use super::{FramePolicy, reject_unframed_roles_env, reject_unframed_roles_model};
-
-    let bare: EnvTags = serde_json::from_str(
-        r#"{"observation": {"p": {"type": "state", "role": "proprio/eef_pos"}},
-                "action": {"components": [
-                    {"role": "action/delta_eef_pos", "dim": 3},
-                    {"role": "action/gripper", "dim": 1}]}}"#,
-    )
-    .unwrap();
-    assert!(reject_unframed_roles_env(&bare, FramePolicy::Allow).is_ok());
-    let err = reject_unframed_roles_env(&bare, FramePolicy::Require).unwrap_err();
-    assert!(
-        err.contains("proprio/eef_pos") && err.contains("without a frame"),
-        "got: {err}"
-    );
-
-    let declared: EnvTags = serde_json::from_str(
-        r#"{"observation": {"p": {"type": "state", "role": "proprio/eef_pos",
-                    "frame": "robot_base"}},
-                "action": {"components": [
-                    {"role": "action/delta_eef_pos", "dim": 3, "reference": "current"},
-                    {"role": "action/gripper", "dim": 1}]}}"#,
-    )
-    .unwrap();
-    assert!(reject_unframed_roles_env(&declared, FramePolicy::Require).is_ok());
-
-    let no_reference: EnvTags = serde_json::from_str(
-        r#"{"observation": {"c": {"type": "image", "role": "image/primary"}},
-                "action": {"components": [{"role": "action/delta_eef_pos", "dim": 3}]}}"#,
-    )
-    .unwrap();
-    let err = reject_unframed_roles_env(&no_reference, FramePolicy::Require).unwrap_err();
-    assert!(
-        err.contains("without a reference") && err.contains("current"),
-        "got: {err}"
-    );
-
-    let model: ModelSpec = serde_json::from_str(
-        r#"{"input": {"type": "state", "components": [{"role": "proprio/eef_pos", "dim": 3}]},
-                "output": {"components": [{"role": "action/gripper", "dim": 1}]}}"#,
-    )
-    .unwrap();
-    assert!(reject_unframed_roles_model(&model, FramePolicy::Allow).is_ok());
-    let err = reject_unframed_roles_model(&model, FramePolicy::Require).unwrap_err();
-    assert!(err.contains("proprio/eef_pos"), "got: {err}");
-}
-
-#[test]
 fn strict_allows_escape_and_opaque_but_forbid_rejects_escape() {
     use super::{RolePolicy, reject_unsanctioned_roles_env, reject_unsanctioned_roles_model};
 

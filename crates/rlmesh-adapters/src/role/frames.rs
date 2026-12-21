@@ -135,12 +135,11 @@ impl Attr {
 
 /// Whether a registered role's values are expressed in a reference frame.
 ///
-/// Validation only, and only at the publish gate's opt-in require-frames tier
-/// (`rlmesh-adapters`' `FramePolicy::Require`): nothing here supplies a frame, and a role
-/// that is `Frameless` still has any declared `frame` checked for agreement.
+/// Descriptive only: nothing here requires or supplies a frame, and a role that is
+/// `Frameless` still has any declared `frame` checked for agreement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameLaw {
-    /// No frame is required: a scalar, a joint vector, or a delta (qualified by [`ReferenceLaw`]).
+    /// No frame applies: a scalar, a joint vector, or a delta (qualified by [`ReferenceLaw`]).
     Frameless,
     /// An absolute Cartesian pose: its numbers mean nothing without their frame.
     Framed,

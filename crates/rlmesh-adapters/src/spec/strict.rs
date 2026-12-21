@@ -16,7 +16,6 @@ use crate::path::NodePath;
 use super::action::Action;
 use super::env_tags::{EnvTags, ObsLeaf, ObsNode};
 use super::model::{InputNode, ModelLeaf, ModelSpec};
-use super::{Attr, FrameLaw, FrameRef, ReferenceLaw};
 
 /// Reject any bare unknown field **or** unknown leaf kind in an env spec (the
 /// PUBLISH gate: an author's own core must understand every kind and bare field).
@@ -163,125 +162,6 @@ fn reject_action_roles(action: &Action, policy: RolePolicy) -> Result<(), String
         if let Some(role) = &actuator.role {
             reject_role(role, &format!("action component[{index}]"), policy)?;
         }
-    }
-    Ok(())
-}
-
-/// The publish-gate policy for the geometry attributes (`frame`, `reference`).
-///
-/// The registry says which roles they apply to ([`FrameLaw::Framed`],
-/// [`ReferenceLaw::Referenced`]); this says whether a spec must declare them. Opt-in: an
-/// absent frame is legal v1.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum FramePolicy {
-    /// A declared frame is checked for agreement at resolve, but an absent one
-    /// is fine -- the v1 default.
-    Allow,
-    /// Every role whose registry entry says a geometry attribute applies must
-    /// declare it.
-    Require,
-}
-
-/// Reject any role in an env spec that owes a geometry attribute and omits one.
-pub fn reject_unframed_roles_env(tags: &EnvTags, policy: FramePolicy) -> Result<(), String> {
-    if policy == FramePolicy::Allow {
-        return Ok(());
-    }
-    walk_obs_frames(&tags.observation, &NodePath::root())?;
-    reject_unframed_action(&tags.action)
-}
-
-/// Reject any role in a model spec that owes a geometry attribute and omits one.
-pub fn reject_unframed_roles_model(spec: &ModelSpec, policy: FramePolicy) -> Result<(), String> {
-    if policy == FramePolicy::Allow {
-        return Ok(());
-    }
-    walk_input_frames(&spec.input, &NodePath::root())?;
-    reject_unframed_action(&spec.output)
-}
-
-fn require_attr(
-    role: &str,
-    attr: Attr,
-    declared: Option<&FrameRef>,
-    locus: &str,
-) -> Result<(), String> {
-    let owed = match (attr, crate::roles::registry::role_def(role)) {
-        (Attr::Frame, Some(def)) => def.frame == FrameLaw::Framed,
-        (Attr::Reference, Some(def)) => def.reference == ReferenceLaw::Referenced,
-        (Attr::Provenance, Some(_)) | (_, None) => false,
-    };
-    if !owed || declared.is_some() {
-        return Ok(());
-    }
-    Err(format!(
-        "{locus} declares role {role:?} without a {}; this gate requires one of {:?}",
-        attr.name(),
-        attr.vocabulary()
-    ))
-}
-
-fn walk_obs_frames(node: &ObsNode, path: &NodePath) -> Result<(), String> {
-    match node {
-        ObsNode::Leaf(leaf) => {
-            let locus = format!("observation {:?}", path.to_string());
-            match leaf {
-                ObsLeaf::State(tag) => {
-                    require_attr(&tag.role, Attr::Frame, tag.frame.as_ref(), &locus)
-                }
-                ObsLeaf::Split(layout) => {
-                    layout
-                        .fields
-                        .iter()
-                        .try_for_each(|field| match &field.role {
-                            Some(role) => {
-                                require_attr(role, Attr::Frame, field.frame.as_ref(), &locus)
-                            }
-                            None => Ok(()),
-                        })
-                }
-                _ => Ok(()),
-            }
-        }
-        ObsNode::Dict(map) => map
-            .iter()
-            .try_for_each(|(key, child)| walk_obs_frames(child, &path.push_key(key.clone()))),
-        ObsNode::Tuple(items) => items
-            .iter()
-            .enumerate()
-            .try_for_each(|(index, child)| walk_obs_frames(child, &path.push_index(index))),
-    }
-}
-
-fn walk_input_frames(node: &InputNode, path: &NodePath) -> Result<(), String> {
-    match node {
-        InputNode::Leaf(ModelLeaf::State(input)) => {
-            let locus = format!("model input {:?}", path.to_string());
-            input
-                .components
-                .iter()
-                .try_for_each(|part| match &part.role {
-                    Some(role) => require_attr(role, Attr::Frame, part.frame.as_ref(), &locus),
-                    None => Ok(()),
-                })
-        }
-        InputNode::Leaf(_) => Ok(()),
-        InputNode::Dict(map) => map
-            .iter()
-            .try_for_each(|(key, child)| walk_input_frames(child, &path.push_key(key.clone()))),
-        InputNode::Tuple(items) => items
-            .iter()
-            .enumerate()
-            .try_for_each(|(index, child)| walk_input_frames(child, &path.push_index(index))),
-    }
-}
-
-fn reject_unframed_action(action: &Action) -> Result<(), String> {
-    for (index, actuator) in action.components.iter().enumerate() {
-        let Some(role) = &actuator.role else { continue };
-        let locus = format!("action component[{index}]");
-        require_attr(role, Attr::Frame, actuator.frame.as_ref(), &locus)?;
-        require_attr(role, Attr::Reference, actuator.reference.as_ref(), &locus)?;
     }
     Ok(())
 }
