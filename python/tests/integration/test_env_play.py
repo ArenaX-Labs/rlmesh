@@ -128,6 +128,18 @@ def test_a_local_env_with_a_hook_never_plays_ahead_of_the_tick_the_hook_is_on(
     assert (transport.plays, transport.stepped_ticks) == (0, result.total_steps)
 
 
+@pytest.mark.filterwarnings("ignore:replan_every=4 was requested")
+def test_a_model_with_no_predict_chunk_reports_a_run_stepped_tick_by_tick() -> None:
+    model = Model(lambda observation: np.zeros(1, np.float32))
+    result = model.run(
+        Counter(), seeds=SEEDS, clock=rlmesh.Clock.stepped(replan_every=4)
+    )
+    assert result.clock.replan_every == 1, result.clock.note
+    transport = result.clock.transport
+    assert (transport.kind, transport.reason) == ("per_tick", "replans_every_tick")
+    assert (transport.plays, transport.stepped_ticks) == (0, result.total_steps)
+
+
 def test_a_local_env_with_nothing_watching_may_play(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

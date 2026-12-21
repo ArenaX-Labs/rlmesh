@@ -18,7 +18,7 @@ use rlmesh::binding::model::{
 use rlmesh::binding::runtime::{
     ChunkSchedule, ModelClock, NoopRuntimeHooks, RuntimeDriver, RuntimeSessionSpec,
 };
-use rlmesh::clock::{ClockSummary, Stepped};
+use rlmesh::clock::{ClockSummary, PerTickReason, Stepped, TransportKind};
 use rlmesh::lockstep::{ConnectOptions, ServedModel};
 use rlmesh::{Clock, EnvServer, EnvServerOptions, ModelServeOptions, RunOptions};
 use rlmesh_spaces::{EnvContract, SpaceValue};
@@ -128,7 +128,16 @@ struct ServedPolicy {
     thread: std::thread::JoinHandle<rlmesh::Result<()>>,
 }
 
-fn serve_policy() -> ServedPolicy {
+/// The toy model with no chunked predict.
+struct Unchunked;
+
+impl rlmesh::Policy for Unchunked {
+    fn predict(&mut self, observation: rlmesh::Value) -> rlmesh::Result<rlmesh::Value> {
+        Chunked.predict(observation)
+    }
+}
+
+fn serve_policy(policy: impl rlmesh::Policy + Send + 'static) -> ServedPolicy {
     let base =
         rlmesh_session::transport::free_local_base(std::net::Ipv4Addr::LOCALHOST.into()).unwrap();
     let address = format!("{base}/chunked");
@@ -136,7 +145,7 @@ fn serve_policy() -> ServedPolicy {
     let thread = {
         let (address, cancel) = (address.clone(), cancel.clone());
         std::thread::spawn(move || {
-            rlmesh::Model::new(Chunked, rlmesh::ModelOptions::default())
+            rlmesh::Model::new(policy, rlmesh::ModelOptions::default())
                 .unwrap()
                 .serve(
                     &address,
@@ -281,7 +290,7 @@ fn assert_same(driven: Driven, ran: Result<ClockSummary, String>) -> ClockSummar
 
 #[test]
 fn a_custom_driver_resolves_and_reports_the_clock_model_run_does() {
-    let policy = serve_policy();
+    let policy = serve_policy(Chunked);
     let compare = |chunk: Option<i64>, tick_hz: Option<f64>, clock: Stepped| {
         let server = serve_env(chunk, tick_hz);
         let address = server.address().to_string();
@@ -321,6 +330,25 @@ fn a_custom_driver_resolves_and_reports_the_clock_model_run_does() {
     );
 
     policy.stop();
+}
+
+#[test]
+fn a_model_with_no_chunk_reports_that_its_run_stepped_every_tick() {
+    let policy = serve_policy(Unchunked);
+    let server = serve_env(None, None);
+    let address = server.address().to_string();
+    let clock = Clock::stepped().replan_every(4);
+    let (_, driven) = custom_served(&policy.address, &address, clock).unwrap();
+    let ran = model_run_served(&policy.address, &address, clock).unwrap();
+    server.shutdown().unwrap();
+    policy.stop();
+    assert_eq!(driven, ran);
+    assert_eq!(driven.replan_every, 1, "{:?}", driven.note);
+    let transport = driven.transport.unwrap();
+    assert_eq!(
+        (transport.kind, transport.plays),
+        (TransportKind::PerTick(PerTickReason::ReplansEveryTick), 0)
+    );
 }
 
 /// A model whose route reads observation history.

@@ -134,6 +134,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - A `bool` Box with an unbounded side converts to a Gymnasium space that holds both values. `to_gymnasium_space(Box(-inf, inf, dtype="bool"))` had both bounds `True`, so the space refused `False`, and an upper bound of 0 raised `ValueError`.
 - A run is refused on a vector environment that leaves its resets to the driver and cannot reset one lane, whatever its autoreset mode says. The driver reset every lane when one lane's episode ended, and the other lanes' running episodes were missing from the result. No environment served by a release of RLMesh is one: it takes a published `driver_resets: true` beside `NEXT_STEP` autoreset.
 - Every lane of a Python environment served with more than one lane renders. `RemoteVectorEnv.render(env_index=1)` failed with `single-env render only supports env_index 0, got 1`, and a run that films its lanes got frames of lane 0 alone.
+- A run of a model with no `predict_chunk` reports its transport as `per_tick`, reason `replans_every_tick`, when its clock asks for more: `replan_every=4` ran as 1, and `result.clock.transport.kind` read `plays` with 0 plays.
 
 #### Other bindings (not published)
 

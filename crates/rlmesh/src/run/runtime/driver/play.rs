@@ -184,6 +184,11 @@ where
                 ));
             }
         }
+        // The clock's summary has the cadence a model with no chunked predict really runs at.
+        let replan_every = self
+            .clock
+            .as_ref()
+            .map_or(self.schedule.replan_every(), |clock| clock.replan_every);
         // As resets take them: an explicit list wins over the base seed, slot by slot.
         let seeded = if self.spec.episode_seeds.is_empty() {
             self.spec.base_seed.is_some()
@@ -196,7 +201,7 @@ where
             Some(PerTickReason::Switch)
         } else if !self.env.plays() || (env_chunk > 1 && !self.env.plans()) {
             Some(PerTickReason::EnvCannotPlay)
-        } else if !self.scheduled || self.schedule.replan_every() <= 1 {
+        } else if !self.scheduled || replan_every <= 1 {
             Some(PerTickReason::ReplansEveryTick)
         } else if *needs == StreamNeeds::unknown() {
             Some(PerTickReason::Undeclared)
