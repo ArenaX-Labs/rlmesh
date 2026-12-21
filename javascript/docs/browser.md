@@ -68,7 +68,8 @@ the stream keys the token's device may read. From then on:
   renews a lease only while the browser itself is alive, and its clock
   mapping is the browser's, which the edge uses to time the browser's
   chunks. A browser whose heartbeats stop loses its lease after the
-  session's lease grace (250 ms by default): the session goes SAFE.
+  session's lease grace (250 ms by default). The part it held runs its safe
+  behaviour, and the rest of the session goes on.
 - **Commands are timed action chunks.** `lease.drive(values, {hz})` runs in
   the control Worker: each chunk carries the target twice, one drive period
   apart, from session now, and is void after both. The robot's edge fences
@@ -84,9 +85,10 @@ the stream keys the token's device may read. From then on:
   browser's clock through the host's mappings.
 - **A disconnect ends the participant.** When the control socket closes,
   the gateway drops the participant; the host sees its heartbeats stop and
-  ends its leases (SAFE when one was active). The client reports the lease
-  as revoked (`cause: 'disconnected'`) and never resumes it: the reconnect
-  is a new participant, and `arm()` then `lease()` take control again.
+  ends its leases, and the parts they held run their safe behaviour. The
+  client reports the lease as revoked (`cause: 'disconnected'`) and never
+  resumes it: the reconnect is a new participant, and `lease()` takes control
+  again.
 - **A participant the host detaches closes its socket** with `4409`: its
   token's device was revoked (`rlmesh devices revoke` on the robot), or its
   entry changed. The socket reconnects, under the new entry, or is refused

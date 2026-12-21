@@ -33,8 +33,8 @@ The page:
   policy, and drives the sliders' targets at 100 Hz from the control Worker
   (keys Q/A … U/J nudge them). **Release** hands the arm back to the policy.
 - **Pause heartbeats** stops this participant's heartbeats: the host lapses
-  the lease after its grace (250 ms) and the session goes SAFE. SAFE stays
-  until **Re-arm** (a fresh epoch); then take control again.
+  the lease after its grace (250 ms), and the arm runs its safe behaviour until
+  the policy takes it back. **Take control** leases it again.
 - **Stale-token cmd** sends one chunk under the previous token: the gateway
   reports it fenced, and the robot's edge refuses it (its log counts
   `StaleToken`).

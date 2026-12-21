@@ -69,6 +69,19 @@ async function modeIs(session, mode, ms = 5000) {
   await waitFor(session, 'state', (s) => s.mode === mode, ms);
 }
 
+/** Resolves once the edge serving `path` ran its safe behaviour; subscribe before what stops it. */
+function edgeSafe(session, path) {
+  const applied = session.subscribe(`${path}/_applied`, { maxQueue: 256 });
+  return async () => {
+    const deadline = Date.now() + 5000;
+    for (;;) {
+      const r = await Promise.race([applied.next(), sleep(Math.max(1, deadline - Date.now())).then(() => null)]);
+      if (!r) throw new Error(`the edge of ${path} did not go safe`);
+      if (r.value.applied.mode === 'safe') return applied.close();
+    }
+  };
+}
+
 async function rearmAndLease(session, path, ms = 5000) {
   const deadline = Date.now() + ms;
   for (;;) {
@@ -122,11 +135,12 @@ test('wasm trap in the state Worker: respawned, the same subscription keeps flow
   sub.close();
 });
 
-test('wasm trap in the control Worker: the lease is revoked (worker_restart), the host goes SAFE, a new lease has a new token', async () => {
+test('wasm trap in the control Worker: the lease is revoked (worker_restart), the arm goes safe, a new lease has a new token', async () => {
   const lease = await rearmAndLease(session, 'arm7/arm');
   await modeIs(session, 'active');
   lease.drive([0.2, 0, 0, 0, 0, 0, 0], { hz: 100 });
   await sleep(300);
+  const armSafe = edgeSafe(session, 'arm7/arm');
   const oldId = session.id;
   const restarted = waitFor(session, 'worker_restart', (e) => e.cls === 'control');
   session.debug.trap('control');
@@ -134,12 +148,12 @@ test('wasm trap in the control Worker: the lease is revoked (worker_restart), th
   assert.equal(rev.cause, 'worker_restart');
   await restarted;
   assert.equal(lease.active, false);
-  await modeIs(session, 'safe', 5000);
+  await armSafe();
   assert.notEqual(session.id, oldId, 'a new participant');
   const again = await rearmAndLease(session, 'arm7/arm');
   assert.notEqual(again.token, lease.token);
   await modeIs(session, 'active', 3000);
-  console.log(`  control worker: old token ${lease.token} revoked (${rev.cause}); host SAFE; new participant ${session.id}, token ${again.token}, ACTIVE`);
+  console.log(`  control worker: old token ${lease.token} revoked (${rev.cause}); arm safe; new participant ${session.id}, token ${again.token}, ACTIVE`);
   again.release();
 });
 
@@ -149,6 +163,7 @@ test('gateway killed: sockets report down, the lease is revoked (disconnected); 
   const grip = await rearmAndLease(session, 'arm7/gripper');
   grip.drive([0.8], { hz: 50 });
   await sleep(300);
+  const gripperSafe = edgeSafe(session, 'arm7/gripper');
   const down = new Set();
   const allDown = new Promise((r) => session.on('disconnected', (e) => { down.add(e.cls); if (down.size === 3) r(); }));
   const t0 = Date.now();
@@ -164,11 +179,11 @@ test('gateway killed: sockets report down, the lease is revoked (disconnected); 
   await allUp;
   const back = Date.now() - t0;
   const s1 = await nextAfter(sub, s0.seq + 10);
-  await modeIs(session, 'safe', 5000);
+  await gripperSafe();
   const again = await rearmAndLease(session, 'arm7/gripper');
   assert.notEqual(again.token, grip.token);
   await modeIs(session, 'active', 3000);
-  console.log(`  gateway: ${down.size} sockets down, reconnected after ${back} ms; gripper seq ${s0.seq} -> ${s1.seq}; host SAFE -> ACTIVE with token ${again.token}`);
+  console.log(`  gateway: ${down.size} sockets down, reconnected after ${back} ms; gripper seq ${s0.seq} -> ${s1.seq}; gripper safe, then driven with token ${again.token}`);
   again.release();
   sub.close();
 });
