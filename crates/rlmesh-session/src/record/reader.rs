@@ -176,7 +176,7 @@ pub fn read(path: impl AsRef<Path>) -> Result<Vec<RecordedMessage>, RecordError>
 }
 
 /// `path` itself, or the `*.mcap` files in it, in name (opening) order.
-pub fn mcap_files(path: &Path) -> Result<Vec<PathBuf>, RecordError> {
+fn mcap_files(path: &Path) -> Result<Vec<PathBuf>, RecordError> {
     if !path.is_dir() {
         return Ok(vec![path.to_path_buf()]);
     }
