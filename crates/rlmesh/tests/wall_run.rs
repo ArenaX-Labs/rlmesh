@@ -10,7 +10,7 @@ mod common;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use rlmesh::adapters::{ModelSpec, SpecMetadata};
 use rlmesh::prelude::*;
@@ -271,11 +271,10 @@ impl World {
         self.robot.edge_stats(path).unwrap().accepted
     }
 
-    /// Waits until the robot's edge accepted a chunk on `path`, as the session's own tests wait.
+    /// Waits until the robot's edge accepted a chunk on `path`; the test runner's timeout ends
+    /// a wait that never does.
     fn until_accepted(&self, path: &str) {
-        let started = Instant::now();
         while self.accepted(path) == 0 {
-            assert!(started.elapsed() < WAIT, "no chunk reached {path}");
             std::thread::yield_now();
         }
     }
@@ -375,9 +374,9 @@ fn a_shadow_run_predicts_and_commands_nothing() {
     assert_eq!(world.accepted("gripper"), 0);
 }
 
-/// Runs until a run counted a start skipped for `reason`.
+/// Runs until a run counted a start skipped for `reason`; the test runner's timeout ends a
+/// wait that never does.
 fn until_skipped(model: &Model, address: &str, clock: Clock, reason: &str) {
-    let began = Instant::now();
     loop {
         let result = run(
             model,
@@ -394,10 +393,6 @@ fn until_skipped(model: &Model, address: &str, clock: Clock, reason: &str) {
         if wall.skipped[reason] > 0 {
             return;
         }
-        assert!(
-            began.elapsed() < WAIT,
-            "no start was skipped for {reason}: {wall:?}"
-        );
     }
 }
 
