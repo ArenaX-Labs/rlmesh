@@ -43,8 +43,34 @@ void options_setters() {
   static_assert(std::is_aggregate_v<rlmesh::ServeOptions>);
   {
     rlmesh::ServeOptions options;
-    options.with_close_timeout(options.close_timeout);
-    std::move(options).with_close_timeout(options.close_timeout);
+    options.with_close_timeout(options.close_timeout)
+        .with_protection(options.protection)
+        .with_suites(options.suites)
+        .with_post_quantum_integrity(options.post_quantum_integrity);
+    std::move(options)
+        .with_close_timeout(options.close_timeout)
+        .with_protection(options.protection)
+        .with_suites(options.suites)
+        .with_post_quantum_integrity(options.post_quantum_integrity);
+  }
+  static_assert(std::is_aggregate_v<rlmesh::RemoteModelOptions>);
+  {
+    rlmesh::RemoteModelOptions options;
+    options.with_suites(options.suites).with_post_quantum_integrity(options.post_quantum_integrity);
+    std::move(options)
+        .with_suites(options.suites)
+        .with_post_quantum_integrity(options.post_quantum_integrity);
+  }
+  static_assert(std::is_aggregate_v<rlmesh::Clock>);
+  {
+    rlmesh::Clock options;
+    options.with_replan_every(options.replan_every)
+        .with_latency(options.latency)
+        .with_tick_hz(options.tick_hz);
+    std::move(options)
+        .with_replan_every(options.replan_every)
+        .with_latency(options.latency)
+        .with_tick_hz(options.tick_hz);
   }
   static_assert(std::is_aggregate_v<rlmesh::ext::EnvServerOptions>);
   {
@@ -122,12 +148,16 @@ void options_setters() {
         .with_address(options.address)
 
         .with_connect_timeout(options.connect_timeout)
-        .with_request_timeout(options.request_timeout);
+        .with_request_timeout(options.request_timeout)
+        .with_suites(options.suites)
+        .with_post_quantum_integrity(options.post_quantum_integrity);
     std::move(options)
         .with_address(options.address)
 
         .with_connect_timeout(options.connect_timeout)
-        .with_request_timeout(options.request_timeout);
+        .with_request_timeout(options.request_timeout)
+        .with_suites(options.suites)
+        .with_post_quantum_integrity(options.post_quantum_integrity);
   }
   static_assert(std::is_aggregate_v<rlmesh::View>);
   {
@@ -153,8 +183,15 @@ void options_setters() {
   static_assert(std::is_aggregate_v<rlmesh::BindOptions>);
   {
     rlmesh::BindOptions options;
-    options.with_close_env(options.close_env).with_replan_every(options.replan_every);
-    std::move(options).with_close_env(options.close_env).with_replan_every(options.replan_every);
+    options.with_close_env(options.close_env)
+        .with_replan_every(options.replan_every)
+        .with_suites(options.suites)
+        .with_post_quantum_integrity(options.post_quantum_integrity);
+    std::move(options)
+        .with_close_env(options.close_env)
+        .with_replan_every(options.replan_every)
+        .with_suites(options.suites)
+        .with_post_quantum_integrity(options.post_quantum_integrity);
   }
   static_assert(std::is_aggregate_v<rlmesh::RunOptions>);
   {
@@ -168,6 +205,8 @@ void options_setters() {
         .with_close_env(options.close_env)
         .with_trust_entrypoints(options.trust_entrypoints)
         .with_clock(options.clock)
+        .with_suites(options.suites)
+        .with_post_quantum_integrity(options.post_quantum_integrity)
         .with_view(options.view)
         .with_trial_index_base(options.trial_index_base)
         .with_cancel(options.cancel);
@@ -181,6 +220,8 @@ void options_setters() {
         .with_close_env(options.close_env)
         .with_trust_entrypoints(options.trust_entrypoints)
         .with_clock(options.clock)
+        .with_suites(options.suites)
+        .with_post_quantum_integrity(options.post_quantum_integrity)
         .with_view(options.view)
         .with_trial_index_base(options.trial_index_base)
         .with_cancel(options.cancel);

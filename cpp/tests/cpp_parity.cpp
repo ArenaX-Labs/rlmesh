@@ -597,6 +597,228 @@ struct ChunkPolicy {
     return Value::list(std::vector<Value>(horizon, 0));
   }
 };
+/// Six steps, and it keeps the plans it was handed.
+struct LongEnv {
+  int count = 0;
+  std::vector<std::vector<int64_t>> plans{};
+  std::optional<Metadata> declared{};
+  spaces::Space observation_space() const { return spaces::Discrete(3); }
+  spaces::Space action_space() const { return spaces::Discrete(2); }
+  std::optional<Metadata> metadata() const { return declared; }
+  ResetResult reset(std::optional<int64_t>, const std::optional<InfoDict>&) {
+    count = 0;
+    return {0, {}};
+  }
+  StepResult step(std::optional<Value>) { return {0, 1, ++count == 6, false, {}}; }
+  void plan(rlmesh::Span<const Value> actions) {
+    std::vector<int64_t> chunk;
+    for (auto& action : actions) chunk.push_back(action.as_int());
+    plans.push_back(std::move(chunk));
+  }
+};
+struct FourActions {
+  static constexpr std::optional<uint32_t> native_chunk = 4;
+  Value predict(const Value&) { return 0; }
+  Value predict_chunk(const Value&) { return Value::list({0, 1, 0, 1}); }
+};
+void a_clock_reaches_the_run_and_comes_back() {
+  using namespace std::chrono_literals;
+  auto env = std::make_shared<LongEnv>();
+  Env target(env);
+  Model model(FourActions{});
+  const auto clock = Clock::stepped().with_replan_every(3).with_latency(100ms).with_tick_hz(20.0);
+  assert(clock.name() == "stepped" && clock.latency->time() == rlmesh::Duration(0.1));
+  assert(clock.replan_every->ticks() == 3u && !clock.replan_every->time());
+  assert(to_string(clock) == "Clock.stepped(replan_every=3, latency=\"100ms\", tick_hz=20)");
+  assert(clock != Clock::stepped() && clock == Clock(clock));
+  try {
+    ClockSpan negative(-1);
+    assert(false);
+  } catch (const ValueError&) {
+  }
+  const auto result = model.run(target, rlmesh::RunOptions{}.with_clock(clock));
+  assert(result.clock && result.clock->kind == ClockKind::Stepped);
+  assert(result.clock->replan_every == 3 && result.clock->latency == 2);
+  assert(result.clock->tick_hz == 20.0 && result.clock->tick_hz_given);
+  assert(result.clock->model_chunk == 4u && result.clock->env_chunk == 1 && !result.clock->note);
+  const auto transport = result.clock->transport.value();
+  assert(transport.played_ticks + transport.stepped_ticks == 6);
+  assert(to_string(*result.clock).find("clock     stepped") == 0);
+  assert(!to_string(transport).empty());
+
+  auto authored = result;
+  authored.stop_reason = "authored";
+  authored.episodes[0].end_reason = "by hand";
+  authored.clock->note = "changed";
+  authored.clock->transport->kind = TransportKind::PerTick;
+  authored.clock->transport->reason = PerTickReason::TimeCap;
+  assert(authored != result);
+  assert(RunResult::take(authored.raw()) == authored);
+  authored.clock.reset();
+  assert(RunResult::take(authored.raw()) == authored);
+
+  env->declared = Metadata{{std::string(ENV_CHUNK_KEY), 2}, {std::string(ENV_TICK_HZ_KEY), 12.5}};
+  Env chunked(env);
+  const auto planned = model.run(
+      chunked, rlmesh::RunOptions{}.with_clock(Clock::stepped().with_replan_every(160ms)));
+  assert(planned.clock->env_chunk == 2 && planned.clock->replan_every == 2);
+  assert(!planned.clock->tick_hz_given);
+  assert((env->plans == std::vector<std::vector<int64_t>>{{0, 1}, {0, 1}, {0, 1}}));
+}
+void hooks_end_episodes_and_stop_runs() {
+  struct Asking : RunHooks {
+    std::function<void(const char*)> on;
+    void on_run_start(std::shared_ptr<RunContext>) override { on("start"); }
+    void on_episode_start(int64_t, std::optional<int64_t>) override { on("episode"); }
+    void on_step(const StepEvent& e) override {
+      if (e.step == 1) on("step");
+    }
+    void on_episode_end(const EpisodeResult&) override { on("end"); }
+    void on_run_end(const RunResult&) override { on("run_end"); }
+  } hooks;
+  Env env(LongEnv{});
+  Model model([](const Value&) { return 0; });
+  const auto options = rlmesh::RunOptions{}.with_episodes(2).with_hooks(&hooks);
+  const auto run = [&](std::string at, auto signal) {
+    hooks.on = [=](const char* where) {
+      if (at == where) throw signal;
+    };
+    return model.run(env, options);
+  };
+  auto ended = run("step", EndEpisode("far enough"));
+  assert(ended.num_episodes() == 2 && !ended.stop_reason && ended.total_steps() == 4);
+  assert(ended.episodes[1].end_reason == "far enough" && ended.episodes[1].truncated);
+  assert(run("episode", EndEpisode()).episodes[0].end_reason == "ended by a run hook");
+  auto stopped = run("step", StopRun("seen it"));
+  assert(stopped.num_episodes() == 1 && stopped.stop_reason == "seen it");
+  assert(run("start", StopRun()).num_episodes() == 0);
+  assert(run("end", StopRun("one")).stop_reason == "one");
+  for (const char* at : {"start", "end", "run_end"}) {
+    try {
+      run(at, EndEpisode("not here"));
+      assert(false);
+    } catch (const EndEpisode& signal) {
+      assert(signal.reason() == "not here" && std::string(signal.what()) == "not here");
+    }
+  }
+}
+void a_preprocess_stage_feeds_the_forward() {
+  struct Staged {
+    int* batches;
+    Value preprocess(const Value& observation) const {
+      if (observation.as_int() != 0) throw OwnError(61);
+      return observation.as_int() + 1;
+    }
+    std::vector<Value> preprocess_batch(rlmesh::Span<const Value> observations) const {
+      ++*batches;
+      std::vector<Value> out;
+      for (auto& o : observations) out.push_back(preprocess(o));
+      return out;
+    }
+    Value predict(const Value& observation, const PredictContext& context) {
+      assert(observation.as_int() == 1);
+      if (*batches == 0) {
+        assert(context.observation_space().value().to_space().contains(2));
+        assert(!context.action_space().value().to_space().contains(2));
+      }
+      return 0;
+    }
+    std::vector<Value> predict_batch(rlmesh::Span<const Value> observations) {
+      for (auto& o : observations) assert(o.as_int() == 1);
+      return std::vector<Value>(observations.size(), 0);
+    }
+  };
+  int batches = 0;
+  Model model(Staged{&batches});
+  Env env(LongEnv{});
+  assert(model.run(env).total_steps() == 6 && batches == 0);
+  struct NextStepBatch : BatchCounter {
+    std::optional<Metadata> metadata() const { return Metadata{{"autoreset_mode", "NextStep"}}; }
+  };
+  VectorEnv lanes(NextStepBatch{});
+  assert(model.run(lanes, rlmesh::RunOptions{}.with_episodes(2)).num_episodes() == 2);
+  assert(batches > 0);
+  struct Refusing : LongEnv {
+    ResetResult reset(std::optional<int64_t>, const std::optional<InfoDict>&) { return {2, {}}; }
+  };
+  Env refusing(Refusing{});
+  try {
+    model.run(refusing);
+    assert(false);
+  } catch (const OwnError& error) {
+    assert(error.tag == 61);
+  }
+}
+void suites_and_protection_reach_the_library() {
+  const auto refuses = [](auto&& call) {
+    try {
+      call();
+      assert(false);
+    } catch (const ValueError& error) {
+      assert(std::string(error.what()).find("suites: ") == 0);
+    }
+  };
+  const std::vector<OptionalList<std::string>> bad = {{"no-such-suite"},
+                                                      std::vector<std::string>{}};
+  Env env(LongEnv{});
+  Model model([](const Value&) { return 0; });
+  for (const auto& suites : bad) {
+    const auto serve = rlmesh::ServeOptions{}.with_suites(suites);
+    refuses([&] { EnvServer(LongEnv{}, rlmesh::EnvServerOptions{}.with_options(serve)); });
+    refuses([&] { model.serve(":0/policy", rlmesh::ModelServeOptions{}.with_options(serve)); });
+    refuses([&] { model.run(env, rlmesh::RunOptions{}.with_suites(suites)); });
+    refuses([&] { model.bind(env, rlmesh::BindOptions{}.with_suites(suites)); });
+    refuses([&] {
+      Model::from_address("127.0.0.1:1/policy", rlmesh::RemoteModelOptions{}.with_suites(suites));
+    });
+    refuses([&] {
+      RemoteEnv(rlmesh::RemoteEnvOptions{}.with_address("127.0.0.1:1/env").with_suites(suites));
+    });
+  }
+  EnvServer server(
+      LongEnv{}, rlmesh::EnvServerOptions{}.with_options(rlmesh::ServeOptions{}
+                                                             .with_protection(Protection::Encrypted)
+                                                             .with_suites({"classical"})));
+  assert(server.env_contract().autoreset_mode() == specs::AutoresetMode::Disabled);
+  assert(ext::env_server_describe_json(server).find("\"classical\"") != std::string::npos);
+  assert(to_string(Protection::Encrypted) == "encrypted");
+  auto invalid = rlmesh::ServeOptions{}.with_protection(static_cast<Protection>(9));
+  try {
+    EnvServer(LongEnv{}, rlmesh::EnvServerOptions{}.with_options(invalid));
+    assert(false);
+  } catch (const ValueError&) {
+  }
+}
+void result_counts_follow_the_library() {
+  RunResult result;
+  assert(!result.success_rate() && result.mean_reward() == 0 && result.total_steps() == 0);
+  result.episodes.resize(2);
+  assert(!result.success_rate());
+  result.episodes[0].success = true;
+  result.episodes[0].reward = 3;
+  result.episodes[1].steps = 5;
+  assert(result.success_rate() == 0.5 && result.mean_reward() == 1.5 && result.total_steps() == 5);
+}
+void records_keep_their_reasons() {
+  EpisodeRecord episode;
+  episode.end_reason = "gave up";
+  WorkloadRecord workload;
+  workload.model = "m";
+  workload.episodes = {episode};
+  workload.stop_reason = "enough";
+  auto raw = rlmesh::detail::own<RLMeshWorkloadRecord, rlmesh_workload_record_free>(workload.raw());
+  assert(WorkloadRecord::from_raw(raw.get()) == workload);
+  WorkloadRecord other = workload;
+  other.episodes[0].end_reason.reset();
+  assert(other != workload);
+  RunResult result;
+  result.episodes.resize(1);
+  result.episodes[0].end_reason = "hook";
+  result.stop_reason = "hook stop";
+  Recorder recorder;
+  const auto added = recorder.add(result, "m", "e");
+  assert(added.episodes[0].end_reason == "hook" && added.stop_reason == "hook stop");
+}
 void vector_lane_count_is_fixed() {
   struct ChangingBatch : BatchCounter {
     uint64_t count = 2;
@@ -1017,6 +1239,12 @@ int main() try {
   local_runs_refuse_a_retired_edition();
   adapter_callable_identity();
   adapters_readers_recorder();
+  a_clock_reaches_the_run_and_comes_back();
+  hooks_end_episodes_and_stop_runs();
+  a_preprocess_stage_feeds_the_forward();
+  suites_and_protection_reach_the_library();
+  result_counts_follow_the_library();
+  records_keep_their_reasons();
   std::cout << "cpp_parity OK\n";
 } catch (const std::exception& e) {
   std::cerr << e.what() << "\n";

@@ -114,7 +114,6 @@ static_assert(NO_ADAPTER == NO_ADAPTER);
 static_assert(noexcept(NO_ADAPTER == NO_ADAPTER));
 static_assert(RandomSample{} == RandomSample{});
 static_assert(noexcept(RandomSample{} != RandomSample{}));
-static_assert(EpisodeResult{} == EpisodeResult{});
 
 static_assert(std::is_same_v<decltype(RunOptions{}.with_episodes(3)), RunOptions>);
 static_assert(std::is_same_v<decltype(std::declval<RunOptions&>().with_episodes(3)), RunOptions&>);
@@ -122,6 +121,13 @@ static_assert(!std::is_constructible_v<ServedEnv, std::vector<Env>>);
 static_assert(!std::is_constructible_v<ServedEnv, std::array<Env, 1>>);
 static_assert(!std::is_constructible_v<ServedEnv, Span<const Env>>);
 static_assert(std::is_constructible_v<ServedEnv, const std::array<Env, 1>&>);
+
+static_assert(!std::is_constructible_v<EnvTarget, RemoteEnv&>);
+static_assert(!std::is_constructible_v<EnvTarget, RemoteVectorEnv&>);
+static_assert(std::is_base_of_v<std::exception, EndEpisode>);
+static_assert(!std::is_base_of_v<RLMeshException, StopRun>);
+static_assert(!std::is_constructible_v<ClockSpan, bool>);
+static_assert(!std::is_constructible_v<ClockSpan, double>);
 
 Model null_model_overload() { return Model(0); }
 

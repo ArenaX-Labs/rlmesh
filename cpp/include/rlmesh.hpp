@@ -229,13 +229,12 @@ class EnvironmentException : public RLMeshException {
  public:
   explicit EnvironmentException(std::string message)
       : EnvironmentException(std::move(message), false, detail::FromLibrary{}) {}
-  EnvironmentException(std::string message, ErrorCode code, bool is_recoverable,
-                       detail::FromLibrary)
+  EnvironmentException(const std::string& message, std::string text, ErrorCode code,
+                       bool is_recoverable, detail::FromLibrary)
       : RLMeshException(message),
         code_(code),
         recoverable_(is_recoverable),
-        raw_(message.substr(message.find("] ") == std::string::npos ? 0 : message.find("] ") + 2)) {
-  }
+        raw_(std::move(text)) {}
 
   ErrorCode code() const { return code_; }
   bool is_recoverable() const { return recoverable_; }
@@ -261,8 +260,9 @@ class RecoverableEnvironmentException : public EnvironmentException {
  public:
   explicit RecoverableEnvironmentException(std::string message)
       : EnvironmentException(std::move(message), true, detail::FromLibrary{}) {}
-  RecoverableEnvironmentException(std::string message, ErrorCode code, detail::FromLibrary tag)
-      : EnvironmentException(std::move(message), code, true, tag) {}
+  RecoverableEnvironmentException(const std::string& message, std::string text, ErrorCode code,
+                                  detail::FromLibrary tag)
+      : EnvironmentException(message, std::move(text), code, true, tag) {}
 };
 
 /// `ModelException`: the model reported a failure. Throw `ModelException(msg,
@@ -276,12 +276,12 @@ class ModelException : public RLMeshException {
         code_(ModelErrorCode::Internal),
         recoverable_(is_recoverable),
         raw_(std::move(message)) {}
-  ModelException(std::string message, ModelErrorCode code, bool is_recoverable, detail::FromLibrary)
+  ModelException(const std::string& message, std::string text, ModelErrorCode code,
+                 bool is_recoverable, detail::FromLibrary)
       : RLMeshException(message),
         code_(code),
         recoverable_(is_recoverable),
-        raw_(message.substr(message.find("] ") == std::string::npos ? 0 : message.find("] ") + 2)) {
-  }
+        raw_(std::move(text)) {}
 
   ModelErrorCode code() const { return code_; }
   bool is_recoverable() const { return recoverable_; }
@@ -351,6 +351,38 @@ class CancelledError {
 
 }  // namespace ext
 
+/// Throw it from `RunHooks::on_episode_start` or `on_step` to end the episode there,
+/// truncated, with `reason` in `EpisodeResult::end_reason`; the run goes on to the next one.
+/// On a vector env it ends only the lane whose event it was. A signal, not an error: the run
+/// does not throw it. From any other hook it is an ordinary exception.
+class EndEpisode : public std::exception {
+  std::optional<std::string> reason_{};
+
+ public:
+  explicit EndEpisode(std::optional<std::string> reason = {}) : reason_(std::move(reason)) {}
+  /// The reason given, if any.
+  const std::optional<std::string>& reason() const noexcept { return reason_; }
+  const char* what() const noexcept override {
+    return reason_ ? reason_->c_str() : "ended by a run hook";
+  }
+};
+
+/// Throw it where `EndEpisode` may be to end every running episode the same way and start no
+/// other: the run returns what finished, with `reason` in `RunResult::stop_reason`. From
+/// `RunHooks::on_run_start` it stops the run before the first episode, and from
+/// `on_episode_end` before the next one. From `on_run_end` it is an ordinary exception.
+class StopRun : public std::exception {
+  std::optional<std::string> reason_{};
+
+ public:
+  explicit StopRun(std::optional<std::string> reason = {}) : reason_(std::move(reason)) {}
+  /// The reason given, if any.
+  const std::optional<std::string>& reason() const noexcept { return reason_; }
+  const char* what() const noexcept override {
+    return reason_ ? reason_->c_str() : "stopped by a run hook";
+  }
+};
+
 namespace detail {
 inline std::string_view sv(const char* s) { return s ? std::string_view(s) : std::string_view{}; }
 inline RLMeshStr str(std::string_view s) { return {s.data(), s.size()}; }
@@ -395,6 +427,7 @@ inline void check_status(RLMeshStatus status) {
   if (status == RLMESH_OK) return;
   const auto cls = rlmesh_last_error_class();
   const std::string message(sv(rlmesh_last_error_message()));
+  const std::string text(sv(rlmesh_last_error_text()));
   const bool recoverable = rlmesh_last_error_is_recoverable() != 0;
   int32_t code = RLMESH_ERROR_CODE_INTERNAL;
   (void)rlmesh_last_error_code(&code);
@@ -416,11 +449,14 @@ inline void check_status(RLMeshStatus status) {
     case RLMESH_ERROR_CLASS_PROTOCOL_EXCEPTION:
       throw ProtocolException(message);
     case RLMESH_ERROR_CLASS_ENVIRONMENT_EXCEPTION:
-      throw EnvironmentException(message, static_cast<ErrorCode>(code), recoverable, FromLibrary{});
+      throw EnvironmentException(message, text, static_cast<ErrorCode>(code), recoverable,
+                                 FromLibrary{});
     case RLMESH_ERROR_CLASS_RECOVERABLE_ENVIRONMENT_EXCEPTION:
-      throw RecoverableEnvironmentException(message, static_cast<ErrorCode>(code), FromLibrary{});
+      throw RecoverableEnvironmentException(message, text, static_cast<ErrorCode>(code),
+                                            FromLibrary{});
     case RLMESH_ERROR_CLASS_MODEL_EXCEPTION:
-      throw ModelException(message, static_cast<ModelErrorCode>(code), recoverable, FromLibrary{});
+      throw ModelException(message, text, static_cast<ModelErrorCode>(code), recoverable,
+                           FromLibrary{});
     case RLMESH_ERROR_CLASS_VALUE_ERROR:
       throw ValueError(message);
     case RLMESH_ERROR_CLASS_ADAPTER_RESOLUTION_ERROR:
@@ -1880,6 +1916,16 @@ inline spaces::Box box_elementwise(const std::vector<spaces::Bound>& low,
 
 namespace specs {
 using SpaceSpec = spaces::SpaceSpec;
+/// How a server restarts a finished lane.
+enum class AutoresetMode {
+  NextStep = RLMESH_AUTORESET_MODE_NEXT_STEP,  ///< the env's next step resets it
+  SameStep = RLMESH_AUTORESET_MODE_SAME_STEP,  ///< the step that ends it resets it
+  Disabled = RLMESH_AUTORESET_MODE_DISABLED,   ///< reset it yourself
+};
+/// The canonical spelling (`"NextStep"`).
+inline std::string_view to_string(AutoresetMode v) {
+  return rlmesh::detail::sv(rlmesh_autoreset_mode_str(static_cast<RLMeshAutoresetMode>(v)));
+}
 class EnvContract {
   std::shared_ptr<RLMeshEnvContract> handle_{};
 
@@ -1891,6 +1937,9 @@ class EnvContract {
   const RLMeshEnvContract* raw() const { return handle_.get(); }
   std::string id() const { return detail::text(rlmesh_env_contract_id, raw()); }
   uint64_t num_envs() const { return rlmesh_env_contract_num_envs(raw()); }
+  AutoresetMode autoreset_mode() const {
+    return static_cast<AutoresetMode>(rlmesh_env_contract_autoreset_mode(raw()));
+  }
   spaces::SpaceSpec observation_space() const {
     return spaces::SpaceSpec::copy_of(rlmesh_env_contract_observation_space(raw()));
   }
@@ -2331,6 +2380,8 @@ using metadata_expression = decltype((void)std::declval<T&>().metadata());
 template <class T>
 using render_expression = decltype((void)std::declval<T&>().render());
 template <class T>
+using plan_expression = decltype((void)std::declval<T&>().plan(std::declval<Span<const Value>&>()));
+template <class T>
 using close_expression = decltype((void)std::declval<T&>().close());
 template <class T>
 using prepare_expression = decltype((void)std::declval<T&>().prepare());
@@ -2445,6 +2496,24 @@ inline std::optional<InfoDict> optional_info(const RLMeshValue* p) {
   if (p) return info(p);
   return {};
 }
+inline std::vector<Value> copies_of(const RLMeshValue* const* values, size_t count) {
+  std::vector<Value> out;
+  out.reserve(count);
+  for (size_t i = 0; i < count; ++i) out.push_back(Value::copy_of(values[i]));
+  return out;
+}
+// Points a C options struct at crypto suite names, which `storage` holds for the call.
+template <class C>
+void pair_suites(C& c, const OptionalList<std::string>& suites, bool post_quantum_integrity,
+                 std::vector<const char*>& storage) {
+  c.post_quantum_integrity = post_quantum_integrity;
+  if (!suites) return;
+  storage.clear();
+  for (auto& name : *suites) storage.push_back(name.c_str());
+  storage.push_back(nullptr);  // an empty list is still a list
+  c.suites = storage.data();
+  c.suites_len = suites->size();
+}
 inline std::optional<Value> optional_value(const RLMeshValue* p) {
   if (p) return Value::copy_of(p);
   return {};
@@ -2517,6 +2586,16 @@ class Env {
           },
           RLMESH_ERR_ENVIRONMENT);
     };
+    if constexpr (detail::is_detected<detail::plan_expression, E>)
+      vt.plan = [](void* u, const RLMeshValue* const* actions, size_t actions_len) noexcept {
+        return detail::callback(
+            [&] {
+              const auto values = detail::copies_of(actions, actions_len);
+              Span<const Value> chunk(values);
+              (**static_cast<std::shared_ptr<E>*>(u)).plan(chunk);
+            },
+            RLMESH_ERR_ENVIRONMENT);
+      };
     if constexpr (detail::is_detected<detail::render_expression, E>)
       vt.render = [](void* u, RLMeshValue** out) noexcept {
         return detail::callback(
@@ -2682,13 +2761,59 @@ class ServedEnv {
   const auto& lanes() const { return lanes_; }
   const RLMeshVectorEnv* vector() const { return vector_; }
 };
+/// How a served env or model protects requests and answers.
+enum class Protection {
+  Integrity = RLMESH_PROTECTION_INTEGRITY,  ///< nobody can alter or forge one
+  Encrypted = RLMESH_PROTECTION_ENCRYPTED,  ///< nobody on the network can read one either
+};
+/// The canonical spelling (`"integrity"`).
+inline std::string_view to_string(Protection v) {
+  return detail::sv(rlmesh_protection_str(static_cast<RLMeshProtection>(v)));
+}
 struct ServeOptions {
   std::optional<Duration> close_timeout{};
-  RLMeshServeOptions raw() const {
+  /// Unset: `RLMESH_PAIR_PROTECTION`, else integrity on a loopback address and encrypted on
+  /// any other.
+  std::optional<Protection> protection{};
+  /// The crypto suites a client may connect with (`{"classical"}`). Unset:
+  /// `RLMESH_PAIR_SUITES`, else classical only.
+  OptionalList<std::string> suites{};
+  /// Serve even when every allowed suite has a post-quantum key exchange and payloads are
+  /// integrity-only, which such an exchange does not protect.
+  bool post_quantum_integrity = false;
+  /// `storage` holds the suite names for as long as the result is used.
+  RLMeshServeOptions raw(std::vector<const char*>& storage) const {
     RLMeshServeOptions c = RLMESH_SERVE_OPTIONS_INIT;
+    c.has_protection = protection.has_value();
+    if (protection) c.protection = static_cast<RLMeshProtection>(*protection);
+    detail::pair_suites(c, suites, post_quantum_integrity, storage);
     c.has_close_timeout_seconds = close_timeout.has_value();
     if (close_timeout) c.close_timeout_seconds = close_timeout->count();
     return c;
+  }
+  ServeOptions& with_protection(std::optional<Protection> value) & {
+    protection = value;
+    return *this;
+  }
+  ServeOptions with_protection(std::optional<Protection> value) && {
+    protection = value;
+    return std::move(*this);
+  }
+  ServeOptions& with_suites(OptionalList<std::string> value) & {
+    suites = std::move(value);
+    return *this;
+  }
+  ServeOptions with_suites(OptionalList<std::string> value) && {
+    suites = std::move(value);
+    return std::move(*this);
+  }
+  ServeOptions& with_post_quantum_integrity(bool value) & {
+    post_quantum_integrity = value;
+    return *this;
+  }
+  ServeOptions with_post_quantum_integrity(bool value) && {
+    post_quantum_integrity = value;
+    return std::move(*this);
   }
   ServeOptions& with_close_timeout(std::optional<Duration> value) & {
     close_timeout = std::move(value);
@@ -2795,8 +2920,9 @@ class EnvServer {
     c.close_env_on_shutdown = options.close_env_on_shutdown;
     if (options.tags) c.tags = options.tags->raw();
     std::optional<RLMeshServeOptions> so;
+    std::vector<const char*> suites;
     if (options.options) {
-      so = options.options->raw();
+      so = options.options->raw(suites);
       c.options = &*so;
     }
     RLMeshExtEnvServerOptions extra = RLMESH_EXT_ENV_SERVER_OPTIONS_INIT;
@@ -3173,6 +3299,19 @@ struct PredictContext {
   uint64_t predict_index{};
   std::optional<int64_t> predict_seed{};
   EpisodeState& state;
+  const RLMeshSpaceSpec* raw_observation_space = nullptr;
+  const RLMeshSpaceSpec* raw_action_space = nullptr;
+
+  /// The observation space of the env the episode runs in, unless no env is known.
+  std::optional<spaces::SpaceSpec> observation_space() const { return copy(raw_observation_space); }
+  /// That env's action space: what a model with no adapter answers in.
+  std::optional<spaces::SpaceSpec> action_space() const { return copy(raw_action_space); }
+
+ private:
+  static std::optional<spaces::SpaceSpec> copy(const RLMeshSpaceSpec* spec) {
+    if (spec) return spaces::SpaceSpec::copy_of(spec);
+    return {};
+  }
 };
 using BatchPredictContext = Span<const PredictContext>;
 }  // namespace types
@@ -3243,8 +3382,7 @@ struct ModelServeOptions {
   std::optional<ServeOptions> options{};
   std::optional<ext::CancelToken> cancel{};
   std::optional<ext::ModelServeOptions> ext{};
-  // The participant the model joins the session at address as; nullopt reads
-  // it off address.
+  // The name the model is reached by at address; nullopt reads it off address.
   std::optional<std::string> name{};
   ModelServeOptions& with_name(std::optional<std::string> value) & {
     name = std::move(value);
@@ -3292,7 +3430,7 @@ struct Contexts {
       contexts.push_back(
           {sv(c.episode_id), c.has_episode_seed ? std::optional(c.episode_seed) : std::nullopt,
            c.predict_index, c.has_predict_seed ? std::optional(c.predict_seed) : std::nullopt,
-           states.back()});
+           states.back(), c.observation_space, c.action_space});
     }
   }
 };
@@ -3450,6 +3588,25 @@ template <class P>
 inline constexpr bool context_predict_chunk_batch =
     predict_chunk_batch_hc<P> || predict_chunk_batch_c<P>;
 template <class P>
+using preprocess_member_expression = decltype(&P::preprocess);
+template <class P>
+using preprocess_expression = decltype(std::declval<P&>().preprocess(std::declval<const Value&>()));
+template <class P>
+using preprocess_batch_member_expression = decltype(&P::preprocess_batch);
+template <class P>
+using preprocess_batch_expression =
+    decltype(std::declval<P&>().preprocess_batch(std::declval<Span<const Value>&>()));
+template <template <class> class Expression, class P, class Result, class = void>
+struct Returns : std::false_type {};
+template <template <class> class Expression, class P, class Result>
+struct Returns<Expression, P, Result, std::void_t<Expression<P>>>
+    : std::is_same<Expression<P>, Result> {};
+template <class P>
+inline constexpr bool has_preprocess = Returns<preprocess_expression, P, Value>::value;
+template <class P>
+inline constexpr bool has_preprocess_batch =
+    Returns<preprocess_batch_expression, P, std::vector<Value>>::value;
+template <class P>
 struct PolicyTable {
   RLMeshModelVtable table = RLMESH_MODEL_VTABLE_INIT;
   std::optional<SpecArg> spec{};
@@ -3481,6 +3638,35 @@ struct PolicyTable {
                       detail::is_detected<detail::load_kwargs_expression, P> ||
                       !(detail::is_detected<detail::load_keys_expression, P>),
                   "nullary load cannot declare load_keys");
+    static_assert(
+        !detail::is_detected<detail::preprocess_member_expression, P> || has_preprocess<P>,
+        "preprocess must take const Value& and return Value");
+    static_assert(!detail::is_detected<detail::preprocess_batch_member_expression, P> ||
+                      has_preprocess_batch<P>,
+                  "preprocess_batch must take Span<const Value> and return std::vector<Value>");
+    if constexpr (has_preprocess<P>)
+      table.preprocess = [](void* u, const RLMeshValue* obs, RLMeshValue** output) noexcept {
+        return detail::callback(
+            [&] {
+              const auto o = Value::copy_of(obs);
+              *output = (**static_cast<std::shared_ptr<P>*>(u)).preprocess(o).clone_raw();
+            },
+            RLMESH_ERR_MODEL);
+      };
+    if constexpr (has_preprocess_batch<P>)
+      table.preprocess_batch = [](void* u, const RLMeshValue* const* obs, size_t n,
+                                  RLMeshValue** output) noexcept {
+        return detail::callback(
+            [&] {
+              const auto observations = copies_of(obs, n);
+              Span<const Value> o(observations);
+              auto result = (**static_cast<std::shared_ptr<P>*>(u)).preprocess_batch(o);
+              if (result.size() != n)
+                throw ValueError("preprocess_batch output length must equal batch size");
+              for (size_t i = 0; i < n; ++i) output[i] = result[i].clone_raw();
+            },
+            RLMESH_ERR_MODEL);
+      };
     if constexpr (has_predict<P>) {
       if constexpr (context_predict<P>) table.context_corners |= RLMESH_CORNER_PREDICT;
       table.predict = [](void* u, const RLMeshValue* obs, const RLMeshPredictContext* cs,
@@ -3550,9 +3736,7 @@ struct PolicyTable {
         return detail::callback(
             [&] {
               auto& p = **static_cast<std::shared_ptr<P>*>(u);
-              std::vector<Value> observations;
-              observations.reserve(n);
-              for (size_t i = 0; i < n; ++i) observations.push_back(Value::copy_of(obs[i]));
+              const auto observations = copies_of(obs, n);
               Span<const Value> o(observations);
               auto invoke = [&]() -> std::vector<Value> {
                 if constexpr (predict_batch_c<P>) {
@@ -3580,9 +3764,7 @@ struct PolicyTable {
         return detail::callback(
             [&] {
               auto& p = **static_cast<std::shared_ptr<P>*>(u);
-              std::vector<Value> observations;
-              observations.reserve(n);
-              for (size_t i = 0; i < n; ++i) observations.push_back(Value::copy_of(obs[i]));
+              const auto observations = copies_of(obs, n);
               Span<const Value> o(observations);
               auto invoke = [&]() -> std::vector<Value> {
                 if constexpr (predict_chunk_batch_hc<P>) {
@@ -3701,9 +3883,35 @@ struct PolicyTable {
   }
 };
 }  // namespace detail
+/// What a type needs to be a model: at least one predict member. `preprocess(const Value&)`
+/// and `preprocess_batch(Span<const Value>)` are optional: the CPU half of a predict, whose
+/// result the predict members then receive. They run on another thread while the predict
+/// before them runs, so they must be safe beside it and must not touch per-episode state.
 template <class P>
 inline constexpr bool Policy = detail::has_predict<P> || detail::has_predict_batch<P> ||
                                detail::has_predict_chunk<P> || detail::has_predict_chunk_batch<P>;
+/// How a model served elsewhere is dialled. The fields are as in `ServeOptions`, for the
+/// connection to it.
+struct RemoteModelOptions {
+  OptionalList<std::string> suites{};
+  bool post_quantum_integrity = false;
+  RemoteModelOptions& with_suites(OptionalList<std::string> value) & {
+    suites = std::move(value);
+    return *this;
+  }
+  RemoteModelOptions with_suites(OptionalList<std::string> value) && {
+    suites = std::move(value);
+    return std::move(*this);
+  }
+  RemoteModelOptions& with_post_quantum_integrity(bool value) & {
+    post_quantum_integrity = value;
+    return *this;
+  }
+  RemoteModelOptions with_post_quantum_integrity(bool value) && {
+    post_quantum_integrity = value;
+    return std::move(*this);
+  }
+};
 class EnvTarget;
 class Binding;
 struct BindOptions;
@@ -3776,11 +3984,14 @@ class Model {
     handle_ = {h, rlmesh_model_free};
     read_spec();
   }
-  /// A model served elsewhere, reached by its participant address
-  /// ("lab:7447/openpi"), as Python's Model(address).
-  static Model from_address(std::string_view address) {
+  /// A model served elsewhere, reached by its address ("lab:7448/openpi"). Nothing dials
+  /// until it runs or binds.
+  static Model from_address(std::string_view address, const RemoteModelOptions& options = {}) {
+    RLMeshRemoteModelOptions c = RLMESH_REMOTE_MODEL_OPTIONS_INIT;
+    std::vector<const char*> suites;
+    detail::pair_suites(c, options.suites, options.post_quantum_integrity, suites);
     RLMeshModel* h = nullptr;
-    detail::check_status(rlmesh_model_from_address(std::string(address).c_str(), nullptr, &h));
+    detail::check_status(rlmesh_model_from_address(std::string(address).c_str(), &c, &h));
     return Model(h);
   }
   template <class P>
@@ -3825,8 +4036,9 @@ class Model {
   void serve(std::string_view address, const ModelServeOptions& options = {}) {
     RLMeshModelServeOptions c = RLMESH_MODEL_SERVE_OPTIONS_INIT;
     std::optional<RLMeshServeOptions> so;
+    std::vector<const char*> suites;
     if (options.options) {
-      so = options.options->raw();
+      so = options.options->raw(suites);
       c.options = &*so;
     }
     if (options.cancel) c.cancel = options.cancel->raw();
@@ -3847,17 +4059,35 @@ class Model {
 struct RemoteEnvOptions {
   std::optional<std::string> address{};
   std::optional<Duration> connect_timeout{}, request_timeout{};
-  /* Sent as `authorization: Bearer <key>`; unset reads RLMESH_API_KEY for an
-   * https:// address only, "" sends none. Never printed. */
-  /* A PEM bundle an https:// dial trusts instead of the system roots. */
-  RLMeshRemoteEnvOptions raw() const {
+  /// This and `post_quantum_integrity` are as in `ServeOptions`, for the connection to the env.
+  OptionalList<std::string> suites{};
+  bool post_quantum_integrity = false;
+  /// `storage` holds the suite names for as long as the result is used.
+  RLMeshRemoteEnvOptions raw(std::vector<const char*>& storage) const {
     RLMeshRemoteEnvOptions c = RLMESH_REMOTE_ENV_OPTIONS_INIT;
+    detail::pair_suites(c, suites, post_quantum_integrity, storage);
     c.address = detail::ptr(address);
     c.has_connect_timeout_seconds = connect_timeout.has_value();
     if (connect_timeout) c.connect_timeout_seconds = connect_timeout->count();
     c.has_request_timeout_seconds = request_timeout.has_value();
     if (request_timeout) c.request_timeout_seconds = request_timeout->count();
     return c;
+  }
+  RemoteEnvOptions& with_suites(OptionalList<std::string> value) & {
+    suites = std::move(value);
+    return *this;
+  }
+  RemoteEnvOptions with_suites(OptionalList<std::string> value) && {
+    suites = std::move(value);
+    return std::move(*this);
+  }
+  RemoteEnvOptions& with_post_quantum_integrity(bool value) & {
+    post_quantum_integrity = value;
+    return *this;
+  }
+  RemoteEnvOptions with_post_quantum_integrity(bool value) && {
+    post_quantum_integrity = value;
+    return std::move(*this);
   }
   RemoteEnvOptions& with_address(std::optional<std::string> value) & {
     address = std::move(value);
@@ -3903,7 +4133,8 @@ class RemoteEnv {
 
  public:
   explicit RemoteEnv(const RemoteEnvOptions& options = {}) {
-    auto c = options.raw();
+    std::vector<const char*> suites;
+    auto c = options.raw(suites);
     RLMeshRemoteEnv* p = nullptr;
     detail::check_status(rlmesh_remote_env_new(&c, &p));
     handle_.reset(p);
@@ -3973,7 +4204,8 @@ class RemoteVectorEnv {
 
  public:
   explicit RemoteVectorEnv(const RemoteEnvOptions& options = {}) {
-    auto c = options.raw();
+    std::vector<const char*> suites;
+    auto c = options.raw(suites);
     RLMeshRemoteVectorEnv* p = nullptr;
     detail::check_status(rlmesh_remote_vector_env_new(&c, &p));
     handle_.reset(p);
@@ -4210,6 +4442,138 @@ inline std::string to_string(const Clock& v) {
   return detail::text(rlmesh_clock_repr, &c);
 }
 inline std::ostream& operator<<(std::ostream& s, const Clock& v) { return s << to_string(v); }
+/// Whether a run could send its env chunks of ticks.
+enum class TransportKind {
+  Plays = RLMESH_TRANSPORT_KIND_PLAYS,       ///< it could
+  PerTick = RLMESH_TRANSPORT_KIND_PER_TICK,  ///< one request per tick, see the reason
+  Mixed = RLMESH_TRANSPORT_KIND_MIXED,       ///< merged runs went different ways
+};
+/// The canonical spelling (`"per_tick"`).
+inline std::string_view to_string(TransportKind v) {
+  return detail::sv(rlmesh_transport_kind_str(static_cast<RLMeshTransportKind>(v)));
+}
+/// Why a run sent its env one request per tick.
+enum class PerTickReason {
+  Switch = RLMESH_PER_TICK_REASON_SWITCH,                  ///< `RLMESH_ENV_PLAY=0`
+  EnvCannotPlay = RLMESH_PER_TICK_REASON_ENV_CANNOT_PLAY,  ///< its server does not play chunks
+  ReplansEveryTick = RLMESH_PER_TICK_REASON_REPLANS_EVERY_TICK,  ///< nothing to send ahead
+  Undeclared = RLMESH_PER_TICK_REASON_UNDECLARED,   ///< an observer has not said what it does
+  ReachesEnv = RLMESH_PER_TICK_REASON_REACHES_ENV,  ///< a hook or viewer can reach the env
+  TransformsActions = RLMESH_PER_TICK_REASON_TRANSFORMS_ACTIONS,  ///< a hook transforms actions
+  TimeCap = RLMESH_PER_TICK_REASON_TIME_CAP,                      ///< `max_episode` is set
+  Unseeded = RLMESH_PER_TICK_REASON_UNSEEDED,  ///< a hook may end an episode of an unseeded run
+};
+/// The canonical spelling (`"time_cap"`).
+inline std::string_view to_string(PerTickReason v) {
+  return detail::sv(rlmesh_per_tick_reason_str(static_cast<RLMeshPerTickReason>(v)));
+}
+/// How a run's env took its ticks.
+struct EnvTransport {
+  TransportKind kind = TransportKind::Plays;
+  std::optional<PerTickReason> reason{};  ///< set exactly when `kind` is `PerTick`
+  uint64_t plays = 0;                     ///< requests that carried a chunk of ticks
+  uint64_t played_ticks = 0;              ///< the ticks they carried that the run applied
+  uint64_t stepped_ticks = 0;             ///< the ticks sent one request each
+
+  RLMeshEnvTransport raw() const {
+    RLMeshEnvTransport c = RLMESH_ENV_TRANSPORT_INIT;
+    c.kind = static_cast<RLMeshTransportKind>(kind);
+    c.has_reason = reason.has_value();
+    if (reason) c.reason = static_cast<RLMeshPerTickReason>(*reason);
+    c.plays = plays;
+    c.played_ticks = played_ticks;
+    c.stepped_ticks = stepped_ticks;
+    return c;
+  }
+  static EnvTransport from_raw(const RLMeshEnvTransport& c) {
+    return {static_cast<TransportKind>(c.kind),
+            c.has_reason ? std::optional(static_cast<PerTickReason>(c.reason)) : std::nullopt,
+            c.plays, c.played_ticks, c.stepped_ticks};
+  }
+
+  friend bool operator==(const EnvTransport& self, const EnvTransport& other) noexcept {
+    return self.kind == other.kind && self.reason == other.reason && self.plays == other.plays &&
+           self.played_ticks == other.played_ticks && self.stepped_ticks == other.stepped_ticks;
+  }
+  friend bool operator!=(const EnvTransport& self, const EnvTransport& other) noexcept {
+    return !(self == other);
+  }
+};
+/// One line for people.
+inline std::string to_string(const EnvTransport& v) {
+  auto c = v.raw();
+  return detail::text(rlmesh_env_transport_str, &c);
+}
+inline std::ostream& operator<<(std::ostream& s, const EnvTransport& v) {
+  return s << to_string(v);
+}
+/// The clock a run followed, resolved against its env and model.
+struct ClockSummary {
+  ClockKind kind = ClockKind::Stepped;
+  std::optional<double> tick_hz{};  ///< set when the env declares a rate or the clock gives one
+  bool tick_hz_given = false;       ///< the clock gave it, for an env that declares none
+  uint32_t replan_every = 1;        ///< ticks between replans
+  std::optional<uint32_t> model_chunk{};  ///< the model's declared chunk length
+  uint32_t env_chunk = 1;                 ///< the env's chunk, in ticks
+  uint32_t latency = 0;                   ///< ticks each chunk after an episode's first was charged
+  /// Why the run followed other settings than the clock asked for.
+  std::optional<std::string> note{};
+  /// Unset when the run never reached its first reset.
+  std::optional<EnvTransport> transport{};
+
+  /// `storage` holds the transport for as long as the result is used, as does this object
+  /// the note.
+  RLMeshClockSummary raw(RLMeshEnvTransport& storage) const {
+    RLMeshClockSummary c = RLMESH_CLOCK_SUMMARY_INIT;
+    c.kind = static_cast<RLMeshClockKind>(kind);
+    c.has_tick_hz = tick_hz.has_value();
+    if (tick_hz) c.tick_hz = *tick_hz;
+    c.tick_hz_given = tick_hz_given;
+    c.replan_every = replan_every;
+    c.has_model_chunk = model_chunk.has_value();
+    if (model_chunk) c.model_chunk = *model_chunk;
+    c.env_chunk = env_chunk;
+    c.latency = latency;
+    c.note = detail::ptr(note);
+    if (transport) {
+      storage = transport->raw();
+      c.transport = &storage;
+    }
+    return c;
+  }
+  static ClockSummary from_raw(const RLMeshClockSummary& c) {
+    return {static_cast<ClockKind>(c.kind),
+            c.has_tick_hz ? std::optional(c.tick_hz) : std::nullopt,
+            c.tick_hz_given,
+            c.replan_every,
+            c.has_model_chunk ? std::optional(c.model_chunk) : std::nullopt,
+            c.env_chunk,
+            c.latency,
+            c.note ? std::optional<std::string>(c.note) : std::nullopt,
+            c.transport ? std::optional(EnvTransport::from_raw(*c.transport)) : std::nullopt};
+  }
+
+  friend bool operator==(const ClockSummary& self, const ClockSummary& other) noexcept {
+    return self.kind == other.kind && self.tick_hz == other.tick_hz &&
+           self.tick_hz_given == other.tick_hz_given && self.replan_every == other.replan_every &&
+           self.model_chunk == other.model_chunk && self.env_chunk == other.env_chunk &&
+           self.latency == other.latency && self.note == other.note &&
+           self.transport == other.transport;
+  }
+  friend bool operator!=(const ClockSummary& self, const ClockSummary& other) noexcept {
+    return !(self == other);
+  }
+};
+/// The summary for people, a line each for the clock, replan cadence, latency, env and
+/// lateness.
+inline std::string to_string(const ClockSummary& v) {
+  RLMeshEnvTransport transport;
+  auto c = v.raw(transport);
+  return detail::text(rlmesh_clock_summary_str, &c);
+}
+inline std::ostream& operator<<(std::ostream& s, const ClockSummary& v) {
+  return s << to_string(v);
+}
 struct EpisodeResult {
   int64_t index = 0;
   std::optional<int64_t> seed{};
@@ -4220,7 +4584,10 @@ struct EpisodeResult {
   double duration_s = 0;
   std::optional<double> predict_ms{}, step_ms{};
   std::optional<int64_t> trial{};
+  /// Why a run hook ended the episode.
+  std::optional<std::string> end_reason{};
 
+  /// The result borrows `end_reason` from this object.
   RLMeshEpisodeResult raw() const {
     RLMeshEpisodeResult c = RLMESH_EPISODE_RESULT_INIT;
     c.index = index;
@@ -4239,6 +4606,7 @@ struct EpisodeResult {
     if (step_ms) c.step_ms = *step_ms;
     c.has_trial = trial.has_value();
     if (trial) c.trial = *trial;
+    c.end_reason = detail::ptr(end_reason);
     return c;
   }
   static EpisodeResult from_raw(const RLMeshEpisodeResult& c) {
@@ -4252,22 +4620,24 @@ struct EpisodeResult {
             c.duration_s,
             c.has_predict_ms ? std::optional(c.predict_ms) : std::nullopt,
             c.has_step_ms ? std::optional(c.step_ms) : std::nullopt,
-            c.has_trial ? std::optional(c.trial) : std::nullopt};
+            c.has_trial ? std::optional(c.trial) : std::nullopt,
+            c.end_reason ? std::optional<std::string>(c.end_reason) : std::nullopt};
   }
 
-  friend constexpr bool operator==(const EpisodeResult& self, const EpisodeResult& other) noexcept(
+  friend bool operator==(const EpisodeResult& self, const EpisodeResult& other) noexcept(
       detail::nothrow_equal<decltype(index), decltype(seed), decltype(steps), decltype(reward),
                             decltype(terminated), decltype(truncated), decltype(success),
                             decltype(duration_s), decltype(predict_ms), decltype(step_ms),
-                            decltype(trial)>) {
+                            decltype(trial), decltype(end_reason)>) {
     return self.index == other.index && self.seed == other.seed && self.steps == other.steps &&
            self.reward == other.reward && self.terminated == other.terminated &&
            self.truncated == other.truncated && self.success == other.success &&
            self.duration_s == other.duration_s && self.predict_ms == other.predict_ms &&
-           self.step_ms == other.step_ms && self.trial == other.trial;
+           self.step_ms == other.step_ms && self.trial == other.trial &&
+           self.end_reason == other.end_reason;
   }
-  friend constexpr bool operator!=(const EpisodeResult& self,
-                                   const EpisodeResult& other) noexcept(noexcept(self == other)) {
+  friend bool operator!=(const EpisodeResult& self,
+                         const EpisodeResult& other) noexcept(noexcept(self == other)) {
     return !(self == other);
   }
 };
@@ -4350,26 +4720,20 @@ struct RunResult {
   std::vector<EpisodeResult> episodes{};
   std::vector<TelemetryRow> telemetry{};
   std::vector<adapters::Advisory> advisories{};
+  /// Why a run hook stopped the run.
+  std::optional<std::string> stop_reason{};
+  /// The clock the run followed. Unset for a binding's result.
+  std::optional<ClockSummary> clock{};
 
   size_t num_episodes() const { return episodes.size(); }
-  int64_t total_steps() const {
-    int64_t n = 0;
-    for (auto& e : episodes) n += e.steps;
-    return n;
-  }
-  double mean_reward() const {
-    double n = 0;
-    for (auto& e : episodes) n += e.reward;
-    return episodes.empty() ? 0 : n / static_cast<double>(episodes.size());
-  }
+  int64_t total_steps() const { return rlmesh_run_result_total_steps(counted().get()); }
+  double mean_reward() const { return rlmesh_run_result_mean_reward(counted().get()); }
+  /// The fraction of episodes that succeeded. One that reports no success counts as a
+  /// failure, and the rate is unset when no episode reports one.
   std::optional<double> success_rate() const {
-    if (episodes.empty()) return {};
-    double successes = 0;
-    for (const auto& e : episodes) {
-      if (!e.success) return {};
-      if (*e.success) ++successes;
-    }
-    return successes / static_cast<double>(episodes.size());
+    double rate = 0;
+    if (rlmesh_run_result_success_rate(counted().get(), &rate)) return rate;
+    return {};
   }
 
   RLMeshRunResult* raw() const {
@@ -4394,6 +4758,13 @@ struct RunResult {
     c.telemetry_len = tp.size();
     c.advisories = ap.data();
     c.advisories_len = ap.size();
+    c.stop_reason = detail::ptr(stop_reason);
+    RLMeshEnvTransport transport;
+    RLMeshClockSummary followed;
+    if (clock) {
+      followed = clock->raw(transport);
+      c.clock = &followed;
+    }
     RLMeshRunResult* p = nullptr;
     detail::check_status(rlmesh_run_result_new(&c, &p));
     return p;
@@ -4417,6 +4788,13 @@ struct RunResult {
       v.advisories.push_back({static_cast<adapters::AdvisorySeverity>(c.severity),
                               std::string(detail::sv(c.message))});
     }
+    bool has = false;
+    detail::Bytes reason;
+    detail::check_status(rlmesh_run_result_stop_reason(p, &has, &reason.value));
+    if (has) v.stop_reason = reason.text();
+    RLMeshClockSummary clock = RLMESH_CLOCK_SUMMARY_INIT;
+    detail::check_status(rlmesh_run_result_clock(p, &has, &clock));
+    if (has) v.clock = ClockSummary::from_raw(clock);
     return v;
   }
   static RunResult take(RLMeshRunResult* p) {
@@ -4448,13 +4826,23 @@ struct RunResult {
   }
 
   friend bool operator==(const RunResult& self, const RunResult& other) noexcept(
-      detail::nothrow_equal<decltype(episodes), decltype(telemetry), decltype(advisories)>) {
+      detail::nothrow_equal<decltype(episodes), decltype(telemetry), decltype(advisories),
+                            decltype(stop_reason), decltype(clock)>) {
     return self.episodes == other.episodes && self.telemetry == other.telemetry &&
-           self.advisories == other.advisories;
+           self.advisories == other.advisories && self.stop_reason == other.stop_reason &&
+           self.clock == other.clock;
   }
   friend bool operator!=(const RunResult& self,
                          const RunResult& other) noexcept(noexcept(self == other)) {
     return !(self == other);
+  }
+
+ private:
+  // The episodes alone, for the library to count.
+  detail::Owned<RLMeshRunResult, rlmesh_run_result_free> counted() const {
+    RunResult only;
+    only.episodes = episodes;
+    return detail::own<RLMeshRunResult, rlmesh_run_result_free>(only.raw());
   }
 };
 inline std::string to_string(const RunResult& v) {
@@ -4658,6 +5046,8 @@ struct StepEvent {
     return !(self == other);
   }
 };
+/// Observes a run. A hook that throws fails the run with what it threw, except `EndEpisode`
+/// and `StopRun`, which end an episode or the run.
 class RunHooks {
  public:
   virtual ~RunHooks() = default;
@@ -4669,22 +5059,36 @@ class RunHooks {
   virtual void on_run_end([[maybe_unused]] const RunResult& result) {}
 };
 namespace detail {
+// Runs one hook, turning the signals it may throw into what it asks of the run.
+template <class F>
+RLMeshStatus hook(RLMeshFlow* flow, bool ends_episodes, F&& f) noexcept {
+  return callback([&] {
+    try {
+      std::forward<F>(f)();
+    } catch (const EndEpisode& signal) {
+      if (!ends_episodes) throw;
+      check_status(rlmesh_flow_end_episode(flow, ptr(signal.reason())));
+    } catch (const StopRun& signal) {
+      check_status(rlmesh_flow_stop(flow, ptr(signal.reason())));
+    }
+  });
+}
 inline Owned<RLMeshRunHooks, rlmesh_run_hooks_free> hooks(RunHooks* user_hooks) {
   if (!user_hooks) return own<RLMeshRunHooks, rlmesh_run_hooks_free>(nullptr);
   RLMeshRunHooksVtable c = RLMESH_RUN_HOOKS_VTABLE_INIT;
-  c.on_run_start = [](void* u, const RLMeshRunContext* p, RLMeshFlow*) noexcept {
-    return callback([&] {
+  c.on_run_start = [](void* u, const RLMeshRunContext* p, RLMeshFlow* flow) noexcept {
+    return hook(flow, false, [&] {
       static_cast<RunHooks*>(u)->on_run_start(
           std::make_shared<NativeRunContext>(rlmesh_run_context_clone(p)));
     });
   };
-  c.on_episode_start = [](void* u, int64_t e, const int64_t* seed, RLMeshFlow*) noexcept {
-    return callback([&] {
+  c.on_episode_start = [](void* u, int64_t e, const int64_t* seed, RLMeshFlow* flow) noexcept {
+    return hook(flow, true, [&] {
       static_cast<RunHooks*>(u)->on_episode_start(e, seed ? std::optional(*seed) : std::nullopt);
     });
   };
-  c.on_step = [](void* u, const RLMeshStepEvent* e, RLMeshFlow*) noexcept {
-    return callback([&] {
+  c.on_step = [](void* u, const RLMeshStepEvent* e, RLMeshFlow* flow) noexcept {
+    return hook(flow, true, [&] {
       auto context = std::make_shared<NativeRunContext>(rlmesh_run_context_clone(e->context));
       auto observation = Value::copy_of(e->observation);
       StepEvent v{
@@ -4706,9 +5110,9 @@ inline Owned<RLMeshRunHooks, rlmesh_run_hooks_free> hooks(RunHooks* user_hooks) 
       static_cast<RunHooks*>(u)->on_step(v);
     });
   };
-  c.on_episode_end = [](void* u, const RLMeshEpisodeResult* e, RLMeshFlow*) noexcept {
-    return callback(
-        [&] { static_cast<RunHooks*>(u)->on_episode_end(EpisodeResult::from_raw(*e)); });
+  c.on_episode_end = [](void* u, const RLMeshEpisodeResult* e, RLMeshFlow* flow) noexcept {
+    return hook(flow, false,
+                [&] { static_cast<RunHooks*>(u)->on_episode_end(EpisodeResult::from_raw(*e)); });
   };
   c.on_run_end = [](void* u, const RLMeshRunResult* r) noexcept {
     return callback([&] { static_cast<RunHooks*>(u)->on_run_end(RunResult::from_raw(r)); });
@@ -4862,6 +5266,10 @@ struct RunOptions {
   std::optional<bool> trust_entrypoints{};
   /// The run's timing. Unset is `Clock::stepped()`.
   std::optional<Clock> clock{};
+  /// This and `post_quantum_integrity` are as in `ServeOptions`, for the connection to an env
+  /// reached by address.
+  OptionalList<std::string> suites{};
+  bool post_quantum_integrity = false;
   std::optional<View> view{};
   uint64_t trial_index_base = 0;
   std::optional<ext::CancelToken> cancel{};
@@ -4937,6 +5345,22 @@ struct RunOptions {
     clock = std::move(value);
     return std::move(*this);
   }
+  RunOptions& with_suites(OptionalList<std::string> value) & {
+    suites = std::move(value);
+    return *this;
+  }
+  RunOptions with_suites(OptionalList<std::string> value) && {
+    suites = std::move(value);
+    return std::move(*this);
+  }
+  RunOptions& with_post_quantum_integrity(bool value) & {
+    post_quantum_integrity = value;
+    return *this;
+  }
+  RunOptions with_post_quantum_integrity(bool value) && {
+    post_quantum_integrity = value;
+    return std::move(*this);
+  }
   RunOptions& with_view(std::optional<View> value) & {
     view = std::move(value);
     return *this;
@@ -4980,7 +5404,27 @@ struct BindOptions {
   // episode reset over before it ended counts as truncated, and on_run_end
   // fires at close.
   RunHooks* hooks = nullptr;
+  /// This and `post_quantum_integrity` are as in `ServeOptions`, for the connection to an env
+  /// reached by address.
+  OptionalList<std::string> suites{};
+  bool post_quantum_integrity = false;
 
+  BindOptions& with_suites(OptionalList<std::string> value) & {
+    suites = std::move(value);
+    return *this;
+  }
+  BindOptions with_suites(OptionalList<std::string> value) && {
+    suites = std::move(value);
+    return std::move(*this);
+  }
+  BindOptions& with_post_quantum_integrity(bool value) & {
+    post_quantum_integrity = value;
+    return *this;
+  }
+  BindOptions with_post_quantum_integrity(bool value) && {
+    post_quantum_integrity = value;
+    return std::move(*this);
+  }
   BindOptions& with_close_env(bool value) & {
     close_env = value;
     return *this;
@@ -5031,7 +5475,7 @@ void run_options(C& c, const O& o) {
   if (o.cancel) c.cancel = o.cancel->raw();
 }
 }  // namespace detail
-/// A model bound to one env and stepped by hand, as Python's Model.bind.
+/// A model bound to one env and stepped by hand.
 class Binding {
   // Release the C binding before the targets and hooks whose pointers it borrows.
   std::shared_ptr<void> model_keepalive_{}, env_keepalive_{}, hooks_keepalive_{};
@@ -5127,6 +5571,8 @@ inline RunResult run(ModelTarget model, EnvTarget env, const RunOptions& options
     view = options.view->raw();
     c.view = &*view;
   }
+  std::vector<const char*> suites;
+  detail::pair_suites(c, options.suites, options.post_quantum_integrity, suites);
   std::optional<RLMeshClock> clock{};
   if (options.clock) {
     clock = options.clock->raw();
@@ -5143,6 +5589,8 @@ inline RunResult Model::run(EnvTarget env_or_address) { return run(std::move(env
 /// Bind model (a Model or RANDOM_SAMPLE) to target; see Model::bind.
 inline Binding bind(ModelTarget model, EnvTarget target, const BindOptions& options = {}) {
   RLMeshBindOptions c = RLMESH_BIND_OPTIONS_INIT;
+  std::vector<const char*> suites;
+  detail::pair_suites(c, options.suites, options.post_quantum_integrity, suites);
   std::optional<RLMeshView> view{};
   if (options.view) {
     view = options.view->raw();
@@ -5232,6 +5680,8 @@ struct EpisodeRecord {
   double duration_s = 0;
   bool included_in_metrics = true;
   std::vector<MediaRef> media{};
+  /// Why a run hook ended the episode.
+  std::optional<std::string> end_reason{};
 
   RLMeshEpisodeRecord* raw() const {
     RLMeshEpisodeRecordOptions c = RLMESH_EPISODE_RECORD_OPTIONS_INIT;
@@ -5247,6 +5697,7 @@ struct EpisodeRecord {
     }
     c.media = ptrs.data();
     c.media_len = ptrs.size();
+    c.end_reason = detail::ptr(end_reason);
     RLMeshEpisodeRecord* p = nullptr;
     detail::check_status(rlmesh_episode_record_new(index, detail::ptr(seed), steps, reward,
                                                    terminated, truncated, &c, &p));
@@ -5271,6 +5722,10 @@ struct EpisodeRecord {
       auto owned = detail::own<RLMeshMediaRef, rlmesh_media_ref_free>(m);
       v.media.push_back(MediaRef::from_raw(m));
     }
+    bool has = false;
+    detail::Bytes reason;
+    detail::check_status(rlmesh_episode_record_end_reason(p, &has, &reason.value));
+    if (has) v.end_reason = reason.text();
     return v;
   }
   Metadata to_dict() const {
@@ -5283,12 +5738,14 @@ struct EpisodeRecord {
   friend bool operator==(const EpisodeRecord& self, const EpisodeRecord& other) noexcept(
       detail::nothrow_equal<decltype(index), decltype(seed), decltype(steps), decltype(reward),
                             decltype(terminated), decltype(truncated), decltype(success),
-                            decltype(duration_s), decltype(included_in_metrics), decltype(media)>) {
+                            decltype(duration_s), decltype(included_in_metrics), decltype(media),
+                            decltype(end_reason)>) {
     return self.index == other.index && self.seed == other.seed && self.steps == other.steps &&
            self.reward == other.reward && self.terminated == other.terminated &&
            self.truncated == other.truncated && self.success == other.success &&
            self.duration_s == other.duration_s &&
-           self.included_in_metrics == other.included_in_metrics && self.media == other.media;
+           self.included_in_metrics == other.included_in_metrics && self.media == other.media &&
+           self.end_reason == other.end_reason;
   }
   friend bool operator!=(const EpisodeRecord& self,
                          const EpisodeRecord& other) noexcept(noexcept(self == other)) {
@@ -5299,6 +5756,8 @@ struct WorkloadRecord {
   std::string model{}, env{}, task{};
   Metadata config{};
   std::vector<EpisodeRecord> episodes{};
+  /// Why a run hook stopped a run recorded here.
+  std::optional<std::string> stop_reason{};
 
   RLMeshWorkloadRecord* raw() const {
     RLMeshWorkloadRecordOptions c = RLMESH_WORKLOAD_RECORD_OPTIONS_INIT;
@@ -5312,6 +5771,7 @@ struct WorkloadRecord {
     }
     c.episodes = ptrs.data();
     c.episodes_len = ptrs.size();
+    c.stop_reason = detail::ptr(stop_reason);
     RLMeshWorkloadRecord* p = nullptr;
     detail::check_status(
         rlmesh_workload_record_new(model.c_str(), env.c_str(), task.c_str(), &c, &p));
@@ -5331,6 +5791,10 @@ struct WorkloadRecord {
       auto owned = detail::own<RLMeshEpisodeRecord, rlmesh_episode_record_free>(e);
       v.episodes.push_back(EpisodeRecord::from_raw(e));
     }
+    bool has = false;
+    detail::Bytes reason;
+    detail::check_status(rlmesh_workload_record_stop_reason(p, &has, &reason.value));
+    if (has) v.stop_reason = reason.text();
     return v;
   }
   Metadata to_dict() const {
@@ -5356,9 +5820,10 @@ struct WorkloadRecord {
 
   friend bool operator==(const WorkloadRecord& self, const WorkloadRecord& other) noexcept(
       detail::nothrow_equal<decltype(model), decltype(env), decltype(task), decltype(config),
-                            decltype(episodes)>) {
+                            decltype(episodes), decltype(stop_reason)>) {
     return self.model == other.model && self.env == other.env && self.task == other.task &&
-           self.config == other.config && self.episodes == other.episodes;
+           self.config == other.config && self.episodes == other.episodes &&
+           self.stop_reason == other.stop_reason;
   }
   friend bool operator!=(const WorkloadRecord& self,
                          const WorkloadRecord& other) noexcept(noexcept(self == other)) {
@@ -5514,16 +5979,36 @@ namespace detail {
 class NativeRunHooks final : public RunHooks {
   Owned<RLMeshRunHooks, rlmesh_run_hooks_free> handle_;
 
+  // Calls one C hook and throws the signal for what it asks.
+  template <class F>
+  void call(F&& f) {
+    RLMeshFlow* p = nullptr;
+    check_status(rlmesh_flow_new(&p));
+    auto flow = own<RLMeshFlow, rlmesh_flow_free>(p);
+    check_status(std::forward<F>(f)(flow.get()));
+    const auto kind = rlmesh_flow_kind(flow.get());
+    if (kind != RLMESH_FLOW_KIND_END_EPISODE && kind != RLMESH_FLOW_KIND_STOP) return;
+    bool has = false;
+    Bytes text;
+    check_status(rlmesh_flow_reason(flow.get(), &has, &text.value));
+    auto reason = has ? std::optional(text.text()) : std::nullopt;
+    if (kind == RLMESH_FLOW_KIND_STOP) throw StopRun(std::move(reason));
+    throw EndEpisode(std::move(reason));
+  }
+
  public:
   explicit NativeRunHooks(RLMeshRunHooks* p) : handle_(p, rlmesh_run_hooks_free) {}
   void on_run_start(std::shared_ptr<RunContext> c) override;
   void on_episode_start(int64_t e, std::optional<int64_t> s) override {
-    check_status(rlmesh_run_hooks_on_episode_start(handle_.get(), e, ptr(s), nullptr));
+    call([&](RLMeshFlow* flow) {
+      return rlmesh_run_hooks_on_episode_start(handle_.get(), e, ptr(s), flow);
+    });
   }
   void on_step(const StepEvent& e) override;
   void on_episode_end(const EpisodeResult& e) override {
     auto c = e.raw();
-    check_status(rlmesh_run_hooks_on_episode_end(handle_.get(), &c, nullptr));
+    call(
+        [&](RLMeshFlow* flow) { return rlmesh_run_hooks_on_episode_end(handle_.get(), &c, flow); });
   }
   void on_run_end(const RunResult& r) override {
     auto p = own<RLMeshRunResult, rlmesh_run_result_free>(r.raw());
@@ -5563,7 +6048,9 @@ inline Owned<RLMeshRunContext, rlmesh_run_context_free> context(std::shared_ptr<
 }
 inline void NativeRunHooks::on_run_start(std::shared_ptr<RunContext> c) {
   auto p = context(std::move(c));
-  check_status(rlmesh_run_hooks_on_run_start(handle_.get(), p.get(), nullptr));
+  call([&](RLMeshFlow* flow) {
+    return rlmesh_run_hooks_on_run_start(handle_.get(), p.get(), flow);
+  });
 }
 inline void NativeRunHooks::on_step(const StepEvent& e) {
   class EventContext final : public RunContext {
@@ -5593,7 +6080,7 @@ inline void NativeRunHooks::on_step(const StepEvent& e) {
   c.step_ms = e.step_ms;
   c.context = ctx.get();
   c.final_observation = e.final_observation ? e.final_observation->raw() : nullptr;
-  check_status(rlmesh_run_hooks_on_step(handle_.get(), &c, nullptr));
+  call([&](RLMeshFlow* flow) { return rlmesh_run_hooks_on_step(handle_.get(), &c, flow); });
 }
 }  // namespace detail
 class Recorder {
