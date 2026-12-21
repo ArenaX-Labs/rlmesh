@@ -98,6 +98,9 @@ class Filmed(gym.Env):
     def close(self): pass
 lanes = [Filmed(lane) for lane in range(3)]
 vector = gym.vector.SyncVectorEnv([lambda lane=lane: Filmed(lane) for lane in range(3)])
+class Tiled(gym.vector.SyncVectorEnv):
+    def render(self): return np.concatenate(super().render(), axis=1)
+tiled = Tiled([lambda lane=lane: Filmed(lane) for lane in range(3)])
 "#
 );
 
@@ -187,8 +190,9 @@ impl rlmesh::binding::RuntimeHooks for Film {
     }
 }
 
-/// Films a run of six episodes on three lanes, or on a vector env when `seeds` is empty.
-async fn film(chunk: u32, seeds: &[i64]) -> Vec<[i64; 3]> {
+/// The frames of a run of six episodes on `served`: three lanes, a vector env, or a vector env
+/// that renders its lanes as one frame.
+async fn film(chunk: u32, served: &str, seeds: &[i64]) -> Vec<[i64; 3]> {
     use rlmesh::binding::env::{WireEnvAdapter, WireLaneAdapter};
     use rlmesh::binding::runtime::{ChunkSchedule, RuntimeDriver, RuntimeSessionSpec};
     let served = Python::attach(|py| {
@@ -199,11 +203,10 @@ async fn film(chunk: u32, seeds: &[i64]) -> Vec<[i64; 3]> {
             pyo3::ffi::c_str!("test_filmed"),
         )
         .unwrap();
-        let env = if seeds.is_empty() {
-            let vector = module.getattr("vector").unwrap().unbind();
-            build_vector_server_env(vector, false)
-        } else {
-            build_lane_server_env(module.getattr("lanes").unwrap().extract().unwrap(), false)
+        let env = module.getattr(served).unwrap();
+        let env = match env.extract() {
+            Ok(lanes) => build_lane_server_env(lanes, false),
+            Err(_) => build_vector_server_env(env.unbind(), false),
         };
         match env.unwrap() {
             PyServerEnv::Vector(vector) => {
@@ -263,27 +266,34 @@ async fn film(chunk: u32, seeds: &[i64]) -> Vec<[i64; 3]> {
     for (event, shown) in &frames {
         assert_eq!(*event, shown.map(i64::from), "chunk {chunk}");
     }
-    let mut seen: Vec<[i64; 3]> = frames.iter().map(|(event, _)| *event).collect();
-    for lane in 0..3 {
-        assert!(seen.iter().any(|frame| frame[0] == lane), "lane {lane}");
-    }
-    seen.iter_mut().for_each(|frame| frame[0] = 0);
-    seen.sort_unstable();
-    seen
+    frames.iter().map(|(event, _)| *event).collect()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_observer_gets_every_lanes_frames_of_a_python_env_in_plays_and_in_steps() {
     let seeds = [21, 22, 23, 24, 25, 26];
-    for (seeds, episodes) in [(&seeds[..], seeds), (&[], [1, 1, 1, 2, 2, 2])] {
-        let mut every_frame: Vec<[i64; 3]> = episodes
+    for (served, seeds, lanes, episodes) in [
+        ("lanes", &seeds[..], 3, &seeds[..]),
+        ("vector", &[], 3, &[1, 1, 1, 2, 2, 2]),
+        ("tiled", &[], 1, &[1, 2]),
+    ] {
+        let mut every_frame: Vec<[i64; 2]> = episodes
             .iter()
-            .flat_map(|&id| (0..=5 + id % 3).map(move |step| [0, id, step]))
+            .flat_map(|&id| (0..=5 + id % 3).map(move |step| [id, step]))
             .collect();
         every_frame.sort_unstable();
         for chunk in [1, 4] {
-            let filmed = film(chunk, seeds).await;
-            assert_eq!(filmed, every_frame, "{seeds:?}, chunk {chunk}");
+            let filmed = film(chunk, served, seeds).await;
+            let filmed_lanes: HashSet<i64> = filmed.iter().map(|frame| frame[0]).collect();
+            assert_eq!(
+                filmed_lanes,
+                (0..lanes).collect(),
+                "{served}, chunk {chunk}"
+            );
+            let mut frames: Vec<[i64; 2]> =
+                filmed.iter().map(|&[_, id, step]| [id, step]).collect();
+            frames.sort_unstable();
+            assert_eq!(frames, every_frame, "{served}, chunk {chunk}");
         }
     }
 }

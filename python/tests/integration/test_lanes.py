@@ -118,24 +118,25 @@ def _serve_vector(env: Any) -> Any:
 
 
 def test_a_vector_env_renders_the_frame_of_the_lane_asked_for() -> None:
-    for env in (gym.vector.SyncVectorEnv([SeedFrame] * 3), Renders(np.stack)):
+    for env, shape in (
+        (gym.vector.SyncVectorEnv([SeedFrame] * 3), (4, 6, 3)),
+        (Renders(np.stack), (4, 6, 3)),
+        (Renders(lambda frames: np.stack(frames).tolist()), (4, 6, 3)),
+        (Renders(lambda frames: np.stack(frames)[..., 0]), (4, 6)),
+    ):
         server, client = _serve_vector(env)
         try:
             frames = [np.asarray(client.render(env_index=lane)) for lane in range(3)]
         finally:
             client.close()
             server.shutdown()
-        assert [frame.shape for frame in frames] == [(4, 6, 3)] * 3
+        assert [frame.shape for frame in frames] == [shape] * 3
         assert [np.unique(frame).tolist() for frame in frames] == [[5], [6], [7]]
 
 
 @pytest.mark.parametrize(
     ("shown", "error"),
     [
-        (
-            lambda frames: np.concatenate(frames, axis=1),
-            r"have its render\(\) return one frame per lane",
-        ),
         (lambda frames: frames[:2], "no frame for lane 2: the env rendered 2"),
         (lambda frames: [np.zeros((5, 6, 7))] * 3, r"ndarray of shape \[5, 6, 7\]"),
     ],
@@ -144,6 +145,27 @@ def test_a_vector_env_with_no_frame_for_a_lane_says_why(shown: Any, error: str) 
     server, client = _serve_vector(Renders(shown))
     try:
         with pytest.raises(Exception, match=error):
+            client.render(env_index=2)
+    finally:
+        client.close()
+        server.shutdown()
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_a_frame_of_the_whole_vector_is_lane_0s_alone(nested: bool) -> None:
+    def tiled(frames: Any) -> Any:
+        frame = np.concatenate(frames, axis=1)
+        return frame.tolist() if nested else frame
+
+    server, client = _serve_vector(Renders(tiled))
+    try:
+        frame = np.asarray(client.render())
+        assert frame.shape == (4, 18, 3)
+        assert frame[0, ::6, 0].tolist() == [5, 6, 7]
+        advice = (
+            r"no frame for lane 2: .* have its render\(\) return one frame per lane"
+        )
+        with pytest.raises(ValueError, match=advice):
             client.render(env_index=2)
     finally:
         client.close()

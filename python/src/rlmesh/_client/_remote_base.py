@@ -174,6 +174,9 @@ class RemoteClientBase(Generic[ValueT, ActionT]):
 
         Args:
             env_index: Environment index to render. Single environments use ``0``.
+                A vector environment that renders one frame for all its
+                sub-environments gives it for ``0`` and raises ``ValueError``
+                for any other.
 
         Returns:
             A decoded render frame, or ``None`` when the environment has no frame.

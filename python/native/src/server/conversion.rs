@@ -270,11 +270,13 @@ pub(super) fn legacy_vector_truncated(
     Ok(vec![false; num_envs])
 }
 
-/// `lane`'s own frame of a vector env's `render()`: its item of the frames, one per lane, that
-/// Gymnasium's vector envs return. A single frame of the whole vector is no lane's own.
+/// `lane`'s frame of what the `render()` of a vector env of `lanes` returned: its item of the
+/// frames, one per lane, that Gymnasium's vector envs return. One frame of the whole vector is
+/// lane 0's.
 pub(super) fn lane_frame<'py>(
     rendered: &Bound<'py, PyAny>,
-    lane: Option<usize>,
+    lane: usize,
+    lanes: usize,
 ) -> PyResult<Bound<'py, PyAny>> {
     let listed = (rendered.is_instance_of::<PyTuple>() || rendered.is_instance_of::<PyList>())
         && rendered
@@ -282,14 +284,21 @@ pub(super) fn lane_frame<'py>(
             .next()
             .transpose()?
             .is_none_or(|frame| frame.is_none() || frame.hasattr("shape").unwrap_or(false));
-    let numpy = rendered.py().import("numpy")?;
-    if listed
-        || numpy
-            .call_method1("ndim", (rendered,))?
-            .extract::<usize>()?
-            == 4
-    {
-        let (lane, frames) = (lane.unwrap_or(0), rendered.len()?);
+    let shape: Vec<usize> = if listed {
+        Vec::new()
+    } else {
+        let numpy = rendered.py().import("numpy")?;
+        numpy.call_method1("shape", (rendered,))?.extract()?
+    };
+    let per_lane = match shape[..] {
+        _ if listed => true,
+        [_, _, _, _] => true,
+        [_, _, 3 | 4] => false,
+        [first, _, _] => first == lanes,
+        _ => false,
+    };
+    if per_lane {
+        let frames = rendered.len()?;
         if lane >= frames {
             return Err(pyo3::exceptions::PyIndexError::new_err(format!(
                 "no frame for lane {lane}: the env rendered {frames}"
@@ -297,15 +306,13 @@ pub(super) fn lane_frame<'py>(
         }
         return rendered.get_item(lane);
     }
-    match lane {
-        Some(lane) if !rendered.is_none() && rendered.hasattr("shape")? => {
-            Err(pyo3::exceptions::PyValueError::new_err(format!(
-                "no frame for lane {lane}: this env renders one frame for all its lanes; have its \
-                 render() return one frame per lane"
-            )))
-        }
-        _ => Ok(rendered.clone()),
+    if lane > 0 && matches!(shape.len(), 2 | 3) {
+        return Err(pyo3::exceptions::PyValueError::new_err(format!(
+            "no frame for lane {lane}: this env renders one frame for all its lanes, which is lane \
+             0's; have its render() return one frame per lane"
+        )));
     }
+    Ok(rendered.clone())
 }
 
 pub(super) fn encode_render_png(

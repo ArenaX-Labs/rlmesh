@@ -1177,7 +1177,7 @@ impl PyEnvironment {
         let total_guard = self.profiler.start("server.render.total");
         let env = Python::attach(|py| self.env.clone_ref(py));
         let profiler = Arc::clone(&self.profiler);
-        let lane = req.env_index;
+        let (lane, lanes) = (req.env_index.unwrap_or(0), self.num_envs);
 
         let (result, phases) = spawn_py(
             self.dispatch.clone(),
@@ -1192,7 +1192,7 @@ impl PyEnvironment {
                     let user = call_guard.finish(0);
 
                     let encode_guard = profiler.start("server.render.encode_frame");
-                    let encoded = encode_render_png(py, &lane_frame(&frame, lane)?)?;
+                    let encoded = encode_render_png(py, &lane_frame(&frame, lane, lanes)?)?;
                     let encoded_len = encoded.as_ref().map(|raw| raw.len()).unwrap_or(0);
                     let encode = encode_guard.finish(encoded_len);
                     return Ok((
