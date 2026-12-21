@@ -694,7 +694,7 @@ impl GymView {
                 }
                 (Input::Raw { part, .. }, None) => {
                     stale.push(name.clone());
-                    zeros(&part.fields)
+                    part_space::zeros(&part.fields)
                 }
                 (Input::Bound(row), held) => {
                     let want = row.history.max(1) as usize;
@@ -867,19 +867,6 @@ fn unpack_raw(fields: &[FieldSpec], payload: &[u8]) -> Result<Value, GymError> {
                 .collect(),
         ),
     })
-}
-
-fn zeros(fields: &[FieldSpec]) -> Value {
-    let tensor = |f: &FieldSpec| Tensor {
-        dtype: f.dtype,
-        shape: f.shape.clone(),
-        data: vec![0; f.byte_len().unwrap_or(0) as usize],
-    };
-    match fields {
-        [field] if field.dtype == DType::Utf8 => Value::Text(String::new()),
-        [field] => Value::Tensor(tensor(field)),
-        fields => Value::Dict(fields.iter().map(|f| (f.name.clone(), tensor(f))).collect()),
-    }
 }
 
 fn tensor_value(tensor: Tensor) -> Result<SpaceValue, GymError> {

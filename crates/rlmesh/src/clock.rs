@@ -122,8 +122,7 @@ pub enum Clock {
     Stepped(Stepped),
     /// The world advances the ticks; late work is dropped.
     ///
-    /// Experimental: accepted by no entry point yet. `Model::run` refuses it, and a wall-clock
-    /// robot runs through the realtime controller.
+    /// Experimental: `Model::run` drives a robot on it, at the robot's address.
     Wall(Wall),
 }
 
@@ -141,7 +140,7 @@ impl Clock {
 
     /// The wall clock: the world advances the ticks whether or not the model has answered.
     ///
-    /// Experimental: accepted by no entry point yet.
+    /// Experimental: `Model::run` drives a robot on it, at the robot's address.
     pub fn wall() -> Wall {
         Wall::default()
     }
@@ -346,11 +345,12 @@ impl fmt::Display for Stepped {
 
 /// The wall clock's settings: [`Clock::wall`].
 ///
-/// Experimental: accepted by no entry point yet.
+/// Experimental.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Wall {
     replan_every: Option<Span>,
     tick_hz: Option<TickHz>,
+    max_age: Option<Duration>,
 }
 
 impl Wall {
@@ -361,11 +361,20 @@ impl Wall {
         self
     }
 
-    /// The robot's tick rate, in ticks per second, for one that declares none: as
-    /// [`Stepped::tick_hz`].
+    /// The rate of the model's actions, in ticks per second: each chunk's actions are this far
+    /// apart. Unset, the control rate the robot's commanded parts share.
     #[must_use]
     pub fn tick_hz(mut self, tick_hz: f64) -> Self {
         self.tick_hz = Some(TickHz(tick_hz));
+        self
+    }
+
+    /// The oldest input a start takes: a start whose inputs the model reads are older is
+    /// skipped and counted as `stale_input`. A start before an input's first sample is
+    /// skipped and counted as `waiting_for`, with or without it. Unset, any age.
+    #[must_use]
+    pub fn max_age(mut self, max_age: Duration) -> Self {
+        self.max_age = Some(max_age);
         self
     }
 
@@ -377,6 +386,11 @@ impl Wall {
     /// The tick rate given, if any.
     pub fn tick_hz_given(&self) -> Option<f64> {
         self.tick_hz.map(|hz| hz.0)
+    }
+
+    /// The staleness bound given, if any.
+    pub fn max_age_given(&self) -> Option<Duration> {
+        self.max_age
     }
 }
 
@@ -400,6 +414,9 @@ impl fmt::Display for Wall {
         }
         if let Some(hz) = self.tick_hz {
             args.push(format!("tick_hz={}", number(hz.0)));
+        }
+        if let Some(age) = self.max_age {
+            args.push(format!("max_age={}", span_arg(Span::Time(age))));
         }
         write!(f, "Clock.wall({})", args.join(", "))
     }
@@ -912,16 +929,6 @@ pub(crate) fn unchunked_warning(replan_every: u32) -> Result<()> {
              predict_chunk(); running un-chunked."
         ),
     )
-}
-
-/// Why `Model.run` refuses the wall clock.
-pub(crate) fn wall_refusal(wall: &Wall) -> Error {
-    Error::invalid_argument(format!(
-        "{wall} is not run by Model.run yet: the wall clock drives a robot through \
-         rlmesh.realtime.Controller, an opt-in preview (bind it to the robot, then run your \
-         predict for a duration), because Model.run cannot yet match a model's spec to a \
-         robot's parts. Model.run drives an env or a lockstep robot on Clock.stepped()"
-    ))
 }
 
 /// What a clock resolves against when the run connects.

@@ -96,7 +96,7 @@ pub struct LockstepAddress {
 }
 
 impl LockstepAddress {
-    async fn place(text: &str, driver: bool) -> Result<(Self, Placed), GymError> {
+    pub(crate) async fn place(text: &str, driver: bool) -> Result<(Self, Placed), GymError> {
         let address = participant_address(text)?;
         let robot = ParticipantId::new(address.participant.clone().unwrap_or_default())
             .map_err(|e| GymError::Config(e.to_string()))?;
@@ -202,7 +202,7 @@ fn session_run_host() -> Result<String, GymError> {
     Ok(format!("{base}/run-{}", uuid_suffix()))
 }
 
-async fn join(
+pub(crate) async fn join(
     session: &SessionAddress,
     id: ParticipantId,
     roles: Vec<Role>,
@@ -1037,7 +1037,7 @@ async fn attach_robot(
     Ok((Reached::Session(Box::new(attached)), robot))
 }
 
-fn is_gym_env(parts: &[PartSpec]) -> bool {
+pub(crate) fn is_gym_env(parts: &[PartSpec]) -> bool {
     parts.iter().any(|p| {
         p.attrs
             .contains_key(rlmesh_session::spec::normalise::attrs::GYM_ENV)
@@ -1106,9 +1106,8 @@ pub async fn connect_model(
         if wall {
             reached.close().await;
             return Err(GymError::Config(format!(
-                "robot {robot} keeps wall-clock time: a model runs a robot that keeps lockstep \
-                 time (rlmesh.realtime.Robot(..., clock=rlmesh.realtime.Clock.LOCKSTEP)), and \
-                 rlmesh.realtime.Controller drives a wall-clock one"
+                "robot {robot} keeps wall-clock time, and Clock.stepped() runs an env: run the \
+                 robot with clock=Clock.wall()"
             )));
         }
         let view = view_of(reached, &address, robot.clone(), None, options).await?;

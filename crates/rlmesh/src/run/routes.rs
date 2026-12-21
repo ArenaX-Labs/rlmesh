@@ -134,6 +134,7 @@ pub fn merge_results<'r>(results: impl IntoIterator<Item = &'r RunResult>) -> Ru
         advisories,
         stop_reason: results.iter().find_map(|r| r.stop_reason.clone()),
         clock: crate::clock::merge_clocks(results.iter().map(|r| r.clock.as_ref())),
+        wall: None,
     }
 }
 

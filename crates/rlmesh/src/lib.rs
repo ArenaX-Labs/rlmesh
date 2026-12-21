@@ -233,9 +233,10 @@ pub use recorder::{
     RecorderExportOptions, RecorderOptions, RecorderToDictOptions, VideoCodec, WorkloadRecord,
 };
 pub use run::{
-    BindOptions, EnvTarget, EpisodeResult, Flow, FrameSources, ModelTarget, RANDOM_SAMPLE,
-    RandomSample, ReadFn, ReadItem, Reader, RenderFn, RunContext, RunHooks, RunOptions, RunResult,
-    RunResultSaveOptions, StepEvent, TelemetryRow, run, run_async,
+    BindOptions, EnvTarget, EpisodeResult, Flow, FrameSources, ModelTarget, Priority,
+    RANDOM_SAMPLE, RandomSample, ReadFn, ReadItem, Reader, RenderFn, Resume, RunContext, RunHooks,
+    RunMode, RunOptions, RunResult, RunResultSaveOptions, StepEvent, TelemetryRow, WallRun, run,
+    run_async,
 };
 pub use run::{Binding, bind};
 pub use serve_options::{

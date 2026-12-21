@@ -1,0 +1,300 @@
+use std::time::Duration;
+
+use rlmesh_session::wire::{PartSpec, ParticipantId};
+
+use super::spec::{self, Cadence};
+use super::*;
+use crate::clock::{Clock, Span};
+
+fn parts(robot_json: &str) -> Vec<PartSpec> {
+    let map = crate::lockstep::session::lockstep_robot_map(robot_json).unwrap();
+    let mut parts = rlmesh_session::spec::normalise(
+        &ParticipantId::new("arm").unwrap(),
+        rlmesh_session::wire::version::SPEC_VERSION,
+        &map,
+    )
+    .unwrap();
+    let mut next = 0;
+    for part in &mut parts {
+        next += 1;
+        part.channel = rlmesh_session::wire::ChannelId(next);
+        if part.command.is_some() {
+            next += 1;
+            part.applied_channel = Some(rlmesh_session::wire::ChannelId(next));
+        }
+    }
+    parts
+}
+
+const VLA_ROBOT: &str = r#"{
+    "scene/cam": {"kind": "camera", "width": 8, "height": 6, "hz": 30},
+    "wrist/cam": {"kind": "camera", "width": 8, "height": 6, "hz": 30},
+    "tcp": {"kind": "pose", "frame": "robot_base", "child": "tool0", "hz": 100,
+            "command": "delta", "safe": "stop"},
+    "gripper": {"kind": "gripper", "hz": 100, "command": "position", "safe": "hold"},
+    "task": {"kind": "text"},
+    "base/imu": {"kind": "imu", "frame": "base", "hz": 200, "fields": ["ang_vel"]}
+}"#;
+
+fn dotted_parts(parts: &[PartSpec]) -> Vec<(String, &PartSpec)> {
+    parts
+        .iter()
+        .map(|p| (crate::lockstep::view::dotted(p.path.as_str()), p))
+        .collect()
+}
+
+#[test]
+fn a_robot_s_parts_bind_to_the_controller_spec_a_run_writes_for_them() {
+    let parts = parts(VLA_ROBOT);
+    let entries = dotted_parts(&parts);
+    let read: Vec<(&str, &PartSpec)> = entries
+        .iter()
+        .filter(|(entry, _)| entry != "base.imu")
+        .map(|(entry, p)| (entry.as_str(), *p))
+        .collect();
+    let commanded: Vec<(&str, &PartSpec)> = entries
+        .iter()
+        .filter(|(_, p)| p.command.is_some())
+        .map(|(entry, p)| (entry.as_str(), *p))
+        .collect();
+    let cadence = Cadence {
+        tick_hz: 10.0,
+        tick_hz_given: true,
+        replan_every: 4,
+        chunk: 8,
+    };
+    let robot = ParticipantId::new("arm").unwrap();
+    let controlled = spec::controlled(
+        "model-x",
+        &robot,
+        &read,
+        &commanded,
+        &cadence,
+        Some(Duration::from_millis(500)),
+    )
+    .unwrap();
+    assert_eq!(controlled.spec.hz, 2.5);
+    let names: Vec<(&str, &str)> = controlled
+        .inputs
+        .iter()
+        .map(|(name, entry)| (name.as_str(), entry.as_str()))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("scene_cam", "scene.cam"),
+            ("wrist_cam", "wrist.cam"),
+            ("tcp", "tcp"),
+            ("gripper", "gripper"),
+            ("task", "task"),
+        ]
+    );
+    for input in &controlled.spec.inputs {
+        assert_eq!(input.max_age, Some(Duration::from_millis(500)), "{input:?}");
+    }
+    let binding =
+        rlmesh_session::spec::bind(&controlled.spec, &parts, &controlled.options).unwrap();
+    let bound: Vec<(&str, Option<String>)> = binding
+        .inputs
+        .iter()
+        .map(|row| {
+            (
+                row.entry.as_str(),
+                row.part.as_ref().map(|p| p.path.to_string()),
+            )
+        })
+        .collect();
+    assert_eq!(bound.len(), 5, "{}", binding.table_text());
+    assert!(
+        bound.iter().all(|(_, part)| part.is_some()),
+        "{}",
+        binding.table_text()
+    );
+    let actions: Vec<(&str, u32)> = binding
+        .actions
+        .iter()
+        .map(|row| (row.entry.as_str(), row.chunk))
+        .collect();
+    assert_eq!(actions, [("gripper", 8), ("tcp", 8)]);
+}
+
+#[test]
+fn the_action_grid_is_the_clock_s_rate_else_the_one_rate_the_commanded_parts_share() {
+    let robot = parts(
+        r#"{"a": {"kind": "joints", "count": 2, "hz": 100, "command": "position", "safe": "hold"},
+            "b": {"kind": "gripper", "hz": 50, "command": "position", "safe": "hold"}}"#,
+    );
+    let commanded: Vec<&PartSpec> = robot.iter().collect();
+    let refused = spec::tick_rate(&Clock::wall(), "arm", &commanded)
+        .unwrap_err()
+        .to_string();
+    for named in ["a at 100 Hz", "b at 50 Hz", "tick_hz"] {
+        assert!(refused.contains(named), "{named}: {refused}");
+    }
+    assert_eq!(
+        spec::tick_rate(&Clock::wall().tick_hz(10.0), "arm", &commanded).unwrap(),
+        (10.0, true)
+    );
+    assert_eq!(
+        spec::tick_rate(&Clock::wall(), "arm", &commanded[..1]).unwrap(),
+        (100.0, false)
+    );
+}
+
+#[test]
+fn replan_every_is_whole_ticks_at_the_grid_s_rate() {
+    assert_eq!(spec::ticks(Span::Ticks(4), 10.0).unwrap(), 4);
+    assert_eq!(
+        spec::ticks(Span::Time(Duration::from_millis(400)), 10.0).unwrap(),
+        4
+    );
+    let refused = spec::ticks(Span::Time(Duration::from_millis(150)), 10.0)
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("1.5 ticks at 10 Hz"), "{refused}");
+    assert!(spec::ticks(Span::Ticks(0), 10.0).is_err());
+}
+
+#[test]
+fn each_setting_belongs_to_one_clock() {
+    let stepped = Clock::stepped().into();
+    let wall = Clock::wall().into();
+    let none = SetSettings::default();
+    assert!(check_clock_settings(&stepped, &none).is_ok());
+    assert!(check_clock_settings(&wall, &none).is_ok());
+    for set in [
+        SetSettings {
+            duration: true,
+            ..none
+        },
+        SetSettings { mode: true, ..none },
+        SetSettings {
+            priority: true,
+            ..none
+        },
+        SetSettings {
+            resume: true,
+            ..none
+        },
+    ] {
+        let refused = check_clock_settings(&stepped, &set)
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("Clock.wall()"), "{refused}");
+        assert!(check_clock_settings(&wall, &set).is_ok());
+    }
+    for set in [
+        SetSettings {
+            episodes: true,
+            ..none
+        },
+        SetSettings {
+            seeds: true,
+            ..none
+        },
+        SetSettings {
+            max_episode_steps: true,
+            ..none
+        },
+        SetSettings {
+            max_episode_seconds: true,
+            ..none
+        },
+        SetSettings {
+            trial_index_base: true,
+            ..none
+        },
+        SetSettings {
+            suites: true,
+            ..none
+        },
+        SetSettings {
+            post_quantum_integrity: true,
+            ..none
+        },
+    ] {
+        let refused = check_clock_settings(&wall, &set).unwrap_err().to_string();
+        assert!(refused.contains("Clock.stepped()"), "{refused}");
+        assert!(check_clock_settings(&stepped, &set).is_ok());
+    }
+}
+
+#[test]
+fn a_setting_is_found_by_its_own_name() {
+    for mode in [RunMode::Command, RunMode::Shadow] {
+        assert_eq!(mode.name().parse::<RunMode>().unwrap(), mode);
+    }
+    for resume in [Resume::Manual, Resume::Auto] {
+        assert_eq!(resume.name().parse::<Resume>().unwrap(), resume);
+    }
+    for priority in [
+        Priority::Scripted,
+        Priority::Model,
+        Priority::Operator,
+        Priority::Safety,
+    ] {
+        assert_eq!(priority.name().parse::<Priority>().unwrap(), priority);
+    }
+    let refused = "boss".parse::<Priority>().unwrap_err().to_string();
+    assert!(
+        refused.contains("scripted, model, operator, safety"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn the_binding_lines_name_the_part_and_path_behind_each_role() {
+    let parts = parts(VLA_ROBOT);
+    let robot = ParticipantId::new("arm").unwrap();
+    let contract = RobotContract::from_parts("arm", &parts).unwrap();
+    let reads = vec![
+        vec!["scene.cam".to_string()],
+        vec!["tcp".to_string(), "pos".to_string()],
+    ];
+    let lines = binding_lines(&robot, &contract, &parts, Some(&reads));
+    assert_eq!(
+        lines,
+        [
+            "image/primary is read from arm:scene/cam (camera)",
+            "proprio/eef_pos is read from arm:tcp (pose, field pos)",
+            "action/delta_eef_pos commands arm:tcp (pose, delta)",
+            "action/delta_eef_rot commands arm:tcp (pose, delta)",
+            "action/gripper commands arm:gripper (gripper, position)",
+        ]
+    );
+    let every = binding_lines(&robot, &contract, &parts, None);
+    assert!(
+        every.contains(&"proprio/base_ang_vel is read from arm:base/imu (imu)".to_string()),
+        "{every:#?}"
+    );
+}
+
+#[test]
+fn a_run_names_the_observed_parts_no_role_covers() {
+    let parts = parts(
+        r#"{"tcp": {"kind": "pose", "frame": "robot_base", "child": "tool0", "hz": 100,
+                    "command": "delta", "safe": "stop"},
+            "skin": {"kind": "tactile", "shape": [4], "hz": 50}}"#,
+    );
+    let contract = RobotContract::from_parts("arm", &parts).unwrap();
+    assert_eq!(uncovered(&contract, &parts), ["skin (tactile)"]);
+}
+
+#[test]
+fn zeros_of_every_part_encode_as_the_contract_s_observation() {
+    let parts = parts(VLA_ROBOT);
+    let contract = RobotContract::from_parts("arm", &parts).unwrap();
+    let values: Vec<(String, rlmesh_session::spec::apply::Value)> = parts
+        .iter()
+        .map(|p| {
+            (
+                crate::lockstep::view::dotted(p.path.as_str()),
+                crate::lockstep::part_space::zeros(&p.fields),
+            )
+        })
+        .collect();
+    let observation = contract.observation(values).unwrap();
+    let space = contract.contract.observation_space.clone().unwrap();
+    rlmesh_spaces::leaves::encode_leaf_slab(std::slice::from_ref(&observation), &space)
+        .unwrap_or_else(|e| panic!("{e}: {observation:?} against {space:?}"));
+}

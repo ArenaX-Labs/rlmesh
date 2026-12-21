@@ -13,6 +13,7 @@ mod results;
 pub(crate) mod routes;
 pub mod runtime;
 mod targets;
+mod wall;
 
 pub use bind::Binding;
 pub(crate) use cadence::default_cadence;
@@ -23,6 +24,7 @@ pub use options::{BindOptions, RunOptions, max_episode_from_secs, resolve_execut
 pub use results::{EpisodeResult, RunResult, RunResultSaveOptions, StepEvent, TelemetryRow};
 pub(crate) use results::{success_rate, success_rate_of};
 pub use targets::{EnvTarget, ModelTarget, RANDOM_SAMPLE, RandomSample};
+pub use wall::{Priority, Resume, RunMode, WallRun};
 
 use crate::drive;
 pub(crate) use native::Mode;

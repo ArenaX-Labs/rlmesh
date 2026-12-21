@@ -139,6 +139,9 @@ pub struct RunResult {
     /// The clock the run followed, resolved against its env and model; its `Display` is the
     /// summary `print(result.clock)` shows. `None` for a binding's result.
     pub clock: Option<crate::clock::ClockSummary>,
+    /// What a wall-clock run counted; `None` on the stepped clock. A wall-clock run has no
+    /// episodes.
+    pub wall: Option<crate::WallRun>,
 }
 
 /// Options for [`RunResult::save`]: the labels of the one workload it writes.
@@ -383,6 +386,7 @@ pub(crate) fn from_report(report: &crate::run::runtime::RuntimeReport) -> RunRes
         telemetry: telemetry_rows(&report.telemetry),
         stop_reason: None,
         clock: report.clock.clone(),
+        wall: None,
     }
 }
 

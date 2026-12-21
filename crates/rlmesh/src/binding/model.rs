@@ -189,6 +189,11 @@ pub trait EnvAdapter: Send {
     fn open(&mut self, caller: CallerJobs) -> Result<AdaptedEnv>;
     fn release(&mut self, close_env: bool) -> Result<()>;
     fn owns_env(&self) -> bool;
+    /// The address the target names, when it is one rather than an object to serve: what a
+    /// wall-clock run, which only dials, reaches.
+    fn address(&self) -> Option<String> {
+        None
+    }
 }
 
 pub struct AdaptedEnv {

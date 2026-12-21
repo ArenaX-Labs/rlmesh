@@ -114,10 +114,45 @@ pub(crate) async fn run_route(
         cancel,
         suites,
         post_quantum_integrity,
+        duration,
+        mode: run_mode,
+        priority,
+        resume,
     } = options;
-    let stepped = match clock.unwrap_or_default() {
+    let clock = clock.unwrap_or_default();
+    super::wall::check_clock_settings(
+        &clock,
+        &super::wall::SetSettings {
+            episodes: episodes.is_some(),
+            seeds: seeds.is_some(),
+            max_episode_steps: max_episode_steps.is_some(),
+            max_episode_seconds: max_episode.is_some(),
+            trial_index_base: trial_index_base != 0,
+            suites: suites.is_some(),
+            post_quantum_integrity,
+            duration: duration.is_some(),
+            mode: run_mode.is_some(),
+            priority: priority.is_some(),
+            resume: resume.is_some(),
+        },
+    )?;
+    let stepped = match clock {
         crate::Clock::Stepped(stepped) => stepped,
-        crate::Clock::Wall(wall) => return Err(crate::clock::wall_refusal(&wall)),
+        crate::Clock::Wall(wall) => {
+            let wall = WallPlan {
+                wall,
+                duration,
+                mode: run_mode.unwrap_or_default(),
+                priority: priority.unwrap_or_default(),
+                resume: resume.unwrap_or_default(),
+                hooks,
+                cancel,
+                trust_entrypoints,
+                instruction,
+                view,
+            };
+            return run_wall(model, env, wall, mode, presentation, &route);
+        }
     };
     if let Some(view) = view {
         view.validate()?;
@@ -248,6 +283,7 @@ pub(crate) async fn run_route(
                         .unwrap_or_default(),
                     telemetry: Vec::new(),
                     clock: None,
+                    wall: None,
                 };
                 let _ = mode.call(|| hooks.on_run_end(&partial));
                 Err(err)
@@ -265,6 +301,141 @@ pub(crate) async fn run_route(
     } else {
         outcome
     }
+}
+
+/// What [`run_route`] hands a wall-clock run.
+struct WallPlan<'h> {
+    wall: crate::clock::Wall,
+    duration: Option<std::time::Duration>,
+    mode: super::RunMode,
+    priority: super::Priority,
+    resume: super::Resume,
+    hooks: Option<&'h mut dyn RunHooks>,
+    cancel: Option<crate::ext::CancelToken>,
+    trust_entrypoints: Option<bool>,
+    instruction: Option<String>,
+    view: Option<crate::View>,
+}
+
+/// The address a wall-clock run dials: an address given as one, never an env to serve.
+fn wall_address(env: EnvKind<'_>) -> Result<String> {
+    let object = || {
+        Error::invalid_argument(
+            "Clock.wall() drives a robot at its address (Robot.address, or session/robot), and              this is an env object: run an env on Clock.stepped()",
+        )
+    };
+    let address = match env {
+        EnvKind::Address(address) => address,
+        EnvKind::Adapted(adapter) => adapter.address().ok_or_else(object)?,
+        EnvKind::Server(server) => return Err(super::wall::env_refusal(server.address())),
+        EnvKind::Remote(handle) => return Err(super::wall::env_refusal(handle.remote_address())),
+        EnvKind::Env(_) | EnvKind::Vector(_) | EnvKind::Factory(_) => return Err(object()),
+    };
+    if crate::address::bare_port(&address).is_some() || !crate::address::is_v2(&address) {
+        return Err(Error::invalid_argument(format!(
+            "{} is not a robot's address: Clock.wall() drives a robot at its session address \
+             (Robot.address, or session/robot)",
+            crate::address::redact(&address)
+        )));
+    }
+    Ok(address)
+}
+
+fn run_wall(
+    model: Driven<'_>,
+    env: EnvTarget<'_>,
+    plan: WallPlan<'_>,
+    mode: Mode,
+    presentation: Option<Box<dyn crate::binding::model::Presentation>>,
+    route: &RouteSpec,
+) -> Result<RunResult> {
+    if mode == Mode::Async {
+        return Err(Error::invalid_argument(
+            "Clock.wall() runs through Model.run, which blocks while it drives the robot;              run_async takes Clock.stepped()",
+        ));
+    }
+    if route.start.is_some() {
+        return Err(Error::invalid_argument(
+            "Model.run_routes takes Clock.stepped(): run each robot with Model.run",
+        ));
+    }
+    if let Some(view) = plan.view {
+        view.validate()?;
+        return Err(Error::invalid_argument(
+            "view= is not supported on Clock.wall()",
+        ));
+    }
+    let address = wall_address(env.0)?;
+    let shared = match &model {
+        Driven::Local(model) => Some(Arc::clone(model.shared())),
+        _ => None,
+    };
+    let declared = match &model {
+        Driven::Prepared(model) => model.cadence,
+        Driven::Local(model) => model.shared().decl.cadence(),
+        Driven::Served(_) | Driven::Random => super::cadence::CadenceDecl::default(),
+    };
+    let has_chunk = match &model {
+        Driven::Prepared(model) => model.has_chunk,
+        Driven::Local(model) => Some(model.shared().decl.has_chunk()),
+        Driven::Random => Some(false),
+        Driven::Served(_) => None,
+    };
+    let context = LibraryContext::new();
+    context.set_presentation(presentation);
+    let handler: Box<dyn crate::model::ModelHandler> = match model {
+        Driven::Prepared(model) => model.handler,
+        Driven::Local(model) => {
+            let shared = Arc::clone(model.shared());
+            let trust = plan
+                .trust_entrypoints
+                .unwrap_or(shared.decl.trust_entrypoints);
+            Box::new(crate::model::bridge::engine_handler_configured(
+                shared,
+                trust,
+                plan.instruction,
+                Some(context.clone()),
+            ))
+        }
+        Driven::Served(model) => {
+            served_options(plan.trust_entrypoints, plan.instruction.as_deref())?;
+            Box::new(model.served(model.connect_timeout().unwrap_or(SERVED_CONNECT)))
+        }
+        Driven::Random => {
+            if plan.trust_entrypoints.is_some() || plan.instruction.is_some() {
+                return Err(Error::invalid_argument(
+                    "trust_entrypoints and instruction= do not apply to RANDOM_SAMPLE",
+                ));
+            }
+            Box::<crate::model::random::RandomSampleHandler>::default()
+        }
+    };
+    let _slot = shared
+        .as_ref()
+        .map(|shared| shared.claim_run())
+        .transpose()?;
+    let driver = CancellationToken::new();
+    let watch = CancelWatch::start(plan.cancel.into_iter().collect(), driver.clone())?;
+    let outcome = super::wall::run(
+        super::wall::WallCall {
+            wall: plan.wall,
+            duration: plan.duration,
+            mode: plan.mode,
+            priority: plan.priority,
+            resume: plan.resume,
+            hooks: plan.hooks,
+            cancelled: driver,
+            handler,
+            declared,
+            has_chunk,
+            context: context.clone(),
+        },
+        &address,
+    );
+    let _ = watch.finish(Ok(()));
+    context.set_presentation(None);
+    context.close();
+    outcome
 }
 
 pub(crate) const SERVED_CONNECT: std::time::Duration = std::time::Duration::from_secs(30);

@@ -38,7 +38,7 @@ fn a_command_a_float_vector_cannot_carry_is_refused_by_part() {
     )
     .unwrap_err()
     .to_string();
-    for named in ["led", "switch", "set", "bool", "realtime.Controller"] {
+    for named in ["led", "switch", "set", "bool", "float command"] {
         assert!(err.contains(named), "{named}: {err}");
     }
 }

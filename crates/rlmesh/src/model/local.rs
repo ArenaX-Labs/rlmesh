@@ -64,7 +64,11 @@ where
     let episodes = options.episode_budget()?;
     let stepped = match options.clock {
         crate::Clock::Stepped(stepped) => stepped,
-        crate::Clock::Wall(wall) => return Err(crate::clock::wall_refusal(&wall)),
+        crate::Clock::Wall(wall) => {
+            return Err(Error::invalid_argument(format!(
+                "{wall} drives a robot through Model.run; this run takes Clock.stepped()"
+            )));
+        }
     };
     let plan = crate::clock::ClockPlan {
         stepped,

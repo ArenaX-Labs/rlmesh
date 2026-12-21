@@ -125,8 +125,9 @@ impl RobotContract {
                 if !matches!(field.dtype, DType::F32 | DType::F64) {
                     return Err(GymError::Config(format!(
                         "robot {robot}: part {} (kind {}, command {}) takes {} as {}, and a \
-                         model's action is one float vector; drive this robot with a \
-                         realtime.Controller",
+                         model's action is one float vector: give the part a float command \
+                         (a value part, not a switch), or leave it out of the robot a model \
+                         drives",
                         part.path,
                         part.kind,
                         command.mode,

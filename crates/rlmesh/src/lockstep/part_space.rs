@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 
+use rlmesh_session::spec::apply::{Tensor, Value};
 use rlmesh_session::spec::normalise::attrs;
 use rlmesh_session::wire::{DType, FieldSpec, PartSpec};
 use rlmesh_spaces::{
@@ -41,6 +42,20 @@ pub fn entry_of(fields: &[FieldSpec]) -> Entry {
                 .map(|f| (f.name.clone(), f.dtype, f.shape.clone()))
                 .collect(),
         ),
+    }
+}
+
+/// A value of a part's `fields` that holds zeros (an empty text).
+pub fn zeros(fields: &[FieldSpec]) -> Value {
+    let tensor = |f: &FieldSpec| Tensor {
+        dtype: f.dtype,
+        shape: f.shape.clone(),
+        data: vec![0; f.byte_len().unwrap_or(0) as usize],
+    };
+    match fields {
+        [field] if field.dtype == DType::Utf8 => Value::Text(String::new()),
+        [field] => Value::Tensor(tensor(field)),
+        fields => Value::Dict(fields.iter().map(|f| (f.name.clone(), tensor(f))).collect()),
     }
 }
 
