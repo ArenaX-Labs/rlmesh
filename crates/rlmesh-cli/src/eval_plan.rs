@@ -34,16 +34,22 @@ const SHARD_KEYS: [&str; 3] = [
 const REQUEST_FIELDS: &[&str] = &[
     "models",
     "tasks",
-    "maxActionChunk",
+    "replanEvery",
     "inferenceDelay",
     "metadata",
     "tags",
 ];
-const RENAMED: &[(&str, &str)] = &[(
-    "asyncPrefetchLead",
-    "it is inferenceDelay in rlmesh 0.2, the simulated inference delay in steps (a lead of n \
-     is an inferenceDelay of n + 1)",
-)];
+const RENAMED: &[(&str, &str)] = &[
+    (
+        "asyncPrefetchLead",
+        "it is inferenceDelay in rlmesh 0.2, the simulated inference delay in steps (a lead of n \
+         is an inferenceDelay of n + 1)",
+    ),
+    (
+        "maxActionChunk",
+        "it is replanEvery in rlmesh 0.2, the steps between a model's replans (the same number)",
+    ),
+];
 const MODEL_FIELDS: &[&str] = &["model", "checkpoint", "envVars"];
 const TASK_FIELDS: &[&str] = &[
     "taskId", "env", "episodes", "models", "seed", "seeds", "envVars", "metadata", "workers",
@@ -149,10 +155,10 @@ pub struct EvalRequest {
     pub models: Vec<ModelRef>,
     /// The tasks, run on every model their filter keeps.
     pub tasks: Vec<TaskRef>,
-    /// Actions executed per model inference.
+    /// Steps between a model's replans.
     #[serde(default)]
-    pub max_action_chunk: Option<u32>,
-    /// Simulated inference delay, in steps (at most `maxActionChunk`).
+    pub replan_every: Option<u32>,
+    /// Simulated inference delay, in steps (at most `replanEvery`).
     #[serde(default)]
     pub inference_delay: Option<u32>,
 }
@@ -424,7 +430,7 @@ pub struct Plan {
     pub models: Vec<PlanModel>,
     /// Models × tasks × shards, in that order.
     pub workloads: Vec<Workload>,
-    /// The request's `maxActionChunk`.
+    /// The request's `replanEvery`.
     pub execution_horizon: Option<u32>,
     /// The request's `inferenceDelay`.
     pub inference_delay: Option<u32>,
@@ -448,7 +454,7 @@ pub fn compile(request: &EvalRequest, images: &Images) -> Result<Plan> {
     let mut plan = Plan {
         models: Vec::new(),
         workloads: Vec::new(),
-        execution_horizon: request.max_action_chunk,
+        execution_horizon: request.replan_every,
         inference_delay: request.inference_delay,
         warnings: Vec::new(),
     };

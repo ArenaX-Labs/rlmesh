@@ -384,22 +384,25 @@ fn resume_skips_only_bundles_that_hold_the_planned_episodes() {
 }
 
 #[test]
-fn a_request_sets_the_inference_delay_and_its_old_field_names_it() {
-    let request = |field: &str| {
+fn a_request_sets_its_timing_and_each_old_field_names_the_new_one() {
+    let request = |replan: &str, delay: &str| {
         json!({
             "models": [{"model": "m"}],
             "tasks": [{"taskId": "t", "env": "e", "episodes": 1}],
-            "maxActionChunk": 4,
-            field: 2,
+            replan: 4,
+            delay: 2,
         })
     };
-    let parsed = EvalRequest::parse(&request("inferenceDelay")).unwrap();
+    let parsed = EvalRequest::parse(&request("replanEvery", "inferenceDelay")).unwrap();
+    assert_eq!(parsed.replan_every, Some(4));
     assert_eq!(parsed.inference_delay, Some(2));
-    let refused = EvalRequest::parse(&request("asyncPrefetchLead"))
+    let refused = EvalRequest::parse(&request("maxActionChunk", "asyncPrefetchLead"))
         .unwrap_err()
         .to_string();
-    assert!(
-        refused.contains("asyncPrefetchLead: it is inferenceDelay in rlmesh 0.2"),
-        "{refused}"
-    );
+    for renamed in [
+        "maxActionChunk: it is replanEvery in rlmesh 0.2",
+        "asyncPrefetchLead: it is inferenceDelay in rlmesh 0.2",
+    ] {
+        assert!(refused.contains(renamed), "{refused}");
+    }
 }
