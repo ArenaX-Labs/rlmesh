@@ -596,6 +596,8 @@ enum Way {
 enum Flow {
     /// Takes nothing more: what the sender writes waits on its own socket.
     Stopped,
+    /// Takes `take` bytes more and hands on nothing; the rest waits on the sender's socket.
+    Holding { take: usize },
     /// Takes everything at once and hands on `chunk` bytes every `every`.
     Paced { chunk: usize, every: Duration },
     /// Takes and hands on everything at once.
@@ -612,6 +614,7 @@ struct Gate {
     address: SocketAddr,
     flows: [tokio::sync::watch::Sender<Flow>; 2],
     moved: [Arc<AtomicUsize>; 2],
+    taken: [Arc<AtomicUsize>; 2],
     cut: Arc<Mutex<CancellationToken>>,
 }
 
@@ -632,10 +635,12 @@ impl Gate {
         let address = listener.local_addr().unwrap();
         let flows = [Flow::Open, Flow::Open].map(|flow| tokio::sync::watch::channel(flow).0);
         let moved: [Arc<AtomicUsize>; 2] = [Arc::default(), Arc::default()];
+        let taken: [Arc<AtomicUsize>; 2] = [Arc::default(), Arc::default()];
         let cut = Arc::new(Mutex::new(CancellationToken::new()));
-        let (watches, counts, cuts) = (
+        let (watches, counts, takes, cuts) = (
             flows.each_ref().map(tokio::sync::watch::Sender::subscribe),
             moved.clone(),
+            taken.clone(),
             cut.clone(),
         );
         tokio::spawn(async move {
@@ -654,7 +659,13 @@ impl Gate {
                 ] {
                     let held = Arc::new(Held::default());
                     let (flow, count) = (&watches[way as usize], &counts[way as usize]);
-                    tokio::spawn(take(from, held.clone(), flow.clone(), token.clone()));
+                    tokio::spawn(take(
+                        from,
+                        held.clone(),
+                        flow.clone(),
+                        takes[way as usize].clone(),
+                        token.clone(),
+                    ));
                     tokio::spawn(hand_on(
                         to,
                         held,
@@ -669,6 +680,7 @@ impl Gate {
             address,
             flows,
             moved,
+            taken,
             cut,
         }
     }
@@ -680,6 +692,11 @@ impl Gate {
     /// The bytes it has handed on `way`.
     fn moved(&self, way: Way) -> usize {
         self.moved[way as usize].load(Ordering::SeqCst)
+    }
+
+    /// The bytes it has taken from `way`'s sender.
+    fn taken(&self, way: Way) -> usize {
+        self.taken[way as usize].load(Ordering::SeqCst)
     }
 
     /// Closes every connection it carries now; later ones go through.
@@ -698,23 +715,37 @@ impl Gate {
     }
 }
 
-/// Reads one way into `held` whenever its flow is not stopped.
+/// Reads one way into `held` as far as its flow lets it take.
 async fn take(
     mut from: tokio::net::tcp::OwnedReadHalf,
     held: Arc<Held>,
     mut flow: tokio::sync::watch::Receiver<Flow>,
+    taken: Arc<AtomicUsize>,
     cut: CancellationToken,
 ) {
     let mut buf = vec![0_u8; 64 << 10];
+    let mut holding_from = None;
     loop {
-        let stopped = *flow.borrow_and_update() == Flow::Stopped;
+        let current = *flow.borrow_and_update();
+        let room = match current {
+            Flow::Stopped => 0,
+            Flow::Holding { take } => {
+                let from = *holding_from.get_or_insert(taken.load(Ordering::SeqCst));
+                (from + take).saturating_sub(taken.load(Ordering::SeqCst))
+            }
+            Flow::Paced { .. } | Flow::Open => buf.len(),
+        };
+        if !matches!(current, Flow::Holding { .. }) {
+            holding_from = None;
+        }
+        let room = room.min(buf.len());
         let read = tokio::select! {
             () = cut.cancelled() => return,
             changed = flow.changed() => match changed {
                 Ok(()) => continue,
                 Err(_) => return,
             },
-            read = from.read(&mut buf), if !stopped => read,
+            read = from.read(&mut buf[..room]), if room > 0 => read,
         };
         let Ok(n @ 1..) = read else {
             held.ended.store(true, Ordering::SeqCst);
@@ -722,6 +753,7 @@ async fn take(
             return;
         };
         held.bytes.lock().unwrap().extend(&buf[..n]);
+        taken.fetch_add(n, Ordering::SeqCst);
         held.arrived.notify_one();
     }
 }
@@ -740,7 +772,7 @@ async fn hand_on(
     loop {
         let current = *flow.borrow_and_update();
         let chunk = match current {
-            Flow::Stopped => {
+            Flow::Stopped | Flow::Holding { .. } => {
                 ticks = None;
                 0
             }
@@ -830,27 +862,49 @@ async fn dial_through(gate: &Gate, serving: &Serving) -> Connection {
     .unwrap()
 }
 
-/// A cancel overtakes the rest of a large request queued behind a link that takes nothing: it
-/// reaches the server first, so the request never runs. One worker runs client and server, so
-/// a push waiting on the link holds no worker.
+/// A cancel overtakes the rest of a large request queued behind a link that took nothing: it
+/// reaches the server while most of the request still waits behind it, so the request never
+/// runs. One worker runs client and server, so a push waiting on the link holds no worker.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn a_cancel_overtakes_the_rest_of_a_large_request_queued_behind_a_stopped_link() {
     let (serving, env) = env_server(options()).await;
     let gate = Gate::start(serving.address().unwrap().base).await;
     let client = dial_through(&gate, &serving).await;
+    let mut first = client.request(step(0, Bytes::new())).await.unwrap();
+    let large_id = first.request_id() + 1;
+    while let Some(answer) = first.next().await {
+        answer.unwrap();
+    }
     narrow_send(gate.address, 64 << 10);
-    gate.set(Way::Up, Flow::Stopped);
-    let big = Bytes::from(vec![7_u8; 32 << 20]);
-    let (large, queued) = tokio::join!(
-        client.call_within(step(1, big), Duration::from_millis(200)),
-        async {
-            let queued = client
-                .call_within(step(2, Bytes::new()), Duration::from_millis(400))
-                .await;
-            gate.set(Way::Up, Flow::Open);
-            queued
-        }
+    const LARGE: usize = 4 << 20;
+    const FIRST: usize = 64 << 10;
+    let (before, taken) = (serving.stats().requests, gate.taken(Way::Up));
+    gate.set(Way::Up, Flow::Holding { take: FIRST });
+    let big = Bytes::from(vec![7_u8; LARGE]);
+    let (large, (queued, crossed)) = tokio::join!(client.request(step(1, big)), async {
+        until(Duration::from_secs(30), || {
+            gate.taken(Way::Up) >= taken + FIRST
+        })
+        .await
+        .expect("the request's push began");
+        client.cancel(large_id).await.unwrap();
+        let queued = client
+            .call_within(step(2, Bytes::new()), Duration::from_millis(400))
+            .await;
+        gate.set(Way::Up, paced());
+        until(Duration::from_secs(60), || {
+            serving.stats().requests > before
+        })
+        .await
+        .expect("the cancel or the request arrived");
+        let crossed = gate.moved(Way::Up);
+        gate.set(Way::Up, Flow::Open);
+        (queued, crossed)
+    });
+    assert!(
+        crossed < LARGE / 2,
+        "the cancel arrived once {crossed} bytes of the request had crossed"
     );
     assert!(
         matches!(
@@ -859,15 +913,18 @@ async fn a_cancel_overtakes_the_rest_of_a_large_request_queued_behind_a_stopped_
         ),
         "the second call waits behind the first one's push: {queued:?}"
     );
+    let mut large = large.unwrap();
+    assert_eq!(large.request_id(), large_id);
+    let cancelled = large.next().await;
     assert!(
-        matches!(large, Err(Error::Channel(ChannelError::TimedOut { .. }))),
-        "{large:?}"
+        matches!(cancelled, Some(Err(Error::Cancelled(id))) if id == large_id),
+        "{cancelled:?}"
     );
     let answer = client.call(step(3, Bytes::new())).await.unwrap();
     assert_eq!(obs(&answer).step, 3);
     assert_eq!(
         env.ran.load(Ordering::SeqCst),
-        1,
+        2,
         "the cancel reached the server before the request it names"
     );
 }
