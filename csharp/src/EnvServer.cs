@@ -108,7 +108,21 @@ public sealed unsafe partial class EnvServer : IDisposable
         Status.Check(Native.rlmesh_env_server_wait(call.Server, timeout.HasValue ? &seconds : null, &stopped));
         return stopped;
     });
-    public void Shutdown() => NativeGate.Call(() => { using var call = Record.Acquire(this); Status.Check(Native.rlmesh_env_server_shutdown(call.Server)); });
+    /// <summary>Drains the server and closes its environments. Inside one of its own callbacks it returns at once, and the drain follows the callback.</summary>
+    public void Shutdown() => NativeGate.Call(() =>
+    {
+        var call = Record.Acquire(this);
+        // An integration may run the callback on another thread, where the library cannot tell it is inside one.
+        if (CallbackContext.Depth > 0 && ReferenceEquals(CallbackContext.HostedBy, Record)) { CleanupWorkers.Enqueue(LateShutdown(call)); return; }
+        try { Status.Check(Native.rlmesh_env_server_shutdown(call.Server)); }
+        finally { call.Dispose(); }
+    });
+    private static CleanupRecord LateShutdown(HandleLease call) => new(() =>
+    {
+        try { Status.Check(Native.rlmesh_env_server_shutdown(call.Server)); }
+        catch (Exception e) { NativeHandle.CleanupFailures.Enqueue(e); }
+        finally { call.Dispose(); }
+    });
     public void Dispose()
     {
         HandleLease call = default;
@@ -119,12 +133,7 @@ public sealed unsafe partial class EnvServer : IDisposable
             call = Record.Acquire(this); acquired = true;
             if (CallbackContext.Depth > 0 || CallbackContext.LibraryThread)
             {
-                var cleanup = new CleanupRecord(() =>
-                {
-                    try { Status.Check(Native.rlmesh_env_server_shutdown(call.Server)); }
-                    catch (Exception e) { NativeHandle.CleanupFailures.Enqueue(e); }
-                    finally { call.Dispose(); }
-                });
+                var cleanup = LateShutdown(call);
                 owner.CloseExplicit();
                 CleanupWorkers.Enqueue(cleanup);
                 deferred = true;

@@ -39,6 +39,7 @@ internal static class DispatchContextFixtures
                 server.Dispose();
                 Assert.True(clock.Elapsed < TimeSpan.FromSeconds(1), "Dispose waited for its own dispatched callback");
             }
+            else if (scenario == "shutdown") server.Shutdown();
             else if (scenario == "refusal")
             {
                 Assert.False(Lifetime.Shutdown(TimeSpan.FromSeconds(5)));

@@ -26,6 +26,7 @@ public sealed class BarrierTests
     [InlineData("restart")]
     [InlineData("teardown-retry")]
     [InlineData("dispatch-dispose")]
+    [InlineData("dispatch-shutdown")]
     [InlineData("dispatch-refusal")]
     [InlineData("dispatch-result-during-shutdown")]
     public void CollectibleContextCompletesItsPreflightThenUnloads(string scenario)
@@ -86,6 +87,7 @@ public static class BarrierFixtures
             case "restart": Restart(); break;
             case "teardown-retry": TeardownRetry(); break;
             case "dispatch-dispose": DispatchContextFixtures.Run("dispose"); break;
+            case "dispatch-shutdown": DispatchContextFixtures.Run("shutdown"); break;
             case "dispatch-refusal": DispatchContextFixtures.Run("refusal"); break;
             case "dispatch-result-during-shutdown": DispatchContextFixtures.Run("result"); break;
             default: throw new ArgumentException(scenario);
