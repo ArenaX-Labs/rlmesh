@@ -92,7 +92,7 @@ impl EnvClientCore {
     /// class and a refused handshake the ProtocolException class. A connect
     /// that runs out of time is the TimeoutError class, naming the address,
     /// `connect_timeout` and what it was waiting for: the session host at the
-    /// address, the environment to declare its parts, or the session to arm
+    /// address, the env or robot to declare its parts, or the session to arm
     /// for its lease. It never takes longer than `connect_timeout`.
     pub async fn connect_with(address: &str, options: CoreConnect) -> Result<Self> {
         rlmesh_session::transport::refuse_forked_child()

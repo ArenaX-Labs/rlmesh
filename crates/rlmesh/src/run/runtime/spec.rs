@@ -228,10 +228,17 @@ impl RuntimeSessionSpec {
                     .to_string(),
             );
         }
-        if self.num_envs > 1
-            && !self.subset_step
-            && (driver_owns_resets || self.env_contract.autoreset_mode != AutoresetMode::NextStep)
-        {
+        let next_step = self.env_contract.autoreset_mode == AutoresetMode::NextStep;
+        let whole_vector = self.num_envs > 1 && !self.subset_step;
+        if whole_vector && next_step && driver_owns_resets {
+            return Err(format!(
+                "the env steps its {} lanes in one call and publishes `driver_resets: true`, so one \
+                 lane's end would reset every lane: publish `driver_resets: false` for an env that \
+                 resets its own lanes under NEXT_STEP autoreset, or serve lanes",
+                self.num_envs
+            ));
+        }
+        if whole_vector && !next_step {
             return Err(
                 "vectorized runtime sessions (num_envs > 1) require NEXT_STEP autoreset unless \
                  the env steps lanes individually (the `subset_step` capability); DISABLED \

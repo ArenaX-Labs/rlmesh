@@ -75,7 +75,12 @@ async fn a_vector_stepped_whole_whose_driver_would_reset_it_is_refused() {
             .run()
             .await
             .expect_err("one lane's end would reset the other lane's running episode");
-        assert!(refused.to_string().contains("per-lane reset"), "{refused}");
+        assert!(
+            refused
+                .to_string()
+                .contains("publish `driver_resets: false`"),
+            "{refused}"
+        );
         assert!(env.reset_seeds.lock().unwrap().is_empty());
     }
 }

@@ -813,8 +813,7 @@ async fn attach_driver(
             return Err(SessionError::Timeout(
                 options.timeout,
                 format!(
-                    "environment {:?} to declare its parts in session {} (serving there: \
-                     {there})",
+                    "{:?} to declare its parts in session {} (serving there: {there})",
                     address.robot.as_str(),
                     address.session
                 ),

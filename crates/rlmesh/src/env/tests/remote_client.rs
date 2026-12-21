@@ -226,8 +226,7 @@ fn a_host_where_the_env_never_appears_is_a_timeout_error_naming_the_env() {
     assert_eq!(err.class(), ErrorClass::TimeoutError, "{text}");
     assert!(
         text.starts_with(
-            "operation timed out after 1s waiting for environment \"env\" to declare its \
-             parts in session "
+            "operation timed out after 1s waiting for \"env\" to declare its parts in session "
         ) && text.ends_with(&format!(
             "(serving there: none yet); could not connect to an env at '{shown}'; is the \
              EnvServer running?"
