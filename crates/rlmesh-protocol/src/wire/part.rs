@@ -17,6 +17,7 @@
 #[allow(unused_imports)]
 use crate::prelude::*;
 
+use alloc::borrow::Cow;
 use alloc::collections::BTreeMap;
 use core::fmt;
 use core::time::Duration;
@@ -320,6 +321,30 @@ impl Layout {
                 Some(offset..offset + len)
             }
             Self::Text => None,
+        }
+    }
+
+    /// Where one packed value's last field ends (`None` for text): the size of a value held
+    /// without the padding the stride puts after it.
+    pub fn unpadded(&self) -> Option<usize> {
+        match self {
+            Self::Packed { offsets, lens, .. } => Some(offsets.last()? + lens.last()?),
+            Self::Text => None,
+        }
+    }
+
+    /// `value` as the wire carries it: one that ends at its last field ([`Self::unpadded`]) gets
+    /// the stride's zero padding, and any other is returned as it is, for
+    /// [`StreamSpec::check_payload`] to judge.
+    pub fn pad<'a>(&self, value: &'a [u8]) -> Cow<'a, [u8]> {
+        match self.stride() {
+            Some(stride) if value.len() < stride && self.unpadded() == Some(value.len()) => {
+                let mut padded = Vec::with_capacity(stride);
+                padded.extend_from_slice(value);
+                padded.resize(stride, 0);
+                Cow::Owned(padded)
+            }
+            _ => Cow::Borrowed(value),
         }
     }
 

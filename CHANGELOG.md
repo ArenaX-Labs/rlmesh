@@ -146,6 +146,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 #### Other bindings (not published)
 
+- ESP32: a part whose values are not a multiple of 8 bytes works, such as a `Gripper` or a set of one or three joints. Every `publish` was refused as an invalid value, and `due()` never gave a command.
 - **An ESP32 board that loses its host stops the motors it drove.** Before: once the board gave its host up, `tick` answered "not ready" and `due` nothing, so a motor kept its last command if the loop had been blocked, and a local e-stop did nothing. After: a part that was driven answers with its safe behaviour until the board joins again, and once more on the first tick after that. A latched e-stop answers with it in every state, also on a board that has never joined a host. `Robot::end()` leaves the session and keeps answering, and a sketch that calls `begin()` again carries over what was driven and a latched e-stop. The C API gains `rlmesh_device_robot_leave` and `rlmesh_device_robot_follow`. A map with a commanded part that names no safe behaviour is refused by `begin()`. Migration: tick every commanded part whether or not `robot.running()`, and act on `safe()`.
 
 ## [0.2.0-alpha.7] - 2026-12-17

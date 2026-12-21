@@ -22,7 +22,7 @@ pub const RLMESH_DEVICE_ERR_CRYPTO: c_int = -3;
 pub const RLMESH_DEVICE_ERR_CONFIG: c_int = -4;
 /// Not running yet, or the stream's key hasn't arrived: nothing was sent.
 pub const RLMESH_DEVICE_ERR_NOT_READY: c_int = -5;
-/// A value not in its part's dense layout.
+/// A value not in its part's packed layout.
 pub const RLMESH_DEVICE_ERR_INVALID: c_int = -6;
 /// `RLMESH_DEVICE_ERR_NO_MEMORY`.
 pub const RLMESH_DEVICE_ERR_NO_MEMORY: c_int = -7;

@@ -50,7 +50,7 @@ int rlmesh_device_timing(rlmesh_device_now_us_fn now_us, rlmesh_device_random_fn
 #define RLMESH_DEVICE_ERR_CONFIG (-4)
 /* Not running yet, or the stream's key hasn't arrived: nothing was sent. */
 #define RLMESH_DEVICE_ERR_NOT_READY (-5)
-/* A value not in its part's dense layout. */
+/* A value not in its part's packed layout (rlmesh_device_robot_publish). */
 #define RLMESH_DEVICE_ERR_INVALID (-6)
 /* The heap had no room for it now: nothing was sent (counted in
  * rlmesh_device_robot_unsent). */
@@ -172,7 +172,8 @@ typedef struct rlmesh_device_tick_t {
   uint8_t handover;
   uint8_t handover_from;
   uint8_t handover_to;
-  /* The action, in the part's dense command layout. */
+  /* The action: the command's fields one after another, each starting at a
+   * multiple of 8 bytes, ending at the last field. One float is 4 bytes. */
   const uint8_t* value;
   size_t value_len;
   /* The declared safe behaviour to run now ("hold", "stop", ...), or NULL. */
@@ -278,8 +279,9 @@ int rlmesh_device_robot_tick(rlmesh_device_robot_t* robot, uint8_t part, uint64_
                              rlmesh_device_tick_t* out);
 /* The robot finished the handover of part's group: it may dispatch again. */
 int rlmesh_device_robot_handover_done(rlmesh_device_robot_t* robot, uint8_t part);
-/* Publishes a sample of part: value in its dense layout, captured at capture_us
- * (this board's clock). */
+/* Publishes a sample of part, captured at capture_us (this board's clock): value
+ * is its fields one after another, each starting at a multiple of 8 bytes. The
+ * wire's padding after the last field may be there or not. */
 int rlmesh_device_robot_publish(rlmesh_device_robot_t* robot, uint8_t part, uint64_t capture_us,
                                 const uint8_t* value, size_t len, uint64_t now_us);
 int rlmesh_device_robot_status(const rlmesh_device_robot_t* robot,

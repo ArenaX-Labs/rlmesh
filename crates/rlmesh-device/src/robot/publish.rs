@@ -187,8 +187,8 @@ impl Robot {
         })
     }
 
-    /// Publishes a sample of part `part`: `value` in its dense layout, captured at
-    /// `capture_us` (this board's clock).
+    /// Publishes a sample of part `part`: `value` in its packed layout, with or without the
+    /// padding after its last field, captured at `capture_us` (this board's clock).
     ///
     /// # Errors
     /// [`PublishError`]: nothing was sent.
@@ -206,9 +206,10 @@ impl Robot {
             return Err(PublishError::NotReady);
         };
         let stream = stream.as_ref().ok_or(PublishError::Invalid)?;
+        let value = stream.spec.layout.pad(value);
         stream
             .spec
-            .check_payload(value)
+            .check_payload(&value)
             .map_err(|_| PublishError::Invalid)?;
         if let Some(counted) = self.streamed.get_mut(part) {
             counted[0].offered += 1;
@@ -228,7 +229,7 @@ impl Robot {
             capture_ns: ns(capture_us),
             publish_ns: ns(now_us),
             tick: 0,
-            payload: Bytes::copy_from_slice(value),
+            payload: Bytes::from(value.into_owned()),
             applied: None,
         };
         match link.seal_sample(&stream.key, &sample, false) {

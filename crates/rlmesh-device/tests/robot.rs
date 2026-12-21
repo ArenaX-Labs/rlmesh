@@ -332,6 +332,7 @@ struct Board {
     rng: Mix,
     start: Instant,
     next_sample: u64,
+    sample: Vec<u8>,
     reconnects: u32,
     offline_until: Option<Instant>,
     no_query_end: bool,
@@ -378,6 +379,7 @@ impl Board {
             rng: seeded(),
             start: Instant::now(),
             next_sample: 0,
+            sample: pos(0.1, 0.2).to_vec(),
             reconnects: 0,
             offline_until: None,
             no_query_end: false,
@@ -477,7 +479,7 @@ impl Board {
                 }
                 if now >= self.next_sample {
                     self.next_sample = now + 20_000;
-                    if robot.publish(0, now, &pos(0.1, 0.2), now).is_ok() {
+                    if robot.publish(0, now, &self.sample, now).is_ok() {
                         seen.lock().expect("seen").published += 1;
                     }
                 }
@@ -1118,6 +1120,105 @@ async fn a_controller_drives_the_board_and_reads_its_samples() {
         u64::from(timing.late_ms.iter().sum::<u32>()),
         timing.accepted
     );
+}
+
+/// Values whose fields end before the wire's 8-byte padding: a gripper, three joints, and floats
+/// beside a flag. A sketch holds the fields alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_board_takes_and_gives_values_of_any_size_without_the_wires_padding() {
+    let floats =
+        |values: &[f32]| -> Vec<u8> { values.iter().flat_map(|v| v.to_le_bytes()).collect() };
+    let flagged = |values: [f32; 3], flag: u8| [floats(&values), vec![0; 4], vec![flag]].concat();
+    for (part, sample, command) in [
+        (
+            r#"{"kind": "gripper", "hz": 50, "command": "position", "safe": "hold"}"#,
+            floats(&[0.25]),
+            floats(&[0.75]),
+        ),
+        (
+            r#"{"kind": "joints", "count": 3, "fields": ["pos"], "hz": 50,
+                "command": "position", "safe": "hold"}"#,
+            floats(&[0.1, 0.2, 0.3]),
+            floats(&[0.4, 0.5, 0.6]),
+        ),
+        (
+            r#"{"kind": "x/tool", "hz": 50, "command": "set", "safe": "hold",
+                "fields": {"at": ["float32", [3]], "on": ["bool", []]},
+                "command_fields": {"at": ["float32", [3]], "on": ["bool", []]}}"#,
+            flagged([0.1, 0.2, 0.3], 1),
+            flagged([0.4, 0.5, 0.6], 1),
+        ),
+    ] {
+        let world = World::start().await;
+        let id = ParticipantId::new("eyes").expect("id");
+        let mut robot = Robot::new(Config {
+            tenant: world.tenant.clone(),
+            session: world.session,
+            name: id.clone(),
+            credential: AddressKey::of(&world.identity).credential(),
+            robot_json: format!(r#"{{"eyes": {part}}}"#),
+            heartbeat_ms: 50,
+            homes: vec![(world.base.ip().to_string(), world.base.port())],
+        })
+        .expect("a valid map");
+        let seen = Arc::new(Mutex::new(Seen::default()));
+        let mut board = Board::open(&world).await;
+        board.sample.clone_from(&sample);
+        let driving = async {
+            let controller = world.controller().await;
+            let state = controller
+                .wait_for("the board, declared and mapped", WAIT, |s| {
+                    s.parts.iter().any(|p| p.owner == id) && s.clock(&id).is_some()
+                })
+                .await
+                .expect("board");
+            let eyes = state.part_at(&id, "eyes").expect("eyes").channel;
+            let samples = controller
+                .subscribe(&id, "eyes", SubscribeOptions::default())
+                .await
+                .expect("subscribe");
+            controller
+                .declare_binding(Fingerprint::from(1), "{}", vec![eyes], 0.0)
+                .await
+                .expect("binding");
+            controller.arm().await.expect("arm");
+            let lease = controller.grant_lease(eyes, None).await.expect("lease");
+            let tx = controller.chunk_publisher(&lease).await.expect("publisher");
+            let mut padded = command.clone();
+            padded.resize(tx.stride(), 0);
+            let mut every = tokio::time::interval(Duration::from_millis(50));
+            loop {
+                every.tick().await;
+                let now = controller.session_now_ns();
+                tx.send(ChunkDraft {
+                    based_on: vec![InputRange::one(ChannelId(99), 1)],
+                    t0_ns: now,
+                    dt_ns: 100_000_000,
+                    replace_from_ns: now,
+                    valid_until_ns: now + 200_000_000,
+                    actions: Bytes::from(padded.clone()),
+                    tick: 0,
+                })
+                .expect("send");
+                let taken = |(mode, value): &(EdgeMode, Vec<u8>)| {
+                    *mode == EdgeMode::Driving && *value == command
+                };
+                let given = samples
+                    .latest()
+                    .is_some_and(|s| s.received.sample.payload.starts_with(&sample));
+                if given && seen.lock().expect("seen").actions.iter().any(taken) {
+                    break;
+                }
+            }
+        };
+        tokio::select! {
+            () = driving => {}
+            () = board.run(&mut robot, WAIT, &seen, |_| false) => {
+                let seen = seen.lock().expect("seen");
+                panic!("{part}: {} samples published, commands {:?}", seen.published, seen.actions.first());
+            }
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

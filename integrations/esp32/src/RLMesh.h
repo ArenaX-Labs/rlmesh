@@ -90,7 +90,7 @@ class Robot {
   // The robot switched its control mode for a handover: the group may dispatch
   // again.
   void handoverDone(int part);
-  // Publishes a sample of `part`, its dense value captured now:
+  // Publishes a sample of `part`, its packed value captured now:
   // RLMESH_DEVICE_OK, or _ERR_NOT_READY before the robot runs.
   int publish(int part, const void* value, size_t len);
   template <typename T>

@@ -232,6 +232,8 @@ pub struct Robot {
     last_get_keys: Option<u64>,
     ticked: Vec<Option<u64>>,
     tick_periods: Vec<u64>,
+    /// Where each part's command ends, without the wire's padding.
+    command_len: Vec<Option<usize>>,
     accepted: u64,
     last_accepted: u64,
     applied: u64,
@@ -346,6 +348,7 @@ impl Robot {
                 generation: 0,
                 last_get_keys: None,
                 tick_periods: Vec::new(),
+                command_len: Vec::new(),
                 accepted: 0,
                 last_accepted: 0,
                 applied: 0,

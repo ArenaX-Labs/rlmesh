@@ -94,6 +94,26 @@ fn fields_pack_at_8_aligned_offsets_with_an_8_aligned_stride() {
 }
 
 #[test]
+fn a_value_that_ends_at_its_last_field_is_padded_to_the_stride_and_no_other() {
+    let layout = Layout::of(&[
+        FieldSpec::new("at", DType::F32, &[3]),
+        FieldSpec::new("on", DType::Bool, &[]),
+    ])
+    .expect("layout");
+    assert_eq!((layout.unpadded(), layout.stride()), (Some(17), Some(24)));
+    let value = [7_u8; 17];
+    let padded = layout.pad(&value);
+    assert_eq!((&padded[..17], &padded[17..]), (&value[..], &[0; 7][..]));
+    for other in [0, 12, 16, 18, 24, 25] {
+        assert_eq!(layout.pad(&vec![7; other]).len(), other);
+    }
+    let one = Layout::of(&[FieldSpec::new("q", DType::F64, &[])]).expect("layout");
+    assert_eq!(one.pad(&[7; 8])[..], [7; 8]);
+    let text = Layout::of(&[FieldSpec::new("t", DType::Utf8, &[])]).expect("layout");
+    assert_eq!((text.unpadded(), text.pad(b"go").len()), (None, 2));
+}
+
+#[test]
 fn layouts_enforce_the_caps_and_the_utf8_rule() {
     let field = |n: &str, d, s: &[u32]| FieldSpec::new(n, d, s);
     assert_eq!(

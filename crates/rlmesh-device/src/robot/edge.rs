@@ -16,7 +16,7 @@ use super::{Action, Dropped, Received, Robot, SUB_COMMANDS, class_of, ns};
 /// concerns as an index into the map.
 #[derive(Debug, Clone)]
 pub struct Tick {
-    /// The edge's tick.
+    /// The edge's tick, its action's value ending at the command's last field.
     pub tick: EdgeTick,
     /// The part the tick concerns (the active or last-driven member).
     pub part: Option<usize>,
@@ -153,7 +153,7 @@ impl Robot {
         let latch = self.latch_now();
         let edge = self.edges.get_mut(index)?;
         apply_latch(edge, latch);
-        let tick = edge.core.tick(now, self.view.as_ref(), self.observed_ns);
+        let mut tick = edge.core.tick(now, self.view.as_ref(), self.observed_ns);
         let epoch = self.view.as_ref().map_or(Epoch(0), |s| s.epoch);
         for sample in &tick.applied {
             let Some(stream) = self
@@ -212,6 +212,11 @@ impl Robot {
             });
         }
         let part = tick.channel.and_then(|c| self.part_of(c));
+        if let Some(action) = &mut tick.action
+            && let Some(Some(len)) = part.and_then(|part| self.command_len.get(part))
+        {
+            action.value.truncate(*len);
+        }
         Some(Tick { tick, part })
     }
 
@@ -436,6 +441,11 @@ impl Robot {
             .parts
             .iter()
             .map(|p| u64::try_from(p.control_period().as_micros()).unwrap_or(u64::MAX))
+            .collect();
+        self.command_len = self
+            .parts
+            .iter()
+            .map(|p| p.command.as_ref()?.layout().ok()?.unpadded())
             .collect();
         self.seqs.clear();
         true

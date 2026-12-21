@@ -136,7 +136,7 @@ pub struct RlmeshDeviceTick {
     pub handover_from: u8,
     /// The handover's parts.
     pub handover_to: u8,
-    /// The action, in the part's dense command layout.
+    /// The action, ending at the command's last field (`Robot::tick`).
     pub value: *const u8,
     /// Its length.
     pub value_len: usize,
@@ -1006,8 +1006,8 @@ pub unsafe extern "C" fn rlmesh_device_robot_handover_done(
     RLMESH_DEVICE_OK
 }
 
-/// Publishes a sample of part `part`: `value` in its dense layout, captured at `capture_us`
-/// (this board's clock).
+/// Publishes a sample of part `part`: `value` in its packed layout, with or without the padding
+/// after its last field, captured at `capture_us` (this board's clock).
 ///
 /// # Safety
 /// `robot` is null or from `rlmesh_device_robot_new`; `value` valid for
