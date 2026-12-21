@@ -586,10 +586,10 @@ async fn close_serving(serving: Arc<Serving>) {
 
 /// What a pair env answers a describe with: `map`'s parts normalised as `robot`'s, channel ids
 /// assigned in declaration order as a session host assigns them, and bound into `map`.
-pub(crate) fn describe(
-    robot: &ParticipantId,
-    map: &mut GymMap,
-) -> Result<LockstepDescription, GymError> {
+///
+/// # Errors
+/// [`GymError::Map`] when the parts do not normalise or bind.
+pub fn describe(robot: &ParticipantId, map: &mut GymMap) -> Result<LockstepDescription, GymError> {
     let mut parts = rlmesh_session::spec::normalise(robot, SPEC_VERSION, &map.robot_json)
         .map_err(|err| GymError::Map(err.message))?;
     let mut last = 0_u32;

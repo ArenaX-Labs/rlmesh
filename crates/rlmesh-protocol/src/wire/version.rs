@@ -22,7 +22,8 @@ pub const GENERATION: u32 = 2;
 /// This build's protocol minor (0 at v0.2).
 pub const PROTOCOL_MINOR: u32 = 0;
 
-/// The kind table version a declaration is written against.
+/// The version of the table a robot declares its parts by, and a Gym env's spaces become parts
+/// by (the rule for changing that one is in `rlmesh`'s `lockstep/part_roles.rs`).
 pub const SPEC_VERSION: u32 = 1;
 
 /// This build's session wire revision: which transport and wire a 0.2

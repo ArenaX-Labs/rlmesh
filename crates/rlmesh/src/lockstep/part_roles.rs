@@ -2,6 +2,17 @@
 //! become parts by ([`GymMap`](super::GymMap)) and a lockstep robot's parts
 //! become tags by ([`robot_env`](super::robot_env)).
 //!
+//! This table and [`map`](super::map) are part of the pair's wire: a driver rebuilds an env's
+//! parts from its spaces and tags, and refuses any difference. Together they are the table of
+//! `spec_version` 1, and `tests/vectors/gym_parts.txt` in `rlmesh-protocol` pins it.
+//!
+//! - The table of `spec_version` 1 never changes. A new role or kind goes into a new version,
+//!   and the code of version 1 stays.
+//! - An env describes itself by a newer table only to a driver whose hello lists the feature
+//!   that names it, and by version 1 to every other.
+//! - A driver reads an env by the table of the version the env states, and refuses one newer
+//!   than its own.
+//!
 //! A part's path is its body part (`left_arm` is `left/arm/`), then its
 //! kind's canonical tail. A state read in simulation only sits under
 //! [`PRIVILEGED`].
