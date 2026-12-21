@@ -3,11 +3,12 @@ use crate::abi::{
     sizing,
     status::{CapiError, RLMeshStatus, guard, guard_ptr, guard_value},
 };
+use crate::clock::{RLMeshClockSummary, RLMeshEnvTransport};
 use crate::codec::RLMeshBytes;
 use crate::ffi;
 use crate::value::handle::write_out;
 use rlmesh::{EpisodeResult, RunResult, TelemetryRow};
-use std::ffi::c_char;
+use std::ffi::{CStr, CString, c_char};
 use std::sync::Arc;
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -29,9 +30,11 @@ pub struct RLMeshEpisodeResult {
     pub step_ms: f64,
     pub has_trial: bool,
     pub trial: i64,
+    pub end_reason: *const c_char,
 }
 impl RLMeshEpisodeResult {
-    pub(crate) fn from_core(e: &EpisodeResult) -> Self {
+    /// `end_reason` is the caller's storage for the episode's reason, lent to C.
+    pub(crate) fn from_core(e: &EpisodeResult, end_reason: Option<&CStr>) -> Self {
         Self {
             struct_size: std::mem::size_of::<Self>(),
             index: e.index,
@@ -50,6 +53,7 @@ impl RLMeshEpisodeResult {
             has_predict_ms: e.predict_ms.is_some(),
             has_step_ms: e.step_ms.is_some(),
             has_trial: e.trial.is_some(),
+            end_reason: end_reason.map_or(std::ptr::null(), CStr::as_ptr),
         }
     }
     pub(crate) unsafe fn read(ptr: *const Self) -> Result<EpisodeResult, CapiError> {
@@ -67,20 +71,41 @@ impl RLMeshEpisodeResult {
             terminated: e.terminated,
             truncated: e.truncated,
             success: e.has_success.then_some(e.success),
-            end_reason: None,
+            end_reason: unsafe { ffi::text(e.end_reason) }?,
         })
     }
 }
 #[derive(Clone)]
-pub struct RLMeshRunResult(pub(crate) Arc<RunResult>, Arc<Vec<std::ffi::CString>>);
+pub struct RLMeshRunResult(pub(crate) Arc<RunResult>, Arc<Lent>);
+/// The storage behind what a result lends C.
+struct Lent {
+    advisories: Vec<CString>,
+    end_reasons: Vec<Option<CString>>,
+    note: Option<CString>,
+    transport: Option<RLMeshEnvTransport>,
+}
 impl RLMeshRunResult {
     pub(crate) fn new(result: RunResult) -> Self {
-        let messages = result
-            .advisories
-            .iter()
-            .map(|a| std::ffi::CString::new(a.message.as_str()).unwrap_or_default())
-            .collect();
-        Self(Arc::new(result), Arc::new(messages))
+        let clock = result.clock.as_ref();
+        let lent = Lent {
+            advisories: result
+                .advisories
+                .iter()
+                .map(|a| ffi::lent_text(&a.message))
+                .collect(),
+            end_reasons: result
+                .episodes
+                .iter()
+                .map(|e| e.end_reason.as_deref().map(ffi::lent_text))
+                .collect(),
+            note: clock
+                .and_then(|clock| clock.note.as_deref())
+                .map(ffi::lent_text),
+            transport: clock
+                .and_then(|clock| clock.transport.as_ref())
+                .map(RLMeshEnvTransport::from_core),
+        };
+        Self(Arc::new(result), Arc::new(lent))
     }
 }
 
@@ -95,6 +120,8 @@ pub struct RLMeshRunResultOptions {
     pub telemetry_len: usize,
     pub advisories: *const *const crate::adapters::RLMeshAdvisory,
     pub advisories_len: usize,
+    pub stop_reason: *const c_char,
+    pub clock: *const RLMeshClockSummary,
 }
 pub(crate) unsafe fn require<'a>(p: *const RLMeshRunResult) -> Result<&'a RunResult, CapiError> {
     unsafe { p.as_ref() }
@@ -145,6 +172,8 @@ pub unsafe extern "C" fn rlmesh_run_result_new(
                         .clone(),
                 );
             }
+            result.stop_reason = unsafe { ffi::text(o.stop_reason) }?;
+            result.clock = unsafe { RLMeshClockSummary::read(o.clock) }?;
         }
         output(out, result)
     })
@@ -231,18 +260,46 @@ pub unsafe extern "C" fn rlmesh_run_result_episodes_get(
     guard(|| {
         let caller = unsafe { sizing::read(out, "RLMeshEpisodeResult") }?
             .ok_or_else(|| CapiError::invalid_arg("null out"))?;
-        let e = unsafe {
-            // SAFETY: the FFI contract supplies live handles and writable output storage.
-            require(p)
-        }?
-        .episodes
-        .get(i)
-        .ok_or_else(|| CapiError::invalid_arg("episode index out of range"))?;
-        let mut filled = RLMeshEpisodeResult::from_core(e);
+        let h = unsafe { p.as_ref() }.ok_or_else(|| CapiError::invalid_arg("null run result"))?;
+        let e =
+            h.0.episodes
+                .get(i)
+                .ok_or_else(|| CapiError::invalid_arg("episode index out of range"))?;
+        let mut filled = RLMeshEpisodeResult::from_core(e, h.1.end_reasons[i].as_deref());
         filled.struct_size = caller.struct_size;
         unsafe {
             /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
             write_out(out, filled)
+        }
+    })
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rlmesh_run_result_stop_reason(
+    p: *const RLMeshRunResult,
+    out_has: *mut bool,
+    out: *mut RLMeshBytes,
+) -> RLMeshStatus {
+    guard(|| ffi::optional_bytes(out_has, out, unsafe { require(p) }?.stop_reason.as_deref()))
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rlmesh_run_result_clock(
+    p: *const RLMeshRunResult,
+    out_has: *mut bool,
+    out: *mut RLMeshClockSummary,
+) -> RLMeshStatus {
+    guard(|| {
+        let h = unsafe { p.as_ref() }.ok_or_else(|| CapiError::invalid_arg("null run result"))?;
+        if out_has.is_null() {
+            return Err(CapiError::invalid_arg("null out"));
+        }
+        if let Some(clock) = &h.0.clock {
+            let lent =
+                RLMeshClockSummary::from_core(clock, h.1.note.as_deref(), h.1.transport.as_ref());
+            unsafe { crate::adapters::out_struct(out, lent, "RLMeshClockSummary") }?;
+        }
+        unsafe {
+            /* SAFETY: checked non-null; the FFI caller supplies writable output storage for this call. */
+            write_out(out_has, h.0.clock.is_some())
         }
     })
 }
@@ -474,7 +531,7 @@ pub unsafe extern "C" fn rlmesh_run_result_advisories_get(
                 .ok_or_else(|| CapiError::invalid_arg("advisory index out of range"))?;
         let mut arena = crate::adapters::Arena::default();
         let mut view = crate::adapters::view_advisory(&mut arena, note);
-        view.message = h.1[i].as_ptr();
+        view.message = h.1.advisories[i].as_ptr();
         unsafe { crate::adapters::out_struct(out, view, "RLMeshAdvisory") }
     })
 }

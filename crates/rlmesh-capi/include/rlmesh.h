@@ -387,7 +387,7 @@ extern "C" {
  * symbol removal). Decoupled from the package semver below, which can't express
  * an ABI break. Appending a struct_size-guarded vtable/config field is NOT a
  * break. */
-#define RLMESH_ABI_VERSION 6
+#define RLMESH_ABI_VERSION 7
 
 RLMESH_API uint32_t rlmesh_abi_version(void);
 
@@ -400,7 +400,7 @@ static inline int rlmesh_abi_check(void) { return RLMESH_ABI_VERSION == rlmesh_a
  * library's. */
 #define RLMESH_VERSION "0.2.0-alpha.8"
 
-/* Signals: creating a model or env handle sets SIGPIPE to ignored (POSIX), unless
+/* Signals: creating a model, env or remote env handle sets SIGPIPE to ignored (POSIX), unless
  * the host already installed a handler for it. The transport's socket writes
  * cannot opt out of SIGPIPE, and its default action would kill the host when a
  * peer disconnects mid-write; with it ignored, that write fails with EPIPE. */
@@ -409,25 +409,21 @@ static inline int rlmesh_abi_check(void) { return RLMESH_ABI_VERSION == rlmesh_a
 
 /* Each nonzero status identifies an error class; a class without a status of its own
  * (RECOVERABLE_ENVIRONMENT_EXCEPTION, ADAPTER_RESOLUTION_ERROR) returns its parent's,
- * and rlmesh_last_error_class() reports the exact class. Values 0-8 and 99 keep their
- * original numbers. */
+ * and rlmesh_last_error_class() reports the exact class. */
 typedef enum RLMeshStatus {
   RLMESH_OK = 0,
   RLMESH_ERR_INVALID_ARGUMENT = 1, /* ValueError, AdapterResolutionError */
-  RLMESH_ERR_INVALID_VALUE = 2,    /* deprecated: never returned; see RLMESH_ERR_TYPE */
   RLMESH_ERR_ENVIRONMENT = 3,      /* (Recoverable)EnvironmentException */
   RLMESH_ERR_MODEL = 4,            /* ModelException */
   RLMESH_ERR_CONNECTION = 5,       /* ConnectionError */
-  /* Deprecated alias of RLMESH_ERR_CONNECTION. */
-  RLMESH_ERR_TRANSPORT = RLMESH_ERR_CONNECTION,
-  RLMESH_ERR_TIMEOUT = 6,   /* TimeoutError */
-  RLMESH_ERR_PANIC = 7,     /* a Rust panic; class RLMeshException */
-  RLMESH_ERR_CANCELLED = 8, /* KeyboardInterrupt */
-  RLMESH_ERR_PROTOCOL = 9,  /* ProtocolException */
-  RLMESH_ERR_TYPE = 10,     /* TypeError */
-  RLMESH_ERR_RUNTIME = 11,  /* RuntimeError: misuse, local refusals */
-  RLMESH_ERR_OS = 12,       /* OSError */
-  RLMESH_ERR_INTERNAL = 99  /* RLMeshException */
+  RLMESH_ERR_TIMEOUT = 6,          /* TimeoutError */
+  RLMESH_ERR_PANIC = 7,            /* a Rust panic; class RLMeshException */
+  RLMESH_ERR_CANCELLED = 8,        /* KeyboardInterrupt */
+  RLMESH_ERR_PROTOCOL = 9,         /* ProtocolException */
+  RLMESH_ERR_TYPE = 10,            /* TypeError */
+  RLMESH_ERR_RUNTIME = 11,         /* RuntimeError: misuse, local refusals */
+  RLMESH_ERR_OS = 12,              /* OSError */
+  RLMESH_ERR_INTERNAL = 99         /* RLMeshException */
 } RLMeshStatus;
 
 /* The exact class of an error. */
@@ -477,9 +473,12 @@ typedef enum RLMeshModelErrorCode {
 /* Most recent failing call's message on THIS thread (valid until the next RLMesh call on
  * this thread; NULL if none). Read only after a nonzero status. The message is "[CODE]
  * message" for an environment or model error, "operation timed out after 5s" for a
- * timeout. The recoverable flag is nonzero only for a recoverable environment or model
- * error. */
+ * timeout, with what it waited for when that is known. The recoverable flag is nonzero only for a
+ * recoverable environment or model error. */
 RLMESH_API const char* rlmesh_last_error_message(void);
+/* The same message without the "[CODE] " of an environment or model error, with the same
+ * lifetime. rlmesh_last_error_code_str has the code. */
+RLMESH_API const char* rlmesh_last_error_text(void);
 RLMESH_API int rlmesh_last_error_is_recoverable(void);
 
 /* The status that same call recorded — RLMESH_OK when none is. Redundant after
@@ -554,7 +553,7 @@ RLMESH_API RLMeshStatus rlmesh_build_info_repr(struct RLMeshBytes* out);
  * declare. A served model or factory env runs at its declaration (the vtable's or
  * factory attributes' workflow_edition), else at the oldest edition this build
  * knows; a plain env declares nothing. An edition this build does not know is
- * ERR_VALUE. */
+ * RLMESH_ERR_INVALID_ARGUMENT. */
 RLMESH_API const char* rlmesh_current_workflow_edition(void);
 
 /* The describe envelope's metadata key and schema version, and the reset
@@ -562,6 +561,13 @@ RLMESH_API const char* rlmesh_current_workflow_edition(void);
 #define RLMESH_DESCRIBE_METADATA_KEY "rlmesh.describe.v1"
 #define RLMESH_DESCRIBE_SCHEMA_VERSION 1
 #define RLMESH_ENV_RESET_OPTIONS_KEY "rlmesh.env.v1.reset_options"
+/* Env metadata keys for a run's clock. TICK_HZ holds the env's step rate, a positive number
+ * of steps per second: a run turns a clock's seconds into ticks at it. CHUNK holds how many
+ * upcoming actions the env takes at once, a whole number from 1 to 1024 (absent: 1): a run
+ * then hands each chunk to the env's `plan` before it steps the first action. An env from a
+ * factory declares both in its own metadata. */
+#define RLMESH_ENV_TICK_HZ_KEY "rlmesh.env.v1.tick_hz"
+#define RLMESH_ENV_CHUNK_KEY "rlmesh.env.v1.chunk"
 
 /* A warning's category. */
 typedef enum RLMeshWarningCategory {
@@ -778,6 +784,18 @@ RLMESH_API const RLMeshSpaceSpec* rlmesh_env_contract_observation_space(
     const RLMeshEnvContract* contract);
 RLMESH_API const RLMeshSpaceSpec* rlmesh_env_contract_action_space(
     const RLMeshEnvContract* contract);
+/* How the server restarts a finished lane. */
+typedef enum RLMeshAutoresetMode {
+  RLMESH_AUTORESET_MODE_INVALID = 0,
+  RLMESH_AUTORESET_MODE_NEXT_STEP = 1, /* "NextStep": the env's next step resets it */
+  RLMESH_AUTORESET_MODE_SAME_STEP = 2, /* "SameStep": the step that ends it resets it */
+  RLMESH_AUTORESET_MODE_DISABLED = 3   /* "Disabled": reset it yourself */
+} RLMeshAutoresetMode;
+/* The canonical spelling ("NextStep"), static; NULL for INVALID or an unknown value. */
+RLMESH_API const char* rlmesh_autoreset_mode_str(RLMeshAutoresetMode mode);
+/* INVALID for a NULL contract. */
+RLMESH_API RLMeshAutoresetMode
+rlmesh_env_contract_autoreset_mode(const RLMeshEnvContract* contract);
 RLMESH_API uint64_t rlmesh_env_contract_num_envs(const RLMeshEnvContract* contract);
 
 /* The full immutable contract surface. Borrowed spaces/metadata stay valid
@@ -1309,17 +1327,37 @@ typedef struct RLMeshEnv RLMeshEnv;
 typedef struct RLMeshVectorEnv RLMeshVectorEnv;
 typedef struct RLMeshEnvServer RLMeshEnvServer;
 typedef struct RLMeshEnvTags RLMeshEnvTags;
-/* Returned tags are owned. */
 /* Every sized input requires at least MIN_SIZE. NULL options means INIT;
  * unknown trailing bytes must be zero. {0} is refused. Explicit reserved
  * fields keep the layout free of implicit padding for later append-only fields. */
+
+/* How a served env or model protects requests and answers. */
+typedef enum RLMeshProtection {
+  RLMESH_PROTECTION_INVALID = 0,
+  RLMESH_PROTECTION_INTEGRITY = 1, /* "integrity": nobody can alter or forge one */
+  RLMESH_PROTECTION_ENCRYPTED = 2  /* "encrypted": nobody on the network can read one either */
+} RLMeshProtection;
+/* The canonical spelling ("integrity"), static; NULL for INVALID or an unknown value. */
+RLMESH_API const char* rlmesh_protection_str(RLMeshProtection protection);
+
+/* protection unset: RLMESH_PAIR_PROTECTION, else integrity on a loopback address and
+ * encrypted on any other. suites are the crypto suite names a client may connect with
+ * ("classical"); NULL: RLMESH_PAIR_SUITES, else classical only; an empty list is refused.
+ * post_quantum_integrity serves even when every allowed suite has a post-quantum key
+ * exchange and payloads are integrity-only, which such an exchange does not protect. */
 typedef struct RLMeshServeOptions {
   size_t struct_size;
-  bool has_close_timeout_seconds;
-  uint8_t _reserved[7];
   double close_timeout_seconds;
+  const char* const* suites;
+  size_t suites_len;
+  RLMeshProtection protection;
+  bool has_close_timeout_seconds;
+  bool has_protection;
+  bool post_quantum_integrity;
+  uint8_t _reserved[1];
 } RLMeshServeOptions;
-#define RLMESH_SERVE_OPTIONS_INIT {sizeof(RLMeshServeOptions), false, {0}, 0.0}
+#define RLMESH_SERVE_OPTIONS_INIT \
+  {sizeof(RLMeshServeOptions), 0.0, NULL, 0, RLMESH_PROTECTION_INVALID, false, false, false, {0}}
 #define RLMESH_SERVE_OPTIONS_MIN_SIZE sizeof(RLMeshServeOptions)
 
 typedef struct RLMeshExtEnvServerOptions {
@@ -1334,7 +1372,7 @@ typedef struct RLMeshExtEnvServerOptions {
 
 typedef struct RLMeshEnvServerOptions {
   size_t struct_size;
-  /* Session participant address; NULL defaults to ":0/env". */
+  /* Where to serve ("127.0.0.1:7447/env"); NULL is ":0/env", a free port. */
   const char* address;
   const RLMeshServeOptions* options;
   const RLMeshEnvTags* tags;
@@ -1377,11 +1415,17 @@ typedef struct RLMeshEnvVtable {
   RLMeshStatus (*step)(void* user_data, const RLMeshValue* action, RLMeshValue** out_observation,
                        double* out_reward, bool* out_terminated, bool* out_truncated,
                        RLMeshValue** out_info);
+  /* Takes the env's next chunk of actions before the first is stepped (NULL = ignored).
+   * Called once per chunk, counted from the reset, for an env whose metadata sets
+   * RLMESH_ENV_CHUNK_KEY above 1; the last chunk is shorter when a step limit ends the
+   * episode. The steps that follow play these actions unless the episode ends first. A
+   * reset discards the plan. The env must also step without one. actions are borrowed. */
+  RLMeshStatus (*plan)(void* user_data, const RLMeshValue* const* actions, size_t actions_len);
   RLMeshStatus (*render)(void* user_data, RLMeshValue** out_frame);
   RLMeshStatus (*close)(void* user_data);
   void (*free_user_data)(void* user_data);
 } RLMeshEnvVtable;
-#define RLMESH_ENV_VTABLE_INIT {sizeof(RLMeshEnvVtable), NULL, NULL, NULL, NULL, NULL}
+#define RLMESH_ENV_VTABLE_INIT {sizeof(RLMeshEnvVtable), NULL, NULL, NULL, NULL, NULL, NULL}
 #define RLMESH_ENV_VTABLE_MIN_SIZE sizeof(RLMeshEnvVtable)
 
 typedef struct RLMeshVectorEnvVtable {
@@ -1675,10 +1719,14 @@ typedef struct RLMeshPredictContext { /* struct_size = the library's sizeof */
   uint8_t _reserved1[7];
   int64_t predict_seed;
   RLMeshEpisodeState* state;
+  /* The spaces of the env the episode runs in, NULL when no env is known. Borrowed for the
+   * call; clone one to keep it. A model with no adapter answers in action_space. */
+  const RLMeshSpaceSpec* observation_space;
+  const RLMeshSpaceSpec* action_space;
 } RLMeshPredictContext;
 /* Lent: a reader treats any field struct_size does not cover as this value. */
 #define RLMESH_PREDICT_CONTEXT_INIT \
-  {sizeof(RLMeshPredictContext), "", false, {0}, 0, 0, false, {0}, 0, NULL}
+  {sizeof(RLMeshPredictContext), "", false, {0}, 0, 0, false, {0}, 0, NULL, NULL, NULL}
 
 typedef struct RLMeshLoadKey { /* by value, frozen per ABI generation */
   const char* name;            /* nonempty, unique */
@@ -1703,6 +1751,14 @@ typedef struct RLMeshModelVtable {
                                       size_t count, uint32_t execution_horizon,
                                       const RLMeshPredictContext* const* contexts,
                                       RLMeshValue** out_chunks);
+  /* The CPU half of a predict (NULL = none), run on another thread while the predict before
+   * it runs: it may share user_data with a running predict slot, and must not read or change
+   * per-episode state. predict and predict_chunk then receive what preprocess wrote, and the
+   * batch slots what preprocess_batch wrote. preprocess_batch NULL calls preprocess per row.
+   * A failure fails the predict. */
+  RLMeshStatus (*preprocess)(void* user_data, const RLMeshValue* observation, RLMeshValue** out);
+  RLMeshStatus (*preprocess_batch)(void* user_data, const RLMeshValue* const* observations,
+                                   size_t count, RLMeshValue** out);
   RLMeshStatus (*on_episode_end)(void* user_data, const char* episode_id);
   RLMeshStatus (*close)(void* user_data);
   RLMeshStatus (*load)(void* user_data, const RLMeshValue* kwargs);
@@ -1729,9 +1785,31 @@ typedef struct RLMeshModelVtable {
    * spec's timing. NULL slot or *out_has false = none. */
   RLMeshStatus (*loaded_execution_horizon)(void* user_data, bool* out_has, uint32_t* out);
 } RLMeshModelVtable;
-#define RLMESH_MODEL_VTABLE_INIT                                                               \
-  {sizeof(RLMeshModelVtable),     NULL, NULL,  NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, 0, \
-   {RLMESH_SPEC_KIND_NONE, NULL}, true, false, {0},  0,    NULL, NULL, 0,    NULL, NULL}
+#define RLMESH_MODEL_VTABLE_INIT  \
+  {sizeof(RLMeshModelVtable),     \
+   NULL,                          \
+   NULL,                          \
+   NULL,                          \
+   NULL,                          \
+   NULL,                          \
+   NULL,                          \
+   NULL,                          \
+   NULL,                          \
+   NULL,                          \
+   NULL,                          \
+   NULL,                          \
+   0,                             \
+   0,                             \
+   {RLMESH_SPEC_KIND_NONE, NULL}, \
+   true,                          \
+   false,                         \
+   {0},                           \
+   0,                             \
+   NULL,                          \
+   NULL,                          \
+   0,                             \
+   NULL,                          \
+   NULL}
 
 typedef struct RLMeshModelOptions {
   size_t struct_size;
@@ -1759,16 +1837,14 @@ typedef struct RLMeshModelServeOptions {
   const RLMeshServeOptions* options;     /* NULL = None (Env) */
   RLMeshExtCancelToken* cancel;          /* NULL = none, borrowed */
   const RLMeshExtModelServeOptions* ext; /* NULL = none */
-  /* The participant the model joins the session at address as; NULL reads it
-   * off address. */
+  /* The name the model is reached by at address; NULL reads it off address. */
   const char* name;
 } RLMeshModelServeOptions;
 #define RLMESH_MODEL_SERVE_OPTIONS_INIT {sizeof(RLMeshModelServeOptions), NULL, NULL, NULL, NULL}
 
-/* address is the participant address the model joins its session as
- * (":0/policy", "host:port/session/policy"), or its session with the
- * participant in options->name, or a v1 bind address. A model
- * from rlmesh_model_from_address is served elsewhere and is refused. */
+/* Serves the model until it is cancelled. address names the model (":0/policy",
+ * "127.0.0.1:7448/policy"), or leaves the name to options->name. A model from
+ * rlmesh_model_from_address is served elsewhere and is refused. */
 RLMESH_API RLMeshStatus
 rlmesh_model_serve(RLMeshModel* model, const char* address,
                    const RLMeshModelServeOptions* options /* NULL = INIT */);
@@ -1778,12 +1854,24 @@ RLMESH_API RLMeshStatus rlmesh_model_new(const RLMeshModelVtable* vtable, void* 
 RLMESH_API RLMeshStatus rlmesh_model_from_config(const RLMeshModelVtable* model_vtable,
                                                  void* user_data, const RLMeshValue* config,
                                                  RLMeshModel** out);
-/* A model served elsewhere, reached by its participant address
- * ("lab:7447/openpi"), as Python's Model(address): it runs and binds like a
- * local model; nothing dials until then. A v1 endpoint, or an address naming
- * no model, is ERR_VALUE. Its spec/workflow edition/native chunk read as
- * unset, and serve and describe refuse it (ERR_TYPE). */
-RLMESH_API RLMeshStatus rlmesh_model_from_address(const char* address, RLMeshModel** out);
+/* How a model served elsewhere is dialled; suites and post_quantum_integrity are as in
+ * RLMeshServeOptions, for the connection to it. */
+typedef struct RLMeshRemoteModelOptions {
+  size_t struct_size;
+  const char* const* suites;
+  size_t suites_len;
+  bool post_quantum_integrity;
+  uint8_t _reserved[sizeof(size_t) - 1];
+} RLMeshRemoteModelOptions;
+#define RLMESH_REMOTE_MODEL_OPTIONS_MIN_SIZE sizeof(RLMeshRemoteModelOptions)
+#define RLMESH_REMOTE_MODEL_OPTIONS_INIT {sizeof(RLMeshRemoteModelOptions), NULL, 0, false, {0}}
+/* A model served elsewhere, reached by its address ("lab:7448/openpi"). It runs and
+ * binds like a local model, and nothing dials until then. An address that names no model
+ * is RLMESH_ERR_INVALID_ARGUMENT. Its spec, workflow edition and native chunk read as
+ * unset, and serve and describe refuse it (RLMESH_ERR_TYPE). */
+RLMESH_API RLMeshStatus rlmesh_model_from_address(
+    const char* address, const RLMeshRemoteModelOptions* options /* NULL = INIT */,
+    RLMeshModel** out);
 RLMESH_API RLMeshStatus rlmesh_model_clone(const RLMeshModel* model, RLMeshModel** out);
 RLMESH_API RLMeshStatus rlmesh_model_close(RLMeshModel* model);
 RLMESH_API void rlmesh_model_free(RLMeshModel* model);
@@ -1867,13 +1955,166 @@ RLMESH_API RLMeshStatus rlmesh_env_factory_describe_json(RLMeshEnvFactory* env_f
 RLMESH_API RLMeshStatus rlmesh_ext_env_server_describe_json(const RLMeshEnvServer* env_server,
                                                             RLMeshBytes* out);
 
+/* ---- A run's clock ------------------------------------------------------- */
+
+typedef enum RLMeshClockKind {
+  RLMESH_CLOCK_KIND_INVALID = 0,
+  RLMESH_CLOCK_KIND_STEPPED = 1, /* "stepped": the world waits for the model */
+  RLMESH_CLOCK_KIND_WALL = 2     /* "wall": the world does not wait; a run refuses it */
+} RLMeshClockKind;
+/* The canonical spelling ("stepped"), static; NULL for INVALID or an unknown value. */
+RLMESH_API const char* rlmesh_clock_kind_str(RLMeshClockKind kind);
+
+typedef enum RLMeshClockSpanKind {
+  RLMESH_CLOCK_SPAN_KIND_INVALID = 0,
+  RLMESH_CLOCK_SPAN_KIND_NONE = 1, /* not given */
+  RLMESH_CLOCK_SPAN_KIND_TICKS = 2,
+  RLMESH_CLOCK_SPAN_KIND_SECONDS = 3
+} RLMeshClockSpanKind;
+/* A stretch of a run's time, by value, frozen per ABI generation. Ticks always work.
+ * Seconds become ticks at the env's step rate, which the env declares under
+ * RLMESH_ENV_TICK_HZ_KEY or the clock gives in tick_hz. */
+typedef struct RLMeshClockSpan {
+  RLMeshClockSpanKind kind;
+  uint32_t ticks;
+  double seconds;
+} RLMeshClockSpan;
+static inline RLMeshClockSpan rlmesh_clock_span_ticks(uint32_t ticks) {
+  RLMeshClockSpan span;
+  span.kind = RLMESH_CLOCK_SPAN_KIND_TICKS;
+  span.ticks = ticks;
+  span.seconds = 0.0;
+  return span;
+}
+static inline RLMeshClockSpan rlmesh_clock_span_seconds(double seconds) {
+  RLMeshClockSpan span;
+  span.kind = RLMESH_CLOCK_SPAN_KIND_SECONDS;
+  span.ticks = 0;
+  span.seconds = seconds;
+  return span;
+}
+
+/* A run's timing. INIT is the stepped clock with nothing set: the model's own cadence and
+ * no latency.
+ *
+ * replan_every is how much of each predicted chunk plays before the model is asked again.
+ * latency charges each chunk after an episode's first: it is computed from the observation
+ * that long before it takes effect, while the chunk before it plays. It is at most
+ * replan_every, and below it for a model that reads observation history. tick_hz is the
+ * env's step rate, for an env that declares none; one that contradicts the env's is
+ * refused. */
+typedef struct RLMeshClock {
+  size_t struct_size;
+  RLMeshClockSpan replan_every;
+  RLMeshClockSpan latency;
+  double tick_hz;
+  RLMeshClockKind kind;
+  bool has_tick_hz;
+  uint8_t _reserved[3];
+} RLMeshClock;
+#define RLMESH_CLOCK_MIN_SIZE sizeof(RLMeshClock)
+#define RLMESH_CLOCK_INIT                 \
+  {sizeof(RLMeshClock),                   \
+   {RLMESH_CLOCK_SPAN_KIND_NONE, 0, 0.0}, \
+   {RLMESH_CLOCK_SPAN_KIND_NONE, 0, 0.0}, \
+   0.0,                                   \
+   RLMESH_CLOCK_KIND_STEPPED,             \
+   false,                                 \
+   {0, 0, 0}}
+RLMESH_API RLMeshStatus rlmesh_clock_equals(const RLMeshClock* a, const RLMeshClock* b, bool* out);
+RLMESH_API RLMeshStatus rlmesh_clock_repr(const RLMeshClock* clock, RLMeshBytes* out);
+
+typedef enum RLMeshTransportKind {
+  RLMESH_TRANSPORT_KIND_INVALID = 0,
+  RLMESH_TRANSPORT_KIND_PLAYS = 1,    /* "plays": chunks of ticks could go in one request */
+  RLMESH_TRANSPORT_KIND_PER_TICK = 2, /* "per_tick": one request per tick, see reason */
+  RLMESH_TRANSPORT_KIND_MIXED = 3     /* "mixed": merged runs went different ways */
+} RLMeshTransportKind;
+/* The canonical spelling ("per_tick"), static; NULL for INVALID or an unknown value. */
+RLMESH_API const char* rlmesh_transport_kind_str(RLMeshTransportKind kind);
+
+/* Why a run sent its env one request per tick. */
+typedef enum RLMeshPerTickReason {
+  RLMESH_PER_TICK_REASON_INVALID = 0,
+  RLMESH_PER_TICK_REASON_SWITCH = 1,             /* RLMESH_ENV_PLAY=0 */
+  RLMESH_PER_TICK_REASON_ENV_CANNOT_PLAY = 2,    /* the env's server does not play chunks */
+  RLMESH_PER_TICK_REASON_REPLANS_EVERY_TICK = 3, /* there is nothing to send ahead */
+  RLMESH_PER_TICK_REASON_UNDECLARED = 4,         /* an observer has not said what it does */
+  RLMESH_PER_TICK_REASON_REACHES_ENV = 5,        /* a hook or viewer can reach the env in process */
+  RLMESH_PER_TICK_REASON_TRANSFORMS_ACTIONS = 6, /* a hook transforms actions per tick */
+  RLMESH_PER_TICK_REASON_TIME_CAP = 7,           /* max_episode_seconds is set */
+  RLMESH_PER_TICK_REASON_UNSEEDED = 8            /* a hook may end an episode of an unseeded run */
+} RLMeshPerTickReason;
+/* The canonical spelling ("time_cap"), static; NULL for INVALID or an unknown value. */
+RLMESH_API const char* rlmesh_per_tick_reason_str(RLMeshPerTickReason reason);
+
+/* How a run's env took its ticks. A reason is set exactly for PER_TICK. */
+typedef struct RLMeshEnvTransport {
+  size_t struct_size;
+  uint64_t plays;         /* requests that carried a chunk of ticks */
+  uint64_t played_ticks;  /* the ticks they carried that the run applied */
+  uint64_t stepped_ticks; /* the ticks sent one request each */
+  RLMeshTransportKind kind;
+  RLMeshPerTickReason reason;
+  bool has_reason;
+  uint8_t _reserved[7];
+} RLMeshEnvTransport;
+#define RLMESH_ENV_TRANSPORT_MIN_SIZE sizeof(RLMeshEnvTransport)
+#define RLMESH_ENV_TRANSPORT_INIT                                               \
+  {sizeof(RLMeshEnvTransport),     0,     0,  0, RLMESH_TRANSPORT_KIND_INVALID, \
+   RLMESH_PER_TICK_REASON_INVALID, false, {0}}
+RLMESH_API RLMeshStatus rlmesh_env_transport_equals(const RLMeshEnvTransport* a,
+                                                    const RLMeshEnvTransport* b, bool* out);
+/* One line for people. */
+RLMESH_API RLMeshStatus rlmesh_env_transport_str(const RLMeshEnvTransport* env_transport,
+                                                 RLMeshBytes* out);
+
+/* The clock a run followed, resolved against its env and model. */
+typedef struct RLMeshClockSummary {
+  size_t struct_size;
+  double tick_hz; /* with has_tick_hz: the env declares a rate or the clock gives one */
+  /* Why the run followed other settings than the clock asked for, NULL otherwise. */
+  const char* note;
+  /* NULL when the run never reached its first reset. */
+  const RLMeshEnvTransport* transport;
+  RLMeshClockKind kind;
+  uint32_t replan_every; /* ticks between replans */
+  uint32_t model_chunk;  /* with has_model_chunk: the model's declared chunk length */
+  uint32_t env_chunk;    /* the env's chunk, in ticks */
+  uint32_t latency;      /* ticks each chunk after an episode's first was charged */
+  bool has_tick_hz;
+  bool tick_hz_given; /* the clock gave the rate, for an env that declares none */
+  bool has_model_chunk;
+  uint8_t _reserved[1];
+} RLMeshClockSummary;
+#define RLMESH_CLOCK_SUMMARY_MIN_SIZE sizeof(RLMeshClockSummary)
+#define RLMESH_CLOCK_SUMMARY_INIT \
+  {sizeof(RLMeshClockSummary),    \
+   0.0,                           \
+   NULL,                          \
+   NULL,                          \
+   RLMESH_CLOCK_KIND_INVALID,     \
+   0,                             \
+   0,                             \
+   0,                             \
+   0,                             \
+   false,                         \
+   false,                         \
+   false,                         \
+   {0}}
+RLMESH_API RLMeshStatus rlmesh_clock_summary_equals(const RLMeshClockSummary* a,
+                                                    const RLMeshClockSummary* b, bool* out);
+/* The summary for people, a line each for the clock, replan cadence, latency, env and
+ * lateness. */
+RLMESH_API RLMeshStatus rlmesh_clock_summary_str(const RLMeshClockSummary* clock_summary,
+                                                 RLMeshBytes* out);
+
 /* ---- Running: facade targets, observers and results ---------------------- */
 
 typedef struct RLMeshRunResult RLMeshRunResult;
 typedef struct RLMeshTelemetryRow RLMeshTelemetryRow;
 typedef struct RLMeshRunHooks RLMeshRunHooks;
 typedef struct RLMeshRunContext RLMeshRunContext;
-/* Typed advisories and read/frame-source APIs are declared below. */
 typedef struct RLMeshAdvisory RLMeshAdvisory;
 typedef enum RLMeshModelTargetKind {
   RLMESH_MODEL_TARGET_KIND_INVALID = 0,
@@ -1884,13 +2125,12 @@ typedef enum RLMeshEnvTargetKind {
   RLMESH_ENV_TARGET_KIND_INVALID = 0,
   RLMESH_ENV_TARGET_KIND_ADDRESS = 1,
   RLMESH_ENV_TARGET_KIND_ENV_SERVER = 2,
-  RLMESH_ENV_TARGET_KIND_REMOTE_ENV = 3,
-  RLMESH_ENV_TARGET_KIND_REMOTE_VECTOR_ENV = 4,
   RLMESH_ENV_TARGET_KIND_ENV = 5,
   RLMESH_ENV_TARGET_KIND_VECTOR_ENV = 6,
   RLMESH_ENV_TARGET_KIND_ENV_FACTORY = 7
 } RLMeshEnvTargetKind;
-/* Frozen by-value layouts. Constructors borrow handles and addresses. */
+/* Frozen by-value layouts. Constructors borrow handles and addresses. An open remote env
+ * holds its env, so to run or bind that env, close the client and give its address. */
 typedef struct RLMeshModelTarget {
   RLMeshModelTargetKind kind;
   const void* handle;
@@ -1930,6 +2170,9 @@ typedef struct RLMeshEpisodeResult {
   double step_ms;
   bool has_trial;
   int64_t trial;
+  /* Why a run hook ended the episode, NULL when none did. Read from a result, it is
+   * borrowed from that result. */
+  const char* end_reason;
 } RLMeshEpisodeResult;
 #define RLMESH_EPISODE_RESULT_MIN_SIZE sizeof(RLMeshEpisodeResult)
 #define RLMESH_EPISODE_RESULT_INIT \
@@ -1949,7 +2192,8 @@ typedef struct RLMeshEpisodeResult {
    false,                          \
    0.0,                            \
    false,                          \
-   0}
+   0,                              \
+   NULL}
 RLMESH_API RLMeshStatus rlmesh_episode_result_equals(const RLMeshEpisodeResult* a,
                                                      const RLMeshEpisodeResult* b, bool* out);
 RLMESH_API RLMeshStatus rlmesh_episode_result_repr(const RLMeshEpisodeResult* episode_result,
@@ -1962,9 +2206,12 @@ typedef struct RLMeshRunResultOptions {
   size_t telemetry_len;
   const RLMeshAdvisory* const* advisories;
   size_t advisories_len;
+  const char* stop_reason;         /* NULL = none; copied */
+  const RLMeshClockSummary* clock; /* NULL = none; copied */
 } RLMeshRunResultOptions;
 #define RLMESH_RUN_RESULT_OPTIONS_MIN_SIZE sizeof(RLMeshRunResultOptions)
-#define RLMESH_RUN_RESULT_OPTIONS_INIT {sizeof(RLMeshRunResultOptions), NULL, 0, NULL, 0, NULL, 0}
+#define RLMESH_RUN_RESULT_OPTIONS_INIT \
+  {sizeof(RLMeshRunResultOptions), NULL, 0, NULL, 0, NULL, 0, NULL, NULL}
 RLMESH_API RLMeshStatus rlmesh_run_result_new(const RLMeshRunResultOptions* options,
                                               RLMeshRunResult** out);
 RLMESH_API RLMeshRunResult* rlmesh_run_result_clone(const RLMeshRunResult* run_result);
@@ -1973,7 +2220,15 @@ RLMESH_API size_t rlmesh_run_result_episodes_len(const RLMeshRunResult* run_resu
 RLMESH_API size_t rlmesh_run_result_num_episodes(const RLMeshRunResult* run_result);
 RLMESH_API int64_t rlmesh_run_result_total_steps(const RLMeshRunResult* run_result);
 RLMESH_API double rlmesh_run_result_mean_reward(const RLMeshRunResult* run_result);
+/* Episodes that report no success count as failures; false when no episode reports one. */
 RLMESH_API bool rlmesh_run_result_success_rate(const RLMeshRunResult* run_result, double* out);
+/* Why a run hook stopped the run; *out_has is false when none did. */
+RLMESH_API RLMeshStatus rlmesh_run_result_stop_reason(const RLMeshRunResult* run_result,
+                                                      bool* out_has, RLMeshBytes* out);
+/* The clock the run followed; *out_has is false, with *out untouched, for a result without
+ * one, such as a binding's. note and transport are borrowed from the result. */
+RLMESH_API RLMeshStatus rlmesh_run_result_clock(const RLMeshRunResult* run_result, bool* out_has,
+                                                RLMeshClockSummary* out);
 RLMESH_API RLMeshStatus rlmesh_run_result_episodes_get(const RLMeshRunResult* run_result, size_t i,
                                                        RLMeshEpisodeResult* out);
 RLMESH_API size_t rlmesh_run_result_telemetry_len(const RLMeshRunResult* run_result);
@@ -2088,12 +2343,36 @@ typedef struct RLMeshStepEvent {
 RLMESH_API RLMeshStatus rlmesh_step_event_equals(const RLMeshStepEvent* a, const RLMeshStepEvent* b,
                                                  bool* out);
 RLMESH_API RLMeshStatus rlmesh_step_event_repr(const RLMeshStepEvent* step_event, RLMeshBytes* out);
+/* What a hook asks of its run. A new flow, and one a callback receives, asks to carry on.
+ * end_episode ends the episode there, truncated, and the run goes on to the next one. stop
+ * does the same to every running episode, starts no other, and the run returns what
+ * finished. Each copies reason; NULL records a default text. The last call wins. */
+typedef enum RLMeshFlowKind {
+  RLMESH_FLOW_KIND_INVALID = 0,
+  RLMESH_FLOW_KIND_CONTINUE = 1,
+  RLMESH_FLOW_KIND_END_EPISODE = 2,
+  RLMESH_FLOW_KIND_STOP = 3
+} RLMeshFlowKind;
+typedef struct RLMeshFlow RLMeshFlow;
+RLMESH_API RLMeshStatus rlmesh_flow_new(RLMeshFlow** out);
+RLMESH_API void rlmesh_flow_free(RLMeshFlow* flow);
+RLMESH_API RLMeshStatus rlmesh_flow_end_episode(RLMeshFlow* flow, const char* reason);
+RLMESH_API RLMeshStatus rlmesh_flow_stop(RLMeshFlow* flow, const char* reason);
+/* INVALID for a NULL flow. */
+RLMESH_API RLMeshFlowKind rlmesh_flow_kind(const RLMeshFlow* flow);
+RLMESH_API RLMeshStatus rlmesh_flow_reason(const RLMeshFlow* flow, bool* out_has, RLMeshBytes* out);
+
+/* flow is lent for the callback and never NULL; a nonzero return discards it. From
+ * on_run_start a stop ends the run before its first episode, and from on_episode_end
+ * before the next one; ending an episode from either is RLMESH_ERR_RUNTIME. */
 typedef struct RLMeshRunHooksVtable {
   size_t struct_size;
-  RLMeshStatus (*on_run_start)(void* user_data, const RLMeshRunContext* context);
-  RLMeshStatus (*on_episode_start)(void* user_data, int64_t episode, const int64_t* seed);
-  RLMeshStatus (*on_step)(void* user_data, const RLMeshStepEvent* event);
-  RLMeshStatus (*on_episode_end)(void* user_data, const RLMeshEpisodeResult* result);
+  RLMeshStatus (*on_run_start)(void* user_data, const RLMeshRunContext* context, RLMeshFlow* flow);
+  RLMeshStatus (*on_episode_start)(void* user_data, int64_t episode, const int64_t* seed,
+                                   RLMeshFlow* flow);
+  RLMeshStatus (*on_step)(void* user_data, const RLMeshStepEvent* event, RLMeshFlow* flow);
+  RLMeshStatus (*on_episode_end)(void* user_data, const RLMeshEpisodeResult* result,
+                                 RLMeshFlow* flow);
   RLMeshStatus (*on_run_end)(void* user_data, const RLMeshRunResult* result);
   void (*free_user_data)(void* user_data);
 } RLMeshRunHooksVtable;
@@ -2103,14 +2382,17 @@ typedef struct RLMeshRunHooksVtable {
 RLMESH_API RLMeshStatus rlmesh_run_hooks_new(const RLMeshRunHooksVtable* run_hooks_vtable,
                                              void* user_data, RLMeshRunHooks** out);
 RLMESH_API void rlmesh_run_hooks_free(RLMeshRunHooks* run_hooks);
+/* Call one hook yourself. What it asks replaces *flow; NULL drops it. */
 RLMESH_API RLMeshStatus rlmesh_run_hooks_on_run_start(RLMeshRunHooks* hooks,
-                                                      const RLMeshRunContext* context);
+                                                      const RLMeshRunContext* context,
+                                                      RLMeshFlow* flow);
 RLMESH_API RLMeshStatus rlmesh_run_hooks_on_episode_start(RLMeshRunHooks* hooks, int64_t episode,
-                                                          const int64_t* seed);
+                                                          const int64_t* seed, RLMeshFlow* flow);
 RLMESH_API RLMeshStatus rlmesh_run_hooks_on_step(RLMeshRunHooks* hooks,
-                                                 const RLMeshStepEvent* event);
+                                                 const RLMeshStepEvent* event, RLMeshFlow* flow);
 RLMESH_API RLMeshStatus rlmesh_run_hooks_on_episode_end(RLMeshRunHooks* hooks,
-                                                        const RLMeshEpisodeResult* result);
+                                                        const RLMeshEpisodeResult* result,
+                                                        RLMeshFlow* flow);
 RLMESH_API RLMeshStatus rlmesh_run_hooks_on_run_end(RLMeshRunHooks* hooks,
                                                     const RLMeshRunResult* result);
 
@@ -2167,6 +2449,8 @@ RLMESH_API RLMeshStatus rlmesh_view_parse(const char* text, RLMeshView* out);
 RLMESH_API RLMeshStatus rlmesh_view_equals(const RLMeshView* a, const RLMeshView* b, bool* out);
 RLMESH_API RLMeshStatus rlmesh_view_repr(const RLMeshView* view, RLMeshBytes* out);
 
+/* suites and post_quantum_integrity are as in RLMeshServeOptions, for the connection to an
+ * env reached by address. max_episode_seconds may be infinite: no limit. */
 typedef struct RLMeshRunOptions {
   size_t struct_size;
   const int64_t* seeds;
@@ -2176,19 +2460,20 @@ typedef struct RLMeshRunOptions {
   uint64_t episodes;
   uint64_t max_episode_steps;
   double max_episode_seconds;
-  uint64_t prefetch_lead; /* n > 0: each chunk after an episode's first is charged n + 1 ticks */
   uint64_t trial_index_base;
-  uint32_t execution_horizon; /* with has_execution_horizon; unset: the model's own, else 1 */
   bool has_episodes;
   bool has_max_episode_steps;
   bool has_max_episode_seconds;
   bool close_env;
   bool has_trust_entrypoints;
   bool trust_entrypoints;
-  bool has_execution_horizon;
-  uint8_t _reserved[5];
-  const char* instruction; /* NULL = None; copied. */
-  const RLMeshView* view;  /* NULL = None; copied and validated by the facade. */
+  bool post_quantum_integrity;
+  uint8_t _reserved[1];
+  const char* instruction;  /* NULL = None; copied. */
+  const RLMeshView* view;   /* NULL = None; copied and validated by the facade. */
+  const RLMeshClock* clock; /* NULL = RLMESH_CLOCK_INIT; copied. */
+  const char* const* suites;
+  size_t suites_len;
 } RLMeshRunOptions;
 #define RLMESH_RUN_OPTIONS_MIN_SIZE sizeof(RLMeshRunOptions)
 #define RLMESH_RUN_OPTIONS_INIT \
@@ -2201,8 +2486,6 @@ typedef struct RLMeshRunOptions {
    0,                           \
    0.0,                         \
    0,                           \
-   0,                           \
-   0,                           \
    false,                       \
    false,                       \
    false,                       \
@@ -2210,9 +2493,12 @@ typedef struct RLMeshRunOptions {
    false,                       \
    false,                       \
    false,                       \
-   {0, 0},                      \
+   {0},                         \
    NULL,                        \
-   NULL}
+   NULL,                        \
+   NULL,                        \
+   NULL,                        \
+   0}
 /* NULL options means INIT; zero-initialized options are refused. Result remains
  * NULL on failure. Hooks/targets are borrowed until the call returns. Instruction
  * is copied. A run refuses view. */
@@ -2221,10 +2507,10 @@ RLMESH_API RLMeshStatus rlmesh_run(RLMeshModelTarget model, RLMeshEnvTarget env,
 RLMESH_API RLMeshStatus rlmesh_model_run(RLMeshModel* model, RLMeshEnvTarget env_or_address,
                                          const RLMeshRunOptions* options, RLMeshRunResult** out);
 
-/* A model bound to one env and stepped by hand, as Python's Model.bind.
+/* A model bound to one env and stepped by hand.
  * Binding connects: an address or EnvServer is dialed, and a local env or
  * factory is served in this process, its callbacks running only on the
- * thread calling the binding. A multi-lane env and a RemoteEnv are refused.
+ * thread calling the binding. A multi-lane env is refused.
  * A binding borrows its model and env until free; local envs/factories stay
  * exclusively leased until free. Close ends the episode and closes a
  * factory's env (a local env or EnvServer only under close_env); it never
@@ -2232,18 +2518,25 @@ RLMESH_API RLMeshStatus rlmesh_model_run(RLMeshModel* model, RLMeshEnvTarget env
 typedef struct RLMeshBinding RLMeshBinding;
 typedef struct RLMeshBindOptions {
   size_t struct_size;
-  uint32_t execution_horizon; /* with has_execution_horizon; unset: the model's own, else 1 */
+  /* With has_replan_every: how many actions of each predicted chunk play before the model
+   * is asked again. Unset: the model's own cadence, else the env's chunk, else 1. */
+  uint32_t replan_every;
+  bool has_replan_every;
   bool close_env;
-  bool has_execution_horizon;
-  uint8_t _reserved[2];
+  bool post_quantum_integrity; /* this and suites: as in RLMeshRunOptions */
+  uint8_t _reserved[1];
   /* Borrowed until the binding is freed (NULL = none): the binding is their
    * run context, an episode reset over before it ended counts as truncated,
-   * and on_run_end fires at close. */
+   * and on_run_end fires at close. A hook that ends the episode makes the binding done,
+   * and one that stops the run does the same and leaves the binding open. */
   RLMeshRunHooks* hooks;
   const RLMeshView* view; /* NULL = None; native loop refuses a set view. */
+  const char* const* suites;
+  size_t suites_len;
 } RLMeshBindOptions;
-#define RLMESH_BIND_OPTIONS_MIN_SIZE offsetof(RLMeshBindOptions, hooks)
-#define RLMESH_BIND_OPTIONS_INIT {sizeof(RLMeshBindOptions), 0, false, false, {0, 0}, NULL, NULL}
+#define RLMESH_BIND_OPTIONS_MIN_SIZE sizeof(RLMeshBindOptions)
+#define RLMESH_BIND_OPTIONS_INIT \
+  {sizeof(RLMeshBindOptions), 0, false, false, false, {0}, NULL, NULL, NULL, 0}
 RLMESH_API RLMeshStatus rlmesh_bind(RLMeshModelTarget model, RLMeshEnvTarget target,
                                     const RLMeshBindOptions* options /* NULL = INIT */,
                                     RLMeshBinding** out);
@@ -2310,18 +2603,19 @@ typedef struct RLMeshRemoteEnvOptions {
   double connect_timeout_seconds;
   bool has_request_timeout_seconds;
   double request_timeout_seconds;
+  const char* const* suites; /* this and post_quantum_integrity: as in RLMeshRunOptions */
+  size_t suites_len;
+  bool post_quantum_integrity;
+  uint8_t _reserved[sizeof(size_t) - 1];
 } RLMeshRemoteEnvOptions;
 #define RLMESH_REMOTE_ENV_OPTIONS_MIN_SIZE sizeof(RLMeshRemoteEnvOptions)
 #define RLMESH_REMOTE_ENV_OPTIONS_INIT \
-  {sizeof(RLMeshRemoteEnvOptions), NULL, false, 0.0, false, 0.0}
+  {sizeof(RLMeshRemoteEnvOptions), NULL, false, 0.0, false, 0.0, NULL, 0, false, {0}}
 
 RLMESH_API RLMeshStatus rlmesh_remote_env_new(const RLMeshRemoteEnvOptions* options,
                                               RLMeshRemoteEnv** out);
 RLMESH_API RLMeshStatus rlmesh_remote_vector_env_new(const RLMeshRemoteEnvOptions* options,
                                                      RLMeshRemoteVectorEnv** out);
-RLMESH_API RLMeshEnvTarget rlmesh_remote_env_target(RLMeshRemoteEnv* remote_env);
-RLMESH_API RLMeshEnvTarget
-rlmesh_remote_vector_env_target(RLMeshRemoteVectorEnv* remote_vector_env);
 RLMESH_API RLMeshStatus rlmesh_remote_env_address(const RLMeshRemoteEnv* remote_env,
                                                   RLMeshBytes* out);
 RLMESH_API RLMeshStatus rlmesh_remote_env_env_id(const RLMeshRemoteEnv* remote_env,
@@ -2397,13 +2691,11 @@ RLMESH_API RLMeshStatus rlmesh_remote_vector_env_step(RLMeshRemoteVectorEnv* rem
                                                       bool* out_truncated, size_t capacity,
                                                       size_t* out_len, RLMeshValue** out_info);
 
-/* Error convention for every call below: on a nonzero RLMeshStatus (or a NULL
+/* Error convention: on a nonzero RLMeshStatus (or a NULL
  * return from a pointer-returning call) the failing call has ALREADY recorded
  * its message on this thread, so a caller can simply propagate the status and
  * let the outermost frame read rlmesh_last_error_message(). Never set your own
  * message for a capi call that already failed. */
-
-/* ---- model -------------------------------------------------------------- */
 
 /* Readers retain a resolved adapter and own their roles. */
 RLMESH_API RLMeshStatus rlmesh_read_item_role(const char* role, RLMeshReadItem** out);
@@ -2602,18 +2894,21 @@ typedef struct RLMeshEpisodeRecordOptions {
   bool included_in_metrics;
   const RLMeshMediaRef* const* media;
   size_t media_len;
+  const char* end_reason; /* NULL = none */
 } RLMeshEpisodeRecordOptions;
 #define RLMESH_EPISODE_RECORD_OPTIONS_MIN_SIZE sizeof(RLMeshEpisodeRecordOptions)
 #define RLMESH_EPISODE_RECORD_OPTIONS_INIT \
-  {sizeof(RLMeshEpisodeRecordOptions), false, false, 0.0, true, NULL, 0}
+  {sizeof(RLMeshEpisodeRecordOptions), false, false, 0.0, true, NULL, 0, NULL}
 typedef struct RLMeshWorkloadRecordOptions {
   size_t struct_size;
   const RLMeshValue* config;
   const RLMeshEpisodeRecord* const* episodes;
   size_t episodes_len;
+  const char* stop_reason; /* NULL = none */
 } RLMeshWorkloadRecordOptions;
 #define RLMESH_WORKLOAD_RECORD_OPTIONS_MIN_SIZE sizeof(RLMeshWorkloadRecordOptions)
-#define RLMESH_WORKLOAD_RECORD_OPTIONS_INIT {sizeof(RLMeshWorkloadRecordOptions), NULL, NULL, 0}
+#define RLMESH_WORKLOAD_RECORD_OPTIONS_INIT \
+  {sizeof(RLMeshWorkloadRecordOptions), NULL, NULL, 0, NULL}
 /* Required strings cannot be NULL. Records copy values without adding validation beyond
  * C representation. Child lists: NULL/0 = empty, NULL/nonzero or a NULL element is
  * refused. _get returns a new owned snapshot; i >= len is ERR_INVALID_ARGUMENT.
@@ -2650,6 +2945,9 @@ RLMESH_API bool rlmesh_episode_record_success(const RLMeshEpisodeRecord* episode
 RLMESH_API double rlmesh_episode_record_duration_s(const RLMeshEpisodeRecord* episode_record);
 RLMESH_API bool rlmesh_episode_record_included_in_metrics(
     const RLMeshEpisodeRecord* episode_record);
+/* Why a run hook ended the episode; *out_has is false when none did. */
+RLMESH_API RLMeshStatus rlmesh_episode_record_end_reason(const RLMeshEpisodeRecord* episode_record,
+                                                         bool* out_has, RLMeshBytes* out);
 RLMESH_API size_t rlmesh_episode_record_media_len(const RLMeshEpisodeRecord* episode_record);
 RLMESH_API RLMeshStatus rlmesh_episode_record_media_get(const RLMeshEpisodeRecord* episode_record,
                                                         size_t i, RLMeshMediaRef** out);
@@ -2672,6 +2970,9 @@ RLMESH_API RLMeshStatus rlmesh_workload_record_task(const RLMeshWorkloadRecord* 
                                                     RLMeshBytes* out);
 RLMESH_API RLMeshStatus rlmesh_workload_record_config(const RLMeshWorkloadRecord* workload_record,
                                                       RLMeshValue** out);
+/* Why a run hook stopped a run recorded here; *out_has is false when none did. */
+RLMESH_API RLMeshStatus rlmesh_workload_record_stop_reason(
+    const RLMeshWorkloadRecord* workload_record, bool* out_has, RLMeshBytes* out);
 RLMESH_API size_t rlmesh_workload_record_episodes_len(const RLMeshWorkloadRecord* workload_record);
 RLMESH_API RLMeshStatus rlmesh_workload_record_episodes_get(
     const RLMeshWorkloadRecord* workload_record, size_t i, RLMeshEpisodeRecord** out);

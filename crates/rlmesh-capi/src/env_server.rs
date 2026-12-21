@@ -8,7 +8,7 @@ use crate::contract::RLMeshEnvContract;
 use crate::env_api::{BorrowedEnv, BorrowedVectorEnv, Claim, RLMeshEnv, RLMeshVectorEnv};
 use crate::ffi;
 use crate::value::handle::write_out;
-use rlmesh::{EnvServer, EnvServerOptions, ServeOptions};
+use rlmesh::{EnvServer, EnvServerOptions, Protection, ServeOptions};
 use std::ffi::c_char;
 use std::sync::{
     Arc,
@@ -21,9 +21,29 @@ pub(crate) use crate::adapters::RLMeshEnvTags;
 #[derive(Clone, Copy)]
 pub struct RLMeshServeOptions {
     pub struct_size: usize,
-    pub has_close_timeout_seconds: bool,
-    pub _reserved: [u8; 7],
     pub close_timeout_seconds: f64,
+    pub suites: *const *const c_char,
+    pub suites_len: usize,
+    pub protection: i32,
+    pub has_close_timeout_seconds: bool,
+    pub has_protection: bool,
+    pub post_quantum_integrity: bool,
+    pub _reserved: [u8; 1],
+}
+fn protection(value: i32) -> Option<Protection> {
+    match value {
+        1 => Some(Protection::Integrity),
+        2 => Some(Protection::Encrypted),
+        _ => None,
+    }
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn rlmesh_protection_str(value: i32) -> *const c_char {
+    match protection(value) {
+        Some(Protection::Integrity) => c"integrity".as_ptr(),
+        Some(Protection::Encrypted) => c"encrypted".as_ptr(),
+        None => std::ptr::null(),
+    }
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -50,20 +70,22 @@ pub(crate) unsafe fn serve_options(
     let Some(o) = unsafe { sizing::read(ptr, "RLMeshServeOptions") }? else {
         return Ok(None);
     };
-    let duration = |has, v, name| {
-        if has {
-            ffi::duration(v, name).map(Some)
-        } else {
-            Ok(None)
-        }
-    };
+    if o._reserved != [0; 1] {
+        return Err(CapiError::type_error("reserved serve bytes must be zero"));
+    }
     Ok(Some(ServeOptions {
-        close_timeout: duration(
-            o.has_close_timeout_seconds,
-            o.close_timeout_seconds,
-            "close_timeout_seconds",
-        )?,
-        ..ServeOptions::default()
+        close_timeout: o
+            .has_close_timeout_seconds
+            .then(|| ffi::duration(o.close_timeout_seconds, "close_timeout_seconds"))
+            .transpose()?,
+        protection: o
+            .has_protection
+            .then(|| {
+                protection(o.protection).ok_or_else(|| CapiError::invalid_arg("invalid protection"))
+            })
+            .transpose()?,
+        suites: unsafe { ffi::suites(o.suites, o.suites_len) }?,
+        post_quantum_integrity: o.post_quantum_integrity,
     }))
 }
 unsafe fn options(

@@ -171,6 +171,19 @@ pub(crate) fn check_horizon(horizon: u32, native_chunk: Option<u32>) -> Result<(
         .map_err(|err| Error::invalid_argument(err.to_string()))
 }
 
+/// `max_episode_seconds` as an [`RunOptions::max_episode`]: infinity is no limit, and NaN or a
+/// negative number is refused. Zero is left to the run, which refuses it.
+#[doc(hidden)]
+pub fn max_episode_from_secs(seconds: f64) -> Result<Duration> {
+    if seconds.is_nan() || seconds < 0.0 {
+        return Err(Error::invalid_argument(format!(
+            "max_episode_seconds must be > 0, got {}",
+            crate::value::repr::py_float(seconds)
+        )));
+    }
+    Ok(Duration::try_from_secs_f64(seconds).unwrap_or(Duration::MAX))
+}
+
 pub(crate) struct Caps {
     pub(crate) max_episode_steps: Option<i64>,
     pub(crate) max_episode_seconds: Option<f64>,

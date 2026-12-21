@@ -110,6 +110,7 @@ fn new_env(p: &Probe) -> *mut RLMeshEnv {
         struct_size: std::mem::size_of::<RLMeshEnvVtable>(),
         reset: Some(reset),
         step: Some(step),
+        plan: None,
         render: None,
         close: Some(close),
         free_user_data: Some(free),
@@ -175,9 +176,14 @@ fn server_free_drains_a_callback_past_its_facade_close_deadline() {
     let env = new_env(&p);
     let serve = RLMeshServeOptions {
         struct_size: std::mem::size_of::<RLMeshServeOptions>(),
-        has_close_timeout_seconds: true,
-        _reserved: [0; 7],
         close_timeout_seconds: 0.001,
+        suites: null(),
+        suites_len: 0,
+        protection: 0,
+        has_close_timeout_seconds: true,
+        has_protection: false,
+        post_quantum_integrity: false,
+        _reserved: [0; 1],
     };
     let opts = RLMeshEnvServerOptions {
         struct_size: std::mem::size_of::<RLMeshEnvServerOptions>(),

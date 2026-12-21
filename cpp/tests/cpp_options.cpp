@@ -153,10 +153,8 @@ void options_setters() {
   static_assert(std::is_aggregate_v<rlmesh::BindOptions>);
   {
     rlmesh::BindOptions options;
-    options.with_close_env(options.close_env).with_execution_horizon(options.execution_horizon);
-    std::move(options)
-        .with_close_env(options.close_env)
-        .with_execution_horizon(options.execution_horizon);
+    options.with_close_env(options.close_env).with_replan_every(options.replan_every);
+    std::move(options).with_close_env(options.close_env).with_replan_every(options.replan_every);
   }
   static_assert(std::is_aggregate_v<rlmesh::RunOptions>);
   {
@@ -169,8 +167,7 @@ void options_setters() {
         .with_instruction(options.instruction)
         .with_close_env(options.close_env)
         .with_trust_entrypoints(options.trust_entrypoints)
-        .with_execution_horizon(options.execution_horizon)
-        .with_prefetch_lead(options.prefetch_lead)
+        .with_clock(options.clock)
         .with_view(options.view)
         .with_trial_index_base(options.trial_index_base)
         .with_cancel(options.cancel);
@@ -183,8 +180,7 @@ void options_setters() {
         .with_instruction(options.instruction)
         .with_close_env(options.close_env)
         .with_trust_entrypoints(options.trust_entrypoints)
-        .with_execution_horizon(options.execution_horizon)
-        .with_prefetch_lead(options.prefetch_lead)
+        .with_clock(options.clock)
         .with_view(options.view)
         .with_trial_index_base(options.trial_index_base)
         .with_cancel(options.cancel);

@@ -7,7 +7,6 @@ use crate::cancel::RLMeshExtCancelToken;
 use crate::codec::RLMeshBytes;
 use crate::contract::RLMeshEnvContract;
 use crate::ffi;
-use crate::run_api::RLMeshEnvTarget;
 use crate::space_handle::RLMeshSpace;
 use crate::spaces::RLMeshSpaceSpec;
 use crate::value::handle::{RLMeshValue, into_handle, value_ref, write_out};
@@ -23,11 +22,20 @@ pub struct RLMeshRemoteEnvOptions {
     pub connect_timeout_seconds: f64,
     pub has_request_timeout_seconds: bool,
     pub request_timeout_seconds: f64,
+    pub suites: *const *const c_char,
+    pub suites_len: usize,
+    pub post_quantum_integrity: bool,
+    pub _reserved: [u8; std::mem::size_of::<usize>() - 1],
 }
 unsafe fn env_options(p: *const RLMeshRemoteEnvOptions) -> Result<RemoteEnvOptions, CapiError> {
     let Some(o) = unsafe { sizing::read(p, "RLMeshRemoteEnvOptions") }? else {
         return Ok(RemoteEnvOptions::default());
     };
+    if o._reserved.iter().any(|&byte| byte != 0) {
+        return Err(CapiError::type_error(
+            "reserved remote env bytes must be zero",
+        ));
+    }
     Ok(RemoteEnvOptions {
         address: unsafe { ffi::text(o.address) }?,
         connect_timeout: rlmesh::binding::env::client_timeout_from_secs(
@@ -40,7 +48,8 @@ unsafe fn env_options(p: *const RLMeshRemoteEnvOptions) -> Result<RemoteEnvOptio
                 .then_some(o.request_timeout_seconds),
             "request_timeout_seconds",
         )?,
-        ..RemoteEnvOptions::default()
+        suites: unsafe { ffi::suites(o.suites, o.suites_len) }?,
+        post_quantum_integrity: o.post_quantum_integrity,
     })
 }
 struct Common {
@@ -118,7 +127,7 @@ impl<T> Drop for Lease<T> {
     }
 }
 fn busy() -> CapiError {
-    rlmesh::Error::Runtime("remote client I/O is already active or borrowed by a run".into()).into()
+    rlmesh::Error::Runtime("remote client I/O is already active".into()).into()
 }
 pub(crate) unsafe fn borrow_env(p: *const RLMeshRemoteEnv) -> Result<Lease<RemoteEnv>, CapiError> {
     Lease::new(
@@ -146,6 +155,7 @@ pub unsafe extern "C" fn rlmesh_remote_env_new(
             /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
             write_out(out, std::ptr::null_mut())
         }?;
+        crate::abi::ignore_sigpipe();
         let c = RemoteEnv::new(unsafe { env_options(o) }?)?;
         env_output(c, out)
     })
@@ -181,6 +191,7 @@ pub unsafe extern "C" fn rlmesh_remote_vector_env_new(
             /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
             write_out(out, std::ptr::null_mut())
         }?;
+        crate::abi::ignore_sigpipe();
         let c = RemoteVectorEnv::new(unsafe { env_options(o) }?)?;
         vector_output(c, out)
     })
@@ -207,24 +218,6 @@ fn vector_output(
                 client: Arc::new(Mutex::new(Some(c))),
             })),
         )
-    }
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_remote_env_target(p: *mut RLMeshRemoteEnv) -> RLMeshEnvTarget {
-    RLMeshEnvTarget {
-        kind: 3,
-        handle: p.cast(),
-        address: std::ptr::null(),
-    }
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_remote_vector_env_target(
-    p: *mut RLMeshRemoteVectorEnv,
-) -> RLMeshEnvTarget {
-    RLMeshEnvTarget {
-        kind: 4,
-        handle: p.cast(),
-        address: std::ptr::null(),
     }
 }
 macro_rules! free {

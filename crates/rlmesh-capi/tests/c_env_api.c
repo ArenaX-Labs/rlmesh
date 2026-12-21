@@ -128,6 +128,11 @@ int main(void) {
   CHECK(rlmesh_env_server_new(&env, 1, &opts, &other) == RLMESH_ERR_RUNTIME);
   const RLMeshEnvContract* contract = rlmesh_env_server_env_contract(server);
   CHECK(rlmesh_env_contract_num_envs(contract) == 1);
+  RLMeshAutoresetMode mode = rlmesh_env_contract_autoreset_mode(contract);
+  CHECK(mode == RLMESH_AUTORESET_MODE_DISABLED);
+  CHECK(strcmp(rlmesh_autoreset_mode_str(mode), "Disabled") == 0);
+  CHECK(rlmesh_env_contract_autoreset_mode(NULL) == RLMESH_AUTORESET_MODE_INVALID);
+  CHECK(rlmesh_autoreset_mode_str(RLMESH_AUTORESET_MODE_INVALID) == NULL);
   RLMeshBytes address = {NULL, 0, 0};
   CHECK(rlmesh_env_server_address(server, &address) == RLMESH_OK);
   CHECK(address.len > 4 && memcmp(address.data + address.len - 4, "/env", 4) == 0);
@@ -188,6 +193,21 @@ int main(void) {
   serve.close_timeout_seconds = NAN;
   State invalid = {0, 0};
   CHECK(rlmesh_env_new(&vt, &invalid, &attrs, &env) == RLMESH_OK);
+  CHECK(rlmesh_env_server_new(&env, 1, &opts, &server) == RLMESH_ERR_INVALID_ARGUMENT);
+  serve = (RLMeshServeOptions)RLMESH_SERVE_OPTIONS_INIT;
+  serve.has_protection = true;
+  CHECK(rlmesh_env_server_new(&env, 1, &opts, &server) == RLMESH_ERR_INVALID_ARGUMENT);
+  serve = (RLMeshServeOptions)RLMESH_SERVE_OPTIONS_INIT;
+  const char* unknown[] = {"classical", "no-such-suite"};
+  serve.suites = unknown;
+  serve.suites_len = 2;
+  CHECK(rlmesh_env_server_new(&env, 1, &opts, &server) == RLMESH_ERR_INVALID_ARGUMENT);
+  CHECK(strncmp(rlmesh_last_error_message(), "suites: ", 8) == 0 &&
+        strstr(rlmesh_last_error_message(), "no-such-suite") != NULL);
+  serve.suites_len = 0;
+  CHECK(rlmesh_env_server_new(&env, 1, &opts, &server) == RLMESH_ERR_INVALID_ARGUMENT);
+  serve.suites = NULL;
+  serve.suites_len = 1;
   CHECK(rlmesh_env_server_new(&env, 1, &opts, &server) == RLMESH_ERR_INVALID_ARGUMENT);
   rlmesh_env_free(env);
   rlmesh_space_free(space);

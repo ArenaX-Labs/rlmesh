@@ -5,7 +5,7 @@ use crate::abi::status::{
 use crate::codec::RLMeshBytes;
 use crate::value::handle::{RLMeshValue, value_ref, write_out};
 use rlmesh::{Error, Metadata, Value};
-use std::ffi::{CStr, c_char};
+use std::ffi::{CStr, CString, c_char};
 use std::time::Duration;
 
 pub(crate) unsafe fn text(ptr: *const c_char) -> Result<Option<String>, CapiError> {
@@ -18,6 +18,50 @@ pub(crate) unsafe fn text(ptr: *const c_char) -> Result<Option<String>, CapiErro
             .map_err(|_| CapiError::invalid_arg("text must be UTF-8"))?
             .to_owned(),
     ))
+}
+/// The text lent to C, up to its first NUL.
+pub(crate) fn lent_text(text: &str) -> CString {
+    let end = text.find('\0').unwrap_or(text.len());
+    CString::new(&text[..end]).expect("cut at the first NUL")
+}
+/// An optional text's `out_has` and owned bytes; `out` is written only when it is present.
+pub(crate) fn optional_bytes(
+    out_has: *mut bool,
+    out: *mut RLMeshBytes,
+    text: Option<&str>,
+) -> Result<(), CapiError> {
+    if out.is_null() || out_has.is_null() {
+        return Err(CapiError::invalid_arg("null out"));
+    }
+    if let Some(text) = text {
+        bytes(out, text.to_owned())?;
+    }
+    unsafe {
+        /* SAFETY: checked non-null; the FFI caller supplies writable output storage for this call. */
+        write_out(out_has, text.is_some())
+    }
+}
+/// The crypto suites `names` lists; NULL is none given.
+pub(crate) unsafe fn suites(
+    names: *const *const c_char,
+    len: usize,
+) -> Result<Option<rlmesh::PairSuites>, CapiError> {
+    if names.is_null() {
+        return if len == 0 {
+            Ok(None)
+        } else {
+            Err(CapiError::invalid_arg("null suites"))
+        };
+    }
+    let mut parsed = Vec::with_capacity(len);
+    let refused = |err: &dyn std::fmt::Display| CapiError::invalid_arg(format!("suites: {err}"));
+    for &name in unsafe { crate::spaces::slice_arg(names, len, "suites") }? {
+        let name = unsafe { text(name) }?.ok_or_else(|| CapiError::invalid_arg("null suite"))?;
+        parsed.push(rlmesh::PairSuite::parse(&name).map_err(|err| refused(&err))?);
+    }
+    rlmesh::PairSuites::new(parsed)
+        .map(Some)
+        .map_err(|err| refused(&err))
 }
 pub(crate) fn dict(ptr: *const RLMeshValue) -> Result<Option<Metadata>, CapiError> {
     if ptr.is_null() {

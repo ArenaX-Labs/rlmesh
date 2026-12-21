@@ -539,6 +539,13 @@ inline constexpr std::string_view VERSION = RLMESH_VERSION;
 inline constexpr std::string_view DESCRIBE_METADATA_KEY = RLMESH_DESCRIBE_METADATA_KEY;
 inline constexpr int64_t DESCRIBE_SCHEMA_VERSION = RLMESH_DESCRIBE_SCHEMA_VERSION;
 inline constexpr std::string_view ENV_RESET_OPTIONS_KEY = RLMESH_ENV_RESET_OPTIONS_KEY;
+/// The env metadata key for its step rate, a positive number of steps per second. A run
+/// turns a clock's times into ticks at it.
+inline constexpr std::string_view ENV_TICK_HZ_KEY = RLMESH_ENV_TICK_HZ_KEY;
+/// The env metadata key for its chunk: how many upcoming actions it takes at once, a whole
+/// number from 1 to 1024. A run hands each chunk to the env's `plan` before it steps the
+/// first action.
+inline constexpr std::string_view ENV_CHUNK_KEY = RLMESH_ENV_CHUNK_KEY;
 
 /// How a build was made.
 enum class BuildSource : int32_t {
@@ -3773,7 +3780,7 @@ class Model {
   /// ("lab:7447/openpi"), as Python's Model(address).
   static Model from_address(std::string_view address) {
     RLMeshModel* h = nullptr;
-    detail::check_status(rlmesh_model_from_address(std::string(address).c_str(), &h));
+    detail::check_status(rlmesh_model_from_address(std::string(address).c_str(), nullptr, &h));
     return Model(h);
   }
   template <class P>
@@ -4080,8 +4087,9 @@ class EnvTarget {
   EnvTarget(std::string_view s) : target_(rlmesh_address_target(nullptr)), address_(s) {}
   EnvTarget(const EnvServer& s)
       : target_(rlmesh_env_server_target(s.raw())), keepalive_(s.state_) {}
-  EnvTarget(RemoteEnv& e) : target_(rlmesh_remote_env_target(e.raw())) {}
-  EnvTarget(RemoteVectorEnv& e) : target_(rlmesh_remote_vector_env_target(e.raw())) {}
+  // An open client holds its env: close it and give the env's address.
+  EnvTarget(const RemoteEnv&) = delete;
+  EnvTarget(const RemoteVectorEnv&) = delete;
   EnvTarget(Env& e) : target_(rlmesh_env_target(e.raw())) {}
   EnvTarget(VectorEnv& e) : target_(rlmesh_vector_env_target(e.raw())) {}
   EnvTarget(EnvFactoryBase& f) : target_(rlmesh_env_factory_target(f.handle())) {}
@@ -4091,6 +4099,117 @@ class EnvTarget {
     return c;
   }
 };
+/// Which clock a run follows.
+enum class ClockKind {
+  Stepped = RLMESH_CLOCK_KIND_STEPPED,  ///< the world waits for the model
+  Wall = RLMESH_CLOCK_KIND_WALL,        ///< the world does not wait; a run refuses it
+};
+/// The canonical spelling (`"stepped"`).
+inline std::string_view to_string(ClockKind v) {
+  return detail::sv(rlmesh_clock_kind_str(static_cast<RLMeshClockKind>(v)));
+}
+/// A stretch of a run's time: a count of ticks, or a time such as
+/// `std::chrono::milliseconds(100)`. Ticks always work. A time becomes ticks at the env's
+/// step rate, which the env declares under `ENV_TICK_HZ_KEY` or the clock gives.
+class ClockSpan {
+  RLMeshClockSpan raw_{};
+
+ public:
+  template <class I, std::enable_if_t<detail::value_integer<I>, int> = 0>
+  ClockSpan(I ticks) {
+    if (ticks < 0 ||
+        static_cast<std::make_unsigned_t<I>>(ticks) > std::numeric_limits<uint32_t>::max())
+      throw ValueError("a clock takes from 0 to 4294967295 ticks, got " + std::to_string(ticks));
+    raw_ = rlmesh_clock_span_ticks(static_cast<uint32_t>(ticks));
+  }
+  template <class R, class P>
+  ClockSpan(std::chrono::duration<R, P> time)
+      : raw_(rlmesh_clock_span_seconds(Duration(time).count())) {}
+  /// The ticks, unless this is a time.
+  std::optional<uint32_t> ticks() const {
+    if (raw_.kind == RLMESH_CLOCK_SPAN_KIND_TICKS) return raw_.ticks;
+    return {};
+  }
+  /// The time, unless this is ticks.
+  std::optional<Duration> time() const {
+    if (raw_.kind == RLMESH_CLOCK_SPAN_KIND_SECONDS) return Duration(raw_.seconds);
+    return {};
+  }
+  RLMeshClockSpan raw() const { return raw_; }
+
+  friend bool operator==(const ClockSpan& self, const ClockSpan& other) noexcept {
+    return self.raw_.kind == other.raw_.kind && self.raw_.ticks == other.raw_.ticks &&
+           self.raw_.seconds == other.raw_.seconds;
+  }
+  friend bool operator!=(const ClockSpan& self, const ClockSpan& other) noexcept {
+    return !(self == other);
+  }
+};
+/// A run's timing. Start from `Clock::stepped()`: the model's own cadence and no latency.
+struct Clock {
+  ClockKind kind = ClockKind::Stepped;
+  /// How much of each predicted chunk plays before the model is asked again. Unset: the
+  /// model's own cadence, else the env's chunk, else 1.
+  std::optional<ClockSpan> replan_every{};
+  /// Charges each chunk after an episode's first: it is computed from the observation that
+  /// long before it takes effect, while the chunk before it plays. At most `replan_every`,
+  /// and below it for a model that reads observation history.
+  std::optional<ClockSpan> latency{};
+  /// The env's step rate, for an env that declares none. One that contradicts the env's is
+  /// refused.
+  std::optional<double> tick_hz{};
+
+  /// The stepped clock: the runner advances the ticks and the world waits for the model.
+  static Clock stepped() { return {}; }
+  /// `"stepped"`.
+  std::string_view name() const { return to_string(kind); }
+  Clock& with_replan_every(std::optional<ClockSpan> value) & {
+    replan_every = std::move(value);
+    return *this;
+  }
+  Clock with_replan_every(std::optional<ClockSpan> value) && {
+    replan_every = std::move(value);
+    return std::move(*this);
+  }
+  Clock& with_latency(std::optional<ClockSpan> value) & {
+    latency = std::move(value);
+    return *this;
+  }
+  Clock with_latency(std::optional<ClockSpan> value) && {
+    latency = std::move(value);
+    return std::move(*this);
+  }
+  Clock& with_tick_hz(std::optional<double> value) & {
+    tick_hz = std::move(value);
+    return *this;
+  }
+  Clock with_tick_hz(std::optional<double> value) && {
+    tick_hz = std::move(value);
+    return std::move(*this);
+  }
+  RLMeshClock raw() const {
+    RLMeshClock c = RLMESH_CLOCK_INIT;
+    c.kind = static_cast<RLMeshClockKind>(kind);
+    if (replan_every) c.replan_every = replan_every->raw();
+    if (latency) c.latency = latency->raw();
+    c.has_tick_hz = tick_hz.has_value();
+    if (tick_hz) c.tick_hz = *tick_hz;
+    return c;
+  }
+
+  friend bool operator==(const Clock& self, const Clock& other) noexcept {
+    return self.kind == other.kind && self.replan_every == other.replan_every &&
+           self.latency == other.latency && self.tick_hz == other.tick_hz;
+  }
+  friend bool operator!=(const Clock& self, const Clock& other) noexcept {
+    return !(self == other);
+  }
+};
+inline std::string to_string(const Clock& v) {
+  auto c = v.raw();
+  return detail::text(rlmesh_clock_repr, &c);
+}
+inline std::ostream& operator<<(std::ostream& s, const Clock& v) { return s << to_string(v); }
 struct EpisodeResult {
   int64_t index = 0;
   std::optional<int64_t> seed{};
@@ -4553,18 +4672,18 @@ namespace detail {
 inline Owned<RLMeshRunHooks, rlmesh_run_hooks_free> hooks(RunHooks* user_hooks) {
   if (!user_hooks) return own<RLMeshRunHooks, rlmesh_run_hooks_free>(nullptr);
   RLMeshRunHooksVtable c = RLMESH_RUN_HOOKS_VTABLE_INIT;
-  c.on_run_start = [](void* u, const RLMeshRunContext* p) noexcept {
+  c.on_run_start = [](void* u, const RLMeshRunContext* p, RLMeshFlow*) noexcept {
     return callback([&] {
       static_cast<RunHooks*>(u)->on_run_start(
           std::make_shared<NativeRunContext>(rlmesh_run_context_clone(p)));
     });
   };
-  c.on_episode_start = [](void* u, int64_t e, const int64_t* seed) noexcept {
+  c.on_episode_start = [](void* u, int64_t e, const int64_t* seed, RLMeshFlow*) noexcept {
     return callback([&] {
       static_cast<RunHooks*>(u)->on_episode_start(e, seed ? std::optional(*seed) : std::nullopt);
     });
   };
-  c.on_step = [](void* u, const RLMeshStepEvent* e) noexcept {
+  c.on_step = [](void* u, const RLMeshStepEvent* e, RLMeshFlow*) noexcept {
     return callback([&] {
       auto context = std::make_shared<NativeRunContext>(rlmesh_run_context_clone(e->context));
       auto observation = Value::copy_of(e->observation);
@@ -4587,7 +4706,7 @@ inline Owned<RLMeshRunHooks, rlmesh_run_hooks_free> hooks(RunHooks* user_hooks) 
       static_cast<RunHooks*>(u)->on_step(v);
     });
   };
-  c.on_episode_end = [](void* u, const RLMeshEpisodeResult* e) noexcept {
+  c.on_episode_end = [](void* u, const RLMeshEpisodeResult* e, RLMeshFlow*) noexcept {
     return callback(
         [&] { static_cast<RunHooks*>(u)->on_episode_end(EpisodeResult::from_raw(*e)); });
   };
@@ -4741,9 +4860,8 @@ struct RunOptions {
   std::optional<std::string> instruction{};
   bool close_env = false;
   std::optional<bool> trust_entrypoints{};
-  // Unset: the model's own (its load()'s, else its spec's timing), else 1.
-  std::optional<uint32_t> execution_horizon{};
-  uint64_t prefetch_lead = 0;
+  /// The run's timing. Unset is `Clock::stepped()`.
+  std::optional<Clock> clock{};
   std::optional<View> view{};
   uint64_t trial_index_base = 0;
   std::optional<ext::CancelToken> cancel{};
@@ -4811,20 +4929,12 @@ struct RunOptions {
     trust_entrypoints = std::move(value);
     return std::move(*this);
   }
-  RunOptions& with_execution_horizon(std::optional<uint32_t> value) & {
-    execution_horizon = std::move(value);
+  RunOptions& with_clock(std::optional<Clock> value) & {
+    clock = std::move(value);
     return *this;
   }
-  RunOptions with_execution_horizon(std::optional<uint32_t> value) && {
-    execution_horizon = std::move(value);
-    return std::move(*this);
-  }
-  RunOptions& with_prefetch_lead(uint64_t value) & {
-    prefetch_lead = std::move(value);
-    return *this;
-  }
-  RunOptions with_prefetch_lead(uint64_t value) && {
-    prefetch_lead = std::move(value);
+  RunOptions with_clock(std::optional<Clock> value) && {
+    clock = std::move(value);
     return std::move(*this);
   }
   RunOptions& with_view(std::optional<View> value) & {
@@ -4863,8 +4973,9 @@ struct BindOptions {
     return std::move(*this);
   }
   bool close_env = false;
-  // Unset: the model's own (its load()'s, else its spec's timing), else 1.
-  std::optional<uint32_t> execution_horizon{};
+  // How many actions of each predicted chunk play before the model is asked again.
+  // Unset: the model's own cadence, else the env's chunk, else 1.
+  std::optional<uint32_t> replan_every{};
   // Borrowed for the binding's life: the binding is their run context, an
   // episode reset over before it ended counts as truncated, and on_run_end
   // fires at close.
@@ -4878,12 +4989,12 @@ struct BindOptions {
     close_env = value;
     return std::move(*this);
   }
-  BindOptions& with_execution_horizon(std::optional<uint32_t> value) & {
-    execution_horizon = value;
+  BindOptions& with_replan_every(std::optional<uint32_t> value) & {
+    replan_every = value;
     return *this;
   }
-  BindOptions with_execution_horizon(std::optional<uint32_t> value) && {
-    execution_horizon = value;
+  BindOptions with_replan_every(std::optional<uint32_t> value) && {
+    replan_every = value;
     return std::move(*this);
   }
   BindOptions& with_hooks(RunHooks* value) & {
@@ -4917,8 +5028,6 @@ void run_options(C& c, const O& o) {
   c.close_env = o.close_env;
   c.has_trust_entrypoints = o.trust_entrypoints.has_value();
   if (o.trust_entrypoints) c.trust_entrypoints = *o.trust_entrypoints;
-  c.has_execution_horizon = o.execution_horizon.has_value();
-  c.execution_horizon = o.execution_horizon.value_or(0);
   if (o.cancel) c.cancel = o.cancel->raw();
 }
 }  // namespace detail
@@ -5011,13 +5120,17 @@ inline RunResult run(ModelTarget model, EnvTarget env, const RunOptions& options
   int64_t empty = 0;
   detail::budgets(c, options, empty);
   detail::run_options(c, options);
-  c.prefetch_lead = options.prefetch_lead;
   auto hooks = detail::hooks(options.hooks);
   c.hooks = hooks.get();
   std::optional<RLMeshView> view{};
   if (options.view) {
     view = options.view->raw();
     c.view = &*view;
+  }
+  std::optional<RLMeshClock> clock{};
+  if (options.clock) {
+    clock = options.clock->raw();
+    c.clock = &*clock;
   }
   RLMeshRunResult* p = nullptr;
   detail::check_status(rlmesh_run(model.raw(), env.raw(), &c, &p));
@@ -5036,8 +5149,8 @@ inline Binding bind(ModelTarget model, EnvTarget target, const BindOptions& opti
     c.view = &*view;
   }
   c.close_env = options.close_env;
-  c.has_execution_horizon = options.execution_horizon.has_value();
-  c.execution_horizon = options.execution_horizon.value_or(0);
+  c.has_replan_every = options.replan_every.has_value();
+  c.replan_every = options.replan_every.value_or(0);
   std::shared_ptr<RLMeshRunHooks> hooks(detail::hooks(options.hooks).release(),
                                         rlmesh_run_hooks_free);
   c.hooks = hooks.get();
@@ -5405,12 +5518,12 @@ class NativeRunHooks final : public RunHooks {
   explicit NativeRunHooks(RLMeshRunHooks* p) : handle_(p, rlmesh_run_hooks_free) {}
   void on_run_start(std::shared_ptr<RunContext> c) override;
   void on_episode_start(int64_t e, std::optional<int64_t> s) override {
-    check_status(rlmesh_run_hooks_on_episode_start(handle_.get(), e, ptr(s)));
+    check_status(rlmesh_run_hooks_on_episode_start(handle_.get(), e, ptr(s), nullptr));
   }
   void on_step(const StepEvent& e) override;
   void on_episode_end(const EpisodeResult& e) override {
     auto c = e.raw();
-    check_status(rlmesh_run_hooks_on_episode_end(handle_.get(), &c));
+    check_status(rlmesh_run_hooks_on_episode_end(handle_.get(), &c, nullptr));
   }
   void on_run_end(const RunResult& r) override {
     auto p = own<RLMeshRunResult, rlmesh_run_result_free>(r.raw());
@@ -5450,7 +5563,7 @@ inline Owned<RLMeshRunContext, rlmesh_run_context_free> context(std::shared_ptr<
 }
 inline void NativeRunHooks::on_run_start(std::shared_ptr<RunContext> c) {
   auto p = context(std::move(c));
-  check_status(rlmesh_run_hooks_on_run_start(handle_.get(), p.get()));
+  check_status(rlmesh_run_hooks_on_run_start(handle_.get(), p.get(), nullptr));
 }
 inline void NativeRunHooks::on_step(const StepEvent& e) {
   class EventContext final : public RunContext {
@@ -5480,7 +5593,7 @@ inline void NativeRunHooks::on_step(const StepEvent& e) {
   c.step_ms = e.step_ms;
   c.context = ctx.get();
   c.final_observation = e.final_observation ? e.final_observation->raw() : nullptr;
-  check_status(rlmesh_run_hooks_on_step(handle_.get(), &c));
+  check_status(rlmesh_run_hooks_on_step(handle_.get(), &c, nullptr));
 }
 }  // namespace detail
 class Recorder {

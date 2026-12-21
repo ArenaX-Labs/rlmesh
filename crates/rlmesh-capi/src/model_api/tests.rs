@@ -110,6 +110,8 @@ fn vt(context: bool) -> RLMeshModelVtable {
         predict_chunk: None,
         predict_batch: None,
         predict_chunk_batch: None,
+        preprocess: None,
+        preprocess_batch: None,
         on_episode_end: Some(end),
         close: Some(close),
         load: None,

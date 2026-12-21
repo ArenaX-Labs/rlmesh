@@ -11,7 +11,9 @@ pub mod model;
 pub mod spaces;
 
 /// Shared action pacing selection and validation for language bindings.
-pub use crate::run::{CadenceDecl, EnvChunk, Replan, replan_cadence, resolve_execution_horizon};
+pub use crate::run::{
+    CadenceDecl, EnvChunk, Replan, max_episode_from_secs, replan_cadence, resolve_execution_horizon,
+};
 
 /// The async-trait macro the binding seams (`ModelHandler`, the wire-level env
 /// traits) are written with.

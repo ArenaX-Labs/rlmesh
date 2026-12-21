@@ -31,6 +31,7 @@ pub struct RLMeshEpisodeRecordOptions {
     pub included_in_metrics: bool,
     pub media: *const *const RLMeshMediaRef,
     pub media_len: usize,
+    pub end_reason: *const c_char,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -39,6 +40,7 @@ pub struct RLMeshWorkloadRecordOptions {
     pub config: *const RLMeshValue,
     pub episodes: *const *const RLMeshEpisodeRecord,
     pub episodes_len: usize,
+    pub stop_reason: *const c_char,
 }
 macro_rules! record {
     ($ty:ident, $native:ident, $require:ident, $free:ident, $equals:ident, $repr:ident, $dict:ident) => {
@@ -165,6 +167,24 @@ macro_rules! optional {
         }
     };
 }
+macro_rules! optional_string {
+    ($fn:ident, $ty:ident, $require:ident, $field:ident) => {
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $fn(
+            p: *const $ty,
+            out_has: *mut bool,
+            out: *mut RLMeshBytes,
+        ) -> RLMeshStatus {
+            guard(|| {
+                let record = unsafe {
+                    // SAFETY: the FFI contract supplies live handles and writable output storage.
+                    $require(p)
+                }?;
+                ffi::optional_bytes(out_has, out, record.$field.as_deref())
+            })
+        }
+    };
+}
 macro_rules! string {
     ($fn:ident, $ty:ident, $require:ident, $field:ident) => {
         #[unsafe(no_mangle)]
@@ -268,6 +288,18 @@ scalar!(
     episode,
     usize,
     |r| r.media.len()
+);
+optional_string!(
+    rlmesh_episode_record_end_reason,
+    RLMeshEpisodeRecord,
+    episode,
+    end_reason
+);
+optional_string!(
+    rlmesh_workload_record_stop_reason,
+    RLMeshWorkloadRecord,
+    workload,
+    stop_reason
 );
 string!(
     rlmesh_workload_record_model,
@@ -378,6 +410,7 @@ pub unsafe extern "C" fn rlmesh_episode_record_new(
             r.success = o.has_success.then_some(o.success);
             r.duration_s = o.duration_s;
             r.included_in_metrics = o.included_in_metrics;
+            r.end_reason = unsafe { ffi::text(o.end_reason) }?;
             r.media = unsafe { slice_arg(o.media, o.media_len, "media") }?
                 .iter()
                 .map(|&p| {
@@ -419,6 +452,7 @@ pub unsafe extern "C" fn rlmesh_workload_record_new(
         };
         if let Some(o) = unsafe { sizing::read(options, "RLMeshWorkloadRecordOptions") }? {
             r.config = ffi::dict(o.config)?.unwrap_or_default();
+            r.stop_reason = unsafe { ffi::text(o.stop_reason) }?;
             r.episodes = unsafe { slice_arg(o.episodes, o.episodes_len, "episodes") }?
                 .iter()
                 .map(|&p| {

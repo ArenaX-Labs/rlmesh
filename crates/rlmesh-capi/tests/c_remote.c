@@ -85,13 +85,47 @@ static char* text(RLMeshBytes bytes) {
   rlmesh_bytes_free(bytes);
   return s;
 }
+static void protection_reaches_the_connection(RLMeshEnv* env) {
+  CHECK(setenv("RLMESH_PAIR_MIN_PROTECTION", "encrypted", 1) == 0);
+  for (int encrypted = 0; encrypted < 2; ++encrypted) {
+    RLMeshServeOptions serve = RLMESH_SERVE_OPTIONS_INIT;
+    serve.has_protection = true;
+    serve.protection = encrypted ? RLMESH_PROTECTION_ENCRYPTED : RLMESH_PROTECTION_INTEGRITY;
+    RLMeshEnvServerOptions options = RLMESH_ENV_SERVER_OPTIONS_INIT;
+    options.options = &serve;
+    options.close_env_on_shutdown = false;
+    RLMeshEnvServer* server = NULL;
+    CHECK(rlmesh_env_server_new(&env, 1, &options, &server) == RLMESH_OK);
+    CHECK(rlmesh_env_server_start(server) == RLMESH_OK);
+    RLMeshBytes bytes = {NULL, 0, 0};
+    CHECK(rlmesh_env_server_address(server, &bytes) == RLMESH_OK);
+    char* address = text(bytes);
+    const char* unknown[] = {"no-such-suite"};
+    const char* classical[] = {"classical"};
+    RLMeshRemoteEnvOptions dial = RLMESH_REMOTE_ENV_OPTIONS_INIT;
+    dial.address = address;
+    dial.suites = unknown;
+    dial.suites_len = 1;
+    RLMeshRemoteEnv* remote = NULL;
+    CHECK(rlmesh_remote_env_new(&dial, &remote) == RLMESH_ERR_INVALID_ARGUMENT && !remote);
+    dial.suites = classical;
+    CHECK((rlmesh_remote_env_new(&dial, &remote) == RLMESH_OK) == (encrypted == 1));
+    rlmesh_remote_env_free(remote);
+    free(address);
+    rlmesh_env_server_free(server);
+  }
+  CHECK(unsetenv("RLMESH_PAIR_MIN_PROTECTION") == 0);
+  CHECK(strcmp(rlmesh_protection_str(RLMESH_PROTECTION_INTEGRITY), "integrity") == 0);
+  CHECK(strcmp(rlmesh_protection_str(RLMESH_PROTECTION_ENCRYPTED), "encrypted") == 0);
+  CHECK(rlmesh_protection_str(RLMESH_PROTECTION_INVALID) == NULL);
+}
 int main(void) {
   RLMeshRemoteEnv* remote = NULL;
   RLMeshRemoteVectorEnv* vector = NULL;
   RLMeshModel* served = NULL;
   CHECK(rlmesh_remote_env_new(NULL, &remote) == RLMESH_ERR_INVALID_ARGUMENT && remote == NULL);
-  CHECK(rlmesh_model_from_address(NULL, &served) == RLMESH_ERR_INVALID_ARGUMENT && !served);
-  CHECK(rlmesh_model_from_address("127.0.0.1:1", &served) == RLMESH_ERR_INVALID_ARGUMENT &&
+  CHECK(rlmesh_model_from_address(NULL, NULL, &served) == RLMESH_ERR_INVALID_ARGUMENT && !served);
+  CHECK(rlmesh_model_from_address("127.0.0.1:1", NULL, &served) == RLMESH_ERR_INVALID_ARGUMENT &&
         !served && strstr(rlmesh_last_error_message(), "participant address") != NULL);
   RLMeshRemoteEnvOptions eo = RLMESH_REMOTE_ENV_OPTIONS_INIT;
   eo.address = "tcp://127.0.0.1:1";
@@ -208,7 +242,15 @@ int main(void) {
   CHECK(unsetenv("RLMESH_READY_FILE") == 0);
   char served_at[64];
   snprintf(served_at, sizeof(served_at), "127.0.0.1:%d/policy", port);
-  CHECK(rlmesh_model_from_address(served_at, &served) == RLMESH_OK);
+  const char* unknown[] = {"no-such-suite"};
+  RLMeshRemoteModelOptions mo = RLMESH_REMOTE_MODEL_OPTIONS_INIT;
+  mo.suites = unknown;
+  mo.suites_len = 1;
+  CHECK(rlmesh_model_from_address(served_at, &mo, &served) == RLMESH_ERR_INVALID_ARGUMENT &&
+        !served);
+  const char* classical[] = {"classical"};
+  mo.suites = classical;
+  CHECK(rlmesh_model_from_address(served_at, &mo, &served) == RLMESH_OK);
   RLMeshModel* clone = NULL;
   CHECK(rlmesh_model_clone(served, &clone) == RLMESH_OK);
   rlmesh_model_free(served);
@@ -233,6 +275,7 @@ int main(void) {
   rlmesh_value_free(info);
   CHECK(rlmesh_binding_close(binding) == RLMESH_OK);
   rlmesh_binding_free(binding);
+  protection_reaches_the_connection(local);
   rlmesh_env_free(local);
   rlmesh_model_free(served);
   CHECK(rlmesh_ext_cancel_token_cancel(work.cancel) == RLMESH_OK);

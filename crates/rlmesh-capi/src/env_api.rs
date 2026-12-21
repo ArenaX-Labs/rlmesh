@@ -47,6 +47,7 @@ type VectorStep = unsafe extern "C" fn(
     *mut bool,
     *mut *mut RLMeshValue,
 ) -> i32;
+type Plan = unsafe extern "C" fn(*mut c_void, *const *const RLMeshValue, usize) -> i32;
 type Render = unsafe extern "C" fn(*mut c_void, *mut *mut RLMeshValue) -> i32;
 type Close = unsafe extern "C" fn(*mut c_void) -> i32;
 type Free = unsafe extern "C" fn(*mut c_void);
@@ -56,6 +57,7 @@ pub struct RLMeshEnvVtable {
     pub struct_size: usize,
     pub reset: Option<Reset>,
     pub step: Option<Step>,
+    pub plan: Option<Plan>,
     pub render: Option<Render>,
     pub close: Option<Close>,
     pub free_user_data: Option<Free>,
@@ -277,6 +279,16 @@ impl Env for CEnv {
         };
         let (obs, info) = read_outputs(status, obs, info)?;
         Ok((obs, reward, terminated, truncated, info))
+    }
+    fn plan(&mut self, actions: &[Value]) -> rlmesh::Result<()> {
+        open(self.closed)?;
+        let Some(f) = self.vt.plan else {
+            return Ok(());
+        };
+        let actions: Vec<_> = actions.iter().cloned().map(RLMeshValue::new).collect();
+        let actions: Vec<_> = actions.iter().map(std::ptr::from_ref).collect();
+        let _callback_frame = crate::abi::status::CallbackFrame::enter();
+        callback(unsafe { f(self.ud.ptr, actions.as_ptr(), actions.len()) })
     }
     attrs!();
 }
@@ -560,6 +572,11 @@ impl Env for BorrowedEnv {
         let mut e = lock(&self.inner);
         open(self.stopped.load(Ordering::Acquire))?;
         e.step(a)
+    }
+    fn plan(&mut self, actions: &[Value]) -> rlmesh::Result<()> {
+        let mut e = lock(&self.inner);
+        open(self.stopped.load(Ordering::Acquire))?;
+        e.plan(actions)
     }
     borrowed_attrs!();
 }

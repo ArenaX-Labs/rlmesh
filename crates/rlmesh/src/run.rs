@@ -19,7 +19,7 @@ pub(crate) use cadence::default_cadence;
 pub use cadence::{CadenceDecl, EnvChunk, Replan, replan_cadence};
 pub use hooks::{Flow, RunContext, RunFrame, RunHooks};
 pub(crate) use options::check_horizon;
-pub use options::{BindOptions, RunOptions, resolve_execution_horizon};
+pub use options::{BindOptions, RunOptions, max_episode_from_secs, resolve_execution_horizon};
 pub use results::{EpisodeResult, RunResult, RunResultSaveOptions, StepEvent, TelemetryRow};
 pub(crate) use results::{success_rate, success_rate_of};
 pub use targets::{EnvTarget, ModelTarget, RANDOM_SAMPLE, RandomSample};

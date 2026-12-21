@@ -103,21 +103,7 @@ impl PyModel {
             .map(|v| nonnegative("max_episode_steps", v))
             .transpose()?;
         let max_episode = option!("max_episode_seconds", f64)
-            .map(|v| {
-                if v == f64::INFINITY {
-                    return Ok(std::time::Duration::MAX);
-                }
-                std::time::Duration::try_from_secs_f64(v).map_err(|_| {
-                    pyo3::exceptions::PyValueError::new_err(format!(
-                        "max_episode_seconds must be > 0, got {}",
-                        if v.is_nan() {
-                            "nan".to_owned()
-                        } else {
-                            v.to_string()
-                        }
-                    ))
-                })
-            })
+            .map(|v| rlmesh::binding::max_episode_from_secs(v).map_err(to_py_err))
             .transpose()?;
         let clock = match options.get_item("clock")?.filter(|v| !v.is_none()) {
             Some(clock) => Some(

@@ -495,7 +495,7 @@ void exceptions() {
   }
   set_warning_handler([](const Warning&) { throw OwnError(29); });
   try {
-    model.run(env, rlmesh::RunOptions{}.with_execution_horizon(2));
+    model.run(env, rlmesh::RunOptions{}.with_clock(rlmesh::Clock::stepped().with_replan_every(2)));
     assert(false);
   } catch (const OwnError& e) {
     assert(e.tag == 29);
@@ -666,7 +666,9 @@ void vector_and_chunks() {
   assert(chunk.run(env).total_steps() == 2);
   assert(calls == 1);
   calls = 0;
-  assert(chunk.run(env, rlmesh::RunOptions{}.with_execution_horizon(2)).total_steps() == 2);
+  assert(
+      chunk.run(env, rlmesh::RunOptions{}.with_clock(rlmesh::Clock::stepped().with_replan_every(2)))
+          .total_steps() == 2);
   assert(calls == 1);
   auto batch_policy = [](const Value&) { return BatchCounter{}.observations(); };
   Model scalar(batch_policy);

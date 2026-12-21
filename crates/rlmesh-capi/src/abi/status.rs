@@ -8,15 +8,12 @@ use std::sync::{Arc, Mutex};
 
 use rlmesh::{ErrorClass, ErrorCode, ModelErrorCode};
 
-/// Integer values are stable (ABI). Values 0-8 and 99 keep their original
-/// discriminants; 9-12 are the cross-language error classes.
+/// Integer values are stable (ABI).
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RLMeshStatus {
     Ok = 0,
     InvalidArgument = 1,
-    #[allow(dead_code)]
-    InvalidValue = 2,
     Environment = 3,
     Model = 4,
     Connection = 5,
@@ -99,7 +96,7 @@ impl RLMeshErrorClass {
         match status {
             RLMeshStatus::Ok => Self::Invalid,
             RLMeshStatus::InvalidArgument => Self::ValueError,
-            RLMeshStatus::InvalidValue | RLMeshStatus::Type => Self::TypeError,
+            RLMeshStatus::Type => Self::TypeError,
             RLMeshStatus::Environment => Self::EnvironmentException,
             RLMeshStatus::Model => Self::ModelException,
             RLMeshStatus::Connection => Self::ConnectionError,
@@ -405,6 +402,7 @@ impl From<rlmesh::Error> for CapiError {
 struct LastError {
     payload: Option<HostPayload>,
     message: CString,
+    text: CString,
     recoverable: bool,
     status: RLMeshStatus,
     class: RLMeshErrorClass,
@@ -417,8 +415,18 @@ thread_local! {
 }
 
 fn store(err: &CapiError) {
-    let safe: Vec<u8> = err.message.bytes().filter(|&b| b != 0).collect();
-    let message = CString::new(safe).unwrap_or_default();
+    let without_nul = |text: &str| CString::new(text.replace('\0', "")).unwrap_or_default();
+    let message = without_nul(&err.message);
+    let text = without_nul(
+        err.code
+            .and_then(|code| {
+                err.message
+                    .strip_prefix('[')?
+                    .strip_prefix(code.as_str())?
+                    .strip_prefix("] ")
+            })
+            .unwrap_or(&err.message),
+    );
     let code_text = err
         .code
         .map(|code| CString::new(code.as_str()).expect("code spellings contain no NUL"));
@@ -426,6 +434,7 @@ fn store(err: &CapiError) {
         slot.replace(Some(LastError {
             payload: err.payload.clone(),
             message,
+            text,
             recoverable: err.recoverable,
             status: err.status,
             class: err.class,
@@ -559,6 +568,16 @@ where
 pub extern "C" fn rlmesh_last_error_message() -> *const c_char {
     LAST_ERROR.with(|slot| match &*slot.borrow() {
         Some(last) => last.message.as_ptr(),
+        None => std::ptr::null(),
+    })
+}
+
+/// The same error's message without the `[CODE] ` an environment or model error's
+/// starts with. Valid until the next RLMesh call on this thread; NULL if none.
+#[unsafe(no_mangle)]
+pub extern "C" fn rlmesh_last_error_text() -> *const c_char {
+    LAST_ERROR.with(|slot| match &*slot.borrow() {
+        Some(last) => last.text.as_ptr(),
         None => std::ptr::null(),
     })
 }

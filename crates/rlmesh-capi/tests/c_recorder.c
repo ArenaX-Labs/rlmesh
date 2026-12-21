@@ -173,6 +173,7 @@ static void record_snapshots(void) {
   eo.has_success = true;
   eo.success = true;
   eo.duration_s = .125;
+  eo.end_reason = "gave up";
   int64_t seed = -7;
   RLMeshEpisodeRecord* episode = NULL;
   OK(rlmesh_episode_record_new(2, &seed, 3, 4.5, true, false, &eo, &episode));
@@ -188,6 +189,10 @@ static void record_snapshots(void) {
   assert(rlmesh_episode_record_success(episode, &success) && success);
   assert(rlmesh_episode_record_duration_s(episode) == .125 &&
          rlmesh_episode_record_included_in_metrics(episode));
+  bool has = false;
+  OK(rlmesh_episode_record_end_reason(episode, &has, &bytes));
+  assert(has);
+  bytes_equal(bytes, "gave up");
   assert(rlmesh_episode_record_media_len(episode) == 1);
   RLMeshMediaRef* absent = media;
   assert(rlmesh_episode_record_media_get(episode, 1, &absent) == RLMESH_ERR_INVALID_ARGUMENT &&
@@ -196,6 +201,7 @@ static void record_snapshots(void) {
   const RLMeshEpisodeRecord* episodes[] = {episode};
   wo.episodes = episodes;
   wo.episodes_len = 1;
+  wo.stop_reason = "enough";
   RLMeshWorkloadRecord* workload = NULL;
   char model[] = "model";
   OK(rlmesh_workload_record_new(model, "env", "task", &wo, &workload));
@@ -203,6 +209,9 @@ static void record_snapshots(void) {
   rlmesh_episode_record_free(episode);
   OK(rlmesh_workload_record_model(workload, &bytes));
   bytes_equal(bytes, "model");
+  OK(rlmesh_workload_record_stop_reason(workload, &has, &bytes));
+  assert(has);
+  bytes_equal(bytes, "enough");
   OK(rlmesh_workload_record_env(workload, &bytes));
   bytes_equal(bytes, "env");
   OK(rlmesh_workload_record_task(workload, &bytes));
@@ -585,18 +594,18 @@ static void recorder_and_runs(const char* root) {
   co.binding = context;
   OK(rlmesh_recorder_capture(recorder, "manual", "env", &co, &capture));
   state.lanes = 2;
-  assert(rlmesh_run_hooks_on_episode_start(capture, 0, NULL) == RLMESH_ERR_INVALID_ARGUMENT);
+  assert(rlmesh_run_hooks_on_episode_start(capture, 0, NULL, NULL) == RLMESH_ERR_INVALID_ARGUMENT);
   assert(strstr(rlmesh_last_error_message(), "recorder captures frames from a single env"));
   rlmesh_run_hooks_free(capture);
   const char* empty = NULL;
   co.cameras = &empty;
   co.cameras_len = 0;
   OK(rlmesh_recorder_capture(recorder, "metrics", "env", &co, &capture));
-  OK(rlmesh_run_hooks_on_run_start(capture, context));
+  OK(rlmesh_run_hooks_on_run_start(capture, context, NULL));
   rlmesh_run_context_free(context);
   assert(state.context_frees == 0);
   rlmesh_recorder_free(recorder);
-  OK(rlmesh_run_hooks_on_episode_start(capture, 0, NULL));
+  OK(rlmesh_run_hooks_on_episode_start(capture, 0, NULL, NULL));
   RLMeshValue *observation = NULL, *info = NULL;
   OK(rlmesh_value_int(0, &observation));
   OK(rlmesh_value_dict(NULL, NULL, 0, &info));
@@ -604,13 +613,13 @@ static void recorder_and_runs(const char* root) {
   event.observation = observation;
   event.action = observation;
   event.info = info;
-  OK(rlmesh_run_hooks_on_step(capture, &event));
+  OK(rlmesh_run_hooks_on_step(capture, &event, NULL));
   rlmesh_value_free(observation);
   rlmesh_value_free(info);
   RLMeshEpisodeResult er = RLMESH_EPISODE_RESULT_INIT;
   er.steps = 1;
   er.reward = 7;
-  OK(rlmesh_run_hooks_on_episode_end(capture, &er));
+  OK(rlmesh_run_hooks_on_episode_end(capture, &er, NULL));
   RLMeshRunResultOptions rro = RLMESH_RUN_RESULT_OPTIONS_INIT;
   OK(rlmesh_run_result_new(&rro, &result));
   OK(rlmesh_run_hooks_on_run_end(capture, result));

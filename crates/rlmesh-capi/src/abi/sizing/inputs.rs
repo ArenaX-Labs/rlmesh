@@ -58,7 +58,9 @@ input!(
 );
 input!(
     crate::env_server::RLMeshServeOptions,
-    has_close_timeout_seconds
+    has_close_timeout_seconds,
+    has_protection,
+    post_quantum_integrity
 );
 input!(
     crate::model_api::RLMeshExtModelServeOptions,
@@ -109,7 +111,8 @@ input!(crate::recorder::records::RLMeshWorkloadRecordOptions);
 input!(
     crate::remote_api::RLMeshRemoteEnvOptions,
     has_connect_timeout_seconds,
-    has_request_timeout_seconds
+    has_request_timeout_seconds,
+    post_quantum_integrity
 );
 input!(
     crate::run_api::RLMeshRunOptions,
@@ -119,7 +122,7 @@ input!(
     close_env,
     has_trust_entrypoints,
     trust_entrypoints,
-    has_execution_horizon
+    post_quantum_integrity
 );
 input!(crate::run_hooks::RLMeshRunContextVtable);
 input!(crate::run_hooks::RLMeshRunHooksVtable);
@@ -142,10 +145,22 @@ input!(
 );
 input!(crate::run_results::RLMeshRunResultOptions);
 input!(
-    crate::binding_api::RLMeshBindOptions;
-    first_appended = hooks;
-    appended = [hooks, view];
-    bools = [close_env, has_execution_horizon]
+    crate::binding_api::RLMeshBindOptions,
+    has_replan_every,
+    close_env,
+    post_quantum_integrity
+);
+input!(crate::clock::RLMeshClock, has_tick_hz);
+input!(
+    crate::clock::RLMeshClockSummary,
+    has_tick_hz,
+    tick_hz_given,
+    has_model_chunk
+);
+input!(crate::clock::RLMeshEnvTransport, has_reason);
+input!(
+    crate::model_api::RLMeshRemoteModelOptions,
+    post_quantum_integrity
 );
 input!(crate::space_handle::RLMeshBoxOptions);
 input!(crate::space_handle::RLMeshDiscreteOptions);

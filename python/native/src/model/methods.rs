@@ -462,14 +462,7 @@ impl PyModel {
         let cancel = rlmesh::ext::CancelToken::new();
         let signal = cancel.clone();
         let max_episode = max_episode_seconds
-            .map(|seconds| {
-                if seconds == f64::INFINITY {
-                    return Ok(Duration::MAX);
-                }
-                Duration::try_from_secs_f64(seconds).map_err(|_| {
-                    pyo3::exceptions::PyValueError::new_err("max_episode_seconds must be > 0")
-                })
-            })
+            .map(|seconds| rlmesh::binding::max_episode_from_secs(seconds).map_err(to_py_err))
             .transpose()?;
         let max_episode_steps = max_episode_steps
             .map(|steps| {

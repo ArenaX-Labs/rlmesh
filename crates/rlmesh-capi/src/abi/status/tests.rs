@@ -284,3 +284,28 @@ fn payloads_free_once_on_replacement_success_and_error_overwrite() {
     drop(clone);
     assert_eq!(count.load(Ordering::SeqCst), 3);
 }
+
+#[test]
+fn the_error_text_drops_exactly_the_code_prefix() {
+    for (err, code, expected) in [
+        (
+            rlmesh::Error::environment("[x] y"),
+            Some("INTERNAL"),
+            "[x] y",
+        ),
+        (
+            rlmesh::Error::model("declined"),
+            Some("INTERNAL"),
+            "declined",
+        ),
+        (
+            rlmesh::Error::Runtime("[INTERNAL] kept".into()),
+            None,
+            "[INTERNAL] kept",
+        ),
+    ] {
+        fail_with(err);
+        assert_eq!(text(rlmesh_last_error_code_str()).as_deref(), code);
+        assert_eq!(text(rlmesh_last_error_text()).as_deref(), Some(expected));
+    }
+}

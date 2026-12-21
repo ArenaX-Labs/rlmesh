@@ -20,12 +20,15 @@ use std::sync::{
 #[derive(Clone, Copy)]
 pub struct RLMeshBindOptions {
     pub struct_size: usize,
-    pub execution_horizon: u32,
+    pub replan_every: u32,
+    pub has_replan_every: bool,
     pub close_env: bool,
-    pub has_execution_horizon: bool,
-    pub _reserved: [u8; 2],
+    pub post_quantum_integrity: bool,
+    pub _reserved: [u8; 1],
     pub hooks: *mut crate::run_hooks::RLMeshRunHooks,
     pub view: *const crate::view::RLMeshView,
+    pub suites: *const *const std::ffi::c_char,
+    pub suites_len: usize,
 }
 // Stable allocations hold the local envs a Binding<'static> borrows. Only
 // the binding touches them; it drops first, then the gates stop and drain
@@ -99,10 +102,6 @@ impl Backing {
                 .ok_or_else(|| CapiError::invalid_arg("null server"))?
                 .facade()
                 .into()),
-                3 | 4 => Err(CapiError::type_error(
-                    "binding a RemoteEnv is gone in rlmesh 0.2: an open RemoteEnv holds its \
-                     env's lease, so close it and bind its address",
-                )),
                 _ => Err(CapiError::invalid_arg("invalid or unsupported env target")),
             },
         }
@@ -241,13 +240,14 @@ pub unsafe extern "C" fn rlmesh_bind(
         let mut options = rlmesh::BindOptions::default();
         let mut hooks = None;
         if let Some(o) = unsafe { sizing::read(o, "RLMeshBindOptions") }? {
-            if o._reserved != [0; 2] {
+            if o._reserved != [0; 1] {
                 return Err(CapiError::type_error("reserved bind bytes must be zero"));
             }
             options.view = unsafe { crate::view::read(o.view) }?;
             options.close_env = o.close_env;
-            options.replan_every = (o.has_execution_horizon || o.execution_horizon != 0)
-                .then_some(o.execution_horizon);
+            options.replan_every = o.has_replan_every.then_some(o.replan_every);
+            options.suites = unsafe { ffi::suites(o.suites, o.suites_len) }?;
+            options.post_quantum_integrity = o.post_quantum_integrity;
             if !o.hooks.is_null() {
                 let bound = HooksBox(Box::into_raw(Box::new(unsafe {
                     crate::run_hooks::BoundHooks::new(o.hooks)

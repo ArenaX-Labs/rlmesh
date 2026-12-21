@@ -17,7 +17,6 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::Duration;
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct RLMeshModelTarget {
@@ -73,63 +72,27 @@ pub struct RLMeshRunOptions {
     pub episodes: u64,
     pub max_episode_steps: u64,
     pub max_episode_seconds: f64,
-    pub prefetch_lead: u64,
     pub trial_index_base: u64,
-    pub execution_horizon: u32,
     pub has_episodes: bool,
     pub has_max_episode_steps: bool,
     pub has_max_episode_seconds: bool,
     pub close_env: bool,
     pub has_trust_entrypoints: bool,
     pub trust_entrypoints: bool,
-    pub has_execution_horizon: bool,
-    pub _reserved: [u8; 5],
+    pub post_quantum_integrity: bool,
+    pub _reserved: [u8; 1],
     pub instruction: *const c_char,
     pub view: *const crate::view::RLMeshView,
-}
-/// The clock the 0.1 fields name: `execution_horizon` is the replan cadence, and a
-/// `prefetch_lead` of `n` asked for the next chunk with `n` actions of the current one left
-/// after the one about to run, so its chunks are charged `n + 1` ticks of latency.
-fn clock(
-    execution_horizon: Option<u32>,
-    prefetch_lead: u64,
-) -> Result<rlmesh::clock::Stepped, CapiError> {
-    let mut clock = rlmesh::Clock::stepped();
-    if let Some(every) = execution_horizon {
-        clock = clock.replan_every(every);
-    }
-    if prefetch_lead > 0 {
-        let latency = u32::try_from(prefetch_lead)
-            .ok()
-            .and_then(|lead| lead.checked_add(1))
-            .ok_or_else(|| {
-                CapiError::invalid_arg(format!(
-                    "prefetch_lead must be below {}, got {prefetch_lead}",
-                    u32::MAX
-                ))
-            })?;
-        clock = clock.latency(latency);
-    }
-    Ok(clock)
-}
-pub(crate) fn seconds(v: f64) -> Result<Option<Duration>, CapiError> {
-    if v.is_nan() || v <= 0.0 {
-        return Err(CapiError::invalid_arg("max_episode_seconds must be > 0"));
-    }
-    if v == f64::INFINITY {
-        Ok(None)
-    } else {
-        Ok(Some(
-            Duration::try_from_secs_f64(v).unwrap_or(Duration::MAX),
-        ))
-    }
+    pub clock: *const crate::clock::RLMeshClock,
+    pub suites: *const *const c_char,
+    pub suites_len: usize,
 }
 pub(crate) unsafe fn options(
     p: *const RLMeshRunOptions,
 ) -> Result<rlmesh::RunOptions<'static>, CapiError> {
     let mut r = rlmesh::RunOptions::default();
     if let Some(o) = unsafe { sizing::read(p, "RLMeshRunOptions") }? {
-        if o._reserved != [0; 5] {
+        if o._reserved != [0; 1] {
             return Err(CapiError::type_error(
                 "reserved run option bytes must be zero",
             ));
@@ -144,21 +107,15 @@ pub(crate) unsafe fn options(
             Some(unsafe { crate::spaces::slice_arg(o.seeds, o.seeds_len, "seeds") }?.to_vec())
         };
         r.max_episode_steps = o.has_max_episode_steps.then_some(o.max_episode_steps);
-        r.max_episode = if o.has_max_episode_seconds {
-            seconds(o.max_episode_seconds)?
-        } else {
-            None
-        };
+        r.max_episode = o
+            .has_max_episode_seconds
+            .then(|| rlmesh::binding::max_episode_from_secs(o.max_episode_seconds))
+            .transpose()?;
         r.close_env = o.close_env;
         r.trust_entrypoints = o.has_trust_entrypoints.then_some(o.trust_entrypoints);
-        r.clock = Some(
-            clock(
-                (o.has_execution_horizon || o.execution_horizon != 0)
-                    .then_some(o.execution_horizon),
-                o.prefetch_lead,
-            )?
-            .into(),
-        );
+        r.clock = unsafe { crate::clock::read(o.clock) }?.map(Into::into);
+        r.suites = unsafe { ffi::suites(o.suites, o.suites_len) }?;
+        r.post_quantum_integrity = o.post_quantum_integrity;
         r.instruction = unsafe { ffi::text(o.instruction) }?;
         r.view = unsafe { crate::view::read(o.view) }?;
         r.trial_index_base = o.trial_index_base;
@@ -191,14 +148,6 @@ pub(crate) unsafe fn with_env<R>(
             .ok_or_else(|| CapiError::invalid_arg("null server"))?
             .facade()
             .into()),
-        3 => {
-            let mut lease = unsafe { crate::remote_api::borrow_env(t.handle.cast()) }?;
-            f(lease.get().into())
-        }
-        4 => {
-            let mut lease = unsafe { crate::remote_api::borrow_vector(t.handle.cast()) }?;
-            f(lease.get().into())
-        }
         5 => {
             let h = unsafe { t.handle.cast::<RLMeshEnv>().as_ref() }
                 .ok_or_else(|| CapiError::invalid_arg("null env"))?;
@@ -266,33 +215,4 @@ pub unsafe extern "C" fn rlmesh_model_run(
     out: *mut *mut RLMeshRunResult,
 ) -> RLMeshStatus {
     unsafe { rlmesh_run(rlmesh_model_target(model), env, p, out) }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::clock;
-
-    #[test]
-    fn a_prefetch_lead_of_n_charges_n_plus_one_ticks_as_in_0_1() {
-        let stepped = |every: Option<u32>, latency: Option<u32>| {
-            let mut clock = rlmesh::Clock::stepped();
-            if let Some(every) = every {
-                clock = clock.replan_every(every);
-            }
-            if let Some(latency) = latency {
-                clock = clock.latency(latency);
-            }
-            clock
-        };
-        assert_eq!(clock(None, 0).ok(), Some(stepped(None, None)));
-        assert_eq!(clock(Some(4), 0).ok(), Some(stepped(Some(4), None)));
-        assert_eq!(clock(Some(4), 2).ok(), Some(stepped(Some(4), Some(3))));
-        for lead in [u64::from(u32::MAX), 1 << 32, u64::MAX] {
-            let refused = clock(None, lead).err().map(|err| err.message);
-            assert_eq!(
-                refused.as_deref(),
-                Some(format!("prefetch_lead must be below 4294967295, got {lead}").as_str())
-            );
-        }
-    }
 }

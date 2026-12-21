@@ -52,6 +52,29 @@ fn bytes(out: *mut RLMeshBytes, text: &str) -> Result<(), CapiError> {
     }
 }
 #[unsafe(no_mangle)]
+pub extern "C" fn rlmesh_env_contract_autoreset_mode(contract: *const RLMeshEnvContract) -> i32 {
+    guard_value(0, || {
+        unsafe {
+            // SAFETY: the FFI contract supplies a live handle or NULL.
+            RLMeshEnvContract::as_ref(contract)
+        }
+        .map_or(0, |contract| contract.autoreset_mode.into())
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn rlmesh_autoreset_mode_str(mode: i32) -> *const std::ffi::c_char {
+    use rlmesh_spaces::AutoresetMode;
+    if mode == 0 {
+        return std::ptr::null();
+    }
+    match AutoresetMode::try_from(mode) {
+        Ok(AutoresetMode::NextStep) => c"NextStep".as_ptr(),
+        Ok(AutoresetMode::SameStep) => c"SameStep".as_ptr(),
+        Ok(AutoresetMode::Disabled) => c"Disabled".as_ptr(),
+        Err(_) => std::ptr::null(),
+    }
+}
+#[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_env_contract_clone(
     contract: *const RLMeshEnvContract,
 ) -> *mut RLMeshEnvContract {

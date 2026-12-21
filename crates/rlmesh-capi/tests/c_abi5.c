@@ -56,7 +56,7 @@ int main(void) {
   int64_t number;
   CHECK(rlmesh_value_as_int(scalar, &number) == RLMESH_OK && number == 42);
   rlmesh_value_free(scalar);
-  CHECK(rlmesh_abi_check() && RLMESH_ABI_VERSION == 6);
+  CHECK(rlmesh_abi_check() && RLMESH_ABI_VERSION == 7);
   RLMeshModelVtable zero = {0};
   RLMeshModel* model = NULL;
   CHECK(rlmesh_model_new(&zero, NULL, NULL, &model) == RLMESH_ERR_INVALID_ARGUMENT &&
@@ -111,6 +111,6 @@ int main(void) {
   CHECK(rlmesh_run_result_episodes_get(result, 0, &filled.episode) == RLMESH_ERR_INVALID_ARGUMENT &&
         filled.episode.steps == 77);
   rlmesh_run_result_free(result);
-  if (!failures) puts("C ABI 5 sizing OK");
+  if (!failures) puts("C ABI sizing OK");
   return failures ? 1 : 0;
 }

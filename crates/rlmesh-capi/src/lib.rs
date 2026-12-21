@@ -7,6 +7,7 @@ mod adapters;
 mod binding_api;
 mod build;
 mod cancel;
+mod clock;
 mod codec;
 mod contract;
 mod describe;

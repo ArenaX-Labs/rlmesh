@@ -1,6 +1,26 @@
 use super::*;
 
 #[test]
+fn a_float_time_limit_is_unlimited_at_infinity_and_refuses_nan_and_below_zero() {
+    let read = crate::binding::max_episode_from_secs;
+    assert_eq!(read(1.5).unwrap(), Duration::from_millis(1500));
+    assert_eq!(read(0.0).unwrap(), Duration::ZERO);
+    for unlimited in [f64::INFINITY, f64::MAX] {
+        assert_eq!(read(unlimited).unwrap(), Duration::MAX);
+    }
+    for (seconds, shown) in [
+        (f64::NAN, "nan"),
+        (-1.0, "-1.0"),
+        (f64::NEG_INFINITY, "-inf"),
+    ] {
+        assert_eq!(
+            read(seconds).unwrap_err().to_string(),
+            format!("max_episode_seconds must be > 0, got {shown}")
+        );
+    }
+}
+
+#[test]
 fn model_run_drives_a_borrowed_local_env_and_calls_hooks_on_this_thread() {
     let model = ones();
     let mut env = Steps::new();

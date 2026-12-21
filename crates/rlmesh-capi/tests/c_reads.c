@@ -71,13 +71,15 @@ static RLMeshStatus predict(void* user, const RLMeshValue* obs, const RLMeshPred
   *out = vector(0);
   return RLMESH_OK;
 }
-static RLMeshStatus start(void* user, const RLMeshRunContext* ctx) {
+static RLMeshStatus start(void* user, const RLMeshRunContext* ctx, RLMeshFlow* flow) {
+  (void)flow;
   State* s = (State*)user;
   rlmesh_run_context_free(s->kept);
   s->kept = rlmesh_run_context_clone(ctx);
   return RLMESH_OK;
 }
-static RLMeshStatus on_step(void* user, const RLMeshStepEvent* event) {
+static RLMeshStatus on_step(void* user, const RLMeshStepEvent* event, RLMeshFlow* flow) {
+  (void)flow;
   State* s = (State*)user;
   RLMeshValue* out = NULL;
   CHECK(rlmesh_step_event_read(event, s->item, &out) == RLMESH_OK &&

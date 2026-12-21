@@ -493,7 +493,7 @@ static void wait_served(State* s) {
   char served_at[64];
   snprintf(served_at, sizeof(served_at), "127.0.0.1:%d/policy", port);
   RLMeshModel* served = NULL;
-  CHECK(rlmesh_model_from_address(served_at, &served) == RLMESH_OK);
+  CHECK(rlmesh_model_from_address(served_at, NULL, &served) == RLMESH_OK);
   RLMeshEnv* env = NULL;
   RLMeshVectorEnv* vector = NULL;
   CHECK(make(s, NULL, &env, &vector) == RLMESH_OK);
