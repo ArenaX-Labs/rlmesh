@@ -47,6 +47,7 @@ from ._models import (
     StopRun,
     TelemetryRow,
     View,
+    WallRun,
     run,
 )
 from ._models import (
@@ -170,6 +171,7 @@ __all__ = [
     "Variant",
     "Vector",
     "View",
+    "WallRun",
     "WorkflowEditionWarning",
     "__version__",
     "adapters",

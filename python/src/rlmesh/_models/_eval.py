@@ -37,6 +37,7 @@ __all__ = [
     "StepEvent",
     "StopRun",
     "TelemetryRow",
+    "WallRun",
     "resolve_adapter",
 ]
 
@@ -154,6 +155,44 @@ class TelemetryRow:
 
 
 @dataclass(frozen=True)
+class WallRun:
+    """What a :meth:`Model.run` on ``Clock.wall()`` counted: :attr:`RunResult.wall`.
+
+    Experimental.
+    """
+
+    #: How long the run drove the robot, in seconds.
+    duration: float
+    #: Predicts started.
+    starts: int
+    #: Predicts completed.
+    completions: int
+    #: Starts skipped, by reason: ``busy_skip`` (the model was still
+    #: predicting), ``waiting_for`` (an input it reads has not arrived yet),
+    #: ``stale_input`` (an input is older than ``max_age``), ``window_gap``,
+    #: ``decode``, ``no_lease``, ``publisher_gone`` and ``parked``. Every
+    #: reason is present, zero or not.
+    skipped: Mapping[str, int]
+    #: Chunks sent to the robot.
+    chunks_sent: int
+    #: Starts a shadow run predicted without a lease, sending nothing.
+    shadow_predictions: int
+    #: Chunks that could not be packed or sent.
+    send_errors: int
+    #: The latency from a start's snapshot to the end of its predict, in
+    #: milliseconds: median, 99th percentile and longest.
+    latency_p50_ms: float | None
+    latency_p99_ms: float | None
+    latency_max_ms: float | None
+    #: Whether the completion rate was drifting behind the replan rate when the
+    #: run ended.
+    drifting: bool
+    #: How long a higher class held the run's parts, in seconds: the starts
+    #: skipped as ``parked``, times the time between starts.
+    parked: float
+
+
+@dataclass(frozen=True)
 class RunResult:
     """The result of a :meth:`Model.run` eval."""
 
@@ -176,6 +215,9 @@ class RunResult:
     #: cadence with the model's and env's chunks, the latency and what
     #: lateness costs. ``None`` for a binding's result and a loaded one.
     clock: ClockSummary | None = None
+    #: What a run on ``Clock.wall()`` counted. ``None`` on ``Clock.stepped()``.
+    #: A wall-clock run has no episodes.
+    wall: WallRun | None = None
 
     @property
     def num_episodes(self) -> int:
@@ -532,6 +574,12 @@ class RunHooks:
     episodes. To end an episode or the run without an error, raise
     :class:`EndEpisode` or :class:`StopRun`; with a list of hooks, the first
     to raise one decides. Hooks run inline, so a slow hook slows the loop.
+
+    A run on ``Clock.wall()`` has no episodes. It calls :meth:`on_run_start`,
+    :meth:`transform_action`, :meth:`on_step` and :meth:`on_run_end`, and never
+    :meth:`on_episode_start`, :meth:`on_episode_end` or
+    :meth:`transform_observation`. ``EndEpisode`` ends the run there, as
+    ``StopRun`` does.
     """
 
     def on_run_start(self, context: RunContext) -> None:
@@ -545,16 +593,26 @@ class RunHooks:
     def on_episode_start(self, *, episode: int, seed: int | None) -> None:
         """Called after each episode's reset returns (no-op by default).
 
+        Never called on ``Clock.wall()``.
+
         Args:
             episode: 0-based episode index (equals :attr:`EpisodeResult.index`).
             seed: The seed the episode was reset with, or ``None``.
         """
 
     def on_step(self, event: StepEvent) -> None:
-        """Called after each env step with its :class:`StepEvent` (no-op by default)."""
+        """Called after each env step with its :class:`StepEvent` (no-op by default).
+
+        On ``Clock.wall()``, called after each predict, once its chunk is sent
+        or, in shadow, checked. ``event.step`` counts the predicts, ``action``
+        is the chunk's first action, and the reward and flags are empty.
+        """
 
     def on_episode_end(self, result: EpisodeResult) -> None:
-        """Called with each completed episode's :class:`EpisodeResult` (no-op by default)."""
+        """Called with each completed episode's :class:`EpisodeResult` (no-op by default).
+
+        Never called on ``Clock.wall()``.
+        """
 
     def on_run_end(self, result: RunResult) -> None:
         """Called exactly once when the run ends (no-op by default).
@@ -573,7 +631,8 @@ class RunHooks:
         end the episode, on ``run`` and on a :meth:`Model.bind
         <rlmesh.Model.bind>` alike; on a binding, ``reset`` and ``step`` return
         the replacement. An exception aborts the run, or ends a binding's
-        episode. :meth:`on_step` reports the observation the model saw.
+        episode. :meth:`on_step` reports the observation the model saw. Never
+        called on ``Clock.wall()``.
 
         Args:
             observation: The lane's observation, decoded as the env's framework.
@@ -590,6 +649,10 @@ class RunHooks:
         keeps the episode's recent actions can delay them, drop one (send the
         previous action again) or freeze them for a burst. :meth:`on_step`
         reports the action the env received.
+
+        On ``Clock.wall()``, called for each action of a chunk before the chunk
+        is sent, with the predict's count as ``step``. Raising
+        :class:`StopRun` here sends none of that chunk.
         """
         return None
 

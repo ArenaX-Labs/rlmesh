@@ -120,6 +120,37 @@ impl PyModel {
             ),
             None => None,
         };
+        let duration = option!("duration", f64)
+            .map(|v| {
+                std::time::Duration::try_from_secs_f64(v)
+                    .ok()
+                    .filter(|d| !d.is_zero())
+                    .ok_or_else(|| {
+                        pyo3::exceptions::PyValueError::new_err(format!(
+                            "duration must be a positive number of seconds, got {v}"
+                        ))
+                    })
+            })
+            .transpose()?;
+        let parse = |key: &str| -> PyResult<Option<String>> {
+            options
+                .get_item(key)?
+                .filter(|v| !v.is_none())
+                .map(|v| v.extract::<String>())
+                .transpose()
+        };
+        let mode = parse("mode")?
+            .map(|name| name.parse::<rlmesh::RunMode>())
+            .transpose()
+            .map_err(to_py_err)?;
+        let priority = parse("priority")?
+            .map(|name| name.parse::<rlmesh::Priority>())
+            .transpose()
+            .map_err(to_py_err)?;
+        let resume = parse("resume")?
+            .map(|name| name.parse::<rlmesh::Resume>())
+            .transpose()
+            .map_err(to_py_err)?;
         let trial_index_base = nonnegative(
             "trial_index_base",
             option!("trial_index_base", i128).unwrap_or(0),
@@ -135,6 +166,10 @@ impl PyModel {
                 close_env: option!("close_env", bool).unwrap_or(false),
                 suites: crate::lifecycle::parse_suites(option!("suites", Vec<String>))?,
                 post_quantum_integrity: option!("post_quantum_integrity", bool).unwrap_or(false),
+                duration,
+                mode,
+                priority,
+                resume,
                 ..Default::default()
             },
             base_seed: option!("base_seed", i64),

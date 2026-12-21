@@ -22,7 +22,8 @@ use rlmesh::clock::{ClockKind, ClockSummary, Span};
 /// ``tick_hz`` for an env that declares none. A display rate such as
 /// Gymnasium's ``render_fps`` is not it.
 ///
-/// ``Clock.wall`` is experimental: no entry point accepts it yet.
+/// ``Clock.wall`` is experimental: :meth:`Model.run` drives a robot on it, at
+/// the robot's address.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyclass)]
 #[pyclass(
     module = "rlmesh._rlmesh",
@@ -86,13 +87,24 @@ impl PyClock {
 
     /// The wall clock: the world advances the ticks whether or not the model
     /// has answered, so latency is real and a chunk that arrives late loses
-    /// its elapsed head. ``replan_every`` is how often a chunk starts.
+    /// its elapsed head. :meth:`Model.run` drives a robot on it, at the
+    /// robot's address.
     ///
-    /// Experimental: accepted by no entry point yet. :meth:`Model.run` refuses
-    /// it; a wall-clock robot runs through :class:`rlmesh.realtime.Controller`,
-    /// an opt-in preview.
+    /// ``tick_hz`` is the rate of the model's actions, in ticks per second:
+    /// each chunk's actions are that far apart. Unset, the control rate the
+    /// robot's commanded parts share. ``replan_every`` is how often a chunk
+    /// starts, in ticks or a time; unset, the model's own cadence, else every
+    /// tick. ``max_age`` is the oldest input a start takes, a time of at least
+    /// the time between starts: a start with an older one among the inputs the
+    /// model reads is skipped and counted as ``stale_input``. A part that
+    /// declares a shorter bound of its own keeps it. Unset, each part's own
+    /// bound, else three of its sample periods. A text never goes stale. A
+    /// start before an input's first sample is skipped and counted as
+    /// ``waiting_for``, with or without a bound.
+    ///
+    /// Experimental.
     #[staticmethod]
-    #[pyo3(signature = (*, replan_every=None, tick_hz=None))]
+    #[pyo3(signature = (*, replan_every=None, tick_hz=None, max_age=None))]
     fn wall(
         #[gen_stub(override_type(
             type_repr = "int | str | datetime.timedelta | None",
@@ -100,6 +112,11 @@ impl PyClock {
         ))]
         replan_every: Option<&Bound<'_, PyAny>>,
         tick_hz: Option<f64>,
+        #[gen_stub(override_type(
+            type_repr = "str | datetime.timedelta | None",
+            imports = ("datetime",)
+        ))]
+        max_age: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         let mut wall = rlmesh::Clock::wall();
         if let Some(hz) = tick_hz {
@@ -107,6 +124,16 @@ impl PyClock {
         }
         if let Some(every) = replan_every {
             wall = wall.replan_every(span("replan_every", every)?);
+        }
+        if let Some(age) = max_age {
+            match span("max_age", age)? {
+                Span::Time(age) if !age.is_zero() => wall = wall.max_age(age),
+                _ => {
+                    return Err(PyValueError::new_err(
+                        "max_age takes a time above 0 (\"200ms\" or a timedelta), not ticks",
+                    ));
+                }
+            }
         }
         Ok(Self { clock: wall.into() })
     }

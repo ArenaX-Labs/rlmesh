@@ -360,7 +360,7 @@
       "description": "This build's identity: package version, protocol generation, session wire revision, workflow edition, and how the build was made."
     },
     "rlmesh.Clock": {
-      "description": "Who advances a run's ticks, how often the model replans, and what lateness costs: Clock.stepped(replan_every=, latency=, tick_hz=), passed to Model.run as clock=; Clock.wall is experimental and accepted by no entry point yet.",
+      "description": "Who advances a run's ticks, how often the model replans, and what lateness costs: Clock.stepped(replan_every=, latency=, tick_hz=), passed to Model.run as clock=; Clock.wall(replan_every=, tick_hz=, max_age=) is experimental and drives a robot at its address.",
       "members": {
         "wall": {
           "stability": "Experimental"
@@ -783,8 +783,17 @@
       "members": {
         "merge": {
           "stability": "Experimental"
+        },
+        "wall": {
+          "stability": "Experimental"
         }
       }
+    },
+    "rlmesh.WallRun": {
+      "stability": "Experimental",
+      "capability": "none",
+      "capability_reason": "A run on Clock.wall drives a robot session, which the conformance catalogue does not cover.",
+      "description": "What a run on Clock.wall counted, RunResult.wall: its duration, starts, skips by reason, chunks sent, latency, drift and parked time."
     },
     "rlmesh.EnvFactory": {
       "members": {

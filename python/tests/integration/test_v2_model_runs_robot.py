@@ -161,10 +161,9 @@ def test_a_model_run_refuses_a_wall_clock_robot() -> None:
         model = rlmesh.numpy.Model(lambda obs: np.zeros(3, np.float32))
         try:
             with pytest.raises(
-                ValueError, match=r"wall-clock time.*realtime\.Controller"
-            ) as refused:
+                ValueError, match=r"wall-clock time.*clock=Clock\.wall\(\)"
+            ):
                 model.run(f"{host.address}/ur10e")
-            assert "clock=rlmesh.realtime.Clock.LOCKSTEP" in str(refused.value)
         finally:
             model.close()
             robot.close()

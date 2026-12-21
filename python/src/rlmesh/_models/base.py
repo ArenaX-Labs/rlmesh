@@ -15,6 +15,7 @@ from typing import (
     Any,
     ClassVar,
     Generic,
+    Literal,
     TypeVar,
     cast,
     overload,
@@ -1326,8 +1327,12 @@ class ModelBase(Generic[ObsT, ActT]):
         view: ViewArg = None,
         suites: Sequence[str] | None = None,
         post_quantum_integrity: bool | None = None,
+        duration: float | None = None,
+        mode: Literal["command", "shadow"] | None = None,
+        priority: Literal["scripted", "model", "operator", "safety"] | None = None,
+        resume: Literal["manual", "auto"] | None = None,
     ) -> RunResult:
-        """Drive this model against an env on the native runtime loop.
+        """Drive this model against an env on the native runtime loop, or a robot on the wall clock.
 
         One loop for every env shape: a single env and a vectorized
         (``num_envs > 1``) one run through the same native runtime the served
@@ -1345,10 +1350,9 @@ class ModelBase(Generic[ObsT, ActT]):
         comparable to a run without one. Either takes ticks or a time
         (``"100ms"``) when the env declares its tick rate. A lane whose episode
         ends mid-chunk drops its own buffered actions and the chunk in
-        inference, and no other lane's. ``Clock.wall()`` is refused: a
-        wall-clock robot runs through :mod:`rlmesh.realtime`, an opt-in
-        preview. :attr:`RunResult.clock <rlmesh.RunResult.clock>` says what
-        the clock resolved to.
+        inference, and no other lane's. ``Clock.wall()`` drives a robot
+        instead; see below. :attr:`RunResult.clock <rlmesh.RunResult.clock>`
+        says what the clock resolved to.
 
         ``env_or_address`` is a bare address string the loop dials, an object
         with an ``address`` (:class:`~rlmesh.EnvServer`; an open ``RemoteEnv``
@@ -1365,17 +1369,40 @@ class ModelBase(Generic[ObsT, ActT]):
         opts a caller's env into shutdown, and :meth:`close` is the model's own
         release.
 
-        A robot's address (:attr:`rlmesh.realtime.Robot.address`) runs a
+        ``Clock.wall()`` drives one robot, at its address
+        (:attr:`rlmesh.realtime.Robot.address`), while the robot keeps its own
+        time (Experimental). A ``ModelSpec`` binds to the robot's parts by the
+        role each part gives: a camera at ``scene/cam`` is ``image/primary``, a
+        pose is ``proprio/eef_pos`` and ``proprio/eef_rot``, a joint set is
+        ``proprio/joint_pos`` and a gripper is ``proprio/gripper``. When two
+        parts give one role, the spec's ``part=`` picks one. A part that gives
+        no role is read through :class:`rlmesh.adapters.Custom`. The model's
+        action is split over every commanded part. The run logs which part gave
+        each role before it takes the robot, and lists them in
+        :attr:`RunResult.advisories <rlmesh.RunResult.advisories>`.
+
+        - ``duration`` is how long the run drives the robot, in seconds. Unset,
+          it runs until a hook raises :class:`~rlmesh.StopRun` or it is
+          interrupted.
+        - ``mode`` is ``"command"`` (the default) or ``"shadow"``, which
+          predicts and checks the actions while the run cannot command, and
+          sends none of them.
+        - ``priority`` is the class the run holds the robot at: ``"scripted"``,
+          ``"model"`` (the default), ``"operator"`` or ``"safety"``. A run at a
+          higher class takes the robot from a lower one, and gives it back when
+          it ends without an error. A human operator is a model at
+          ``"operator"`` whose ``predict`` reads the operator's device.
+        - ``resume`` is what the run does once a higher class let the robot go
+          without giving it back. ``"manual"`` (the default) waits, and
+          ``"auto"`` takes the robot again.
+
+        A wall-clock run has no episodes: the result holds
+        :attr:`RunResult.wall <rlmesh.RunResult.wall>`, a duration and
+        counters. Each clock refuses the other's settings by name.
+
+        On the stepped clock, a robot's address runs a
         :class:`~rlmesh.realtime.Robot` that joined with
-        ``clock=Clock.LOCKSTEP``. The observation holds every part by path.
-        The action is one float vector that holds each commanded part's
-        command in the order the robot added the parts. A model with a
-        ``ModelSpec`` matches the parts by kind and path, and a model without
-        one passes ``spec=NO_ADAPTER`` to run on those spaces as they are. A camera at ``scene/cam`` is
-        ``image/primary``, a joint set is ``proprio/joint_pos`` and
-        ``action/joint_pos`` by joint name, and a gripper is
-        ``proprio/gripper`` and ``action/gripper``. A robot on the wall clock
-        is refused, since a :class:`~rlmesh.realtime.Controller` drives it.
+        ``clock=Clock.LOCKSTEP``.
 
         ``episodes`` is the exact number of episodes the result holds: one by
         default, the length of ``seeds`` when only seeds are given (one reset
@@ -1475,6 +1502,10 @@ class ModelBase(Generic[ObsT, ActT]):
                     close_env=close_env,
                     suites=None if suites is None else list(suites),
                     post_quantum_integrity=post_quantum_integrity,
+                    duration=duration,
+                    mode=mode,
+                    priority=priority,
+                    resume=resume,
                 ),
             )
             failed = False
@@ -1955,6 +1986,10 @@ def run(
     trial_index_base: int = 0,
     suites: Sequence[str] | None = None,
     post_quantum_integrity: bool | None = None,
+    duration: float | None = None,
+    mode: Literal["command", "shadow"] | None = None,
+    priority: Literal["scripted", "model", "operator", "safety"] | None = None,
+    resume: Literal["manual", "auto"] | None = None,
 ) -> RunResult:
     """Drive ``model`` against ``env`` to completion and return a :class:`RunResult`.
 
@@ -1994,6 +2029,10 @@ def run(
             view=view,
             suites=suites,
             post_quantum_integrity=post_quantum_integrity,
+            duration=duration,
+            mode=mode,
+            priority=priority,
+            resume=resume,
         )
     finally:
         # A model built here is this call's own; an instance is the caller's

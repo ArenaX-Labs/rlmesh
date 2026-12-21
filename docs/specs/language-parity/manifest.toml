@@ -672,12 +672,219 @@ also = [
   "rlmesh::clock::Stepped::tick_hz",
   "rlmesh::clock::Stepped::tick_hz_given",
   "rlmesh::clock::Wall::tick_hz",
+  "rlmesh::WallRun",
+  "rlmesh::WallRun::duration",
+  "rlmesh::WallRun::starts",
+  "rlmesh::WallRun::completions",
+  "rlmesh::WallRun::skipped",
+  "rlmesh::WallRun::chunks_sent",
+  "rlmesh::WallRun::shadow_predictions",
+  "rlmesh::WallRun::send_errors",
+  "rlmesh::WallRun::latency_p50",
+  "rlmesh::WallRun::latency_p99",
+  "rlmesh::WallRun::latency_max",
+  "rlmesh::WallRun::drifting",
+  "rlmesh::WallRun::parked",
+  "rlmesh::WallRun::Clone",
+  "rlmesh::WallRun::Debug",
+  "rlmesh::WallRun::Default",
+  "rlmesh::WallRun::StructuralPartialEq",
+  "rlmesh::WallRun::PartialEq",
+  "rlmesh::Priority",
+  "rlmesh::Priority::Scripted",
+  "rlmesh::Priority::Model",
+  "rlmesh::Priority::Operator",
+  "rlmesh::Priority::Safety",
+  "rlmesh::Priority::name",
+  "rlmesh::Priority::TrivialClone",
+  "rlmesh::Priority::Clone",
+  "rlmesh::Priority::Copy",
+  "rlmesh::Priority::Debug",
+  "rlmesh::Priority::Default",
+  "rlmesh::Priority::StructuralPartialEq",
+  "rlmesh::Priority::PartialEq",
+  "rlmesh::Priority::Eq",
+  "rlmesh::Priority::Hash",
+  "rlmesh::Priority::PartialOrd",
+  "rlmesh::Priority::Ord",
+  "rlmesh::Priority::Display",
+  "rlmesh::Priority::FromStr",
+  "rlmesh::Resume",
+  "rlmesh::Resume::Manual",
+  "rlmesh::Resume::Auto",
+  "rlmesh::Resume::name",
+  "rlmesh::Resume::TrivialClone",
+  "rlmesh::Resume::Clone",
+  "rlmesh::Resume::Copy",
+  "rlmesh::Resume::Debug",
+  "rlmesh::Resume::Default",
+  "rlmesh::Resume::StructuralPartialEq",
+  "rlmesh::Resume::PartialEq",
+  "rlmesh::Resume::Eq",
+  "rlmesh::Resume::Hash",
+  "rlmesh::Resume::Display",
+  "rlmesh::Resume::FromStr",
+  "rlmesh::RunMode",
+  "rlmesh::RunMode::Command",
+  "rlmesh::RunMode::Shadow",
+  "rlmesh::RunMode::name",
+  "rlmesh::RunMode::TrivialClone",
+  "rlmesh::RunMode::Clone",
+  "rlmesh::RunMode::Copy",
+  "rlmesh::RunMode::Debug",
+  "rlmesh::RunMode::Default",
+  "rlmesh::RunMode::StructuralPartialEq",
+  "rlmesh::RunMode::PartialEq",
+  "rlmesh::RunMode::Eq",
+  "rlmesh::RunMode::Hash",
+  "rlmesh::RunMode::Display",
+  "rlmesh::RunMode::FromStr",
+  "rlmesh::clock::Wall::max_age",
+  "rlmesh::clock::Wall::max_age_given",
   "rlmesh::clock::Wall::tick_hz_given",
   "rlmesh::clock::merge_clocks",
 ]
 rule = ["R-3"]
 
-also_rules = { "rlmesh::clock::Stepped" = [
+also_rules = { "rlmesh::WallRun" = [
+  "RUN-38",
+], "rlmesh::WallRun::duration" = [
+  "RUN-38",
+], "rlmesh::WallRun::starts" = [
+  "RUN-38",
+], "rlmesh::WallRun::completions" = [
+  "RUN-38",
+], "rlmesh::WallRun::skipped" = [
+  "RUN-38",
+], "rlmesh::WallRun::chunks_sent" = [
+  "RUN-38",
+], "rlmesh::WallRun::shadow_predictions" = [
+  "RUN-38",
+], "rlmesh::WallRun::send_errors" = [
+  "RUN-38",
+], "rlmesh::WallRun::latency_p50" = [
+  "RUN-38",
+], "rlmesh::WallRun::latency_p99" = [
+  "RUN-38",
+], "rlmesh::WallRun::latency_max" = [
+  "RUN-38",
+], "rlmesh::WallRun::drifting" = [
+  "RUN-38",
+], "rlmesh::WallRun::parked" = [
+  "RUN-38",
+], "rlmesh::WallRun::Clone" = [
+  "RUN-38",
+], "rlmesh::WallRun::Debug" = [
+  "RUN-38",
+], "rlmesh::WallRun::Default" = [
+  "RUN-38",
+], "rlmesh::WallRun::StructuralPartialEq" = [
+  "RUN-38",
+], "rlmesh::WallRun::PartialEq" = [
+  "RUN-38",
+], "rlmesh::Priority" = [
+  "RUN-38",
+], "rlmesh::Priority::Scripted" = [
+  "RUN-38",
+], "rlmesh::Priority::Model" = [
+  "RUN-38",
+], "rlmesh::Priority::Operator" = [
+  "RUN-38",
+], "rlmesh::Priority::Safety" = [
+  "RUN-38",
+], "rlmesh::Priority::name" = [
+  "RUN-38",
+], "rlmesh::Priority::TrivialClone" = [
+  "RUN-38",
+], "rlmesh::Priority::Clone" = [
+  "RUN-38",
+], "rlmesh::Priority::Copy" = [
+  "RUN-38",
+], "rlmesh::Priority::Debug" = [
+  "RUN-38",
+], "rlmesh::Priority::Default" = [
+  "RUN-38",
+], "rlmesh::Priority::StructuralPartialEq" = [
+  "RUN-38",
+], "rlmesh::Priority::PartialEq" = [
+  "RUN-38",
+], "rlmesh::Priority::Eq" = [
+  "RUN-38",
+], "rlmesh::Priority::Hash" = [
+  "RUN-38",
+], "rlmesh::Priority::PartialOrd" = [
+  "RUN-38",
+], "rlmesh::Priority::Ord" = [
+  "RUN-38",
+], "rlmesh::Priority::Display" = [
+  "RUN-38",
+], "rlmesh::Priority::FromStr" = [
+  "RUN-38",
+], "rlmesh::Resume" = [
+  "RUN-38",
+], "rlmesh::Resume::Manual" = [
+  "RUN-38",
+], "rlmesh::Resume::Auto" = [
+  "RUN-38",
+], "rlmesh::Resume::name" = [
+  "RUN-38",
+], "rlmesh::Resume::TrivialClone" = [
+  "RUN-38",
+], "rlmesh::Resume::Clone" = [
+  "RUN-38",
+], "rlmesh::Resume::Copy" = [
+  "RUN-38",
+], "rlmesh::Resume::Debug" = [
+  "RUN-38",
+], "rlmesh::Resume::Default" = [
+  "RUN-38",
+], "rlmesh::Resume::StructuralPartialEq" = [
+  "RUN-38",
+], "rlmesh::Resume::PartialEq" = [
+  "RUN-38",
+], "rlmesh::Resume::Eq" = [
+  "RUN-38",
+], "rlmesh::Resume::Hash" = [
+  "RUN-38",
+], "rlmesh::Resume::Display" = [
+  "RUN-38",
+], "rlmesh::Resume::FromStr" = [
+  "RUN-38",
+], "rlmesh::RunMode" = [
+  "RUN-38",
+], "rlmesh::RunMode::Command" = [
+  "RUN-38",
+], "rlmesh::RunMode::Shadow" = [
+  "RUN-38",
+], "rlmesh::RunMode::name" = [
+  "RUN-38",
+], "rlmesh::RunMode::TrivialClone" = [
+  "RUN-38",
+], "rlmesh::RunMode::Clone" = [
+  "RUN-38",
+], "rlmesh::RunMode::Copy" = [
+  "RUN-38",
+], "rlmesh::RunMode::Debug" = [
+  "RUN-38",
+], "rlmesh::RunMode::Default" = [
+  "RUN-38",
+], "rlmesh::RunMode::StructuralPartialEq" = [
+  "RUN-38",
+], "rlmesh::RunMode::PartialEq" = [
+  "RUN-38",
+], "rlmesh::RunMode::Eq" = [
+  "RUN-38",
+], "rlmesh::RunMode::Hash" = [
+  "RUN-38",
+], "rlmesh::RunMode::Display" = [
+  "RUN-38",
+], "rlmesh::RunMode::FromStr" = [
+  "RUN-38",
+], "rlmesh::clock::Wall::max_age" = [
+  "RUN-38",
+], "rlmesh::clock::Wall::max_age_given" = [
+  "RUN-38",
+], "rlmesh::clock::Stepped" = [
   "RUN-38",
 ], "rlmesh::clock::Stepped::replan_every" = [
   "RUN-38",
@@ -4100,12 +4307,12 @@ protocol = "reset_options"
 ["rlmesh:Model.run"]
 area = "model"
 rule = ["R-4"]
-parameters = { "env_or_address" = {}, "seeds" = { "default" = "None" }, "episodes" = { "default" = "None" }, "max_episode_steps" = { "default" = "None" }, "max_episode_seconds" = { "default" = "None" }, "hooks" = { "default" = "None" }, "instruction" = { "default" = "None" }, "close_env" = { "default" = "False" }, "trust_entrypoints" = { "default" = "None" }, "clock" = { "default" = "None" }, "trial_index_base" = { "default" = "0" }, view = { default = "None" }, "suites" = { "default" = "None" }, "post_quantum_integrity" = { "default" = "None" } }
+parameters = { "env_or_address" = {}, "seeds" = { "default" = "None" }, "episodes" = { "default" = "None" }, "max_episode_steps" = { "default" = "None" }, "max_episode_seconds" = { "default" = "None" }, "hooks" = { "default" = "None" }, "instruction" = { "default" = "None" }, "close_env" = { "default" = "False" }, "trust_entrypoints" = { "default" = "None" }, "clock" = { "default" = "None" }, "trial_index_base" = { "default" = "0" }, view = { default = "None" }, "suites" = { "default" = "None" }, "post_quantum_integrity" = { "default" = "None" }, "duration" = { "default" = "None" }, "mode" = { "default" = "None" }, "priority" = { "default" = "None" }, "resume" = { "default" = "None" } }
 
 ["rlmesh:Model.run".rust]
 status = "present"
 path = "rlmesh::Model::run"
-params = { "env_or_address" = "rlmesh::Model::run#env_or_address", "seeds" = "rlmesh::RunOptions#seeds", "episodes" = "rlmesh::RunOptions#episodes", "max_episode_steps" = "rlmesh::RunOptions#max_episode_steps", "max_episode_seconds" = "rlmesh::RunOptions#max_episode", "hooks" = "rlmesh::RunOptions#hooks", "instruction" = "rlmesh::RunOptions#instruction", "close_env" = "rlmesh::RunOptions#close_env", "trust_entrypoints" = "rlmesh::RunOptions#trust_entrypoints", "clock" = "rlmesh::RunOptions#clock", "trial_index_base" = "rlmesh::RunOptions#trial_index_base", view = "rlmesh::RunOptions#view", "suites" = "rlmesh::RunOptions#suites", "post_quantum_integrity" = "rlmesh::RunOptions#post_quantum_integrity" }
+params = { "env_or_address" = "rlmesh::Model::run#env_or_address", "seeds" = "rlmesh::RunOptions#seeds", "episodes" = "rlmesh::RunOptions#episodes", "max_episode_steps" = "rlmesh::RunOptions#max_episode_steps", "max_episode_seconds" = "rlmesh::RunOptions#max_episode", "hooks" = "rlmesh::RunOptions#hooks", "instruction" = "rlmesh::RunOptions#instruction", "close_env" = "rlmesh::RunOptions#close_env", "trust_entrypoints" = "rlmesh::RunOptions#trust_entrypoints", "clock" = "rlmesh::RunOptions#clock", "trial_index_base" = "rlmesh::RunOptions#trial_index_base", view = "rlmesh::RunOptions#view", "suites" = "rlmesh::RunOptions#suites", "post_quantum_integrity" = "rlmesh::RunOptions#post_quantum_integrity", "duration" = "rlmesh::RunOptions#duration", "mode" = "rlmesh::RunOptions#mode", "priority" = "rlmesh::RunOptions#priority", "resume" = "rlmesh::RunOptions#resume" }
 default_skip = { "post_quantum_integrity" = "Python's None is Rust's false: the override is off unless set." }
 also = ["rlmesh::RunOptions", "rlmesh::RunOptions::Debug", "rlmesh::RunOptions::Default"]
 rule = ["R-3"]
@@ -6125,12 +6332,12 @@ params = { "event" = "rlmesh::RunHooks::on_step#event" }
 ["rlmesh:RunResult"]
 area = "running"
 rule = ["R-4"]
-parameters = { "episodes" = { "default" = "()" }, "telemetry" = { "default" = "()" }, "advisories" = { "default" = "()" }, "stop_reason" = { "default" = "None" }, "clock" = { "default" = "None" } }
+parameters = { "episodes" = { "default" = "()" }, "telemetry" = { "default" = "()" }, "advisories" = { "default" = "()" }, "stop_reason" = { "default" = "None" }, "clock" = { "default" = "None" }, "wall" = { "default" = "None" } }
 
 ["rlmesh:RunResult".rust]
 status = "present"
 path = "rlmesh::RunResult"
-params = { "episodes" = "rlmesh::RunResult#episodes", "telemetry" = "rlmesh::RunResult#telemetry", "advisories" = "rlmesh::RunResult#advisories", "stop_reason" = "rlmesh::RunResult#stop_reason", "clock" = "rlmesh::RunResult#clock" }
+params = { "episodes" = "rlmesh::RunResult#episodes", "telemetry" = "rlmesh::RunResult#telemetry", "advisories" = "rlmesh::RunResult#advisories", "stop_reason" = "rlmesh::RunResult#stop_reason", "clock" = "rlmesh::RunResult#clock", "wall" = "rlmesh::RunResult#wall" }
 also = [
   "rlmesh::RunResult::Clone",
   "rlmesh::RunResult::Debug",
@@ -9019,12 +9226,12 @@ params = { "episode_seed" = "rlmesh::predict_seed#episode_seed", "predict_index"
 ["rlmesh:run"]
 area = "running"
 rule = ["R-4"]
-parameters = { "model" = {}, "env" = {}, "seeds" = { "default" = "None" }, "episodes" = { "default" = "None" }, "max_episode_steps" = { "default" = "None" }, "max_episode_seconds" = { "default" = "None" }, "hooks" = { "default" = "None" }, "instruction" = { "default" = "None" }, "close_env" = { "default" = "False" }, "trust_entrypoints" = { "default" = "None" }, "clock" = { "default" = "None" }, "view" = { "default" = "None" }, "trial_index_base" = { "default" = "0" }, "suites" = { "default" = "None" }, "post_quantum_integrity" = { "default" = "None" } }
+parameters = { "model" = {}, "env" = {}, "seeds" = { "default" = "None" }, "episodes" = { "default" = "None" }, "max_episode_steps" = { "default" = "None" }, "max_episode_seconds" = { "default" = "None" }, "hooks" = { "default" = "None" }, "instruction" = { "default" = "None" }, "close_env" = { "default" = "False" }, "trust_entrypoints" = { "default" = "None" }, "clock" = { "default" = "None" }, "view" = { "default" = "None" }, "trial_index_base" = { "default" = "0" }, "suites" = { "default" = "None" }, "post_quantum_integrity" = { "default" = "None" }, "duration" = { "default" = "None" }, "mode" = { "default" = "None" }, "priority" = { "default" = "None" }, "resume" = { "default" = "None" } }
 
 ["rlmesh:run".rust]
 status = "present"
 path = "rlmesh::run"
-params = { "model" = "rlmesh::run#model", "env" = "rlmesh::run#env", "seeds" = "rlmesh::RunOptions#seeds", "episodes" = "rlmesh::RunOptions#episodes", "max_episode_steps" = "rlmesh::RunOptions#max_episode_steps", "max_episode_seconds" = "rlmesh::RunOptions#max_episode", "hooks" = "rlmesh::RunOptions#hooks", "instruction" = "rlmesh::RunOptions#instruction", "close_env" = "rlmesh::RunOptions#close_env", "trust_entrypoints" = "rlmesh::RunOptions#trust_entrypoints", "clock" = "rlmesh::RunOptions#clock", "view" = "rlmesh::RunOptions#view", "trial_index_base" = "rlmesh::RunOptions#trial_index_base", "suites" = "rlmesh::RunOptions#suites", "post_quantum_integrity" = "rlmesh::RunOptions#post_quantum_integrity" }
+params = { "model" = "rlmesh::run#model", "env" = "rlmesh::run#env", "seeds" = "rlmesh::RunOptions#seeds", "episodes" = "rlmesh::RunOptions#episodes", "max_episode_steps" = "rlmesh::RunOptions#max_episode_steps", "max_episode_seconds" = "rlmesh::RunOptions#max_episode", "hooks" = "rlmesh::RunOptions#hooks", "instruction" = "rlmesh::RunOptions#instruction", "close_env" = "rlmesh::RunOptions#close_env", "trust_entrypoints" = "rlmesh::RunOptions#trust_entrypoints", "clock" = "rlmesh::RunOptions#clock", "view" = "rlmesh::RunOptions#view", "trial_index_base" = "rlmesh::RunOptions#trial_index_base", "suites" = "rlmesh::RunOptions#suites", "post_quantum_integrity" = "rlmesh::RunOptions#post_quantum_integrity", "duration" = "rlmesh::RunOptions#duration", "mode" = "rlmesh::RunOptions#mode", "priority" = "rlmesh::RunOptions#priority", "resume" = "rlmesh::RunOptions#resume" }
 default_skip = { "post_quantum_integrity" = "Python's None is Rust's false: the override is off unless set." }
 also = [
   "rlmesh::EnvTarget",
@@ -15626,7 +15833,7 @@ status = "bridge"
 ["rlmesh.numpy:Model.run"]
 area = "model"
 rule = ["R-24"]
-parameters = { "env_or_address" = {}, "seeds" = { "default" = "None" }, "episodes" = { "default" = "None" }, "max_episode_steps" = { "default" = "None" }, "max_episode_seconds" = { "default" = "None" }, "hooks" = { "default" = "None" }, "instruction" = { "default" = "None" }, "close_env" = { "default" = "False" }, "trust_entrypoints" = { "default" = "None" }, "clock" = { "default" = "None" }, "trial_index_base" = { "default" = "0" }, view = { default = "None" }, "suites" = { "default" = "None" }, "post_quantum_integrity" = { "default" = "None" } }
+parameters = { "env_or_address" = {}, "seeds" = { "default" = "None" }, "episodes" = { "default" = "None" }, "max_episode_steps" = { "default" = "None" }, "max_episode_seconds" = { "default" = "None" }, "hooks" = { "default" = "None" }, "instruction" = { "default" = "None" }, "close_env" = { "default" = "False" }, "trust_entrypoints" = { "default" = "None" }, "clock" = { "default" = "None" }, "trial_index_base" = { "default" = "0" }, view = { default = "None" }, "suites" = { "default" = "None" }, "post_quantum_integrity" = { "default" = "None" }, "duration" = { "default" = "None" }, "mode" = { "default" = "None" }, "priority" = { "default" = "None" }, "resume" = { "default" = "None" } }
 
 ["rlmesh.numpy:Model.run".rust]
 status = "bridge"

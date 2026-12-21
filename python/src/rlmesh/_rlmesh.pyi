@@ -405,7 +405,8 @@ class Clock:
     ``tick_hz`` for an env that declares none. A display rate such as
     Gymnasium's ``render_fps`` is not it.
     
-    ``Clock.wall`` is experimental: no entry point accepts it yet.
+    ``Clock.wall`` is experimental: :meth:`Model.run` drives a robot on it, at
+    the robot's address.
     """
     @property
     def name(self) -> builtins.str:
@@ -432,15 +433,26 @@ class Clock:
         env that declares none: a run refuses one that contradicts the env's.
         """
     @staticmethod
-    def wall(*, replan_every: int | str | datetime.timedelta | None = None, tick_hz: typing.Optional[builtins.float] = None) -> Clock:
+    def wall(*, replan_every: int | str | datetime.timedelta | None = None, tick_hz: typing.Optional[builtins.float] = None, max_age: str | datetime.timedelta | None = None) -> Clock:
         r"""
         The wall clock: the world advances the ticks whether or not the model
         has answered, so latency is real and a chunk that arrives late loses
-        its elapsed head. ``replan_every`` is how often a chunk starts.
+        its elapsed head. :meth:`Model.run` drives a robot on it, at the
+        robot's address.
         
-        Experimental: accepted by no entry point yet. :meth:`Model.run` refuses
-        it; a wall-clock robot runs through :class:`rlmesh.realtime.Controller`,
-        an opt-in preview.
+        ``tick_hz`` is the rate of the model's actions, in ticks per second:
+        each chunk's actions are that far apart. Unset, the control rate the
+        robot's commanded parts share. ``replan_every`` is how often a chunk
+        starts, in ticks or a time; unset, the model's own cadence, else every
+        tick. ``max_age`` is the oldest input a start takes, a time of at least
+        the time between starts: a start with an older one among the inputs the
+        model reads is skipped and counted as ``stale_input``. A part that
+        declares a shorter bound of its own keeps it. Unset, each part's own
+        bound, else three of its sample periods. A text never goes stale. A
+        start before an input's first sample is skipped and counted as
+        ``waiting_for``, with or without a bound.
+        
+        Experimental.
         """
     def __repr__(self) -> builtins.str: ...
 

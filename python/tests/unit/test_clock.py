@@ -163,9 +163,50 @@ def test_the_schedule_rules_refuse_naming_both_numbers() -> None:
         _Chunks().run(_Env(), clock=rlmesh.Clock.stepped(replan_every=32))
 
 
-def test_the_wall_clock_is_refused_naming_what_runs_it_today() -> None:
-    with pytest.raises(ValueError, match=r"rlmesh\.realtime\.Controller, an opt-in"):
-        _Chunks().run(_Env(), clock=rlmesh.Clock.wall(replan_every="100ms"))
+def test_the_wall_clock_refuses_an_env_and_what_the_stepped_clock_owns() -> None:
+    wall = rlmesh.Clock.wall(replan_every="100ms")
+    with pytest.raises(ValueError, match=r"this is an env object: .*Clock\.stepped"):
+        _Chunks().run(_Env(), clock=wall)
+    for setting in (
+        {"episodes": 2},
+        {"seeds": [1]},
+        {"max_episode_steps": 5},
+        {"max_episode_seconds": 1.0},
+        {"trial_index_base": 3},
+        {"suites": ["classical"]},
+        {"post_quantum_integrity": True},
+        {"close_env": True},
+        {"view": "http"},
+    ):
+        (name,) = setting
+        with pytest.raises(ValueError, match=rf"{name}= is refused: .*Clock\.wall"):
+            _Chunks().run("127.0.0.1:1/arm", clock=wall, **setting)  # type: ignore[arg-type]
+
+
+def test_the_stepped_clock_refuses_what_the_wall_clock_owns() -> None:
+    for setting in (
+        {"duration": 1.0},
+        {"mode": "shadow"},
+        {"priority": "operator"},
+        {"resume": "auto"},
+    ):
+        (name,) = setting
+        with pytest.raises(ValueError, match=rf"{name}= is refused: .*Clock\.wall"):
+            _Chunks().run(_Env(), **setting)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="scripted, model, operator, safety"):
+        _Chunks().run(_Env(), priority="boss")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="duration must be a positive"):
+        _Chunks().run(_Env(), duration=0)
+
+
+def test_max_age_is_a_time() -> None:
+    assert (
+        repr(rlmesh.Clock.wall(tick_hz=10, max_age="200ms"))
+        == 'Clock.wall(tick_hz=10, max_age="200ms")'
+    )
+    for wrong in (3, "0ms"):
+        with pytest.raises(ValueError, match="max_age takes a time above 0"):
+            rlmesh.Clock.wall(max_age=wrong)  # type: ignore[arg-type]
 
 
 def test_the_old_run_settings_are_gone() -> None:

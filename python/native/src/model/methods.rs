@@ -206,11 +206,13 @@ impl PyModel {
             Ok(result) => Ok(crate::facade::result_to_py(py, &result)?
                 .into_any()
                 .unbind()),
-            Err(error) => Err(last_error
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take()
-                .unwrap_or_else(|| to_py_err(error))),
+            Err(error) => {
+                let raised = last_error.lock().unwrap_or_else(|e| e.into_inner()).take();
+                Err(match raised {
+                    Some(raised) => crate::types::said_more(py, raised, error),
+                    None => to_py_err(error),
+                })
+            }
         }
     }
 
