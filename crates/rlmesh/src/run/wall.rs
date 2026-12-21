@@ -7,13 +7,16 @@
 //! - The model's adapter resolves against that contract through the model's own route
 //!   setup, as on the stepped clock. The parts it reads become the controller's inputs, each
 //!   at its latest sample and no older than the clock's `max_age`; the parts it does not read
-//!   are zeros in its observation. Every commanded part is an action, on one grid at the
-//!   clock's tick rate, a chunk the model's native length.
+//!   are zeros in its observation.
+//! - The run commands, and leases, only the parts the model's spec drives, picked by its
+//!   output roles; a model without a spec drives every commandable part. They share one grid
+//!   at the clock's tick rate, and a chunk of the model's native length. The other parts are
+//!   left to another controller, or to their own safe behaviour.
 //! - The run states which part gave each role before it takes a lease: one log line per role,
 //!   and an info advisory on the result.
 //! - The session's controller loop runs it: it takes the leases once the inputs are warm, again
 //!   after a lapse, a disarm or a re-arm, parks parts a higher class takes, and hands the parts
-//!   it took from a lower class back when the run ends without an error.
+//!   it took from a lower class back when the run ends, unless it failed.
 
 mod predictor;
 mod settings;
@@ -84,7 +87,7 @@ fn class(priority: Priority) -> PriorityClass {
 /// The refusal of an env's address on the wall clock.
 pub(crate) fn env_refusal(address: &str) -> Error {
     Error::invalid_argument(format!(
-        "{} serves an env, and Clock.wall() drives a robot: run an env on Clock.stepped()",
+        "{} serves an env, and the wall clock drives a robot: run an env on the stepped clock",
         crate::address::redact(address)
     ))
 }
@@ -507,12 +510,11 @@ fn drive(bound: Bound<'_, '_>, name: String) -> (RunResult, Result<()>) {
     let ran = controller.run(&mut predictor, config);
     let elapsed = began.elapsed();
     let stop_reason = predictor.stop_reason.take();
-    let withheld = predictor.withheld;
+    let interrupted = predictor.interrupted();
     let episode = predictor.episode_id();
     let outcome = match ran {
-        Err(_) if withheld => Ok(()),
         Err(error) => Err(run_error(error)),
-        Ok(()) if cancelled.is_cancelled() => Err(Error::Cancelled),
+        Ok(()) if interrupted => Err(Error::Cancelled),
         Ok(()) => Ok(()),
     };
     let stats = controller.stats();
@@ -588,13 +590,14 @@ fn prepare(
         cancelled,
         ..
     } = call;
-    let contract = RobotContract::from_parts(robot.as_str(), parts)
+    let targets = wait(cancelled, handler.action_targets())?;
+    let contract = RobotContract::from_parts(robot.as_str(), parts, targets.as_ref())
         .map_err(crate::env::client::lockstep_error)?;
     let entries: Vec<(String, &PartSpec)> =
         parts.iter().map(|p| (dotted(p.path.as_str()), p)).collect();
     let commanded: Vec<(&str, &PartSpec)> = entries
         .iter()
-        .filter(|(_, p)| p.command.is_some())
+        .filter(|(entry, _)| contract.commands.iter().any(|c| c.entry == *entry))
         .map(|(entry, p)| (entry.as_str(), *p))
         .collect();
     let commanded_parts: Vec<&PartSpec> = commanded.iter().map(|(_, p)| *p).collect();
@@ -636,7 +639,7 @@ fn prepare(
         let period = cadence.replan_period();
         if let Some(age) = wall.max_age_given().filter(|age| *age < period) {
             return Err(Error::invalid_argument(format!(
-                "max_age={age:?} is shorter than the {period:?} between starts (every \
+                "max_age {age:?} is shorter than the {period:?} between starts (every \
                  {replan_every} ticks at {tick_hz} Hz): the robot sends each input once per \
                  start, so give max_age at least that"
             )));
@@ -720,7 +723,7 @@ fn settle(
         match &needs.history {
             Some(history) => Err(Error::invalid_argument(format!(
                 "the model's inputs {} keep a window of past steps (a stacked image or a \
-                 previous action), and a run on Clock.wall() delivers only each input's latest \
+                 previous action), and the wall clock delivers only each input's latest \
                  sample: use a spec without them",
                 history.keys.join(", ")
             ))),
@@ -765,7 +768,7 @@ fn hinted(
     }
     Error::adapter_resolution(format!(
         "{message}; robot {robot}'s parts {} give no role: a spec reads them through \
-         adapters.Custom",
+         a custom input",
         missing.join(", ")
     ))
 }

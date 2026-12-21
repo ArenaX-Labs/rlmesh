@@ -66,7 +66,7 @@ pub(crate) struct WallPredictor<'a, 'h> {
     episode: EpisodeInfo,
     started: Option<Started>,
     /// A hook stopped the run on an action it saw, so that start's chunk was never sent.
-    pub(crate) withheld: bool,
+    withheld: bool,
 }
 
 impl<'a, 'h> WallPredictor<'a, 'h> {
@@ -96,6 +96,12 @@ impl<'a, 'h> WallPredictor<'a, 'h> {
             started: None,
             withheld: false,
         }
+    }
+
+    /// Whether the caller ended the run: a cancel, or the language's interrupt raised inside
+    /// the model or a hook.
+    pub(crate) fn interrupted(&self) -> bool {
+        self.cancelled.is_cancelled() || self.context.interrupted()
     }
 
     /// The one episode the model sees the run as.
@@ -224,6 +230,10 @@ impl<'a, 'h> WallPredictor<'a, 'h> {
         let began = Instant::now();
         let predicted = super::wait(self.cancelled, self.handler.predict_chunked(request))?;
         let predict_ms = began.elapsed().as_secs_f64() * 1000.0;
+        crate::drive::caller_poll();
+        if self.cancelled.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
         let chunk = self.route.chunk as usize;
         let lane = |mut frames: Vec<SpaceValue>| frames.drain(..).next();
         let mut frames: Vec<SpaceValue> = lane(predicted.actions).into_iter().collect();
@@ -295,6 +305,10 @@ impl Predictor for WallPredictor<'_, '_> {
         let out = self.start(observation);
         self.starts += 1;
         out
+    }
+
+    fn ended(&self, _: &Error) -> bool {
+        self.withheld || self.interrupted()
     }
 
     fn idle(&mut self) -> Result<()> {
@@ -496,7 +510,7 @@ mod tests {
     fn every_kind_s_values_reach_the_model_and_its_commands_reach_the_part_unchanged() {
         const CHUNK: usize = 3;
         let parts = parts(EVERY_KIND);
-        let contract = RobotContract::from_parts("arm", &parts).unwrap();
+        let contract = RobotContract::from_parts("arm", &parts, None).unwrap();
         let entries = all(&parts);
         let read: Vec<(&str, &PartSpec)> = entries.iter().map(|(e, p)| (e.as_str(), *p)).collect();
         let commanded: Vec<(&str, &PartSpec)> = read

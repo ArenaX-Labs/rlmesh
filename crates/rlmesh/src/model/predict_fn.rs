@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use rlmesh_adapters::v1::{CustomTransform, EncodingTransform, ResolvedAdapter, Value};
 
 use crate::binding::spaces::{EnvContract, SpaceSpec, SpaceValue};
+use crate::lockstep::robot_env::ActionTargets;
 use crate::{Result, model::types::ModelObservation};
 
 /// One of the four predict corners: the call the engine makes for a set of lanes.
@@ -399,4 +400,9 @@ pub trait RouteResolver: Send + Sync {
         route_key: &str,
         env_contract: &EnvContract,
     ) -> Result<Option<RouteConfig>>;
+
+    /// The action roles the spec it resolves outputs: `None` (the default) without a spec.
+    fn action_targets(&self) -> Option<ActionTargets> {
+        None
+    }
 }

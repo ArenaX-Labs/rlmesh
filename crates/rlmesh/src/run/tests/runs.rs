@@ -365,8 +365,8 @@ fn options_are_checked_before_anything_dials() {
             mode: Some(crate::RunMode::Shadow),
             ..Default::default()
         }),
-        "duration=, mode= are refused: they belong to Clock.wall(), and this run is on \
-         Clock.stepped(), which runs episodes= against an env"
+        "duration, mode are refused: they belong to the wall clock, and this run is on the \
+         stepped clock, which runs episodes against an env"
     );
     assert_eq!(
         refused(RunOptions {
@@ -374,8 +374,8 @@ fn options_are_checked_before_anything_dials() {
             episodes: Some(3),
             ..Default::default()
         }),
-        "episodes= is refused: it belongs to Clock.stepped(), and this run is on Clock.wall(), \
-         which drives a robot for duration= or until it is stopped, with no episodes"
+        "episodes is refused: it belongs to the stepped clock, and this run is on the wall \
+         clock, which drives a robot for its duration or until it is stopped, with no episodes"
     );
 }
 

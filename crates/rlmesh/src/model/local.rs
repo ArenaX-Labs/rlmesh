@@ -66,7 +66,7 @@ where
         crate::Clock::Stepped(stepped) => stepped,
         crate::Clock::Wall(wall) => {
             return Err(Error::invalid_argument(format!(
-                "{wall} drives a robot through Model.run; this run takes Clock.stepped()"
+                "{wall}: a worker's local run takes the stepped clock"
             )));
         }
     };

@@ -119,6 +119,14 @@ pub trait Predictor {
         snapshot_ns: i64,
     ) -> Result<Vec<(String, Value)>, Self::Error>;
 
+    /// Whether `error` ends the run rather than failing it: the caller stopped the run while
+    /// `predict` ran, say. The start's actions are not sent, and the run returns as
+    /// [`Controller::stop`] makes it.
+    fn ended(&self, error: &Self::Error) -> bool {
+        let _ = error;
+        false
+    }
+
     /// Called between starts at least every 20 ms (a binding checks for
     /// interrupts here). An error ends the run like a failed `predict`.
     fn idle(&mut self) -> Result<(), Self::Error> {
@@ -246,7 +254,7 @@ impl RunLoop {
                 Next::Sleep(wake) => {
                     sleep(wake);
                     if let Err(err) = predictor.idle() {
-                        return Err(RunError::Predict(err));
+                        return failed(predictor, err);
                     }
                 }
                 Next::Started | Next::Skipped => {}
@@ -342,7 +350,7 @@ impl RunLoop {
         }
         let values = match output {
             Ok(values) => values,
-            Err(err) => return Next::Done(Err(RunError::Predict(err))),
+            Err(err) => return Next::Done(failed(predictor, err)),
         };
         let sent = match io.pack(&values, &based_on, snapshot_ns) {
             Ok(packed) if shadow => {
@@ -389,9 +397,17 @@ impl RunLoop {
                 .collect(),
         };
         if let Err(err) = predictor.step(&step) {
-            return Next::Done(Err(RunError::Predict(err)));
+            return Next::Done(failed(predictor, err));
         }
         Next::Started
+    }
+}
+
+fn failed<P: Predictor>(predictor: &P, error: P::Error) -> Result<(), RunError<P::Error>> {
+    if predictor.ended(&error) {
+        Ok(())
+    } else {
+        Err(RunError::Predict(error))
     }
 }
 

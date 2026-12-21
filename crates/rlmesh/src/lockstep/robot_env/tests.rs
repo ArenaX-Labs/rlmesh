@@ -12,7 +12,7 @@ fn parts(robot_json: &str) -> Vec<PartSpec> {
 }
 
 fn contract(robot_json: &str) -> Result<RobotContract, GymError> {
-    RobotContract::from_parts("sim", &parts(robot_json))
+    RobotContract::from_parts("sim", &parts(robot_json), None)
 }
 
 #[test]
@@ -557,4 +557,131 @@ fn a_catalog_vla_spec_binds_cameras_pose_and_gripper_parts() {
         }),
     )
     .unwrap();
+}
+
+const UR10E: &str = include_str!("../../../../rlmesh-protocol/tests/fixtures/robots/ur10e.json");
+
+fn drives(robot_json: &str, roles: &[(&str, Option<&str>)]) -> Result<Vec<String>, String> {
+    let targets = ActionTargets {
+        roles: roles
+            .iter()
+            .map(|(role, part)| (role.to_string(), part.map(str::to_owned)))
+            .collect(),
+        drops: false,
+    };
+    chosen(robot_json, Some(&targets))
+}
+
+fn chosen(robot_json: &str, targets: Option<&ActionTargets>) -> Result<Vec<String>, String> {
+    RobotContract::from_parts("ur10e", &parts(robot_json), targets)
+        .map(|c| c.commands.into_iter().map(|c| c.entry).collect())
+        .map_err(|e| e.to_string())
+}
+
+#[test]
+fn a_model_drives_only_the_parts_its_output_roles_name() {
+    let joints = ("action/joint_pos", None);
+    let (pos, rot) = (
+        ("action/delta_eef_pos", None),
+        ("action/delta_eef_rot", None),
+    );
+    let gripper = ("action/gripper", None);
+    assert_eq!(drives(UR10E, &[joints]).unwrap(), ["arm"]);
+    assert_eq!(
+        drives(UR10E, &[joints, gripper]).unwrap(),
+        ["arm", "gripper"]
+    );
+    assert_eq!(drives(UR10E, &[pos, rot]).unwrap(), ["arm.tcp"]);
+    assert_eq!(
+        drives(UR10E, &[gripper, pos, rot]).unwrap(),
+        ["arm.tcp", "gripper"]
+    );
+}
+
+#[test]
+fn a_model_that_cannot_drive_the_robot_is_refused_naming_its_parts_and_modes() {
+    let one_group = drives(
+        UR10E,
+        &[("action/joint_pos", None), ("action/delta_eef_pos", None)],
+    )
+    .unwrap_err();
+    let no_spec = chosen(UR10E, None).unwrap_err();
+    for refused in [&one_group, &no_spec] {
+        for named in [
+            "arm (joints, position)",
+            "arm/tcp (pose, delta)",
+            "one group",
+        ] {
+            assert!(refused.contains(named), "{named}: {refused}");
+        }
+    }
+    assert!(no_spec.contains("a model without a spec"), "{no_spec}");
+    let absent = drives(UR10E, &[("action/joint_vel", None)]).unwrap_err();
+    for named in [
+        "action/joint_vel",
+        "arm (joints, position)",
+        "gripper (gripper, position)",
+    ] {
+        assert!(absent.contains(named), "{named}: {absent}");
+    }
+}
+
+#[test]
+fn a_role_two_parts_take_is_refused_until_the_output_names_one() {
+    let joints = r#"{"kind": "joints", "count": 2, "command": "position", "safe": "hold"}"#;
+    let robot = format!(r#"{{"left/arm/arm": {joints}, "right/arm/arm": {joints}}}"#);
+    let role = "action/joint_pos";
+    let refused = drives(&robot, &[(role, None)]).unwrap_err();
+    for named in [
+        "left/arm/arm",
+        "right/arm/arm",
+        "\"left_arm\"",
+        "\"right_arm\"",
+    ] {
+        assert!(refused.contains(named), "{named}: {refused}");
+    }
+    assert_eq!(
+        drives(&robot, &[(role, Some("right_arm"))]).unwrap(),
+        ["right.arm.arm"]
+    );
+    assert_eq!(
+        drives(
+            &robot,
+            &[(role, Some("right_arm")), (role, Some("left_arm"))]
+        )
+        .unwrap(),
+        ["left.arm.arm", "right.arm.arm"]
+    );
+    let wrong = drives(&robot, &[(role, Some("head"))]).unwrap_err();
+    assert!(
+        wrong.contains("\"head\"") && wrong.contains("\"left_arm\""),
+        "{wrong}"
+    );
+    let one = format!(r#"{{"left/arm/arm": {joints}}}"#);
+    assert!(drives(&one, &[(role, Some("right_arm"))]).is_err());
+
+    let spec = json!({"input": {}, "output": {"components": [
+        {"role": role, "dim": 2, "part": "right_arm"}]}});
+    let targets = ActionTargets::from_json(&spec).unwrap();
+    let robot = RobotContract::from_parts("ur10e", &parts(&robot), Some(&targets)).unwrap();
+    resolve(&robot, spec).unwrap();
+}
+
+#[test]
+fn a_spec_reads_the_same_as_json_and_may_drop_a_role_no_part_takes() {
+    let json = json!({"input": {}, "allow": ["drop_action"], "output": {"components": [
+        {"role": "action/gripper", "dim": 1}, {"dim": 2},
+        {"role": "action/joint_vel", "dim": 6, "part": "left_arm"}]}});
+    let targets = ActionTargets::from_json(&json).unwrap();
+    assert_eq!(
+        targets.roles,
+        [
+            ("action/gripper".to_string(), None),
+            ("action/joint_vel".to_string(), Some("left_arm".to_string())),
+        ]
+    );
+    assert_eq!(chosen(UR10E, Some(&targets)).unwrap(), ["gripper"]);
+    let spec: crate::adapters::ModelSpec = serde_json::from_value(json).unwrap();
+    assert_eq!(ActionTargets::of(&spec), targets);
+    assert_eq!(ActionTargets::from_json(&Json::Null), None);
 }

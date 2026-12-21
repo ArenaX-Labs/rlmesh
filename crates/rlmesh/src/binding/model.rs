@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+pub use crate::lockstep::robot_env::ActionTargets;
 pub use crate::model::bind::{Binding, BoundStep};
 pub use crate::model::engine::{AdaptedModelHandler, chunk_length_text, short_chunk_text};
 pub use crate::model::handler::{
@@ -306,6 +307,11 @@ pub fn binding_renderer(
 pub trait Presentation: Send {
     fn on_frame(&mut self, frame: &RunFrame<'_>) -> Result<()>;
     fn directive(&mut self) -> Result<crate::Flow>;
+    /// Whether the language's interrupt (Python's `KeyboardInterrupt`) was raised inside one
+    /// of the run's callbacks, which ends a wall-clock run rather than failing it.
+    fn interrupted(&self) -> bool {
+        false
+    }
     /// Whether a live viewer watches the run, which a wall-clock run refuses.
     fn views(&self) -> bool {
         false

@@ -668,7 +668,7 @@ async fn an_operator_run_that_hands_back_gives_the_parked_model_its_parts_when_i
 
 /// Drives until told to break, then fails its predict.
 #[derive(Clone, Default)]
-struct Breaks(Counter, Arc<AtomicBool>);
+struct Breaks(Counter, Arc<AtomicBool>, bool);
 
 impl Predictor for Breaks {
     type Error = String;
@@ -683,10 +683,13 @@ impl Predictor for Breaks {
         }
         self.0.predict(observation, now)
     }
+
+    fn ended(&self, _: &String) -> bool {
+        self.2
+    }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn an_operator_run_that_fails_leaves_the_model_parked() {
+async fn operator_errs_in_predict(ends: bool) {
     let world = World::start().await;
     let robot = world.robot("ur10e").await;
     robot.participant().arm().await.expect("arm");
@@ -697,7 +700,7 @@ async fn an_operator_run_that_fails_leaves_the_model_parked() {
     wait_until("the model driving", || model.holds()).await;
 
     let operator = world.controller("operator", PriorityClass::Operator).await;
-    let breaks = Breaks::default();
+    let breaks = Breaks(Counter::default(), Arc::default(), ends);
     let operator_run = {
         let (operator, mut steer) = (operator.clone(), breaks.clone());
         std::thread::spawn(move || operator.run(&mut steer, RunConfig::default().hand_back(true)))
@@ -707,17 +710,33 @@ async fn an_operator_run_that_fails_leaves_the_model_parked() {
     })
     .await;
     breaks.1.store(true, Ordering::Relaxed);
-    let failed = operator_run.join().expect("operator run");
-    assert!(matches!(failed, Err(RunError::Predict(_))), "{failed:?}");
-    wait_until("the operator's lease ended", || {
-        world.host.snapshot().leases.is_empty()
-    })
-    .await;
-    assert_eq!(model.parked().len(), 1);
-    assert!(!model.holds());
+    let ran = operator_run.join().expect("operator run");
+    if ends {
+        assert!(ran.is_ok(), "{ran:?}");
+        wait_until("the model holding its parts again", || model.holds()).await;
+        assert!(model.parked().is_empty());
+    } else {
+        assert!(matches!(ran, Err(RunError::Predict(_))), "{ran:?}");
+        wait_until("the operator's lease ended", || {
+            world.host.snapshot().leases.is_empty()
+        })
+        .await;
+        assert_eq!(model.parked().len(), 1);
+        assert!(!model.holds());
+    }
 
     model.stop();
     run.join().expect("run").expect("a clean stop");
     stop.store(true, Ordering::Relaxed);
     robot_loop.join().expect("robot loop");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_operator_run_that_fails_leaves_the_model_parked() {
+    operator_errs_in_predict(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_operator_run_stopped_inside_its_predict_hands_back() {
+    operator_errs_in_predict(true).await;
 }

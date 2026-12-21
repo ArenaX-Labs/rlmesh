@@ -1106,8 +1106,8 @@ pub async fn connect_model(
         if wall {
             reached.close().await;
             return Err(GymError::Config(format!(
-                "robot {robot} keeps wall-clock time, and Clock.stepped() runs an env: run the \
-                 robot with clock=Clock.wall()"
+                "robot {robot} keeps wall-clock time, and the stepped clock runs an env: run the \
+                 robot on the wall clock"
             )));
         }
         let view = view_of(reached, &address, robot.clone(), None, options).await?;

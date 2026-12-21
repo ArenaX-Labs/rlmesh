@@ -29,6 +29,9 @@ use crate::lockstep::part_roles::{self as roles, At};
 use crate::lockstep::part_space;
 use crate::lockstep::view::{GymView, dotted, observation_value};
 
+mod drives;
+pub use drives::{ActionTargets, driven};
+
 /// One command field's place in the flat action vector.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CommandField {
@@ -80,21 +83,30 @@ impl RobotContract {
         Self::new(robot, &view.observed_parts(), &view.commanded_parts())
     }
 
-    /// The contract of `robot` whose `parts` are keyed by their dotted path,
-    /// each part observed and each commandable part commanded.
+    /// The contract of `robot` for a model that drives `targets` (`None`: a model without a
+    /// spec, which drives every commandable part), its `parts` keyed by their dotted path:
+    /// every part observed, and only the driven ones commanded.
     ///
     /// # Errors
-    /// As [`Self::new`].
-    pub fn from_parts(robot: &str, parts: &[PartSpec]) -> Result<Self, GymError> {
+    /// As [`driven`] and [`Self::new`].
+    pub fn from_parts(
+        robot: &str,
+        parts: &[PartSpec],
+        targets: Option<&ActionTargets>,
+    ) -> Result<Self, GymError> {
         let entries: Vec<String> = parts.iter().map(|p| dotted(p.path.as_str())).collect();
         let observed: Vec<(&str, &PartSpec)> =
             entries.iter().map(String::as_str).zip(parts).collect();
-        let commanded: Vec<(&str, &PartSpec)> = observed
+        let commandable: Vec<(&str, &PartSpec)> = observed
             .iter()
             .copied()
             .filter(|(_, p)| p.command.is_some())
             .collect();
-        Self::new(robot, &observed, &commanded)
+        if commandable.is_empty() {
+            return Self::new(robot, &observed, &[]);
+        }
+        let commanded = driven(robot, &commandable, targets).map_err(GymError::Config)?;
+        Self::build(robot, &observed, &commanded, &commandable)
     }
 
     /// The contract of `robot` whose `observed` and `commanded` parts are
@@ -107,6 +119,17 @@ impl RobotContract {
         robot: &str,
         observed: &[(&str, &PartSpec)],
         commanded: &[(&str, &PartSpec)],
+    ) -> Result<Self, GymError> {
+        Self::build(robot, observed, commanded, commanded)
+    }
+
+    /// [`Self::new`], its action roles named as `commandable`, the whole robot, tells its
+    /// parts apart.
+    fn build(
+        robot: &str,
+        observed: &[(&str, &PartSpec)],
+        commanded: &[(&str, &PartSpec)],
+        commandable: &[(&str, &PartSpec)],
     ) -> Result<Self, GymError> {
         if commanded.is_empty() {
             return Err(GymError::Config(format!(
@@ -126,8 +149,8 @@ impl RobotContract {
                     return Err(GymError::Config(format!(
                         "robot {robot}: part {} (kind {}, command {}) takes {} as {}, and a \
                          model's action is one float vector: give the part a float command \
-                         (a value part, not a switch), or leave it out of the robot a model \
-                         drives",
+                         (a value part, not a switch), or give the model a spec that does not \
+                         drive it",
                         part.path,
                         part.kind,
                         command.mode,
@@ -182,7 +205,7 @@ impl RobotContract {
                 })
                 .collect(),
         );
-        let tags = robot_tags(observed, commanded, &bounds);
+        let tags = tags_among(observed, commanded, commandable, &bounds);
         let metadata = tags
             .and_then(|tags| serde_json::to_value(tags).ok())
             .and_then(|tags| meta_json::map_from_value(json!({ ENV_METADATA_KEY: tags })).ok());
@@ -471,6 +494,15 @@ pub fn robot_tags(
     commanded: &[(&str, &PartSpec)],
     bounds: &[(f64, f64)],
 ) -> Option<EnvTags> {
+    tags_among(observed, commanded, commanded, bounds)
+}
+
+fn tags_among(
+    observed: &[(&str, &PartSpec)],
+    commanded: &[(&str, &PartSpec)],
+    commandable: &[(&str, &PartSpec)],
+    bounds: &[(f64, f64)],
+) -> Option<EnvTags> {
     let mut given = Vec::new();
     for (entry, part) in observed {
         let privileged = unprivileged(part.path.as_str()).1;
@@ -517,37 +549,19 @@ pub fn robot_tags(
             }
         }
     }
-    let mut components = Vec::new();
+    let drives = |part: &PartSpec| commanded.iter().any(|(_, p)| p.path == part.path);
     let mut offset = 0;
-    for (_, part) in commanded {
-        for mut component in action_components(part) {
+    let components: Vec<Json> = drives::named(commandable, false)
+        .into_iter()
+        .filter(|(part, _, _)| drives(part))
+        .map(|(_, mut component, name)| {
             let dim = component.json["dim"].as_u64().unwrap_or(0) as usize;
             if let Some(range) = uniform(bounds.get(offset..offset + dim).unwrap_or_default()) {
                 component.json["range"] = json!([range.0, range.1]);
             }
             offset += dim;
-            components.push(component);
-        }
-    }
-    let parts = settle(
-        &components,
-        false,
-        |c| {
-            (
-                c.json["role"].as_str().unwrap_or_default().to_string(),
-                false,
-            )
-        },
-        |c| c.path.as_str(),
-        |c| c.body.clone(),
-        |c| c.path.clone(),
-    );
-    let components: Vec<Json> = components
-        .into_iter()
-        .zip(parts)
-        .map(|(mut component, part)| {
-            if let Some(part) = part {
-                component.json["part"] = json!(part);
+            if let Some(name) = name {
+                component.json["part"] = json!(name);
             }
             component.json
         })
@@ -623,6 +637,12 @@ struct Component {
     json: Json,
     body: Option<String>,
     path: String,
+}
+
+impl Component {
+    fn role(&self) -> &str {
+        self.json["role"].as_str().unwrap_or_default()
+    }
 }
 
 fn action_components(part: &PartSpec) -> Vec<Component> {

@@ -117,9 +117,10 @@ pub struct RunConfig {
     pub mode: RunMode,
     /// What a part a higher class took does once it is free.
     pub resume: Resume,
-    /// When the run ends cleanly, the parts its leases took from a lower class go back to that
-    /// class's controller, as by [`Controller::release_to`]. A run that fails releases them
-    /// plainly, so that controller stays parked: a robot never moves again because the run
+    /// When the run ends (its duration, a stop, or an error its
+    /// [`Predictor::ended`](super::Predictor::ended) says ended it), the parts its leases took
+    /// from a lower class go back to that class's controller, as by
+    /// [`Controller::release_to`]. A run that fails releases them plainly, so that controller stays parked: a robot never moves again because the run
     /// that held it broke.
     pub hand_back: bool,
 }

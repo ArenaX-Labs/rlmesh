@@ -116,6 +116,22 @@ fn spec_model(policy: &(impl Policy + Clone), spec: &str) -> Model {
     .unwrap()
 }
 
+/// A model that returns this many zeros per action.
+#[derive(Clone)]
+struct Zeros(usize);
+
+impl Policy for Zeros {
+    const CORNERS: Corners = Corners::PREDICT;
+
+    fn predict(&mut self, _: Value) -> rlmesh::Result<Value> {
+        Ok(Value::Tensor(Tensor::new(
+            &vec![0; self.0 * 4],
+            &[self.0],
+            DType::Float32,
+        )?))
+    }
+}
+
 /// Stops the run after `limit` steps, and reports each step's count.
 struct StopAfter {
     limit: i64,
@@ -143,7 +159,7 @@ fn publish(robot: &Robot, path: &str, now: i64) {
         "scene/cam" | "wrist/cam" => {
             robot.publish(path, now, &[&[7_u8; 8 * 6 * 3]]).unwrap();
         }
-        "tcp" => {
+        "tcp" | "arm/tcp" => {
             let (pos, rot) = (f32s(&[0.1, 0.2, 0.3]), f32s(&[0.0, 0.0, 0.0, 1.0]));
             robot.publish(path, now, &[&pos, &rot]).unwrap();
         }
@@ -152,6 +168,12 @@ fn publish(robot: &Robot, path: &str, now: i64) {
         }
         "task" => {
             robot.publish(path, now, &[b"pick the cube"]).unwrap();
+        }
+        "arm" => {
+            let joints = f32s(&[0.1; 6]);
+            robot
+                .publish(path, now, &[&joints, &joints, &joints])
+                .unwrap();
         }
         other => panic!("no sample for {other}"),
     }
@@ -265,6 +287,17 @@ impl World {
             old,
             thread: Some(thread),
         }
+    }
+
+    /// Each leased part, by path, and who holds it.
+    fn leased(snapshot: &rlmesh_session::wire::AuthoritySnapshot) -> Vec<(String, String)> {
+        let mut leased: Vec<(String, String)> = snapshot
+            .leases
+            .iter()
+            .map(|l| (snapshot.part_name(l.channel), l.holder.to_string()))
+            .collect();
+        leased.sort();
+        leased
     }
 
     fn accepted(&self, path: &str) -> u64 {
@@ -566,7 +599,7 @@ fn a_spec_the_robot_cannot_serve_is_refused_before_it_binds() {
     let missing = refused(
         r#"{"s": {"type": "state", "components": [{"dim": 3, "role": "proprio/eef_pos"}]}}"#,
     );
-    for named in ["proprio/eef_pos", "skin (tactile)", "adapters.Custom"] {
+    for named in ["proprio/eef_pos", "skin (tactile)", "custom input"] {
         assert!(missing.contains(named), "{named}: {missing}");
     }
     let window = refused(
@@ -703,7 +736,7 @@ fn each_clock_refuses_the_other_s_target_in_one_sentence() {
         .unwrap_err()
         .to_string();
     assert!(
-        refused.contains("keeps wall-clock time") && refused.contains("clock=Clock.wall()"),
+        refused.contains("keeps wall-clock time") && refused.contains("on the wall clock"),
         "{refused}"
     );
     assert!(!refused.contains("realtime"), "{refused}");
@@ -734,9 +767,262 @@ fn each_clock_refuses_the_other_s_target_in_one_sentence() {
         .unwrap_err()
         .to_string();
         assert!(
-            refused.contains("serves an env") && refused.contains("Clock.stepped()"),
+            refused.contains("serves an env") && refused.contains("on the stepped clock"),
             "{refused}"
         );
     }
     server.shutdown().unwrap();
+}
+
+const UR10E: &str = include_str!("../../rlmesh-protocol/tests/fixtures/robots/ur10e.json");
+
+const JOINT_SPEC: &str = r#"{
+  "input": {"q": {"type": "state", "components": [{"dim": 6, "role": "proprio/joint_pos"}]}},
+  "output": {"components": [{"dim": 6, "role": "action/joint_pos"}]}
+}"#;
+
+const EEF_SPEC: &str = r#"{
+  "input": {"q": {"type": "state", "components": [{"dim": 6, "role": "proprio/joint_pos"}]}},
+  "output": {"components": [
+    {"dim": 3, "role": "action/delta_eef_pos"},
+    {"dim": 3, "encoding": "axis_angle", "role": "action/delta_eef_rot"}]}
+}"#;
+
+const GRIPPER_SPEC: &str = r#"{
+  "input": {"g": {"type": "state", "components": [{"dim": 1, "role": "proprio/gripper"}]}},
+  "output": {"components": [{"dim": 1, "role": "action/gripper"}]}
+}"#;
+
+/// Runs until the gate opens, then stops at its next step.
+fn gated(seen: mpsc::Sender<i64>, gate: &Arc<AtomicBool>) -> StopAfter {
+    StopAfter {
+        limit: 1,
+        seen,
+        gate: Some(gate.clone()),
+    }
+}
+
+#[test]
+fn a_run_leases_and_commands_only_the_parts_its_spec_drives() {
+    let world = World::start(UR10E);
+    world.arm();
+    let _robot = world.publishing(&["arm", "arm/tcp", "gripper"]);
+    let address = world.address();
+    for (spec, driven, line) in [
+        (
+            JOINT_SPEC,
+            "arm",
+            "action/joint_pos commands arm:arm (joints, position)",
+        ),
+        (
+            EEF_SPEC,
+            "arm/tcp",
+            "action/delta_eef_pos commands arm:arm/tcp (pose, delta)",
+        ),
+    ] {
+        let before = world.accepted(driven);
+        let gate = Arc::new(AtomicBool::new(false));
+        let (seen, steps) = mpsc::channel();
+        let model = spec_model(&Zeros(6), spec);
+        let result = std::thread::scope(|scope| {
+            let mut hooks = gated(seen, &gate);
+            let (model, at) = (&model, address.as_str());
+            let running = scope.spawn(move || {
+                run(
+                    model,
+                    at,
+                    RunOptions {
+                        clock: Clock::wall().tick_hz(20.0).into(),
+                        hooks: Some(&mut hooks),
+                        ..Default::default()
+                    },
+                )
+            });
+            steps.recv_timeout(WAIT).expect("a first step");
+            world.until("only the driven part leased", |s| {
+                let leased: Vec<String> = World::leased(s).into_iter().map(|(p, _)| p).collect();
+                assert!(
+                    leased.iter().all(|p| *p == format!("arm:{driven}")),
+                    "{leased:?}"
+                );
+                !leased.is_empty()
+            });
+            while world.accepted(driven) == before {
+                std::thread::yield_now();
+            }
+            gate.store(true, Ordering::SeqCst);
+            running.join().unwrap()
+        })
+        .unwrap();
+        assert_eq!(world.accepted("gripper"), 0);
+        let commands: Vec<&str> = result
+            .advisories
+            .iter()
+            .map(|a| a.message.as_str())
+            .filter(|m| m.contains(" commands "))
+            .collect();
+        assert!(commands.contains(&line), "{commands:?}");
+        assert!(
+            commands
+                .iter()
+                .all(|m| m.contains(&format!("arm:{driven} "))),
+            "{commands:?}"
+        );
+        world.until("the lease ended", |s| s.leases.is_empty());
+    }
+}
+
+#[test]
+fn two_runs_drive_two_parts_of_one_robot_at_once() {
+    let world = World::start(UR10E);
+    world.arm();
+    let _robot = world.publishing(&["arm", "arm/tcp", "gripper"]);
+    let address = world.address();
+    let gate = Arc::new(AtomicBool::new(false));
+    let models = [
+        spec_model(&Zeros(6), JOINT_SPEC),
+        spec_model(&Zeros(1), GRIPPER_SPEC),
+    ];
+    let results = std::thread::scope(|scope| {
+        let mut waits = Vec::new();
+        let runs: Vec<_> = models
+            .iter()
+            .map(|model| {
+                let (seen, steps) = mpsc::channel();
+                waits.push(steps);
+                let mut hooks = gated(seen, &gate);
+                let at = address.as_str();
+                scope.spawn(move || {
+                    run(
+                        model,
+                        at,
+                        RunOptions {
+                            clock: Clock::wall().tick_hz(20.0).into(),
+                            hooks: Some(&mut hooks),
+                            ..Default::default()
+                        },
+                    )
+                })
+            })
+            .collect();
+        for steps in &waits {
+            steps.recv_timeout(WAIT).expect("a first step");
+        }
+        world.until("each run holding its own part", |s| {
+            let leased = World::leased(s);
+            matches!(&leased[..], [(arm, a), (gripper, g)]
+                if arm == "arm:arm" && gripper == "arm:gripper" && a != g)
+        });
+        world.until_accepted("arm");
+        world.until_accepted("gripper");
+        gate.store(true, Ordering::SeqCst);
+        runs.into_iter()
+            .map(|r| r.join().unwrap().unwrap())
+            .collect::<Vec<_>>()
+    });
+    for result in results {
+        let wall = result.wall.unwrap();
+        assert!(wall.chunks_sent > 0, "{wall:?}");
+        assert_eq!(wall.skipped["parked"], 0, "{wall:?}");
+    }
+}
+
+/// [`Steady`], which from `hold` on says it is inside its predict and waits to be let go.
+#[derive(Clone)]
+struct Held {
+    steady: Steady,
+    hold: Arc<AtomicBool>,
+    inside: mpsc::Sender<()>,
+    go: Arc<Mutex<mpsc::Receiver<()>>>,
+}
+
+impl Policy for Held {
+    const CORNERS: Corners = Corners::PREDICT.union(Corners::PREDICT_CHUNK);
+
+    fn predict(&mut self, observation: Value) -> rlmesh::Result<Value> {
+        self.predict_chunk(observation, 1)
+    }
+
+    fn predict_chunk(&mut self, observation: Value, horizon: u32) -> rlmesh::Result<Value> {
+        if self.hold.load(Ordering::SeqCst) {
+            self.inside.send(()).unwrap();
+            self.go.lock().unwrap().recv_timeout(WAIT).unwrap();
+        }
+        self.steady.predict_chunk(observation, horizon)
+    }
+}
+
+fn driving(hooks: &mut StopAfter) -> RunOptions<'_> {
+    RunOptions {
+        clock: Clock::wall().tick_hz(20.0).replan_every(4).into(),
+        hooks: Some(hooks),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn an_operator_run_cancelled_inside_its_predict_hands_the_robot_back() {
+    let world = World::start(VLA_ROBOT);
+    world.arm();
+    let _robot = world.publishing(&ALL);
+    let address = world.address();
+    let (inside, entered) = mpsc::channel();
+    let (go, waits) = mpsc::channel();
+    let hold = Arc::new(AtomicBool::new(false));
+    let held = model(&Held {
+        steady: Steady::default(),
+        hold: hold.clone(),
+        inside,
+        go: Arc::new(Mutex::new(waits)),
+    });
+    let driver = model(&Steady::default());
+    let gate = Arc::new(AtomicBool::new(false));
+    let cancel = rlmesh::ext::CancelToken::new();
+    let holder = |s: &rlmesh_session::wire::AuthoritySnapshot| {
+        World::leased(s).first().map(|(_, holder)| holder.clone())
+    };
+    std::thread::scope(|scope| {
+        let (seen, steps) = mpsc::channel();
+        let mut hooks = gated(seen, &gate);
+        let (driver, at) = (&driver, address.as_str());
+        let model_run = scope.spawn(move || run(driver, at, driving(&mut hooks)));
+        steps.recv_timeout(WAIT).expect("the model driving");
+        let mut first = None;
+        world.until("the model holding the robot", |s| {
+            first = holder(s);
+            first.is_some()
+        });
+
+        let (seen, operator_steps) = mpsc::channel();
+        let (held, token) = (&held, cancel.clone());
+        let operating = scope.spawn(move || {
+            let mut hooks = StopAfter {
+                limit: i64::MAX,
+                seen,
+                gate: None,
+            };
+            run(
+                held,
+                at,
+                RunOptions {
+                    priority: Some(Priority::Operator),
+                    cancel: Some(token),
+                    ..driving(&mut hooks)
+                },
+            )
+        });
+        operator_steps
+            .recv_timeout(WAIT)
+            .expect("the operator driving");
+        world.until("the operator holding the robot", |s| holder(s) != first);
+        hold.store(true, Ordering::SeqCst);
+        entered.recv_timeout(WAIT).expect("the operator's predict");
+        cancel.cancel();
+        go.send(()).unwrap();
+        let ended = operating.join().unwrap();
+        assert!(matches!(ended, Err(rlmesh::Error::Cancelled)), "{ended:?}");
+        world.until("the model holding the robot again", |s| holder(s) == first);
+        gate.store(true, Ordering::SeqCst);
+        model_run.join().unwrap().unwrap();
+    });
 }

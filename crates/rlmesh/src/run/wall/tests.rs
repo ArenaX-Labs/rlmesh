@@ -180,7 +180,7 @@ fn each_setting_belongs_to_one_clock() {
         let refused = check_clock_settings(&stepped, &set)
             .unwrap_err()
             .to_string();
-        assert!(refused.contains("Clock.wall()"), "{refused}");
+        assert!(refused.contains("belongs to the wall clock"), "{refused}");
         assert!(check_clock_settings(&wall, &set).is_ok());
     }
     for set in [
@@ -214,7 +214,10 @@ fn each_setting_belongs_to_one_clock() {
         },
     ] {
         let refused = check_clock_settings(&wall, &set).unwrap_err().to_string();
-        assert!(refused.contains("Clock.stepped()"), "{refused}");
+        assert!(
+            refused.contains("belongs to the stepped clock"),
+            "{refused}"
+        );
         assert!(check_clock_settings(&stepped, &set).is_ok());
     }
 }
@@ -246,7 +249,7 @@ fn a_setting_is_found_by_its_own_name() {
 fn the_binding_lines_name_the_part_and_path_behind_each_role() {
     let parts = parts(VLA_ROBOT);
     let robot = ParticipantId::new("arm").unwrap();
-    let contract = RobotContract::from_parts("arm", &parts).unwrap();
+    let contract = RobotContract::from_parts("arm", &parts, None).unwrap();
     let reads = vec![
         vec!["scene.cam".to_string()],
         vec!["tcp".to_string(), "pos".to_string()],
@@ -276,14 +279,14 @@ fn a_run_names_the_observed_parts_no_role_covers() {
                     "command": "delta", "safe": "stop"},
             "skin": {"kind": "tactile", "shape": [4], "hz": 50}}"#,
     );
-    let contract = RobotContract::from_parts("arm", &parts).unwrap();
+    let contract = RobotContract::from_parts("arm", &parts, None).unwrap();
     assert_eq!(uncovered(&contract, &parts), ["skin (tactile)"]);
 }
 
 #[test]
 fn zeros_of_every_part_encode_as_the_contract_s_observation() {
     let parts = parts(VLA_ROBOT);
-    let contract = RobotContract::from_parts("arm", &parts).unwrap();
+    let contract = RobotContract::from_parts("arm", &parts, None).unwrap();
     let values: Vec<(String, rlmesh_session::spec::apply::Value)> = parts
         .iter()
         .map(|p| {

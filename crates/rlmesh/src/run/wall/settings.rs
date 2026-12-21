@@ -185,13 +185,13 @@ pub(crate) fn check_clock_settings(clock: &Clock, set: &SetSettings) -> Result<(
     let (foreign, why) = match clock {
         Clock::Stepped(_) => (
             &wall[..],
-            "it belongs to Clock.wall(), and this run is on Clock.stepped(), which runs \
-             episodes= against an env",
+            "it belongs to the wall clock, and this run is on the stepped clock, which runs \
+             episodes against an env",
         ),
         Clock::Wall(_) => (
             &stepped[..],
-            "it belongs to Clock.stepped(), and this run is on Clock.wall(), which drives a \
-             robot for duration= or until it is stopped, with no episodes",
+            "it belongs to the stepped clock, and this run is on the wall clock, which drives \
+             a robot for its duration or until it is stopped, with no episodes",
         ),
     };
     let named: Vec<&str> = foreign
@@ -201,10 +201,10 @@ pub(crate) fn check_clock_settings(clock: &Clock, set: &SetSettings) -> Result<(
         .collect();
     match named.as_slice() {
         [] => Ok(()),
-        [one] => Err(Error::invalid_argument(format!("{one}= is refused: {why}"))),
+        [one] => Err(Error::invalid_argument(format!("{one} is refused: {why}"))),
         several => Err(Error::invalid_argument(format!(
-            "{}= are refused: {}",
-            several.join("=, "),
+            "{} are refused: {}",
+            several.join(", "),
             why.replacen("it belongs", "they belong", 1)
         ))),
     }

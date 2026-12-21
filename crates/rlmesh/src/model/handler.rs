@@ -3,6 +3,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use super::types::{EpisodeInfo, ModelObservation};
+use crate::lockstep::robot_env::ActionTargets;
 use crate::{Result, binding::spaces};
 
 /// Resolves per-env adapter state (e.g. an env→model adapter) when an adapter is
@@ -259,6 +260,13 @@ pub trait ModelHandler: Send {
         Ok(None)
     }
 
+    /// The action roles the model's spec outputs, by which a wall-clock run picks the robot
+    /// parts it drives. `None` (the default) for a model without a spec, which drives every
+    /// commandable part.
+    async fn action_targets(&mut self) -> Result<Option<ActionTargets>> {
+        Ok(None)
+    }
+
     /// Whether the model honours [`ModelObservation::starts`](crate::model::ModelObservation::starts):
     /// a model served elsewhere says so in its server's accept; a handler answering in process
     /// is handed the starts and honours them (the default).
@@ -423,6 +431,10 @@ impl<H: ModelHandler + ?Sized> ModelHandler for $ty {
 
     async fn reported_chunks(&mut self) -> Result<Option<bool>> {
         (**self).reported_chunks().await
+    }
+
+    async fn action_targets(&mut self) -> Result<Option<ActionTargets>> {
+        (**self).action_targets().await
     }
 
     async fn takes_chunk_starts(&mut self) -> Result<bool> {

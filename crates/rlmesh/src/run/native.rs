@@ -321,8 +321,8 @@ struct WallPlan<'h> {
 fn check_robot_address(address: &str) -> Result<()> {
     if crate::address::bare_port(address).is_some() || !crate::address::is_v2(address) {
         return Err(Error::invalid_argument(format!(
-            "{} is not a robot's address: Clock.wall() drives a robot at its session address \
-             (Robot.address, or session/robot)",
+            "{} is not a robot's address: the wall clock drives a robot at its session address, \
+             session/robot",
             crate::address::redact(address)
         )));
     }
@@ -334,8 +334,8 @@ fn check_robot_address(address: &str) -> Result<()> {
 fn wall_target(env: EnvKind<'_>) -> Result<(String, Option<crate::binding::model::OwnedTarget>)> {
     let object = || {
         Error::invalid_argument(
-            "Clock.wall() drives a robot at its address (Robot.address, or session/robot), and \
-             this is an env object: run an env on Clock.stepped()",
+            "the wall clock drives a robot at its session address, session/robot, and this is an \
+             env object: run an env on the stepped clock",
         )
     };
     match env {
@@ -366,13 +366,13 @@ fn run_wall(
 ) -> Result<RunResult> {
     if mode == Mode::Async {
         return Err(Error::invalid_argument(
-            "Clock.wall() blocks while it drives the robot, so an async run refuses it: call \
-             Model::run from a thread of its own",
+            "the wall clock blocks while it drives the robot, so an async run refuses it: start \
+             a blocking run on a thread of its own",
         ));
     }
     if route.start.is_some() {
         return Err(Error::invalid_argument(
-            "Model.run_routes takes Clock.stepped(): run one robot with Model.run",
+            "several routes run on the stepped clock: run one robot at a time on the wall clock",
         ));
     }
     let (declared, has_chunk, edition) = match &model {

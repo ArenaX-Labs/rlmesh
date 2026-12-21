@@ -939,6 +939,15 @@ struct SpecResolver {
 
 #[async_trait]
 impl RouteResolver for SpecResolver {
+    fn action_targets(&self) -> Option<crate::lockstep::robot_env::ActionTargets> {
+        match &self.spec {
+            Some(SpecArg::ModelSpec(spec)) => {
+                Some(crate::lockstep::robot_env::ActionTargets::of(spec))
+            }
+            _ => None,
+        }
+    }
+
     async fn resolve(
         &self,
         route_key: &str,

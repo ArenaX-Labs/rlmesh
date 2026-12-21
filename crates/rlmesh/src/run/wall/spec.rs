@@ -44,7 +44,7 @@ pub(crate) fn tick_rate(wall: &Wall, robot: &str, commanded: &[&PartSpec]) -> Re
     if let Some(hz) = wall.tick_hz_given() {
         if !(hz.is_finite() && hz > 0.0) {
             return Err(Error::invalid_argument(format!(
-                "tick_hz={hz} is not a positive number of ticks per second"
+                "tick_hz {hz} is not a positive number of ticks per second"
             )));
         }
         return Ok((hz, true));
@@ -58,9 +58,9 @@ pub(crate) fn tick_rate(wall: &Wall, robot: &str, commanded: &[&PartSpec]) -> Re
                 .map(|p| format!("{} at {} Hz", p.path, p.control_hz))
                 .collect();
             Err(Error::invalid_argument(format!(
-                "robot {robot}'s commanded parts take commands at different rates ({}), and a \
-                 model's chunk has one: give the rate of its actions as \
-                 Clock.wall(tick_hz=...)",
+                "robot {robot}'s parts this model drives take commands at different rates ({}), and a \
+                 model's chunk has one: set the clock's tick_hz to the rate of the model's \
+                 actions",
                 parts.join(", ")
             )))
         }
@@ -76,7 +76,7 @@ pub(crate) fn ticks(span: Span, tick_hz: f64) -> Result<u32> {
             let whole = exact.round();
             if (exact - whole).abs() > 1e-6 || whole < 1.0 || whole > f64::from(u32::MAX) {
                 return Err(Error::invalid_argument(format!(
-                    "replan_every={span} is {exact} ticks at {tick_hz} Hz: give a whole number \
+                    "replan_every {span} is {exact} ticks at {tick_hz} Hz: give a whole number \
                      of ticks, or a time that is one"
                 )));
             }
@@ -85,7 +85,7 @@ pub(crate) fn ticks(span: Span, tick_hz: f64) -> Result<u32> {
     };
     if ticks == 0 {
         return Err(Error::invalid_argument(
-            "replan_every=0: a wall-clock run starts a chunk every 1 tick or more",
+            "replan_every 0: a wall-clock run starts a chunk every 1 tick or more",
         ));
     }
     Ok(ticks)
