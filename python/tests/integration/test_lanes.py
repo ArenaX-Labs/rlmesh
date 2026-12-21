@@ -132,7 +132,10 @@ def test_a_vector_env_renders_the_frame_of_the_lane_asked_for() -> None:
 @pytest.mark.parametrize(
     ("shown", "error"),
     [
-        (lambda frames: np.concatenate(frames, axis=1), "one frame for all its lanes"),
+        (
+            lambda frames: np.concatenate(frames, axis=1),
+            r"have its render\(\) return one frame per lane",
+        ),
         (lambda frames: frames[:2], "no frame for lane 2: the env rendered 2"),
         (lambda frames: [np.zeros((5, 6, 7))] * 3, r"ndarray of shape \[5, 6, 7\]"),
     ],

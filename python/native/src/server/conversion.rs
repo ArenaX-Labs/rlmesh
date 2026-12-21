@@ -300,7 +300,8 @@ pub(super) fn lane_frame<'py>(
     match lane {
         Some(lane) if !rendered.is_none() && rendered.hasattr("shape")? => {
             Err(pyo3::exceptions::PyValueError::new_err(format!(
-                "no frame for lane {lane}: this env renders one frame for all its lanes"
+                "no frame for lane {lane}: this env renders one frame for all its lanes; have its \
+                 render() return one frame per lane"
             )))
         }
         _ => Ok(rendered.clone()),
