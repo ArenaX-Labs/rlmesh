@@ -339,9 +339,7 @@ pub enum ObsLeaf {
 
 leaf_codec! {
     leaf: ObsLeaf,
-    known: ObsLeafKnown,
     known_ref: ObsLeafKnownRef,
-    vocab: OBS_LEAF_TYPES = "The leaf-vocabulary `type` discriminants that mark a JSON object as a known\n[`ObsLeaf`] variant; any other string `type` is an `Unknown` leaf.",
     missing_type_msg: "an observation leaf needs a string \"type\"",
     lift_role: yes,
     variants: {

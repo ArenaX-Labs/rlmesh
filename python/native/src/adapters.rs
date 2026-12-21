@@ -17,8 +17,8 @@ use rlmesh_adapters::v1::{
     Advisory, ApplyError, CustomTransform, EncodingTransform, EnvTags, FrameBuffers, InputNode,
     ModelLeaf, ModelSpec, NoEncodings, NodePath, ObsPlan, PathSeg, ResolvedAdapter, RolePolicy,
     SkipCustoms, SpaceView, SpaceViewKind, Value, assemble_obs, build_describe_envelope, join,
-    observe_obs, record_action, reject_unknowns_env, reject_unknowns_model,
-    reject_unsanctioned_roles_env, reject_unsanctioned_roles_model, resolve, roles,
+    observe_obs, parse, record_action, reject_unknowns_env, reject_unknowns_model,
+    reject_unsanctioned_roles_env, reject_unsanctioned_roles_model, resolve, roles, unknown_word,
 };
 use serde::de::DeserializeOwned;
 
@@ -31,28 +31,7 @@ fn de_spec<T: DeserializeOwned>(label: &str, json: &str) -> PyResult<T> {
             json.len()
         )));
     }
-    // rsplit, not split: the echoed content can itself contain " at line ".
-    fn clean(raw: &str) -> &str {
-        raw.rsplit_once(" at line ").map_or(raw, |(head, _)| head)
-    }
-
-    let mut deserializer = serde_json::Deserializer::from_str(json);
-    let value = serde_path_to_error::deserialize::<_, T>(&mut deserializer).map_err(|error| {
-        let raw = error.inner().to_string();
-        let message = clean(&raw);
-        let path = error.path().to_string();
-        if path == "." {
-            PyValueError::new_err(format!("invalid {label}: {message}"))
-        } else {
-            PyValueError::new_err(format!("invalid {label} at {path}: {message}"))
-        }
-    })?;
-    // serde_path_to_error stops after one value and does not check for EOF: without this, a valid
-    // document followed by trailing junk would pass.
-    deserializer.end().map_err(|error| {
-        PyValueError::new_err(format!("invalid {label}: {}", clean(&error.to_string())))
-    })?;
-    Ok(value)
+    parse(json).map_err(|message| PyValueError::new_err(format!("invalid {label}: {message}")))
 }
 
 const WIRE_CONSTANTS: &[(&str, &str)] = &[
@@ -925,6 +904,22 @@ pub fn describe_envelope_normalize(
 ) -> PyResult<String> {
     build_describe_envelope(kind, pieces_json, generated_at)
         .map_err(|err| PyValueError::new_err(format!("invalid describe envelope: {err}")))
+}
+
+/// What to tell the author who wrote `word` in the declaration field `field`, or `None` when this
+/// build knows it.
+#[cfg_attr(
+    feature = "stub-gen",
+    gen_stub_pyfunction(
+        module = "rlmesh._rlmesh",
+        python = r#"
+def adapters_unknown_word(field: str, word: str) -> str | None: ...
+"#
+    )
+)]
+#[pyfunction]
+pub fn adapters_unknown_word(field: &str, word: &str) -> Option<String> {
+    unknown_word(field, word)
 }
 
 /// The one camera resolution a model spec asserts, as `(height, width)`, or

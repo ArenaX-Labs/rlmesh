@@ -8,12 +8,14 @@ Python keeps only the dataclass<->dict shape mapping.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
-from collections.abc import Mapping
+import warnings
+from collections.abc import Iterator, Mapping
 from typing import Any, cast
 
-from ..._rlmesh import adapters_spec_normalize
+from ..._rlmesh import adapters_spec_normalize, adapters_unknown_word
 from .custom_encoding import LOCAL_ARM, CustomEncoding
 
 
@@ -30,6 +32,31 @@ def normalize_spec(
     return json.loads(
         adapters_spec_normalize(side, json.dumps(raw, allow_nan=False), allow_custom)
     )
+
+
+def _words(field: str, value: Any) -> Iterator[tuple[str, str]]:
+    if isinstance(value, str):
+        yield field, value
+    elif isinstance(value, Mapping):
+        for key, child in cast("Mapping[str, Any]", value).items():
+            yield from _words(key, child)
+    elif isinstance(value, (list, tuple)):
+        for item in cast("list[Any] | tuple[Any, ...]", value):
+            yield from _words(field, item)
+    elif dataclasses.is_dataclass(value):
+        for part in dataclasses.fields(value):
+            yield from _words(part.name, getattr(value, part.name))
+
+
+def warn_unknown_words(declaration: object, *, stacklevel: int) -> None:
+    """Warn an author, once per word, of the words in a declaration no build here knows.
+
+    Call it where an author hands a declaration over, never on a peer's: a
+    newer peer may know the word.
+    """
+    for field, word in dict.fromkeys(_words("", declaration)):
+        if message := adapters_unknown_word(field, word):
+            warnings.warn(message, stacklevel=stacklevel + 1)
 
 
 def one_or_many(value: Any) -> Any:

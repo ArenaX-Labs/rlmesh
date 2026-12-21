@@ -10,6 +10,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::action::Action;
 use super::leaf_codec::leaf_codec;
+use super::parse;
 use crate::path::NodePath;
 
 pub use custom::Custom;
@@ -52,8 +53,9 @@ impl<'de, N: TreeNode> Visitor<'de> for NodeVisitor<N> {
 
     fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<N, A::Error> {
         let mut items = Vec::new();
-        while let Some(item) = seq.next_element::<N>()? {
-            items.push(item);
+        while let Some(item) = seq.next_element::<serde_json::Value>()? {
+            let step = format!("[{}]", items.len());
+            items.push(child(step, item)?);
         }
         Ok(N::from_shape(NodeShape::Tuple(items)))
     }
@@ -76,11 +78,15 @@ impl<'de, N: TreeNode> Visitor<'de> for NodeVisitor<N> {
         }
         let mut children: BTreeMap<String, N> = BTreeMap::new();
         for (key, value) in buffered {
-            let child = N::deserialize(value).map_err(serde::de::Error::custom)?;
-            children.insert(key, child);
+            let node = child(parse::key(&key), value)?;
+            children.insert(key, node);
         }
         Ok(N::from_shape(NodeShape::Dict(children)))
     }
+}
+
+fn child<N: TreeNode, E: serde::de::Error>(step: String, node: serde_json::Value) -> Result<N, E> {
+    N::deserialize(node).map_err(|error| E::custom(parse::under(step, error)))
 }
 
 /// One input *leaf* expected by a model, tagged by the kind of payload it is.
@@ -108,9 +114,7 @@ pub enum ModelLeaf {
 
 leaf_codec! {
     leaf: ModelLeaf,
-    known: ModelLeafKnown,
     known_ref: ModelLeafKnownRef,
-    vocab: MODEL_LEAF_TYPES = "The leaf-vocabulary `type` discriminants that mark a JSON object as a known\n[`ModelLeaf`] variant; any other string `type` is an `Unknown` leaf.",
     missing_type_msg: "a model input leaf needs a string \"type\"",
     lift_role: no,
     variants: {

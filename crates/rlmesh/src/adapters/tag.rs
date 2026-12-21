@@ -1,4 +1,4 @@
-use super::metadata::checked;
+use super::metadata::{checked, warn_unknown_words};
 use super::{EnvTags, SpecMetadata, core, resolution_error};
 use crate::spaces::Space;
 use crate::{Env, Error, InfoDict, Metadata, Result, Value, VectorEnv, VectorSeed};
@@ -100,11 +100,12 @@ pub(crate) fn validate(tags: &EnvTags, observation: &Space, action: &Space) -> R
 }
 pub(crate) fn stamp(tags: &EnvTags, metadata: &mut Metadata) -> Result<()> {
     metadata.insert(EnvTags::KEY, tags.to_dict().map_err(resolution_error)?);
-    Ok(())
+    warn_unknown_words(tags)
 }
 fn prepare(tags: &EnvTags, spaces: Option<(Space, Space)>) -> Result<Metadata> {
     let run = || -> Result<Metadata> {
         let fragment = tags.to_metadata()?;
+        warn_unknown_words(tags)?;
         if let Some((obs, action)) = spaces {
             let joined = core::join(
                 &checked(tags)?,

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import dataclasses
 import io
+import warnings
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any, NamedTuple, cast
@@ -11,6 +12,7 @@ import gymnasium as gym
 import numpy as np
 import PIL.Image
 import pytest
+import rlmesh
 import rlmesh.adapters as adapt
 from scipy.spatial.transform import Rotation as ScipyRotation
 
@@ -882,7 +884,7 @@ def test_spec_normalize_rejects_trailing_tokens():
                 "observation": {"type": "split", "fields": []},
                 "action": {"components": []},
             },
-            "at observation: a state layout needs at least one field",
+            "observation: a state layout needs at least one field",
             id="empty-state-layout",
         ),
     ],
@@ -1214,6 +1216,37 @@ def test_tag_warns_on_mislabeled_image_layout() -> None:
     with pytest.warns(UserWarning, match="looks like chw"):
         adapt.tag(env, tags)
     assert adapt.EnvTags.from_metadata(env.metadata) == tags
+
+
+def test_an_author_is_warned_once_of_each_unknown_word_and_a_reader_is_not() -> None:
+    spec = adapt.ModelSpec(
+        input={
+            "left": adapt.State(adapt.EEF_ROT, dim=4, encoding="quat"),  # type: ignore[arg-type]
+            "right": adapt.State(adapt.EEF_ROT, dim=4, encoding="quat"),  # type: ignore[arg-type]
+            "custom": adapt.Custom(lambda obs: obs),
+        },
+        output=adapt.Action(adapt.Actuator(adapt.ACTION_GRIPPER, dim=1)),
+        allow=("drop_action", "drop_state"),
+    )
+    with pytest.warns(UserWarning) as caught:
+        rlmesh.Model(lambda obs: obs, spec=spec)
+    assert [(str(w.message).split(";")[0], w.filename) for w in caught] == [
+        ('unknown encoding "quat"', __file__),
+        ('unknown allow "drop_state"', __file__),
+    ]
+    assert "this build knows quat_xyzw, quat_wxyz" in str(caught[0].message)
+
+    env = _fake_env(gym.spaces.Box(-1, 1, (3,), np.float32))
+    tags = adapt.EnvTags(
+        observation=adapt.StateTag(adapt.EEF_POS, frame="base"),  # type: ignore[arg-type]
+        action=LIBERO_ACTION,
+    )
+    with pytest.warns(UserWarning, match='unknown frame "base"') as caught:
+        adapt.tag(env, tags, validate=False)
+    assert caught[0].filename == __file__
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert adapt.EnvTags.from_metadata(env.metadata) == tags
 
 
 def test_negative_u32_fields_rejected_by_rust_codec() -> None:

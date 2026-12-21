@@ -643,3 +643,47 @@ fn registry_drops_removed_and_replaced_transforms_outside_its_lock() {
     assert_eq!(frees.load(Ordering::SeqCst), 2);
     crate::ext::unregister_entrypoint(name, None).unwrap();
 }
+#[test]
+fn an_author_is_warned_of_an_unknown_word_and_a_reader_is_not() {
+    let _lock = crate::warnings::tests::HANDLER_LOCK.lock().unwrap();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = std::sync::Arc::clone(&seen);
+    crate::set_warning_handler(Some(Box::new(move |warning| {
+        sink.lock().unwrap().push(warning.message.clone());
+        Ok(())
+    })));
+    let tags = EnvTags::from_json(
+        r#"{"observation":{"p":{"type":"state","role":"proprio/eef_pos","frame":"base"}},"action":{"components":[]}}"#,
+    )
+    .unwrap();
+    assert_eq!(*seen.lock().unwrap(), [""; 0]);
+    let mut metadata = Metadata::new();
+    stamp(&tags, &mut metadata).unwrap();
+    assert_eq!(EnvTags::from_metadata(&metadata).unwrap(), Some(tags));
+    let spec = ModelSpec::new(
+        state(ConcatPart {
+            encoding: Some(StateEncoding::Native(
+                serde_json::from_str("\"quat\"").unwrap(),
+            )),
+            ..ConcatPart::new(EEF_ROT)
+        }),
+        action(),
+    );
+    crate::Model::new(
+        Ok,
+        crate::ModelOptions {
+            spec: Some(spec.into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    crate::set_warning_handler(None);
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [
+            "unknown frame \"base\"; this build knows world, robot_base, tool",
+            "unknown encoding \"quat\"; this build knows quat_xyzw, quat_wxyz, axis_angle, rot6d, \
+             rot6d_rowmajor, euler_xyz, gravity_xyz",
+        ]
+    );
+}

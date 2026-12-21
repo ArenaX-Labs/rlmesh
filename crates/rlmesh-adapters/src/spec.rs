@@ -26,10 +26,12 @@ mod layouts;
 mod leaf_codec;
 mod model;
 mod num;
+mod parse;
 mod rotation_literal;
 mod rotations;
 mod setters;
 pub(crate) mod strict;
+mod words;
 
 pub use crate::role::frames::{
     Attr, FRAMES, FrameLaw, FrameRef, PROVENANCES, Provenance, REFERENCES, ReferenceLaw,
@@ -47,6 +49,7 @@ pub use model::{
     Normalize, PartSource, StackPad, State, StateContainer, Text, TextContainer, Timing,
     render_requests,
 };
+pub use parse::{parse, parse_value};
 pub use rotation_literal::RotationLiteral;
 pub(crate) use rotation_literal::rotation_fault;
 pub use rotations::RotationEncoding;
@@ -55,3 +58,4 @@ pub use strict::{
     RolePolicy, reject_bare_fields_env, reject_bare_fields_model, reject_unknowns_env,
     reject_unknowns_model, reject_unsanctioned_roles_env, reject_unsanctioned_roles_model,
 };
+pub use words::{unknown_word, unknown_words};

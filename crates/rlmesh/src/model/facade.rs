@@ -180,13 +180,17 @@ pub(crate) fn construct(
         on_close,
         trust_entrypoints,
     } = options;
+    let spec = spec.or(decl.spec);
+    if let Some(SpecArg::ModelSpec(spec)) = &spec {
+        crate::adapters::warn_unknown_words(spec)?;
+    }
     let resolved = Resolved {
         corners: decl.corners,
         context: decl.context,
         static_native_chunk: decl.native_chunk,
         native_chunk,
         allow_fusion,
-        spec: spec.or(decl.spec),
+        spec,
         workflow_edition: decl.workflow_edition,
         type_name: decl.type_name,
         load_keys: decl.load_keys,

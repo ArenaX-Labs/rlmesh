@@ -12,13 +12,21 @@ fn err(e: impl std::fmt::Display) -> Error {
 /// `spec` read back from its wire form, which runs the checks a parsed declaration gets on one
 /// built in code.
 pub(crate) fn checked<T: Serialize + DeserializeOwned + PartialEq>(spec: &T) -> Result<T> {
-    let read: T = serde_json::from_value(serde_json::to_value(spec).map_err(err)?).map_err(err)?;
+    let read: T = core::parse_value(serde_json::to_value(spec).map_err(err)?).map_err(err)?;
     if read != *spec {
         return Err(err(
             "the declaration does not survive its JSON form; every number in it must be finite",
         ));
     }
     Ok(read)
+}
+
+/// Warn the author of `declaration` about each word in it that no vocabulary here lists.
+pub(crate) fn warn_unknown_words(declaration: &impl Serialize) -> Result<()> {
+    let json = serde_json::to_value(declaration).map_err(err)?;
+    core::unknown_words(&json)
+        .into_iter()
+        .try_for_each(|text| crate::warnings::warn(crate::WarningCategory::UserWarning, text))
 }
 
 /// A v1 declaration as contract metadata: its typed dictionary, its canonical JSON, and the
@@ -110,7 +118,7 @@ impl SpecMetadata for core::ModelSpec {
     }
 
     fn from_json(payload: &str) -> Result<Self> {
-        let spec: Self = serde_json::from_str(payload).map_err(err)?;
+        let spec: Self = core::parse(payload).map_err(err)?;
         core::reject_unknowns_model(&spec).map_err(err)?;
         Ok(spec)
     }
@@ -126,7 +134,7 @@ impl SpecMetadata for core::EnvTags {
     }
 
     fn from_json(payload: &str) -> Result<Self> {
-        let tags: Self = serde_json::from_str(payload).map_err(err)?;
+        let tags: Self = core::parse(payload).map_err(err)?;
         core::reject_unknowns_env(&tags).map_err(err)?;
         Ok(tags)
     }

@@ -98,6 +98,7 @@ __all__ = [
     "adapters_render_size",
     "adapters_resolve",
     "adapters_spec_normalize",
+    "adapters_unknown_word",
     "box_space_spec",
     "build_info",
     "current_workflow_edition",
@@ -1514,6 +1515,8 @@ def adapters_render_size(spec_json: str) -> tuple[int, int] | None: ...
 def adapters_resolve(env_tags_json: str, observation_space: object, action_space: object, model_spec_json: str) -> AdapterPlan: ...
 
 def adapters_spec_normalize(side: str, spec_json: str, allow_custom: bool, role_policy: str = 'passthrough') -> str: ...
+
+def adapters_unknown_word(field: str, word: str) -> str | None: ...
 
 def box_space_spec(low: int | float, high: int | float, shape: list[int], dtype: str | None = None) -> SpaceSpec: ...
 

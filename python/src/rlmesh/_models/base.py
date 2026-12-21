@@ -22,6 +22,7 @@ from typing import (
 from .._load_native import load_native
 from .._upgrade import PREFETCH_LEAD, model_session, removed, removed_keyword
 from .._value_conversion import ValueBridge
+from ..adapters.specs._codec import warn_unknown_words
 from ..types import EnvTarget, LocalEnvTarget, Value, ViewArg
 from ._calls import CLOSED_TEXT, ModelCalls
 from ._concurrency import Concurrency, check_limit, is_async, resolve_limit
@@ -634,6 +635,7 @@ class ModelBase(Generic[ObsT, ActT]):
         self._raw_predict_batch = self._gated(raw_predict_batch)
         self._raw_predict_chunk_batch = self._gated(raw_predict_chunk_batch)
         self.spec = resolved_spec
+        warn_unknown_words(resolved_spec, stacklevel=3)
         self._policy = policy
         #: A bare predict callable, whose own attribute is its edition declaration.
         self._edition_source: object = source if policy is None else None

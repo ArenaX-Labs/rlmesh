@@ -309,7 +309,7 @@ pub fn robot_tags(
         "observation": serde_json::to_value(ObsNode::Dict(observation)).ok()?,
         "action": {"components": components},
     });
-    match serde_json::from_value(tags) {
+    match rlmesh_adapters::v1::parse_value(tags) {
         Ok(tags) => Some(tags),
         Err(err) => {
             tracing::warn!(%err, "the robot's parts give no consistent tags; it publishes none");

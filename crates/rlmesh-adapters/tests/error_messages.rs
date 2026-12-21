@@ -1,15 +1,11 @@
-use rlmesh_adapters::v1::{EnvTags, ModelSpec};
+use rlmesh_adapters::v1::{EnvTags, ModelSpec, parse};
 
 fn model_err(json: &str) -> String {
-    serde_json::from_str::<ModelSpec>(json)
-        .expect_err("expected a parse error")
-        .to_string()
+    parse::<ModelSpec>(json).expect_err("expected a parse error")
 }
 
 fn env_err(json: &str) -> String {
-    serde_json::from_str::<EnvTags>(json)
-        .expect_err("expected a parse error")
-        .to_string()
+    parse::<EnvTags>(json).expect_err("expected a parse error")
 }
 
 fn cases() -> Vec<(&'static str, String)> {
@@ -213,4 +209,53 @@ fn rewritten_messages_read_in_domain_language() {
     has("range elem wrong-type", "expected a number");
     has("scale wrong-type", "expected a number");
     has("threshold wrong-type", "expected a number");
+}
+
+#[test]
+fn a_refusal_names_the_path_of_the_value() {
+    let env = |observation: &str| {
+        env_err(&format!(
+            r#"{{"observation":{observation},"action":{{"components":[]}}}}"#
+        ))
+    };
+    for (message, expected) in [
+        (
+            env_err(
+                r#"{"observation":{},"action":{"components":[{"role":"a","dim":1},{"role":"b"}]}}"#,
+            ),
+            "action.components[1]: missing field `dim`",
+        ),
+        (
+            env(r#"{"arm":{"camera":{"type":"image","role":"r","layout":"nhwc"}}}"#),
+            "observation.arm.camera.layout: unknown variant `nhwc`, expected `hwc` or `chw`",
+        ),
+        (
+            env(r#"{"a.b":[{"type":"text","role":"r"},{"type":"state","role":5}]}"#),
+            "observation[\"a.b\"][1].role: invalid type: integer `5`, expected a string",
+        ),
+        (
+            env(r#"{"type":"image"}"#),
+            "observation: missing field `role`",
+        ),
+        (
+            model_err(
+                r#"{"input":{"s":{"type":"state","components":[{"role":"r","dim":-1}]}},"output":{"components":[]}}"#,
+            ),
+            "input.s.components[0].dim: must be a non-negative integer, got -1",
+        ),
+        (
+            env_err(r#"{"action":{"components":[]}}"#),
+            "missing field `observation`",
+        ),
+        (
+            env_err("{\"observation\":"),
+            "EOF while parsing a value at line 1 column 15",
+        ),
+        (
+            model_err(r#"{"input":{},"output":{"components":[]}} {}"#),
+            "trailing characters at line 1 column 41",
+        ),
+    ] {
+        assert_eq!(message, expected);
+    }
 }

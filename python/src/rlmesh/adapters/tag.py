@@ -16,6 +16,7 @@ from typing import Any, TypeVar, cast
 from .._rlmesh import adapters_join_check
 from .resolver import AdapterResolutionError
 from .specs import EnvTags
+from .specs._codec import warn_unknown_words
 
 EnvT = TypeVar("EnvT")
 
@@ -31,6 +32,7 @@ def tag(env: EnvT, tags: EnvTags, *, validate: bool = True) -> EnvT:
         fragment = tags.to_metadata()
     except ValueError as exc:
         raise AdapterResolutionError(str(exc)) from None
+    warn_unknown_words(tags, stacklevel=2)
     if validate:
         _validate(env, tags)
     existing = getattr(env, "metadata", None)

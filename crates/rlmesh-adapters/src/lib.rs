@@ -68,10 +68,10 @@ pub mod v1 {
         ImageTag, InputNode, ModelLeaf, ModelSpec, ModelSpecBuilder, Normalize, ObsLeaf, ObsNode,
         PROVENANCES, PartSource, Polarity, Provenance, REFERENCES, ReferenceLaw, RolePolicy,
         RotationEncoding, RotationLiteral, SplitLayout, StackPad, State, StateContainer,
-        StateEncoding, StateTag, Text, TextContainer, TextTag, Timing, UnknownFeature,
-        reject_bare_fields_env, reject_bare_fields_model, reject_unknowns_env,
+        StateEncoding, StateTag, Text, TextContainer, TextTag, Timing, UnknownFeature, parse,
+        parse_value, reject_bare_fields_env, reject_bare_fields_model, reject_unknowns_env,
         reject_unknowns_model, reject_unsanctioned_roles_env, reject_unsanctioned_roles_model,
-        render_requests, role,
+        render_requests, role, unknown_word, unknown_words,
     };
     pub use crate::stateful::{
         EncodingTransform, FrameBuffers, MAX_EXECUTION_HORIZON, NoEncodings, apply_actions,
