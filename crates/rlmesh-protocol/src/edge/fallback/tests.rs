@@ -492,3 +492,114 @@ fn a_group_that_loses_its_member_holds_on_it_then_runs_safe() {
     );
     assert_eq!(f.tick(12 * MS, view(None), &mut q).mode, EdgeMode::Safe);
 }
+
+/// A velocity ladder that has just dispatched.
+fn driving() -> (Fallback, Vec<ActionQueue>) {
+    let (mut f, mut queues) = ladder(10, false);
+    queues[0].splice(splice(1, 0, 5, 1000), 0);
+    assert!(f.tick(0, held(1), &mut queues).action.is_some());
+    (f, queues)
+}
+
+fn ran_safe(decision: &Decision) -> bool {
+    decision.mode == EdgeMode::Safe && decision.run_safe && decision.action.is_none()
+}
+
+fn quiet(decision: &Decision) -> bool {
+    decision.mode == EdgeMode::Idle && !decision.run_safe && decision.action.is_none()
+}
+
+#[test]
+fn a_stop_cleared_between_two_ticks_runs_the_safe_behaviour_once_before_idling() {
+    let (mut f, mut queues) = driving();
+    f.set_latch(Some(ReasonCode::EstopLocal));
+    f.set_latch(None);
+    let first = f.tick(1, held(1), &mut queues);
+    assert!(ran_safe(&first), "{first:?}");
+    assert_eq!(first.reason, ReasonCode::EstopLocal);
+    assert_eq!((first.member, first.went_safe), (Some(0), None));
+    assert!(quiet(&f.tick(2, held(1), &mut queues)));
+}
+
+#[test]
+fn a_lost_view_runs_the_safe_behaviour_once_before_idling() {
+    let (mut f, mut queues) = driving();
+    assert!(ran_safe(&f.tick(1, None, &mut queues)));
+    assert!(quiet(&f.tick(2, None, &mut queues)));
+}
+
+#[test]
+fn a_ladder_that_replaces_another_runs_the_safe_behaviour_before_what_is_queued() {
+    let (old, _) = driving();
+    let (mut f, mut queues) = ladder(10, false);
+    f.owe_safe(old.driven().expect("it drove"));
+    queues[0].splice(splice(1, 0, 5, 1000), 0);
+    let first = f.tick(0, held(1), &mut queues);
+    assert!(ran_safe(&first), "{first:?}");
+    assert_eq!(first.reason, ReasonCode::HostLost);
+    assert_eq!(f.driven(), Some(0), "a third ladder would owe it too");
+    let next = f.tick(1, held(1), &mut queues);
+    assert_eq!(next.mode, EdgeMode::Driving, "{next:?}");
+}
+
+#[test]
+fn an_owed_stop_yields_to_an_e_stop_and_is_spent_by_it() {
+    let (mut f, mut queues) = ladder(10, false);
+    f.owe_safe(0);
+    f.set_latch(Some(ReasonCode::EstopSignal));
+    let stopped = f.tick(0, None, &mut queues);
+    assert_eq!((stopped.mode, stopped.run_safe), (EdgeMode::Estop, true));
+    f.set_latch(None);
+    assert!(quiet(&f.tick(1, None, &mut queues)));
+}
+
+#[test]
+fn an_owed_stop_is_given_though_a_cleared_stop_and_a_safe_host_wait_too() {
+    let (mut f, mut queues) = ladder(10, false);
+    f.owe_safe(0);
+    f.set_latch(Some(ReasonCode::EstopLocal));
+    f.set_latch(None);
+    let host_safe = held(1).map(|v| TickView {
+        mode: Mode::Safe,
+        ..v
+    });
+    assert!(ran_safe(&f.tick(0, host_safe, &mut queues)));
+}
+
+#[test]
+fn a_retired_ladder_never_dispatches_and_runs_the_safe_behaviour_once_if_it_drove() {
+    let (mut f, mut queues) = driving();
+    assert_eq!(f.retire(), Some(0));
+    assert!(ran_safe(&f.tick(1, held(1), &mut queues)));
+    for now in 2..4 {
+        queues[0].splice(splice(1, now, 5, 1000), now);
+        assert!(quiet(&f.tick(now, held(1), &mut queues)));
+    }
+    f.set_latch(Some(ReasonCode::EstopLocal));
+    assert_eq!(f.tick(4, held(1), &mut queues).mode, EdgeMode::Estop);
+
+    let (mut idle, mut queues) = ladder(10, false);
+    assert_eq!(idle.retire(), None);
+    queues[0].splice(splice(1, 0, 5, 1000), 0);
+    assert!(quiet(&idle.tick(0, held(1), &mut queues)));
+}
+
+#[test]
+fn a_group_left_idle_by_a_handover_runs_the_safe_behaviour_once() {
+    for commanded in [false, true] {
+        let (mut f, mut queues) = group();
+        queues[0].splice(splice(1, 0, 5, 1000), 0);
+        let first = view(Some(lease(0, 1, i64::MAX)));
+        assert!(f.tick(0, first, &mut queues).action.is_some());
+        let second = view(Some(lease(1, 2, i64::MAX)));
+        assert!(f.tick(1, second, &mut queues).handover.is_some());
+        f.handover_done();
+        if commanded {
+            queues[1].splice(splice(2, 2, 5, 1000), 2);
+            assert!(f.tick(2, second, &mut queues).action.is_some());
+        } else {
+            assert!(ran_safe(&f.tick(2, second, &mut queues)));
+            assert!(quiet(&f.tick(3, second, &mut queues)));
+        }
+    }
+}

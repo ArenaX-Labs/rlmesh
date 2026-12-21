@@ -23,6 +23,15 @@
 //!   is in ESTOP. The local latch works with no network and takes precedence over having no host
 //!   view; clearing it leaves the ladder to the host's view (an edge with none stays Idle).
 //!
+//! **No silence after a command.** A motor keeps the last command it was given, so a group whose
+//! last answer was an action never answers nothing: it runs its safe behaviour first, whatever
+//! took it to `Idle` (a local e-stop set and cleared between two ticks, a lost view). Two answers
+//! are the robot's to finish and count as one: a handover, on which it neutralises the old
+//! member's target, and a delta command, a step that ends on its own. The rule outlives the
+//! ladder: one that replaces another on the same actuators is told what that one
+//! drove ([`Fallback::owe_safe`]), and its first tick is the safe behaviour, before any action
+//! already queued. One that was replaced ([`Fallback::retire`]) never dispatches again.
+//!
 //! **Handover.** When the lease moves from member A to member B, A's queue is purged and the
 //! group dispatches nothing until the robot has switched its control mode and neutralised A's
 //! target ([`Fallback::handover_done`]); if that takes longer than `hold_max`, the group goes
@@ -207,6 +216,14 @@ pub struct Fallback {
     handover: Option<(Handover, i64, bool)>,
     last_tick_ns: Option<i64>,
     listening: bool,
+    /// The member that dispatched last.
+    driven: Option<usize>,
+    /// The last command given still stands: no safe behaviour has followed it.
+    moving: bool,
+    owed: bool,
+    retired: bool,
+    /// The last local e-stop's code.
+    stop_code: ReasonCode,
     modes: [ModeStats; 5],
 }
 
@@ -234,6 +251,11 @@ impl Fallback {
             handover: None,
             last_tick_ns: None,
             listening: false,
+            driven: None,
+            moving: false,
+            owed: false,
+            retired: false,
+            stop_code: ReasonCode::Unspecified,
             modes: [ModeStats::default(); 5],
         }
     }
@@ -251,9 +273,11 @@ impl Fallback {
     /// Latches (`Some`, with its code) or clears the robot process's local e-stop: from the
     /// next tick every queue is purged and the group runs Estop until it is cleared. A clear
     /// leaves the edge idle until the host's authority moves to a later epoch, so a lease from
-    /// before the stop never drives again; a latch cleared before the next tick still purges.
+    /// before the stop never drives again; a latch cleared before the next tick still purges, and
+    /// still runs the safe behaviour on that tick if an action was the last answer.
     pub fn set_latch(&mut self, latch: Option<ReasonCode>) {
         self.stopped |= latch.is_some();
+        self.stop_code = latch.unwrap_or(self.stop_code);
         self.latch = latch;
     }
 
@@ -273,6 +297,35 @@ impl Fallback {
     /// The robot finished a handover: the group may dispatch again.
     pub fn handover_done(&mut self) {
         self.handover = None;
+    }
+
+    /// The member that dispatched last, if any has: what a ladder that replaces this one is told
+    /// ([`Self::owe_safe`]).
+    pub fn driven(&self) -> Option<usize> {
+        self.driven
+    }
+
+    /// The code of a local e-stop this ladder is still behind: latched, or cleared with the
+    /// host's authority not yet at a later epoch ([`Self::set_latch`]). A ladder that replaces
+    /// this one must be behind it too.
+    pub fn stopped(&self) -> Option<ReasonCode> {
+        self.stopped.then_some(self.stop_code)
+    }
+
+    /// This ladder replaces one that last drove `member` on the same actuators: its next tick
+    /// is the safe behaviour, and queued actions wait for the one after.
+    pub fn owe_safe(&mut self, member: usize) {
+        self.driven = Some(member);
+        self.owed = true;
+    }
+
+    /// Another ladder replaces this one, or nothing will: it dispatches nothing more. If it
+    /// ever drove a member its next tick is the safe behaviour, and it idles after that, so it
+    /// never fights what drives the actuators next. Returns [`Self::driven`].
+    pub fn retire(&mut self) -> Option<usize> {
+        self.retired = true;
+        self.owed = self.driven.is_some();
+        self.driven
     }
 
     /// Whether the runtime is catching up after its own stall (see the module docs): a dry
@@ -299,12 +352,45 @@ impl Fallback {
             self.modes[mode_index(self.mode)].time_ns += elapsed;
         }
         self.last_tick_ns = Some(now_ns);
-        let decision = self.decide(now_ns, view, queues);
+        let decision = self.answer(now_ns, view, queues);
         if decision.mode != self.mode {
             self.modes[mode_index(decision.mode)].entries += 1;
             self.mode = decision.mode;
         }
         self.modes[mode_index(decision.mode)].ticks += 1;
+        decision
+    }
+
+    fn answer(
+        &mut self,
+        now_ns: i64,
+        view: Option<TickView>,
+        queues: &mut [ActionQueue],
+    ) -> Decision {
+        let stops = self.latch.is_some()
+            || view.is_some_and(|v| matches!(v.mode, Mode::Safe | Mode::Estop));
+        let owed = core::mem::take(&mut self.owed);
+        if self.retired {
+            clear(queues);
+        }
+        let mut decision = if (owed || self.retired) && !stops {
+            self.idle(self.driven)
+        } else {
+            self.decide(now_ns, view, queues)
+        };
+        if decision.action.is_some() {
+            self.driven = decision.member;
+            self.moving = true;
+        }
+        if decision.mode == EdgeMode::Idle && (self.moving || owed) {
+            decision = self.decision(EdgeMode::Safe, self.driven, None, true);
+            decision.reason = match (owed, self.stopped) {
+                (true, _) => ReasonCode::HostLost,
+                (false, true) => self.stop_code,
+                (false, false) => ReasonCode::Unspecified,
+            };
+        }
+        self.moving &= !decision.run_safe;
         decision
     }
 

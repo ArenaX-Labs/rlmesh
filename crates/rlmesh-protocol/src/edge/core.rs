@@ -18,6 +18,14 @@
 //! ([`crate::edge::command`]). Valid actions are clamped to the part's limits before they are
 //! queued, so the clamped value is what is dispatched and what `_applied` shows.
 //!
+//! # Answers
+//!
+//! A motor keeps the last command it was given, so no edge goes quiet after one: a group whose
+//! last answer was an action answers with its safe behaviour before it answers nothing, and so
+//! does the edge that replaces it ([`EdgeCore::owe_safe`]; [`crate::edge::fallback`], "No silence
+//! after a command"). Only a tick can say so: nothing here stops a motor while the control loop
+//! is blocked.
+//!
 //! # Clock safety
 //!
 //! Chunk times are session time. With the clock mapping `session = local + θ` within `± ε`:
@@ -455,6 +463,48 @@ impl EdgeCore {
     /// The robot finished a handover: the group may dispatch again.
     pub fn handover_done(&mut self) {
         self.fallback.handover_done();
+    }
+
+    /// The part that applied a command last, if any has: what an edge that replaces this one is
+    /// told ([`Self::owe_safe`]).
+    pub fn driven(&self) -> Option<ChannelId> {
+        self.fallback.driven().map(|i| self.members[i].part.channel)
+    }
+
+    /// The code of a local e-stop this edge is still behind: latched, or cleared with the
+    /// session not disarmed and armed since. An edge that replaces this one starts behind it
+    /// ([`Self::stop`]).
+    pub fn stopped(&self) -> Option<ReasonCode> {
+        self.fallback.stopped()
+    }
+
+    /// Puts the edge behind a local e-stop that was latched and cleared before it existed: it
+    /// idles until the session is disarmed and armed.
+    pub fn stop(&mut self, code: ReasonCode) {
+        let latch = self.fallback.latch();
+        self.fallback.set_latch(Some(code));
+        self.fallback.set_latch(latch);
+    }
+
+    /// This edge replaces one that last drove `part` on the same actuators ([`Self::driven`]):
+    /// its next tick is the safe behaviour, whatever chunk waits. A part outside the group owes
+    /// nothing.
+    pub fn owe_safe(&mut self, part: ChannelId) {
+        if let Some(member) = self.members.iter().position(|m| m.part.channel == part) {
+            self.fallback.owe_safe(member);
+        }
+    }
+
+    /// Another edge replaces this one, or the robot is closing: it dispatches nothing more, and
+    /// if it ever drove a part its next tick is the safe behaviour. Returns [`Self::driven`].
+    pub fn retire(&mut self) -> Option<ChannelId> {
+        self.fallback.retire();
+        self.driven()
+    }
+
+    /// The group's declared safe behaviour.
+    pub fn safe_behavior(&self) -> &Arc<str> {
+        &self.safe_behavior
     }
 
     /// Latches (`Some`, with its code) or clears the robot process's local e-stop: while
