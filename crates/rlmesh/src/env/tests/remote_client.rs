@@ -193,7 +193,10 @@ fn a_server_that_never_answers_is_a_timeout_error_naming_the_env_server() {
     assert_eq!(err.class(), ErrorClass::TimeoutError, "{err}");
     assert_eq!(
         err.to_string(),
-        format!("operation timed out after 500ms waiting for the env server at 127.0.0.1:{base}")
+        format!(
+            "operation timed out after 500ms waiting for the env server at 127.0.0.1:{base}; could \
+             not connect to an env at '127.0.0.1:{base}#…/env'; is the EnvServer running?"
+        )
     );
     assert!(waited < Duration::from_secs(10), "{waited:?}");
     drop(listener);
@@ -210,9 +213,11 @@ fn a_host_where_the_env_never_appears_is_a_timeout_error_naming_the_env() {
             false,
         ))
         .unwrap();
+    let address = host.address.participant_invite("env");
+    let shown = rlmesh_session::address::redact(&address);
     let Err(err) = RemoteEnv::new(
         RemoteEnvOptions::default()
-            .address(host.address.participant_invite("env"))
+            .address(address)
             .connect_timeout(Duration::from_secs(1)),
     ) else {
         panic!("joined an env that never appeared");
@@ -221,9 +226,12 @@ fn a_host_where_the_env_never_appears_is_a_timeout_error_naming_the_env() {
     assert_eq!(err.class(), ErrorClass::TimeoutError, "{text}");
     assert!(
         text.starts_with(
-            "operation timed out after 1s waiting for robot \"env\" to declare its parts in \
-             session "
-        ) && text.ends_with("(robots there: none yet)"),
+            "operation timed out after 1s waiting for environment \"env\" to declare its \
+             parts in session "
+        ) && text.ends_with(&format!(
+            "(serving there: none yet); could not connect to an env at '{shown}'; is the \
+             EnvServer running?"
+        )),
         "{text}"
     );
     runtime.block_on(host.close()).unwrap();

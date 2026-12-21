@@ -90,9 +90,9 @@ impl EnvClientCore {
 
     /// Dial `address` and handshake. A dial failure is the ConnectionError
     /// class and a refused handshake the ProtocolException class. A connect
-    /// that runs out of time is the TimeoutError class, naming
+    /// that runs out of time is the TimeoutError class, naming the address,
     /// `connect_timeout` and what it was waiting for: the session host at the
-    /// address, the env's robot to declare its parts, or the session to arm
+    /// address, the environment to declare its parts, or the session to arm
     /// for its lease. It never takes longer than `connect_timeout`.
     pub async fn connect_with(address: &str, options: CoreConnect) -> Result<Self> {
         rlmesh_session::transport::refuse_forked_child()
@@ -108,19 +108,11 @@ impl EnvClientCore {
             options.post_quantum_integrity,
         );
         let mut core = match connect_timeout {
-            Some(timeout) => {
-                let waiting = || {
-                    let shown = rlmesh_session::address::redact(address);
-                    Some(format!("an env at '{shown}'"))
-                };
-                match tokio::time::timeout(timeout, dial).await {
-                    Ok(Err(Error::Timeout(_, waited))) => {
-                        Err(Error::Timeout(timeout, waited.or_else(waiting)))
-                    }
-                    Ok(dialed) => dialed,
-                    Err(_) => Err(Error::Timeout(timeout, waiting())),
-                }
-            }
+            Some(timeout) => match tokio::time::timeout(timeout, dial).await {
+                Ok(Err(Error::Timeout(_, waited))) => Err(Error::Timeout(timeout, waited)),
+                Ok(dialed) => dialed,
+                Err(_) => Err(Error::Timeout(timeout, None)),
+            },
             None => dial.await,
         }
         .map_err(|err| {

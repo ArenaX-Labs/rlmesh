@@ -427,6 +427,16 @@ pub(crate) fn dial_failure(err: Error, peer: &str, address: &str, hint: &str) ->
         Error::Connection(cause) => Error::Connection(format!(
             "could not connect to {peer} at '{address}'; {hint} ({cause})"
         )),
+        Error::Timeout(after, waited) => {
+            let peer = format!("{peer} at '{address}'; {hint}");
+            Error::Timeout(
+                after,
+                Some(match waited {
+                    Some(waited) => format!("{waited}; could not connect to {peer}"),
+                    None => peer,
+                }),
+            )
+        }
         other => other,
     }
 }
