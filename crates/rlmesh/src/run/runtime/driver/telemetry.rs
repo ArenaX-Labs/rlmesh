@@ -120,22 +120,37 @@ pub(super) fn record_play_ticks(telemetry: &Mutex<Aggregator>, applied: u64, del
     agg.record(Sample::count(SRC_PLAY, metrics::PLAY_DELIVERED, delivered));
 }
 
-/// The calls a per-tick step made besides the step: the env's plan before it, and renders
-/// after it.
-#[derive(Clone, Copy, Debug, Default)]
+/// The calls a step or play made besides itself: the env's plan before a step, and each render
+/// request after it.
+#[derive(Clone, Debug, Default)]
 pub(super) struct AuxCalls {
     pub(super) plan: Option<(Duration, u64)>,
-    pub(super) render: Option<(Duration, u64)>,
+    pub(super) renders: Vec<(Duration, u64)>,
 }
 
-/// Records a per-tick step's plan and renders, each its own op with its time and bytes.
+impl AuxCalls {
+    /// Renders `lane` of `env` as its own request, timing it.
+    pub(super) async fn render<E: super::RuntimeEnv>(
+        &mut self,
+        env: &mut E,
+        lane: u32,
+    ) -> Result<Option<Bytes>, super::RuntimeError> {
+        let started = tokio::time::Instant::now();
+        let png = env.render(lane).await?;
+        let bytes = png.as_ref().map_or(0, |png| png.len() as u64);
+        self.renders.push((started.elapsed(), bytes));
+        Ok(png)
+    }
+}
+
+/// Records a step's plan and its render requests, each its own op with its time and bytes.
 pub(super) fn record_aux(telemetry: &Mutex<Aggregator>, aux: AuxCalls) {
     let mut agg = lock_agg(telemetry);
     if let Some((took, bytes)) = aux.plan {
         agg.record(Sample::dur(SRC_PLAN, metrics::RPC_TOTAL, took));
         agg.record(Sample::bytes(SRC_PLAN, metrics::REQUEST_BYTES, bytes));
     }
-    if let Some((took, bytes)) = aux.render {
+    for (took, bytes) in aux.renders {
         agg.record(Sample::dur(SRC_RENDER, metrics::RPC_TOTAL, took));
         agg.record(Sample::bytes(SRC_RENDER, metrics::RESPONSE_BYTES, bytes));
     }

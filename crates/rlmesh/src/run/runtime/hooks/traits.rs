@@ -51,26 +51,39 @@ pub struct StreamNeeds {
     /// It may reach the env other than through its events: a live env object in this process,
     /// or its render, which a played tick would show ahead of the tick an event is for.
     pub reaches_env: bool,
-    /// The renders it reads, on [`StepCompletedEvent::renders`](super::StepCompletedEvent):
-    /// each lane's frame right after every `n`th step of its episode. The driver takes them
-    /// in the env's stream, or right after each step, so the frame is always the step's.
+    /// The renders it reads ([`RenderNeeds`]), of the episodes
+    /// [`RuntimeHooks::wants_renders`] keeps. The driver takes them in the env's stream, or
+    /// right after the step or reset, so a frame always shows the tick of the event it rides on.
     pub renders: Option<RenderNeeds>,
 }
 
-/// Which renders an observer reads.
+/// Which renders an observer reads. A step's frames ride on
+/// [`StepCompletedEvent::renders`](super::StepCompletedEvent), a reset's on
+/// [`ObservationEmittedEvent::renders`](super::ObservationEmittedEvent). A lane on the tick the
+/// env restarts it by itself (`autoreset_roll`) gets no frame on that step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RenderNeeds {
     /// Every lane's frame after each step whose count since the episode's reset is a multiple
     /// of this (1: every step).
     pub every_nth: u32,
+    /// Also each lane's frame right after its episode starts, before its first step: after the
+    /// driver's reset, or after the tick the env restarted the lane by itself.
+    pub at_reset: bool,
+    /// Also each lane's frame right after the step that ends its episode, on or off the stride,
+    /// when the env or the run's step or time cap ends it. An episode a hook ends
+    /// ([`RuntimeHooks::directive`]) gets its frame only on the stride.
+    pub at_episode_end: bool,
 }
 
 impl RenderNeeds {
-    /// Every lane's frame after every `every_nth`th step of its episode (0 reads as 1).
+    /// Every lane's frame after every `every_nth`th step of its episode (0 reads as 1), and none
+    /// at its reset or end off the stride.
     pub fn every(every_nth: u32) -> Self {
         Self {
             every_nth: every_nth.max(1),
+            at_reset: false,
+            at_episode_end: false,
         }
     }
 }
@@ -188,6 +201,14 @@ pub trait RuntimeHooks: Send + Sync {
     /// `Continue` it gets for a running episode, and ignores reasons.
     fn directive(&self, _episode_id: Option<&str>) -> Flow {
         Flow::Continue
+    }
+
+    /// Whether the observer reads the renders of the episode `episode` starts
+    /// ([`StreamNeeds::renders`]); by default it does. Asked once per episode, before its
+    /// `episode_started`. An episode it declines gets no frame at all, so the driver asks the
+    /// env for none of them.
+    fn wants_renders(&self, _episode: &EpisodeStartedEvent) -> bool {
+        true
     }
 
     /// What the observer does with `route`, a route whose env may play chunks of ticks; by

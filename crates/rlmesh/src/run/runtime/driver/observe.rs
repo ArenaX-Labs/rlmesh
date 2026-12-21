@@ -32,6 +32,7 @@ where
         infos: Option<rlmesh_spaces::MetaMap>,
         phase: RequestPhase,
         is_reset: bool,
+        renders: Vec<(u32, Bytes)>,
     ) -> Result<(), RuntimeError> {
         let positions = groups[gid].positions.clone();
         let context = state.group_context(&positions, groups[gid].lane_group);
@@ -47,6 +48,7 @@ where
             infos,
             groups[gid].width(),
         );
+        event.renders = renders;
         let started = Instant::now();
         self.transform_instruction(&mut groups[gid], &mut event)
             .await?;
@@ -284,6 +286,7 @@ where
             observation,
             raw_observation: None,
             infos,
+            renders: Vec::new(),
         }
     }
 

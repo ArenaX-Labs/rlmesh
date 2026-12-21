@@ -14,8 +14,8 @@ use super::model_calls::{merge_options, model_reset_options};
 use super::observe::transform_failed;
 use super::play::Dispatched;
 use super::telemetry::{
-    SRC_RESET, SRC_ROUND, SRC_STEP, SRC_TRANSFORM_ACTION, leaf_bytes, lock_agg, record_op,
-    record_transform,
+    AuxCalls, SRC_RESET, SRC_ROUND, SRC_STEP, SRC_TRANSFORM_ACTION, leaf_bytes, lock_agg,
+    record_op, record_transform,
 };
 use super::{
     DeferredReset, EnvOutcome, EnvPhase, EnvResetRequest, Group, LaneAction, PeerReport,
@@ -393,6 +393,10 @@ where
                     state.start_episodes_at(&groups[gid].positions, episode_ids, !initial, &slots);
                 let started = self.invoke_started_episodes(state, &context, started).await;
                 groups[gid].instruction_starts.extend(started);
+                let lanes = groups[gid].lanes.clone();
+                let renders = self
+                    .reset_frames(&mut groups[gid], state, &lanes, telemetry)
+                    .await?;
                 groups[gid].round_started = Instant::now();
                 self.observe(
                     gid,
@@ -403,6 +407,7 @@ where
                     reset.infos,
                     RequestPhase::ResetObservation,
                     true,
+                    renders,
                 )
                 .await
             }
@@ -465,9 +470,10 @@ where
                 env,
                 rpc,
                 delivered,
+                aux,
                 result,
             } => self.on_play_end(
-                group, generation, env, rpc, delivered, result, groups, env_ops, telemetry,
+                group, generation, env, rpc, delivered, aux, result, groups, env_ops, telemetry,
             ),
         }
     }
@@ -514,6 +520,9 @@ where
             response.infos.as_ref(),
             None,
         );
+        let renders = self
+            .time_capped_frames(&mut groups[gid], state, &capped, renders, telemetry)
+            .await?;
         completed_episodes.extend(capped);
         let lane_ids = state.episode_ids_at(&positions);
         let lane_flags = |ended: fn(&CompletedEpisode) -> bool| -> Vec<bool> {
@@ -534,6 +543,7 @@ where
             .map(|lane| groups[gid].pending_roll.contains(lane))
             .collect();
         let rolled = !groups[gid].pending_roll.is_empty();
+        let mut rolled_lanes = Vec::new();
         fan_out_event!(
             self,
             step_completed,
@@ -604,9 +614,13 @@ where
             let started = state.observe_episode_ids_at(&positions, roll_ids, &rolling);
             let started = self.invoke_started_episodes(state, &context, started).await;
             groups[gid].instruction_starts.extend(started);
+            rolled_lanes.extend(pending_roll);
         }
 
         let completions = self.complete_episodes(state, &context, &completed_episodes);
+        for ended in &completed_episodes {
+            self.unwanted_renders.remove(&ended.episode_id);
+        }
         if self.driver_owns_resets() {
             self.fan_out_completions(completions).await;
             self.queue_evictions(
@@ -690,6 +704,9 @@ where
         if !observed {
             return Ok(());
         }
+        let renders = self
+            .reset_frames(&mut groups[gid], state, &rolled_lanes, telemetry)
+            .await?;
         self.observe(
             gid,
             groups,
@@ -699,8 +716,107 @@ where
             if rolled { response.infos } else { None },
             RequestPhase::StepObservation,
             false,
+            renders,
         )
         .await
+    }
+
+    /// The frames of the group's `lanes` right after the reset or roll that started their
+    /// episodes, for an observer that reads them, one render request each.
+    async fn reset_frames(
+        &self,
+        group: &mut Group<E>,
+        state: &RouteState,
+        lanes: &[u32],
+        telemetry: &Arc<Mutex<Aggregator>>,
+    ) -> Result<Vec<(u32, Bytes)>, RuntimeError> {
+        if !self.renders.is_some_and(|renders| renders.at_reset) {
+            return Ok(Vec::new());
+        }
+        let wanted = self.render_wanted(group, state);
+        let lanes: Vec<u32> = group
+            .lanes
+            .iter()
+            .zip(wanted)
+            .filter(|(lane, wanted)| *wanted && lanes.contains(lane))
+            .map(|(lane, _)| *lane)
+            .collect();
+        self.render_now(group, state, lanes, telemetry).await
+    }
+
+    /// `renders`, with the frames of the episodes among the run's `capped` ones a time cap ended
+    /// on this step, which no request could know ahead; a time cap keeps the route on steps, so
+    /// the env is here.
+    async fn time_capped_frames(
+        &self,
+        group: &mut Group<E>,
+        state: &RouteState,
+        capped: &[CompletedEpisode],
+        mut renders: Vec<(u32, Bytes)>,
+        telemetry: &Arc<Mutex<Aggregator>>,
+    ) -> Result<Vec<(u32, Bytes)>, RuntimeError> {
+        if self.spec.max_episode_seconds.is_none()
+            || !self.renders.is_some_and(|renders| renders.at_episode_end)
+        {
+            return Ok(renders);
+        }
+        let lanes: Vec<u32> = capped
+            .iter()
+            .filter(|ended| {
+                self.episode_step_cap()
+                    .is_none_or(|cap| ended.step_count < cap)
+                    && self.wants_episode(state, &ended.episode_id)
+                    && !renders.iter().any(|(lane, _)| *lane == ended.env_index)
+            })
+            .map(|ended| ended.env_index)
+            .collect();
+        renders.extend(self.render_now(group, state, lanes, telemetry).await?);
+        Ok(renders)
+    }
+
+    /// Renders `lanes` of the group's env, which no play holds, one request each, within the
+    /// step timeout.
+    async fn render_now(
+        &self,
+        group: &mut Group<E>,
+        state: &RouteState,
+        lanes: Vec<u32>,
+        telemetry: &Arc<Mutex<Aggregator>>,
+    ) -> Result<Vec<(u32, Bytes)>, RuntimeError> {
+        if lanes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let Some(mut env) = group.env.take() else {
+            return Err(RuntimeError::Protocol(
+                "a render after a reset found the env still held by a play".into(),
+            ));
+        };
+        let timeout = self.spec.limits.env_step_timeout;
+        let mut aux = AuxCalls::default();
+        let rendered = {
+            let rendering = async {
+                let mut renders = Vec::new();
+                for lane in lanes {
+                    if let Some(png) = aux.render(&mut env, lane).await? {
+                        renders.push((lane, png));
+                    }
+                }
+                Ok::<_, RuntimeError>(renders)
+            };
+            tokio::time::timeout(timeout, rendering).await
+        };
+        group.env = Some(env);
+        super::telemetry::record_aux(telemetry, aux);
+        let step = state.snapshot_at(&group.positions).step;
+        rendered.unwrap_or_else(|_| {
+            Err(RuntimeError::operation_timeout(
+                state.env_id(),
+                state.env_component_id(),
+                "env.render",
+                step,
+                timeout,
+            ))
+        })
     }
 }
 

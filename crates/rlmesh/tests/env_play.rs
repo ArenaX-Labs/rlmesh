@@ -52,6 +52,7 @@ struct Asked {
     steps: AtomicU64,
     ticks: AtomicU64,
     observed: AtomicU64,
+    renders: AtomicU64,
     plans: Mutex<Vec<Plan>>,
 }
 
@@ -63,6 +64,9 @@ struct Playing<E> {
     inner: E,
     asked: Arc<Asked>,
     lane_ticks: Arc<Mutex<Vec<u64>>>,
+    /// Per lane: its episode (counted from 1 at its first reset), its tick in that episode, and
+    /// whether its next step is a roll.
+    shown: Arc<Mutex<Vec<(u64, u64, bool)>>>,
     chunk: usize,
     /// A play's tick at this offset never finishes: it waits until the play is cancelled.
     stall_at: Option<usize>,
@@ -78,6 +82,7 @@ impl<E> Playing<E> {
             inner,
             asked: Arc::default(),
             lane_ticks: Arc::new(Mutex::new(vec![0; lanes])),
+            shown: Arc::new(Mutex::new(vec![(0, 0, false); lanes])),
             chunk: 1,
             stall_at: None,
             fail_at: None,
@@ -97,6 +102,27 @@ impl<E> Playing<E> {
         }
     }
 
+    /// Moves what each lane shows past a reset (`step` `None`) or past `step`.
+    fn show(&self, env_indices: &[u32], step: Option<&RuntimeEnvStep>) {
+        let mut shown = self.shown.lock().unwrap();
+        let lanes: Vec<usize> = if env_indices.is_empty() {
+            (0..shown.len()).collect()
+        } else {
+            env_indices.iter().map(|&lane| lane as usize).collect()
+        };
+        for (row, lane) in lanes.into_iter().enumerate() {
+            let (episode, tick, rolling) = &mut shown[lane];
+            match step {
+                None => (*episode, *tick, *rolling) = (*episode + 1, 0, false),
+                Some(_) if *rolling => (*episode, *tick, *rolling) = (*episode + 1, 0, false),
+                Some(step) => {
+                    *tick += 1;
+                    *rolling = step.terminated[row] || step.truncated[row];
+                }
+            }
+        }
+    }
+
     fn fails(&self, env_indices: &[u32]) -> Result<(), RuntimeError> {
         let ticks = self.lane_ticks.lock().unwrap();
         let lane = env_indices.first().map_or(0, |&lane| lane as usize);
@@ -111,8 +137,8 @@ impl<E> Playing<E> {
     }
 
     fn frame(&self, lane: u32) -> Bytes {
-        let ticks = self.lane_ticks.lock().unwrap()[lane as usize];
-        Bytes::from(format!("lane {lane} tick {ticks}"))
+        let (episode, tick, _) = self.shown.lock().unwrap()[lane as usize];
+        Bytes::from(format!("lane {lane} episode {episode} tick {tick}"))
     }
 }
 
@@ -121,6 +147,7 @@ impl<E: RuntimeEnv + Clone + Send + Sync + 'static> RuntimeEnv for Playing<E> {
     async fn reset(&mut self, request: EnvResetRequest) -> Result<RuntimeEnvReset, RuntimeError> {
         self.asked.resets.fetch_add(1, Ordering::SeqCst);
         self.count(&request.env_indices, true);
+        self.show(&request.env_indices, None);
         self.inner.reset(request).await
     }
 
@@ -128,10 +155,14 @@ impl<E: RuntimeEnv + Clone + Send + Sync + 'static> RuntimeEnv for Playing<E> {
         self.fails(&request.env_indices)?;
         self.asked.steps.fetch_add(1, Ordering::SeqCst);
         self.count(&request.env_indices, false);
-        self.inner.step(request).await
+        let lanes = request.env_indices.clone();
+        let step = self.inner.step(request).await?;
+        self.show(&lanes, Some(&step));
+        Ok(step)
     }
 
     async fn render(&mut self, lane: u32) -> Result<Option<Bytes>, RuntimeError> {
+        self.asked.renders.fetch_add(1, Ordering::SeqCst);
         Ok(Some(self.frame(lane)))
     }
 
@@ -169,6 +200,7 @@ impl<E: RuntimeEnv + Clone + Send + Sync + 'static> RuntimeEnv for Playing<E> {
                 })
                 .await?;
             self.count(&request.env_indices, false);
+            self.show(&request.env_indices, Some(&step));
             self.asked.ticks.fetch_add(1, Ordering::SeqCst);
             let ended = step.terminated.iter().chain(&step.truncated).any(|&d| d);
             let last = ended || offset + 1 == count;
@@ -1180,12 +1212,453 @@ async fn renders_ride_the_play_and_show_the_frame_of_their_own_tick() {
         for (step, renders) in &frames[0] {
             assert_eq!(step % 3, 0, "{shape:?}: every third step of an episode");
             for (lane, png) in renders {
-                assert_eq!(png, &Bytes::from(format!("lane {lane} tick {step}")));
+                let png = std::str::from_utf8(png).unwrap();
+                assert!(
+                    png.starts_with(&format!("lane {lane} "))
+                        && png.ends_with(&format!(" tick {step}")),
+                    "{png}"
+                );
             }
         }
         if !shape.lanes {
             assert_eq!(frames[1], frames[0], "{shape:?}: the same frames both ways");
         }
+    }
+}
+
+/// A frame an event carried: the event's kind (`"step"` or `"reset"`), the lane, the lane's
+/// episode and tick as the hook counts them, and the frame.
+type Frame = (&'static str, u32, u64, u64, String);
+
+/// Hooks that read renders as a recorder does: every third step, each episode's reset and end
+/// frames, and only the episodes whose index is odd (the first, the third and so on). They count each lane's episode and tick
+/// from the events, and note every frame that is not the one they expected.
+struct Recorder {
+    needs: rlmesh::binding::runtime::RenderNeeds,
+    state: Mutex<RecorderState>,
+}
+
+#[derive(Default)]
+struct RecorderState {
+    /// Per lane: episode (from 1), tick, and whether its running episode's renders are read
+    /// (an episode past the run's budget is never asked about, and is not).
+    lanes: std::collections::BTreeMap<u32, (u64, u64, bool)>,
+    /// The lanes the last step rolled, whose reset frame rides on the next observation.
+    rolled: Vec<u32>,
+    frames: Vec<Frame>,
+    wrong: Vec<String>,
+}
+
+impl Recorder {
+    fn new() -> Self {
+        let mut needs = rlmesh::binding::runtime::RenderNeeds::every(3);
+        needs.at_reset = true;
+        needs.at_episode_end = true;
+        Self {
+            needs,
+            state: Mutex::default(),
+        }
+    }
+
+    fn lanes(route: &rlmesh::binding::runtime::RuntimeEnvContext, width: usize) -> Vec<u32> {
+        match route.lane {
+            Some(lane) => vec![lane],
+            None => (0..width as u32).collect(),
+        }
+    }
+}
+
+impl RecorderState {
+    /// Checks that `renders` are exactly the frames of `expected` lanes, each the frame its lane
+    /// shows, and keeps them.
+    fn check(&mut self, kind: &'static str, expected: &[u32], renders: &[(u32, Bytes)]) {
+        let mut carried: Vec<u32> = renders.iter().map(|(lane, _)| *lane).collect();
+        carried.sort_unstable();
+        let mut wanted = expected.to_vec();
+        wanted.sort_unstable();
+        if carried != wanted {
+            self.wrong.push(format!(
+                "{kind}: frames of lanes {carried:?}, expected {wanted:?}"
+            ));
+        }
+        for (lane, png) in renders {
+            let (episode, tick, _) = self.lanes.get(lane).copied().unwrap_or_default();
+            let png = String::from_utf8(png.to_vec()).unwrap();
+            if png != format!("lane {lane} episode {episode} tick {tick}") {
+                self.wrong.push(format!(
+                    "{kind}: lane {lane} at episode {episode} tick {tick} showed {png}"
+                ));
+            }
+            self.frames.push((kind, *lane, episode, tick, png));
+        }
+    }
+}
+
+#[async_trait]
+impl RuntimeHooks for Recorder {
+    fn wants_renders(&self, episode: &rlmesh::binding::runtime::EpisodeStartedEvent) -> bool {
+        let wanted = episode.episode_index % 2 == 1;
+        let lane = u32::try_from(episode.env_index).unwrap();
+        let mut state = self.state.lock().unwrap();
+        state.lanes.entry(lane).or_default().2 = wanted;
+        wanted
+    }
+
+    async fn observation_emitted(
+        &self,
+        event: rlmesh::binding::runtime::ObservationEmittedEvent,
+    ) -> Result<(), rlmesh::binding::runtime::HookError> {
+        let mut state = self.state.lock().unwrap();
+        let restarted = if event.is_reset {
+            Self::lanes(&event.route, event.num_envs as usize)
+        } else {
+            std::mem::take(&mut state.rolled)
+        };
+        for lane in &restarted {
+            let (episode, tick, _) = state.lanes.entry(*lane).or_default();
+            (*episode, *tick) = (*episode + 1, 0);
+        }
+        let expected: Vec<u32> = restarted
+            .into_iter()
+            .filter(|lane| state.lanes[lane].2)
+            .collect();
+        state.check("reset", &expected, &event.renders);
+        Ok(())
+    }
+
+    async fn step_completed(
+        &self,
+        event: rlmesh::binding::runtime::StepCompletedEvent,
+    ) -> Result<(), rlmesh::binding::runtime::HookError> {
+        let mut state = self.state.lock().unwrap();
+        let lanes = Self::lanes(&event.route, event.rewards.len());
+        let mut expected = Vec::new();
+        for (row, lane) in lanes.iter().enumerate() {
+            if event.autoreset_roll[row] {
+                state.rolled.push(*lane);
+                continue;
+            }
+            let (_, tick, wanted) = state.lanes.entry(*lane).or_default();
+            *tick += 1;
+            let ended = event.terminated[row] || event.truncated[row];
+            if *wanted && (tick.is_multiple_of(3) || ended) {
+                expected.push(*lane);
+            }
+            if ended {
+                *wanted = false;
+            }
+        }
+        state.check("step", &expected, &event.renders);
+        Ok(())
+    }
+
+    fn stream_needs(&self, _route: &rlmesh::binding::runtime::RuntimeEnvContext) -> StreamNeeds {
+        let mut needs = StreamNeeds::none();
+        needs.renders = Some(self.needs);
+        needs
+    }
+}
+
+/// Runs `shape` both ways with a [`Recorder`], checks every frame either way, and returns the
+/// frames of each run.
+async fn recorded(shape: Shape, tweak: &Tweak) -> [Vec<Frame>; 2] {
+    let mut frames = Vec::new();
+    for plays in [false, true] {
+        let hooks = Arc::new(Recorder::new());
+        let ran = run(shape, PACES[0], hooks.clone(), tweak, plays).await;
+        assert!(ran.outcome.is_ok(), "{shape:?}: {:?}", ran.outcome);
+        let kind = ran
+            .report
+            .as_ref()
+            .and_then(|r| r.transport)
+            .map(|t| t.kind);
+        let expected = if plays {
+            TransportKind::Plays
+        } else {
+            TransportKind::PerTick(PerTickReason::Switch)
+        };
+        assert_eq!(kind, Some(expected), "{shape:?}");
+        let state = std::mem::take(&mut *hooks.state.lock().unwrap());
+        assert!(
+            state.wrong.is_empty(),
+            "{shape:?}, plays {plays}: {:#?}",
+            state.wrong
+        );
+        frames.push(state.frames);
+    }
+    frames.try_into().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reset_end_and_stride_frames_of_the_episodes_a_recorder_keeps_are_the_same_both_ways() {
+    let _env = lock();
+    let single = |length: &'static [usize], autoreset| Shape {
+        lengths: length,
+        lanes: false,
+        autoreset,
+    };
+    let capped: &Tweak = &|spec| spec.max_episode_steps = Some(5);
+    let cases: [(&str, Shape, &Tweak); 5] = [
+        (
+            "ends off the stride",
+            single(&[7], AutoresetMode::Disabled),
+            &|_| {},
+        ),
+        (
+            "ends on the stride",
+            single(&[6], AutoresetMode::Disabled),
+            &|_| {},
+        ),
+        (
+            "ends at a step cap off the stride",
+            single(&[30], AutoresetMode::Disabled),
+            capped,
+        ),
+        (
+            "rolls by itself",
+            single(&[5], AutoresetMode::NextStep),
+            &|_| {},
+        ),
+        (
+            "a vector whose lanes end on different ticks",
+            Shape {
+                lengths: &[4, 6, 5],
+                lanes: false,
+                autoreset: AutoresetMode::NextStep,
+            },
+            &|_| {},
+        ),
+    ];
+    for (case, shape, tweak) in cases {
+        let [off, on] = recorded(shape, tweak).await;
+        assert_eq!(on, off, "{case}: the same frames both ways");
+        let kinds = |kind: &str| off.iter().filter(|frame| frame.0 == kind).count();
+        assert!(kinds("reset") > 0 && kinds("step") > 0, "{case}: {off:?}");
+        let episodes: std::collections::BTreeSet<(u32, u64)> =
+            off.iter().map(|frame| (frame.1, frame.2)).collect();
+        assert!(
+            episodes.iter().all(|(_, episode)| episode % 2 == 1) || shape.lengths.len() > 1,
+            "{case}: only every second episode: {episodes:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recorded_episode_takes_its_frames_in_five_requests_with_plays_where_it_took_twenty_four()
+{
+    let _env = lock();
+    let shape = Shape {
+        lengths: &[16],
+        lanes: false,
+        autoreset: AutoresetMode::Disabled,
+    };
+    let pace = Pace {
+        every: 8,
+        ..PACES[0]
+    };
+    let one: &Tweak = &|spec| spec.max_episodes = Some(1);
+    let mut asked = Vec::new();
+    for plays in [false, true] {
+        let hooks = Arc::new(Recorder::new());
+        let ran = run(shape, pace, hooks.clone(), one, plays).await;
+        let report = ran.report.expect("a report");
+        let state = hooks.state.lock().unwrap();
+        assert!(state.wrong.is_empty(), "{:#?}", state.wrong);
+        let frames: Vec<u64> = state.frames.iter().map(|frame| frame.3).collect();
+        assert_eq!(frames, [0, 3, 6, 9, 12, 15, 16], "plays {plays}");
+        let a = &ran.asked;
+        let renders = a.renders.load(Ordering::SeqCst);
+        assert_eq!(
+            row(&report, "env.render", "rpc.total").map(|row| row.0),
+            Some(renders),
+            "every render request is counted"
+        );
+        asked.push([
+            a.resets.load(Ordering::SeqCst),
+            a.steps.load(Ordering::SeqCst),
+            a.plays.load(Ordering::SeqCst),
+            renders,
+        ]);
+    }
+    assert_eq!(asked[0], [1, 16, 0, 7], "per tick: reset, steps, renders");
+    assert_eq!(
+        asked[1],
+        [1, 0, 2, 2],
+        "plays: reset, two plays, the reset frame and the end frame off the stride"
+    );
+}
+
+/// [`Playing`] served as a pair env: the served env's own loop plays its chunks, one step of
+/// the wrapped env per tick, and its renders show what the wrapped env shows.
+struct Served(Playing<common::EchoVectorEnv>, rlmesh_spaces::EnvContract);
+
+#[async_trait]
+impl rlmesh::lockstep::Served for Served {
+    fn contract(&self) -> rlmesh_spaces::EnvContract {
+        self.1.clone()
+    }
+
+    fn subset_step(&self) -> bool {
+        false
+    }
+
+    async fn reset(
+        &self,
+        lanes: &[u32],
+        seeds: Vec<i64>,
+        options: Option<rlmesh_spaces::MetaMap>,
+    ) -> Result<rlmesh::lockstep::Reset, rlmesh::EnvironmentError> {
+        let reset = self
+            .0
+            .clone()
+            .reset(EnvResetRequest {
+                env_indices: lanes.to_vec(),
+                seeds,
+                options,
+            })
+            .await
+            .unwrap();
+        Ok(rlmesh::lockstep::Reset {
+            observations: self.values(&reset.observation),
+            info: None,
+        })
+    }
+
+    async fn step(
+        &self,
+        lanes: &[u32],
+        actions: Vec<rlmesh_spaces::SpaceValue>,
+    ) -> Result<rlmesh::lockstep::Step, rlmesh::EnvironmentError> {
+        let space = self.1.action_space.as_ref().unwrap();
+        let action = rlmesh_spaces::leaves::encode_leaf_slab(&actions, space).unwrap();
+        let step = self
+            .0
+            .clone()
+            .step(EnvStepRequest {
+                env_indices: lanes.to_vec(),
+                action,
+            })
+            .await
+            .unwrap();
+        Ok(rlmesh::lockstep::Step {
+            observations: self.values(&step.observation),
+            rewards: step.rewards,
+            terminated: step.terminated,
+            truncated: step.truncated,
+            info: None,
+        })
+    }
+
+    async fn render(&self, lane: u32) -> Result<Option<Vec<u8>>, rlmesh::EnvironmentError> {
+        Ok(Some(self.0.frame(lane).to_vec()))
+    }
+
+    async fn close(&self) -> Result<(), rlmesh::EnvironmentError> {
+        Ok(())
+    }
+}
+
+impl Served {
+    fn values(&self, leaves: &[Bytes]) -> Vec<rlmesh_spaces::SpaceValue> {
+        let space = self.1.observation_space.as_ref().unwrap();
+        let width = leaves[0].len();
+        rlmesh_spaces::leaves::decode_leaf_slab(leaves, space, width).unwrap()
+    }
+}
+
+/// Runs `shape` against [`Served`] over the pair with a [`Recorder`], plays on or off: the
+/// frames, the render requests the driver sent apart from its plays and the transport.
+async fn served_frames(shape: Shape, plays: bool) -> (Vec<Frame>, u64, TransportKind) {
+    switch(plays);
+    let mut spec = RuntimeSessionSpec {
+        subset_step: false,
+        ..vector_spec(shape.lengths.len(), 9)
+    };
+    spec.env_contract.autoreset_mode = shape.autoreset;
+    spec.base_seed = Some(7);
+    let mut contract = contract(&spec);
+    contract.autoreset_mode = shape.autoreset;
+    let env = Playing::new(
+        common::EchoVectorEnv::new(0, shape.lengths.to_vec()),
+        shape.lengths.len(),
+    );
+    let binding = rlmesh::lockstep::bind_env("127.0.0.1:0/frames", false)
+        .await
+        .unwrap();
+    let address = binding.address();
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    tokio::spawn(binding.serve(
+        Arc::new(Served(env, contract)),
+        rlmesh::lockstep::ServeOptions::default(),
+        shutdown.clone(),
+    ));
+    let connected = rlmesh::binding::model::LockstepEnv::connect(&address, Default::default())
+        .await
+        .unwrap();
+    assert!(connected.env.plays(), "the pair env plays");
+    spec.env_contract = connected.contract.clone();
+    let hooks = Arc::new(Recorder::new());
+    let model = EchoModel {
+        chunk: PACES[0].every as usize,
+        surplus: 2,
+        ..Default::default()
+    };
+    let report = RuntimeDriver::new(
+        spec,
+        connected.env,
+        model,
+        connected.contract,
+        hooks.clone(),
+    )
+    .with_schedule(ChunkSchedule::new(PACES[0].every, 0, 1, None).unwrap())
+    .run()
+    .await
+    .expect("the run completes");
+    shutdown.cancel();
+    let state = std::mem::take(&mut *hooks.state.lock().unwrap());
+    assert!(
+        state.wrong.is_empty(),
+        "{shape:?}, plays {plays}: {:#?}",
+        state.wrong
+    );
+    let kind = report.transport.expect("a transport").kind;
+    let renders = row(&report, "env.render", "rpc.total").map_or(0, |row| row.0);
+    (state.frames, renders, kind)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pair_env_shows_the_tick_an_episode_ended_on_to_the_render_after_its_play_stops() {
+    let _env = lock();
+    for shape in [
+        Shape {
+            lengths: &[7],
+            lanes: false,
+            autoreset: AutoresetMode::Disabled,
+        },
+        Shape {
+            lengths: &[5],
+            lanes: false,
+            autoreset: AutoresetMode::NextStep,
+        },
+        Shape {
+            lengths: &[4, 6, 5],
+            lanes: false,
+            autoreset: AutoresetMode::NextStep,
+        },
+    ] {
+        let (off, rendered_off, kind_off) = served_frames(shape, false).await;
+        let (on, rendered_on, kind_on) = served_frames(shape, true).await;
+        assert_eq!(kind_off, TransportKind::PerTick(PerTickReason::Switch));
+        assert_eq!(kind_on, TransportKind::Plays, "{shape:?}");
+        assert_eq!(on, off, "{shape:?}: the same frames both ways");
+        assert!(
+            off.iter().any(|frame| frame.0 == "step") && off.iter().any(|f| f.0 == "reset"),
+            "{shape:?}: {off:?}"
+        );
+        assert!(
+            rendered_on < rendered_off,
+            "{shape:?}: {rendered_on} render requests with plays, {rendered_off} without"
+        );
     }
 }
 

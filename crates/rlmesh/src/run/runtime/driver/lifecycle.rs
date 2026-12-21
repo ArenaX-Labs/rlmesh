@@ -32,7 +32,7 @@ where
     M: ModelHandler,
 {
     pub(super) async fn invoke_started_episodes(
-        &self,
+        &mut self,
         state: &RouteState,
         context: &RuntimeEnvContext,
         episodes: Vec<StartedEpisode>,
@@ -54,6 +54,9 @@ where
                 seed: state.seed_for_episode(&episode.episode_id),
                 trial_index: state.trial_for_episode(&episode.episode_id),
             };
+            if self.renders.is_some() && !self.hooks.wants_renders(&event) {
+                self.unwanted_renders.insert(event.episode_id.clone());
+            }
             if self.instruction_leaf.is_some() {
                 instruction_starts.push(event.clone());
             }

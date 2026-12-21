@@ -247,6 +247,8 @@ pub struct RuntimeDriver<E, M> {
     renders: Option<crate::run::runtime::hooks::RenderNeeds>,
     needs: crate::run::runtime::hooks::StreamNeeds,
     transport: Option<crate::clock::EnvTransport>,
+    /// The running episodes whose renders the observer declined.
+    unwanted_renders: HashSet<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -382,6 +384,7 @@ enum EnvOutcome<E> {
         env: E,
         rpc: Duration,
         delivered: (u32, u64),
+        aux: telemetry::AuxCalls,
         result: Result<PlayEnded, RuntimeError>,
     },
 }
@@ -430,6 +433,7 @@ where
             renders: None,
             needs: crate::run::runtime::hooks::StreamNeeds::unknown(),
             transport: None,
+            unwanted_renders: HashSet::new(),
         }
     }
 

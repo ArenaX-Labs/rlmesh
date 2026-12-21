@@ -416,6 +416,7 @@ where
         }
         let env_chunk = self.schedule.env_chunk();
         let views = self.lane_views(&groups[gid], state);
+        let wanted = self.render_wanted(&groups[gid], state);
         let lane_step = views.first().map_or(0, |view| view.step);
         let block_start = env_chunk > 1
             && lane_step.is_multiple_of(u64::from(env_chunk))
@@ -505,7 +506,8 @@ where
         group.phase = EnvPhase::Stepping;
         let action_step = dispatched.step;
         let request_bytes = dispatched.request_bytes;
-        let render_rows = self.render_lanes(&views, 0);
+        let render_rows = self.render_lanes(&views, &wanted, 0);
+        let end_rows = self.end_rows(&views, &wanted);
         let lanes = group.lanes.clone();
         env_ops.spawn(async move {
             let mut aux = AuxCalls::default();
@@ -520,17 +522,16 @@ where
                 let started = Instant::now();
                 let step = env.step(request).await?;
                 rpc = started.elapsed();
+                let ended = end_rows
+                    .into_iter()
+                    .filter(|row| !render_rows.contains(row) && ends(&step, *row));
+                let rows: Vec<usize> = render_rows.iter().copied().chain(ended).collect();
                 let mut renders = Vec::new();
-                if !render_rows.is_empty() {
-                    let started = Instant::now();
-                    for row in render_rows {
-                        let lane = lanes[row];
-                        if let Some(png) = env.render(lane).await? {
-                            renders.push((lane, png));
-                        }
+                for row in rows {
+                    let lane = lanes[row];
+                    if let Some(png) = aux.render(&mut env, lane).await? {
+                        renders.push((lane, png));
                     }
-                    let bytes = renders.iter().map(|(_, png)| png.len() as u64).sum();
-                    aux.render = Some((started.elapsed(), bytes));
                 }
                 Ok::<_, RuntimeError>((step, renders))
             };
@@ -550,17 +551,56 @@ where
         Ok(())
     }
 
+    /// Per row of the group, whether the observer reads renders of the lane's running episode.
+    pub(super) fn render_wanted(&self, group: &Group<E>, state: &RouteState) -> Vec<bool> {
+        if self.renders.is_none() {
+            return vec![false; group.width()];
+        }
+        state
+            .episode_ids_at(&group.positions)
+            .iter()
+            .map(|id| self.wants_episode(state, id))
+            .collect()
+    }
+
+    /// Whether the observer reads renders of the running episode `id`: one it was asked about
+    /// and did not decline.
+    pub(super) fn wants_episode(&self, state: &RouteState, id: &str) -> bool {
+        !id.is_empty() && !state.is_surplus(id) && !self.unwanted_renders.contains(id)
+    }
+
     /// The rows of the group's lanes whose observer reads a render after the tick `offset` ticks
-    /// from the one about to be dispatched.
-    fn render_lanes(&self, views: &[LaneView], offset: u64) -> Vec<usize> {
+    /// from the one about to be dispatched, known before it is played: on the stride, or at the
+    /// step cap that ends the lane's episode.
+    fn render_lanes(&self, views: &[LaneView], wanted: &[bool], offset: u64) -> Vec<usize> {
         let Some(renders) = self.renders else {
             return Vec::new();
         };
         let every = u64::from(renders.every_nth.max(1));
+        let capped = self.episode_step_cap().is_some() && renders.at_episode_end;
         views
             .iter()
             .enumerate()
-            .filter(|(_, view)| !view.rolling && (view.step + offset + 1).is_multiple_of(every))
+            .filter(|(row, view)| {
+                let tick = view.step + offset + 1;
+                wanted.get(*row).copied().unwrap_or(false)
+                    && !view.rolling
+                    && (tick.is_multiple_of(every) || (capped && view.cap == Some(tick)))
+            })
+            .map(|(row, _)| row)
+            .collect()
+    }
+
+    /// The rows whose observer reads the frame of the step that ends the lane's episode, which
+    /// only the step's answer tells.
+    fn end_rows(&self, views: &[LaneView], wanted: &[bool]) -> Vec<usize> {
+        if !self.renders.is_some_and(|renders| renders.at_episode_end) {
+            return Vec::new();
+        }
+        views
+            .iter()
+            .enumerate()
+            .filter(|(row, view)| wanted.get(*row).copied().unwrap_or(false) && !view.rolling)
             .map(|(row, _)| row)
             .collect()
     }
@@ -592,9 +632,15 @@ where
     ) -> Result<(), RuntimeError> {
         let more = plan.count as usize - 1;
         let views = self.lane_views(&groups[gid], state);
+        let wanted = self.render_wanted(&groups[gid], state);
+        let end_rows: Vec<(usize, u32)> = self
+            .end_rows(&views, &wanted)
+            .into_iter()
+            .map(|row| (row, groups[gid].lanes[row]))
+            .collect();
         let renders: Vec<(u32, Vec<u32>)> = (0..plan.count)
             .filter_map(|offset| {
-                let rows = self.render_lanes(&views, u64::from(offset));
+                let rows = self.render_lanes(&views, &wanted, u64::from(offset));
                 (!rows.is_empty()).then(|| {
                     (
                         offset,
@@ -654,14 +700,21 @@ where
         group.phase = EnvPhase::Stepping;
         env_ops.spawn(async move {
             let (inner, mut arriving) = mpsc::unbounded_channel::<RuntimeEnvTick>();
-            let delivering = async move {
+            // A tick that ends an episode whose frame is read waits for that frame, taken once
+            // the play has stopped on it and before anything else reaches the env.
+            let delivering = async {
                 let (mut ticks, mut bytes) = (0_u32, 0_u64);
+                let mut held = Vec::new();
                 while let Some(tick) = arriving.recv().await {
                     ticks += 1;
                     bytes += tick_bytes(&tick);
-                    let _ = tx.send(tick);
+                    if !held.is_empty() || !unrendered_ends(&tick, &end_rows).is_empty() {
+                        held.push(tick);
+                    } else {
+                        let _ = tx.send(tick);
+                    }
                 }
-                (ticks, bytes)
+                ((ticks, bytes), held)
             };
             let playing = async {
                 let started = Instant::now();
@@ -671,13 +724,38 @@ where
                 };
                 (result, started.elapsed())
             };
-            let ((result, rpc), delivered) = tokio::join!(playing, delivering);
+            let ((mut result, rpc), (delivered, mut held)) = tokio::join!(playing, delivering);
+            let mut aux = AuxCalls::default();
+            if let Some(ended) = held.first_mut()
+                && result.is_ok()
+            {
+                let rendering = async {
+                    for lane in unrendered_ends(ended, &end_rows) {
+                        if let Some(png) = aux.render(&mut env, lane).await? {
+                            ended.renders.push((lane, png));
+                        }
+                    }
+                    Ok::<_, RuntimeError>(())
+                };
+                let rendered = tokio::select! {
+                    rendered = rendering => rendered,
+                    () = cancel.cancelled() => Err(RuntimeError::Protocol("the play was cancelled".into())),
+                };
+                if let Err(err) = rendered {
+                    result = Err(err);
+                    held.clear();
+                }
+            }
+            for tick in held {
+                let _ = tx.send(tick);
+            }
             EnvOutcome::PlayEnd {
                 group: gid,
                 generation,
                 env,
                 rpc,
                 delivered,
+                aux,
                 result,
             }
         });
@@ -782,11 +860,13 @@ where
         env: E,
         rpc: Duration,
         delivered: (u32, u64),
+        aux: AuxCalls,
         result: Result<PlayEnded, RuntimeError>,
         groups: &mut [Group<E>],
         env_ops: &mut JoinSet<EnvOutcome<E>>,
         telemetry: &Arc<Mutex<Aggregator>>,
     ) -> Result<(), RuntimeError> {
+        super::telemetry::record_aux(telemetry, aux);
         let group = &mut groups[gid];
         group.env = Some(env);
         let mut failed = None;
@@ -900,6 +980,24 @@ fn spawn_tick_wait<E: Send + 'static>(
             tick,
         }
     });
+}
+
+/// Whether `step` ended the episode of the lane in `row`.
+fn ends(step: &super::RuntimeEnvStep, row: usize) -> bool {
+    step.terminated.get(row).copied().unwrap_or(false)
+        || step.truncated.get(row).copied().unwrap_or(false)
+}
+
+/// The lanes of `end_rows`, `(row, lane)`, whose episode `tick` ended and which it carries no
+/// frame of.
+fn unrendered_ends(tick: &RuntimeEnvTick, end_rows: &[(usize, u32)]) -> Vec<u32> {
+    end_rows
+        .iter()
+        .filter(|(row, lane)| {
+            ends(&tick.step, *row) && !tick.renders.iter().any(|(done, _)| done == lane)
+        })
+        .map(|(_, lane)| *lane)
+        .collect()
 }
 
 /// The payload bytes a played tick delivered: its observation's leaves, 10 bytes per lane of

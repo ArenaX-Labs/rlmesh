@@ -169,8 +169,9 @@ pub struct StepCompletedEvent {
     /// observation. `None` when the env returned none.
     pub observation: Option<Vec<Bytes>>,
     /// PNG frames of lanes, `(env_index, png)`, taken right after this step when the
-    /// observer's [`StreamNeeds::renders`](super::StreamNeeds) asked for this step's; empty
-    /// otherwise, and for a lane whose env rendered nothing.
+    /// observer's [`StreamNeeds::renders`](super::StreamNeeds) asked for this step's, on its
+    /// stride or because the step ended the lane's episode; empty otherwise, and for a lane
+    /// whose env rendered nothing.
     pub renders: Vec<(u32, Bytes)>,
 }
 
@@ -198,6 +199,11 @@ pub struct ObservationEmittedEvent {
     /// The env's reset infos when `is_reset`; step infos ride on
     /// `StepCompletedEvent` instead.
     pub infos: Option<MetaMap>,
+    /// PNG frames of lanes, `(env_index, png)`, taken right after the reset or autoreset roll
+    /// whose observation this carries, when the observer's
+    /// [`RenderNeeds::at_reset`](super::RenderNeeds) asked for them; empty otherwise, and for a
+    /// lane whose env rendered nothing.
+    pub renders: Vec<(u32, Bytes)>,
 }
 
 /// A live telemetry snapshot tagged with the route/session it belongs to.
