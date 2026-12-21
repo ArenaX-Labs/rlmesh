@@ -2,7 +2,7 @@ use image::ColorType;
 use image::ImageEncoder;
 use image::codecs::png::PngEncoder;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyTuple};
+use pyo3::types::{PyDict, PyList, PyTuple};
 use rlmesh_spaces::spaces::SpaceSpec;
 use rlmesh_spaces::{AutoresetMode, MetaMap};
 
@@ -270,6 +270,43 @@ pub(super) fn legacy_vector_truncated(
     Ok(vec![false; num_envs])
 }
 
+/// `lane`'s own frame of a vector env's `render()`: its item of the frames, one per lane, that
+/// Gymnasium's vector envs return. A single frame of the whole vector is no lane's own.
+pub(super) fn lane_frame<'py>(
+    rendered: &Bound<'py, PyAny>,
+    lane: Option<usize>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let listed = (rendered.is_instance_of::<PyTuple>() || rendered.is_instance_of::<PyList>())
+        && rendered
+            .try_iter()?
+            .next()
+            .transpose()?
+            .is_none_or(|frame| frame.is_none() || frame.hasattr("shape").unwrap_or(false));
+    let numpy = rendered.py().import("numpy")?;
+    if listed
+        || numpy
+            .call_method1("ndim", (rendered,))?
+            .extract::<usize>()?
+            == 4
+    {
+        let (lane, frames) = (lane.unwrap_or(0), rendered.len()?);
+        if lane >= frames {
+            return Err(pyo3::exceptions::PyIndexError::new_err(format!(
+                "no frame for lane {lane}: the env rendered {frames}"
+            )));
+        }
+        return rendered.get_item(lane);
+    }
+    match lane {
+        Some(lane) if !rendered.is_none() && rendered.hasattr("shape")? => {
+            Err(pyo3::exceptions::PyValueError::new_err(format!(
+                "no frame for lane {lane}: this env renders one frame for all its lanes"
+            )))
+        }
+        _ => Ok(rendered.clone()),
+    }
+}
+
 pub(super) fn encode_render_png(
     py: Python<'_>,
     value: &Bound<'_, PyAny>,
@@ -305,7 +342,12 @@ pub(super) fn encode_render_png(
             chw_to_hwc(bytes, 4, *height, *width),
         ),
         [height, width] => (*width as u32, *height as u32, ColorType::L8, bytes),
-        _ => return Ok(None),
+        _ => {
+            return Err(pyo3::exceptions::PyTypeError::new_err(format!(
+                "render() returned a {} of shape {shape:?}, which is no image",
+                value.get_type().name()?
+            )));
+        }
     };
 
     let mut encoded = Vec::new();

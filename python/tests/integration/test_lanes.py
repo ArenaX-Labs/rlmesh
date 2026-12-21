@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import time
-from typing import Any, cast
+from typing import Any, ClassVar, cast
 
+import gymnasium as gym
 import numpy as np
+import pytest
 
 
 class LaneEnv:
@@ -69,3 +71,86 @@ def test_env_server_hosts_a_list_of_envs_as_independently_reset_lanes() -> None:
         13,
         14,
     ]
+
+
+class SeedFrame(gym.Env[int, int]):
+    """Its frame is its seed."""
+
+    metadata: ClassVar[dict[str, Any]] = {"render_modes": ["rgb_array"]}
+    render_mode = "rgb_array"
+
+    def __init__(self) -> None:
+        self.observation_space = cast("Any", gym.spaces.Discrete(2))
+        self.action_space = cast("Any", gym.spaces.Discrete(2))
+        self.seed = 0
+
+    def reset(self, *, seed: int | None = None, options: Any = None) -> Any:
+        self.seed = seed or 0
+        return 0, {}
+
+    def step(self, action: Any) -> Any:
+        return 0, 0.0, False, False, {}
+
+    def render(self) -> Any:
+        return np.full((4, 6, 3), self.seed, np.uint8)
+
+
+class Renders(gym.vector.SyncVectorEnv):
+    """Renders what `shown` makes of its sub-environments' frames."""
+
+    def __init__(self, shown: Any) -> None:
+        super().__init__([SeedFrame] * 3)
+        self.shown = shown
+
+    def render(self) -> Any:
+        return self.shown(super().render())
+
+
+def _serve_vector(env: Any) -> Any:
+    import rlmesh
+    import rlmesh.numpy as rlmesh_numpy
+
+    server = rlmesh.EnvServer(env, ":0/env")
+    server.start()
+    client = rlmesh_numpy.RemoteVectorEnv(server.address)
+    client.reset(seed=[5, 6, 7])
+    return server, client
+
+
+def test_a_vector_env_renders_the_frame_of_the_lane_asked_for() -> None:
+    for env in (gym.vector.SyncVectorEnv([SeedFrame] * 3), Renders(np.stack)):
+        server, client = _serve_vector(env)
+        try:
+            frames = [np.asarray(client.render(env_index=lane)) for lane in range(3)]
+        finally:
+            client.close()
+            server.shutdown()
+        assert [frame.shape for frame in frames] == [(4, 6, 3)] * 3
+        assert [np.unique(frame).tolist() for frame in frames] == [[5], [6], [7]]
+
+
+@pytest.mark.parametrize(
+    ("shown", "error"),
+    [
+        (lambda frames: np.concatenate(frames, axis=1), "one frame for all its lanes"),
+        (lambda frames: frames[:2], "no frame for lane 2: the env rendered 2"),
+        (lambda frames: [np.zeros((5, 6, 7))] * 3, r"ndarray of shape \[5, 6, 7\]"),
+    ],
+)
+def test_a_vector_env_with_no_frame_for_a_lane_says_why(shown: Any, error: str) -> None:
+    server, client = _serve_vector(Renders(shown))
+    try:
+        with pytest.raises(Exception, match=error):
+            client.render(env_index=2)
+    finally:
+        client.close()
+        server.shutdown()
+
+
+def test_a_vector_env_with_nothing_to_render_gives_no_frame() -> None:
+    server, client = _serve_vector(Renders(lambda _frames: None))
+    try:
+        assert client.render(env_index=2) is None
+    finally:
+        client.close()
+        server.shutdown()

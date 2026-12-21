@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::conversion::{
-    derive_autoreset_mode, encode_render_png, extract_metadata, extract_render_mode,
+    derive_autoreset_mode, encode_render_png, extract_metadata, extract_render_mode, lane_frame,
     normalize_reset_result, normalize_single_step_result, normalize_vector_step_result,
 };
 use crate::spaces::{
@@ -1173,13 +1173,11 @@ impl PyEnvironment {
     }
 
     #[tracing::instrument(name = "rlmesh.server.render", skip_all, fields(num_envs = self.num_envs))]
-    async fn render_vector(
-        &mut self,
-        _req: RenderRequest,
-    ) -> Result<RenderResult, EnvRuntimeError> {
+    async fn render_vector(&mut self, req: RenderRequest) -> Result<RenderResult, EnvRuntimeError> {
         let total_guard = self.profiler.start("server.render.total");
         let env = Python::attach(|py| self.env.clone_ref(py));
         let profiler = Arc::clone(&self.profiler);
+        let lane = req.env_index;
 
         let (result, phases) = spawn_py(
             self.dispatch.clone(),
@@ -1194,7 +1192,7 @@ impl PyEnvironment {
                     let user = call_guard.finish(0);
 
                     let encode_guard = profiler.start("server.render.encode_frame");
-                    let encoded = encode_render_png(py, &frame)?;
+                    let encoded = encode_render_png(py, &lane_frame(&frame, lane)?)?;
                     let encoded_len = encoded.as_ref().map(|raw| raw.len()).unwrap_or(0);
                     let encode = encode_guard.finish(encoded_len);
                     return Ok((
@@ -1449,15 +1447,16 @@ env = Env()
 
     const FILMED: &std::ffi::CStr = pyo3::ffi::c_str!(
         r#"import numpy as np, gymnasium as gym
-class Filmed:
-    """Its frame is its lane, its seed and its step."""
+class Filmed(gym.Env):
+    """Its frame is its lane, its seed (else which episode it is on) and its step."""
     metadata = {'render_modes': ['rgb_array']}
     render_mode = 'rgb_array'
     observation_space = gym.spaces.Box(0.0, 1.0, (2,), np.float32)
     action_space = gym.spaces.Discrete(5)
-    def __init__(self, lane): self.lane, self.seed, self.steps = lane, 0, 0
+    def __init__(self, lane): self.lane, self.seed, self.steps, self.resets = lane, 0, 0, 0
     def reset(self, *, seed=None, options=None):
-        self.seed, self.steps = seed, 0
+        self.resets += 1
+        self.seed, self.steps = self.resets if seed is None else seed, 0
         return np.zeros(2, np.float32), {}
     def step(self, action):
         self.steps += 1
@@ -1465,6 +1464,7 @@ class Filmed:
     def render(self): return np.full((2, 2, 3), (self.lane, self.seed, self.steps), np.uint8)
     def close(self): pass
 lanes = [Filmed(lane) for lane in range(3)]
+vector = gym.vector.SyncVectorEnv([lambda lane=lane: Filmed(lane) for lane in range(3)])
 "#
     );
 
@@ -1491,20 +1491,20 @@ lanes = [Filmed(lane) for lane in range(3)]
         }
     }
 
-    /// The frames an observer got: `(lane, seed, step)` of its event, and what the frame shows.
+    /// The frames an observer got: the lane, seed (else episode) and step it was on, and what
+    /// the frame shows.
     #[derive(Default)]
     struct Film {
-        seeds: std::sync::Mutex<BTreeMap<u32, i64>>,
+        lanes: std::sync::Mutex<BTreeMap<u32, [i64; 3]>>,
         frames: std::sync::Mutex<Vec<([i64; 3], [u8; 3])>>,
     }
 
     impl Film {
-        fn keep(&self, step: i64, renders: &[(u32, bytes::Bytes)]) {
+        fn keep(&self, renders: &[(u32, bytes::Bytes)]) {
             for (lane, png) in renders {
-                let seed = self.seeds.lock().unwrap()[lane];
+                let on = self.lanes.lock().unwrap()[lane];
                 let shown = image::load_from_memory(png).unwrap().to_rgb8()[(0, 0)].0;
-                let frame = ([i64::from(*lane), seed, step], shown);
-                self.frames.lock().unwrap().push(frame);
+                self.frames.lock().unwrap().push((on, shown));
             }
         }
     }
@@ -1516,7 +1516,9 @@ lanes = [Filmed(lane) for lane in range(3)]
             event: rlmesh::binding::EpisodeStartedEvent,
         ) -> Result<(), rlmesh::binding::HookError> {
             let lane = u32::try_from(event.env_index).unwrap();
-            self.seeds.lock().unwrap().insert(lane, event.seed.unwrap());
+            let mut lanes = self.lanes.lock().unwrap();
+            let episode = lanes.get(&lane).map_or(1, |on| on[1] + 1);
+            lanes.insert(lane, [lane.into(), event.seed.unwrap_or(episode), 0]);
             Ok(())
         }
 
@@ -1524,7 +1526,7 @@ lanes = [Filmed(lane) for lane in range(3)]
             &self,
             event: rlmesh::binding::ObservationEmittedEvent,
         ) -> Result<(), rlmesh::binding::HookError> {
-            self.keep(0, &event.renders);
+            self.keep(&event.renders);
             Ok(())
         }
 
@@ -1532,7 +1534,11 @@ lanes = [Filmed(lane) for lane in range(3)]
             &self,
             event: rlmesh::binding::StepCompletedEvent,
         ) -> Result<(), rlmesh::binding::HookError> {
-            self.keep(event.step, &event.renders);
+            let first = event.route.lane.unwrap_or(0);
+            for (lane, _) in (first..).zip(&event.rewards) {
+                self.lanes.lock().unwrap().get_mut(&lane).unwrap()[2] += 1;
+            }
+            self.keep(&event.renders);
             Ok(())
         }
 
@@ -1548,9 +1554,11 @@ lanes = [Filmed(lane) for lane in range(3)]
         }
     }
 
+    /// Films a run of six episodes on three lanes, or on a vector env when `seeds` is empty.
     async fn film(chunk: u32, seeds: &[i64]) -> Vec<[i64; 3]> {
+        use rlmesh::binding::env::{WireEnvAdapter, WireLaneAdapter};
         use rlmesh::binding::runtime::{ChunkSchedule, RuntimeDriver, RuntimeSessionSpec};
-        let lanes = Python::attach(|py| {
+        let served = Python::attach(|py| {
             let module = pyo3::types::PyModule::from_code(
                 py,
                 FILMED,
@@ -1558,10 +1566,17 @@ lanes = [Filmed(lane) for lane in range(3)]
                 pyo3::ffi::c_str!("test_filmed"),
             )
             .unwrap();
-            let lanes = module.getattr("lanes").unwrap().extract().unwrap();
-            match build_lane_server_env(lanes, false).unwrap() {
-                PyServerEnv::Lanes(lanes) => lanes,
-                PyServerEnv::Vector(_) => unreachable!("three single envs"),
+            let env = if seeds.is_empty() {
+                let vector = module.getattr("vector").unwrap().unbind();
+                build_vector_server_env(vector, false)
+            } else {
+                build_lane_server_env(module.getattr("lanes").unwrap().extract().unwrap(), false)
+            };
+            match env.unwrap() {
+                PyServerEnv::Vector(vector) => {
+                    Arc::new(WireEnvAdapter::new(*vector)) as Arc<dyn rlmesh::lockstep::Served>
+                }
+                PyServerEnv::Lanes(lanes) => Arc::new(WireLaneAdapter::new(lanes).unwrap()),
             }
         });
         let binding = rlmesh::lockstep::bind_env("127.0.0.1:0/lanes", false)
@@ -1570,7 +1585,7 @@ lanes = [Filmed(lane) for lane in range(3)]
         let address = binding.address();
         let shutdown = tokio_util::sync::CancellationToken::new();
         tokio::spawn(binding.serve(
-            Arc::new(rlmesh::binding::env::WireLaneAdapter::new(lanes).unwrap()),
+            served,
             rlmesh::lockstep::ServeOptions::default(),
             shutdown.clone(),
         ));
@@ -1589,7 +1604,7 @@ lanes = [Filmed(lane) for lane in range(3)]
             episode_seeds: seeds.to_vec(),
             base_seed: None,
             seed_key: String::new(),
-            max_episodes: Some(seeds.len() as u64),
+            max_episodes: Some(6),
             trial_index_base: None,
             max_episode_steps: None,
             max_episode_seconds: None,
@@ -1627,12 +1642,16 @@ lanes = [Filmed(lane) for lane in range(3)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn an_observer_gets_every_lanes_frames_of_a_python_env_in_plays_and_in_steps() {
         let seeds = [21, 22, 23, 24, 25, 26];
-        let every_frame: Vec<[i64; 3]> = seeds
-            .iter()
-            .flat_map(|&seed| (0..=5 + seed % 3).map(move |step| [0, seed, step]))
-            .collect();
-        for chunk in [1, 4] {
-            assert_eq!(film(chunk, &seeds).await, every_frame, "chunk {chunk}");
+        for (seeds, episodes) in [(&seeds[..], seeds), (&[], [1, 1, 1, 2, 2, 2])] {
+            let mut every_frame: Vec<[i64; 3]> = episodes
+                .iter()
+                .flat_map(|&id| (0..=5 + id % 3).map(move |step| [0, id, step]))
+                .collect();
+            every_frame.sort_unstable();
+            for chunk in [1, 4] {
+                let filmed = film(chunk, seeds).await;
+                assert_eq!(filmed, every_frame, "{seeds:?}, chunk {chunk}");
+            }
         }
     }
 }
