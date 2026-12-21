@@ -138,7 +138,10 @@ where
                     episodes: state.take_episode_summaries(),
                     telemetry: final_snapshot,
                     advisories: Vec::new(),
-                    clock: None,
+                    clock: self.clock.take().map(|clock| crate::clock::ClockSummary {
+                        transport: self.transport,
+                        ..clock
+                    }),
                     transport: self.transport,
                 })
             }

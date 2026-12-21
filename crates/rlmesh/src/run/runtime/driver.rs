@@ -247,6 +247,7 @@ pub struct RuntimeDriver<E, M> {
     renders: Option<crate::run::runtime::hooks::RenderNeeds>,
     needs: crate::run::runtime::hooks::StreamNeeds,
     transport: Option<crate::clock::EnvTransport>,
+    clock: Option<crate::clock::ClockSummary>,
     /// The running episodes whose renders the observer declined.
     unwanted_renders: HashSet<String>,
 }
@@ -433,6 +434,7 @@ where
             renders: None,
             needs: crate::run::runtime::hooks::StreamNeeds::unknown(),
             transport: None,
+            clock: None,
             unwanted_renders: HashSet::new(),
         }
     }
@@ -481,6 +483,17 @@ where
         self.schedule = schedule;
         self.scheduled = true;
         self
+    }
+
+    /// Follow the schedule of `clock`, and deliver observation history when its route reads
+    /// it. The run reports the clock's summary as
+    /// [`RuntimeReport::clock`](super::RuntimeReport::clock), with the transport the run took.
+    /// `clock` comes from [`EnvClock::for_route`](super::EnvClock::for_route), so the summary
+    /// and the schedule agree.
+    pub fn with_clock(mut self, clock: super::RouteClock) -> Self {
+        self.deliver_history = clock.reads_history;
+        self.clock = Some(clock.summary);
+        self.with_schedule(clock.schedule)
     }
 
     /// Replace the predict scheduling policy (default: [`EagerScheduler`]).

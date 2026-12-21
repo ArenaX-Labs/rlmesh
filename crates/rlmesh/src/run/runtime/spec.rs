@@ -330,8 +330,10 @@ pub struct RuntimeReport {
     /// (a zero-filled camera, an allowed projection), as its driver learned
     /// them; empty when the model reported none.
     pub advisories: Vec<rlmesh_adapters::v1::Advisory>,
-    /// The clock the run followed, resolved against its env and model; `None` for a driver
-    /// built directly, which is handed its schedule.
+    /// The clock the run followed, resolved against its env and model, with the transport the
+    /// run took: set for a driver given its clock by
+    /// [`RuntimeDriver::with_clock`](super::RuntimeDriver::with_clock), `None` for one handed
+    /// only a schedule.
     pub clock: Option<crate::clock::ClockSummary>,
     /// How the env took the route's ticks, as [`ClockSummary::transport`](crate::clock::ClockSummary::transport)
     /// reports it; `None` when the route never reached its first reset.

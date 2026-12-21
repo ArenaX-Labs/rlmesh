@@ -11,6 +11,7 @@ pub mod spec;
 pub mod telemetry;
 
 mod episodes;
+mod schedule;
 mod state;
 
 pub use crate::editions::DriverDefaults;
@@ -32,6 +33,7 @@ pub use hooks::{
 pub use rlmesh_protocol::chunk_schedule::{
     ChunkSchedule, MAX_REPLAN_EVERY, ScheduleProblem, ScheduleRefused,
 };
+pub use schedule::{EnvClock, ModelClock, RouteClock};
 pub use seeding::episode_seed;
 pub use spec::{
     ENV_CHUNK_KEY, ENV_RENDER_PARAMS_KEY, ENV_REQUIRES_EPISODE_CAP_KEY, ENV_RESET_OPTIONS_KEY,

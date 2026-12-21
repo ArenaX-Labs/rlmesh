@@ -27,7 +27,7 @@ pub(crate) struct LocalRun {
     pub(crate) max_episode_steps: Option<i64>,
     pub(crate) max_episode_seconds: Option<f64>,
     pub(crate) close_env: bool,
-    pub(crate) clock: crate::clock::ClockPlan,
+    pub(crate) clock: crate::run::runtime::ModelClock,
     /// The pair suites and post-quantum integrity override of a dial by address.
     pub(crate) pair: (Option<crate::PairSuites>, bool),
 }
@@ -66,14 +66,15 @@ where
         crate::Clock::Stepped(stepped) => stepped,
         crate::Clock::Wall(wall) => return Err(crate::clock::wall_refusal(&wall)),
     };
-    let clock = crate::clock::ClockPlan {
+    let plan = crate::clock::ClockPlan {
         stepped,
         default_replan: None,
         model_chunk: declared.model_chunk,
         has_chunk: declared.has_chunk,
     };
-    clock.check_known()?;
-    clock.warn_known_unchunked()?;
+    plan.check_known()?;
+    plan.warn_known_unchunked()?;
+    let clock = crate::run::runtime::ModelClock { plan };
     if episodes == 0 {
         return Ok(empty_report());
     }
@@ -127,56 +128,31 @@ where
         ));
     }
     connected(&env_contract);
-    let (mut schedule, mut clock) = options.clock.resolve(&env_contract)?;
+    let env_clock = options.clock.for_env(&env_contract)?;
     let env_id = crate::mint_id();
     let session_id = format!("local-{}", std::process::id());
 
-    let mut wants_history = false;
     let mut advisories = Vec::new();
-    let mut chunks = options.clock.has_chunk;
-    if let Some(route_setup) = handler.route_setup() {
-        let needs = route_setup
-            .resolve_adapter(
-                &env_id,
-                &env_contract,
-                crate::model::ResolveOptions {
-                    execution_horizon: schedule.replan_every(),
-                    delivers_history: true,
-                },
-            )
-            .await?;
-        wants_history = needs.history.is_some();
-        advisories = needs.advisories;
-        chunks = needs.chunks.or(chunks);
-        if chunks.is_none() && schedule.env_chunk() > 1 {
-            chunks = handler.reported_chunks().await?;
-        }
-        let checked = options
-            .clock
-            .with_route_chunk(schedule, clock, needs.native_chunk)
-            .and_then(|(schedule, clock)| {
-                options.clock.check_route(schedule, &clock, wants_history)?;
-                Ok((schedule, clock))
-            });
-        let checked = checked.and_then(|route| {
-            needs_chunks(schedule.env_chunk(), chunks)?;
-            Ok(route)
-        });
-        match checked {
-            Ok(route) => (schedule, clock) = route,
-            Err(refused) => {
-                if let Err(err) = route_setup.release_adapter(&env_id).await {
-                    tracing::debug!("{err}");
+    let clock = match handler.route_setup() {
+        Some(route_setup) => {
+            let needs = route_setup
+                .resolve_adapter(&env_id, &env_contract, env_clock.resolve_options())
+                .await?;
+            match env_clock.for_route(Some(&needs), &mut *handler).await {
+                Ok(clock) => {
+                    advisories = needs.advisories;
+                    clock
                 }
-                return Err(refused);
+                Err(refused) => {
+                    if let Err(err) = route_setup.release_adapter(&env_id).await {
+                        tracing::debug!("{err}");
+                    }
+                    return Err(refused);
+                }
             }
         }
-    } else {
-        if chunks.is_none() && schedule.env_chunk() > 1 {
-            chunks = handler.reported_chunks().await?;
-        }
-        needs_chunks(schedule.env_chunk(), chunks)?;
-    }
+        None => env_clock.for_route(None, &mut *handler).await?,
+    };
 
     let spec = RuntimeSessionSpec {
         session_id,
@@ -203,8 +179,7 @@ where
     }
     let mut closing = env.clone();
     let report = RuntimeDriver::new(spec, env, handler, env_contract, hooks)
-        .with_history(wants_history)
-        .with_schedule(schedule)
+        .with_clock(clock)
         .run_with_cancellation_reason(cancellation, "interrupted by the host (signal)")
         .await
         .map_err(run_error)?;
@@ -213,10 +188,6 @@ where
     }
     Ok(RuntimeReport {
         advisories,
-        clock: Some(crate::clock::ClockSummary {
-            transport: report.transport,
-            ..clock
-        }),
         ..report
     })
 }
@@ -727,22 +698,6 @@ fn lockstep_runtime_error(operation: &'static str, error: GymError) -> RuntimeEr
 
 /// Refuses, before the first reset, a model that cannot be known to compute the chunks an env of
 /// `env_chunk` ticks needs ahead.
-fn needs_chunks(env_chunk: u32, chunks: Option<bool>) -> Result<()> {
-    match (env_chunk > 1, chunks) {
-        (true, Some(false)) => Err(Error::invalid_argument(format!(
-            "the model defines no predict_chunk() and replans every tick; the env plays \
-             {env_chunk} ticks per call and needs them ahead: give the model a predict_chunk() \
-             of at least {env_chunk} actions"
-        ))),
-        (true, None) => Err(Error::invalid_argument(format!(
-            "the env plays {env_chunk} ticks per call and needs them ahead, and the model does \
-             not say it computes chunks: a served model's describe must list predict_chunk or \
-             predict_chunk_batch among its corners (or declare native_chunk)"
-        ))),
-        _ => Ok(()),
-    }
-}
-
 pub(crate) fn empty_report() -> RuntimeReport {
     RuntimeReport {
         session_id: format!("local-{}", std::process::id()),

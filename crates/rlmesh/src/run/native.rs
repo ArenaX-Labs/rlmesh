@@ -119,7 +119,6 @@ pub(crate) async fn run_route(
         crate::Clock::Stepped(stepped) => stepped,
         crate::Clock::Wall(wall) => return Err(crate::clock::wall_refusal(&wall)),
     };
-    let replan = super::cadence::Replan::of_clock(&stepped);
     if let Some(view) = view {
         view.validate()?;
         return Err(Error::Type(
@@ -132,7 +131,6 @@ pub(crate) async fn run_route(
         Driven::Local(model) => model.shared().decl.cadence(),
         Driven::Served(_) | Driven::Random => super::cadence::CadenceDecl::default(),
     };
-    let native_chunk = declared.native_chunk;
     let (declared_edition, has_chunk) = match &model {
         Driven::Prepared(model) => (model.workflow_edition.clone(), model.has_chunk),
         _ => (
@@ -155,47 +153,22 @@ pub(crate) async fn run_route(
         Driven::Random => Some(false),
         _ => has_chunk,
     };
-    let mut reporter: Option<&mut dyn crate::model::ModelHandler> = match (&mut model, &mut served)
-    {
+    let reporter: Option<&mut dyn crate::model::ModelHandler> = match (&mut model, &mut served) {
         (_, Some(served)) => Some(served),
         (Driven::Prepared(model), None) => Some(&mut *model.handler),
         _ => None,
     };
-    let reported = async {
-        let horizon = super::cadence::replan_cadence(
-            replan,
-            declared,
-            reporter.as_deref_mut(),
-            super::cadence::EnvChunk::Unknown,
-        )
-        .await?;
-        let chunks = match reporter {
-            Some(reporter) if has_chunk.is_none() => reporter.reported_chunks().await?,
-            _ => has_chunk,
-        };
-        Ok((horizon, chunks))
-    };
+    let derived = crate::run::runtime::ModelClock::derive(stepped, declared, has_chunk, reporter);
     let decided = async {
         tokio::select! {
-            reported = reported => reported,
+            derived = derived => derived,
             () = driver.cancelled() => Err(Error::Cancelled),
         }
     };
-    let (decided, has_chunk) = match mode {
+    let clock = match mode {
         Mode::Sync => drive::block_on_library(decided),
         Mode::Async => decided.await,
     }?;
-    let default_replan = match replan {
-        super::cadence::Replan::Model => decided,
-        _ => Some(1),
-    };
-    let clock = crate::clock::ClockPlan {
-        stepped,
-        default_replan,
-        model_chunk: native_chunk,
-        has_chunk,
-    };
-    clock.check_known()?;
     let make_handler: MakeHandler = match model {
         Driven::Prepared(model) => Box::new(move |_| model.handler),
         Driven::Local(model) => {
@@ -231,7 +204,7 @@ pub(crate) async fn run_route(
         .then(|| Arc::new(HookRelay::new(driver.clone(), context.clone())));
     let outcome = async {
         crate::editions::resolve_workflow_edition(declared_edition.as_deref())?;
-        clock.warn_known_unchunked()?;
+        clock.plan.warn_known_unchunked()?;
         let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let plan = Plan {
             ended: ended.clone(),
@@ -341,7 +314,7 @@ struct Plan {
     seeds: Vec<i64>,
     caps: super::options::Caps,
     close_env: bool,
-    clock: crate::clock::ClockPlan,
+    clock: crate::run::runtime::ModelClock,
     trial_index_base: u64,
     route: RouteSpec,
     pair: (Option<crate::PairSuites>, bool),
