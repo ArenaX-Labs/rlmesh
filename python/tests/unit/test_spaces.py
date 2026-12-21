@@ -358,6 +358,28 @@ def test_an_unbounded_integer_box_converts_to_its_dtype_range(dtype: str) -> Non
     assert box.high.tolist() == [info.max] * 2
 
 
+@pytest.mark.parametrize(
+    ("low", "high", "converted"),
+    [
+        (float("-inf"), float("inf"), (False, True)),
+        (float("-inf"), 1, (False, True)),
+        (0, float("inf"), (False, True)),
+        (float("-inf"), 0, (False, False)),
+        (1, 1, (True, True)),
+    ],
+)
+def test_a_bool_box_converts_with_the_bounds_its_values_can_reach(
+    low: float, high: float, converted: tuple[bool, bool]
+) -> None:
+    import gymnasium as gym
+    from rlmesh import spaces
+
+    box = spaces.to_gymnasium_space(spaces.Box(low, high, shape=[2], dtype="bool"))
+    assert isinstance(box, gym.spaces.Box)
+    assert box.low.tolist() == [converted[0]] * 2
+    assert box.high.tolist() == [converted[1]] * 2
+
+
 def test_a_multi_binary_space_holds_only_zeros_and_ones() -> None:
     from rlmesh import spaces
 

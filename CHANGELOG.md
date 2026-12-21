@@ -131,6 +131,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - `gymnasium.make` builds an env id registered with a `RemoteEnv` as its entry point. It failed with `AttributeError: property 'spec' of 'RemoteEnv' object has no setter`. The remote env's `spec` is the one `gymnasium.make` assigns.
 - `RemoteVectorEnv.metadata["autoreset_mode"]` is the mode the server runs. A served list of environments reports `AutoresetMode.DISABLED`: its lanes never restart themselves, and a reset restarts every lane. It reported no mode, so Gymnasium's vector wrappers took it for `NEXT_STEP` and counted an episode at every step past the end.
 - A client in a process forked after its parent opened an RLMesh connection, as Gymnasium's `AsyncVectorEnv` forks its workers by default on Linux, fails at once with `RuntimeError: RLMesh cannot connect from a process forked after its parent opened an RLMesh connection. The threads a connection runs on do not survive a fork, so start the process with spawn or forkserver instead`. It waited forever, past its connect timeout. `AsyncVectorEnv(..., context="forkserver")` runs remote envs.
+- A `bool` Box with an unbounded side converts to a Gymnasium space that holds both values. `to_gymnasium_space(Box(-inf, inf, dtype="bool"))` had both bounds `True`, so the space refused `False`, and an upper bound of 0 raised `ValueError`.
 
 #### Other bindings (not published)
 

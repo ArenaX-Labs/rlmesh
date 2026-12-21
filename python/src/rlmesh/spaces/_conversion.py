@@ -203,7 +203,13 @@ def _box_to_gymnasium(gym_spaces: Any, spec: SpaceSpec) -> object:
     bounds_kind = details.get("bounds_kind")
     low: Any
     high: Any
-    if bounds_kind == "unbounded" and np.issubdtype(dtype, np.integer):
+    if np.issubdtype(dtype, np.bool_):
+        # NumPy casts every non-zero bound, -inf included, to True.
+        low = np.asarray(details.get("low", -np.inf)) > 0
+        high = np.asarray(details.get("high", np.inf)) > 0
+        low = np.broadcast_to(low if low.ndim == 0 else low.reshape(shape), shape)
+        high = np.broadcast_to(high if high.ndim == 0 else high.reshape(shape), shape)
+    elif bounds_kind == "unbounded" and np.issubdtype(dtype, np.integer):
         low = np.full(shape, np.iinfo(dtype).min, dtype=dtype)
         high = np.full(shape, np.iinfo(dtype).max, dtype=dtype)
     elif bounds_kind == "unbounded":
