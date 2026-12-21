@@ -47,7 +47,7 @@ pub use recorder::{
 };
 pub use robot::{DueTick, Handover, InputSeqs, NativeRobot, connect_robot};
 pub use stats::{EpisodeStats, InputStats, LockstepStats, RunStats, SkipCount};
-pub use values::{CommandInfo, EntryValue, FieldInfo, PartInfo, TensorData};
+pub use values::{CommandInfo, EntryValue, FieldInfo, PartInfo, TensorData, float16_bytes};
 
 #[napi_derive::module_init]
 fn init() {

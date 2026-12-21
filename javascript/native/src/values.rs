@@ -1,9 +1,9 @@
 use napi::Result;
-use napi::bindgen_prelude::Uint8Array;
+use napi::bindgen_prelude::{Float64Array, Uint8Array};
 use napi_derive::napi;
 use rlmesh_session::sdk;
-use rlmesh_session::spec::apply::{Tensor, Value};
-use rlmesh_session::wire::PartSpec;
+use rlmesh_session::spec::apply::{Tensor, Value, encode};
+use rlmesh_session::wire::{DType, PartSpec};
 
 use crate::errors::invalid;
 
@@ -78,6 +78,12 @@ pub(super) fn tensor_out(name: Option<String>, tensor: Tensor) -> TensorData {
         shape: tensor.shape,
         data: Uint8Array::new(tensor.data),
     }
+}
+
+/// `values` as packed `float16` bytes, for a runtime with no `Float16Array`.
+#[napi]
+pub fn float16_bytes(values: Float64Array) -> Uint8Array {
+    Uint8Array::new(encode(DType::F16, &values))
 }
 
 fn tensor_in(entry: &str, tensor: &TensorData) -> Result<Tensor> {

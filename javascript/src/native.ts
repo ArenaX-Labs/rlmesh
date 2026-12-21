@@ -193,6 +193,7 @@ interface NativeRecorder { readonly path: string; close(): Promise<RecordStats |
 /** @internal */
 export interface Addon {
   version?(): string;
+  float16Bytes(values: Float64Array): Uint8Array;
   openHost(address: string, leaseGraceMs: number): Promise<NativeHost>;
   connectRobot(address: string, name: string, robotJson: string, timeoutS: number): Promise<NativeRobot>;
   bindController(address: string, name: string, specJson: string, robot: string | null, options: object): Promise<NativeController>;
@@ -340,32 +341,39 @@ function view(t: NativeTensor): Tensor {
   return { dtype, shape: t.shape, data: new Ctor(buf.buffer, buf.byteOffset, buf.byteLength / size) };
 }
 
-/** `values` as `dtype`, cast like NumPy's `same_kind` (a float never becomes an int). */
-function cast(what: string, values: unknown, dtype: DType, elements: number): TypedArray {
-  const Ctor = CTORS[dtype];
-  let out: TypedArray;
+/**
+ * `values` as `dtype`, cast like NumPy's `same_kind` (a float never becomes an int; a `Uint8Array`
+ * is also how JS holds bools). A plain number that an integer dtype cannot hold is refused.
+ */
+function cast(what: string, verb: 'publish' | 'send', values: unknown, dtype: DType): TypedArray {
   if (isTyped(values)) {
     const from = dtypeOf(values);
-    if (from !== dtype) {
-      const ok = KIND[dtype] === 'f' || KIND[from] === KIND[dtype] || (KIND[from] === 'u' && KIND[dtype] === 'i') || KIND[from] === 'b';
-      if (!ok) throw new TypeError(`${what}: cannot publish ${from} as ${dtype}`);
-    }
-    out = from === dtype ? values : convert(Ctor, Array.from(values as ArrayLike<number | bigint>, Number), dtype);
-  } else {
-    const list = typeof values === 'number' || typeof values === 'boolean' ? [Number(values)] : Array.from(values as ArrayLike<number>, Number);
-    if (KIND[dtype] !== 'f' && list.some((x) => !Number.isInteger(x))) {
-      throw new TypeError(`${what}: cannot publish float64 as ${dtype}`);
-    }
-    out = convert(Ctor, list, dtype);
+    if (from === dtype) return values;
+    // A runtime with no Float16Array reads float16 as its raw bits, and gives them back the same way.
+    if (dtype === 'float16' && !Float16 && from === 'uint16') return values;
+    const ok =
+      KIND[dtype] === 'f' || KIND[from] === KIND[dtype] || (KIND[from] === 'u' && KIND[dtype] === 'i') || (from === 'uint8' && dtype === 'bool');
+    if (!ok) throw new TypeError(`${what}: cannot ${verb} ${from} as ${dtype}`);
+    return convert(Array.from(values as ArrayLike<number | bigint>), dtype);
   }
-  if (out.length !== elements) throw new RangeError(`${what}: ${out.length} elements, the part declares ${elements}`);
+  const list = typeof values === 'number' || typeof values === 'boolean' ? [Number(values)] : Array.from(values as ArrayLike<number>, Number);
+  if (KIND[dtype] !== 'f' && list.some((x) => !Number.isInteger(x))) {
+    throw new TypeError(`${what}: cannot ${verb} float64 as ${dtype}`);
+  }
+  const out = convert(list, dtype);
+  const lost = KIND[dtype] === 'f' ? -1 : list.findIndex((x, i) => Number(out[i]) !== x);
+  if (lost >= 0) throw new RangeError(`${what}: ${list[lost]} does not fit ${dtype}`);
   return out;
 }
 
-function convert(Ctor: ArrayCtor, list: number[], dtype: DType): TypedArray {
-  const out = new Ctor(list.length);
-  const big = dtype === 'int64' || dtype === 'uint64';
-  for (let i = 0; i < list.length; i++) (out as any)[i] = big ? BigInt(Math.trunc(list[i]!)) : list[i];
+function convert(list: (number | bigint)[], dtype: DType): TypedArray {
+  if (dtype === 'float16' && !Float16) {
+    const packed = native().float16Bytes(Float64Array.from(list, Number)).slice();
+    return new Uint16Array(packed.buffer);
+  }
+  const out = new CTORS[dtype](list.length);
+  const as = dtype === 'int64' || dtype === 'uint64' ? BigInt : Number;
+  for (let i = 0; i < list.length; i++) (out as any)[i] = as(list[i]!);
   return out;
 }
 
@@ -373,7 +381,7 @@ function action(entry: string, a: ActionArray): NativeTensor {
   if (!a || !Array.isArray(a.shape)) throw new TypeError(`${entry}: an action is { data, shape }`);
   const dtype = a.dtype ?? (isTyped(a.data) ? dtypeOf(a.data) : 'float64');
   const elements = a.shape.reduce((n, d) => n * d, 1);
-  const data = isTyped(a.data) && dtypeOf(a.data) === dtype ? a.data : convert(CTORS[dtype], Array.from(a.data as ArrayLike<number>, Number), dtype);
+  const data = cast(entry, 'send', a.data, dtype);
   if (data.length !== elements) throw new RangeError(`${entry}: ${data.length} elements for shape [${a.shape.join(', ')}]`);
   return { dtype, shape: a.shape, data: bytes(data) };
 }
@@ -614,7 +622,10 @@ function sample(
     }
     if (typeof item === 'string') throw new TypeError(`${path}.${field.name}: publish numbers, not a string`);
     const elements = field.shape.reduce((n, d) => n * d, 1);
-    return bytes(cast(`${path}.${field.name}`, item, field.dtype as DType, elements));
+    const what = `${path}.${field.name}`;
+    const data = cast(what, 'publish', item, field.dtype as DType);
+    if (data.length !== elements) throw new RangeError(`${what}: ${data.length} elements, the part declares ${elements}`);
+    return bytes(data);
   });
 }
 
