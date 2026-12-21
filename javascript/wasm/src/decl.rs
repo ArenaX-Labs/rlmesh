@@ -7,6 +7,7 @@
 //! field by field in declaration order; JPEG frames, raw `u8 [H, W, 3]`
 //! images and text cross as bytes.
 
+use rlmesh_protocol::spec::apply::{decode, encode};
 use rlmesh_protocol::wire::part::{DType, FieldSpec, Layout};
 use rlmesh_protocol::wire::path::APPLIED;
 use rlmesh_protocol::wire::{
@@ -252,68 +253,6 @@ pub fn priority_name(priority: PriorityClass) -> &'static str {
     }
 }
 
-/// An IEEE 754 half as `f32`.
-fn f16_to_f32(bits: u16) -> f32 {
-    let sign = if bits & 0x8000 != 0 { -1.0 } else { 1.0 };
-    let exp = i32::from((bits >> 10) & 0x1f);
-    let frac = f32::from(bits & 0x3ff);
-    match exp {
-        0 => sign * frac * 2f32.powi(-24),
-        0x1f if frac == 0.0 => sign * f32::INFINITY,
-        0x1f => f32::NAN,
-        _ => sign * (1.0 + frac / 1024.0) * 2f32.powi(exp - 15),
-    }
-}
-
-/// An `f32` as an IEEE 754 half (nearest; overflow to infinity).
-fn f32_to_f16(value: f32) -> u16 {
-    let sign: u16 = if value.is_sign_negative() { 0x8000 } else { 0 };
-    let v = value.abs();
-    if v.is_nan() {
-        return 0x7e00;
-    }
-    if v >= 65520.0 {
-        return sign | 0x7c00;
-    }
-    if v < 6.103_515_6e-5 {
-        // Subnormal: units of 2^-24.
-        return sign | (v * 2f32.powi(24)).round() as u16;
-    }
-    let exp = v.log2().floor() as i32;
-    let mut mant = ((v / 2f32.powi(exp) - 1.0) * 1024.0).round() as u32;
-    let mut e = exp + 15;
-    if mant == 1024 {
-        mant = 0;
-        e += 1;
-    }
-    if e >= 0x1f {
-        return sign | 0x7c00;
-    }
-    sign | ((e as u16) << 10) | mant as u16
-}
-
-fn read_f64(dtype: DType, b: &[u8]) -> f64 {
-    let a = |n: usize| -> [u8; 8] {
-        let mut out = [0; 8];
-        out[..n].copy_from_slice(&b[..n]);
-        out
-    };
-    match dtype {
-        DType::Bool | DType::U8 => f64::from(b[0]),
-        DType::I8 => f64::from(b[0] as i8),
-        DType::U16 => f64::from(u16::from_le_bytes([b[0], b[1]])),
-        DType::I16 => f64::from(i16::from_le_bytes([b[0], b[1]])),
-        DType::U32 => f64::from(u32::from_le_bytes([b[0], b[1], b[2], b[3]])),
-        DType::I32 => f64::from(i32::from_le_bytes([b[0], b[1], b[2], b[3]])),
-        DType::U64 => u64::from_le_bytes(a(8)) as f64,
-        DType::I64 => i64::from_le_bytes(a(8)) as f64,
-        DType::F16 => f64::from(f16_to_f32(u16::from_le_bytes([b[0], b[1]]))),
-        DType::F32 => f64::from(f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
-        DType::F64 => f64::from_le_bytes(a(8)),
-        DType::Utf8 => f64::NAN,
-    }
-}
-
 pub fn unpack_f64(fields: &[FieldSpec], layout: &Layout, value: &[u8], out: &mut Vec<f64>) {
     out.clear();
     for (i, field) in fields.iter().enumerate() {
@@ -323,41 +262,33 @@ pub fn unpack_f64(fields: &[FieldSpec], layout: &Layout, value: &[u8], out: &mut
         let Some(bytes) = value.get(range) else {
             continue;
         };
-        let size = field.dtype.size() as usize;
-        if size == 0 {
-            continue;
-        }
-        out.extend(bytes.chunks_exact(size).map(|b| read_f64(field.dtype, b)));
+        out.extend(decode(field.dtype, bytes));
     }
 }
 
-fn write(dtype: DType, value: f64, out: &mut Vec<u8>) -> Result<(), String> {
-    let int = |lo: f64, hi: f64| -> Result<f64, String> {
-        let v = value.round();
-        if value.is_finite() && (lo..=hi).contains(&v) {
-            Ok(v)
-        } else {
-            // No `{value}`: float formatting would add ~16 KB to the .wasm.
-            Err(format!("a value does not fit {}", dtype.name()))
-        }
-    };
-    match dtype {
-        DType::Bool => out.push(u8::from(value != 0.0)),
-        DType::U8 => out.push(int(0.0, 255.0)? as u8),
-        DType::I8 => out.push(int(-128.0, 127.0)? as i8 as u8),
-        DType::U16 => out.extend((int(0.0, 65_535.0)? as u16).to_le_bytes()),
-        DType::I16 => out.extend((int(-32_768.0, 32_767.0)? as i16).to_le_bytes()),
-        DType::U32 => out.extend((int(0.0, 4_294_967_295.0)? as u32).to_le_bytes()),
-        DType::I32 => out.extend((int(-2_147_483_648.0, 2_147_483_647.0)? as i32).to_le_bytes()),
-        DType::U64 => out.extend((int(0.0, 9_007_199_254_740_991.0)? as u64).to_le_bytes()),
-        DType::I64 => out
-            .extend((int(-9_007_199_254_740_991.0, 9_007_199_254_740_991.0)? as i64).to_le_bytes()),
-        DType::F16 => out.extend(f32_to_f16(value as f32).to_le_bytes()),
-        DType::F32 => out.extend((value as f32).to_le_bytes()),
-        DType::F64 => out.extend(value.to_le_bytes()),
-        DType::Utf8 => return Err("a text command takes no numbers".into()),
+/// `values` as the core packs them; one an integer field cannot hold is refused, not saturated.
+fn field_bytes(field: &FieldSpec, values: &[f64]) -> Result<Vec<u8>, String> {
+    let dtype = field.dtype;
+    if dtype == DType::Utf8 {
+        return Err(format!("{}: a text command takes no numbers", field.name));
     }
-    Ok(())
+    let bytes = encode(dtype, values);
+    let fits = dtype.is_float()
+        || dtype == DType::Bool
+        || decode(dtype, &bytes)
+            .iter()
+            .zip(values)
+            .all(|(packed, value)| *packed == value.round());
+    if fits {
+        Ok(bytes)
+    } else {
+        // No value in the message: float formatting would add ~16 KB to the .wasm.
+        Err(format!(
+            "{}: a value does not fit {}",
+            field.name,
+            dtype.name()
+        ))
+    }
 }
 
 pub fn pack_command(command: &CommandSpec, values: &[f64]) -> Result<Vec<u8>, String> {
@@ -387,11 +318,7 @@ pub fn pack_command(command: &CommandSpec, values: &[f64]) -> Result<Vec<u8>, St
             ));
         }
         let (mine, tail) = rest.split_at(n);
-        let mut bytes = Vec::with_capacity(n * field.dtype.size() as usize);
-        for v in mine {
-            write(field.dtype, *v, &mut bytes).map_err(|e| format!("{}: {e}", field.name))?;
-        }
-        fields.push(bytes);
+        fields.push(field_bytes(field, mine)?);
         rest = tail;
     }
     if !rest.is_empty() {
@@ -416,18 +343,10 @@ mod tests {
         assert!(split_path("a b/arm").is_none());
     }
 
-    #[test]
-    fn halves_round_trip_and_values_pack_at_the_layout() {
-        for v in [0.0_f32, 1.0, -2.5, 65504.0, 6.1e-5, 1e-7] {
-            let back = f16_to_f32(f32_to_f16(v));
-            assert!((back - v).abs() <= v.abs() * 1e-3 + 6e-8, "{v} -> {back}");
-        }
-        let command = CommandSpec {
+    fn command(fields: Vec<FieldSpec>) -> CommandSpec {
+        CommandSpec {
             mode: "position".into(),
-            fields: vec![
-                FieldSpec::new("pos", DType::F32, &[3]),
-                FieldSpec::new("on", DType::Bool, &[]),
-            ],
+            fields,
             limits: Vec::new(),
             safe_behavior: "stop".into(),
             hold_max: CommandSpec::DEFAULT_HOLD_MAX,
@@ -441,7 +360,15 @@ mod tests {
             binary: false,
             hold_last: true,
             latch: false,
-        };
+        }
+    }
+
+    #[test]
+    fn values_pack_at_the_layout_and_come_back() {
+        let command = command(vec![
+            FieldSpec::new("pos", DType::F32, &[3]),
+            FieldSpec::new("on", DType::Bool, &[]),
+        ]);
         let packed = pack_command(&command, &[1.0, 2.0, 3.0, 1.0]).expect("packed");
         assert_eq!(packed.len(), 24);
         let mut out = Vec::new();
@@ -450,5 +377,33 @@ mod tests {
         assert_eq!(out, vec![1.0, 2.0, 3.0, 1.0]);
         assert!(pack_command(&command, &[1.0]).is_err());
         assert!(pack_command(&command, &[1.0, 2.0, 3.0, 1.0, 5.0]).is_err());
+    }
+
+    #[test]
+    fn a_half_between_two_float16_values_packs_to_the_even_one() {
+        let command = command(vec![FieldSpec::new("pos", DType::F16, &[4])]);
+        let ulp = 2f64.powi(-10);
+        let values = [1.0 + ulp / 2.0, 1.0 + ulp * 1.5, -1.0 - ulp / 2.0, 1e-7];
+        let packed = pack_command(&command, &values).expect("packed");
+        let halves: Vec<u16> = packed
+            .as_chunks()
+            .0
+            .iter()
+            .map(|b| u16::from_le_bytes(*b))
+            .collect();
+        assert_eq!(halves, [0x3c00, 0x3c02, 0xbc00, 0x0002]);
+    }
+
+    #[test]
+    fn a_number_an_integer_field_cannot_hold_is_refused() {
+        let command = command(vec![FieldSpec::new("level", DType::U8, &[])]);
+        assert_eq!(pack_command(&command, &[254.6]).expect("packed")[0], 255);
+        for value in [256.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(
+                pack_command(&command, &[value]),
+                Err("level: a value does not fit uint8".into()),
+                "{value}"
+            );
+        }
     }
 }
