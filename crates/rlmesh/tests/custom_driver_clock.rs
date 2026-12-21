@@ -137,7 +137,7 @@ impl rlmesh::Policy for Unchunked {
     }
 }
 
-fn serve_policy(policy: impl rlmesh::Policy + Send + 'static) -> ServedPolicy {
+fn serve_policy(policy: impl rlmesh::Policy) -> ServedPolicy {
     let base =
         rlmesh_session::transport::free_local_base(std::net::Ipv4Addr::LOCALHOST.into()).unwrap();
     let address = format!("{base}/chunked");
