@@ -97,6 +97,8 @@ struct Shared {
     epoch: Arc<AtomicU64>,
     /// This participant's clock when it last took a newer snapshot.
     view_local_ns: Arc<AtomicI64>,
+    /// When the host was last heard: a state or an echo that verified.
+    heard_ns: AtomicI64,
     heartbeats_enabled: AtomicBool,
     health: AtomicU8,
     host_present: watch::Sender<bool>,
@@ -200,6 +202,14 @@ impl Participant {
             at_ns,
             ..Reason::new(ReasonCode::HostLost)
         })
+    }
+
+    /// This participant's clock when it last heard its host: an authority state (a host sends
+    /// one every [`HostConfig::republish`](crate::HostConfig::republish) though nothing changed)
+    /// or the echo of a heartbeat, that verified as this host instance's. A host that restarted
+    /// is never heard again.
+    pub fn host_heard_ns(&self) -> i64 {
+        self.shared.heard_ns.load(Ordering::Relaxed)
     }
 
     /// Waits until the authority view satisfies `predicate`.

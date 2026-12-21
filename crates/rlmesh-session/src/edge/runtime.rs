@@ -167,7 +167,7 @@ impl Edge {
             report: participant.edge_report(),
             reporter: participant.safe_reporter(),
             latch: participant.estop_latch(),
-            latches_seen: AtomicU64::new(0),
+            latches_seen: AtomicU64::new(participant.estop_latch().latches()),
             on_accept,
             tick_ns: AtomicI64::new(0),
             stall: Mutex::default(),
@@ -281,6 +281,31 @@ impl Edge {
                 .report(epoch, cause.code(), format!("{part}: {cause}"));
         }
         tick
+    }
+
+    /// Hands the group's motors to `next`, the edge that replaces this one: this one dispatches
+    /// nothing more, and `next`'s first tick is the safe behaviour if this one ever drove a
+    /// part. An e-stop this one is behind holds `next` too, though it was cleared and the host
+    /// never heard of it. `part_of` maps a part of this edge to the same part of `next`.
+    pub(super) fn hand_to(&self, next: &Edge, part_of: impl Fn(ChannelId) -> Option<ChannelId>) {
+        let (driven, stopped) = {
+            let mut core = self.shared.core();
+            (core.retire(), core.stopped())
+        };
+        if let Some(code) = stopped {
+            next.shared.core().stop(code);
+        }
+        if let Some(part) = driven.and_then(part_of) {
+            next.shared.core().owe_safe(part);
+        }
+    }
+
+    /// The robot is closing: dispatches nothing more, and says which part it last drove and the
+    /// group's safe behaviour, if it drove any.
+    pub(super) fn retire(&self) -> Option<(ChannelId, Arc<str>)> {
+        let mut core = self.shared.core();
+        core.retire()
+            .map(|part| (part, core.safe_behavior().clone()))
     }
 
     /// The robot finished a handover between group members (it switched its

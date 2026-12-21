@@ -61,6 +61,7 @@ impl Shared {
         if let Some(link) = self.link.get() {
             lock(link).observe(&snapshot, self.clock.now_ns());
         }
+        self.heard_ns.store(self.clock.now_ns(), Ordering::Relaxed);
         let id = &self.id;
         self.view.send_if_modified(|view| {
             if view

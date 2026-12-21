@@ -295,6 +295,7 @@ impl Participant {
             view,
             epoch: Arc::new(AtomicU64::new(0)),
             view_local_ns: Arc::new(AtomicI64::new(0)),
+            heard_ns: AtomicI64::new(config.clock.now_ns()),
             heartbeats_enabled: AtomicBool::new(true),
             health: AtomicU8::new(health_code(Health::Ok)),
             host_present,
@@ -334,6 +335,9 @@ impl Participant {
                     };
                     let mut bytes = sample.payload().to_bytes().into_owned();
                     let echo = lock(link).echo(&key, &mut bytes);
+                    if echo.is_ok() {
+                        shared.heard_ns.store(t4, Ordering::Relaxed);
+                    }
                     match echo {
                         Ok(echo) => match &*lock(&shared.relay) {
                             Some(relay) => {

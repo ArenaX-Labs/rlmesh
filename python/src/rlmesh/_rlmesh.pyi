@@ -1429,12 +1429,14 @@ class V2Robot:
     def due(self, path: builtins.str) -> typing.Optional[V2Due]:
         r"""
         One control tick of the edge serving `path` and its command group:
-        what to dispatch now, or `None`. Call it once per tick per group.
+        what to dispatch now, or `None`. Call it once per tick per group. A
+        group a command drove answers with its safe behaviour first after the
+        robot joined again, and once after `close`.
         """
     def handover_done(self, path: builtins.str) -> None:
         r"""
         The robot switched control modes after a handover of `path`'s
-        group: the group may dispatch again.
+        group: the group may dispatch again. Nothing on a closed robot.
         """
     def arm(self) -> None:
         r"""

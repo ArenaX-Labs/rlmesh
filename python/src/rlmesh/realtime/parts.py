@@ -32,7 +32,9 @@ A streaming part also takes ``send`` (the publication controller:
 ``control_hz``, ``hold_max_ms``, ``max_action_age_ms``,
 ``max_clock_error_ms`` (the largest clock error the edge takes chunks
 under; by default a quarter of ``max_action_age_ms``, at least 5 ms),
-``merge`` and ``group``. Units are SI unless ``units`` says otherwise.
+``merge`` and ``group`` (parts that drive the same actuators, one leased at a
+time: see ``on_handover`` on :class:`~rlmesh.realtime.Robot`). Units are SI
+unless ``units`` says otherwise.
 The host checks every rule when the robot connects.
 
 ``latch=True`` keeps applying the last target while the lease is held. A

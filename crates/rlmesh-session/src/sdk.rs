@@ -284,10 +284,40 @@ pub type RobotSlot = Arc<std::sync::Mutex<Option<Arc<Robot>>>>;
 
 const REJOIN_ATTACH: Duration = Duration::from_secs(5);
 const PRESENCE_CHECK: Duration = Duration::from_millis(250);
+/// A host unheard for this long is gone. One that restarted between two checks shows no other
+/// sign, since nothing it sends verifies any more.
+const HOST_SILENT: Duration = Duration::from_secs(5);
 
-fn dropped(robot: &Robot) -> Option<bool> {
+/// How long a host has been silent, counted only while this process ran: one that was frozen
+/// heard nothing either, and wakes to look again before it judges.
+#[derive(Default)]
+struct Silence {
+    heard_ns: i64,
+    checked_ns: i64,
+    silent: Duration,
+}
+
+impl Silence {
+    /// One check, every [`PRESENCE_CHECK`]: whether the host, last heard at `heard_ns`, is gone.
+    fn gone(&mut self, now_ns: i64, heard_ns: i64) -> bool {
+        let since = now_ns.saturating_sub(self.checked_ns);
+        let since = Duration::from_nanos(u64::try_from(since).unwrap_or(0));
+        self.checked_ns = now_ns;
+        if self.heard_ns == heard_ns {
+            self.silent += since.min(PRESENCE_CHECK * 2);
+        } else {
+            self.heard_ns = heard_ns;
+            self.silent = Duration::ZERO;
+        }
+        self.silent >= HOST_SILENT
+    }
+}
+
+fn dropped(robot: &Robot, silence: &mut Silence) -> Option<bool> {
     let participant = robot.participant();
-    if participant.host_lost().is_some() {
+    let now_ns = participant.clock().now_ns();
+    let silent = silence.gone(now_ns, participant.host_heard_ns());
+    if silent || participant.host_lost().is_some() {
         return Some(true);
     }
     let mine = participant.generation();
@@ -306,8 +336,10 @@ fn dropped(robot: &Robot) -> Option<bool> {
 
 /// Keeps the robot in `slot` joined to the session at `address`: when the host
 /// drops it or goes away and comes back, it joins again as `name`, declares
-/// `robot_json` and is swapped into `slot`, so the binding's next call uses it.
-/// Runs until the slot empties or another process takes the name over.
+/// `robot_json` and is swapped into `slot`, so the binding's next call uses it. A
+/// command group the old robot drove answers its first `due` on the new one with
+/// its safe behaviour ([`Robot::follow`]). Runs until the slot empties or another
+/// process takes the name over, which retires the robot in the slot.
 pub fn keep_joined(
     slot: RobotSlot,
     address: SessionAddress,
@@ -322,15 +354,17 @@ pub fn keep_joined(
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(PRESENCE_CHECK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut silence = Silence::default();
         loop {
             tick.tick().await;
             let Some(robot) = current(&slot) else {
                 return;
             };
-            match dropped(&robot) {
+            match dropped(&robot, &mut silence) {
                 Some(false) => continue,
                 None => {
                     tracing::warn!(robot = %name, "another process took this robot's name over");
+                    robot.retire();
                     return;
                 }
                 Some(true) => {}
@@ -347,9 +381,10 @@ pub fn keep_joined(
                         let mut held = slot
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        if held.is_none() {
+                        let Some(before) = held.as_ref() else {
                             return;
-                        }
+                        };
+                        robot.follow(before);
                         *held = Some(Arc::new(robot));
                         tracing::info!(robot = %name, "joined again");
                         break;
@@ -439,6 +474,38 @@ pub fn due_based_on(robot: &Robot, due: &Due) -> Vec<(String, u64, u64)> {
             (path, r.seq_first, r.seq_last)
         })
         .collect()
+}
+
+/// What a closed robot still owes its control loop: each command group a command drove answers
+/// one more `due` with its safe behaviour, and then the robot is closed to it.
+#[derive(Debug, Default)]
+pub struct Parting(std::sync::Mutex<Vec<(Vec<String>, Due)>>);
+
+impl Parting {
+    /// Empties `slot` and keeps what its robot owes: whoever finds the slot empty finds it here.
+    pub fn close(&self, slot: &RobotSlot) -> Option<Arc<Robot>> {
+        let mut held = slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let robot = held.take()?;
+        self.owed().extend(robot.retire());
+        Some(robot)
+    }
+
+    /// The safe behaviour `path`'s group still owes, once.
+    pub fn due(&self, path: &str) -> Option<Due> {
+        let mut owed = self.owed();
+        let at = owed
+            .iter()
+            .position(|(members, _)| members.iter().any(|m| m == path))?;
+        Some(owed.swap_remove(at).1)
+    }
+
+    fn owed(&self) -> std::sync::MutexGuard<'_, Vec<(Vec<String>, Due)>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 
 /// Detaches a robot no other call holds; one still shared is dropped (its
@@ -726,6 +793,62 @@ pub async fn finish_recorder(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const CHECK_NS: i64 = PRESENCE_CHECK.as_nanos() as i64;
+
+    /// Whether the host is given up, and when, over a minute of checks of one last heard at
+    /// `heard(now)`.
+    fn given_up(silence: &mut Silence, from: i64, heard: impl Fn(i64) -> i64) -> Option<i64> {
+        (0..240)
+            .map(|i| from + i * CHECK_NS)
+            .find(|now| silence.gone(*now, heard(*now)))
+    }
+
+    #[test]
+    fn an_idle_host_is_never_given_up_and_a_silent_one_is_after_five_seconds() {
+        let config = crate::HostConfig::new(
+            crate::wire::TenantId::new("t").expect("tenant"),
+            crate::wire::SessionId::named("s"),
+        );
+        let period = i64::try_from(config.republish.as_nanos()).expect("ns");
+        assert!(config.republish * 4 < HOST_SILENT);
+        let idle = |now: i64| now - now % period;
+        assert_eq!(given_up(&mut Silence::default(), CHECK_NS, idle), None);
+
+        let quiet_from = 10_000_000_000;
+        let gone = given_up(&mut Silence::default(), CHECK_NS, |now| {
+            idle(now.min(quiet_from))
+        });
+        let after = gone.expect("given up") - quiet_from;
+        assert!(
+            (5_000_000_000..5_500_000_000).contains(&after),
+            "{after} ns"
+        );
+    }
+
+    #[test]
+    fn a_process_frozen_for_an_hour_looks_for_its_host_before_it_judges() {
+        let hour = 3_600_000_000_000;
+        let (froze, woke) = (10 * CHECK_NS, 10 * CHECK_NS + hour);
+        let mut silence = Silence::default();
+        assert!(!silence.gone(froze, froze));
+        let back = |now: i64| {
+            if now < woke + 2 * CHECK_NS {
+                froze
+            } else {
+                now
+            }
+        };
+        assert_eq!(given_up(&mut silence, woke, back), None);
+
+        let mut silence = Silence::default();
+        assert!(!silence.gone(froze, froze));
+        let gone = given_up(&mut silence, woke, |_| froze).expect("given up");
+        assert!((4_000_000_000..5_500_000_000).contains(&(gone - woke)));
+        let joined_again = gone + CHECK_NS;
+        let heard = |now: i64| now - now % 500_000_000;
+        assert_eq!(given_up(&mut silence, joined_again, heard), None, "settled");
+    }
 
     #[test]
     fn names_are_the_bindings_spelling() {

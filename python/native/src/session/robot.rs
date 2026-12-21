@@ -26,6 +26,8 @@ pub struct PyRobot {
     name: String,
     /// The robot now: a rejoin swaps it ([`sdk::keep_joined`]).
     robot: sdk::RobotSlot,
+    /// The safe behaviours its closing left for the control loop to run.
+    parting: sdk::Parting,
     /// Joins it again when the host drops it.
     keeper: Mutex<Option<tokio::task::JoinHandle<()>>>,
     session: EmbeddedHost,
@@ -78,6 +80,7 @@ impl PyRobot {
         Ok(Self {
             name: name.to_string(),
             robot: slot,
+            parting: sdk::Parting::default(),
             keeper: Mutex::new(Some(keeper)),
             session,
         })
@@ -159,17 +162,27 @@ impl PyRobot {
     }
 
     /// One control tick of the edge serving `path` and its command group:
-    /// what to dispatch now, or `None`. Call it once per tick per group.
+    /// what to dispatch now, or `None`. Call it once per tick per group. A
+    /// group a command drove answers with its safe behaviour first after the
+    /// robot joined again, and once after `close`.
     fn due(&self, py: Python<'_>, path: &str) -> PyResult<Option<PyDue>> {
-        let robot = self.robot()?;
+        let robot = match self.robot() {
+            Ok(robot) => robot,
+            Err(closed) => {
+                let due = self.parting.due(path).ok_or(closed)?;
+                return Ok(Some(PyDue::of(due, None, Vec::new())));
+            }
+        };
         let due = py.detach(|| robot.due(path)).map_err(session_err)?;
         due.map(|due| PyDue::new(py, &robot, due)).transpose()
     }
 
     /// The robot switched control modes after a handover of `path`'s
-    /// group: the group may dispatch again.
+    /// group: the group may dispatch again. Nothing on a closed robot.
     fn handover_done(&self, path: &str) -> PyResult<()> {
-        self.robot()?.handover_done(path).map_err(session_err)
+        self.robot().map_or(Ok(()), |robot| {
+            robot.handover_done(path).map_err(session_err)
+        })
     }
 
     /// DISARMED or SAFE to ARMED, in a fresh epoch; nothing when already
@@ -362,7 +375,7 @@ impl PyRobot {
         if let Some(keeper) = self.keeper.lock().ok().and_then(|mut k| k.take()) {
             keeper.abort();
         }
-        let taken = self.robot.lock().map(|mut r| r.take()).unwrap_or(None);
+        let taken = self.parting.close(&self.robot);
         block_on(py, async move {
             if let Some(robot) = taken {
                 sdk::close_robot(robot).await.map_err(session_err)?;
@@ -435,6 +448,10 @@ impl PyDue {
             None => None,
         };
         let based_on = sdk::due_based_on(robot, &due);
+        Ok(Self::of(due, fields, based_on))
+    }
+
+    fn of(due: Due, fields: Option<Py<PyDict>>, based_on: Vec<(String, u64, u64)>) -> Self {
         let Due {
             path,
             mode,
@@ -443,7 +460,7 @@ impl PyDue {
             handover,
         } = due;
         let chunk = action.as_ref().map(|a| &a.chunk);
-        Ok(Self {
+        Self {
             mode: sdk::mode_name(mode),
             fields,
             safe: safe.map(|s| s.to_string()),
@@ -455,6 +472,6 @@ impl PyDue {
             slot_ns: action.as_ref().map(|a| a.slot_ns),
             based_on,
             path,
-        })
+        }
     }
 }

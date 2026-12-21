@@ -19,6 +19,8 @@ use crate::wire::{ChannelId, PartSpec};
 use crate::{ImagePublisher, Offer, Participant, SamplePublisher, SessionError};
 use bytes::Bytes;
 
+#[cfg(doc)]
+use crate::edge::core::EdgeCore;
 use crate::edge::core::{EdgeConfig, EdgeStats, EdgeTick};
 use crate::edge::error::EdgeError;
 use crate::edge::queue::QueuedAction;
@@ -319,8 +321,9 @@ impl Robot {
     /// of its command group): call it once per tick per group, at the
     /// part's control rate. `None` when there is nothing to do: no command
     /// to dispatch, no safe behaviour to run and no handover (Idle, or a
-    /// delta tick that dispatches nothing). [`Self::due_at`] now, on the
-    /// participant's clock.
+    /// delta tick that dispatches nothing). A motor keeps its last command, so the safe
+    /// behaviour always comes between a command that stands and `None` ([`EdgeCore`]).
+    /// [`Self::due_at`] now, on the participant's clock.
     pub fn due(&self, path: &str) -> Result<Option<Due>, SessionError> {
         self.due_at(path, self.participant.clock().now_ns())
     }
@@ -350,6 +353,46 @@ impl Robot {
                 to: path_of(h.to),
             }),
         })
+    }
+
+    /// Takes over from `before`, the robot this one replaces on the same motors (it joined
+    /// again): `before` dispatches nothing more, and each command group it drove answers its
+    /// first [`Self::due`] here with its safe behaviour, whatever command waits. Call it before
+    /// anything ticks this robot. A group `before` never drove owes nothing.
+    pub fn follow(&self, before: &Robot) {
+        for edge in &before.edges {
+            let path = edge.channels().iter().find_map(|c| before.path_of(*c));
+            let next = path.and_then(|path| self.edges.get(*self.edge_of.get(path)?));
+            match next {
+                Some(next) => edge.hand_to(next, |part| {
+                    self.part(before.path_of(part)?).map(|p| p.channel)
+                }),
+                None => {
+                    edge.retire();
+                }
+            }
+        }
+    }
+
+    /// Ends every edge before the robot closes: nothing dispatches again, and what is left to
+    /// tell the control loop is returned, per command group a command drove (its members' paths
+    /// and its safe behaviour).
+    pub fn retire(&self) -> Vec<(Vec<String>, Due)> {
+        self.edges
+            .iter()
+            .filter_map(|edge| {
+                let (part, safe) = edge.retire()?;
+                let members = edge.channels().iter().filter_map(|c| self.path_of(*c));
+                let due = Due {
+                    path: self.path_of(part)?.to_string(),
+                    mode: EdgeMode::Safe,
+                    action: None,
+                    safe: Some(safe),
+                    handover: None,
+                };
+                Some((members.map(str::to_string).collect(), due))
+            })
+            .collect()
     }
 
     /// The robot finished the handover of `path`'s group: it may dispatch

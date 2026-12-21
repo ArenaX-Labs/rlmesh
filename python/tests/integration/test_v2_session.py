@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import io
 import json
 import os
@@ -8,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+import warnings
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, cast
@@ -1213,3 +1215,104 @@ def test_a_driven_robot_is_driven_again_after_its_process_stalls() -> None:
         if child.poll() is None:
             child.kill()
             child.wait()
+
+
+WHEEL = {
+    "wheel": {
+        "kind": "joints",
+        "names": ["axle"],
+        "fields": ["pos"],
+        "hz": 100,
+        "command": "velocity",
+        "safe": "brake",
+    }
+}
+SPIN = {
+    "hz": 20,
+    "actions": {
+        "wheel": {
+            "kind": "joints",
+            "at": "wheel",
+            "command": "velocity",
+            "names": ["axle"],
+            "hz": 100,
+            "chunk": 20,
+        }
+    },
+}
+
+
+def spin(robot: rlmesh.Robot, wheel: rlmesh.Part, session: rlmesh.Host) -> None:
+    """Return at a tick that gave the wheel a velocity, with nobody ticking it after."""
+    robot.arm()
+    with rlmesh.Controller(SPIN, session=session, name="driver") as controller:
+        controller.bind()
+        run, _ = in_thread(
+            lambda: controller.run(lambda _: {"wheel": np.full((20, 1), 3.0)})
+        )
+        wait_until("the wheel driven", lambda: wheel.due() is not None)
+        controller.stop()
+        run.join(WAIT)
+
+
+def braked(wheel: rlmesh.Part) -> bool:
+    return (
+        wheel.due() is None
+        and wheel.safe
+        and wheel.tick is not None
+        and (wheel.tick.mode, wheel.tick.safe) == ("safe", "brake")
+    )
+
+
+def test_a_robot_that_rejoined_a_restarted_host_brakes_before_anything_else(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    keys = [base64.b32encode(os.urandom(32)).decode() for _ in range(3)]
+    identity = ".".join(key.rstrip("=").lower() for key in keys)
+    monkeypatch.setenv("RLMESH_HOST_IDENTITY", identity)
+    first = rlmesh.Host()
+    robot, added = connect("cart", WHEEL, session=first)
+    wheel = added["wheel"]
+    try:
+        spin(robot, wheel, first)
+        assert wheel.edge_stats()["modes"]["driving"][1] > 0
+        first.close()
+        with rlmesh.Host(first.address.partition("#")[0]):
+            wait_until(
+                "the robot joined again, its loop blocked",
+                lambda: wheel.edge_stats()["modes"]["driving"][1] == 0,
+            )
+            assert braked(wheel), wheel.tick
+            assert wheel.due() is None
+            assert not wheel.safe
+            robot.close()
+    finally:
+        robot.close()
+
+
+def test_a_robot_closed_while_driven_brakes_once_and_is_then_closed(
+    host: rlmesh.Host,
+) -> None:
+    robot, added = connect("cart", WHEEL, session=host)
+    wheel = added["wheel"]
+    try:
+        spin(robot, wheel, host)
+    finally:
+        robot.close()
+    assert braked(wheel), wheel.tick
+    with pytest.raises(rlmesh.SessionException, match="closed"):
+        wheel.due()
+
+
+def test_a_moving_group_member_with_no_handover_callback_is_warned_of_once(
+    host: rlmesh.Host,
+) -> None:
+    joint = {**WHEEL["wheel"], "group": "arm"}
+    arm = {"arm": {**joint, "command": "position"}, "arm/speed": joint}
+    with pytest.warns(UserWarning, match=r"arm/speed keeps .* on_handover=") as warned:
+        connect("one", arm, session=host)[0].close()
+    assert len(warned) == 1
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        connect("two", arm, session=host, on_handover=lambda *_: None)[0].close()
+        connect("three", {"arm": joint}, session=host)[0].close()

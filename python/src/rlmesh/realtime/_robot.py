@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import warnings
 from collections.abc import Callable, Mapping
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, ClassVar, Generic, Literal, cast
@@ -118,8 +119,10 @@ class Robot(Generic[ArrayT]):
 
     The host normalises the parts, and every commandable part gets an edge.
     ``on_handover(group, from_path, to_path)`` runs when a command group's
-    lease moves between members (switch the device's control mode there);
-    the group dispatches nothing until it returns.
+    lease moves between members (switch the device's control mode there, and
+    stop the member it leaves); the group dispatches nothing until it
+    returns. Without it the old member's last command stands until the next
+    tick, so give one to a group with a velocity or torque member.
 
     ``session`` is a :class:`Host` or its address. The default, ``""``,
     joins the local session or hosts it, by the hosting rule (:class:`Host`),
@@ -208,6 +211,14 @@ class Robot(Generic[ArrayT]):
         """Declare the parts and join the session. Returns the robot, so ``with robot.connect():`` closes it."""
         if self._native is not None:
             raise SessionException(f"robot {self._name} is already connected")
+        moving = self._unattended_handovers()
+        if moving:
+            warnings.warn(
+                f"{self._name}: {', '.join(moving)} keeps its last command until the "
+                "tick after its group's lease moves to another member; pass on_handover= "
+                "to stop it there",
+                stacklevel=2,
+            )
         if self._clock is Clock.LOCKSTEP:
             self._lockstep = V2LockstepRobot(
                 self._address, self._name, _json(self._map)
@@ -219,6 +230,19 @@ class Robot(Generic[ArrayT]):
             )
         self._adopt()
         return self
+
+    def _unattended_handovers(self) -> list[str]:
+        """The parts of a shared command group that keep moving through a handover nobody handles."""
+        if self._on_handover is not None or self._clock is Clock.LOCKSTEP:
+            return []
+        groups = [part.get("group") for part in self._map.values()]
+        return [
+            path
+            for path, part in self._map.items()
+            if part.get("command") in ("velocity", "torque", "wrench")
+            and part.get("group") is not None
+            and groups.count(part["group"]) > 1
+        ]
 
     def _adopt(self) -> None:
         self._fields = {}
