@@ -24,7 +24,7 @@ internal sealed unsafe class NativeClient : IDisposable
     {
         var options = new RLMeshRunOptions
         {
-            struct_size = (UIntPtr)sizeof(RLMeshRunOptions), has_episodes = 1, episodes = 1, execution_horizon = 1,
+            struct_size = (UIntPtr)sizeof(RLMeshRunOptions), has_episodes = 1, episodes = 1,
         };
         RLMeshRunResult* result = null;
         try

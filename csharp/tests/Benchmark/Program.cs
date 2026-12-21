@@ -46,7 +46,7 @@ static unsafe class Program
         using var call = env.Record.Acquire(env);
         Value action = 0;
         using var input = action.Handle.Acquire(action);
-        var options = new RLMeshBindOptions { struct_size = (UIntPtr)sizeof(RLMeshBindOptions), execution_horizon = 1 };
+        var options = new RLMeshBindOptions { struct_size = (UIntPtr)sizeof(RLMeshBindOptions) };
         RLMeshBinding* binding = null;
         Status.Check(Native.rlmesh_bind(new RLMeshModelTarget { kind = RLMeshModelTargetKind.RLMESH_MODEL_TARGET_KIND_RANDOM_SAMPLE }, Native.rlmesh_env_target(call.Env), &options, &binding));
         try

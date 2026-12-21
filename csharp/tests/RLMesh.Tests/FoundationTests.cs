@@ -863,7 +863,7 @@ public sealed unsafe class FoundationTests
         internal LocalBinding(Env env)
         {
             borrow = env.Record.Acquire(env);
-            var options = new RLMeshBindOptions { struct_size = (UIntPtr)sizeof(RLMeshBindOptions), execution_horizon = 1 };
+            var options = new RLMeshBindOptions { struct_size = (UIntPtr)sizeof(RLMeshBindOptions) };
             RLMeshBinding* output = null;
             try
             {

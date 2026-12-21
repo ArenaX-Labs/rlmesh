@@ -45,9 +45,14 @@ int main(void) {
   LAST(discrete, _reserved);
   printf(",\"serve\":{");
   NUM(serve, struct_size);
+  NUM(serve, close_timeout_seconds);
+  PTR(serve, suites);
+  NUM(serve, suites_len);
+  NUM(serve, protection);
   NUM(serve, has_close_timeout_seconds);
+  NUM(serve, has_protection);
   ZERO(serve, _reserved);
-  LAST(serve, close_timeout_seconds);
+  LAST(serve, post_quantum_integrity);
   printf(",\"server\":{");
   NUM(server, struct_size);
   PTR(server, address);
@@ -72,6 +77,7 @@ int main(void) {
   NUM(vtable, struct_size);
   PTR(vtable, reset);
   PTR(vtable, step);
+  PTR(vtable, plan);
   PTR(vtable, render);
   PTR(vtable, close);
   LASTPTR(vtable, free_user_data);
