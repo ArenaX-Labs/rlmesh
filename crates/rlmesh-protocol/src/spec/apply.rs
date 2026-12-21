@@ -167,7 +167,8 @@ fn int(value: f64, low: f64, high: f64) -> f64 {
     if value.is_nan() {
         0.0
     } else {
-        value.round().clamp(low, high)
+        // Not `clamp`, whose panic message links float formatting into the browser's wasm.
+        value.round().max(low).min(high)
     }
 }
 
