@@ -75,6 +75,56 @@ fn the_schedule_rules_refuse_through_the_clock() {
 }
 
 #[test]
+fn the_one_line_text_names_what_the_summary_does_but_the_transport() {
+    let chunked = ClockInputs {
+        env_chunk: 4,
+        ..inputs(Some(50.0))
+    };
+    let summary = Clock::stepped()
+        .replan_every(8)
+        .latency(2)
+        .resolve(&chunked)
+        .unwrap()
+        .1;
+    let summary = ClockSummary {
+        transport: Some(EnvTransport::new(TransportKind::Plays)),
+        ..summary
+    };
+    assert!(summary.to_string().contains("env       plays chunks"));
+    assert_eq!(
+        summary.one_line(),
+        "stepped clock, 50 Hz ticks (env); replan every 8 ticks (160 ms); model chunk 16; env \
+         chunk 4; latency 2 ticks simulated (40 ms); late: never (the world waits)"
+    );
+    let noted = ClockSummary {
+        note: Some("runs followed different clocks".into()),
+        ..summary.clone()
+    };
+    assert_eq!(
+        noted.one_line(),
+        format!(
+            "{}; note: runs followed different clocks",
+            summary.one_line()
+        )
+    );
+    let bare = ClockSummary {
+        tick_hz: None,
+        model_chunk: None,
+        env_chunk: 1,
+        replan_every: 1,
+        latency: 0,
+        transport: None,
+        ..summary
+    };
+    assert_eq!(
+        bare.one_line(),
+        "stepped clock, ticks at no declared rate; replan every 1 tick; model chunk not \
+         declared; env chunk 1; latency none (the model is charged no ticks); late: never (the \
+         world waits)"
+    );
+}
+
+#[test]
 fn the_summary_names_the_clock_rate_cadence_latency_and_lateness() {
     let summary = Clock::stepped()
         .replan_every(8)

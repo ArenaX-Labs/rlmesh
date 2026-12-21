@@ -568,8 +568,28 @@ impl ClockSummary {
     }
 }
 
-impl fmt::Display for ClockSummary {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl ClockSummary {
+    /// The clock on one line, without how the env took the ticks ([`transport`](Self::transport)),
+    /// for a record that keeps that apart: what [`Display`](fmt::Display) shows on the lines
+    /// `clock`, `replan`, `latency`, `late` and `note`, in that order.
+    ///
+    /// ```text
+    /// stepped clock, 50 Hz ticks (env); replan every 8 ticks (160 ms); model chunk 16; env chunk 4; latency 2 ticks simulated (40 ms); late: never (the world waits)
+    /// ```
+    pub fn one_line(&self) -> String {
+        let lines = self.lines();
+        let mut text = format!(
+            "{} clock, {}; {}; {}; late: {}",
+            lines.name, lines.ticks, lines.replan, lines.latency, lines.late
+        );
+        if let Some(note) = &self.note {
+            text.push_str("; note: ");
+            text.push_str(note);
+        }
+        text
+    }
+
+    fn lines(&self) -> Lines {
         let millis = |ticks: u32| {
             self.tick_hz
                 .map(|hz| format!(" ({} ms)", number(f64::from(ticks) * 1000.0 / hz)))
@@ -580,36 +600,67 @@ impl fmt::Display for ClockSummary {
             ClockKind::Wall => ("wall", "its elapsed head is dropped"),
         };
         let from = if self.tick_hz_given { "given" } else { "env" };
-        match self.tick_hz {
-            Some(hz) => writeln!(f, "clock     {name}, {} Hz ticks ({from})", number(hz))?,
-            None => writeln!(f, "clock     {name}, ticks at no declared rate")?,
-        }
+        let ticks = match self.tick_hz {
+            Some(hz) => format!("{} Hz ticks ({from})", number(hz)),
+            None => "ticks at no declared rate".to_string(),
+        };
         let model_chunk = self
             .model_chunk
             .map_or_else(|| "not declared".to_string(), |chunk| chunk.to_string());
-        writeln!(
-            f,
-            "replan    every {}{}; model chunk {model_chunk}; env chunk {}",
+        let replan = format!(
+            "replan every {}{}; model chunk {model_chunk}; env chunk {}",
             ticks_text(self.replan_every),
             millis(self.replan_every),
             self.env_chunk
-        )?;
-        match self.kind {
+        );
+        let latency = match self.kind {
             ClockKind::Stepped if self.latency == 0 => {
-                writeln!(f, "latency   none (the model is charged no ticks)")?;
+                "latency none (the model is charged no ticks)".to_string()
             }
-            ClockKind::Stepped => writeln!(
-                f,
-                "latency   {} simulated{}",
+            ClockKind::Stepped => format!(
+                "latency {} simulated{}",
                 ticks_text(self.latency),
                 millis(self.latency)
-            )?,
-            ClockKind::Wall => writeln!(f, "latency   real, measured per chunk")?,
+            ),
+            ClockKind::Wall => "latency real, measured per chunk".to_string(),
+        };
+        Lines {
+            name,
+            ticks,
+            replan,
+            latency,
+            late,
         }
+    }
+}
+
+/// The parts of a clock's text.
+struct Lines {
+    name: &'static str,
+    ticks: String,
+    replan: String,
+    latency: String,
+    late: &'static str,
+}
+
+impl fmt::Display for ClockSummary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let lines = self.lines();
+        writeln!(f, "clock     {}, {}", lines.name, lines.ticks)?;
+        let replan = lines
+            .replan
+            .strip_prefix("replan ")
+            .unwrap_or(&lines.replan);
+        writeln!(f, "replan    {replan}")?;
+        let latency = lines
+            .latency
+            .strip_prefix("latency ")
+            .unwrap_or(&lines.latency);
+        writeln!(f, "latency   {latency}")?;
         if let Some(transport) = &self.transport {
             writeln!(f, "env       {transport}")?;
         }
-        write!(f, "late      {late}")?;
+        write!(f, "late      {}", lines.late)?;
         if let Some(note) = &self.note {
             write!(f, "\nnote      {note}")?;
         }

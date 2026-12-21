@@ -923,6 +923,7 @@ also = [
   "rlmesh::clock::ClockSummary::StructuralPartialEq",
   "rlmesh::clock::ClockSummary::PartialEq",
   "rlmesh::clock::ClockSummary::Display",
+  "rlmesh::clock::ClockSummary::one_line",
 ]
 rule = ["R-3"]
 
@@ -935,6 +936,8 @@ also_rules = { "rlmesh::clock::ClockSummary::Clone" = [
 ], "rlmesh::clock::ClockSummary::PartialEq" = [
   "RUN-38",
 ], "rlmesh::clock::ClockSummary::Display" = [
+  "RUN-38",
+], "rlmesh::clock::ClockSummary::one_line" = [
   "RUN-38",
 ] }
 
