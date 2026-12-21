@@ -80,11 +80,13 @@ jobs:
       - name: Tests
         run: mise run --skip-tools test:ci
 
-      - name: Disk left after the test builds
+      - name: Disk left after the test builds, and the runner's kernel and TCP buffer settings
         if: always()
         run: |
           df -h / /tmp
           du -sh target/* 2>/dev/null | sort -rh | head -12
+          uname -r; nproc
+          sysctl net.ipv4.tcp_wmem net.ipv4.tcp_rmem net.core.wmem_max net.core.rmem_max net.core.wmem_default net.core.rmem_default net.ipv4.tcp_notsent_lowat net.ipv4.tcp_congestion_control || true
 
       - name: Rust package verification
         if: github.event_name != 'pull_request'
