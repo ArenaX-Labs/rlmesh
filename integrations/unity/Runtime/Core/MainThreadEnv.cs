@@ -16,6 +16,6 @@ namespace RLMesh.Unity
         public Space ActionSpace => dispatcher.Call(() => env.ActionSpace);
         public ResetResult Reset(long? seed, Metadata options) => dispatcher.Call(() => env.Reset(seed, options));
         public StepResult Step(Value action) => dispatcher.Call(() => env.Step(action));
-        public void Close() { if (env is IClose close) dispatcher.Call(() => { close.Close(); return true; }); }
+        public void Close() { if (env is IClose close) dispatcher.CallLast(close.Close); }
     }
 }

@@ -94,6 +94,27 @@ public sealed class DispatcherTests
         public void Close() { Assert.Equal(thread, Thread.CurrentThread.ManagedThreadId); Closes++; }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ADrainingDispatcherRunsOnlyTheEnvironmentsOwnClose(bool closed)
+    {
+        using var cancellation = new CancellationTokenSource();
+        using var dispatcher = new MainThreadDispatcher(cancellation.Token);
+        int thread = Thread.CurrentThread.ManagedThreadId, ranOn = 0;
+        var waiting = Task.Run(() => Record.Exception(() => dispatcher.Call(() => 1)));
+        AwaitQueued(dispatcher);
+        cancellation.Cancel();
+        var close = Task.Run(() => Record.Exception(() => dispatcher.CallLast(() => ranOn = Thread.CurrentThread.ManagedThreadId)));
+        AwaitQueued(dispatcher);
+        dispatcher.Drain();
+        if (closed) dispatcher.Close(); else dispatcher.Pump();
+        Assert.IsType<RuntimeError>(await waiting.WaitAsync(Deadline));
+        var refused = await close.WaitAsync(Deadline);
+        if (closed) Assert.IsType<RuntimeError>(refused); else Assert.Null(refused);
+        Assert.Equal(closed ? 0 : thread, ranOn);
+    }
+
     [Fact]
     public async Task ShutdownRacingAdmissionNeverStrandsARequest()
     {

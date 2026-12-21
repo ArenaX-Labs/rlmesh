@@ -128,7 +128,7 @@ public static class HostFixtures
             if (scenario == "threads") Assert.True(callers.Count >= 3, "several native lanes must be blocked concurrently");
             if (scenario == "notification")
             {
-                Assert.True(Task.Run(() => UnityEnvHost.Shutdown(Deadline)).GetAwaiter().GetResult());
+                ShutdownWhilePumping();
                 Assert.True(Lifetime.ShuttingDown.IsCancellationRequested);
                 Assert.Equal(0, dispatcher.PendingCount);
                 Assert.Throws<RuntimeError>(() => dispatcher.Call(() => 1));
@@ -155,22 +155,34 @@ public static class HostFixtures
                 Assert.Null(env.Failure);
                 if (scenario == "threads" || scenario == "refusal") Assert.False(env.ClientFailed);
             }
-            Assert.True(Task.Run(() => UnityEnvHost.Shutdown(Deadline)).GetAwaiter().GetResult(), string.Join("; ", UnityEnvHost.Pending()));
+            ShutdownWhilePumping();
+            Assert.All(envs, env => Assert.Equal(1, env.Closes));
             foreach (var server in servers) UnityEnvHost.Stop(dispatcher, server);
+            UnityEnvHost.Pump();
+            Assert.Equal(0, UnityEnvHost.DispatcherCount);
         }
         Assert.True(Task.Run(() => UnityEnvHost.Shutdown(Deadline)).GetAwaiter().GetResult(), string.Join("; ", UnityEnvHost.Pending()));
     }
 
-    private sealed class LaneProbe(IEnv env, ConcurrentDictionary<int, byte> callers) : IEnv
+    private static void ShutdownWhilePumping()
     {
+        string report = null;
+        Assert.True(QuitPreflight.TryShutdown(Deadline, UnityEnvHost.Shutdown, UnityEnvHost.Pending, UnityEnvHost.Pump, text => report = text), report);
+    }
+
+    private sealed class LaneProbe(IEnv env, ConcurrentDictionary<int, byte> callers) : IEnv, IClose
+    {
+        public void Close() => ((IClose)env).Close();
         public Space ObservationSpace => env.ObservationSpace;
         public Space ActionSpace => env.ActionSpace;
         public ResetResult Reset(long? seed, Metadata options) { callers.TryAdd(Thread.CurrentThread.ManagedThreadId, 0); return env.Reset(seed, options); }
         public StepResult Step(Value action) => env.Step(action);
     }
 
-    private sealed class SceneEnv(int main, Func<bool> locked) : IEnv
+    private sealed class SceneEnv(int main, Func<bool> locked) : IEnv, IClose
     {
+        internal int Closes;
+        public void Close() { AssertMain(); Closes++; }
         internal Action StepBody;
         internal Exception Failure;
         internal bool ClientFailed;

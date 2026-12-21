@@ -15,6 +15,7 @@ namespace RLMesh.Unity
         private static int mainThread;
         private static readonly List<string> diagnostics = new List<string>();
         public static event Action Serving;
+        internal static int DispatcherCount => dispatchers.Count;
 
         public static void InitializeMainThread()
         {
@@ -43,6 +44,7 @@ namespace RLMesh.Unity
         {
             AssertMainThreadIfInitialized();
             foreach (var dispatcher in dispatchers.ToArray()) dispatcher.Pump();
+            dispatchers.RemoveAll(dispatcher => dispatcher.IsClosed);
         }
 
         public static IReadOnlyList<string> Pending()
@@ -61,15 +63,19 @@ namespace RLMesh.Unity
         internal static Task Stop(MainThreadDispatcher dispatcher, EnvServer server)
         {
             AssertMainThreadIfInitialized();
-            dispatcher?.Dispose();
-            dispatchers.Remove(dispatcher);
-            if (server == null) return Task.CompletedTask;
-            if (Lifetime.State == LifetimeState.Completed) { server.Dispose(); return Task.CompletedTask; }
-            // Dispose can join foreign callbacks: never do that in Unity's tick.
+            if (server == null || Lifetime.State == LifetimeState.Completed)
+            {
+                dispatcher?.Dispose();
+                server?.Dispose();
+                return Task.CompletedTask;
+            }
+            dispatcher.Drain();
+            // Dispose can join foreign callbacks, and waits for Pump to run the
+            // environment's own close: never do that in Unity's tick.
             lock (gate)
             {
                 ObserveStops();
-                var stop = Task.Run(() => server.Dispose());
+                var stop = Task.Run(() => { server.Dispose(); dispatcher.Dispose(); });
                 stops.Add(stop);
                 return stop;
             }
