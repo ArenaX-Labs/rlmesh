@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 
@@ -14,9 +15,12 @@ namespace RLMesh.Interop;
 internal sealed unsafe class ServerHandle : SafeHandle
 {
     private static readonly HashSet<ServerHandle> Live = new();
+    private static readonly TimeSpan Longest = TimeSpan.FromHours(1);
+    private readonly List<Env> authored;
     private readonly List<(IntPtr Native, GCHandle Root)> envs = new();
     private bool ready;
-    private int stopping;
+    private Thread? stopper;
+    private Exception? failure;
 
     internal string Address { get; } = "";
 
@@ -24,17 +28,21 @@ internal sealed unsafe class ServerHandle : SafeHandle
     {
         // Live roots this handle until it is freed, so only EnvServer needs a finalizer.
         GC.SuppressFinalize(this);
+        this.authored = authored;
+        lock (Live)
+        {
+            // Another server owns such an environment and closes it, so this one must not.
+            if (Live.Any(server => server.authored.Any(served => authored.Any(env => ReferenceEquals(env, served)))))
+                throw new ArgumentException("another server already serves this environment");
+            if (Live.Count == 0) AppDomain.CurrentDomain.ProcessExit += OnProcessExit;
+            Live.Add(this);
+        }
         try
         {
-            lock (Live)
-            {
-                if (Live.Count == 0) AppDomain.CurrentDomain.ProcessExit += OnProcessExit;
-                Live.Add(this);
-            }
             foreach (var env in authored) envs.Add(Wrap(env));
             SetHandle((IntPtr)Bind(address, options));
         }
-        catch { Free(); CloseAll(authored); throw; }
+        catch { CloseAll(authored); Free(); throw; }
         Address = Utf8.Take(bytes => Native.rlmesh_env_server_address((RLMeshEnvServer*)handle, bytes));
         lock (Live) { ready = true; Monitor.PulseAll(Live); }
     }
@@ -53,7 +61,8 @@ internal sealed unsafe class ServerHandle : SafeHandle
         if (env.TickHz is { } rate) metadata["rlmesh.env.v1.tick_hz"] = rate;
         if (env.Chunk is { } chunk) metadata["rlmesh.env.v1.chunk"] = chunk;
         Value metadataValue = metadata;
-        EnvSpace observation = env.ObservationSpace, action = env.ActionSpace;
+        var observation = env.ObservationSpace ?? throw new InvalidOperationException("ObservationSpace is null");
+        var action = env.ActionSpace ?? throw new InvalidOperationException("ActionSpace is null");
         var table = Callbacks.Table;
         RLMeshEnv* output = null;
         var root = GCHandle.Alloc(env);
@@ -107,44 +116,75 @@ internal sealed unsafe class ServerHandle : SafeHandle
     }
 
     internal void Start() => Use(server => Status.Check(Native.rlmesh_env_server_start((RLMeshEnvServer*)server)));
-    internal void Shutdown() => Use(server => Status.Check(Native.rlmesh_env_server_shutdown((RLMeshEnvServer*)server)));
+    internal void Shutdown()
+    {
+        Use(server => Status.Check(Native.rlmesh_env_server_shutdown((RLMeshEnvServer*)server)));
+        Report();
+    }
     internal bool Wait(TimeSpan? timeout)
     {
         bool stopped = false;
-        Use(server =>
+        try
         {
-            double seconds = timeout.GetValueOrDefault().TotalSeconds;
-            bool result = false;
-            Status.Check(Native.rlmesh_env_server_wait((RLMeshEnvServer*)server, timeout.HasValue ? &seconds : null, &result));
-            stopped = result;
-        });
+            Use(server =>
+            {
+                double seconds = timeout.GetValueOrDefault().TotalSeconds;
+                bool result = false;
+                Status.Check(Native.rlmesh_env_server_wait((RLMeshEnvServer*)server, timeout.HasValue ? &seconds : null, &result));
+                stopped = result;
+            });
+        }
+        catch (ObjectDisposedException) { stopped = true; }
+        if (stopped) Report();
         return stopped;
     }
 
-    /// <summary>Stops, and returns once the server is freed. A failed close is reported by Shutdown and Wait, not here.</summary>
+    /// <summary>Shuts down on another thread, for a caller that the shutdown would wait for. The next Shutdown or Wait reports a failure.</summary>
+    internal void ShutdownLater()
+    {
+        lock (envs)
+        {
+            if (stopper != null) return;
+            bool held = false;
+            try { DangerousAddRef(ref held); }
+            catch (ObjectDisposedException) { return; }
+            stopper = new Thread(() =>
+            {
+                try { Status.Check(Native.rlmesh_env_server_shutdown((RLMeshEnvServer*)handle)); }
+                catch (Exception error) { failure = error; }
+                finally { DangerousRelease(); }
+            }) { IsBackground = true, Name = "RLMesh stop" };
+            stopper.Start();
+        }
+    }
+    // The library hands out a failure once, and it may have gone to the stopper.
+    private void Report()
+    {
+        if (Callbacks.Inside) return;
+        Thread? late;
+        lock (envs) late = stopper;
+        late?.Join();
+        if (Interlocked.Exchange(ref failure, null) is { } error) ExceptionDispatchInfo.Capture(error).Throw();
+    }
+
+    /// <summary>Stops, and returns once the server is freed.</summary>
     internal void Stop()
     {
         try { Shutdown(); } catch (Exception error) when (error is not OutOfMemoryException) { }
         Dispose();
         lock (Live) while (Live.Contains(this)) Monitor.Wait(Live);
     }
-
-    /// <summary>Stops on a thread of its own, for a caller that the stop would wait for.</summary>
-    internal void StopLater()
-    {
-        if (Interlocked.Exchange(ref stopping, 1) == 0) Run(Stop);
-    }
-    private static void Run(ThreadStart work) => new Thread(work) { IsBackground = true, Name = "RLMesh stop" }.Start();
+    internal void StopLater() { ShutdownLater(); Dispose(); }
 
     protected override bool ReleaseHandle()
     {
         // The free joins every callback, so a callback that made the last call must not run it.
-        if (Callbacks.Inside) Run(Free); else Free();
+        if (Callbacks.Inside) new Thread(Free) { IsBackground = true, Name = "RLMesh free" }.Start(); else Free();
         return true;
     }
     private void Free()
     {
-        Native.rlmesh_env_server_free((RLMeshEnvServer*)handle);
+        if (!IsInvalid) Native.rlmesh_env_server_free((RLMeshEnvServer*)handle);
         foreach (var (env, root) in envs) { Native.rlmesh_env_free((RLMeshEnv*)env); root.Free(); }
         envs.Clear();
         lock (Live)
@@ -164,8 +204,10 @@ internal sealed unsafe class ServerHandle : SafeHandle
             while (Live.Count != 0)
             {
                 foreach (var server in Live) if (server.ready) server.StopLater();
+                bool endless = timeout == Timeout.InfiniteTimeSpan;
                 var left = timeout - clock.Elapsed;
-                if (left <= TimeSpan.Zero || !Monitor.Wait(Live, left)) return Live.Count == 0;
+                if (!endless && left <= TimeSpan.Zero) return false;
+                Monitor.Wait(Live, endless || left > Longest ? Longest : left);
             }
             return true;
         }

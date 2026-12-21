@@ -12,7 +12,7 @@ using RLMesh.Tests;
 Action[] checks =
 {
     Checks.CollectionDuringACall, Checks.DisposeWaitsForTheStepInProgress, Checks.StoppingInsideAStep, Checks.TwoServersShareAProcess,
-    Checks.AForgottenServerStops, Checks.DisposeEndsAWait, Checks.CloseRunsOnceWhereverTheServerFails, Checks.ShutdownAllEndsEverything,
+    Checks.AForgottenServerStops, Checks.AWaitKeepsItsServer, Checks.DisposeEndsAWait, Checks.AWaitReportsAFailedCloseThatAStepAskedFor, Checks.CloseRunsOnceWhereverTheServerFails, Checks.ShutdownAllEndsEverything,
 };
 if (args.Length != 0)
 {
@@ -30,8 +30,8 @@ sealed class Probe(Action<string>? log = null, Action<int>? onStep = null) : Env
     internal readonly List<string> Events = new();
     internal int Closes, Steps;
     private void Note(string what) { lock (Events) Events.Add(what); log?.Invoke(what); }
-    public override EnvSpace ObservationSpace { get; } = new BoxSpace(-1, 1, [2]);
-    public override EnvSpace ActionSpace { get; } = new DiscreteSpace(2);
+    public override EnvSpace ObservationSpace => new BoxSpace(-1, 1, [2]);
+    public override EnvSpace ActionSpace => new DiscreteSpace(2);
     public override ResetResult Reset(long? seed, IReadOnlyDictionary<string, Value> options) => new(new float[2]);
     public override StepResult Step(Value action)
     {
@@ -88,20 +88,21 @@ static class Checks
         foreach (bool dispose in new[] { false, true })
         {
             EnvServer? server = null;
-            bool refused = false;
-            var env = new Probe(onStep: _ =>
+            bool refused = false, closed = false;
+            using var disposing = new ManualResetEventSlim();
+            var env = new Probe(what => { if (what == "closed") { disposing.Wait(Deadline); Collect(); closed = true; } }, _ =>
             {
-                refused = !EnvServer.ShutdownAll(Deadline);
+                refused = !EnvServer.ShutdownAll(Timeout.InfiniteTimeSpan);
                 if (dispose) server!.Dispose(); else server!.Shutdown();
             });
             server = new EnvServer(env);
             server.Start();
             Client(server.Address).Join(Deadline);
-            Must(SpinWait.SpinUntil(() => env.Closes == 1, Deadline), "the environment closed after its step");
+            Must(SpinWait.SpinUntil(() => { lock (env.Events) return env.Events.Count > 0; }, Deadline), "the step returned");
             Must(refused, "ShutdownAll refuses inside a step");
-            Must(env.Events.SequenceEqual(new[] { "step 1", "closed" }), "the step returned first");
+            disposing.Set();
             server.Dispose();
-            Must(env.Closes == 1, "it closed once");
+            Must(closed && env.Closes == 1 && env.Events[^1] == "closed", "Dispose returned after the one close, and that came after the steps: " + string.Join(", ", env.Events));
         }
     }
 
@@ -127,6 +128,42 @@ static class Checks
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void Forget(Action onClose) { var server = Served(_ => { }, onClose); server.Start(); NativeClient.Run(server.Address); }
 
+    internal static void AWaitKeepsItsServer()
+    {
+        using var stopped = new ManualResetEventSlim();
+        int closes = 0;
+        string address = "";
+        var wait = Go(() => { address = WaitAlone(text => address = text, () => closes++); stopped.Set(); });
+        Must(SpinWait.SpinUntil(() => address != "", Deadline), "it serves");
+        for (int i = 0; i < 5; i++) Collect();
+        Must(closes == 0 && !stopped.IsSet, "a collection does not stop a server someone waits for");
+        Must(EnvServer.ShutdownAll(Timeout.InfiniteTimeSpan) && wait.Join(Deadline) && closes == 1, "ShutdownAll ends the wait");
+    }
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+    private static string WaitAlone(Action<string> serving, Action onClose)
+    {
+        var server = Served(_ => { }, onClose);
+        server.Start();
+        serving(server.Address);
+        server.Wait();
+        return "stopped";
+    }
+
+    internal static void AWaitReportsAFailedCloseThatAStepAskedFor()
+    {
+        EnvServer? server = null;
+        using (server = new EnvServer(new Probe(what => { if (what == "closed") throw new InvalidOperationException("stuck valve"); }, _ => server!.Shutdown())))
+        {
+            server.Start();
+            var client = Client(server.Address);
+            try { while (!server.Wait(TimeSpan.FromMilliseconds(5))) { } Must(false, "the failed close is reported"); }
+            catch (RLMeshException error) { Must(error.Message.Contains("stuck valve"), error.Message); }
+            Must(server.Wait(TimeSpan.Zero), "a stopped server still answers");
+            client.Join(Deadline);
+        }
+        Must(server.Wait(), "a disposed server has stopped");
+    }
+
     internal static void DisposeEndsAWait()
     {
         var server = new EnvServer(new Probe());
@@ -134,7 +171,7 @@ static class Checks
         Must(!server.Wait(TimeSpan.Zero), "a serving server has not stopped");
         bool stopped = false;
         using var waiting = new ManualResetEventSlim();
-        var wait = Go(() => { waiting.Set(); try { stopped = server.Wait(); } catch (ObjectDisposedException) { stopped = true; } });
+        var wait = Go(() => { waiting.Set(); stopped = server.Wait(); });
         waiting.Wait(Deadline);
         server.Dispose();
         Must(wait.Join(Deadline) && stopped, "a wait ends when the server stops");
@@ -153,6 +190,14 @@ static class Checks
         try { server.Start(); Must(false, "a second start is refused"); } catch (InvalidOperationException) { }
         server.Dispose(); server.Dispose();
         Must(first.Closes == 1, "a failed start and two disposes close once");
+
+        var shared = new Probe();
+        using (new EnvServer(shared))
+        {
+            try { _ = new EnvServer(shared); Must(false, "one environment has one server"); } catch (ArgumentException) { }
+            Must(shared.Closes == 0, "a refused second server leaves the first one's environment open");
+        }
+        Must(shared.Closes == 1, "the first server closes it");
 
         using var holder = new EnvServer(new Probe());
         var unbound = new Probe();

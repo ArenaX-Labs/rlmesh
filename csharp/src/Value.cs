@@ -9,7 +9,7 @@ namespace RLMesh;
 public enum ValueKind { None = 1, Bool, Int, Float, Text, Bytes, Tensor, List, Tuple, Dict }
 
 /// <summary>
-/// Anything an environment and its client exchange. Numbers, text, <c>float[]</c>, <c>long[]</c>, <c>bool[]</c>, tensors and
+/// Anything an environment and its client exchange. Numbers, text, <c>float[]</c>, <c>long[]</c>, <c>byte[]</c>, tensors and
 /// dictionaries convert to one by themselves. A value never changes.
 /// </summary>
 /// <remarks>Read a value as the kind it is. Any other read throws <see cref="InvalidCastException"/>.</remarks>
@@ -33,7 +33,7 @@ public sealed unsafe class Value : IEquatable<Value>
     public static implicit operator Value(double value) { RLMeshValue* p; Status.Check(Native.rlmesh_value_float(value, &p)); return new(p); }
     public static implicit operator Value(string value)
     {
-        byte[] text = Utf8.Data(value);
+        byte[] text = Utf8.Data(value ?? throw new ArgumentNullException(nameof(value)));
         RLMeshValue* p;
         fixed (byte* data = text) Status.Check(Native.rlmesh_value_text(new() { data = (sbyte*)data, len = (UIntPtr)(text.Length - 1) }, &p));
         return new(p);
@@ -42,8 +42,8 @@ public sealed unsafe class Value : IEquatable<Value>
     public static implicit operator Value(float[] value) => Tensor.From(value);
     /// <summary>A one-dimensional tensor, for a <see cref="MultiDiscreteSpace"/>.</summary>
     public static implicit operator Value(long[] value) => Tensor.From(value);
-    /// <summary>A one-dimensional tensor, for a <see cref="MultiBinarySpace"/>.</summary>
-    public static implicit operator Value(bool[] value) => Tensor.From(value);
+    /// <summary>A one-dimensional tensor, for a <see cref="MultiBinarySpace"/>. For raw bytes use <see cref="Bytes"/>.</summary>
+    public static implicit operator Value(byte[] value) => Tensor.From(value);
     public static implicit operator Value(Tensor value) { RLMeshValue* p; Status.Check(Native.rlmesh_value_tensor(value.Pointer, &p)); GC.KeepAlive(value); return new(p); }
     public static implicit operator Value(Dictionary<string, Value> value)
     {

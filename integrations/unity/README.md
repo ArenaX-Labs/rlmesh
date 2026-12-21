@@ -50,7 +50,7 @@ result = rlmesh.Model(lambda observation: 2).run("localhost:7447", episodes=10)
 ```
 
 RLMesh calls every member on Unity's main thread, one call a frame. The scene serves from the frame
-after the component is enabled until you disable it, also when the window has no focus. Your `Awake`
+after the next one, once you enable the component, until you disable it, also when the window has no focus. Your `Awake`
 and `Start` run first, and the spaces and other properties are read after them.
 
 `EnvBehaviour` uses `OnEnable` and `OnDisable`. Call the base method when you override one.

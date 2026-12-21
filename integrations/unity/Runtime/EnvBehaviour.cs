@@ -60,7 +60,7 @@ namespace RLMesh.Unity
                 if (server == null)
                 {
                     // A step that disabled the component left its server to stop later, and it may hold the address.
-                    if (stopping != null) MainThread.Stop(stopping);
+                    StopServing();
                     server = new EnvServer(new MainThreadEnv(new Scene(this)), address);
                     server.Start();
                     ServedAddress = server.Address;
@@ -78,7 +78,7 @@ namespace RLMesh.Unity
 
         private void StopServing()
         {
-            stopping = server;
+            stopping = server ?? stopping;
             server = null;
             ServedAddress = null;
             try { if (stopping != null) MainThread.Stop(stopping); }

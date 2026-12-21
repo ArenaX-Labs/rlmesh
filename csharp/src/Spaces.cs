@@ -68,7 +68,7 @@ public sealed unsafe class MultiDiscreteSpace : EnvSpace
     })) { }
 }
 
-/// <summary>Several switches. A value is a <c>bool[]</c>, or a Bool tensor for more dimensions.</summary>
+/// <summary>Several switches. A value is a <c>byte[]</c> of zeros and ones, or a UInt8 tensor for more dimensions.</summary>
 public sealed unsafe class MultiBinarySpace : EnvSpace
 {
     /// <param name="shape">The size of each dimension.</param>

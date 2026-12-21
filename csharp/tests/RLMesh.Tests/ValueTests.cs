@@ -19,6 +19,7 @@ public sealed class ValueTests
         Assert.False((Value)1 == 1.0);
         Assert.Throws<InvalidCastException>(() => ((Value)1).AsFloat());
         foreach (string text in new[] { "", "a\0é" }) Assert.Equal(text, ((Value)text).AsText());
+        Assert.Throws<ArgumentNullException>(() => { Value missing = (string)null!; });
         Assert.Throws<System.Text.EncoderFallbackException>(() => { Value broken = "\uD800"; });
         Assert.Equal(new byte[] { 0, 255 }, Value.Bytes(new byte[] { 0, 255 }).AsBytes());
         Assert.Equal(ValueKind.None, Value.None.Kind);
@@ -54,8 +55,8 @@ public sealed class ValueTests
         Value vector = new[] { 1f, 2f };
         Assert.Equal(new[] { 1f, 2f }, vector.AsArray<float>());
         Assert.Equal(new[] { 2 }, vector.AsTensor().Shape);
-        Value counts = new long[] { 3 }, flags = new[] { true };
-        Assert.Equal((DType.Int64, DType.Bool), (counts.AsTensor().DType, flags.AsTensor().DType));
+        Value counts = new long[] { 3 }, flags = new byte[] { 1 };
+        Assert.Equal((DType.Int64, DType.UInt8), (counts.AsTensor().DType, flags.AsTensor().DType));
         Assert.Equal(new[] { 1L, 2L }, Value.List(1, 2).AsArray<long>());
         Assert.Equal(new[] { 1f, 2.5f }, Value.List(1, 2.5).AsArray<float>());
         Assert.Throws<InvalidCastException>(() => Value.List(1, 2.5).AsArray<int>());
@@ -85,6 +86,13 @@ public sealed class ValueTests
             Assert.All(first, value => Assert.True(space.Contains(value)));
             Assert.False(space.Contains(Value.None));
         }
+        // What the README's table of spaces says a value is, and how it reads one.
+        Assert.True(new BoxSpace(-1, 1, [3]).Contains(new float[] { 0, 0, 0 })); Assert.Equal(3, new BoxSpace(-1, 1, [3]).Sample().AsArray<float>().Length);
+        Assert.True(new BoxSpace(0, 255, [2, 2, 3], DType.UInt8).Contains(Tensor.From(new byte[12], 2, 2, 3)));
+        Assert.True(new MultiDiscreteSpace(3, 5).Contains(new long[] { 2, 4 })); Assert.Equal(2, new MultiDiscreteSpace(3, 5).Sample().AsArray<long>().Length);
+        Assert.True(new MultiBinarySpace(4).Contains(new byte[] { 1, 0, 0, 1 })); Assert.Equal(4, new MultiBinarySpace(4).Sample().AsArray<byte>().Length);
+        Assert.True(new TupleSpace(new DiscreteSpace(2), new TextSpace(12)).Contains(Value.Tuple(1, "pick it up")));
+        Assert.True(new DictSpace(new() { ["pos"] = new DiscreteSpace(3) }).Contains(new Dictionary<string, Value> { ["pos"] = 2 }));
         Assert.Equal("Discrete(5, start=-2)", spaces[1].ToString());
         Assert.False(spaces[4].Contains("a")); Assert.True(new TextSpace(3).Contains("é!"));
         Assert.Throws<ArgumentException>(() => new BoxSpace(double.NaN, 1, [1]));

@@ -8,26 +8,33 @@ namespace RLMesh.Unity
     internal sealed class EnvHost : MonoBehaviour
     {
         private static EnvHost host;
-        private readonly List<EnvBehaviour> served = new List<EnvBehaviour>();
+        private readonly List<EnvBehaviour> served = new List<EnvBehaviour>(), arriving = new List<EnvBehaviour>();
 
-        /// <summary>Serves a component from the next frame on, after its Start.</summary>
+        /// <summary>Serves a component once a whole frame has passed, so that its Start has run.</summary>
         internal static void Add(EnvBehaviour env)
         {
             MainThread.Claim();
             if (host == null)
             {
-                var holder = new GameObject("RLMesh") { hideFlags = HideFlags.HideAndDontSave };
+                var holder = new GameObject("RLMesh") { hideFlags = HideFlags.HideInHierarchy };
                 DontDestroyOnLoad(holder);
                 host = holder.AddComponent<EnvHost>();
             }
-            host.served.Add(env);
+            host.arriving.Add(env);
         }
-        internal static void Remove(EnvBehaviour env) { if (host != null) host.served.Remove(env); }
+        internal static void Remove(EnvBehaviour env) 
+        {
+            if (host == null) return;
+            host.served.Remove(env);
+            host.arriving.Remove(env);
+        }
 
         private void Update()
         {
             foreach (var env in served.ToArray()) if (env.isActiveAndEnabled) env.Poll();
             MainThread.Pump();
+            served.AddRange(arriving);
+            arriving.Clear();
         }
 
         // A server that a step stopped may still need the main thread when the game or the scripts go away.

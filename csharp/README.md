@@ -111,7 +111,7 @@ use the plain names.
 | `new BoxSpace(0, 255, [64, 64, 3], DType.UInt8)`       | `Tensor.From(pixels, 64, 64, 3)`                                | `action.AsArray<byte>()`  |
 | `new DiscreteSpace(4)`                                 | `2`                                                             | `action.AsInt()`          |
 | `new MultiDiscreteSpace(3, 5)`                         | `new long[] { 2, 4 }`                                           | `action.AsArray<long>()`  |
-| `new MultiBinarySpace(4)`                              | `new[] { true, false, false, true }`                            | `action.AsArray<bool>()`  |
+| `new MultiBinarySpace(4)`                              | `new byte[] { 1, 0, 0, 1 }`                                     | `action.AsArray<byte>()`  |
 | `new TextSpace(12)`                                    | `"pick it up"`                                                  | `action.AsText()`         |
 | `new DictSpace(new() { ["pos"] = a, ["camera"] = b })` | `new Dictionary<string, Value> { ["pos"] = x, ["camera"] = y }` | `action.AsDict()["pos"]`  |
 | `new TupleSpace(a, b)`                                 | `Value.Tuple(x, y)`                                             | `action.AsList()[0]`      |
@@ -183,6 +183,8 @@ The server owns its environment and closes it exactly once, also when the constr
 
 You can call `Shutdown` and `Dispose` inside `Step` too. They return at once there, and the server
 stops after the step.
+
+Give each server an environment of its own.
 
 ## Options
 

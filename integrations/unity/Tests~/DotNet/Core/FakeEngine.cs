@@ -7,7 +7,7 @@ using System.Reflection;
 // on disabling and on quitting, after which a destroyed object equals null. It lets the component compile and run without Unity.
 namespace UnityEngine
 {
-    [Flags] public enum HideFlags { HideAndDontSave = 61 }
+    [Flags] public enum HideFlags { HideInHierarchy = 1 }
     public sealed class TooltipAttribute : Attribute { public TooltipAttribute(string text) { } }
     public class Object
     {

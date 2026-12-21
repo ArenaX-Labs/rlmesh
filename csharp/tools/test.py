@@ -52,12 +52,17 @@ RLMeshStatus rlmesh_build_info(RLMeshBuildInfo* out){out->version="other"; retur
             stub = ["-shared", "-fPIC", "-I", str(C_INCLUDE), str(folder / "stub.c")]
             run([*CC, *stub, "-o", library], env=env)
         result = subprocess.run(
-            ["dotnet", str(CSHARP / "tests/Harness/bin/Debug/net10.0/Harness.dll")],
+            [
+                "dotnet",
+                str(CSHARP / "tests/Harness/bin/Release/net10.0/Harness.dll"),
+                "exit",
+            ],
             env=dict(env, LD_LIBRARY_PATH=str(folder)),
             capture_output=True,
             text=True,
         )
-        if result.returncode == 0 or reasons[name] not in result.stderr:
+        refused = result.returncode != 0 and reasons[name] in result.stderr
+        if not refused or result.stdout != "closed\n":
             raise SystemExit(f"loader case {name}: {result.stdout}{result.stderr}")
         print(f"loader case {name}: refused by name")
 

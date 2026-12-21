@@ -103,14 +103,14 @@ public sealed class EnvServer : IDisposable
             // The first Ctrl-C stops the server, and a second ends the process.
             key.Cancel = !asked;
             asked = true;
-            handle.StopLater();
+            handle.ShutdownLater();
         };
         Console.CancelKeyPress += onCancel;
 #if NET
         // Older runtimes turn SIGTERM into a process exit, which stops every server.
-        using var term = PosixSignalRegistration.Create(PosixSignal.SIGTERM, signal => { signal.Cancel = true; handle.StopLater(); });
+        using var term = PosixSignalRegistration.Create(PosixSignal.SIGTERM, signal => { signal.Cancel = true; handle.ShutdownLater(); });
 #endif
-        try { Start(); handle.Wait(null); }
+        try { Start(); Wait(); }
         finally { Console.CancelKeyPress -= onCancel; }
     }
 
@@ -124,16 +124,22 @@ public sealed class EnvServer : IDisposable
     /// <param name="timeout">How long to wait. Null waits until it stops, and zero only asks.</param>
     /// <returns>Whether the server has stopped.</returns>
     /// <exception cref="RLMeshException">Serving failed. Only one call reports it.</exception>
-    public bool Wait(TimeSpan? timeout = null) => handle.Wait(timeout);
+    public bool Wait(TimeSpan? timeout = null)
+    {
+        bool stopped = handle.Wait(timeout);
+        // A caller that only waits holds no other reference, and the finalizer would stop the server.
+        GC.KeepAlive(this);
+        return stopped;
+    }
 
     /// <summary>
     /// Finishes the call in progress, stops, and closes the environment. Inside an environment's own call it returns at once, and
-    /// the server stops after that call.
+    /// the server stops after that call. A failed close then comes from the next <see cref="Wait"/> or <see cref="Shutdown"/>.
     /// </summary>
     /// <exception cref="RLMeshException">The environment failed to close.</exception>
     public void Shutdown()
     {
-        if (Callbacks.Inside) handle.StopLater();
+        if (Callbacks.Inside) handle.ShutdownLater();
         else handle.Shutdown();
     }
 
@@ -146,7 +152,7 @@ public sealed class EnvServer : IDisposable
     }
 
     /// <summary>
-    /// Stops every server in the process, for a host that is about to unload this assembly.
+    /// Stops and releases every server in the process, for a host that is about to unload this assembly.
     /// </summary>
     /// <returns>Whether every server stopped in time. When it is false, do not unload: call it again.</returns>
     public static bool ShutdownAll(TimeSpan timeout) => ServerHandle.StopAll(timeout);

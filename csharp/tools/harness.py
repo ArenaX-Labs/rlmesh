@@ -47,8 +47,9 @@ def main():
     native = ROOT / "target/csharp-native/release"
     env["LD_LIBRARY_PATH"] = str(native) + os.pathsep + env.get("LD_LIBRARY_PATH", "")
     if not args.aot:
-        run([*DOTNET_BUILD, str(PROJECT)], env=env)
-        dll = PROJECT.parent / "bin/Debug/net10.0/Harness.dll"
+        # Optimised code drops references as early as it may.
+        run([*DOTNET_BUILD, "-c", "Release", str(PROJECT)], env=env)
+        dll = PROJECT.parent / "bin/Release/net10.0/Harness.dll"
         check(["dotnet", str(dll)], env)
         return
     output = ROOT / "target/csharp-aot"
