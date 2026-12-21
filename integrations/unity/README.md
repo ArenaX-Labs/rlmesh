@@ -1,145 +1,77 @@
-# RLMesh for Unity — Experimental
+# RLMesh for Unity (experimental)
 
-**Experimental.** Unity is not released with 0.2. The Editor version it was
-written against is in [`ProjectVersion.txt`](ProjectVersion.txt).
+Serve a Unity scene as an environment, and run a model on it from Python. The Unity package is
+experimental and 0.2 does not publish it. It has not been run in the Unity Editor or in an IL2CPP
+player yet.
 
-`com.rlmesh.unity` serves a scene through `EnvServer.Start()`. Python, Rust,
-C and C++ clients can drive it over the same RLMesh wire as the Unreal plugin.
-The core package is a separate dependency, `com.rlmesh.rlmesh`, containing the
-prebuilt `Runtime/RLMesh.dll` (netstandard2.1) and D-40 native plugins.
-This integration does not build or distribute that package.
+## Serve a scene
 
-## Install
-
-You cannot install the Unity integration in 0.2. It needs the `com.rlmesh.rlmesh`
-core package, and this repository has no build of that package. Packaging
-returns when the C# and Unity packages are released.
-
-Only desktop 64-bit targets are in scope: Linux x64, Windows x64 and macOS
-(universal). Mobile and WebGL are unsupported. A platform's release gate must
-pass before support for it is claimed.
-
-## Serve your own environment
-
-Subclass `RLMeshEnvBehaviour` and override the four environment members:
+Derive a component from `EnvBehaviour`, and add it to an object in your scene:
 
 ```csharp
+using System.Collections.Generic;
 using RLMesh;
-using RLMesh.Spaces;
 using RLMesh.Unity;
+using UnityEngine;
 
-public sealed class CounterBehaviour : RLMeshEnvBehaviour
+public sealed class ReachTarget : EnvBehaviour
 {
-    private int steps;
-    protected override Space ObservationSpace => new Discrete(101);
-    protected override Space ActionSpace => new Discrete(3);
-    protected override ResetResult ResetEnv(long? seed, Metadata options)
+    public Transform target;
+    int steps;
+
+    public override EnvSpace ObservationSpace => new BoxSpace(-10, 10, new[] { 1 });
+    public override EnvSpace ActionSpace => new DiscreteSpace(3);
+
+    public override ResetResult ResetEnv(long? seed, IReadOnlyDictionary<string, Value> options)
     {
         steps = 0;
-        return new ResetResult(0, new Metadata());
+        transform.position = Vector3.zero;
+        return new ResetResult(Observe());
     }
-    protected override StepResult StepEnv(Value action)
+
+    public override StepResult StepEnv(Value action)
     {
-        steps++;
-        return new StepResult(steps, 1, steps >= 100, false, new Metadata());
+        transform.position += Vector3.right * 0.1f * (action.AsInt() - 1);
+        float distance = Mathf.Abs(Observe()[0]);
+        return new StepResult(Observe(), Reward: -distance, Terminated: distance < 0.1f, Truncated: ++steps == 200);
     }
+
+    float[] Observe() => new[] { target.position.x - transform.position.x };
 }
 ```
 
-`Start` starts serving. If overriding `Start`, call `base.Start()` after your
-initialization; call `base.OnEnable()`, `base.Update()` and `base.OnDisable()` in overrides too.
-`Address` selects the session participant address; `:0/env` requests an
-ephemeral port. `GetServedAddress()` returns the actual address while serving.
-`EnvId` is the log label and reset info's `env_id`: the core v0.2 authoring API
-has no environment-ID interface. `StartServing()` / `StopServing()` are explicit
-main-thread controls. A component starts serving again when re-enabled. While
-serving, the integration enables `Application.runInBackground`, restoring its
-previous value after the last component stops. `Update` polls server completion
-and reports unexpected serving failures.
+Press Play. The component logs the address it serves at, `127.0.0.1:7447` unless you change it in
+the Inspector. Run a model on it from Python:
 
-The integration sets `Ext.EnvServerOptions.HostRuntimeJson` to
-`{"language":"csharp","framework_versions":{"unity":"<Application.unityVersion>","mono":"<runtime version>"}}`,
-or `il2cpp` instead of `mono` in IL2CPP players (the IL2CPP version is the Unity
-version it ships with). The Editor always reports Mono, even when the selected
-player backend is IL2CPP. Under Mono, `System.Environment.Version` is the CLR
-compatibility version (often `4.0.30319.42000`), not a Mono release version. This
-is describe's host runtime, not native handshake `PeerInfo`.
+```python
+import rlmesh
 
-## Threads
+result = rlmesh.Model(lambda observation: 2).run("localhost:7447", episodes=10)
+```
 
-The core's R-28/D-38 rules remain the same: synchronous local operations and
-factory callbacks run on their caller; served environments run on library
-threads, potentially several at once. The core does not capture a
-`SynchronizationContext` or marshal calls. This integration marshals all four
-authored members onto the Unity main thread.
+RLMesh calls every member on Unity's main thread, one call a frame. The scene serves while the
+component is enabled, also when the window has no focus.
 
-`MainThreadDispatcher.Call` runs inline when already on that thread, including
-re-entry from a callback. Otherwise it blocks the caller until `Update` or the
-Editor pump executes it. Never block the Unity main thread on an RLMesh call
-that needs another main-thread callback. Keep callbacks short and space getters
-prompt; no dispatcher can keep the Editor responsive while authored main-thread
-code is itself blocked.
+`EnvBehaviour` uses `OnEnable` and `OnDisable`. Call the base method when you override one.
 
-Throw `RecoverableEnvironmentException` for a failure after which reset may
-recover. Every authored exception passes through unchanged, including its
-identity, stack and RLMesh class; the core trampoline handles wire classification.
-Closing the dispatcher or starting `Ext.Lifetime` shutdown fails pending and
-future calls with `RuntimeError`. The shutdown check and enqueue share one lock, preventing a
-request from being stranded behind shutdown. An already running callback must
-return before the barrier can complete. Synchronous dispatch explicitly carries
-the core callback depth and host identity, then restores the main thread's prior
-context before releasing the native lane. This preserves callback disposal,
-shutdown refusal and permission to finish constructing results during shutdown.
+## Override what you need
 
-The host captures the main thread during Editor/runtime initialization and
-rejects host operations or dispatcher construction from other threads. In a
-plain .NET fake host, construct the dispatcher on the pumping thread; host registry
-users must first call `UnityEnvHost.InitializeMainThread()` there.
-For a manually created `MainThreadEnv`/`EnvServer`, close the dispatcher **before**
-disposing the server on the main thread. Otherwise a pending callback can wait
-for the same main thread that is waiting for disposal.
+`EnvBehaviour` has the members of `Env` in [RLMesh for C#](../../csharp/README.md). Its methods end
+in `Env`, because Unity calls `Reset` itself:
 
-## Reload and quitting
+| `Env`                                       | `EnvBehaviour`                     |
+| ------------------------------------------- | ---------------------------------- |
+| `Reset`, `Step`                             | `ResetEnv`, `StepEnv`              |
+| `Plan`, `Render`, `Close`                   | `PlanEnv`, `RenderEnv`, `CloseEnv` |
+| `Id`                                        | The `envId` field in the Inspector |
+| `RenderMode`, `TickHz`, `Chunk`, `Metadata` | The same names                     |
 
-Before any native serving begins, the Editor takes
-`EditorApplication.LockReloadAssemblies()`. It keeps that lock even if every
-component is disabled. Compilation, entry into Play Mode with domain reload
-enabled, or **RLMesh > Shutdown and Reload** start `Ext.Lifetime.Shutdown(timeout)` on a worker. The Editor keeps
-pumping the dispatcher and polls completion; no blocking native join runs on
-the main thread. Disabling a component also drains its server on a worker.
+`CloseEnv` runs each time the component stops serving, before Unity destroys it. An error goes to
+the client, and one that stops the server is logged to the Console.
 
-Only a `true` barrier result, followed by completion of component disposal
-workers, releases the reload lock. On `false` or an exception, the lock stays
-held, `Pending()` is logged, and the Editor tells you to release blocked code
-and retry **RLMesh > Shutdown and Reload**. Shutdown is terminal: reload the
-domain before serving again after terminal shutdown. Ordinary Play Mode exit
-only stops the components; entering with domain reload disabled does not run the
-terminal barrier or force a reload. The menu deliberately requests a fresh domain.
+## Requirements
 
-**RLMesh > Force unlock reload** is an explicitly confirmed, unsafe escape hatch.
-It warns that active callbacks can crash an ensuing reload and never claims the
-barrier completed. A persisted SessionState flag recovers an orphaned native lock
-count if Unity unloads the old domain despite the lock.
+Unity 6 on 64-bit Linux, Windows or macOS. The component needs `RLMesh.dll` for netstandard2.1 and
+the `rlmesh_capi` library for your platform.
 
-`beforeAssemblyReload` logs unsafe unload and attempts a one-second worker
-shutdown as damage limitation; this cannot make an already-started unload safe.
-`Application.quitting` is diagnostic. Normal Editor/player quitting attempts a
-five-second worker barrier, logs pending work on failure, then accepts the original
-quit request. The Editor offers **Quit anyway** or cancel after failure. This
-preserves normal save prompts, other quit handlers and player exit codes; it never
-vetoes quitting forever. A player retains a persistent pump after the served
-GameObject ends. Process exit does not require domain-unload safety.
-
-The core grants internal access to assembly `RLMesh.Unity` (also the Unity asmdef
-name and the .NET fixture assembly name), with no public core API additions. These
-are ordinary compiled calls, not reflection; `Runtime/link.xml` preserves the core
-and its callback/context machinery under IL2CPP High stripping. Only the actual
-IL2CPP release gate can establish Unity support, and 0.2 has none.
-
-## Verification
-
-`mise run test:csharp` compiles the Unity-free core as C# 9/netstandard2.1 and
-runs dispatcher, reload-coordinator and Python-to-.NET end-to-end tests without
-Unity. Neither `test:affected` nor CI runs them.
-
-Passing .NET tests or NativeAOT does not establish Mono Editor or IL2CPP support.
+See [the maintainer guide](../../csharp/MAINTAINING.md) for how it is tested without Unity.

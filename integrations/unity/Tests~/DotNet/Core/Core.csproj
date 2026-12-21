@@ -4,10 +4,11 @@
     <LangVersion>9.0</LangVersion>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <AssemblyName>RLMesh.Unity</AssemblyName>
+    <NoWarn>CS8632</NoWarn>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../../Runtime/Core/*.cs" />
-    <!-- The parent test:csharp task builds this exact assembly first. -->
+    <Compile Include="../../../Runtime/**/*.cs" />
+    <!-- test:csharp builds this assembly first. -->
     <Reference Include="RLMesh">
       <HintPath>../../../../../csharp/src/bin/Debug/netstandard2.1/RLMesh.dll</HintPath>
     </Reference>
