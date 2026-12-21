@@ -7,7 +7,7 @@ use serde_json::{Value as Json, json};
 
 use crate::env::ServedEnv;
 use crate::env::served::ServedRead;
-use crate::model::{Corners, PolicyDecl};
+use crate::model::{Corners, PolicyDecl, check_native_chunk};
 use crate::specs::{json_to_value, value_to_json};
 use crate::types::SpecArg;
 use crate::{
@@ -396,21 +396,7 @@ fn kind_error(asked: DescribeKind, actual: DescribeKind) -> Error {
 }
 
 fn model_pieces(decl: &PolicyDecl, spec: Option<&SpecArg>, host: &Host) -> Result<Json> {
-    if let Some(native) = decl.native_chunk {
-        if !decl.corners.has_chunk() {
-            return Err(Error::Type(
-                "native_chunk declares how long ONE action chunk is, but this model defines \
-                 no predict_chunk() / predict_chunk_batch(). Add a chunk corner, or drop \
-                 native_chunk."
-                    .to_string(),
-            ));
-        }
-        if native < 1 {
-            return Err(Error::invalid_argument(format!(
-                "native_chunk must be >= 1 (or None when undeclared), got {native}"
-            )));
-        }
-    }
+    check_native_chunk(decl.native_chunk, decl.corners)?;
     if let Some(conflict) = &decl.edition_conflict {
         return Err(Error::invalid_argument(conflict.clone()));
     }

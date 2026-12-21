@@ -25,7 +25,8 @@ pub(crate) use queue::Shared;
 pub(crate) use serve::run_local;
 
 use calls::Resolved;
-use erased::{Erased, check_native_chunk};
+use erased::Erased;
+pub(crate) use erased::check_native_chunk;
 use serve::serve_blocking;
 
 const SERVE_GRACE: Duration = Duration::from_secs(5);
