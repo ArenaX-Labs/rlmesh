@@ -565,6 +565,32 @@ async fn a_local_estop_stops_the_robot_at_once_and_reaches_the_host_before_its_c
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_estop_is_confirmed_once_the_robots_edge_applies_it() {
+    let world = World::start().await;
+    let robot = world.robot().await;
+    let (stop, log): (_, Log) = (Arc::new(AtomicBool::new(false)), Arc::default());
+    let robot_loop = spin(robot.clone(), stop.clone(), log.clone());
+    let operator = world
+        .join("operator", Role::Controller, PriorityClass::Operator)
+        .await;
+    operator
+        .wait_for("the robot's parts", WAIT, |s| !s.parts.is_empty())
+        .await
+        .expect("parts");
+    let early = operator.wait_for_estop(Duration::from_millis(50)).await;
+    assert!(
+        matches!(&early, Err(SessionError::Timeout(_, what)) if what == "every robot's ESTOP"),
+        "{early:?}"
+    );
+
+    operator.estop("test").await.expect("estop");
+    operator.wait_for_estop(WAIT).await.expect("confirmed");
+    assert!(robot.participant().estop_latched());
+    stop.store(true, Ordering::Relaxed);
+    robot_loop.join().expect("robot loop");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_run_stops_with_session_lost_when_its_robot_is_lost() {
     let world = World::start().await;
     let robot = world.robot().await;
