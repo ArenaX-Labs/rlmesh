@@ -621,6 +621,33 @@ public sealed unsafe class FoundationTests
         Python(server.Address, "tags", Tags);
         Assert.ThrowsAny<ValueError>(() => new EnvServer(new Counter(), new() { Tags = tags }));
     }
+    [Fact]
+    public void SpacesReadBackWhatTheyWereBuiltWith()
+    {
+        var box = new Box(-1, 1, new long[] { 2, 3 }, new() { Dtype = DType.Float64 });
+        Assert.Equal(new long[] { 2, 3 }, box.Shape); Assert.Equal(DType.Float64, box.Dtype);
+        var discrete = new Discrete(5, new() { Start = -2 });
+        Assert.Equal(5, discrete.N); Assert.Equal(-2, discrete.Start);
+        Assert.True(discrete.Contains(-2)); Assert.False(discrete.Contains(3));
+        Assert.Equal(7UL, discrete.Seed(7)); var drawn = Enumerable.Range(0, 20).Select(_ => discrete.Sample().AsInt()).ToArray();
+        discrete.Seed(7); Assert.Equal(drawn, Enumerable.Range(0, 20).Select(_ => discrete.Sample().AsInt()));
+        Assert.True(discrete.Seed() != discrete.Seed());
+        Assert.Equal(new long[] { 4 }, new MultiBinary(4).Shape);
+        var multi = new MultiDiscrete(new long[] { 3, 5 }, new() { Dtype = DType.Int32 });
+        Assert.Equal(new long[] { 3, 5 }, multi.Nvec); Assert.Equal(DType.Int32, multi.Dtype);
+        var text = new Text(3, new() { MinLength = 2, Charset = "ab" });
+        Assert.Equal((2, 3, "ab"), (text.MinLength, text.MaxLength, text.Charset));
+        Assert.True(text.Contains("ab")); Assert.False(text.Contains("a")); Assert.False(text.Contains("abc"));
+        Assert.True(new Text(3).Contains("é!"));
+        var dict = new Dict(new[] { new KeyValuePair<string, Space>("t", new RLMesh.Spaces.Tuple(new Space[] { box, discrete, multi, text, new MultiBinary(1), new RLMesh.Spaces.Tuple(new Space[] { discrete }) })) });
+        var tuple = Assert.IsType<RLMesh.Spaces.Tuple>(dict["t"]);
+        Assert.Equal(new[] { typeof(Box), typeof(Discrete), typeof(MultiDiscrete), typeof(Text), typeof(MultiBinary), typeof(RLMesh.Spaces.Tuple) }, tuple.Select(child => child.GetType()));
+        Assert.Equal(6, tuple.Count); Assert.Same(tuple[1], tuple.ElementAt(1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => tuple[6]);
+        Assert.Equal("Discrete(5, start=-2)", tuple[1].ToString());
+        Assert.Equal(discrete, tuple[1]); Assert.Equal(discrete.GetHashCode(), tuple[1].GetHashCode());
+        Assert.NotEqual<Space>(discrete, new Discrete(5)); Assert.NotEqual<Space>(discrete, box);
+    }
     private sealed class ImageStateEnv : IEnv
     {
         public Space ObservationSpace { get; } = new Dict(new KeyValuePair<string, Space>[]

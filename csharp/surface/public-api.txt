@@ -236,13 +236,58 @@ class RLMesh.Spaces.Dict : RLMesh.Spaces.Space
 
 class RLMesh.Spaces.Discrete : RLMesh.Spaces.Space
   #ctor(System.Int64,RLMesh.Spaces.DiscreteOptions) : System.Void
+  N : System.Int64 { get; }
+  Start : System.Int64 { get; }
 
 class RLMesh.Spaces.DiscreteOptions
   #ctor() : System.Void
   Dtype : RLMesh.DType { get; set; }
   Start : System.Int64 { get; set; }
 
+class RLMesh.Spaces.MultiBinary : RLMesh.Spaces.Space
+  #ctor(System.Collections.Generic.IReadOnlyList`1{System.Int64}) : System.Void
+  #ctor(System.Int64) : System.Void
+
+class RLMesh.Spaces.MultiDiscrete : RLMesh.Spaces.Space
+  #ctor(System.Collections.Generic.IReadOnlyList`1{System.Int64},RLMesh.Spaces.MultiDiscreteOptions) : System.Void
+  Nvec : System.Collections.Generic.IReadOnlyList`1{System.Int64} { get; }
+
+class RLMesh.Spaces.MultiDiscreteOptions
+  #ctor() : System.Void
+  Dtype : RLMesh.DType { get; set; }
+
 class RLMesh.Spaces.Space
+  implements System.IEquatable`1{RLMesh.Spaces.Space}
+  Contains(RLMesh.Value) : System.Boolean
+  Equals(RLMesh.Spaces.Space) : System.Boolean
+  Equals(System.Object) : System.Boolean
+  GetHashCode() : System.Int32
+  Sample() : RLMesh.Value
+  Seed(System.Nullable`1{System.UInt64}) : System.UInt64
+  ToString() : System.String
+  Dtype : RLMesh.DType { get; }
+  Shape : System.Collections.Generic.IReadOnlyList`1{System.Int64} { get; }
+
+class RLMesh.Spaces.Text : RLMesh.Spaces.Space
+  #ctor(System.Int64,RLMesh.Spaces.TextOptions) : System.Void
+  Charset : System.String { get; }
+  MaxLength : System.Int64 { get; }
+  MinLength : System.Int64 { get; }
+
+class RLMesh.Spaces.TextOptions
+  #ctor() : System.Void
+  Charset : System.String { get; set; }
+  MinLength : System.Int64 { get; set; }
+
+class RLMesh.Spaces.Tuple : RLMesh.Spaces.Space
+  implements System.Collections.Generic.IEnumerable`1{RLMesh.Spaces.Space}
+  implements System.Collections.Generic.IReadOnlyCollection`1{RLMesh.Spaces.Space}
+  implements System.Collections.Generic.IReadOnlyList`1{RLMesh.Spaces.Space}
+  implements System.Collections.IEnumerable
+  #ctor(System.Collections.Generic.IEnumerable`1{RLMesh.Spaces.Space}) : System.Void
+  GetEnumerator() : System.Collections.Generic.IEnumerator`1{RLMesh.Spaces.Space}
+  Count : System.Int32 { get; }
+  Item : RLMesh.Spaces.Space { get; }
 
 struct RLMesh.StepResult
   #ctor(RLMesh.Value,System.Double,System.Boolean,System.Boolean,RLMesh.Metadata) : System.Void

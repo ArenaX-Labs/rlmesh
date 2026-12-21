@@ -30,14 +30,7 @@ public sealed unsafe class Dict : Space, IReadOnlyDictionary<string, Space>
                     Status.Check(Native.rlmesh_dict_key_at(call.Space, (UIntPtr)i, &key));
                     Status.Check(Native.rlmesh_dict_value_at(call.Space, (UIntPtr)i, &child));
                     string name = Utf8.Borrowed(key);
-                    var owned = new NativeHandle((IntPtr)Native.rlmesh_space_clone(child), HandleKind.Space);
-                    Space space = Native.rlmesh_space_kind(child) switch
-                    {
-                        RLMeshSpaceKind.RLMESH_SPACE_KIND_BOX => new Box(owned),
-                        RLMeshSpaceKind.RLMESH_SPACE_KIND_DISCRETE => new Discrete(owned),
-                        RLMeshSpaceKind.RLMESH_SPACE_KIND_DICT => new Dict(owned),
-                        _ => new Space(owned),
-                    };
+                    Space space = Wrap(Native.rlmesh_space_clone(child));
                     children.Add(name, space); entries.Add(new(name, space));
                 }
             });

@@ -2256,6 +2256,22 @@
     "generics": [],
     "attributes": ["System.Runtime.CompilerServices.NullableContextAttribute:0100020000"]
   },
+  "M:RLMesh.Spaces.Discrete.get_N()": {
+    "kind": "method",
+    "signature": "System.Int64",
+    "flags": "Public, HideBySig, SpecialName",
+    "params": [],
+    "generics": [],
+    "attributes": []
+  },
+  "M:RLMesh.Spaces.Discrete.get_Start()": {
+    "kind": "method",
+    "signature": "System.Int64",
+    "flags": "Public, HideBySig, SpecialName",
+    "params": [],
+    "generics": [],
+    "attributes": []
+  },
   "M:RLMesh.Spaces.DiscreteOptions.#ctor()": {
     "kind": "method",
     "signature": "System.Void",
@@ -2313,6 +2329,371 @@
     ],
     "generics": [],
     "attributes": ["System.Runtime.CompilerServices.CompilerGeneratedAttribute:01000000"]
+  },
+  "M:RLMesh.Spaces.MultiBinary.#ctor(System.Collections.Generic.IReadOnlyList`1{System.Int64})": {
+    "kind": "method",
+    "signature": "System.Void",
+    "flags": "Public, HideBySig, SpecialName, RTSpecialName",
+    "params": [
+      {
+        "name": "shape",
+        "sequence": 1,
+        "type": "System.Collections.Generic.IReadOnlyList`1{System.Int64}",
+        "flags": "None",
+        "default": null,
+        "attributes": []
+      }
+    ],
+    "generics": [],
+    "attributes": []
+  },
+  "M:RLMesh.Spaces.MultiBinary.#ctor(System.Int64)": {
+    "kind": "method",
+    "signature": "System.Void",
+    "flags": "Public, HideBySig, SpecialName, RTSpecialName",
+    "params": [
+      {
+        "name": "n",
+        "sequence": 1,
+        "type": "System.Int64",
+        "flags": "None",
+        "default": null,
+        "attributes": []
+      }
+    ],
+    "generics": [],
+    "attributes": []
+  },
+  "M:RLMesh.Spaces.MultiDiscrete.#ctor(System.Collections.Generic.IReadOnlyList`1{System.Int64},RLMesh.Spaces.MultiDiscreteOptions)": {
+    "kind": "method",
+    "signature": "System.Void",
+    "flags": "Public, HideBySig, SpecialName, RTSpecialName",
+    "params": [
+      {
+        "name": "nvec",
+        "sequence": 1,
+        "type": "System.Collections.Generic.IReadOnlyList`1{System.Int64}",
+        "flags": "None",
+        "default": null,
+        "attributes": []
+      },
+      {
+        "name": "options",
+        "sequence": 2,
+        "type": "RLMesh.Spaces.MultiDiscreteOptions",
+        "flags": "Optional, HasDefault",
+        "default": null,
+        "attributes": ["System.Runtime.CompilerServices.NullableAttribute:0100020000"]
+      }
+    ],
+    "generics": [],
+    "attributes": []
+  },
+  "M:RLMesh.Spaces.MultiDiscrete.get_Nvec()": {
+    "kind": "method",
+    "signature": "System.Collections.Generic.IReadOnlyList`1{System.Int64}",
+    "flags": "Public, HideBySig, SpecialName",
+    "params": [],
+    "generics": [],
+    "attributes": []
+  },
+  "M:RLMesh.Spaces.MultiDiscreteOptions.#ctor()": {
+    "kind": "method",
+    "signature": "System.Void",
+    "flags": "Public, HideBySig, SpecialName, RTSpecialName",
+    "params": [],
+    "generics": [],
+    "attributes": []
+  },
+  "M:RLMesh.Spaces.MultiDiscreteOptions.get_Dtype()": {
+    "kind": "method",
+    "signature": "RLMesh.DType",
+    "flags": "Public, HideBySig, SpecialName",
+    "params": [],
+    "generics": [],
+    "attributes": ["System.Runtime.CompilerServices.CompilerGeneratedAttribute:01000000"]
+  },
+  "M:RLMesh.Spaces.MultiDiscreteOptions.set_Dtype(RLMesh.DType)": {
+    "kind": "method",
+    "signature": "System.Void",
+    "flags": "Public, HideBySig, SpecialName",
+    "params": [
+      {
+        "name": "value",
+        "sequence": 1,
+        "type": "RLMesh.DType",
+        "flags": "None",
+        "default": null,
+        "attributes": []
+      }
+    ],
+    "generics": [],
+    "attributes": ["System.Runtime.CompilerServices.CompilerGeneratedAttribute:01000000"]
+  },
+  "M:RLMesh.Spaces.Space.Contains(RLMesh.Value)": {
+    "kind": "method",
+    "signature": "System.Boolean",
+    "flags": "Public, HideBySig",
+    "params": [
+      {
+        "name": "value",
+        "sequence": 1,
+        "type": "RLMesh.Value",
+        "flags": "None",
+        "default": null,
+        "attributes": []
+      }
+    ],
+    "generics": [],
+    "attributes": []
+  },
+  "M:RLMesh.Spaces.Space.Equals(RLMesh.Spaces.Space)": {
+    "kind": "method",
+    "signature": "System.Boolean",
+    "flags": "Public, Final, Virtual, HideBySig, VtableLayoutMask",
+    "params": [
+      {
+        "name": "other",
+        "sequence": 1,
+        "type": "RLMesh.Spaces.Space",
+        "flags": "None",
+        "default": null,
+        "attributes": []
+      }
+    ],
+    "generics": [],
+    "attributes": ["System.Runtime.CompilerServices.NullableContextAttribute:0100020000"]
+  },
+  "M:RLMesh.Spaces.Space.Equals(System.Object)": {
+    "kind": "method",
+    "signature": "System.Boolean",
+    "flags": "Public, Virtual, HideBySig",
+    "params": [
+      {
+        "name": "obj",
+        "sequence": 1,
+        "type": "System.Object",
+        "flags": "None",
+        "default": null,
+        "attributes": []
+      }
+    ],
+    "generics": [],
+    "attributes": ["System.Runtime.CompilerServices.NullableContextAttribute:0100020000"]
+  },
+  "M:RLMesh.Spaces.Space.GetHashCode()": {
+    "kind": "method",
+    "signature": "System.Int32",
+    "flags": "Public, Virtual, HideBySig",
+    "params": [],
+    "generics": [],
+    "attributes": []
+  },
+  "M:RLMesh.Spaces.Space.Sample()": {
+    "kind": "method",
+    "signature": "RLMesh.Value",
+    "flags": "Public, HideBySig",
+    "params": [],
+    "generics": [],
+    "attributes": []
+  },
+  "M:RLMesh.Spaces.Space.Seed(System.Nullable`1{System.UInt64})": {
+    "kind": "method",
+    "signature": "System.UInt64",
+    "flags": "Public, HideBySig",
+    "params": [
+      {
+        "name": "seed",
+        "sequence": 1,
+        "type": "System.Nullable`1{System.UInt64}",
+        "flags": "Optional, HasDefault",
+        "default": null,
+        "attributes": []
+      }
+    ],
+    "generics": [],
+    "attributes": []
+  },
+  "M:RLMesh.Spaces.Space.ToString()": {
+    "kind": "method",
+    "signature": "System.String",
+    "flags": "Public, Virtual, HideBySig",
+    "params": [],
+    "generics": [],
+    "attributes": []
+  },
+  "M:RLMesh.Spaces.Space.get_Dtype()": {
+    "kind": "method",
+    "signature": "RLMesh.DType",
+    "flags": "Public, HideBySig, SpecialName",
+    "params": [],
+    "generics": [],
+    "attributes": []
+  },
+  "M:RLMesh.Spaces.Space.get_Shape()": {
+    "kind": "method",
+    "signature": "System.Collections.Generic.IReadOnlyList`1{System.Int64}",
+    "flags": "Public, HideBySig, SpecialName",
+    "params": [],
+    "generics": [],
+    "attributes": []
+  },
+  "M:RLMesh.Spaces.Text.#ctor(System.Int64,RLMesh.Spaces.TextOptions)": {
+    "kind": "method",
+    "signature": "System.Void",
+    "flags": "Public, HideBySig, SpecialName, RTSpecialName",
+    "params": [
+      {
+        "name": "maxLength",
+        "sequence": 1,
+        "type": "System.Int64",
+        "flags": "None",
+        "default": null,
+        "attributes": []
+      },
+      {
+        "name": "options",
+        "sequence": 2,
+        "type": "RLMesh.Spaces.TextOptions",
+        "flags": "Optional, HasDefault",
+        "default": null,
+        "attributes": []
+      }
+    ],
+    "generics": [],
+    "attributes": ["System.Runtime.CompilerServices.NullableContextAttribute:0100020000"]
+  },
+  "M:RLMesh.Spaces.Text.get_Charset()": {
+    "kind": "method",
+    "signature": "System.String",
+    "flags": "Public, HideBySig, SpecialName",
+    "params": [],
+    "generics": [],
+    "attributes": []
+  },
+  "M:RLMesh.Spaces.Text.get_MaxLength()": {
+    "kind": "method",
+    "signature": "System.Int64",
+    "flags": "Public, HideBySig, SpecialName",
+    "params": [],
+    "generics": [],
+    "attributes": []
+  },
+  "M:RLMesh.Spaces.Text.get_MinLength()": {
+    "kind": "method",
+    "signature": "System.Int64",
+    "flags": "Public, HideBySig, SpecialName",
+    "params": [],
+    "generics": [],
+    "attributes": []
+  },
+  "M:RLMesh.Spaces.TextOptions.#ctor()": {
+    "kind": "method",
+    "signature": "System.Void",
+    "flags": "Public, HideBySig, SpecialName, RTSpecialName",
+    "params": [],
+    "generics": [],
+    "attributes": []
+  },
+  "M:RLMesh.Spaces.TextOptions.get_Charset()": {
+    "kind": "method",
+    "signature": "System.String",
+    "flags": "Public, HideBySig, SpecialName",
+    "params": [],
+    "generics": [],
+    "attributes": ["System.Runtime.CompilerServices.CompilerGeneratedAttribute:01000000"]
+  },
+  "M:RLMesh.Spaces.TextOptions.get_MinLength()": {
+    "kind": "method",
+    "signature": "System.Int64",
+    "flags": "Public, HideBySig, SpecialName",
+    "params": [],
+    "generics": [],
+    "attributes": ["System.Runtime.CompilerServices.CompilerGeneratedAttribute:01000000"]
+  },
+  "M:RLMesh.Spaces.TextOptions.set_Charset(System.String)": {
+    "kind": "method",
+    "signature": "System.Void",
+    "flags": "Public, HideBySig, SpecialName",
+    "params": [
+      {
+        "name": "value",
+        "sequence": 1,
+        "type": "System.String",
+        "flags": "None",
+        "default": null,
+        "attributes": []
+      }
+    ],
+    "generics": [],
+    "attributes": ["System.Runtime.CompilerServices.CompilerGeneratedAttribute:01000000"]
+  },
+  "M:RLMesh.Spaces.TextOptions.set_MinLength(System.Int64)": {
+    "kind": "method",
+    "signature": "System.Void",
+    "flags": "Public, HideBySig, SpecialName",
+    "params": [
+      {
+        "name": "value",
+        "sequence": 1,
+        "type": "System.Int64",
+        "flags": "None",
+        "default": null,
+        "attributes": []
+      }
+    ],
+    "generics": [],
+    "attributes": ["System.Runtime.CompilerServices.CompilerGeneratedAttribute:01000000"]
+  },
+  "M:RLMesh.Spaces.Tuple.#ctor(System.Collections.Generic.IEnumerable`1{RLMesh.Spaces.Space})": {
+    "kind": "method",
+    "signature": "System.Void",
+    "flags": "Public, HideBySig, SpecialName, RTSpecialName",
+    "params": [
+      {
+        "name": "spaces",
+        "sequence": 1,
+        "type": "System.Collections.Generic.IEnumerable`1{RLMesh.Spaces.Space}",
+        "flags": "None",
+        "default": null,
+        "attributes": []
+      }
+    ],
+    "generics": [],
+    "attributes": []
+  },
+  "M:RLMesh.Spaces.Tuple.GetEnumerator()": {
+    "kind": "method",
+    "signature": "System.Collections.Generic.IEnumerator`1{RLMesh.Spaces.Space}",
+    "flags": "Public, Final, Virtual, HideBySig, VtableLayoutMask",
+    "params": [],
+    "generics": [],
+    "attributes": []
+  },
+  "M:RLMesh.Spaces.Tuple.get_Count()": {
+    "kind": "method",
+    "signature": "System.Int32",
+    "flags": "Public, Final, Virtual, HideBySig, VtableLayoutMask, SpecialName",
+    "params": [],
+    "generics": [],
+    "attributes": []
+  },
+  "M:RLMesh.Spaces.Tuple.get_Item(System.Int32)": {
+    "kind": "method",
+    "signature": "RLMesh.Spaces.Space",
+    "flags": "Public, Final, Virtual, HideBySig, VtableLayoutMask, SpecialName",
+    "params": [
+      {
+        "name": "index",
+        "sequence": 1,
+        "type": "System.Int32",
+        "flags": "None",
+        "default": null,
+        "attributes": []
+      }
+    ],
+    "generics": [],
+    "attributes": []
   },
   "M:RLMesh.StepResult.#ctor(RLMesh.Value,System.Double,System.Boolean,System.Boolean,RLMesh.Metadata)": {
     "kind": "method",
@@ -3539,6 +3920,22 @@
     "set": false,
     "attributes": []
   },
+  "P:RLMesh.Spaces.Discrete.N": {
+    "kind": "property",
+    "signature": "System.Int64",
+    "params": [],
+    "get": true,
+    "set": false,
+    "attributes": []
+  },
+  "P:RLMesh.Spaces.Discrete.Start": {
+    "kind": "property",
+    "signature": "System.Int64",
+    "params": [],
+    "get": true,
+    "set": false,
+    "attributes": []
+  },
   "P:RLMesh.Spaces.DiscreteOptions.Dtype": {
     "kind": "property",
     "signature": "RLMesh.DType",
@@ -3553,6 +3950,94 @@
     "params": [],
     "get": true,
     "set": true,
+    "attributes": []
+  },
+  "P:RLMesh.Spaces.MultiDiscrete.Nvec": {
+    "kind": "property",
+    "signature": "System.Collections.Generic.IReadOnlyList`1{System.Int64}",
+    "params": [],
+    "get": true,
+    "set": false,
+    "attributes": []
+  },
+  "P:RLMesh.Spaces.MultiDiscreteOptions.Dtype": {
+    "kind": "property",
+    "signature": "RLMesh.DType",
+    "params": [],
+    "get": true,
+    "set": true,
+    "attributes": []
+  },
+  "P:RLMesh.Spaces.Space.Dtype": {
+    "kind": "property",
+    "signature": "RLMesh.DType",
+    "params": [],
+    "get": true,
+    "set": false,
+    "attributes": []
+  },
+  "P:RLMesh.Spaces.Space.Shape": {
+    "kind": "property",
+    "signature": "System.Collections.Generic.IReadOnlyList`1{System.Int64}",
+    "params": [],
+    "get": true,
+    "set": false,
+    "attributes": []
+  },
+  "P:RLMesh.Spaces.Text.Charset": {
+    "kind": "property",
+    "signature": "System.String",
+    "params": [],
+    "get": true,
+    "set": false,
+    "attributes": []
+  },
+  "P:RLMesh.Spaces.Text.MaxLength": {
+    "kind": "property",
+    "signature": "System.Int64",
+    "params": [],
+    "get": true,
+    "set": false,
+    "attributes": []
+  },
+  "P:RLMesh.Spaces.Text.MinLength": {
+    "kind": "property",
+    "signature": "System.Int64",
+    "params": [],
+    "get": true,
+    "set": false,
+    "attributes": []
+  },
+  "P:RLMesh.Spaces.TextOptions.Charset": {
+    "kind": "property",
+    "signature": "System.String",
+    "params": [],
+    "get": true,
+    "set": true,
+    "attributes": []
+  },
+  "P:RLMesh.Spaces.TextOptions.MinLength": {
+    "kind": "property",
+    "signature": "System.Int64",
+    "params": [],
+    "get": true,
+    "set": true,
+    "attributes": []
+  },
+  "P:RLMesh.Spaces.Tuple.Count": {
+    "kind": "property",
+    "signature": "System.Int32",
+    "params": [],
+    "get": true,
+    "set": false,
+    "attributes": []
+  },
+  "P:RLMesh.Spaces.Tuple.Item": {
+    "kind": "property",
+    "signature": "RLMesh.Spaces.Space",
+    "params": ["System.Int32"],
+    "get": true,
+    "set": false,
     "attributes": []
   },
   "P:RLMesh.StepResult.Info": {
@@ -4034,13 +4519,82 @@
     "generics": [],
     "attributes": []
   },
+  "T:RLMesh.Spaces.MultiBinary": {
+    "kind": "class",
+    "signature": "Public, Sealed, BeforeFieldInit",
+    "base": "RLMesh.Spaces.Space",
+    "protocols": [],
+    "generics": [],
+    "attributes": [
+      "System.Runtime.CompilerServices.NullableAttribute:0100000000",
+      "System.Runtime.CompilerServices.NullableContextAttribute:0100010000"
+    ]
+  },
+  "T:RLMesh.Spaces.MultiDiscrete": {
+    "kind": "class",
+    "signature": "Public, Sealed, BeforeFieldInit",
+    "base": "RLMesh.Spaces.Space",
+    "protocols": [],
+    "generics": [],
+    "attributes": [
+      "System.Runtime.CompilerServices.NullableAttribute:0100000000",
+      "System.Runtime.CompilerServices.NullableContextAttribute:0100010000"
+    ]
+  },
+  "T:RLMesh.Spaces.MultiDiscreteOptions": {
+    "kind": "class",
+    "signature": "Public, Sealed, BeforeFieldInit",
+    "base": "System.Object",
+    "protocols": [],
+    "generics": [],
+    "attributes": []
+  },
   "T:RLMesh.Spaces.Space": {
     "kind": "class",
     "signature": "Public, BeforeFieldInit",
     "base": "System.Object",
+    "protocols": ["System.IEquatable`1{RLMesh.Spaces.Space}"],
+    "generics": [],
+    "attributes": [
+      "System.Runtime.CompilerServices.NullableAttribute:0100000000",
+      "System.Runtime.CompilerServices.NullableContextAttribute:0100010000"
+    ]
+  },
+  "T:RLMesh.Spaces.Text": {
+    "kind": "class",
+    "signature": "Public, Sealed, BeforeFieldInit",
+    "base": "RLMesh.Spaces.Space",
     "protocols": [],
     "generics": [],
     "attributes": [
+      "System.Runtime.CompilerServices.NullableAttribute:0100000000",
+      "System.Runtime.CompilerServices.NullableContextAttribute:0100010000"
+    ]
+  },
+  "T:RLMesh.Spaces.TextOptions": {
+    "kind": "class",
+    "signature": "Public, Sealed, BeforeFieldInit",
+    "base": "System.Object",
+    "protocols": [],
+    "generics": [],
+    "attributes": [
+      "System.Runtime.CompilerServices.NullableAttribute:0100000000",
+      "System.Runtime.CompilerServices.NullableContextAttribute:0100020000"
+    ]
+  },
+  "T:RLMesh.Spaces.Tuple": {
+    "kind": "class",
+    "signature": "Public, Sealed, BeforeFieldInit",
+    "base": "RLMesh.Spaces.Space",
+    "protocols": [
+      "System.Collections.Generic.IEnumerable`1{RLMesh.Spaces.Space}",
+      "System.Collections.Generic.IReadOnlyCollection`1{RLMesh.Spaces.Space}",
+      "System.Collections.Generic.IReadOnlyList`1{RLMesh.Spaces.Space}",
+      "System.Collections.IEnumerable"
+    ],
+    "generics": [],
+    "attributes": [
+      "System.Reflection.DefaultMemberAttribute:0100044974656D0000",
       "System.Runtime.CompilerServices.NullableAttribute:0100000000",
       "System.Runtime.CompilerServices.NullableContextAttribute:0100010000"
     ]
