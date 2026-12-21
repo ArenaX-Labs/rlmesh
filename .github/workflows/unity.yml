@@ -68,7 +68,7 @@ jobs:
           echo "unity_image=unityci/editor:ubuntu-$version-linux-il2cpp-3@sha256:2b491a82d47a112b28026f9dc4b9a5e39e521083c2eaadff26e876cb940fe527" >> "$GITHUB_OUTPUT"
 
       - name: Editor reload, failed-barrier reload and Play Mode tests
-        uses: game-ci/unity-test-runner@32e57712352b500e17974b245a6dce9e11a73213 # v4
+        uses: game-ci/unity-test-runner@bc6f9fd0366fedf9f18b938c5e7a8e9d9714269a # v4
         env:
           UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
           UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
@@ -82,7 +82,7 @@ jobs:
           artifactsPath: artifacts/unity-tests
 
       - name: Build Linux IL2CPP smoke player
-        uses: game-ci/unity-builder@eb1b9fba120c6e62c9fb7a7a81d6c107ce004c45 # v6.0.0
+        uses: game-ci/unity-builder@0f5bb589bc44895b88a5ce023182e4271420cf54 # v6.0.1
         env:
           UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
           UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
