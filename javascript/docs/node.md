@@ -122,6 +122,9 @@ first:
 
 When a `safe` handler throws, it is called once more before the loop ends.
 
+After a network gap the robot joins its session again by itself. A part that was
+moving is told to be safe before it takes a new command.
+
 **A blocked loop cannot stop a motor.** The loop shares the JavaScript thread
 with the rest of your program. A long calculation, a handler that never returns,
 or a killed process leaves a motor on its last command. Run heavy work in a

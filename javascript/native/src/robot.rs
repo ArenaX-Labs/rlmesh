@@ -52,6 +52,8 @@ pub struct EdgeStats {
 pub struct NativeRobot {
     name: String,
     robot: sdk::RobotSlot,
+    /// The safe behaviours its closing left for a loop still asking.
+    parting: sdk::Parting,
     keeper: Mutex<Option<tokio::task::JoinHandle<()>>>,
     encoder: Mutex<Option<Encoder>>,
     session: EmbeddedHost,
@@ -110,6 +112,7 @@ pub async fn connect_robot(
     Ok(NativeRobot {
         name,
         robot: slot,
+        parting: sdk::Parting::default(),
         keeper: Mutex::new(Some(keeper)),
         encoder: Mutex::new(None),
         session: hosted,
@@ -221,19 +224,27 @@ impl NativeRobot {
             .map_err(session_err)
     }
 
-    /// One control tick of the edge serving `path` and its command group.
+    /// One control tick of the edge serving `path` and its command group. A group a command drove
+    /// answers with its safe behaviour first after the robot joined again, and once after `close`.
     #[napi]
     pub fn due(&self, path: String) -> Result<Option<Tick>> {
-        let robot = self.robot()?;
-        let Some(due) = robot.due(&path).map_err(session_err)? else {
-            return Ok(None);
+        let robot = self.robot();
+        let due = match &robot {
+            Ok(robot) => robot.due(&path).map_err(session_err)?,
+            Err(_) => self.parting.due(&path),
+        };
+        let Some(due) = due else {
+            return robot.map(|_| None);
         };
         let value = |(name, t): (String, Tensor)| Value {
             name,
             dtype: t.dtype.name().to_string(),
             data: t.data.into(),
         };
-        let fields = sdk::due_fields(&robot, &due).map_err(session)?;
+        let fields = match &robot {
+            Ok(robot) => sdk::due_fields(robot, &due).map_err(session)?,
+            Err(_) => None,
+        };
         Ok(Some(Tick {
             path: due.path,
             value: fields.map(|fields| fields.into_iter().map(value).collect()),
@@ -242,10 +253,13 @@ impl NativeRobot {
         }))
     }
 
-    /// The robot switched control modes after a handover: the group may dispatch again.
+    /// The robot switched control modes after a handover: the group may dispatch again. Nothing on
+    /// a closed robot.
     #[napi]
     pub fn handover_done(&self, path: String) -> Result<()> {
-        self.robot()?.handover_done(&path).map_err(session_err)
+        self.robot().map_or(Ok(()), |robot| {
+            robot.handover_done(&path).map_err(session_err)
+        })
     }
 
     /// Asks the host for `arm`, `disarm`, `rearm` (of the robot `arg`) or `keep` (labelled `arg`).
@@ -346,7 +360,7 @@ impl NativeRobot {
             drop(frames);
             let _ = tokio::task::spawn_blocking(move || thread.join()).await;
         }
-        let taken = self.robot.lock().map(|mut r| r.take()).unwrap_or(None);
+        let taken = self.parting.close(&self.robot);
         let detached = match taken {
             Some(robot) => sdk::close_robot(robot).await.map_err(session_err),
             None => Ok(()),

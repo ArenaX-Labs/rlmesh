@@ -13,8 +13,20 @@ SPEC = {
         "opening": {"kind": "gripper", "at": "gripper"},
     },
     "actions": {
-        "arm": {"kind": "joints", "at": "arm", "command": "position", "hz": 50, "chunk": 10},
-        "gripper": {"kind": "gripper", "at": "gripper", "command": "position", "hz": 50, "chunk": 10},
+        "arm": {
+            "kind": "joints",
+            "at": "arm",
+            "command": "position",
+            "hz": 50,
+            "chunk": 10,
+        },
+        "gripper": {
+            "kind": "gripper",
+            "at": "gripper",
+            "command": "position",
+            "hz": 50,
+            "chunk": 10,
+        },
     },
 }
 WANTED = [0.5, 0.25, 0.75]
