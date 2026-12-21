@@ -1147,6 +1147,383 @@ RLMESH_API RLMeshStatus rlmesh_env_tags_from_dict(const RLMeshValue* data, RLMes
 RLMESH_API RLMeshStatus rlmesh_env_tags_from_metadata(const RLMeshValue* metadata,
                                                       RLMeshEnvTags** out);
 RLMESH_API RLMeshStatus rlmesh_env_tags_from_json(const char* payload, RLMeshEnvTags** out);
+
+/* ---- env tags and model specs as structs --------------------------------- */
+
+/* clang-format off */
+/* Describe an env's tags or a model's spec with designated initializers. NULL, 0 and UNSET leave a
+ * field at its default, so a number for which 0 means something is a pointer: RLMESH_NUMBER(0.5),
+ * RLMESH_RANGE(-1, 1). The macros build C99 compound literals. At file scope they last for the
+ * whole program; inside a function they last until the end of the block, so do not return a
+ * description. The constructors copy everything they are given. A C++ program uses rlmesh.hpp.
+ *
+ *   static const RLMeshEnvTagsDesc TAGS = {
+ *       .struct_size = sizeof(RLMeshEnvTagsDesc),
+ *       .observation = RLMESH_DICT(
+ *           {"camera", RLMESH_IMAGE_TAG(.role = RLMESH_ADAPTERS_IMAGE_PRIMARY)},
+ *           {"pos", RLMESH_STATE_TAG(.role = RLMESH_ADAPTERS_EEF_POS,
+ *                                    .frame = RLMESH_FRAME_WORLD)}),
+ *       .action = RLMESH_ACTUATORS(
+ *           RLMESH_ACTUATOR(.role = RLMESH_ADAPTERS_ACTION_DELTA_POS, .dim = 3),
+ *           RLMESH_ACTUATOR(.role = RLMESH_ADAPTERS_ACTION_GRIPPER, .dim = 1,
+ *                           .range = RLMESH_RANGE(-1, 1)))};
+ *
+ * `extra` holds a JSON object of fields this header does not have. A mistake is named by its path:
+ * "observation.pos: missing field `role`". */
+/* clang-format on */
+
+/* A rotation's packing. GRAVITY_XYZ is for observations only. */
+typedef enum RLMeshRotationEncoding {
+  RLMESH_ROTATION_UNSET = 0,
+  RLMESH_ROTATION_QUAT_XYZW = 1,
+  RLMESH_ROTATION_QUAT_WXYZ = 2,
+  RLMESH_ROTATION_AXIS_ANGLE = 3,
+  RLMESH_ROTATION_ROT6D = 4,
+  RLMESH_ROTATION_ROT6D_ROWMAJOR = 5,
+  RLMESH_ROTATION_EULER_XYZ = 6,
+  RLMESH_ROTATION_GRAVITY_XYZ = 7
+} RLMeshRotationEncoding;
+typedef enum RLMeshFrame {
+  RLMESH_FRAME_UNSET = 0,
+  RLMESH_FRAME_WORLD = 1,
+  RLMESH_FRAME_ROBOT_BASE = 2,
+  RLMESH_FRAME_TOOL = 3
+} RLMeshFrame;
+typedef enum RLMeshReference {
+  RLMESH_REFERENCE_UNSET = 0,
+  RLMESH_REFERENCE_CURRENT = 1,
+  RLMESH_REFERENCE_TARGET = 2
+} RLMeshReference;
+typedef enum RLMeshProvenance {
+  RLMESH_PROVENANCE_UNSET = 0,
+  RLMESH_PROVENANCE_SENSED = 1,
+  RLMESH_PROVENANCE_ESTIMATED = 2,
+  RLMESH_PROVENANCE_PRIVILEGED = 3
+} RLMeshProvenance;
+/* What a larger gripper value does. */
+typedef enum RLMeshPolarity {
+  RLMESH_POLARITY_UNSET = 0,
+  RLMESH_POLARITY_OPEN = 1,
+  RLMESH_POLARITY_CLOSE = 2
+} RLMeshPolarity;
+typedef enum RLMeshImageLayout {
+  RLMESH_LAYOUT_UNSET = 0,
+  RLMESH_LAYOUT_HWC = 1,
+  RLMESH_LAYOUT_CHW = 2
+} RLMeshImageLayout;
+typedef enum RLMeshResample {
+  RLMESH_RESAMPLE_UNSET = 0,
+  RLMESH_RESAMPLE_BILINEAR = 1,
+  RLMESH_RESAMPLE_BILINEAR_AA = 2,
+  RLMESH_RESAMPLE_BICUBIC_AA = 3,
+  RLMESH_RESAMPLE_LANCZOS3_AA = 4,
+  RLMESH_RESAMPLE_AREA = 5
+} RLMeshResample;
+typedef enum RLMeshFitMode {
+  RLMESH_FIT_UNSET = 0,
+  RLMESH_FIT_STRETCH = 1,
+  RLMESH_FIT_CROP = 2,
+  RLMESH_FIT_PAD = 3
+} RLMeshFitMode;
+typedef enum RLMeshCropMode {
+  RLMESH_CROP_UNSET = 0,
+  RLMESH_CROP_ZOOM = 1,
+  RLMESH_CROP_SLICE = 2
+} RLMeshCropMode;
+typedef enum RLMeshChannelOrder {
+  RLMESH_ORDER_UNSET = 0,
+  RLMESH_ORDER_RGB = 1,
+  RLMESH_ORDER_BGR = 2
+} RLMeshChannelOrder;
+typedef enum RLMeshStackPad {
+  RLMESH_STACK_PAD_UNSET = 0,
+  RLMESH_STACK_PAD_FIRST = 1,
+  RLMESH_STACK_PAD_BLACK = 2
+} RLMeshStackPad;
+typedef enum RLMeshStateContainer {
+  RLMESH_STATE_AS_UNSET = 0,
+  RLMESH_STATE_AS_ARRAY = 1,
+  RLMESH_STATE_AS_LIST = 2
+} RLMeshStateContainer;
+typedef enum RLMeshTextContainer {
+  RLMESH_TEXT_AS_UNSET = 0,
+  RLMESH_TEXT_AS_STR = 1,
+  RLMESH_TEXT_AS_LIST = 2
+} RLMeshTextContainer;
+typedef enum RLMeshPartSource {
+  RLMESH_SOURCE_UNSET = 0,
+  RLMESH_SOURCE_OBSERVATION = 1,
+  RLMESH_SOURCE_ACTION = 2
+} RLMeshPartSource;
+/* A lossy fit a model accepts. */
+typedef enum RLMeshProjection {
+  RLMESH_ALLOW_UNSET = 0,
+  RLMESH_ALLOW_DROP_ACTION = 1,
+  RLMESH_ALLOW_SELECT_STATE = 2,
+  RLMESH_ALLOW_REBIND_CAMERA = 3,
+  RLMESH_ALLOW_FLIP_GRIPPER = 4,
+  RLMESH_ALLOW_CONVERT_UNITS = 5
+} RLMeshProjection;
+
+/* A rotation packing of your own: "module:function" entrypoints convert it from and to `base`. */
+typedef struct RLMeshCustomEncoding {
+  RLMeshRotationEncoding base;
+  const char* name;
+  const char* from_base;
+  const char* to_base;
+} RLMeshCustomEncoding;
+/* A rotation and as many values as its encoding has. */
+typedef struct RLMeshRotation {
+  RLMeshRotationEncoding encoding;
+  double value[6];
+} RLMeshRotation;
+
+/* What an env observes. */
+typedef struct RLMeshImageTag {
+  size_t struct_size;
+  const char* role;
+  const char* part;
+  RLMeshImageLayout layout; /* HWC */
+  bool upside_down;
+  const char* extra;
+} RLMeshImageTag;
+typedef struct RLMeshStateTag {
+  size_t struct_size;
+  const char* role;
+  RLMeshRotationEncoding encoding;
+  RLMeshFrame frame;
+  const double* range; /* low, high */
+  const char* part;
+  RLMeshProvenance provenance;
+  RLMeshPolarity polarity;
+  const char* const* labels; /* one per element */
+  size_t labels_len;
+  const char* extra;
+} RLMeshStateTag;
+/* One run of elements in a flat vector. No role skips it. */
+typedef struct RLMeshField {
+  size_t struct_size;
+  const char* role;
+  uint32_t dim;
+  RLMeshRotationEncoding encoding;
+  RLMeshFrame frame;
+  const double* range; /* low, high */
+  const char* part;
+  RLMeshProvenance provenance;
+  RLMeshPolarity polarity;
+  const char* const* labels; /* one per element */
+  size_t labels_len;
+  const char* extra;
+} RLMeshField;
+typedef struct RLMeshFields {
+  const RLMeshField* const* items;
+  size_t len;
+} RLMeshFields;
+/* A flat vector that holds several state fields. */
+typedef struct RLMeshSplit {
+  size_t struct_size;
+  RLMeshFields fields;
+  const char* extra;
+} RLMeshSplit;
+typedef struct RLMeshTextTag {
+  size_t struct_size;
+  const char* role;
+  const char* extra;
+} RLMeshTextTag;
+
+/* What a model reads. A list in braces is in order of preference: .encoding = {A, B}. */
+typedef struct RLMeshImage {
+  size_t struct_size;
+  const char* role;
+  const char* part;
+  uint32_t height; /* the env's */
+  uint32_t width;
+  RLMeshFitMode fit[4];             /* a list; {STRETCH} */
+  RLMeshImageLayout layout;         /* HWC */
+  RLMeshDType dtype;                /* UINT8 */
+  const double* normalize;          /* map 0..255 to low, high */
+  RLMeshResample resample;          /* BILINEAR */
+  uint32_t render[2];               /* the height and width to render at, for an env that can */
+  RLMeshChannelOrder channel_order; /* RGB */
+  uint32_t channels;
+  uint32_t lead_dims;
+  bool upside_down;
+  bool allow_upscale;
+  bool optional;
+  const uint8_t* fill;      /* a missing optional image's value */
+  uint32_t stack;           /* frames; 1 */
+  RLMeshStackPad stack_pad; /* FIRST */
+  const int32_t* offsets;   /* the steps to stack, 0 the newest */
+  size_t offsets_len;
+  double crop; /* keep this fraction of each side, or of the area */
+  double crop_area;
+  RLMeshCropMode crop_mode; /* ZOOM */
+  uint32_t jpeg_quality;
+  const char* extra;
+} RLMeshImage;
+typedef struct RLMeshStatePart {
+  size_t struct_size;
+  const char* role; /* NULL: a constant `fill` */
+  uint32_t dim;
+  RLMeshRotationEncoding encoding[8]; /* a list */
+  RLMeshFrame frame;
+  const double* range;
+  const char* part;
+  RLMeshPartSource source;        /* OBSERVATION; ACTION is the previous action */
+  RLMeshProvenance provenance[4]; /* a list */
+  RLMeshPolarity polarity;
+  bool optional;
+  double fill;
+  const uint32_t* index;
+  const double* scale;
+  const double* offset;
+  const double* axis_scale; /* one per element */
+  size_t axis_scale_len;
+  const double* axis_offset;
+  size_t axis_offset_len;
+  const RLMeshRotation* post_rotate;
+  const char* const* labels;
+  size_t labels_len;
+  const RLMeshCustomEncoding* custom_encoding; /* in place of encoding */
+  const char* extra;
+} RLMeshStatePart;
+typedef struct RLMeshStateParts {
+  const RLMeshStatePart* const* items;
+  size_t len;
+} RLMeshStateParts;
+/* A vector of its components, in order. */
+typedef struct RLMeshState {
+  size_t struct_size;
+  RLMeshStateParts components;
+  uint32_t pad_to;
+  RLMeshDType dtype; /* FLOAT32 */
+  const int64_t* reshape;
+  size_t reshape_len;
+  RLMeshStateContainer container; /* ARRAY */
+  const double* clip;
+  const char* extra;
+} RLMeshState;
+typedef struct RLMeshText {
+  size_t struct_size;
+  const char* role;
+  RLMeshTextContainer container; /* STR */
+  const char* fill;
+  const char* extra;
+} RLMeshText;
+typedef struct RLMeshCustom {
+  size_t struct_size;
+  const char* transform; /* a registered "module:function" */
+  const char* extra;
+} RLMeshCustom;
+
+/* One run of elements in an action. */
+typedef struct RLMeshActuator {
+  size_t struct_size;
+  const char* role; /* NULL: elements the model does not set */
+  uint32_t dim;
+  RLMeshRotationEncoding encoding;
+  RLMeshFrame frame;
+  const double* range;
+  const char* part;
+  RLMeshReference reference;
+  RLMeshPolarity polarity;
+  double unit; /* the SI size of one command unit */
+  bool binary;
+  bool invert;
+  bool clip;
+  bool optional;
+  double fill;
+  const double* threshold;
+  const double* scale;
+  const double* offset;
+  const double* axis_scale; /* one per element */
+  size_t axis_scale_len;
+  const double* axis_offset;
+  size_t axis_offset_len;
+  const char* const* labels;
+  size_t labels_len;
+  const RLMeshCustomEncoding* custom_encoding; /* in place of encoding */
+  const char* extra;
+} RLMeshActuator;
+typedef struct RLMeshActuators {
+  const RLMeshActuator* const* items;
+  size_t len;
+} RLMeshActuators;
+
+/* A tree shaped as the observation is: a leaf, a dict or a tuple. */
+typedef enum RLMeshNodeKind {
+  RLMESH_NODE_INVALID = 0,
+  RLMESH_NODE_DICT = 1,
+  RLMESH_NODE_TUPLE = 2,
+  RLMESH_NODE_IMAGE_TAG = 3,
+  RLMESH_NODE_STATE_TAG = 4,
+  RLMESH_NODE_SPLIT = 5,
+  RLMESH_NODE_TEXT_TAG = 6,
+  RLMESH_NODE_IMAGE = 7,
+  RLMESH_NODE_STATE = 8,
+  RLMESH_NODE_TEXT = 9,
+  RLMESH_NODE_CUSTOM = 10
+} RLMeshNodeKind;
+typedef struct RLMeshNode {
+  RLMeshNodeKind kind;
+  const void* value; /* the struct `kind` names; RLMeshNodeList for DICT and TUPLE */
+} RLMeshNode;
+typedef struct RLMeshNodeEntry {
+  const char* key; /* NULL in a tuple */
+  RLMeshNode node;
+} RLMeshNodeEntry;
+typedef struct RLMeshNodeList {
+  const RLMeshNodeEntry* entries;
+  size_t len;
+} RLMeshNodeList;
+
+typedef struct RLMeshEnvTagsDesc {
+  size_t struct_size;
+  RLMeshNode observation;
+  RLMeshActuators action;
+  const double* clip; /* the whole action's low, high */
+} RLMeshEnvTagsDesc;
+typedef struct RLMeshModelSpecDesc {
+  size_t struct_size;
+  RLMeshNode input;
+  RLMeshActuators output;
+  RLMeshProjection allow[8]; /* a list */
+  uint32_t execution;        /* the actions of a chunk to play before the next predict */
+} RLMeshModelSpecDesc;
+RLMESH_API RLMeshStatus rlmesh_env_tags_new(const RLMeshEnvTagsDesc* desc, RLMeshEnvTags** out);
+RLMESH_API RLMeshStatus rlmesh_model_spec_new(const RLMeshModelSpecDesc* desc,
+                                              RLMeshModelSpec** out);
+
+#ifndef __cplusplus
+#define RLMESH_NUMBER(value) (&(const double){value})
+#define RLMESH_RANGE(low, high) ((const double[2]){(low), (high)})
+#define RLMESH_LITERAL_(type, ...) (&(const type){.struct_size = sizeof(type), __VA_ARGS__})
+#define RLMESH_LEAF_(kind, type, ...) {kind, RLMESH_LITERAL_(type, __VA_ARGS__)}
+#define RLMESH_ITEMS_(type, ...) (type[]){__VA_ARGS__}, sizeof((type[]){__VA_ARGS__}) / sizeof(type)
+#define RLMESH_NODES_(kind, ...)                                                        \
+  {                                                                                     \
+    kind, &(const RLMeshNodeList) { RLMESH_ITEMS_(const RLMeshNodeEntry, __VA_ARGS__) } \
+  }
+
+#define RLMESH_DICT(...) RLMESH_NODES_(RLMESH_NODE_DICT, __VA_ARGS__)
+#define RLMESH_TUPLE(...) RLMESH_NODES_(RLMESH_NODE_TUPLE, __VA_ARGS__)
+#define RLMESH_IMAGE_TAG(...) RLMESH_LEAF_(RLMESH_NODE_IMAGE_TAG, RLMeshImageTag, __VA_ARGS__)
+#define RLMESH_STATE_TAG(...) RLMESH_LEAF_(RLMESH_NODE_STATE_TAG, RLMeshStateTag, __VA_ARGS__)
+#define RLMESH_SPLIT(...) RLMESH_LEAF_(RLMESH_NODE_SPLIT, RLMeshSplit, __VA_ARGS__)
+#define RLMESH_TEXT_TAG(...) RLMESH_LEAF_(RLMESH_NODE_TEXT_TAG, RLMeshTextTag, __VA_ARGS__)
+#define RLMESH_IMAGE(...) RLMESH_LEAF_(RLMESH_NODE_IMAGE, RLMeshImage, __VA_ARGS__)
+#define RLMESH_STATE(...) RLMESH_LEAF_(RLMESH_NODE_STATE, RLMeshState, __VA_ARGS__)
+#define RLMESH_TEXT(...) RLMESH_LEAF_(RLMESH_NODE_TEXT, RLMeshText, __VA_ARGS__)
+#define RLMESH_CUSTOM(...) RLMESH_LEAF_(RLMESH_NODE_CUSTOM, RLMeshCustom, __VA_ARGS__)
+
+#define RLMESH_FIELDS(...) {RLMESH_ITEMS_(const RLMeshField* const, __VA_ARGS__)}
+#define RLMESH_FIELD(...) RLMESH_LITERAL_(RLMeshField, __VA_ARGS__)
+#define RLMESH_STATE_PARTS(...) {RLMESH_ITEMS_(const RLMeshStatePart* const, __VA_ARGS__)}
+#define RLMESH_STATE_PART(...) RLMESH_LITERAL_(RLMeshStatePart, __VA_ARGS__)
+#define RLMESH_ACTUATORS(...) {RLMESH_ITEMS_(const RLMeshActuator* const, __VA_ARGS__)}
+#define RLMESH_ACTUATOR(...) RLMESH_LITERAL_(RLMeshActuator, __VA_ARGS__)
+#endif
+
 /* All callables receive borrowed inputs and transfer their owned output Value,
  * even on failure. State transfers only on successful construction. Transforms
  * may be called concurrently; their clones share identity and user_data. */

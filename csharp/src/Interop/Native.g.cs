@@ -511,6 +511,731 @@ namespace RLMesh.Interop
         public uint _reserved1;
     }
 
+    [NativeTypeName("unsigned int")]
+    internal enum RLMeshRotationEncoding : uint
+    {
+        RLMESH_ROTATION_UNSET = 0,
+        RLMESH_ROTATION_QUAT_XYZW = 1,
+        RLMESH_ROTATION_QUAT_WXYZ = 2,
+        RLMESH_ROTATION_AXIS_ANGLE = 3,
+        RLMESH_ROTATION_ROT6D = 4,
+        RLMESH_ROTATION_ROT6D_ROWMAJOR = 5,
+        RLMESH_ROTATION_EULER_XYZ = 6,
+        RLMESH_ROTATION_GRAVITY_XYZ = 7,
+    }
+
+    [NativeTypeName("unsigned int")]
+    internal enum RLMeshFrame : uint
+    {
+        RLMESH_FRAME_UNSET = 0,
+        RLMESH_FRAME_WORLD = 1,
+        RLMESH_FRAME_ROBOT_BASE = 2,
+        RLMESH_FRAME_TOOL = 3,
+    }
+
+    [NativeTypeName("unsigned int")]
+    internal enum RLMeshReference : uint
+    {
+        RLMESH_REFERENCE_UNSET = 0,
+        RLMESH_REFERENCE_CURRENT = 1,
+        RLMESH_REFERENCE_TARGET = 2,
+    }
+
+    [NativeTypeName("unsigned int")]
+    internal enum RLMeshProvenance : uint
+    {
+        RLMESH_PROVENANCE_UNSET = 0,
+        RLMESH_PROVENANCE_SENSED = 1,
+        RLMESH_PROVENANCE_ESTIMATED = 2,
+        RLMESH_PROVENANCE_PRIVILEGED = 3,
+    }
+
+    [NativeTypeName("unsigned int")]
+    internal enum RLMeshPolarity : uint
+    {
+        RLMESH_POLARITY_UNSET = 0,
+        RLMESH_POLARITY_OPEN = 1,
+        RLMESH_POLARITY_CLOSE = 2,
+    }
+
+    [NativeTypeName("unsigned int")]
+    internal enum RLMeshImageLayout : uint
+    {
+        RLMESH_LAYOUT_UNSET = 0,
+        RLMESH_LAYOUT_HWC = 1,
+        RLMESH_LAYOUT_CHW = 2,
+    }
+
+    [NativeTypeName("unsigned int")]
+    internal enum RLMeshResample : uint
+    {
+        RLMESH_RESAMPLE_UNSET = 0,
+        RLMESH_RESAMPLE_BILINEAR = 1,
+        RLMESH_RESAMPLE_BILINEAR_AA = 2,
+        RLMESH_RESAMPLE_BICUBIC_AA = 3,
+        RLMESH_RESAMPLE_LANCZOS3_AA = 4,
+        RLMESH_RESAMPLE_AREA = 5,
+    }
+
+    [NativeTypeName("unsigned int")]
+    internal enum RLMeshFitMode : uint
+    {
+        RLMESH_FIT_UNSET = 0,
+        RLMESH_FIT_STRETCH = 1,
+        RLMESH_FIT_CROP = 2,
+        RLMESH_FIT_PAD = 3,
+    }
+
+    [NativeTypeName("unsigned int")]
+    internal enum RLMeshCropMode : uint
+    {
+        RLMESH_CROP_UNSET = 0,
+        RLMESH_CROP_ZOOM = 1,
+        RLMESH_CROP_SLICE = 2,
+    }
+
+    [NativeTypeName("unsigned int")]
+    internal enum RLMeshChannelOrder : uint
+    {
+        RLMESH_ORDER_UNSET = 0,
+        RLMESH_ORDER_RGB = 1,
+        RLMESH_ORDER_BGR = 2,
+    }
+
+    [NativeTypeName("unsigned int")]
+    internal enum RLMeshStackPad : uint
+    {
+        RLMESH_STACK_PAD_UNSET = 0,
+        RLMESH_STACK_PAD_FIRST = 1,
+        RLMESH_STACK_PAD_BLACK = 2,
+    }
+
+    [NativeTypeName("unsigned int")]
+    internal enum RLMeshStateContainer : uint
+    {
+        RLMESH_STATE_AS_UNSET = 0,
+        RLMESH_STATE_AS_ARRAY = 1,
+        RLMESH_STATE_AS_LIST = 2,
+    }
+
+    [NativeTypeName("unsigned int")]
+    internal enum RLMeshTextContainer : uint
+    {
+        RLMESH_TEXT_AS_UNSET = 0,
+        RLMESH_TEXT_AS_STR = 1,
+        RLMESH_TEXT_AS_LIST = 2,
+    }
+
+    [NativeTypeName("unsigned int")]
+    internal enum RLMeshPartSource : uint
+    {
+        RLMESH_SOURCE_UNSET = 0,
+        RLMESH_SOURCE_OBSERVATION = 1,
+        RLMESH_SOURCE_ACTION = 2,
+    }
+
+    [NativeTypeName("unsigned int")]
+    internal enum RLMeshProjection : uint
+    {
+        RLMESH_ALLOW_UNSET = 0,
+        RLMESH_ALLOW_DROP_ACTION = 1,
+        RLMESH_ALLOW_SELECT_STATE = 2,
+        RLMESH_ALLOW_REBIND_CAMERA = 3,
+        RLMESH_ALLOW_FLIP_GRIPPER = 4,
+        RLMESH_ALLOW_CONVERT_UNITS = 5,
+    }
+
+    internal unsafe partial struct RLMeshCustomEncoding
+    {
+        public RLMeshRotationEncoding @base;
+
+        [NativeTypeName("const char *")]
+        public sbyte* name;
+
+        [NativeTypeName("const char *")]
+        public sbyte* from_base;
+
+        [NativeTypeName("const char *")]
+        public sbyte* to_base;
+    }
+
+    internal unsafe partial struct RLMeshRotation
+    {
+        public RLMeshRotationEncoding encoding;
+
+        [NativeTypeName("double[6]")]
+        public fixed double value[6];
+    }
+
+    internal unsafe partial struct RLMeshImageTag
+    {
+        [NativeTypeName("size_t")]
+        public UIntPtr struct_size;
+
+        [NativeTypeName("const char *")]
+        public sbyte* role;
+
+        [NativeTypeName("const char *")]
+        public sbyte* part;
+
+        public RLMeshImageLayout layout;
+
+        [NativeTypeName("_Bool")]
+        public byte upside_down;
+
+        [NativeTypeName("const char *")]
+        public sbyte* extra;
+    }
+
+    internal unsafe partial struct RLMeshStateTag
+    {
+        [NativeTypeName("size_t")]
+        public UIntPtr struct_size;
+
+        [NativeTypeName("const char *")]
+        public sbyte* role;
+
+        public RLMeshRotationEncoding encoding;
+
+        public RLMeshFrame frame;
+
+        [NativeTypeName("const double *")]
+        public double* range;
+
+        [NativeTypeName("const char *")]
+        public sbyte* part;
+
+        public RLMeshProvenance provenance;
+
+        public RLMeshPolarity polarity;
+
+        [NativeTypeName("const char *const *")]
+        public sbyte** labels;
+
+        [NativeTypeName("size_t")]
+        public UIntPtr labels_len;
+
+        [NativeTypeName("const char *")]
+        public sbyte* extra;
+    }
+
+    internal unsafe partial struct RLMeshField
+    {
+        [NativeTypeName("size_t")]
+        public UIntPtr struct_size;
+
+        [NativeTypeName("const char *")]
+        public sbyte* role;
+
+        [NativeTypeName("uint32_t")]
+        public uint dim;
+
+        public RLMeshRotationEncoding encoding;
+
+        public RLMeshFrame frame;
+
+        [NativeTypeName("const double *")]
+        public double* range;
+
+        [NativeTypeName("const char *")]
+        public sbyte* part;
+
+        public RLMeshProvenance provenance;
+
+        public RLMeshPolarity polarity;
+
+        [NativeTypeName("const char *const *")]
+        public sbyte** labels;
+
+        [NativeTypeName("size_t")]
+        public UIntPtr labels_len;
+
+        [NativeTypeName("const char *")]
+        public sbyte* extra;
+    }
+
+    internal unsafe partial struct RLMeshFields
+    {
+        [NativeTypeName("const RLMeshField *const *")]
+        public RLMeshField** items;
+
+        [NativeTypeName("size_t")]
+        public UIntPtr len;
+    }
+
+    internal unsafe partial struct RLMeshSplit
+    {
+        [NativeTypeName("size_t")]
+        public UIntPtr struct_size;
+
+        public RLMeshFields fields;
+
+        [NativeTypeName("const char *")]
+        public sbyte* extra;
+    }
+
+    internal unsafe partial struct RLMeshTextTag
+    {
+        [NativeTypeName("size_t")]
+        public UIntPtr struct_size;
+
+        [NativeTypeName("const char *")]
+        public sbyte* role;
+
+        [NativeTypeName("const char *")]
+        public sbyte* extra;
+    }
+
+    internal unsafe partial struct RLMeshImage
+    {
+        [NativeTypeName("size_t")]
+        public UIntPtr struct_size;
+
+        [NativeTypeName("const char *")]
+        public sbyte* role;
+
+        [NativeTypeName("const char *")]
+        public sbyte* part;
+
+        [NativeTypeName("uint32_t")]
+        public uint height;
+
+        [NativeTypeName("uint32_t")]
+        public uint width;
+
+        [NativeTypeName("RLMeshFitMode[4]")]
+        public _fit_e__FixedBuffer fit;
+
+        public RLMeshImageLayout layout;
+
+        public RLMeshDType dtype;
+
+        [NativeTypeName("const double *")]
+        public double* normalize;
+
+        public RLMeshResample resample;
+
+        [NativeTypeName("uint32_t[2]")]
+        public fixed uint render[2];
+
+        public RLMeshChannelOrder channel_order;
+
+        [NativeTypeName("uint32_t")]
+        public uint channels;
+
+        [NativeTypeName("uint32_t")]
+        public uint lead_dims;
+
+        [NativeTypeName("_Bool")]
+        public byte upside_down;
+
+        [NativeTypeName("_Bool")]
+        public byte allow_upscale;
+
+        [NativeTypeName("_Bool")]
+        public byte optional;
+
+        [NativeTypeName("const uint8_t *")]
+        public byte* fill;
+
+        [NativeTypeName("uint32_t")]
+        public uint stack;
+
+        public RLMeshStackPad stack_pad;
+
+        [NativeTypeName("const int32_t *")]
+        public int* offsets;
+
+        [NativeTypeName("size_t")]
+        public UIntPtr offsets_len;
+
+        public double crop;
+
+        public double crop_area;
+
+        public RLMeshCropMode crop_mode;
+
+        [NativeTypeName("uint32_t")]
+        public uint jpeg_quality;
+
+        [NativeTypeName("const char *")]
+        public sbyte* extra;
+
+        public partial struct _fit_e__FixedBuffer
+        {
+            public RLMeshFitMode e0;
+            public RLMeshFitMode e1;
+            public RLMeshFitMode e2;
+            public RLMeshFitMode e3;
+
+            public unsafe ref RLMeshFitMode this[int index]
+            {
+                get
+                {
+                    fixed (RLMeshFitMode* pThis = &e0)
+                    {
+                        return ref pThis[index];
+                    }
+                }
+            }
+        }
+    }
+
+    internal unsafe partial struct RLMeshStatePart
+    {
+        [NativeTypeName("size_t")]
+        public UIntPtr struct_size;
+
+        [NativeTypeName("const char *")]
+        public sbyte* role;
+
+        [NativeTypeName("uint32_t")]
+        public uint dim;
+
+        [NativeTypeName("RLMeshRotationEncoding[8]")]
+        public _encoding_e__FixedBuffer encoding;
+
+        public RLMeshFrame frame;
+
+        [NativeTypeName("const double *")]
+        public double* range;
+
+        [NativeTypeName("const char *")]
+        public sbyte* part;
+
+        public RLMeshPartSource source;
+
+        [NativeTypeName("RLMeshProvenance[4]")]
+        public _provenance_e__FixedBuffer provenance;
+
+        public RLMeshPolarity polarity;
+
+        [NativeTypeName("_Bool")]
+        public byte optional;
+
+        public double fill;
+
+        [NativeTypeName("const uint32_t *")]
+        public uint* index;
+
+        [NativeTypeName("const double *")]
+        public double* scale;
+
+        [NativeTypeName("const double *")]
+        public double* offset;
+
+        [NativeTypeName("const double *")]
+        public double* axis_scale;
+
+        [NativeTypeName("size_t")]
+        public UIntPtr axis_scale_len;
+
+        [NativeTypeName("const double *")]
+        public double* axis_offset;
+
+        [NativeTypeName("size_t")]
+        public UIntPtr axis_offset_len;
+
+        [NativeTypeName("const RLMeshRotation *")]
+        public RLMeshRotation* post_rotate;
+
+        [NativeTypeName("const char *const *")]
+        public sbyte** labels;
+
+        [NativeTypeName("size_t")]
+        public UIntPtr labels_len;
+
+        [NativeTypeName("const RLMeshCustomEncoding *")]
+        public RLMeshCustomEncoding* custom_encoding;
+
+        [NativeTypeName("const char *")]
+        public sbyte* extra;
+
+        public partial struct _encoding_e__FixedBuffer
+        {
+            public RLMeshRotationEncoding e0;
+            public RLMeshRotationEncoding e1;
+            public RLMeshRotationEncoding e2;
+            public RLMeshRotationEncoding e3;
+            public RLMeshRotationEncoding e4;
+            public RLMeshRotationEncoding e5;
+            public RLMeshRotationEncoding e6;
+            public RLMeshRotationEncoding e7;
+
+            public unsafe ref RLMeshRotationEncoding this[int index]
+            {
+                get
+                {
+                    fixed (RLMeshRotationEncoding* pThis = &e0)
+                    {
+                        return ref pThis[index];
+                    }
+                }
+            }
+        }
+
+        public partial struct _provenance_e__FixedBuffer
+        {
+            public RLMeshProvenance e0;
+            public RLMeshProvenance e1;
+            public RLMeshProvenance e2;
+            public RLMeshProvenance e3;
+
+            public unsafe ref RLMeshProvenance this[int index]
+            {
+                get
+                {
+                    fixed (RLMeshProvenance* pThis = &e0)
+                    {
+                        return ref pThis[index];
+                    }
+                }
+            }
+        }
+    }
+
+    internal unsafe partial struct RLMeshStateParts
+    {
+        [NativeTypeName("const RLMeshStatePart *const *")]
+        public RLMeshStatePart** items;
+
+        [NativeTypeName("size_t")]
+        public UIntPtr len;
+    }
+
+    internal unsafe partial struct RLMeshState
+    {
+        [NativeTypeName("size_t")]
+        public UIntPtr struct_size;
+
+        public RLMeshStateParts components;
+
+        [NativeTypeName("uint32_t")]
+        public uint pad_to;
+
+        public RLMeshDType dtype;
+
+        [NativeTypeName("const int64_t *")]
+        public long* reshape;
+
+        [NativeTypeName("size_t")]
+        public UIntPtr reshape_len;
+
+        public RLMeshStateContainer container;
+
+        [NativeTypeName("const double *")]
+        public double* clip;
+
+        [NativeTypeName("const char *")]
+        public sbyte* extra;
+    }
+
+    internal unsafe partial struct RLMeshText
+    {
+        [NativeTypeName("size_t")]
+        public UIntPtr struct_size;
+
+        [NativeTypeName("const char *")]
+        public sbyte* role;
+
+        public RLMeshTextContainer container;
+
+        [NativeTypeName("const char *")]
+        public sbyte* fill;
+
+        [NativeTypeName("const char *")]
+        public sbyte* extra;
+    }
+
+    internal unsafe partial struct RLMeshCustom
+    {
+        [NativeTypeName("size_t")]
+        public UIntPtr struct_size;
+
+        [NativeTypeName("const char *")]
+        public sbyte* transform;
+
+        [NativeTypeName("const char *")]
+        public sbyte* extra;
+    }
+
+    internal unsafe partial struct RLMeshActuator
+    {
+        [NativeTypeName("size_t")]
+        public UIntPtr struct_size;
+
+        [NativeTypeName("const char *")]
+        public sbyte* role;
+
+        [NativeTypeName("uint32_t")]
+        public uint dim;
+
+        public RLMeshRotationEncoding encoding;
+
+        public RLMeshFrame frame;
+
+        [NativeTypeName("const double *")]
+        public double* range;
+
+        [NativeTypeName("const char *")]
+        public sbyte* part;
+
+        public RLMeshReference reference;
+
+        public RLMeshPolarity polarity;
+
+        public double unit;
+
+        [NativeTypeName("_Bool")]
+        public byte binary;
+
+        [NativeTypeName("_Bool")]
+        public byte invert;
+
+        [NativeTypeName("_Bool")]
+        public byte clip;
+
+        [NativeTypeName("_Bool")]
+        public byte optional;
+
+        public double fill;
+
+        [NativeTypeName("const double *")]
+        public double* threshold;
+
+        [NativeTypeName("const double *")]
+        public double* scale;
+
+        [NativeTypeName("const double *")]
+        public double* offset;
+
+        [NativeTypeName("const double *")]
+        public double* axis_scale;
+
+        [NativeTypeName("size_t")]
+        public UIntPtr axis_scale_len;
+
+        [NativeTypeName("const double *")]
+        public double* axis_offset;
+
+        [NativeTypeName("size_t")]
+        public UIntPtr axis_offset_len;
+
+        [NativeTypeName("const char *const *")]
+        public sbyte** labels;
+
+        [NativeTypeName("size_t")]
+        public UIntPtr labels_len;
+
+        [NativeTypeName("const RLMeshCustomEncoding *")]
+        public RLMeshCustomEncoding* custom_encoding;
+
+        [NativeTypeName("const char *")]
+        public sbyte* extra;
+    }
+
+    internal unsafe partial struct RLMeshActuators
+    {
+        [NativeTypeName("const RLMeshActuator *const *")]
+        public RLMeshActuator** items;
+
+        [NativeTypeName("size_t")]
+        public UIntPtr len;
+    }
+
+    [NativeTypeName("unsigned int")]
+    internal enum RLMeshNodeKind : uint
+    {
+        RLMESH_NODE_INVALID = 0,
+        RLMESH_NODE_DICT = 1,
+        RLMESH_NODE_TUPLE = 2,
+        RLMESH_NODE_IMAGE_TAG = 3,
+        RLMESH_NODE_STATE_TAG = 4,
+        RLMESH_NODE_SPLIT = 5,
+        RLMESH_NODE_TEXT_TAG = 6,
+        RLMESH_NODE_IMAGE = 7,
+        RLMESH_NODE_STATE = 8,
+        RLMESH_NODE_TEXT = 9,
+        RLMESH_NODE_CUSTOM = 10,
+    }
+
+    internal unsafe partial struct RLMeshNode
+    {
+        public RLMeshNodeKind kind;
+
+        [NativeTypeName("const void *")]
+        public void* value;
+    }
+
+    internal unsafe partial struct RLMeshNodeEntry
+    {
+        [NativeTypeName("const char *")]
+        public sbyte* key;
+
+        public RLMeshNode node;
+    }
+
+    internal unsafe partial struct RLMeshNodeList
+    {
+        [NativeTypeName("const RLMeshNodeEntry *")]
+        public RLMeshNodeEntry* entries;
+
+        [NativeTypeName("size_t")]
+        public UIntPtr len;
+    }
+
+    internal unsafe partial struct RLMeshEnvTagsDesc
+    {
+        [NativeTypeName("size_t")]
+        public UIntPtr struct_size;
+
+        public RLMeshNode observation;
+
+        public RLMeshActuators action;
+
+        [NativeTypeName("const double *")]
+        public double* clip;
+    }
+
+    internal partial struct RLMeshModelSpecDesc
+    {
+        [NativeTypeName("size_t")]
+        public UIntPtr struct_size;
+
+        public RLMeshNode input;
+
+        public RLMeshActuators output;
+
+        [NativeTypeName("RLMeshProjection[8]")]
+        public _allow_e__FixedBuffer allow;
+
+        [NativeTypeName("uint32_t")]
+        public uint execution;
+
+        public partial struct _allow_e__FixedBuffer
+        {
+            public RLMeshProjection e0;
+            public RLMeshProjection e1;
+            public RLMeshProjection e2;
+            public RLMeshProjection e3;
+            public RLMeshProjection e4;
+            public RLMeshProjection e5;
+            public RLMeshProjection e6;
+            public RLMeshProjection e7;
+
+            public unsafe ref RLMeshProjection this[int index]
+            {
+                get
+                {
+                    fixed (RLMeshProjection* pThis = &e0)
+                    {
+                        return ref pThis[index];
+                    }
+                }
+            }
+        }
+    }
+
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     internal unsafe delegate RLMeshStatus RLMeshObsTransformFn(void* user_data, [NativeTypeName("const RLMeshValue *")] RLMeshValue* value, RLMeshValue** @out);
 
@@ -2381,6 +3106,12 @@ namespace RLMesh.Interop
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshStatus rlmesh_env_tags_from_json([NativeTypeName("const char *")] sbyte* payload, RLMeshEnvTags** @out);
+
+        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern RLMeshStatus rlmesh_env_tags_new([NativeTypeName("const RLMeshEnvTagsDesc *")] RLMeshEnvTagsDesc* desc, RLMeshEnvTags** @out);
+
+        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern RLMeshStatus rlmesh_model_spec_new([NativeTypeName("const RLMeshModelSpecDesc *")] RLMeshModelSpecDesc* desc, RLMeshModelSpec** @out);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshStatus rlmesh_obs_transform_new([NativeTypeName("RLMeshObsTransformFn")] IntPtr fn, void* user_data, [NativeTypeName("void (*)(void *)")] IntPtr free_user_data, RLMeshObsTransform** @out);

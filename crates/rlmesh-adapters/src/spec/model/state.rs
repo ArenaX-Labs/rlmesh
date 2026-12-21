@@ -195,17 +195,19 @@ impl TryFrom<ConcatPartWire> for ConcatPart {
     type Error = String;
 
     fn try_from(wire: ConcatPartWire) -> Result<Self, Self::Error> {
+        let locus = match &wire.role {
+            Some(role) => format!("state part {role:?}"),
+            None => "state part".to_owned(),
+        };
         if wire.dim.is_some() && wire.index.is_some() {
             return Err(format!(
-                "state part {:?} sets both dim and index; index selects one element \
-                 and dim truncates to the leading N -- set one, not both",
-                wire.role
+                "{locus} sets both dim and index; index selects one element and dim truncates to \
+                 the leading N -- set one, not both"
             ));
         }
         if !wire.fill.is_finite() {
-            return Err(format!("state part {:?} fill must be finite", wire.role));
+            return Err(format!("{locus} fill must be finite"));
         }
-        let locus = format!("state part {:?}", wire.role);
         if wire.source == PartSource::Action {
             if wire.role.is_none() {
                 return Err(

@@ -197,7 +197,10 @@ impl TryFrom<ActionWire> for Action {
             if !component.fill.is_finite() {
                 return Err(format!("actuator {:?} fill must be finite", component.role));
             }
-            let locus = format!("actuator {:?}", component.role);
+            let locus = match &component.role {
+                Some(role) => format!("actuator {role:?}"),
+                None => "actuator".to_owned(),
+            };
             if component.dim < 1 {
                 return Err(format!("{locus}: dim must be >= 1, got {}", component.dim));
             }

@@ -133,6 +133,18 @@ fn cases() -> Vec<(&'static str, String)> {
             ),
         ),
         (
+            "state labels and index",
+            model_err(
+                r#"{"input":{"s":{"type":"state","components":[{"role":"r","index":0,"labels":["x"]}]}},"output":{"components":[]}}"#,
+            ),
+        ),
+        (
+            "actuator scale and axis_scale",
+            model_err(
+                r#"{"input":{},"output":{"components":[{"role":"g","dim":1,"scale":1,"axis_scale":[1]}]}}"#,
+            ),
+        ),
+        (
             "unknown layout",
             model_err(
                 r#"{"input":{"c":{"type":"image","role":"r","layout":"nhwc"}},"output":{"components":[]}}"#,
@@ -152,6 +164,7 @@ fn cases() -> Vec<(&'static str, String)> {
 #[test]
 fn no_message_leaks_rust_internals() {
     const LEAKS: &[&str] = &[
+        "Some(",
         "u32",
         "i64",
         "f64",

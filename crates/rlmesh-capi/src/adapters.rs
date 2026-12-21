@@ -1,4 +1,5 @@
 #![allow(unsafe_code)]
+pub mod authored;
 pub(crate) mod runtime;
 use crate::abi::{
     sizing,
