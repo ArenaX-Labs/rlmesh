@@ -22,8 +22,7 @@ rlmesh::spaces::Space URLMeshReachTargetComponent::ActionSpace() const
 	return rlmesh::spaces::Discrete(3);
 }
 
-rlmesh::ResetResult URLMeshReachTargetComponent::ResetEnv(std::optional<int64_t>,
-														  const std::optional<rlmesh::InfoDict>&)
+rlmesh::ResetResult URLMeshReachTargetComponent::ResetEnv(std::optional<int64_t>, const rlmesh::InfoDict&)
 {
 	GetOwner()->SetActorLocation(Start);
 	Target = Random.FRandRange(-TargetRange, TargetRange);
@@ -31,13 +30,13 @@ rlmesh::ResetResult URLMeshReachTargetComponent::ResetEnv(std::optional<int64_t>
 	return {Observe(), {}};
 }
 
-rlmesh::StepResult URLMeshReachTargetComponent::StepEnv(const std::optional<rlmesh::Value>& Action)
+rlmesh::StepResult URLMeshReachTargetComponent::StepEnv(const rlmesh::Value& Action)
 {
-	if (!Action)
+	if (Action.is_none())
 	{
 		throw rlmesh::RecoverableEnvironmentException("step needs an action: 0, 1 or 2");
 	}
-	const int64_t Move = Action->as_int() - 1;
+	const int64_t Move = Action.as_int() - 1;
 	GetOwner()->AddActorWorldOffset(FVector(static_cast<double>(Move) * StepSize, 0.0, 0.0));
 	++Steps;
 

@@ -14,15 +14,14 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 tar -C "$tmp" -xzf "$tarball"
 pkg="$tmp/$name"
-src="examples/cpp/cpp_model.cpp"
+examples=examples/cpp
 
-cargo build -p rlmesh-capi --bin e2e_harness
-
-echo "==> pkg-config: build cpp_model against the installed package"
+echo "==> pkg-config: build the C++ examples against the installed package"
 flags="$(PKG_CONFIG_PATH="$pkg/lib/pkgconfig" pkg-config --cflags --libs rlmesh)"
-$CXX -std=c++20 "${quiet[@]}" $flags -Wl,-rpath,"$pkg/lib" "$src" -o "$tmp/cpp_model_pc"
-echo "==> pkg-config: end-to-end vs a live env"
-target/debug/e2e_harness "$tmp/cpp_model_pc"
+for example in cpp_env cpp_model; do
+  $CXX -std=c++20 "${quiet[@]}" $flags -Wl,-rpath,"$pkg/lib" "$examples/$example.cpp" -o "$tmp/$example"
+done
+cpp/tools/run-pair.sh "$tmp/cpp_env" "$tmp/cpp_model"
 
 if command -v cmake >/dev/null 2>&1; then
   echo "==> cmake find_package: configure + build native examples against the package"
@@ -30,11 +29,9 @@ if command -v cmake >/dev/null 2>&1; then
     -DCMAKE_PREFIX_PATH="$pkg" -DCMAKE_BUILD_RPATH="$pkg/lib" \
     -DCMAKE_C_COMPILER="${CC// /;}" -DCMAKE_CXX_COMPILER="${CXX// /;}" >/dev/null
   cmake --build "$tmp/build" >/dev/null
-  echo "==> cmake find_package: end-to-end vs a live env"
-  target/debug/e2e_harness "$tmp/build/cpp_model"
-  echo "==> cmake find_package: native env describe runtimes"
-  "$tmp/build/cpp_env" --describe | python cpp/tools/check-native-runtime.py c++ 20
-  "$tmp/build/c_env" | python cpp/tools/check-native-runtime.py c 11
+  echo "==> cmake find_package: the examples run against each other"
+  cpp/tools/run-pair.sh "$tmp/build/c_env" "$tmp/build/cpp_model"
+  cpp/tools/run-pair.sh "$tmp/build/cpp_env" "$tmp/build/cpp_model"
 
   echo "==> cmake FetchContent: configure + build native examples from the tarball URL"
   sha="$(cut -d' ' -f1 "$tarball.sha256")"
@@ -42,9 +39,7 @@ if command -v cmake >/dev/null 2>&1; then
     -DRLMESH_PACKAGE_URL="file://$PWD/$tarball" -DRLMESH_PACKAGE_SHA256="$sha" \
     -DCMAKE_C_COMPILER="${CC// /;}" -DCMAKE_CXX_COMPILER="${CXX// /;}" >/dev/null
   cmake --build "$tmp/build-fetch" >/dev/null
-  echo "==> cmake FetchContent: end-to-end vs a live env"
-  target/debug/e2e_harness "$tmp/build-fetch/cpp_model"
-  "$tmp/build-fetch/c_env" | python cpp/tools/check-native-runtime.py c 11
+  cpp/tools/run-pair.sh "$tmp/build-fetch/c_env" "$tmp/build-fetch/cpp_model"
 
   echo "==> cmake: find_package(rlmesh) then add_subdirectory of the same package"
   mkdir -p "$tmp/both"

@@ -1,7 +1,9 @@
 #include "cpp_mixed.hpp"
 
 rlmesh::RunOptions mixed_options(rlmesh::RunOptions options) {
-  return std::move(options).with_episodes(2).with_seeds({0, 1});
+  options.episodes = 2;
+  options.seeds = {0, 1};
+  return options;
 }
 rlmesh::Span<const int> mixed_view(rlmesh::Span<const int> values) { return values; }
 rlmesh::Model mixed_model() {

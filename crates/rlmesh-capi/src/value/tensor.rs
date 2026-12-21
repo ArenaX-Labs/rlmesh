@@ -1,11 +1,11 @@
 #![allow(unsafe_code)]
 
 use super::dtype::{dtype_from_c, dtype_to_c};
-use super::handle::write_out;
+use super::handle::{RLMeshValue, into_handle, value_ref, write_out};
 use crate::abi::status::{CapiError, RLMeshStatus, guard, guard_ptr, guard_value};
 use crate::codec::RLMeshBytes;
 use crate::spaces::slice_arg;
-use rlmesh::Tensor;
+use rlmesh::{Tensor, Value};
 use std::ffi::c_void;
 
 pub struct RLMeshTensor(pub(crate) Tensor);
@@ -38,6 +38,66 @@ pub unsafe extern "C" fn rlmesh_tensor_new(
         let buffer = unsafe { slice_arg(buffer.cast::<u8>(), buffer_len, "buffer") }?;
         let shape = unsafe { slice_arg(shape, ndim, "shape") }?;
         output(out, Tensor::new(buffer, shape, dtype)?)
+    })
+}
+/// # Safety
+/// `data` holds the elements of `shape`; `out` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rlmesh_value_array(
+    data: *const c_void,
+    dtype: i32,
+    shape: *const i64,
+    shape_len: usize,
+    out: *mut *mut RLMeshValue,
+) -> RLMeshStatus {
+    guard(|| {
+        let dtype =
+            dtype_from_c(dtype).ok_or_else(|| CapiError::invalid_arg("invalid tensor dtype"))?;
+        let shape = unsafe { slice_arg(shape, shape_len, "shape") }?
+            .iter()
+            .map(|&axis| usize::try_from(axis))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| CapiError::invalid_arg("a shape axis must not be negative"))?;
+        let len = shape
+            .iter()
+            .try_fold(rlmesh::ext::dtype_size(dtype), |bytes, &axis| {
+                bytes.checked_mul(axis)
+            })
+            .ok_or_else(|| CapiError::invalid_arg("shape is too large"))?;
+        let data = unsafe { slice_arg(data.cast::<u8>(), len, "data") }?;
+        let value = Value::Tensor(Tensor::new(data, &shape, dtype)?);
+        unsafe { write_out(out, into_handle(value)) }
+    })
+}
+/// # Safety
+/// `value` is live and `data` has room for `count` elements of `dtype`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rlmesh_value_read_array(
+    value: *const RLMeshValue,
+    dtype: i32,
+    data: *mut c_void,
+    count: usize,
+) -> RLMeshStatus {
+    guard(|| {
+        let dtype =
+            dtype_from_c(dtype).ok_or_else(|| CapiError::invalid_arg("invalid tensor dtype"))?;
+        let tensor = unsafe { value_ref(value) }?.as_tensor()?;
+        if tensor.dtype() != dtype || tensor.size() != count {
+            return Err(CapiError::type_error(format!(
+                "expected {count} {} elements, got {} {}",
+                dtype.as_str(),
+                tensor.size(),
+                tensor.dtype().as_str()
+            )));
+        }
+        let bytes = tensor.tobytes();
+        if !bytes.is_empty() {
+            if data.is_null() {
+                return Err(CapiError::invalid_arg("null data"));
+            }
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), data.cast(), bytes.len()) };
+        }
+        Ok(())
     })
 }
 #[unsafe(no_mangle)]

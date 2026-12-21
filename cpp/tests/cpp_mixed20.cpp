@@ -5,7 +5,7 @@
 
 int main() {
   assert(mixed_run_options_size() == sizeof(rlmesh::RunOptions));
-  auto options = mixed_options(rlmesh::RunOptions{}.with_max_episode_steps(5));
+  auto options = mixed_options({.max_episode_steps = 5});
   assert(options.episodes == 2 && *options.max_episode_steps == 5);
   assert(*options.seeds == std::vector<int64_t>({0, 1}));
   const int values[] = {3, 4};

@@ -102,9 +102,8 @@ private:
 // The parts of one env. Plan, Render, RenderMode, Metadata and Tags are optional.
 struct FRLMeshEnvParts
 {
-	using FReset =
-		std::function<rlmesh::ResetResult(std::optional<int64_t> Seed, const std::optional<rlmesh::InfoDict>& Options)>;
-	using FStep = std::function<rlmesh::StepResult(std::optional<rlmesh::Value> Action)>;
+	using FReset = std::function<rlmesh::ResetResult(std::optional<int64_t> Seed, const rlmesh::InfoDict& Options)>;
+	using FStep = std::function<rlmesh::StepResult(const rlmesh::Value& Action)>;
 	using FPlan = std::function<void(rlmesh::Span<const rlmesh::Value> Actions)>;
 	using FRender = std::function<std::optional<rlmesh::Value>()>;
 
@@ -149,7 +148,7 @@ public:
 	std::optional<std::string> render_mode() const { return Parts.RenderMode; }
 	std::optional<rlmesh::Metadata> metadata() const { return Parts.Metadata; }
 
-	rlmesh::ResetResult reset(std::optional<int64_t> Seed, const std::optional<rlmesh::InfoDict>& Options)
+	rlmesh::ResetResult reset(std::optional<int64_t> Seed, const rlmesh::InfoDict& Options)
 	{
 		return GameThread->Call(
 			[&]
@@ -158,7 +157,7 @@ public:
 			});
 	}
 
-	rlmesh::StepResult step(std::optional<rlmesh::Value> Action)
+	rlmesh::StepResult step(const rlmesh::Value& Action)
 	{
 		return GameThread->Call(
 			[&]
@@ -228,10 +227,10 @@ private:
 	static rlmesh::EnvServer MakeServer(std::shared_ptr<FRLMeshGameThread> InGameThread, FRLMeshEnvParts InParts,
 										const std::string& InAddress, std::optional<rlmesh::ServeOptions> InServe)
 	{
-		auto Options = rlmesh::EnvServerOptions{}
-						   .with_address(InAddress)
-						   .with_tags(std::move(InParts.Tags))
-						   .with_options(std::move(InServe));
+		rlmesh::EnvServerOptions Options;
+		Options.address = InAddress;
+		Options.tags = std::move(InParts.Tags);
+		Options.options = std::move(InServe);
 		return rlmesh::EnvServer(FRLMeshGameThreadEnv(std::move(InGameThread), std::move(InParts)), std::move(Options));
 	}
 

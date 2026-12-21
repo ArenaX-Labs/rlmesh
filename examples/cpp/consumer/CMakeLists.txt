@@ -27,9 +27,11 @@ endif()
 
 add_executable(cpp_model ../cpp_model.cpp)
 target_link_libraries(cpp_model PRIVATE rlmesh::rlmesh)
+target_compile_features(cpp_model PRIVATE cxx_std_20)
 
 add_executable(cpp_env ../cpp_env.cpp)
 target_link_libraries(cpp_env PRIVATE rlmesh::rlmesh)
+target_compile_features(cpp_env PRIVATE cxx_std_20)
 
 add_executable(c_env ../../c/c_env.c)
 target_link_libraries(c_env PRIVATE rlmesh::rlmesh)

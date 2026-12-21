@@ -46,9 +46,9 @@ protected:
 		PURE_VIRTUAL(URLMeshEnvComponent::ObservationSpace, return rlmesh::spaces::Discrete(1););
 	virtual rlmesh::spaces::Space ActionSpace() const
 		PURE_VIRTUAL(URLMeshEnvComponent::ActionSpace, return rlmesh::spaces::Discrete(1););
-	virtual rlmesh::ResetResult ResetEnv(std::optional<int64_t> Seed, const std::optional<rlmesh::InfoDict>& Options)
+	virtual rlmesh::ResetResult ResetEnv(std::optional<int64_t> Seed, const rlmesh::InfoDict& Options)
 		PURE_VIRTUAL(URLMeshEnvComponent::ResetEnv, return rlmesh::ResetResult(););
-	virtual rlmesh::StepResult StepEnv(const std::optional<rlmesh::Value>& Action)
+	virtual rlmesh::StepResult StepEnv(const rlmesh::Value& Action)
 		PURE_VIRTUAL(URLMeshEnvComponent::StepEnv, return rlmesh::StepResult(););
 
 	/**

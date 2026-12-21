@@ -8,7 +8,7 @@ int main(int argc, char **argv) {
     return 2;
   try {
     rlmesh::Model model([](const rlmesh::Value &) { return rlmesh::Value(0); });
-    model.run(argv[1], rlmesh::RunOptions{}.with_episodes(1));
+    model.run(argv[1], rlmesh::RunOptions{1});
     return 0;
   } catch (const std::exception &error) {
     std::fprintf(stderr, "%s\n", error.what());

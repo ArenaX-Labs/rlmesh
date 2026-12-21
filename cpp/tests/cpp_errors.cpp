@@ -20,10 +20,8 @@ static_assert(std::is_base_of_v<std::logic_error, rlmesh::TypeError>);
 struct RecoverableEnv {
   rlmesh::spaces::Space observation_space() const { return rlmesh::spaces::Discrete(2); }
   rlmesh::spaces::Space action_space() const { return rlmesh::spaces::Discrete(2); }
-  rlmesh::ResetResult reset(std::optional<int64_t>, const std::optional<rlmesh::InfoDict>&) {
-    return {0, {}};
-  }
-  rlmesh::StepResult step(std::optional<rlmesh::Value>) {
+  rlmesh::ResetResult reset(std::optional<int64_t>, const rlmesh::InfoDict&) { return {0, {}}; }
+  rlmesh::StepResult step(const rlmesh::Value&) {
     throw rlmesh::RecoverableEnvironmentException("raw C++ retry text");
   }
 };
@@ -53,7 +51,7 @@ int main() {
   } catch (const rlmesh::ext::CancelledError& e) {
     assert(std::string(e.what()) == "cancelled");
   }
-  rlmesh::EnvServer server(RecoverableEnv{}, rlmesh::EnvServerOptions{}.with_address(":0/env"));
+  rlmesh::EnvServer server(RecoverableEnv{}, rlmesh::EnvServerOptions{":0/env"});
   server.start();
   const std::string probe = R"PY(uv run --no-sync python -c '
 import sys

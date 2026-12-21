@@ -30,7 +30,7 @@ void URLMeshEnvComponent::BeginPlay()
 	{
 		FRLMeshEnvParts EnvParts(
 			ObservationSpace(), ActionSpace(), std::string(TCHAR_TO_UTF8(*EnvId)),
-			[this](std::optional<int64_t> Seed, const std::optional<rlmesh::InfoDict>& Options)
+			[this](std::optional<int64_t> Seed, const rlmesh::InfoDict& Options)
 			{
 				if (Seed)
 				{
@@ -40,7 +40,7 @@ void URLMeshEnvComponent::BeginPlay()
 				}
 				return ResetEnv(Seed, Options);
 			},
-			[this](std::optional<rlmesh::Value> Action)
+			[this](const rlmesh::Value& Action)
 			{
 				return StepEnv(Action);
 			});

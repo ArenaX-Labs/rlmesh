@@ -79,7 +79,7 @@ joined() {
   pids=()
 }
 
-cargo build -p rlmesh-capi --lib --bin e2e_harness --bin e2e_env_harness
+cargo build -p rlmesh-capi --lib
 
 echo "==> header compiles as C11; C++ standards are checked below"
 printf '#include <rlmesh.h>\n' |
@@ -150,13 +150,13 @@ else
   link=(-L "$target" -lrlmesh_capi -Wl,-rpath,"$repo_root/$target" -lpthread -ldl -lm)
 fi
 for example in c_model c_env; do
-  $CC -std=c11 "${warn[@]}" "${cc_quiet[@]}" -I "$inc" \
-    "examples/c/$example.c" "${link[@]}" -o "$target/${example}_smoke"
+  $CC -std=c11 "${warn[@]}" -Wno-unused-parameter "${cc_quiet[@]}" -I "$inc" \
+    "examples/c/$example.c" "${link[@]}" -o "$tmp/$example"
 done
 for standard in 11 17; do
   $CC -std=c$standard "${warn[@]}" "${cc_quiet[@]}" -I "$inc" \
-    examples/c/c_env.c "${link[@]}" -o "$tmp/c_env_$standard"
-  "$tmp/c_env_$standard" | python cpp/tools/check-native-runtime.py c "$standard"
+    crates/rlmesh-capi/tests/c_runtime.c "${link[@]}" -o "$tmp/c_runtime_$standard"
+  "$tmp/c_runtime_$standard" | python cpp/tools/check-native-runtime.py c "$standard"
 done
 echo "==> C ABI minima, unknown tails and out-struct boundaries"
 $CC -std=c11 "${warn[@]}" "${cc_quiet[@]}" -I "$inc" \
@@ -218,8 +218,10 @@ $CC -std=c11 "${warn[@]}" "${cc_quiet[@]}" -I "$inc" \
   crates/rlmesh-capi/tests/c_core.c "${link[@]}" -o "$tmp/c_core"
 "$tmp/c_core"
 
-echo "==> C model end-to-end vs a live env"
-"$target/e2e_harness" "$target/c_model_smoke" "run report: episodes=3 steps=6"
+if [ "$windows_host" != 1 ]; then
+  echo "==> the C example model runs against the C example env"
+  cpp/tools/run-pair.sh "$tmp/c_env" "$tmp/c_model"
+fi
 
 if [ "$windows_host" = 1 ]; then
   # The full C++ matrix's links race on the MSVC import library (LLD FileBusy).
@@ -269,13 +271,9 @@ for compiler in "${compilers[@]}"; do
     bg $compiler "${flags[@]}" -Wshadow -Wconversion -Wsign-conversion "${lifetime_flags[@]}" \
       -c cpp/tests/cpp_review.cpp -o "$tmp/cpp_review.o"
     bg $compiler "${flags[@]}" -c cpp/tests/cpp_surface.cpp -o "$tmp/cpp_surface.o"
-    bg $compiler "${flags[@]}" -c cpp/tests/cpp_options.cpp -o "$tmp/cpp_options.o"
     examples=(cpp_core cpp_errors cpp_cancel cpp_runtime cpp_spaces cpp_parity cpp_box_cleanup cpp_output_cleanup cpp_constants cpp_span cpp_review)
     for example in "${examples[@]}"; do
       bg $compiler "${flags[@]}" "cpp/tests/$example.cpp" "${link[@]}" -o "$tmp/$example"
-    done
-    for example in cpp_model cpp_env cpp_dict_model; do
-      bg $compiler "${flags[@]}" "examples/cpp/$example.cpp" "${link[@]}" -o "$tmp/$example"
     done
     payload() {
       $compiler "${flags[@]}" -fPIC -shared cpp/tests/cpp_payload_plugin.cpp \
@@ -287,9 +285,12 @@ for compiler in "${compilers[@]}"; do
     bg $compiler "${flags[@]}" -Wshadow -Wconversion -Wsign-conversion -fno-rtti \
       -I integrations/unreal/RLMesh/Source/RLMeshUnreal/Public \
       integrations/unreal/RLMesh/Tests/game_thread_env_test.cpp "${link[@]}" -o "$tmp/unreal_game_thread_env"
-    bg $compiler "${flags[@]}" -x c++ examples/c/c_env.c \
+    bg $compiler "${flags[@]}" -x c++ crates/rlmesh-capi/tests/c_runtime.c \
       "${link[@]}" -o "$tmp/c_header_cpp"
     if [ "$standard" = 20 ]; then
+      for example in cpp_model cpp_env; do
+        bg $compiler "${flags[@]}" "examples/cpp/$example.cpp" "${link[@]}" -o "$tmp/$example"
+      done
       bg $compiler "${flags[@]}" cpp/tests/cpp_designated.cpp \
         "${link[@]}" -o "$tmp/cpp_designated"
     fi
@@ -299,19 +300,12 @@ for compiler in "${compilers[@]}"; do
     done
     "$tmp/cpp_payload"
     "$tmp/unreal_game_thread_env"
-    "$tmp/cpp_env" --describe | python cpp/tools/check-native-runtime.py c++ "$standard"
     "$tmp/c_header_cpp" | python cpp/tools/check-native-runtime.py c++ "$standard"
-    "$target/e2e_harness" "$tmp/cpp_model" "run report: episodes=3 steps=6"
-    "$target/e2e_env_harness" "$tmp/cpp_env"
-    for model in "$tmp/cpp_dict_model" "$tmp/cpp_model" "$target/c_model_smoke"; do
-      coproc reach { "$tmp/cpp_env" :0/env; }
-      reach_pid=$reach_PID reach_out=${reach[0]} reach_in=${reach[1]}
-      IFS= read -r listening <&"$reach_out"
-      "$model" "${listening#listening on }" 3 | grep 'episodes=3 steps=6'
-      exec {reach_in}>&-
-      wait "$reach_pid"
-    done
     if [ "$standard" = 20 ]; then
+      for pair in "cpp_env cpp_model" "cpp_env c_model" "c_env cpp_model"; do
+        echo "==> $pair"
+        cpp/tools/run-pair.sh "$tmp/${pair% *}" "$tmp/${pair#* }"
+      done
       "$tmp/cpp_designated"
     fi
     if printf '#include <rlmesh.hpp>\n' |

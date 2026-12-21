@@ -21,8 +21,8 @@ void check(bool ok, const char* what, int line) {
 int main() {
   using namespace rlmesh::spaces;
 
-  auto obs = Dict({{"pos", Box(-1.0, 1.0, {3})},
-                   {"id", Discrete(4, rlmesh::spaces::DiscreteOptions{}.with_start(1))}});
+  auto obs =
+      Dict({{"pos", Box(-1.0, 1.0, {3})}, {"id", Discrete(4, rlmesh::spaces::DiscreteOptions{1})}});
   CHECK(obs.seed(7) == 7);
   rlmesh::Value x = obs.sample();
   CHECK(obs.contains(x));
@@ -104,31 +104,30 @@ int main() {
   CHECK(reinterpret_cast<const float*>(retained->buffer().data())[0] == 1.25f &&
         reinterpret_cast<const float*>(retained->buffer().data())[1] == -3.5f);
 
-  rlmesh::Value typed = rlmesh::ext::from_vector<float>({1.25f, -3.5f, 0.f, 2.f}, {2, 2});
+  rlmesh::Value typed = rlmesh::Tensor(std::array<float, 4>{1.25f, -3.5f, 0.f, 2.f}, {2, 2});
   CHECK(typed.as_tensor().dtype() == rlmesh::DType::Float32);
   CHECK(typed.as_tensor().shape() == (std::vector<size_t>{2, 2}));
-  CHECK(rlmesh::ext::to_vector<float>(typed.as_tensor()) ==
-        (std::vector<float>{1.25f, -3.5f, 0.f, 2.f}));
-  auto flags = rlmesh::ext::from_vector<bool>({true, false, true}, {3});
+  CHECK(typed.to_vector<float>() == (std::vector<float>{1.25f, -3.5f, 0.f, 2.f}));
+  auto flags = rlmesh::Tensor(std::vector<bool>{true, false, true});
   CHECK(flags.dtype() == rlmesh::DType::Bool);
-  CHECK(rlmesh::ext::to_vector<bool>(flags) == (std::vector<bool>{true, false, true}));
+  CHECK(flags.to_vector<bool>() == (std::vector<bool>{true, false, true}));
   bool wrong_type = false;
   try {
-    rlmesh::ext::to_vector<double>(typed.as_tensor());
+    typed.to_vector<double>();
   } catch (const rlmesh::TypeError&) {
     wrong_type = true;
   }
   CHECK(wrong_type);
   bool same_width = false;
   try {
-    rlmesh::ext::to_vector<int32_t>(typed.as_tensor());
+    typed.to_vector<int32_t>();
   } catch (const rlmesh::TypeError&) {
     same_width = true;
   }
   CHECK(same_width);
   bool short_data = false;
   try {
-    rlmesh::ext::from_vector<int32_t>({1, 2, 3}, {2, 2});
+    rlmesh::Tensor(std::vector<int32_t>{1, 2, 3}, {2, 2});
   } catch (const rlmesh::ValueError&) {
     short_data = true;
   }

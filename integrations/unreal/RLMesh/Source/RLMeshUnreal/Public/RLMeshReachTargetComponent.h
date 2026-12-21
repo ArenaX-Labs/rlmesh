@@ -28,9 +28,8 @@ protected:
 
 	virtual rlmesh::spaces::Space ObservationSpace() const override;
 	virtual rlmesh::spaces::Space ActionSpace() const override;
-	virtual rlmesh::ResetResult ResetEnv(std::optional<int64_t> Seed,
-										 const std::optional<rlmesh::InfoDict>& Options) override;
-	virtual rlmesh::StepResult StepEnv(const std::optional<rlmesh::Value>& Action) override;
+	virtual rlmesh::ResetResult ResetEnv(std::optional<int64_t> Seed, const rlmesh::InfoDict& Options) override;
+	virtual rlmesh::StepResult StepEnv(const rlmesh::Value& Action) override;
 
 private:
 	double Offset() const;

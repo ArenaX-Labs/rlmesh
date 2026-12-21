@@ -14,11 +14,11 @@ try
 	auto env = std::make_shared<gate::EchoEnv>(argv[2]);
 	FRLMeshEnvParts parts(
 		env->observation_space(), env->action_space(), "Gate-v0",
-		[env](std::optional<int64_t> Seed, const std::optional<rlmesh::InfoDict>& Options)
+		[env](std::optional<int64_t> Seed, const rlmesh::InfoDict& Options)
 		{
 			return env->reset(Seed, Options);
 		},
-		[env](std::optional<rlmesh::Value> Action)
+		[env](const rlmesh::Value& Action)
 		{
 			return env->step(std::move(Action));
 		});

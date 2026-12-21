@@ -6,7 +6,7 @@ namespace {
 using namespace gate;
 
 int serve_env(const std::string& row, const std::string& address) {
-  EnvServer server(EchoEnv(row), EnvServerOptions{}.with_address(address));
+  EnvServer server(EchoEnv(row), EnvServerOptions{address});
   server.start();
   std::printf("listening on %s\n", server.address().c_str());
   std::fflush(stdout);
@@ -27,14 +27,13 @@ int serve_model(const std::string& address) {
   }).detach();
   std::puts("serving");
   std::fflush(stdout);
-  try {
-    echo_model().serve(address, ModelServeOptions{}.with_cancel(stop));
-  } catch (const ext::CancelledError&) {
-  }
+  ModelServeOptions options;
+  options.cancel = stop;
+  echo_model().serve(address, options);
   return 0;
 }
 
-RunOptions two_episodes() { return RunOptions{}.with_episodes(2).with_seeds({0, 1}); }
+RunOptions two_episodes() { return RunOptions{2, {0, 1}}; }
 
 int drive(const std::string& verb, const std::string& address, const char* model) {
   if (verb == "run") {
@@ -46,7 +45,7 @@ int drive(const std::string& verb, const std::string& address, const char* model
                 Model::from_address(model).run(address, two_episodes()).num_episodes());
     return 0;
   }
-  RemoteEnv env(RemoteEnvOptions{}.with_address(address));
+  RemoteEnv env(RemoteEnvOptions{address});
   for (int64_t seed = 0; seed < 2; ++seed) {
     auto [observation, info] = env.reset(seed);
     (void)info;

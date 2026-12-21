@@ -37,8 +37,8 @@ static_assert(!std::is_constructible_v<Value, decltype(u8'a')>);
 struct ReviewScalar {
   spaces::Space observation_space() { return spaces::Discrete(2); }
   spaces::Space action_space() { return observation_space(); }
-  ResetResult reset(std::optional<int64_t>, const std::optional<InfoDict>&) { return {0, {}}; }
-  StepResult step(std::optional<Value>) { return {0, 0, true, false, {}}; }
+  ResetResult reset(std::optional<int64_t>, const InfoDict&) { return {0, {}}; }
+  StepResult step(const Value&) { return {0, 0, true, false, {}}; }
 };
 static_assert(!std::is_constructible_v<VectorEnv, std::shared_ptr<ReviewScalar>>);
 struct ReviewVector {
@@ -46,8 +46,8 @@ struct ReviewVector {
   int num_envs() { return count; }
   spaces::Space single_observation_space() { return spaces::Discrete(2); }
   spaces::Space single_action_space() { return single_observation_space(); }
-  ResetResult reset(std::optional<VectorSeed>, const std::optional<InfoDict>&) { return {0, {}}; }
-  VectorStepResult step(std::optional<Value>) { return {0, {0}, {true}, {false}, {}}; }
+  ResetResult reset(std::optional<VectorSeed>, const InfoDict&) { return {0, {}}; }
+  VectorStepResult step(const Value&) { return {0, {0}, {true}, {false}, {}}; }
 };
 struct BadCount {
   operator int() const { return 1; }
@@ -115,8 +115,6 @@ static_assert(noexcept(NO_ADAPTER == NO_ADAPTER));
 static_assert(RandomSample{} == RandomSample{});
 static_assert(noexcept(RandomSample{} != RandomSample{}));
 
-static_assert(std::is_same_v<decltype(RunOptions{}.with_episodes(3)), RunOptions>);
-static_assert(std::is_same_v<decltype(std::declval<RunOptions&>().with_episodes(3)), RunOptions&>);
 static_assert(!std::is_constructible_v<ServedEnv, std::vector<Env>>);
 static_assert(!std::is_constructible_v<ServedEnv, std::array<Env, 1>>);
 static_assert(!std::is_constructible_v<ServedEnv, Span<const Env>>);
@@ -163,31 +161,6 @@ int main() {
   ServedEnv array_borrow(named_array);
   assert(vector_borrow.lanes()[0] == lanes[0].raw());
   assert(array_borrow.lanes()[0] == array[0].raw());
-  auto captured = std::make_shared<int>(42);
-  std::weak_ptr<int> weak = captured;
-  {
-    const auto& options = ModelOptions{}.with_on_close([captured] {});
-    captured.reset();
-    assert(!weak.expired());
-    options.on_close();
-    const auto& run = RunOptions{}.with_episodes(3);
-    assert(run.episodes == 3);
-  }
-  assert(weak.expired());
-  const auto view = View{}
-                        .with_backend(ViewBackend::Http)
-                        .with_port(8009)
-                        .with_fps(20)
-                        .with_source("camera")
-                        .with_format(ViewFormat::Png)
-                        .with_quality(90)
-                        .with_hold(Duration{1})
-                        .with_step_hz(10);
-  assert(view.backend == ViewBackend::Http && view.port == 8009 && view.fps == 20 &&
-         *view.source == "camera" && view.format == ViewFormat::Png && view.quality == 90 &&
-         std::get<Duration>(view.hold).count() == 1 && *view.step_hz == 10);
-  View mutable_view;
-  assert(&mutable_view.with_fps(10) == &mutable_view);
   try {
     VectorEnv negative(ReviewVector{-1});
     assert(false);

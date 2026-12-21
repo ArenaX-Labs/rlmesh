@@ -57,6 +57,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <exception>
 #include <filesystem>
 #include <functional>
@@ -477,6 +478,10 @@ inline void check_status(RLMeshStatus status) {
       throw RLMeshException(message);
   }
 }
+// A serve that was told to stop has done its work.
+inline void check_served(RLMeshStatus status) {
+  if (status != RLMESH_ERR_CANCELLED) check_status(status);
+}
 #if defined(__GNUC__) || defined(__clang__)
 [[gnu::visibility("hidden")]]
 #endif
@@ -790,23 +795,40 @@ class CancelToken {
 struct ToDlpackOptions {
   std::optional<std::pair<int32_t, int32_t>> dl_device{};
   bool copy = false;
-  ToDlpackOptions& with_dl_device(std::optional<std::pair<int32_t, int32_t>> value) & {
-    dl_device = std::move(value);
-    return *this;
-  }
-  ToDlpackOptions with_dl_device(std::optional<std::pair<int32_t, int32_t>> value) && {
-    dl_device = std::move(value);
-    return std::move(*this);
-  }
-  ToDlpackOptions& with_copy(bool value) & {
-    copy = std::move(value);
-    return *this;
-  }
-  ToDlpackOptions with_copy(bool value) && {
-    copy = std::move(value);
-    return std::move(*this);
-  }
 };
+namespace ext {
+/// The dtype whose elements are exactly `T`: `bool`, `intN_t`/`uintN_t`, `float` or `double`.
+/// Other types fail to compile, even same-width ones: plain `char`, and `long long` where
+/// `int64_t` is `long` (glibc x86-64, so Unreal's `int64`). There is no float16 type.
+template <class T>
+constexpr DType dtype_of() {
+  if constexpr (std::is_same_v<T, bool>)
+    return DType::Bool;
+  else if constexpr (std::is_same_v<T, uint8_t>)
+    return DType::Uint8;
+  else if constexpr (std::is_same_v<T, uint16_t>)
+    return DType::Uint16;
+  else if constexpr (std::is_same_v<T, uint32_t>)
+    return DType::Uint32;
+  else if constexpr (std::is_same_v<T, uint64_t>)
+    return DType::Uint64;
+  else if constexpr (std::is_same_v<T, int8_t>)
+    return DType::Int8;
+  else if constexpr (std::is_same_v<T, int16_t>)
+    return DType::Int16;
+  else if constexpr (std::is_same_v<T, int32_t>)
+    return DType::Int32;
+  else if constexpr (std::is_same_v<T, int64_t>)
+    return DType::Int64;
+  else if constexpr (std::is_same_v<T, float>)
+    return DType::Float32;
+  else {
+    static_assert(std::is_same_v<T, double>,
+                  "rlmesh::ext::dtype_of: no dtype has this element type");
+    return DType::Float64;
+  }
+}
+}  // namespace ext
 class Tensor {
   std::shared_ptr<RLMeshTensor> handle_{};
 
@@ -818,6 +840,20 @@ class Tensor {
                                            static_cast<RLMeshDType>(dtype), &p));
     handle_ = {p, rlmesh_tensor_free};
   }
+  /// Copies a `std::vector`, a `std::array` or any other contiguous container, as one axis or
+  /// row-major in `shape`. Throws `ValueError` when the elements do not fill `shape`.
+  template <
+      class C,
+      class T = std::remove_cv_t<std::remove_pointer_t<decltype(std::declval<const C&>().data())>>,
+      std::enable_if_t<std::is_arithmetic_v<T>, int> = 0>
+  explicit Tensor(const C& data, std::vector<size_t> shape)
+      : Tensor(data.data(), data.size() * sizeof(T), std::move(shape), ext::dtype_of<T>()) {}
+  template <class C, class = decltype(std::declval<const C&>().data())>
+  explicit Tensor(const C& data) : Tensor(data, {data.size()}) {}
+  explicit Tensor(const std::vector<bool>& data) : Tensor(data, {data.size()}) {}
+  Tensor(const std::vector<bool>& data, std::vector<size_t> shape)
+      : Tensor(std::vector<uint8_t>(data.begin(), data.end()).data(), data.size(), std::move(shape),
+               DType::Bool) {}
   const RLMeshTensor* raw() const { return handle_.get(); }
   DType dtype() const { return static_cast<DType>(rlmesh_tensor_dtype(raw())); }
   Device device() const { return static_cast<Device>(rlmesh_tensor_device(raw())); }
@@ -874,6 +910,23 @@ class Tensor {
     const auto* p = reinterpret_cast<const std::byte*>(b.value.data);
     return {p, p + b.value.len};
   }
+  /// A copy of the elements in row-major order. Throws `TypeError` unless the dtype is
+  /// `ext::dtype_of<T>()`.
+  template <class T>
+  std::vector<T> to_vector() const {
+    if (dtype() != ext::dtype_of<T>())
+      throw TypeError("expected a " + std::string(rlmesh::to_string(ext::dtype_of<T>())) +
+                      " tensor, got " + std::string(rlmesh::to_string(dtype())));
+    detail::Bytes bytes;
+    detail::check_status(rlmesh_tensor_tobytes(raw(), &bytes.value));
+    std::vector<T> out(size());
+    if constexpr (std::is_same_v<T, bool>)
+      std::transform(bytes.value.data, bytes.value.data + bytes.value.len, out.begin(),
+                     [](uint8_t b) { return b != 0; });
+    else if (bytes.value.len)
+      std::memcpy(out.data(), bytes.value.data, bytes.value.len);
+    return out;
+  }
   std::string to_string() const { return detail::text(rlmesh_tensor_repr, raw()); }
   static Tensor from_dlpack(ext::DlpackPtr&& obj) {
     RLMeshTensor* p = nullptr;
@@ -901,74 +954,6 @@ class Tensor {
 };
 inline std::string to_string(const Tensor& v) { return v.to_string(); }
 inline std::ostream& operator<<(std::ostream& s, const Tensor& v) { return s << v.to_string(); }
-namespace ext {
-/// The dtype whose elements are exactly `T`: `bool`, `intN_t`/`uintN_t`, `float` or `double`.
-/// Other types fail to compile, even same-width ones: plain `char`, and `long long` where
-/// `int64_t` is `long` (glibc x86-64, so Unreal's `int64`). There is no float16 type.
-template <class T>
-constexpr DType dtype_of() {
-  if constexpr (std::is_same_v<T, bool>)
-    return DType::Bool;
-  else if constexpr (std::is_same_v<T, uint8_t>)
-    return DType::Uint8;
-  else if constexpr (std::is_same_v<T, uint16_t>)
-    return DType::Uint16;
-  else if constexpr (std::is_same_v<T, uint32_t>)
-    return DType::Uint32;
-  else if constexpr (std::is_same_v<T, uint64_t>)
-    return DType::Uint64;
-  else if constexpr (std::is_same_v<T, int8_t>)
-    return DType::Int8;
-  else if constexpr (std::is_same_v<T, int16_t>)
-    return DType::Int16;
-  else if constexpr (std::is_same_v<T, int32_t>)
-    return DType::Int32;
-  else if constexpr (std::is_same_v<T, int64_t>)
-    return DType::Int64;
-  else if constexpr (std::is_same_v<T, float>)
-    return DType::Float32;
-  else {
-    static_assert(std::is_same_v<T, double>,
-                  "rlmesh::ext::dtype_of: no dtype has this element type");
-    return DType::Float64;
-  }
-}
-
-/// A tensor copied from `data`, row-major in `shape`, of dtype `dtype_of<T>()`.
-/// Throws `ValueError` when `data` does not fill `shape`.
-template <class T>
-Tensor from_vector(const std::vector<T>& data, std::vector<size_t> shape) {
-  if constexpr (std::is_same_v<T, bool>) {
-    std::vector<uint8_t> bytes(data.begin(), data.end());
-    return Tensor(bytes.data(), bytes.size(), std::move(shape), DType::Bool);
-  } else {
-    return Tensor(data.data(), data.size() * sizeof(T), std::move(shape), dtype_of<T>());
-  }
-}
-
-/// A copy of the tensor's elements in row-major order. Throws `TypeError`
-/// unless the tensor's dtype is `dtype_of<T>()`.
-template <class T>
-std::vector<T> to_vector(const Tensor& tensor) {
-  if (tensor.dtype() != dtype_of<T>())
-    throw TypeError("expected a " + std::string(to_string(dtype_of<T>())) + " tensor, got " +
-                    std::string(to_string(tensor.dtype())));
-  std::vector<std::byte> strided;
-  Span<const std::byte> bytes = tensor.buffer();
-  if (!tensor.is_contiguous()) {
-    strided = tensor.tobytes();
-    bytes = strided;
-  }
-  std::vector<T> out(tensor.size());
-  if constexpr (std::is_same_v<T, bool>)
-    std::transform(bytes.begin(), bytes.begin() + out.size(), out.begin(),
-                   [](std::byte b) { return b != std::byte{0}; });
-  else
-    std::copy(bytes.begin(), bytes.begin() + out.size() * sizeof(T),
-              reinterpret_cast<std::byte*>(out.data()));
-  return out;
-}
-}  // namespace ext
 class Metadata;
 enum class ValueKind { None = 1, Bool, Int, Float, Text, Bytes, Tensor, List, Tuple, Dict };
 class Value {
@@ -1077,6 +1062,11 @@ class Value {
     RLMeshTensor* p = nullptr;
     detail::check_status(rlmesh_value_as_tensor(raw(), &p));
     return Tensor(p);
+  }
+  /// A tensor's elements, as `Tensor::to_vector`.
+  template <class T>
+  std::vector<T> to_vector() const {
+    return as_tensor().to_vector<T>();
   }
   size_t size() const {
     size_t n = 0;
@@ -1321,36 +1311,12 @@ using BoxBound = std::variant<Bound, std::vector<Bound>>;
 /// `Box`'s keyword arguments.
 struct BoxOptions {
   DType dtype = DType::Float32;
-  BoxOptions& with_dtype(DType value) & {
-    dtype = std::move(value);
-    return *this;
-  }
-  BoxOptions with_dtype(DType value) && {
-    dtype = std::move(value);
-    return std::move(*this);
-  }
 };
 
 /// `Discrete`'s keyword arguments.
 struct DiscreteOptions {
   int64_t start = 0;
   DType dtype = DType::Int64;
-  DiscreteOptions& with_start(int64_t value) & {
-    start = std::move(value);
-    return *this;
-  }
-  DiscreteOptions with_start(int64_t value) && {
-    start = std::move(value);
-    return std::move(*this);
-  }
-  DiscreteOptions& with_dtype(DType value) & {
-    dtype = std::move(value);
-    return *this;
-  }
-  DiscreteOptions with_dtype(DType value) && {
-    dtype = std::move(value);
-    return std::move(*this);
-  }
 };
 
 class Space;
@@ -1782,14 +1748,6 @@ class MultiBinary : public Space {
 };
 struct MultiDiscreteOptions {
   DType dtype = DType::Int64;
-  MultiDiscreteOptions& with_dtype(DType value) & {
-    dtype = std::move(value);
-    return *this;
-  }
-  MultiDiscreteOptions with_dtype(DType value) && {
-    dtype = std::move(value);
-    return std::move(*this);
-  }
 };
 class MultiDiscrete : public Space {
   static RLMeshSpace* make(const std::vector<int64_t>& nvec, MultiDiscreteOptions options) {
@@ -1813,22 +1771,6 @@ class MultiDiscrete : public Space {
 struct TextOptions {
   int64_t min_length = 1;
   std::optional<std::string> charset{};
-  TextOptions& with_min_length(int64_t value) & {
-    min_length = std::move(value);
-    return *this;
-  }
-  TextOptions with_min_length(int64_t value) && {
-    min_length = std::move(value);
-    return std::move(*this);
-  }
-  TextOptions& with_charset(std::optional<std::string> value) & {
-    charset = std::move(value);
-    return *this;
-  }
-  TextOptions with_charset(std::optional<std::string> value) && {
-    charset = std::move(value);
-    return std::move(*this);
-  }
 };
 class Text : public Space {
   static RLMeshSpace* make(int64_t max, TextOptions options) {
@@ -1963,13 +1905,11 @@ class EnvContract {
   std::string to_string() const { return detail::text(rlmesh_env_contract_repr, raw()); }
 };
 }  // namespace specs
-inline std::optional<int64_t> trial_index(const std::optional<InfoDict>& options,
+inline std::optional<int64_t> trial_index(const InfoDict& options,
                                           std::optional<size_t> lane = {}) {
-  std::optional<Value> v{};
-  if (options) v = Value(*options);
   bool has = false;
   int64_t n = 0;
-  detail::check_status(rlmesh_trial_index(v ? v->raw() : nullptr, detail::ptr(lane), &has, &n));
+  detail::check_status(rlmesh_trial_index(Value(options).raw(), detail::ptr(lane), &has, &n));
   return has ? std::optional(n) : std::nullopt;
 }
 namespace adapters {
@@ -2301,22 +2241,6 @@ class Adapter : public AdapterBase {
 struct ResolveOptions {
   bool trust_entrypoints = false;
   bool check_inverse = true;
-  ResolveOptions& with_trust_entrypoints(bool value) & {
-    trust_entrypoints = std::move(value);
-    return *this;
-  }
-  ResolveOptions with_trust_entrypoints(bool value) && {
-    trust_entrypoints = std::move(value);
-    return std::move(*this);
-  }
-  ResolveOptions& with_check_inverse(bool value) & {
-    check_inverse = std::move(value);
-    return *this;
-  }
-  ResolveOptions with_check_inverse(bool value) && {
-    check_inverse = std::move(value);
-    return std::move(*this);
-  }
 };
 inline Adapter resolve(const EnvTags& env_tags, const spaces::SpaceSpec& observation_space,
                        const spaces::SpaceSpec& action_space, const ModelSpec& model_spec,
@@ -2365,10 +2289,25 @@ inline RLMeshSpecArg spec_arg(const std::optional<SpecArg>& v) {
 }
 }  // namespace detail
 using Duration = std::chrono::duration<double>;
-using ResetResult = std::tuple<Value, InfoDict>;
-using StepResult = std::tuple<Value, double, bool, bool, InfoDict>;
-using VectorStepResult =
-    std::tuple<Value, std::vector<double>, std::vector<bool>, std::vector<bool>, InfoDict>;
+/// What an env's `reset` returns.
+struct ResetResult {
+  Value observation{};
+  InfoDict info{};
+};
+/// What an env's `step` returns.
+struct StepResult {
+  Value observation{};
+  double reward = 0;
+  bool terminated = false, truncated = false;
+  InfoDict info{};
+};
+/// What a vector env's `step` returns: a batched observation and an entry per lane.
+struct VectorStepResult {
+  Value observation{};
+  std::vector<double> reward{};
+  std::vector<bool> terminated{}, truncated{};
+  InfoDict info{};
+};
 using VectorSeed = std::variant<int64_t, std::vector<int64_t>>;
 namespace detail {
 template <class T>
@@ -2446,10 +2385,9 @@ template <class E>
 using ScalarEnv_expression_1 = decltype(std::declval<E&>().action_space());
 template <class E>
 using ScalarEnv_expression_2 = decltype(std::declval<E&>().reset(
-    std::declval<std::optional<int64_t>&>(), std::declval<const std::optional<InfoDict>&>()));
+    std::declval<std::optional<int64_t>&>(), std::declval<const InfoDict&>()));
 template <class E>
-using ScalarEnv_expression_3 =
-    decltype(std::declval<E&>().step(std::declval<std::optional<Value>&>()));
+using ScalarEnv_expression_3 = decltype(std::declval<E&>().step(std::declval<const Value&>()));
 template <class E, class = void>
 struct ScalarEnv_trait : std::false_type {};
 template <class E>
@@ -2469,10 +2407,9 @@ template <class E>
 using BatchedEnv_expression_2 = decltype(std::declval<E&>().num_envs());
 template <class E>
 using BatchedEnv_expression_3 = decltype(std::declval<E&>().reset(
-    std::declval<std::optional<VectorSeed>&>(), std::declval<const std::optional<InfoDict>&>()));
+    std::declval<std::optional<VectorSeed>&>(), std::declval<const InfoDict&>()));
 template <class E>
-using BatchedEnv_expression_4 =
-    decltype(std::declval<E&>().step(std::declval<std::optional<Value>&>()));
+using BatchedEnv_expression_4 = decltype(std::declval<E&>().step(std::declval<const Value&>()));
 template <class E, class = void>
 struct BatchedEnv_trait : std::false_type {};
 template <class E>
@@ -2492,10 +2429,6 @@ uint64_t checked_num_envs(N count) {
     if (count < 0) throw ValueError("num_envs must not be negative");
   return static_cast<uint64_t>(count);
 }
-inline std::optional<InfoDict> optional_info(const RLMeshValue* p) {
-  if (p) return info(p);
-  return {};
-}
 inline std::vector<Value> copies_of(const RLMeshValue* const* values, size_t count) {
   std::vector<Value> out;
   out.reserve(count);
@@ -2513,10 +2446,6 @@ void pair_suites(C& c, const OptionalList<std::string>& suites, bool post_quantu
   storage.push_back(nullptr);  // an empty list is still a list
   c.suites = storage.data();
   c.suites_len = suites->size();
-}
-inline std::optional<Value> optional_value(const RLMeshValue* p) {
-  if (p) return Value::copy_of(p);
-  return {};
 }
 }  // namespace detail
 class Env {
@@ -2566,7 +2495,7 @@ class Env {
           [&] {
             auto& e = **static_cast<std::shared_ptr<E>*>(u);
             auto [o, i] =
-                e.reset(seed ? std::optional(*seed) : std::nullopt, detail::optional_info(options));
+                e.reset(seed ? std::optional(*seed) : std::nullopt, detail::info(options));
             *obs = o.clone_raw();
             *info = Value(i).clone_raw();
           },
@@ -2577,7 +2506,7 @@ class Env {
       return detail::callback(
           [&] {
             auto& e = **static_cast<std::shared_ptr<E>*>(u);
-            auto [o, r, t, tr, i] = e.step(detail::optional_value(action));
+            auto [o, r, t, tr, i] = e.step(action ? Value::copy_of(action) : Value());
             *reward = r;
             *terminated = t;
             *truncated = tr;
@@ -2680,7 +2609,7 @@ class VectorEnv {
               else
                 seeds = std::vector<int64_t>(seed, seed + seed_len);
             }
-            auto [o, i] = e.reset(seeds, detail::optional_info(options));
+            auto [o, i] = e.reset(seeds, detail::info(options));
             *obs = o.clone_raw();
             *info = Value(i).clone_raw();
           },
@@ -2694,7 +2623,7 @@ class VectorEnv {
             auto& e = *callback_state.object;
             if (detail::checked_num_envs(e.num_envs()) != callback_state.num_envs)
               throw ValueError("vector num_envs changed after construction");
-            auto [o, r, t, tr, i] = e.step(detail::optional_value(action));
+            auto [o, r, t, tr, i] = e.step(action ? Value::copy_of(action) : Value());
             if (detail::checked_num_envs(e.num_envs()) != callback_state.num_envs)
               throw ValueError("vector num_envs changed during step");
             const auto n = static_cast<size_t>(callback_state.num_envs);
@@ -2791,61 +2720,13 @@ struct ServeOptions {
     if (close_timeout) c.close_timeout_seconds = close_timeout->count();
     return c;
   }
-  ServeOptions& with_protection(std::optional<Protection> value) & {
-    protection = value;
-    return *this;
-  }
-  ServeOptions with_protection(std::optional<Protection> value) && {
-    protection = value;
-    return std::move(*this);
-  }
-  ServeOptions& with_suites(OptionalList<std::string> value) & {
-    suites = std::move(value);
-    return *this;
-  }
-  ServeOptions with_suites(OptionalList<std::string> value) && {
-    suites = std::move(value);
-    return std::move(*this);
-  }
-  ServeOptions& with_post_quantum_integrity(bool value) & {
-    post_quantum_integrity = value;
-    return *this;
-  }
-  ServeOptions with_post_quantum_integrity(bool value) && {
-    post_quantum_integrity = value;
-    return std::move(*this);
-  }
-  ServeOptions& with_close_timeout(std::optional<Duration> value) & {
-    close_timeout = std::move(value);
-    return *this;
-  }
-  ServeOptions with_close_timeout(std::optional<Duration> value) && {
-    close_timeout = std::move(value);
-    return std::move(*this);
-  }
 };
 namespace ext {
 struct EnvServerOptions {
   bool publish_describe = false;
-  EnvServerOptions& with_publish_describe(bool value) & {
-    publish_describe = std::move(value);
-    return *this;
-  }
-  EnvServerOptions with_publish_describe(bool value) && {
-    publish_describe = std::move(value);
-    return std::move(*this);
-  }
 };
 struct ModelServeOptions {
   bool no_signal_handlers = false;
-  ModelServeOptions& with_no_signal_handlers(bool value) & {
-    no_signal_handlers = value;
-    return *this;
-  }
-  ModelServeOptions with_no_signal_handlers(bool value) && {
-    no_signal_handlers = value;
-    return std::move(*this);
-  }
 };
 }  // namespace ext
 struct EnvServerOptions {
@@ -2854,46 +2735,6 @@ struct EnvServerOptions {
   std::optional<adapters::EnvTags> tags{};
   bool close_env_on_shutdown = true;
   std::optional<ext::EnvServerOptions> ext{};
-  EnvServerOptions& with_address(std::optional<std::string> value) & {
-    address = std::move(value);
-    return *this;
-  }
-  EnvServerOptions with_address(std::optional<std::string> value) && {
-    address = std::move(value);
-    return std::move(*this);
-  }
-  EnvServerOptions& with_options(std::optional<ServeOptions> value) & {
-    options = std::move(value);
-    return *this;
-  }
-  EnvServerOptions with_options(std::optional<ServeOptions> value) && {
-    options = std::move(value);
-    return std::move(*this);
-  }
-  EnvServerOptions& with_tags(std::optional<adapters::EnvTags> value) & {
-    tags = std::move(value);
-    return *this;
-  }
-  EnvServerOptions with_tags(std::optional<adapters::EnvTags> value) && {
-    tags = std::move(value);
-    return std::move(*this);
-  }
-  EnvServerOptions& with_close_env_on_shutdown(bool value) & {
-    close_env_on_shutdown = std::move(value);
-    return *this;
-  }
-  EnvServerOptions with_close_env_on_shutdown(bool value) && {
-    close_env_on_shutdown = std::move(value);
-    return std::move(*this);
-  }
-  EnvServerOptions& with_ext(std::optional<ext::EnvServerOptions> value) & {
-    ext = std::move(value);
-    return *this;
-  }
-  EnvServerOptions with_ext(std::optional<ext::EnvServerOptions> value) && {
-    ext = std::move(value);
-    return std::move(*this);
-  }
 };
 class EnvServer;
 class EnvFactoryBase;
@@ -2980,7 +2821,8 @@ class EnvServer {
   std::string address() const { return detail::text(rlmesh_env_server_address, raw()); }
   const specs::EnvContract& env_contract() const { return *state_->contract; }
   void start() { detail::check_status(rlmesh_env_server_start(raw())); }
-  void serve() { detail::check_status(rlmesh_env_server_serve(raw())); }
+  /// Serves on this thread until `shutdown()`, SIGTERM or Ctrl-C.
+  void serve() { detail::check_served(rlmesh_env_server_serve(raw())); }
   bool wait(std::optional<Duration> timeout = {}) {
     std::optional<double> t;
     if (timeout) t = timeout->count();
@@ -2994,14 +2836,6 @@ class EnvServer {
 namespace adapters {
 struct TagOptions {
   bool validate = true;
-  TagOptions& with_validate(bool value) & {
-    validate = std::move(value);
-    return *this;
-  }
-  TagOptions with_validate(bool value) && {
-    validate = std::move(value);
-    return std::move(*this);
-  }
 };
 inline Env& tag(Env& env, const EnvTags& tags, TagOptions options = {}) {
   RLMeshTagOptions c = RLMESH_TAG_OPTIONS_INIT;
@@ -3057,30 +2891,6 @@ struct EnvFactoryServeOptions {
   int64_t num_envs = 1;
   Kwargs make_kwargs{};
   std::optional<ext::CancelToken> cancel{};
-  EnvFactoryServeOptions& with_num_envs(int64_t value) & {
-    num_envs = std::move(value);
-    return *this;
-  }
-  EnvFactoryServeOptions with_num_envs(int64_t value) && {
-    num_envs = std::move(value);
-    return std::move(*this);
-  }
-  EnvFactoryServeOptions& with_make_kwargs(Kwargs value) & {
-    make_kwargs = std::move(value);
-    return *this;
-  }
-  EnvFactoryServeOptions with_make_kwargs(Kwargs value) && {
-    make_kwargs = std::move(value);
-    return std::move(*this);
-  }
-  EnvFactoryServeOptions& with_cancel(std::optional<ext::CancelToken> value) & {
-    cancel = std::move(value);
-    return *this;
-  }
-  EnvFactoryServeOptions with_cancel(std::optional<ext::CancelToken> value) && {
-    cancel = std::move(value);
-    return std::move(*this);
-  }
 };
 class EnvFactoryBase {
   using Build = RLMeshEnvFactory* (*)(EnvFactoryBase&);
@@ -3109,6 +2919,7 @@ class EnvFactoryBase {
     if (e) return Env(e);
     return VectorEnv(v);
   }
+  /// Serves on this thread until the cancel token, SIGTERM or Ctrl-C.
   void serve(std::string_view address, const EnvFactoryServeOptions& options = {}) {
     Value k(options.make_kwargs);
     RLMeshEnvFactoryServeOptions c = RLMESH_ENV_FACTORY_SERVE_OPTIONS_INIT;
@@ -3117,7 +2928,7 @@ class EnvFactoryBase {
     if (options.cancel) c.cancel = options.cancel->raw();
     RLMeshExtEnvFactoryServeOptions extra = RLMESH_EXT_ENV_FACTORY_SERVE_OPTIONS_INIT;
     c.ext = &extra;
-    detail::check_status(rlmesh_env_factory_serve(handle(), std::string(address).c_str(), &c));
+    detail::check_served(rlmesh_env_factory_serve(handle(), std::string(address).c_str(), &c));
   }
 };
 namespace ext {
@@ -3345,38 +3156,6 @@ struct ModelOptions {
   EpisodeEndHook on_episode_end{};
   std::function<void()> on_close{};
   bool trust_entrypoints = false;
-  ModelOptions& with_on_close(std::function<void()> value) & {
-    on_close = std::move(value);
-    return *this;
-  }
-  ModelOptions with_on_close(std::function<void()> value) && {
-    on_close = std::move(value);
-    return std::move(*this);
-  }
-  ModelOptions& with_spec(std::optional<SpecArg> value) & {
-    spec = std::move(value);
-    return *this;
-  }
-  ModelOptions with_spec(std::optional<SpecArg> value) && {
-    spec = std::move(value);
-    return std::move(*this);
-  }
-  ModelOptions& with_on_episode_end(EpisodeEndHook value) & {
-    on_episode_end = std::move(value);
-    return *this;
-  }
-  ModelOptions with_on_episode_end(EpisodeEndHook value) && {
-    on_episode_end = std::move(value);
-    return std::move(*this);
-  }
-  ModelOptions& with_trust_entrypoints(bool value) & {
-    trust_entrypoints = std::move(value);
-    return *this;
-  }
-  ModelOptions with_trust_entrypoints(bool value) && {
-    trust_entrypoints = std::move(value);
-    return std::move(*this);
-  }
 };
 struct ModelServeOptions {
   std::optional<ServeOptions> options{};
@@ -3384,38 +3163,6 @@ struct ModelServeOptions {
   std::optional<ext::ModelServeOptions> ext{};
   // The name the model is reached by at address; nullopt reads it off address.
   std::optional<std::string> name{};
-  ModelServeOptions& with_name(std::optional<std::string> value) & {
-    name = std::move(value);
-    return *this;
-  }
-  ModelServeOptions with_name(std::optional<std::string> value) && {
-    name = std::move(value);
-    return std::move(*this);
-  }
-  ModelServeOptions& with_options(std::optional<ServeOptions> value) & {
-    options = std::move(value);
-    return *this;
-  }
-  ModelServeOptions with_options(std::optional<ServeOptions> value) && {
-    options = std::move(value);
-    return std::move(*this);
-  }
-  ModelServeOptions& with_cancel(std::optional<ext::CancelToken> value) & {
-    cancel = std::move(value);
-    return *this;
-  }
-  ModelServeOptions with_cancel(std::optional<ext::CancelToken> value) && {
-    cancel = std::move(value);
-    return std::move(*this);
-  }
-  ModelServeOptions& with_ext(std::optional<ext::ModelServeOptions> value) & {
-    ext = std::move(value);
-    return *this;
-  }
-  ModelServeOptions with_ext(std::optional<ext::ModelServeOptions> value) && {
-    ext = std::move(value);
-    return std::move(*this);
-  }
 };
 namespace detail {
 struct Contexts {
@@ -3895,22 +3642,6 @@ inline constexpr bool Policy = detail::has_predict<P> || detail::has_predict_bat
 struct RemoteModelOptions {
   OptionalList<std::string> suites{};
   bool post_quantum_integrity = false;
-  RemoteModelOptions& with_suites(OptionalList<std::string> value) & {
-    suites = std::move(value);
-    return *this;
-  }
-  RemoteModelOptions with_suites(OptionalList<std::string> value) && {
-    suites = std::move(value);
-    return std::move(*this);
-  }
-  RemoteModelOptions& with_post_quantum_integrity(bool value) & {
-    post_quantum_integrity = value;
-    return *this;
-  }
-  RemoteModelOptions with_post_quantum_integrity(bool value) && {
-    post_quantum_integrity = value;
-    return std::move(*this);
-  }
 };
 class EnvTarget;
 class Binding;
@@ -4033,6 +3764,7 @@ class Model {
     return has ? std::optional(b.text()) : std::nullopt;
   }
   void close() { detail::check_status(rlmesh_model_close(raw())); }
+  /// Serves on this thread until the cancel token, SIGTERM or Ctrl-C.
   void serve(std::string_view address, const ModelServeOptions& options = {}) {
     RLMeshModelServeOptions c = RLMESH_MODEL_SERVE_OPTIONS_INIT;
     std::optional<RLMeshServeOptions> so;
@@ -4048,7 +3780,7 @@ class Model {
       extra.no_signal_handlers = options.ext->no_signal_handlers;
       c.ext = &extra;
     }
-    detail::check_status(rlmesh_model_serve(raw(), std::string(address).c_str(), &c));
+    detail::check_served(rlmesh_model_serve(raw(), std::string(address).c_str(), &c));
   }
   RunResult run([[maybe_unused]] EnvTarget env_or_address,
                 [[maybe_unused]] const RunOptions& options);
@@ -4073,46 +3805,6 @@ struct RemoteEnvOptions {
     if (request_timeout) c.request_timeout_seconds = request_timeout->count();
     return c;
   }
-  RemoteEnvOptions& with_suites(OptionalList<std::string> value) & {
-    suites = std::move(value);
-    return *this;
-  }
-  RemoteEnvOptions with_suites(OptionalList<std::string> value) && {
-    suites = std::move(value);
-    return std::move(*this);
-  }
-  RemoteEnvOptions& with_post_quantum_integrity(bool value) & {
-    post_quantum_integrity = value;
-    return *this;
-  }
-  RemoteEnvOptions with_post_quantum_integrity(bool value) && {
-    post_quantum_integrity = value;
-    return std::move(*this);
-  }
-  RemoteEnvOptions& with_address(std::optional<std::string> value) & {
-    address = std::move(value);
-    return *this;
-  }
-  RemoteEnvOptions with_address(std::optional<std::string> value) && {
-    address = std::move(value);
-    return std::move(*this);
-  }
-  RemoteEnvOptions& with_connect_timeout(std::optional<Duration> value) & {
-    connect_timeout = std::move(value);
-    return *this;
-  }
-  RemoteEnvOptions with_connect_timeout(std::optional<Duration> value) && {
-    connect_timeout = std::move(value);
-    return std::move(*this);
-  }
-  RemoteEnvOptions& with_request_timeout(std::optional<Duration> value) & {
-    request_timeout = std::move(value);
-    return *this;
-  }
-  RemoteEnvOptions with_request_timeout(std::optional<Duration> value) && {
-    request_timeout = std::move(value);
-    return std::move(*this);
-  }
 };
 namespace detail {
 // Own every C output before shared_ptr adoption can allocate or throw.
@@ -4122,6 +3814,57 @@ inline std::pair<Value, Value> adopt_values(RLMeshValue* observation, RLMeshValu
   auto first = Value::adopt(observation_owner.release());
   auto second = Value::adopt(info_owner.release());
   return {std::move(first), std::move(second)};
+}
+template <class Call>
+ResetResult reset_with(const InfoDict& options, Call call) {
+  std::optional<Value> value;
+  if (!options.empty()) value = Value(options);
+  RLMeshValue* observation = nullptr;
+  RLMeshValue* info = nullptr;
+  check_status(call(value ? value->raw() : nullptr, &observation, &info));
+  auto [first, second] = adopt_values(observation, info);
+  return {std::move(first), second.as_dict()};
+}
+template <class Call>
+ResetResult vector_reset_with(const std::optional<VectorSeed>& seed, const InfoDict& options,
+                              Call call) {
+  std::vector<int64_t> seeds;
+  if (seed) {
+    if (auto p = std::get_if<int64_t>(&*seed))
+      seeds.push_back(*p);
+    else
+      seeds = std::get<std::vector<int64_t>>(*seed);
+  }
+  const int64_t empty = 0;
+  const int64_t* first = seeds.empty() ? &empty : seeds.data();
+  return reset_with(options, [&](const RLMeshValue* o, RLMeshValue** obs, RLMeshValue** info) {
+    return call(seed ? first : nullptr, seeds.size(), o, obs, info);
+  });
+}
+template <class Call>
+StepResult step_with(Call call) {
+  RLMeshValue* observation = nullptr;
+  RLMeshValue* info = nullptr;
+  double reward = 0;
+  bool terminated = false, truncated = false;
+  check_status(call(&observation, &reward, &terminated, &truncated, &info));
+  auto [first, second] = adopt_values(observation, info);
+  return {std::move(first), reward, terminated, truncated, second.as_dict()};
+}
+template <class Call>
+VectorStepResult vector_step_with(size_t n, Call call) {
+  std::vector<double> rewards(n);
+  auto terminated = std::make_unique<bool[]>(n);
+  auto truncated = std::make_unique<bool[]>(n);
+  RLMeshValue* observation = nullptr;
+  RLMeshValue* info = nullptr;
+  size_t len = 0;
+  check_status(
+      call(&observation, rewards.data(), terminated.get(), truncated.get(), n, &len, &info));
+  auto [first, second] = adopt_values(observation, info);
+  return {std::move(first), std::move(rewards),
+          std::vector<bool>(terminated.get(), terminated.get() + len),
+          std::vector<bool>(truncated.get(), truncated.get() + len), second.as_dict()};
 }
 }  // namespace detail
 class RemoteEnv {
@@ -4174,24 +3917,14 @@ class RemoteEnv {
     return {};
   }
   void close() { detail::check_status(rlmesh_remote_env_close(raw())); }
-  ResetResult reset(std::optional<int64_t> seed = {}, const std::optional<InfoDict>& options = {}) {
-    std::optional<Value> v;
-    if (options) v = Value(*options);
-    RLMeshValue* o = nullptr;
-    RLMeshValue* info = nullptr;
-    detail::check_status(
-        rlmesh_remote_env_reset(raw(), detail::ptr(seed), v ? v->raw() : nullptr, &o, &info));
-    auto [observation, i] = detail::adopt_values(o, info);
-    return {std::move(observation), i.as_dict()};
+  ResetResult reset(std::optional<int64_t> seed = {}, const InfoDict& options = {}) {
+    return detail::reset_with(options, [&](auto... out) {
+      return rlmesh_remote_env_reset(raw(), detail::ptr(seed), out...);
+    });
   }
   StepResult step(const Value& action) {
-    RLMeshValue* o = nullptr;
-    RLMeshValue* info = nullptr;
-    double r = 0;
-    bool t = false, tr = false;
-    detail::check_status(rlmesh_remote_env_step(raw(), action.raw(), &o, &r, &t, &tr, &info));
-    auto [observation, i] = detail::adopt_values(o, info);
-    return {std::move(observation), r, t, tr, i.as_dict()};
+    return detail::step_with(
+        [&](auto... out) { return rlmesh_remote_env_step(raw(), action.raw(), out...); });
   }
 };
 class RemoteVectorEnv {
@@ -4247,42 +3980,18 @@ class RemoteVectorEnv {
     return {};
   }
   void close() { detail::check_status(rlmesh_remote_vector_env_close(raw())); }
-  ResetResult reset(std::optional<VectorSeed> seed = {},
-                    const std::optional<InfoDict>& options = {}) {
-    std::optional<Value> v;
-    if (options) v = Value(*options);
-    RLMeshValue* o = nullptr;
-    RLMeshValue* info = nullptr;
-    std::vector<int64_t> seeds;
-    if (seed) {
-      if (auto p = std::get_if<int64_t>(&*seed))
-        seeds.push_back(*p);
-      else
-        seeds = std::get<std::vector<int64_t>>(*seed);
-    }
-    int64_t empty = 0;
-    detail::check_status(rlmesh_remote_vector_env_reset(
-        raw(), seed ? (seeds.empty() ? &empty : seeds.data()) : nullptr, seeds.size(),
-        v ? v->raw() : nullptr, &o, &info));
-    auto [observation, i] = detail::adopt_values(o, info);
-    return {std::move(observation), i.as_dict()};
+  ResetResult reset(const std::optional<VectorSeed>& seed = {}, const InfoDict& options = {}) {
+    return detail::vector_reset_with(seed, options, [&](auto... args) {
+      return rlmesh_remote_vector_env_reset(raw(), args...);
+    });
   }
   uint64_t num_envs() const { return rlmesh_remote_vector_env_num_envs(raw()); }
   const spaces::Space& single_observation_space() const { return observation_space(); }
   const spaces::Space& single_action_space() const { return action_space(); }
   VectorStepResult step(const Value& actions) {
-    const auto n = static_cast<size_t>(num_envs());
-    std::vector<double> rewards(n);
-    auto t = std::make_unique<bool[]>(n);
-    auto tr = std::make_unique<bool[]>(n);
-    RLMeshValue* o = nullptr;
-    RLMeshValue* info = nullptr;
-    size_t len = 0;
-    detail::check_status(rlmesh_remote_vector_env_step(raw(), actions.raw(), &o, rewards.data(),
-                                                       t.get(), tr.get(), n, &len, &info));
-    auto [observation, i] = detail::adopt_values(o, info);
-    return {std::move(observation), std::move(rewards), std::vector<bool>(t.get(), t.get() + len),
-            std::vector<bool>(tr.get(), tr.get() + len), i.as_dict()};
+    return detail::vector_step_with(static_cast<size_t>(num_envs()), [&](auto... out) {
+      return rlmesh_remote_vector_env_step(raw(), actions.raw(), out...);
+    });
   }
 };
 struct RandomSample {
@@ -4395,30 +4104,6 @@ struct Clock {
   static Clock stepped() { return {}; }
   /// `"stepped"`.
   std::string_view name() const { return to_string(kind); }
-  Clock& with_replan_every(std::optional<ClockSpan> value) & {
-    replan_every = std::move(value);
-    return *this;
-  }
-  Clock with_replan_every(std::optional<ClockSpan> value) && {
-    replan_every = std::move(value);
-    return std::move(*this);
-  }
-  Clock& with_latency(std::optional<ClockSpan> value) & {
-    latency = std::move(value);
-    return *this;
-  }
-  Clock with_latency(std::optional<ClockSpan> value) && {
-    latency = std::move(value);
-    return std::move(*this);
-  }
-  Clock& with_tick_hz(std::optional<double> value) & {
-    tick_hz = std::move(value);
-    return *this;
-  }
-  Clock with_tick_hz(std::optional<double> value) && {
-    tick_hz = std::move(value);
-    return std::move(*this);
-  }
   RLMeshClock raw() const {
     RLMeshClock c = RLMESH_CLOCK_INIT;
     c.kind = static_cast<RLMeshClockKind>(kind);
@@ -4691,30 +4376,6 @@ struct RunResultSaveOptions {
   std::string model = "model";
   std::string env = "env";
   std::optional<Metadata> config{};
-  RunResultSaveOptions& with_model(std::string value) & {
-    model = std::move(value);
-    return *this;
-  }
-  RunResultSaveOptions with_model(std::string value) && {
-    model = std::move(value);
-    return std::move(*this);
-  }
-  RunResultSaveOptions& with_env(std::string value) & {
-    env = std::move(value);
-    return *this;
-  }
-  RunResultSaveOptions with_env(std::string value) && {
-    env = std::move(value);
-    return std::move(*this);
-  }
-  RunResultSaveOptions& with_config(std::optional<Metadata> value) & {
-    config = std::move(value);
-    return *this;
-  }
-  RunResultSaveOptions with_config(std::optional<Metadata> value) && {
-    config = std::move(value);
-    return std::move(*this);
-  }
 };
 struct RunResult {
   std::vector<EpisodeResult> episodes{};
@@ -5134,70 +4795,6 @@ struct View {
   std::variant<bool, Duration> hold = false;
   std::optional<double> step_hz{};
 
-  View& with_backend(ViewBackend value) & {
-    backend = std::move(value);
-    return *this;
-  }
-  View with_backend(ViewBackend value) && {
-    backend = std::move(value);
-    return std::move(*this);
-  }
-  View& with_port(uint16_t value) & {
-    port = std::move(value);
-    return *this;
-  }
-  View with_port(uint16_t value) && {
-    port = std::move(value);
-    return std::move(*this);
-  }
-  View& with_fps(uint64_t value) & {
-    fps = std::move(value);
-    return *this;
-  }
-  View with_fps(uint64_t value) && {
-    fps = std::move(value);
-    return std::move(*this);
-  }
-  View& with_source(std::optional<std::string> value) & {
-    source = std::move(value);
-    return *this;
-  }
-  View with_source(std::optional<std::string> value) && {
-    source = std::move(value);
-    return std::move(*this);
-  }
-  View& with_format(ViewFormat value) & {
-    format = std::move(value);
-    return *this;
-  }
-  View with_format(ViewFormat value) && {
-    format = std::move(value);
-    return std::move(*this);
-  }
-  View& with_quality(uint8_t value) & {
-    quality = std::move(value);
-    return *this;
-  }
-  View with_quality(uint8_t value) && {
-    quality = std::move(value);
-    return std::move(*this);
-  }
-  View& with_hold(std::variant<bool, Duration> value) & {
-    hold = std::move(value);
-    return *this;
-  }
-  View with_hold(std::variant<bool, Duration> value) && {
-    hold = std::move(value);
-    return std::move(*this);
-  }
-  View& with_step_hz(std::optional<double> value) & {
-    step_hz = std::move(value);
-    return *this;
-  }
-  View with_step_hz(std::optional<double> value) && {
-    step_hz = std::move(value);
-    return std::move(*this);
-  }
   RLMeshView raw() const {
     RLMeshView c = RLMESH_VIEW_INIT;
     c.backend = static_cast<RLMeshViewBackend>(backend);
@@ -5273,129 +4870,9 @@ struct RunOptions {
   std::optional<View> view{};
   uint64_t trial_index_base = 0;
   std::optional<ext::CancelToken> cancel{};
-  RunOptions& with_episodes(std::optional<uint64_t> value) & {
-    episodes = std::move(value);
-    return *this;
-  }
-  RunOptions with_episodes(std::optional<uint64_t> value) && {
-    episodes = std::move(value);
-    return std::move(*this);
-  }
-  RunOptions& with_seeds(OptionalList<int64_t> value) & {
-    seeds = std::move(value);
-    return *this;
-  }
-  RunOptions with_seeds(OptionalList<int64_t> value) && {
-    seeds = std::move(value);
-    return std::move(*this);
-  }
-  RunOptions& with_max_episode_steps(std::optional<uint64_t> value) & {
-    max_episode_steps = std::move(value);
-    return *this;
-  }
-  RunOptions with_max_episode_steps(std::optional<uint64_t> value) && {
-    max_episode_steps = std::move(value);
-    return std::move(*this);
-  }
-  RunOptions& with_max_episode(std::optional<Duration> value) & {
-    max_episode = std::move(value);
-    return *this;
-  }
-  RunOptions with_max_episode(std::optional<Duration> value) && {
-    max_episode = std::move(value);
-    return std::move(*this);
-  }
-  RunOptions& with_hooks(RunHooks* value) & {
-    hooks = std::move(value);
-    return *this;
-  }
-  RunOptions with_hooks(RunHooks* value) && {
-    hooks = std::move(value);
-    return std::move(*this);
-  }
-  RunOptions& with_instruction(std::optional<std::string> value) & {
-    instruction = std::move(value);
-    return *this;
-  }
-  RunOptions with_instruction(std::optional<std::string> value) && {
-    instruction = std::move(value);
-    return std::move(*this);
-  }
-  RunOptions& with_close_env(bool value) & {
-    close_env = std::move(value);
-    return *this;
-  }
-  RunOptions with_close_env(bool value) && {
-    close_env = std::move(value);
-    return std::move(*this);
-  }
-  RunOptions& with_trust_entrypoints(std::optional<bool> value) & {
-    trust_entrypoints = std::move(value);
-    return *this;
-  }
-  RunOptions with_trust_entrypoints(std::optional<bool> value) && {
-    trust_entrypoints = std::move(value);
-    return std::move(*this);
-  }
-  RunOptions& with_clock(std::optional<Clock> value) & {
-    clock = std::move(value);
-    return *this;
-  }
-  RunOptions with_clock(std::optional<Clock> value) && {
-    clock = std::move(value);
-    return std::move(*this);
-  }
-  RunOptions& with_suites(OptionalList<std::string> value) & {
-    suites = std::move(value);
-    return *this;
-  }
-  RunOptions with_suites(OptionalList<std::string> value) && {
-    suites = std::move(value);
-    return std::move(*this);
-  }
-  RunOptions& with_post_quantum_integrity(bool value) & {
-    post_quantum_integrity = value;
-    return *this;
-  }
-  RunOptions with_post_quantum_integrity(bool value) && {
-    post_quantum_integrity = value;
-    return std::move(*this);
-  }
-  RunOptions& with_view(std::optional<View> value) & {
-    view = std::move(value);
-    return *this;
-  }
-  RunOptions with_view(std::optional<View> value) && {
-    view = std::move(value);
-    return std::move(*this);
-  }
-  RunOptions& with_trial_index_base(uint64_t value) & {
-    trial_index_base = std::move(value);
-    return *this;
-  }
-  RunOptions with_trial_index_base(uint64_t value) && {
-    trial_index_base = std::move(value);
-    return std::move(*this);
-  }
-  RunOptions& with_cancel(std::optional<ext::CancelToken> value) & {
-    cancel = std::move(value);
-    return *this;
-  }
-  RunOptions with_cancel(std::optional<ext::CancelToken> value) && {
-    cancel = std::move(value);
-    return std::move(*this);
-  }
 };
 struct BindOptions {
   std::optional<View> view{};
-  BindOptions& with_view(std::optional<View> value) & {
-    view = std::move(value);
-    return *this;
-  }
-  BindOptions with_view(std::optional<View> value) && {
-    view = std::move(value);
-    return std::move(*this);
-  }
   bool close_env = false;
   // How many actions of each predicted chunk play before the model is asked again.
   // Unset: the model's own cadence, else the env's chunk, else 1.
@@ -5408,47 +4885,6 @@ struct BindOptions {
   /// reached by address.
   OptionalList<std::string> suites{};
   bool post_quantum_integrity = false;
-
-  BindOptions& with_suites(OptionalList<std::string> value) & {
-    suites = std::move(value);
-    return *this;
-  }
-  BindOptions with_suites(OptionalList<std::string> value) && {
-    suites = std::move(value);
-    return std::move(*this);
-  }
-  BindOptions& with_post_quantum_integrity(bool value) & {
-    post_quantum_integrity = value;
-    return *this;
-  }
-  BindOptions with_post_quantum_integrity(bool value) && {
-    post_quantum_integrity = value;
-    return std::move(*this);
-  }
-  BindOptions& with_close_env(bool value) & {
-    close_env = value;
-    return *this;
-  }
-  BindOptions with_close_env(bool value) && {
-    close_env = value;
-    return std::move(*this);
-  }
-  BindOptions& with_replan_every(std::optional<uint32_t> value) & {
-    replan_every = value;
-    return *this;
-  }
-  BindOptions with_replan_every(std::optional<uint32_t> value) && {
-    replan_every = value;
-    return std::move(*this);
-  }
-  BindOptions& with_hooks(RunHooks* value) & {
-    hooks = value;
-    return *this;
-  }
-  BindOptions with_hooks(RunHooks* value) && {
-    hooks = value;
-    return std::move(*this);
-  }
 };
 namespace detail {
 template <class C, class O>
@@ -5505,26 +4941,16 @@ class Binding {
     return *this;
   }
   RLMeshBinding* raw() const { return handle_.get(); }
-  ResetResult reset(std::optional<int64_t> seed = {}, const std::optional<InfoDict>& options = {}) {
-    std::optional<Value> v;
-    if (options) v = Value(*options);
-    RLMeshValue* o = nullptr;
-    RLMeshValue* i = nullptr;
-    detail::check_status(
-        rlmesh_binding_reset(raw(), detail::ptr(seed), v ? v->raw() : nullptr, &o, &i));
-    auto [obs, info] = detail::adopt_values(o, i);
-    return {std::move(obs), info.as_dict()};
+  ResetResult reset(std::optional<int64_t> seed = {}, const InfoDict& options = {}) {
+    return detail::reset_with(options, [&](auto... out) {
+      return rlmesh_binding_reset(raw(), detail::ptr(seed), out...);
+    });
   }
   /// Steps under action, or the model's when it is unset.
   StepResult step(const std::optional<Value>& action = {}) {
-    RLMeshValue* o = nullptr;
-    RLMeshValue* i = nullptr;
-    double r = 0;
-    bool t = false, tr = false;
-    detail::check_status(
-        rlmesh_binding_step(raw(), action ? action->raw() : nullptr, &o, &r, &t, &tr, &i));
-    auto [obs, info] = detail::adopt_values(o, i);
-    return {std::move(obs), r, t, tr, info.as_dict()};
+    return detail::step_with([&](auto... out) {
+      return rlmesh_binding_step(raw(), action ? action->raw() : nullptr, out...);
+    });
   }
   bool done() const {
     bool b = false;
@@ -5834,59 +5260,11 @@ struct RecorderOptions {
   std::optional<std::string> result_set_id{};
   uint64_t fps = 30;
   uint8_t quality = 60;
-  RecorderOptions& with_result_set_id(std::optional<std::string> value) & {
-    result_set_id = std::move(value);
-    return *this;
-  }
-  RecorderOptions with_result_set_id(std::optional<std::string> value) && {
-    result_set_id = std::move(value);
-    return std::move(*this);
-  }
-  RecorderOptions& with_fps(uint64_t value) & {
-    fps = std::move(value);
-    return *this;
-  }
-  RecorderOptions with_fps(uint64_t value) && {
-    fps = std::move(value);
-    return std::move(*this);
-  }
-  RecorderOptions& with_quality(uint8_t value) & {
-    quality = std::move(value);
-    return *this;
-  }
-  RecorderOptions with_quality(uint8_t value) && {
-    quality = std::move(value);
-    return std::move(*this);
-  }
 };
 struct RecorderAddOptions {
   std::optional<std::string> task{};
   std::optional<Metadata> config{};
   bool included_in_metrics = true;
-  RecorderAddOptions& with_task(std::optional<std::string> value) & {
-    task = std::move(value);
-    return *this;
-  }
-  RecorderAddOptions with_task(std::optional<std::string> value) && {
-    task = std::move(value);
-    return std::move(*this);
-  }
-  RecorderAddOptions& with_config(std::optional<Metadata> value) & {
-    config = std::move(value);
-    return *this;
-  }
-  RecorderAddOptions with_config(std::optional<Metadata> value) && {
-    config = std::move(value);
-    return std::move(*this);
-  }
-  RecorderAddOptions& with_included_in_metrics(bool value) & {
-    included_in_metrics = std::move(value);
-    return *this;
-  }
-  RecorderAddOptions with_included_in_metrics(bool value) && {
-    included_in_metrics = std::move(value);
-    return std::move(*this);
-  }
 };
 struct RecorderCaptureOptions {
   std::optional<std::string> task{};
@@ -5895,85 +5273,13 @@ struct RecorderCaptureOptions {
   std::shared_ptr<RunContext> binding{};
   std::vector<std::string> video_info_keys = {"video_artifact_path", "video_url"};
   bool included_in_metrics = true;
-  RecorderCaptureOptions& with_task(std::optional<std::string> value) & {
-    task = std::move(value);
-    return *this;
-  }
-  RecorderCaptureOptions with_task(std::optional<std::string> value) && {
-    task = std::move(value);
-    return std::move(*this);
-  }
-  RecorderCaptureOptions& with_config(std::optional<Metadata> value) & {
-    config = std::move(value);
-    return *this;
-  }
-  RecorderCaptureOptions with_config(std::optional<Metadata> value) && {
-    config = std::move(value);
-    return std::move(*this);
-  }
-  RecorderCaptureOptions& with_cameras(OptionalList<std::string> value) & {
-    cameras = std::move(value);
-    return *this;
-  }
-  RecorderCaptureOptions with_cameras(OptionalList<std::string> value) && {
-    cameras = std::move(value);
-    return std::move(*this);
-  }
-  RecorderCaptureOptions& with_binding(std::shared_ptr<RunContext> value) & {
-    binding = std::move(value);
-    return *this;
-  }
-  RecorderCaptureOptions with_binding(std::shared_ptr<RunContext> value) && {
-    binding = std::move(value);
-    return std::move(*this);
-  }
-  RecorderCaptureOptions& with_video_info_keys(std::vector<std::string> value) & {
-    video_info_keys = std::move(value);
-    return *this;
-  }
-  RecorderCaptureOptions with_video_info_keys(std::vector<std::string> value) && {
-    video_info_keys = std::move(value);
-    return std::move(*this);
-  }
-  RecorderCaptureOptions& with_included_in_metrics(bool value) & {
-    included_in_metrics = std::move(value);
-    return *this;
-  }
-  RecorderCaptureOptions with_included_in_metrics(bool value) && {
-    included_in_metrics = std::move(value);
-    return std::move(*this);
-  }
 };
 struct RecorderToDictOptions {
   std::optional<std::string> recorded_at{};
-  RecorderToDictOptions& with_recorded_at(std::optional<std::string> value) & {
-    recorded_at = std::move(value);
-    return *this;
-  }
-  RecorderToDictOptions with_recorded_at(std::optional<std::string> value) && {
-    recorded_at = std::move(value);
-    return std::move(*this);
-  }
 };
 struct RecorderExportOptions {
   std::optional<bool> archive{};
   std::optional<std::string> recorded_at{};
-  RecorderExportOptions& with_archive(std::optional<bool> value) & {
-    archive = std::move(value);
-    return *this;
-  }
-  RecorderExportOptions with_archive(std::optional<bool> value) && {
-    archive = std::move(value);
-    return std::move(*this);
-  }
-  RecorderExportOptions& with_recorded_at(std::optional<std::string> value) & {
-    recorded_at = std::move(value);
-    return *this;
-  }
-  RecorderExportOptions with_recorded_at(std::optional<std::string> value) && {
-    recorded_at = std::move(value);
-    return std::move(*this);
-  }
 };
 namespace detail {
 class NativeRunHooks final : public RunHooks {
@@ -6192,22 +5498,6 @@ struct DescribeOptions {
     c.generated_at = detail::ptr(generated_at);
     return c;
   }
-  DescribeOptions& with_kind(std::optional<DescribeKind> value) & {
-    kind = std::move(value);
-    return *this;
-  }
-  DescribeOptions with_kind(std::optional<DescribeKind> value) && {
-    kind = std::move(value);
-    return std::move(*this);
-  }
-  DescribeOptions& with_generated_at(std::optional<std::string> value) & {
-    generated_at = std::move(value);
-    return *this;
-  }
-  DescribeOptions with_generated_at(std::optional<std::string> value) && {
-    generated_at = std::move(value);
-    return std::move(*this);
-  }
 };
 struct DescribeJsonOptions {
   std::optional<DescribeKind> kind{};
@@ -6224,30 +5514,6 @@ struct DescribeJsonOptions {
       c.served_vector_env = served_env->vector();
     }
     return c;
-  }
-  DescribeJsonOptions& with_kind(std::optional<DescribeKind> value) & {
-    kind = std::move(value);
-    return *this;
-  }
-  DescribeJsonOptions with_kind(std::optional<DescribeKind> value) && {
-    kind = std::move(value);
-    return std::move(*this);
-  }
-  DescribeJsonOptions& with_generated_at(std::optional<std::string> value) & {
-    generated_at = std::move(value);
-    return *this;
-  }
-  DescribeJsonOptions with_generated_at(std::optional<std::string> value) && {
-    generated_at = std::move(value);
-    return std::move(*this);
-  }
-  DescribeJsonOptions& with_served_env(std::optional<ServedEnv> value) & {
-    served_env = std::move(value);
-    return *this;
-  }
-  DescribeJsonOptions with_served_env(std::optional<ServedEnv> value) && {
-    served_env = std::move(value);
-    return std::move(*this);
   }
 };
 inline Metadata describe(Model& obj, const DescribeOptions& options = {}) {
@@ -6362,63 +5628,33 @@ inline std::string_view to_string(ViewFormat v) {
 
 namespace ext {
 inline ResetResult reset(RemoteEnv& handle, const CancelToken& cancel,
-                         std::optional<int64_t> seed = {},
-                         const std::optional<InfoDict>& options = {}) {
-  std::optional<Value> v;
-  if (options) v = Value(*options);
-  RLMeshValue* o = nullptr;
-  RLMeshValue* info = nullptr;
-  detail::check_status(rlmesh_ext_remote_env_reset(
-      handle.raw(), detail::ptr(seed), v ? v->raw() : nullptr, cancel.raw(), &o, &info));
-  auto [observation, i] = detail::adopt_values(o, info);
-  return {std::move(observation), i.as_dict()};
+                         std::optional<int64_t> seed = {}, const InfoDict& options = {}) {
+  return detail::reset_with(
+      options, [&](const RLMeshValue* o, RLMeshValue** observation, RLMeshValue** info) {
+        return rlmesh_ext_remote_env_reset(handle.raw(), detail::ptr(seed), o, cancel.raw(),
+                                           observation, info);
+      });
 }
 inline StepResult step(RemoteEnv& handle, const CancelToken& cancel, const Value& action) {
-  RLMeshValue* o = nullptr;
-  RLMeshValue* info = nullptr;
-  double r = 0;
-  bool t = false, tr = false;
-  detail::check_status(
-      rlmesh_ext_remote_env_step(handle.raw(), action.raw(), cancel.raw(), &o, &r, &t, &tr, &info));
-  auto [observation, i] = detail::adopt_values(o, info);
-  return {std::move(observation), r, t, tr, i.as_dict()};
+  return detail::step_with([&](auto... out) {
+    return rlmesh_ext_remote_env_step(handle.raw(), action.raw(), cancel.raw(), out...);
+  });
 }
 inline ResetResult reset(RemoteVectorEnv& handle, const CancelToken& cancel,
-                         std::optional<VectorSeed> seed = {},
-                         const std::optional<InfoDict>& options = {}) {
-  std::optional<Value> v;
-  if (options) v = Value(*options);
-  RLMeshValue* o = nullptr;
-  RLMeshValue* info = nullptr;
-  std::vector<int64_t> seeds;
-  if (seed) {
-    if (auto p = std::get_if<int64_t>(&*seed))
-      seeds.push_back(*p);
-    else
-      seeds = std::get<std::vector<int64_t>>(*seed);
-  }
-  int64_t empty = 0;
-  detail::check_status(rlmesh_ext_remote_vector_env_reset(
-      handle.raw(), seed ? (seeds.empty() ? &empty : seeds.data()) : nullptr, seeds.size(),
-      v ? v->raw() : nullptr, cancel.raw(), &o, &info));
-  auto [observation, i] = detail::adopt_values(o, info);
-  return {std::move(observation), i.as_dict()};
+                         const std::optional<VectorSeed>& seed = {}, const InfoDict& options = {}) {
+  return detail::vector_reset_with(seed, options,
+                                   [&](const int64_t* seeds, size_t len, const RLMeshValue* o,
+                                       RLMeshValue** observation, RLMeshValue** info) {
+                                     return rlmesh_ext_remote_vector_env_reset(handle.raw(), seeds,
+                                                                               len, o, cancel.raw(),
+                                                                               observation, info);
+                                   });
 }
 inline VectorStepResult step(RemoteVectorEnv& handle, const CancelToken& cancel,
                              const Value& actions) {
-  const auto n = static_cast<size_t>(handle.num_envs());
-  std::vector<double> rewards(n);
-  auto t = std::make_unique<bool[]>(n);
-  auto tr = std::make_unique<bool[]>(n);
-  RLMeshValue* o = nullptr;
-  RLMeshValue* info = nullptr;
-  size_t len = 0;
-  detail::check_status(rlmesh_ext_remote_vector_env_step(handle.raw(), actions.raw(), cancel.raw(),
-                                                         &o, rewards.data(), t.get(), tr.get(), n,
-                                                         &len, &info));
-  auto [observation, i] = detail::adopt_values(o, info);
-  return {std::move(observation), std::move(rewards), std::vector<bool>(t.get(), t.get() + len),
-          std::vector<bool>(tr.get(), tr.get() + len), i.as_dict()};
+  return detail::vector_step_with(static_cast<size_t>(handle.num_envs()), [&](auto... out) {
+    return rlmesh_ext_remote_vector_env_step(handle.raw(), actions.raw(), cancel.raw(), out...);
+  });
 }
 }  // namespace ext
 namespace ext {

@@ -48,15 +48,15 @@ protected:
 	rlmesh::spaces::Space ObservationSpace() const override { return rlmesh::spaces::Box(-1.0, 1.0, {3}); }
 	rlmesh::spaces::Space ActionSpace() const override { return rlmesh::spaces::Discrete(4); }
 
-	rlmesh::ResetResult ResetEnv(std::optional<int64_t> Seed, const std::optional<rlmesh::InfoDict>& Options) override
+	rlmesh::ResetResult ResetEnv(std::optional<int64_t> Seed, const rlmesh::InfoDict& Options) override
 	{
 		// Put the world back to a start state.
 		return {Observe(), {}};
 	}
 
-	rlmesh::StepResult StepEnv(const std::optional<rlmesh::Value>& Action) override
+	rlmesh::StepResult StepEnv(const rlmesh::Value& Action) override
 	{
-		// Apply Action->as_int() to the world.
+		// Apply Action.as_int() to the world.
 		return {Observe(), Reward(), bTerminated, bTruncated, {}};
 	}
 };

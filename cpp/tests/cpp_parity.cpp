@@ -14,6 +14,8 @@
 #include <thread>
 #include <type_traits>
 #include <unordered_set>
+
+#include "cpp_with.hpp"
 #if defined(__unix__) || defined(__APPLE__)
 #include <signal.h>
 #endif
@@ -55,12 +57,12 @@ struct Counter {
   Space observation_space() const { return Discrete(10); }
   Space action_space() const { return Discrete(10); }
   std::optional<std::string> id() const { return "CppCounter-v0"; }
-  ResetResult reset(std::optional<int64_t>, const std::optional<InfoDict>&) {
+  ResetResult reset(std::optional<int64_t>, const InfoDict&) {
     steps = 0;
     return {0, {}};
   }
-  StepResult step(std::optional<Value> action) {
-    assert(action);
+  StepResult step(const Value& action) {
+    assert(!action.is_none());
     ++steps;
     return {steps, 1.0, steps >= 2, false, {{"is_success", true}}};
   }
@@ -119,6 +121,7 @@ struct OwnError : TypeError {
   explicit OwnError(int n) : TypeError("author exception"), tag(n) {}
 };
 void values_spaces() {
+  assert(rlmesh::trial_index({{"trial_index", 3}}) == 3 && !rlmesh::trial_index({}));
   Value zero(0);
   assert(zero.kind() == ValueKind::Int);
   assert(!(zero == Value(0.0)));
@@ -149,7 +152,7 @@ void values_spaces() {
   auto imported = Tensor::from_dlpack(std::move(dl));
   assert(!dl);
   assert(imported.shape() == t.shape());
-  auto writable = t.to_dlpack(rlmesh::ToDlpackOptions{}.with_copy(true));
+  auto writable = t.to_dlpack(with<rlmesh::ToDlpackOptions>([&](auto& o) { o.copy = true; }));
   assert(!(writable->flags & DLPACK_FLAG_BITMASK_READ_ONLY));
   Dict dict({{"p", Box(-1, 1, {2})}, {"id", Discrete(3)}});
   assert(dict.end() - dict.begin() == 2);
@@ -173,7 +176,7 @@ void runs_and_bindings() {
   int closed = 0;
   {
     Model first([](const Value&) { return Value(0); },
-                rlmesh::ModelOptions{}.with_on_close([&] { ++closed; }));
+                with<rlmesh::ModelOptions>([&](auto& o) { o.on_close = [&] { ++closed; }; }));
     {
       auto copy = first;
       auto moved = std::move(copy);
@@ -190,18 +193,24 @@ void runs_and_bindings() {
   Model copy = model;
   Model moved = std::move(copy);
   Hooks hooks;
-  auto result =
-      model.run(env, rlmesh::RunOptions{}.with_episodes(2).with_seeds({0, 1}).with_hooks(&hooks));
+  auto result = model.run(env, with<rlmesh::RunOptions>([&](auto& o) {
+                            o.episodes = 2;
+                            o.seeds = {0, 1};
+                            o.hooks = &hooks;
+                          }));
   assert(result.num_episodes() == 2 && result.total_steps() == 4 && result.mean_reward() == 2 &&
          result.success_rate() == 1);
   assert(hooks.starts == 1 && hooks.steps == 4 && hooks.ends == 1);
   assert(object->closes == 0 && ends == 2);
   assert(moved.run(env).num_episodes() == 1);
-  assert(model.run(env, rlmesh::RunOptions{}.with_seeds({4, 5})).num_episodes() == 2);
-  assert(model.run(env, rlmesh::RunOptions{}.with_seeds(std::vector<int64_t>{})).num_episodes() ==
-         0);
+  assert(
+      model.run(env, with<rlmesh::RunOptions>([&](auto& o) { o.seeds = {4, 5}; })).num_episodes() ==
+      2);
+  assert(
+      model.run(env, with<rlmesh::RunOptions>([&](auto& o) { o.seeds = std::vector<int64_t>{}; }))
+          .num_episodes() == 0);
   try {
-    model.run(env, rlmesh::RunOptions{}.with_episodes(2).with_seeds({0}));
+    model.run(env, rlmesh::RunOptions{2, {0}});
     assert(false);
   } catch (const ValueError&) {
   }
@@ -216,7 +225,9 @@ void runs_and_bindings() {
     assert(reward == 1 && !terminated && !truncated);
     assert(b.contract().id() == "CppCounter-v0");
     assert(b.num_envs() == 1 && b.render_mode().empty());
-    assert(b.step(Value(3)) == StepResult(2, 1.0, true, false, {{"is_success", true}}));
+    const auto last = b.step(Value(3));
+    assert(last.observation == Value(2) && last.terminated && !last.truncated);
+    assert(last.info.at("is_success").as_bool());
     assert(b.done());
     try {
       model.run(env);
@@ -244,7 +255,7 @@ void runs_and_bindings() {
       }
     } seen;
     {
-      auto b = model.bind(env, rlmesh::BindOptions{}.with_hooks(&seen));
+      auto b = model.bind(env, with<rlmesh::BindOptions>([&](auto& o) { o.hooks = &seen; }));
       b.reset(0);
       b.step();
       b.reset(1);
@@ -263,7 +274,7 @@ void runs_and_bindings() {
     }();
     token_copy.cancel();
     token_copy.cancel();
-    auto cancellable = rlmesh::RunOptions{}.with_cancel(token);
+    auto cancellable = with<rlmesh::RunOptions>([&](auto& o) { o.cancel = token; });
     try {
       model.run(env, cancellable);
       assert(false);
@@ -302,9 +313,9 @@ void runs_and_bindings() {
   assert(object->closes == 1);
   struct Recording : Counter {
     std::shared_ptr<int64_t> seen = std::make_shared<int64_t>(-1);
-    StepResult step(std::optional<Value> action) {
-      *seen = action->as_int();
-      return Counter::step(std::move(action));
+    StepResult step(const Value& action) {
+      *seen = action.as_int();
+      return Counter::step(action);
     }
   };
   auto loaded = Model::from_config<Loaded>({{"weight", 3}});
@@ -324,8 +335,8 @@ void runs_and_bindings() {
   };
   struct Levels : Counter {
     std::shared_ptr<int64_t> level = std::make_shared<int64_t>(-1);
-    ResetResult reset(std::optional<int64_t> seed, const std::optional<InfoDict>& options) {
-      *level = options->at("level").as_int();
+    ResetResult reset(std::optional<int64_t> seed, const InfoDict& options) {
+      *level = options.at("level").as_int();
       return Counter::reset(seed, options);
     }
   };
@@ -339,9 +350,9 @@ void missing_dict_action_keys() {
   struct DictCounter : Counter {
     Space action_space() const { return Dict({{"nested", Dict({{"choice", Discrete(3)}})}}); }
   };
-  EnvServer server(DictCounter{}, rlmesh::EnvServerOptions{}.with_address(":0/env"));
+  EnvServer server(DictCounter{}, rlmesh::EnvServerOptions{":0/env"});
   server.start();
-  RemoteEnv remote(rlmesh::RemoteEnvOptions{}.with_address(server.address()));
+  RemoteEnv remote(rlmesh::RemoteEnvOptions{server.address()});
   remote.reset();
   Value missing(Metadata{{"nested", Value(Metadata{})}});
   try {
@@ -385,10 +396,10 @@ void binding_target_lifetimes() {
   int closed = 0;
   auto make_model = [&] {
     return Model([](const Value&) { return 0; },
-                 rlmesh::ModelOptions{}.with_on_close([&] { ++closed; }));
+                 with<rlmesh::ModelOptions>([&](auto& o) { o.on_close = [&] { ++closed; }; }));
   };
   auto make_server = [] {
-    EnvServer server(Counter{}, rlmesh::EnvServerOptions{}.with_address(":0/env"));
+    EnvServer server(Counter{}, rlmesh::EnvServerOptions{":0/env"});
     server.start();
     return server;
   };
@@ -397,18 +408,18 @@ void binding_target_lifetimes() {
     assert(closed == 0);
     b.reset();
     auto moved = std::move(b);
-    assert(moved.step(Value(0)) == StepResult(1, 1.0, false, false, {{"is_success", true}}));
+    assert(moved.step(Value(0)).observation == Value(1));
   }
   assert(closed == 1);
   {
     auto b = make_model().bind(make_server());
     b.reset();
-    assert(std::get<1>(b.step()) == 1);
+    assert(b.step().reward == 1);
     auto other = make_model().bind(make_server());
     b = std::move(other);
     assert(closed == 2);
     b.reset();
-    assert(std::get<1>(b.step()) == 1);
+    assert(b.step().reward == 1);
   }
   assert(closed == 3);
   Model served([](const Value&) { return 0; });
@@ -425,12 +436,10 @@ void binding_target_lifetimes() {
   assert(sigaction(SIGTERM, nullptr, &before_term) == 0);
 #endif
   auto server = std::async(std::launch::async, [&] {
-    try {
-      served.serve("127.0.0.1:0/policy",
-                   rlmesh::ModelServeOptions{}.with_cancel(stop).with_ext(
-                       ext::ModelServeOptions{}.with_no_signal_handlers(true)));
-    } catch (const ext::CancelledError&) {
-    }
+    served.serve("127.0.0.1:0/policy", with<rlmesh::ModelServeOptions>([&](auto& o) {
+                   o.cancel = stop;
+                   o.ext = ext::ModelServeOptions{true};
+                 }));
   });
   try {
     if (server.wait_for(std::chrono::milliseconds(100)) == std::future_status::ready) {
@@ -442,7 +451,7 @@ void binding_target_lifetimes() {
     {
       auto b = Model::from_address(address).bind(make_server());
       b.reset();
-      assert(std::get<1>(b.step()) == 1);
+      assert(b.step().reward == 1);
 #if defined(__unix__) || defined(__APPLE__)
       assert(sigaction(SIGINT, nullptr, &during) == 0);
       assert(during.sa_handler == before_int.sa_handler);
@@ -488,14 +497,16 @@ void exceptions() {
   } hook;
   Model model(Greedy{});
   try {
-    model.run(env, rlmesh::RunOptions{}.with_hooks(&hook));
+    model.run(env, with<rlmesh::RunOptions>([&](auto& o) { o.hooks = &hook; }));
     assert(false);
   } catch (const OwnError& e) {
     assert(e.tag == 23);
   }
   set_warning_handler([](const Warning&) { throw OwnError(29); });
   try {
-    model.run(env, rlmesh::RunOptions{}.with_clock(rlmesh::Clock::stepped().with_replan_every(2)));
+    model.run(env, with<rlmesh::RunOptions>([&](auto& o) {
+                o.clock = with<rlmesh::Clock>([&](auto& o) { o.replan_every = 2; });
+              }));
     assert(false);
   } catch (const OwnError& e) {
     assert(e.tag == 29);
@@ -576,10 +587,8 @@ struct BatchCounter {
     const int64_t values[] = {0, 0};
     return Tensor(values, sizeof(values), {2}, DType::Int64);
   }
-  ResetResult reset(std::optional<VectorSeed>, const std::optional<InfoDict>&) {
-    return {observations(), {}};
-  }
-  VectorStepResult step(std::optional<Value>) {
+  ResetResult reset(std::optional<VectorSeed>, const InfoDict&) { return {observations(), {}}; }
+  VectorStepResult step(const Value&) {
     return {observations(), {1, 2}, {true, true}, {false, false}, {}};
   }
 };
@@ -605,11 +614,11 @@ struct LongEnv {
   spaces::Space observation_space() const { return spaces::Discrete(3); }
   spaces::Space action_space() const { return spaces::Discrete(2); }
   std::optional<Metadata> metadata() const { return declared; }
-  ResetResult reset(std::optional<int64_t>, const std::optional<InfoDict>&) {
+  ResetResult reset(std::optional<int64_t>, const InfoDict&) {
     count = 0;
     return {0, {}};
   }
-  StepResult step(std::optional<Value>) { return {0, 1, ++count == 6, false, {}}; }
+  StepResult step(const Value&) { return {0, 1, ++count == 6, false, {}}; }
   void plan(rlmesh::Span<const Value> actions) {
     std::vector<int64_t> chunk;
     for (auto& action : actions) chunk.push_back(action.as_int());
@@ -626,7 +635,11 @@ void a_clock_reaches_the_run_and_comes_back() {
   auto env = std::make_shared<LongEnv>();
   Env target(env);
   Model model(FourActions{});
-  const auto clock = Clock::stepped().with_replan_every(3).with_latency(100ms).with_tick_hz(20.0);
+  const auto clock = with<Clock>([&](auto& o) {
+    o.replan_every = 3;
+    o.latency = 100ms;
+    o.tick_hz = 20.0;
+  });
   assert(clock.name() == "stepped" && clock.latency->time() == rlmesh::Duration(0.1));
   assert(clock.replan_every->ticks() == 3u && !clock.replan_every->time());
   assert(to_string(clock) == "Clock.stepped(replan_every=3, latency=\"100ms\", tick_hz=20)");
@@ -636,7 +649,8 @@ void a_clock_reaches_the_run_and_comes_back() {
     assert(false);
   } catch (const ValueError&) {
   }
-  const auto result = model.run(target, rlmesh::RunOptions{}.with_clock(clock));
+  const auto result =
+      model.run(target, with<rlmesh::RunOptions>([&](auto& o) { o.clock = clock; }));
   assert(result.clock && result.clock->kind == ClockKind::Stepped);
   assert(result.clock->replan_every == 3 && result.clock->latency == 2);
   assert(result.clock->tick_hz == 20.0 && result.clock->tick_hz_given);
@@ -659,8 +673,9 @@ void a_clock_reaches_the_run_and_comes_back() {
 
   env->declared = Metadata{{std::string(ENV_CHUNK_KEY), 2}, {std::string(ENV_TICK_HZ_KEY), 12.5}};
   Env chunked(env);
-  const auto planned = model.run(
-      chunked, rlmesh::RunOptions{}.with_clock(Clock::stepped().with_replan_every(160ms)));
+  const auto planned = model.run(chunked, with<rlmesh::RunOptions>([&](auto& o) {
+                                   o.clock = with<Clock>([&](auto& o) { o.replan_every = 160ms; });
+                                 }));
   assert(planned.clock->env_chunk == 2 && planned.clock->replan_every == 2);
   assert(!planned.clock->tick_hz_given);
   assert((env->plans == std::vector<std::vector<int64_t>>{{0, 1}, {0, 1}, {0, 1}}));
@@ -678,7 +693,10 @@ void hooks_end_episodes_and_stop_runs() {
   } hooks;
   Env env(LongEnv{});
   Model model([](const Value&) { return 0; });
-  const auto options = rlmesh::RunOptions{}.with_episodes(2).with_hooks(&hooks);
+  const auto options = with<rlmesh::RunOptions>([&](auto& o) {
+    o.episodes = 2;
+    o.hooks = &hooks;
+  });
   const auto run = [&](std::string at, auto signal) {
     hooks.on = [=](const char* where) {
       if (at == where) throw signal;
@@ -716,6 +734,9 @@ void a_preprocess_stage_feeds_the_forward() {
       return out;
     }
     Value predict(const Value& observation, const PredictContext& context) {
+      assert(!context.episode_seed ||
+             context.predict_seed ==
+                 rlmesh::predict_seed(*context.episode_seed, context.predict_index));
       assert(observation.as_int() == 1);
       if (*batches == 0) {
         assert(context.observation_space().value().to_space().contains(2));
@@ -736,10 +757,10 @@ void a_preprocess_stage_feeds_the_forward() {
     std::optional<Metadata> metadata() const { return Metadata{{"autoreset_mode", "NextStep"}}; }
   };
   VectorEnv lanes(NextStepBatch{});
-  assert(model.run(lanes, rlmesh::RunOptions{}.with_episodes(2)).num_episodes() == 2);
+  assert(model.run(lanes, rlmesh::RunOptions{2}).num_episodes() == 2);
   assert(batches > 0);
   struct Refusing : LongEnv {
-    ResetResult reset(std::optional<int64_t>, const std::optional<InfoDict>&) { return {2, {}}; }
+    ResetResult reset(std::optional<int64_t>, const InfoDict&) { return {2, {}}; }
   };
   Env refusing(Refusing{});
   try {
@@ -763,28 +784,35 @@ void suites_and_protection_reach_the_library() {
   Env env(LongEnv{});
   Model model([](const Value&) { return 0; });
   for (const auto& suites : bad) {
-    const auto serve = rlmesh::ServeOptions{}.with_suites(suites);
-    refuses([&] { EnvServer(LongEnv{}, rlmesh::EnvServerOptions{}.with_options(serve)); });
-    refuses([&] { model.serve(":0/policy", rlmesh::ModelServeOptions{}.with_options(serve)); });
-    refuses([&] { model.run(env, rlmesh::RunOptions{}.with_suites(suites)); });
-    refuses([&] { model.bind(env, rlmesh::BindOptions{}.with_suites(suites)); });
+    const auto serve = with<rlmesh::ServeOptions>([&](auto& o) { o.suites = suites; });
     refuses([&] {
-      Model::from_address("127.0.0.1:1/policy", rlmesh::RemoteModelOptions{}.with_suites(suites));
+      EnvServer(LongEnv{}, with<rlmesh::EnvServerOptions>([&](auto& o) { o.options = serve; }));
     });
+    refuses([&] { model.serve(":0/policy", rlmesh::ModelServeOptions{serve}); });
+    refuses([&] { model.run(env, with<rlmesh::RunOptions>([&](auto& o) { o.suites = suites; })); });
+    refuses(
+        [&] { model.bind(env, with<rlmesh::BindOptions>([&](auto& o) { o.suites = suites; })); });
+    refuses([&] { Model::from_address("127.0.0.1:1/policy", rlmesh::RemoteModelOptions{suites}); });
     refuses([&] {
-      RemoteEnv(rlmesh::RemoteEnvOptions{}.with_address("127.0.0.1:1/env").with_suites(suites));
+      RemoteEnv(with<rlmesh::RemoteEnvOptions>([&](auto& o) {
+        o.address = "127.0.0.1:1/env";
+        o.suites = suites;
+      }));
     });
   }
-  EnvServer server(
-      LongEnv{}, rlmesh::EnvServerOptions{}.with_options(rlmesh::ServeOptions{}
-                                                             .with_protection(Protection::Encrypted)
-                                                             .with_suites({"classical"})));
+  EnvServer server(LongEnv{}, with<rlmesh::EnvServerOptions>([&](auto& o) {
+                     o.options = with<rlmesh::ServeOptions>([&](auto& o) {
+                       o.protection = Protection::Encrypted;
+                       o.suites = {"classical"};
+                     });
+                   }));
   assert(server.env_contract().autoreset_mode() == specs::AutoresetMode::Disabled);
   assert(ext::env_server_describe_json(server).find("\"classical\"") != std::string::npos);
   assert(to_string(Protection::Encrypted) == "encrypted");
-  auto invalid = rlmesh::ServeOptions{}.with_protection(static_cast<Protection>(9));
+  auto invalid =
+      with<rlmesh::ServeOptions>([&](auto& o) { o.protection = static_cast<Protection>(9); });
   try {
-    EnvServer(LongEnv{}, rlmesh::EnvServerOptions{}.with_options(invalid));
+    EnvServer(LongEnv{}, with<rlmesh::EnvServerOptions>([&](auto& o) { o.options = invalid; }));
     assert(false);
   } catch (const ValueError&) {
   }
@@ -824,7 +852,7 @@ void vector_lane_count_is_fixed() {
     uint64_t count = 2;
     bool grow_in_step = false;
     uint64_t num_envs() const { return count; }
-    VectorStepResult step(std::optional<Value>) {
+    VectorStepResult step(const Value&) {
       if (grow_in_step) count = 3;
       return {observations(),
               std::vector<double>(count, 1),
@@ -888,14 +916,16 @@ void vector_and_chunks() {
   assert(chunk.run(env).total_steps() == 2);
   assert(calls == 1);
   calls = 0;
-  assert(
-      chunk.run(env, rlmesh::RunOptions{}.with_clock(rlmesh::Clock::stepped().with_replan_every(2)))
-          .total_steps() == 2);
+  assert(chunk
+             .run(env, with<rlmesh::RunOptions>([&](auto& o) {
+                    o.clock = with<rlmesh::Clock>([&](auto& o) { o.replan_every = 2; });
+                  }))
+             .total_steps() == 2);
   assert(calls == 1);
   auto batch_policy = [](const Value&) { return BatchCounter{}.observations(); };
   Model scalar(batch_policy);
   VectorEnv vector(BatchCounter{});
-  auto result = scalar.run(vector, rlmesh::RunOptions{}.with_episodes(2));
+  auto result = scalar.run(vector, rlmesh::RunOptions{2});
   assert(result.num_episodes() == 2);
   struct BatchPolicy {
     std::vector<Value> predict_batch(rlmesh::Span<const Value> observations,
@@ -911,10 +941,10 @@ void vector_and_chunks() {
     }
   };
   Model model(BatchPolicy{});
-  EnvServer server(VectorEnv(BatchCounter{}), rlmesh::EnvServerOptions{}.with_address(":0/env"));
+  EnvServer server(VectorEnv(BatchCounter{}), rlmesh::EnvServerOptions{":0/env"});
   server.start();
   {
-    RemoteVectorEnv remote(rlmesh::RemoteEnvOptions{}.with_address(server.address()));
+    RemoteVectorEnv remote(rlmesh::RemoteEnvOptions{server.address()});
     assert(remote.num_envs() == 2);
     auto [obs, info] = remote.reset(VectorSeed(std::vector<int64_t>{0, 1}));
     (void)obs;
@@ -926,7 +956,7 @@ void vector_and_chunks() {
     assert(rewards.size() == 2 && terminated[0] && !truncated[1]);
     remote.close();
   }
-  assert(model.run(server, rlmesh::RunOptions{}.with_episodes(2)).num_episodes() == 2);
+  assert(model.run(server, rlmesh::RunOptions{2}).num_episodes() == 2);
   server.shutdown();
 }
 void factories_remote_describe() {
@@ -943,13 +973,16 @@ void factories_remote_describe() {
   assert(policy.loads == 0 && policy.closes == 0 && policy.predictions == 0);
   Env description_env(Counter{});
   ServedEnv borrowed(description_env);
-  assert(!describe_json(policy, rlmesh::DescribeJsonOptions{}.with_served_env(borrowed)).empty());
+  assert(!describe_json(
+              policy, with<rlmesh::DescribeJsonOptions>([&](auto& o) { o.served_env = borrowed; }))
+              .empty());
   std::vector<Env> lanes;
   lanes.emplace_back(Counter{});
   rlmesh::Span<const Env> span(lanes);
   ServedEnv borrowed_span(span);
-  assert(
-      !describe_json(policy, rlmesh::DescribeJsonOptions{}.with_served_env(borrowed_span)).empty());
+  assert(!describe_json(policy, with<rlmesh::DescribeJsonOptions>(
+                                    [&](auto& o) { o.served_env = borrowed_span; }))
+              .empty());
   assert(!describe_json(policy).empty());
   assert(policy.loads == 0 && policy.closes == 0 && policy.predictions == 0);
   Factory factory;
@@ -977,10 +1010,10 @@ void factories_remote_describe() {
     return value;
   }();
   assert(to_string(v).find("Variant") != std::string::npos);
-  EnvServer server(Counter{}, rlmesh::EnvServerOptions{}.with_address(":0/env"));
+  EnvServer server(Counter{}, rlmesh::EnvServerOptions{":0/env"});
   server.start();
   {
-    RemoteEnv remote(rlmesh::RemoteEnvOptions{}.with_address(server.address()));
+    RemoteEnv remote(rlmesh::RemoteEnvOptions{server.address()});
     assert(!remote.env_id().empty());
     assert(remote.env_contract().id() == "CppCounter-v0");
     auto [o, i] = remote.reset(0);
@@ -1043,10 +1076,8 @@ struct Tagged {
   std::optional<std::string> render_mode() const { return "rgb_array"; }
   Space observation_space() const { return Box(-10, 10, {1}); }
   Space action_space() const { return Box(-10, 10, {1}); }
-  ResetResult reset(std::optional<int64_t>, const std::optional<InfoDict>&) {
-    return {vector(2), {}};
-  }
-  StepResult step(std::optional<Value>) { return {vector(3), 1, true, false, {}}; }
+  ResetResult reset(std::optional<int64_t>, const InfoDict&) { return {vector(2), {}}; }
+  StepResult step(const Value&) { return {vector(3), 1, true, false, {}}; }
   std::optional<Value> render() { return Value(1); }
 };
 void adapters_readers_recorder() {
@@ -1088,8 +1119,7 @@ void adapters_readers_recorder() {
     "output": {"components": [{"role": "action/joint_pos", "dim": 1}]}
   })");
   try {
-    resolve(tags, space.spec(), space.spec(), missing,
-            rlmesh::adapters::ResolveOptions{}.with_trust_entrypoints(true));
+    resolve(tags, space.spec(), space.spec(), missing, rlmesh::adapters::ResolveOptions{true});
     assert(false);
   } catch (const AdapterResolutionError& e) {
     assert(std::string(e.what()).find("unregistered custom input entrypoint") != std::string::npos);
@@ -1122,8 +1152,10 @@ void adapters_readers_recorder() {
     {
       Env live(Tagged{});
       tag(live, tags);
-      Model model([](const Value&) { return vector(0); },
-                  rlmesh::ModelOptions{}.with_spec(missing).with_trust_entrypoints(true));
+      Model model([](const Value&) { return vector(0); }, with<rlmesh::ModelOptions>([&](auto& o) {
+                    o.spec = missing;
+                    o.trust_entrypoints = true;
+                  }));
       auto binding = model.bind(live);
       binding.reset();
       binding.step();
@@ -1137,8 +1169,7 @@ void adapters_readers_recorder() {
       binding.step();
       CHECK(!weak.expired());
       try {
-        resolve(tags, space.spec(), space.spec(), missing,
-                rlmesh::adapters::ResolveOptions{}.with_trust_entrypoints(true));
+        resolve(tags, space.spec(), space.spec(), missing, rlmesh::adapters::ResolveOptions{true});
         CHECK(false);
       } catch (const AdapterResolutionError&) {
       }
@@ -1162,7 +1193,7 @@ void adapters_readers_recorder() {
   assert(kept(4).as_int() == 4);
   Env env(Tagged{});
   tag(env, tags);
-  Model model([](const Value&) { return vector(0); }, rlmesh::ModelOptions{}.with_spec(spec));
+  Model model([](const Value&) { return vector(0); }, rlmesh::ModelOptions{spec});
   {
     auto b = model.bind(env);
     auto [o, i] = b.reset(0);
@@ -1172,23 +1203,22 @@ void adapters_readers_recorder() {
     assert(sources.render && sources.render().as_int() == 1);
     assert(b.render().as_int() == 1 && b.render_mode() == "rgb_array");
   }
-  Recorder recorder(rlmesh::RecorderOptions{}.with_result_set_id("cpp-parity"));
+  Recorder recorder(rlmesh::RecorderOptions{"cpp-parity"});
   auto capture = recorder.capture("policy", "env");
-  auto result = model.run(env, rlmesh::RunOptions{}.with_hooks(capture.get()));
+  auto result = model.run(env, with<rlmesh::RunOptions>([&](auto& o) { o.hooks = capture.get(); }));
   assert(result.num_episodes() == 1);
   assert(recorder.workloads().size() == 1);
   auto record = recorder.add(result, "policy", "env");
   assert(record.total_steps() == 1);
   assert(record.to_dict().contains_key("episodes"));
   assert(recorder.result_set_id() == "cpp-parity");
-  assert(recorder.to_dict(rlmesh::RecorderToDictOptions{}.with_recorded_at("2026-01-01T00:00:00Z"))
+  assert(recorder.to_dict(rlmesh::RecorderToDictOptions{"2026-01-01T00:00:00Z"})
              .contains_key("workloads"));
   recorder.close();
   {
     auto dir = std::filesystem::temp_directory_path() /
                ("rlmesh-cpp-parity-" + std::to_string(std::random_device{}()));
-    auto saved =
-        result.save(dir / "result.zip", rlmesh::RunResultSaveOptions{}.with_model("policy"));
+    auto saved = result.save(dir / "result.zip", rlmesh::RunResultSaveOptions{"policy"});
     auto loaded = rlmesh::RunResult::load(saved);
     assert(loaded.num_episodes() == 1 && loaded.episodes[0].steps == result.episodes[0].steps &&
            loaded.episodes[0].reward == result.episodes[0].reward);

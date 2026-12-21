@@ -16,7 +16,7 @@ public:
 	rlmesh::spaces::Space ObservationSpace() const
 	{
 		using namespace rlmesh::spaces;
-		return Dict({{"camera", Box(0, 255, {256, 256, 3}, BoxOptions{}.with_dtype(rlmesh::DType::Uint8))},
+		return Dict({{"camera", Box(0, 255, {256, 256, 3}, BoxOptions{rlmesh::DType::Uint8})},
 					 {"eef_pos", Box(-INFINITY, INFINITY, {3})},
 					 {"target_pos", Box(-INFINITY, INFINITY, {3})}});
 	}
@@ -43,7 +43,7 @@ public:
 		return {{std::string(rlmesh::ENV_RESET_OPTIONS_KEY), rlmesh::Value::list({"trial_index"})}};
 	}
 
-	rlmesh::ResetResult Reset(std::optional<int64_t> Seed, const std::optional<rlmesh::InfoDict>& Options)
+	rlmesh::ResetResult Reset(std::optional<int64_t> Seed, const rlmesh::InfoDict& Options)
 	{
 		OnGameThread();
 		const std::optional<int64_t> Trial = rlmesh::trial_index(Options);
@@ -56,12 +56,12 @@ public:
 		return {Observe(), {}};
 	}
 
-	rlmesh::StepResult Step(std::optional<rlmesh::Value> Action)
+	rlmesh::StepResult Step(const rlmesh::Value& Action)
 	{
 		OnGameThread();
-		if (!Action)
+		if (Action.is_none())
 			throw rlmesh::TypeError("step without an action");
-		const rlmesh::Tensor Delta = Action->as_tensor();
+		const rlmesh::Tensor Delta = Action.as_tensor();
 		if (Delta.dtype() != rlmesh::DType::Float32 || Delta.size() != 3)
 			throw rlmesh::TypeError("expected a float32[3] action");
 		const auto* Values = reinterpret_cast<const float*>(Delta.buffer().data());
@@ -121,11 +121,11 @@ try
 	auto scene = std::make_shared<FReachScene>();
 	FRLMeshEnvParts parts(
 		scene->ObservationSpace(), scene->ActionSpace(), "GameThreadReach-v0",
-		[scene](std::optional<int64_t> Seed, const std::optional<rlmesh::InfoDict>& Options)
+		[scene](std::optional<int64_t> Seed, const rlmesh::InfoDict& Options)
 		{
 			return scene->Reset(Seed, Options);
 		},
-		[scene](std::optional<rlmesh::Value> Action)
+		[scene](const rlmesh::Value& Action)
 		{
 			return scene->Step(std::move(Action));
 		});

@@ -63,14 +63,14 @@ try
 	{
 		return FRLMeshEnvParts(
 			observation_space(), rlmesh::spaces::Box(-1, 1, {3}), "Counter-v0",
-			[&](std::optional<int64_t>, const std::optional<rlmesh::InfoDict>& options)
+			[&](std::optional<int64_t>, const rlmesh::InfoDict& options)
 			{
 				every_call_on_game_thread &= std::this_thread::get_id() == game_thread;
 				position = 0;
 				trial = rlmesh::trial_index(options).value_or(-1);
 				return rlmesh::ResetResult{observe(), {}};
 			},
-			[&](std::optional<rlmesh::Value>)
+			[&](const rlmesh::Value&)
 			{
 				every_call_on_game_thread &= std::this_thread::get_id() == game_thread;
 				++position;
@@ -102,14 +102,14 @@ try
 											  {
 												  return vector3(1);
 											  },
-											  rlmesh::ModelOptions{}.with_spec(rlmesh::NO_ADAPTER));
-										  return model.run(address, rlmesh::RunOptions{}.with_episodes(2));
+											  rlmesh::ModelOptions{rlmesh::NO_ADAPTER});
+										  return model.run(address, rlmesh::RunOptions{2});
 									  });
 	EXPECT(result.num_episodes() == 2);
 	EXPECT(result.total_steps() == 6);
 
 	{
-		rlmesh::RemoteEnv remote(rlmesh::RemoteEnvOptions{}.with_address(address));
+		rlmesh::RemoteEnv remote(rlmesh::RemoteEnvOptions{address});
 		EXPECT(remote.env_contract().id() == "Counter-v0");
 		EXPECT(remote.render_mode() == std::optional<std::string>("rgb_array"));
 		EXPECT(remote.metadata().contains_key(rlmesh::ENV_RESET_OPTIONS_KEY));
@@ -145,7 +145,7 @@ try
 		FRLMeshEnvParts silent = counter();
 		silent.Render = frame;
 		FRLMeshGameThreadServer plain(std::move(silent), ":0/env");
-		rlmesh::RemoteEnv remote(rlmesh::RemoteEnvOptions{}.with_address(plain.Address()));
+		rlmesh::RemoteEnv remote(rlmesh::RemoteEnvOptions{plain.Address()});
 		EXPECT(!remote.render_mode());
 		EXPECT(remote.metadata().empty());
 		EXPECT(!pumped(plain,
@@ -183,8 +183,7 @@ try
 			every_call_on_game_thread &= std::this_thread::get_id() == game_thread;
 			plans.push_back(actions.size());
 		};
-		FRLMeshGameThreadServer planned(std::move(chunked), ":0/env",
-										rlmesh::ServeOptions{}.with_suites({"classical"}));
+		FRLMeshGameThreadServer planned(std::move(chunked), ":0/env", rlmesh::ServeOptions{{}, {}, {"classical"}});
 		struct Two
 		{
 			rlmesh::Value predict(const rlmesh::Value&) { return vector3(1); }
@@ -193,7 +192,7 @@ try
 		const auto run = pumped(planned,
 								[&]
 								{
-									rlmesh::Model model(Two{}, rlmesh::ModelOptions{}.with_spec(rlmesh::NO_ADAPTER));
+									rlmesh::Model model(Two{}, rlmesh::ModelOptions{rlmesh::NO_ADAPTER});
 									return model.run(planned.Address());
 								});
 		EXPECT(run.total_steps() == 3);
@@ -205,7 +204,7 @@ try
 		bool refused = false;
 		try
 		{
-			FRLMeshGameThreadServer unknown(counter(), ":0/env", rlmesh::ServeOptions{}.with_suites({"no-such-suite"}));
+			FRLMeshGameThreadServer unknown(counter(), ":0/env", rlmesh::ServeOptions{{}, {}, {"no-such-suite"}});
 		}
 		catch (const rlmesh::ValueError&)
 		{

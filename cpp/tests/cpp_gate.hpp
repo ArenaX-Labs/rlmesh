@@ -16,7 +16,7 @@ inline Space f32_box(double low, double high, std::vector<int64_t> shape) {
   return Box(low, high, shape);
 }
 inline Space typed_box(Bound low, Bound high, std::vector<int64_t> shape, DType dtype) {
-  return Box(low, high, shape, BoxOptions{}.with_dtype(dtype));
+  return Box(low, high, shape, BoxOptions{dtype});
 }
 
 inline Space gate_space(const std::string& row) {
@@ -35,7 +35,7 @@ inline Space gate_space(const std::string& row) {
   if (row == "box_u32") return typed_box(0, 1 << 30, {2}, DType::Uint32);
   if (row == "box_bool") return typed_box(0, 1, {3}, DType::Bool);
   if (row == "discrete") return Discrete(4);
-  if (row == "discrete_start") return Discrete(5, DiscreteOptions{}.with_start(-2));
+  if (row == "discrete_start") return Discrete(5, DiscreteOptions{-2});
   if (row == "multi_discrete") return MultiDiscrete({3, 5, 2});
   if (row == "multi_discrete_2d") throw Unsupported{"C++ MultiDiscrete takes a 1-D nvec"};
   if (row == "multi_discrete_start") throw Unsupported{"C++ MultiDiscrete takes no start"};
@@ -51,7 +51,7 @@ inline Space gate_space(const std::string& row) {
   if (row == "tuple") return Tuple({Discrete(2), f32_box(-1, 1, {2})});
   if (row == "tuple_nested")
     return Tuple({Dict({{"a", Discrete(2)}}), Tuple({MultiBinary({2}), f32_box(-1, 1, {2})})});
-  if (row == "text") return Text(12, TextOptions{}.with_min_length(1).with_charset("abc xyz"));
+  if (row == "text") return Text(12, TextOptions{1, "abc xyz"});
   if (row == "scalar_box") return f32_box(-1, 1, {});
   return f32_box(-1, 1, {3});
 }
@@ -78,19 +78,19 @@ class EchoEnv {
   explicit EchoEnv(std::string row) : row_(std::move(row)), space_(gate_space(row_)) {}
   Space observation_space() const { return space_; }
   Space action_space() const { return space_; }
-  ResetResult reset(std::optional<int64_t>, const std::optional<InfoDict>& options) {
+  ResetResult reset(std::optional<int64_t>, const InfoDict& options) {
     if (row_ == "error_reset") throw ValueError("boom in reset");
     t_ = 0;
     InfoDict info;
-    if (options) info = {{"options", *options}};
+    if (!options.empty()) info = {{"options", options}};
     return {space_.sample(), info};
   }
-  StepResult step(std::optional<Value> action) {
+  StepResult step(const Value& action) {
     if (row_ == "error_step") throw RuntimeError("boom in step");
     ++t_;
     const bool done = t_ >= 3;
     InfoDict info = row_ == "info" ? rich_info(t_) : InfoDict{{"t", t_}};
-    return {*action, static_cast<double>(t_), done, done && row_ == "both_done", info};
+    return {action, static_cast<double>(t_), done, done && row_ == "both_done", info};
   }
   std::optional<Value> render() const {
     std::vector<uint8_t> frame(4 * 5 * 3, 0);

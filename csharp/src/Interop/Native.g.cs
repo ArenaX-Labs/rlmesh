@@ -373,7 +373,7 @@ namespace RLMesh.Interop
     {
         public RLMeshBoundType type_;
 
-        [NativeTypeName("__AnonymousRecord_rlmesh_L869_C3")]
+        [NativeTypeName("__AnonymousRecord_rlmesh_L877_C3")]
         public _value_e__Union value;
 
         [StructLayout(LayoutKind.Explicit)]
@@ -2116,6 +2116,12 @@ namespace RLMesh.Interop
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshStatus rlmesh_value_dict_contains_key([NativeTypeName("const RLMeshValue *")] RLMeshValue* value, RLMeshStr key, [NativeTypeName("_Bool *")] bool* @out);
+
+        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern RLMeshStatus rlmesh_value_array([NativeTypeName("const void *")] void* data, RLMeshDType dtype, [NativeTypeName("const int64_t *")] long* shape, [NativeTypeName("size_t")] UIntPtr shape_len, RLMeshValue** @out);
+
+        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern RLMeshStatus rlmesh_value_read_array([NativeTypeName("const RLMeshValue *")] RLMeshValue* value, RLMeshDType dtype, void* data, [NativeTypeName("size_t")] UIntPtr count);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         [return: NativeTypeName("const RLMeshSpaceSpec *")]

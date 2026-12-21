@@ -774,6 +774,14 @@ RLMESH_API RLMeshStatus rlmesh_value_dict_get(const RLMeshValue* value, RLMeshSt
                                               const RLMeshValue** out);
 RLMESH_API RLMeshStatus rlmesh_value_dict_contains_key(const RLMeshValue* value, RLMeshStr key,
                                                        bool* out);
+/* A tensor value from an array, and back. `data` holds the elements of `shape`, row-major.
+ * read_array fills `data` with the `count` elements of a tensor value; another dtype or count is
+ * RLMESH_ERR_TYPE. Both copy. */
+RLMESH_API RLMeshStatus rlmesh_value_array(const void* data, RLMeshDType dtype,
+                                           const int64_t* shape, size_t shape_len,
+                                           RLMeshValue** out);
+RLMESH_API RLMeshStatus rlmesh_value_read_array(const RLMeshValue* value, RLMeshDType dtype,
+                                                void* data, size_t count);
 
 /* ---- spaces + contract ------------------------------------------------- */
 

@@ -557,7 +557,6 @@ path = "rlmesh::Binding::reset"
 params = { "seed" = "rlmesh::Binding::reset#seed", "options" = "rlmesh::Binding::reset#options" }
 
 returns = "ResetResult"
-result_tuple = ["Value", "InfoDict"]
 
 ["rlmesh:Binding.step"]
 area = "running"
@@ -585,7 +584,6 @@ path = "rlmesh::Binding::step"
 params = { "action" = "rlmesh::Binding::step#action" }
 
 returns = "StepResult"
-result_tuple = ["Value", "double", "bool", "bool", "InfoDict"]
 
 ["rlmesh:Clock"]
 area = "running"
@@ -895,9 +893,6 @@ also = [
   "rlmesh::Clock::tick_hz",
   "rlmesh::Clock::stepped",
   "rlmesh::Clock::name",
-  "rlmesh::Clock::with_replan_every",
-  "rlmesh::Clock::with_latency",
-  "rlmesh::Clock::with_tick_hz",
   "rlmesh::Clock::raw",
 ]
 also_rules = { "rlmesh::Clock" = [
@@ -913,12 +908,6 @@ also_rules = { "rlmesh::Clock" = [
 ], "rlmesh::Clock::stepped" = [
   "RUN-39",
 ], "rlmesh::Clock::name" = [
-  "RUN-39",
-], "rlmesh::Clock::with_replan_every" = [
-  "RUN-39",
-], "rlmesh::Clock::with_latency" = [
-  "RUN-39",
-], "rlmesh::Clock::with_tick_hz" = [
   "RUN-39",
 ], "rlmesh::Clock::raw" = [
   "RUN-39",
@@ -2427,8 +2416,6 @@ also = [
   "rlmesh::EnvFactoryServeOptions",
   "rlmesh::EnvFactoryServeOptions::make_kwargs",
   "rlmesh::EnvFactoryServeOptions::num_envs",
-  "rlmesh::EnvFactoryServeOptions::with_make_kwargs",
-  "rlmesh::EnvFactoryServeOptions::with_num_envs",
 ]
 
 ["rlmesh:EnvFactory.tag_params"]
@@ -2697,11 +2684,6 @@ also = [
   "rlmesh::EnvServerOptions::close_env_on_shutdown",
   "rlmesh::EnvServerOptions::options",
   "rlmesh::EnvServerOptions::tags",
-  "rlmesh::EnvServerOptions::with_address",
-  "rlmesh::EnvServerOptions::with_close_env_on_shutdown",
-  "rlmesh::EnvServerOptions::with_ext",
-  "rlmesh::EnvServerOptions::with_options",
-  "rlmesh::EnvServerOptions::with_tags",
 ]
 rule = ["R-3"]
 
@@ -2712,10 +2694,6 @@ also_rules = { "rlmesh::EnvServer::EnvServer" = [
 ], "rlmesh::EnvServer::to_string" = [
   "R-10",
 ], "rlmesh::EnvServerOptions::options" = [
-  "R-12",
-], "rlmesh::EnvServerOptions::with_ext" = [
-  "R-12",
-], "rlmesh::EnvServerOptions::with_options" = [
   "R-12",
 ] }
 
@@ -3767,15 +3745,9 @@ also = [
   "rlmesh::ModelOptions::on_episode_end",
   "rlmesh::ModelOptions::spec",
   "rlmesh::ModelOptions::trust_entrypoints",
-  "rlmesh::ModelOptions::with_on_close",
-  "rlmesh::ModelOptions::with_on_episode_end",
-  "rlmesh::ModelOptions::with_spec",
-  "rlmesh::ModelOptions::with_trust_entrypoints",
   "rlmesh::RemoteModelOptions",
   "rlmesh::RemoteModelOptions::suites",
   "rlmesh::RemoteModelOptions::post_quantum_integrity",
-  "rlmesh::RemoteModelOptions::with_suites",
-  "rlmesh::RemoteModelOptions::with_post_quantum_integrity",
 ]
 rule = ["R-3"]
 also_rules = { "rlmesh::Model::from_address" = [
@@ -3789,10 +3761,6 @@ also_rules = { "rlmesh::Model::from_address" = [
 ], "rlmesh::RemoteModelOptions::suites" = [
   "R-3",
 ], "rlmesh::RemoteModelOptions::post_quantum_integrity" = [
-  "R-3",
-], "rlmesh::RemoteModelOptions::with_suites" = [
-  "R-3",
-], "rlmesh::RemoteModelOptions::with_post_quantum_integrity" = [
   "R-3",
 ] }
 
@@ -3874,34 +3842,20 @@ path = "rlmesh::Model::bind"
 params = { "target" = "rlmesh::Model::bind#target", "close_env" = "rlmesh::BindOptions#close_env", "hooks" = "rlmesh::BindOptions#hooks", "view" = "rlmesh::BindOptions#view", "suites" = "rlmesh::BindOptions#suites", "post_quantum_integrity" = "rlmesh::BindOptions#post_quantum_integrity", "replan_every" = "rlmesh::BindOptions#replan_every" }
 default_skip = { "post_quantum_integrity" = "Python's None is false here: the override is off unless set." }
 also = [
-  "rlmesh::BindOptions::with_view",
   "rlmesh::BindOptions",
-  "rlmesh::BindOptions::with_close_env",
-  "rlmesh::BindOptions::with_hooks",
   "rlmesh::bind",
   "rlmesh::BindOptions::replan_every",
   "rlmesh::BindOptions::suites",
   "rlmesh::BindOptions::post_quantum_integrity",
-  "rlmesh::BindOptions::with_suites",
-  "rlmesh::BindOptions::with_post_quantum_integrity",
-  "rlmesh::BindOptions::with_replan_every",
 ]
 rule = ["R-3"]
-also_rules = { "rlmesh::BindOptions::with_view" = [
-  "R-3",
-], "rlmesh::bind" = [
+also_rules = { "rlmesh::bind" = [
   "D-4",
 ], "rlmesh::BindOptions::replan_every" = [
   "R-3",
 ], "rlmesh::BindOptions::suites" = [
   "R-3",
 ], "rlmesh::BindOptions::post_quantum_integrity" = [
-  "R-3",
-], "rlmesh::BindOptions::with_suites" = [
-  "R-3",
-], "rlmesh::BindOptions::with_post_quantum_integrity" = [
-  "R-3",
-], "rlmesh::BindOptions::with_replan_every" = [
   "R-3",
 ] }
 
@@ -4328,19 +4282,7 @@ status = "present"
 path = "rlmesh::Model::run"
 params = { "env_or_address" = "rlmesh::Model::run#env_or_address", "seeds" = "rlmesh::RunOptions#seeds", "episodes" = "rlmesh::RunOptions#episodes", "max_episode_steps" = "rlmesh::RunOptions#max_episode_steps", "max_episode_seconds" = "rlmesh::RunOptions#max_episode", "hooks" = "rlmesh::RunOptions#hooks", "instruction" = "rlmesh::RunOptions#instruction", "close_env" = "rlmesh::RunOptions#close_env", "trust_entrypoints" = "rlmesh::RunOptions#trust_entrypoints", "trial_index_base" = "rlmesh::RunOptions#trial_index_base", "view" = "rlmesh::RunOptions#view", "suites" = "rlmesh::RunOptions#suites", "post_quantum_integrity" = "rlmesh::RunOptions#post_quantum_integrity", "clock" = "rlmesh::RunOptions#clock" }
 default_skip = { "post_quantum_integrity" = "Python's None is false here: the override is off unless set." }
-also = [
-  "rlmesh::RunOptions",
-  "rlmesh::RunOptions::with_close_env",
-  "rlmesh::RunOptions::with_episodes",
-  "rlmesh::RunOptions::with_hooks",
-  "rlmesh::RunOptions::with_instruction",
-  "rlmesh::RunOptions::with_max_episode",
-  "rlmesh::RunOptions::with_max_episode_steps",
-  "rlmesh::RunOptions::with_seeds",
-  "rlmesh::RunOptions::with_trial_index_base",
-  "rlmesh::RunOptions::with_trust_entrypoints",
-  "rlmesh::RunOptions::with_view",
-]
+also = ["rlmesh::RunOptions"]
 rule = ["R-3"]
 
 ["rlmesh:Model.serve"]
@@ -4384,22 +4326,10 @@ status = "present"
 path = "rlmesh::Model::serve"
 params = { "address" = "rlmesh::Model::serve#address", "options" = "rlmesh::Model::serve#options", name = "rlmesh::ModelServeOptions#name" }
 refused = { batching = ["D-46"] }
-also = [
-  "rlmesh::ModelServeOptions",
-  "rlmesh::ModelServeOptions::options",
-  "rlmesh::ModelServeOptions::with_ext",
-  "rlmesh::ModelServeOptions::with_name",
-  "rlmesh::ModelServeOptions::with_options",
-]
+also = ["rlmesh::ModelServeOptions", "rlmesh::ModelServeOptions::options"]
 rule = ["R-3"]
 
-also_rules = { "rlmesh::ModelServeOptions::options" = [
-  "R-12",
-], "rlmesh::ModelServeOptions::with_ext" = [
-  "R-12",
-], "rlmesh::ModelServeOptions::with_options" = [
-  "R-12",
-] }
+also_rules = { "rlmesh::ModelServeOptions::options" = ["R-12"] }
 
 ["rlmesh:Model.session"]
 area = "model"
@@ -4998,12 +4928,7 @@ status = "present"
 path = "rlmesh::Recorder"
 params = { "result_set_id" = "rlmesh::RecorderOptions#result_set_id", "fps" = "rlmesh::RecorderOptions#fps", "quality" = "rlmesh::RecorderOptions#quality" }
 refused = { codec = ["D-47"], ffmpeg = ["D-47"] }
-also = [
-  "rlmesh::RecorderOptions",
-  "rlmesh::RecorderOptions::with_fps",
-  "rlmesh::RecorderOptions::with_quality",
-  "rlmesh::RecorderOptions::with_result_set_id",
-]
+also = ["rlmesh::RecorderOptions"]
 rule = ["R-3"]
 
 ["rlmesh:Recorder.add"]
@@ -5041,12 +4966,7 @@ rule = ["R-3"]
 status = "present"
 path = "rlmesh::Recorder::add"
 params = { "result" = "rlmesh::Recorder::add#result", "model" = "rlmesh::Recorder::add#model", "env" = "rlmesh::Recorder::add#env", "task" = "rlmesh::RecorderAddOptions#task", "config" = "rlmesh::RecorderAddOptions#config", "included_in_metrics" = "rlmesh::RecorderAddOptions#included_in_metrics" }
-also = [
-  "rlmesh::RecorderAddOptions",
-  "rlmesh::RecorderAddOptions::with_config",
-  "rlmesh::RecorderAddOptions::with_included_in_metrics",
-  "rlmesh::RecorderAddOptions::with_task",
-]
+also = ["rlmesh::RecorderAddOptions"]
 rule = ["R-3"]
 
 ["rlmesh:Recorder.capture"]
@@ -5089,15 +5009,7 @@ refused = { session = ["D-4"] }
 status = "present"
 path = "rlmesh::Recorder::capture"
 params = { "model" = "rlmesh::Recorder::capture#model", "env" = "rlmesh::Recorder::capture#env", "task" = "rlmesh::RecorderCaptureOptions#task", "config" = "rlmesh::RecorderCaptureOptions#config", "cameras" = "rlmesh::RecorderCaptureOptions#cameras", "video_info_keys" = "rlmesh::RecorderCaptureOptions#video_info_keys", "included_in_metrics" = "rlmesh::RecorderCaptureOptions#included_in_metrics", binding = "rlmesh::RecorderCaptureOptions#binding" }
-also = [
-  "rlmesh::RecorderCaptureOptions",
-  "rlmesh::RecorderCaptureOptions::with_binding",
-  "rlmesh::RecorderCaptureOptions::with_cameras",
-  "rlmesh::RecorderCaptureOptions::with_config",
-  "rlmesh::RecorderCaptureOptions::with_included_in_metrics",
-  "rlmesh::RecorderCaptureOptions::with_task",
-  "rlmesh::RecorderCaptureOptions::with_video_info_keys",
-]
+also = ["rlmesh::RecorderCaptureOptions"]
 rule = ["R-3"]
 refused = { session = ["D-4"] }
 
@@ -5157,11 +5069,7 @@ rule = ["R-3"]
 status = "present"
 path = "rlmesh::Recorder::export_"
 params = { "path" = "rlmesh::Recorder::export_#path", "archive" = "rlmesh::RecorderExportOptions#archive", "recorded_at" = "rlmesh::RecorderExportOptions#recorded_at" }
-also = [
-  "rlmesh::RecorderExportOptions",
-  "rlmesh::RecorderExportOptions::with_archive",
-  "rlmesh::RecorderExportOptions::with_recorded_at",
-]
+also = ["rlmesh::RecorderExportOptions"]
 rule = ["R-3"]
 
 ["rlmesh:Recorder.result_set_id"]
@@ -5218,7 +5126,7 @@ rule = ["R-3"]
 status = "present"
 path = "rlmesh::Recorder::to_dict"
 params = { "recorded_at" = "rlmesh::RecorderToDictOptions#recorded_at" }
-also = ["rlmesh::RecorderToDictOptions", "rlmesh::RecorderToDictOptions::with_recorded_at"]
+also = ["rlmesh::RecorderToDictOptions"]
 rule = ["R-3"]
 
 ["rlmesh:Recorder.workloads"]
@@ -5397,13 +5305,8 @@ also = [
   "rlmesh::RemoteEnv::raw",
   "rlmesh::RemoteEnvOptions",
   "rlmesh::RemoteEnvOptions::raw",
-  "rlmesh::RemoteEnvOptions::with_address",
-  "rlmesh::RemoteEnvOptions::with_connect_timeout",
-  "rlmesh::RemoteEnvOptions::with_request_timeout",
   "rlmesh::RemoteEnvOptions::suites",
   "rlmesh::RemoteEnvOptions::post_quantum_integrity",
-  "rlmesh::RemoteEnvOptions::with_suites",
-  "rlmesh::RemoteEnvOptions::with_post_quantum_integrity",
 ]
 rule = ["R-3"]
 also_rules = { "rlmesh::RemoteEnv::RemoteEnv" = [
@@ -5415,10 +5318,6 @@ also_rules = { "rlmesh::RemoteEnv::RemoteEnv" = [
 ], "rlmesh::RemoteEnvOptions::suites" = [
   "R-3",
 ], "rlmesh::RemoteEnvOptions::post_quantum_integrity" = [
-  "R-3",
-], "rlmesh::RemoteEnvOptions::with_suites" = [
-  "R-3",
-], "rlmesh::RemoteEnvOptions::with_post_quantum_integrity" = [
   "R-3",
 ] }
 
@@ -5670,7 +5569,6 @@ path = "rlmesh::RemoteEnv::reset"
 params = { "seed" = "rlmesh::RemoteEnv::reset#seed", "options" = "rlmesh::RemoteEnv::reset#options" }
 
 returns = "ResetResult"
-result_tuple = ["Value", "InfoDict"]
 
 ["rlmesh:RemoteEnv.spec"]
 area = "remote"
@@ -5710,7 +5608,6 @@ path = "rlmesh::RemoteEnv::step"
 params = { "action" = "rlmesh::RemoteEnv::step#action" }
 
 returns = "StepResult"
-result_tuple = ["Value", "double", "bool", "bool", "InfoDict"]
 
 ["rlmesh:RemoteModel"]
 area = "remote"
@@ -6090,7 +5987,6 @@ path = "rlmesh::RemoteVectorEnv::reset"
 params = { "seed" = "rlmesh::RemoteVectorEnv::reset#seed", "options" = "rlmesh::RemoteVectorEnv::reset#options" }
 
 returns = "ResetResult"
-result_tuple = ["Value", "InfoDict"]
 
 ["rlmesh:RemoteVectorEnv.single_action_space"]
 area = "remote"
@@ -6170,13 +6066,6 @@ path = "rlmesh::RemoteVectorEnv::step"
 params = { "actions" = "rlmesh::RemoteVectorEnv::step#actions" }
 
 returns = "VectorStepResult"
-result_tuple = [
-  "Value",
-  "std::vector<double>",
-  "std::vector<bool>",
-  "std::vector<bool>",
-  "InfoDict",
-]
 
 ["rlmesh:RunContext"]
 area = "running"
@@ -6717,12 +6606,7 @@ rule = ["R-3"]
 status = "present"
 path = "rlmesh::RunResult::save"
 params = { "path" = "rlmesh::RunResult::save#path", "model" = "rlmesh::RunResultSaveOptions#model", "env" = "rlmesh::RunResultSaveOptions#env", "config" = "rlmesh::RunResultSaveOptions#config" }
-also = [
-  "rlmesh::RunResultSaveOptions",
-  "rlmesh::RunResultSaveOptions::with_config",
-  "rlmesh::RunResultSaveOptions::with_env",
-  "rlmesh::RunResultSaveOptions::with_model",
-]
+also = ["rlmesh::RunResultSaveOptions"]
 rule = ["R-3"]
 
 ["rlmesh:RunResult.clock"]
@@ -6958,11 +6842,8 @@ default_skip = { "post_quantum_integrity" = "Python's None is false here: the ov
 also = [
   "rlmesh::Duration",
   "rlmesh::ServeOptions::raw",
-  "rlmesh::ServeOptions::with_close_timeout",
   "rlmesh::ServeOptions::suites",
   "rlmesh::ServeOptions::post_quantum_integrity",
-  "rlmesh::ServeOptions::with_suites",
-  "rlmesh::ServeOptions::with_post_quantum_integrity",
 ]
 rule = ["R-3"]
 also_rules = { "rlmesh::ServeOptions::raw" = [
@@ -6970,10 +6851,6 @@ also_rules = { "rlmesh::ServeOptions::raw" = [
 ], "rlmesh::ServeOptions::suites" = [
   "R-3",
 ], "rlmesh::ServeOptions::post_quantum_integrity" = [
-  "R-3",
-], "rlmesh::ServeOptions::with_suites" = [
-  "R-3",
-], "rlmesh::ServeOptions::with_post_quantum_integrity" = [
   "R-3",
 ] }
 
@@ -7045,7 +6922,6 @@ also = [
   "rlmesh::Protection::Integrity",
   "rlmesh::Protection::Encrypted",
   "rlmesh::ServeOptions::protection",
-  "rlmesh::ServeOptions::with_protection",
 ]
 also_rules = { "rlmesh::Protection" = [
   "R-9",
@@ -7054,8 +6930,6 @@ also_rules = { "rlmesh::Protection" = [
 ], "rlmesh::Protection::Encrypted" = [
   "R-9",
 ], "rlmesh::ServeOptions::protection" = [
-  "R-9",
-], "rlmesh::ServeOptions::with_protection" = [
   "R-9",
 ] }
 
@@ -7847,8 +7721,6 @@ also = [
   "rlmesh::ToDlpackOptions",
   "rlmesh::ToDlpackOptions::copy",
   "rlmesh::ToDlpackOptions::dl_device",
-  "rlmesh::ToDlpackOptions::with_copy",
-  "rlmesh::ToDlpackOptions::with_dl_device",
 ]
 rule = ["R-3"]
 
@@ -7865,10 +7737,6 @@ also_rules = { "rlmesh::Tensor::Tensor" = [
 ], "rlmesh::ToDlpackOptions::copy" = [
   "R-11",
 ], "rlmesh::ToDlpackOptions::dl_device" = [
-  "R-3",
-], "rlmesh::ToDlpackOptions::with_copy" = [
-  "R-3",
-], "rlmesh::ToDlpackOptions::with_dl_device" = [
   "R-3",
 ] }
 
@@ -8453,19 +8321,7 @@ also_rules = { "RLMeshView::hold_seconds" = [
 status = "present"
 path = "rlmesh::View"
 params = { "backend" = "rlmesh::View#backend", "port" = "rlmesh::View#port", "fps" = "rlmesh::View#fps", "source" = "rlmesh::View#source", "format" = "rlmesh::View#format", "quality" = "rlmesh::View#quality", "hold" = "rlmesh::View#hold", "step_hz" = "rlmesh::View#step_hz" }
-also = [
-  "rlmesh::View::parse",
-  "rlmesh::View::raw",
-  "rlmesh::View::validate",
-  "rlmesh::View::with_backend",
-  "rlmesh::View::with_format",
-  "rlmesh::View::with_fps",
-  "rlmesh::View::with_hold",
-  "rlmesh::View::with_port",
-  "rlmesh::View::with_quality",
-  "rlmesh::View::with_source",
-  "rlmesh::View::with_step_hz",
-]
+also = ["rlmesh::View::parse", "rlmesh::View::raw", "rlmesh::View::validate"]
 rule = ["R-3"]
 
 also_rules = { "rlmesh::View::parse" = [
@@ -9469,8 +9325,6 @@ also = [
   "rlmesh::DescribeOptions::generated_at",
   "rlmesh::DescribeOptions::kind",
   "rlmesh::DescribeOptions::raw",
-  "rlmesh::DescribeOptions::with_generated_at",
-  "rlmesh::DescribeOptions::with_kind",
 ]
 rule = ["R-3"]
 
@@ -9536,9 +9390,6 @@ also = [
   "rlmesh::DescribeJsonOptions::kind",
   "rlmesh::DescribeJsonOptions::raw",
   "rlmesh::DescribeJsonOptions::served_env",
-  "rlmesh::DescribeJsonOptions::with_generated_at",
-  "rlmesh::DescribeJsonOptions::with_kind",
-  "rlmesh::DescribeJsonOptions::with_served_env",
   "rlmesh::ServedEnv",
   "rlmesh::ServedEnv::ServedEnv",
   "rlmesh::ServedEnv::lanes",
@@ -9725,9 +9576,6 @@ also = [
   "rlmesh::RunOptions::clock",
   "rlmesh::RunOptions::suites",
   "rlmesh::RunOptions::post_quantum_integrity",
-  "rlmesh::RunOptions::with_clock",
-  "rlmesh::RunOptions::with_suites",
-  "rlmesh::RunOptions::with_post_quantum_integrity",
 ]
 rule = ["R-3"]
 also_rules = { "rlmesh::EnvTarget::EnvTarget" = [
@@ -9753,12 +9601,6 @@ also_rules = { "rlmesh::EnvTarget::EnvTarget" = [
 ], "rlmesh::RunOptions::suites" = [
   "R-3",
 ], "rlmesh::RunOptions::post_quantum_integrity" = [
-  "R-3",
-], "rlmesh::RunOptions::with_clock" = [
-  "R-3",
-], "rlmesh::RunOptions::with_suites" = [
-  "R-3",
-], "rlmesh::RunOptions::with_post_quantum_integrity" = [
   "R-3",
 ] }
 
@@ -9863,7 +9705,6 @@ also = [
   "rlmesh::spaces::MultiDiscrete::nvec",
   "rlmesh::spaces::MultiDiscreteOptions",
   "rlmesh::spaces::MultiDiscreteOptions::dtype",
-  "rlmesh::spaces::MultiDiscreteOptions::with_dtype",
   "rlmesh::spaces::SpaceKind::MultiBinary",
   "rlmesh::spaces::SpaceKind::MultiDiscrete",
   "rlmesh::spaces::SpaceKind::Text",
@@ -9876,8 +9717,6 @@ also = [
   "rlmesh::spaces::TextOptions",
   "rlmesh::spaces::TextOptions::charset",
   "rlmesh::spaces::TextOptions::min_length",
-  "rlmesh::spaces::TextOptions::with_charset",
-  "rlmesh::spaces::TextOptions::with_min_length",
   "rlmesh::spaces::Tuple",
   "rlmesh::spaces::Tuple::Tuple",
   "rlmesh::spaces::Tuple::spaces",
@@ -9892,8 +9731,6 @@ also_rules = { "rlmesh::spaces::MultiBinary::MultiBinary" = [
   "R-3",
 ], "rlmesh::spaces::MultiDiscreteOptions::dtype" = [
   "R-3",
-], "rlmesh::spaces::MultiDiscreteOptions::with_dtype" = [
-  "R-3",
 ], "rlmesh::spaces::Text::Text" = [
   "R-3",
 ], "rlmesh::spaces::Text::charset" = [
@@ -9905,10 +9742,6 @@ also_rules = { "rlmesh::spaces::MultiBinary::MultiBinary" = [
 ], "rlmesh::spaces::TextOptions::charset" = [
   "R-3",
 ], "rlmesh::spaces::TextOptions::min_length" = [
-  "R-3",
-], "rlmesh::spaces::TextOptions::with_charset" = [
-  "R-3",
-], "rlmesh::spaces::TextOptions::with_min_length" = [
   "R-3",
 ], "rlmesh::spaces::Tuple::Tuple" = [
   "R-3",
@@ -14614,11 +14447,7 @@ rule = ["R-3"]
 status = "present"
 path = "rlmesh::adapters::resolve"
 params = { "env_tags" = "rlmesh::adapters::resolve#env_tags", "observation_space" = "rlmesh::adapters::resolve#observation_space", "action_space" = "rlmesh::adapters::resolve#action_space", "model_spec" = "rlmesh::adapters::resolve#model_spec", "trust_entrypoints" = "rlmesh::adapters::ResolveOptions#trust_entrypoints", "check_inverse" = "rlmesh::adapters::ResolveOptions#check_inverse" }
-also = [
-  "rlmesh::adapters::ResolveOptions",
-  "rlmesh::adapters::ResolveOptions::with_check_inverse",
-  "rlmesh::adapters::ResolveOptions::with_trust_entrypoints",
-]
+also = ["rlmesh::adapters::ResolveOptions"]
 rule = ["R-3"]
 
 ["rlmesh.adapters:resolve_from_contract"]
@@ -14722,11 +14551,7 @@ also_rules = { "rlmesh_adapters_tag_vector" = ["R-3"] }
 status = "present"
 path = "rlmesh::adapters::tag"
 params = { "env" = "rlmesh::adapters::tag#env", "tags" = "rlmesh::adapters::tag#tags", "validate" = "rlmesh::adapters::TagOptions#validate" }
-also = [
-  "rlmesh::adapters::TagOptions",
-  "rlmesh::adapters::TagOptions::validate",
-  "rlmesh::adapters::TagOptions::with_validate",
-]
+also = ["rlmesh::adapters::TagOptions", "rlmesh::adapters::TagOptions::validate"]
 rule = ["R-3"]
 
 ["rlmesh.numpy:EnvFactory"]
@@ -16941,7 +16766,6 @@ also = [
   "rlmesh::spaces::Box::from_spec",
   "rlmesh::spaces::BoxOptions",
   "rlmesh::spaces::BoxOptions::dtype",
-  "rlmesh::spaces::BoxOptions::with_dtype",
 ]
 rule = ["R-3"]
 
@@ -17796,8 +17620,6 @@ also = [
   "rlmesh::spaces::DiscreteOptions",
   "rlmesh::spaces::DiscreteOptions::dtype",
   "rlmesh::spaces::DiscreteOptions::start",
-  "rlmesh::spaces::DiscreteOptions::with_dtype",
-  "rlmesh::spaces::DiscreteOptions::with_start",
 ]
 rule = ["R-3"]
 
@@ -19057,7 +18879,14 @@ also = [
   "rlmesh::Env::raw",
   "rlmesh::Env::release",
   "rlmesh::ResetResult",
+  "rlmesh::ResetResult::observation",
+  "rlmesh::ResetResult::info",
   "rlmesh::StepResult",
+  "rlmesh::StepResult::observation",
+  "rlmesh::StepResult::reward",
+  "rlmesh::StepResult::terminated",
+  "rlmesh::StepResult::truncated",
+  "rlmesh::StepResult::info",
 ]
 rule = ["R-3"]
 
@@ -19069,6 +18898,20 @@ also_rules = { "rlmesh::Env::Env" = [
   "R-11",
 ], "rlmesh::Env::release" = [
   "R-11",
+], "rlmesh::ResetResult::observation" = [
+  "R-15",
+], "rlmesh::ResetResult::info" = [
+  "R-15",
+], "rlmesh::StepResult::observation" = [
+  "R-15",
+], "rlmesh::StepResult::reward" = [
+  "R-15",
+], "rlmesh::StepResult::terminated" = [
+  "R-15",
+], "rlmesh::StepResult::truncated" = [
+  "R-15",
+], "rlmesh::StepResult::info" = [
+  "R-15",
 ] }
 
 ["rlmesh.types:EnvLike.action_space"]
@@ -19958,6 +19801,8 @@ also = [
   "rlmesh_value_as_float",
   "rlmesh_value_as_int",
   "rlmesh_value_as_tensor",
+  "rlmesh_value_array",
+  "rlmesh_value_read_array",
   "rlmesh_value_as_text",
   "rlmesh_value_bool",
   "rlmesh_value_bytes",
@@ -19997,6 +19842,10 @@ also_rules = { "RLMeshBytes::cap" = [
 ], "rlmesh_value_as_float" = [
   "R-5",
 ], "rlmesh_value_as_int" = [
+  "R-5",
+], "rlmesh_value_array" = [
+  "R-5",
+], "rlmesh_value_read_array" = [
   "R-5",
 ], "rlmesh_value_as_tensor" = [
   "R-5",
@@ -20059,6 +19908,8 @@ also = [
   "rlmesh::Value::as_int",
   "rlmesh::Value::as_list",
   "rlmesh::Value::as_tensor",
+  "rlmesh::Value::to_vector",
+  "rlmesh::Tensor::to_vector",
   "rlmesh::Value::as_text",
   "rlmesh::Value::as_tuple",
   "rlmesh::Value::bytes",
@@ -20100,6 +19951,10 @@ also_rules = { "rlmesh::Value::Value" = [
 ], "rlmesh::Value::as_int" = [
   "R-5",
 ], "rlmesh::Value::as_list" = [
+  "R-5",
+], "rlmesh::Tensor::to_vector" = [
+  "R-5",
+], "rlmesh::Value::to_vector" = [
   "R-5",
 ], "rlmesh::Value::as_tensor" = [
   "R-5",
@@ -20248,6 +20103,11 @@ also = [
   "rlmesh::VectorEnv::release",
   "rlmesh::VectorSeed",
   "rlmesh::VectorStepResult",
+  "rlmesh::VectorStepResult::observation",
+  "rlmesh::VectorStepResult::reward",
+  "rlmesh::VectorStepResult::terminated",
+  "rlmesh::VectorStepResult::truncated",
+  "rlmesh::VectorStepResult::info",
 ]
 rule = ["R-3"]
 
@@ -20259,6 +20119,16 @@ also_rules = { "rlmesh::VectorEnv::VectorEnv" = [
   "R-11",
 ], "rlmesh::VectorEnv::release" = [
   "R-11",
+], "rlmesh::VectorStepResult::observation" = [
+  "R-15",
+], "rlmesh::VectorStepResult::reward" = [
+  "R-15",
+], "rlmesh::VectorStepResult::terminated" = [
+  "R-15",
+], "rlmesh::VectorStepResult::truncated" = [
+  "R-15",
+], "rlmesh::VectorStepResult::info" = [
+  "R-15",
 ] }
 
 ["rlmesh.types:VectorEnvLike.close"]
@@ -20684,7 +20554,6 @@ c = [
 cpp = [
   { path = "rlmesh::ext::start", rule = "R-25" },
   { path = "rlmesh::ext::ModelServeOptions::no_signal_handlers", rule = "R-25" },
-  { path = "rlmesh::ext::ModelServeOptions::with_no_signal_handlers", rule = "R-25" },
   { path = "rlmesh::ext", rule = "R-25" },
   { path = "rlmesh::ext::CancelToken", rule = "R-25" },
   { path = "rlmesh::ext::CancelToken::CancelToken", rule = "R-25" },
@@ -20697,7 +20566,6 @@ cpp = [
   { path = "rlmesh::ext::DlpackPtr", rule = "R-25" },
   { path = "rlmesh::ext::EnvServerOptions", rule = "R-25" },
   { path = "rlmesh::ext::EnvServerOptions::publish_describe", rule = "R-25" },
-  { path = "rlmesh::ext::EnvServerOptions::with_publish_describe", rule = "R-25" },
   { path = "rlmesh::ext::ModelServeOptions", rule = "R-25" },
   { path = "rlmesh::ext::box_elementwise", rule = "R-25" },
   { path = "rlmesh::ext::env_server_describe_json", rule = "R-25" },
@@ -20708,14 +20576,11 @@ cpp = [
   { path = "rlmesh::ext::CancelToken::cancel", rule = "R-18" },
   { path = "rlmesh::EnvServerOptions::ext", rule = "R-25" },
   { path = "rlmesh::EnvFactoryServeOptions::cancel", rule = "R-18" },
-  { path = "rlmesh::EnvFactoryServeOptions::with_cancel", rule = "R-18" },
   { path = "rlmesh::ModelServeOptions::cancel", rule = "R-18" },
   { path = "rlmesh::ModelServeOptions::ext", rule = "R-25" },
-  { path = "rlmesh::ModelServeOptions::with_cancel", rule = "R-18" },
   { path = "rlmesh::RemoteEnv::cancel_handle", rule = "R-18" },
   { path = "rlmesh::RemoteVectorEnv::cancel_handle", rule = "R-18" },
   { path = "rlmesh::RunOptions::cancel", rule = "R-18" },
-  { path = "rlmesh::RunOptions::with_cancel", rule = "R-18" },
 ]
 
 [binding]

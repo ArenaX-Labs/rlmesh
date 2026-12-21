@@ -31,10 +31,8 @@ namespace {
 struct HostEnv {
   rlmesh::spaces::Space observation_space() { return rlmesh::spaces::Discrete(2); }
   rlmesh::spaces::Space action_space() { return observation_space(); }
-  rlmesh::ResetResult reset(std::optional<int64_t>, const std::optional<rlmesh::InfoDict>&) {
-    return {0, {}};
-  }
-  rlmesh::StepResult step(std::optional<rlmesh::Value>) { return {0, 1, true, false, {}}; }
+  rlmesh::ResetResult reset(std::optional<int64_t>, const rlmesh::InfoDict&) { return {0, {}}; }
+  rlmesh::StepResult step(const rlmesh::Value&) { return {0, 1, true, false, {}}; }
   std::optional<rlmesh::Value> render() { return {}; }
   void close() {}
 };
@@ -42,13 +40,10 @@ struct HostVectorEnv {
   rlmesh::spaces::Space single_observation_space() { return rlmesh::spaces::Discrete(2); }
   rlmesh::spaces::Space single_action_space() { return single_observation_space(); }
   int num_envs() { return 1; }
-  rlmesh::ResetResult reset(std::optional<rlmesh::VectorSeed>,
-                            const std::optional<rlmesh::InfoDict>&) {
+  rlmesh::ResetResult reset(std::optional<rlmesh::VectorSeed>, const rlmesh::InfoDict&) {
     return {0, {}};
   }
-  rlmesh::VectorStepResult step(std::optional<rlmesh::Value>) {
-    return {0, {1}, {true}, {false}, {}};
-  }
+  rlmesh::VectorStepResult step(const rlmesh::Value&) { return {0, {1}, {true}, {false}, {}}; }
   void close() {}
 };
 }  // namespace
@@ -57,7 +52,7 @@ void hostile_api() {
   rlmesh::Env scalar(HostEnv{});
   rlmesh::VectorEnv vector(HostVectorEnv{});
   rlmesh::Model policy(Greedy{});
-  auto options = rlmesh::RunOptions{}.with_episodes(2).with_seeds({0, 1});
+  auto options = rlmesh::RunOptions{2, {0, 1}};
   (void)policy.run(scalar, options);
   (void)policy.run(vector, options);
 }

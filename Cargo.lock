@@ -4014,12 +4014,10 @@ dependencies = [
 name = "rlmesh-capi"
 version = "0.2.0-alpha.8"
 dependencies = [
- "async-trait",
  "libc",
  "rlmesh",
  "rlmesh-spaces 0.2.0-alpha.8",
  "serde_json",
- "tokio",
 ]
 
 [[package]]

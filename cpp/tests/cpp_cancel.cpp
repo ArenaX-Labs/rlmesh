@@ -5,6 +5,8 @@
 #include <mutex>
 #include <rlmesh.hpp>
 #include <thread>
+
+#include "cpp_with.hpp"
 #define CHECK(condition)                                                   \
   do {                                                                     \
     if (!(condition)) {                                                    \
@@ -42,12 +44,12 @@ struct Script {
   int resets = 0, steps = 0;
   spaces::Space observation_space() { return spaces::Discrete(10); }
   spaces::Space action_space() { return spaces::Discrete(10); }
-  ResetResult reset(std::optional<int64_t>, const std::optional<InfoDict>&) {
+  ResetResult reset(std::optional<int64_t>, const InfoDict&) {
     ++resets;
     if (fail) throw ValueError("scripted failure");
     return {0, {}};
   }
-  StepResult step(std::optional<Value>) {
+  StepResult step(const Value&) {
     ++steps;
     if (gate) gate->block();
     if (fire) fire->cancel();
@@ -79,9 +81,9 @@ void remote_calls() {
   Gate gate;
   auto script = std::make_shared<Script>();
   script->gate = &gate;
-  EnvServer server(Env(script), EnvServerOptions{}.with_address(":0/env"));
+  EnvServer server(Env(script), EnvServerOptions{":0/env"});
   server.start();
-  RemoteEnv remote(RemoteEnvOptions{}.with_address(server.address()));
+  RemoteEnv remote(RemoteEnvOptions{server.address()});
   ext::CancelToken token, refused;
   ext::reset(remote, token, 1, InfoDict{});
   auto call = std::async(std::launch::async,
@@ -115,9 +117,9 @@ void remote_calls() {
   } catch (const RuntimeError&) {
   }
   server.shutdown();
-  EnvServer next(Env(Script{}), EnvServerOptions{}.with_address(":0/env"));
+  EnvServer next(Env(Script{}), EnvServerOptions{":0/env"});
   next.start();
-  RemoteEnv fresh(RemoteEnvOptions{}.with_address(next.address()));
+  RemoteEnv fresh(RemoteEnvOptions{next.address()});
   cancelled([&] { ext::reset(fresh, token); });
   ext::reset(fresh, token);
   fresh.close();
@@ -133,10 +135,8 @@ struct VectorScript {
     const int64_t values[] = {0, 0};
     return Value(Tensor(values, sizeof(values), {2}, DType::Int64));
   }
-  ResetResult reset(std::optional<VectorSeed>, const std::optional<InfoDict>&) {
-    return {batch(), {}};
-  }
-  VectorStepResult step(std::optional<Value>) {
+  ResetResult reset(std::optional<VectorSeed>, const InfoDict&) { return {batch(), {}}; }
+  VectorStepResult step(const Value&) {
     if (gate) gate->block();
     if (fire) fire->cancel();
     return {batch(), {1, 1}, {false, false}, {false, false}, {}};
@@ -144,12 +144,12 @@ struct VectorScript {
 };
 void vector_calls() {
   Gate gate;
-  EnvServer server(VectorEnv(VectorScript{&gate}), EnvServerOptions{}.with_address(":0/env"));
+  EnvServer server(VectorEnv(VectorScript{&gate}), EnvServerOptions{":0/env"});
   server.start();
-  RemoteVectorEnv remote(RemoteEnvOptions{}.with_address(server.address()));
+  RemoteVectorEnv remote(RemoteEnvOptions{server.address()});
   ext::CancelToken token;
   auto actions =
-      std::get<0>(ext::reset(remote, token, VectorSeed(std::vector<int64_t>{1, 2}), InfoDict{}));
+      ext::reset(remote, token, VectorSeed(std::vector<int64_t>{1, 2}), InfoDict{}).observation;
   token.cancel();
   RLMeshValue *out = const_cast<RLMeshValue*>(actions.raw()), *info = out;
   double reward = 42;
@@ -168,7 +168,7 @@ void vector_calls() {
   gate.release();
   ext::reset(remote, token);
   auto result = ext::step(remote, token, actions);
-  CHECK(std::get<1>(result).size() == 2);
+  CHECK(result.reward.size() == 2);
   token.cancel();
   remote.reset();
   cancelled([&] { ext::reset(remote, token); });
@@ -180,9 +180,9 @@ void immediate_completion() {
   for (bool handle_token : {false, true}) {
     ext::CancelToken per_call;
     auto remote_script = std::make_shared<Script>();
-    EnvServer server(Env(remote_script), EnvServerOptions{}.with_address(":0/env"));
+    EnvServer server(Env(remote_script), EnvServerOptions{":0/env"});
     server.start();
-    RemoteEnv remote(RemoteEnvOptions{}.with_address(server.address()));
+    RemoteEnv remote(RemoteEnvOptions{server.address()});
     remote.reset();
     auto remote_token = handle_token ? remote.cancel_handle() : per_call;
     remote_script->fire = &remote_token;
@@ -198,10 +198,10 @@ void immediate_completion() {
     server.shutdown();
 
     auto vector_script = std::make_shared<VectorScript>();
-    EnvServer vector_server(VectorEnv(vector_script), EnvServerOptions{}.with_address(":0/env"));
+    EnvServer vector_server(VectorEnv(vector_script), EnvServerOptions{":0/env"});
     vector_server.start();
-    RemoteVectorEnv vector(RemoteEnvOptions{}.with_address(vector_server.address()));
-    auto actions = std::get<0>(vector.reset());
+    RemoteVectorEnv vector(RemoteEnvOptions{vector_server.address()});
+    auto actions = vector.reset().observation;
     auto vector_token = handle_token ? vector.cancel_handle() : per_call;
     vector_script->fire = &vector_token;
     cancelled([&] {
@@ -219,13 +219,14 @@ void immediate_completion() {
 void shared_server_token() {
   ext::CancelToken token;
   Factory factory;
-  auto server = ext::start(factory, ":0/env", EnvFactoryServeOptions{}.with_cancel(token));
+  auto server = ext::start(factory, ":0/env",
+                           with<EnvFactoryServeOptions>([&](auto& o) { o.cancel = token; }));
   Gate gate;
   auto script = std::make_shared<Script>();
   script->gate = &gate;
-  EnvServer gated(Env(script), EnvServerOptions{}.with_address(":0/env"));
+  EnvServer gated(Env(script), EnvServerOptions{":0/env"});
   gated.start();
-  RemoteEnv remote(RemoteEnvOptions{}.with_address(gated.address()));
+  RemoteEnv remote(RemoteEnvOptions{gated.address()});
   remote.reset();
   auto call = std::async(std::launch::async,
                          [&] { cancelled([&] { ext::step(remote, token, Value(0)); }); });
