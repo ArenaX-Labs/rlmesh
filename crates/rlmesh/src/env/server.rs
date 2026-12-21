@@ -11,6 +11,7 @@ use crate::lifecycle::ShutdownTrigger;
 
 use super::{Env, VectorEnv, signals};
 use crate::adapters::EnvTags;
+use crate::lockstep::EnvBinding;
 use crate::specs::EnvContract;
 use crate::{Error, Result, ServeOptions};
 
@@ -87,61 +88,39 @@ pub(crate) fn recording() -> bool {
     std::env::var_os(RECORD_VAR).is_some_and(|path| !path.is_empty())
 }
 
-enum Listener {
-    Lockstep(Box<crate::lockstep::EnvBinding>),
-}
-
-impl Listener {
-    fn pair_suites(&self) -> Option<rlmesh_session::crypto::Suites> {
-        match self {
-            Self::Lockstep(binding) => binding.pair_suites(),
-        }
+fn bind(
+    address: &str,
+    runtime: &tokio::runtime::Runtime,
+    contract: &crate::EnvContract,
+    serve: &crate::ServeOptions,
+) -> Result<EnvBinding> {
+    if !crate::address::is_v2(address) {
+        return Err(crate::address::refusal(address));
     }
-
-    fn bind(
-        address: &str,
-        runtime: &tokio::runtime::Runtime,
-        contract: &crate::EnvContract,
-        serve: &crate::ServeOptions,
-    ) -> Result<(Self, String)> {
-        if !crate::address::is_v2(address) {
-            return Err(crate::address::refusal(address));
-        }
-        crate::lockstep::check(contract.to_wire()?)
-            .map_err(|err| Error::invalid_argument(err.to_string()))?;
-        let binding = std::thread::scope(|scope| {
-            scope
-                .spawn(|| {
-                    runtime.block_on(crate::lockstep::pair::bind_env_with(
-                        address,
-                        recording(),
-                        serve,
-                    ))
-                })
-                .join()
-        })
-        .map_err(|_| Error::Internal("binding the env panicked".into()))?
-        .map_err(|err| match err {
-            crate::lockstep::GymError::Config(why) => Error::invalid_argument(why),
-            other => Error::Connection(other.to_string()),
-        })?;
-        let bound = binding.address();
-        Ok((Self::Lockstep(Box::new(binding)), bound))
-    }
-
-    fn release(self, runtime: &tokio::runtime::Runtime) {
-        match self {
-            Self::Lockstep(binding) => std::thread::scope(|scope| {
-                scope.spawn(|| runtime.block_on(binding.close()));
-            }),
-        }
-    }
+    crate::lockstep::check(contract.to_wire()?)
+        .map_err(|err| Error::invalid_argument(err.to_string()))?;
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                runtime.block_on(crate::lockstep::pair::bind_env_with(
+                    address,
+                    recording(),
+                    serve,
+                ))
+            })
+            .join()
+    })
+    .map_err(|_| Error::Internal("binding the env panicked".into()))?
+    .map_err(|err| match err {
+        crate::lockstep::GymError::Config(why) => Error::invalid_argument(why),
+        other => Error::Connection(other.to_string()),
+    })
 }
 
 struct Resources {
     served: Served,
     runtime: tokio::runtime::Runtime,
-    listener: Listener,
+    binding: EnvBinding,
     workflow_edition: String,
     close_timeout: Duration,
     close_env_on_shutdown: bool,

@@ -8,10 +8,11 @@ use std::time::Duration;
 use crate::lifecycle::{ShutdownTrigger, await_close_with_timeout};
 
 use super::wrappers::Marked;
-use super::{Listener, Resources, Served, Shared, in_callback, lock};
+use super::{Resources, Served, Shared, in_callback, lock};
 use crate::env::sync_wire::{Actor, ActorRunner, SyncLane, SyncVector};
 use crate::env::wire::{WireEnvAdapter, WireLaneAdapter};
 use crate::env::{Env, VectorEnv};
+use crate::lockstep::EnvBinding;
 use crate::{Error, Result};
 
 enum Runner {
@@ -112,7 +113,7 @@ fn run_inner(resources: Resources, shared: &Arc<Shared>, foreground: bool) -> Re
     let Resources {
         served,
         runtime,
-        listener,
+        binding,
         workflow_edition,
         close_timeout,
         close_env_on_shutdown,
@@ -122,7 +123,7 @@ fn run_inner(resources: Resources, shared: &Arc<Shared>, foreground: bool) -> Re
     let contract = shared.contract.clone();
     let parts = ServeParts {
         runtime,
-        listener,
+        binding,
         workflow_edition,
         close_timeout,
         close_env_on_shutdown,
@@ -172,7 +173,7 @@ fn run_inner(resources: Resources, shared: &Arc<Shared>, foreground: bool) -> Re
 
 struct ServeParts {
     runtime: tokio::runtime::Runtime,
-    listener: Listener,
+    binding: EnvBinding,
     workflow_edition: String,
     close_timeout: Duration,
     close_env_on_shutdown: bool,
@@ -190,7 +191,7 @@ fn drive<E: Driven + Send + Sync + 'static>(
 ) -> Result<()> {
     let ServeParts {
         runtime,
-        listener,
+        binding,
         workflow_edition,
         close_timeout,
         close_env_on_shutdown,
@@ -201,35 +202,30 @@ fn drive<E: Driven + Send + Sync + 'static>(
         runtime.block_on(async move {
             let environment = Arc::new(environment);
             let stopping = Arc::new(std::sync::OnceLock::<std::time::Instant>::new());
-            let serve_result = match listener {
-                Listener::Lockstep(binding) => {
-                    let cancel = tokio_util::sync::CancellationToken::new();
-                    let stop = {
-                        let (shutdown, cancel) = (shutdown.clone(), cancel.clone());
-                        let stopping = Arc::clone(&stopping);
-                        tokio::spawn(async move {
-                            shutdown.cancelled().await;
-                            let _ = stopping.set(std::time::Instant::now());
-                            cancel.cancel();
-                        })
-                    };
-                    let options = crate::lockstep::ServeOptions {
-                        workflow_edition: Some(workflow_edition),
-                        driver_defaults: None,
-                        record: std::env::var_os(super::RECORD_VAR)
-                            .filter(|path| !path.is_empty())
-                            .map(Into::into),
-                        announce,
-                        stop_timeout: Some(close_timeout),
-                    };
-                    let served = binding
-                        .serve(Arc::clone(&environment) as _, options, cancel)
-                        .await
-                        .map_err(|err| Error::server(err.to_string()));
-                    stop.abort();
-                    served
-                }
+            let cancel = tokio_util::sync::CancellationToken::new();
+            let stop = {
+                let (shutdown, cancel) = (shutdown.clone(), cancel.clone());
+                let stopping = Arc::clone(&stopping);
+                tokio::spawn(async move {
+                    shutdown.cancelled().await;
+                    let _ = stopping.set(std::time::Instant::now());
+                    cancel.cancel();
+                })
             };
+            let options = crate::lockstep::ServeOptions {
+                workflow_edition: Some(workflow_edition),
+                driver_defaults: None,
+                record: std::env::var_os(super::RECORD_VAR)
+                    .filter(|path| !path.is_empty())
+                    .map(Into::into),
+                announce,
+                stop_timeout: Some(close_timeout),
+            };
+            let serve_result = binding
+                .serve(Arc::clone(&environment) as _, options, cancel)
+                .await
+                .map_err(|err| Error::server(err.to_string()));
+            stop.abort();
             // A transport failure begins stopping before close callbacks; later token firings cannot replace it.
             shutdown.trigger("serve ended");
             let close_result = if close_env_on_shutdown {
@@ -291,12 +287,14 @@ pub(super) fn cleanup_ready(resources: Resources, shared: &Arc<Shared>) -> Resul
     let Resources {
         served,
         runtime,
-        listener,
+        binding,
         close_timeout,
         close_env_on_shutdown,
         ..
     } = resources;
-    listener.release(&runtime);
+    std::thread::scope(|scope| {
+        scope.spawn(|| runtime.block_on(binding.close()));
+    });
     drop(runtime);
     let id = shared.id;
     if !close_env_on_shutdown {

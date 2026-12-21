@@ -9,8 +9,8 @@ use rlmesh_adapters::v1::ENV_BRANCH_METADATA_KEY;
 
 use super::wrappers::Tagged;
 use super::{
-    DEFAULT_SHUTDOWN_GRACE, EnvServer, EnvServerOptions, Listener, NEXT_SERVER, Publish, Resources,
-    Served, Shared, State, lock,
+    DEFAULT_SHUTDOWN_GRACE, EnvServer, EnvServerOptions, NEXT_SERVER, Publish, Resources, Served,
+    Shared, State, bind, lock,
 };
 use crate::adapters::{EnvTags, SpecMetadata};
 use crate::env::envelope::{DescribingHost, env_envelope};
@@ -260,8 +260,9 @@ impl EnvServer {
             .thread_name("rlmesh-env-server")
             .build()
             .map_err(|err| Error::Internal(format!("failed to create tokio runtime: {err}")))?;
-        let (listener, address) = Listener::bind(&address, &runtime, &contract, &serve)?;
-        let pair_suites = listener.pair_suites();
+        let binding = bind(&address, &runtime, &contract, &serve)?;
+        let address = binding.address();
+        let pair_suites = binding.pair_suites();
         let binding_description = binding_description.map(|envelope| {
             crate::serve_options::with_pair_suites(&envelope, pair_suites.as_ref())
         });
@@ -281,7 +282,7 @@ impl EnvServer {
                 state: Mutex::new(State::Ready(Box::new(Resources {
                     served,
                     runtime,
-                    listener,
+                    binding,
                     workflow_edition: edition,
                     close_timeout,
                     close_env_on_shutdown,

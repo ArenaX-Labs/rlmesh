@@ -8,6 +8,7 @@ use pyo3_stub_gen::derive::{gen_stub_pyclass, gen_stub_pymethods};
 use rlmesh::ServeOptions;
 use rlmesh::binding::env::{WireEnvAdapter, WireLaneAdapter};
 use rlmesh::binding::lifecycle::{ShutdownTrigger, await_close_with_timeout};
+use rlmesh::lockstep::EnvBinding;
 use rlmesh_spaces::EnvContract;
 
 use super::py_environment::{
@@ -16,10 +17,6 @@ use super::py_environment::{
 use crate::lifecycle::PyServeOptions;
 use crate::spaces::env_contract_to_py;
 use crate::types::to_py_err;
-
-enum BoundListener {
-    Lockstep(Box<rlmesh::lockstep::EnvBinding>),
-}
 
 type ServeResult = Result<(), ServeError>;
 
@@ -49,7 +46,7 @@ const DEFAULT_SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 struct ServerResources {
     env: PyServerEnv,
     runtime: tokio::runtime::Runtime,
-    listener: BoundListener,
+    binding: EnvBinding,
     options: ServeOptions,
     workflow_edition: String,
     close_env_on_shutdown: bool,
@@ -203,7 +200,7 @@ fn construct_server(
         state: StdMutex::new(ServerState::Ready(Box::new(ServerResources {
             env: py_env,
             runtime,
-            listener: BoundListener::Lockstep(Box::new(binding)),
+            binding,
             options,
             workflow_edition,
             close_env_on_shutdown,
@@ -522,7 +519,7 @@ fn run_server(
     let ServerResources {
         mut env,
         runtime,
-        listener,
+        binding,
         options,
         workflow_edition,
         close_env_on_shutdown,
@@ -560,7 +557,7 @@ fn run_server(
                     let lanes = WireLaneAdapter::new(lanes).map_err(|err| err.to_string())?;
                     run_env_server(
                         lanes,
-                        listener,
+                        binding,
                         options,
                         workflow_edition,
                         shutdown,
@@ -572,7 +569,7 @@ fn run_server(
                 PyServerEnv::Vector(env) => {
                     run_env_server(
                         WireEnvAdapter::new(*env),
-                        listener,
+                        binding,
                         options,
                         workflow_edition,
                         shutdown,
@@ -606,7 +603,7 @@ fn run_server(
 
 async fn run_env_server<E>(
     env: E,
-    listener: BoundListener,
+    binding: EnvBinding,
     options: ServeOptions,
     workflow_edition: String,
     shutdown: ShutdownTrigger,
@@ -619,42 +616,36 @@ where
     let grace = options.close_timeout.unwrap_or(DEFAULT_SHUTDOWN_GRACE);
     let env = Arc::new(env);
     let stopping = Arc::new(std::sync::OnceLock::<std::time::Instant>::new());
-    let serve_result = match listener {
-        BoundListener::Lockstep(binding) => {
-            let cancel = tokio_util::sync::CancellationToken::new();
-            let stop = {
-                let (shutdown, cancel) = (shutdown.clone(), cancel.clone());
-                let stopping = Arc::clone(&stopping);
-                tokio::spawn(async move {
-                    shutdown.cancelled().await;
-                    let _ = stopping.set(std::time::Instant::now());
-                    cancel.cancel();
-                })
-            };
-            let served = binding
-                .serve(
-                    Arc::clone(&env) as _,
-                    rlmesh::lockstep::ServeOptions {
-                        workflow_edition: Some(workflow_edition),
-                        driver_defaults: None,
-                        record: std::env::var_os("RLMESH_LOCKSTEP_RECORD")
-                            .filter(|path| !path.is_empty())
-                            .map(Into::into),
-                        announce,
-                        stop_timeout: Some(grace),
-                    },
-                    cancel,
-                )
-                .await
-                .map_err(|err| match err {
-                    rlmesh::lockstep::GymError::Unreachable(why) => ServeError::HostLost(why),
-                    other => ServeError::Failed(other.to_string()),
-                });
-            stop.abort();
-            served
-        }
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let stop = {
+        let (shutdown, cancel) = (shutdown.clone(), cancel.clone());
+        let stopping = Arc::clone(&stopping);
+        tokio::spawn(async move {
+            shutdown.cancelled().await;
+            let _ = stopping.set(std::time::Instant::now());
+            cancel.cancel();
+        })
     };
-
+    let serve_result = binding
+        .serve(
+            Arc::clone(&env) as _,
+            rlmesh::lockstep::ServeOptions {
+                workflow_edition: Some(workflow_edition),
+                driver_defaults: None,
+                record: std::env::var_os("RLMESH_LOCKSTEP_RECORD")
+                    .filter(|path| !path.is_empty())
+                    .map(Into::into),
+                announce,
+                stop_timeout: Some(grace),
+            },
+            cancel,
+        )
+        .await
+        .map_err(|err| match err {
+            rlmesh::lockstep::GymError::Unreachable(why) => ServeError::HostLost(why),
+            other => ServeError::Failed(other.to_string()),
+        });
+    stop.abort();
     // One budget from the shutdown on: the serve's stop spent part of it.
     let close_timeout = Some(
         stopping
@@ -695,15 +686,13 @@ fn cleanup_ready_resources(resources: ServerResources) -> Result<(), String> {
     let ServerResources {
         mut env,
         runtime,
-        listener,
+        binding,
         options,
         close_env_on_shutdown,
         ..
     } = resources;
 
-    match listener {
-        BoundListener::Lockstep(binding) => runtime.block_on(binding.close()),
-    }
+    runtime.block_on(binding.close());
 
     if !close_env_on_shutdown {
         return Ok(());
