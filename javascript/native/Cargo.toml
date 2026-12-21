@@ -28,6 +28,7 @@ bytes = { workspace = true }
 # binding runs it.
 rlmesh = { workspace = true, default-features = false }
 rlmesh-session = { workspace = true, features = ["record"] }
+serde_json = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
 
 [build-dependencies]

@@ -1,22 +1,24 @@
 use napi::{Error, Status};
-use napi_derive::napi;
 use rlmesh::lockstep::GymError;
 use rlmesh::realtime;
 use rlmesh_session::record::RecordError;
 use rlmesh_session::sdk::{self, BindControllerError, ErrorKind};
 use rlmesh_session::spec::BindError;
 use rlmesh_session::{ControllerError, ObserveError, SendError, SessionError};
+use serde_json::{Map, Value, json};
 
 const KIND_PREFIX: &str = "rlmesh:";
 
-pub(super) fn error(kind: &str, extra: &[(&str, String)], message: impl Into<String>) -> Error {
-    let mut text = format!("{KIND_PREFIX}{{\"kind\":{kind:?}");
+pub(super) fn error(kind: &str, extra: &[(&str, Value)], message: impl Into<String>) -> Error {
+    let mut head = Map::new();
+    head.insert("kind".into(), kind.into());
     for (name, value) in extra {
-        text.push_str(&format!(",{name:?}:{value}"));
+        head.insert((*name).into(), value.clone());
     }
-    text.push_str("}\n");
-    text.push_str(&message.into());
-    Error::new(Status::GenericFailure, text)
+    Error::new(
+        Status::GenericFailure,
+        format!("{KIND_PREFIX}{}\n{}", Value::Object(head), message.into()),
+    )
 }
 
 pub(super) fn message_of(err: &Error) -> String {
@@ -24,11 +26,6 @@ pub(super) fn message_of(err: &Error) -> String {
         Some((kind, message)) if kind.starts_with(KIND_PREFIX) => message.to_string(),
         _ => err.reason.clone(),
     }
-}
-
-fn json_list(items: &[String]) -> String {
-    let quoted: Vec<String> = items.iter().map(|s| format!("{s:?}")).collect();
-    format!("[{}]", quoted.join(","))
 }
 
 pub(super) fn exception(message: impl Into<String>) -> Error {
@@ -48,11 +45,7 @@ pub(super) fn session_err(err: SessionError) -> Error {
                 }
                 other => other.to_string(),
             };
-            error(
-                "SessionRefused",
-                &[("status", format!("{status:?}"))],
-                message,
-            )
+            error("SessionRefused", &[("status", status.into())], message)
         }
         ErrorKind::Timeout => error("TimeoutError", &[], err.to_string()),
         ErrorKind::Value => invalid(err.to_string()),
@@ -61,19 +54,12 @@ pub(super) fn session_err(err: SessionError) -> Error {
 }
 
 fn bind_err(err: BindError) -> Error {
-    let problems: Vec<String> = sdk::bind_problems(&err)
-        .into_iter()
-        .map(|(code, dir, entry)| format!("[{code:?},{dir:?},{entry:?}]"))
-        .collect();
-    error(
-        "BindingRefused",
-        &[("problems", format!("[{}]", problems.join(",")))],
-        err.to_string(),
-    )
+    let problems = json!(sdk::bind_problems(&err));
+    error("BindingRefused", &[("problems", problems)], err.to_string())
 }
 
 pub(super) fn binding_refused(message: String) -> Error {
-    error("BindingRefused", &[("problems", "[]".into())], message)
+    error("BindingRefused", &[("problems", json!([]))], message)
 }
 
 fn controller_err(err: ControllerError) -> Error {
@@ -133,10 +119,10 @@ pub(super) fn observe_err(err: ObserveError) -> Error {
             error(
                 "StartSkipped",
                 &[
-                    ("reason", format!("{:?}", reason.name())),
-                    ("waiting", json_list(&skip.waiting)),
-                    ("stale", json_list(&skip.stale)),
-                    ("gaps", json_list(&skip.gaps)),
+                    ("reason", reason.name().into()),
+                    ("waiting", json!(skip.waiting)),
+                    ("stale", json!(skip.stale)),
+                    ("gaps", json!(skip.gaps)),
                 ],
                 format!(
                     "start skipped ({reason}): waiting for {:?}, stale {:?}, window gaps {:?}",

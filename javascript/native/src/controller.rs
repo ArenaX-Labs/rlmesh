@@ -576,7 +576,7 @@ impl NativeController {
             Ran::Wall(Err(RunError::Send(err))) => Err(send_err(err)),
             Ran::Wall(Err(RunError::Lost(reason))) => Err(error(
                 "SessionLost",
-                &[("reason", format!("{:?}", sdk::reason_name(reason.code)))],
+                &[("reason", sdk::reason_name(reason.code).into())],
                 format!("the session was lost: {reason}"),
             )),
             Ran::Wall(Err(RunError::Rebind(why))) => Err(binding_refused(why)),

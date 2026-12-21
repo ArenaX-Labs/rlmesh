@@ -263,6 +263,12 @@ test('the binding table and refusals match the conformance goldens', async () =>
     new rlmesh.Controller(HOLD, { session: host, name: 'typo' }).bind('ur10e', { allow: ['resise'] }),
     (e) => e instanceof rlmesh.BindingRefused && /unknown conversion/.test(e.message),
   );
+
+  const odd = 'q\u0007\u200b"\\';
+  await assert.rejects(
+    new rlmesh.Controller({ hz: 50, inputs: { [odd]: { kind: 'wrench', at: 'elbow' } } }, { session: host, name: 'odd' }).bind('ur10e'),
+    (e) => e instanceof rlmesh.BindingRefused && e.problems.some(([, , entry]) => entry === odd),
+  );
 });
 
 test('an operator preempts the model, which stays stopped until resumed', async () => {
