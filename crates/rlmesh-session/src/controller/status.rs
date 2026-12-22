@@ -1,13 +1,12 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
-use crate::wire::{
-    AuthoritySnapshot, ChannelId, Mode, PartSpec, ParticipantId, Reason, ReasonCode,
-};
+use crate::wire::{ChannelId, Mode, PartSpec, ParticipantId, Reason, ReasonCode};
 use tracing::warn;
 
 use crate::cache::Skip;
 use crate::schedule::RunEvent;
+use crate::spec::Binding;
 
 use super::Controller;
 use super::parking::Parked;
@@ -21,21 +20,6 @@ impl Controller {
     pub fn held_refusals(&self) -> Vec<(ParticipantId, String)> {
         let binding = self.binding();
         let channels = binding.channels();
-        let one_delta = binding.actions.iter().any(|row| {
-            let command = row.part.as_ref().and_then(|part| part.command.as_ref());
-            row.chunk == 1 && command.is_some_and(|command| command.is_delta())
-        });
-        let hint = |view: &AuthoritySnapshot, robot: &ParticipantId| {
-            let mut held = view.held.iter().filter(|h| h.robot == *robot);
-            let dry = held.any(|h| h.reason.code == ReasonCode::QueueDry);
-            match one_delta && dry {
-                true => {
-                    "; the model answers one delta at a time, so the robot has none while the \
-                     model predicts: have it answer several at once"
-                }
-                false => "",
-            }
-        };
         self.participant.authority_view().with(|view| {
             let Some(view) = view else {
                 return Vec::new();
@@ -50,7 +34,8 @@ impl Controller {
             robots
                 .into_iter()
                 .filter_map(|robot| {
-                    let why = view.held_refusal(robot)? + hint(view, robot);
+                    let code = view.held.iter().find(|h| h.robot == *robot)?.reason.code;
+                    let why = view.held_refusal(robot)? + starved(&binding, code);
                     Some((robot.clone(), why))
                 })
                 .collect()
@@ -236,6 +221,22 @@ impl Controller {
     }
 }
 
+/// What to add for a robot held for `code`, when it ran dry because `binding` gives it one delta
+/// at a time.
+fn starved(binding: &Binding, code: ReasonCode) -> &'static str {
+    let one_delta = binding.actions.iter().any(|row| {
+        let command = row.part.as_ref().and_then(|part| part.command.as_ref());
+        row.chunk == 1 && command.is_some_and(|command| command.is_delta())
+    });
+    match one_delta && code == ReasonCode::QueueDry {
+        true => {
+            "; the model answers one delta at a time, so the robot has none while the model \
+             predicts: have it answer several at once"
+        }
+        false => "",
+    }
+}
+
 pub(super) fn push_event(events: &Mutex<VecDeque<RunEvent>>, event: RunEvent) {
     warn!(%event, "controller");
     let mut events = events
@@ -245,4 +246,43 @@ pub(super) fn push_event(events: &Mutex<VecDeque<RunEvent>>, event: RunEvent) {
         events.pop_front();
     }
     events.push_back(event);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::spec::{ControllerSpec, RunOptions, bind, normalise};
+    use crate::wire::version::SPEC_VERSION;
+
+    fn binding(command: &str, chunk: u32) -> Binding {
+        let robot = ParticipantId::new("arm").expect("id");
+        let parts = format!(
+            r#"{{"tcp": {{"kind": "pose", "frame": "base", "child": "tool", "hz": 100,
+                         "command": "{command}", "safe": "stop"}}}}"#
+        );
+        let spec = format!(
+            r#"{{"hz": 20, "allow": ["rotation"], "actions": {{"tcp": {{"kind": "pose", "at": "tcp", "hz": 20,
+                "command": "{command}", "rotation": "quat_xyzw", "chunk": {chunk}}}}}}}"#
+        );
+        bind(
+            &ControllerSpec::parse(&spec).expect("spec"),
+            &normalise(&robot, SPEC_VERSION, &parts).expect("parts"),
+            &RunOptions::named("model").robot("arm").expect("robot"),
+        )
+        .expect("bound")
+    }
+
+    #[test]
+    fn a_robot_that_ran_dry_on_one_delta_at_a_time_says_to_answer_several() {
+        let said = starved(&binding("delta", 1), ReasonCode::QueueDry);
+        assert!(said.contains("one delta at a time"), "{said}");
+        assert!(said.ends_with("have it answer several at once"), "{said}");
+        for (binding, code) in [
+            (binding("delta", 1), ReasonCode::DeviceWatchdog),
+            (binding("delta", 4), ReasonCode::QueueDry),
+            (binding("absolute", 1), ReasonCode::QueueDry),
+        ] {
+            assert_eq!(starved(&binding, code), "");
+        }
+    }
 }
