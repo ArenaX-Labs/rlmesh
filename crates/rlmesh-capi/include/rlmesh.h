@@ -403,7 +403,9 @@ static inline int rlmesh_abi_check(void) { return RLMESH_ABI_VERSION == rlmesh_a
 /* Signals: creating a model, env or remote env handle sets SIGPIPE to ignored (POSIX), unless
  * the host already installed a handler for it. The transport's socket writes
  * cannot opt out of SIGPIPE, and its default action would kill the host when a
- * peer disconnects mid-write; with it ignored, that write fails with EPIPE. */
+ * peer disconnects mid-write; with it ignored, that write fails with EPIPE.
+ *
+ * Ctrl-C (POSIX) cancels a run, unless your program has a SIGINT handler: then that gets it. */
 
 /* ---- status + errors ---------------------------------------------------- */
 

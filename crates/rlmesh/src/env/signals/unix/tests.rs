@@ -1,0 +1,104 @@
+use super::super::enter_run;
+use super::*;
+use crate::ext::CancelToken;
+
+/// The program's own handler, installed over whatever is there.
+fn install_programs() -> libc::sigaction {
+    sigaction(libc::SIGINT, &action(programs()))
+}
+
+fn programs() -> libc::sighandler_t {
+    extern "C" fn handler(_: libc::c_int) {}
+    handler as extern "C" fn(libc::c_int) as usize
+}
+
+fn current() -> libc::sighandler_t {
+    sigaction(libc::SIGINT, std::ptr::null()).sa_sigaction
+}
+
+#[test]
+fn a_signal_received_before_the_watcher_starts_is_delivered() {
+    let trigger = crate::lifecycle::ShutdownTrigger::new();
+    let mut registry = Registry::default();
+    registry.servers.insert(
+        1,
+        Server {
+            stop: Stop::Serve(trigger.clone()),
+            interrupted: Arc::new(AtomicBool::new(false)),
+            sigint: false,
+            sigterm: true,
+        },
+    );
+    *STATE.lock().unwrap() = Some(registry);
+    SIGTERMS.store(1, Ordering::SeqCst);
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = stop.clone();
+    let watcher = std::thread::spawn(move || watch(&flag, 0, 0));
+    for _ in 0..100 {
+        if trigger.reason().is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    stop.store(true, Ordering::SeqCst);
+    watcher.join().unwrap();
+    assert_eq!(trigger.reason().as_deref(), Some("sigterm"));
+}
+
+#[test]
+fn a_programs_handler_from_before_a_run_keeps_the_signal() {
+    install_programs();
+    assert!(enter_run(CancelToken::new()).is_none());
+    assert_eq!(current(), programs());
+}
+
+#[test]
+fn a_programs_handler_from_during_a_run_outlives_it() {
+    let run = enter_run(CancelToken::new());
+    assert_eq!(current(), ours());
+    install_programs();
+    assert!(enter_run(CancelToken::new()).is_none(), "a later run");
+    drop(run);
+    assert_eq!(current(), programs());
+}
+
+#[test]
+fn a_handler_installed_between_the_look_and_the_exchange_goes_back() {
+    for (before, new) in [(libc::SIG_DFL, ours()), (ours(), libc::SIG_DFL)] {
+        sigaction(libc::SIGINT, &action(before));
+        let mut looks = 0;
+        let replaced = replace(libc::SIGINT, &action(new), |found| {
+            looks += 1;
+            if looks == 1 {
+                install_programs();
+            }
+            found == before
+        });
+        assert!(replaced.is_none() && looks == 2);
+        assert_eq!(current(), programs());
+    }
+}
+
+#[test]
+fn runs_at_once_share_one_handler_until_the_last_ends() {
+    let first = enter_run(CancelToken::new());
+    let second = enter_run(CancelToken::new());
+    drop(first);
+    assert_eq!(current(), ours());
+    drop(second);
+    assert_eq!(current(), libc::SIG_DFL);
+}
+
+#[test]
+fn our_handler_put_back_after_the_run_yields_to_the_default() {
+    let run = enter_run(CancelToken::new());
+    let displaced = install_programs();
+    drop(run);
+    sigaction(libc::SIGINT, &displaced);
+    assert_eq!(current(), ours());
+    assert_eq!(INTERRUPTS.load(Ordering::SeqCst), 1);
+    let next = enter_run(CancelToken::new());
+    assert_eq!(INTERRUPTS.load(Ordering::SeqCst), 0);
+    drop(next);
+    assert_eq!(current(), libc::SIG_DFL);
+}
