@@ -1,3 +1,4 @@
+#include <memory>
 #include <atomic>
 #include <chrono>
 #include <thread>
@@ -27,8 +28,8 @@ try
 		return env->render();
 	};
 	parts.RenderMode = "rgb_array";
-	FRLMeshGameThreadServer server(std::move(parts), argv[3]);
-	std::printf("listening on %s\n", server.Address().c_str());
+	auto server = std::make_unique<FRLMeshGameThreadServer>(std::move(parts), argv[3]);
+	std::printf("listening on %s\n", server->Address().c_str());
 	std::fflush(stdout);
 	std::atomic<bool> ended{false};
 	std::thread(
@@ -40,10 +41,10 @@ try
 		.detach();
 	while (!ended)
 	{
-		server.Pump();
+		server->Pump();
 		std::this_thread::sleep_for(std::chrono::milliseconds(1));
 	}
-	server.Shutdown();
+	server.reset();
 	return 0;
 }
 catch (const gate::Unsupported& unsupported)

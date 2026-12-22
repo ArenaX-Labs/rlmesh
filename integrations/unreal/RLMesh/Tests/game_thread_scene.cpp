@@ -1,3 +1,4 @@
+#include <memory>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -136,8 +137,8 @@ try
 	parts.RenderMode = "rgb_array";
 	parts.Metadata = scene->Metadata();
 	parts.Tags = scene->Tags();
-	FRLMeshGameThreadServer server(std::move(parts), argc > 1 ? argv[1] : ":0/env");
-	std::printf("listening on %s\n", server.Address().c_str());
+	auto server = std::make_unique<FRLMeshGameThreadServer>(std::move(parts), argc > 1 ? argv[1] : ":0/env");
+	std::printf("listening on %s\n", server->Address().c_str());
 	std::fflush(stdout);
 	std::atomic<bool> ended{false};
 	std::thread(
@@ -151,10 +152,10 @@ try
 		.detach();
 	while (!ended)
 	{
-		server.Pump();
+		server->Pump();
 		std::this_thread::sleep_for(std::chrono::milliseconds(1));
 	}
-	server.Shutdown();
+	server.reset();
 	std::printf("calls off the game thread: %d\n", scene->CallsOffGameThread());
 	return 0;
 }

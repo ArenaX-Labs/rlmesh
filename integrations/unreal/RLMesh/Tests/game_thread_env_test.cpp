@@ -1,6 +1,7 @@
 #include <chrono>
 #include <cstdio>
 #include <future>
+#include <memory>
 #include <stdexcept>
 #include <thread>
 #include <vector>
@@ -143,11 +144,11 @@ try
 	{
 		FRLMeshEnvParts silent = counter();
 		silent.Render = frame;
-		FRLMeshGameThreadServer plain(std::move(silent), ":0/env");
-		rlmesh::RemoteEnv remote(rlmesh::RemoteEnvOptions{plain.Address()});
+		auto plain = std::make_unique<FRLMeshGameThreadServer>(std::move(silent), ":0/env");
+		rlmesh::RemoteEnv remote(rlmesh::RemoteEnvOptions{plain->Address()});
 		EXPECT(!remote.render_mode());
 		EXPECT(remote.metadata().empty());
-		EXPECT(!pumped(plain,
+		EXPECT(!pumped(*plain,
 					   [&]
 					   {
 						   return remote.render();
@@ -160,7 +161,7 @@ try
 									  remote.reset();
 								  });
 		std::this_thread::sleep_for(std::chrono::milliseconds(50));
-		plain.Shutdown();
+		plain.reset();
 		bool failed = false;
 		try
 		{
@@ -182,23 +183,24 @@ try
 			every_call_on_game_thread &= std::this_thread::get_id() == game_thread;
 			plans.push_back(actions.size());
 		};
-		FRLMeshGameThreadServer planned(std::move(chunked), ":0/env", rlmesh::ServeOptions{{}, {}, {"classical"}});
+		auto planned = std::make_unique<FRLMeshGameThreadServer>(std::move(chunked), ":0/env",
+																 rlmesh::ServeOptions{{}, {}, {"classical"}});
 		struct Two
 		{
 			rlmesh::Value predict(const rlmesh::Value&) { return vector3(1); }
 			rlmesh::Value predict_chunk(const rlmesh::Value&) { return rlmesh::Value::list({vector3(1), vector3(1)}); }
 		};
-		const auto run = pumped(planned,
+		const auto run = pumped(*planned,
 								[&]
 								{
 									rlmesh::Model model(Two{}, rlmesh::ModelOptions{rlmesh::NO_ADAPTER});
-									return model.run(planned.Address());
+									return model.run(planned->Address());
 								});
 		EXPECT(run.total_steps() == 3);
 		EXPECT(run.clock && run.clock->env_chunk == 2);
 		EXPECT((plans == std::vector<size_t>{2, 2}));
 		EXPECT(every_call_on_game_thread);
-		planned.Shutdown();
+		planned.reset();
 
 		bool refused = false;
 		try
@@ -264,7 +266,39 @@ try
 	}
 	EXPECT(failed);
 
-	server.Shutdown();
+	{
+		std::unique_ptr<FRLMeshGameThreadServer> ending;
+		int steps = 0;
+		FRLMeshEnvParts ends_itself = counter();
+		ends_itself.Step = [&](const rlmesh::Value&)
+		{
+			++steps;
+			ending.reset();
+			return rlmesh::StepResult{observe(), 1.0, false, false, {}};
+		};
+		ending = std::make_unique<FRLMeshGameThreadServer>(std::move(ends_itself), ":0/env");
+		auto client = std::async(std::launch::async,
+								 [address = ending->Address()]
+								 {
+									 rlmesh::RemoteEnv remote(rlmesh::RemoteEnvOptions{address});
+									 remote.reset();
+									 remote.step(vector3(1));
+									 remote.step(vector3(1));
+								 });
+		while (ending)
+			ending->Pump();
+		bool lost = false;
+		try
+		{
+			client.get();
+		}
+		catch (const std::exception&)
+		{
+			lost = true;
+		}
+		EXPECT(lost && steps == 1);
+	}
+
 	std::printf("game thread env OK\n");
 	return 0;
 }

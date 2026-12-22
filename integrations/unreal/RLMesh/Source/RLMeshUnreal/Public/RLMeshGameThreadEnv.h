@@ -12,6 +12,7 @@
 #include <string>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 #include "RLMeshIncludes.h"
 
@@ -67,8 +68,26 @@ public:
 			std::lock_guard<std::mutex> Lock(Mutex);
 			Jobs.swap(Queue);
 		}
+		bPumping = true;
 		for (FJob& Job : Jobs)
-			Job.Run();
+		{
+			if (IsClosed())
+				Job.Fail(ClosedError());
+			else
+				Job.Run();
+		}
+		bPumping = false;
+		for (std::function<void()>& Release : std::exchange(AfterPump, {}))
+			Release();
+	}
+
+	// On the game thread: runs Release now, or after the running Pump() when a job calls this.
+	void RunAfterPump(std::function<void()> Release)
+	{
+		if (bPumping)
+			AfterPump.push_back(std::move(Release));
+		else
+			Release();
 	}
 
 	// Fails pending and later calls, so a server thread blocked in Call() returns
@@ -81,9 +100,8 @@ public:
 			bClosed = true;
 			Jobs.swap(Queue);
 		}
-		std::exception_ptr Error = std::make_exception_ptr(std::runtime_error(ClosedMessage));
 		for (FJob& Job : Jobs)
-			Job.Fail(Error);
+			Job.Fail(ClosedError());
 	}
 
 private:
@@ -92,11 +110,20 @@ private:
 		std::function<void()> Run;
 		std::function<void(std::exception_ptr)> Fail;
 	};
+	static std::exception_ptr ClosedError() { return std::make_exception_ptr(std::runtime_error(ClosedMessage)); }
+	bool IsClosed()
+	{
+		std::lock_guard<std::mutex> Lock(Mutex);
+		return bClosed;
+	}
 	static constexpr const char* ClosedMessage = "the Unreal world serving this env has ended";
 
 	std::mutex Mutex;
 	std::deque<FJob> Queue;
 	bool bClosed = false;
+	// The game thread's own.
+	bool bPumping = false;
+	std::vector<std::function<void()>> AfterPump;
 };
 
 // The parts of one env. Plan, Render, RenderMode, Metadata and Tags are optional.
@@ -162,7 +189,7 @@ public:
 		return GameThread->Call(
 			[&]
 			{
-				return Parts.Step(std::move(Action));
+				return Parts.Step(Action);
 			});
 	}
 
@@ -208,16 +235,23 @@ public:
 		Server.start();
 	}
 
-	~FRLMeshGameThreadServer() { GameThread->Close(); }
-
-	// On the game thread, once per tick.
-	void Pump() { GameThread->Pump(); }
-
-	// Fails the calls still waiting for a pump, then stops the server.
-	void Shutdown()
+	// On the game thread. A reset, step, plan or render may destroy its own server: the server
+	// waits for that call, so it is released once Pump() has finished it.
+	~FRLMeshGameThreadServer()
 	{
 		GameThread->Close();
-		Server.shutdown();
+		GameThread->RunAfterPump(
+			[Kept = std::make_shared<rlmesh::EnvServer>(std::move(Server))]() mutable
+			{
+				Kept.reset();
+			});
+	}
+
+	// On the game thread, once per tick.
+	void Pump()
+	{
+		const std::shared_ptr<FRLMeshGameThread> Kept = GameThread;
+		Kept->Pump();
 	}
 
 	std::string Address() const { return Server.address(); }

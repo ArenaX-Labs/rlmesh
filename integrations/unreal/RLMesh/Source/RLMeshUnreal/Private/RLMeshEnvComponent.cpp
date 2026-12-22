@@ -79,18 +79,7 @@ void URLMeshEnvComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 
 void URLMeshEnvComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
-	if (Server)
-	{
-		try
-		{
-			Server->Shutdown();
-		}
-		catch (const std::exception& Error)
-		{
-			UE_LOG(LogRLMesh, Warning, TEXT("Shutting down %s: %s"), *EnvId, UTF8_TO_TCHAR(Error.what()));
-		}
-		Server.reset();
-	}
+	Server.reset();
 	ServedAddress.Reset();
 	Super::EndPlay(EndPlayReason);
 }
