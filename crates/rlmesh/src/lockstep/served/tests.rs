@@ -51,6 +51,8 @@ pub(crate) struct Ticker {
     /// in one poll does.
     pub(crate) holds_thread: Vec<(u64, Duration)>,
     pub(crate) fail_at: Option<u64>,
+    /// The next reset fails once it has reset its first lane.
+    pub(crate) reset_fails: std::sync::atomic::AtomicBool,
     /// Step `n` (1-based) panics.
     pub(crate) panics_at: Option<u64>,
     /// Every plan panics after `pause`.
@@ -77,6 +79,7 @@ impl Ticker {
             render_pause: Duration::ZERO,
             holds_thread: Vec::new(),
             fail_at: None,
+            reset_fails: false.into(),
             panics_at: None,
             plan_panics: false,
             off_runtime: true,
@@ -154,6 +157,14 @@ impl Served for Ticker {
         let picked = self.picked(lanes);
         for &lane in &picked {
             state[lane] = (0, 0.0);
+            if self.reset_fails.swap(false, Ordering::SeqCst) {
+                return Err(EnvironmentError {
+                    code: ErrorCode::Internal,
+                    message: "the toy failed to reset".into(),
+                    is_recoverable: true,
+                    class: None,
+                });
+            }
         }
         Ok(Reset {
             observations: picked.iter().map(|_| value(0.0, 0.0)).collect(),

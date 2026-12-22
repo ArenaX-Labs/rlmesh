@@ -671,39 +671,49 @@ struct PairShared {
     resets: Mutex<Resets>,
 }
 
-/// The lanes the newest connection has reset since it opened: it steps no other, since another
-/// client, or a step this one lost sight of, may have left the env in the middle of an episode.
+/// The lanes the newest connection may step: those whose last reset on it succeeded. It steps no
+/// other, since another client, a step this one lost sight of, or a reset that failed halfway may
+/// have left the env in the middle of an episode.
 #[derive(Default)]
 struct Resets {
     generation: u32,
+    /// Whether a lane not in `apart` was reset.
     every: bool,
-    lanes: HashSet<u32>,
+    /// The lanes that are not as `every` says.
+    apart: HashSet<u32>,
 }
 
 impl Resets {
-    /// Connection `generation` reset `lanes` (empty: every lane).
-    fn note(&mut self, generation: u32, lanes: Vec<u32>) {
+    /// Connection `generation` has now reset `lanes` of `count` (empty: every lane), or, before a
+    /// reset of them runs, has not.
+    fn set(&mut self, generation: u32, lanes: &[u32], count: u32, reset: bool) {
         if self.generation != generation {
             *self = Self {
                 generation,
                 ..Self::default()
             };
         }
-        self.every |= lanes.is_empty();
-        self.lanes.extend(lanes);
+        if lanes.is_empty() {
+            self.every = reset;
+            self.apart.clear();
+        }
+        for &lane in lanes.iter().filter(|&&lane| lane < count) {
+            if reset == self.every {
+                self.apart.remove(&lane);
+            } else {
+                self.apart.insert(lane);
+            }
+        }
     }
 
-    /// The first of `lanes` (empty: all `count`) that connection `generation` has not reset.
+    /// The first of `lanes` (empty: all `count`) that connection `generation` may not step.
     fn missing(&self, generation: u32, lanes: &[u32], count: u32) -> Option<u32> {
         let ours = self.generation == generation;
-        if ours && self.every {
-            return None;
-        }
-        let missing = |lane: &u32| !ours || !self.lanes.contains(lane);
-        if lanes.is_empty() {
-            (0..count).find(missing)
-        } else {
-            lanes.iter().copied().find(missing)
+        let missing = |lane: &u32| !ours || self.every == self.apart.contains(lane);
+        match lanes {
+            [] if ours && self.every && self.apart.is_empty() => None,
+            [] => (0..count).find(missing),
+            _ => lanes.iter().copied().find(missing),
         }
     }
 }
@@ -831,11 +841,11 @@ impl PairShared {
         }
     }
 
-    /// Runs the reset `work` and notes its lanes once the env has reset them.
+    /// Runs the reset `work`: its lanes may be stepped again only once it has succeeded.
     async fn reset(
         &self,
         handler: &dyn LockstepHandler,
-        generation: u32,
+        (generation, count): (u32, u32),
         work: Work,
         arrived: std::time::Instant,
         answers: &mut Answers,
@@ -844,9 +854,10 @@ impl PairShared {
             Work::Request(Request::Reset(reset)) => reset.lanes.clone(),
             _ => Vec::new(),
         };
+        self.resets().set(generation, &lanes, count, false);
         let result = run(handler, work, arrived, answers).await;
         if matches!(result, LockstepResult::Obs(_)) {
-            self.resets().note(generation, lanes);
+            self.resets().set(generation, &lanes, count, true);
         }
         result
     }
@@ -912,7 +923,7 @@ impl PairShared {
             // Boxed, so a step's task is not sized for a reset's.
             Box::pin(self.reset(
                 handler.as_ref(),
-                call.generation,
+                (call.generation, ready.description.lanes),
                 work,
                 arrived,
                 &mut answers,

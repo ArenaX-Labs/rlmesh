@@ -952,6 +952,40 @@ mod play {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_reset_that_fails_takes_back_the_right_to_step_its_lanes() {
+        let env = Arc::new(Ticker::new(3, 1000));
+        let gym = served(Arc::new(Ticker::new(3, 1000)));
+        let (paired, shutdown) = served_over_pair(Arc::clone(&env), "fails").await;
+        let link = &paired.link;
+        let steps = async |lane: u32| match link.call(step(&gym, lane), None).await {
+            Ok(_) => true,
+            Err(err) => {
+                assert!(err.to_string().contains("needs a reset"), "{err}");
+                false
+            }
+        };
+        let fails = async |lanes: Vec<u32>| {
+            env.reset_fails.store(true, Ordering::SeqCst);
+            let reset = LockstepReset {
+                lanes,
+                ..LockstepReset::default()
+            };
+            link.call(Request::Reset(reset), None).await.unwrap_err();
+        };
+        reset(link, Vec::new()).await;
+        assert!(steps(0).await && steps(1).await && steps(2).await);
+        fails(vec![0, 1]).await;
+        assert!(!steps(0).await && !steps(1).await && steps(2).await);
+        reset(link, vec![1]).await;
+        assert!(!steps(0).await && steps(1).await && steps(2).await);
+        fails(Vec::new()).await;
+        assert!(!steps(0).await && !steps(1).await && !steps(2).await);
+        reset(link, Vec::new()).await;
+        assert!(steps(0).await && steps(1).await && steps(2).await);
+        shutdown.cancel();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_render_of_a_lane_waits_for_its_play_and_other_lanes_do_not() {
         let mut toy = Ticker::new(2, 1000);
         toy.pause = Duration::from_millis(20);
