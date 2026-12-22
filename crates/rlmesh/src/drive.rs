@@ -264,11 +264,22 @@ pub(crate) fn run_sync<F: Future>(future: F) -> F::Output {
 /// Drive `future` to completion on the library runtime from a thread outside
 /// any runtime.
 pub fn block_on_library<F: Future>(future: F) -> F::Output {
+    block_on(future, || false)
+}
+
+/// [`block_on_library`], looking for the caller's signals meanwhile: `future` must end once the
+/// caller's poll cancels it.
+pub(crate) fn block_on_polling<F: Future>(future: F) -> F::Output {
+    block_on(future, caller_poll)
+}
+
+fn block_on<F: Future>(future: F, poll: impl Fn() -> bool) -> F::Output {
     let _enter = runtime().enter();
     let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
     let mut cx = Context::from_waker(&waker);
     let mut future = pin!(future);
     loop {
+        let polling = poll();
         let polled = {
             let _driving = Driving::set();
             future.as_mut().poll(&mut cx)
@@ -276,7 +287,11 @@ pub fn block_on_library<F: Future>(future: F) -> F::Output {
         if let Poll::Ready(out) = polled {
             return out;
         }
-        std::thread::park();
+        if polling {
+            std::thread::park_timeout(Duration::from_millis(10));
+        } else {
+            std::thread::park();
+        }
     }
 }
 

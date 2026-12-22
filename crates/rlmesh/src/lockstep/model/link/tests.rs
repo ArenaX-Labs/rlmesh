@@ -432,3 +432,12 @@ async fn a_waiter_whose_limit_passed_gets_its_timeout_unless_the_dial_failed_for
     );
     cache().remove(&key);
 }
+
+#[test]
+fn a_dial_tries_again_when_the_route_is_missing_and_not_when_this_process_lacks_something() {
+    let io = |why: std::io::Error| channel::Error::Session(SessionError::Io(why));
+    // ENETUNREACH, as the system reports it.
+    assert!(may_pass(&io(std::io::Error::from_raw_os_error(101))));
+    assert!(!may_pass(&io(std::io::Error::other("too many open files"))));
+    assert!(!may_pass(&channel::Error::Closed));
+}

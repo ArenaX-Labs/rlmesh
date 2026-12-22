@@ -745,6 +745,42 @@ def test_a_forked_child_exits_and_leaves_its_parents_server_running(
     assert ran.stdout.splitlines() == ["child ended with 0", "parent serves 1"], ran
 
 
+@pytest.mark.parametrize("silent", ["env", "model"])
+def test_an_interrupt_ends_a_run_that_waits_for_a_server_that_never_answers(
+    silent: str,
+) -> None:
+    import socket
+
+    import rlmesh.numpy
+
+    class One(rlmesh.numpy.Model):
+        def predict(self, observation: object) -> int:
+            return 0
+
+    server = env_server(TinyEnv())
+    server.start()
+    key = server.address.split("#")[1].split("/")[0]
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        port = listener.getsockname()[1]
+        address = f"127.0.0.1:{port}#{key}/{silent}"
+
+        def interrupt() -> None:
+            listener.accept()
+            signal.raise_signal(signal.SIGINT)
+
+        dialled = threading.Thread(target=interrupt, daemon=True)
+        dialled.start()
+        try:
+            # A signal seen only after the run gave up is a plain KeyboardInterrupt.
+            with pytest.raises(rlmesh.Interrupted):
+                if silent == "env":
+                    One().run(address, episodes=1)
+                else:
+                    rlmesh.numpy.Model(address).run(server.address, episodes=1)
+        finally:
+            server.shutdown()
+
+
 def test_client_rejects_invalid_timeout() -> None:
     from rlmesh._rlmesh import PyEnvClient
 

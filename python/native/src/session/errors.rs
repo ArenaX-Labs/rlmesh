@@ -1,5 +1,5 @@
 use pyo3::create_exception;
-use pyo3::exceptions::{PyTimeoutError, PyValueError};
+use pyo3::exceptions::{PyConnectionError, PyTimeoutError, PyValueError};
 use pyo3::prelude::*;
 use rlmesh::lockstep::GymError;
 use rlmesh::realtime;
@@ -56,6 +56,9 @@ pub(super) fn address_err(err: SessionError) -> PyErr {
 }
 
 pub(crate) fn session_err(err: SessionError) -> PyErr {
+    if let SessionError::Io(why) = &err {
+        return PyConnectionError::new_err(why.to_string());
+    }
     match ErrorKind::of(&err) {
         ErrorKind::Refused(status) => Python::attach(|py| {
             let message = match &err {

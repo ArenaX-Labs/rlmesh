@@ -136,26 +136,27 @@ where
     let env_id = crate::mint_id();
     let session_id = format!("local-{}", std::process::id());
 
-    let mut advisories = Vec::new();
-    let clock = match handler.route_setup() {
-        Some(route_setup) => {
-            let needs = route_setup
-                .resolve_adapter(&env_id, &env_contract, env_clock.resolve_options())
-                .await?;
-            match env_clock.for_route(Some(&needs), &mut *handler).await {
-                Ok(clock) => {
-                    advisories = needs.advisories;
-                    clock
+    let resolved = async {
+        let Some(route_setup) = handler.route_setup() else {
+            return Ok((env_clock.for_route(None, &mut *handler).await?, Vec::new()));
+        };
+        let needs = route_setup
+            .resolve_adapter(&env_id, &env_contract, env_clock.resolve_options())
+            .await?;
+        match env_clock.for_route(Some(&needs), &mut *handler).await {
+            Ok(clock) => Ok((clock, needs.advisories)),
+            Err(refused) => {
+                if let Err(err) = route_setup.release_adapter(&env_id).await {
+                    tracing::debug!("{err}");
                 }
-                Err(refused) => {
-                    if let Err(err) = route_setup.release_adapter(&env_id).await {
-                        tracing::debug!("{err}");
-                    }
-                    return Err(refused);
-                }
+                Err(refused)
             }
         }
-        None => env_clock.for_route(None, &mut *handler).await?,
+    };
+    let (clock, advisories) = tokio::select! {
+        biased;
+        () = cancellation.cancelled() => return Err(Error::Cancelled),
+        resolved = resolved => resolved?,
     };
 
     let spec = RuntimeSessionSpec {
@@ -831,5 +832,54 @@ mod tests {
         cancellation.cancel();
         let ended = run.now_or_never().expect("the run ends at once");
         assert_eq!(ended.unwrap_err(), Error::Cancelled);
+    }
+
+    /// A model whose route is never resolved, as when its server does not answer.
+    struct Silent(Arc<tokio::sync::Notify>);
+
+    #[async_trait::async_trait]
+    impl crate::model::handler::ModelRouteSetup for Silent {
+        async fn resolve_adapter(
+            &self,
+            _: &str,
+            _: &spaces::EnvContract,
+            _: crate::model::handler::ResolveOptions,
+        ) -> Result<crate::model::handler::RouteNeeds> {
+            self.0.notify_one();
+            std::future::pending().await
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl ModelHandler for Arc<Silent> {
+        async fn predict(
+            &mut self,
+            _: crate::model::types::ModelObservation,
+        ) -> Result<Vec<spaces::SpaceValue>> {
+            unreachable!("its route never resolves")
+        }
+        fn route_setup(&self) -> Option<Arc<dyn crate::model::handler::ModelRouteSetup>> {
+            Some(self.clone())
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_cancelled_run_does_not_wait_for_a_model_server_that_never_answers() {
+        let env = crate::run::tests::Steps::new();
+        let server = crate::EnvServer::new(env, crate::EnvServerOptions::default()).unwrap();
+        server.start().unwrap();
+        let options = super::super::worker::RunLocalOptions::parse(server.address()).unwrap();
+        let asked = Arc::new(tokio::sync::Notify::new());
+        let mut handler = Arc::new(Silent(asked.clone()));
+        let cancellation = tokio_util::sync::CancellationToken::new();
+        let hooks = Arc::new(crate::run::runtime::NoopRuntimeHooks);
+        let run = run_local(&mut handler, options, cancellation.clone(), hooks);
+        let cancel = async {
+            asked.notified().await;
+            cancellation.cancel();
+        };
+        let (ended, ()) = tokio::join!(run, cancel);
+        assert_eq!(ended.unwrap_err(), Error::Cancelled);
+        server.shutdown_async().await.unwrap();
     }
 }

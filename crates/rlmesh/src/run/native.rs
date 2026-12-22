@@ -166,7 +166,7 @@ pub(crate) async fn run_route(
         }
     };
     let clock = match mode {
-        Mode::Sync => drive::block_on_library(decided),
+        Mode::Sync => drive::block_on_polling(decided),
         Mode::Async => decided.await,
     }?;
     let make_handler: MakeHandler = match model {

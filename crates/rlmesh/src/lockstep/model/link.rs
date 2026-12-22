@@ -588,6 +588,12 @@ pub struct ModelConnection {
 /// that dropped this dial's pending handshake never answers its hello.
 const DIAL_ATTEMPT: Duration = Duration::from_secs(3);
 
+/// Whether the system's `err` is on the way to the server, where a route may still come up. What
+/// this process itself lacks is told in words of our own, without the system's error code.
+fn may_pass(err: &channel::Error) -> bool {
+    matches!(err, channel::Error::Session(SessionError::Io(why)) if why.raw_os_error().is_some())
+}
+
 static CONNECTIONS: AtomicU64 = AtomicU64::new(1);
 
 impl ModelConnection {
@@ -688,6 +694,7 @@ impl ModelConnection {
                         return Err(connect_error(err, &model, None));
                     }
                 }
+                Err(err) if may_pass(&err) && now < deadline && budget.spend() => {}
                 Err(err) => return Err(connect_error(err, &model, Some(timeout))),
             }
         };
