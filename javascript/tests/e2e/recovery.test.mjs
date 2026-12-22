@@ -126,25 +126,53 @@ test('a page drives a Node robot, and an e-stop from the page stops its motor wh
   wheel.drive([3]);
   await until('the wheel to turn', () => calls.at(-1) === 3);
 
-  await using other = await Robot.connect('other', { arm: { kind: 'joints', count: 1, hz: 100, command: 'position', safe: 'hold' } }, { session: host });
-  assert.equal((await wheel.ended).cause, 'taken', 'the session bound the page again');
-  await until('the host to have the wheel back', () => page.parts.get('cart/wheel').holder === undefined);
-  await until('the brake', () => calls.at(-1) === 'brake');
-  await other.close();
-
-  calls.length = 0;
-  const again = await leased(page, 'cart/wheel');
-  // As a page posts it when it has not heard yet that the lease ended.
-  page.workers.get('control').post({ op: 'drive', id: wheel.id, path: 'cart/wheel', values: Float64Array.of(9), hz: 100 });
-  again.drive([5]);
-  await until('the wheel to turn again', () => calls.at(-1) === 5);
-  assert.ok(!calls.includes(9), 'an ended lease drives nothing');
   await page.estop('smoke');
   await until('the brake', () => calls.at(-1) === 'brake');
-  assert.equal((await again.ended).cause, 'taken');
+  assert.equal((await wheel.ended).cause, 'taken');
   await cart.close();
   await loop;
   assert.equal(calls.filter((c) => c === 'brake').length, 1);
+  served.kill('SIGKILL');
+});
+
+test('a page keeps its part, and goes on driving it, while another robot joins and leaves', async () => {
+  await using host = await Host.open();
+  const parts = (count) => ({ arm: { kind: 'joints', count, fields: ['pos'], hz: 100, command: 'position', safe: 'hold' } });
+  await using cart = await Robot.connect('cart', parts(1), { session: host });
+  await cart.arm();
+  const calls = [];
+  const loop = cart.control({ arm: { command: ([v]) => calls.push(v), safe: (behaviour) => calls.push(behaviour) } }, { tick: () => cart.publish('arm', 0) });
+  writeFileSync(join(dir, 'address'), host.address, { mode: 0o600 });
+  const served = await gatewayAt(PORT + 11, '--address-file', join(dir, 'address'));
+  using page = await connect(`ws://127.0.0.1:${PORT + 11}`, { token: TOKEN, priority: 'operator' });
+  const arm = await page.lease('cart/arm');
+  let ended = false;
+  let other;
+  void arm.ended.then(() => (ended = true));
+  arm.drive([1]);
+  await until('the arm to move', () => calls.at(-1) === 1);
+  for (const [value, change] of [
+    [2, async () => (other = await Robot.connect('other', parts(2), { session: host }))],
+    [3, () => other.close()],
+  ]) {
+    await change();
+    // A command after the change, so it travelled under the lease as it is now.
+    await until('the page to see it', () => page.parts.has('other/arm') === (value === 2));
+    arm.drive([value]);
+    await until(`the arm to follow at ${value}`, () => calls.at(-1) === value);
+    assert.equal(page.parts.get('cart/arm').holder, page.id);
+  }
+  assert.deepEqual([ended, arm.active, calls.includes('hold')], [false, true, false]);
+  arm.release();
+
+  // As a page posts it when it has not heard yet that the lease ended.
+  const again = await leased(page, 'cart/arm');
+  page.workers.get('control').post({ op: 'drive', id: arm.id, path: 'cart/arm', values: Float64Array.of(9), hz: 100 });
+  again.drive([5]);
+  await until('the arm to move for the new lease', () => calls.at(-1) === 5);
+  assert.ok(!calls.includes(9), 'an ended lease drives nothing');
+  await cart.close();
+  await loop;
   served.kill('SIGKILL');
 });
 

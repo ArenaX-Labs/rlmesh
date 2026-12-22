@@ -157,13 +157,13 @@ is cleared by a robot on the machine that hosts the session.
 `onChange(listener)` calls you when the mode, the parts, who holds them, or the
 connection changes.
 
-| Event                       | What happens                                                                                                                    |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| The connection drops        | `connected` is false, and the client connects again by itself. Subscriptions go on. Leases end, and the robot stops those parts |
-| A robot joins or leaves     | The page's leases end with `taken`, because the session settles again what the page may command. Take the part again            |
-| A robot leaves              | Its parts go. Their subscriptions and leases end                                                                                |
-| The session ends            | `closed` settles with `ENDED`, and open loops throw it                                                                          |
-| A background Worker crashes | `closed` settles with `WORKER`, and open loops throw it. Load the page again                                                    |
+| Event                         | What happens                                                                                                                                      |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The connection drops          | `connected` is false, and the client connects again by itself. Subscriptions go on. Leases end, and the robot stops those parts                   |
+| Another robot joins or leaves | The page keeps the parts it holds and goes on driving them. A part driven by velocity or torque is told to be safe until the next command arrives |
+| A robot leaves                | Its parts go. Their subscriptions and leases end                                                                                                  |
+| The session ends              | `closed` settles with `ENDED`, and open loops throw it                                                                                            |
+| A background Worker crashes   | `closed` settles with `WORKER`, and open loops throw it. Load the page again                                                                      |
 
 Refusals and failures are a [`SessionError`](node.md#errors) with a `code`. This client adds
 `DISCONNECTED`, `ENDED`, `CLOSED`, `TOKEN`, `LEASE_HELD`, `LEASE_ENDED` and `WORKER`.

@@ -445,9 +445,9 @@ fn a_lease_nothing_here_holds_is_given_back_once() {
             &codec::encode_state(&snapshot(revision, leases)),
         )
     };
-    let event = c.on_frame(state(3, 8), T0 + 3.0).unwrap();
-    assert!(text(&list(&event, "revoked")[0], "reason").contains("re-issued"));
-    assert_eq!(given_back(&mut c), [8]);
+    c.forget("arm7/arm");
+    c.on_frame(state(3, 7), T0 + 3.0).unwrap();
+    assert_eq!(given_back(&mut c), [7]);
     assert!(given_back(&mut c).is_empty());
 
     c.request_lease("arm7/arm", T0 + 4.0).unwrap();
@@ -455,6 +455,30 @@ fn a_lease_nothing_here_holds_is_given_back_once() {
     assert!(given_back(&mut c).is_empty(), "the answer is on its way");
     c.release("arm7/arm").unwrap();
     assert_eq!(given_back(&mut c), [9], "nobody waits for it any more");
+}
+
+#[wasm_bindgen_test]
+fn a_lease_issued_again_goes_on_under_its_new_token_and_binding() {
+    let mut c = attached();
+    let expires = (T0 as i64) * MS + 1_000 * MS;
+    grant(&mut c, "arm7/arm", lease(10, "web-1", 7, expires), &[], 2);
+    let mut again = lease(10, "web-1", 8, expires);
+    again.binding = Fingerprint::from(0xef01);
+    let state = codec::encode_state(&snapshot(3, vec![again]));
+    let event = c
+        .on_frame(control_frame(frame::STATE, &state), T0 + 3.0)
+        .unwrap();
+    assert!(list(&event, "revoked").is_empty());
+    assert!(given_back(&mut c).is_empty());
+    let sent = c.command("arm7/arm", &[0.1; 7], 10.0, T0 + 4.0).unwrap();
+    let chunk = codec::decode_chunk(Bytes::from(sent).slice(1..)).unwrap();
+    assert_eq!(
+        (chunk.lease_token, chunk.binding),
+        (LeaseToken(8), Fingerprint::from(0xef01))
+    );
+    // The host's expiry, less the 2 ms its clock is ahead and the error of that estimate.
+    assert!(c.holds("arm7/arm", T0 + 996.0));
+    assert_eq!(c.expired(T0 + 998.0), ["arm7/arm"]);
 }
 
 #[wasm_bindgen_test]

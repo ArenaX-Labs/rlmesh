@@ -42,6 +42,34 @@ fn err(message: impl std::fmt::Display) -> JsError {
     JsError::new(&message.to_string())
 }
 
+/// Goes on with a lease the host issued again under a new token, as it does when what the page may
+/// command changes with the robots in the session. Returns whether `client` holds it.
+fn adopt(
+    client: &mut LeaseClient,
+    me: Option<&ParticipantId>,
+    snapshot: &AuthoritySnapshot,
+    clock: Option<&OffsetEstimate>,
+    now_ns: i64,
+) -> bool {
+    let Some(lease) = snapshot
+        .lease(client.channel())
+        .filter(|lease| Some(&lease.holder) == me)
+    else {
+        return false;
+    };
+    // Dated a whole ttl ago, so that only the host's own expiry sets the deadline.
+    let ttl_ns = i64::try_from(lease.ttl_ns).unwrap_or(i64::MAX);
+    let _ = client.request(lease.binding, None, now_ns.saturating_sub(ttl_ns));
+    let reply = CtlReply {
+        request_id: 0,
+        result: Ok(()),
+        state: snapshot.clone(),
+        leases: vec![lease.clone()],
+        keys: Vec::new(),
+    };
+    client.on_reply(&reply, clock, now_ns)
+}
+
 struct Stream {
     path: String,
     spec: StreamSpec,
@@ -232,6 +260,7 @@ impl ControlSession {
         for (path, client) in &mut self.leases {
             if let Some(LeaseChange::Revoked(reason)) =
                 client.on_snapshot(&snapshot, clock.as_ref(), now_ns)
+                && !adopt(client, self.me.as_ref(), &snapshot, clock.as_ref(), now_ns)
             {
                 let o = Object::new();
                 set(&o, "path", path.as_str());
@@ -418,7 +447,7 @@ impl ControlSession {
     }
 
     /// The request frames that give back what the host grants this participant and nothing here holds:
-    /// a grant that came too late, or a lease the host issued again when the session's parts changed.
+    /// a grant that came too late.
     pub fn orphans(&mut self, now_ms: f64) -> Result<Vec<Uint8Array>, JsError> {
         let (Some(me), Some(state)) = (&self.me, &self.state) else {
             return Ok(Vec::new());
