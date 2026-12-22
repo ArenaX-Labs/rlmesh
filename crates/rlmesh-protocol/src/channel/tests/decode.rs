@@ -50,7 +50,7 @@ fn a_pair_ignores_session_authority_fields_and_hands_the_handler_none() {
             epoch: 5,
             lease_token: 6,
             tick: 7,
-            ..ChannelRequest::new(id, rig.now, ChannelOp::Call(authority(op)))
+            ..ChannelRequest::new(id, ChannelOp::Call(authority(op)))
         };
         let (events, _) = rig.send(&client.seal_raw(&request));
         let [
@@ -80,7 +80,7 @@ fn a_pair_ignores_session_authority_fields_and_hands_the_handler_none() {
 fn a_message_under_the_wrong_kind_is_dropped_on_each_side() {
     let mut rig = Rig::new(ServerKind::Env);
     let mut client = rig.join(2, "driver");
-    let call = ChannelRequest::new(2, rig.now, ChannelOp::Call(step(1)));
+    let call = ChannelRequest::new(2, ChannelOp::Call(step(1)));
     let plain = crate::wire::codec::encode_channel_request(&call);
     let msg = client.seal_bytes(Kind::ChannelControl, &plain);
     let (events, got) = rig.send(&msg);
@@ -93,7 +93,6 @@ fn a_message_under_the_wrong_kind_is_dropped_on_each_side() {
         result: Ok(Some(crate::wire::channel::ChannelBody::Answer(frame(1)))),
         index: 0,
         last: true,
-        sent_ns: 0,
     };
     let msg = rig.server.seal_as(1, Kind::ChannelNotice, &answer);
     assert!(matches!(
@@ -107,7 +106,7 @@ fn a_message_under_the_wrong_kind_is_dropped_on_each_side() {
 fn request_id_zero_is_refused_on_a_live_connection_and_at_the_hello() {
     let mut rig = Rig::new(ServerKind::Env);
     let mut client = rig.join(2, "driver");
-    let zero = client.seal_raw(&ChannelRequest::new(0, rig.now, ChannelOp::Call(step(1))));
+    let zero = client.seal_raw(&ChannelRequest::new(0, ChannelOp::Call(step(1))));
     let (events, got) = rig.send(&zero);
     assert!(runs(&events).is_empty());
     let reply = client.open_raw(got.messages[0].clone());
@@ -120,7 +119,6 @@ fn request_id_zero_is_refused_on_a_live_connection_and_at_the_hello() {
     let mut again = rig.dial_with(40, 2, config).0.expect("handshake");
     let hello = again.seal_raw(&ChannelRequest::new(
         0,
-        rig.now,
         ChannelOp::Hello(crate::wire::channel::ChannelHello {
             supports: Vec::new(),
             requires: Vec::new(),
@@ -205,7 +203,7 @@ fn still_serves(rig: &mut Rig, client: &mut ChannelClient) {
 fn an_unknown_field_is_skipped_on_each_side() {
     let mut rig = Rig::new(ServerKind::Env);
     let mut client = rig.join(2, "driver");
-    let call = ChannelRequest::new(2, rig.now, ChannelOp::Call(step(1)));
+    let call = ChannelRequest::new(2, ChannelOp::Call(step(1)));
     let mut plain = crate::wire::codec::encode_channel_request(&call);
     plain.extend_from_slice(&LATER_FIELD);
     let msg = client.seal_bytes(Kind::ChannelRequest, &plain);
@@ -217,7 +215,6 @@ fn an_unknown_field_is_skipped_on_each_side() {
         result: Ok(Some(crate::wire::channel::ChannelBody::Answer(frame(1)))),
         index: 0,
         last: true,
-        sent_ns: 0,
     });
     plain.extend_from_slice(&LATER_FIELD);
     let msg = rig.server.seal_bytes(1, Kind::ChannelReply, &plain);
@@ -274,7 +271,7 @@ fn an_unknown_envelope_kind_or_version_gets_no_reply() {
     let mut rig = Rig::new(ServerKind::Env);
     let mut client = rig.join(2, "driver");
     for (at, later) in [(0, 2), (2, 28)] {
-        let call = ChannelRequest::new(2, rig.now, ChannelOp::Call(step(1)));
+        let call = ChannelRequest::new(2, ChannelOp::Call(step(1)));
         let mut msg = client.seal_raw(&call);
         msg[at] = later;
         let (events, got) = rig.send(&msg);

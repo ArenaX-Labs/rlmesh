@@ -219,7 +219,7 @@ fn pair_requests_and_replies_round_trip() {
         ChannelOp::Call(Operation::Model(ModelRequest::Describe)),
     ];
     for (id, op) in (1..).zip(requests) {
-        let request = ChannelRequest::new(id, 1_000 + id, op);
+        let request = ChannelRequest::new(id, op);
         let decoded = decode_channel_request(Bytes::copy_from_slice(
             g.add("channel_request", &encode_channel_request(&request)),
         ));
@@ -229,7 +229,7 @@ fn pair_requests_and_replies_round_trip() {
         epoch: 2,
         lease_token: 3,
         tick: 4,
-        ..ChannelRequest::new(9, 5, ChannelOp::KeepAlive)
+        ..ChannelRequest::new(9, ChannelOp::KeepAlive)
     };
     assert_eq!(
         decode_channel_request(Bytes::copy_from_slice(
@@ -259,7 +259,6 @@ fn pair_requests_and_replies_round_trip() {
         result,
         index,
         last,
-        sent_ns: 77,
     };
     for r in [
         reply(Ok(Some(ChannelBody::Welcome(3))), 0, true),
@@ -297,7 +296,6 @@ fn pair_requests_and_replies_round_trip() {
         request_id: 5,
         status: pb::CtlStatus::Ok as i32,
         last: true,
-        sent_ns: 77,
         tick: 9,
         ..pb::ChannelReply::default()
     };
@@ -321,7 +319,7 @@ fn pair_requests_and_replies_round_trip() {
 fn an_env_describe_and_its_description_round_trip_on_a_pair_only() {
     use crate::wire::LockstepDescription;
     let mut g = Goldens::new("channel_describe");
-    let request = ChannelRequest::new(2, 10, ChannelOp::Call(Operation::EnvDescribe));
+    let request = ChannelRequest::new(2, ChannelOp::Call(Operation::EnvDescribe));
     let bytes = encode_channel_request(&request);
     assert_eq!(
         decode_channel_request(Bytes::copy_from_slice(g.add("channel_request", &bytes)))
@@ -347,7 +345,6 @@ fn an_env_describe_and_its_description_round_trip_on_a_pair_only() {
         ))))),
         index: 0,
         last: true,
-        sent_ns: 11,
     };
     assert!(reply.is_answer());
     let bytes = encode_channel_reply(&reply);
@@ -446,7 +443,6 @@ fn a_kept_pair_message_encodes_to_the_codecs_bytes() {
             result: Ok(Some(ChannelBody::Answer(frame(len)))),
             index: 1,
             last: true,
-            sent_ns: 9,
         };
         assert_eq!(
             encoded(ChannelMessage::reply(&reply)),
@@ -454,7 +450,6 @@ fn a_kept_pair_message_encodes_to_the_codecs_bytes() {
         );
         let request = ChannelRequest::new(
             4,
-            7,
             ChannelOp::Call(Operation::Env(LockstepRequest {
                 request_id: 0,
                 op: LockstepOp::Render(len as u32),

@@ -13,7 +13,6 @@ fn reply(
         result,
         index,
         last,
-        sent_ns: 0,
     }
 }
 

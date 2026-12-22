@@ -175,8 +175,6 @@ pub struct ChannelRequest {
     pub epoch: u64,
     /// The session's lease token; 0 in a pair.
     pub lease_token: u64,
-    /// The sender's monotonic clock, informational.
-    pub sent_ns: u64,
     /// Unused by a pair.
     pub tick: u64,
     /// What it asks.
@@ -185,12 +183,11 @@ pub struct ChannelRequest {
 
 impl ChannelRequest {
     /// A pair request: the session's fields 0.
-    pub fn new(request_id: u64, sent_ns: u64, op: ChannelOp) -> Self {
+    pub fn new(request_id: u64, op: ChannelOp) -> Self {
         Self {
             request_id,
             epoch: 0,
             lease_token: 0,
-            sent_ns,
             tick: 0,
             op,
         }
@@ -233,8 +230,6 @@ pub struct ChannelReply {
     pub index: u32,
     /// The request's final reply.
     pub last: bool,
-    /// The sender's monotonic clock, informational.
-    pub sent_ns: u64,
 }
 
 impl ChannelReply {

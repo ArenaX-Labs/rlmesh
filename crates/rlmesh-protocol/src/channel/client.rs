@@ -644,9 +644,9 @@ impl ChannelClient {
         if request_id == u64::MAX {
             return Err(SealError::SeqExhausted(kind).into());
         }
-        let request = ChannelRequest::new(request_id, now_ns, op);
+        let request = ChannelRequest::new(request_id, op);
         let plain = Plain::new(codec::ChannelMessage::request(&request));
-        let counted = super::counted_len(plain.len(), request_id, now_ns);
+        let counted = super::counted_len(plain.len(), request_id);
         let sealing = self.up.begin(kind)?;
         let message = Outgoing::new(sealing, &self.keyexpr, plain.clone());
         self.next_id += 1;

@@ -360,7 +360,6 @@ fn describe(name: &str, contract: EnvContract) -> String {
         ))))),
         index: 0,
         last: true,
-        sent_ns: 0,
     };
     let mut out = format!("# {name}\n");
     for part in map.parts() {

@@ -76,7 +76,6 @@ mod tests {
                 result: Ok(None),
                 index: 0,
                 last: true,
-                sent_ns: 0,
             },
         ));
         plain.len = len;

@@ -146,32 +146,26 @@ pub const DEFAULT_LIMITS: ChannelLimits = ChannelLimits {
     max_in_flight: DEFAULT_MAX_IN_FLIGHT,
 };
 
-/// The most bytes a request's id or send time takes in its message: a field tag and the
-/// widest varint.
-const WIDEST_FIELD: usize = 11;
+/// The most bytes a request's id takes in its message: a field tag and the widest varint.
+const WIDEST_ID: usize = 11;
 
 /// The bytes a call of `operation` counts against its connection's
 /// [`max_message_bytes`](ChannelLimits::max_message_bytes): its request's encoded length, with
-/// the request's id and send time counted at their widest, so the count is the same whenever
-/// the call is sent. A client refuses a call over the limit before sending it, and a server,
-/// which counts the bytes it receives, never refuses one the count admits.
+/// the request's id counted at its widest, so the count is the same whenever the call is sent.
+/// A client refuses a call over the limit before sending it, and a server, which counts the
+/// bytes it receives, never refuses one the count admits.
 pub fn call_len(operation: &Operation) -> usize {
-    let request = ChannelRequest::new(1, 0, ChannelOp::Call(operation.clone()));
+    let request = ChannelRequest::new(1, ChannelOp::Call(operation.clone()));
     counted_len(
         Plain::new(codec::ChannelMessage::request(&request)).len(),
         1,
-        0,
     )
 }
 
-/// [`call_len`] of a request whose message is `encoded_len` bytes with the id `request_id` and
-/// the send time `sent_ns`, each of which its message leaves out when 0.
-pub(crate) fn counted_len(encoded_len: usize, request_id: u64, sent_ns: u64) -> usize {
-    let field = |value: u64| match value {
-        0 => 0,
-        value => 1 + prost::encoding::encoded_len_varint(value),
-    };
-    encoded_len - field(request_id) - field(sent_ns) + 2 * WIDEST_FIELD
+/// [`call_len`] of a request whose message is `encoded_len` bytes with the id `request_id`,
+/// from 1.
+pub(crate) fn counted_len(encoded_len: usize, request_id: u64) -> usize {
+    encoded_len - 1 - prost::encoding::encoded_len_varint(request_id) + WIDEST_ID
 }
 
 /// Why a pair client could not join, send or open.

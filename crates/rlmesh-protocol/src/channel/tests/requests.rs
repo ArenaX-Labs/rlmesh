@@ -185,7 +185,7 @@ fn a_client_refuses_the_other_kind_before_sealing_anything() {
 }
 
 fn hand_sealed(rig: &mut Rig, client: &mut ChannelClient, id: u64, op: ChannelOp) -> CtlStatus {
-    let msg = client.seal_raw(&ChannelRequest::new(id, rig.now, op));
+    let msg = client.seal_raw(&ChannelRequest::new(id, op));
     let (events, got) = rig.send(&msg);
     assert!(runs(&events).is_empty(), "{events:?}");
     let reply = client.open_raw(got.messages[0].clone());
@@ -377,7 +377,6 @@ fn an_oversized_retry_leaves_the_running_request_its_query() {
     rig.send(&out.message);
     let msg = client.seal_raw(&ChannelRequest::new(
         out.request_id,
-        rig.now,
         ChannelOp::Call(big_step()),
     ));
     let (events, got) = rig.send(&msg);
@@ -528,7 +527,6 @@ fn a_running_request_keeps_a_bounded_prefix_and_a_retry_past_it_is_expired() {
     assert!(answered(&events, first).finished);
     let again = client.seal_raw(&ChannelRequest::new(
         out.request_id,
-        rig.now,
         ChannelOp::Call(step(1)),
     ));
     let (events, got) = rig.send(&again);
@@ -596,7 +594,6 @@ fn an_env_describe_runs_on_an_env_and_is_refused_by_a_model() {
     ));
     let msg = client.seal_raw(&ChannelRequest::new(
         2,
-        rig.now,
         ChannelOp::Call(Operation::EnvDescribe),
     ));
     let (events, got) = rig.send(&msg);
@@ -621,7 +618,7 @@ fn predict(rows: &[usize]) -> Operation {
 }
 
 #[test]
-fn a_call_counts_its_request_with_its_id_and_send_time_at_their_widest() {
+fn a_call_counts_its_request_with_its_id_at_its_widest() {
     let calls = [
         (ServerKind::Env, step(1)),
         (ServerKind::Env, big_step()),
@@ -630,13 +627,13 @@ fn a_call_counts_its_request_with_its_id_and_send_time_at_their_widest() {
         (ServerKind::Model, predict(&[300, 70_000])),
     ];
     for (kind, operation) in calls {
-        let request = |id, sent| ChannelRequest::new(id, sent, ChannelOp::Call(operation.clone()));
-        let len = |id, sent| Plain::new(codec::ChannelMessage::request(&request(id, sent))).len();
-        let widest = len(u64::MAX, u64::MAX);
+        let request = |id| ChannelRequest::new(id, ChannelOp::Call(operation.clone()));
+        let len = |id| Plain::new(codec::ChannelMessage::request(&request(id))).len();
+        let widest = len(u64::MAX);
         assert_eq!(call_len(&operation), widest, "{operation:?}");
-        for (id, sent) in [(1, 0), (5, 1), (300, SECOND), (u64::MAX - 1, u64::MAX)] {
-            assert!(len(id, sent) <= widest);
-            assert_eq!(counted_len(len(id, sent), id, sent), widest);
+        for id in [1, 5, 300, u64::MAX - 1] {
+            assert!(len(id) <= widest);
+            assert_eq!(counted_len(len(id), id), widest);
         }
         let mut config = ServerConfig::new(address(kind), Clients::Any);
         config.limits.max_message_bytes = u32::try_from(widest).unwrap();

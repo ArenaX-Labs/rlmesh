@@ -697,17 +697,12 @@ fn stored(reply: &ChannelReply) -> Stored {
     }
 }
 
-fn final_reply(
-    request_id: u64,
-    result: Result<Option<ChannelBody>, CtlError>,
-    now_ns: u64,
-) -> ChannelReply {
+fn final_reply(request_id: u64, result: Result<Option<ChannelBody>, CtlError>) -> ChannelReply {
     ChannelReply {
         request_id,
         result,
         index: 0,
         last: true,
-        sent_ns: now_ns,
     }
 }
 
@@ -1309,14 +1304,14 @@ impl ChannelServer {
         let request = match decoded {
             Ok(Decoded::Request { request, .. }) => request,
             Ok(Decoded::Oversized { request_id, len }) => {
-                let reply = stored(&final_reply(request_id, Err(oversized(len, max)), now_ns));
+                let reply = stored(&final_reply(request_id, Err(oversized(len, max))));
                 send_or_finish(&mut candidate.down, &self.request_key, query, &reply, out);
                 self.candidates.remove(at);
                 return;
             }
             Ok(Decoded::Undecodable { request_id, why }) => {
                 self.counters.malformed += 1;
-                let reply = stored(&final_reply(request_id, Err(undecodable(&why)), now_ns));
+                let reply = stored(&final_reply(request_id, Err(undecodable(&why))));
                 send_or_finish(&mut candidate.down, &self.request_key, query, &reply, out);
                 self.candidates.remove(at);
                 return;
@@ -1366,7 +1361,7 @@ impl ChannelServer {
             self.admit(&candidate, out)
         };
         if let Some(err) = refusal {
-            let reply = stored(&final_reply(id, Err(err), now_ns));
+            let reply = stored(&final_reply(id, Err(err)));
             send_or_finish(&mut candidate.down, &self.request_key, query, &reply, out);
             return;
         }
@@ -1404,7 +1399,6 @@ impl ChannelServer {
         let welcome = stored(&final_reply(
             id,
             Ok(Some(ChannelBody::Welcome(connection.generation))),
-            now_ns,
         ));
         send_or_finish(
             &mut connection.down,
@@ -1504,12 +1498,12 @@ impl ChannelServer {
         let (request, seq) = match opened {
             Ok(Decoded::Request { request, seq }) => (request, seq),
             Ok(Decoded::Oversized { request_id, len }) => {
-                let reply = stored(&final_reply(request_id, Err(oversized(len, max)), now_ns));
+                let reply = stored(&final_reply(request_id, Err(oversized(len, max))));
                 return send(&mut connection.down, key, query, &reply, true, out);
             }
             Ok(Decoded::Undecodable { request_id, why }) => {
                 self.counters.malformed += 1;
-                let reply = stored(&final_reply(request_id, Err(undecodable(&why)), now_ns));
+                let reply = stored(&final_reply(request_id, Err(undecodable(&why))));
                 return send(&mut self.live[at].down, key, query, &reply, true, out);
             }
             Err(dropped) => {
@@ -1520,7 +1514,7 @@ impl ChannelServer {
         };
         let id = request.request_id;
         let refuse = |connection: &mut Connection, err: CtlError, keep: bool, out: &mut _| {
-            let reply = stored(&final_reply(id, Err(err), now_ns));
+            let reply = stored(&final_reply(id, Err(err)));
             let sent = send(&mut connection.down, key, query, &reply, true, out);
             if sent && keep {
                 connection.done.insert(id, vec![reply]);
@@ -1542,7 +1536,7 @@ impl ChannelServer {
         }
         let operation = match request.op {
             ChannelOp::Close => {
-                let reply = stored(&final_reply(id, Ok(None), now_ns));
+                let reply = stored(&final_reply(id, Ok(None)));
                 send_or_finish(&mut connection.down, key, query, &reply, out);
                 self.end(at, EndReason::Closed, out);
                 return true;
@@ -1559,7 +1553,7 @@ impl ChannelServer {
                     ChannelOp::Cancel(target) => connection.cancel(id, target, max_in_flight, out),
                     _ => Ok(()),
                 };
-                let ack = stored(&final_reply(id, result.map(|()| None), now_ns));
+                let ack = stored(&final_reply(id, result.map(|()| None)));
                 let sent = send(&mut connection.down, key, query, &ack, true, out);
                 connection.keep_ack(id, ack);
                 return sent;
@@ -1731,7 +1725,6 @@ impl ChannelServer {
             result: result.map(|answer| Some(ChannelBody::Answer(answer))),
             index: running.next_index,
             last,
-            sent_ns: now_ns,
         });
         let query = running.query;
         if !send(&mut connection.down, key, query, &reply, last, &mut out) {
@@ -1787,7 +1780,6 @@ impl ChannelServer {
                     result: Ok(Some(ChannelBody::Working)),
                     index: running.next_index,
                     last: false,
-                    sent_ns: now_ns,
                 });
                 if !send(
                     &mut connection.down,

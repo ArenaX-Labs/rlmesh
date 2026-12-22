@@ -42,17 +42,9 @@ fn a_model_runs_calls_out_of_order_once_each_within_its_window() {
     let (events, _) = rig.send(&again);
     assert!(runs(&events).is_empty(), "attached, not run: {events:?}");
 
-    let far = client.seal_raw(&ChannelRequest::new(
-        80,
-        rig.now,
-        ChannelOp::Call(describe()),
-    ));
+    let far = client.seal_raw(&ChannelRequest::new(80, ChannelOp::Call(describe())));
     assert_eq!(runs(&rig.send(&far).0), vec![(1, 80)]);
-    let late = client.seal_raw(&ChannelRequest::new(
-        10,
-        rig.now,
-        ChannelOp::Call(describe()),
-    ));
+    let late = client.seal_raw(&ChannelRequest::new(10, ChannelOp::Call(describe())));
     let (events, got) = rig.send(&late);
     assert!(runs(&events).is_empty());
     assert_eq!(status(&only(&mut client, &got)), CtlStatus::Expired);
@@ -106,7 +98,6 @@ fn a_cancel_after_the_last_reply_leaves_the_completed_result() {
     assert_eq!(only(&mut client, &got).result, Ok(None));
     let again = client.seal_raw(&ChannelRequest::new(
         out.request_id,
-        rig.now,
         ChannelOp::Call(step(1)),
     ));
     let (events, got) = rig.send(&again);
@@ -122,7 +113,7 @@ fn a_cancel_naming_zero_itself_or_a_later_id_is_refused() {
     let mut rig = Rig::new(ServerKind::Env);
     let mut client = rig.join(2, "driver");
     for (id, target) in [(3, 0), (4, 4), (5, 9)] {
-        let msg = client.seal_raw(&ChannelRequest::new(id, rig.now, ChannelOp::Cancel(target)));
+        let msg = client.seal_raw(&ChannelRequest::new(id, ChannelOp::Cancel(target)));
         let (_, got) = rig.send(&msg);
         assert_eq!(
             status(&only(&mut client, &got)),
@@ -186,11 +177,7 @@ fn a_retried_keep_alive_or_cancel_gets_its_first_outcome() {
         .keep_alive
         .expect("keep");
     rig.send(&keep.message);
-    let again = client.seal_raw(&ChannelRequest::new(
-        keep.request_id,
-        rig.now,
-        ChannelOp::KeepAlive,
-    ));
+    let again = client.seal_raw(&ChannelRequest::new(keep.request_id, ChannelOp::KeepAlive));
     let (_, got) = rig.send(&again);
     assert_eq!(only(&mut client, &got).result, Ok(None));
 
@@ -205,7 +192,6 @@ fn a_retried_keep_alive_or_cancel_gets_its_first_outcome() {
     );
     let again = client.seal_raw(&ChannelRequest::new(
         cancel.request_id,
-        rig.now,
         ChannelOp::Cancel(out.request_id),
     ));
     let (events, got) = rig.send(&again);
@@ -244,7 +230,6 @@ fn a_retried_hello_gets_the_welcome_again_and_opens_nothing() {
     );
     let second = client.seal_raw(&ChannelRequest::new(
         5,
-        rig.now,
         ChannelOp::Hello(crate::wire::channel::ChannelHello {
             supports: Vec::new(),
             requires: Vec::new(),

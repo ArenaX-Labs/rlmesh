@@ -213,7 +213,6 @@ fn any_authenticated_message_holds_the_connection_and_nothing_else_does() {
                         result: Ok(None),
                         index: 0,
                         last: true,
-                        sent_ns: rig.now,
                     },
                 );
                 assert_eq!(
@@ -231,7 +230,6 @@ fn any_authenticated_message_holds_the_connection_and_nothing_else_does() {
             result: Ok(Some(crate::wire::channel::ChannelBody::Working)),
             index: 0,
             last: false,
-            sent_ns: rig.now,
         },
     );
     let at = forged.len() - 1;

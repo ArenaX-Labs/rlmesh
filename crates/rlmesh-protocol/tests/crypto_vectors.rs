@@ -543,12 +543,10 @@ fn pair_vector() -> Value {
     let (mut s_tx, _) = server_keys.into_pair_server(1, 2, Security::Mac);
     let hello = codec::encode_channel_request(&ChannelRequest::new(
         1,
-        0,
         ChannelOp::Hello(ChannelHello::default()),
     ));
     let call = codec::encode_channel_request(&ChannelRequest::new(
         2,
-        0,
         ChannelOp::Call(Operation::Env(LockstepRequest {
             request_id: 0,
             op: LockstepOp::Render(0),
@@ -559,7 +557,6 @@ fn pair_vector() -> Value {
         result: Ok(Some(ChannelBody::Welcome(1))),
         index: 0,
         last: true,
-        sent_ns: 0,
     });
     let answer = codec::encode_channel_reply(&ChannelReply {
         request_id: 2,
@@ -569,7 +566,6 @@ fn pair_vector() -> Value {
         })))),
         index: 0,
         last: true,
-        sent_ns: 0,
     });
     let mut sealed = Vec::new();
     for (kind, body) in [

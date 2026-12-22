@@ -309,7 +309,6 @@ fn channel_request_to_pb(request: &ChannelRequest) -> pb::ChannelRequest {
         request_id: request.request_id,
         epoch: request.epoch,
         lease_token: request.lease_token,
-        sent_ns: request.sent_ns,
         tick: request.tick,
         op: Some(op),
     }
@@ -373,7 +372,6 @@ pub fn decode_channel_request(buf: impl Buf) -> Result<ChannelRequest, WireError
         request_id: r.request_id,
         epoch: r.epoch,
         lease_token: r.lease_token,
-        sent_ns: r.sent_ns,
         tick: r.tick,
         op,
     })
@@ -417,7 +415,6 @@ fn channel_reply_to_pb(reply: &ChannelReply) -> pb::ChannelReply {
         message,
         index: reply.index,
         last: reply.last,
-        sent_ns: reply.sent_ns,
         tick: 0,
         body,
     }
@@ -460,6 +457,5 @@ pub fn decode_channel_reply(buf: impl Buf) -> Result<ChannelReply, WireError> {
         result,
         index: r.index,
         last: r.last,
-        sent_ns: r.sent_ns,
     })
 }
