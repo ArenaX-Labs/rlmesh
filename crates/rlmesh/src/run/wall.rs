@@ -15,28 +15,33 @@
 //! # What keeps a robot from moving when it should not
 //!
 //! Whatever decides where the robot moves, or how fast, is shown to match or the run is refused
-//! before it takes a lease. Each rule has a test of its name in `tests/wall_safety.rs`.
+//! before it takes a lease. Each rule has a test of its name in `tests/wall_safety.rs`, but for
+//! those that say where theirs is.
 //!
 //! | Rule | What the run does | Where |
 //! |---|---|---|
 //! | `shadow` | A shadow run takes no lease and sends nothing, whatever the robot's state and whoever else runs | session `controller/run.rs` |
-//! | `units` | A part's limits, declared in its own unit, reach the model in SI | `part_space::to_si` |
-//! | `lease` | A chunk goes out only under the leases held before its observation was read; after a stop or a change of hands it is dropped | session `controller/run.rs` |
-//! | `meaning` | A unit, gripper direction and range, frame or reference only one side states is refused, with every one that is open and the lines that would close them | `agree` |
-//! | `frame` | A pose frame that differs, or that a spec has no word for, is refused by both names | `agree` |
+//! | `meaning` | What a number means on both sides is proven aspect by aspect, by the table in [`meaning`], or the run is refused with everything that is open and the lines that would close it | `agree` |
+//! | `units` | A part's limits, declared in its own unit, reach the model in SI, and a unit the spec does not state is refused | `part_space::to_si`, `agree` |
+//! | `frame` | A pose frame that differs, or that a spec has no word for, is refused with what the robot's driver has to convert | `agree` |
+//! | `split` | A binary gripper splits at the middle of the range its spec states, and is only ever given one of the two levels | `agree`, the adapter |
+//! | `one spec` | The run reads the model's spec once and checks, adapts and splits by that one (`python/tests/integration/test_wall_run.py`) | the binding's worker |
+//! | `rate` | The clock or the spec says how many actions a second the model gives, and never the robot | `spec::tick_rate` |
+//! | `settled` | A robot whose parts are not as they were checked is refused as the run binds, and gets no command after it (`run/wall/tests.rs`) | session `controller/{bind,send}.rs` |
 //! | `changed` | A robot that comes back with its parts declared differently ends the run | session `controller/rebind.rs` |
-//! | `rate` | A model that answers several actions per predict needs `tick_hz` | `Settling::settle` |
-//! | `held` | A part someone of the same or a higher class holds refuses the run by name; it never waits its turn | session `controller/run.rs` |
+//! | `lease` | A chunk goes out only under the leases held before its observation was read; after a stop or a change of hands it is dropped | session `controller/run.rs` |
+//! | `held` | A part someone of the same or a higher class holds refuses the run by name; it never waits its turn, and a run a person parked ends once someone else has a part of its | session `controller/run.rs` |
 //! | `hand back` | As the run ends, each part goes back to whoever it was taken from, and the others are free | session `controller/parking.rs` |
 //! | `all or none` | A start needs the lease of every part the run commands; one taken by a higher class stops it on all | session `controller/leases.rs` |
-//! | `finite` | A NaN or an infinity anywhere in an action drops the chunk for every part | session `controller/run.rs` |
+//! | `finite` | A NaN or an infinity anywhere in an action, before or after its conversion to the robot's units, drops the chunk for every part | session `controller/run.rs` |
 //! | `class` | A run is never of the `safety` class | `run_route` |
 //! | `seen` | The hooks see only what the model reads | `Settling::settle` |
+//! | `interrupt` | The first Ctrl-C gives the parts back at once, whatever `predict` does, and a second ends the program (`python/tests/integration/test_wall_run.py`) | `Release` |
 //!
-//! What nothing can check is said before the lease: joints whose order the spec does not name,
-//! and a model without a spec.
+//! What nothing can check is said before the lease, a line for each part, with what to do about it.
 
 mod agree;
+mod meaning;
 mod predictor;
 mod settings;
 mod spec;
@@ -58,6 +63,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::adapters::{Advisory, ModelSpec};
 use crate::clock::{ClockKind, ClockSummary, Wall};
+use crate::env::signals::{self, SignalScope};
+use crate::lifecycle::ShutdownTrigger;
 use crate::lockstep::GymError;
 use crate::lockstep::robot_env::{Drives, RobotContract, dotted};
 use crate::lockstep::session::LockstepAddress;
@@ -200,19 +207,11 @@ fn binding_lines(
             "robot {robot}'s parts give no roles: the model reads them as they are"
         )];
     }
-    let read = |entry: &str, field: Option<&str>| {
-        reads.is_none_or(|reads| {
-            reads.iter().any(|path| {
-                let of = path.get(1).map(String::as_str);
-                path.first().is_some_and(|e| e == entry) && (field.is_none() || of == field)
-            })
-        })
-    };
     let lines = contract.roles.iter().filter_map(|r| {
         let part = format!("{robot}:{} ({}", r.path, r.kind);
         match &r.mode {
             Some(mode) => Some(format!("{} commands {part}, {mode})", r.role)),
-            None if !read(&r.entry, r.field) => None,
+            None if !read_at(reads, &r.entry, r.field) => None,
             None => {
                 let field = r.field.map(|f| format!(", field {f}")).unwrap_or_default();
                 Some(format!("{} is read from {part}{field})", r.role))
@@ -220,6 +219,17 @@ fn binding_lines(
         }
     });
     lines.collect()
+}
+
+/// Whether `reads` holds the observation entry `entry`, or its `field`; `None` reads everything.
+fn read_at(reads: Option<&[Vec<String>]>, entry: &str, field: Option<&str>) -> bool {
+    reads.is_none_or(|reads| {
+        reads.iter().any(|path| {
+            let of = path.get(1).map(String::as_str);
+            let whole = field.is_none() || of.is_none() || of == field;
+            path.first().is_some_and(|e| e == entry) && whole
+        })
+    })
 }
 
 /// The robot's observed parts no role covers, for the refusal of a spec that asks for a role.
@@ -314,27 +324,101 @@ pub(crate) fn wait<T>(
     })
 }
 
-async fn close(controller: Controller, mut placed: Placed) {
-    if let Err(err) = rlmesh_session::sdk::close_controller(Arc::new(controller)).await {
+/// Gives the robot's parts back at the first signal, from the library's own thread: a `predict`
+/// that never returns holds nothing up.
+struct Release {
+    trigger: ShutdownTrigger,
+    scope: SignalScope,
+    watch: tokio::task::JoinHandle<()>,
+}
+
+impl Release {
+    fn at_a_signal(
+        controller: &Arc<Controller>,
+        cancelled: &CancellationToken,
+        mode: RunMode,
+    ) -> Self {
+        let trigger = ShutdownTrigger::new();
+        let scope = signals::enter_robot(trigger.clone());
+        let (controller, cancelled) = (Arc::clone(controller), cancelled.clone());
+        let signalled = trigger.cancelled_owned();
+        let watch = crate::drive::runtime().spawn(async move {
+            signalled.await;
+            controller.stop();
+            cancelled.cancel();
+            if mode == RunMode::Shadow {
+                return;
+            }
+            match controller.hand_back().await {
+                Ok(()) => tracing::warn!(
+                    "interrupted: the robot's parts are given back, and another run may move it \
+                     now. A second signal ends the program"
+                ),
+                Err(err) => {
+                    tracing::warn!(%err, "interrupted: giving the robot's parts back failed")
+                }
+            }
+        });
+        Self {
+            trigger,
+            scope,
+            watch,
+        }
+    }
+
+    /// Waits for the parts to be back when a signal came, and keeps hold of the signals.
+    async fn end(self) -> Signals {
+        match self.trigger.reason() {
+            Some(_) => drop(self.watch.await),
+            None => self.watch.abort(),
+        }
+        Signals {
+            trigger: self.trigger,
+            scope: Some(self.scope),
+        }
+    }
+}
+
+/// The signals a run took. Dropping it, once the caller's last hook ran, lets go of them and sends
+/// one that came on to whoever handled it before.
+pub(crate) struct Signals {
+    trigger: ShutdownTrigger,
+    scope: Option<SignalScope>,
+}
+
+impl Drop for Signals {
+    fn drop(&mut self) {
+        self.scope.take();
+        if let Some(reason) = self.trigger.reason() {
+            signals::pass_on(&reason);
+        }
+    }
+}
+
+async fn close(controller: Arc<Controller>, mut placed: Placed) {
+    if let Err(err) = rlmesh_session::sdk::close_controller(controller).await {
         tracing::debug!("{err}");
     }
     let _ = placed.close().await;
 }
 
+/// What a run counted, how it ended, and the signals it still holds.
+type Ended = (RunResult, Result<()>, Option<Signals>);
+
 /// Runs `call`'s model against the robot at `address` (see the module docs): what the run
 /// counted, and how it ended. Blocks the calling thread.
-pub(crate) fn run(call: WallCall<'_, '_>, address: &str) -> (RunResult, Result<()>) {
+pub(crate) fn run(call: WallCall<'_, '_>, address: &str) -> Ended {
     let name = format!("model-{}", crate::lockstep::session::uuid_suffix());
     let reached = match wait(
         &call.cancelled,
         reach(address, &name, call.settings.priority),
     ) {
         Ok(reached) => reached,
-        Err(err) => return (RunResult::default(), Err(err)),
+        Err(err) => return (RunResult::default(), Err(err), None),
     };
     match bind(call, reached, &name) {
         Ok(bound) => drive(bound, name),
-        Err(err) => (RunResult::default(), Err(err)),
+        Err(err) => (RunResult::default(), Err(err), None),
     }
 }
 
@@ -367,7 +451,7 @@ fn bind<'c, 'h>(mut call: WallCall<'c, 'h>, reached: Reached, name: &str) -> Res
     let participant = Arc::new(participant);
     let config = ControllerConfig {
         bind_timeout: WAIT,
-        fixed_parts: true,
+        fixed_parts: Some(parts),
         ..ControllerConfig::default()
     };
     let bound = wait(&call.cancelled, async {
@@ -380,6 +464,7 @@ fn bind<'c, 'h>(mut call: WallCall<'c, 'h>, reached: Reached, name: &str) -> Res
         .await
         .map_err(|err| match err {
             ControllerError::Session(err) => session_error(err),
+            err @ ControllerError::Changed(_) => Error::Connection(err.to_string()),
             err => Error::invalid_argument(format!(
                 "robot {robot}: its parts cannot carry this model's inputs and actions: {err}"
             )),
@@ -421,7 +506,7 @@ fn bind<'c, 'h>(mut call: WallCall<'c, 'h>, reached: Reached, name: &str) -> Res
     })
 }
 
-fn drive(bound: Bound<'_, '_>, name: String) -> (RunResult, Result<()>) {
+fn drive(bound: Bound<'_, '_>, name: String) -> Ended {
     let Bound {
         call,
         prepared,
@@ -461,6 +546,9 @@ fn drive(bound: Bound<'_, '_>, name: String) -> (RunResult, Result<()>) {
         hand_back: true,
         refuse_held: true,
     };
+    let controller = Arc::new(controller);
+    let cancelled = cancelled.child_token();
+    let release_at = Release::at_a_signal(&controller, &cancelled, settings.mode);
     let stop = || controller.stop();
     let hooks = hooks.filter(|hooks| hooks.observes());
     let mut predictor =
@@ -477,7 +565,8 @@ fn drive(bound: Bound<'_, '_>, name: String) -> (RunResult, Result<()>) {
         Ok(()) => Ok(()),
     };
     let wall = wall_run(&controller, elapsed);
-    crate::drive::block_on_library(async {
+    let signals = crate::drive::block_on_library(release_at.end());
+    let forget = async move {
         if let Some(setup) = &setup
             && let Err(err) = setup
                 .reset_adapter(&env_id, std::slice::from_ref(&episode))
@@ -488,8 +577,18 @@ fn drive(bound: Bound<'_, '_>, name: String) -> (RunResult, Result<()>) {
         if let Err(err) = handler.reset_adapter(&env_id, vec![episode]).await {
             tracing::debug!("{err}");
         }
-    });
-    release(setup.as_ref(), &env_id);
+        if let Some(setup) = &setup
+            && let Err(err) = setup.release_adapter(&env_id).await
+        {
+            tracing::debug!("{err}");
+        }
+    };
+    if interrupted {
+        // The model may still be in a predict that never returns, and would answer after it.
+        crate::drive::runtime().spawn(forget);
+    } else {
+        crate::drive::block_on_library(forget);
+    }
     crate::drive::block_on_library(close(controller, placed));
     let result = RunResult {
         episodes: Vec::new(),
@@ -512,7 +611,7 @@ fn drive(bound: Bound<'_, '_>, name: String) -> (RunResult, Result<()>) {
         }),
         wall: Some(wall),
     };
-    (result, outcome)
+    (result, outcome, Some(signals))
 }
 
 /// What a wall-clock run settles before it binds.
@@ -552,7 +651,10 @@ fn prepare(
     };
     let whole = RobotContract::from_parts(robot.as_str(), parts, spec.as_deref(), None)
         .map_err(crate::env::client::lockstep_error)?;
-    let unchecked = agree::agree(robot, parts, &whole, spec.as_deref())?;
+    agree::agree(robot, parts, &whole, spec.as_deref())?;
+    let named = agree::named(parts, &whole, spec.as_deref())?;
+    let whole = RobotContract::from_parts(robot.as_str(), &named, spec.as_deref(), None)
+        .map_err(crate::env::client::lockstep_error)?;
     let entries: Vec<(String, &PartSpec)> =
         parts.iter().map(|p| (dotted(p.path.as_str()), p)).collect();
     let commanded: Vec<&PartSpec> = entries
@@ -560,7 +662,8 @@ fn prepare(
         .filter(|(entry, _)| whole.commands.iter().any(|c| c.entry == *entry))
         .map(|(_, p)| *p)
         .collect();
-    let (tick_hz, tick_hz_given) = spec::tick_rate(&wall, robot.as_str(), &commanded)?;
+    let timing = spec.as_ref().and_then(|spec| spec.timing.tick_hz);
+    let (tick_hz, tick_hz_given) = spec::tick_rate(&wall, timing, robot.as_str(), &commanded)?;
     let replan = match wall.replan_every_span() {
         None => Replan::Model,
         Some(span) => Replan::Ticks(crate::clock::wall_ticks(span, tick_hz)?),
@@ -576,7 +679,7 @@ fn prepare(
     let setup = handler.route_setup();
     let settling = Settling {
         robot,
-        parts,
+        parts: &named,
         spec: spec.as_deref(),
         setup: setup.as_ref(),
         env_id: &env_id,
@@ -588,14 +691,6 @@ fn prepare(
         settling
             .settle(whole, replan_every)
             .and_then(|(contract, needs, replan_every, chunk)| {
-                if chunk > 1 && !tick_hz_given {
-                    return Err(Error::invalid_argument(format!(
-                        "this model answers {chunk} actions per predict, and nothing says how far \
-                     apart they are: the clock gives no tick_hz, and a spec has no field for it. \
-                     Robot {robot} takes commands at {tick_hz} Hz, which is its rate and not the \
-                     model's. Give the clock's tick_hz: the rate the model was trained to act at"
-                    )));
-                }
                 let cadence = spec::Cadence {
                     tick_hz,
                     tick_hz_given,
@@ -619,6 +714,9 @@ fn prepare(
             return Err(err);
         }
     };
+    let unchecked = agree::unproven(robot, parts, &contract, spec.as_deref(), |entry, field| {
+        read_at(needs.reads.as_deref(), entry, field)
+    });
     Ok(Prepared {
         native_chunk: needs.native_chunk.or(call.declared.native_chunk),
         contract,
@@ -725,6 +823,11 @@ fn hinted(
     parts: &[PartSpec],
 ) -> Error {
     let message = err.to_string();
+    if message.contains("NO_ADAPTER") {
+        return Error::adapter_resolution(format!(
+            "{message}. On a robot, NO_ADAPTER turns off every check of what the model's values mean"
+        ));
+    }
     let missing = uncovered(contract, parts);
     if err.class() != crate::ErrorClass::AdapterResolutionError
         || !message.contains("but the env offers")

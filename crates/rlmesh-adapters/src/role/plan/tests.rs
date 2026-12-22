@@ -69,6 +69,7 @@ fn piece(source: &str) -> StatePiece {
         provenance: None,
         part: None,
         flip: None,
+        unit_factor: None,
     }
 }
 

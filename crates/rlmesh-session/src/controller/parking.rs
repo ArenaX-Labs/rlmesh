@@ -180,9 +180,10 @@ impl Leases {
         self.release(participant).await
     }
 
-    /// Someone else of this controller's class or a higher one who holds one of its parts, or
-    /// another part of one's command group.
-    pub(super) fn held_by(&self, participant: &Participant) -> Option<HeldBy> {
+    /// Someone else who holds one of this controller's parts, or another part of one's command
+    /// group: of its class or a higher one, or, with `lower`, of any. One of a higher class is
+    /// named last.
+    pub(super) fn held_by(&self, participant: &Participant, lower: bool) -> Option<HeldBy> {
         let me = participant.id();
         let channels = self.group().channels();
         participant.authority_view().with(|view| {
@@ -199,7 +200,8 @@ impl Leases {
             let lease = view
                 .leases
                 .iter()
-                .find(|l| &l.holder != me && l.priority >= class && mine(l.channel))?;
+                .filter(|l| &l.holder != me && (lower || l.priority >= class) && mine(l.channel))
+                .min_by_key(|l| l.priority > class)?;
             Some(HeldBy {
                 part: view.part_name(lease.channel),
                 lease: lease.clone(),

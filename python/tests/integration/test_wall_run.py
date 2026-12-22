@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import contextlib
 import signal
+import subprocess
+import sys
 import threading
 from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -18,7 +20,7 @@ import pytest
 import rlmesh
 import rlmesh.adapters as adapt
 import rlmesh.numpy
-from live_support import served_model
+from live_support import served_model, wait_until
 from rlmesh.numpy import realtime
 from rlmesh.numpy.realtime import Command, Safe, parts
 
@@ -35,8 +37,10 @@ SPEC = adapt.ModelSpec(
         "wrist": adapt.Image(role=adapt.IMAGE_WRIST, height=4, width=4, fit="stretch"),
         "instruction": adapt.Text(adapt.INSTRUCTION),
         "state": adapt.Concat(
-            adapt.State(adapt.EEF_POS, dim=3, frame="robot_base"),
-            adapt.State(adapt.EEF_ROT, encoding="axis_angle", frame="robot_base"),
+            adapt.State(adapt.EEF_POS, dim=3, unit=1, frame="robot_base"),
+            adapt.State(
+                adapt.EEF_ROT, encoding="axis_angle", unit=1, frame="robot_base"
+            ),
             adapt.State(adapt.GRIPPER_POS, dim=1, range=(0, 1), polarity="open"),
         ),
     },
@@ -111,6 +115,7 @@ class Arm:
         self.stop = threading.Event()
         self.commanded = threading.Event()
         self.commands: list[Any] = []
+        self.grips: list[float] = []
         self.loop = threading.Thread(target=self._loop, daemon=True)
         self.loop.start()
 
@@ -128,6 +133,9 @@ class Arm:
             if command is not None:
                 self.commands.append(command)
                 self.commanded.set()
+            grip = self.gripper.due()
+            if grip is not None:
+                self.grips.append(float(np.asarray(grip)[0]))
 
     def received(self) -> int:
         return self.tcp.edge_stats()["received"] + self.gripper.edge_stats()["received"]
@@ -287,49 +295,104 @@ def test_an_operator_run_takes_the_robot_and_gives_it_back(arm: Arm) -> None:
     assert drove.wall.parked > 0
 
 
-@pytest.mark.parametrize("where", ["predict", "between"])
-def test_ctrl_c_ends_an_operator_run_and_gives_the_robot_back(
+OPERATOR = """
+import ctypes, sys, time
+import numpy as np
+import rlmesh, rlmesh.numpy
+from rlmesh.adapters import Action, Actuator, ModelSpec
+
+address, where = sys.argv[1:]
+calls = 0
+
+
+def predict(obs):
+    global calls
+    calls += 1
+    if calls == 3:
+        print("inside", flush=True)
+        if where == "hung":
+            time.sleep(3600)
+        if where == "holding the GIL":
+            ctypes.PyDLL(None).sleep(3600)
+    return np.array([1.0], np.float32)
+
+
+grip = Actuator("action/gripper", dim=1, range=(0, 1), polarity="open")
+model = rlmesh.numpy.Model(predict, spec=ModelSpec({}, Action(grip)))
+try:
+    model.run(address, clock=rlmesh.Clock.wall(tick_hz=20), priority="operator")
+except KeyboardInterrupt as stopped:
+    assert isinstance(stopped, rlmesh.Interrupted)
+    assert stopped.result.wall is not None
+    print("interrupted", flush=True)
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+@pytest.mark.parametrize("where", ["between", "hung", "holding the GIL"])
+def test_ctrl_c_gives_the_robot_back_at_once_and_a_second_ends_the_program(
     arm: Arm, where: str
 ) -> None:
     arm.robot.arm()
-    interrupted = threading.Event()
+    grips = arm.grips
+    spec = adapt.ModelSpec({}, adapt.Action(GRIPPER))
+    model = rlmesh.numpy.Model(lambda obs: np.array([0.25], np.float32), spec=spec)
+    done = threading.Event()
 
-    class Interrupts(Policy):
-        def predict_chunk(self, observation: Any, horizon: int) -> Any:
-            if where == "predict" and len(self.seen) == 2:
-                signal.raise_signal(signal.SIGINT)
-            return super().predict_chunk(observation, horizon)
-
-    class Operating(Record):
+    class Until(rlmesh.RunHooks):
         def on_step(self, event: rlmesh.StepEvent) -> None:
-            super().on_step(event)
-            if where == "between" and len(self.events) == 2:
-                signal.raise_signal(signal.SIGINT)
-
-    class Driving(Record):
-        def on_step(self, event: rlmesh.StepEvent) -> None:
-            self.first.set()
-            if interrupted.is_set():
+            if done.is_set():
                 raise rlmesh.StopRun
 
-    driving, operating = Driving(), Operating(steps=1000)
-    with (
-        ThreadPoolExecutor(1) as pool,
-        closing(Policy()) as model,
-        closing(Interrupts()) as operator,
-    ):
-        run = pool.submit(model.run, arm.robot.address, clock=CLOCK, hooks=driving)
-        assert driving.first.wait(WAIT)
-        with pytest.raises(KeyboardInterrupt) as stopped:
-            operator.run(
-                arm.robot.address, clock=CLOCK, priority="operator", hooks=operating
+    clock = rlmesh.Clock.wall(tick_hz=20)
+    with ThreadPoolExecutor(1) as pool, closing(model):
+        run = pool.submit(model.run, arm.robot.address, clock=clock, hooks=Until())
+        operator = None
+        try:
+            wait_until("the model driving", lambda: 0.25 in grips)
+            operator = subprocess.Popen(
+                [sys.executable, "-c", OPERATOR, arm.robot.address, where],
+                stdout=subprocess.PIPE,
+                text=True,
             )
-        interrupted.set()
-        drove = run.result(WAIT)
-    assert isinstance(stopped.value, rlmesh.Interrupted)
-    assert stopped.value.result.wall is not None
-    assert operating.calls.count("run_end") == 1
-    assert drove.wall is not None
+            assert operator.stdout is not None
+            assert operator.stdout.readline() == "inside\n"
+            wait_until("the operator driving", lambda: grips[-1] == 1.0)
+            operator.send_signal(signal.SIGINT)
+            wait_until("the model driving again", lambda: grips[-1] == 0.25)
+            if where == "holding the GIL":
+                assert operator.poll() is None
+                operator.send_signal(signal.SIGINT)
+                assert operator.wait(WAIT) == -signal.SIGINT
+            else:
+                assert operator.stdout.readline() == "interrupted\n"
+                assert operator.wait(WAIT) == 0
+        finally:
+            done.set()
+            if operator is not None:
+                operator.kill()
+                operator.communicate()
+            run.result(WAIT)
+
+
+def test_a_model_runs_by_the_spec_it_has_when_the_run_starts(arm: Arm) -> None:
+    """A spec corrected after a refused run is the one checked and the one adapted by."""
+    arm.robot.arm()
+    silent = adapt.Actuator(adapt.ACTION_GRIPPER, dim=1)
+    closes = adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0, 1), polarity="close")
+    model = rlmesh.numpy.Model(
+        lambda obs: np.array([1.0], np.float32),
+        spec=adapt.ModelSpec({}, adapt.Action(silent)),
+    )
+    clock = rlmesh.Clock.wall(tick_hz=20)
+    with closing(model):
+        with pytest.raises(adapt.AdapterResolutionError, match="polarity"):
+            model.run(arm.robot.address, clock=clock, hooks=Two())
+        assert arm.grips == []
+        model.spec = adapt.ModelSpec({}, adapt.Action(closes), allow=("flip_gripper",))
+        model.run(arm.robot.address, clock=clock, hooks=Two())
+        wait_until("a command", lambda: arm.grips)
+    assert set(arm.grips) == {0.0}, "one is closed to this model"
 
 
 def test_a_role_no_part_gives_names_the_parts_a_custom_input_reads() -> None:

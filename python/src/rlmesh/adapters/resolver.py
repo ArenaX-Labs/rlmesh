@@ -42,6 +42,7 @@ from .specs import (
 )
 from .specs.action_serialization import action_to_dict
 from .specs.custom_encoding import LOCAL_ARM
+from .specs.model import timing_to_dict
 from .specs.model_serialization import model_input_to_dict
 
 if TYPE_CHECKING:
@@ -440,6 +441,7 @@ def spec_text(model_spec: ModelSpec) -> str:
         ),
         "output": action_to_dict(shadow.output),
         "allow": list(shadow.allow),
+        "timing": timing_to_dict(shadow.timing),
     }
     return json.dumps(said)
 
@@ -496,8 +498,9 @@ def _model_wire(
     }
     if model_spec.allow:
         wire["allow"] = list(model_spec.allow)
-    if model_spec.timing.execution is not None:
-        wire["timing"] = {"execution": model_spec.timing.execution}
+    timing = timing_to_dict(model_spec.timing)
+    if timing:
+        wire["timing"] = timing
     return wire, customs
 
 

@@ -18,7 +18,7 @@ use crate::{Error, Result};
 pub(crate) struct Cadence {
     /// The action grid's rate: ticks per second.
     pub(crate) tick_hz: f64,
-    /// Whether the clock gave the rate rather than the commanded parts.
+    /// Whether the clock gave the rate, rather than the spec.
     pub(crate) tick_hz_given: bool,
     /// Ticks between starts.
     pub(crate) replan_every: u32,
@@ -33,9 +33,14 @@ impl Cadence {
     }
 }
 
-/// The action grid's rate: the clock's `tick_hz`, else the control rate every commanded part
-/// shares.
-pub(crate) fn tick_rate(wall: &Wall, robot: &str, commanded: &[&PartSpec]) -> Result<(f64, bool)> {
+/// The action grid's rate, and whether the clock gave it: the clock's `tick_hz`, else the rate
+/// the spec's `timing` says the model was trained at. A robot's own rate is not the model's.
+pub(crate) fn tick_rate(
+    wall: &Wall,
+    timing: Option<f64>,
+    robot: &str,
+    commanded: &[&PartSpec],
+) -> Result<(f64, bool)> {
     if let Some(hz) = wall.tick_hz_given() {
         if !(hz.is_finite() && hz > 0.0) {
             return Err(Error::invalid_argument(format!(
@@ -44,22 +49,20 @@ pub(crate) fn tick_rate(wall: &Wall, robot: &str, commanded: &[&PartSpec]) -> Re
         }
         return Ok((hz, true));
     }
-    let rates: BTreeSet<u64> = commanded.iter().map(|p| p.control_hz.to_bits()).collect();
-    match rates.iter().copied().collect::<Vec<_>>().as_slice() {
-        [one] if f64::from_bits(*one) > 0.0 => Ok((f64::from_bits(*one), false)),
-        _ => {
-            let parts: Vec<String> = commanded
-                .iter()
-                .map(|p| format!("{} at {} Hz", p.path, p.control_hz))
-                .collect();
-            Err(Error::invalid_argument(format!(
-                "robot {robot}'s parts this model drives take commands at different rates ({}), and a \
-                 model's chunk has one: set the clock's tick_hz to the rate of the model's \
-                 actions",
-                parts.join(", ")
-            )))
-        }
+    if let Some(hz) = timing {
+        return Ok((hz, false));
     }
+    let parts: Vec<String> = commanded
+        .iter()
+        .map(|p| format!("{} at {} Hz", p.path, p.control_hz))
+        .collect();
+    Err(Error::invalid_argument(format!(
+        "nothing says how many actions a second this model gives. Set the clock's tick_hz, or \
+         tick_hz in the spec's timing, to the rate the model was trained to act at. Robot {robot} \
+         takes commands for {}: that is the robot's rate, and a model run at another rate than its \
+         own moves the robot too fast or too slowly",
+        parts.join(", ")
+    )))
 }
 
 /// The names a run gives its inputs and actions: each part's path with `/` as `_`, else
@@ -132,6 +135,11 @@ pub(crate) fn controlled(
         if part.kind.contains('/') {
             entry["fields"] = schema(&part.fields);
         }
+        // Taxels have no unit to convert to, so the model's own function reads the part's.
+        if part.kind == "tactile" {
+            let units = part.fields.iter().map(|f| (f.name.clone(), json!(f.unit)));
+            entry["units"] = Json::Object(units.collect());
+        }
         if let Some(age) = max_age {
             entry["max_age_ms"] = json!(age.as_secs_f64() * 1000.0);
         }
@@ -163,7 +171,9 @@ pub(crate) fn controlled(
         outputs.insert(name.clone(), entry);
         options.at.insert(name.clone(), part.path.clone());
     }
-    let text = json!({"hz": cadence.replan_hz(), "inputs": inputs, "actions": outputs});
+    // The model meets every value in SI, whatever unit the part declares it in.
+    let text = json!({"hz": cadence.replan_hz(), "inputs": inputs, "actions": outputs,
+                      "allow": ["units"]});
     Ok(Controlled {
         spec: ControllerSpec::parse(&text.to_string()).map_err(refused)?,
         options,

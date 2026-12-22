@@ -90,11 +90,10 @@ impl PyClock {
     /// its elapsed head. :meth:`Model.run` drives a robot on it, at the
     /// robot's address.
     ///
-    /// ``tick_hz`` is the rate of the model's actions, in ticks per second:
-    /// each chunk's actions are that far apart. A model that answers several
-    /// actions per predict needs it. Unset for one that answers one, the
-    /// control rate the robot's commanded parts share. ``replan_every`` is how
-    /// often a chunk starts, in ticks or a time; unset, the model's own
+    /// ``tick_hz`` is the rate the model was trained to act at, in actions per
+    /// second: each chunk's actions are that far apart. Unset, ``tick_hz`` in
+    /// the :class:`~rlmesh.adapters.Timing` of the model's spec. A run with
+    /// neither is refused. ``replan_every`` is how often a chunk starts, in ticks or a time; unset, the model's own
     /// cadence, else every tick. ``max_age`` is the oldest input a start
     /// takes: a start with an older one among the inputs the model reads is
     /// skipped and counted as ``stale_input``. A part that
@@ -340,8 +339,8 @@ impl PyClockSummary {
         self.summary.tick_hz
     }
 
-    /// ``True`` when the clock gave the tick rate (``tick_hz``) for an env
-    /// that declares none.
+    /// ``True`` when the clock gave the tick rate (``tick_hz``), rather than
+    /// the env or the model's spec.
     #[getter]
     fn tick_hz_given(&self) -> bool {
         self.summary.tick_hz_given

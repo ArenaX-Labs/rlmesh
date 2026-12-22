@@ -2345,9 +2345,13 @@
           "role": {
             "kind": "attribute",
             "signature": "role: str | None"
+          },
+          "unit": {
+            "kind": "attribute",
+            "signature": "unit: float | None"
           }
         },
-        "signature": "Field(role: str | None = None, dim: int = 0, encoding: RotationEncoding | Sequence[RotationEncoding] | None = None, range: tuple[float, float] | None = None, *, frame: Frame | None = None, provenance: Provenance | None = None, part: str | None = None, labels: Sequence[str] | None = None, polarity: Polarity | None = None)",
+        "signature": "Field(role: str | None = None, dim: int = 0, encoding: RotationEncoding | Sequence[RotationEncoding] | None = None, range: tuple[float, float] | None = None, *, frame: Frame | None = None, provenance: Provenance | None = None, part: str | None = None, labels: Sequence[str] | None = None, polarity: Polarity | None = None, unit: float | None = None)",
         "stability": "Stable"
       },
       "FitMode": {
@@ -2833,9 +2837,13 @@
           "source": {
             "kind": "attribute",
             "signature": "source: Literal['observation', 'action']"
+          },
+          "unit": {
+            "kind": "attribute",
+            "signature": "unit: float | None"
           }
         },
-        "signature": "State(role: str, encoding: RotationEncoding | Sequence[RotationEncoding] | CustomEncoding | None = None, dim: int | None = None, index: int | None = None, optional: bool = False, range: tuple[float, float] | None = None, pad_to: int | None = None, dtype: str = 'float32', reshape: tuple[int, ...] | None = None, container: Literal['array', 'list'] = 'array', *, fill: float = 0.0, post_rotate: Rotation | None = None, scale: float | Sequence[float] | None = None, offset: float | Sequence[float] | None = None, frame: Frame | None = None, provenance: Provenance | Sequence[Provenance] | None = None, part: str | None = None, labels: Sequence[str] | None = None, source: Literal['observation', 'action'] = 'observation', polarity: Polarity | None = None, clip: tuple[float, float] | None = None)",
+        "signature": "State(role: str, encoding: RotationEncoding | Sequence[RotationEncoding] | CustomEncoding | None = None, dim: int | None = None, index: int | None = None, optional: bool = False, range: tuple[float, float] | None = None, pad_to: int | None = None, dtype: str = 'float32', reshape: tuple[int, ...] | None = None, container: Literal['array', 'list'] = 'array', *, fill: float = 0.0, post_rotate: Rotation | None = None, scale: float | Sequence[float] | None = None, offset: float | Sequence[float] | None = None, frame: Frame | None = None, provenance: Provenance | Sequence[Provenance] | None = None, part: str | None = None, labels: Sequence[str] | None = None, source: Literal['observation', 'action'] = 'observation', polarity: Polarity | None = None, unit: float | None = None, clip: tuple[float, float] | None = None)",
         "stability": "Stable"
       },
       "StateTag": {
@@ -2872,9 +2880,13 @@
           "role": {
             "kind": "attribute",
             "signature": "role: str"
+          },
+          "unit": {
+            "kind": "attribute",
+            "signature": "unit: float | None"
           }
         },
-        "signature": "StateTag(role: str, encoding: RotationEncoding | Sequence[RotationEncoding] | None = None, range: tuple[float, float] | None = None, *, frame: Frame | None = None, provenance: Provenance | None = None, part: str | None = None, labels: Sequence[str] | None = None, polarity: Polarity | None = None)",
+        "signature": "StateTag(role: str, encoding: RotationEncoding | Sequence[RotationEncoding] | None = None, range: tuple[float, float] | None = None, *, frame: Frame | None = None, provenance: Provenance | None = None, part: str | None = None, labels: Sequence[str] | None = None, polarity: Polarity | None = None, unit: float | None = None)",
         "stability": "Stable"
       },
       "TORSO": {
@@ -2918,9 +2930,13 @@
           "execution": {
             "kind": "attribute",
             "signature": "execution: int | None"
+          },
+          "tick_hz": {
+            "kind": "attribute",
+            "signature": "tick_hz: float | None"
           }
         },
-        "signature": "Timing(execution: int | None = None)",
+        "signature": "Timing(execution: int | None = None, *, tick_hz: float | None = None)",
         "stability": "Stable"
       },
       "convert_rotation": {

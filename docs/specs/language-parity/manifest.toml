@@ -58,6 +58,24 @@ status = "present"
 path = "rlmesh::adapters::Field::polarity"
 params = {}
 
+["rlmesh.adapters:Field.unit"]
+area = "adapters"
+rule = ["R-4"]
+parameters = {}
+
+["rlmesh.adapters:Field.unit".rust]
+status = "present"
+path = "rlmesh::adapters::Field::unit"
+params = {}
+
+["rlmesh.adapters:Field.unit".c]
+status = "missing"
+gap = "G-33"
+
+["rlmesh.adapters:Field.unit".cpp]
+status = "missing"
+gap = "G-33"
+
 ["rlmesh.adapters:ModelSpec.allow"]
 area = "adapters"
 rule = ["R-4"]
@@ -95,6 +113,23 @@ params = {}
 status = "missing"
 gap = "G-33"
 
+["rlmesh.adapters:State.unit"]
+area = "adapters"
+rule = ["R-4"]
+parameters = {}
+
+["rlmesh.adapters:State.unit".rust]
+status = "missing"
+gap = "G-33"
+
+["rlmesh.adapters:State.unit".c]
+status = "missing"
+gap = "G-33"
+
+["rlmesh.adapters:State.unit".cpp]
+status = "missing"
+gap = "G-33"
+
 ["rlmesh.adapters:StateTag.polarity"]
 area = "adapters"
 rule = ["R-4"]
@@ -114,6 +149,24 @@ params = {}
 status = "present"
 path = "rlmesh::adapters::StateTag::polarity"
 params = {}
+
+["rlmesh.adapters:StateTag.unit"]
+area = "adapters"
+rule = ["R-4"]
+parameters = {}
+
+["rlmesh.adapters:StateTag.unit".rust]
+status = "present"
+path = "rlmesh::adapters::StateTag::unit"
+params = {}
+
+["rlmesh.adapters:StateTag.unit".c]
+status = "missing"
+gap = "G-33"
+
+["rlmesh.adapters:StateTag.unit".cpp]
+status = "missing"
+gap = "G-33"
 
 ["rlmesh.numpy:Model.preprocess"]
 area = "model"
@@ -8581,6 +8634,7 @@ also = [
   "rlmesh::adapters::ConcatPart::optional",
   "rlmesh::adapters::ConcatPart::part",
   "rlmesh::adapters::ConcatPart::polarity",
+  "rlmesh::adapters::ConcatPart::unit",
   "rlmesh::adapters::ConcatPart::post_rotate",
   "rlmesh::adapters::ConcatPart::provenance",
   "rlmesh::adapters::ConcatPart::provenances",
@@ -8835,6 +8889,8 @@ also_rules = { "rlmesh::adapters::tag_vector" = [
 ], "rlmesh::adapters::ConcatPart::labels" = [
   "R-3",
 ], "rlmesh::adapters::ConcatPart::polarity" = [
+  "R-3",
+], "rlmesh::adapters::ConcatPart::unit" = [
   "R-3",
 ], "rlmesh::adapters::ConcatPart::unknown" = [
   "R-3",
@@ -12599,12 +12655,12 @@ gap = "G-41"
 ["rlmesh.adapters:Field"]
 area = "adapters"
 rule = ["R-4"]
-parameters = { "role" = { "default" = "None" }, "dim" = { "default" = "0" }, "encoding" = { "default" = "None" }, "range" = { "default" = "None" }, "frame" = { "default" = "None" }, "provenance" = { "default" = "None" }, "part" = { "default" = "None" }, "labels" = { "default" = "None" }, polarity = { default = "None" } }
+parameters = { "role" = { "default" = "None" }, "dim" = { "default" = "0" }, "encoding" = { "default" = "None" }, "range" = { "default" = "None" }, "frame" = { "default" = "None" }, "provenance" = { "default" = "None" }, "part" = { "default" = "None" }, "labels" = { "default" = "None" }, polarity = { default = "None" }, unit = { default = "None" } }
 
 ["rlmesh.adapters:Field".rust]
 status = "present"
 path = "rlmesh::adapters::Field"
-params = { "role" = "rlmesh::adapters::Field#role", "dim" = "rlmesh::adapters::Field#dim", "encoding" = "rlmesh::adapters::Field#encoding", "range" = "rlmesh::adapters::Field#range", "frame" = "rlmesh::adapters::Field#frame", "provenance" = "rlmesh::adapters::Field#provenance", "part" = "rlmesh::adapters::Field#part", "labels" = "rlmesh::adapters::Field#labels", "polarity" = "rlmesh::adapters::Field#polarity" }
+params = { "role" = "rlmesh::adapters::Field#role", "dim" = "rlmesh::adapters::Field#dim", "encoding" = "rlmesh::adapters::Field#encoding", "range" = "rlmesh::adapters::Field#range", "frame" = "rlmesh::adapters::Field#frame", "provenance" = "rlmesh::adapters::Field#provenance", "part" = "rlmesh::adapters::Field#part", "labels" = "rlmesh::adapters::Field#labels", "polarity" = "rlmesh::adapters::Field#polarity", "unit" = "rlmesh::adapters::Field#unit" }
 also = [
   "rlmesh::adapters::Field::Clone",
   "rlmesh::adapters::Field::Debug",
@@ -14572,7 +14628,7 @@ gap = "G-33"
 ["rlmesh.adapters:State"]
 area = "adapters"
 rule = ["R-4"]
-parameters = { "role" = {}, "encoding" = { "default" = "None" }, "dim" = { "default" = "None" }, "index" = { "default" = "None" }, "optional" = { "default" = "False" }, "range" = { "default" = "None" }, "pad_to" = { "default" = "None" }, "dtype" = { "default" = "'float32'" }, "reshape" = { "default" = "None" }, "container" = { "default" = "'array'" }, "fill" = { "default" = "0.0" }, "post_rotate" = { "default" = "None" }, "scale" = { "default" = "None" }, "offset" = { "default" = "None" }, "frame" = { "default" = "None" }, "provenance" = { "default" = "None" }, "part" = { "default" = "None" }, "labels" = { "default" = "None" }, "source" = { "default" = "'observation'" }, "clip" = { "default" = "None" }, polarity = { default = "None" } }
+parameters = { "role" = {}, "encoding" = { "default" = "None" }, "dim" = { "default" = "None" }, "index" = { "default" = "None" }, "optional" = { "default" = "False" }, "range" = { "default" = "None" }, "pad_to" = { "default" = "None" }, "dtype" = { "default" = "'float32'" }, "reshape" = { "default" = "None" }, "container" = { "default" = "'array'" }, "fill" = { "default" = "0.0" }, "post_rotate" = { "default" = "None" }, "scale" = { "default" = "None" }, "offset" = { "default" = "None" }, "frame" = { "default" = "None" }, "provenance" = { "default" = "None" }, "part" = { "default" = "None" }, "labels" = { "default" = "None" }, "source" = { "default" = "'observation'" }, "clip" = { "default" = "None" }, polarity = { default = "None" }, unit = { default = "None" } }
 
 ["rlmesh.adapters:State".rust]
 status = "missing"
@@ -14972,12 +15028,12 @@ gap = "G-33"
 ["rlmesh.adapters:StateTag"]
 area = "adapters"
 rule = ["R-4"]
-parameters = { "role" = {}, "encoding" = { "default" = "None" }, "range" = { "default" = "None" }, "frame" = { "default" = "None" }, "provenance" = { "default" = "None" }, "part" = { "default" = "None" }, "labels" = { "default" = "None" }, polarity = { default = "None" } }
+parameters = { "role" = {}, "encoding" = { "default" = "None" }, "range" = { "default" = "None" }, "frame" = { "default" = "None" }, "provenance" = { "default" = "None" }, "part" = { "default" = "None" }, "labels" = { "default" = "None" }, polarity = { default = "None" }, unit = { default = "None" } }
 
 ["rlmesh.adapters:StateTag".rust]
 status = "present"
 path = "rlmesh::adapters::StateTag"
-params = { "role" = "rlmesh::adapters::StateTag#role", "encoding" = "rlmesh::adapters::StateTag#encoding", "range" = "rlmesh::adapters::StateTag#range", "frame" = "rlmesh::adapters::StateTag#frame", "provenance" = "rlmesh::adapters::StateTag#provenance", "part" = "rlmesh::adapters::StateTag#part", "labels" = "rlmesh::adapters::StateTag#labels", "polarity" = "rlmesh::adapters::StateTag#polarity" }
+params = { "role" = "rlmesh::adapters::StateTag#role", "encoding" = "rlmesh::adapters::StateTag#encoding", "range" = "rlmesh::adapters::StateTag#range", "frame" = "rlmesh::adapters::StateTag#frame", "provenance" = "rlmesh::adapters::StateTag#provenance", "part" = "rlmesh::adapters::StateTag#part", "labels" = "rlmesh::adapters::StateTag#labels", "polarity" = "rlmesh::adapters::StateTag#polarity", "unit" = "rlmesh::adapters::StateTag#unit" }
 also = [
   "rlmesh::adapters::StateTag::Clone",
   "rlmesh::adapters::StateTag::Debug",
@@ -20936,12 +20992,12 @@ status = "bridge"
 ["rlmesh.adapters:Timing"]
 area = "adapters"
 rule = ["R-4"]
-parameters = { execution = { default = "None" } }
+parameters = { execution = { default = "None" }, tick_hz = { default = "None" } }
 
 ["rlmesh.adapters:Timing".rust]
 status = "present"
 path = "rlmesh::adapters::Timing"
-params = { "execution" = "rlmesh::adapters::Timing#execution" }
+params = { "execution" = "rlmesh::adapters::Timing#execution", "tick_hz" = "rlmesh::adapters::Timing#tick_hz" }
 also = [
   "rlmesh::adapters::Timing::Clone",
   "rlmesh::adapters::Timing::TrivialClone",
@@ -20950,7 +21006,6 @@ also = [
   "rlmesh::adapters::Timing::Default",
   "rlmesh::adapters::Timing::PartialEq",
   "rlmesh::adapters::Timing::StructuralPartialEq",
-  "rlmesh::adapters::Timing::Eq",
 ]
 rule = ["R-10"]
 
@@ -20976,6 +21031,22 @@ path = "RLMeshModelSpecDesc::execution"
 params = {}
 
 ["rlmesh.adapters:Timing.execution".cpp]
+status = "missing"
+gap = "G-33"
+
+["rlmesh.adapters:Timing.tick_hz"]
+area = "adapters"
+rule = ["R-4"]
+parameters = {}
+["rlmesh.adapters:Timing.tick_hz".rust]
+status = "present"
+path = "rlmesh::adapters::Timing::tick_hz"
+params = {}
+["rlmesh.adapters:Timing.tick_hz".c]
+status = "missing"
+gap = "G-33"
+
+["rlmesh.adapters:Timing.tick_hz".cpp]
 status = "missing"
 gap = "G-33"
 

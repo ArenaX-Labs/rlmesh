@@ -93,6 +93,7 @@ fn controller_err(err: ControllerError) -> PyErr {
     match err {
         ControllerError::Bind(err) => bind_err(err),
         ControllerError::Session(err) => session_err(err),
+        err @ ControllerError::Changed(_) => SessionException::new_err(err.to_string()),
     }
 }
 

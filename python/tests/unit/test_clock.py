@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import datetime
 from typing import Any, ClassVar
 
@@ -384,6 +385,27 @@ def test_with_no_clock_a_run_follows_the_model_declared_cadence() -> None:
     result = _declared(4).run(adapt.tag(_Joint(), _TAGS), episodes=1)
     assert result.clock is not None
     assert result.clock.replan_every == 4
+
+
+def test_a_stepped_run_takes_no_rate_and_no_advisory_from_the_spec_s_tick_hz() -> None:
+    model = _declared(4)
+    spec = model.spec
+    assert isinstance(spec, adapt.ModelSpec)
+    plain = model.run(adapt.tag(_Joint(), _TAGS), episodes=1)
+    timing = adapt.Timing(execution=4, tick_hz=3)
+    model.spec = dataclasses.replace(spec, timing=timing)
+    timed = model.run(adapt.tag(_Joint(), _TAGS), episodes=1)
+    assert str(timed.clock) == str(plain.clock)
+    assert timed.advisories == plain.advisories
+
+
+def test_a_stepped_run_adapts_by_the_spec_the_model_has_when_it_starts() -> None:
+    model = _declared(4)
+    model.run(adapt.tag(_Joint(), _TAGS), episodes=1)
+    other = adapt.State("proprio/nothing", dim=1)
+    model.spec = adapt.ModelSpec(other, _ACTION)
+    with pytest.raises(adapt.AdapterResolutionError, match="proprio/nothing"):
+        model.run(adapt.tag(_Joint(), _TAGS), episodes=1)
 
 
 def test_an_explicit_replan_every_wins_over_an_invalid_declared_cadence() -> None:

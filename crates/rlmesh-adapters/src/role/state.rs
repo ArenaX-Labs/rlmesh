@@ -86,6 +86,7 @@ fn fill_piece(
         part,
         width: Some(width),
         flip: None,
+        unit_factor: None,
     }
 }
 
@@ -168,6 +169,7 @@ fn previous_action_piece(
         part: bound.part,
         width: Some(width),
         flip: None,
+        unit_factor: None,
     })
 }
 
@@ -482,6 +484,8 @@ pub(super) fn plan_state(
             advisories,
         )?;
         let flip = check_state_polarity(role, &at, env_state, component, advisories, projections)?;
+        let unit_factor =
+            check_state_unit(role, &at, env_state, component, advisories, projections)?;
         if let (Some(src), Some(dst)) = (src_encoding, dst_encoding)
             && src != dst
             && let Some(env_dim) = env_state.dim
@@ -602,6 +606,7 @@ pub(super) fn plan_state(
             part: bound.part,
             width,
             flip,
+            unit_factor,
         });
     }
     let native_width = pieces.iter().try_fold(0u32, |total, piece| {
@@ -672,6 +677,54 @@ fn check_state_polarity(
         .or(env_state.range)
         .map_or(0.0, |(low, high)| low + high);
     Ok(Some(sum))
+}
+
+fn check_state_unit(
+    role: &str,
+    at: &str,
+    env_state: &EnvState,
+    component: &ConcatPart,
+    advisories: &mut Vec<Advisory>,
+    projections: &mut Projections,
+) -> Result<Option<f64>> {
+    let (env_unit, model_unit) = match (env_state.unit, component.unit) {
+        (Some(env_unit), Some(model_unit)) => (env_unit, model_unit),
+        (None, Some(_)) => {
+            advisories.push(Advisory::info(format!(
+                "model input {at}: state role {}: only the model declares a unit, so it is not \
+                 checked",
+                quoted(role)
+            )));
+            return Ok(None);
+        }
+        (_, None) => return Ok(None),
+    };
+    let span = |(low, high): (f64, f64)| high - low;
+    let range_gain = match (env_state.range, component.range) {
+        (Some(src), Some(dst)) if src != dst && span(src) != 0.0 => span(dst) / span(src),
+        _ => 1.0,
+    };
+    let delivered = env_unit / (range_gain * component.scale.unwrap_or(1.0)).abs();
+    if ((model_unit - delivered) / model_unit).abs() <= 1e-9 {
+        return Ok(None);
+    }
+    let factor = delivered / model_unit;
+    projections.apply(
+        Projection::ConvertUnits,
+        format!(
+            "model input {at}: state role {}: the env's unit {env_unit} rescaled by {factor} to \
+             the model's {model_unit}",
+            quoted(role)
+        ),
+        ErrorCode::ConventionMismatch,
+        format!(
+            "model input {at}: state role {} reaches the model in units of {delivered} (the \
+             env's unit is {env_unit}, through the range map and scale) but the model reads \
+             units of {model_unit}",
+            quoted(role)
+        ),
+    )?;
+    Ok(Some(factor))
 }
 
 #[cfg(test)]

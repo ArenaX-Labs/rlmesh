@@ -296,7 +296,7 @@ fn a_spec_the_robot_cannot_serve_is_refused_before_it_binds() {
             &spec_model(&Steady::default(), &spec),
             &world.address(),
             RunOptions {
-                clock: Clock::wall().replan_every(2).into(),
+                clock: Clock::wall().tick_hz(20.0).replan_every(2).into(),
                 hooks: Some(&mut guard),
                 ..Default::default()
             },

@@ -1,4 +1,4 @@
-//! The value conventions a gripper and a delta command carry: `polarity` and `unit`.
+//! The value conventions a command and a reading carry: `polarity` and `unit`.
 //!
 //! Each side declares its own convention and the resolver compares them; a difference is refused
 //! unless the model spec allows the projection that converts it (`flip_gripper`,
@@ -50,7 +50,7 @@ impl Polarity {
 pub(crate) fn check_unit(unit: Option<f64>, locus: &str) -> Result<(), String> {
     match unit {
         Some(unit) if !(unit.is_finite() && unit > 0.0) => Err(format!(
-            "{locus}: unit must be a positive number (the SI size of one command unit), got {unit}"
+            "{locus}: unit must be a positive number (the SI size of one unit), got {unit}"
         )),
         _ => Ok(()),
     }

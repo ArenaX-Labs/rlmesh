@@ -167,6 +167,7 @@ def _part_to_dict(part: State | Constant) -> Any:
         and part.part is None
         and part.labels is None
         and part.polarity is None
+        and part.unit is None
         and part.source == "observation"
     )
     if role_only:
@@ -209,6 +210,8 @@ def _part_to_dict(part: State | Constant) -> Any:
         out["labels"] = list(part.labels)
     if part.polarity is not None:
         out["polarity"] = part.polarity
+    if part.unit is not None:
+        out["unit"] = part.unit
     return out
 
 
@@ -311,6 +314,7 @@ def _part_from_dict(item: object) -> ConcatPart:
         labels=part.get("labels"),
         source=part.get("source", "observation"),
         polarity=part.get("polarity"),
+        unit=part.get("unit"),
     )
 
 
@@ -385,6 +389,7 @@ def model_leaf_from_dict(data: Mapping[str, Any]) -> ModelLeaf:
                 labels=base.labels,
                 source=base.source,
                 polarity=base.polarity,
+                unit=base.unit,
                 pad_to=pad_to,
                 dtype=dtype,
                 reshape=reshape_t,

@@ -361,9 +361,9 @@ impl Wall {
         self
     }
 
-    /// The rate of the model's actions, in ticks per second: each chunk's actions are this far
-    /// apart. A model that answers several actions per predict needs it. Unset for one that
-    /// answers one, the control rate the robot's commanded parts share.
+    /// The rate the model was trained to act at, in actions per second: each chunk's actions are
+    /// this far apart. Unset, `tick_hz` in the timing of the model's spec. A run with neither is
+    /// refused: a robot's own rate says nothing about the model's.
     #[must_use]
     pub fn tick_hz(mut self, tick_hz: f64) -> Self {
         self.tick_hz = Some(TickHz(tick_hz));
@@ -624,7 +624,7 @@ impl ClockSummary {
         let from = match (self.tick_hz_given, self.kind) {
             (true, _) => "given",
             (false, ClockKind::Stepped) => "env",
-            (false, ClockKind::Wall) => "robot",
+            (false, ClockKind::Wall) => "spec",
         };
         let ticks = match self.tick_hz {
             Some(hz) => format!("{} Hz ticks ({from})", number(hz)),

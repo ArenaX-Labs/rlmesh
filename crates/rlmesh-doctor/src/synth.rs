@@ -213,6 +213,7 @@ fn state_leaf(
         part: part.part.clone(),
         labels: part.labels.clone(),
         polarity: part.polarity,
+        unit: part.unit,
         unknown: BTreeMap::new(),
     });
     Some((space, tag))

@@ -63,8 +63,9 @@ impl ActionPlan {
                 }
                 let (low, high) = segment.binary_levels;
                 for (entry, decided) in piece.iter_mut().zip(decision) {
-                    // TODO: verify intended binary-gripper behavior at raw 0.0.
-                    if thresholded || decided != 0.0 {
+                    // TODO: verify intended binary-gripper behavior at raw 0.0. A robot is only
+                    // ever given one of the two levels.
+                    if thresholded || decided != 0.0 || plan.drops_nonfinite {
                         *entry = if decided >= 0.0 { high } else { low } as f32;
                     }
                 }

@@ -99,7 +99,7 @@ pub(super) struct Rebinder {
     pub(super) spec: ControllerSpec,
     pub(super) options: RunOptions,
     pub(super) retry_for: Duration,
-    pub(super) fixed_parts: bool,
+    pub(super) fixed_parts: Option<Vec<PartSpec>>,
     pub(super) bound: Mutex<Arc<Bound>>,
     pub(super) sources: Mutex<Sources>,
 }
@@ -116,6 +116,19 @@ impl Rebinder {
         self.sources
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Whether `view` declares every part `binding` uses as it did when the caller settled what
+    /// its values mean; true for a caller that did not.
+    pub(super) fn as_settled(&self, view: &AuthoritySnapshot, binding: &Binding) -> bool {
+        self.fixed_parts.is_none()
+            || rows(binding).all(|(_, part)| {
+                let now = view
+                    .parts
+                    .iter()
+                    .find(|p| p.owner == part.owner && p.path == part.path);
+                now.is_some_and(|now| change(part, now).is_none())
+            })
     }
 
     fn watched(&self, binding: &Binding) -> BTreeSet<ParticipantId> {
@@ -298,7 +311,7 @@ impl Rebinder {
                 )));
             }
         };
-        if self.fixed_parts
+        if self.fixed_parts.is_some()
             && let Some(why) = redeclared(old, &next)
         {
             return Err(Failed::Stands(format!(
@@ -497,6 +510,22 @@ fn change(part: &PartSpec, now: &PartSpec) -> Option<String> {
             diffs.join("; ")
         )
     })
+}
+
+/// How the parts `binding` uses differ from `parts`, beyond where they are published.
+pub(super) fn differs(binding: &Binding, parts: &[PartSpec]) -> Option<String> {
+    let mut said: Vec<String> = Vec::new();
+    for (_, now) in rows(binding) {
+        let was = parts
+            .iter()
+            .find(|p| p.owner == now.owner && p.path == now.path);
+        let text = match was {
+            Some(was) => change(was, now),
+            None => Some(format!("{} is new", now.qualified())),
+        };
+        said.extend(text.filter(|text| !said.contains(text)));
+    }
+    (!said.is_empty()).then(|| said.join("; "))
 }
 
 /// How the parts `next` uses differ from those `old` did, beyond where they are published.

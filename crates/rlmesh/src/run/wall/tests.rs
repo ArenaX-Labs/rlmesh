@@ -107,26 +107,24 @@ fn a_robot_s_parts_bind_to_the_controller_spec_a_run_writes_for_them() {
 }
 
 #[test]
-fn the_action_grid_is_the_clock_s_rate_else_the_one_rate_the_commanded_parts_share() {
+fn the_action_grid_is_the_clock_s_rate_else_the_spec_s_and_never_the_robot_s() {
     let robot = parts(
-        r#"{"a": {"kind": "joints", "count": 2, "hz": 100, "command": "position", "safe": "hold"},
-            "b": {"kind": "gripper", "hz": 50, "command": "position", "safe": "hold"}}"#,
+        r#"{"a": {"kind": "joints", "count": 2, "hz": 100, "command": "position", "safe": "hold"}}"#,
     );
     let commanded: Vec<&PartSpec> = robot.iter().collect();
-    let refused = spec::tick_rate(&Clock::wall(), "arm", &commanded)
+    let refused = spec::tick_rate(&Clock::wall(), None, "arm", &commanded)
         .unwrap_err()
         .to_string();
-    for named in ["a at 100 Hz", "b at 50 Hz", "tick_hz"] {
+    for named in [
+        "a at 100 Hz",
+        "clock's tick_hz",
+        "tick_hz in the spec's timing",
+    ] {
         assert!(refused.contains(named), "{named}: {refused}");
     }
-    assert_eq!(
-        spec::tick_rate(&Clock::wall().tick_hz(10.0), "arm", &commanded).unwrap(),
-        (10.0, true)
-    );
-    assert_eq!(
-        spec::tick_rate(&Clock::wall(), "arm", &commanded[..1]).unwrap(),
-        (100.0, false)
-    );
+    let rate = |clock: crate::clock::Wall| spec::tick_rate(&clock, Some(5.0), "arm", &commanded);
+    assert_eq!(rate(Clock::wall()).unwrap(), (5.0, false));
+    assert_eq!(rate(Clock::wall().tick_hz(10.0)).unwrap(), (10.0, true));
 }
 
 #[test]
@@ -195,13 +193,21 @@ fn a_run_names_the_observed_parts_no_role_covers() {
     assert_eq!(uncovered(&contract, &parts), ["skin (tactile)"]);
 }
 
-/// What [`agree`](agree::agree) says of `spec` on `robot`.
+/// What a run says of `spec` on `robot` before it takes it, or why it is refused.
 fn agreed(robot: &str, spec: Option<&str>) -> std::result::Result<Vec<String>, String> {
     let parts = parts(robot);
     let spec: Option<ModelSpec> = spec.map(|spec| serde_json::from_str(spec).unwrap());
     let contract = RobotContract::from_parts("arm", &parts, spec.as_ref(), None).unwrap();
     let id = ParticipantId::new("arm").unwrap();
-    agree::agree(&id, &parts, &contract, spec.as_ref()).map_err(|e| e.to_string())
+    agree::agree(&id, &parts, &contract, spec.as_ref()).map_err(|e| e.to_string())?;
+    let every = |_: &str, _: Option<&str>| true;
+    Ok(agree::unproven(
+        &id,
+        &parts,
+        &contract,
+        spec.as_ref(),
+        every,
+    ))
 }
 
 const UR10E: &str = include_str!("../../../../rlmesh-protocol/tests/fixtures/robots/ur10e.json");
@@ -223,6 +229,7 @@ fn a_vla_that_leaves_its_values_open_is_told_every_line_to_write() {
     let refused = agreed(UR10E, Some(spec)).unwrap_err();
     assert_eq!(refused, include_str!("ur10e_vla_refusal.txt").trim_end());
 }
+
 #[test]
 fn a_reading_from_a_pose_that_may_not_be_the_end_effector_must_be_named() {
     let robot = r#"{"base/odom": {"kind": "pose", "frame": "world", "child": "base", "hz": 50},
@@ -230,7 +237,7 @@ fn a_reading_from_a_pose_that_may_not_be_the_end_effector_must_be_named() {
     let reads = |named: &str| {
         let spec = format!(
             r#"{{"input": {{"s": {{"type": "state", "components": [
-                {{"role": "proprio/eef_pos", "frame": "world"{named}}}]}}}},
+                {{"role": "proprio/eef_pos", "frame": "world", "unit": 1{named}}}]}}}},
               "output": {{"components": [{{"dim": 1, "role": "action/gripper",
                 "polarity": "open", "range": [0, 1]}}]}}}}"#
         );
@@ -238,49 +245,121 @@ fn a_reading_from_a_pose_that_may_not_be_the_end_effector_must_be_named() {
     };
     let refused = reads("").unwrap_err();
     assert!(refused.contains("part=\"base_odom\""), "{refused}");
-    assert_eq!(reads(r#", "part": "base_odom""#), Ok(Vec::new()));
+    let said = reads(r#", "part": "base_odom""#).unwrap();
+    assert!(said[0].contains("the pose of \"base\""), "{said:?}");
 }
 
 #[test]
-fn a_reading_s_range_maps_from_the_part_s_or_is_refused() {
-    let reads = |declared: &str| {
+fn a_range_maps_onto_the_part_s_and_the_unit_is_what_it_makes_of_one() {
+    let reads = |declared: &str, range: &str, unit: &str| {
         let robot = format!(
             r#"{{"arm": {{"kind": "joints", "names": ["a"], "units": {{"pos": "deg"}}{declared},
                 "command": "position", "safe": "stop"}}}}"#
         );
-        let spec = r#"{"input": {"s": {"type": "state", "components": [
-              {"role": "proprio/joint_pos", "labels": ["a"], "range": [-1, 1]}]}},
-            "output": {"components": [{"dim": 1, "role": "action/joint_pos", "labels": ["a"]}]}}"#;
-        agreed(&robot, Some(spec))
+        let spec = format!(
+            r#"{{"input": {{"s": {{"type": "state", "components": [
+                {{"role": "proprio/joint_pos", "labels": ["a"], "range": {range}{unit}}}]}}}},
+              "output": {{"components": [
+                {{"dim": 1, "role": "action/joint_pos", "labels": ["a"], "unit": 1}}]}}}}"#
+        );
+        agreed(&robot, Some(&spec))
     };
-    assert_eq!(reads(r#", "range": {"pos": [-90, 90]}"#), Ok(Vec::new()));
-    let refused = reads("").unwrap_err();
+    let limits = r#", "range": {"pos": [-90, 90]}"#;
+    let refused = reads(limits, "[-1, 1]", "").unwrap_err();
+    assert!(refused.contains("unit=1.5707963267948966"), "{refused}");
+    assert!(reads(limits, "[-1, 1]", r#", "unit": 1.5707963267948966"#).is_ok());
+    let wrong = reads(limits, "[-1, 1]", r#", "unit": 1.0"#).unwrap_err();
+    assert!(wrong.contains("convert_units"), "{wrong}");
+    let unit = r#", "unit": 1.0"#;
+    assert!(reads("", "[-1, 1]", unit).is_ok(), "a unit says it all");
+    let refused = reads("", "[0, 1]", unit).unwrap_err();
     assert!(
-        refused.contains("(-1.0, 1.0) has nothing to map onto"),
+        refused.contains("(0.0, 1.0) has nothing to map onto"),
         "{refused}"
     );
 }
 
 #[test]
-fn what_nothing_can_check_is_said() {
+fn a_rotation_in_another_encoding_converts_from_radians_only() {
+    let robot = r#"{"tcp": {"kind": "pose", "frame": "robot_base", "child": "tool0",
+        "rotation": "quat_xyzw", "command": "absolute", "safe": "hold"}}"#;
+    let turns = |unit: &str| {
+        let spec = format!(
+            r#"{{"input": {{}}, "allow": ["convert_units"], "output": {{"components": [
+                {{"dim": 3, "role": "action/eef_pos", "unit": 1, "frame": "robot_base"}},
+                {{"dim": 3, "role": "action/eef_rot", "unit": {unit}, "frame": "robot_base",
+                  "encoding": "euler_xyz"}}]}}}}"#
+        );
+        agreed(robot, Some(&spec))
+    };
+    let refused = turns("0.0174533").unwrap_err();
+    assert!(refused.contains("converted only from radians"), "{refused}");
+    assert!(turns("1").is_ok());
+}
+
+#[test]
+fn a_binary_gripper_splits_where_its_spec_says() {
+    let robot = r#"{"gripper": {"kind": "gripper", "command": "position", "safe": "hold"}}"#;
+    let grips = |more: &str| {
+        let spec = format!(
+            r#"{{"input": {{}}, "output": {{"components": [{{"dim": 1, "role": "action/gripper",
+                "polarity": "open", "binary": true{more}}}]}}}}"#
+        );
+        agreed(robot, Some(&spec))
+    };
+    let refused = grips("").unwrap_err();
+    assert!(refused.contains("splits at the middle"), "{refused}");
+    assert!(grips(r#", "range": [-1, 1]"#).is_ok());
+    assert!(grips(r#", "threshold": 0.2"#).is_ok());
+}
+
+#[test]
+fn a_part_only_a_function_of_the_model_s_own_reads_is_said() {
+    let robot = r#"{"arm": {"kind": "joints", "names": ["a"], "command": "position",
+            "safe": "stop"},
+        "skin": {"kind": "tactile", "shape": [4], "hz": 50}, "note": {"kind": "text"}}"#;
+    let spec = r#"{"input": {}, "output": {"components": [
+        {"dim": 1, "role": "action/joint_pos", "labels": ["a"], "unit": 1}]}}"#;
+    let said = agreed(robot, Some(spec)).unwrap();
+    assert!(
+        said.iter()
+            .any(|line| line.starts_with("arm:skin (tactile): a function")),
+        "{said:?}"
+    );
+    assert!(!said.iter().any(|line| line.contains("note")), "{said:?}");
+}
+
+#[test]
+fn a_model_without_a_spec_is_said_to_go_unchecked() {
     let robot = r#"{"arm": {"kind": "joints", "names": ["pan", "tilt"], "command": "position",
             "safe": "stop"},
         "dial": {"kind": "value", "command": "set", "safe": "hold"}}"#;
-    let spec = r#"{"input": {}, "output": {"components": [
-        {"dim": 2, "role": "action/joint_pos"}, {"dim": 1, "role": "x/value"}]}}"#;
-    let said = agreed(robot, Some(spec)).unwrap();
-    assert_eq!(said.len(), 2, "{said:?}");
-    assert!(said[0].contains("the robot's is pan, tilt"), "{said:?}");
-    assert!(
-        said[1].contains("neither the spec nor the robot"),
-        "{said:?}"
-    );
     let bare = agreed(robot, None).unwrap();
     assert!(
         bare[0].contains("no spec")
             && bare[0].contains("arm (joints, position), dial (value, set)"),
         "{bare:?}"
     );
+}
+
+#[test]
+fn joints_a_robot_does_not_name_are_in_one_order_or_the_run_is_refused() {
+    let robot = r#"{"arm": {"kind": "joints", "count": 2, "command": "position", "safe": "stop"}}"#;
+    let reads = |order: &str| {
+        let spec = format!(
+            r#"{{"input": {{"s": {{"type": "state", "components": [
+                {{"role": "proprio/joint_pos", "labels": {order}, "unit": 1}}]}}}},
+              "output": {{"components": [{{"dim": 2, "role": "action/joint_pos",
+                "labels": ["a", "b"], "unit": 1}}]}}}}"#
+        );
+        let spec: ModelSpec = serde_json::from_str(&spec).unwrap();
+        let parts = parts(robot);
+        let contract = RobotContract::from_parts("arm", &parts, Some(&spec), None).unwrap();
+        agree::named(&parts, &contract, Some(&spec)).map(|named| named[0].names.clone())
+    };
+    assert_eq!(reads(r#"["a", "b"]"#).unwrap(), ["a", "b"]);
+    let refused = reads(r#"["b", "a"]"#).unwrap_err().to_string();
+    assert!(refused.contains("in two orders"), "{refused}");
 }
 
 /// The machine's clock, moved on by a test.
@@ -354,6 +433,93 @@ fn a_run_ends_at_its_duration_on_the_session_s_clock() {
         result
     });
     assert_eq!(result.unwrap().wall.unwrap().starts, 2);
+    drop(robot);
+    rt.block_on(host.close()).unwrap();
+}
+
+/// A model that only says its spec.
+struct Says(ModelSpec);
+
+#[async_trait::async_trait]
+impl ModelHandler for Says {
+    async fn predict(
+        &mut self,
+        _: crate::model::types::ModelObservation,
+    ) -> Result<Vec<rlmesh_spaces::SpaceValue>> {
+        unreachable!("the run never starts")
+    }
+
+    async fn drives(&mut self) -> Result<Drives> {
+        Ok(Drives::Spec(Box::new(self.0.clone())))
+    }
+}
+
+fn call(spec: &str) -> WallCall<'static, 'static> {
+    WallCall {
+        settings: WallSettings {
+            wall: Clock::wall().tick_hz(20.0),
+            duration: None,
+            mode: RunMode::Command,
+            priority: Priority::Model,
+            resume: Resume::Manual,
+        },
+        hooks: None,
+        cancelled: CancellationToken::new(),
+        handler: Box::new(Says(serde_json::from_str(spec).unwrap())),
+        declared: CadenceDecl::default(),
+        has_chunk: Some(false),
+        context: LibraryContext::new(),
+    }
+}
+
+#[test]
+fn a_robot_that_changes_while_the_run_starts_is_refused_before_it_is_taken() {
+    let joints = |names: &str| {
+        format!(
+            r#"{{"arm": {{"kind": "joints", "names": {names}, "fields": ["pos"], "hz": 50,
+                "command": "position", "safe": "stop"}}}}"#
+        )
+    };
+    let rt = crate::drive::runtime();
+    let connect = |host: &rlmesh_session::sdk::EmbeddedHost, map: &str| {
+        rt.block_on(rlmesh_session::sdk::connect_robot(
+            host.address(),
+            "arm",
+            map,
+            WAIT,
+        ))
+        .unwrap()
+    };
+    let host = rt
+        .block_on(rlmesh_session::sdk::EmbeddedHost::start(
+            &rlmesh_session::address::Address::session(":0/swapped").unwrap(),
+            Duration::from_secs(60),
+        ))
+        .unwrap();
+    let robot = connect(&host, &joints(r#"["base", "wrist"]"#));
+    let address = host.address().participant_invite("arm");
+    let reached = rt
+        .block_on(reach(&address, "model-m", Priority::Model))
+        .unwrap();
+    drop(robot);
+    let robot = connect(&host, &joints(r#"["wrist", "base"]"#));
+    rt.block_on(
+        reached
+            .participant
+            .wait_for("the other order", WAIT, |view| {
+                view.parts.iter().any(|p| p.names == ["wrist", "base"])
+            }),
+    )
+    .unwrap();
+    let spec = r#"{"input": {}, "output": {"components": [{"dim": 2, "unit": 1,
+        "role": "action/joint_pos", "labels": ["base", "wrist"]}]}}"#;
+    let refused = match bind(call(spec), reached, "model-m") {
+        Ok(_) => panic!("bound a robot in another order than the one it checked"),
+        Err(refused) => refused.to_string(),
+    };
+    for named in [r#"["wrist", "base"]"#, "while this run was starting"] {
+        assert!(refused.contains(named), "{named}: {refused}");
+    }
     drop(robot);
     rt.block_on(host.close()).unwrap();
 }

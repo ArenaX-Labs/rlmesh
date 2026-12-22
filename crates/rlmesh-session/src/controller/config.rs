@@ -20,10 +20,11 @@ pub struct ControllerConfig {
     pub lease_retry: Duration,
     /// An inference running this long is reported.
     pub pending_after: Duration,
-    /// The run ends when a part it uses comes back declared differently in anything (its joint
-    /// names or their order, its frame, its limits), even if the controller still binds to it:
-    /// for a caller that settled what its values mean from the parts it first bound.
-    pub fixed_parts: bool,
+    /// The robot's parts as the caller settled what its values mean by (`None`: it did not). A
+    /// part the controller uses that differs from these in anything (its joint names or their
+    /// order, its frame, its limits) is refused at [`Controller::bind`], gets no command after
+    /// it, and ends the run, even if the controller still binds to it.
+    pub fixed_parts: Option<Vec<crate::wire::PartSpec>>,
 }
 
 impl Default for ControllerConfig {
@@ -33,7 +34,7 @@ impl Default for ControllerConfig {
             bind_timeout: Duration::from_secs(10),
             lease_retry: Duration::from_millis(250),
             pending_after: Duration::from_secs(2),
-            fixed_parts: false,
+            fixed_parts: None,
         }
     }
 }

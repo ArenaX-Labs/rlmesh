@@ -13,6 +13,11 @@
 //! stop runs restores that signal's default disposition and re-raises it. While a program's
 //! robot loop holds the signals ([`hold`]), a serve leaves them to it. On Windows nothing
 //! is installed.
+//!
+//! A run on a robot takes both signals from any handler too while it drives, so that the first one
+//! gives the robot's parts back from a thread of the library's, whatever the model's `predict` is
+//! doing, and the second ends the process. It then sends the signal on ([`pass_on`]), unless a
+//! robot loop had it first and sees to that.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -37,13 +42,21 @@ impl SignalScope {
 /// What a signal stops.
 enum Stop {
     Serve(ShutdownTrigger),
+    /// A run on a robot.
+    Robot(ShutdownTrigger),
     Run(crate::ext::CancelToken),
 }
 
 impl Stop {
+    /// Whether it takes the signals from any handler, and leaves them to a robot loop.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    fn takes_any(&self) -> bool {
+        !matches!(self, Stop::Run(_))
+    }
+
     fn fire(&self, signal: &str) {
         match self {
-            Stop::Serve(trigger) => {
+            Stop::Serve(trigger) | Stop::Robot(trigger) => {
                 trigger.trigger(signal);
             }
             Stop::Run(token) => token.cancel(),
@@ -71,16 +84,25 @@ pub(crate) fn enter_run(token: crate::ext::CancelToken) -> Option<SignalScope> {
 }
 
 pub(crate) fn enter_with(trigger: ShutdownTrigger, sigint: bool) -> SignalScope {
+    enter_any(Stop::Serve(trigger), sigint)
+}
+
+/// Both signals trigger `trigger`, for a run on a robot, while the scope lives.
+pub(crate) fn enter_robot(trigger: ShutdownTrigger) -> SignalScope {
+    enter_any(Stop::Robot(trigger), true)
+}
+
+fn enter_any(stop: Stop, sigint: bool) -> SignalScope {
     let interrupted = Arc::new(AtomicBool::new(false));
     #[cfg(unix)]
     {
-        let id = unix::register(Stop::Serve(trigger), Arc::clone(&interrupted), sigint, true)
-            .expect("a serve takes the signals from any handler");
+        let id = unix::register(stop, Arc::clone(&interrupted), sigint, true)
+            .expect("it takes the signals from any handler");
         SignalScope { id, interrupted }
     }
     #[cfg(not(unix))]
     {
-        let _ = (trigger, sigint);
+        let _ = (stop, sigint);
         SignalScope { id: 0, interrupted }
     }
 }
@@ -101,6 +123,20 @@ pub(crate) fn stop_serves(signal: &str) {
     unix::stop_serves(signal);
     #[cfg(not(unix))]
     let _ = signal;
+}
+
+/// Sends the signal a [`ShutdownTrigger`] was triggered by on to whoever handled it before, once
+/// the scope that took it is dropped. A SIGINT nobody handled is not sent on: the caller hears of
+/// it by its call's outcome.
+pub(crate) fn pass_on(reason: &str) {
+    #[cfg(unix)]
+    match reason {
+        "sigint" => unix::send_handled(libc::SIGINT),
+        "sigterm" => unix::send(libc::SIGTERM),
+        _ => {}
+    }
+    #[cfg(not(unix))]
+    let _ = reason;
 }
 
 pub(crate) fn end_by_interrupt() -> ! {
@@ -317,6 +353,20 @@ mod unix {
         }
     }
 
+    /// Sends `signal` to the process when something handles it.
+    pub(super) fn send_handled(signal: libc::c_int) {
+        let handler = sigaction(signal, std::ptr::null()).sa_sigaction;
+        if ![libc::SIG_DFL, libc::SIG_IGN].contains(&handler) {
+            send(signal);
+        }
+    }
+
+    /// To the process: this thread may block the signal, and `raise` reaches no other.
+    pub(super) fn send(signal: libc::c_int) {
+        // SAFETY: plain libc calls with a valid signal number.
+        unsafe { libc::kill(libc::getpid(), signal) };
+    }
+
     pub(super) fn register(
         stop: Stop,
         interrupted: Arc<AtomicBool>,
@@ -325,7 +375,7 @@ mod unix {
     ) -> Option<u64> {
         let mut state = STATE.lock().unwrap_or_else(|err| err.into_inner());
         let registry = state.get_or_insert_with(Registry::default);
-        let serve = matches!(stop, Stop::Serve(_));
+        let serve = stop.takes_any();
         if !(registry.held && serve) {
             if sigint && !registry.int.take(serve) {
                 return None;
@@ -364,7 +414,7 @@ mod unix {
         registry.servers.remove(&id);
         let mut left = registry.servers.values().filter(|server| server.sigint);
         let needed = if registry.int.is_programs() {
-            left.any(|server| matches!(server.stop, Stop::Serve(_)))
+            left.any(|server| server.stop.takes_any())
         } else {
             left.next().is_some()
         };
@@ -396,7 +446,7 @@ mod unix {
         } else {
             let serves = |needs: fn(&Server) -> bool| {
                 let mut servers = registry.servers.values();
-                servers.any(|s| matches!(s.stop, Stop::Serve(_)) && needs(s))
+                servers.any(|s| s.stop.takes_any() && needs(s))
             };
             let (int, term) = (serves(|s| s.sigint), serves(|s| s.sigterm));
             if int {
@@ -413,22 +463,22 @@ mod unix {
     pub(super) fn stop_serves(signal: &str) {
         let state = STATE.lock().unwrap_or_else(|err| err.into_inner());
         for server in state.iter().flat_map(|registry| registry.servers.values()) {
-            if matches!(server.stop, Stop::Serve(_)) {
+            if server.stop.takes_any() {
                 server
                     .interrupted
                     .fetch_or(signal == "sigint", Ordering::SeqCst);
-                server.stop.fire(signal);
+                server.stop.fire(match server.stop {
+                    // The loop sends the signal on itself.
+                    Stop::Robot(_) => "robot loop",
+                    _ => signal,
+                });
             }
         }
     }
 
     /// Raises again what came too late for whoever had the signals.
     fn pass_on(late: [Option<libc::c_int>; 2]) {
-        for signal in late.into_iter().flatten() {
-            // To the process: this thread may block the signal, and `raise` reaches no other.
-            // SAFETY: plain libc calls with a valid signal number.
-            unsafe { libc::kill(libc::getpid(), signal) };
-        }
+        late.into_iter().flatten().for_each(send);
     }
 
     fn watch(stop: &AtomicBool) {

@@ -10,6 +10,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
 use crate::cache::{Observation, ObserveError, Skip};
+use crate::error::SessionError;
 use crate::participant::Participant;
 use crate::schedule::{DropReason, PhaseAlign, RunEvent, RunStats, SkipReason, StartSchedule};
 
@@ -199,7 +200,8 @@ pub(super) trait RunIo {
     fn push_event(&self, event: RunEvent);
     /// The leases on every part it commands, while it holds them all.
     fn held(&self) -> Option<Under>;
-    fn held_by(&self) -> Option<HeldBy>;
+    /// Who else holds one of its parts: of its class or a higher one, or, with `lower`, of any.
+    fn held_by(&self, lower: bool) -> Option<HeldBy>;
     fn yield_to(&self, by: &HeldBy);
     fn taken_over(&self) -> bool;
     fn waits_for(&self, skip: Option<&Skip>, shadow: bool) -> Option<String>;
@@ -299,15 +301,17 @@ impl RunLoop {
         let started = io.schedule().started();
         if !self.shadow {
             io.report_waiting(&mut self.waiting);
+            let over = io.taken_over();
             if self.refuse_held
                 && under.is_none()
-                && !io.taken_over()
-                && let Some(by) = io.held_by()
+                && let Some(by) = io.held_by(over)
             {
-                if !(started && by.higher) {
+                if !(by.higher && (started || over)) {
                     return Next::Done(Err(RunError::Rebind(by.refusal())));
                 }
-                io.yield_to(&by);
+                if !over {
+                    io.yield_to(&by);
+                }
             }
         }
         // The schedule runs on `local − offset`: a phase offset delays the
@@ -371,7 +375,8 @@ impl RunLoop {
             Ok(values) => values,
             Err(err) => return Next::Done(failed(predictor, err)),
         };
-        let mut dropped = not_finite(&values).then_some(DropReason::NotFinite);
+        let whole = values.iter().all(|(_, value)| finite(value));
+        let mut dropped = (!whole).then_some(DropReason::NotFinite);
         let packed = match io.pack(&values, &based_on, snapshot_ns) {
             Ok(packed) => packed,
             Err(_) if dropped.is_some() => Vec::new(),
@@ -380,6 +385,9 @@ impl RunLoop {
                 return Next::Done(Err(RunError::Send(err)));
             }
         };
+        if dropped.is_none() && !packed.iter().all(Packed::finite) {
+            dropped = Some(DropReason::NotFinite);
+        }
         let mut sent = Vec::new();
         if self.shadow {
             io.schedule().shadowed();
@@ -504,13 +512,13 @@ fn failed<P: Predictor>(predictor: &P, error: P::Error) -> Result<(), RunError<P
     }
 }
 
-fn not_finite(values: &[(String, Value)]) -> bool {
-    let bad = |t: &Tensor| t.to_f64().iter().any(|v| !v.is_finite());
-    values.iter().any(|(_, value)| match value {
-        Value::Tensor(tensor) => bad(tensor),
-        Value::Dict(fields) => fields.iter().any(|(_, tensor)| bad(tensor)),
-        Value::Text(_) => false,
-    })
+pub(super) fn finite(value: &Value) -> bool {
+    let whole = |t: &Tensor| t.to_f64().iter().all(|v| v.is_finite());
+    match value {
+        Value::Tensor(tensor) => whole(tensor),
+        Value::Dict(fields) => fields.iter().all(|(_, tensor)| whole(tensor)),
+        Value::Text(_) => true,
+    }
 }
 
 fn skip_reason(io: &impl RunIo, skip: &Skip) -> SkipReason {
@@ -562,8 +570,8 @@ impl RunIo for Controller {
         self.under()
     }
 
-    fn held_by(&self) -> Option<HeldBy> {
-        self.leases.held_by(&self.participant)
+    fn held_by(&self, lower: bool) -> Option<HeldBy> {
+        self.leases.held_by(&self.participant, lower)
     }
 
     fn yield_to(&self, by: &HeldBy) {
@@ -674,14 +682,24 @@ impl Controller {
         self.leases.want.store(false, Ordering::Relaxed);
         self.leases.auto_resume.store(false, Ordering::Relaxed);
         if config.hand_back && result.is_ok() {
-            let back = self.leases.hand_back_each(&self.participant);
-            if let Err(err) = self.runtime.block_on(back) {
+            if let Err(err) = self.runtime.block_on(self.hand_back()) {
                 warn!(%err, "handing the run's parts back failed");
             }
         } else {
             self.give_back();
         }
         result
+    }
+
+    /// Gives every part back to whoever this controller took it from, and the others freely,
+    /// whatever a [`Self::run`] in progress is doing: with [`Self::stop`] before it, that run
+    /// commands nothing more.
+    ///
+    /// # Errors
+    ///
+    /// The host could not be asked. The leases then lapse.
+    pub async fn hand_back(&self) -> Result<(), SessionError> {
+        self.leases.hand_back_each(&self.participant).await
     }
 
     fn give_back(&self) {

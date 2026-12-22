@@ -36,4 +36,7 @@ pub struct EnvState {
     /// Openness or closedness of a gripper reading, lifted from the
     /// `StateTag`/`Field` that tagged it.
     pub polarity: Option<crate::spec::Polarity>,
+    /// The SI size of one unit of the values, lifted from the
+    /// `StateTag`/`Field` that tagged it.
+    pub unit: Option<f64>,
 }

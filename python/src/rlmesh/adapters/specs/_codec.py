@@ -198,7 +198,7 @@ def check_polarity(what: str, role: str | None, polarity: object) -> None:
 
 
 def check_unit(what: str, role: str | None, unit: object) -> float | None:
-    """A ``unit``: the positive SI size of one command unit, or ``None``."""
+    """A ``unit``: the positive SI size of one unit, or ``None``."""
     if unit is None:
         return None
     if isinstance(unit, bool) or not isinstance(unit, (int, float)):
@@ -207,7 +207,7 @@ def check_unit(what: str, role: str | None, unit: object) -> float | None:
     if not (math.isfinite(value) and value > 0):
         raise ValueError(
             f"{what} {role!r}: unit must be a positive number (the SI size of one "
-            f"command unit), got {unit!r}"
+            f"unit), got {unit!r}"
         )
     return value
 

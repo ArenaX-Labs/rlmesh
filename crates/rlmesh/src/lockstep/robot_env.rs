@@ -16,7 +16,7 @@ use rlmesh_adapters::v1::{
 };
 use rlmesh_session::spec::apply::{Tensor, Value, lead};
 use rlmesh_session::spec::normalise::attrs;
-use rlmesh_session::wire::{DType, PartSpec};
+use rlmesh_session::wire::{DType, FieldSpec, PartSpec};
 use rlmesh_spaces::{
     AutoresetMode, BoxBounds, BoxSpec, ElementwiseBounds, EnvContract, SpaceKind, SpaceSpec,
     SpaceValue, UniformBounds,
@@ -68,6 +68,14 @@ fn tensor_value(tensor: Tensor) -> Result<SpaceValue, GymError> {
         .map(SpaceValue::Box)
         .map_err(|e| GymError::Malformed(e.to_string()))
 }
+
+/// What a robot whose poses are in a frame a spec has no word for, or in another one than the
+/// spec's, has to do.
+pub(crate) const FRAME_HELP: &str = "A spec's \"robot_base\" is at the robot's base with x \
+     forward, y left and z up. Changing only the part's frame name converts nothing and can move \
+     the arm the wrong way: a Universal Robots controller's \"base\" is half a turn about z from \
+     it, so x and y are reversed. Convert the poses in the robot's driver, both those it \
+     publishes and those it takes, and then declare the frame they are in";
 
 /// One command field's place in the flat action vector.
 #[derive(Clone, Debug, PartialEq)]
@@ -618,10 +626,37 @@ fn observed_leaf(given: &Given<'_>, part: Option<String>) -> Option<ObsLeaf> {
                 part,
                 labels,
                 polarity: gripper.then_some(Polarity::Open),
+                unit: measured(
+                    &spec.kind,
+                    spec.fields
+                        .iter()
+                        .filter(|f| row.fields.contains(&f.name.as_str())),
+                ),
                 unknown: BTreeMap::new(),
             })
         }
     })
+}
+
+/// The unit a model meets the values of `fields` in, 1.0 for SI: what the session delivers and
+/// takes, whatever unit the part declares. A rotation's is radians, for an encoding that has
+/// angles. `None` when they are no measure SI has a unit for.
+fn measured<'f>(kind: &str, fields: impl Iterator<Item = &'f FieldSpec>) -> Option<f64> {
+    use rlmesh_session::spec::units::Quantity;
+    let kind = rlmesh_session::spec::Kind::parse(kind).ok()?;
+    let mut any = false;
+    for field in fields {
+        let quantity = rlmesh_session::spec::kinds::quantity(kind, &field.name, &field.unit);
+        let measures = !matches!(
+            quantity,
+            Quantity::Gripper | Quantity::Tactile | Quantity::Custom | Quantity::None
+        );
+        if !measures && field.rotation.is_empty() {
+            return None;
+        }
+        any = true;
+    }
+    any.then_some(1.0)
 }
 
 /// A `gripper` part's values: 0 closed to 1 open.
@@ -653,6 +688,7 @@ fn action_components(part: &PartSpec) -> Vec<Component> {
         .collect();
     let dim: usize = dims.iter().sum();
     let labels = (part.names.len() == dim).then_some(&part.names);
+    let unit = measured(&part.kind, command.fields.iter());
     let component = |json: Json, body: Option<String>| Component {
         json,
         body,
@@ -680,6 +716,9 @@ fn action_components(part: &PartSpec) -> Vec<Component> {
                 out["polarity"] = json!(Polarity::Open);
                 out["range"] = json!([GRIPPER_RANGE.0, GRIPPER_RANGE.1]);
             }
+            if let Some(unit) = unit {
+                out["unit"] = json!(unit);
+            }
             return vec![component(out, body)];
         }
         None => {}
@@ -687,6 +726,12 @@ fn action_components(part: &PartSpec) -> Vec<Component> {
     let mut out = json!({"role": format!("x/{}", part.kind.replace('/', "_")), "dim": dim});
     if let Some(labels) = labels {
         out["labels"] = json!(labels);
+    }
+    if let Some(unit) = unit {
+        out["unit"] = json!(unit);
+    }
+    if FRAMES.contains(&part.frame.as_str()) {
+        out["frame"] = json!(part.frame);
     }
     vec![component(out, joined(path))]
 }
@@ -717,7 +762,7 @@ fn pose_components(part: &PartSpec, dims: &[usize], row: &roles::Commanded) -> O
         ]
         .into_iter()
         .map(|(role, dim, encoding)| {
-            let mut out = json!({"role": role, "dim": dim});
+            let mut out = json!({"role": role, "dim": dim, "unit": 1.0});
             for (key, value) in [
                 ("encoding", encoding),
                 ("frame", frame),
@@ -726,9 +771,6 @@ fn pose_components(part: &PartSpec, dims: &[usize], row: &roles::Commanded) -> O
                 if let Some(value) = value {
                     out[key] = json!(value);
                 }
-            }
-            if delta {
-                out["unit"] = json!(1.0);
             }
             out
         })

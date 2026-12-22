@@ -84,7 +84,7 @@ impl RunIo for World {
         self.holds.get().map(Under::test)
     }
 
-    fn held_by(&self) -> Option<HeldBy> {
+    fn held_by(&self, _: bool) -> Option<HeldBy> {
         self.held_by.get().map(HeldBy::test)
     }
 
@@ -550,6 +550,10 @@ fn a_run_that_waits_behind_nobody_ends_when_its_equal_holds_a_part() {
             if started && higher {
                 assert_eq!((next.as_str(), world.yielded.get()), ("skipped", 1));
                 assert_eq!(world.skipped(SkipReason::Parked), 1);
+                // The higher class let go, and an equal took the part before this run did.
+                world.held_by.set(Some(false));
+                let (next, _) = next_start(&mut state, &world, &mut model);
+                assert!(next.contains("arm is held by someone"), "{next}");
             } else {
                 assert!(next.starts_with("Rebind("), "{next}");
                 assert!(next.contains("arm is held by someone"), "{next}");

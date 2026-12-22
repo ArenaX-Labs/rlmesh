@@ -415,13 +415,14 @@ fn run_wall(
         }
         None => Ok(Flow::Continue),
     };
-    let (result, outcome) = match opened {
+    let (result, outcome, signals) = match opened {
         Ok(Flow::Stop(reason)) => (
             RunResult {
                 stop_reason: Flow::Stop(reason).hook_reason(),
                 ..RunResult::default()
             },
             Ok(()),
+            None,
         ),
         Ok(_) => {
             let call = super::wall::WallCall {
@@ -430,12 +431,13 @@ fn run_wall(
             };
             super::wall::run(call, address)
         }
-        Err(err) => (RunResult::default(), Err(err)),
+        Err(err) => (RunResult::default(), Err(err), None),
     };
     let ended = hooks.map_or(Ok(()), |hooks| hooks.on_run_end(&result));
     let _ = watch.finish(Ok(()));
     context.set_presentation(None);
     let released = target.as_mut().map_or(Ok(()), |target| target.release());
+    drop(signals);
     outcome.and(ended).and(released).map(|()| result)
 }
 

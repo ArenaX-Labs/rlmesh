@@ -36,8 +36,8 @@ pub const VLA_SPEC: &str = r#"{
               "fit": "stretch"},
     "instruction": {"type": "text", "role": "text/instruction"},
     "state": {"type": "state", "components": [
-      {"dim": 3, "role": "proprio/eef_pos", "frame": "robot_base"},
-      {"encoding": "axis_angle", "role": "proprio/eef_rot", "frame": "robot_base"},
+      {"dim": 3, "role": "proprio/eef_pos", "unit": 1, "frame": "robot_base"},
+      {"encoding": "axis_angle", "role": "proprio/eef_rot", "unit": 1, "frame": "robot_base"},
       {"dim": 1, "role": "proprio/gripper", "polarity": "open", "range": [0, 1]}]}
   },
   "output": {"components": [
@@ -191,13 +191,16 @@ pub struct Publishing {
 }
 
 impl Publishing {
-    /// Waits until the robot was handed a command `wanted` holds for; the test runner's timeout
-    /// ends a wait that never does.
+    /// Waits until the robot was handed a command `wanted` holds for.
     pub fn until(&self, path: &str, wanted: impl Fn(&[f32]) -> bool) -> Vec<f32> {
+        let gives_up = std::time::Instant::now() + WAIT;
         loop {
-            let found = self.of(path).into_iter().find(|values| wanted(values));
-            if let Some(values) = found {
-                return values;
+            let handed = self.of(path);
+            if let Some(values) = handed.iter().find(|values| wanted(values)) {
+                return values.clone();
+            }
+            if std::time::Instant::now() > gives_up {
+                panic!("{path} was last handed {:?}", handed.last());
             }
             std::thread::yield_now();
         }
@@ -396,12 +399,15 @@ pub fn run(model: &Model, address: &str, options: RunOptions<'_>) -> rlmesh::Res
 pub const UR10E: &str = include_str!("../../../rlmesh-protocol/tests/fixtures/robots/ur10e.json");
 
 pub const JOINT_SPEC: &str = r#"{
-  "input": {"q": {"type": "state", "components": [{"dim": 6, "role": "proprio/joint_pos"}]}},
-  "output": {"components": [{"dim": 6, "role": "action/joint_pos"}]}
+  "input": {"q": {"type": "state", "components": [{"dim": 6, "role": "proprio/joint_pos", "unit": 1, "labels": ["shoulder_pan_joint",
+    "shoulder_lift_joint", "elbow_joint", "wrist_1_joint", "wrist_2_joint", "wrist_3_joint"]}]}},
+  "output": {"components": [{"dim": 6, "role": "action/joint_pos", "unit": 1, "labels": ["shoulder_pan_joint",
+    "shoulder_lift_joint", "elbow_joint", "wrist_1_joint", "wrist_2_joint", "wrist_3_joint"]}]}
 }"#;
 
 pub const EEF_SPEC: &str = r#"{
-  "input": {"q": {"type": "state", "components": [{"dim": 6, "role": "proprio/joint_pos"}]}},
+  "input": {"q": {"type": "state", "components": [{"dim": 6, "role": "proprio/joint_pos", "unit": 1, "labels": ["shoulder_pan_joint",
+    "shoulder_lift_joint", "elbow_joint", "wrist_1_joint", "wrist_2_joint", "wrist_3_joint"]}]}},
   "output": {"components": [
     {"dim": 3, "role": "action/delta_eef_pos", "unit": 1.0, "frame": "robot_base",
      "reference": "current"},
@@ -520,7 +526,18 @@ pub fn during<R>(
             drop(hooks);
             result
         });
+        struct Cancels(Option<rlmesh::ext::CancelToken>);
+        impl Drop for Cancels {
+            fn drop(&mut self) {
+                if let Some(token) = self.0.take() {
+                    token.cancel();
+                }
+            }
+        }
+        // A body that panics ends the run, so that the scope can end.
+        let mut cancels = Cancels(Some(running.cancel.clone()));
         let out = body(&running);
+        cancels.0 = None;
         gate.store(true, Ordering::SeqCst);
         (out, run.join().unwrap())
     })

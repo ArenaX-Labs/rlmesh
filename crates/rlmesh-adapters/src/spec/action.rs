@@ -100,8 +100,9 @@ pub struct Actuator {
     /// see `Polarity`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub polarity: Option<Polarity>,
-    /// The SI size (metres, or radians for a rotation) of one unit of this
-    /// delta command (`action/delta_eef_*`).
+    /// The SI size of one unit of this command: of the model's raw output before its own
+    /// `scale`, or of what the env's controller takes (0.0174533 for degrees). A per-axis scale
+    /// is not part of it.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

@@ -15,7 +15,7 @@ use crate::report::run_counters;
 use crate::schedule::StartSchedule;
 
 use super::leases::{Leases, keep_leases};
-use super::rebind::{Bound, Rebinder, Sources, watch_sources};
+use super::rebind::{Bound, Rebinder, Sources, differs, watch_sources};
 use super::run::watch_pending;
 use super::{Controller, ControllerConfig};
 
@@ -86,6 +86,9 @@ pub enum ControllerError {
     /// The session failed.
     #[error(transparent)]
     Session(#[from] SessionError),
+    /// A part is not declared as [`ControllerConfig::fixed_parts`] has it any more.
+    #[error("{0}: it changed while this run was starting. Start it again")]
+    Changed(String),
 }
 
 impl Controller {
@@ -142,6 +145,11 @@ impl Controller {
                 }
             }
         };
+        if let Some(parts) = &config.fixed_parts
+            && let Some(why) = differs(&binding, parts)
+        {
+            return Err(ControllerError::Changed(why));
+        }
         participant.declare_bound(&binding).await?;
         let inputs = Inputs::open(&participant, &binding).await?;
         let rebinder = Arc::new(Rebinder {

@@ -29,16 +29,21 @@ fn operating() -> RunOptions<'static> {
 }
 
 const JOINT_GRIP_SPEC: &str = r#"{
-  "input": {"q": {"type": "state", "components": [{"dim": 6, "role": "proprio/joint_pos"}]}},
+  "input": {"q": {"type": "state", "components": [{"dim": 6, "role": "proprio/joint_pos", "unit": 1, "labels": ["shoulder_pan_joint",
+    "shoulder_lift_joint", "elbow_joint", "wrist_1_joint", "wrist_2_joint", "wrist_3_joint"]}]}},
   "output": {"components": [
-    {"dim": 6, "role": "action/joint_pos"},
+    {"dim": 6, "role": "action/joint_pos", "unit": 1, "labels": ["shoulder_pan_joint",
+    "shoulder_lift_joint", "elbow_joint", "wrist_1_joint", "wrist_2_joint", "wrist_3_joint"]},
     {"dim": 1, "role": "action/gripper", "polarity": "open", "range": [0, 1]}]}
 }"#;
 
 /// Refused, before the robot was held or moved.
 fn refused(world: &World, robot: &Publishing, spec: &str, action: Vec<f32>) -> String {
     let model = spec_model(&Always(action), spec);
-    let options = at(wall(20.0, 1));
+    let options = RunOptions {
+        duration: Some(Duration::from_secs(5)),
+        ..at(wall(20.0, 1))
+    };
     let refused = run(&model, &world.address(), options).unwrap_err();
     world.until("nobody holding the robot", |s| s.leases.is_empty());
     assert!(robot.dispatched.lock().unwrap().is_empty());
@@ -88,9 +93,10 @@ fn units_of_a_limit_in_degrees_are_converted_before_a_model_s_range_maps_onto_it
     let robot = world.publishing(&["arm"]);
     let spec = r#"{
       "input": {"q": {"type": "state", "components": [
-        {"role": "proprio/joint_pos", "labels": ["a", "b"]}]}},
+        {"role": "proprio/joint_pos", "labels": ["a", "b"], "unit": 1}]}},
       "output": {"components": [
-        {"dim": 2, "role": "action/joint_pos", "labels": ["a", "b"], "range": [-1, 1]}]}}"#;
+        {"dim": 2, "role": "action/joint_pos", "labels": ["a", "b"], "range": [-1, 1],
+         "unit": 2.9670597283903604}]}}"#;
     let model = spec_model(&Always(vec![0.1, 0.0]), spec);
     let (moved, _) = during(&model, &world.address(), at(wall(20.0, 1)), |_| {
         robot.until("arm", |_| true)
@@ -99,6 +105,39 @@ fn units_of_a_limit_in_degrees_are_converted_before_a_model_s_range_maps_onto_it
         (moved[0] - 17.0).abs() < 1e-3,
         "a tenth of 170 degrees: {moved:?}"
     );
+}
+
+#[test]
+fn units_of_joints_are_stated_or_the_run_is_refused_and_convert_when_allowed() {
+    let world = World::start(
+        r#"{"arm": {"kind": "joints", "names": ["a", "b"], "fields": ["pos"], "hz": 100,
+            "command": "position", "safe": "stop", "max_action_age_ms": 1000}}"#,
+    );
+    world.arm();
+    let robot = world.publishing(&["arm"]);
+    let spec = |unit: &str, allow: &str| {
+        format!(
+            r#"{{"input": {{}}, "allow": [{allow}], "output": {{"components": [
+                {{"dim": 2, "role": "action/joint_pos", "labels": ["a", "b"]{unit}}}]}}}}"#
+        )
+    };
+    let degrees = vec![45.0, 0.0];
+    let silent = refused(&world, &robot, &spec("", ""), degrees.clone());
+    assert!(
+        silent.contains("does not state unit (1.0 on the robot, radians)"),
+        "{silent}"
+    );
+    let unit = r#", "unit": 0.017453292519943295"#;
+    let said = refused(&world, &robot, &spec(unit, ""), degrees.clone());
+    assert!(
+        said.contains(r#"add "convert_units" to the spec's allow"#),
+        "{said}"
+    );
+    let model = spec_model(&Always(degrees), &spec(unit, r#""convert_units""#));
+    let (moved, _) = during(&model, &world.address(), at(wall(20.0, 1)), |_| {
+        robot.until("arm", |_| true)
+    });
+    assert!((moved[0] - 0.785_398).abs() < 1e-5, "{moved:?}");
 }
 
 /// Answers its count as the pose's step, a hundred actions long, and waits inside a predict when told.
@@ -256,7 +295,7 @@ fn meaning_that_one_side_leaves_open_is_refused_and_what_both_state_is_converted
     for named in [
         "action/gripper on arm:gripper: the spec does not state polarity",
         "action/delta_eef_pos on arm:tcp: the spec does not state unit",
-        r#"Actuator("action/gripper", dim=1, binary=True, polarity="open")"#,
+        r#"Actuator("action/gripper", dim=1, range=(0.0, 1.0), binary=True, polarity="open")"#,
         "Check each one against how the model was trained",
     ] {
         assert!(open.contains(named), "{named}: {open}");
@@ -283,10 +322,37 @@ fn meaning_that_one_side_leaves_open_is_refused_and_what_both_state_is_converted
     let robot = world.publishing(&["arm"]);
     let ranged = JOINT_SPEC.replace(
         r#""role": "action/joint_pos""#,
-        r#""role": "action/joint_pos", "range": [-1, 1]"#,
+        r#""role": "action/joint_pos", "range": [0, 1]"#,
     );
     let nothing = refused(&world, &robot, &ranged, vec![0.5; 6]);
     assert!(nothing.contains("has nothing to map onto"), "{nothing}");
+}
+
+#[test]
+fn split_of_a_binary_gripper_is_the_middle_of_the_range_its_spec_states() {
+    let world = World::start(VLA_ROBOT);
+    world.arm();
+    let address = world.address();
+    let grips = |more: &str| {
+        let more = format!(r#""polarity": "open", "binary": true{more}"#);
+        vla(&more, r#""unit": 1.0"#, "[]")
+    };
+    let answer = |value: f32| vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, value];
+    let robot = world.publishing(&ALL);
+    let silent = refused(&world, &robot, &grips(""), answer(0.3));
+    assert!(
+        silent.contains("splits at the middle of its own range"),
+        "{silent}"
+    );
+    drop(robot);
+    for (value, level) in [(0.3, 1.0), (-0.3, 0.0), (0.0, 1.0)] {
+        let robot = world.publishing(&ALL);
+        let model = spec_model(&Always(answer(value)), &grips(r#", "range": [-1, 1]"#));
+        let (moved, _) = during(&model, &address, at(wall(20.0, 1)), |_| {
+            robot.until("gripper", |_| true)
+        });
+        assert_eq!(moved[0], level, "the model said {value}");
+    }
 }
 
 #[test]
@@ -306,8 +372,10 @@ fn frame_that_differs_or_has_no_word_is_refused_by_both_names() {
     for spec in [VLA_SPEC, silent.as_str()] {
         let wordless = refused_in("base", spec);
         for named in [
-            r#"the robot's is "base""#,
-            r#"["world", "robot_base", "tool"]"#,
+            r#""base", which a spec has no word for"#,
+            "x forward, y left and z up",
+            "Changing only the part's frame name converts nothing",
+            "x and y are reversed",
         ] {
             assert!(wordless.contains(named), "{named}: {wordless}");
         }
@@ -328,8 +396,8 @@ fn changed_parts_of_a_robot_that_came_back_end_the_run_before_it_moves() {
     let labels = r#""labels": ["base", "wrist"]"#;
     let spec = format!(
         r#"{{"input": {{"q": {{"type": "state", "components": [
-            {{"role": "proprio/joint_pos", {labels}}}]}}}},
-          "output": {{"components": [{{"dim": 2, "role": "action/joint_pos", {labels}}}]}}}}"#
+            {{"role": "proprio/joint_pos", "unit": 1, {labels}}}]}}}},
+          "output": {{"components": [{{"dim": 2, "role": "action/joint_pos", "unit": 1, {labels}}}]}}}}"#
     );
     let model = spec_model(&Always(vec![1.0, 0.0]), &spec);
     let address = world.address();
@@ -355,28 +423,32 @@ fn changed_parts_of_a_robot_that_came_back_end_the_run_before_it_moves() {
 }
 
 #[test]
-fn rate_of_a_chunked_model_s_actions_is_asked_for_and_never_guessed() {
+fn rate_of_a_model_s_actions_is_the_clock_s_or_the_spec_s_and_never_the_robot_s() {
     let world = World::start(VLA_ROBOT);
     world.arm();
     let robot = world.publishing(&ALL);
-    let eight = model(&Eight::default());
-    let refused = run(&eight, &world.address(), at(Clock::wall().into()))
-        .unwrap_err()
-        .to_string();
-    for named in [
-        "8 actions per predict",
-        "tick_hz",
-        "100 Hz",
-        "a spec has no field",
-    ] {
-        assert!(refused.contains(named), "{named}: {refused}");
+    let address = world.address();
+    let zeros = Always(vec![0.0; 7]);
+    for model in [spec_model(&zeros, VLA_SPEC), model(&Eight::default())] {
+        let refused = run(&model, &address, at(Clock::wall().into())).unwrap_err();
+        let refused = refused.to_string();
+        for named in [
+            "the clock's tick_hz",
+            "tick_hz in the spec's timing",
+            "tcp at 100 Hz",
+        ] {
+            assert!(refused.contains(named), "{named}: {refused}");
+        }
     }
     assert!(robot.of("tcp").is_empty());
 
-    let one = spec_model(&Always(vec![0.0; 7]), VLA_SPEC);
-    let options = at(Clock::wall().into());
-    let ((), result) = during(&one, &world.address(), options, |run| run.step(1));
-    assert_eq!(result.unwrap().clock.unwrap().tick_hz, Some(100.0));
+    let timed = VLA_SPEC.trim_end().strip_suffix('}').unwrap();
+    let timed = format!(r#"{timed}, "timing": {{"tick_hz": 10}}}}"#);
+    let model = spec_model(&zeros, &timed);
+    for (clock, rate) in [(Clock::wall(), 10.0), (Clock::wall().tick_hz(20.0), 20.0)] {
+        let ((), result) = during(&model, &address, at(clock.into()), |run| run.step(1));
+        assert_eq!(result.unwrap().clock.unwrap().tick_hz, Some(rate));
+    }
 }
 
 #[test]
@@ -403,6 +475,35 @@ fn held_parts_refuse_a_run_by_their_holder_s_name_and_it_never_drives_after() {
     result.unwrap();
     world.until("the robot free", |s| s.leases.is_empty());
     assert!(robot.of("tcp").iter().all(|v| v[0] == 0.1));
+}
+
+#[test]
+fn held_by_an_equal_after_a_person_let_go_ends_the_run_and_it_never_drives_again() {
+    let world = World::start(UR10E);
+    world.arm();
+    let robot = world.publishing(&["arm", "arm/tcp", "gripper"]);
+    let address = world.address();
+    let both = spec_model(&Always(vec![0.1; 7]), JOINT_GRIP_SPEC);
+    let person = spec_model(&Always(vec![0.2; 6]), JOINT_SPEC);
+    let other = spec_model(&Always(vec![0.9]), GRIPPER_SPEC);
+    let ((), ended) = during(&both, &address, at(wall(20.0, 1)), |run| {
+        robot.until("arm", |v| v[0] == 0.1);
+        let ((), operated) = during(&person, &address, operating(), |_| {
+            robot.until("arm", |v| v[0] == 0.2);
+            let ((), second) = during(&other, &address, at(wall(20.0, 1)), |_| {
+                robot.until("gripper", |v| v[0] == 0.9);
+                while run.steps.recv_timeout(WAIT).is_ok() {}
+            });
+            second.unwrap();
+            robot.dispatched.lock().unwrap().clear();
+        });
+        operated.unwrap();
+        world.until("the robot free", |s| s.leases.is_empty());
+    });
+    let why = ended.unwrap_err().to_string();
+    assert!(why.contains("gripper is held by"), "{why}");
+    assert!(why.contains("waits behind nobody"), "{why}");
+    assert!(robot.of("arm").iter().all(|v| v[0] == 0.2));
 }
 
 /// A model drives `model`'s parts while an operator drives and gives back `operator`'s;
@@ -504,7 +605,7 @@ fn finite_or_dropped_for_every_part_and_the_run_goes_on() {
     let robot = world.publishing(&ALL);
     let address = world.address();
     let binary = vla(
-        r#""polarity": "open", "binary": true"#,
+        r#""polarity": "open", "binary": true, "range": [0, 1]"#,
         r#""unit": 1.0"#,
         "[]",
     );
@@ -552,6 +653,27 @@ fn class_of_a_run_is_never_safety() {
         refused.contains("belongs to monitors and stops"),
         "{refused}"
     );
+}
+
+#[test]
+fn finite_once_converted_to_the_robot_s_units_or_dropped_for_every_part() {
+    let world = World::start(
+        r#"{"arm": {"kind": "joints", "names": ["a"], "fields": ["pos"], "hz": 100,
+                "units": {"pos": "deg"}, "command": "position", "safe": "stop"},
+            "gripper": {"kind": "gripper", "hz": 100, "command": "position", "safe": "hold"}}"#,
+    );
+    world.arm();
+    let robot = world.publishing(&["arm", "gripper"]);
+    let spec = r#"{"input": {}, "output": {"components": [
+        {"dim": 1, "role": "action/joint_pos", "labels": ["a"], "unit": 1},
+        {"dim": 1, "role": "action/gripper", "polarity": "open", "range": [0, 1]}]}}"#;
+    let model = spec_model(&Always(vec![1e37, 0.5]), spec);
+    let options = at(wall(20.0, 1));
+    let ((), result) = during(&model, &world.address(), options, |run| run.step(3));
+    let wall = result.unwrap().wall.unwrap();
+    assert!(wall.dropped["not_finite"] >= 3, "{wall:?}");
+    assert_eq!(wall.chunks_sent, 0, "{wall:?}");
+    assert!(robot.dispatched.lock().unwrap().is_empty());
 }
 
 /// Raises the gripper reading, and notes what an observation holds.

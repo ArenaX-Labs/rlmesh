@@ -258,22 +258,35 @@ impl ModelSpec {
 
 /// How a model paces its actions. `execution` is how many actions of each predicted chunk
 /// a run executes before re-planning when neither the run nor the model's `load()` names one
-/// (`1..=1024`); omitted when unset.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+/// (`1..=1024`). `tick_hz` is the rate the model was trained to act at, in actions per second: a
+/// run on the wall clock takes it when its clock gives none, and a stepped run does not read it.
+/// Both are omitted when unset.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Timing {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution: Option<u32>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::spec::num::de_opt_number"
+    )]
+    pub tick_hz: Option<f64>,
 }
 
 impl Timing {
     /// Whether nothing is declared (the field is then omitted from the wire).
     pub fn is_unset(&self) -> bool {
-        self.execution.is_none()
+        self.execution.is_none() && self.tick_hz.is_none()
     }
 
-    /// Refuse an `execution` outside `1..=1024`.
+    /// Refuse an `execution` outside `1..=1024`, or a `tick_hz` that is no rate.
     pub fn check(&self) -> Result<(), String> {
+        if let Some(hz) = self.tick_hz.filter(|hz| !(hz.is_finite() && *hz > 0.0)) {
+            return Err(format!(
+                "timing.tick_hz must be a positive number of actions per second, got {hz}"
+            ));
+        }
         match self.execution {
             Some(execution)
                 if !(1..=crate::stateful::MAX_EXECUTION_HORIZON).contains(&execution) =>

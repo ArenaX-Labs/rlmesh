@@ -676,6 +676,8 @@ class ModelBase(Generic[ObsT, ActT]):
         self._drop_env_entries: Callable[[str], None] = drop_env
         self._trust_entrypoints = trust_entrypoints
         self._native_worker: PyModel | None = None
+        #: The spec the cached worker was built with: a run checks and adapts by it alone.
+        self._native_worker_spec: object = None
         #: Per-run state the cached native worker reads at call time.
         self._run_instruction: str | None = None
         self._native_run: NativeRunContext | None = None
@@ -737,13 +739,6 @@ class ModelBase(Generic[ObsT, ActT]):
             declared = self._class_workflow_edition()
             setattr(self, "edition", declared)  # noqa: B010
             setattr(self, "workflow_edition", declared)  # noqa: B010
-
-    def _spec_text(self) -> str | None:
-        """The spec as JSON, for a run on a robot to check; ``None`` without one."""
-        from ..adapters import ModelSpec
-        from ..adapters.resolver import spec_text
-
-        return spec_text(self.spec) if isinstance(self.spec, ModelSpec) else None
 
     def _timing_execution(self) -> object:
         """The cadence this model's spec declares (``timing.execution``), as given.
@@ -1069,7 +1064,7 @@ class ModelBase(Generic[ObsT, ActT]):
             self._native_worker = None
 
     def _install_worker(self) -> PyModel:
-        """Build (once) and return the native model worker (the serve path).
+        """Build and return the native model worker, once per :attr:`spec` (the serve path).
 
         A spec'd model's adapter resolves per env at ``resolve_adapter`` (the
         served endpoint receives the env contract there): ``configure`` resolves
@@ -1079,9 +1074,13 @@ class ModelBase(Generic[ObsT, ActT]):
         Built lazily on the first serve, run or bind, not in ``__init__``: a
         model only called directly (``predict``) never needs the native worker.
         """
-        if self._native_worker is not None:
-            return self._native_worker
+        spec = self.spec
+        previous = self._native_worker
+        if previous is not None and self._native_worker_spec is spec:
+            return previous
         from .._load_native import load_native
+        from ..adapters import ModelSpec
+        from ..adapters.resolver import spec_text
         from ._eval import resolve_adapter
 
         if self._served_address is not None:
@@ -1091,18 +1090,21 @@ class ModelBase(Generic[ObsT, ActT]):
                 suites=self._served_suites,
                 post_quantum_integrity=self._served_post_quantum_integrity,
             )
-            self._native_worker = served
+            self._native_worker, self._native_worker_spec = served, spec
             return served
         if self._samples_randomly:
             random: PyModel = load_native("PyModel").random_sample()
-            self._native_worker = random
+            self._native_worker, self._native_worker_spec = random, spec
             return random
 
         # The callbacks below may not keep the model alive, as the model keeps them.
         model = weak_self(self)
-        spec = self.spec
         bridge = self._bridge
         raw_predict = self._raw_predict
+
+        def said() -> str | None:
+            """The spec as JSON, for a run on a robot to check; ``None`` without one."""
+            return spec_text(spec) if isinstance(spec, ModelSpec) else None
 
         def configure(env_contract: object) -> object:
             """Resolve the served route: a native plan plus neutral host holes.
@@ -1308,7 +1310,8 @@ class ModelBase(Generic[ObsT, ActT]):
             native_chunk=self._native_chunk(),
             execution_horizon=self._loaded_execution_horizon,
             timing_execution=self._timing_execution(),
-            spec_fn=self._spec_text,
+            spec_fn=said,
+            replaces=previous,
             on_route_drop=self._drop_env_entries,
             name=self._error_name(),
             **preprocess_fns,
@@ -1316,7 +1319,7 @@ class ModelBase(Generic[ObsT, ActT]):
         inners = [(id(part), part._install_worker()) for part in parts]
         if inners:
             worker.set_inner_models(inners)
-        self._native_worker = worker
+        self._native_worker, self._native_worker_spec = worker, spec
         return worker
 
     @removed_keyword("prefetch_lead", PREFETCH_LEAD)
@@ -1389,12 +1392,18 @@ class ModelBase(Generic[ObsT, ActT]):
           :attr:`RunResult.advisories <rlmesh.RunResult.advisories>` lists the
           part behind each role. A model with ``spec=NO_ADAPTER`` drives every
           commandable part with the values it answers.
-        - What the spec and the robot say of a value must agree: an actuator's
-          ``unit``, a gripper's ``polarity`` and ``range``, a pose's ``frame``
-          and ``reference``. What only one of them says is refused before the
-          run takes the robot, with the lines to add to the spec.
-        - ``Clock.wall(tick_hz=)`` is the rate the model was trained to act at.
-          A model that answers several actions per predict needs it.
+        - What the spec and the robot say of a value must agree: its ``unit``,
+          a gripper's ``polarity`` and ``range``, the order of joints
+          (``labels``), a pose's ``frame`` and ``reference``. What only one of
+          them says is refused before the run takes the robot, with the lines
+          to add to the spec.
+        - What nothing can check is in :attr:`RunResult.advisories
+          <rlmesh.RunResult.advisories>` and in the log, with what to do about
+          it: where a joint's zero is, which way it turns, which point of the
+          arm a pose moves.
+        - The model's rate is ``Clock.wall(tick_hz=)``, else ``tick_hz`` in the
+          spec's :class:`~rlmesh.adapters.Timing`. A run with neither is
+          refused.
         - ``duration`` is a time: seconds, or ``"90s"``. Unset, the run goes on
           until a hook raises :class:`~rlmesh.StopRun` or it is interrupted.
         - ``mode`` is ``"command"`` (the default) or ``"shadow"``, which
@@ -1407,10 +1416,12 @@ class ModelBase(Generic[ObsT, ActT]):
           device. A run whose parts someone of its class or a higher one holds
           is refused.
         - Ending an operator's run gives the parts back, and the model's run
-          moves the robot again at once, after Ctrl-C too. A run that failed
-          gives nothing back: the model's run stays stopped, unless its
-          ``resume`` is ``"auto"``, which takes the robot again once it is
-          free.
+          moves the robot again at once. A run that failed gives nothing back:
+          the model's run stays stopped, unless its ``resume`` is ``"auto"``,
+          which takes the robot again once it is free. A run whose parts
+          someone else took meanwhile ends.
+        - Ctrl-C gives the parts back at once, even while ``predict`` hangs.
+          A second one ends the program.
         - A run waits for a robot that is not armed, that an e-stop holds, or
           that left, and warns once saying what for. Arming the robot sets any
           run that is still up moving.

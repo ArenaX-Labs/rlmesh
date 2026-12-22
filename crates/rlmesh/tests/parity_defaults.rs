@@ -250,6 +250,7 @@ fn defaults_match_python_literals() {
     assert!(value.part.is_none(), "rlmesh.adapters:Field.part");
     assert!(value.labels.is_none(), "rlmesh.adapters:Field.labels");
     assert!(value.polarity.is_none(), "rlmesh.adapters:Field.polarity");
+    assert!(value.unit.is_none(), "rlmesh.adapters:Field.unit");
     let value = rlmesh::adapters::ImageTag::new("image/primary");
     assert_eq!(
         serde_json::to_value(value.layout).expect("rlmesh.adapters:ImageTag.layout"),
@@ -279,6 +280,7 @@ fn defaults_match_python_literals() {
         value.polarity.is_none(),
         "rlmesh.adapters:StateTag.polarity"
     );
+    assert!(value.unit.is_none(), "rlmesh.adapters:StateTag.unit");
     let value = rlmesh::adapters::Text::new("text/instruction");
     assert_eq!(
         serde_json::to_value(value.container).expect("rlmesh.adapters:Text.container"),
@@ -354,4 +356,5 @@ fn defaults_match_python_literals() {
         value.execution.is_none(),
         "rlmesh.adapters:Timing.execution"
     );
+    assert!(value.tick_hz.is_none(), "rlmesh.adapters:Timing.tick_hz");
 }

@@ -370,6 +370,7 @@ fn join_feature(
                 provenance: state.provenance.clone(),
                 labels: state.labels.clone(),
                 polarity: state.polarity,
+                unit: state.unit,
             })])
         }
         ObsLeaf::Split(layout) => join_split(source, layout, leaf),
@@ -463,6 +464,7 @@ fn join_split(
                 provenance: field.provenance.clone(),
                 labels: field.labels.clone(),
                 polarity: field.polarity,
+                unit: field.unit,
             }));
         }
         offset += field.dim;

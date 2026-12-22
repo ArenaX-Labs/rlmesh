@@ -613,9 +613,9 @@ impl Controller {
         self.leases.release(&self.participant).await
     }
 
-    /// Lets the keeper request the leases (once warm) and keep them.
+    /// Lets the keeper request the leases (once warm) and keep them, unless the run was stopped.
     pub fn want_leases(&self) {
-        if !self.leases.want.swap(true, Ordering::Relaxed) {
+        if !self.stop.load(Ordering::Relaxed) && !self.leases.want.swap(true, Ordering::Relaxed) {
             self.leases.wake.notify_one();
         }
     }

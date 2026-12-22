@@ -61,22 +61,31 @@ pub(super) struct Packed {
     pub(super) fields: Vec<FieldSpec>,
 }
 
+impl Packed {
+    /// Whether every number the robot would play is finite, once converted to its units.
+    pub(super) fn finite(&self) -> bool {
+        let played = || crate::spec::apply::unpack_actions(&self.fields, &self.draft.actions);
+        self.part.is_none() || played().is_ok_and(|value| super::run::finite(&value))
+    }
+}
+
 impl Controller {
-    /// The leases it commands every one of its parts with now; `None` while one is missing, or
-    /// a higher class has one of its parts.
+    /// The leases it commands every one of its parts with now; `None` while one is missing, a
+    /// higher class has one of its parts, or one is not declared as it was settled.
     pub(super) fn under(&self) -> Option<Under> {
         let tokens: Vec<(ChannelId, LeaseToken)> = self
             .leases()
             .iter()
             .map(|lease| (lease.channel, lease.token))
             .collect();
-        if tokens.len() < self.binding().channels().len() {
+        let binding = self.binding();
+        if tokens.len() < binding.channels().len() {
             return None;
         }
-        let epoch = self
-            .participant
-            .authority_view()
-            .with(|view| view.map(|view| view.epoch))?;
+        let epoch = self.participant.authority_view().with(|view| {
+            view.filter(|view| self.rebinder.as_settled(view, &binding))
+                .map(|view| view.epoch)
+        })?;
         Some(Under { epoch, tokens })
     }
 

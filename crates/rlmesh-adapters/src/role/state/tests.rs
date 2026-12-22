@@ -140,6 +140,7 @@ mod plan_state {
             provenance: None,
             labels: None,
             polarity: None,
+            unit: None,
         }
     }
 

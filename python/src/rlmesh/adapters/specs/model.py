@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, cast
 
 from ..constants import MODEL_METADATA_KEY
@@ -21,9 +21,19 @@ class Timing:
 
     Attributes:
         execution: Actions executed before re-planning (1..=1024), or None.
+        tick_hz: The rate the model was trained to act at, in actions per
+            second. A run on ``Clock.wall()`` takes it when the clock gives no
+            ``tick_hz``. A stepped run does not read it.
     """
 
     execution: int | None = None
+    tick_hz: float | None = field(default=None, kw_only=True)
+
+
+def timing_to_dict(timing: Timing) -> dict[str, Any]:
+    """The JSON form of ``timing``: what it declares, and nothing else."""
+    said = {"execution": timing.execution, "tick_hz": timing.tick_hz}
+    return {key: value for key, value in said.items() if value is not None}
 
 
 @dataclass(frozen=True)
@@ -56,8 +66,8 @@ class ModelSpec:
               view).
             - ``"flip_gripper"``: reverse a gripper command or reading whose
               ``polarity`` the two sides declare differently.
-            - ``"convert_units"``: rescale a delta command whose ``unit`` the
-              two sides declare differently.
+            - ``"convert_units"``: rescale a command or a reading whose
+              ``unit`` the two sides declare differently.
     """
 
     input: InputNode
@@ -91,8 +101,9 @@ class ModelSpec:
         }
         if self.allow:
             raw["allow"] = list(self.allow)
-        if self.timing.execution is not None:
-            raw["timing"] = {"execution": self.timing.execution}
+        timing = timing_to_dict(self.timing)
+        if timing:
+            raw["timing"] = timing
         return normalize_spec("model", raw, allow_custom=False)
 
     def to_json(self) -> str:
@@ -136,7 +147,7 @@ class ModelSpec:
             input=model_input_from_dict(canonical["input"]),
             output=action_from_dict(canonical["output"]),
             allow=tuple(canonical.get("allow", ())),
-            timing=Timing(execution=canonical.get("timing", {}).get("execution")),
+            timing=Timing(**canonical.get("timing", {})),
         )
 
     @classmethod

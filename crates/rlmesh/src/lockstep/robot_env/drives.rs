@@ -9,7 +9,7 @@ use rlmesh_session::wire::PartSpec;
 use serde::Deserialize;
 use serde_json::Value as Json;
 
-use super::{Component, action_components, settle};
+use super::{Component, FRAME_HELP, action_components, settle};
 
 /// What is known of the parts a model drives.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -148,8 +148,7 @@ fn picked<'c, 'p>(
                     .find(|(_, p)| p.kind == "pose" && !FRAMES.contains(&p.frame.as_str()));
                 let why = wordless.map_or(String::new(), |(_, p)| {
                     format!(
-                        ". {} is in frame {:?}, which a spec has no word for: the robot must \
-                         declare one of {FRAMES:?}",
+                        ". {} is in frame {:?}, which a spec has no word for. {FRAME_HELP}",
                         p.path, p.frame
                     )
                 });

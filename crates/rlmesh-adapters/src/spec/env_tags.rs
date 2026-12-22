@@ -67,6 +67,13 @@ pub struct StateTag {
     /// (`proprio/gripper_pos`); see `Polarity`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub polarity: Option<Polarity>,
+    /// The SI size of one unit of these values (1.0 for radians or metres).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::spec::num::de_opt_number"
+    )]
+    pub unit: Option<f64>,
     /// Unrecognized additive fields, retained for round-trip (see [`ImageTag`]).
     #[serde(flatten)]
     pub unknown: BTreeMap<String, serde_json::Value>,
@@ -106,6 +113,7 @@ impl StateTag {
             part: None,
             labels: None,
             polarity: None,
+            unit: None,
             unknown: BTreeMap::new(),
         }
     }
@@ -134,6 +142,7 @@ impl Default for Field {
             part: None,
             labels: None,
             polarity: None,
+            unit: None,
             unknown: BTreeMap::new(),
         }
     }
@@ -170,6 +179,8 @@ struct FieldWire {
     labels: Option<Vec<String>>,
     #[serde(default)]
     polarity: Option<Polarity>,
+    #[serde(default, deserialize_with = "crate::spec::num::de_opt_number")]
+    unit: Option<f64>,
     /// Unrecognized additive fields, captured instead of hard-erroring so a
     /// newer writer's field survives an older reader; the publish gate rejects
     /// a bare one.
@@ -191,16 +202,18 @@ impl TryFrom<FieldWire> for Field {
                 || wire.provenance.is_some()
                 || wire.part.is_some()
                 || wire.labels.is_some()
-                || wire.polarity.is_some())
+                || wire.polarity.is_some()
+                || wire.unit.is_some())
         {
             return Err(
                 "a role-less field (a skip) cannot carry an encoding, range, frame, \
-                 provenance, part, labels or polarity"
+                 provenance, part, labels, polarity or unit"
                     .to_owned(),
             );
         }
+        let locus = format!("state field {:?}", wire.role);
+        crate::spec::conventions::check_unit(wire.unit, &locus)?;
         if let Some(labels) = &wire.labels {
-            let locus = format!("state field {:?}", wire.role);
             crate::spec::labels::check_labels(labels, &locus)?;
             if labels.len() != wire.dim as usize {
                 return Err(format!(
@@ -220,6 +233,7 @@ impl TryFrom<FieldWire> for Field {
             part: wire.part,
             labels: wire.labels,
             polarity: wire.polarity,
+            unit: wire.unit,
             unknown: wire.unknown,
         })
     }
@@ -256,6 +270,13 @@ pub struct Field {
     /// Unrecognized additive fields, retained for round-trip (see [`ImageTag`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub polarity: Option<Polarity>,
+    /// The SI size of one unit of these values (1.0 for radians or metres).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::spec::num::de_opt_number"
+    )]
+    pub unit: Option<f64>,
     #[serde(flatten)]
     pub unknown: BTreeMap<String, serde_json::Value>,
 }

@@ -144,6 +144,8 @@ setters! {
         labels(labels: impl IntoIterator<Item = impl Into<String>>) => labels = strings(labels);
         /// Which way a gripper moves as this value rises.
         polarity(polarity: Polarity) => polarity = Some(polarity);
+        /// The SI size of one unit of these values.
+        unit(unit: f64) => unit = Some(unit);
     }
 
     State {
@@ -169,6 +171,8 @@ setters! {
     Timing {
         /// The number of actions of each chunk executed before re-planning.
         execution(execution: u32) => execution = Some(execution);
+        /// The rate the model was trained to act at.
+        tick_hz(tick_hz: f64) => tick_hz = Some(tick_hz);
     }
 
     Actuator {
@@ -207,7 +211,7 @@ setters! {
         labels(labels: impl IntoIterator<Item = impl Into<String>>) => labels = strings(labels);
         /// Which way a gripper moves as this command rises.
         polarity(polarity: Polarity) => polarity = Some(polarity);
-        /// The SI size of one unit of this delta command.
+        /// The SI size of one unit of this command.
         unit(unit: f64) => unit = Some(unit);
     }
 
@@ -245,6 +249,8 @@ setters! {
         labels(labels: impl IntoIterator<Item = impl Into<String>>) => labels = strings(labels);
         /// Which way a gripper moves as this value rises.
         polarity(polarity: Polarity) => polarity = Some(polarity);
+        /// The SI size of one unit of these values.
+        unit(unit: f64) => unit = Some(unit);
     }
 
     Field {
@@ -267,6 +273,8 @@ setters! {
         labels(labels: impl IntoIterator<Item = impl Into<String>>) => labels = strings(labels);
         /// Which way a gripper moves as this value rises.
         polarity(polarity: Polarity) => polarity = Some(polarity);
+        /// The SI size of one unit of these values.
+        unit(unit: f64) => unit = Some(unit);
     }
 
     CustomEncoding {
