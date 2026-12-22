@@ -250,7 +250,7 @@ where
             }
             self.dispatch_steps(&mut groups, state, env_ops, telemetry)
                 .await?;
-            let wait = self.dispatch_predict(&mut groups, state, predicts);
+            let wait = self.dispatch_predict(&mut groups, state, predicts, telemetry);
             if env_ops.is_empty() && predicts.is_empty() {
                 if groups.iter().all(|group| group.phase == EnvPhase::Idle) {
                     return Ok("completed requested episodes");

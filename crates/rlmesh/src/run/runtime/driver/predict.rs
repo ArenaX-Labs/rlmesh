@@ -9,7 +9,8 @@ use tokio::time::Instant;
 
 use super::model_calls::predict_grouped;
 use super::telemetry::{
-    SRC_PREDICT, leaf_bytes, observation_bytes, record_chunk_delays, record_op,
+    SRC_PREDICT, SRC_WAIT, leaf_bytes, lock_agg, observation_bytes, record_chunk_delays, record_op,
+    record_transform,
 };
 use super::{
     EnvPhase, Group, LaneAction, PeerReport, PredictFuture, PredictOutcome, PredictState,
@@ -31,6 +32,7 @@ where
         groups: &mut [Group<E>],
         state: &mut RouteState,
         predicts: &mut FuturesUnordered<PredictFuture<'m>>,
+        telemetry: &Mutex<Aggregator>,
     ) -> Option<Instant>
     where
         M: 'm,
@@ -54,8 +56,13 @@ where
                     })
                     .map(|(gid, _)| gid)
                     .collect();
+                let since = sharing.held_since();
                 if let Some(until) = sharing.wait(now, &waiting, &stepping) {
                     return Some(*began + Duration::from_secs_f64(until));
+                }
+                if let Some(since) = since {
+                    let waited = Duration::from_secs_f64((now - since).max(0.0));
+                    record_transform(&mut lock_agg(telemetry), SRC_WAIT, waited);
                 }
             }
         }

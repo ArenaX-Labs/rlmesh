@@ -126,7 +126,9 @@ class TelemetryRow:
     adapter engine was holding when the predict was stamped (what grows with
     concurrent episodes and shrinks on episode-end GC; a zero is a real sample);
     ``lane.skew`` a vector env's straggler dispersion, only from an env that
-    times its own lanes; ``runner.round`` one full
+    times its own lanes; ``runner.wait`` each time a ready predict waited for more
+    copies to share it (``count`` says how often, and no row that none did);
+    ``runner.round`` one full
     predict -> step -> transform loop iteration (subtract the per-op rows for
     the driver's own residual). A metric a peer never stamps produces no row.
 

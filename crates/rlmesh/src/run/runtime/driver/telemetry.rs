@@ -47,6 +47,11 @@ pub(crate) const SRC_TRANSFORM_ACTION: Source = Source {
     op: "runner.transform_action",
     component: "runner",
 };
+/// One wait of a ready predict for more copies to share it.
+pub(super) const SRC_WAIT: Source = Source {
+    op: "runner.wait",
+    component: "runner",
+};
 pub(super) const SRC_ROUND: Source = Source {
     op: "runner.round",
     component: "runner",

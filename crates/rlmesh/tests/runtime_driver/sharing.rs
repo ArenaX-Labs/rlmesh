@@ -33,6 +33,9 @@ async fn copies_that_step_evenly_share_every_predict_once_their_pace_is_known() 
             driver = driver.share_predicts();
         }
         let report = driver.run().await.unwrap();
+        let rows = &report.telemetry.rows;
+        let waited = rows.iter().any(|row| row.source.op == "runner.wait");
+        assert_eq!(waited, shares);
         let sizes = sizes(&model);
         assert_eq!(sizes.iter().sum::<usize>(), 160, "{sizes:?}");
         let split = sizes.iter().filter(|&&size| size < 8).count();

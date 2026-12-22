@@ -252,3 +252,35 @@ fn even_steps_share_and_the_worst_shapes_lose_little() {
         );
     }
 }
+
+#[test]
+fn one_odd_predict_stops_the_sharing_for_sixteen_predicts_at_most() {
+    let waits = |sharing: &mut Sharing| {
+        sharing.leaves(1, 1.0);
+        sharing.copies[1].trips = vec![5.0 * MS];
+        sharing.wait(1.0, &[0], &[1]).is_some()
+    };
+    // A model with a queue of its own answers one batch at once; a full batch once takes long.
+    for (rows, took) in [(1, 0.1 * MS), (8, 400.0 * MS)] {
+        let mut sharing = learned(2, (20.0, 0.0));
+        assert!(waits(&mut sharing));
+        for _ in 0..14 {
+            sharing.predicted(8, 20.0 * MS);
+        }
+        sharing.predicted(rows, took);
+        for _ in 0..16 {
+            sharing.predicted(8, 20.0 * MS);
+        }
+        assert!(waits(&mut sharing), "{rows} rows in {took} s");
+    }
+}
+
+#[test]
+fn a_model_faster_than_the_timer_is_never_waited_for() {
+    for (model, waits) in [(1.5, false), (3.0, true)] {
+        let mut sharing = learned(2, (model, 0.0));
+        sharing.leaves(1, 1.0);
+        sharing.copies[1].trips = vec![0.2 * MS];
+        assert_eq!(sharing.wait(1.0, &[0], &[1]).is_some(), waits, "{model} ms");
+    }
+}

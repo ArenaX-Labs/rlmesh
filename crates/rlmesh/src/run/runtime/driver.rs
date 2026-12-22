@@ -7,8 +7,10 @@
 //! lane's queue. Every lane follows its own [`LaneChunks`] schedule, which says when its next
 //! chunk is predicted and from which observation under the run's [`ChunkSchedule`].
 //! Every group waiting for a prediction goes into one grouped predict (the handler serves one call
-//! at a time; groups that become ready meanwhile form the next); env steps and resets stay
-//! concurrent across groups. Every state change fans out to the session's [`RuntimeHooks`].
+//! at a time; groups that become ready meanwhile form the next). With
+//! [`RuntimeDriver::share_predicts`] a ready group may wait for others that are soon back from their
+//! steps, up to the time of one predict ([`share`]). Env steps and resets stay concurrent across
+//! groups. Every state change fans out to the session's [`RuntimeHooks`].
 
 use std::collections::{HashSet, VecDeque};
 use std::future::Future;
