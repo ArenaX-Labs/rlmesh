@@ -359,22 +359,7 @@ pub fn env_factory_check<F: crate::EnvFactory>() -> Result<()> {
     crate::env::factory::check_branch_table::<F>()
 }
 
-/// Describe a C/C++ binding's instance with the shared facade and native identity.
-pub fn describe_native<'a>(
-    obj: impl Into<crate::Describable<'a>>,
-    options: crate::DescribeOptions,
-) -> Result<crate::Metadata> {
-    crate::describe::metadata(
-        obj.into(),
-        options,
-        &crate::describe::Host {
-            component: "rlmesh-capi",
-            language: "c",
-            extra: Default::default(),
-        },
-    )
-}
-/// The JSON form of [`describe_native`].
+/// Describe a C/C++ binding's instance as JSON, with the shared facade and native identity.
 pub fn describe_native_json<'a>(
     obj: impl Into<crate::Describable<'a>>,
     options: crate::DescribeJsonOptions<'a>,
@@ -400,7 +385,7 @@ pub fn env_server_native_describe_json(server: &crate::EnvServer) -> Result<Stri
     server.binding_description()
 }
 
-/// Factory serving with the same C/C++ Describe identity as [`describe_native`].
+/// Factory serving with the same C/C++ Describe identity as [`describe_native_json`].
 pub fn env_factory_native_serve<F: crate::EnvFactory>(
     factory: &mut F,
     address: &str,
