@@ -707,10 +707,11 @@ fn observed_leaf(given: &Given<'_>, part: Option<String>) -> Option<ObsLeaf> {
                 .then(|| FrameRef::from(spec.frame.as_str()));
             let labels = (row.labels && !spec.names.is_empty()).then(|| spec.names.clone());
             let gripper = spec.kind == "gripper";
+            let declared = part_space::ranges(spec).get(row.fields[0]).copied();
             ObsLeaf::State(StateTag {
                 role: row.role.to_string(),
                 encoding,
-                range: gripper.then_some(GRIPPER_RANGE),
+                range: gripper.then_some(GRIPPER_RANGE).or(declared),
                 frame,
                 provenance: privileged.then(|| FrameRef::from(roles::PRIVILEGED_PROVENANCE)),
                 part,

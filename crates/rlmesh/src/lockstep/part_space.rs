@@ -133,7 +133,8 @@ pub fn to_si(part: &PartSpec, field: &FieldSpec, bound: f64) -> Option<f64> {
     rlmesh_session::spec::units::to_si(quantity, &field.unit, bound)
 }
 
-fn ranges(part: &PartSpec) -> BTreeMap<String, (f64, f64)> {
+/// Each published field's declared range, in the unit a model speaks.
+pub fn ranges(part: &PartSpec) -> BTreeMap<String, (f64, f64)> {
     let Some(Ok(Json::Object(ranges))) = part
         .attrs
         .get(attrs::RANGE)

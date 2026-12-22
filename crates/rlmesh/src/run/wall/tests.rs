@@ -231,6 +231,66 @@ fn a_vla_that_leaves_its_values_open_is_told_every_line_to_write() {
     let refused = agreed(UR10E, Some(spec)).unwrap_err();
     assert_eq!(refused, include_str!("ur10e_vla_refusal.txt").trim_end());
 }
+#[test]
+fn a_reading_from_a_pose_that_may_not_be_the_end_effector_must_be_named() {
+    let robot = r#"{"base/odom": {"kind": "pose", "frame": "world", "child": "base", "hz": 50},
+        "gripper": {"kind": "gripper", "hz": 50, "command": "position", "safe": "hold"}}"#;
+    let reads = |named: &str| {
+        let spec = format!(
+            r#"{{"input": {{"s": {{"type": "state", "components": [
+                {{"role": "proprio/eef_pos", "frame": "world"{named}}}]}}}},
+              "output": {{"components": [{{"dim": 1, "role": "action/gripper",
+                "polarity": "open", "range": [0, 1]}}]}}}}"#
+        );
+        agreed(robot, Some(&spec))
+    };
+    let refused = reads("").unwrap_err();
+    assert!(refused.contains("part=\"base_odom\""), "{refused}");
+    assert_eq!(reads(r#", "part": "base_odom""#), Ok(Vec::new()));
+}
+
+#[test]
+fn a_reading_s_range_maps_from_the_part_s_or_is_refused() {
+    let reads = |declared: &str| {
+        let robot = format!(
+            r#"{{"arm": {{"kind": "joints", "names": ["a"], "units": {{"pos": "deg"}}{declared},
+                "command": "position", "safe": "stop"}}}}"#
+        );
+        let spec = r#"{"input": {"s": {"type": "state", "components": [
+              {"role": "proprio/joint_pos", "labels": ["a"], "range": [-1, 1]}]}},
+            "output": {"components": [{"dim": 1, "role": "action/joint_pos", "labels": ["a"]}]}}"#;
+        agreed(&robot, Some(spec))
+    };
+    assert_eq!(reads(r#", "range": {"pos": [-90, 90]}"#), Ok(Vec::new()));
+    let refused = reads("").unwrap_err();
+    assert!(
+        refused.contains("(-1.0, 1.0) has nothing to map onto"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn what_nothing_can_check_is_said() {
+    let robot = r#"{"arm": {"kind": "joints", "names": ["pan", "tilt"], "command": "position",
+            "safe": "stop"},
+        "dial": {"kind": "value", "command": "set", "safe": "hold"}}"#;
+    let spec = r#"{"input": {}, "output": {"components": [
+        {"dim": 2, "role": "action/joint_pos"}, {"dim": 1, "role": "x/value"}]}}"#;
+    let said = agreed(robot, Some(spec)).unwrap();
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said[0].contains("the robot's is pan, tilt"), "{said:?}");
+    assert!(
+        said[1].contains("neither the spec nor the robot"),
+        "{said:?}"
+    );
+    let bare = agreed(robot, None).unwrap();
+    assert!(
+        bare[0].contains("no spec")
+            && bare[0].contains("arm (joints, position), dial (value, set)"),
+        "{bare:?}"
+    );
+}
+
 /// The machine's clock, moved on by a test.
 struct Moved(std::sync::atomic::AtomicI64);
 

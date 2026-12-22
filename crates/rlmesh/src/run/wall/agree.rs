@@ -221,10 +221,10 @@ pub(super) fn agree(
                 unsaid.push("range (0 closed to 1 open on the robot)".into());
                 leaf.json.insert("range".into(), range.clone());
             }
-            (Some(own), None) if at.mode.is_some() && leaf.get("unit").is_none() => {
+            (Some(own), None) if leaf.get("unit").is_none() => {
                 wrong.push(format!(
-                    "the spec's range {} has nothing to map onto: the robot's part has no one limit for \
-                     all its elements",
+                    "the spec's range {} has nothing to map onto: the robot's part declares none, or \
+                     not one for all its elements",
                     literal("range", own)
                 ));
             }
