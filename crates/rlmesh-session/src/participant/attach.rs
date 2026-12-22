@@ -293,7 +293,7 @@ impl Participant {
             view,
             epoch: Arc::new(AtomicU64::new(0)),
             view_local_ns: Arc::new(AtomicI64::new(0)),
-            clears: AtomicU64::new(0),
+            clears: Mutex::new(0),
             cleared: watch::channel(None).0,
             heard_ns: AtomicI64::new(config.clock.now_ns()),
             heartbeats_enabled: AtomicBool::new(true),

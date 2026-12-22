@@ -424,7 +424,8 @@ class Robot(Generic[ArrayT]):
         too, ``False`` when it did not answer within ``timeout`` seconds: it
         may still hold the stop. Raises :class:`SessionRefused` when the host
         refuses, because someone else latched the stop: only they, or a robot
-        on the host's own machine, clear it.
+        on the host's own machine, clear it. This waits: a control loop calls
+        :meth:`Part.due` first, or passes ``timeout=0`` to only ask.
 
         A robot that was away from its host waits for a disarm and an arm
         after it is back: one done while it was away does not count.

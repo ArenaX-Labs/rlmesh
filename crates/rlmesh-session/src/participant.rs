@@ -98,7 +98,7 @@ struct Shared {
     /// This participant's clock when it last took a newer snapshot.
     view_local_ns: Arc<AtomicI64>,
     /// Clears asked for, and the host's answers.
-    clears: AtomicU64,
+    clears: Mutex<u64>,
     cleared: watch::Sender<Cleared>,
     /// When the host was last heard: a state or an echo that verified.
     heard_ns: AtomicI64,

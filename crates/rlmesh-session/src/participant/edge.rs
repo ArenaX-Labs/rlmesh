@@ -247,8 +247,9 @@ pub(super) enum Report {
     Clear { after: u64, reason: Reason, id: u64 },
 }
 
-/// The host's answer to the newest clear it answered, and that clear's id.
-pub(super) type Cleared = Option<(u64, Result<(), CtlError>)>;
+/// The host's answer to the newest clear it answered, and that clear's id. `Err(None)`: the
+/// host forgot this participant first.
+pub(super) type Cleared = Option<(u64, Result<(), Option<CtlError>>)>;
 
 /// The host's answer to a [`Participant::clear_estop`], for a caller that wants it.
 #[derive(Debug)]
@@ -260,16 +261,17 @@ pub struct ClearAnswer {
 impl ClearAnswer {
     /// Waits for it. The host may refuse: another participant latched the stop, and only that
     /// one or a robot on the host's own machine clears it. A host with no stop to clear counts
-    /// as cleared.
+    /// as cleared. It waits as long as the host is silent: give it a timeout.
     ///
     /// # Errors
     /// [`SessionError::Rejected`] when the host refused; [`SessionError::Closed`] when this
-    /// participant closed first.
+    /// participant closed, or the host forgot it, first.
     pub async fn wait(mut self) -> Result<(), SessionError> {
         let answered = |a: &Cleared| a.as_ref().is_some_and(|(id, _)| *id >= self.id);
         let answer = self.answers.wait_for(answered).await;
         match answer.as_deref() {
-            Ok(Some((_, result))) => result.clone().map_err(SessionError::Rejected),
+            Ok(Some((_, Ok(())))) => Ok(()),
+            Ok(Some((_, Err(Some(refusal))))) => Err(SessionError::Rejected(refusal.clone())),
             _ => Err(SessionError::Closed),
         }
     }
@@ -410,8 +412,11 @@ impl Participant {
     /// a caller that waits for it, and a refusal is logged either way.
     pub fn clear_estop(&self) -> ClearAnswer {
         let (after, reason) = self.shared.estop.clear();
-        let id = self.shared.clears.fetch_add(1, Ordering::Relaxed) + 1;
         let answers = self.shared.cleared.subscribe();
+        // Held until the report is queued: answers come in the ids' order.
+        let mut clears = super::lock(&self.shared.clears);
+        *clears += 1;
+        let id = *clears;
         let _ = self
             .shared
             .reports
@@ -467,9 +472,9 @@ fn answer_clear(shared: &Shared, id: u64, result: &Result<(), SessionError>) {
         Err(SessionError::Rejected(err)) if err.status == CtlStatus::InvalidTransition => Ok(()),
         Err(SessionError::Rejected(err)) => {
             warn!(participant = %shared.id, %err, "the host refused to clear the e-stop");
-            Err(err.clone())
+            Err(Some(err.clone()))
         }
-        Err(_) => return,
+        Err(_) => Err(None),
     };
     shared.cleared.send_replace(Some((id, answer)));
 }
