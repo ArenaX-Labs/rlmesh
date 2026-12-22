@@ -557,47 +557,6 @@ fn tensor_to_space_value(action: Tensor, space: &SpaceSpec) -> Result<SpaceValue
     }
 }
 
-/// Max absolute elementwise difference between two model action values, or
-/// `None` if their shapes/types do not line up (the registration probe treats an
-/// unmeasurable comparison conservatively).
-pub fn value_max_abs_diff(left: &Value, right: &Value) -> Option<f64> {
-    match (left, right) {
-        (Value::Tensor(a), Value::Tensor(b)) => {
-            if a.shape() != b.shape() {
-                return None;
-            }
-            Some(
-                to_f64_vec(a)
-                    .iter()
-                    .zip(to_f64_vec(b).iter())
-                    .map(|(x, y)| (x - y).abs())
-                    .fold(0.0_f64, f64::max),
-            )
-        }
-        (Value::None, Value::None) => Some(0.0),
-        (Value::Bool(a), Value::Bool(b)) => Some(if a == b { 0.0 } else { 1.0 }),
-        (Value::Int(a), Value::Int(b)) => Some((i128::from(*a) - i128::from(*b)).abs() as f64),
-        (Value::Number(a), Value::Number(b)) => Some((a - b).abs()),
-        (Value::List(a), Value::List(b)) | (Value::Tuple(a), Value::Tuple(b))
-            if a.len() == b.len() =>
-        {
-            let mut worst = 0.0_f64;
-            for (x, y) in a.iter().zip(b.iter()) {
-                worst = worst.max(value_max_abs_diff(x, y)?);
-            }
-            Some(worst)
-        }
-        (Value::Map(a), Value::Map(b)) if a.len() == b.len() => {
-            let mut worst = 0.0_f64;
-            for (key, x) in a {
-                worst = worst.max(value_max_abs_diff(x, b.get(key)?)?);
-            }
-            Some(worst)
-        }
-        _ => None,
-    }
-}
-
 /// Convert a decoded env-observation [`SpaceValue`] leaf into the adapter
 /// [`Value`] payload model: a `Box` keeps its tensor, a `Discrete` becomes a number,
 /// `MultiBinary`/`MultiDiscrete` become the space's dtyped tensor, and `Dict`/`Tuple` recurse
