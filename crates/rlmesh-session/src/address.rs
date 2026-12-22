@@ -921,8 +921,7 @@ impl SessionAddress {
                     && refusal.status == CtlStatus::Incompatible
                 {
                     return SessionError::NotSession(format!(
-                        "the server at {} serves the pair channel an evaluation uses, not a robot \
-                         session: {}. Dial it as a pair client (rlmesh_session::channel)",
+                        "{} is taken: {}. To serve something else, use another port (\":0\" picks a free one)",
                         self.base, refusal.message
                     ));
                 }

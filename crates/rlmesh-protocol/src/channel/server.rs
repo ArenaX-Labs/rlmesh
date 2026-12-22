@@ -986,8 +986,8 @@ impl ChannelServer {
             return Err(refused(
                 CtlStatus::Incompatible,
                 format!(
-                    "{} is a pair server ({}); the handshake asks for profile {:?}",
-                    address.server, address.kind, request.profile
+                    "{} ({}) is served here, and no robot, controller or other server can join it",
+                    address.server, address.kind
                 ),
             )
             .into());

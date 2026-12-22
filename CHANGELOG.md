@@ -199,6 +199,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - `RemoteEnv` and `RemoteVectorEnv` no longer run an action twice when a step times out and the caller steps again. A client's `step` raises `RuntimeError` until its first `reset`, unless it drives a robot, which a reset may move, and again after a step that may have run unseen (it timed out, was cancelled or interrupted, or its answer or connection was lost) until the next one. The first error says that the step may have run.
 - Rust: `ext::reset_lanes` works for some of a served env's lanes. It returned an error after it had reset them. It answers with the observations of the lanes it reset, and the others go on where they were.
 - A run that is cancelled while it still waits for its environment ends at once, also with Ctrl-C. It waited up to 10 seconds.
+- A second server on a port that is taken says so, and by what: `127.0.0.1:5555 is taken: cart (an env) is served here, and no robot, controller or other server can join it`. It spoke of a pair channel and a robot session.
 
 ## [0.2.0-alpha.7] - 2026-12-17
 

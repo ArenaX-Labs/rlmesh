@@ -46,7 +46,9 @@ def test_a_second_env_at_a_serving_envs_address_is_refused_at_construction() -> 
     server = rlmesh.EnvServer(Env(), ":0/env")
     server.start()
     try:
-        with pytest.raises(ConnectionError, match="serves the pair channel"):
+        with pytest.raises(
+            ConnectionError, match=r"is taken: env \(an env\) is served here"
+        ):
             rlmesh.EnvServer(Env(), server.address)
     finally:
         server.shutdown()

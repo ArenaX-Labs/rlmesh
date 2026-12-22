@@ -1472,8 +1472,11 @@ async fn a_session_participant_and_a_pair_client_each_read_why_the_other_refuses
         .await;
     match joined {
         Err(SessionError::NotSession(why)) => {
-            assert!(why.contains("pair channel"), "{why}");
-            assert!(why.contains("is a pair server"), "{why}");
+            assert!(
+                why.starts_with(&format!("{} is taken: ", address.base)),
+                "{why}"
+            );
+            assert!(why.contains("is served here"), "{why}");
         }
         Err(other) => panic!("not a readable refusal: {other:?}"),
         Ok(_) => panic!("a session participant attached to a pair server"),

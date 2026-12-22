@@ -773,3 +773,25 @@ fn one_frame_of_a_whole_vector_env_is_lane_0s_and_no_image_is_an_error() {
         );
     }
 }
+
+#[test]
+fn a_second_server_on_a_port_hears_what_is_served_there() {
+    let counters = Arc::new(Counters::default());
+    let first = EnvServer::new(Counter::new(&counters), quick()).unwrap();
+    first.start().unwrap();
+    let (at, _) = first.address().split_once('#').unwrap();
+    let options = EnvServerOptions {
+        address: Some(format!("{at}/arm")),
+        ..quick()
+    };
+    let second = EnvServer::new(Counter::new(&counters), options);
+    let err = second.and_then(|second| second.start()).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "{at} is taken: env (an env) is served here, and no robot, controller or other server \
+             can join it. To serve something else, use another port (\":0\" picks a free one)"
+        )
+    );
+    first.shutdown().unwrap();
+}
