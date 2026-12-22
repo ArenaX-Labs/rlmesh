@@ -1071,7 +1071,7 @@ async fn a_large_answer_given_up_on_holds_the_connection_while_it_crosses() {
 /// answer on the same connection.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_client_is_answered_while_a_part_of_anothers_answer_waits() {
+async fn a_client_is_answered_while_a_part_of_another_clients_answer_waits() {
     const ANSWER: usize = 40 << 20;
     let serving = listen(
         "127.0.0.1:0/eval/cartpole",
