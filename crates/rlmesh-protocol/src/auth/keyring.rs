@@ -25,16 +25,15 @@ use bytes::Bytes;
 use crate::crypto::replay::Replayed;
 use crate::crypto::sealed::{HEADER_LEN, Header, TAG_LEN};
 use crate::crypto::{
-    Body, Key, Kind, KindSet, OpenError, Opening, ReplayWindow, SealError, SealReceiver,
-    SealSender, Sealing,
+    Key, Kind, KindSet, OpenError, Opening, ReplayWindow, SealError, SealReceiver, SealSender,
+    Sealing,
 };
 use crate::prelude::*;
-use crate::segments::SegmentBuf;
 use crate::wire::codec;
 use crate::wire::error::WireError;
 use crate::wire::{
     ActionChunk, AuthorityView, ChannelId, EstopSignal, IssuedKey, KeyDelivery, KeyPurpose,
-    KeysAck, LeaseToken, LockstepRequest, LockstepResponse, ParticipantId, Sample, Security,
+    KeysAck, LeaseToken, ParticipantId, Sample, Security,
 };
 
 /// How long a fixed key waits for its token to appear in authority state before it is
@@ -417,10 +416,7 @@ impl Keyring {
     }
 
     fn opening(&self, msg: &[u8], kind: Kind) -> Result<(Opening, &Scope), KeyError> {
-        self.opening_parsed(Header::parse(msg)?, kind)
-    }
-
-    fn opening_parsed(&self, header: Header, kind: Kind) -> Result<(Opening, &Scope), KeyError> {
+        let header = Header::parse(msg)?;
         if header.kind != kind {
             return Err(OpenError::WrongKind(kind).into());
         }
@@ -619,130 +615,6 @@ impl Keyring {
             return Err(KeyError::Scope("not this robot's stream key"));
         }
         Ok(sample)
-    }
-
-    /// Seals a lockstep request to `robot` under token `token`'s `k_cmd` for that robot (the
-    /// one with the lowest id).
-    ///
-    /// # Errors
-    /// [`KeyError::NoKey`] without a lease key.
-    pub fn seal_lockstep_request(
-        &mut self,
-        keyexpr: &str,
-        robot: &ParticipantId,
-        token: LeaseToken,
-        request: &LockstepRequest,
-    ) -> Result<Vec<u8>, KeyError> {
-        let body = codec::encode_lockstep_request(request);
-        self.seal(Kind::LockstepRequest, keyexpr, &body, "lockstep", |s| {
-            s.purpose == KeyPurpose::Command && s.robot.as_ref() == Some(robot) && s.token == token
-        })
-    }
-
-    /// Opens a lockstep request to this robot: the request and the token of the key it came
-    /// under, which the robot checks against its view.
-    ///
-    /// # Errors
-    /// [`KeyError`]: it is dropped.
-    pub fn open_lockstep_request(
-        &mut self,
-        keyexpr: &str,
-        msg: Vec<u8>,
-    ) -> Result<(LockstepRequest, LeaseToken), KeyError> {
-        let me = self.me.clone();
-        let (body, scope) = self.open_body(keyexpr, msg, Kind::LockstepRequest)?;
-        if scope.purpose != KeyPurpose::Command || scope.robot != me {
-            return Err(KeyError::Scope("not a command key for this robot"));
-        }
-        let token = scope.token;
-        Ok((codec::decode_lockstep_request(body)?, token))
-    }
-
-    /// Seals this robot's lockstep response under token `token`'s `k_obs`.
-    ///
-    /// # Errors
-    /// [`KeyError::NoKey`] without it.
-    pub fn seal_lockstep_response(
-        &mut self,
-        keyexpr: &str,
-        token: LeaseToken,
-        response: &LockstepResponse,
-    ) -> Result<Vec<u8>, KeyError> {
-        Ok(self
-            .seal_lockstep_response_segments(keyexpr, token, response)?
-            .concat())
-    }
-
-    /// [`seal_lockstep_response`](Self::seal_lockstep_response), the message in the buffers
-    /// it lies in: an integrity-only response shares its large slabs instead of copying them.
-    ///
-    /// # Errors
-    /// [`KeyError::NoKey`] without the lease's `k_obs`.
-    pub fn seal_lockstep_response_segments(
-        &mut self,
-        keyexpr: &str,
-        token: LeaseToken,
-        response: &LockstepResponse,
-    ) -> Result<Vec<Bytes>, KeyError> {
-        let me = self.me.clone();
-        let sealing = self.sender(Kind::LockstepReply, "lockstep", |s| {
-            s.purpose == KeyPurpose::LockstepReply && s.robot == me && s.token == token
-        })?;
-        Ok(sealing.finish_segments(keyexpr, |out| {
-            codec::encode_lockstep_response_into(response, out);
-        })?)
-    }
-
-    /// Opens `robot`'s lockstep response under token `token`'s `k_obs`.
-    ///
-    /// # Errors
-    /// [`KeyError`]: it is dropped.
-    pub fn open_lockstep_response(
-        &mut self,
-        keyexpr: &str,
-        msg: Vec<u8>,
-        robot: &ParticipantId,
-        token: LeaseToken,
-    ) -> Result<LockstepResponse, KeyError> {
-        let (body, scope) = self.open_body(keyexpr, msg, Kind::LockstepReply)?;
-        if scope.purpose != KeyPurpose::LockstepReply
-            || scope.robot.as_ref() != Some(robot)
-            || scope.token != token
-        {
-            return Err(KeyError::Scope("not this lease's reply key"));
-        }
-        Ok(codec::decode_lockstep_response(body)?)
-    }
-
-    /// [`open_lockstep_response`](Self::open_lockstep_response) for a message held in the
-    /// buffers it arrived in: an integrity-only one is verified there, and each large slab is
-    /// copied once, into an aligned buffer of its own.
-    ///
-    /// # Errors
-    /// [`KeyError`]: it is dropped.
-    pub fn open_lockstep_response_segments(
-        &mut self,
-        keyexpr: &str,
-        msg: &[&[u8]],
-        robot: &ParticipantId,
-        token: LeaseToken,
-    ) -> Result<LockstepResponse, KeyError> {
-        let msg = SegmentBuf::new(msg);
-        let (opening, scope) =
-            self.opening_parsed(Header::parse_segments(&msg)?, Kind::LockstepReply)?;
-        let scope = scope.clone();
-        let body = opening.finish_segments(keyexpr, &msg)?;
-        self.commit_open(opening.header())?;
-        if scope.purpose != KeyPurpose::LockstepReply
-            || scope.robot.as_ref() != Some(robot)
-            || scope.token != token
-        {
-            return Err(KeyError::Scope("not this lease's reply key"));
-        }
-        Ok(match body {
-            Body::Clear(body) => codec::decode_lockstep_response(body)?,
-            Body::Decrypted(body) => codec::decode_lockstep_response(body)?,
-        })
     }
 
     /// Opens `msg` (which must be `kind`) and returns its body, sliced from the buffer without

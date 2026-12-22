@@ -5,22 +5,18 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 use crate::wire::codec;
-use crate::wire::{
-    ActionChunk, ChannelId, HistoryQuery, LeaseToken, LockstepRequest, LockstepResponse,
-    ParticipantId, Sample, SampleBatch,
-};
+use crate::wire::{ActionChunk, ChannelId, HistoryQuery, ParticipantId, Sample, SampleBatch};
 use rlmesh_protocol::auth::{KeyError, StreamWindows};
 use rlmesh_protocol::auth::{Link, LinkError};
 use rlmesh_protocol::crypto::sealed;
-use rlmesh_protocol::segments::SegmentBuf;
 use tokio::sync::mpsc;
 
 use crate::error::SessionError;
 use crate::participant::lock;
 use crate::participant::shared::{KeyWork, SharedLink};
 
-/// A participant's delivered keys, for its publishers, subscribers, edges
-/// and lockstep links: seals and opens under what its link holds.
+/// A participant's delivered keys, for its publishers, subscribers and edges:
+/// seals and opens under what its link holds.
 #[derive(Clone)]
 pub struct Sealer {
     pub(super) link: SharedLink,
@@ -31,12 +27,6 @@ impl std::fmt::Debug for Sealer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Sealer").finish_non_exhaustive()
     }
-}
-
-/// Whether a message in `segments` says it is encrypted: one that is gets joined before
-/// the link is locked, to be decrypted in one buffer.
-fn encrypted(segments: &[&[u8]]) -> bool {
-    sealed::Header::parse_segments(&SegmentBuf::new(segments)).is_ok_and(|header| header.encrypted)
 }
 
 impl Sealer {
@@ -148,91 +138,5 @@ impl Sealer {
         robot: &ParticipantId,
     ) -> Result<SampleBatch, SessionError> {
         self.with(|link| link.history_page(history_key, data_key, msg, request_id, robot))
-    }
-
-    /// Seals a lockstep request to `robot` under token `token` on
-    /// `keyexpr` (`l/{robot}`).
-    ///
-    /// # Errors
-    /// [`SessionError::Key`] without the lease's keys.
-    pub fn seal_lockstep_request(
-        &self,
-        keyexpr: &str,
-        robot: &ParticipantId,
-        token: LeaseToken,
-        request: &LockstepRequest,
-    ) -> Result<Vec<u8>, SessionError> {
-        self.with(|link| link.seal_lockstep_request(keyexpr, robot, token, request))
-    }
-
-    /// Opens a lockstep request to this robot: it and its key's token.
-    ///
-    /// # Errors
-    /// [`SessionError::Key`]: it is dropped.
-    pub fn open_lockstep_request(
-        &self,
-        keyexpr: &str,
-        msg: Vec<u8>,
-    ) -> Result<(LockstepRequest, LeaseToken), SessionError> {
-        self.with(|link| link.open_lockstep_request(keyexpr, msg))
-    }
-
-    /// Seals this robot's response under token `token`'s `k_obs`, in the buffers it lies in:
-    /// an integrity-only response shares its large slabs instead of copying them.
-    ///
-    /// # Errors
-    /// [`SessionError::Key`] without it.
-    pub fn seal_lockstep_response(
-        &self,
-        keyexpr: &str,
-        token: LeaseToken,
-        response: &LockstepResponse,
-    ) -> Result<Vec<bytes::Bytes>, SessionError> {
-        self.with(|link| link.seal_lockstep_response_segments(keyexpr, token, response))
-    }
-
-    /// Opens `robot`'s response under token `token`'s `k_obs`, from the buffers it arrived
-    /// in.
-    ///
-    /// # Errors
-    /// [`SessionError::Key`]: it is dropped.
-    pub fn open_lockstep_response(
-        &self,
-        keyexpr: &str,
-        msg: &[&[u8]],
-        robot: &ParticipantId,
-        token: LeaseToken,
-    ) -> Result<LockstepResponse, SessionError> {
-        if encrypted(msg) {
-            let joined = msg.concat();
-            return self.with(|link| link.open_lockstep_response(keyexpr, joined, robot, token));
-        }
-        self.with(|link| link.open_lockstep_response_segments(keyexpr, msg, robot, token))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use rlmesh_protocol::crypto::Key;
-    use rlmesh_protocol::crypto::sealed::{Kind, KindSet, SealSender, Security};
-
-    use super::encrypted;
-
-    #[test]
-    fn only_a_message_whose_header_says_so_is_joined_as_encrypted() {
-        let sealed = |security| {
-            SealSender::new(1, Key::from_bytes([7; 32]), KindSet::ALL, security)
-                .seal(Kind::LockstepReply, "l/arm", &[5; 40])
-                .expect("seal")
-        };
-        let (clear, secret) = (sealed(Security::Mac), sealed(Security::Seal));
-        assert!(!encrypted(&[&clear]));
-        assert!(encrypted(&[&secret]));
-        assert!(encrypted(&[&secret[..1], &secret[1..2], &secret[2..]]));
-        assert!(!encrypted(&[&secret[..20]]));
-        assert!(!encrypted(&[]));
-        let mut unknown = secret.clone();
-        unknown[1] |= 0x80;
-        assert!(!encrypted(&[&unknown]));
     }
 }

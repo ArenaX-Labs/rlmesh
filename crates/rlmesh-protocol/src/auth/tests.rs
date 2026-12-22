@@ -9,9 +9,8 @@ use crate::wire::error::{Unread, WireError};
 use crate::wire::heartbeat::{Heartbeat, HeartbeatEcho};
 use crate::wire::{
     ActionChunk, Applied, ChannelId, Command, CtlError, CtlReply, CtlStatus, DeviceView, EdgeMode,
-    Epoch, Fingerprint, HistoryQuery, IssuedKey, KeyBytes, KeyPurpose, LeaseToken, LockstepOp,
-    LockstepRequest, LockstepResponse, LockstepResult, ParticipantId, Sample, SampleBatch,
-    SampleMeta, Security, ViewReply,
+    Epoch, Fingerprint, HistoryQuery, IssuedKey, KeyBytes, KeyPurpose, LeaseToken, ParticipantId,
+    Sample, SampleBatch, SampleMeta, Security, ViewReply,
 };
 
 fn pid(id: &str) -> ParticipantId {
@@ -490,30 +489,6 @@ fn a_links_samples_chunks_and_lockstep_reach_the_other_side_under_delivered_keys
     );
 
     let token = LeaseToken(5);
-    let request = LockstepRequest {
-        request_id: 1,
-        op: LockstepOp::Probe,
-    };
-    let sealed = controller
-        .seal_lockstep_request("l", &pid("robot"), token, &request)
-        .expect("seal");
-    let (opened, opened_token) = robot.open_lockstep_request("l", sealed).expect("open");
-    assert_eq!((opened, opened_token), (request, token));
-
-    let response = LockstepResponse {
-        request_id: 1,
-        result: LockstepResult::Probe,
-    };
-    let sealed = robot
-        .seal_lockstep_response("l", token, &response)
-        .expect("seal");
-    assert_eq!(
-        controller
-            .open_lockstep_response("l", sealed, &pid("robot"), token)
-            .expect("open"),
-        response
-    );
-
     let chunk = ActionChunk {
         channel: ChannelId(3),
         epoch: Epoch(1),

@@ -6,8 +6,6 @@ use crate::prelude::*;
 use bytes::{Buf, Bytes};
 use prost::Message as _;
 
-use crate::segments::Segments;
-
 use crate::wire::error::WireError;
 use crate::wire::ids::{ChannelId, Epoch, LeaseToken};
 use crate::wire::lockstep::{
@@ -233,13 +231,6 @@ pub(super) fn lockstep_request_from_pb(
 /// Encodes a lockstep response.
 pub fn encode_lockstep_response(response: &LockstepResponse) -> Vec<u8> {
     lockstep_response_to_pb(response).encode_to_vec()
-}
-
-/// Appends an encoded lockstep response to `out`, the same bytes as
-/// [`encode_lockstep_response`]: a large slab or frame is shared with the response, not
-/// copied.
-pub fn encode_lockstep_response_into(response: &LockstepResponse, out: &mut Segments) {
-    lockstep_response_to_pb(response).encode_raw(out);
 }
 
 pub(super) fn lockstep_response_to_pb(response: &LockstepResponse) -> pb::LockstepResponse {
