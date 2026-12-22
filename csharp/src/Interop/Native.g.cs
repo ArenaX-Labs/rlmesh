@@ -2632,11 +2632,11 @@ namespace RLMesh.Interop
         public static extern sbyte* rlmesh_last_error_message();
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        [return: NativeTypeName("const char *")]
-        public static extern sbyte* rlmesh_last_error_text();
+        public static extern int rlmesh_last_error_is_recoverable();
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern int rlmesh_last_error_is_recoverable();
+        [return: NativeTypeName("const char *")]
+        public static extern sbyte* rlmesh_last_error_text();
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshStatus rlmesh_last_error_status();

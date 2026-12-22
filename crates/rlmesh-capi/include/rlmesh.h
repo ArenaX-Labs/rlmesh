@@ -476,10 +476,10 @@ typedef enum RLMeshModelErrorCode {
  * timeout, with what it waited for when that is known. The recoverable flag is nonzero only for a
  * recoverable environment or model error. */
 RLMESH_API const char* rlmesh_last_error_message(void);
+RLMESH_API int rlmesh_last_error_is_recoverable(void);
 /* The same message without the "[CODE] " of an environment or model error, with the same
  * lifetime. rlmesh_last_error_code_str has the code. */
 RLMESH_API const char* rlmesh_last_error_text(void);
-RLMESH_API int rlmesh_last_error_is_recoverable(void);
 
 /* The status that same call recorded — RLMESH_OK when none is. Redundant after
  * a status-returning call (it returned the same code); it is the only status
