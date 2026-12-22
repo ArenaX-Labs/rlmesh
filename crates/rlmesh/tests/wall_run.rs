@@ -15,13 +15,47 @@ use std::time::Duration;
 use common::arm::*;
 use rlmesh::prelude::*;
 use rlmesh::{
-    Clock, DType, EnvServer, EnvServerOptions, Flow, Model, Priority, RunHooks, RunOptions,
-    RunResult, StepEvent, Tensor,
+    Clock, DType, EnvServer, EnvServerOptions, Flow, Model, Priority, RunHooks, RunMode,
+    RunOptions, RunResult, StepEvent, Tensor,
 };
+
+/// [`VLA_ROBOT`] with the parts' own defaults: an action is played for 200 ms, and the next one
+/// waited for 100 ms.
+fn on_defaults() -> World {
+    let mut parts: serde_json::Value = serde_json::from_str(VLA_ROBOT).unwrap();
+    for part in parts.as_object_mut().unwrap().values_mut() {
+        part.as_object_mut().unwrap().remove("max_action_age_ms");
+    }
+    World::declared(&parts.to_string())
+}
+
+#[test]
+fn a_run_that_would_stop_a_robot_on_its_defaults_is_refused_before_it_takes_it() {
+    let world = on_defaults();
+    world.arm();
+    let robot = world.publishing(&ALL);
+    let slow = |mode: RunMode| RunOptions {
+        clock: Clock::wall().tick_hz(10.0).replan_every(4).into(),
+        duration: Some(Duration::from_secs(1)),
+        mode: Some(mode),
+        ..Default::default()
+    };
+    let model = model(&Eight::default());
+    let refused = run(&model, &world.address(), slow(RunMode::Command)).unwrap_err();
+    let refused = refused.to_string();
+    assert!(
+        refused.contains("stops the robot between chunks"),
+        "{refused}"
+    );
+    assert!(robot.dispatched.lock().unwrap().is_empty());
+    let shadow = run(&model, &world.address(), slow(RunMode::Shadow)).unwrap();
+    let mut said = shadow.advisories.iter().map(|a| a.message.as_str());
+    assert!(said.any(|said| refused.contains(said)), "{shadow:?}");
+}
 
 #[test]
 fn a_catalog_vla_spec_binds_a_robot_s_cameras_pose_and_gripper_and_commands_it() {
-    let world = World::start(VLA_ROBOT);
+    let world = on_defaults();
     world.arm();
     let _robot = world.publishing(&ALL);
     let steady = Steady::default();

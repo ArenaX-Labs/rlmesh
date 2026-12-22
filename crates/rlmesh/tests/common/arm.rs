@@ -260,8 +260,12 @@ fn patient(robot_json: &str) -> String {
 
 impl World {
     pub fn start(robot_json: &str) -> Self {
+        Self::declared(&patient(robot_json))
+    }
+
+    /// A robot that declares `robot_json` as it is.
+    pub fn declared(robot_json: &str) -> Self {
         rlmesh_session::clock::slow_down(SLOWER);
-        let robot_json = &patient(robot_json);
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
