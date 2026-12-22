@@ -1,0 +1,33 @@
+# Run a model on a robot
+
+`shadow_first.py` runs a model on a two-joint arm that has no physics. The first run is in shadow: the model reads the robot and answers, and nothing is sent.
+
+```bash
+uv run python examples/python/robots/shadow_first.py
+uv run python examples/python/robots/shadow_first.py --drive
+```
+
+`model.run(robot.address, clock=rlmesh.Clock.wall())` drives a robot that keeps its own time. It is Experimental.
+
+## What RLMesh does not do for you
+
+- Use it only where you can stop the robot by other means. It must never be the only thing between a robot and a person.
+- It checks what you state, not whether it is true. A line you paste from a refusal without reading it passes.
+- It limits each command, not speed or force. Set those in the robot's own controller.
+- While a run is up, the robot moves again at once when you arm it or when an operator's run ends.
+- It has not been tried on motors, over a real network, or on a computer that was suspended.
+
+## The first time on hardware
+
+1. Test the hardware e-stop with a run up. Stay outside the robot's reach with one hand on the stop, and keep everyone else away.
+2. Set the lowest speed and force and a small workspace in the robot's own controller. Give every commanded part `limits`.
+3. Write the model's spec from how the model was trained, not from the refusal.
+4. State the model's rate once, in the spec's `Timing(tick_hz=...)`. Read it back from `result.clock`.
+5. If the model commands deltas, check that each action is one step and not an offset from the start of its chunk.
+6. Run with `mode="shadow"` for a minute. Print each action beside the measured pose, and check its unit, sign, order and size by eye.
+7. Read every caution in `result.advisories` and do what it says.
+8. Arm the robot. Command the pose it already has, then one small move for each joint or axis, and measure it with a ruler or a protractor.
+9. Open and close the gripper on nothing, then on foam.
+10. Run the model for 5 seconds at low speed, then for longer. Compare how far the robot went with how far the model said.
+11. Stop it in every way at low speed: Ctrl-C, the network cable, killing the model, killing an operator's program. Time each stop.
+12. Raise the speed one step at a time.
