@@ -543,6 +543,7 @@ def test_a_robot_held_in_an_armed_session_needs_a_rearm_by_name(
 
 _STALLED_ROBOT = """
 import threading
+import time
 
 import numpy as np
 import rlmesh
@@ -552,44 +553,54 @@ from rlmesh.parts import Command, Joints, Safe
 
 ARM = Joints(
     names=["a", "b"], hz=200, command=Command.POSITION, safe=Safe.STOP,
-    hold_max_ms=100, max_action_age_ms=1000,
+    hold_max_ms=1000, max_action_age_ms=1000,
 )
 SPEC = ModelSpec({}, Action(Actuator(ACTION_JOINT_POS, dim=2, labels=["a", "b"], unit=1)))
 
-with rlmesh.Host() as host:
+with rlmesh.Host(lease_grace_ms=1000) as host:
     robot = rlmesh.numpy.Robot("arm", session=host)
     arm = robot.add("arm", ARM)
     robot.connect()
     robot.arm()
     stop = threading.Event()
     driven = threading.Event()
+    after = []
 
     def loop():
         q = np.zeros(2)
         rate = rlmesh.Rate(200)
+        stalled, last = False, time.monotonic()
         while not stop.is_set():
+            now = time.monotonic()
+            stalled, last = stalled or now - last > 1, now
             arm.publish(pos=q)
             if isinstance(arm.due(), np.ndarray):
                 driven.set()
+                if stalled:
+                    after.append(now)
             rate.sleep()
 
     thread = threading.Thread(target=loop)
     thread.start()
 
-    def predict(obs):
-        if driven.is_set() and not predict.said:
-            predict.said = True
-            print("DRIVING", flush=True)
-        return np.zeros(2, np.float32)
+    class Still(rlmesh.numpy.Model):
+        spec = SPEC
+        native_chunk = 10
+        said = False
 
-    predict.said = False
-    model = rlmesh.numpy.Model(predict, spec=SPEC)
-    model.run(robot.address, clock=rlmesh.Clock.wall(tick_hz=100), duration=3)
+        def predict_chunk(self, observation, horizon):
+            if driven.is_set() and not self.said:
+                self.said = True
+                print("DRIVING", flush=True)
+            return np.zeros((10, 2), np.float32)
+
+    clock = rlmesh.Clock.wall(tick_hz=100, replan_every=5)
+    Still().run(robot.address, clock=clock, duration=6)
     stop.set()
     thread.join()
     modes = arm.edge_stats()["modes"]
     robot.close()
-print("SAFE", modes["safe"][1], "DRIVING", modes["driving"][1], flush=True)
+print("SAFE", modes["safe"][1], "AFTER", len(after), flush=True)
 """
 
 
@@ -609,13 +620,14 @@ def test_a_driven_robot_is_driven_again_after_its_process_stalls() -> None:
             _out, err = child.communicate(timeout=30)
             raise AssertionError(f"the robot was never driven: {err}")
         os.kill(child.pid, signal.SIGSTOP)
-        time.sleep(0.5)
+        # Longer than the lease and hold_max_ms, which is how long the robot then listens.
+        time.sleep(1.5)
         os.kill(child.pid, signal.SIGCONT)
         out, err = child.communicate(timeout=60)
         assert child.returncode == 0, err
         report = out.split()
         assert report[:2] == ["SAFE", "0"], f"{out!r}: {err}"
-        assert int(report[3]) >= 2, out
+        assert int(report[3]) > 0, "it was not driven after the stall"
     finally:
         if child.poll() is None:
             child.kill()
