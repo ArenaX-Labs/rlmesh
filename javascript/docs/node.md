@@ -155,12 +155,17 @@ robot, leave that to the person watching it.
 | -------------------- | ---------------------------------------------------------------------------------------------------- |
 | `arm()`, `disarm()`  | Let the session's robots be commanded, or not                                                        |
 | `estop(reason)`      | Stop this robot at once, with no network. Then `clearEstop()`, `disarm()` and `arm()`                |
+| `clearEstop()`       | Clear this robot's stop at once, and the session's when the host agrees                              |
 | `reportSafe(reason)` | Say that the robot stopped on its own, such as from a watchdog. It takes no commands until `rearm()` |
 | `rearm(robot)`       | Let a robot that stopped on its own be commanded again. Default: this one                            |
 | `keep(label)`        | Keep the host's recording of the last minutes                                                        |
 | `edgeStats(path)`    | How a part's commands arrived: accepted, refused by reason, clamped, lost, and the latest            |
 
 `robot.mode` and `robot.modeReason` are the session's.
+
+`clearEstop()` resolves when the host has cleared the stop. It rejects with
+`TIMEOUT` when the host does not answer, and with `FORBIDDEN` when the host
+refuses. The message then names who holds the stop.
 
 ## Sessions
 
@@ -197,6 +202,7 @@ What a session refuses or loses is a `SessionError`. Its `code` says which.
 | `LEASE_BUSY`, `GROUP_BUSY` | An equal or higher class commands the part, or another part of its group     |
 | `NOT_READY`                | The robot cannot be commanded yet, or stopped on its own and needs `rearm()` |
 | `ESTOP_LATCHED`            | The session is in an emergency stop                                          |
+| `FORBIDDEN`                | This robot may not do that, such as clear another robot's e-stop             |
 | `NAME_TAKEN`               | Another process joined under this robot's name. Close this one               |
 | `TIMEOUT`                  | Nothing answered in time                                                     |
 | `UNSAFE`                   | A `safe` handler kept throwing, so a part may still be moving                |

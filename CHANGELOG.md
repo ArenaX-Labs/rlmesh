@@ -177,6 +177,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - Unreal: a `StepEnv` that destroys its own actor no longer freezes the game thread.
 - C++: `RunResult::success_rate()` counts an episode that reports no success as a failure, as the other languages do. It returned nothing when one episode reported none.
 - Rust, C and C++: `RemoteVectorEnv`'s metadata holds `autoreset_mode`, how the server restarts a finished lane, as Python's does. The metadata of a remote env no longer shows `rlmesh.gym.spec`, which carries a Gymnasium registration between Python programs.
+- JavaScript, in Node: `robot.clearEstop()` returns a promise of the host's answer. It rejects with `TIMEOUT` when the host does not answer, and with `FORBIDDEN` when the host refuses, naming who holds the stop. When another process takes the robot's name, `control` makes every moving part safe and rejects with the new code `NAME_TAKEN`. A robot closed while it rejoins has stopped rejoining when `close()` returns.
 
 ## [0.2.0-alpha.7] - 2026-12-17
 

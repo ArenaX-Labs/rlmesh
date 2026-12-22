@@ -25,7 +25,7 @@ module.exports = {
       if (due instanceof Error) throw due;
       return due;
     },
-    handoverDone: () => log.push('handover done'), close: async () => log.push('left'),
+    clearEstop: async () => { throw new Error('FORBIDDEN\\ncart-2 latched this e-stop'); }, handoverDone: () => log.push('handover done'), close: async () => log.push('left'),
   }),
 };`,
 );
@@ -103,6 +103,11 @@ test('a robot whose name was taken brakes, and then control says so', async () =
   const wheel = { command: () => state.log.push('go'), safe: (behaviour: string) => state.log.push(behaviour) };
   await assert.rejects(robot.control({ wheel }), (e) => e instanceof SessionError && e.code === 'NAME_TAKEN' && e.message === 'another process joined as robot cart');
   assert.deepEqual(state.log, ['go', 'brake']);
+});
+
+test('a refused clear says who holds the stop', async () => {
+  const robot = await Robot.connect('cart', { wheel: joints });
+  await assert.rejects(robot.clearEstop(), { name: 'SessionError', code: 'FORBIDDEN', message: 'cart-2 latched this e-stop' });
 });
 
 test('close waits for a command in flight, and brakes after it', async () => {

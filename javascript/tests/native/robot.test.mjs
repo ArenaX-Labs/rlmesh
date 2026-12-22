@@ -121,7 +121,7 @@ test('an e-stop latches at once, and a robot that stopped on its own waits for r
   assert.equal(robot.mode, 'armed');
   robot.estop('button');
   await until('the e-stop at the host', () => robot.mode === 'estop' && robot.modeReason === 'estop_local');
-  robot.clearEstop();
+  await robot.clearEstop();
   await until('the clear', () => robot.modeReason === 'estop_cleared');
   await robot.disarm();
   await robot.arm();
@@ -129,6 +129,20 @@ test('an e-stop latches at once, and a robot that stopped on its own waits for r
   await robot.rearm();
   await assert.rejects(robot.keep('a test'), { code: 'UNSUPPORTED' }, 'this host records nothing');
   assert.equal(robot.mode, 'armed');
+});
+
+test('a clear answers for the host, and an e-stop after it stands', async (t) => {
+  const host = await Host.open();
+  const robot = await Robot.connect('arm7', PARTS, { session: host });
+  t.after(() => robot.close().catch(() => {}));
+  robot.estop('button');
+  await until('the e-stop at the host', () => robot.modeReason === 'estop_local');
+  const cleared = robot.clearEstop();
+  robot.estop('again');
+  await cleared;
+  await until('the second e-stop at the host', () => robot.modeReason === 'estop_local');
+  await host.close();
+  await assert.rejects(robot.clearEstop(), { code: 'TIMEOUT' });
 });
 
 test('a session is hosted here when nothing else hosts it, by a robot or a recorder', async () => {

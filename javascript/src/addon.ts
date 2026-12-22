@@ -14,7 +14,7 @@ export interface NativeRobot {
   handoverDone(path: string): void;
   ask(verb: string, arg: string): Promise<void>;
   estop(reason: string): void;
-  clearEstop(): void;
+  clearEstop(): Promise<void>;
   reportSafe(reason: string): void;
   edgeStats(path: string): unknown;
   close(): Promise<void>;

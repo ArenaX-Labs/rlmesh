@@ -1,10 +1,12 @@
 use std::collections::HashMap;
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use napi::bindgen_prelude::{BigInt, Either, Uint8Array};
-use napi::{Result, tokio};
+use napi::bindgen_prelude::{BigInt, Either, PromiseRaw, Uint8Array};
+use napi::{Env, Result, tokio};
 use napi_derive::napi;
+use rlmesh_session::SessionError;
 use rlmesh_session::edge::{Rejection, Robot};
 use rlmesh_session::sdk::{self, EmbeddedHost};
 use rlmesh_session::spec::apply::Tensor;
@@ -12,6 +14,9 @@ use rlmesh_session::wire::{Encoding, FieldSpec, PartSpec, ParticipantId, ReasonC
 
 use crate::errors::{error, invalid, session, session_err};
 use crate::{place, seconds};
+
+/// How long the host has to answer a cleared e-stop.
+const CLEAR_WAIT: Duration = Duration::from_secs(2);
 
 /// Packed values, or a text.
 type Bytes = Either<String, Uint8Array>;
@@ -286,10 +291,20 @@ impl NativeRobot {
         Ok(())
     }
 
+    /// Clears the local latch before it returns, so an `estop` after it stands. The promise is the
+    /// host's answer.
     #[napi]
-    pub fn clear_estop(&self) -> Result<()> {
-        self.robot()?.clear_estop();
-        Ok(())
+    pub fn clear_estop<'env>(&self, env: &'env Env) -> Result<PromiseRaw<'env, ()>> {
+        let answer = self.robot()?.clear_estop();
+        env.spawn_future(async move {
+            match tokio::time::timeout(CLEAR_WAIT, answer.wait()).await {
+                Err(_) | Ok(Err(SessionError::Closed)) => Err(error(
+                    "TIMEOUT",
+                    "the host did not answer: this robot's own e-stop is cleared, the session's may not be",
+                )),
+                Ok(answer) => answer.map_err(session_err),
+            }
+        })
     }
 
     /// Tells the host this robot stopped on its own: it is held until `rearm`.

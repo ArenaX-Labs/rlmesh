@@ -217,8 +217,13 @@ export class Robot<const P extends Parts = Parts> implements AsyncDisposable {
   estop(reason = 'estop'): void {
     call(() => this.native.estop(reason));
   }
-  clearEstop(): void {
-    call(() => this.native.clearEstop());
+  /**
+   * Clear this robot's e-stop at once, and ask the host to clear the session's. Resolves when the host
+   * has. Rejects with `TIMEOUT` when it does not answer, and with `FORBIDDEN` when it refuses, naming
+   * who holds the stop.
+   */
+  async clearEstop(): Promise<void> {
+    await wait(() => this.native.clearEstop());
   }
   /** Say that the robot stopped on its own, such as from a watchdog. It takes no commands until `rearm()`. */
   reportSafe(reason: string): void {
