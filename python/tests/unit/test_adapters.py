@@ -1214,7 +1214,7 @@ def test_an_image_tag_that_contradicts_its_space_is_refused() -> None:
         action=LIBERO_ACTION,
     )
     with pytest.raises(
-        adapt.AdapterResolutionError, match=r'"cam" says layout "hwc".*looks like "chw"'
+        adapt.AdapterResolutionError, match=r'"cam" has layout "hwc".*looks like "chw"'
     ):
         adapt.tag(env, tags)
     assert adapt.EnvTags.from_metadata(env.metadata) is None

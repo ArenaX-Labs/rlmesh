@@ -87,7 +87,7 @@ pub enum JoinError {
         space: (f64, f64),
     },
     #[error(
-        "the image tag of {key:?} says layout {declared:?}, and its space then has {channels} \
+        "the image tag of {key:?} has layout {declared:?}, and its space then has {channels} \
          channels: the space looks like {other:?}, so tag it layout={other:?}, or declare the \
          space as {declared:?}"
     )]
