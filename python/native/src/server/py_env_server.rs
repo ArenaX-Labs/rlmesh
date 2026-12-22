@@ -66,6 +66,8 @@ enum ServerState {
 #[pyclass(module = "rlmesh._rlmesh")]
 pub struct PyEnvServer {
     id: u64,
+    /// The process it was created in.
+    process: u32,
     state: StdMutex<ServerState>,
     address: String,
     env_contract: EnvContract,
@@ -194,6 +196,7 @@ fn construct_server(
         other => PyErr::new::<pyo3::exceptions::PyConnectionError, _>(other.to_string()),
     })?;
     Ok(PyEnvServer {
+        process: std::process::id(),
         id,
         address: binding.address(),
         env_contract,
@@ -325,11 +328,17 @@ impl PyEnvServer {
     #[pyo3(signature = (timeout=None))]
     fn wait(&self, py: Python<'_>, timeout: Option<f64>) -> PyResult<bool> {
         let timeout = parse_wait_timeout(timeout)?;
+        if self.inherited() {
+            return Ok(true);
+        }
         py.detach(|| wait_background_server(&self.state, timeout))
     }
 
     /// Shutdown the server.
     fn shutdown(&self, py: Python<'_>) -> PyResult<()> {
+        if self.inherited() {
+            return Ok(());
+        }
         self.shutdown.trigger("local shutdown");
         // Never join from an env callback: shutdown would wait for that same callback.
         if super::py_environment::in_server_callback(self.id) {
@@ -382,9 +391,23 @@ pub(crate) fn spawn_signal_shutdown(shutdown: ShutdownTrigger) {
     });
 }
 
+impl PyEnvServer {
+    /// Whether a forked process inherited this server: the threads that serve and close it are its
+    /// parent's, and nothing here could wait for them.
+    fn inherited(&self) -> bool {
+        self.process != std::process::id()
+    }
+}
+
 impl Drop for PyEnvServer {
     #[allow(unsafe_code)]
     fn drop(&mut self) {
+        if self.inherited() {
+            if let Ok(mut state) = self.state.try_lock() {
+                std::mem::forget(std::mem::replace(&mut *state, ServerState::Stopped));
+            }
+            return;
+        }
         self.shutdown.trigger("drop");
 
         // After interpreter finalization, attaching to Python below would be unsound.

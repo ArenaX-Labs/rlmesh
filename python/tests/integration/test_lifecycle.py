@@ -650,6 +650,101 @@ def test_an_interrupt_that_loses_a_steps_answer_needs_a_reset(lanes: int) -> Non
         server.shutdown()
 
 
+_FORKS = """
+import os, signal, sys, rlmesh
+remote = rlmesh.RemoteEnv(sys.argv[1])
+remote.reset(seed=0)
+child = os.fork()
+if child == 0:
+    signal.alarm(20)  # a call that waits instead ends the child by this signal
+    for call in (lambda: remote.step(0), remote.reset, remote.render):
+        try:
+            call()
+        except RuntimeError as refused:
+            print(refused, flush=True)
+    remote.close()
+    sys.exit(0)
+print("child ended with", os.waitpid(child, 0)[1], flush=True)
+print("parent stepped to", remote.step(0)[0], flush=True)
+remote.close()
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork (POSIX)")
+def test_a_forked_child_neither_uses_nor_ends_its_parents_connection() -> None:
+    import subprocess
+    import sys
+
+    server = env_server(TinyEnv())
+    server.start()
+    try:
+        ran = subprocess.run(
+            [sys.executable, "-c", _FORKS, server.address],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    finally:
+        server.shutdown()
+    *refusals, ended, stepped = ran.stdout.splitlines()
+    assert (ended, stepped) == ("child ended with 0", "parent stepped to 1"), ran
+    assert len(refusals) == 3, ran
+    for refusal in refusals:
+        assert refusal.startswith("this RemoteEnv belongs to the process"), refusal
+        assert "spawn or forkserver" in refusal, refusal
+
+
+_FORKS_WHILE_SERVING = """
+import os, signal, sys, rlmesh
+from rlmesh import spaces
+
+class Env:
+    observation_space = action_space = spaces.Discrete(2)
+    def reset(self, *, seed=None, options=None):
+        return 0, {}
+    def step(self, action):
+        return 1, 1.0, False, False, {}
+    def close(self):
+        pass
+
+server = rlmesh.EnvServer(Env(), ":0/env")
+if sys.argv[1] == "started":
+    server.start()
+child = os.fork()
+if child == 0:
+    signal.alarm(20)
+    if sys.argv[2] == "shuts down":
+        server.shutdown()
+    sys.exit(0)
+print("child ended with", os.waitpid(child, 0)[1], flush=True)
+if sys.argv[1] != "started":
+    server.start()
+remote = rlmesh.RemoteEnv(server.address)
+remote.reset()
+print("parent serves", remote.step(0)[0], flush=True)
+remote.close()
+server.shutdown()
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork (POSIX)")
+@pytest.mark.parametrize("child", ["exits", "shuts down"])
+@pytest.mark.parametrize("server", ["started", "bound"])
+def test_a_forked_child_exits_and_leaves_its_parents_server_running(
+    server: str, child: str
+) -> None:
+    import subprocess
+    import sys
+
+    ran = subprocess.run(
+        [sys.executable, "-c", _FORKS_WHILE_SERVING, server, child],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert ran.stdout.splitlines() == ["child ended with 0", "parent serves 1"], ran
+
+
 def test_client_rejects_invalid_timeout() -> None:
     from rlmesh._rlmesh import PyEnvClient
 

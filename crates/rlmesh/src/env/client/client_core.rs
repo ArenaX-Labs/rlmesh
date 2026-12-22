@@ -326,7 +326,12 @@ impl EnvClientCore {
         if self.closed {
             return Err(Error::Runtime(format!("{} is closed", self.name)));
         }
-        Ok(())
+        rlmesh_session::transport::refuse_forked_child().map_err(|err| {
+            let name = self.name;
+            Error::Runtime(format!(
+                "this {name} belongs to the process it was opened in. {err}"
+            ))
+        })
     }
 
     /// The last step's answer did not reach the caller, so the next step needs a reset first.
@@ -554,6 +559,10 @@ impl EnvClientCore {
             return Ok(());
         }
         self.closed = true;
+        // The connection is the parent's, and nothing here could wait for its end.
+        if rlmesh_session::transport::refuse_forked_child().is_err() {
+            return Ok(());
+        }
         let bound = self.request_timeout.unwrap_or(CLOSE_GRACE);
         match &self.inner {
             Link::Lockstep { client, .. } => {
