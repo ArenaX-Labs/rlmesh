@@ -33,6 +33,59 @@ async fn connect_child() {
         .unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn host_child() {
+    if std::env::var_os(CHILD).is_none() {
+        return;
+    }
+    let host = rlmesh_session::address::host_at(
+        "127.0.0.1:0".parse().unwrap(),
+        "lost",
+        Duration::from_secs(1),
+        false,
+    )
+    .await
+    .unwrap();
+    println!("INVITE {}", host.address.participant_invite("env"));
+    std::future::pending::<()>().await;
+}
+
+#[test]
+fn an_env_server_whose_session_host_is_lost_stops_with_a_connection_error() {
+    let mut child = Child(
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "host_child", "--nocapture"])
+            .env(CHILD, "1")
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut lines = std::io::BufReader::new(child.0.stdout.take().unwrap()).lines();
+    let invite = loop {
+        let line = lines.next().expect("the child hosts").unwrap();
+        if let Some(invite) = line.strip_prefix("INVITE ") {
+            break invite.to_string();
+        }
+    };
+    let options = rlmesh::EnvServerOptions {
+        address: Some(invite),
+        ..Default::default()
+    };
+    let server = rlmesh::EnvServer::new(common::toy::Toy::new(), options).unwrap();
+    server.start().unwrap();
+    let served = rlmesh::RemoteEnvOptions::default().address(server.address());
+    rlmesh::RemoteEnv::new(served).unwrap().close().unwrap();
+    drop(child);
+    let err = server.wait(Some(Duration::from_secs(60))).unwrap_err();
+    let text = err.to_string();
+    assert_eq!(err.class(), rlmesh::ErrorClass::ConnectionError, "{text}");
+    assert!(
+        text.starts_with("lost the session host at 127.0.0.1:")
+            && text.ends_with("; this server stopped because of it"),
+        "{text}"
+    );
+}
+
 struct Child(std::process::Child);
 
 impl Drop for Child {

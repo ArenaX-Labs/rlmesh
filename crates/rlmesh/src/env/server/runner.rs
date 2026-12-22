@@ -224,7 +224,10 @@ fn drive<E: Driven + Send + Sync + 'static>(
             let serve_result = binding
                 .serve(Arc::clone(&environment) as _, options, cancel)
                 .await
-                .map_err(|err| Error::server(err.to_string()));
+                .map_err(|err| match err {
+                    crate::lockstep::GymError::Unreachable(why) => Error::Connection(why),
+                    other => Error::server(other.to_string()),
+                });
             stop.abort();
             // A transport failure begins stopping before close callbacks; later token firings cannot replace it.
             shutdown.trigger("serve ended");
@@ -272,6 +275,11 @@ fn serve_failure(serve: Result<()>, close: Result<()>) -> Result<()> {
     };
     match (serve, close) {
         (Ok(()), Ok(())) => Ok(()),
+        (Err(Error::Connection(lost)), Ok(())) => Err(Error::Connection(lost)),
+        (Err(Error::Connection(lost)), Err(close)) => Err(Error::Connection(format!(
+            "{lost}; close failed: {}",
+            text(close)
+        ))),
         (Err(err), Ok(())) | (Ok(()), Err(err)) => {
             Err(Error::Internal(format!("serve failed: {}", text(err))))
         }
