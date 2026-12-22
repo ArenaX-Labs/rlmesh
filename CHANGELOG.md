@@ -229,6 +229,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - An episode's `duration_s` and `duration_ms` do not change when the system clock is set during the episode. A clock set back gave 0, one set forward too much.
 - A served model that declares an `execution_horizon` or `timing.execution` out of range is refused under that name. The message named `replan_every`, which the caller never gave.
 - Python: a `Box` of a dtype that rlmesh lacks, such as `longdouble`, is refused by the dtype's name when its server is made. The message was `dtype Unspecified has no v2 code`. `adapters.resolve` refuses a `Timing(execution=...)` out of range, as publishing the spec does.
+- Python: the terminal viewer shows the steps per second. It always showed `0.0sps`.
 
 ## [0.2.0-alpha.7] - 2026-12-17
 

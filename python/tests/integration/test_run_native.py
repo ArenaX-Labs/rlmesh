@@ -343,11 +343,22 @@ class _ScriptedViewer:
         self.quit_once_fed = quit_once_fed
         self.steps = 0
         self.feeds: list[tuple[int, int]] = []
+        self.speeds: list[tuple[float, float]] = []
         self.held: list[bool] = []
 
-    def feed(self, *, obs: Any, steps: int, episode: int, **_hud: Any) -> None:
+    def feed(
+        self,
+        *,
+        obs: Any,
+        steps: int,
+        episode: int,
+        sps: float,
+        elapsed_s: float,
+        **_hud: Any,
+    ) -> None:
         assert obs.shape == (2,)
         self.feeds.append((episode, steps))
+        self.speeds.append((sps, steps / elapsed_s))
 
     def pace(self) -> float:
         self.steps += 1
@@ -378,6 +389,7 @@ def test_a_viewer_skip_truncates_the_episode_and_the_run_goes_on(
     result = rlmesh.run(_model(), CountEnv(episode_len=0), episodes=2, view=True)
     assert [(e.steps, e.truncated) for e in result.episodes] == [(3, True), (3, True)]
     assert viewer.feeds[:3] == [(0, 0), (0, 1), (0, 2)]
+    assert all(shown == pytest.approx(speed) for shown, speed in viewer.speeds)
     assert viewer.held == [True]
 
 

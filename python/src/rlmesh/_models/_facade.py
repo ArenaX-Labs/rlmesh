@@ -158,6 +158,7 @@ class FacadeHookRelay:
                 seed=seed,
                 model_ms=predict_ms,
                 env_ms=step_ms,
+                sps=steps / elapsed_s if elapsed_s > 0 else 0.0,
                 elapsed_s=elapsed_s,
             )
 
