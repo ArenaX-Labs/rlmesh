@@ -127,7 +127,9 @@ impl RemoteEnv {
     ///
     /// It fails (the RuntimeError class) before this client's first `reset`, unless it drives a
     /// robot, after a `reset` that failed, and after a step that may have run unseen (it timed
-    /// out, was cancelled, or its connection was lost), until the next `reset` that succeeds.
+    /// out, was cancelled, or its connection was lost), until the next `reset` that succeeds. A
+    /// robot needs no first `reset`, which may move it: after a connection lost in a step, a new
+    /// client's first step may repeat that step on the robot.
     #[allow(clippy::type_complexity)]
     pub fn step(&mut self, action: Value) -> Result<(Value, f64, bool, bool, InfoDict)> {
         refuse_in_async_context("RemoteEnv::step")?;
