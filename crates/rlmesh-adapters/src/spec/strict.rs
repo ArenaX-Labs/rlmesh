@@ -21,7 +21,7 @@ use super::model::{InputNode, ModelLeaf, ModelSpec};
 /// PUBLISH gate: an author's own core must understand every kind and bare field).
 pub fn reject_unknowns_env(tags: &EnvTags) -> Result<(), String> {
     walk_obs(&tags.observation, &NodePath::root(), true)?;
-    reject_action(&tags.action)?;
+    reject_action(&tags.action, "action")?;
     reject_unsanctioned_roles_env(tags, RolePolicy::Passthrough)
 }
 
@@ -29,7 +29,7 @@ pub fn reject_unknowns_env(tags: &EnvTags) -> Result<(), String> {
 pub fn reject_unknowns_model(spec: &ModelSpec) -> Result<(), String> {
     spec.timing.check()?;
     walk_input(&spec.input, &NodePath::root(), true)?;
-    reject_action(&spec.output)?;
+    reject_action(&spec.output, "output")?;
     reject_unsanctioned_roles_model(spec, RolePolicy::Passthrough)
 }
 
@@ -38,13 +38,13 @@ pub fn reject_unknowns_model(spec: &ModelSpec) -> Result<(), String> {
 /// *kind* is the resolver's to ignore-or-fail, not this pass's).
 pub fn reject_bare_fields_env(tags: &EnvTags) -> Result<(), String> {
     walk_obs(&tags.observation, &NodePath::root(), false)?;
-    reject_action(&tags.action)
+    reject_action(&tags.action, "action")
 }
 
 /// Reject only *bare* unknown fields in a model spec (the READ taint).
 pub fn reject_bare_fields_model(spec: &ModelSpec) -> Result<(), String> {
     walk_input(&spec.input, &NodePath::root(), false)?;
-    reject_action(&spec.output)
+    reject_action(&spec.output, "output")
 }
 
 /// The publish-gate policy for ad-hoc (unregistered) roles, from most to
@@ -92,13 +92,13 @@ fn reject_role(role: &str, locus: &str, policy: RolePolicy) -> Result<(), String
 /// Reject any role an env spec declares that `policy` disallows.
 pub fn reject_unsanctioned_roles_env(tags: &EnvTags, policy: RolePolicy) -> Result<(), String> {
     walk_obs_roles(&tags.observation, &NodePath::root(), policy)?;
-    reject_action_roles(&tags.action, policy)
+    reject_action_roles(&tags.action, "action", policy)
 }
 
 /// Reject any role a model spec declares that `policy` disallows.
 pub fn reject_unsanctioned_roles_model(spec: &ModelSpec, policy: RolePolicy) -> Result<(), String> {
     walk_input_roles(&spec.input, &NodePath::root(), policy)?;
-    reject_action_roles(&spec.output, policy)
+    reject_action_roles(&spec.output, "output", policy)
 }
 
 fn walk_obs_roles(node: &ObsNode, path: &NodePath, policy: RolePolicy) -> Result<(), String> {
@@ -115,7 +115,7 @@ fn walk_obs_roles(node: &ObsNode, path: &NodePath, policy: RolePolicy) -> Result
 }
 
 fn obs_leaf_roles(leaf: &ObsLeaf, path: &NodePath, policy: RolePolicy) -> Result<(), String> {
-    let locus = format!("observation {:?}", path.to_string());
+    let locus = at("observation", path);
     match leaf {
         ObsLeaf::Image(tag) => reject_role(&tag.role, &locus, policy),
         ObsLeaf::State(tag) => reject_role(&tag.role, &locus, policy),
@@ -144,7 +144,7 @@ fn walk_input_roles(node: &InputNode, path: &NodePath, policy: RolePolicy) -> Re
 }
 
 fn model_leaf_roles(leaf: &ModelLeaf, path: &NodePath, policy: RolePolicy) -> Result<(), String> {
-    let locus = format!("model input {:?}", path.to_string());
+    let locus = at("input", path);
     match leaf {
         ModelLeaf::Image(input) => reject_role(&input.role, &locus, policy),
         ModelLeaf::State(input) => input
@@ -157,10 +157,10 @@ fn model_leaf_roles(leaf: &ModelLeaf, path: &NodePath, policy: RolePolicy) -> Re
     }
 }
 
-fn reject_action_roles(action: &Action, policy: RolePolicy) -> Result<(), String> {
+fn reject_action_roles(action: &Action, root: &str, policy: RolePolicy) -> Result<(), String> {
     for (index, actuator) in action.components.iter().enumerate() {
         if let Some(role) = &actuator.role {
-            reject_role(role, &format!("action component[{index}]"), policy)?;
+            reject_role(role, &format!("{root}.components[{index}]"), policy)?;
         }
     }
     Ok(())
@@ -189,23 +189,21 @@ fn walk_obs(node: &ObsNode, path: &NodePath, reject_kinds: bool) -> Result<(), S
 
 fn obs_leaf(leaf: &ObsLeaf, path: &NodePath, reject_kinds: bool) -> Result<(), String> {
     match leaf {
-        ObsLeaf::Image(tag) => bare_field(&tag.unknown, path),
-        ObsLeaf::State(tag) => bare_field(&tag.unknown, path),
-        ObsLeaf::Text(tag) => bare_field(&tag.unknown, path),
+        ObsLeaf::Image(tag) => bare_field(&tag.unknown, &at("observation", path)),
+        ObsLeaf::State(tag) => bare_field(&tag.unknown, &at("observation", path)),
+        ObsLeaf::Text(tag) => bare_field(&tag.unknown, &at("observation", path)),
         ObsLeaf::Split(layout) => {
             layout
                 .fields
                 .iter()
                 .enumerate()
                 .try_for_each(|(index, field)| {
-                    bare_field_at(
-                        &field.unknown,
-                        &format!("feature {:?} field[{index}]", path.to_string()),
-                    )
+                    let locus = format!("{}.fields[{index}]", at("observation", path));
+                    bare_field(&field.unknown, &locus)
                 })
         }
         ObsLeaf::Unknown { kind, .. } if reject_kinds => {
-            Err(unknown_kind_msg("observation", kind, path))
+            Err(unknown_kind_msg(kind, &at("observation", path)))
         }
         ObsLeaf::Unknown { .. } => Ok(()),
     }
@@ -225,55 +223,54 @@ fn walk_input(node: &InputNode, path: &NodePath, reject_kinds: bool) -> Result<(
 
 fn model_leaf(leaf: &ModelLeaf, path: &NodePath, reject_kinds: bool) -> Result<(), String> {
     match leaf {
-        ModelLeaf::Image(input) => bare_field(&input.unknown, path),
+        ModelLeaf::Image(input) => bare_field(&input.unknown, &at("input", path)),
         ModelLeaf::State(input) => {
-            bare_field(&input.unknown, path)?;
+            bare_field(&input.unknown, &at("input", path))?;
             input
                 .components
                 .iter()
                 .enumerate()
                 .try_for_each(|(index, part)| {
-                    bare_field_at(
-                        &part.unknown,
-                        &format!("feature {:?} part[{index}]", path.to_string()),
-                    )
+                    let locus = format!("{}.components[{index}]", at("input", path));
+                    bare_field(&part.unknown, &locus)
                 })
         }
-        ModelLeaf::Text(input) => bare_field(&input.unknown, path),
-        ModelLeaf::Custom(input) => bare_field(&input.unknown, path),
+        ModelLeaf::Text(input) => bare_field(&input.unknown, &at("input", path)),
+        ModelLeaf::Custom(input) => bare_field(&input.unknown, &at("input", path)),
         ModelLeaf::Unknown { kind, .. } if reject_kinds => {
-            Err(unknown_kind_msg("model input", kind, path))
+            Err(unknown_kind_msg(kind, &at("input", path)))
         }
         ModelLeaf::Unknown { .. } => Ok(()),
     }
 }
 
-fn unknown_kind_msg(domain: &str, kind: &str, path: &NodePath) -> String {
+/// `path` below the spec's field `root`: `observation.camera`, `input[0]`.
+fn at(root: &str, path: &NodePath) -> String {
+    let below = path.to_string();
+    if path == &NodePath::root() {
+        root.to_owned()
+    } else if below.starts_with('[') {
+        format!("{root}{below}")
+    } else {
+        format!("{root}.{below}")
+    }
+}
+
+fn unknown_kind_msg(kind: &str, locus: &str) -> String {
     format!(
-        "{domain} {:?} declares unrecognized kind {kind:?}; this core cannot build it \
-         (upgrade the runtime, or this spec cannot be published here)",
-        path.to_string()
+        "{locus} declares unrecognized kind {kind:?}; this core cannot build it \
+         (upgrade the runtime, or this spec cannot be published here)"
     )
 }
 
-fn reject_action(action: &Action) -> Result<(), String> {
+fn reject_action(action: &Action, root: &str) -> Result<(), String> {
     for (index, actuator) in action.components.iter().enumerate() {
-        bare_field_at(
-            &actuator.unknown,
-            &format!(
-                "action component[{index}] (role {:?})",
-                actuator.role.as_deref().unwrap_or("opaque")
-            ),
-        )?;
+        bare_field(&actuator.unknown, &format!("{root}.components[{index}]"))?;
     }
     Ok(())
 }
 
-fn bare_field(unknown: &BTreeMap<String, Value>, path: &NodePath) -> Result<(), String> {
-    bare_field_at(unknown, &format!("feature {:?}", path.to_string()))
-}
-
-fn bare_field_at(unknown: &BTreeMap<String, Value>, locus: &str) -> Result<(), String> {
+fn bare_field(unknown: &BTreeMap<String, Value>, locus: &str) -> Result<(), String> {
     match first_bare_field(unknown) {
         None => Ok(()),
         Some(field) => Err(format!(

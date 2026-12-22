@@ -41,8 +41,8 @@ fn a_time_without_a_declared_tick_rate_is_refused_naming_the_setting() {
         "replan_every=100 ms is a time, but the env declares no tick rate to turn it into ticks"
     ));
     assert!(refused.contains("Ticks always work: give replan_every in ticks"));
-    assert!(refused.contains("metadata[\"rlmesh.env.v1.tick_hz\"]"));
-    assert!(refused.contains("Clock.stepped(..., tick_hz=...)"));
+    assert!(refused.contains("under \"rlmesh.env.v1.tick_hz\""));
+    assert!(refused.contains("for this run as the clock's tick_hz"));
     assert!(refused.ends_with("latency=20 ms is a time too; give it in ticks"));
 }
 
@@ -275,7 +275,7 @@ fn a_given_tick_rate_stands_in_for_an_env_that_declares_none_and_never_contradic
     assert_eq!(
         refused,
         "tick_hz=20 contradicts the env's declared step rate of 30 Hz \
-         (metadata[\"rlmesh.env.v1.tick_hz\"]); drop tick_hz, which only stands in for an env \
+         (under \"rlmesh.env.v1.tick_hz\"); drop tick_hz, which only stands in for an env \
          that declares none"
     );
     let ticks_only = plan(Clock::stepped().replan_every(3).tick_hz(20.0), None);

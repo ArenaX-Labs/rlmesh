@@ -1022,7 +1022,7 @@ fn settle_rate(
     match (declared, given) {
         (Some(env), Some(hz)) if (env - hz).abs() > 1e-9 * env.max(hz) => {
             problems.push(format!(
-                "tick_hz={} contradicts the env's declared step rate of {} Hz (metadata[\"{}\"]); \
+                "tick_hz={} contradicts the env's declared step rate of {} Hz (under \"{}\"); \
                  drop tick_hz, which only stands in for an env that declares none",
                 number(hz),
                 number(env),
@@ -1066,8 +1066,8 @@ fn to_ticks(
             format!(
                 "{name}={span} is a time, but the env declares no tick rate to turn it into \
                  ticks. {TICKS_ALWAYS_WORK}: give {name} in ticks. Or declare the env's step \
-                 rate, its steps per second, as metadata[\"{key}\"] on the env (tick_hz on an \
-                 EnvFactory), or give it for this run as Clock.stepped(..., tick_hz=...)",
+                 rate, its steps per second, in its metadata under \"{key}\" (tick_hz on an \
+                 EnvFactory), or give it for this run as the clock's tick_hz",
                 key = crate::ENV_TICK_HZ_KEY
             )
         });

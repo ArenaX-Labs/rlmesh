@@ -69,7 +69,7 @@ fn a_newer_envs_bare_tag_field_is_refused_naming_it_and_the_older_side() {
     let refused = run_against(&tags).expect_err("a modifier this model cannot read");
     let message = refused.to_string();
     assert!(message.contains("\"deadband\""), "{message}");
-    assert!(message.contains("action component[2]"), "{message}");
+    assert!(message.contains("action.components[2]"), "{message}");
     assert!(
         message.contains("the env's tags are newer than this model's rlmesh"),
         "{message}"

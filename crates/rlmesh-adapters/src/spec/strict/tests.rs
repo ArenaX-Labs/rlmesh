@@ -61,7 +61,7 @@ fn the_publish_door_rejects_an_unknown_leaf_type() {
     .unwrap();
     let err = reject_unknowns_env(&env).unwrap_err();
     assert!(
-        err.contains(r#"observation "mic" declares unrecognized kind "audio""#),
+        err.contains(r#"observation.mic declares unrecognized kind "audio""#),
         "got: {err}"
     );
     let model: ModelSpec = serde_json::from_str(
@@ -71,7 +71,7 @@ fn the_publish_door_rejects_an_unknown_leaf_type() {
     .unwrap();
     let err = reject_unknowns_model(&model).unwrap_err();
     assert!(
-        err.contains(r#"model input "vibe" declares unrecognized kind "haptics""#),
+        err.contains(r#"input.vibe declares unrecognized kind "haptics""#),
         "got: {err}"
     );
 }
@@ -108,7 +108,7 @@ fn inner_leaf_unknown_field_fails_the_gate() {
     .unwrap();
     let err = reject_unknowns_env(&dirty).unwrap_err();
     assert!(
-        err.contains("field[0]") && err.contains("\"wobble\"") && err.contains("prefix it `x-`"),
+        err.contains("fields[0]") && err.contains("\"wobble\"") && err.contains("prefix it `x-`"),
         "got: {err}"
     );
     assert!(reject_bare_fields_env(&dirty).is_err(), "read taint");
@@ -128,7 +128,9 @@ fn inner_leaf_unknown_field_fails_the_gate() {
     .unwrap();
     let err = reject_unknowns_model(&dirty).unwrap_err();
     assert!(
-        err.contains("part[0]") && err.contains("\"wobble\"") && err.contains("prefix it `x-`"),
+        err.contains("components[0]")
+            && err.contains("\"wobble\"")
+            && err.contains("prefix it `x-`"),
         "got: {err}"
     );
 }
