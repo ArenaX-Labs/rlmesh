@@ -178,6 +178,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - C++: `RunResult::success_rate()` counts an episode that reports no success as a failure, as the other languages do. It returned nothing when one episode reported none.
 - Rust, C and C++: `RemoteVectorEnv`'s metadata holds `autoreset_mode`, how the server restarts a finished lane, as Python's does. The metadata of a remote env no longer shows `rlmesh.gym.spec`, which carries a Gymnasium registration between Python programs.
 - JavaScript, in Node: `robot.clearEstop()` returns a promise of the host's answer. It rejects with `TIMEOUT` when the host does not answer, and with `FORBIDDEN` when the host refuses, naming who holds the stop. When another process takes the robot's name, `robot.control` makes every moving part safe and rejects with the new code `NAME_TAKEN`. A robot closed while it rejoins has stopped rejoining when `close()` returns.
+- The advisory for a `binary` actuator that can only ever open, or only close, also comes when the split is on the very edge of the range, such as a model's `range=(-1, 1), threshold=0.0` against a `(0, 1)` gripper: the threshold applies after the range is mapped. It says which threshold splits the range in the middle, `0.5` there. What the adapter sends has not changed.
 
 ## [0.2.0-alpha.7] - 2026-12-17
 

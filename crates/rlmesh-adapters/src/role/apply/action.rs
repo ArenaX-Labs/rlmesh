@@ -78,12 +78,23 @@ impl ActionPlan {
     }
 }
 
-/// For a thresholded binary command, each element whose split lies outside the working range, so
-/// every value in that range lands on one side: its index, the split in the working range's
-/// units (`None` when the decision does not depend on the value), and whether it is always open.
-pub(in crate::role) fn stuck_splits(
-    segment: &crate::role::plan::ActionSegment,
-) -> Vec<(usize, Option<f64>, bool)> {
+/// An element of a thresholded binary command that decides the same for every value in its
+/// working range.
+pub(in crate::role) struct StuckSplit {
+    pub(in crate::role) element: usize,
+    /// Where the decision changes, in the working range's units; `None` when it never does.
+    pub(in crate::role) split: Option<f64>,
+    /// The split is on the edge of the working range, which decides as the rest of it does.
+    pub(in crate::role) at_edge: bool,
+    pub(in crate::role) open: bool,
+    /// The threshold that splits the working range in the middle, on the side that declares one
+    /// (the env's when both do).
+    pub(in crate::role) threshold: Option<f64>,
+}
+
+/// The elements of a thresholded binary command whose decision is the same at both ends of the
+/// working range, and so throughout it.
+pub(in crate::role) fn stuck_splits(segment: &crate::role::plan::ActionSegment) -> Vec<StuckSplit> {
     let thresholded = segment.threshold.is_some() || segment.model_threshold.is_some();
     let Some((low, high)) = segment.working_range else {
         return Vec::new();
@@ -92,17 +103,51 @@ pub(in crate::role) fn stuck_splits(
         return Vec::new();
     }
     let width = (segment.stop - segment.start) as usize;
-    let at = |x: f64| corrected(segment, &vec![x as f32; width], 0.0, true);
-    let (zero, one, middle) = (at(0.0), at(1.0), at((low + high) / 2.0));
-    let mut stuck = Vec::new();
-    for (index, ((d0, d1), dm)) in zero.iter().zip(&one).zip(&middle).enumerate() {
-        let slope = f64::from(d1 - d0);
-        let split = (slope != 0.0).then(|| -f64::from(*d0) / slope);
-        if !split.is_some_and(|split| (low..=high).contains(&split)) {
-            stuck.push((index, split, *dm >= 0.0));
+    let decision = |segment: &_, x: f64| corrected(segment, &vec![x as f32; width], 0.0, true);
+    let middle = (low + high) / 2.0;
+    let mut raised = segment.clone();
+    let declared = match (&mut raised.threshold, &mut raised.model_threshold) {
+        (Some(threshold), _) | (None, Some(threshold)) => {
+            *threshold += 1.0;
+            *threshold - 1.0
         }
-    }
-    stuck
+        (None, None) => return Vec::new(),
+    };
+    let ends = decision(segment, low)
+        .into_iter()
+        .zip(decision(segment, high));
+    let line = decision(segment, 0.0)
+        .into_iter()
+        .zip(decision(segment, 1.0));
+    let centre = decision(segment, middle)
+        .into_iter()
+        .zip(decision(&raised, middle));
+    ends.zip(line)
+        .zip(centre)
+        .enumerate()
+        .filter_map(|(element, (((at_low, at_high), (d0, d1)), (dm, raised)))| {
+            let slope = f64::from(d1 - d0);
+            // A split declared on an edge may land beside it once rounded to f32.
+            let rounding = 4.0 * f64::from(f32::EPSILON) * slope.abs() * low.abs().max(high.abs());
+            let same = |slack: f64| (f64::from(at_low) >= -slack) == (f64::from(at_high) >= -slack);
+            if !same(0.0) && !same(rounding) {
+                return None;
+            }
+            let per_threshold = f64::from(dm - raised);
+            Some(StuckSplit {
+                element,
+                split: (slope != 0.0).then(|| f64::from((0.0 - f64::from(d0) / slope) as f32)),
+                at_edge: slope != 0.0 && f64::from(at_low.abs().min(at_high.abs())) <= rounding,
+                open: dm >= 0.0,
+                threshold: (slope != 0.0 && per_threshold != 0.0).then(|| {
+                    let span = (slope * (high - low) / per_threshold).abs();
+                    // The decision is in f32: digits this far below the span are its rounding.
+                    let digit = 10_f64.powf(span.log10().floor() - 4.0);
+                    ((declared + f64::from(dm) / per_threshold) / digit).round() * digit
+                }),
+            })
+        })
+        .collect()
 }
 
 /// The model-side corrections, the unit and polarity bridges, the reorder onto the env's axes,

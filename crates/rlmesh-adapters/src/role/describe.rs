@@ -253,17 +253,22 @@ fn describe_segment(segment: &ActionSegment) -> String {
         }
     }
     if let Some(range) = segment.working_range {
-        for (index, split, open) in crate::role::apply::stuck_splits(segment) {
+        for stuck in crate::role::apply::stuck_splits(segment) {
             let element = if segment.stop - segment.start > 1 {
-                format!(" element {index}")
+                format!(" element {}", stuck.element)
             } else {
                 String::new()
             };
-            let at = split.map_or("nowhere".to_owned(), number);
+            let at = stuck.split.map_or("nowhere".to_owned(), number);
             let _ = write!(
                 note,
-                " (always {}{element}: split at {at} is outside {})",
-                if open { "open" } else { "closed" },
+                " (always {}{element}: split at {at} is {} {})",
+                if stuck.open { "open" } else { "closed" },
+                if stuck.at_edge {
+                    "at the edge of"
+                } else {
+                    "outside"
+                },
                 quoted_range(range)
             );
         }

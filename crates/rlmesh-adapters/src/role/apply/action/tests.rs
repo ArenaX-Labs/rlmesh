@@ -561,3 +561,80 @@ fn a_split_outside_the_working_range_is_advised_and_one_inside_is_not() {
         "{advisories:?}"
     );
 }
+
+#[test]
+fn a_split_on_the_edge_every_value_opens_at_is_advised_with_a_threshold_that_works() {
+    let side = |range: (f64, f64), invert: bool, threshold: Option<f64>| {
+        let mut actuator = gripper(Some(range));
+        actuator.invert = invert;
+        actuator.binary = threshold.is_some();
+        actuator.threshold = threshold;
+        actuator
+    };
+    type Case = ((f64, f64), bool, f64, Option<(&'static str, f64)>);
+    let unit = (0.0, 1.0);
+    let cases: [Case; 10] = [
+        (unit, false, 0.0, Some(("at the edge of", 0.5))),
+        (unit, false, 1.0, None),
+        (unit, false, 0.5, None),
+        (unit, false, -0.1, Some(("outside", 0.5))),
+        (unit, false, 1.1, Some(("outside", 0.5))),
+        (unit, true, -1.0, Some(("at the edge of", -0.5))),
+        (unit, true, 0.0, None),
+        ((0.1, 0.7), false, 0.1, Some(("at the edge of", 0.4))),
+        ((0.7, 0.9), false, 0.7, Some(("at the edge of", 0.8))),
+        ((0.3, 0.7), true, -0.7, Some(("at the edge of", -0.5))),
+    ];
+    for on_model in [false, true] {
+        for (range, invert, threshold, advised) in cases {
+            let sides = |threshold: f64| match on_model {
+                true => (
+                    side((-1.0, 1.0), invert, Some(threshold)),
+                    side(range, false, None),
+                ),
+                false => (
+                    side((-1.0, 1.0), false, None),
+                    side(range, invert, Some(threshold)),
+                ),
+            };
+            let run = |threshold: f64| {
+                let (model, env) = sides(threshold);
+                let mut advisories = Vec::new();
+                let plan = resolve(model, env, &mut advisories);
+                let sent: Vec<bool> = [-1.0, -0.5, 0.5, 1.0]
+                    .iter()
+                    .map(|&v| apply_one(&plan, v) == range.1 as f32)
+                    .collect();
+                let split: Vec<String> = advisories
+                    .into_iter()
+                    .map(|advisory| advisory.message)
+                    .filter(|message| message.contains("binary split"))
+                    .collect();
+                (sent, split)
+            };
+            let (sent, split) = run(threshold);
+            let case =
+                format!("model side {on_model}, {range:?}, {invert}, {threshold}: {split:?}");
+            let Some((place, works)) = advised else {
+                assert!(split.is_empty() && sent[0] != sent[3], "{case} {sent:?}");
+                continue;
+            };
+            let [message] = &split[..] else {
+                panic!("{case}")
+            };
+            let state = if sent[1] { "open" } else { "closed" };
+            let whose = if on_model { "model" } else { "env" };
+            for text in [
+                format!("{place} its range"),
+                format!("always {state}"),
+                format!("set the {whose}'s threshold to {works} to split"),
+            ] {
+                assert!(message.contains(&text), "{case}: {text}");
+            }
+            assert!(!message.contains("at -0,"), "{case}");
+            assert!(sent[1] == sent[2], "{case} {sent:?}");
+            let (sent, split) = run(works);
+            assert!(split.is_empty() && sent[1] != sent[2], "{case} {sent:?}");
+        }
+    }
+}

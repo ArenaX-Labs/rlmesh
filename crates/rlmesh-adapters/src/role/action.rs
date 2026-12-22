@@ -501,25 +501,42 @@ pub(super) fn plan_action(
     })
 }
 
-/// Warns when a thresholded binary command's split lies outside its working range, so every value
-/// in that range lands on one side.
+/// Warns when a thresholded binary command decides the same for every value in its working range.
 fn stuck_binary_advisory(role: &str, segment: &ActionSegment, advisories: &mut Vec<Advisory>) {
     let Some((low, high)) = segment.working_range else {
         return;
     };
     let width = segment.stop - segment.start;
-    for (index, split, open) in crate::role::apply::stuck_splits(segment) {
+    for stuck in crate::role::apply::stuck_splits(segment) {
         let element = if width > 1 {
-            format!(" element {index}")
+            format!(" element {}", stuck.element)
         } else {
             String::new()
         };
-        let at = split.map_or("nowhere".to_owned(), |split| format!("{split}"));
+        let at = stuck
+            .split
+            .map_or("nowhere".to_owned(), |split| format!("{}", split as f32));
+        let fix = stuck.threshold.map_or(String::new(), |threshold| {
+            format!(
+                "; set the {}'s threshold to {} to split that range in the middle",
+                if segment.threshold.is_some() {
+                    "env"
+                } else {
+                    "model"
+                },
+                threshold as f32
+            )
+        });
         advisories.push(Advisory::caution(format!(
-            "action role {}{element}: its binary split is at {at}, outside its range \
-             ({low}, {high}), so the command is always {}",
+            "action role {}{element}: its binary split is at {at}, {} its range ({low}, {high}), \
+             so the command is always {}{fix}",
             quoted(role),
-            if open { "open" } else { "closed" }
+            if stuck.at_edge {
+                "at the edge of"
+            } else {
+                "outside"
+            },
+            if stuck.open { "open" } else { "closed" }
         )));
     }
 }
