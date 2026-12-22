@@ -265,13 +265,16 @@ async fn a_robot_whose_name_another_process_took_brakes() {
             "{err}"
         );
     };
+    let publish = || mine.publish("wheel", 0, &[&0.0_f32.to_le_bytes()]);
+    assert!(matches!(publish(), Ok(None)), "the wheel brakes first");
+    assert_eq!(answer(cart.due("lift")), None);
     assert_eq!(answer(cart.due("wheel")), Some((EdgeMode::Safe, "brake")));
     told(mine.due("wheel").map(|_| ()));
     told(mine.due("lift").map(|_| ()));
-    told(
-        mine.publish("wheel", 0, &[&0.0_f32.to_le_bytes()])
-            .map(|_| ()),
-    );
+    told(publish().map(|_| ()));
+    drop(mine);
+    let robot = cart.slot.lock().expect("slot").take().expect("the robot");
+    sdk::close_robot(robot).await.expect("it closes");
 }
 
 #[tokio::test(flavor = "multi_thread")]

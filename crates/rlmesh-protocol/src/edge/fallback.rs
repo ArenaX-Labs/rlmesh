@@ -319,6 +319,12 @@ impl Fallback {
         self.owed = true;
     }
 
+    /// Whether the next tick still has a safe behaviour to give for a member driven before
+    /// ([`Self::owe_safe`], [`Self::retire`]).
+    pub fn owes_safe(&self) -> bool {
+        self.owed
+    }
+
     /// Another ladder replaces this one, or nothing will: it dispatches nothing more. If it
     /// ever drove a member its next tick is the safe behaviour, and it idles after that, so it
     /// never fights what drives the actuators next. Returns [`Self::driven`].

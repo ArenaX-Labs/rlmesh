@@ -495,6 +495,12 @@ impl EdgeCore {
         }
     }
 
+    /// Whether the next tick still has the safe behaviour to give for a part driven before
+    /// ([`Self::owe_safe`], [`Self::retire`]).
+    pub fn owes_safe(&self) -> bool {
+        self.fallback.owes_safe()
+    }
+
     /// Another edge replaces this one, or the robot is closing: it dispatches nothing more, and
     /// if it ever drove a part its next tick is the safe behaviour. Returns [`Self::driven`].
     pub fn retire(&mut self) -> Option<ChannelId> {

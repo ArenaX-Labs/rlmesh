@@ -137,14 +137,16 @@ class Robot(Generic[ArrayT]):
     behaviour of a part that was driven, even when a new command waits.
     The host has it wait for :meth:`rearm` unless ``rlmesh host --rearm-robots``.
     When another process joined under its name meanwhile, it does not take the
-    name back: a part that was driven asks for its safe behaviour once, and the
-    calls after that raise ``SessionException``.
+    name back: each part that was driven asks for its safe behaviour once.
+    After that ``publish``, and a ``due`` with nothing to do, raise
+    ``SessionException``.
 
     **A blocked loop cannot stop a motor.** A motor keeps its last command
     until the loop gives it another, and only :meth:`Part.due` tells the
     loop to. A loop held up by a blocking read, or one that has ended,
-    leaves a velocity or torque motor running. Give such a motor a hardware
-    watchdog or a driver timeout.
+    leaves a velocity or torque motor running. Stop the motors in a
+    ``finally`` around the loop, for a call that raises, and give such a
+    motor a hardware watchdog or a driver timeout.
 
     Commands come out as read-only ``rlmesh.Tensor`` values. To get them as
     NumPy, Torch or JAX arrays, import ``realtime`` from ``rlmesh.numpy``,

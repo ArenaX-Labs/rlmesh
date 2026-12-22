@@ -13,7 +13,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use crate::spec::normalise::authored_paths;
 use crate::wire::{ChannelId, PartSpec};
@@ -71,9 +71,16 @@ pub struct Published {
     parts: Vec<PartSpec>,
     paths: BTreeMap<ChannelId, String>,
     outlets: BTreeMap<String, Outlet>,
-    /// Another process has the name ([`Robot::give_up`]).
-    taken_over: AtomicBool,
+    /// Who has the name: [`HELD`], [`LOST`] or [`TOLD`].
+    name: AtomicU8,
 }
+
+/// The name is this process's.
+const HELD: u8 = 0;
+/// Another process has it, and a part this one drove is still owed its safe behaviour.
+const LOST: u8 = 1;
+/// Another process has it, and every call says so ([`Robot::give_up`]).
+const TOLD: u8 = 2;
 
 impl Published {
     /// Declares `robot_json` (the authored map) through `participant`, then
@@ -116,7 +123,7 @@ impl Published {
                 .collect(),
             parts,
             outlets,
-            taken_over: AtomicBool::new(false),
+            name: AtomicU8::new(HELD),
         })
     }
 
@@ -147,7 +154,11 @@ impl Published {
         capture_ns: i64,
         fields: &[&[u8]],
     ) -> Result<Option<u64>, SessionError> {
-        match self.outlet(path)? {
+        let outlet = self.outlet(path)?;
+        if !self.open()? {
+            return Ok(None);
+        }
+        match outlet {
             Outlet::Sample(publisher) => {
                 let spec = publisher.spec();
                 let packed =
@@ -180,7 +191,11 @@ impl Published {
         capture_ns: i64,
         value: Bytes,
     ) -> Result<Option<u64>, SessionError> {
-        match self.outlet(path)? {
+        let outlet = self.outlet(path)?;
+        if !self.open()? {
+            return Ok(None);
+        }
+        match outlet {
             Outlet::Sample(publisher) => publisher.publish(capture_ns, value),
             Outlet::Image(_) => self.publish(path, capture_ns, &[&value]),
         }
@@ -195,7 +210,11 @@ impl Published {
         capture_ns: i64,
         jpeg: Bytes,
     ) -> Result<(), SessionError> {
-        match self.outlet(path)? {
+        let outlet = self.outlet(path)?;
+        if !self.open()? {
+            return Ok(());
+        }
+        match outlet {
             Outlet::Image(publisher) => publisher.offer_jpeg(capture_ns, jpeg).map(|_| ()),
             Outlet::Sample(publisher) => Err(SessionError::WrongChannel {
                 part: publisher.spec().qualified(),
@@ -204,15 +223,17 @@ impl Published {
         }
     }
 
-    fn taken_over(&self) -> Result<(), SessionError> {
-        if self.taken_over.load(Ordering::Relaxed) {
-            return Err(SessionError::TakenOver(self.owner.to_string()));
+    /// Whether a sample may go out: not once another process has the name, which is an error
+    /// only when no part is still owed its safe behaviour.
+    fn open(&self) -> Result<bool, SessionError> {
+        match self.name.load(Ordering::Relaxed) {
+            HELD => Ok(true),
+            LOST => Ok(false),
+            _ => Err(SessionError::TakenOver(self.owner.to_string())),
         }
-        Ok(())
     }
 
     fn outlet(&self, path: &str) -> Result<&Outlet, SessionError> {
-        self.taken_over()?;
         self.outlets
             .get(path)
             .ok_or_else(|| SessionError::UnknownPart(format!("{}:{path}", self.owner)))
@@ -347,8 +368,9 @@ impl Robot {
     pub fn due_at(&self, path: &str, now_ns: i64) -> Result<Option<Due>, SessionError> {
         let tick = self.edges[self.edge_index(path)?].tick_at(now_ns);
         let due = self.due_of(tick);
+        self.settle_name();
         if due.is_none() {
-            self.published.taken_over()?;
+            self.published.open()?;
         }
         Ok(due)
     }
@@ -391,11 +413,21 @@ impl Robot {
     }
 
     /// Another process joined under this robot's name: this one drives and publishes nothing
-    /// more. A command group it drove answers one more [`Self::due`] with its safe behaviour;
-    /// after that, and for everything else, the calls fail with [`SessionError::TakenOver`].
+    /// more. Each command group it drove answers one more [`Self::due`] with its safe behaviour.
+    /// Once all have, a call with nothing left to answer fails with
+    /// [`SessionError::TakenOver`]: never before, or a loop that stops at the error would leave
+    /// a motor on its last command.
     pub fn give_up(&self) {
         self.retire();
-        self.published.taken_over.store(true, Ordering::Relaxed);
+        self.published.name.store(LOST, Ordering::Relaxed);
+        self.settle_name();
+    }
+
+    fn settle_name(&self) {
+        let name = &self.published.name;
+        if name.load(Ordering::Relaxed) == LOST && !self.edges.iter().any(Edge::owes_safe) {
+            name.store(TOLD, Ordering::Relaxed);
+        }
     }
 
     /// Ends every edge before the robot closes: nothing dispatches again, and what is left to
@@ -457,7 +489,13 @@ impl Robot {
             ..
         } = self;
         drop(edges);
+        let held = published.name.load(Ordering::Relaxed) == HELD;
         drop(published);
+        if !held {
+            // The host has forgotten this one: there is nothing to detach.
+            participant.close().await;
+            return Ok(());
+        }
         participant.detach().await
     }
 }

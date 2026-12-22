@@ -300,6 +300,11 @@ impl Edge {
         }
     }
 
+    /// Whether its next tick still has a safe behaviour to give.
+    pub(super) fn owes_safe(&self) -> bool {
+        self.shared.core().owes_safe()
+    }
+
     /// The robot is closing: dispatches nothing more, and says which part it last drove and the
     /// group's safe behaviour, if it drove any.
     pub(super) fn retire(&self) -> Option<(ChannelId, Arc<str>)> {
