@@ -18,6 +18,8 @@ if (args.Length != 0)
 {
     var left = new EnvServer(new Probe(line => Console.WriteLine(line)));
     if (args[0] == "exit") { left.Start(); NativeClient.Run(left.Address); return 0; }
+    // The client's run takes Ctrl-C from a process that does not handle it yet.
+    Console.CancelKeyPress += (_, _) => { };
     new Thread(() => { try { NativeClient.Run(left.Address); } catch (Exception) { /* It dials before the server starts. */ } }) { IsBackground = true }.Start();
     left.Serve();
     return 0;

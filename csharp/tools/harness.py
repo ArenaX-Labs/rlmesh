@@ -5,6 +5,7 @@ import os
 import shutil
 import signal
 import subprocess
+import threading
 
 from test import CSHARP, DOTNET_BUILD, ROOT, run
 
@@ -21,14 +22,17 @@ def ends(command, how, env):
         # A shell may start this task with SIGINT ignored, which the child would inherit.
         preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
     ) as server:
+        deadline = threading.Timer(60, server.kill)
+        deadline.start()
         for step in (1, 2, 3):
             assert server.stdout.readline() == f"step {step}\n", "a client drives it"
         if how is not None:
             server.send_signal(how)
-        output, _ = server.communicate(timeout=30)
+        output, _ = server.communicate()
+        deadline.cancel()
     assert output.split() == ["closed"], (how, output)
     assert server.returncode == 0, server.returncode
-    print(f"passed a process ended by {how.name if how else 'returning'}")
+    print(f"passed a process ended by {how.name if how else 'returning'}", flush=True)
 
 
 def check(command, env):
