@@ -16,10 +16,10 @@
 //! gets a recorder that joins as the observer [`RECORDER`]. It never counts as
 //! a member: the session still stops when its last other participant leaves.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, mpsc};
 use tracing::{info, warn};
 use zenoh::Wait;
 use zenoh::sample::SampleKind;
@@ -50,6 +50,35 @@ pub const RECORDER: &str = "_recorder";
 type Recorders = Arc<Mutex<HashMap<SessionId, tokio::task::JoinHandle<Option<Recorder>>>>>;
 
 type Presence = (bool, SessionId, String);
+
+fn member_change(joined: bool, key: &str, tenant: &str, recording: bool) -> Option<Presence> {
+    let (key_tenant, session) = session_of(key)?;
+    let recorder = recording && key.rsplit('/').next() == Some(RECORDER);
+    (key_tenant == tenant && !recorder).then(|| (joined, session, key.to_string()))
+}
+
+struct Changes {
+    arriving: mpsc::UnboundedReceiver<Presence>,
+    queued: VecDeque<Presence>,
+}
+
+impl Changes {
+    async fn next(&mut self) -> Option<Presence> {
+        match self.queued.pop_front() {
+            Some(change) => Some(change),
+            None => self.arriving.recv().await,
+        }
+    }
+
+    fn arrival_queued(&mut self, session: SessionId) -> bool {
+        while let Ok(change) = self.arriving.try_recv() {
+            self.queued.push_back(change);
+        }
+        self.queued
+            .iter()
+            .any(|(joined, of, _)| *joined && *of == session)
+    }
+}
 
 /// A running multi-session host. Dropping it stops its sessions; prefer
 /// [`SessionServer::shutdown`], which waits for them.
@@ -177,7 +206,11 @@ impl SessionServer {
         let unclaimed: Arc<std::sync::Mutex<HashMap<SessionId, std::time::Instant>>> =
             Arc::default();
         // Presence changes are applied in order, by one task.
-        let (presence, mut changes) = tokio::sync::mpsc::unbounded_channel::<Presence>();
+        let (changed, arriving) = mpsc::unbounded_channel::<Presence>();
+        let mut changes = Changes {
+            arriving,
+            queued: VecDeque::new(),
+        };
         tokio::spawn({
             let hosts = hosts.clone();
             let stopped = stopped.clone();
@@ -190,10 +223,7 @@ impl SessionServer {
             let control = control.clone();
             async move {
                 let mut present: HashMap<SessionId, HashSet<String>> = HashMap::new();
-                while let Some((joined, session, key)) = changes.recv().await {
-                    if recording && key.rsplit('/').next() == Some(RECORDER) {
-                        continue;
-                    }
+                while let Some((joined, session, key)) = changes.next().await {
                     let members = present.entry(session).or_default();
                     if joined {
                         members.insert(key);
@@ -240,9 +270,11 @@ impl SessionServer {
                             }
                             Err(err) => warn!(%session, %err, "session did not start"),
                         }
+                    // Someone queued behind the last one to leave may already be shaking hands.
                     } else if empty
                         && !joined
                         && !stopped
+                        && !changes.arrival_queued(session)
                         && let Some(host) = hosts.remove(&session)
                     {
                         info!(%session, "session stopped: its last participant left");
@@ -258,15 +290,11 @@ impl SessionServer {
             .declare_subscriber(tenant_participants(&tenant_id))
             .history(true)
             .callback(move |sample| {
-                let key = sample.key_expr().as_str();
-                let Some((key_tenant, session)) = session_of(key) else {
-                    return;
-                };
-                if key_tenant != tenant {
-                    return;
-                }
                 let joined = sample.kind() == SampleKind::Put;
-                let _ = presence.send((joined, session, key.to_string()));
+                let key = sample.key_expr().as_str();
+                if let Some(change) = member_change(joined, key, &tenant, recording) {
+                    let _ = changed.send(change);
+                }
             })
             .await?;
         let reaper = tokio::spawn({
@@ -488,6 +516,7 @@ mod tests {
 
     use super::*;
     use crate::transport::open_local_listener;
+    use crate::wire::{ParticipantId, SessionKeys};
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_late_delete_of_a_rejoined_members_old_token_keeps_it_beside_others() {
@@ -505,6 +534,115 @@ mod tests {
         token.undeclare().await.expect("undeclare");
         assert!(member_left(&mut members, a, control).await);
         assert!(members.is_empty(), "{members:?}");
+        transport.close().await.expect("close");
+    }
+
+    #[test]
+    fn a_change_is_a_member_of_the_tenant_joining_or_leaving_its_session() {
+        let session = SessionId::new();
+        let arm = format!("rlmesh/v2/cell/s/{session}/p/arm");
+        let recorder = format!("rlmesh/v2/cell/s/{session}/p/{RECORDER}");
+        for (key, tenant, recording, member) in [
+            (&arm, "cell", true, true),
+            (&arm, "other", false, false),
+            (&recorder, "cell", false, true),
+            (&recorder, "cell", true, false),
+        ] {
+            let change = member.then(|| (true, session, key.clone()));
+            assert_eq!(member_change(true, key, tenant, recording), change, "{key}");
+        }
+        assert_eq!(
+            member_change(true, "rlmesh/v2/cell/server", "cell", true),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn only_a_later_arrival_in_its_own_session_counts_as_joining_it() {
+        let (changed, arriving) = mpsc::unbounded_channel();
+        let mut changes = Changes {
+            arriving,
+            queued: VecDeque::new(),
+        };
+        let (arm, other) = (SessionId::new(), SessionId::new());
+        let sent = [
+            (true, arm, "one"),
+            (false, arm, "one"),
+            (true, other, "three"),
+            (false, arm, "zero"),
+            (true, arm, "two"),
+            (false, arm, "two"),
+        ]
+        .map(|(joined, session, key)| (joined, session, key.to_string()));
+        for change in &sent {
+            changed.send(change.clone()).expect("sent");
+        }
+        drop(changed);
+        let mut taken = Vec::new();
+        let mut arrivals = Vec::new();
+        while let Some(change) = changes.next().await {
+            taken.push(change);
+            arrivals.push(changes.arrival_queued(arm));
+        }
+        assert_eq!(taken, sent, "looking ahead changes no order");
+        assert_eq!(arrivals, [true, true, true, true, false, false]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_session_goes_on_when_someone_joins_behind_the_last_one_to_leave() {
+        let (transport, _) = open_local_listener(IpAddr::from(Ipv4Addr::LOCALHOST))
+            .await
+            .expect("transport");
+        let tenant = crate::wire::TenantId::new("joiner").expect("tenant");
+        let session = SessionId::new();
+        let keys = SessionKeys::new(&tenant, session);
+        let host = keys.host_liveliness();
+        let [one, two] =
+            ["one", "two"].map(|name| keys.participant(&ParticipantId::new(name).expect("id")));
+        let server =
+            SessionServer::start(transport.clone(), HostConfig::new(tenant.clone(), session))
+                .await
+                .expect("server");
+        let control = transport.control();
+        let tokens = control
+            .liveliness()
+            .declare_subscriber(format!("rlmesh/v2/{tenant}/s/**"))
+            .history(true)
+            .await
+            .expect("subscriber");
+        let next = async |kind: SampleKind, wanted: &str| {
+            loop {
+                let sample = tokens.recv_async().await.expect("a token");
+                let key = sample.key_expr().as_str();
+                if (sample.kind(), key) == (kind, wanted) {
+                    return;
+                }
+                assert_ne!((sample.kind(), key), (SampleKind::Delete, host.as_str()));
+            }
+        };
+        let token = async |key: String| {
+            control
+                .liveliness()
+                .declare_token(key)
+                .await
+                .expect("token")
+        };
+        next(SampleKind::Put, &host).await;
+
+        let held = server.hosts.lock().await;
+        let one = token(one).await;
+        one.undeclare().await.expect("undeclare");
+        let two = token(two).await;
+        let last = SessionKeys::new(&tenant, SessionId::new());
+        let marker = last.participant(&ParticipantId::new("marker").expect("id"));
+        let _marker = token(marker.clone()).await;
+        next(SampleKind::Put, &marker).await;
+        drop(held);
+        next(SampleKind::Put, &last.host_liveliness()).await;
+
+        two.undeclare().await.expect("undeclare");
+        next(SampleKind::Delete, &host).await;
+        server.shutdown().await;
         transport.close().await.expect("close");
     }
 
