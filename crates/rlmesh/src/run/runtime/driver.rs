@@ -57,6 +57,7 @@ mod predict;
 #[cfg(test)]
 pub(crate) use play::override_plays;
 mod run;
+mod share;
 mod telemetry;
 
 pub(crate) use telemetry::{SRC_TRANSFORM_ACTION, SRC_TRANSFORM_OBS, record_transform};
@@ -243,6 +244,8 @@ pub struct RuntimeDriver<E, M> {
     unwanted_renders: HashSet<String>,
     /// The episodes a failed render of was warned about.
     missed_frames: HashSet<String>,
+    /// Since when the run counts, and what it learned, when its copies share predicts.
+    sharing: Option<(Instant, share::Sharing)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -425,6 +428,7 @@ where
             clock: None,
             unwanted_renders: HashSet::new(),
             missed_frames: HashSet::new(),
+            sharing: None,
         }
     }
 
@@ -483,6 +487,17 @@ where
         self.deliver_history = clock.reads_history;
         self.clock = Some(clock.summary);
         self.with_schedule(clock.schedule)
+    }
+
+    /// Let copies that step on their own wait for each other, up to the time of one predict, when
+    /// one predict for all then serves them sooner. Off by default: a model side that gathers
+    /// batches itself would wait a second time, and its wait would pass for the model's own time.
+    pub fn share_predicts(mut self) -> Self {
+        self.sharing = Some((
+            Instant::now(),
+            share::Sharing::new(self.spec.num_envs.max(1)),
+        ));
+        self
     }
 
     /// Deliver observation history (see `deliver_history`): the model's

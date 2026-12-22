@@ -250,7 +250,7 @@ where
             }
             self.dispatch_steps(&mut groups, state, env_ops, telemetry)
                 .await?;
-            self.dispatch_predict(&mut groups, state, predicts);
+            let wait = self.dispatch_predict(&mut groups, state, predicts);
             if env_ops.is_empty() && predicts.is_empty() {
                 if groups.iter().all(|group| group.phase == EnvPhase::Idle) {
                     return Ok("completed requested episodes");
@@ -275,6 +275,8 @@ where
                         self.retire_play(gid, &mut groups, telemetry);
                     }
                 }
+                () = tokio::time::sleep_until(wait.unwrap_or_else(tokio::time::Instant::now)),
+                    if wait.is_some() => {}
                 Some(outcome) = predicts.next(), if !predicts.is_empty() => {
                     self.on_predict_outcome(outcome, &mut groups, state, telemetry)?;
                 }

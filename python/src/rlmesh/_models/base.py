@@ -199,6 +199,11 @@ class ModelBase(Generic[ObsT, ActT]):
     #: Whether grouped predicts may concatenate lanes from different envs into one
     #: :meth:`predict_batch` / :meth:`predict_chunk_batch` call. Set ``False`` when the batched
     #: forward assumes same-route, fixed-size batches.
+    #:
+    #: A copy of an env that is ready waits for others, never longer than one predict, when one
+    #: call for all then serves them sooner. Which copies share a call depends on timing, so batch
+    #: sizes vary between runs, and so may the last digits of a model whose numbers depend on the
+    #: batch size, as on many GPUs.
     allow_fusion: bool = True
     #: This model's native chunk length K, read once after ``load()``. ``None`` leaves it
     #: undeclared; declaring it makes the runtime refuse a ``replan_every`` (or a declared

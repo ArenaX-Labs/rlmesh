@@ -214,7 +214,7 @@ A runner relies on these rules:
 - `LockstepEnv::connect(address, options)` makes the checks `Model.run` makes before it drives an environment. `LockstepEnv::new` over a bare `lockstep::connect` skips them.
 - The driver takes its model by value. With `close_model_on_end` set in the session spec, the driver closes the model when the run ends. Leave it unset for a model that other runs share.
 - `rlmesh::ext::ErrorExt::is_transient` says whether retrying a failed call can succeed. `Error::is_recoverable` says whether the session stays usable after a failure. A `ModelHandler` signals a failure worth retrying with `Error::model_recoverable`.
-- The driver sends the groups waiting for a prediction to the model as one `predict_grouped` call, and applies the results when that call returns. A handler that serves groups concurrently does so inside `predict_grouped`, and reports how many lanes rode its forward pass with `ModelHandler::take_group_size`.
+- The driver sends the groups waiting for a prediction to the model as one `predict_grouped` call, and applies the results when that call returns. With `RuntimeDriver::share_predicts`, which `Model.run` uses, a group that is ready may wait for others, up to the time of one predict, when one call for all serves them sooner. It is off by default, because a handler that gathers batches itself would wait twice. A handler that serves groups concurrently does so inside `predict_grouped`, and reports how many lanes rode its forward pass with `ModelHandler::take_group_size`.
 
 ## The release check
 

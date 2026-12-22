@@ -2,6 +2,7 @@
 //! the predict in flight, and applying the frames it returns.
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use futures::stream::FuturesUnordered;
 use tokio::time::Instant;
@@ -11,8 +12,8 @@ use super::telemetry::{
     SRC_PREDICT, leaf_bytes, observation_bytes, record_chunk_delays, record_op,
 };
 use super::{
-    Group, LaneAction, PeerReport, PredictFuture, PredictOutcome, PredictState, RuntimeDriver,
-    RuntimeEnv, RuntimeError,
+    EnvPhase, Group, LaneAction, PeerReport, PredictFuture, PredictOutcome, PredictState,
+    RuntimeDriver, RuntimeEnv, RuntimeError,
 };
 use crate::model::handler::ModelHandler;
 use crate::run::runtime::state::RouteState;
@@ -23,27 +24,45 @@ where
     E: RuntimeEnv + Clone + 'static,
     M: ModelHandler,
 {
+    /// Sends the waiting groups to the model when it is free, or returns until when they wait for
+    /// others.
     pub(super) fn dispatch_predict<'m>(
         &mut self,
         groups: &mut [Group<E>],
         state: &mut RouteState,
         predicts: &mut FuturesUnordered<PredictFuture<'m>>,
-    ) where
+    ) -> Option<Instant>
+    where
         M: 'm,
     {
-        if !predicts.is_empty() {
-            return;
-        }
         let waiting: Vec<usize> = groups
             .iter()
             .enumerate()
             .filter(|(_, group)| matches!(group.predict, PredictState::Wanted(_)))
             .map(|(gid, _)| gid)
             .collect();
-        if waiting.is_empty() {
-            return;
+        if let Some((began, sharing)) = &mut self.sharing {
+            let now = began.elapsed().as_secs_f64();
+            waiting.iter().for_each(|&gid| sharing.returns(gid, now));
+            if predicts.is_empty() && !waiting.is_empty() {
+                let stepping: Vec<usize> = groups
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, group)| {
+                        group.phase == EnvPhase::Stepping
+                            && matches!(group.predict, PredictState::None)
+                    })
+                    .map(|(gid, _)| gid)
+                    .collect();
+                if let Some(until) = sharing.wait(now, &waiting, &stepping) {
+                    return Some(*began + Duration::from_secs_f64(until));
+                }
+            }
         }
-        predicts.push(self.predict_for(groups, state, waiting));
+        if predicts.is_empty() && !waiting.is_empty() {
+            predicts.push(self.predict_for(groups, state, waiting));
+        }
+        None
     }
 
     fn predict_for<'m>(
@@ -123,6 +142,9 @@ where
         }
         let group_count = outcome.requests.len() as u64;
         let rpc = outcome.rpc;
+        if let Some((_, sharing)) = &mut self.sharing {
+            sharing.predicted(outcome.requests.len(), rpc.as_secs_f64());
+        }
         let mut recorded = false;
         for ((gid, request_bytes), result) in outcome.requests.into_iter().zip(results) {
             let prediction = result?;
@@ -164,6 +186,9 @@ where
                 continue;
             }
             group.predict = PredictState::None;
+            if let Some((began, sharing)) = &mut self.sharing {
+                sharing.leaves(gid, began.elapsed().as_secs_f64());
+            }
             let mut frames = prediction.frames;
             let returned = frames.len();
             let in_phase = self.in_phase(group);

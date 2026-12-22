@@ -185,6 +185,7 @@ where
     let mut closing = env.clone();
     let report = RuntimeDriver::new(spec, env, handler, env_contract, hooks)
         .with_clock(clock)
+        .share_predicts()
         .run_with_cancellation_reason(cancellation, "interrupted by the host (signal)")
         .await
         .map_err(run_error)?;

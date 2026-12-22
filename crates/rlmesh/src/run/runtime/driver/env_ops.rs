@@ -70,6 +70,9 @@ where
         };
         let trials = self.planned_trial_indices(state, width);
         state.note_episode_trials(&episode_ids, &trials);
+        if let Some((_, sharing)) = &mut self.sharing {
+            sharing.resets(gid);
+        }
         let group = &mut groups[gid];
         group.pending_start = Some((episode_ids.clone(), slots));
         group.replay.clear();

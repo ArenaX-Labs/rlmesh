@@ -26,6 +26,7 @@ mod failures;
 mod lane_sessions;
 mod ledger;
 mod lifecycle;
+mod sharing;
 mod shutdown;
 mod telemetry;
 mod transforms;

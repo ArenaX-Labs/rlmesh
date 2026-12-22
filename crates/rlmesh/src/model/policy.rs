@@ -259,6 +259,11 @@ pub trait Policy: Send + 'static {
     }
 
     /// One action per observation, in one call.
+    ///
+    /// A copy of an env that is ready waits for others, never longer than one predict, when one
+    /// call for all then serves them sooner. Which copies share a call depends on timing, so batch
+    /// sizes vary between runs, and so may the last digits of a model whose numbers depend on the
+    /// batch size, as on many GPUs.
     fn predict_batch(&mut self, observations: Vec<Value>) -> Result<Vec<Value>> {
         let _ = observations;
         Err(unwritten(
