@@ -235,7 +235,9 @@ async fn a_driver_refuses_by_name_what_a_later_env_needs() {
             .err()
             .expect("refused");
         assert!(matches!(err, GymError::Config(_)), "{err:?}");
-        assert!(err.to_string().contains(named), "{err}");
+        for named in [named, "\"odd\""] {
+            assert!(err.to_string().contains(named), "{err}");
+        }
         serving.close().await;
     }
 }

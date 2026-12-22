@@ -69,7 +69,7 @@ fn command_to_pb(c: &CommandSpec) -> pb::Command {
     }
 }
 
-fn command_from_pb(c: pb::Command) -> Result<CommandSpec, WireError> {
+fn command_from_pb(c: pb::Command, path: &str) -> Result<CommandSpec, WireError> {
     Ok(CommandSpec {
         mode: c.mode,
         fields: collect(c.fields, field_from_pb)?,
@@ -89,7 +89,12 @@ fn command_from_pb(c: pb::Command) -> Result<CommandSpec, WireError> {
         max_clock_error: Duration::from_nanos(c.max_clock_error_ns),
         merge: match pb::MergePolicy::try_from(c.merge) {
             Ok(pb::MergePolicy::Replace | pb::MergePolicy::Unspecified) => MergePolicy::Replace,
-            Err(_) => return Err(bad_enum("merge policy", c.merge)),
+            Err(_) => {
+                return Err(WireError::unknown(format!(
+                    "the command of the part {path} has the merge policy {}",
+                    c.merge
+                )));
+            }
         },
         reference: c.reference,
         group: (!c.group.is_empty()).then_some(c.group),
@@ -177,6 +182,7 @@ pub(super) fn part_within(p: pb::PartSpec, limits: &PartLimits) -> Result<PartSp
             p.path, p.priority
         ))
     })?;
+    let command = p.command.map(|c| command_from_pb(c, &p.path)).transpose()?;
     Ok(PartSpec {
         path: PartPath::within(p.path, limits)?,
         kind: p.kind,
@@ -189,7 +195,7 @@ pub(super) fn part_within(p: pb::PartSpec, limits: &PartLimits) -> Result<PartSp
         names: p.names,
         encoding,
         max_age: (p.max_age_ns > 0).then(|| Duration::from_nanos(p.max_age_ns)),
-        command: p.command.map(command_from_pb).transpose()?,
+        command,
         attrs: p.attrs,
         priority,
         owner: ParticipantId::new(p.owner)?,

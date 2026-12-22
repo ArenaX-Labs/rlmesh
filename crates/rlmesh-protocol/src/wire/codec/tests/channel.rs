@@ -627,6 +627,16 @@ fn a_later_description_is_refused_by_what_it_requires_before_anything_else_of_it
         ),
         (
             pb::PartSpec {
+                command: Some(pb::Command {
+                    merge: 99,
+                    ..pb::Command::default()
+                }),
+                ..part.clone()
+            },
+            "the command of the part scene/cam has the merge policy 99",
+        ),
+        (
+            pb::PartSpec {
                 path: "no such/path".into(),
                 ..part.clone()
             },

@@ -348,8 +348,8 @@ message LockstepDescribe {}
 message LockstepDescription {
   // Its parts, normalised, with their channel ids. A driver reads of a part only what lays out
   // its bytes: `path`, `fields`, `encoding` and the command's fields. It refuses an encoding, a
-  // dtype or a `priority` it does not know, by name. Only a `requires` or a newer `spec_version`
-  // stops a driver that would misread anything else.
+  // dtype, a `priority` or a command's `merge` it does not know, by name. Only a `requires` or a
+  // newer `spec_version` stops a driver that would misread anything else.
   repeated PartSpec parts = 1;
   // The version of the table its parts follow. A driver refuses one above its own.
   uint32 spec_version = 2;
