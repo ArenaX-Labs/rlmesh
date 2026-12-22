@@ -105,7 +105,6 @@ class ApiExport:
     defined_at: SourceLocation | None = None
     exported_at: SourceLocation | None = None
     members: list[ApiMember] = field(default_factory=list)
-    aliases: list[str] = field(default_factory=list)
     capability: tuple[str, ...] = ()
 
     def to_contract(self) -> dict[str, object]:
@@ -376,7 +375,6 @@ def _collect_native_modules(
                 crate=policy["crate"],
                 stability=policy["stability"],
                 skipped_modules=tuple(policy.get("skipped_modules", [])),
-                document_hidden=bool(policy.get("document_hidden", False)),
                 source_repo=SOURCE_REPO,
                 source_commit=commit,
             ),

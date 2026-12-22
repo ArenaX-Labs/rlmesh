@@ -75,7 +75,7 @@ pub fn served_model(address: &str) -> Result<crate::RemoteModel> {
 }
 
 /// Runs closures on the thread blocked in [`block_on_caller`]: a binding's
-/// hooks and signal checks on the thread that called a sync run (RUN-8).
+/// hooks and signal checks on the thread that called a sync run.
 #[derive(Clone)]
 pub struct CallerJobs(crate::drive::CallerPort);
 

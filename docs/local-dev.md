@@ -77,4 +77,4 @@ uv keeps one cache per user, `~/.cache/uv`, and hardlinks from it, so syncing a 
 
 The user docs and the Python API reference are at [rlmesh.dev/docs](https://rlmesh.dev/docs/). To generate an API reference from this checkout, run `uv run rlmesh-api-surface docs-api-surface --output-dir <dir>`.
 
-This `docs/` directory holds the maintainer docs, the CLI reference, the workflow edition specs, the language parity spec that `check:parity` reads, and the env tags JSON grammar.
+This `docs/` directory holds the maintainer docs, the CLI reference, the workflow edition specs, and the env tags JSON grammar.

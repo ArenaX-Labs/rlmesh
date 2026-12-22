@@ -29,7 +29,6 @@ baseline = "crates/rlmesh-protocol/baselines/rlmesh-realtime-v1"
 
 [api.rust]
 crate = "rlmesh"
-error_source = "crates/rlmesh/src/error.rs"
 parity_defaults = "crates/rlmesh/tests/parity_defaults.rs"
 skipped_modules = ["prelude"]
 stability = "Preview"
@@ -147,11 +146,6 @@ inputs = [".mise/tasks/check/windows", "tools/dev/xwin-env.sh", "python/pyprojec
 [suites.tools]
 inputs = ["tools/dev", "tools/policy", "tools/release", "tools/tests", "tools/registry.py"]
 test = "test:tools"
-affected = true
-
-[suites.parity]
-inputs = ["tools/rlmesh_api_surface", "docs/specs/language-parity"]
-test = "check:parity"
 affected = true
 
 # The programs' crates and inputs (`[conformance.programs.*]`) plus the conformance folder.

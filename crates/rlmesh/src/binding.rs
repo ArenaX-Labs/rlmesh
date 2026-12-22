@@ -79,7 +79,7 @@ pub fn tensor_core(tensor: &Tensor) -> &rlmesh_spaces::Tensor {
     tensor.core()
 }
 
-/// A per-element Box (the C and C++ `ext` builders; SPC-22): `low` and `high`
+/// A per-element Box (the C and C++ `ext` builders): `low` and `high`
 /// hold one bound per element of `shape`.
 pub fn box_elementwise(
     low: &[crate::spaces::Bound],
@@ -104,7 +104,7 @@ pub fn box_uniform(
     crate::spaces::Box::from_spec(spec)
 }
 
-/// The shared [`Value`] for a wire value of the space `spec` (SPC-10).
+/// The shared [`Value`] for a wire value of the space `spec`.
 pub fn value_from_space(
     spec: &rlmesh_spaces::SpaceSpec,
     value: rlmesh_spaces::SpaceValue,
@@ -112,7 +112,7 @@ pub fn value_from_space(
     crate::value::space_codec::value_from_space(spec, value)
 }
 
-/// The wire value of the space `spec` for `value` (SPC-5), structurally checked.
+/// The wire value of the space `spec` for `value`, structurally checked.
 pub fn value_to_space(
     spec: &rlmesh_spaces::SpaceSpec,
     value: &Value,
@@ -188,7 +188,7 @@ pub fn env_contract_to_wire(contract: &crate::EnvContract) -> Result<rlmesh_spac
     contract.to_wire()
 }
 
-/// ENV-11's scoped signal installation for the Python binding's foreground
+/// Scoped signal installation for the Python binding's foreground
 /// serve: SIGTERM stops the server through `trigger` and the previous
 /// disposition is restored when the scope drops; SIGINT stays Python's.
 pub fn foreground_sigterm_scope(

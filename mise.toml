@@ -103,8 +103,8 @@ description = "Typecheck Python code"
 run = "uv run basedpyright"
 
 [tasks.check]
-description = "Run every non-mutating check: formatting, lint, policy, cross-language parity and capability tags"
-depends = ["fmt --check", "lint", "typecheck", "check:policy", "check:parity", "check:capabilities"]
+description = "Run every non-mutating check: formatting, lint, policy, API surface and capability tags"
+depends = ["fmt --check", "lint", "typecheck", "check:policy", "check:capabilities"]
 
 [tasks."check:policy"]
 description = "Check registry.toml, release versions, the test-code rules and baselines, the governed protocol's baseline and wire compatibility, and the generated Python stubs"
@@ -115,17 +115,13 @@ run = [
   "cargo run --manifest-path python/native/Cargo.toml --features stub-gen --bin stub_gen -- --check",
 ]
 
-[tasks."check:parity"]
-description = "Check the reviewed Stable Python to Rust/C/C++ parity manifest"
+[tasks."check:capabilities"]
+description = "Check that every public Python export names a catalogued conformance capability or is pending, and that Rust, C and C++ option names and defaults match Python's"
 run = [
   "uv run pytest tools/rlmesh_api_surface/tests -q",
-  "uv run python -m rlmesh_api_surface.parity",
   "uv run python -m rlmesh_api_surface.rust_defaults --check",
+  "uv run python -m rlmesh_api_surface.capabilities",
 ]
-
-[tasks."check:capabilities"]
-description = "Check every public Python module is listed and every export names a catalogued conformance capability or is pending"
-run = "uv run python -m rlmesh_api_surface.capabilities"
 
 [tasks."check:csharp"]
 description = "Check generated interop and both C# assembly surfaces"

@@ -81,7 +81,7 @@ def _parse(path: Path, config: HeaderSurfaceConfig) -> ci.TranslationUnit:
         print(
             f"note: libclang could not parse {path.name} against the host "
             f"{shlex.join(_driver(config.language))} headers; parsed it against "
-            f"{shlex.join(fallback)} instead (set RLMESH_PARITY_HEADER_CC/CXX to choose)",
+            f"{shlex.join(fallback)} instead (set CC or CXX to choose)",
             file=sys.stderr,
         )
         return tu
