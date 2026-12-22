@@ -74,9 +74,7 @@ Either way, a model in another language sees one array with the parts in this or
 An image can also have `normalize`, `fit`, `allowUpscale`, `resample` and `stack`. `spec.output` is one
 action, an object of them, or `parts` that share an array. `predict` answers in the same shape.
 
-An image or a text with an `x/` role needs its `type`, such as `{ type: "image", role: "x/goal" }`. For what
-the short forms cannot say, an input takes the full form that specs have in every language, with `type: "state"`
-or `type: "custom"`.
+An image or a text with an `x/` role needs its `type`, such as `{ type: "image", role: "x/goal" }`.
 
 `predict(observation, episode)` gets the episode's `id` and `seed`, and how often it was `asked` in it
 before. A model that remembers something for an episode keys it by `id`, and forgets it in `onEpisodeEnd`.
@@ -88,7 +86,7 @@ address of a served one.
 
 | Option              | Meaning                                                                                       |
 | ------------------- | --------------------------------------------------------------------------------------------- |
-| `episodes`, `seeds` | How many episodes, and their seeds. Default: one episode, or one for each seed                |
+| `episodes`, `seeds` | How many episodes, and their seeds. Default: one episode, or one for each seed. Random seeds  |
 | `maxEpisodeSteps`   | Ends an episode after this many steps                                                         |
 | `clock.replanEvery` | How many actions of a `chunk` to play before asking again. Default: 1                         |
 | `clock.latency`     | How late each answer is. The model decides from an older observation, as if it took that long |
@@ -105,7 +103,7 @@ environment has a `tickHz`.
 | `onStep(step)`            | `episode`, `step`, `observation`, `action`, `reward`, `terminated`, `truncated`, `info`, `read(role)`, `endEpisode(reason)`, `stopRun(reason)` |
 | `onEpisodeEnd(episode)`   | The episode's result                                                                                                                           |
 
-The run waits for each hook. `observation`, `action` and `info` are copied when you read them, so a hook
+The run waits for each hook. `endEpisode` and `stopRun` throw when you call them after their hook has returned. `observation`, `action` and `info` are copied when you read them, so a hook
 that does not read an image costs nothing for it.
 
 | In a result                         | Meaning                                                                                                    |
@@ -122,11 +120,17 @@ they finish, and with several copies that can be in any order.
 `serve(what, address, { numEnvs, signal })` serves an environment or a model until `close()`, an abort or
 Ctrl-C. Without an address it takes a free port of this machine, and `server.address` says which.
 
-`server.address` may hold a key, so treat it as a password. Programs of the same user on the same
-machine can leave out what follows the `#`, as the examples do. `server.closed` settles when the server has stopped.
+`server.address` is `host:port#key/name`. Whoever has the key can use the server, so treat the address as a
+password. Programs of the same user on the same machine need no key: `127.0.0.1:5555/cart` is enough, as in the
+examples. A program on another machine needs the whole address. `server.closed` settles when the server has stopped.
 
 When your code throws, the other side gets the error's name and message. This side prints it with
 its stack.
+
+## When a copy closes
+
+A copy's `close` is called once, when its run or its server ends for any reason, also when others could not be
+made. It has 5 seconds. What it throws is printed, and the run still resolves with its result.
 
 ## What Node does not have
 

@@ -1,7 +1,8 @@
 import type { NativeModel, NativeObservation } from "./addon.js";
 import { type MaybePromise, toNativeCallback } from "./callbacks.js";
+import { checkType, checkWhole } from "./check.js";
 import { type InputValue, type OutputValue, type Spec, joinOutput, specJson } from "./spec.js";
-import { type Given, type Received, type Space, spaceJson } from "./spaces.js";
+import { type Given, type Received, type Space, checkSpace, spaceJson } from "./spaces.js";
 import { actionForm } from "./tags.js";
 
 /** The episode that an observation is from. */
@@ -12,13 +13,10 @@ export interface Episode {
   readonly asked: number;
 }
 
-/** A type parameter that a model did not give, since it has the other of a spec and spaces, is `never`. */
-type IsMissing<T> = [T] extends [never] ? true : false;
-type Observation<O, S> =
-  IsMissing<S> extends true ? Received<O> : S extends Spec ? InputValue<S["input"]> : never;
-type Action<A, S> =
-  IsMissing<S> extends true ? Given<A> : S extends Spec ? OutputValue<S["output"]> : never;
-type Answer<A, S, N> = IsMissing<N> extends true ? Action<A, S> : readonly Action<A, S>[];
+type Observation<O, S> = S extends Spec ? InputValue<S["input"]> : Received<O>;
+type Action<A, S> = S extends Spec ? OutputValue<S["output"]> : Given<A>;
+/** One without a spec names both its spaces. */
+type Needed<S> = S extends Spec ? {} : { observationSpace: Space; actionSpace: Space };
 
 /** A model, as `defineModel` gives it. `O` and `A` are the observation and the action that a run's hooks see. */
 export interface Model<O = any, A = any> {
@@ -40,30 +38,37 @@ export interface Model<O = any, A = any> {
  * be `async`: with several copies of an environment, the observations that wait are asked for at once.
  */
 export function defineModel<
-  const O extends Space = never,
-  const A extends Space = never,
-  const S extends Spec = never,
-  const N extends number = never,
->(model: {
-  observationSpace?: O;
-  actionSpace?: A;
-  spec?: S;
-  /** How many actions one answer holds. */
-  chunk?: N;
-  predict(observation: Observation<O, S>, episode: Episode): MaybePromise<Answer<A, S, N>>;
-  /** Forget what you kept for an episode. */
-  onEpisodeEnd?(episode: { id: string }): MaybePromise<void>;
-}): Model<
-  IsMissing<S> extends true ? Received<O> : unknown,
-  IsMissing<S> extends true ? Received<A> : Float32Array | Float64Array
+  const O extends Space,
+  const A extends Space,
+  const S extends Spec | undefined = undefined,
+  const N extends number | undefined = undefined,
+>(
+  model: {
+    observationSpace?: O;
+    actionSpace?: A;
+    spec?: S;
+    /** How many actions one answer holds. */
+    chunk?: N;
+    predict(
+      observation: Observation<O, S>,
+      episode: Episode,
+    ): MaybePromise<N extends number ? readonly Action<A, S>[] : Action<A, S>>;
+    /** Forget what you kept for an episode. */
+    onEpisodeEnd?(episode: { id: string }): MaybePromise<void>;
+  } & Needed<S>,
+): Model<
+  S extends Spec ? unknown : Received<O>,
+  S extends Spec ? Float32Array | Float64Array : Received<A>
 > {
-  const { spec, observationSpace, actionSpace, chunk } = model;
+  const { spec, observationSpace, actionSpace, chunk, predict } = model;
   const hasSpaces = observationSpace !== undefined && actionSpace !== undefined;
   if (hasSpaces === (spec !== undefined))
     throw new TypeError("a model has a spec, or an observationSpace and an actionSpace");
-  if (chunk !== undefined && (!Number.isInteger(chunk) || chunk < 1))
-    throw new RangeError(`chunk is ${chunk}: how many actions one answer holds`);
-  return model;
+  if (hasSpaces) checkSpace("observationSpace", observationSpace);
+  if (hasSpaces) checkSpace("actionSpace", actionSpace);
+  if (chunk !== undefined) checkWhole("chunk", chunk, 1);
+  checkType("predict", predict, "function");
+  return model as Model;
 }
 
 /** The model as the addon takes it. `onError` gets what its functions throw. */

@@ -36,8 +36,19 @@ pub(super) fn session_err(err: SessionError) -> Error {
     }
 }
 
+/// What a call that its closing server gave up answers.
+pub(super) const SERVER_CLOSED: &str = "the server closed";
+
 /// An error of serving or running an environment or a model.
 pub(super) fn core_err(err: &rlmesh::Error) -> Error {
+    // The library classes a server that went away as an error of its code. Only the words tell.
+    let text = err.to_string();
+    if [SERVER_CLOSED, "zenoh: session closed"]
+        .iter()
+        .any(|end| text.ends_with(end))
+    {
+        return error("DISCONNECTED", "the server closed during the run");
+    }
     let code = match err.class() {
         ErrorClass::ValueError => "RANGE",
         ErrorClass::TypeError => "TYPE",
@@ -52,5 +63,5 @@ pub(super) fn core_err(err: &rlmesh::Error) -> Error {
         ErrorClass::KeyboardInterrupt => "INTERRUPTED",
         _ => "FAILED",
     };
-    error(code, err)
+    error(code, text)
 }

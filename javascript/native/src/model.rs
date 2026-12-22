@@ -3,20 +3,21 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use napi::tokio::sync::{mpsc, watch};
+use napi::tokio::sync::watch;
 use napi::{Result, tokio};
 use napi_derive::napi;
-use rlmesh::binding::{Ready, set_ready_hook};
+use rlmesh::binding::model::{AdaptedModelHandler, model_handler};
+use rlmesh::binding::resolve_workflow_edition;
 use rlmesh::ext::model_spec_from_json;
+use rlmesh::lockstep::{GymError, ModelBinding, ModelService};
 use rlmesh::spaces::Space;
 use rlmesh::types::BatchPredictContext;
-use rlmesh::{Corners, Error, Model, ModelOptions, ModelServeOptions, NO_ADAPTER, Policy, Value};
+use rlmesh::{Corners, Error, Model, ModelOptions, NO_ADAPTER, Policy, Value};
 use tokio_util::sync::CancellationToken;
 
 use crate::call::{Callback, ask};
 use crate::env::space;
-use crate::errors::core_err;
-use crate::run::NativeStop;
+use crate::errors::{core_err, error, failed, invalid};
 use crate::value::{Js, difference, shaped};
 
 /// One observation, and whose it is.
@@ -181,55 +182,59 @@ impl NativeModel {
     }
 }
 
+/// How long the requests in flight may take once a served model closes.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long the runs that use it have to leave before that.
+const LEAVE_TIME: Duration = Duration::from_millis(50);
+
 /// A served model.
 #[napi]
 pub struct NativeModelServer {
     address: String,
-    stop: NativeStop,
-    stopped: watch::Receiver<Option<rlmesh::Result<()>>>,
+    stop: CancellationToken,
+    stopped: watch::Receiver<Option<std::result::Result<(), String>>>,
 }
 
 /// Serves `model` at `address`, from the library's own threads.
 #[napi]
 pub async fn serve_model(model: NativeModel, address: String) -> Result<NativeModelServer> {
-    /// The library announces an address to one hook, so one model starts at a time.
-    static STARTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let _starting = STARTING.lock().await;
-    let (announce, mut announced) = mpsc::unbounded_channel();
-    set_ready_hook(Some(Arc::new(move |ready: &Ready| {
-        // It names the key as `#…`. This machine's programs find the key by themselves.
-        let _ = announce.send(ready.address.replace("#…", ""));
-    })));
-
-    let stop = NativeStop::new();
-    let options = ModelServeOptions {
-        cancel: Some(stop.library.clone()),
-        ..ModelServeOptions::default()
-    };
-    let model = model.into_model(&stop.calls)?;
-    let (ended, mut stopped) = watch::channel(None);
+    let stop = CancellationToken::new();
+    let model = model.into_model(&stop)?;
+    let service = service(&model).map_err(|err| core_err(&err))?;
+    let server = ModelBinding::bind(&address)
+        .await
+        .map_err(|err| match err {
+            GymError::Config(why) => invalid(why),
+            err => error("UNREACHABLE", err),
+        })?;
+    let address = server.address();
+    let (ended, stopped) = watch::channel(None);
+    let (stopping, stopped_calls) = (CancellationToken::new(), stop.clone());
+    let closing = stopping.clone();
     tokio::spawn(async move {
-        // The model closes when the last handle to it goes, so this one stays until the end.
-        let result = match model.serve_async(&address, options).await {
-            Err(Error::Cancelled) => Ok(()),
-            result => result,
-        };
-        ended.send_replace(Some(result));
+        stopped_calls.cancelled().await;
+        // A run that hears of it takes its leave, and waits 5 s for a server that is gone by then.
+        tokio::time::sleep(LEAVE_TIME).await;
+        closing.cancel();
     });
-    let address = tokio::select! {
-        address = announced.recv() => address,
-        _ = stopped.wait_for(Option::is_some) => None,
-    };
-    set_ready_hook(None);
-    let server = NativeModelServer {
-        address: address.unwrap_or_default(),
+    tokio::spawn(async move {
+        let result = server.serve(service, CLOSE_TIMEOUT, stopping).await;
+        // The model closes when the last handle to it goes.
+        drop(model);
+        ended.send_replace(Some(result.map_err(|err| err.to_string())));
+    });
+    Ok(NativeModelServer {
+        address,
         stop,
         stopped,
-    };
-    if server.address.is_empty() {
-        server.wait().await?;
-    }
-    Ok(server)
+    })
+}
+
+fn service(model: &Model) -> rlmesh::Result<Arc<ModelService<AdaptedModelHandler>>> {
+    let describe = rlmesh::describe_json(model, rlmesh::DescribeJsonOptions::default())?;
+    let edition = resolve_workflow_edition(None)?;
+    let service = ModelService::new(model_handler(model), describe);
+    service.declaring(Some(&edition)).map(Arc::new)
 }
 
 #[napi]
@@ -244,14 +249,14 @@ impl NativeModelServer {
     pub async fn wait(&self) -> Result<()> {
         let mut stopped = self.stopped.clone();
         match stopped.wait_for(Option::is_some).await.as_deref() {
-            Ok(Some(Err(err))) => Err(core_err(err)),
+            Ok(Some(Err(why))) => Err(failed(why)),
             _ => Ok(()),
         }
     }
 
     #[napi]
     pub async fn close(&self) -> Result<()> {
-        self.stop.stop();
+        self.stop.cancel();
         self.wait().await
     }
 }

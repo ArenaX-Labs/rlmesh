@@ -210,7 +210,8 @@ asks the model again.
 `predict` may be `async`. With several copies of an environment, the observations that are waiting are
 asked for at once, which pays when your model answers over HTTP.
 
-The result holds the episodes in the order of their seeds. In place of an address, `run` takes an
+The result holds the episodes in the order of their seeds. Without `seeds`, each episode gets a random one, and
+its result says which. In place of an address, `run` takes an
 environment of your own program: `run(steer, cart)`. And
 `serve(steer, "127.0.0.1:5556/steer")` serves the model, so that a run elsewhere can use it.
 
@@ -337,65 +338,17 @@ session.onChange(() => {
 [`index.html`](../examples/javascript/web/watch/index.html) has the canvas and the gauges, and
 [`find.ts`](../examples/javascript/web/find.ts) looks an element up and checks its type.
 
-To drive a part, take it. It is `yours` until you release it, or somebody of a higher class takes it. This page
-has a slider for each joint:
+To drive a part, take it. It is `yours` until you release it, or somebody of a higher class takes it:
 
 ```ts
-// Lets a person take a robot's arm: a slider for each joint, and an emergency stop.
-import { connect } from "rlmesh";
-import { deskArm } from "../../desk-arm/desk-arm.ts";
-import { find } from "../find.ts";
-
-const status = find("#status", HTMLOutputElement);
-const problem = find("#problem", HTMLParagraphElement);
-const panel = find("#joints", HTMLFieldSetElement);
-const sliders = panel.querySelectorAll("input");
-const takeButton = find("#take", HTMLButtonElement);
-const stopButton = find("#stop", HTMLButtonElement);
-
-const session = await connect({ priority: "operator" });
-const { camera, joints } = await session.robot(deskArm);
-
-camera.show(find("#camera", HTMLCanvasElement));
-joints.watch(followArm);
-session.onChange(render);
-
-panel.oninput = drive;
-takeButton.onclick = () => takeOrGiveBack().catch(report);
-stopButton.onclick = () => session.estop("from the page").catch(report);
-
-function render() {
-  const holder = joints.yours ? "you" : (joints.holder ?? "nobody");
-  status.value =
-    session.ended?.message ??
-    (session.connected ? `${session.mode}, held by ${holder}` : "Reconnecting");
-  takeButton.textContent = joints.yours ? "Give it back" : "Take the arm";
-  panel.disabled = !joints.yours;
-}
-
-async function takeOrGiveBack() {
-  problem.textContent = "";
-  if (joints.yours) return joints.release();
-  await joints.take();
-  drive();
-}
-
-function drive() {
-  joints.drive(Array.from(sliders, (slider) => slider.valueAsNumber));
-}
-
-/** The sliders show where the arm is, until they are what moves it. */
-function followArm({ pos }: { pos: Float64Array }) {
-  if (joints.yours) return;
-  for (const [joint, angle] of pos.entries()) sliders.item(joint).valueAsNumber = angle;
-}
-
-function report(error: Error) {
-  problem.textContent = error.message;
-}
+await joints.take();
+joints.drive([0.4, 0, 0, 0]);
+joints.release();
 ```
 
-`drive` repeats its command until the next one, so one call keeps the arm where the sliders are.
+`drive` repeats its command until the next one, so one call keeps the arm there. When the page freezes, it
+loses the arm, which then stops. [`teleop/main.ts`](../examples/javascript/web/teleop/main.ts) is a page with a slider for each joint and an
+emergency stop.
 
 A page cannot open the connection that a session needs. It goes through `rlmesh-gateway`, a program that you
 start beside the robot, and that serves the page too. [`start.ts`](../examples/javascript/web/start.ts) starts
@@ -409,7 +362,8 @@ a page: `worker.js` and `rlmesh_bg.wasm` go beside the file that holds `rlmesh`.
 ## When something goes wrong
 
 What your own functions throw comes back from `run` as it was. A wrong value is a `TypeError` or a
-`RangeError` that names it, such as `observation.flag has 2 numbers, not 1`. Everything else is an
+`RangeError` that names it, such as `observation.flag has 2 numbers, not 1`, or `reward is NaN, and takes a
+finite number`. Everything else is an
 `RLMeshError`, and its `code` says what happened:
 
 | Code                   | Meaning                                                                               |
@@ -417,6 +371,7 @@ What your own functions throw comes back from `run` as it was. A wrong value is 
 | `UNREACHABLE`          | Nothing answers at that address. `run` waits 10 seconds for a server that is starting |
 | `ENVIRONMENT`, `MODEL` | The code at the other address threw. The message has its error                        |
 | `ADAPTER`              | The environment has no value with a role that the model's `spec` needs                |
+| `DISCONNECTED`         | The server closed during the run                                                      |
 | `INTERRUPTED`          | You pressed Ctrl-C                                                                    |
 
 Ctrl-C closes what is open, makes every moving part safe, and ends the process. A program that listens
@@ -424,7 +379,7 @@ for `SIGINT` keeps that for itself.
 
 ## Build from source
 
-You need the tools in [`mise.toml`](../mise.toml), which `mise install` gets.
+You need the tools in [`mise.toml`](../mise.toml), which `mise install` gets. The first build takes several minutes.
 
 ```sh
 mise run build:javascript          # the package, into javascript/dist

@@ -1,6 +1,7 @@
 // A Node robot, host and recorder over the real addon (`mise run test:javascript:native`).
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { connect as tcpConnect, createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -49,6 +50,8 @@ const ARM = {
   safe: "hold",
   holdMaxMs: 200,
 };
+/** A program that does not end fails its test, and does not hang it. */
+const LIMIT = { timeout: 60_000 };
 const PARTS = {
   arm: ARM,
   gripper: { kind: "gripper", hz: 100, command: "position", safe: "hold" },
@@ -206,7 +209,7 @@ test("an e-stop latches at once, and a robot that stopped on its own waits for r
   await robot.arm();
   robot.reportSafe("watchdog");
   await robot.rearm();
-  await assert.rejects(robot.keep("a test"), { code: "UNSUPPORTED" }, "this host records nothing");
+  await assert.rejects(robot.keep("a test"), { code: "FAILED", message: /records nothing/ });
   assert.equal(robot.mode, "armed");
 });
 
@@ -257,6 +260,26 @@ test("a host lives until it is closed, though nothing mentions it", async (t) =>
   t.after(() => child.kill());
   const port = Number(await new Promise((resolve) => child.stdout.once("data", resolve)));
   assert.equal(await listening(port), true);
+});
+
+test("a hosted session and a recording keep a program going until Ctrl-C", LIMIT, async (t) => {
+  const program = `import { hostSession, recordSession } from ${JSON.stringify(DIST)};
+    const session = await hostSession();
+    await recordSession(${JSON.stringify(join(dir, "kept.mcap"))}, { session });
+    // This timer holds up no end, so it fires only in a program that something else keeps going.
+    setTimeout(() => console.log("up"), 100).unref();`;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", program], {
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  t.after(() => child.kill("SIGKILL"));
+  let output = "";
+  child.stdout.on("data", (text) => {
+    output += text;
+    child.kill("SIGINT");
+  });
+  const [status] = await once(child, "close");
+  assert.deepEqual([status, output], [130, "up\n"]);
+  assert.equal(readFileSync(join(dir, "kept.mcap")).subarray(1, 5).toString(), "MCAP");
 });
 
 test("a session's key is in the address, never in what inspecting shows", async () => {

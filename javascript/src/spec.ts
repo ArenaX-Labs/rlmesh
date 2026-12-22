@@ -3,6 +3,8 @@ import { refuseNaN, toArray } from "./arrays.js";
 import {
   type ActionPart,
   type ImageOptions,
+  type NamedImageRole,
+  type NamedTextRole,
   type Range,
   type Rotation,
   type SizeOf,
@@ -14,7 +16,7 @@ import {
 import { snakeCase } from "./snake-case.js";
 
 /** An image that a model reads. A role of your own needs `type: 'image'`. */
-export type ImageInput = ({ role: `image/${string}` } | { type: "image"; role: `x/${string}` }) &
+export type ImageInput = ({ role: NamedImageRole } | { type: "image"; role: `x/${string}` }) &
   ImageOptions & {
     height?: number;
     width?: number;
@@ -38,16 +40,10 @@ export interface StateInput extends StateOptions {
   optional?: boolean;
   fill?: number;
 }
-export type TextInput = ({ role: `text/${string}` } | { type: "text"; role: `x/${string}` }) & {
+export type TextInput = ({ role: NamedTextRole } | { type: "text"; role: `x/${string}` }) & {
   fill?: string;
 };
-/** An input in the form that specs have in every language, for what the short forms cannot say. */
-export interface FullInput {
-  type: "state" | "custom";
-  [option: string]: unknown;
-}
-
-type Leaf = ImageInput | TextInput | StateInput | readonly StateInput[] | FullInput;
+type Leaf = ImageInput | TextInput | StateInput | readonly StateInput[];
 type LeafOrNamed<T> = T | { readonly [name: string]: T };
 /** One input, or inputs by name. A list of states is one array that joins them. */
 export type Input = LeafOrNamed<LeafOrNamed<Leaf>>;
@@ -74,19 +70,17 @@ type TotalSize<Parts, Total extends 0[] = []> = Parts extends readonly [infer Fi
     : number;
 
 /** What `predict` receives for an input. */
-export type InputValue<I> = I extends FullInput
-  ? unknown
-  : I extends readonly StateInput[]
-    ? Sized<Float32Array, TotalSize<I>>
-    : I extends TextInput
-      ? string
-      : I extends ImageInput
-        ? I extends { dtype: infer D extends DType }
-          ? Arrays[D]
-          : Uint8Array
-        : I extends { role: string }
-          ? Sized<Float32Array, SizeOf<I>>
-          : { readonly [Name in keyof I]: InputValue<I[Name]> };
+export type InputValue<I> = I extends readonly StateInput[]
+  ? Sized<Float32Array, TotalSize<I>>
+  : I extends TextInput
+    ? string
+    : I extends ImageInput
+      ? I extends { dtype: infer D extends DType }
+        ? Arrays[D]
+        : Uint8Array
+      : I extends { role: string }
+        ? Sized<Float32Array, SizeOf<I>>
+        : { readonly [Name in keyof I]: InputValue<I[Name]> };
 
 type Numbers = Float32Array | readonly number[];
 /** What `predict` answers for an output. */

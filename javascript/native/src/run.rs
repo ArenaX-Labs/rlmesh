@@ -2,8 +2,8 @@
 
 use std::time::Duration;
 
-use napi::Result;
 use napi::bindgen_prelude::Either;
+use napi::{Result, tokio};
 use napi_derive::napi;
 use rlmesh::adapters::Image;
 use rlmesh::binding::model::served_model;
@@ -15,7 +15,7 @@ use rlmesh::{
 use tokio_util::sync::CancellationToken;
 
 use crate::call::{Callback, ask, blocking};
-use crate::env::NativeEnv;
+use crate::env::{CALL_GRACE, NativeEnv};
 use crate::errors::{core_err, invalid};
 use crate::model::NativeModel;
 use crate::value::Js;
@@ -222,9 +222,9 @@ impl From<&RunResult> for Results {
 
 #[napi(object, object_to_js = false)]
 pub struct Options {
-    pub episodes: Option<i64>,
-    pub seeds: Option<Vec<i64>>,
-    pub max_episode_steps: Option<i64>,
+    /// One for each episode.
+    pub seeds: Vec<i64>,
+    pub max_episode_steps: Option<u32>,
     pub instruction: Option<String>,
     /// Ticks (`"4"`) or a time (`"100ms"`).
     pub replan_every: Option<String>,
@@ -244,12 +244,12 @@ impl Options {
     }
 }
 
-/// Stops a run or a server, from the JS thread.
+/// Stops a run, from the JS thread.
 #[napi]
 #[derive(Clone, Default)]
 pub struct NativeStop {
-    pub(crate) calls: CancellationToken,
-    pub(crate) library: CancelToken,
+    calls: CancellationToken,
+    library: CancelToken,
 }
 
 #[napi]
@@ -295,20 +295,22 @@ pub async fn run_model(
             Side::Local(one.ok_or_else(|| invalid("an environment with no copies"))?)
         }
     };
-    let count = |n: Option<i64>, name: &str| {
-        n.map(|n| u64::try_from(n).map_err(|_| invalid(format!("{name} is {n}"))))
-            .transpose()
-    };
     let run_options = RunOptions {
-        episodes: count(options.episodes, "episodes")?,
-        max_episode_steps: count(options.max_episode_steps, "maxEpisodeSteps")?,
+        max_episode_steps: options.max_episode_steps.map(u64::from),
         clock: Some(options.clock().map_err(|err| core_err(&err))?),
-        seeds: options.seeds,
+        seeds: Some(options.seeds),
         // The copy was made for this run.
         close_env: matches!(env, Side::Local(_)),
         instruction: options.instruction,
         cancel: Some(library),
         ..RunOptions::default()
+    };
+    // The library waits up to 10 s for a server to answer, whatever its cancel token says. Nothing of
+    // this program is open then.
+    let (dials, stopped) = (matches!(env, Side::Served(_)), calls.clone());
+    let abandoned = async {
+        stopped.cancelled().await;
+        tokio::time::sleep(CALL_GRACE).await;
     };
     let ran = blocking(move || {
         let mut hooks = hooks.map(|hooks| Hooks { hooks, stop: calls });
@@ -325,5 +327,8 @@ pub async fn run_model(
             Side::Local(model) => rlmesh::run(model, env, options),
         }
     });
-    Ok((&ran.await?).into())
+    tokio::select! {
+        ran = ran => Ok((&ran?).into()),
+        () = abandoned, if dials => Err(core_err(&Error::Cancelled)),
+    }
 }

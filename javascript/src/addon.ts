@@ -76,7 +76,7 @@ export interface NativeModel {
 
 export interface NativeStep {
   readonly episode: number;
-  readonly seed?: number;
+  readonly seed: number;
   readonly step: number;
   readonly reward: number;
   readonly terminated: boolean;
@@ -93,14 +93,14 @@ interface NativeEnding {
 export interface NativeHooks {
   episodeStart?: (started: {
     index: number;
-    seed?: number;
+    seed: number;
   }) => Promise<CallbackResult<NativeEnding>>;
   step?: (step: NativeStep) => Promise<CallbackResult<NativeEnding>>;
   episodeEnd?: (episode: any) => Promise<CallbackResult<void>>;
 }
 export interface NativeRunOptions {
-  episodes?: number;
-  seeds?: number[];
+  /** One for each episode. */
+  seeds: number[];
   maxEpisodeSteps?: number;
   instruction?: string;
   /** Ticks, or a time with its unit. */
@@ -108,7 +108,7 @@ export interface NativeRunOptions {
   latency?: string;
 }
 
-interface NativeServer {
+export interface NativeServer {
   readonly address: string;
   wait(): Promise<void>;
   close(): Promise<void>;
@@ -144,7 +144,6 @@ export interface Addon {
     name: string,
     timeoutS: number,
   ): Promise<{ close(): Promise<{ messages: number; bytes: number }> }>;
-  float16Bytes(values: Float64Array): Uint8Array;
 }
 
 declare const RLMESH_VERSION: string;

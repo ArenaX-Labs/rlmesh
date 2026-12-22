@@ -13,9 +13,12 @@ type FixedActionRole = "action/eef_pos" | "action/delta_eef_pos";
 type RotationActionRole = "action/eef_rot" | "action/delta_eef_rot";
 type FreeActionRole = "action/joint_pos" | "action/joint_vel" | "action/gripper" | Own;
 
+export type NamedImageRole = "image/primary" | "image/secondary" | "image/wrist";
+export type NamedTextRole = "text/instruction";
+
 /** What a value means. A role with a size of its own, such as a position, never needs a `dim`. */
-export type ImageRole = "image/primary" | "image/secondary" | "image/wrist" | Own;
-export type TextRole = "text/instruction" | Own;
+export type ImageRole = NamedImageRole | Own;
+export type TextRole = NamedTextRole | Own;
 export type StateRole = FixedStateRole | RotationStateRole | FreeStateRole;
 export type ActionRole = FixedActionRole | RotationActionRole | FreeActionRole;
 

@@ -17,10 +17,8 @@ use crate::call::{Callback, ask, blocking};
 use crate::errors::{core_err, invalid};
 use crate::value::{Js, shaped};
 
-/// How long a call in progress may go on once its server stops.
-const CALL_GRACE: Duration = Duration::from_secs(1);
-/// How long an environment's own `close` may take.
-const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a call in progress may go on once its server or its run stops.
+pub(crate) const CALL_GRACE: Duration = Duration::from_secs(1);
 
 #[napi(object, object_from_js = false)]
 pub struct ResetCall {
@@ -164,11 +162,14 @@ impl rlmesh::Env for JsEnv {
     }
 
     fn close(&mut self) -> rlmesh::Result<()> {
-        // Already cancelled, so that the grace is all the time it has.
-        let stopped = CancellationToken::new();
-        stopped.cancel();
-        ask(&self.env.close, self.copy, &stopped, CLOSE_TIMEOUT)?
-            .map_err(|thrown| thrown.in_environment())
+        // The package answers in time, whatever the environment does.
+        ask(
+            &self.env.close,
+            self.copy,
+            &CancellationToken::new(),
+            Duration::ZERO,
+        )?
+        .map_err(|thrown| thrown.in_environment())
     }
 }
 

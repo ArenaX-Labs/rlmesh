@@ -1,14 +1,16 @@
 import {
   addon,
+  callNative,
   callNativeAsync,
   type NativeHooks,
   type NativeRunOptions,
   type NativeStep,
 } from "./addon.js";
 import { type MaybePromise, toNativeCallback } from "./callbacks.js";
-import { type Env, nativeEnv } from "./env.js";
+import { checkNames, checkType, checkWhole, refusal } from "./check.js";
+import { type Env, openEnv, randomSeed } from "./env.js";
 import { type Model, nativeModel } from "./model.js";
-import { interruptedError, openHandles } from "./open-handles.js";
+import { interruptible } from "./open-handles.js";
 import type { ImageRole, StateRole, TextRole } from "./roles.js";
 import { actionForm } from "./tags.js";
 
@@ -32,14 +34,14 @@ interface Ending {
 export interface EpisodeStart extends Ending {
   /** Its place in the run, from 0. */
   readonly index: number;
-  readonly seed?: number;
+  readonly seed: number;
 }
 
 /** One step of a run. */
 export interface Step<O = unknown, A = unknown> extends Ending {
   /** The episode's place in the run, from 0. */
   readonly episode: number;
-  readonly seed?: number;
+  readonly seed: number;
   /** Which step of the episode this is, from 0. */
   readonly step: number;
   /** What the action was chosen from. */
@@ -57,7 +59,7 @@ export interface Step<O = unknown, A = unknown> extends Ending {
 export interface EpisodeResult {
   /** Its place in the run, from 0. That is also the place of its seed in `seeds`. */
   readonly index: number;
-  readonly seed?: number;
+  readonly seed: number;
   readonly steps: number;
   readonly reward: number;
   readonly terminated: boolean;
@@ -97,6 +99,7 @@ export interface RunHooks<O = unknown, A = unknown> {
 export interface RunOptions<O = unknown, A = unknown> {
   /** How many episodes. Default: one, or one for each seed. */
   episodes?: number;
+  /** Default: random ones, which the results name. */
   seeds?: readonly number[];
   maxEpisodeSteps?: number;
   /** What to tell a model that reads `text/instruction`, in place of the environment's words. */
@@ -121,97 +124,98 @@ export async function run<O, A>(
   env: Env<any, any> | string,
   options: RunOptions<O, A> = {},
 ): Promise<RunResult> {
-  const { signal, hooks } = options;
-  checkOptions(model, options);
-  signal?.throwIfAborted();
-
+  checkRun(model, env, options);
   // The first error of the program's own code, to throw as it was.
   let thrown: { error: unknown } | undefined;
   const onError = (error: unknown) => {
     thrown ??= { error };
   };
-  const stop = new (addon().NativeStop)();
-  const running = openRun(() => stop.stop());
-  signal?.addEventListener("abort", stopRun);
-  function stopRun() {
-    stop.stop();
-  }
-  try {
-    const nativeModelOrAddress = typeof model === "string" ? model : nativeModel(model, onError);
-    const nativeEnvOrAddress = typeof env === "string" ? env : await nativeEnv(env, 1, onError);
-    const callbacks = hooks && nativeHooks(hooks, actionReader(model), onError);
-    const result: RunResult & { episodes: EpisodeResult[] } = await callNativeAsync(() =>
-      addon().runModel(
-        nativeModelOrAddress,
-        nativeEnvOrAddress,
-        nativeOptions(options),
-        callbacks,
-        stop,
-      ),
-    );
-    // Copies finish in any order.
-    result.episodes.sort((a, b) => a.index - b.index);
-    return result;
-  } catch (error) {
-    if (running.interrupted) throw interruptedError();
-    if (signal?.aborted) throw signal.reason;
-    throw thrown ? thrown.error : error;
-  } finally {
-    signal?.removeEventListener("abort", stopRun);
-    running.ended();
-  }
+  return interruptible(options.signal, async (stop) => {
+    const opened = typeof env === "string" ? undefined : await openEnv(env, 1, stop, onError);
+    try {
+      stop.throwIfAborted();
+      const native = new (addon().NativeStop)();
+      stop.addEventListener("abort", () => native.stop());
+      const { hooks } = options;
+      const result: RunResult & { episodes: EpisodeResult[] } = await callNativeAsync(() =>
+        addon().runModel(
+          typeof model === "string" ? model : nativeModel(model, onError),
+          opened?.native ?? (env as string),
+          nativeOptions(options),
+          hooks && nativeHooks(hooks, actionReader(model), onError),
+          native,
+        ),
+      );
+      // Copies finish in any order.
+      result.episodes.sort((a, b) => a.index - b.index);
+      if (!thrown) return result;
+    } catch (error) {
+      thrown ??= { error };
+    } finally {
+      await opened?.close();
+    }
+    throw thrown.error;
+  });
 }
 
-function checkOptions(
+const OPTIONS = ["episodes", "seeds", "maxEpisodeSteps", "instruction", "clock", "hooks", "signal"];
+const HOOKS = ["onEpisodeStart", "onStep", "onEpisodeEnd"];
+
+function checkRun(
   model: Model | string,
-  { episodes, seeds, clock }: RunOptions<any, any>,
+  env: Env<any, any> | string,
+  options: RunOptions<any, any>,
 ): void {
+  if (typeof model !== "string") checkType("the model's predict", model?.predict, "function");
+  if (typeof env !== "string" && typeof env?.make !== "function")
+    throw refusal("the second argument", env, "an environment, or the address of a server");
+  checkNames("options", options, OPTIONS);
+  const { episodes, seeds, maxEpisodeSteps, instruction, clock = {}, hooks = {} } = options;
+  if (episodes !== undefined) checkWhole("episodes", episodes, 0);
+  if (seeds !== undefined && !Array.isArray(seeds)) throw refusal("seeds", seeds, "a list");
+  seeds?.forEach((seed, i) => checkWhole(`seeds[${i}]`, seed));
+  if (maxEpisodeSteps !== undefined) checkWhole("maxEpisodeSteps", maxEpisodeSteps, 1);
+  if (instruction !== undefined) checkType("instruction", instruction, "string");
+  checkNames("clock", clock, ["replanEvery", "latency"]);
+  checkNames("hooks", hooks, HOOKS);
+  for (const [name, hook] of Object.entries(hooks))
+    if (hook !== undefined) checkType(name, hook, "function");
   if (seeds && episodes !== undefined && seeds.length !== episodes) {
     throw new RangeError(
       `episodes is ${episodes}, and there are ${seeds.length} seeds: give one of the two, or one seed for each episode`,
     );
   }
-  if (clock?.replanEvery !== undefined && typeof model !== "string" && !model.chunk) {
+  const { replanEvery, latency } = clock;
+  const isTimed = typeof env === "string" || env.tickHz !== undefined;
+  if (latency !== undefined) checkSpan("latency", latency, 0, isTimed);
+  if (replanEvery === undefined) return;
+  checkSpan("replanEvery", replanEvery, 1, isTimed);
+  const chunk = typeof model === "string" ? Infinity : (model.chunk ?? 1);
+  if (typeof replanEvery === "number" ? replanEvery > chunk : chunk === 1)
     throw new RangeError(
-      "replanEvery is for a model that answers several actions: give it a chunk",
+      `replanEvery is ${replanEvery}, and the model answers ${chunk} at a time, as its chunk says`,
     );
-  }
+}
+
+function checkSpan(what: string, span: Span, least: number, isTimed: boolean): void {
+  if (typeof span === "number") return checkWhole(what, span, least);
+  if (!/^\d+(\.\d+)?(ms|s)$/.test(span)) throw refusal(what, span, 'steps, or a time like "100ms"');
+  if (!isTimed) throw new RangeError(`${what} is a time, which needs the environment's tickHz`);
 }
 
 const nativeOptions = ({
-  episodes,
-  seeds,
+  episodes = 1,
+  seeds = Array.from({ length: episodes }, randomSeed),
   maxEpisodeSteps,
   instruction,
   clock,
 }: RunOptions<any, any>): NativeRunOptions => ({
-  episodes,
-  seeds: seeds && [...seeds],
+  seeds: [...seeds],
   maxEpisodeSteps,
   instruction,
   replanEvery: clock?.replanEvery?.toString(),
   latency: clock?.latency?.toString(),
 });
-
-/** Registers a run that Ctrl-C ends. Closing it waits for the run to say that it `ended`. */
-function openRun(stop: () => void) {
-  let ended = () => {};
-  const over = new Promise<void>((resolve) => (ended = resolve));
-  const handle = {
-    interrupted: false,
-    close() {
-      handle.interrupted = true;
-      stop();
-      return over;
-    },
-    ended() {
-      openHandles.delete(handle);
-      ended();
-    },
-  };
-  openHandles.add(handle);
-  return handle;
-}
 
 /** How a hook sees the action, which travels as one array when its parts have roles. */
 function actionReader(model: Model | string): (action: unknown) => unknown {
@@ -224,36 +228,38 @@ function nativeHooks(
   readAction: (action: unknown) => unknown,
   onError: (error: unknown) => void,
 ): NativeHooks {
+  /** Wraps a hook that may end something, and answers with what it asked for. */
+  const ending = <N>(
+    name: "onEpisodeStart" | "onStep",
+    eventOf: (native: N, ending: Ending) => any,
+  ) =>
+    hooks[name] &&
+    toNativeCallback(onError, async (native: N) => {
+      const request = endRequest();
+      await hooks[name]!(eventOf(native, request.functions));
+      return request.made();
+    });
   return {
-    episodeStart:
-      hooks.onEpisodeStart &&
-      toNativeCallback(onError, async ({ index, seed }) => {
-        const request = endRequest();
-        await hooks.onEpisodeStart!({ index, seed, ...request.functions });
-        return request.made;
-      }),
-    step:
-      hooks.onStep &&
-      toNativeCallback(onError, async (native) => {
-        const request = endRequest();
-        await hooks.onStep!(stepOf(native, readAction, request.functions));
-        return request.made;
-      }),
+    episodeStart: ending("onEpisodeStart", (native: object, ending) => ({ ...native, ...ending })),
+    step: ending("onStep", (native: NativeStep, ending) => stepOf(native, readAction, ending)),
     episodeEnd:
       hooks.onEpisodeEnd && toNativeCallback(onError, (episode) => hooks.onEpisodeEnd!(episode)),
   };
 }
 
-/** The functions that let a hook end something, and what it `made` of them. */
+/** The functions that let a hook end something, and what it `made` of them, after which they throw. */
 function endRequest() {
-  const made: { end?: "episode" | "run"; reason?: string } = {};
-  const functions: Ending = {
-    endEpisode(reason) {
-      Object.assign(made, { end: "episode", reason });
-    },
-    stopRun(reason) {
-      Object.assign(made, { end: "run", reason });
-    },
+  const asked: { end?: "episode" | "run"; reason?: string } = {};
+  let over = false;
+  const ask = (name: string, end: "episode" | "run") => (reason?: string) => {
+    if (over)
+      throw new Error(`${name} was called after its hook had returned, and does nothing then`);
+    Object.assign(asked, { end, reason });
+  };
+  const functions = { endEpisode: ask("endEpisode", "episode"), stopRun: ask("stopRun", "run") };
+  const made = () => {
+    over = true;
+    return asked;
   };
   return { made, functions };
 }
@@ -283,7 +289,7 @@ function stepOf(
       return native.info;
     },
     read(role) {
-      const { value, shape } = native.read(role);
+      const { value, shape } = callNative(() => native.read(role));
       if (!role.startsWith("image/")) return value;
       const [height, width] = shape;
       return { height, width, data: value };

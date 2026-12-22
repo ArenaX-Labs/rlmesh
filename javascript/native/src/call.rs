@@ -9,7 +9,7 @@ use napi::{Result, Status, sys, tokio};
 use rlmesh::Error;
 use tokio_util::sync::CancellationToken;
 
-use crate::errors::{core_err, failed};
+use crate::errors::{SERVER_CLOSED, core_err, failed};
 
 /// A function of the program. The package wraps each one (`toNativeCallback`), so that it never throws
 /// and answers with a [`Reply`]. A callback keeps no process alive.
@@ -95,7 +95,7 @@ where
         };
         let _ = answer.send(tokio::select! {
             reply = asked => reply.map_err(|err| Error::Type(err.reason.to_string())),
-            () = given_up => Err(Error::Cancelled),
+            () = given_up => Err(Error::Runtime(SERVER_CLOSED.into())),
         });
     });
     answered

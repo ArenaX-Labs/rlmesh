@@ -1,6 +1,8 @@
 import type { NativeEnv } from "./addon.js";
 import { type MaybePromise, toNativeCallback } from "./callbacks.js";
-import { type Given, type Received, type Space, arrange, spaceJson } from "./spaces.js";
+import { checkNames, checkPlain, checkPositive, checkType, refusal } from "./check.js";
+import { unless, within } from "./races.js";
+import { type Given, type Received, type Space, arrange, checkSpace, spaceJson } from "./spaces.js";
 import { actionForm, tagsJson } from "./tags.js";
 
 type Info = Record<string, unknown>;
@@ -43,8 +45,29 @@ export interface Env<O extends Space = Space, A extends Space = Space> {
 
 /** Describe an environment. The spaces decide what `step` receives, and what it has to answer. */
 export function defineEnv<const O extends Space, const A extends Space>(env: Env<O, A>): Env<O, A> {
+  describeEnv(env);
   return env;
 }
+
+/** Checks a description, and gives it as the addon takes it. */
+function describeEnv({ observationSpace, actionSpace, tickHz, make }: Env<any, any>) {
+  checkSpace("observationSpace", observationSpace);
+  checkSpace("actionSpace", actionSpace);
+  if (tickHz !== undefined) checkPositive("tickHz", tickHz);
+  checkType("make", make, "function");
+  const action = actionForm(actionSpace);
+  const json = {
+    observationSpace: JSON.stringify(spaceJson(observationSpace)),
+    actionSpace: JSON.stringify(action.json),
+    tags: tagsJson(observationSpace, action),
+    tickHz,
+  };
+  return { action, json };
+}
+
+const STEP_NAMES = ["observation", "reward", "terminated", "truncated", "info"];
+
+export const randomSeed = () => Math.floor(Math.random() * 2 ** 31);
 
 /** Numbers from 0 to 1 that `seed` decides (sfc32). */
 function randomFrom(seed: number): () => number {
@@ -62,38 +85,82 @@ function randomFrom(seed: number): () => number {
   return next;
 }
 
-/** `copies` of the environment as the addon takes them. `onError` gets what its functions throw. */
-export async function nativeEnv(
+/** How long an environment's own `close` may take. */
+const CLOSE_MS = 5000;
+
+/** Copies of an environment, open until `close`, which the addon may call before for each. */
+export interface OpenEnv {
+  native: NativeEnv;
+  close(): Promise<unknown>;
+}
+
+function checkCopy(copy: EnvInstance<any, any>): void {
+  checkType("the reset of a copy", copy?.reset, "function");
+  checkType("the step of a copy", copy.step, "function");
+}
+
+/** Closes a copy. What goes wrong then is shown, and takes no result with it. */
+async function closeCopy(copy: EnvInstance<any, any>): Promise<void> {
+  const late = new Error(`an environment's close has not returned after ${CLOSE_MS / 1000} s`);
+  await within(CLOSE_MS, (async () => copy?.close?.())(), late).catch(console.error);
+}
+
+/** Makes `copies` of the environment, unless `stop` aborts. `onError` gets what its functions throw. */
+export async function openEnv(
   env: Env<any, any>,
   copies: number,
+  stop: AbortSignal,
   onError: (error: unknown) => void,
-): Promise<NativeEnv> {
-  const { observationSpace, actionSpace, tickHz } = env;
-  const action = actionForm(actionSpace);
-  const instances = await Promise.all(Array.from({ length: copies }, () => env.make()));
+): Promise<OpenEnv> {
+  const { action, json } = describeEnv(env);
+  const made = new Set<number>();
+  const making = Array.from({ length: copies }, async (_, i) => {
+    const copy = await env.make();
+    made.add(i);
+    return copy;
+  });
+  const closing: Promise<void>[] = [];
+  const closeOne = (copy: number) => (closing[copy] ??= making[copy]!.then(closeCopy, () => {}));
+  const close = () => Promise.all(making.map((_, copy) => closeOne(copy)));
+  let instances: EnvInstance<any, any>[];
+  try {
+    instances = await unless(stop, Promise.all(making));
+    instances.forEach(checkCopy);
+  } catch (error) {
+    // Those that are still being made close once they are.
+    void close();
+    await Promise.all([...made].map(closeOne));
+    throw error;
+  }
 
   const arranged = <T extends { observation: unknown; info?: Info }>(answer: T) => {
-    if (!answer) throw new TypeError("an environment answers { observation }");
+    const { observation, info = {} } = answer;
+    if (typeof info !== "object" || Array.isArray(info)) throw refusal("info", info, "an object");
+    checkPlain("info", info);
     return {
       ...answer,
-      info: answer.info ?? {},
-      observation: arrange(observationSpace, answer.observation, "observation"),
+      info,
+      observation: arrange(env.observationSpace, observation, "observation"),
     };
   };
-  return {
+  const native: NativeEnv = {
     copies,
-    observationSpace: JSON.stringify(spaceJson(observationSpace)),
-    actionSpace: JSON.stringify(action.json),
-    tags: tagsJson(observationSpace, action),
-    tickHz,
-    reset: toNativeCallback(
-      onError,
-      async ({ copy, seed = Math.floor(Math.random() * 2 ** 31), options }) =>
-        arranged(await instances[copy]!.reset({ seed, random: randomFrom(seed), options })),
-    ),
-    step: toNativeCallback(onError, async (call) =>
-      arranged(await instances[call.copy]!.step(action.toProgram(call.action))),
-    ),
-    close: toNativeCallback(onError, (copy) => instances[copy]!.close?.()),
+    ...json,
+    reset: toNativeCallback(onError, async ({ copy, seed = randomSeed(), options }) => {
+      const answer = await instances[copy]!.reset({ seed, random: randomFrom(seed), options });
+      checkNames("the answer of reset", answer, ["observation", "info"]);
+      return arranged(answer);
+    }),
+    step: toNativeCallback(onError, async (call) => {
+      const answer = await instances[call.copy]!.step(action.toProgram(call.action));
+      checkNames("the answer of step", answer, STEP_NAMES);
+      const { reward, terminated, truncated } = answer;
+      if (reward !== undefined) checkType("reward", reward, "number");
+      if (terminated !== undefined) checkType("terminated", terminated, "boolean");
+      if (truncated !== undefined) checkType("truncated", truncated, "boolean");
+      return arranged(answer);
+    }),
+    close: toNativeCallback(onError, closeOne),
   };
+  return { native, close };
 }

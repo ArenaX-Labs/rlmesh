@@ -1,6 +1,6 @@
 import { type ActionPart, type Range, actionJson, sizeOf } from "./roles.js";
 import { snakeCase } from "./snake-case.js";
-import { toArray } from "./arrays.js";
+import { zeros } from "./arrays.js";
 import { type Box, type Space, arrange, elementsOf, isLeaf, spaceJson } from "./spaces.js";
 
 /**
@@ -18,10 +18,10 @@ export interface ActionForm {
   toWire(action: unknown, path: string): unknown;
 }
 
-/** The boxes of an action, with their names from the outside in. None when something else is in it. */
-function boxesOf(space: Space, path: string[] = []): { path: string[]; box: Box }[] | undefined {
-  if (isLeaf(space)) return space.type === "box" ? [{ path, box: space }] : undefined;
-  const children = Object.entries(space).map(([name, child]) => boxesOf(child, [...path, name]));
+/** The boxes of an action, in order. None when something else is in it. */
+function boxesOf(space: Space): Box[] | undefined {
+  if (isLeaf(space)) return space.type === "box" ? [space] : undefined;
+  const children = Object.values(space).map(boxesOf);
   return children.includes(undefined) ? undefined : children.flatMap((boxes) => boxes!);
 }
 
@@ -38,46 +38,44 @@ const partsOf = ({ meaning, shape }: Box): readonly ActionPart[] =>
   ];
 
 export function actionForm(space: Space): ActionForm {
-  if (!hasRole(space)) {
-    return {
-      json: spaceJson(space),
-      toProgram: (action) => action,
-      toWire: (action, path) => arrange(space, action, path),
-    };
-  }
+  if (!hasRole(space)) return plainForm(space);
   const boxes = boxesOf(space);
-  if (!boxes?.every(({ box }) => hasRole(box)))
+  if (!boxes?.every(hasRole))
     throw new TypeError(
       "part of the action has a role: every part of it needs one, and has to be a box",
     );
-  const only = boxes[0]!;
-  if (only.path.length === 0) {
-    const { clip } = only.box.meaning as { clip?: Range };
-    return {
-      json: spaceJson(space),
-      tags: actionJson(partsOf(only.box), only.box.meaning.parts && clip),
-      toProgram: (action) => action,
-      toWire: (action, path) => arrange(space, action, path),
-    };
-  }
+  if (!isLeaf(space)) return joinedForm(space, boxes);
+  const { clip, parts } = boxes[0]!.meaning as { clip?: Range; parts?: unknown };
+  return plainForm(space, actionJson(partsOf(boxes[0]!), parts ? clip : undefined));
+}
 
-  const dtypes = new Set(boxes.map(({ box }) => box.dtype));
-  if (dtypes.size > 1)
+/** An action that travels as the program has it. */
+const plainForm = (space: Space, tags?: object): ActionForm => ({
+  json: spaceJson(space),
+  tags,
+  toProgram: (action) => action,
+  toWire: (action, path) => arrange(space, action, path),
+});
+
+/** An action of several boxes, which travels as one array that joins them. */
+function joinedForm(space: Space, boxes: Box[]): ActionForm {
+  const dtypes = [...new Set(boxes.map((box) => box.dtype))];
+  const [dtype] = dtypes;
+  if (dtype === undefined || dtypes.length > 1)
     throw new TypeError(
-      `the parts of an action share one dtype, and these have ${[...dtypes].join(" and ")}`,
+      `the parts of an action share one dtype, and these have ${dtypes.join(" and ")}`,
     );
-  const sizes = boxes.map(({ box }) => elementsOf(box.shape));
-  const total = sizes.reduce((sum, size) => sum + size, 0);
+  const total = boxes.reduce((sum, box) => sum + elementsOf(box.shape), 0);
   const repeated = (bound: "low" | "high") =>
-    boxes.flatMap(({ box }, i) => Array<number>(sizes[i]!).fill(box[bound]));
+    boxes.flatMap((box) => Array<number>(elementsOf(box.shape)).fill(box[bound]));
   return {
     json: {
       kind: "box",
       shape: [total],
-      dtype: only.box.dtype,
+      dtype,
       details: { bounds_kind: "elementwise", low: repeated("low"), high: repeated("high") },
     },
-    tags: actionJson(boxes.flatMap(({ box }) => partsOf(box))),
+    tags: actionJson(boxes.flatMap(partsOf)),
     toProgram(action: Float32Array) {
       let start = 0;
       const split = (child: Space): unknown => {
@@ -88,18 +86,16 @@ export function actionForm(space: Space): ActionForm {
       return split(space);
     },
     toWire(action, path) {
-      const arranged = arrange(space, action, path);
-      const at = (names: string[]) =>
-        names.reduce(
-          (value, name) => (value as Record<string, unknown>)[name],
-          arranged,
-        ) as Float32Array;
-      return toArray(
-        path,
-        boxes.flatMap((box) => [...at(box.path)]),
-        only.box.dtype,
-        total,
-      );
+      const joined = zeros(dtype, total) as Float32Array;
+      let start = 0;
+      const join = (child: Space, value: any) => {
+        if (!isLeaf(child))
+          return Object.entries(child).forEach(([name, one]) => join(one, value[name]));
+        joined.set(value, start);
+        start += value.length;
+      };
+      join(space, arrange(space, action, path));
+      return joined;
     },
   };
 }

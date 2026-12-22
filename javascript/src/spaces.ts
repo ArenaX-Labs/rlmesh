@@ -1,4 +1,5 @@
-import { type Arrays, type DType, type Sized, refuseNaN, toArray } from "./arrays.js";
+import { type Arrays, type DType, type Sized, checkDType, refuseNaN, toArray } from "./arrays.js";
+import { checkNames, checkType, checkWhole, refusal } from "./check.js";
 import type { BoxMeaning, StateRole, TextRole } from "./roles.js";
 
 export interface Box<D extends DType = DType, S extends readonly number[] = readonly number[]> {
@@ -45,6 +46,11 @@ function box(
   options: { dtype?: DType } & BoxMeaning = {},
 ): Box {
   const { dtype = "float32", ...meaning } = options;
+  checkDType("dtype", dtype);
+  refuseNaN("the range", toArray("the range", [low, high], dtype, 2));
+  if (low > high) throw new RangeError(`low is ${low}, above high, which is ${high}`);
+  if (!Array.isArray(shape)) throw refusal("shape", shape, "a list of whole numbers");
+  shape.forEach((n, axis) => checkWhole(`shape[${axis}]`, n, 1));
   return { type: "box", low, high, shape, dtype, meaning };
 }
 
@@ -53,17 +59,15 @@ export const spaces = {
   /** Numbers from `low` to `high`, `float32` unless you say otherwise. An image is `[height, width, 3]` of `uint8`. */
   box,
   /** One of `n` choices, from 0. */
-  discrete: (n: number, options: { role?: StateRole } = {}): Discrete => ({
-    type: "discrete",
-    n,
-    ...options,
-  }),
+  discrete(n: number, options: { role?: StateRole } = {}): Discrete {
+    checkWhole("n", n, 1);
+    return { type: "discrete", n, ...options };
+  },
   /** A string of at most `maxLength` characters. */
-  text: (maxLength: number, options: { role?: TextRole } = {}): Text => ({
-    type: "text",
-    maxLength,
-    ...options,
-  }),
+  text(maxLength: number, options: { role?: TextRole } = {}): Text {
+    checkWhole("maxLength", maxLength, 1);
+    return { type: "text", maxLength, ...options };
+  },
 };
 
 type BigIntDType = "int64" | "uint64";
@@ -99,9 +103,13 @@ export const isLeaf = (space: Space): space is Box | Discrete | Text =>
 export const elementsOf = (shape: readonly number[]) =>
   shape.reduce((product, n) => product * n, 1);
 
-/** What `value` is, for an error that says what its space takes. */
-const describe = (value: unknown) =>
-  value === undefined ? "missing" : value === null ? "null" : `a ${typeof value}`;
+/** Refuses what is no space, or has one among its spaces that is none. */
+export function checkSpace(what: string, space: unknown): void {
+  if (typeof space !== "object" || space === null)
+    throw refusal(what, space, "a space, such as spaces.box");
+  if (isLeaf(space as Space)) return;
+  for (const [name, child] of Object.entries(space)) checkSpace(`${what}.${name}`, child);
+}
 
 /** Checks what a program gave for `space`, and arranges it for the addon. `path` names it in an error. */
 export function arrange(space: Space, value: unknown, path: string): unknown {
@@ -109,24 +117,15 @@ export function arrange(space: Space, value: unknown, path: string): unknown {
   if (space.type === "box")
     return refuseNaN(path, toArray(path, value, space.dtype, elementsOf(space.shape)));
   if (space.type === "text") {
-    if (typeof value !== "string")
-      throw new TypeError(`${path} is ${describe(value)}, and its space takes a string`);
+    checkType(path, value, "string");
     return value;
   }
-  if (typeof value !== "number")
-    throw new TypeError(`${path} is ${describe(value)}, and its space takes a number`);
-  if (!Number.isInteger(value) || value < 0 || value >= space.n)
-    throw new RangeError(`${path} is ${value}, and its space has the choices 0 to ${space.n - 1}`);
+  checkWhole(path, value, 0, space.n - 1);
   return value;
 }
 
 function arrangeGroup(space: object, value: unknown, path: string): unknown {
-  const names = Object.keys(space).join(", ");
-  if (typeof value !== "object" || value === null)
-    throw new TypeError(`${path} is ${describe(value)}, and its space has ${names}`);
-  const extra = Object.keys(value).find((name) => !(name in space));
-  if (extra !== undefined)
-    throw new TypeError(`${path}.${extra} is not in the space, which has ${names}`);
+  checkNames(path, value, Object.keys(space));
   const given = value as Record<string, unknown>;
   const arranged = Object.entries(space).map(
     ([name, child]) => [name, arrange(child, given[name], `${path}.${name}`)] as const,

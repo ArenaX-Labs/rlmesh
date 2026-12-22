@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use napi::bindgen_prelude::{Float64Array, Uint8Array, create_custom_tokio_runtime};
+use napi::bindgen_prelude::create_custom_tokio_runtime;
 use napi::{Result, tokio};
 use napi_derive::napi;
 use rlmesh_session::address::{Address, LEASE_GRACE};
@@ -58,11 +58,4 @@ fn seconds(seconds: f64) -> Result<Duration> {
 #[napi]
 pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
-}
-
-/// `values` as packed `float16` bytes, for a runtime with no `Float16Array`.
-#[napi]
-pub fn float16_bytes(values: Float64Array) -> Uint8Array {
-    use rlmesh_session::{spec::apply::encode, wire::DType};
-    encode(DType::F16, &values).into()
 }

@@ -113,7 +113,7 @@ test("every program in the docs is one of the examples", () => {
     ),
   );
   const whole = blocks.filter(({ code }) => /^(\/\/ |import |<!doctype)/.test(code));
-  assert.ok(whole.length >= 11, `${whole.length} programs`);
+  assert.ok(whole.length >= 10, `${whole.length} programs`);
   for (const { name, code } of whole)
     assert.ok(programs.has(code), `${name} has a program that no example is:\n${code}`);
 });

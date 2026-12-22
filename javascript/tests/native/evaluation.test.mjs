@@ -14,7 +14,7 @@ const DIST = new URL("../../dist/node.js", import.meta.url).href;
 const dir = mkdtempSync(join(tmpdir(), "rlmesh-evaluation-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
 process.env.RLMESH_STATE_DIR = dir;
-const { defineEnv, defineModel, RLMeshError, run, serve, spaces } = await import(DIST);
+const { defineEnv, defineModel, defineRobot, RLMeshError, run, serve, spaces } = await import(DIST);
 
 const FREE = "127.0.0.1:0/it";
 const never = new Promise(() => {});
@@ -189,9 +189,9 @@ test("an error across an address says whose it is", async (t) => {
 test("a value that does not fit is refused by name", async () => {
   const answers = {
     "observation.at has 1 numbers, not 2": { at: [1] },
-    "observation.at is missing, and takes numbers": {},
-    "observation.up is not in the space, which has at": { at: [0, 0], up: 1 },
-    "observation.at[1] is undefined, not a number": { at: [0, undefined] },
+    "observation.at is missing, and takes a list of numbers": {},
+    "observation has up, which is 1, and takes only at": { at: [0, 0], up: 1 },
+    "observation.at[1] is missing, and takes a number": { at: [0, undefined] },
     "observation.at[1] is NaN": { at: [0, NaN] },
   };
   for (const [message, observation] of Object.entries(answers))
@@ -207,7 +207,7 @@ test("a value that does not fit is refused by name", async () => {
       model(() => "left"),
       still(),
     ),
-    { name: "TypeError", message: "action is a string, and takes numbers" },
+    { name: "TypeError", message: 'action is "left", and takes a list of numbers' },
   );
   const other = (space, name = "at") =>
     defineModel({
@@ -233,7 +233,7 @@ test("a value that does not fit is refused by name", async () => {
   );
   await assert.rejects(
     run(model(), still(), { clock: { replanEvery: 2 } }),
-    /replanEvery is for a model that answers several actions/,
+    /replanEvery is 2, and the model answers 1 at a time/,
   );
   await assert.rejects(
     run(defineModel({ ...POINT, chunk: 3, predict: () => [[0, 0]] }), still()),
@@ -376,7 +376,7 @@ test("a server whose step never settles still closes, and closes its environment
     still(() => (stepping(), never), { close: () => void closed++ }),
     FREE,
   );
-  const ran = assert.rejects(run(model(), server.address), { code: "ENVIRONMENT" });
+  const ran = assert.rejects(run(model(), server.address), { code: "DISCONNECTED" });
   await reached;
   await server.close();
   await ran;
@@ -480,6 +480,183 @@ test("images cross 10,000 times without being kept", async () => {
   );
 });
 
+test("a wrong option, answer or space is refused by name, before the library sees it", async () => {
+  const ran = (options) => () => run(model(), still(), options);
+  const stepped = (more) => () =>
+    run(
+      model(),
+      still(() => ({ ...here, ...more })),
+      { episodes: 1 },
+    );
+  const cases = [
+    [ran({ episodes: 1.5 }), "RangeError: episodes is 1.5, and takes a whole number from 0"],
+    [ran({ episodes: "3" }), 'TypeError: episodes is "3", and takes a number'],
+    [ran({ seeds: [4, NaN] }), "RangeError: seeds[1] is NaN, and takes a finite number"],
+    [ran({ seeds: 12 }), "TypeError: seeds is 12, and takes a list"],
+    [
+      ran({ maxEpisodeSteps: 1.9 }),
+      "RangeError: maxEpisodeSteps is 1.9, and takes a whole number from 1",
+    ],
+    [
+      ran({ maxSteps: 1 }),
+      /^TypeError: options has maxSteps, which is 1, and takes only episodes, /,
+    ],
+    [ran({ hooks: { onStep: 5 } }), "TypeError: onStep is 5, and takes a function"],
+    [
+      ran({ clock: { latency: "soon" } }),
+      /^TypeError: latency is "soon", and takes steps, or a time/,
+    ],
+    [ran({ clock: { latency: "100ms" } }), /^RangeError: latency is a time, .* tickHz$/],
+    [
+      stepped({ done: true }),
+      /^TypeError: the answer of step has done, which is true, and takes only observation, reward/,
+    ],
+    [stepped({ reward: "1" }), 'TypeError: reward is "1", and takes a number'],
+    [stepped({ reward: NaN }), "RangeError: reward is NaN, and takes a finite number"],
+    [stepped({ terminated: 1 }), "TypeError: terminated is 1, and takes a boolean"],
+    [stepped({ info: { at: new Date(0) } }), /^TypeError: info\.at is a Date, and takes numbers/],
+    [stepped({ info: "x" }), 'TypeError: info is "x", and takes an object'],
+    [
+      () => run(model(), {}),
+      /^TypeError: the second argument is an object, and takes an environment/,
+    ],
+    [
+      () => run(still(), model()),
+      "TypeError: the model's predict is missing, and takes a function",
+    ],
+    [
+      () => serve({}),
+      "TypeError: the first argument is an object, and takes an environment or a model",
+    ],
+    [
+      () => serve(still(), FREE, { numEnvs: -1 }),
+      "RangeError: numEnvs is -1, and takes a whole number from 1",
+    ],
+    [
+      () => defineEnv({ ...still(), tickHz: 0 }),
+      "RangeError: tickHz is 0, and takes a number above 0",
+    ],
+    [
+      () => defineEnv({ ...still(), actionSpace: undefined }),
+      /^TypeError: actionSpace is missing, and takes a space/,
+    ],
+    [() => spaces.discrete(0), "RangeError: n is 0, and takes a whole number from 1"],
+    [() => spaces.box(1, 0, [1]), "RangeError: low is 1, above high, which is 0"],
+    [
+      () => spaces.box(-1, 300, [1], { dtype: "uint8" }),
+      "RangeError: the range[0] is -1, which does not fit uint8",
+    ],
+    [() => spaces.box(0, 1, [1.5]), "RangeError: shape[0] is 1.5, and takes a whole number from 1"],
+    [
+      () => defineRobot({ name: "a", parts: { w: { kind: "value", hz: 0 } } }),
+      "RangeError: w.hz is 0, and takes a number above 0",
+    ],
+  ];
+  for (const [attempt, message] of cases)
+    await assert.rejects(
+      async () => attempt(),
+      (error) => {
+        assert.match(String(error), message instanceof RegExp ? message : /^/);
+        if (typeof message === "string") assert.equal(String(error), message);
+        return true;
+      },
+    );
+});
+
+test("a run without seeds says which ones it used, and they give the same run again", async () => {
+  const env = defineEnv({
+    ...POINT,
+    make: () => ({
+      reset: ({ random }) => ({ observation: { at: [random(), 0] } }),
+      step: () => ({ ...here, truncated: true }),
+    }),
+  });
+  const starts = async (options) => {
+    const seen = [];
+    const onStep = ({ observation }) => void seen.push(observation.at[0]);
+    const { episodes } = await run(model(), env, { ...options, hooks: { onStep } });
+    return { seen, seeds: episodes.map((e) => e.seed) };
+  };
+  const first = await starts({ episodes: 3 });
+  assert.equal(new Set(first.seeds).size, 3);
+  assert.deepEqual(await starts({ seeds: first.seeds }), first);
+});
+
+test("an error in the last hook of a model is not lost", async () => {
+  const slip = new Error("a slip");
+  const forgetful = defineModel({
+    ...POINT,
+    predict: () => [0, 0],
+    onEpisodeEnd() {
+      throw slip;
+    },
+  });
+  await assert.rejects(run(forgetful, still(), { maxEpisodeSteps: 2 }), (e) => e === slip);
+});
+
+test("a close that throws is shown, and takes no result with it", async (t) => {
+  const shown = t.mock.method(console, "error", () => {});
+  const slip = new Error("the simulator is gone already");
+  const env = still(undefined, {
+    close() {
+      throw slip;
+    },
+  });
+  assert.equal((await run(model(), env, { maxEpisodeSteps: 2 })).totalSteps, 2);
+  assert.deepEqual(shown.mock.calls[0].arguments, [slip]);
+});
+
+test("endEpisode after its hook has returned says that it does nothing", async () => {
+  let late;
+  await run(model(), still(), {
+    maxEpisodeSteps: 2,
+    hooks: { onStep: ({ endEpisode }) => void (late = endEpisode) },
+  });
+  assert.throws(() => late("too late"), /endEpisode was called after its hook had returned/);
+});
+
+test("reading a role that is not there has a code", async () => {
+  const bare = { observationSpace: spaces.box(0, 1, [1]), actionSpace: spaces.box(0, 1, [1]) };
+  const o = { observation: [0] };
+  const env = defineEnv({ ...bare, make: () => ({ reset: () => o, step: () => o }) });
+  const hooks = { onStep: ({ read }) => read("image/primary") };
+  await assert.rejects(run(defineModel({ ...bare, predict: () => [0] }), env, { hooks }), {
+    code: "ADAPTER",
+    message: /^the env publishes no adapter tags/,
+  });
+});
+
+test("an abort ends a run and a serve that are still being set up, and closes what they made", async () => {
+  for (const start of [
+    (env, signal) => run(model(), env, { signal }),
+    (env, signal) => serve(env, FREE, { signal }),
+  ]) {
+    const stop = new AbortController();
+    let made;
+    let closed;
+    const isClosed = new Promise((resolve) => (closed = resolve));
+    const env = { ...still(), make: () => new Promise((resolve) => (made = resolve)) };
+    const starting = assert.rejects(start(env, stop.signal), (reason) => reason === "enough");
+    stop.abort("enough");
+    await starting;
+    made({ reset: () => here, step: () => here, close: closed });
+    await isClosed;
+  }
+});
+
+test("a server that cannot start closes the copies it made", async () => {
+  let closed = 0;
+  const env = still(undefined, { close: () => void closed++ });
+  await assert.rejects(serve(env, "not an address/x/y/z", { numEnvs: 3 }));
+  assert.equal(closed, 3);
+});
+
+test("a served model's address has the key that another machine needs", async () => {
+  await using server = await serve(model(), FREE);
+  assert.match(server.address, /^127\.0\.0\.1:\d+#[a-z2-7.]{52,}\/it$/);
+  assert.equal((await run(server.address, still(), { maxEpisodeSteps: 2 })).totalSteps, 2);
+});
+
 /** A program that does not end fails its test, and does not hang it. */
 const LIMIT = { timeout: 60_000 };
 
@@ -537,6 +714,14 @@ test("Ctrl-C closes what is open and ends the program, wherever it was", LIMIT, 
     stopped(["env closed"]),
   );
   assert.deepEqual(
+    await interrupted(t, "await run(model(() => [0]), { ...env(), make: () => (up(), never) });"),
+    stopped([]),
+  );
+  assert.deepEqual(
+    await interrupted(t, 'up(); await run(model(() => [0]), "127.0.0.1:1/nobody");'),
+    stopped([]),
+  );
+  assert.deepEqual(
     await interrupted(
       t,
       'try { await run(model(() => [0]), env(() => o)); } finally { console.log("finally"); }',
@@ -567,7 +752,7 @@ test("the addon leaves Ctrl-C to Node, also while a run waits", LIMIT, async (t)
     const answer = async () => ({ value: { observation: Float32Array.of(0), info: {} } });
     const env = { copies: 1, ...spaces, reset: answer, step: answer, close: async () => ({ value: undefined }) };
     const model = { ...spaces, predict: () => { console.log("up"); return new Promise(() => {}); } };
-    runModel(model, env, {}, undefined, new NativeStop()).catch(() => console.log("the library ended the run"));
+    runModel(model, env, { seeds: [0] }, undefined, new NativeStop()).catch(() => console.log("the library ended the run"));
     setInterval(() => {}, 1000);`;
   const child = spawn(process.execPath, ["-e", program], { stdio: ["ignore", "pipe", "inherit"] });
   t.after(() => child.kill("SIGKILL"));
