@@ -44,14 +44,14 @@ const _: () = assert!(UNACKNOWLEDGED.as_secs() > LEASE.as_secs(), "a backstop");
 
 /// How long a server's links let one message take to be pushed: Zenoh's own default. An answer
 /// goes in parts ([`PART_BYTES`]), so the largest message is one part. Lower, a part on a link
-/// under 0.4 MB/s never arrives. Higher, a client that is gone keeps the server from every other
+/// under 0.2 MB/s never arrives. Higher, a client that is gone keeps the server from every other
 /// client for longer: nothing leaves the process while Zenoh closes a link a send still waits on.
 ///
 /// A send that took all of it is no sign that its client is gone: it may have waited behind
 /// another client's.
 pub(super) const PART_WAIT: Duration = Duration::from_secs(5);
 
-const _: () = assert!(PART_BYTES as u64 / PART_WAIT.as_secs() < 1 << 19);
+const _: () = assert!(PART_BYTES as u64 / PART_WAIT.as_secs() < 1 << 18);
 
 /// The slowest link, in bytes a second, over which a client's largest request is pushed before
 /// Zenoh gives up on the link.

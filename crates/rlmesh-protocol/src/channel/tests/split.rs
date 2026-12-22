@@ -4,7 +4,7 @@ use crate::wire::ModelRequest;
 fn big_frame() -> Answer {
     Answer::Env(LockstepResponse {
         request_id: 0,
-        result: LockstepResult::Frame(bytes::Bytes::from(vec![7; 1 << 20])),
+        result: LockstepResult::Frame(bytes::Bytes::from(vec![7; 512 << 10])),
     })
 }
 

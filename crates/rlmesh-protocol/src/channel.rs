@@ -82,8 +82,12 @@ pub const DEFAULT_REPLY_WINDOW: u32 = 8;
 /// The bytes of replies a server keeps per connection; the oldest request's go first.
 pub const DEFAULT_REPLY_WINDOW_BYTES: usize = 64 << 20;
 /// The most bytes of an answer a server sends in one reply: a larger answer goes in parts of this
-/// size. A client takes parts of any size.
-pub const PART_BYTES: usize = 2 << 20;
+/// size, and a client takes parts of any size.
+///
+/// A server's link gives a message 5 s to be pushed, so this size sets the slowest link that
+/// large answers cross: about 0.2 MB/s, or 2 Mbit/s. Twice the size needs a link twice as fast,
+/// and a slower one ends the run. Half of it would cut a 640x480 image, which goes whole here.
+pub const PART_BYTES: usize = 1 << 20;
 /// The largest answer a client joins from parts.
 pub const MAX_ANSWER_BYTES: usize = 1 << 30;
 /// The most calls a server runs at once on one connection.

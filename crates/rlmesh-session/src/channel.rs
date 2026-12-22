@@ -52,7 +52,8 @@
 //! holds a send to it until the wait for that one message runs out: 5 s for a server, whose
 //! largest message is a part of an answer, and for a client, whose requests go whole, 5 s and
 //! the size limit at 1 MiB/s. If its link closes meanwhile, nothing leaves the process on any
-//! link until that wait is over.
+//! link until that wait is over. So a server process killed during a large request on a slow
+//! link can still end its client's other connections.
 //!
 //! [`Transport`]: crate::transport::Transport
 

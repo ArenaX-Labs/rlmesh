@@ -1038,7 +1038,7 @@ async fn a_large_answer_given_up_on_holds_the_connection_while_it_crosses() {
         .await
         .unwrap();
     let slowly = Flow::Paced {
-        chunk: 32 << 10,
+        chunk: 16 << 10,
         every: Duration::from_millis(100),
     };
     gate.set(Way::Down, slowly);

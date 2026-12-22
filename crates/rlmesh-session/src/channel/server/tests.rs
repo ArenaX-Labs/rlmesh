@@ -98,7 +98,7 @@ impl Handler for Large {
     async fn handle(&self, call: Call, answers: Answers) {
         match call.operation {
             Operation::Model(ModelRequest::Describe) => {
-                let text = "x".repeat(1 << 20);
+                let text = "x".repeat(512 << 10);
                 answers.finish(Ok(Answer::Model(
                     Box::new(ModelReply::Described(text)),
                     None,
@@ -161,7 +161,7 @@ async fn another_connections_call_is_answered_while_a_large_answer_waits_to_be_s
     let Some(Ok(Answer::Model(reply, _))) = got else {
         panic!("no large answer: {:?}", got.map(|r| r.map(|_| ())));
     };
-    assert!(matches!(*reply, ModelReply::Described(text) if text.len() == 1 << 20));
+    assert!(matches!(*reply, ModelReply::Described(text) if text.len() == 512 << 10));
     assert_eq!(serving.stats().sealed, serving.stats().replies);
     *SEAL_GATE.lock().unwrap() = None;
 }
@@ -206,7 +206,7 @@ async fn the_serve_loop_sleeps_until_a_large_requests_working_notice() {
     .unwrap();
     let idle = serving.shared.deadline().unwrap();
     let large = ModelRequest::Release {
-        route: "x".repeat(1 << 20),
+        route: "x".repeat(8 << 20),
     };
     let mut replies = client.request(Operation::Model(large)).await.unwrap();
 
