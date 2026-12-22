@@ -296,6 +296,7 @@ mod retry {
             admission: Arc::default(),
             describes: AtomicU64::new(0),
             abandoned: watch::Sender::new(0),
+            resets: Mutex::default(),
         });
 
         let endpoint = free_local_tcp_endpoints(1).unwrap().remove(0);
@@ -633,7 +634,10 @@ mod queued {
         within(served.probe.until_abandoned(1)).await;
         let next = tokio::spawn({
             let new = new.clone();
-            async move { new.call(step(1), None).await }
+            async move {
+                new.call(reset(), None).await?;
+                new.call(step(1), None).await
+            }
         });
         served.env.gate.add_permits(8);
         next.await.unwrap().expect("the new driver steps");
@@ -925,15 +929,20 @@ mod play {
         first.keep.expect("a hold").release().await;
 
         let fresh = driver().await;
+        let again = Request::Reset(LockstepReset {
+            lanes: vec![0],
+            ..LockstepReset::default()
+        });
         let refused = fresh
             .link
-            .call(step(&gym, 0), None)
+            .call(again, None)
             .await
             .expect_err("lane 0's state is unknown");
         assert!(
             refused.to_string().contains("state is unknown"),
             "{refused}"
         );
+        reset(&fresh.link, vec![1]).await;
         fresh
             .link
             .call(step(&gym, 1), None)
@@ -1039,6 +1048,7 @@ mod play {
             admission: Arc::default(),
             describes: AtomicU64::new(0),
             abandoned: watch::Sender::new(0),
+            resets: Mutex::default(),
         });
         let endpoint = free_local_tcp_endpoints(1).unwrap().remove(0);
         let server = Transport::open(&TransportConfig::shared(&[&endpoint], &[]))

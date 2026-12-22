@@ -416,6 +416,7 @@ pub async fn bind_env_with(
         admission: Arc::default(),
         describes: AtomicU64::new(0),
         abandoned: watch::Sender::new(0),
+        resets: Mutex::default(),
     });
     let handler = PairEnv(shared.clone());
     LISTENS.fetch_add(1, Ordering::Relaxed);
@@ -667,6 +668,44 @@ struct PairShared {
     admission: Arc<admit::Admission>,
     describes: AtomicU64,
     abandoned: watch::Sender<u64>,
+    resets: Mutex<Resets>,
+}
+
+/// The lanes the newest connection has reset since it opened: it steps no other, since another
+/// client, or a step this one lost sight of, may have left the env in the middle of an episode.
+#[derive(Default)]
+struct Resets {
+    generation: u32,
+    every: bool,
+    lanes: HashSet<u32>,
+}
+
+impl Resets {
+    /// Connection `generation` reset `lanes` (empty: every lane).
+    fn note(&mut self, generation: u32, lanes: Vec<u32>) {
+        if self.generation != generation {
+            *self = Self {
+                generation,
+                ..Self::default()
+            };
+        }
+        self.every |= lanes.is_empty();
+        self.lanes.extend(lanes);
+    }
+
+    /// The first of `lanes` (empty: all `count`) that connection `generation` has not reset.
+    fn missing(&self, generation: u32, lanes: &[u32], count: u32) -> Option<u32> {
+        let ours = self.generation == generation;
+        if ours && self.every {
+            return None;
+        }
+        let missing = |lane: &u32| !ours || !self.lanes.contains(lane);
+        if lanes.is_empty() {
+            (0..count).find(missing)
+        } else {
+            lanes.iter().copied().find(missing)
+        }
+    }
 }
 
 fn failure(err: &GymError) -> LockstepResult {
@@ -737,7 +776,21 @@ fn stopped() -> CtlError {
     CtlError::new(CtlStatus::NotReady, "the env stopped serving")
 }
 
+fn not_reset(lane: u32) -> GymError {
+    GymError::env(
+        crate::ErrorCode::NotReady,
+        format!(
+            "the env needs a reset before it can step: this connection has not reset lane {lane}"
+        ),
+        true,
+    )
+}
+
 impl PairShared {
+    fn resets(&self) -> std::sync::MutexGuard<'_, Resets> {
+        self.resets.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// The lanes `op` runs on beside other lane-scoped calls, `None` when it runs alone:
     /// anything but a lane-scoped request of a lane endpoint, and anything that arrives before
     /// the env serves.
@@ -761,6 +814,41 @@ impl PairShared {
                 .is_some_and(|handler| handler.concurrent()),
             Phase::Binding | Phase::Stopped => false,
         }
+    }
+
+    /// `work`, or its refusal when it advances a lane that connection `generation` has not reset.
+    /// It takes the work: a borrow in the calling task would keep the task's copy while it runs.
+    fn reset_first(&self, generation: u32, work: Work, count: u32) -> Work {
+        let lanes = match &work {
+            Work::Request(Request::Step(step)) => &step.lanes,
+            Work::Play(play) => &play.lanes,
+            Work::Plan(plan) => &plan.lanes,
+            Work::Request(Request::Reset(_)) | Work::Done(_) | Work::Render(_) => return work,
+        };
+        match self.resets().missing(generation, lanes, count) {
+            Some(lane) => Work::Done(failure(&not_reset(lane))),
+            None => work,
+        }
+    }
+
+    /// Runs the reset `work` and notes its lanes once the env has reset them.
+    async fn reset(
+        &self,
+        handler: &dyn LockstepHandler,
+        generation: u32,
+        work: Work,
+        arrived: std::time::Instant,
+        answers: &mut Answers,
+    ) -> LockstepResult {
+        let lanes = match &work {
+            Work::Request(Request::Reset(reset)) => reset.lanes.clone(),
+            _ => Vec::new(),
+        };
+        let result = run(handler, work, arrived, answers).await;
+        if matches!(result, LockstepResult::Obs(_)) {
+            self.resets().note(generation, lanes);
+        }
+        result
     }
 
     async fn answer(
@@ -819,7 +907,20 @@ impl PairShared {
             answers.finish(Err(stopped()));
             return;
         };
-        let result = run(handler.as_ref(), work, arrived, &mut answers).await;
+        let work = self.reset_first(call.generation, work, ready.description.lanes);
+        let result = if matches!(work, Work::Request(Request::Reset(_))) {
+            // Boxed, so a step's task is not sized for a reset's.
+            Box::pin(self.reset(
+                handler.as_ref(),
+                call.generation,
+                work,
+                arrived,
+                &mut answers,
+            ))
+            .await
+        } else {
+            run(handler.as_ref(), work, arrived, &mut answers).await
+        };
         // The answer goes out before the ticket ends, so a stopping server that waits for an
         // idle queue has every answer of its last calls.
         answers.finish(Ok(Answer::Env(LockstepResponse {

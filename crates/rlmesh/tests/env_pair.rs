@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 
 use common::CatalogEnv;
 use common::toy::links_to;
+use rlmesh::lockstep::client::PlayAsks;
 use rlmesh::lockstep::pair::{PairProbe, env_path_counts};
-use rlmesh::lockstep::{ConnectOptions, ServeOptions};
+use rlmesh::lockstep::{ConnectOptions, GymError, ServeOptions};
 use rlmesh_spaces::{AutoresetMode, DType, SpaceValue, Tensor};
 use tokio_util::sync::CancellationToken;
 
@@ -330,4 +331,55 @@ async fn a_recorded_env_and_an_env_in_a_running_session_serve_over_the_session()
     );
     joined.close().await;
     recorded.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_env_runs_only_lanes_its_connection_has_reset() {
+    let binding = rlmesh::lockstep::bind_env("127.0.0.1:0/lanes", false)
+        .await
+        .unwrap();
+    let address = binding.address();
+    let env = CatalogEnv::new(2, AutoresetMode::Disabled, true);
+    let trace = env.trace.clone();
+    let cancel = CancellationToken::new();
+    tokio::spawn(binding.serve(Arc::new(env), ServeOptions::default(), cancel.clone()));
+    let one = actions(1);
+    let both = [actions(1), actions(1)].concat();
+    let ran = || trace.lock().unwrap().values().map(Vec::len).sum::<usize>();
+    let refused = |lane: u32, result: Result<(), GymError>| {
+        let err = result.expect_err("refused").to_string();
+        let why =
+            format!("needs a reset before it can step: this connection has not reset lane {lane}");
+        assert!(err.contains(&why), "{err}");
+    };
+
+    let first = rlmesh::lockstep::connect(&address, over_the_wire())
+        .await
+        .unwrap();
+    refused(0, first.step(&[], &both, None).await.map(drop));
+    first.render(0, None).await.unwrap();
+    first.reset(&[1], &[3], None, None).await.unwrap();
+    first.step(&[1], &one, None).await.unwrap();
+    let before = ran();
+    refused(0, first.step(&[0], &one, None).await.map(drop));
+    refused(0, first.step(&[], &both, None).await.map(drop));
+    let leaves = [vec![bytes::Bytes::from(vec![1; 28])]];
+    refused(0, first.plan_leaves(&[0], &leaves, None).await);
+    let played = first
+        .play_leaves(&[0], 0, &leaves, PlayAsks::default(), &mut |_| Ok(()))
+        .await;
+    refused(0, played.map(drop));
+    assert_eq!(ran(), before, "a refused call never reaches the env");
+    first.reset(&[], &[3, 4], None, None).await.unwrap();
+    first.step(&[], &both, None).await.unwrap();
+    first.close().await;
+
+    let again = rlmesh::lockstep::connect(&address, over_the_wire())
+        .await
+        .unwrap();
+    refused(1, again.step(&[1], &one, None).await.map(drop));
+    again.reset(&[1], &[5], None, None).await.unwrap();
+    again.step(&[1], &one, None).await.unwrap();
+    again.close().await;
+    cancel.cancel();
 }

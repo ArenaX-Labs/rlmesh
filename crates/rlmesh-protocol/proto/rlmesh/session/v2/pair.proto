@@ -287,6 +287,8 @@ message PartValues {
   bytes payload = 2;
 }
 
+// Resets lanes. On a pair a connection steps, plays or plans only lanes it has reset since it
+// opened: the env refuses any other, unrun, with a `failure` of code NOT_READY.
 message LockstepReset {
   uint64 epoch = 1;
   // Empty = all lanes.

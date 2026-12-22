@@ -255,6 +255,22 @@ async fn a_remote_env_driving_a_robot_counts_the_step_that_ends_its_episode() {
     cancel.cancel();
 }
 
+/// A robot is no env server: a view that attaches while it runs steps on from where it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_view_of_a_running_robot_steps_on_without_a_reset() {
+    let (address, cancel) = serve().await;
+    for at in 1..=3 {
+        let view = rlmesh::lockstep::connect_view(&address, None, ConnectOptions::default())
+            .await
+            .unwrap();
+        let action = [("arm".into(), target([1.0; 6]))];
+        let step = view.step(&action).await.unwrap();
+        assert_eq!(step.info_json, format!("{{\"t\":{at}}}"));
+        view.close().await;
+    }
+    cancel.cancel();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_robot_whose_startup_fails_leaves_its_name_free_to_rebind() {
     let host = rlmesh::lockstep::bind(":0/host").await.unwrap();
