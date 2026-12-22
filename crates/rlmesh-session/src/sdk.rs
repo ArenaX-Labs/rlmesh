@@ -15,7 +15,7 @@ use crate::address::{Address, HostingOptions, Placed, SessionAddress, place_with
 use crate::controller::{Controller, ControllerConfig, ControllerError};
 use crate::edge::{Due, EdgeConfig, EdgeError, EdgeMode, Published, Rejection, Robot};
 use crate::error::SessionError;
-use crate::participant::{LIVE_WAIT, OwnSeats};
+use crate::participant::{LIVE_WAIT, NameRefusals, OwnSeats};
 use crate::spec::apply::Tensor;
 use crate::spec::bind::Dir;
 use crate::spec::controller::Allow;
@@ -405,6 +405,7 @@ async fn rejoin(slot: &RobotSlot, address: &SessionAddress, name: &str, robot_js
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .extend(robot.participant().seat());
     }
+    let mut refusals = NameRefusals::default();
     loop {
         if current(slot).is_none() {
             return false;
@@ -430,7 +431,15 @@ async fn rejoin(slot: &RobotSlot, address: &SessionAddress, name: &str, robot_js
                 return false;
             }
             Err(err) => {
-                tracing::debug!(robot = %name, %err, "rejoin failed; trying again");
+                if matches!(&err, EdgeError::Session(err) if refusals.say(err)) {
+                    tracing::warn!(
+                        "robot {name} is still refused at {}, as if another robot had its name; \
+                         it keeps trying: {err}",
+                        address.base
+                    );
+                } else {
+                    tracing::debug!(robot = %name, %err, "rejoin failed; trying again");
+                }
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
         }

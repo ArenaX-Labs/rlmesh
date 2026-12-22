@@ -1,6 +1,8 @@
 use super::*;
 use crate::address::{AddressKey, SessionAddress};
-use crate::auth::Device;
+use crate::auth::{Credential, Device};
+use crate::authority::DeviceAccess;
+use crate::crypto::StaticKeypair;
 use crate::wire::PriorityClass;
 use crate::{HostConfig, SessionHost};
 
@@ -74,4 +76,33 @@ async fn a_recorded_state_of_an_earlier_holder_takes_no_name_and_a_later_one_doe
     let restarted = (mine.0.wrapping_add(1), 1);
     assert!(taken_by(&[*mine], restarted));
     assert!(!taken_by(&[*mine, restarted], restarted));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_another_device_has_is_refused_and_said_once() {
+    let theirs = StaticKeypair::generate(&mut OsRng).expect("key");
+    let device = Device {
+        id: "other".into(),
+        public: *theirs.public(),
+        access: DeviceAccess::new(Some(PriorityClass::Scripted)),
+    };
+    let (host, address) = session(vec![device]).await;
+    let mut as_other = address.clone();
+    as_other.credential = Some(Credential::new(theirs, *host.credential().host_static()));
+    let other = cart(&as_other).await.expect("the name is free");
+
+    let present = cart(&address).await.err().expect("someone is there");
+    other.close().await;
+    let bound = cart(&address).await.err().expect("another device's name");
+    let unrelated = SessionError::NoReply(WAIT);
+    let mut refusals = NameRefusals::default();
+    let said = [
+        &present, &unrelated, &bound, &unrelated, &bound, &unrelated, &present,
+    ]
+    .map(|err| refusals.say(err));
+    assert_eq!(
+        said,
+        [false, false, false, false, true, false, false],
+        "{present}; {bound}"
+    );
 }

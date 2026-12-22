@@ -28,7 +28,7 @@ mod shared;
 mod tasks;
 mod verbs;
 
-pub(crate) use attach::LIVE_WAIT;
+pub(crate) use attach::{LIVE_WAIT, NameRefusals};
 pub use config::ParticipantConfig;
 pub(crate) use config::{OwnSeats, Seat};
 pub(crate) use edge::LocalLatch;

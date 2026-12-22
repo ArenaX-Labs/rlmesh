@@ -174,6 +174,24 @@ fn taken_by(own: &[Seat], holder: Seat) -> bool {
     !own.contains(&holder) && own.first().is_none_or(after)
 }
 
+/// Counts the refusals of a name by a presence under it or by the host, to say so once. The
+/// first may come from the program's own last presence, which takes a moment to go. Nobody signs a
+/// refusal, so it proves no takeover.
+#[derive(Default)]
+pub(crate) struct NameRefusals(u32);
+
+impl NameRefusals {
+    /// Whether `err` makes it time to say so.
+    pub(crate) fn say(&mut self, err: &SessionError) -> bool {
+        let refused = matches!(err, SessionError::Config(_))
+            || err
+                .refusal()
+                .is_some_and(|refusal| refusal.status == CtlStatus::NotAuthorized);
+        self.0 += u32::from(refused);
+        refused && self.0 == 3
+    }
+}
+
 pub(super) async fn ask(
     control: &zenoh::Session,
     key: &str,
