@@ -89,6 +89,8 @@ pub(crate) fn result_to_py<'py>(
             item.set_item("chunks_sent", wall.chunks_sent)?;
             item.set_item("dropped", wall.dropped.clone())?;
             item.set_item("shadow_predictions", wall.shadow_predictions)?;
+            item.set_item("clamped", wall.clamped)?;
+            item.set_item("lost_steps", wall.lost_steps)?;
             item.set_item("latency_p50_ms", ms(wall.latency_p50))?;
             item.set_item("latency_p99_ms", ms(wall.latency_p99))?;
             item.set_item("latency_max_ms", ms(wall.latency_max))?;

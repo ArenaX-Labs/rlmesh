@@ -30,6 +30,12 @@ pub struct WallRun {
     pub dropped: BTreeMap<String, u64>,
     /// Starts a shadow run predicted, sending nothing.
     pub shadow_predictions: u64,
+    /// Gripper values the model gave below 0 or above 1, sent as 0 or 1.
+    pub clamped: u64,
+    /// Steps of a delta command the robot was not given, between two it was: every one is
+    /// distance it did not go. As the robot reports what it applied; `None` for a run that
+    /// commands no delta, or on a robot whose reports it may not read.
+    pub lost_steps: Option<u64>,
     /// The latency from a start's snapshot to the end of its predict: median, 99th percentile
     /// and longest.
     pub latency_p50: Option<Duration>,
@@ -61,6 +67,12 @@ impl fmt::Display for WallRun {
             let dropped: u64 = self.dropped.values().sum();
             if dropped > 0 {
                 write!(f, ", {dropped} dropped")?;
+            }
+            if let Some(lost) = self.lost_steps.filter(|lost| *lost > 0) {
+                write!(f, ", {lost} of its delta steps lost")?;
+            }
+            if self.clamped > 0 {
+                write!(f, ", {} gripper values clamped", self.clamped)?;
             }
             if !self.parked.is_zero() {
                 write!(f, ", parked {:.1} s", self.parked.as_secs_f64())?;

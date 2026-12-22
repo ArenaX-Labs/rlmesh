@@ -55,6 +55,8 @@ pub(crate) struct WallPredictor<'a, 'h> {
     /// Why a hook stopped the run.
     pub(crate) stop_reason: Option<String>,
     pub(crate) starts: i64,
+    /// Gripper values out of 0 to 1.
+    pub(crate) clamped: u64,
     episode: EpisodeInfo,
     started: Option<Started>,
     /// A hook stopped the run on an action it saw, so that start's chunk was never sent.
@@ -84,6 +86,7 @@ impl<'a, 'h> WallPredictor<'a, 'h> {
             cancelled,
             stop_reason: None,
             starts: 0,
+            clamped: 0,
             episode,
             started: None,
             withheld: false,
@@ -178,6 +181,24 @@ impl<'a, 'h> WallPredictor<'a, 'h> {
         Ok((floats(&tensor)?, shown))
     }
 
+    /// `vector` with each gripper's value in 0 closed to 1 open, the only ones its kind has.
+    fn clamp(&mut self, mut vector: Vec<f64>) -> Vec<f64> {
+        let contract = &self.route.contract;
+        let gripper = |entry: &str| {
+            let mut roles = contract.roles.iter().filter(|r| r.mode.is_some());
+            roles.any(|r| r.kind == "gripper" && r.entry == entry)
+        };
+        let grippers = contract.commands.iter().filter(|c| gripper(&c.entry));
+        for field in grippers.flat_map(|c| &c.fields) {
+            for value in vector.iter_mut().skip(field.offset).take(field.len) {
+                let kept = value.clamp(0.0, 1.0);
+                self.clamped += u64::from(value.is_finite() && kept != *value);
+                *value = if value.is_finite() { kept } else { *value };
+            }
+        }
+        vector
+    }
+
     /// The observation after the hooks' `transform_observation`, and as they see it.
     fn seen(&mut self, observation: SpaceValue) -> Result<(SpaceValue, Option<Value>)> {
         let space = self.observation_space()?.clone();
@@ -265,7 +286,7 @@ impl<'a, 'h> WallPredictor<'a, 'h> {
         for (i, frame) in frames.into_iter().enumerate() {
             let (vector, shown) = self.frame(frame, i == 0)?;
             action = action.or(shown);
-            vectors.push(vector);
+            vectors.push(self.clamp(vector));
         }
         if let Some(observed) = shown {
             let context: Arc<dyn RunContext> = self.context.clone();

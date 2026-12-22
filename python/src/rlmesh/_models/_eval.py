@@ -184,6 +184,12 @@ class WallRun:
     dropped: Mapping[str, int]
     #: Starts a shadow run predicted, sending nothing.
     shadow_predictions: int
+    #: Gripper values the model gave below 0 or above 1, sent as 0 or 1.
+    clamped: int
+    #: Steps of a delta command the robot was not given, between two it was:
+    #: every one is distance it did not go. ``None`` for a run that commands no
+    #: delta, or on a robot whose reports it may not read.
+    lost_steps: int | None
     #: The latency from a start's snapshot to the end of its predict, in
     #: milliseconds: median, 99th percentile and longest.
     latency_p50_ms: float | None
@@ -210,6 +216,10 @@ class WallRun:
             )
             if dropped := sum(self.dropped.values()):
                 text += f", {dropped} dropped"
+            if self.lost_steps:
+                text += f", {self.lost_steps} of its delta steps lost"
+            if self.clamped:
+                text += f", {self.clamped} gripper values clamped"
             if self.parked:
                 text += f", parked {self.parked:.1f} s"
         return text if self.waited_for is None else f"{text}: {self.waited_for}"

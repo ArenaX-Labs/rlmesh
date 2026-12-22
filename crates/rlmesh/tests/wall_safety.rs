@@ -796,3 +796,21 @@ fn a_robot_whose_host_goes_away_ends_the_run_in_words() {
         "the robot's session ended: its host went away"
     );
 }
+
+#[test]
+fn gripper_values_out_of_its_range_are_sent_as_its_ends_and_counted_and_lost_steps_are_reported() {
+    let world = World::start(VLA_ROBOT);
+    world.arm();
+    for (value, sent) in [(-1.0, 0.0), (255.0, 1.0)] {
+        let robot = world.publishing(&ALL);
+        let mut action = vec![0.0; 7];
+        action[6] = value;
+        let model = spec_model(&Always(action), VLA_SPEC);
+        let (gripper, result) = during(&model, &world.address(), at(wall(20.0, 1)), |_| {
+            robot.until("gripper", |_| true)[0]
+        });
+        let wall = result.unwrap().wall.unwrap();
+        assert_eq!(gripper, sent);
+        assert!(wall.clamped > 0 && wall.lost_steps.is_some(), "{wall:?}");
+    }
+}

@@ -1645,6 +1645,10 @@
             "kind": "attribute",
             "signature": "chunks_sent: int"
           },
+          "clamped": {
+            "kind": "attribute",
+            "signature": "clamped: int"
+          },
           "completions": {
             "kind": "attribute",
             "signature": "completions: int"
@@ -1673,6 +1677,10 @@
             "kind": "attribute",
             "signature": "latency_p99_ms: float | None"
           },
+          "lost_steps": {
+            "kind": "attribute",
+            "signature": "lost_steps: int | None"
+          },
           "parked": {
             "kind": "attribute",
             "signature": "parked: float"
@@ -1694,7 +1702,7 @@
             "signature": "waited_for: str | None"
           }
         },
-        "signature": "WallRun(duration: float, starts: int, completions: int, skipped: Mapping[str, int], chunks_sent: int, dropped: Mapping[str, int], shadow_predictions: int, latency_p50_ms: float | None, latency_p99_ms: float | None, latency_max_ms: float | None, drifting: bool, parked: float, waited_for: str | None = None)",
+        "signature": "WallRun(duration: float, starts: int, completions: int, skipped: Mapping[str, int], chunks_sent: int, dropped: Mapping[str, int], shadow_predictions: int, clamped: int, lost_steps: int | None, latency_p50_ms: float | None, latency_p99_ms: float | None, latency_max_ms: float | None, drifting: bool, parked: float, waited_for: str | None = None)",
         "stability": "Experimental"
       },
       "WorkflowEditionWarning": {

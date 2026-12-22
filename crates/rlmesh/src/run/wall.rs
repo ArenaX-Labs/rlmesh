@@ -34,6 +34,7 @@
 //! | `held` | A part someone of the same or a higher class holds refuses the run by name; it never waits its turn, and a run a person parked ends once someone else has a part of its | session `controller/run.rs` |
 //! | `hand back` | As the run ends, each part goes back to whoever it was taken from, and the others are free | session `controller/parking.rs` |
 //! | `all or none` | A start needs the lease of every part the run commands; one taken by a higher class stops it on all | session `controller/leases.rs` |
+//! | `gripper` | A gripper is sent 0 to 1, whatever the model answers, and what was out of it is counted (`run/wall/predictor.rs`) | `Route::clamp` |
 //! | `finite` | A NaN or an infinity anywhere in an action, before or after its conversion to the robot's units, drops the chunk for every part | session `controller/run.rs` |
 //! | `class` | A run is never of the `safety` class | `run_route` |
 //! | `seen` | The hooks see only what the model reads | `Settling::settle` |
@@ -47,6 +48,7 @@ mod meaning;
 mod predictor;
 mod settings;
 mod spec;
+mod steps;
 #[cfg(test)]
 mod tests;
 
@@ -267,7 +269,12 @@ fn session_error(error: SessionError) -> Error {
     crate::env::client::lockstep_error(GymError::Session(error))
 }
 
-fn wall_run(controller: &Controller, duration: Duration) -> WallRun {
+fn wall_run(
+    controller: &Controller,
+    duration: Duration,
+    clamped: u64,
+    lost_steps: Option<u64>,
+) -> WallRun {
     use rlmesh_session::{DropReason, SkipReason};
     let stats = controller.stats();
     // A wall-clock run reads no window of samples.
@@ -287,6 +294,8 @@ fn wall_run(controller: &Controller, duration: Duration) -> WallRun {
             .map(|reason| (reason.name().to_string(), stats.dropped(*reason)))
             .collect(),
         shadow_predictions: stats.shadow_predictions,
+        clamped,
+        lost_steps,
         latency_p50: stats.latency_p50,
         latency_p99: stats.latency_p99,
         latency_max: stats.latency_max,
@@ -530,6 +539,7 @@ fn drive(bound: Bound<'_, '_>, name: String) -> Ended {
         cadence,
         native_chunk,
         controlled,
+        commanded,
         env_id,
         setup,
         ..
@@ -549,6 +559,14 @@ fn drive(bound: Bound<'_, '_>, name: String) -> Ended {
         hand_back: true,
         refuse_held: true,
     };
+    let steps = match settings.mode {
+        RunMode::Shadow => None,
+        RunMode::Command => crate::drive::block_on_library(steps::Steps::follow(
+            controller.participant(),
+            &commanded,
+            cadence.tick_hz,
+        )),
+    };
     let controller = Arc::new(controller);
     let cancelled = cancelled.child_token();
     let release_at = Release::at_a_signal(&controller, &cancelled, settings.mode);
@@ -567,7 +585,10 @@ fn drive(bound: Bound<'_, '_>, name: String) -> Ended {
         Ok(()) if interrupted => Err(Error::Cancelled),
         Ok(()) => Ok(()),
     };
-    let wall = wall_run(&controller, elapsed);
+    let clamped = predictor.clamped;
+    let lost = steps.as_ref().map(steps::Steps::lost);
+    drop(steps);
+    let wall = wall_run(&controller, elapsed, clamped, lost);
     let signals = crate::drive::block_on_library(release_at.end());
     let forget = async move {
         if let Some(setup) = &setup
@@ -627,6 +648,7 @@ struct Prepared {
     /// What nothing can check, to say before the run takes the robot.
     unchecked: Vec<String>,
     controlled: Controlled,
+    commanded: Vec<PartSpec>,
     env_id: String,
     setup: Option<Arc<dyn ModelRouteSetup>>,
 }
@@ -734,6 +756,7 @@ fn prepare(
         needs,
         unchecked,
         controlled,
+        commanded: commanded.into_iter().cloned().collect(),
         env_id,
         setup,
     })

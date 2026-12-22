@@ -1,7 +1,9 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
-use crate::wire::{ChannelId, Mode, PartSpec, ParticipantId, Reason};
+use crate::wire::{
+    AuthoritySnapshot, ChannelId, Mode, PartSpec, ParticipantId, Reason, ReasonCode,
+};
 use tracing::warn;
 
 use crate::cache::Skip;
@@ -17,7 +19,23 @@ impl Controller {
     /// no lease and how to re-arm it, by the authority state: no request to
     /// the host.
     pub fn held_refusals(&self) -> Vec<(ParticipantId, String)> {
-        let channels = self.binding().channels();
+        let binding = self.binding();
+        let channels = binding.channels();
+        let one_delta = binding.actions.iter().any(|row| {
+            let command = row.part.as_ref().and_then(|part| part.command.as_ref());
+            row.chunk == 1 && command.is_some_and(|command| command.is_delta())
+        });
+        let hint = |view: &AuthoritySnapshot, robot: &ParticipantId| {
+            let mut held = view.held.iter().filter(|h| h.robot == *robot);
+            let dry = held.any(|h| h.reason.code == ReasonCode::QueueDry);
+            match one_delta && dry {
+                true => {
+                    "; the model answers one delta at a time, so the robot has none while the \
+                     model predicts: have it answer several at once"
+                }
+                false => "",
+            }
+        };
         self.participant.authority_view().with(|view| {
             let Some(view) = view else {
                 return Vec::new();
@@ -31,7 +49,10 @@ impl Controller {
             robots.dedup();
             robots
                 .into_iter()
-                .filter_map(|robot| Some((robot.clone(), view.held_refusal(robot)?)))
+                .filter_map(|robot| {
+                    let why = view.held_refusal(robot)? + hint(view, robot);
+                    Some((robot.clone(), why))
+                })
                 .collect()
         })
     }
