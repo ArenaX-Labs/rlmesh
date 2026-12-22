@@ -339,7 +339,8 @@ fn dropped(robot: &Robot, silence: &mut Silence) -> Option<bool> {
 /// `robot_json` and is swapped into `slot`, so the binding's next call uses it. A
 /// command group the old robot drove answers its first `due` on the new one with
 /// its safe behaviour ([`Robot::follow`]). Runs until the slot empties or another
-/// process takes the name over, which retires the robot in the slot.
+/// process takes the name over: the robot in the slot then gives up, and its next
+/// calls say so ([`Robot::give_up`]).
 pub fn keep_joined(
     slot: RobotSlot,
     address: SessionAddress,
@@ -364,7 +365,7 @@ pub fn keep_joined(
                 Some(false) => continue,
                 None => {
                     tracing::warn!(robot = %name, "another process took this robot's name over");
-                    robot.retire();
+                    robot.give_up();
                     return;
                 }
                 Some(true) => {}

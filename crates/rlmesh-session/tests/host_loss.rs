@@ -8,7 +8,7 @@ use rlmesh_session::edge::{Due, EdgeMode, Robot};
 use rlmesh_session::transport::open_local_listener;
 use rlmesh_session::wire::{ChannelId, Fingerprint, InputRange, PriorityClass, ReasonCode, Role};
 use rlmesh_session::{
-    ChunkDraft, HostConfig, Participant, SessionHost, Transport, TransportConfig, sdk,
+    ChunkDraft, HostConfig, Participant, SessionError, SessionHost, Transport, TransportConfig, sdk,
 };
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -258,7 +258,20 @@ async fn a_robot_whose_name_another_process_took_brakes() {
 
     cart.keep_joined().await.expect("it gives the name up");
     assert!(Arc::ptr_eq(&cart.robot(), &mine));
-    cart.assert_brakes_once();
+    let told = |result: Result<(), SessionError>| {
+        let err = result.expect_err("the program is told");
+        assert!(
+            matches!(&err, SessionError::TakenOver(name) if name == "cart"),
+            "{err}"
+        );
+    };
+    assert_eq!(answer(cart.due("wheel")), Some((EdgeMode::Safe, "brake")));
+    told(mine.due("wheel").map(|_| ()));
+    told(mine.due("lift").map(|_| ()));
+    told(
+        mine.publish("wheel", 0, &[&0.0_f32.to_le_bytes()])
+            .map(|_| ()),
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

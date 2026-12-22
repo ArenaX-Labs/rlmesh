@@ -136,6 +136,9 @@ class Robot(Generic[ArrayT]):
     The first :meth:`Part.due` after it joined again asks for the safe
     behaviour of a part that was driven, even when a new command waits.
     The host has it wait for :meth:`rearm` unless ``rlmesh host --rearm-robots``.
+    When another process joined under its name meanwhile, it does not take the
+    name back: a part that was driven asks for its safe behaviour once, and the
+    calls after that raise ``SessionException``.
 
     **A blocked loop cannot stop a motor.** A motor keeps its last command
     until the loop gives it another, and only :meth:`Part.due` tells the

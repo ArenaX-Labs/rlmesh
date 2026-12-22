@@ -13,6 +13,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::spec::normalise::authored_paths;
 use crate::wire::{ChannelId, PartSpec};
@@ -70,6 +71,8 @@ pub struct Published {
     parts: Vec<PartSpec>,
     paths: BTreeMap<ChannelId, String>,
     outlets: BTreeMap<String, Outlet>,
+    /// Another process has the name ([`Robot::give_up`]).
+    taken_over: AtomicBool,
 }
 
 impl Published {
@@ -113,6 +116,7 @@ impl Published {
                 .collect(),
             parts,
             outlets,
+            taken_over: AtomicBool::new(false),
         })
     }
 
@@ -200,7 +204,15 @@ impl Published {
         }
     }
 
+    fn taken_over(&self) -> Result<(), SessionError> {
+        if self.taken_over.load(Ordering::Relaxed) {
+            return Err(SessionError::TakenOver(self.owner.to_string()));
+        }
+        Ok(())
+    }
+
     fn outlet(&self, path: &str) -> Result<&Outlet, SessionError> {
+        self.taken_over()?;
         self.outlets
             .get(path)
             .ok_or_else(|| SessionError::UnknownPart(format!("{}:{path}", self.owner)))
@@ -334,7 +346,11 @@ impl Robot {
     /// of [`Self::due`] is.
     pub fn due_at(&self, path: &str, now_ns: i64) -> Result<Option<Due>, SessionError> {
         let tick = self.edges[self.edge_index(path)?].tick_at(now_ns);
-        Ok(self.due_of(tick))
+        let due = self.due_of(tick);
+        if due.is_none() {
+            self.published.taken_over()?;
+        }
+        Ok(due)
     }
 
     fn due_of(&self, tick: EdgeTick) -> Option<Due> {
@@ -372,6 +388,14 @@ impl Robot {
                 }
             }
         }
+    }
+
+    /// Another process joined under this robot's name: this one drives and publishes nothing
+    /// more. A command group it drove answers one more [`Self::due`] with its safe behaviour;
+    /// after that, and for everything else, the calls fail with [`SessionError::TakenOver`].
+    pub fn give_up(&self) {
+        self.retire();
+        self.published.taken_over.store(true, Ordering::Relaxed);
     }
 
     /// Ends every edge before the robot closes: nothing dispatches again, and what is left to

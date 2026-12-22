@@ -70,6 +70,12 @@ pub enum SessionError {
     /// The host reached serves other sessions, and never this one.
     #[error("{0}")]
     NotServed(String),
+    /// Another process joined under this robot's name, so this one drives and publishes nothing
+    /// more.
+    #[error(
+        "another process joined as robot {0}: this one drives and publishes nothing more; close it"
+    )]
+    TakenOver(String),
     /// A configuration value is unusable.
     #[error("config: {0}")]
     Config(String),
