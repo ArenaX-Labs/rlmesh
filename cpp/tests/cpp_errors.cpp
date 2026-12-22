@@ -12,7 +12,7 @@ static_assert(std::is_base_of_v<rlmesh::RLMeshException, rlmesh::ModelException>
 static_assert(std::is_base_of_v<rlmesh::ValueError, rlmesh::AdapterResolutionError>);
 static_assert(std::is_base_of_v<rlmesh::OSError, rlmesh::ConnectionError>);
 static_assert(std::is_base_of_v<rlmesh::OSError, rlmesh::TimeoutError>);
-static_assert(!std::is_base_of_v<std::exception, rlmesh::ext::CancelledError>);
+static_assert(std::is_base_of_v<std::exception, rlmesh::ext::CancelledError>);
 static_assert(!std::is_base_of_v<rlmesh::RLMeshException, rlmesh::ValueError>);
 static_assert(!std::is_base_of_v<rlmesh::RuntimeError, rlmesh::OSError>);
 static_assert(std::is_base_of_v<std::logic_error, rlmesh::TypeError>);
@@ -46,9 +46,7 @@ int main() {
   }
   try {
     throw rlmesh::ext::CancelledError();
-  } catch (const std::exception&) {
-    assert(false);
-  } catch (const rlmesh::ext::CancelledError& e) {
+  } catch (const std::exception& e) {
     assert(std::string(e.what()) == "cancelled");
   }
   rlmesh::EnvServer server(RecoverableEnv{}, rlmesh::EnvServerOptions{":0/env"});

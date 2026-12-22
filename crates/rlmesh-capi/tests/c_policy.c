@@ -273,6 +273,7 @@ int main(void) {
   vt.native_chunk = 1;
   CHECK(rlmesh_model_new(&vt, &state, NULL, &model) == RLMESH_ERR_TYPE && state.loads == 0);
   vt.has_native_chunk = false;
+  vt.native_chunk = 0;
   CHECK(rlmesh_model_new(&vt, &state, NULL, &model) == RLMESH_OK && model);
   CHECK(state.loads == 1 && state.loaded_reads == 1 && state.frees == 0);
   CHECK(rlmesh_model_allow_fusion(model));

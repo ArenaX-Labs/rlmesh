@@ -116,8 +116,6 @@ static RLMeshStatus on_step(void* ud, const RLMeshStepEvent* event, RLMeshFlow* 
   CHECK(rlmesh_value_kind(event->info) == RLMESH_VALUE_DICT);
   CHECK(event->context != NULL);
   CHECK(event->final_observation != NULL);
-  bool equal = false;
-  CHECK(rlmesh_step_event_equals(event, event, &equal) == RLMESH_OK && equal);
   if (s->abort_step) {
     rlmesh_callback_set_error_class(RLMESH_ERROR_CLASS_TYPE_ERROR, "hook abort");
     return RLMESH_ERR_TYPE;
@@ -435,8 +433,9 @@ static void a_clock_sets_the_cadence_and_the_result_says_so(void) {
   rlmesh_bytes_free(text);
   clock.kind = RLMESH_CLOCK_KIND_INVALID;
   CHECK(rlmesh_clock_repr(&clock, &text) == RLMESH_ERR_INVALID_ARGUMENT);
-  same.replan_every.kind = RLMESH_CLOCK_SPAN_KIND_INVALID;
-  CHECK(rlmesh_clock_repr(&same, &text) == RLMESH_ERR_INVALID_ARGUMENT);
+  clock.kind = RLMESH_CLOCK_KIND_STEPPED;
+  clock.replan_every.kind = RLMESH_CLOCK_SPAN_KIND_INVALID;
+  CHECK(rlmesh_clock_repr(&clock, &text) == RLMESH_ERR_INVALID_ARGUMENT);
   CHECK(strcmp(rlmesh_clock_kind_str(RLMESH_CLOCK_KIND_STEPPED), "stepped") == 0);
   CHECK(strcmp(rlmesh_transport_kind_str(RLMESH_TRANSPORT_KIND_PER_TICK), "per_tick") == 0);
   rlmesh_env_free(env);

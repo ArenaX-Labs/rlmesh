@@ -1,4 +1,5 @@
 #include <condition_variable>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <future>
@@ -241,8 +242,34 @@ void shared_server_token() {
   remote.close();
   gated.shutdown();
 }
+#ifndef _WIN32
+volatile std::sig_atomic_t handled = 0;
+void interrupted_runs() {
+  struct Interrupt : RunHooks {
+    int64_t after = 0;
+    void on_step(const StepEvent& event) override {
+      if (event.step == 1) std::raise(SIGINT);
+      if (after && event.step == after) throw StopRun();
+    }
+  } hooks;
+  Env env(Script{});
+  RunOptions options;
+  options.hooks = &hooks;
+  cancelled([&] { run(RANDOM_SAMPLE, env, options); });
+
+  // A program's own handler stays in charge.
+  std::signal(SIGINT, [](int) { handled = 1; });
+  hooks.after = 3;
+  CHECK(run(RANDOM_SAMPLE, env, options).num_episodes() == 1);
+  CHECK(handled);
+  std::signal(SIGINT, SIG_DFL);
+}
+#endif
 }  // namespace
 int main() {
+#ifndef _WIN32
+  interrupted_runs();
+#endif
   remote_calls();
   vector_calls();
   immediate_completion();

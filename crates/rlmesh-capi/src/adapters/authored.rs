@@ -51,7 +51,7 @@ members! {
     Steps(*const i32, usize) |self| list(self.0, self.1, |&v| Ok(v.into()));
     Axes(*const i64, usize) |self| list(self.0, self.1, |&v| Ok(v.into()));
     Labels(*const *const c_char, usize) |self|
-        list(self.0, self.1, |&v| Ok(super::required(v, "a label")?.into()));
+        list(self.0, self.1, |&v| Ok(label(v)?.into()));
     DType(i32) |self| match dtype_from_c(self.0) {
         _ if self.0 == 0 => Ok(None),
         Some(dtype) => Ok(Some(dtype.as_str().into())),
@@ -75,6 +75,10 @@ members! {
         put(&mut out, "to_base", &custom.to_base)?;
         Ok(Some(out.into()))
     };
+}
+
+unsafe fn label(text: *const c_char) -> Result<String> {
+    unsafe { crate::ffi::text(text) }?.ok_or_else(|| CapiError::invalid_arg("a label is NULL"))
 }
 
 fn number(value: &f64) -> Result<Json> {
@@ -431,8 +435,17 @@ pub struct RLMeshNodeList {
     len: usize,
 }
 
+/// The levels a tree may have: room for the leaves below what the JSON parser takes.
+const MAX_DEPTH: usize = 100;
+
 impl Member for RLMeshNode {
     unsafe fn json(&self) -> Result<Option<Json>> {
+        unsafe { self.at_depth(0) }
+    }
+}
+
+impl RLMeshNode {
+    unsafe fn at_depth(&self, depth: usize) -> Result<Option<Json>> {
         unsafe fn leaf<T: Leaf>(node: &RLMeshNode, tag: &str) -> Result<Option<Json>> {
             let mut json = unsafe { T::read(node.value.cast()) }?;
             json["type"] = tag.into();
@@ -441,7 +454,7 @@ impl Member for RLMeshNode {
         unsafe {
             match self.kind {
                 0 => Err(CapiError::invalid_arg("nothing is described here")),
-                1 | 2 => self.children().map(Some),
+                1 | 2 => self.children(depth + 1).map(Some),
                 3 => leaf::<RLMeshImageTag>(self, "image"),
                 4 => leaf::<RLMeshStateTag>(self, "state"),
                 5 => leaf::<RLMeshSplit>(self, "split"),
@@ -464,7 +477,12 @@ fn plain(key: &str) -> bool {
 }
 
 impl RLMeshNode {
-    unsafe fn children(&self) -> Result<Json> {
+    unsafe fn children(&self, depth: usize) -> Result<Json> {
+        if depth > MAX_DEPTH {
+            return Err(CapiError::invalid_arg(format!(
+                "the tree is more than {MAX_DEPTH} levels deep"
+            )));
+        }
         let list = unsafe { self.value.cast::<RLMeshNodeList>().as_ref() }
             .ok_or_else(|| CapiError::invalid_arg("null RLMeshNodeList"))?;
         let entries = unsafe { slice_arg(list.entries, list.len, "entries") }?;
@@ -491,7 +509,7 @@ impl RLMeshNode {
                 }
                 (_, None) => format!("[{index}]"),
             };
-            let child = unsafe { entry.node.json() }.map_err(|error| at(&step, error))?;
+            let child = unsafe { entry.node.at_depth(depth) }.map_err(|error| at(&step, error))?;
             let child = child.unwrap_or_default();
             if let Some(key) = key {
                 if dict.insert(key, child).is_some() {

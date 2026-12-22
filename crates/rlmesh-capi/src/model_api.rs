@@ -658,7 +658,7 @@ pub(crate) unsafe fn declaration(vt: RLMeshModelVtable) -> Result<PolicyDecl, Ca
             0 => corners_from_bits(bits)?,
             some => corners_from_bits(some)?,
         },
-        native_chunk: vt.has_native_chunk.then_some(vt.native_chunk),
+        native_chunk: ffi::given(vt.has_native_chunk, vt.native_chunk),
         load_keys: keys,
         spec: vt.spec.read()?,
         workflow_edition: unsafe { ffi::text(vt.workflow_edition) }?,

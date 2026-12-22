@@ -283,6 +283,18 @@ pub fn env_server_binding_host(
     server.binding_host(component, language, extra)
 }
 
+/// Whether this thread is inside one of `server`'s callbacks, where nothing may wait for it.
+pub fn env_server_in_callback(server: &crate::EnvServer) -> bool {
+    server.in_own_callback()
+}
+
+/// `run` with a Ctrl-C cancelling `token`, unless the program handles SIGINT itself. A second one
+/// ends the process.
+pub fn interruptible<R>(token: &crate::ext::CancelToken, run: impl FnOnce() -> R) -> R {
+    let _signals = crate::env::signals::enter_run(token.clone());
+    run()
+}
+
 /// C free joins threads abandoned by bounded Rust shutdown, after finish().
 pub fn env_server_join_abandoned(server: &crate::EnvServer) {
     server.join_abandoned();

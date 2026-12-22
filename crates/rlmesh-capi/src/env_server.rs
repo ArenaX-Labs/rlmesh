@@ -123,7 +123,9 @@ unsafe fn options(
         host,
     ))
 }
-pub struct RLMeshEnvServer {
+/// A call holds the server while it runs, so freeing the handle in a callback of that call is safe.
+pub struct RLMeshEnvServer(Arc<Served>);
+pub(crate) struct Served {
     server: EnvServer,
     contract: RLMeshEnvContract,
     stopped: Arc<AtomicBool>,
@@ -135,10 +137,10 @@ pub struct RLMeshEnvServer {
 }
 impl RLMeshEnvServer {
     pub(crate) fn facade(&self) -> &EnvServer {
-        &self.server
+        &self.0.server
     }
 }
-impl Drop for RLMeshEnvServer {
+impl Drop for Served {
     fn drop(&mut self) {
         let _ = self.server.shutdown();
         self.stopped.store(true, Ordering::Release);
@@ -151,8 +153,10 @@ impl Drop for RLMeshEnvServer {
         rlmesh::binding::env_server_join_abandoned(&self.server);
     }
 }
-unsafe fn require<'a>(ptr: *const RLMeshEnvServer) -> Result<&'a RLMeshEnvServer, CapiError> {
-    unsafe { ptr.as_ref() }.ok_or_else(|| CapiError::invalid_arg("null server"))
+unsafe fn require(ptr: *const RLMeshEnvServer) -> Result<Arc<Served>, CapiError> {
+    unsafe { ptr.as_ref() }
+        .map(|server| Arc::clone(&server.0))
+        .ok_or_else(|| CapiError::invalid_arg("null server"))
 }
 fn output(
     server: EnvServer,
@@ -170,7 +174,7 @@ fn output(
         /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
         write_out(
             out,
-            Box::into_raw(Box::new(RLMeshEnvServer {
+            Box::into_raw(Box::new(RLMeshEnvServer(Arc::new(Served {
                 server,
                 contract,
                 stopped,
@@ -179,7 +183,7 @@ fn output(
                 _claims: claims,
                 close_env_on_shutdown,
                 _factory_drain: None,
-            })),
+            })))),
         )
     }
 }
@@ -203,7 +207,7 @@ pub(crate) fn factory_output(
     unsafe {
         write_out(
             out,
-            Box::into_raw(Box::new(RLMeshEnvServer {
+            Box::into_raw(Box::new(RLMeshEnvServer(Arc::new(Served {
                 server,
                 contract,
                 stopped: Arc::new(AtomicBool::new(false)),
@@ -212,7 +216,7 @@ pub(crate) fn factory_output(
                 _claims: Vec::new(),
                 close_env_on_shutdown: true,
                 _factory_drain: Some(drain),
-            })),
+            })))),
         )
     }
 }
@@ -394,8 +398,18 @@ pub unsafe extern "C" fn rlmesh_env_server_wait(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_env_server_free(server: *mut RLMeshEnvServer) {
     guard_value((), || {
-        if !server.is_null() {
-            drop(unsafe { Box::from_raw(server) });
+        if server.is_null() {
+            return;
+        }
+        let RLMeshEnvServer(served) = *unsafe { Box::from_raw(server) };
+        if rlmesh::binding::env_server_in_callback(&served.server) {
+            // The callback is what a release waits for, so another thread waits for it.
+            let _ = std::thread::Builder::new()
+                .name("rlmesh-server-free".to_string())
+                .spawn(move || {
+                    let _ = served.server.shutdown();
+                    drop(served);
+                });
         }
     });
 }

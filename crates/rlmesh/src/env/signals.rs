@@ -29,15 +29,48 @@ impl SignalScope {
     }
 }
 
+/// What a signal stops.
+enum Stop {
+    Serve(ShutdownTrigger),
+    Run(crate::ext::CancelToken),
+}
+
+impl Stop {
+    fn fire(&self, signal: &str) {
+        match self {
+            Stop::Serve(trigger) => {
+                trigger.trigger(signal);
+            }
+            Stop::Run(token) => token.cancel(),
+        }
+    }
+}
+
 pub(crate) fn enter(trigger: ShutdownTrigger) -> SignalScope {
     enter_with(trigger, true)
+}
+
+/// SIGINT cancels `token` while the scope lives. `None` when the program has its own handler.
+pub(crate) fn enter_run(token: crate::ext::CancelToken) -> Option<SignalScope> {
+    #[cfg(unix)]
+    {
+        let interrupted = Arc::new(AtomicBool::new(false));
+        unix::register(Stop::Run(token), Arc::clone(&interrupted), true, false)
+            .map(|id| SignalScope { id, interrupted })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = token;
+        None
+    }
 }
 
 pub(crate) fn enter_with(trigger: ShutdownTrigger, sigint: bool) -> SignalScope {
     let interrupted = Arc::new(AtomicBool::new(false));
     #[cfg(unix)]
     {
-        let id = unix::register(trigger, Arc::clone(&interrupted), sigint);
+        let id = unix::register(Stop::Serve(trigger), Arc::clone(&interrupted), sigint, true)
+            .expect("a serve takes the signals from any handler");
         SignalScope { id, interrupted }
     }
     #[cfg(not(unix))]
@@ -68,7 +101,7 @@ mod unix {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use crate::lifecycle::ShutdownTrigger;
+    use super::Stop;
 
     static SIGINTS: AtomicUsize = AtomicUsize::new(0);
     static SIGTERMS: AtomicUsize = AtomicUsize::new(0);
@@ -76,9 +109,10 @@ mod unix {
     static TERMINATIONS: AtomicUsize = AtomicUsize::new(0);
 
     struct Server {
-        trigger: ShutdownTrigger,
+        stop: Stop,
         interrupted: Arc<AtomicBool>,
         sigint: bool,
+        sigterm: bool,
     }
 
     #[derive(Default)]
@@ -147,13 +181,27 @@ mod unix {
         }
     }
 
+    fn is_default(signal: libc::c_int) -> bool {
+        // SAFETY: a null action only reads the disposition into `current`.
+        unsafe {
+            let mut current: libc::sigaction = std::mem::zeroed();
+            libc::sigaction(signal, std::ptr::null(), &mut current);
+            current.sa_sigaction == libc::SIG_DFL
+        }
+    }
+
     pub(super) fn register(
-        trigger: ShutdownTrigger,
+        stop: Stop,
         interrupted: Arc<AtomicBool>,
         sigint: bool,
-    ) -> u64 {
+        sigterm: bool,
+    ) -> Option<u64> {
         let mut state = STATE.lock().unwrap_or_else(|err| err.into_inner());
         let registry = state.get_or_insert_with(Registry::default);
+        if matches!(stop, Stop::Run(_)) && registry.saved_int.is_none() && !is_default(libc::SIGINT)
+        {
+            return None;
+        }
         if registry.stop_watcher.is_none() {
             let stop = Arc::new(AtomicBool::new(false));
             let flag = Arc::clone(&stop);
@@ -165,7 +213,7 @@ mod unix {
                 .spawn(move || watch(&flag, ints, terms));
             registry.stop_watcher = Some(stop);
         }
-        if registry.saved_term.is_none() {
+        if sigterm && registry.saved_term.is_none() {
             TERMINATIONS.store(0, Ordering::SeqCst);
             registry.saved_term = Some(install(libc::SIGTERM));
         }
@@ -178,12 +226,13 @@ mod unix {
         registry.servers.insert(
             id,
             Server {
-                trigger,
+                stop,
                 interrupted,
                 sigint,
+                sigterm,
             },
         );
-        id
+        Some(id)
     }
 
     pub(super) fn unregister(id: u64) {
@@ -197,26 +246,29 @@ mod unix {
         {
             restore(libc::SIGINT, &saved);
         }
-        if registry.servers.is_empty() {
-            if let Some(saved) = registry.saved_term.take() {
-                restore(libc::SIGTERM, &saved);
-            }
-            if let Some(stop) = registry.stop_watcher.take() {
-                stop.store(true, Ordering::SeqCst);
-            }
+        if !registry.servers.values().any(|server| server.sigterm)
+            && let Some(saved) = registry.saved_term.take()
+        {
+            restore(libc::SIGTERM, &saved);
+        }
+        if registry.servers.is_empty()
+            && let Some(stop) = registry.stop_watcher.take()
+        {
+            stop.store(true, Ordering::SeqCst);
         }
     }
 
     #[cfg(test)]
     pub(super) fn signal_before_watch_regression() {
-        let trigger = ShutdownTrigger::new();
+        let trigger = crate::lifecycle::ShutdownTrigger::new();
         let mut registry = Registry::default();
         registry.servers.insert(
             1,
             Server {
-                trigger: trigger.clone(),
+                stop: Stop::Serve(trigger.clone()),
                 interrupted: Arc::new(AtomicBool::new(false)),
                 sigint: false,
+                sigterm: true,
             },
         );
         *STATE.lock().unwrap() = Some(registry);
@@ -251,9 +303,9 @@ mod unix {
             for server in state.iter().flat_map(|state| state.servers.values()) {
                 if sigint && server.sigint {
                     server.interrupted.store(true, Ordering::SeqCst);
-                    server.trigger.trigger("sigint");
-                } else if sigterm {
-                    server.trigger.trigger("sigterm");
+                    server.stop.fire("sigint");
+                } else if sigterm && server.sigterm {
+                    server.stop.fire("sigterm");
                 }
             }
         }

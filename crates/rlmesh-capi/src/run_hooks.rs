@@ -199,10 +199,10 @@ pub unsafe extern "C" fn rlmesh_run_context_contract(
             /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
             write_out(out, std::ptr::null_mut())
         }?;
-        let c = unsafe { p.as_ref() }
+        let context = unsafe { p.as_ref() }
             .ok_or_else(|| CapiError::invalid_arg("null context"))?
-            .0
-            .contract()?;
+            .clone();
+        let c = context.0.contract()?;
         if let Some(c) = c {
             unsafe {
                 /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
@@ -226,16 +226,12 @@ pub unsafe extern "C" fn rlmesh_run_context_num_envs(
         if out.is_null() {
             return Err(CapiError::invalid_arg("null out"));
         }
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(
-                out,
-                { p.as_ref() }
-                    .ok_or_else(|| CapiError::invalid_arg("null context"))?
-                    .0
-                    .num_envs()?,
-            )
-        }
+        let context = unsafe { p.as_ref() }
+            .ok_or_else(|| CapiError::invalid_arg("null context"))?
+            .clone();
+        let num_envs = context.0.num_envs()?;
+        // SAFETY: the FFI caller supplies valid writable output storage.
+        unsafe { write_out(out, num_envs) }
     })
 }
 #[repr(C)]

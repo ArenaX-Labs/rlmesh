@@ -143,9 +143,17 @@ impl Drop for State {
         drop(self.binding.take());
     }
 }
-pub struct RLMeshBinding {
+/// A call holds the binding while it runs, so freeing the handle in a callback of that call is
+/// safe: the call releases it on its way out.
+pub struct RLMeshBinding(Arc<Bound>);
+struct Bound {
     state: Arc<Mutex<State>>,
     done: AtomicBool,
+}
+fn require(p: *const RLMeshBinding) -> Result<Arc<Bound>, CapiError> {
+    unsafe { p.as_ref() }
+        .map(|binding| Arc::clone(&binding.0))
+        .ok_or_else(|| CapiError::invalid_arg("null binding"))
 }
 fn runtime(message: &str) -> CapiError {
     rlmesh::Error::Runtime(message.into()).into()
@@ -154,7 +162,7 @@ fn with<R>(
     p: *const RLMeshBinding,
     f: impl FnOnce(&mut rlmesh::Binding<'static>) -> Result<R, CapiError>,
 ) -> Result<R, CapiError> {
-    let h = unsafe { p.as_ref() }.ok_or_else(|| CapiError::invalid_arg("null binding"))?;
+    let h = require(p)?;
     with_state(&h.state, |b| {
         let result = f(b);
         h.done.store(b.done(), Ordering::Release);
@@ -193,7 +201,7 @@ impl BindingRender {
     }
 }
 pub(crate) fn render_source(p: *const RLMeshBinding) -> Result<BindingRender, CapiError> {
-    let h = unsafe { p.as_ref() }.ok_or_else(|| CapiError::invalid_arg("null binding"))?;
+    let h = require(p)?;
     Ok(BindingRender(Arc::downgrade(&h.state)))
 }
 pub(crate) fn read(
@@ -259,20 +267,17 @@ pub unsafe extern "C" fn rlmesh_bind(
         let backing = unsafe { Backing::new(e) }?;
         let _scope = backing.scope();
         let binding = rlmesh::bind(model, unsafe { backing.target(e) }?, options)?;
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(
-                out,
-                Box::into_raw(Box::new(RLMeshBinding {
-                    done: AtomicBool::new(binding.done()),
-                    state: Arc::new(Mutex::new(State {
-                        binding: Some(binding),
-                        backing,
-                        _hooks: hooks,
-                    })),
-                })),
-            )
-        }
+        let bound = Bound {
+            done: AtomicBool::new(binding.done()),
+            state: Arc::new(Mutex::new(State {
+                binding: Some(binding),
+                backing,
+                _hooks: hooks,
+            })),
+        };
+        let handle = Box::new(RLMeshBinding(Arc::new(bound)));
+        // SAFETY: the FFI caller supplies valid writable output storage.
+        unsafe { write_out(out, Box::into_raw(handle)) }
     })
 }
 #[unsafe(no_mangle)]
@@ -370,6 +375,7 @@ pub extern "C" fn rlmesh_binding_done(p: *const RLMeshBinding, out: *mut bool) -
             out,
             { p.as_ref() }
                 .ok_or_else(|| CapiError::invalid_arg("null binding"))?
+                .0
                 .done
                 .load(Ordering::Acquire),
         )

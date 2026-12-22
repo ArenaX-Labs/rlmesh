@@ -155,8 +155,9 @@ pub unsafe extern "C" fn rlmesh_run_context_read(
             /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
             write_out(out, std::ptr::null_mut())
         }?;
-        let context =
-            unsafe { p.as_ref() }.ok_or_else(|| CapiError::invalid_arg("null context"))?;
+        let context = unsafe { p.as_ref() }
+            .ok_or_else(|| CapiError::invalid_arg("null context"))?
+            .clone();
         let value = context.0.read(
             unsafe {
                 // SAFETY: the FFI contract supplies live handles and writable output storage.
@@ -311,8 +312,9 @@ pub unsafe extern "C" fn rlmesh_run_context_frame_sources(
             /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
             write_out(out, std::ptr::null_mut())
         }?;
-        let context =
-            unsafe { p.as_ref() }.ok_or_else(|| CapiError::invalid_arg("null context"))?;
+        let context = unsafe { p.as_ref() }
+            .ok_or_else(|| CapiError::invalid_arg("null context"))?
+            .clone();
         let value = context_sources(Arc::clone(&context.0))?;
         unsafe {
             /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */

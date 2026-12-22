@@ -200,7 +200,14 @@ pub unsafe extern "C" fn rlmesh_run(
             ..opts
         };
         let m = unsafe { model(model_target) }?;
-        let result = unsafe { with_env(env, |e| Ok(rlmesh::run(m, e, options)?)) }?;
+        let token = options.cancel.clone().unwrap_or_default();
+        let options = rlmesh::RunOptions {
+            cancel: Some(token.clone()),
+            ..options
+        };
+        let result = rlmesh::binding::interruptible(&token, || unsafe {
+            with_env(env, |e| Ok(rlmesh::run(m, e, options)?))
+        })?;
         run_results::output(out, result)
     })
 }

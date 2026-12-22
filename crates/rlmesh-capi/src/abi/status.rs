@@ -224,17 +224,6 @@ type HostPayload = Arc<Mutex<Option<OpaquePayload>>>;
 thread_local! {
     static CALLBACK_PAYLOAD: RefCell<Option<HostPayload>> = const { RefCell::new(None) };
 }
-thread_local! {
-    static CALLBACK_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-}
-/// In a callback, a call that succeeds after one that failed shows the failure was handled, so
-/// the callback's own error must not take its text.
-fn forget_handled_error() {
-    if CALLBACK_DEPTH.with(std::cell::Cell::get) > 0 {
-        let handled = LAST_ERROR.with(|slot| slot.borrow_mut().take());
-        drop(handled);
-    }
-}
 pub(crate) struct CallbackFrame {
     message: Option<(String, bool)>,
     class: Option<RLMeshErrorClass>,
@@ -247,16 +236,14 @@ impl CallbackFrame {
             class: CALLBACK_CLASS.with(|s| s.take()),
             payload: CALLBACK_PAYLOAD.with(|s| s.borrow_mut().take()),
         };
-        CALLBACK_DEPTH.with(|depth| depth.set(depth.get() + 1));
         // A new callback must not observe an earlier request's last error.
-        let previous = LAST_ERROR.with(|slot| slot.borrow_mut().take());
+        let previous = last_error(|slot| slot.borrow_mut().take());
         drop(previous);
         frame
     }
 }
 impl Drop for CallbackFrame {
     fn drop(&mut self) {
-        CALLBACK_DEPTH.with(|depth| depth.set(depth.get() - 1));
         CALLBACK_MESSAGE.with(|s| *s.borrow_mut() = self.message.take());
         CALLBACK_CLASS.with(|s| s.set(self.class.take()));
         // Drop the replaced payload outside the TLS borrow so its deleter may reenter.
@@ -275,7 +262,7 @@ pub(crate) fn callback_message() -> String {
 /// The text of the library call that failed with `status` in this callback, if it is the one the
 /// callback returns.
 pub(crate) fn failed_call_text(status: i32) -> Option<String> {
-    LAST_ERROR.with(|slot| {
+    last_error(|slot| {
         let slot = slot.borrow();
         let last = slot.as_ref().filter(|last| last.status as i32 == status)?;
         Some(last.text.to_string_lossy().into_owned())
@@ -316,7 +303,7 @@ pub extern "C" fn rlmesh_ext_callback_set_tagged_error_payload(
     drop(previous);
 }
 fn take_last_payload() -> Option<OpaquePayload> {
-    let payload = LAST_ERROR.with(|slot| slot.borrow_mut().as_mut()?.payload.take())?;
+    let payload = last_error(|slot| slot.borrow_mut().as_mut()?.payload.take())?;
     payload.lock().unwrap_or_else(|p| p.into_inner()).take()
 }
 /// Transfer a payload together with its owner's deleter and opaque tag.
@@ -422,6 +409,49 @@ thread_local! {
     static LAST_ERROR: RefCell<Option<LastError>> = const { RefCell::new(None) };
 }
 
+/// A thread's slots go before the objects that live until the program exits, whose own release
+/// still calls this library.
+static EXIT_ERROR: Mutex<RefCell<Option<LastError>>> = Mutex::new(RefCell::new(None));
+
+fn last_error<R>(read: impl FnOnce(&RefCell<Option<LastError>>) -> R) -> R {
+    match LAST_ERROR.try_with(std::ptr::from_ref) {
+        // SAFETY: the slot outlives this call, which runs on its thread.
+        Ok(slot) => read(unsafe { &*slot }),
+        Err(_) => read(&EXIT_ERROR.lock().unwrap_or_else(|err| err.into_inner())),
+    }
+}
+
+struct Alive;
+impl Drop for Alive {
+    fn drop(&mut self) {}
+}
+thread_local! {
+    static ALIVE: Alive = const { Alive };
+}
+
+/// Runs `call` here, or on a thread of its own when this one has lost its thread-locals, which
+/// the runtime below needs.
+fn on_live_thread<R>(call: impl FnOnce() -> R) -> std::thread::Result<R> {
+    struct Moved<T>(T);
+    // SAFETY: this thread waits for the other one, so nothing is used from both.
+    unsafe impl<T> Send for Moved<T> {}
+    impl<T> Moved<T> {
+        fn take(self) -> T {
+            self.0
+        }
+    }
+    if ALIVE.try_with(|_| ()).is_ok() {
+        return catch_unwind(AssertUnwindSafe(call));
+    }
+    let call = Moved(call);
+    std::thread::scope(|scope| {
+        scope
+            .spawn(move || Moved((call.take())()))
+            .join()
+            .map(Moved::take)
+    })
+}
+
 fn store(err: &CapiError) {
     let without_nul = |text: &str| CString::new(text.replace('\0', "")).unwrap_or_default();
     let message = without_nul(&err.message);
@@ -438,7 +468,7 @@ fn store(err: &CapiError) {
     let code_text = err
         .code
         .map(|code| CString::new(code.as_str()).expect("code spellings contain no NUL"));
-    let previous = LAST_ERROR.with(|slot| {
+    let previous = last_error(|slot| {
         slot.replace(Some(LastError {
             payload: err.payload.clone(),
             message,
@@ -457,7 +487,8 @@ pub(crate) fn store_last_error(message: &str, recoverable: bool, status: RLMeshS
     let mut err = CapiError::new(status, message);
     err.recoverable = recoverable;
     store(&err);
-    CALLBACK_MESSAGE.with(|s| *s.borrow_mut() = Some((message.to_owned(), recoverable)));
+    let _ =
+        CALLBACK_MESSAGE.try_with(|s| *s.borrow_mut() = Some((message.to_owned(), recoverable)));
     CALLBACK_CLASS.with(|slot| slot.set(None));
 }
 
@@ -467,7 +498,7 @@ pub(crate) fn store_last_error_class(message: &str, class: i32) {
     let mut err = CapiError::from(error);
     err.message = message.to_string();
     store(&err);
-    CALLBACK_MESSAGE.with(|s| *s.borrow_mut() = Some((message.to_owned(), false)));
+    let _ = CALLBACK_MESSAGE.try_with(|s| *s.borrow_mut() = Some((message.to_owned(), false)));
     CALLBACK_CLASS.with(|slot| slot.set(Some(class)));
 }
 
@@ -506,7 +537,7 @@ pub(crate) fn error_of_class(class: RLMeshErrorClass, message: &str) -> rlmesh::
 }
 
 pub(crate) fn last_error_recoverable() -> bool {
-    LAST_ERROR.with(|slot| slot.borrow().as_ref().is_some_and(|last| last.recoverable))
+    last_error(|slot| slot.borrow().as_ref().is_some_and(|last| last.recoverable))
 }
 
 fn panic_message(payload: Box<dyn Any + Send>) -> String {
@@ -527,11 +558,8 @@ pub(crate) fn guard<F>(f: F) -> RLMeshStatus
 where
     F: FnOnce() -> Result<(), CapiError>,
 {
-    match catch_unwind(AssertUnwindSafe(f)) {
-        Ok(Ok(())) => {
-            forget_handled_error();
-            RLMeshStatus::Ok
-        }
+    match on_live_thread(f) {
+        Ok(Ok(())) => RLMeshStatus::Ok,
         Ok(Err(err)) => {
             store(&err);
             err.status
@@ -547,7 +575,7 @@ pub(crate) fn guard_ptr<T, F>(f: F) -> *mut T
 where
     F: FnOnce() -> Result<*mut T, CapiError>,
 {
-    match catch_unwind(AssertUnwindSafe(f)) {
+    match on_live_thread(f) {
         Ok(Ok(ptr)) => ptr,
         Ok(Err(err)) => {
             store(&err);
@@ -564,7 +592,7 @@ pub(crate) fn guard_value<T, F>(default: T, f: F) -> T
 where
     F: FnOnce() -> T,
 {
-    match catch_unwind(AssertUnwindSafe(f)) {
+    match on_live_thread(f) {
         Ok(value) => value,
         Err(payload) => {
             store_panic(payload);
@@ -577,7 +605,7 @@ where
 /// after a nonzero status.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_last_error_message() -> *const c_char {
-    LAST_ERROR.with(|slot| match &*slot.borrow() {
+    last_error(|slot| match &*slot.borrow() {
         Some(last) => last.message.as_ptr(),
         None => std::ptr::null(),
     })
@@ -587,7 +615,7 @@ pub extern "C" fn rlmesh_last_error_message() -> *const c_char {
 /// starts with. Valid until the next RLMesh call on this thread; NULL if none.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_last_error_text() -> *const c_char {
-    LAST_ERROR.with(|slot| match &*slot.borrow() {
+    last_error(|slot| match &*slot.borrow() {
         Some(last) => last.text.as_ptr(),
         None => std::ptr::null(),
     })
@@ -599,7 +627,7 @@ pub extern "C" fn rlmesh_last_error_text() -> *const c_char {
 /// `RLMESH_OK` when no error is recorded.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_last_error_status() -> RLMeshStatus {
-    LAST_ERROR.with(|slot| {
+    last_error(|slot| {
         slot.borrow()
             .as_ref()
             .map_or(RLMeshStatus::Ok, |last| last.status)
@@ -616,7 +644,7 @@ pub extern "C" fn rlmesh_last_error_is_recoverable() -> c_int {
 /// The exact class of the last error on this thread; `INVALID` when none.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_last_error_class() -> RLMeshErrorClass {
-    LAST_ERROR.with(|slot| {
+    last_error(|slot| {
         slot.borrow()
             .as_ref()
             .map_or(RLMeshErrorClass::Invalid, |last| last.class)
@@ -632,7 +660,7 @@ pub extern "C" fn rlmesh_last_error_class() -> RLMeshErrorClass {
 /// `out` is NULL or points to a writable `int32_t`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_last_error_code(out: *mut i32) -> bool {
-    let code = LAST_ERROR.with(|slot| slot.borrow().as_ref().and_then(|last| last.code));
+    let code = last_error(|slot| slot.borrow().as_ref().and_then(|last| last.code));
     match code {
         Some(code) => {
             if let Some(out) = unsafe { out.as_mut() } {
@@ -649,7 +677,7 @@ pub unsafe extern "C" fn rlmesh_last_error_code(out: *mut i32) -> bool {
 /// thread.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_last_error_code_str() -> *const c_char {
-    LAST_ERROR.with(|slot| {
+    last_error(|slot| {
         slot.borrow()
             .as_ref()
             .and_then(|last| last.code_text.as_ref())

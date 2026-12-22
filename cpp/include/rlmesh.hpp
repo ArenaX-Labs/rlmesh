@@ -344,12 +344,11 @@ class TimeoutError : public OSError {
 
 namespace ext {
 
-/// Cancellation (the `KeyboardInterrupt` error class). Derives from no `std::`
-/// exception, so `catch (const std::exception&)` does not swallow a cancel.
-class CancelledError {
+/// A cancel token or Ctrl-C stopped the call (the `KeyboardInterrupt` error class).
+class CancelledError : public std::exception {
  public:
   explicit CancelledError(std::string message = "cancelled") : message_(std::move(message)) {}
-  const char* what() const noexcept { return message_.c_str(); }
+  const char* what() const noexcept override { return message_.c_str(); }
 
  private:
   std::string message_{};
@@ -3283,9 +3282,12 @@ class EnvServer {
   EnvServer& operator=(const EnvServer&) = delete;
   EnvServer(EnvServer&&) = default;
   EnvServer& operator=(EnvServer&&) = delete;
-  RLMeshEnvServer* raw() const { return state_->handle.get(); }
+  RLMeshEnvServer* raw() const { return state_ ? state_->handle.get() : nullptr; }
   std::string address() const { return detail::text(rlmesh_env_server_address, raw()); }
-  const specs::EnvContract& env_contract() const { return *state_->contract; }
+  const specs::EnvContract& env_contract() const {
+    if (!state_) throw ValueError("null server");
+    return *state_->contract;
+  }
   void start() { detail::check_status(rlmesh_env_server_start(raw())); }
   /// Serves on this thread until `shutdown()`, SIGTERM or Ctrl-C.
   void serve() { detail::check_served(rlmesh_env_server_serve(raw())); }

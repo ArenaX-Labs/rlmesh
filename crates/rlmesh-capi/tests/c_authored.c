@@ -258,7 +258,13 @@ static void refusals(void) {
       "feature \"<root>\" declares unrecognized field \"new\"; upgrade the runtime or drop "
       "the field (or prefix it `x-` to mark it ignorable)");
 
+  RLMeshNodeEntry loop = {"k", {RLMESH_NODE_DICT, NULL}};
+  const RLMeshNodeList ring = {&loop, 1};
+  loop.node.value = &ring;
   RLMeshEnvTags* tags = NULL;
+  const RLMeshEnvTagsDesc cyclic = {.struct_size = sizeof cyclic, .observation = loop.node};
+  CHECK(rlmesh_env_tags_new(&cyclic, &tags) == RLMESH_ERR_INVALID_ARGUMENT);
+  CHECK(strstr(rlmesh_last_error_message(), "k: the tree is more than 100 levels deep"));
   const RLMeshEnvTagsDesc no_size = {0};
   CHECK(rlmesh_env_tags_new(&no_size, &tags) == RLMESH_ERR_INVALID_ARGUMENT);
   CHECK(strstr(rlmesh_last_error_message(), "RLMeshEnvTagsDesc.struct_size 0"));

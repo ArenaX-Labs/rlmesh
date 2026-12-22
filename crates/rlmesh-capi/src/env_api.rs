@@ -458,7 +458,9 @@ pub unsafe extern "C" fn rlmesh_env_close(env: *mut RLMeshEnv) -> RLMeshStatus {
     guard(|| {
         let e = unsafe { env.as_ref() }.ok_or_else(|| CapiError::invalid_arg("null env"))?;
         let _lease = Claim::new(&e.leased)?;
-        lock(&e.inner).close()?;
+        let inner = Arc::clone(&e.inner);
+        let closed = lock(&inner).close();
+        closed?;
         Ok(())
     })
 }
@@ -467,7 +469,9 @@ pub unsafe extern "C" fn rlmesh_vector_env_close(env: *mut RLMeshVectorEnv) -> R
     guard(|| {
         let e = unsafe { env.as_ref() }.ok_or_else(|| CapiError::invalid_arg("null vector env"))?;
         let _lease = Claim::new(&e.leased)?;
-        lock(&e.inner).close()?;
+        let inner = Arc::clone(&e.inner);
+        let closed = lock(&inner).close();
+        closed?;
         Ok(())
     })
 }

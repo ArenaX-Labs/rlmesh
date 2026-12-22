@@ -261,6 +261,10 @@ impl EnvServer {
         &self.shared.address
     }
 
+    pub(crate) fn in_own_callback(&self) -> bool {
+        IN_CALLBACK.with(std::cell::Cell::get) == self.shared.id
+    }
+
     /// The contract this endpoint serves.
     pub fn env_contract(&self) -> &EnvContract {
         &self.shared.contract
@@ -379,7 +383,7 @@ impl EnvServer {
     }
 
     fn poll_wait(&self) -> Result<Option<Result<()>>> {
-        if IN_CALLBACK.with(std::cell::Cell::get) == self.shared.id {
+        if self.in_own_callback() {
             return Ok(if matches!(*lock(&self.shared.state), State::Stopped) {
                 Some(Ok(()))
             } else {
@@ -424,7 +428,7 @@ impl EnvServer {
     pub fn shutdown(&self) -> Result<()> {
         refuse_in_async_context("shutdown")?;
         self.shared.trigger_shutdown("local shutdown");
-        if IN_CALLBACK.with(std::cell::Cell::get) == self.shared.id {
+        if self.in_own_callback() {
             let mut state = lock(&self.shared.state);
             if matches!(*state, State::Foreground) {
                 *state = State::Stopped;
@@ -518,7 +522,7 @@ impl EnvServer {
     /// drain it triggered to finish detached.
     pub async fn shutdown_async(&self) -> Result<()> {
         self.shared.trigger_shutdown("local shutdown");
-        if IN_CALLBACK.with(std::cell::Cell::get) == self.shared.id {
+        if self.in_own_callback() {
             return Ok(());
         }
         // No transition lock is held across a suspension, so a synchronous observer can join an unpolled future.
@@ -558,7 +562,7 @@ impl EnvServer {
     }
 
     pub(crate) fn join_abandoned(&self) {
-        if IN_CALLBACK.with(std::cell::Cell::get) == self.shared.id {
+        if self.in_own_callback() {
             return;
         }
         let threads = std::mem::take(&mut *lock(&self.shared.abandoned));
@@ -605,7 +609,7 @@ impl Drop for EnvServer {
         self.shared.trigger_shutdown("drop");
         let previous = std::mem::replace(&mut *lock(&self.shared.state), State::Stopped);
         let detached = lock(&self.shared.detached).take();
-        if in_async_context() || IN_CALLBACK.with(std::cell::Cell::get) == self.shared.id {
+        if in_async_context() || self.in_own_callback() {
             // Never join a callback's own drain, and never block an executor.
             if let State::Ready(resources) = previous {
                 let shared = Arc::clone(&self.shared);

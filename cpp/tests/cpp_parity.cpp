@@ -992,12 +992,19 @@ void vector_and_chunks() {
     }
   };
   Model model(BatchPolicy{});
+  struct Plain : BatchCounter {
+    std::optional<Metadata> metadata() const { return std::nullopt; }
+  };
+  EnvServer plain(VectorEnv(Plain{}), rlmesh::EnvServerOptions{":0/env"});
+  plain.start();
+  assert(
+      RemoteVectorEnv(rlmesh::RemoteEnvOptions{plain.address()}).metadata().at("autoreset_mode") ==
+      Value("Disabled"));
   EnvServer server(VectorEnv(BatchCounter{}), rlmesh::EnvServerOptions{":0/env"});
   server.start();
   {
     RemoteVectorEnv remote(rlmesh::RemoteEnvOptions{server.address()});
     assert(remote.num_envs() == 2);
-    assert(remote.metadata().at("autoreset_mode") == Value("Disabled"));
     auto [obs, info] = remote.reset(VectorSeed(std::vector<int64_t>{0, 1}));
     (void)obs;
     (void)info;
