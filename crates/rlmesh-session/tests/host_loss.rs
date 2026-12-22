@@ -6,7 +6,9 @@ use rlmesh_session::address::{AddressKey, SessionAddress};
 use rlmesh_session::auth::HostIdentity;
 use rlmesh_session::edge::{Due, EdgeMode, Robot};
 use rlmesh_session::transport::open_local_listener;
-use rlmesh_session::wire::{ChannelId, Fingerprint, InputRange, PriorityClass, ReasonCode, Role};
+use rlmesh_session::wire::{
+    ChannelId, Fingerprint, InputRange, Mode, PriorityClass, ReasonCode, Role,
+};
 use rlmesh_session::{
     ChunkDraft, HostConfig, Participant, SessionError, SessionHost, Transport, TransportConfig, sdk,
 };
@@ -195,9 +197,19 @@ async fn a_robot_that_lost_its_host_takes_a_local_e_stop_at_once() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_e_stop_cleared_before_the_next_tick_still_brakes() {
     let cart = Cart::driven().await;
-    cart.robot().estop("pin");
-    cart.robot().clear_estop();
-    cart.assert_brakes_once();
+    let robot = cart.robot();
+    robot.estop("pin");
+    robot.clear_estop();
+    let first = answer(cart.due("wheel"));
+    let braked = matches!(first, Some((EdgeMode::Safe | EdgeMode::Estop, "brake")));
+    assert!(braked, "{first:?}");
+    // The host stops the session for it, and then every tick brakes.
+    robot
+        .participant()
+        .wait_for("the host's stop", WAIT, |s| s.mode == Mode::Estop)
+        .await
+        .expect("the host hears the stop");
+    assert_eq!(answer(cart.due("wheel")), Some((EdgeMode::Estop, "brake")));
 }
 
 #[tokio::test(flavor = "multi_thread")]
