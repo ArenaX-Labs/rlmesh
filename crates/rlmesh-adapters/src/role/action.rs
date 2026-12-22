@@ -575,8 +575,8 @@ fn check_polarity(
         }
     };
     let delivered = model_polarity
-        .through(model.invert, model.scale)
-        .through(env.invert, env.scale);
+        .through(model.invert, model.scale, model.axis_scale.as_deref())
+        .through(env.invert, env.scale, env.axis_scale.as_deref());
     if delivered == env_polarity {
         return Ok(None);
     }

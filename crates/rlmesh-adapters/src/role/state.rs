@@ -647,7 +647,7 @@ fn check_state_polarity(
             return Ok(None);
         }
     };
-    let delivered = env_polarity.through(false, component.scale);
+    let delivered = env_polarity.through(false, component.scale, component.axis_scale.as_deref());
     if delivered == model_polarity {
         return Ok(None);
     }

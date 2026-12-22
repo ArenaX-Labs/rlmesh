@@ -224,6 +224,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - Rust: a client that is dropped outside a Tokio runtime tells its server so. A client of a server in the same process kept the environment taken until the idle timeout, 30 seconds by default. Answers dropped there cancel their request.
 - Always-on recording goes on after a segment that cannot be finished, or cannot take its first snapshot: it reports itself degraded and tries again after one segment's time, as it did for other write errors. It ended without a word and reported itself healthy.
 - An optional state part that the environment lacks gets the right fill when it has one `offset` and a `scale` for each axis: `fill * scale + offset`, as a part that is there. The offset was scaled too: `fill=1, offset=0.5, scale=[2, 3]` gave 3 and 4.5 where 2.5 and 3.5 are right.
+- The gripper polarity check sees a negative `scale` that is given for each axis, as it sees a single one. A `scale=[-1]` that reverses the gripper passed as right, and one that corrects it was refused.
 
 ## [0.2.0-alpha.7] - 2026-12-17
 

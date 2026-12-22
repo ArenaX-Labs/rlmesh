@@ -1451,6 +1451,14 @@ mod convention {
             vec![0.0, 0.0, 0.0, -0.75]
         );
         assert!(resolve_pair(close, "", "", "", "", "", "").is_ok());
+        let reversed = format!(r#"{close}, "axis_scale": [-1.0]"#);
+        assert!(resolve_pair(&reversed, "", "", open, "", "", "").is_ok());
+        let refused = resolve_pair(&reversed, "", "", close, "", "", "").expect_err("refused");
+        assert_eq!(refused.code, ErrorCode::ConventionMismatch);
+        let part = |polarity: &str| format!(r#"{polarity}, "axis_scale": [-1.0, -2.0]"#);
+        assert!(resolve_pair("", "", close, "", "", &part(open), "").is_ok());
+        let refused = resolve_pair("", "", close, "", "", &part(close), "").expect_err("refused");
+        assert_eq!(refused.code, ErrorCode::ConventionMismatch);
     }
 
     #[test]

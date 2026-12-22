@@ -37,9 +37,11 @@ impl Polarity {
     }
 
     /// The polarity after a side's own sign corrections: `invert` and a
-    /// negative `scale` each reverse it.
-    pub fn through(self, invert: bool, scale: Option<f64>) -> Self {
-        if invert ^ scale.is_some_and(|scale| scale < 0.0) {
+    /// negative `scale` (or `axis_scale` on every axis) each reverse it.
+    pub fn through(self, invert: bool, scale: Option<f64>, axis_scale: Option<&[f64]>) -> Self {
+        let negative = scale.is_some_and(|scale| scale < 0.0)
+            || axis_scale.is_some_and(|axes| axes.iter().all(|scale| *scale < 0.0));
+        if invert ^ negative {
             self.flipped()
         } else {
             self
@@ -65,8 +67,8 @@ mod tests {
         let open: Polarity = serde_json::from_str(r#""open""#).unwrap();
         assert_eq!(open, Polarity::Open);
         assert!(serde_json::from_str::<Polarity>(r#""opened""#).is_err());
-        assert_eq!(open.through(true, None), Polarity::Close);
-        assert_eq!(open.through(true, Some(-2.0)), Polarity::Open);
-        assert_eq!(open.through(false, Some(0.5)), Polarity::Open);
+        assert_eq!(open.through(true, None, None), Polarity::Close);
+        assert_eq!(open.through(true, Some(-2.0), None), Polarity::Open);
+        assert_eq!(open.through(false, Some(0.5), None), Polarity::Open);
     }
 }
