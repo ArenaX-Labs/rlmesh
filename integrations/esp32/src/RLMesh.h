@@ -118,7 +118,8 @@ class Robot {
   bool begin(const char* address, const char* name, const char* robotJson, uint32_t heartbeatMs);
   // Runs the robot: call it every loop().
   void poll();
-  // Leaves the session. Every part that was driven is due its stop.
+  // Leaves the session, which takes a moment: write a stop before it, and keep
+  // writing what due() gives after it.
   void end();
   // Whether it is in the session now.
   bool joined() const { return status().phase == 4; }
@@ -132,7 +133,8 @@ class Robot {
   rlmesh_device_robot_status_t status() const;
 
   // Latches an e-stop, from a button: every commanded part stops on its next
-  // due(), with or without a host, and stays stopped across a reboot.
+  // due(), before begin() too and with or without a host, and stays stopped
+  // across a reboot.
   void estop(const char* reason = "e-stop button");
   // Clears it, whoever set it. Call it only from a local action on the board,
   // with the button released. The session needs a disarm and an arm after it.
@@ -169,6 +171,7 @@ class Robot {
   String name_;
   String fault_;
   bool joined_ = false;
+  bool held_ = false;
   int8_t persisted_ = -1;
 };
 

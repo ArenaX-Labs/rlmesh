@@ -33,7 +33,7 @@ struct Gripper {
   using Value = float;
   float hz;
   Safe safe = Safe::Hold;
-  // Where it goes before its first command.
+  // Where it goes before its first command, 0 to 1.
   float start = 0;
 };
 
@@ -173,8 +173,11 @@ std::array<float, N> first(const Joints<N>& part) {
   return value;
 }
 
+inline float first(const Gripper& part) { return std::fmin(std::fmax(part.start, 0.0f), 1.0f); }
+
 inline void write(MapWriter& out, const char* path, const Gripper& part) {
   out.open(path, "gripper");
+  if (first(part) != part.start) out.fail("start is outside 0 to 1");
   out.number("hz", part.hz);
   out.commanded(Command::Position, part.safe);
 }

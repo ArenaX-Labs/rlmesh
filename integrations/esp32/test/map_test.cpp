@@ -73,6 +73,7 @@ int main() {
       {"a start outside its limits",
        valid(rlmesh::Joints<1>{
            .names = {"a"}, .hz = 50, .command = Command::Position, .limits = {{0.5, 1}}})},
+      {"a gripper that starts outside its range", valid(rlmesh::Gripper{.hz = 20, .start = 90})},
       {"a missing joint name",
        valid(rlmesh::Joints<2>{.names = {"a"}, .hz = 50, .safe = Safe::Hold})},
       {"a missing custom kind",

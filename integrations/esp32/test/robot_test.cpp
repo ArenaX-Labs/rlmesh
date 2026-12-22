@@ -35,8 +35,17 @@ int main(int argc, char** argv) {
 
   EXPECT(!robot.begin("not an address", "cart"));
   EXPECT(said("not started: the address: not host:port"));
+  robot.estop();
+  EXPECT(said("e-stopped\n") && Preferences::stored && robot.estopped());
+  robot.clearEstop();
+  EXPECT(!Preferences::stored && !robot.estopped());
+  robot.estop();
+  log.printed.clear();
   EXPECT(robot.begin(address, "cart"));
   EXPECT(!robot.joined());
+  EXPECT(said("still e-stopped") && robot.estopped());
+  robot.clearEstop();
+  EXPECT(!robot.estopped());
   robot.estop();
   robot.poll();
   EXPECT(said("e-stopped\n"));

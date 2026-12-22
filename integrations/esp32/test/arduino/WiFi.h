@@ -32,5 +32,6 @@ inline void ledcAttach(int, int, int) {}
 inline void ledcWrite(int pin, uint32_t duty) { pins[pin] = duty; }
 inline void analogWrite(int pin, int duty) { pins[pin] = uint32_t(duty); }
 inline void delay(unsigned) {}
+inline void enableLoopWDT() {}
 
 #endif

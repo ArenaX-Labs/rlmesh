@@ -1,7 +1,8 @@
 # RLMesh for ESP32
 
 Make an ESP32 a robot that a policy on your PC drives over Wi-Fi. This is a
-whole sketch, less the Wi-Fi and the pins:
+whole sketch, less the Wi-Fi and the motor driver, for two motors driven by
+speed:
 
 ```cpp
 #include <RLMesh.h>
@@ -14,7 +15,8 @@ auto wheels = robot.add("wheels", rlmesh::Joints<2>{
                                   });
 
 void setup() {
-  // Join Wi-Fi first.
+  drive({0, 0});  // Before anything that can wait.
+  joinWiFi();
   robot.begin("192.168.1.20:7447#secret.hostkey", "cart-1");
 }
 
@@ -27,11 +29,30 @@ void loop() {
 }
 ```
 
+**Get these four right before you connect a motor:**
+
+1. **Never block `loop()`.** A motor keeps the last command your sketch wrote.
+   `due()` gives zero when nothing drives a wheel, but only when your sketch
+   asks. While `loop()` waits on a sensor, on Wi-Fi or on a print, the last
+   speed stands.
+2. **Give a velocity or torque motor a stop of its own:** a motor driver that
+   stops when commands stop arriving, or a hardware watchdog. The library can't
+   stop a motor for a sketch that hangs. `Wheels` turns on the ESP32's loop
+   watchdog, which resets a sketch that hangs, but the wheels turn until it does.
+3. **Stop the motor on the first line of `setup()`, and give each motor pin a
+   pull-down resistor.** Between reset and that line a pin can float or be pulled
+   high. After a crash the last command can stand until that line too.
+4. **Wire an e-stop that cuts the motor's power** where a runaway could hurt
+   someone. `robot.estop()` is software.
+
 Two examples are ready to flash. `PanTilt` points two hobby servos, and
 `Wheels` drives two DC motors by speed.
 
-ESP32 support is experimental. The library is one Arduino library: it carries
-RLMesh's device runtime and a private copy of
+ESP32 support is experimental. This version compiles on Linux against stand-in
+Arduino headers, and its network code runs there against a real session host. It
+has not been compiled with the Arduino core or run on a board yet.
+
+It is one Arduino library, with RLMesh's device runtime and a private copy of
 [zenoh-pico](https://github.com/eclipse-zenoh/zenoh-pico).
 
 ## Board quickstart
@@ -64,27 +85,6 @@ device, `local`, so a board that has it can do everything on that host: keep
 the sketch's source as private as the host's state directory. See the
 [threat model](../../docs/threat-model.md).
 
-## A blocked loop cannot stop a motor
-
-A motor keeps the last command your sketch wrote. `due()` gives a value to
-write on every control tick, connected or not, so a sketch that always writes
-it also stops when it should. When nothing drives a part, a velocity or a
-torque is zero and a position is the last one. That holds while the board is
-away from its host, after an e-stop, and on the first tick after it joins again.
-
-Nothing writes while `loop()` is blocked. A sketch that waits on a sensor, on
-Wi-Fi or on a print leaves the last command standing. A servo holds its place,
-but a velocity or torque motor keeps turning. **Give it a hardware watchdog, or
-a motor driver that stops when commands stop arriving.**
-
-Two more things happen before your first command:
-
-- Between reset and `setup()`, a pin can float or be pulled high. Give each
-  motor pin a pull-down resistor, and write a stop as the first line of
-  `setup()`, as `Wheels` does.
-- A servo goes to its `start`, also when the board boots e-stopped. Cut its
-  power if it must not move.
-
 ## Flash layout
 
 Each example includes `partitions.csv` for 4 MB flash: two **1,966,080-byte**
@@ -113,10 +113,17 @@ Keep `partitions.csv` when copying an example into another sketch folder.
 | `limits`  | Each joint's lowest and highest command, for every joint or none  | None                                                                         |
 | `start`   | Where a position goes before its first command                    | 0                                                                            |
 
+Set `limits` to what the hardware can really do, and any scale in the sketch,
+such as `kTopSpeed` in `Wheels`, to match. A servo moves to its `start` at
+power-up, also when the board boots e-stopped, so cut its power if it must not
+move.
+
 A handle has three calls:
 
 - `due()` gives the value to write now, `hz` times a second, and nothing in
-  between.
+  between. Always write it. When nothing drives the part, a velocity or a torque
+  is zero and a position is the last one. That holds while the board is away from
+  its host, after an e-stop, and on the first tick after it joins again.
 - `publish(value)` sends what the part measures. Without a sensor, publish what
   you wrote.
 - `stopped()` says whether the last `due()` was no command. A position part

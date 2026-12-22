@@ -67,9 +67,9 @@ bool Robot::start(const char* address, const char* name, const char* robotJson,
   robot_ = next;
   name_ = name;
   if (storedLatch()) {
-    rlmesh_device_robot_estop(robot_, "latched before a reboot", esp32::nowUs());
+    rlmesh_device_robot_estop(robot_, "latched before it started", esp32::nowUs());
     persisted_ = 1;
-    say("e-stopped before the reboot, and still");
+    say("still e-stopped from before it started");
   }
   zenoh_ = static_cast<rlmesh_zenoh_t*>(malloc(rlmesh_zenoh_size()));
   if (zenoh_ == nullptr || rlmesh_zenoh_open(zenoh_, robot_, &esp32::nowUs) != 0) {
@@ -84,8 +84,9 @@ bool Robot::start(const char* address, const char* name, const char* robotJson,
 
 void Robot::poll() {
   if (robot_ == nullptr) return;
-  if (zenoh_ != nullptr) rlmesh_zenoh_poll(zenoh_);
+  // First, so that a stop poll() takes in reaches due() before a flash write.
   persistLatch();
+  if (zenoh_ != nullptr) rlmesh_zenoh_poll(zenoh_);
   sayFault();
   if (zenoh_ == nullptr) return;
   uint64_t due = rlmesh_device_robot_next_due(robot_, esp32::nowUs());
@@ -118,9 +119,13 @@ void Robot::sayFault() {
   if (now && !joined_) {
     fault_ = "";
     say("joined as ", name_.c_str());
-    if (estopped()) say("the session is e-stopped: clear it, then disarm and arm");
   }
   joined_ = now;
+  rlmesh_device_robot_status_t s = status();
+  bool held = s.mode == 5;
+  if (held && !held_ && s.estop == 0)
+    say("the session is e-stopped: clear it, then disarm and arm");
+  held_ = held;
   if (now) return;
   char why[160];
   rlmesh_device_robot_fault(robot_, why, sizeof why);
@@ -148,18 +153,30 @@ rlmesh_device_robot_status_t Robot::status() const {
 }
 
 bool Robot::estopped() const {
+  if (robot_ == nullptr) return persisted_ == 1;
   rlmesh_device_robot_status_t s = status();
   return s.estop != 0 || s.mode == 5;
 }
 
 void Robot::estop(const char* reason) {
-  if (robot_ != nullptr) rlmesh_device_robot_estop(robot_, reason, esp32::nowUs());
+  if (robot_ != nullptr) {
+    rlmesh_device_robot_estop(robot_, reason, esp32::nowUs());
+  } else if (persisted_ != 1) {
+    // begin() takes it from there.
+    say("e-stopped");
+    storeLatch(true);
+    persisted_ = 1;
+  }
 }
 
 void Robot::clearEstop() {
-  if (robot_ == nullptr) return;
-  rlmesh_device_robot_clear_estop(robot_);
-  persistLatch();
+  if (robot_ != nullptr) {
+    rlmesh_device_robot_clear_estop(robot_);
+    persistLatch();
+  } else {
+    storeLatch(false);
+    persisted_ = 0;
+  }
 }
 
 void Robot::useDatagram(bool on) {

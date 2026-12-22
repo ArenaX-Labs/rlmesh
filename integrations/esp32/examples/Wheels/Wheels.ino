@@ -44,6 +44,7 @@ void setup() {
 
   robot.log(Serial);
   robot.begin(kAddress, kName);
+  enableLoopWDT();  // A sketch that hangs resets, and the first line stops the wheels.
 }
 
 void loop() {
