@@ -78,6 +78,16 @@ pub fn encode_leaf_slab(values: &[SpaceValue], spec: &SpaceSpec) -> Result<Vec<B
         let column = lanes.iter().map(|lane| lane[p]);
         if matches!(leaf_spec.spec.as_ref(), Some(SpaceKind::Text(_))) {
             encode_text_slab(column, lanes.len())
+        } else if matches!(leaf_spec.spec.as_ref(), Some(SpaceKind::Box(_))) && !lanes.is_empty() {
+            let tensors = column
+                .map(|leaf_value| box_leaf(leaf_value, leaf_spec).cloned())
+                .collect::<Result<Vec<_>, _>>()?;
+            let slab = match tensors.as_slice() {
+                [only] => only.clone(),
+                lanes => native::Tensor::stack(lanes)
+                    .map_err(|err| LeafError::Encode(err.to_string()))?,
+            };
+            Ok(tensor_wire_bytes(&slab))
         } else {
             // A fixed-stride slab has no per-lane framing: a wrong-arity lane would be re-sliced across lanes on decode.
             let stride = leaf_stride(leaf_spec)?;
@@ -117,11 +127,32 @@ pub fn encode_leaf_slab(values: &[SpaceValue], spec: &SpaceSpec) -> Result<Vec<B
     }
 }
 
-/// Split each leaf slab into `n` lanes and reassemble `n` typed values.
+/// Split each leaf slab into `n` lanes and reassemble `n` typed values, each with memory of its
+/// own.
 pub fn decode_leaf_slab(
     leaves: &[Bytes],
     spec: &SpaceSpec,
     n: usize,
+) -> Result<Vec<SpaceValue>, LeafError> {
+    decode_slabs(leaves, spec, n, false)
+}
+
+/// [`decode_leaf_slab`] whose box lanes are views over their slab, for a caller that stacks them
+/// again ([`Tensor::stack`](crate::Tensor::stack) then copies nothing): one lane kept keeps every
+/// lane's memory.
+pub fn decode_leaf_slab_views(
+    leaves: &[Bytes],
+    spec: &SpaceSpec,
+    n: usize,
+) -> Result<Vec<SpaceValue>, LeafError> {
+    decode_slabs(leaves, spec, n, true)
+}
+
+fn decode_slabs(
+    leaves: &[Bytes],
+    spec: &SpaceSpec,
+    n: usize,
+    views: bool,
 ) -> Result<Vec<SpaceValue>, LeafError> {
     let specs = native::leaf_specs(spec);
     if leaves.len() != specs.len() {
@@ -137,13 +168,13 @@ pub fn decode_leaf_slab(
         leaves
             .par_iter()
             .zip(specs.par_iter())
-            .map(|(slab, &leaf_spec)| decode_leaf_column(slab, leaf_spec, n))
+            .map(|(slab, &leaf_spec)| decode_leaf_column(slab, leaf_spec, n, views))
             .collect::<Result<_, _>>()?
     } else {
         leaves
             .iter()
             .zip(&specs)
-            .map(|(slab, &leaf_spec)| decode_leaf_column(slab, leaf_spec, n))
+            .map(|(slab, &leaf_spec)| decode_leaf_column(slab, leaf_spec, n, views))
             .collect::<Result<_, _>>()?
     };
     let mut per_lane: Vec<Vec<SpaceValue>> =
@@ -191,19 +222,7 @@ impl Slab {
 
 fn encode_leaf(value: &SpaceValue, spec: &SpaceSpec) -> Result<Bytes, LeafError> {
     match (spec.spec.as_ref(), value) {
-        (Some(SpaceKind::Box(_)), SpaceValue::Box(tensor)) => {
-            // The wire carries raw bytes only: a same-byte-count tensor of another shape/dtype would reinterpret on decode.
-            if tensor.dtype() != spec.dtype || tensor.shape() != spec.shape.as_slice() {
-                return Err(LeafError::Encode(format!(
-                    "box leaf {:?}{:?} does not match spec {:?}{:?}",
-                    tensor.dtype(),
-                    tensor.shape(),
-                    spec.dtype,
-                    spec.shape
-                )));
-            }
-            Ok(tensor_wire_bytes(tensor))
-        }
+        (Some(SpaceKind::Box(_)), value) => Ok(tensor_wire_bytes(box_leaf(value, spec)?)),
         (Some(SpaceKind::Discrete(_)), SpaceValue::Discrete(index)) => {
             range_check(*index, spec.dtype)?;
             Ok(Bytes::from(encode_int_sequence(&[*index], spec.dtype)?))
@@ -220,11 +239,33 @@ fn encode_leaf(value: &SpaceValue, spec: &SpaceSpec) -> Result<Bytes, LeafError>
         (Some(SpaceKind::Text(_)), SpaceValue::Text(text)) => {
             Ok(Bytes::from(text.clone().into_bytes()))
         }
-        _ => Err(LeafError::Encode(format!(
-            "value kind did not match leaf space {:?}",
-            spec.space_type()
-        ))),
+        _ => Err(wrong_kind(spec)),
     }
+}
+
+fn wrong_kind(spec: &SpaceSpec) -> LeafError {
+    LeafError::Encode(format!(
+        "value kind did not match leaf space {:?}",
+        spec.space_type()
+    ))
+}
+
+/// The tensor of a box leaf. The wire carries raw bytes only: a same-byte-count tensor of
+/// another shape or dtype would reinterpret on decode.
+fn box_leaf<'a>(value: &'a SpaceValue, spec: &SpaceSpec) -> Result<&'a native::Tensor, LeafError> {
+    let SpaceValue::Box(tensor) = value else {
+        return Err(wrong_kind(spec));
+    };
+    if tensor.dtype() != spec.dtype || tensor.shape() != spec.shape.as_slice() {
+        return Err(LeafError::Encode(format!(
+            "box leaf {:?}{:?} does not match spec {:?}{:?}",
+            tensor.dtype(),
+            tensor.shape(),
+            spec.dtype,
+            spec.shape
+        )));
+    }
+    Ok(tensor)
 }
 
 /// A leaf that is its whole buffer: a box shares it when it is aligned, so no other lane is
@@ -283,6 +324,7 @@ fn decode_leaf_column(
     slab: &Bytes,
     spec: &SpaceSpec,
     n: usize,
+    views: bool,
 ) -> Result<Vec<SpaceValue>, LeafError> {
     if matches!(spec.spec.as_ref(), Some(SpaceKind::Text(_))) {
         return decode_text_slab(slab, n);
@@ -302,6 +344,15 @@ fn decode_leaf_column(
     }
     if n == 1 {
         return Ok(vec![decode_whole_leaf(slab, spec)?]);
+    }
+    if views && matches!(spec.spec.as_ref(), Some(SpaceKind::Box(_))) {
+        let shape: Vec<i64> = std::iter::once(n as i64)
+            .chain(spec.shape.iter().copied())
+            .collect();
+        return native::Tensor::from_bytes(slab.clone(), &shape, spec.dtype)
+            .and_then(|batch| batch.unstack())
+            .map(|lanes| lanes.into_iter().map(SpaceValue::Box).collect())
+            .map_err(|err| LeafError::Decode(format!("invalid box payload: {err}")));
     }
     if slab.len() >= PARALLEL_SLAB_MIN_BYTES {
         return slab

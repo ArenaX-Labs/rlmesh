@@ -230,6 +230,36 @@ fn test_stack_and_unstack_roundtrip() {
 }
 
 #[test]
+fn stacking_views_that_lie_side_by_side_from_an_aligned_start_copies_nothing() {
+    let batch = Tensor::from_slice(&(0..=255).collect::<Vec<u8>>(), &[4, 64], DType::Uint8)
+        .expect("valid tensor");
+    let lanes = batch.unstack().expect("valid unstack");
+    let copied = |lanes: &[Tensor]| {
+        let stacked = Tensor::stack(lanes).expect("valid stack");
+        let expected: Vec<u8> = lanes
+            .iter()
+            .flat_map(|lane| lane.to_contiguous_bytes().into_owned())
+            .collect();
+        assert_eq!(*stacked.to_contiguous_bytes(), *expected);
+        !stacked.storage().ptr_eq(batch.storage())
+    };
+    assert!(!copied(&lanes));
+    assert!(!copied(&lanes[1..3]));
+    assert!(
+        copied(&[lanes[1].clone(), lanes[0].clone()]),
+        "out of order"
+    );
+    assert!(copied(&[lanes[0].clone(), lanes[2].clone()]), "a gap");
+    assert!(copied(&[lanes[0].clone(), lanes[0].clone()]), "repeated");
+    let halves = batch.reshape(&[8, 32]).expect("valid reshape");
+    let halves = halves.unstack().expect("valid unstack");
+    assert!(!copied(&halves[2..5]));
+    assert!(copied(&halves[1..5]), "an unaligned start");
+    let other = Tensor::from_slice(&[7; 64], &[64], DType::Uint8).expect("valid tensor");
+    assert!(copied(&[lanes[0].clone(), other]), "another storage");
+}
+
+#[test]
 fn test_stack_rejects_empty_and_mismatched() {
     assert_eq!(Tensor::stack(&[]), Err(TensorError::EmptyStack));
 

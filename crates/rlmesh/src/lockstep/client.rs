@@ -12,7 +12,7 @@ use rlmesh_session::wire::{
     EndpointTiming, Epoch, LeaseToken, LockstepPlan, LockstepPlay, LockstepReset, LockstepStep,
     LockstepTicks, PartValues, PlayEnd, PlayStop, TickLanes,
 };
-use rlmesh_spaces::leaves::{decode_leaf_slab, encode_leaf_slab};
+use rlmesh_spaces::leaves::{decode_leaf_slab_views, encode_leaf_slab};
 use rlmesh_spaces::{MetaMap, SpaceSpec, SpaceValue};
 
 use crate::lockstep::error::GymError;
@@ -234,7 +234,7 @@ impl LockstepClient {
 
     fn decode(&self, leaves: &[Bytes], lanes: usize) -> Result<Vec<SpaceValue>, GymError> {
         let space = Self::space(&self.inner.map.info.contract.observation_space)?;
-        decode_leaf_slab(leaves, space, lanes).map_err(|e| GymError::Malformed(e.to_string()))
+        decode_leaf_slab_views(leaves, space, lanes).map_err(|e| GymError::Malformed(e.to_string()))
     }
 
     /// Resets `lanes` (empty: every lane), `seeds` positional to them.

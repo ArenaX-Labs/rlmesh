@@ -323,7 +323,9 @@ impl Tensor {
         Cow::Owned(out)
     }
 
-    /// Stack tensors of identical dtype and shape along a new leading axis.
+    /// Stack tensors of identical dtype and shape along a new leading axis: a view over their
+    /// storage when they already lie side by side in it, as [`unstack`](Self::unstack) leaves
+    /// them, and a 64-byte-aligned copy otherwise.
     pub fn stack(tensors: &[Tensor]) -> Result<Tensor, TensorError> {
         let Some(first) = tensors.first() else {
             return Err(TensorError::EmptyStack);
@@ -340,6 +342,10 @@ impl Tensor {
         let mut shape = Vec::with_capacity(first.shape.len() + 1);
         shape.push(tensors.len() as i64);
         shape.extend_from_slice(&first.shape);
+        if first.is_followed_by(&tensors[1..]) {
+            let storage = first.storage.clone();
+            return Self::from_storage(storage, first.dtype, shape, None, first.byte_offset);
+        }
         let storage = Storage::aligned_with(total, |buf| {
             for tensor in tensors {
                 match tensor.to_contiguous_bytes() {
@@ -349,6 +355,19 @@ impl Tensor {
             }
         });
         Self::from_storage(storage, first.dtype, shape, None, 0)
+    }
+
+    /// Whether `rest`, tensors of this one's shape, lie in its storage right after it, one
+    /// behind the other, and it starts on a 64-byte boundary.
+    fn is_followed_by(&self, rest: &[Tensor]) -> bool {
+        let start = self.storage.as_slice().as_ptr().addr() + self.byte_offset;
+        start.is_multiple_of(storage::ALIGN)
+            && self.is_contiguous()
+            && rest.iter().enumerate().all(|(index, tensor)| {
+                tensor.is_contiguous()
+                    && tensor.storage.ptr_eq(&self.storage)
+                    && tensor.byte_offset == self.byte_offset + (index + 1) * self.nbytes()
+            })
     }
 
     /// Split along axis 0 into zero-copy views sharing this storage.

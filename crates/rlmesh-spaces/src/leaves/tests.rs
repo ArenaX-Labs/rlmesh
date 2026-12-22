@@ -274,6 +274,27 @@ fn each_of_several_lanes_gets_an_aligned_copy_of_its_own() {
 }
 
 #[test]
+fn lanes_decoded_as_views_stack_and_encode_back_into_the_same_slab() {
+    let (spec, values) = image(3);
+    let slabs = encode_leaf_slab(&values, &spec).unwrap();
+    let lanes = decode_leaf_slab_views(&slabs, &spec, 3).unwrap();
+    assert_eq!(lanes, values);
+    assert_eq!(lanes, decode_leaf_slab(&slabs, &spec, 3).unwrap());
+    let tensors: Vec<native::Tensor> = lanes
+        .iter()
+        .map(|lane| match lane {
+            SpaceValue::Box(tensor) => tensor.clone(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    let batch = native::Tensor::stack(&tensors).unwrap();
+    assert_eq!(batch.storage().as_slice().as_ptr(), slabs[0].as_ptr());
+    let again = encode_leaf_slab(&lanes, &spec).unwrap();
+    assert_eq!(again, slabs);
+    assert_eq!(again[0].as_ptr(), slabs[0].as_ptr());
+}
+
+#[test]
 fn an_unaligned_slab_decodes_into_an_aligned_copy() {
     let (spec, values) = image(1);
     let slab = aligned(&encode_leaf_slab(&values, &spec).unwrap()[0], 1);
