@@ -496,7 +496,12 @@ fn held_parts_refuse_a_run_by_their_holder_s_name_and_it_never_drives_after() {
             me.is_some()
         });
         for options in [operating(), at(wall(20.0, 1))] {
-            let refused = run(&second, &address, options).unwrap_err().to_string();
+            // Without an end, a run the first no longer keeps out would go on for good.
+            let ends = RunOptions {
+                duration: Some(WAIT),
+                ..options
+            };
+            let refused = run(&second, &address, ends).unwrap_err().to_string();
             let named = format!("is held by {} (operator)", me.as_ref().unwrap());
             assert!(refused.contains(&named), "{refused}");
         }
