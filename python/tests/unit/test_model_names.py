@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import numpy as np
@@ -87,3 +88,16 @@ def test_a_subclass_may_set_the_usual_names(
 
     assert env.actions == [42] * 4
     model.close()
+
+
+def test_a_model_takes_no_new_single_word_name() -> None:
+    """Such as ``_random``: an author picks it too. Name an attribute with two words or more."""
+    model = _SetsTheUsualNames()
+    ours = {name for name in vars(model) if name.startswith("_")}
+    for cls in Model.__mro__:
+        if cls.__module__.startswith("rlmesh"):
+            ours.update(name for name in vars(cls) if not name.startswith("__"))
+
+    single = {name for name in ours if re.fullmatch("_[a-z]+", name)}
+
+    assert single == {"_bridge", "_gated", "_overlap", "_preprocesses"}
