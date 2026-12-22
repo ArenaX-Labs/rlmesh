@@ -106,3 +106,51 @@ async fn a_name_another_device_has_is_refused_and_said_once() {
         "{present}; {bound}"
     );
 }
+
+async fn stand_in_that_answers_all_but_the_attach(
+    address: &SessionAddress,
+) -> (Vec<Box<dyn Send>>, SessionAddress) {
+    let real = Transport::open(&crate::TransportConfig::per_class_tcp(address.base))
+        .await
+        .expect("a link to the host");
+    let (transport, base) = crate::transport::open_local_listener("127.0.0.1".parse().expect("ip"))
+        .await
+        .expect("transport");
+    let keys = SessionKeys::new(&address.tenant, address.session);
+    let mut declared: Vec<Box<dyn Send>> = Vec::new();
+    for key in [keys.host_state(), keys.handshake()] {
+        let real = real.clone();
+        let queryable = transport
+            .control()
+            .declare_queryable(key.clone())
+            .callback(move |query| {
+                let (real, key) = (real.clone(), key.clone());
+                tokio::spawn(async move {
+                    let asked = query.payload().map(|p| p.to_bytes().into_owned());
+                    let answer = ask(real.control(), &key, asked, WAIT).await;
+                    let _ = query.reply(&key, answer.expect("the host answers")).await;
+                });
+            })
+            .await
+            .expect("queryable");
+        declared.push(Box::new(queryable));
+    }
+    let token = transport
+        .control()
+        .liveliness()
+        .declare_token(keys.host_liveliness())
+        .await
+        .expect("token");
+    declared.push(Box::new((token, transport, real)));
+    let mut address = address.clone();
+    address.base = base;
+    (declared, address)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn joining_a_session_that_ends_says_so_and_waits_for_nobody() {
+    let (_host, address) = session(Vec::new()).await;
+    let (_gone, address) = stand_in_that_answers_all_but_the_attach(&address).await;
+    let err = cart(&address).await.err().expect("nobody attaches it");
+    assert!(matches!(err, SessionError::Ended(_)), "{err}");
+}

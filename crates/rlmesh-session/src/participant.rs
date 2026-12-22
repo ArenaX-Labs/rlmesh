@@ -243,13 +243,7 @@ impl Participant {
     /// Queries the host for its current snapshot, verified. A reply that
     /// a newer publication overtook leaves the newer view.
     pub async fn fetch_authority(&self) -> Result<AuthoritySnapshot, SessionError> {
-        let key = self.shared.keys.host_state();
-        let timeout = self.shared.ctl_timeout;
-        let signed = ask(self.shared.transport.control(), &key, None, timeout).await?;
-        if let Some(snapshot) = self.shared.verify_state(&key, &signed) {
-            self.shared.observe(snapshot);
-        }
-        self.authority().ok_or(SessionError::NoReply(timeout))
+        self.shared.fetch_state().await
     }
 
     /// A verifier of the host's broadcasts (`host/state`, `host/health`), for

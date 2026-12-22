@@ -168,8 +168,8 @@ impl Shared {
         let (answer, pending) = watch::channel(None);
         let _ = self.key_work.send(KeyWork::Unanswered(id, command, answer));
         match reply {
-            Err(SessionError::NoReply(timeout)) => Err(SessionError::Pending {
-                timeout,
+            Err(SessionError::NoReply(waited)) => Err(SessionError::Pending {
+                waited,
                 pending: Pending { id, reply: pending },
             }),
             other => other,
@@ -212,7 +212,7 @@ impl Shared {
         request_id: u64,
         sealed: Vec<u8>,
     ) -> Result<CtlReply, SessionError> {
-        let timeout = self.ctl_timeout;
+        let asked = tokio::time::Instant::now();
         let replies = self
             .transport
             .control()
@@ -222,7 +222,7 @@ impl Shared {
             .priority(CONTROL_PRIORITY)
             .congestion_control(CONTROL_CONGESTION)
             .express(true)
-            .timeout(timeout)
+            .timeout(self.ctl_timeout)
             .await?;
         let mut hint = None;
         while let Ok(reply) = replies.recv_async().await {
@@ -268,7 +268,10 @@ impl Shared {
                 Err(err) => debug!(participant = %self.id, %err, "ctl reply dropped"),
             }
         }
-        Err(hint.map_or(SessionError::NoReply(timeout), SessionError::Unverified))
+        Err(hint.map_or(
+            SessionError::NoReply(asked.elapsed()),
+            SessionError::Unverified,
+        ))
     }
 
     pub(super) fn sealer(&self) -> Sealer {
@@ -278,7 +281,8 @@ impl Shared {
         }
     }
 
-    async fn fetch_state(&self) -> Result<AuthoritySnapshot, SessionError> {
+    pub(super) async fn fetch_state(&self) -> Result<AuthoritySnapshot, SessionError> {
+        let asked = tokio::time::Instant::now();
         let key = self.keys.host_state();
         let signed = ask(self.transport.control(), &key, None, self.ctl_timeout).await?;
         if let Some(snapshot) = self.verify_state(&key, &signed) {
@@ -287,7 +291,7 @@ impl Shared {
         self.view
             .borrow()
             .clone()
-            .ok_or(SessionError::NoReply(self.ctl_timeout))
+            .ok_or_else(|| SessionError::NoReply(asked.elapsed()))
     }
 
     pub(super) fn verify_state(&self, key: &str, msg: &[u8]) -> Option<AuthoritySnapshot> {

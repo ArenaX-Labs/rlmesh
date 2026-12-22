@@ -41,6 +41,7 @@ async fn handshake(
     config: &ParticipantConfig,
     host: &str,
 ) -> Result<auth::Attached, SessionError> {
+    let started = tokio::time::Instant::now();
     let deadline = crate::clock::deadline_after(config.host_timeout);
     loop {
         match handshake_once(control, keys, config).await {
@@ -56,6 +57,7 @@ async fn handshake(
             Err(SessionError::NoReply(waited)) if tokio::time::Instant::now() < deadline => {
                 debug!(participant = %config.id, ?waited, "no handshake reply; asking again");
             }
+            Err(SessionError::NoReply(_)) => return Err(SessionError::NoReply(started.elapsed())),
             result => return result,
         }
     }
@@ -208,13 +210,14 @@ pub(super) async fn ask(
     if let Some(payload) = payload {
         get = get.payload(payload);
     }
+    let asked = tokio::time::Instant::now();
     let replies = get.await?;
     while let Ok(reply) = replies.recv_async().await {
         if let Ok(sample) = reply.result() {
             return Ok(sample.payload().to_bytes().into_owned());
         }
     }
-    Err(SessionError::NoReply(timeout))
+    Err(SessionError::NoReply(asked.elapsed()))
 }
 
 async fn linked(transport: &Transport, timeout: Duration) -> bool {
@@ -524,7 +527,15 @@ impl Participant {
                 workflow_edition: config.workflow_edition.clone(),
                 estop: config.estop.clone().or_else(|| shared.estop.reason()),
             })
-            .await?;
+            .await
+            .map_err(|err| match err {
+                SessionError::NoReply(waited) | SessionError::Pending { waited, .. }
+                    if waited < config.ctl_timeout =>
+                {
+                    SessionError::Ended(waited)
+                }
+                err => err,
+            })?;
         if config.roles.contains(&Role::Embodiment) {
             if let Some(reason) = config.estop.clone() {
                 shared.latch(reason);

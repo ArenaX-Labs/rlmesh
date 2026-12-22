@@ -113,6 +113,7 @@ fn session_transient(error: &SessionError) -> bool {
         SessionError::Zenoh(_)
         | SessionError::NoReply(_)
         | SessionError::Pending { .. }
+        | SessionError::Ended(_)
         | SessionError::Timeout(..)
         | SessionError::Io(_)
         | SessionError::Closed => true,
