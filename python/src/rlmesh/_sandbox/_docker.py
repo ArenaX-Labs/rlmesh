@@ -8,6 +8,7 @@ import shutil
 import socket
 import subprocess
 import threading
+import time
 from collections.abc import Mapping
 
 from .._rlmesh import (
@@ -21,6 +22,9 @@ from .._rlmesh import (
 #: HTTP/2 preface plus an empty SETTINGS frame; a v1 (gRPC) server answers with SETTINGS.
 _H2_PREFACE = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" + bytes([0, 0, 0, 4, 0, 0, 0, 0, 0])
 _H2_SETTINGS = 0x04
+
+#: Whether there is a shell to guard a start; Windows has none.
+_HAS_SHELL = os.name == "posix" and shutil.which("sh") is not None
 
 #: Runs its arguments, then leaves a shell that removes the container named by ``$0`` unless it reads
 #: a line from stdin. Stdin ends without one when the caller gave up or its process ended.
@@ -68,7 +72,12 @@ class Docker:
         fails, or a timeout, a Ctrl-C or the end of this process cuts it short,
         the container is removed as soon as ``docker run`` has ended. That runs
         in a session of its own, so the terminal's Ctrl-C does not reach it.
+
+        Without a shell, a thread of this process removes
+        the container, so the process ends only once Docker has answered.
         """
+        if not _HAS_SHELL:
+            return self._start_unguarded(cmd, name=name, timeout=timeout, env=env)
         held, hold = os.pipe()
         try:
             try:
@@ -94,6 +103,53 @@ class Docker:
         finally:
             os.close(hold)
         return subprocess.CompletedProcess(cmd, guard.returncode, stdout, stderr)
+
+    def _start_unguarded(
+        self, cmd: list[str], *, name: str, timeout: float, env: Mapping[str, str]
+    ) -> subprocess.CompletedProcess[str]:
+        answered, decided = threading.Event(), threading.Event()
+        ran: list[subprocess.CompletedProcess[str] | Exception] = []
+        kept = False
+
+        def run() -> None:
+            try:
+                ran.append(
+                    subprocess.run(
+                        cmd,
+                        stdin=subprocess.DEVNULL,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                        env={**os.environ, **env},
+                        # The Windows way out of the terminal's reach, then the POSIX one.
+                        creationflags=getattr(
+                            subprocess, "CREATE_NEW_PROCESS_GROUP", 0
+                        ),
+                        start_new_session=True,
+                    )
+                )
+            except Exception as exc:
+                ran.append(exc)
+            answered.set()
+            decided.wait()
+            if not kept:
+                subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+
+        try:
+            # The whole run is on the thread, since a Ctrl-C interrupts only this one.
+            threading.Thread(target=run, name="rlmesh-docker-run").start()
+            deadline = time.monotonic() + timeout
+            # In short waits: on Windows a Ctrl-C does not interrupt one.
+            while not answered.wait(0.1):
+                if time.monotonic() >= deadline:
+                    raise subprocess.TimeoutExpired(cmd, timeout)
+            result = ran[0]
+            if isinstance(result, Exception):
+                raise result
+            kept = result.returncode == 0
+            return result
+        finally:
+            decided.set()
 
     def accepts(self, base: tuple[str, int]) -> bool:
         """Whether something listens at ``base``."""

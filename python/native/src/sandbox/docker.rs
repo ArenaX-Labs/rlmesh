@@ -1,5 +1,4 @@
 use std::fs;
-use std::os::unix::process::CommandExt;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -103,9 +102,7 @@ pub async fn run_container_async(
     let host_port = free_session_port()?;
     // The value rides docker's environment, never its argv.
     let (identity, key) = launch_identity()?;
-    let output = Command::new("docker")
-        // Out of the terminal's reach: a Ctrl-C would end it before it says what became of the container.
-        .process_group(0)
+    let output = out_of_ctrl_c_reach(&mut Command::new("docker"))
         .env(HOST_IDENTITY_VAR, identity.as_str())
         .args(docker_run_args(
             &container_name,
@@ -135,6 +132,18 @@ pub async fn run_container_async(
         container_id,
         address,
     })
+}
+
+/// Keeps the terminal's Ctrl-C from ending `command` before it says what became of its container.
+fn out_of_ctrl_c_reach(command: &mut Command) -> &mut Command {
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(command, 0);
+    #[cfg(windows)]
+    {
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x200;
+        std::os::windows::process::CommandExt::creation_flags(command, CREATE_NEW_PROCESS_GROUP);
+    }
+    command
 }
 
 pub fn stop_container(container_id: &str) -> Result<()> {

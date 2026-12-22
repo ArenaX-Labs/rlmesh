@@ -75,6 +75,13 @@ def _start() -> sandbox.SandboxInfo:
     )
 
 
+@pytest.fixture(params=[True, False], ids=["shell", "no shell"])
+def has_shell(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> bool:
+    monkeypatch.setattr(_docker, "_HAS_SHELL", request.param)
+    return request.param
+
+
+@pytest.mark.usefixtures("has_shell")
 def test_a_container_that_starts_after_the_limit_is_removed(
     docker: StandIn, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -92,12 +99,19 @@ def test_a_container_that_starts_after_the_limit_is_removed(
     assert removed == f"rm -f {name}: {name}"
 
 
-@pytest.mark.parametrize("ending", [signal.SIGINT, signal.SIGKILL])
-def test_a_container_that_starts_after_its_program_ended_is_removed(
-    docker: StandIn, ending: signal.Signals
+@pytest.mark.parametrize(
+    ("ending", "has_shell"),
+    [(signal.SIGINT, True), (signal.SIGKILL, True), (signal.SIGINT, False)],
+)
+def test_a_container_that_starts_after_its_program_was_stopped_is_removed(
+    docker: StandIn, ending: signal.Signals, has_shell: bool
 ) -> None:
+    start = (
+        "import rlmesh; from rlmesh._sandbox import _docker; "
+        f"_docker._HAS_SHELL = {has_shell}; rlmesh.SandboxEnv('docker://sim:1')"
+    )
     program = subprocess.Popen(
-        [sys.executable, "-c", "import rlmesh; rlmesh.SandboxEnv('docker://sim:1')"],
+        [sys.executable, "-c", start],
         stderr=subprocess.PIPE,
         text=True,
         start_new_session=True,
@@ -106,15 +120,17 @@ def test_a_container_that_starts_after_its_program_ended_is_removed(
     assert docker.next("asked") == "asked"
 
     os.killpg(program.pid, ending)
-    _, stderr = program.communicate(timeout=30)
-    assert program.returncode == -ending, stderr
-
+    if has_shell:
+        program.wait(30)
     docker.answer()
     removed = docker.next("removed")
     name = removed.rpartition(" ")[2]
     assert removed == f"rm -f {name}: {name}"
+    _, stderr = program.communicate(timeout=30)
+    assert program.returncode == -ending, stderr
 
 
+@pytest.mark.usefixtures("has_shell")
 def test_a_started_container_stays_and_a_failed_one_is_removed(docker: StandIn) -> None:
     docker.answer()
     kept = _start().container_id.removeprefix("id-of-")
