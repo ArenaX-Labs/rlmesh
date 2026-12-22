@@ -21,9 +21,10 @@ pub(super) const LEASE: Duration = Duration::from_secs(12);
 /// Keep-alives in one [`LEASE`], one every 3 s. Fewer, and a single late one looks like silence.
 pub(super) const KEEP_ALIVES: u32 = 4;
 
-/// How long a server's guard lets a link bring nothing before it resets its socket. It comes
-/// before [`LEASE`], because a send still waiting on a link blocks Zenoh's close of it, and with
-/// it every link of the process, for up to [`PART_WAIT`]; a reset socket ends that send first.
+/// How long a server's guard, and on Linux a client, lets a link bring nothing before it resets
+/// its socket. It comes before [`LEASE`], because a send still waiting on a link blocks Zenoh's
+/// close of it, and with it every link of the process, for up to [`PART_WAIT`] at a server and
+/// [`request_wait`] at a client; a reset socket ends that send first.
 /// Lower, it ends the runs a lower [`LEASE`] would.
 pub(super) const SILENCE: Duration = Duration::from_secs(10);
 

@@ -23,8 +23,10 @@ class RemoteEnvBase(RemoteClientBase[ValueT, ActionT]):
     caller at a time, so dial one client per thread.
 
     A gap in the link of about 5 s is survived: the call waits. When nothing comes
-    from the env's side for 12 s, or for up to about 70 s while a large action is
-    being sent, the call raises ``ConnectionError``.
+    from the env's side for 10 to 12 s, the call raises ``ConnectionError``. While a
+    large action is being sent that can take up to about 70 s, and this process's
+    other connections may end meanwhile; on Linux only when the env's process is
+    killed.
 
     Args:
         address: Endpoint address such as ``"localhost:5555"`` (short for ``"localhost:5555/env"``).

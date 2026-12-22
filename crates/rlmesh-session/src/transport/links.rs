@@ -7,7 +7,8 @@
 //!
 //! The same scan tells a peer that is still moving bytes from one that went quiet:
 //! [`LinkGuard::alive`] for an accepted link, counting what the peer sends, and [`LinkProbe`]
-//! for a dialled one, counting what the peer takes or sends.
+//! for a dialled one, counting what the peer takes or sends, which on Linux also resets it once
+//! its peer is silent.
 //!
 //! The scan runs on Linux (`/proc/self/fd`, `TCP_INFO`) and macOS (`/dev/fd`,
 //! `TCP_CONNECTION_INFO`). On Linux listening sockets also carry a `TCP_USER_TIMEOUT`
@@ -134,7 +135,7 @@ impl LinkGuard {
     pub(crate) fn cut(&self, which: Cut) -> usize {
         let mut cut = 0;
         for link in sys::accepted(&self.ports) {
-            if (which == Cut::All || link.waiting > 0) && sys::cut(&link) {
+            if (which == Cut::All || link.waiting > 0) && sys::cut(link.fd, &link.key) {
                 cut += 1;
             }
         }
@@ -240,6 +241,13 @@ impl LinkProbe {
     pub(crate) fn sample(&mut self, now: Instant) -> Option<Instant> {
         let (_, taken, received) = sys::sample(self.fd, &self.key)?;
         self.motion.observe(now, taken.saturating_add(received))
+    }
+
+    /// Resets the link if its peer sent nothing for `silence`: how long it had been silent, or
+    /// `None` when it stays, its socket is gone, or the system does not say (all but Linux).
+    pub(crate) fn cut_if_silent(&self, silence: Duration) -> Option<Duration> {
+        let silent = sys::silent_for(self.fd, &self.key)?;
+        (silent >= silence && sys::cut(self.fd, &self.key)).then_some(silent)
     }
 }
 
@@ -382,7 +390,7 @@ fn watch(
             let mut state = watched.get(&link.key).copied().unwrap_or_default();
             if let Some((why, lasted)) = judge(&mut state, &limits, &link, now) {
                 let peer = link.peer.map(|p| p.ip().to_string()).unwrap_or_default();
-                if sys::cut(&link)
+                if sys::cut(link.fd, &link.key)
                     && let Some(held_back) = quiet.admit(
                         "link cut",
                         &peer,
@@ -405,6 +413,7 @@ mod sys {
     use std::mem::size_of;
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
     use std::os::fd::RawFd;
+    use std::time::Duration;
 
     use super::Link;
 
@@ -516,6 +525,20 @@ mod sys {
     fn counters(fd: RawFd) -> Option<(u64, u64, u64)> {
         const BYTES_ACKED: usize = 120;
         const BYTES_RECEIVED: usize = 128;
+        let info = tcp_info(fd)?;
+        let count = |at: usize| Some(u64::from_ne_bytes(info.get(at..at + 8)?.try_into().ok()?));
+        let (acked, received) = (count(BYTES_ACKED)?, count(BYTES_RECEIVED)?);
+        let mut waiting: libc::c_int = 0;
+        // SAFETY: SIOCOUTQ writes one int.
+        if unsafe { libc::ioctl(fd, libc::TIOCOUTQ, &raw mut waiting) } != 0 {
+            return None;
+        }
+        Some((u64::try_from(waiting).unwrap_or(0), acked, received))
+    }
+
+    /// What the kernel says of a TCP socket, as long as it says.
+    #[cfg(target_os = "linux")]
+    fn tcp_info(fd: RawFd) -> Option<Vec<u8>> {
         let mut info = [0_u8; 256];
         let mut len = info.len() as libc::socklen_t;
         // SAFETY: `info` is valid for `len` bytes.
@@ -528,18 +551,27 @@ mod sys {
                 &raw mut len,
             )
         } == 0;
-        if !ok || (len as usize) < BYTES_RECEIVED + 8 {
+        ok.then(|| info[..info.len().min(len as usize)].to_vec())
+    }
+
+    /// How long the peer of descriptor `fd`, while it still holds the socket `held` names, has
+    /// sent no data.
+    #[cfg(target_os = "linux")]
+    pub(super) fn silent_for(fd: RawFd, held: &Key) -> Option<Duration> {
+        const LAST_DATA_RECEIVED_MS: usize = 52;
+        if key(fd)? != *held {
             return None;
         }
-        let acked = u64::from_ne_bytes(info[BYTES_ACKED..BYTES_ACKED + 8].try_into().ok()?);
-        let received =
-            u64::from_ne_bytes(info[BYTES_RECEIVED..BYTES_RECEIVED + 8].try_into().ok()?);
-        let mut waiting: libc::c_int = 0;
-        // SAFETY: SIOCOUTQ writes one int.
-        if unsafe { libc::ioctl(fd, libc::TIOCOUTQ, &raw mut waiting) } != 0 {
-            return None;
-        }
-        Some((u64::try_from(waiting).unwrap_or(0), acked, received))
+        let ms = tcp_info(fd)?
+            .get(LAST_DATA_RECEIVED_MS..LAST_DATA_RECEIVED_MS + 4)?
+            .try_into()
+            .ok()?;
+        Some(Duration::from_millis(u32::from_ne_bytes(ms).into()))
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub(super) fn silent_for(_fd: RawFd, _held: &Key) -> Option<Duration> {
+        None
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -604,13 +636,14 @@ mod sys {
         (key(fd)? == *held).then(|| counters(fd)).flatten()
     }
 
-    pub(super) fn cut(link: &Link) -> bool {
+    /// Resets descriptor `fd`'s socket, while it still is the one `held` names.
+    pub(super) fn cut(fd: RawFd, held: &Key) -> bool {
         // SAFETY: duplicating a descriptor has no effect on the original.
-        let dup = unsafe { libc::fcntl(link.fd, libc::F_DUPFD_CLOEXEC, 0) };
+        let dup = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
         if dup < 0 {
             return false;
         }
-        let same = key(dup).is_some_and(|key| key == same_key(link, dup));
+        let same = key(dup).is_some_and(|key| key == same_key(held, dup));
         if same {
             let linger = libc::linger {
                 l_onoff: 1,
@@ -634,13 +667,13 @@ mod sys {
     }
 
     #[cfg(target_os = "linux")]
-    fn same_key(link: &Link, _dup: RawFd) -> Key {
-        link.key
+    fn same_key(held: &Key, _dup: RawFd) -> Key {
+        *held
     }
 
     #[cfg(not(target_os = "linux"))]
-    fn same_key(link: &Link, dup: RawFd) -> Key {
-        (dup, link.key.1, link.key.2)
+    fn same_key(held: &Key, dup: RawFd) -> Key {
+        (dup, held.1, held.2)
     }
 
     #[cfg(target_os = "linux")]
@@ -692,7 +725,11 @@ mod sys {
         None
     }
 
-    pub(super) fn cut(_link: &Link) -> bool {
+    pub(super) fn silent_for(_fd: i32, _held: &Key) -> Option<std::time::Duration> {
+        None
+    }
+
+    pub(super) fn cut(_fd: i32, _held: &Key) -> bool {
         false
     }
 

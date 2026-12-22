@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinHandle;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 use zenoh::Wait;
 use zenoh::bytes::ZBytes;
 use zenoh::cancellation::CancellationToken as Queries;
@@ -26,6 +26,7 @@ use super::core::{
     Address as ChannelAddress, ChannelClient, ChannelError, ClientConfig, ClientHandshake,
     InboundReply, Incoming, Joined, Outgoing, read_retry_hint,
 };
+use super::limits::SILENCE;
 use super::{
     BULK_INLINE, CALL_PRIORITY, CONTROL_PRIORITY, Clock, Error, Payload, QUERY_TIMEOUT, Sequencer,
     add_features, bulk, off_thread,
@@ -609,7 +610,7 @@ impl Inner {
     }
 
     /// When its link to the server is watched from: a quarter of the idle timeout after the
-    /// last authenticated reply, when a keep-alive waits for its acknowledgement. A request,
+    /// last authenticated reply, at most [`SILENCE`], when a keep-alive waits for its acknowledgement. A request,
     /// cancel or keep-alive still crossing the link, its own or one given up on, holds back
     /// every reply behind it. `None` when the link cannot be seen or the connection is closed.
     fn watched_from(&self) -> Option<u64> {
@@ -622,7 +623,8 @@ impl Inner {
             return None;
         }
         let state = self.lock();
-        let quarter = u64::try_from((self.idle / 4).as_nanos()).unwrap_or(u64::MAX);
+        let quarter = (self.idle / 4).min(SILENCE);
+        let quarter = u64::try_from(quarter.as_nanos()).unwrap_or(u64::MAX);
         state
             .core
             .is_open()
@@ -631,17 +633,22 @@ impl Inner {
 
     /// Samples its link to the server: one seen moving counts as the server heard from then,
     /// since a large request or answer can hold back every reply on it for longer than the
-    /// idle timeout.
+    /// idle timeout. One that brought nothing for [`SILENCE`] is reset: a request still waiting
+    /// on it would hold back every other link of this process once Zenoh closes it.
     fn watch_link(&self) {
-        let seen = match self
-            .probe
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_mut()
-        {
-            Some(probe) => probe.sample(std::time::Instant::now()),
-            None => return,
+        let (seen, silent) = {
+            let mut probe = self.probe.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(link) = probe.as_mut() else { return };
+            let seen = link.sample(std::time::Instant::now());
+            let silent = link.cut_if_silent(SILENCE);
+            if silent.is_some() {
+                *probe = None;
+            }
+            (seen, silent)
         };
+        if let Some(lasted) = silent {
+            warn!(key = %self.key, ?lasted, "a server sent nothing, not even a keep-alive: its link is cut");
+        }
         if let Some(at) = seen {
             let at = self.clock.ns_at(at);
             self.lock().core.peer_active(at, self.hold_ns);

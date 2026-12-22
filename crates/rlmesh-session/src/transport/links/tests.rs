@@ -301,6 +301,36 @@ fn a_probe_sees_its_own_link_move_when_its_peer_takes_or_sends_bytes() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn a_probe_cuts_its_own_link_once_its_peer_is_silent_and_no_other() {
+    use std::io::{ErrorKind, Read as _, Write as _};
+    let (_listener, mut near, mut far, [other, _far]) = links();
+    let probe = LinkProbe::find(
+        near.local_addr().expect("local"),
+        near.peer_addr().expect("peer"),
+    )
+    .expect("found by both addresses");
+    carry(&mut near, &mut far, 1);
+    assert_eq!(probe.cut_if_silent(Duration::from_secs(3600)), None);
+    carry(&mut near, &mut far, 1);
+    assert!(probe.cut_if_silent(Duration::ZERO).is_some());
+    let sent = near.write(&[1]).expect_err("nothing more goes out");
+    assert_eq!(sent.kind(), ErrorKind::BrokenPipe);
+    assert!(
+        matches!(far.read(&mut [0]), Ok(0) | Err(_)),
+        "its peer sees the end"
+    );
+    assert!(other.take_error().expect("open").is_none());
+    assert!(other.peer_addr().is_ok(), "another link to the same peer");
+    drop(near);
+    assert_eq!(
+        probe.cut_if_silent(Duration::ZERO),
+        None,
+        "its socket is gone"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn a_scan_credits_an_accepted_link_with_what_its_peer_sends_and_never_with_what_it_takes() {
     let (listener, mut peer, mut accepted, _beside) = links();
     let port = listener.local_addr().expect("address").port();
