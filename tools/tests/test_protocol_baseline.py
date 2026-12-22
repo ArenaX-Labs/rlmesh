@@ -15,6 +15,7 @@ NAME = "rlmesh-realtime-v1"
 PAIR = "proto/rlmesh/pair.proto"
 ROBOT = "proto/rlmesh/robot.proto"
 LINES = f"{protocol_baseline.WIRE_VECTORS}/pair.txt"
+NEW_LINES = f"{protocol_baseline.WIRE_VECTORS}/later.txt"
 ROBOT_LINES = f"{protocol_baseline.WIRE_VECTORS}/robot.txt"
 CRYPTO_PIN = protocol_baseline.CRYPTO_VECTORS
 REVISION = "pub const WIRE_REVISION: u32 = {};\n"
@@ -40,7 +41,6 @@ def edit(root: Path, name: str, old: str, new: str) -> None:
 def frozen(tmp_path: Path) -> Path:
     """A repo whose release v0.2.0 froze `PAIR` and its pins, tagged."""
     files = {
-        "Cargo.toml": '[workspace.package]\nversion = "0.2.0"\n',
         "registry.toml": f'[protocols."{NAME}"]\nproto = "proto"\n'
         'freezes = "rlmesh/pair.proto"\nbaseline = "baseline"\nfrozen_in = "v0.2.0"\n'
         f'pins = ["{LINES}", "{CRYPTO_PIN}#pair"]\n',
@@ -54,12 +54,20 @@ def frozen(tmp_path: Path) -> Path:
     for name, text in files.items():
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text(text)
-    assert protocol_baseline.regen_protocol(tmp_path, NAME) == 0
     git(tmp_path, "init", "-q")
     git(tmp_path, "add", "-A")
-    git(tmp_path, "commit", "-qm", "release")
-    git(tmp_path, "tag", "-am", "release", "v0.2.0")
+    git(tmp_path, "commit", "-qm", "alpha")
+    git(tmp_path, "tag", "-am", "alpha", "v0.2.0-alpha.1")
+    release(tmp_path, "0.2.0")
     return tmp_path
+
+
+def release(root: Path, version: str) -> None:
+    (root / "Cargo.toml").write_text(f'[workspace.package]\nversion = "{version}"\n')
+    assert protocol_baseline.regen_protocol(root, NAME) == 0
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "release")
+    git(root, "tag", "-am", "release", f"v{version}")
 
 
 def test_a_freeze_covers_the_pair_file_and_no_other(frozen: Path) -> None:
@@ -95,15 +103,43 @@ def test_a_frozen_protocol_off_its_baseline_names_the_way_to_land_an_addition(
         (LINES, "Hello#2 0b\n", "", LINES),
         (CRYPTO_PIN, '"pair": {"k": "00"}', '"pair": {"k": "01"}', "/pair/k changed"),
         (CRYPTO_PIN, '"pair": {"k": "00"}, ', "", "/pair removed"),
+        ("registry.toml", f'"{LINES}", ', "", f"pins {LINES}"),
+        ("registry.toml", 'frozen_in = "v0.2.0"\n', "", "registry.toml frozen_in"),
+        ("registry.toml", "rlmesh/pair.proto", "rlmesh/robot.proto", "freezes"),
     ],
 )
 def test_a_pin_may_grow_after_the_freeze_but_not_change(
     frozen: Path, name: str, old: str, new: str, broken: str
 ) -> None:
     edit(frozen, name, old, new)
-    errors = protocol_baseline.verify_protocols(frozen)
+    errors = [
+        e
+        for e in protocol_baseline.verify_protocols(frozen, against="HEAD")
+        if "since v0.2.0:" in e
+    ]
     assert len(errors) == bool(broken), errors
-    assert all(broken in e and "since v0.2.0" in e for e in errors), errors
+    assert all(broken in e for e in errors), errors
+
+
+def test_what_a_later_release_added_is_protected_from_then_on(frozen: Path) -> None:
+    edit(frozen, PAIR, "text = 1;", "text = 1; string more = 2;")
+    edit(frozen, LINES, "0b\n", "0b\nHello#3 0c\n")
+    edit(frozen, "registry.toml", f'"{LINES}"', f'"{LINES}", "{NEW_LINES}"')
+    (frozen / NEW_LINES).write_text("Later#1 0a\n")
+    release(frozen, "0.3.0-alpha.1")
+    edit(frozen, PAIR, "more = 2", "more = 3")
+    assert protocol_baseline.regen_protocol(frozen, NAME) == 0
+    edit(frozen, NEW_LINES, "0a", "0b")
+    assert protocol_baseline.verify(frozen) == 0, "only an alpha had them"
+    assert protocol_baseline.breaking_protocols(frozen) == 0
+    release(frozen, "0.3.0")
+    edit(frozen, PAIR, "more = 3", "more = 4")
+    assert protocol_baseline.regen_protocol(frozen, NAME) == 0
+    edit(frozen, LINES, "Hello#3 0c", "Hello#3 0d")
+    edit(frozen, NEW_LINES, "0b", "0c")
+    errors = protocol_baseline.verify_protocols(frozen)
+    assert len(errors) == 2 and all("since v0.3.0" in e for e in errors), errors
+    assert protocol_baseline.breaking_protocols(frozen) != 0
 
 
 def test_a_renamed_pin_is_a_removed_one(frozen: Path) -> None:
@@ -146,10 +182,16 @@ def test_the_release_that_freezes_checks_before_its_tag_exists_and_no_later_one_
     git(frozen, "tag", "-d", "v0.2.0")
     assert protocol_baseline.verify(frozen) == 0
     assert protocol_baseline.breaking_protocols(frozen) == 0
-    edit(frozen, "Cargo.toml", "0.2.0", "0.2.1")
-    for check in (protocol_baseline.verify, protocol_baseline.breaking_protocols):
-        with pytest.raises(SystemExit, match=r"cannot read v0\.2\.0"):
-            check(frozen)
+    for version, why in (("0.2.0-rc.1", "lands only"), ("0.2.1", "fetch release tags")):
+        (frozen / "Cargo.toml").write_text(
+            f'[workspace.package]\nversion = "{version}"\n'
+        )
+        for check in (protocol_baseline.verify, protocol_baseline.breaking_protocols):
+            with pytest.raises(SystemExit, match=why):
+                check(frozen)
+    git(frozen, "tag", "-d", "v0.2.0-alpha.1")
+    with pytest.raises(SystemExit, match="shallow clone"):
+        protocol_baseline.verify(frozen)
 
 
 CHANGED = (

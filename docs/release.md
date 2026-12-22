@@ -83,7 +83,7 @@ It rewrites every manifest and install snippet, runs `cargo update` and `uv lock
 
 **A push that breaks the session wire bumps `WIRE_REVISION`.** 0.2.0 freezes the pair channel only, so this holds for the robot session after it too. A change that stops a build from talking to the previous one, such as an encoding, a key or the transport, bumps `WIRE_REVISION` in `crates/rlmesh-protocol/src/wire/version.rs` in the same push. Add a line to its `REVISIONS` naming what changed. Two builds that cannot talk then refuse each other by name instead of timing out.
 
-`check:policy` holds the rule. Until a release freezes the pair (`frozen_in` is set and its tag exists), it asks for a bump on any change to the protos or their vectors, so an alpha may break anything under a new revision. After that, it compares the vectors that are not pinned with the last release and asks for a bump when one changed or is gone. A new vector needs none. It sees only what a vector holds: a change to a key, the transport or a field no vector sets is yours to notice.
+`check:policy` holds the rule. Until a stable release has frozen the pair, it asks for a bump on any change to the protos or their vectors, so an alpha may break anything under a new revision. After that, it compares the vectors that are not pinned with the last release and asks for a bump when one changed or is gone. A new vector needs none. It sees only what a vector holds: a change to a key, the transport or a field no vector sets is yours to notice.
 
 The prerelease number (`mise run bump 0.2.0-alpha.N+1`) goes up when the release is cut, together with any wire revision change since the last release, so two releases never share a number across a wire break. A change that keeps the wire compatible needs neither.
 
@@ -93,21 +93,24 @@ The real-time protocol (`rlmesh.session.v2`, `[protocols."rlmesh-realtime-v1"]` 
 
 The pair runs on Zenoh, so the freeze also covers Zenoh's own protocol, its link password included, at the version `Cargo.toml` pins (1.10.1). After 0.2.0, move Zenoh only to a release that still links with that one: a peer it cannot link with fails below our version check, with no message that names the cause.
 
-In the release commit:
+Freeze in the commit of the stable release itself. A release candidate or a later commit cannot: the check refuses a `frozen_in` that is neither tagged nor the version being released. In that commit:
 
-1. Add `frozen_in = "v0.2.0"` to it.
-2. Run `python tools/policy/protocol_baseline.py regen rlmesh-realtime-v1` to snapshot `pair.proto` in `crates/rlmesh-protocol/baselines/rlmesh-realtime-v1`.
-3. Run `mise run check`. From then on `check:policy` keeps `pair.proto` byte-identical to the baseline and checks it against the tag, which does not exist yet in the release commit itself: there it only checks the baseline.
+1. Run `mise run bump 0.2.0`, so the tree is at the version the freeze names.
+2. Add `frozen_in = "v0.2.0"` to the entry.
+3. Run `python tools/policy/protocol_baseline.py regen rlmesh-realtime-v1` to snapshot `pair.proto` in `crates/rlmesh-protocol/baselines/rlmesh-realtime-v1`.
+4. Run `mise run check`, commit, and release with `release.py 0.2.0`, which finds the tree bumped and tags this commit. From then on `check:policy` keeps `pair.proto` byte-identical to the baseline and compares each tree with the last stable release. The release commit itself has none to compare with yet, so there it only checks the baseline.
 
 The entry's `pins` freeze with the file. They hold what the proto cannot show: the pair's byte vectors, its handshake and the table a Gym env's spaces become parts by (`crates/rlmesh-protocol/tests/vectors/gym_parts.txt`; the rule for a later table is in `crates/rlmesh/src/lockstep/part_roles.rs`). Add a new pair vector file to `pins`.
 
 ## Change a frozen protocol
 
-After the freeze, additive changes are allowed: new fields, new messages, new enum values where an older peer ignores them or safely refuses them (the compatibility table in `crates/rlmesh-protocol/src/wire/version.rs` names which), and new feature strings. Breaking changes are not; a breaking change is a new generation on new keys. `check:policy` runs two checks on a frozen protocol:
+One rule holds from the freeze on: **what the last stable release shipped may be added to, never changed or removed.** That release's own registry says what it froze, so an addition is protected from the first stable release that has it, and a line dropped from `pins` fails. An addition that only a prerelease had may still change.
+
+Additive changes are allowed: new fields, new messages, new enum values where an older peer ignores them or safely refuses them (the compatibility table in `crates/rlmesh-protocol/src/wire/version.rs` names which), and new feature strings. Breaking changes are not; a breaking change is a new generation on new keys. `check:policy` runs two checks on a frozen protocol:
 
 - `protocol_baseline.py verify` fails on any difference between `pair.proto` and its stored baseline, so no edit to it lands unseen, additive or not. A change to `session.proto` alone passes; its vectors decide whether it needs a new `WIRE_REVISION`.
-- `verify` also compares each of the entry's `pins` with the release tag that froze it (`frozen_in`). A new line, or a new key of a JSON file, passes; a changed or removed one fails, so regenerating a vector cannot hide a changed encoding.
-- `protocol_baseline.py breaking` runs `buf breaking` on `pair.proto` (its `FILE` rules) against the same tag. It fails on a removed or renumbered field, a changed type or a renamed message.
+- `verify` also compares each of the `pins`, and the entry itself, with the last stable release. A new line, or a new key of a JSON file, passes; a changed or removed one fails, so regenerating a vector cannot hide a changed encoding.
+- `protocol_baseline.py breaking` runs `buf breaking` on `pair.proto` (its `FILE` rules) against the same release. It fails on a removed or renumbered field, a changed type or a renamed message.
 
 To land an addition, in one change:
 

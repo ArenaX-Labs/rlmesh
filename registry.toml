@@ -17,7 +17,6 @@ freezes = "rlmesh/session/v2/pair.proto"
 pins = [
   "crates/rlmesh-protocol/tests/vectors/crypto.json#pair",
   "crates/rlmesh-protocol/tests/vectors/gym_parts.txt",
-  "crates/rlmesh-protocol/tests/vectors/pair_before_suites.json",
   "crates/rlmesh-protocol/tests/vectors/wire/channel.txt",
   "crates/rlmesh-protocol/tests/vectors/wire/channel_describe.txt",
   "crates/rlmesh-protocol/tests/vectors/wire/channel_messages.txt",

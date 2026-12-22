@@ -1,4 +1,4 @@
-"""This tree and the last release: each drives what the other serves, or, across a revision
+"""This tree, the last release and the one that froze the pair: each drives what the other serves, or, across a revision
 change, a side that can tell says so, naming both."""
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[3]
 VERSION_RS = "crates/rlmesh-protocol/src/wire/version.rs"
@@ -124,9 +125,19 @@ def _at_tag(tag: str, pattern: re.Pattern[str], constant: str) -> int | None:
     return int(match.group(1)) if match else None
 
 
-@pytest.fixture(scope="module")
-def previous(tmp_path_factory: pytest.TempPathFactory) -> Previous:
-    tag = _git("describe", "--tags", "--abbrev=0", "--match", "v*").strip()
+def _releases() -> list[str]:
+    """The last release and, once there is one, the release that froze the pair."""
+    last = _git("describe", "--tags", "--abbrev=0", "--match", "v*").strip()
+    registry = tomllib.loads((ROOT / "registry.toml").read_text(encoding="utf-8"))
+    froze = [entry.get("frozen_in", last) for entry in registry["protocols"].values()]
+    return [last, *(tag for tag in froze if tag != last and _git("tag", "--list", tag))]
+
+
+@pytest.fixture(scope="module", params=_releases())
+def previous(
+    request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
+) -> Previous:
+    tag: str = request.param
     wire = _at_tag(tag, WIRE, "WIRE_REVISION")
     assert wire is not None, f"{tag} has no WIRE_REVISION"
     released = Revisions(wire, _at_tag(tag, PAIR, "PAIR_REVISION"))

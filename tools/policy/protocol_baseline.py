@@ -1,17 +1,16 @@
 #!/usr/bin/env python3
 """Manage baselines for the governed realtime protocols in ``registry.toml``.
 
-A freeze covers the one file an entry's ``freezes`` names. The rest of its
-``proto`` tree may still change, and holds no ``reserved``: a break there is a
-clean one, under a new wire revision. At freeze, ``regen NAME`` snapshots that file.
-After it additive changes are allowed and breaking ones are not: ``verify``
-keeps the live file identical to the baseline, so no edit lands unseen, and
-compares the entry's ``pins`` (byte vectors and fixtures, for what the proto
-cannot show) with the release tag that froze it. ``breaking`` runs ``buf
-breaking`` against that tag. An addition retakes the baseline with ``regen
-NAME`` in the same change as the proto edit (docs/release.md, "Change a frozen
-protocol"). What did not freeze may still break under a new WIRE_REVISION, so
-``verify`` compares its vectors with the last release's.
+A freeze covers the one file an entry's ``freezes`` names and its ``pins``: byte
+vectors and fixtures, for what the proto cannot show. From then on one rule
+holds: what the last stable release shipped of them, by that release's own
+registry, may be added to and never changed or removed. ``verify`` compares the
+pins and the entry, ``breaking`` runs ``buf breaking`` on the file. ``verify``
+also keeps the file identical to its baseline, so no edit lands unseen; ``regen
+NAME`` retakes it, at the freeze and with each addition (docs/release.md,
+"Change a frozen protocol"). What did not freeze may break under a new
+WIRE_REVISION, so ``verify`` compares its vectors with the last release's. The
+rest of the ``proto`` tree holds no ``reserved``: a break there is a clean one.
 """
 
 from __future__ import annotations
@@ -103,6 +102,7 @@ def regen_protocol(root: Path, name: str) -> int:
 def verify_protocols(
     root: Path, git: Git | None = None, against: str | None = None
 ) -> list[str]:
+    git = git or _reader(root)
     errors: list[str] = []
     for name, entry in _protocols(root).items():
         live, base = _frozen_paths(root, entry)
@@ -112,6 +112,9 @@ def verify_protocols(
         errors.extend(
             f"{name}: {e}" for e in _reserved(root, root / entry["proto"], live)
         )
+        shipped = _shipped(root, git, name, entry)
+        if shipped is not None:
+            errors.extend(f"{name}: {e}" for e in _unkept(root, git, entry, *shipped))
         if "frozen_in" not in entry:
             errors.extend(
                 f"{name}: {e}" for e in _unbumped_wire_change(root, entry, git, against)
@@ -126,25 +129,61 @@ def verify_protocols(
             errors.append(
                 f"{name}: baseline missing: {base} (python tools/policy/protocol_baseline.py regen {name})"
             )
-            continue
-        if live.read_bytes() != base.read_bytes():
+        elif live.read_bytes() != base.read_bytes():
             errors.append(
                 f"{name}: differs from baseline: {entry['freezes']}; if the change is additive and `python "
                 "tools/policy/protocol_baseline.py breaking` passes, retake the baseline "
                 f"in this change with `python tools/policy/protocol_baseline.py regen {name}`; "
                 "if the breaking check fails, the change is not allowed on a frozen protocol"
             )
-        tag, git = entry["frozen_in"], git or _reader(root)
-        if not _being_cut(root, git, tag):
-            errors.extend(
-                f"{name}: changed or removed since {tag}: {broken}; {tag} froze it, so an "
-                "addition may only add to it"
-                for broken in _pin_breaks(root, git, tag, entry["pins"])
-            )
-            errors.extend(
-                f"{name}: {e}" for e in _unbumped_robot_break(root, git, entry["pins"])
-            )
     return errors
+
+
+def _shipped(
+    root: Path, git: Git, name: str, entry: dict
+) -> tuple[str, dict[str, Any]] | None:
+    """The last stable release, and its registry's entry for `name` if it had frozen it.
+
+    None before the first such release: while the protocol is provisional, and in the commit
+    of the release that freezes it, whose checks run before it is tagged.
+    """
+    _last_release_tag(git)
+    try:
+        tag = git(
+            *("describe", "--tags", "--abbrev=0", "--match", "v*", "--exclude", "v*-*")
+        ).strip()
+        then = tomllib.loads(git("show", f"{tag}:{registry.FILE}"))
+    except subprocess.CalledProcessError:
+        tag, then = "", {}
+    shipped = then.get("protocols", {}).get(name, {})
+    if "frozen_in" in shipped:
+        return tag, shipped
+    frozen_in = entry.get("frozen_in")
+    if frozen_in not in (None, f"v{registry.workspace_version(root)}"):
+        raise SystemExit(
+            f"cannot read {frozen_in}, which froze {name}: fetch release tags. A freeze "
+            "lands only in the commit of the release it names"
+        )
+    return None
+
+
+def _unkept(root: Path, git: Git, entry: dict, tag: str, shipped: dict) -> list[str]:
+    """What `tag` shipped frozen, by its own registry, that this tree changed or dropped."""
+    kept = ("proto", "freezes", "frozen_in")
+    broken = [
+        f"{registry.FILE} {key}" for key in kept if entry.get(key) != shipped[key]
+    ]
+    broken += [
+        f"{registry.FILE} pins {pin}"
+        for pin in shipped["pins"]
+        if pin not in entry["pins"]
+    ]
+    broken += _pin_breaks(root, git, tag, shipped["pins"])
+    return [
+        f"changed or removed since {tag}: {what}; {tag} shipped it frozen, so an addition "
+        "may only add to it"
+        for what in broken
+    ] + _unbumped_robot_break(root, git, entry["pins"])
 
 
 def _git(root: Path, *args: str) -> str:
@@ -294,18 +333,6 @@ def _unbumped_robot_break(root: Path, git: Git, pins: list[str]) -> list[str]:
     ]
 
 
-def _being_cut(root: Path, git: Git, tag: str) -> bool:
-    """Whether `tag` is the release this tree is about to become: the freeze lands in that
-    release's own commit, whose checks run before it is tagged."""
-    if git("tag", "--list", tag).strip():
-        return False
-    if tag == f"v{registry.workspace_version(root)}":
-        return True
-    raise SystemExit(
-        f"cannot read {tag}; fetch release tags before checking compatibility"
-    )
-
-
 def _wire_changes(root: Path, entry: dict, git: Git, ref: str) -> list[str]:
     proto_changes = git("diff", "--name-only", ref, "--", entry["proto"]).split()
     vector_diff = git("diff", "-U0", ref, "--", WIRE_VECTORS)
@@ -352,16 +379,12 @@ def _unbumped_wire_change(
 def breaking_protocols(root: Path) -> int:
     status = 0
     for name, entry in _protocols(root).items():
-        if "frozen_in" not in entry:
-            print(f"{name}: provisional, no breaking-change check until it freezes")
+        shipped = _shipped(root, _reader(root), name, entry)
+        if shipped is None:
+            print(f"{name}: no stable release has frozen it yet, nothing to compare")
             continue
-        if _being_cut(root, _reader(root), entry["frozen_in"]):
-            print(
-                f"{name}: {entry['frozen_in']} is not tagged yet, nothing to compare with"
-            )
-            continue
-        live = f"{entry['proto']}/{entry['freezes']}"
-        status |= _breaking_against(root, live, entry["frozen_in"])
+        tag, was = shipped
+        status |= _breaking_against(root, f"{was['proto']}/{was['freezes']}", tag)
     return status
 
 
