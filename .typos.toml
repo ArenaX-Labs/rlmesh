@@ -22,4 +22,4 @@ extend-ignore-identifiers-re = ["^[a-z]{2}$"]
 extend-ignore-re = ["(?s)#ifndef DLPACK_DLPACK_H_.*?#endif  // DLPACK_DLPACK_H_"]
 
 [files]
-extend-exclude = ["**/golden/**", "conformance/results/**"]
+extend-exclude = ["**/golden/**", "**/vectors/crypto.json", "conformance/results/**"]

@@ -605,6 +605,9 @@ fn pair_vector() -> Value {
         "k_up": hex(&up),
         "k_down": hex(&down),
         "sealed": sealed,
+        "link_user": "rlmesh",
+        "link_secret": hex(&fixed("pair link secret")),
+        "link_password": *rlmesh_protocol::auth::address::link_password(&fixed("pair link secret")),
     })
 }
 

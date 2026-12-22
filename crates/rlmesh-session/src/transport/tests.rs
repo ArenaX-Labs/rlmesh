@@ -12,6 +12,17 @@ fn only_the_process_that_first_opened_a_session_opens_another() {
 }
 
 #[test]
+fn the_link_user_is_the_pinned_one() {
+    let vectors = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../rlmesh-protocol/tests/vectors/crypto.json"
+    );
+    let vectors = std::fs::read_to_string(vectors).unwrap();
+    let vectors: serde_json::Value = serde_json::from_str(&vectors).unwrap();
+    assert_eq!(vectors["pair"]["link_user"], LINK_USER);
+}
+
+#[test]
 fn a_segmented_payload_is_its_segments_in_order_and_uncopied() {
     let segments = vec![
         Bytes::from_static(b"head"),
