@@ -1762,62 +1762,6 @@ class ModelBase(Generic[ObsT, ActT]):
         self._call_gate.deregister_serve(token)
         self.close()
 
-    def _run_local(
-        self,
-        env_address: str,
-        *,
-        replan_every: int | None = None,
-        latency: int = 0,
-    ) -> dict[str, Any]:
-        """Native worker loop against a remote env, for one episode.
-
-        The native default budget, as for :meth:`run` with ``episodes=None``;
-        :meth:`_run_local_for_episodes` takes an explicit count.
-
-        Returns the runtime report as ``{"episodes", "telemetry"}``: one
-        ``EpisodeResult``-shaped dict per completed episode, plus the session
-        metric aggregate (``TelemetryRow``-shaped dicts). Drives vectorized (``num_envs > 1``) envs through the
-        native engine: the route resolves at connect (adapter + batched
-        predict corners), and the run follows ``Clock.stepped(replan_every=,
-        latency=)`` in ticks (see :meth:`run`); ``replan_every=None`` is the
-        model's own cadence.
-        """
-        return self._install_worker().run_local(env_address, replan_every, latency)
-
-    def _run_local_for_episodes(
-        self,
-        env_address: str,
-        *,
-        episodes: int,
-        replan_every: int | None = None,
-        seeds: list[int] | None = None,
-        max_episode_steps: int | None = None,
-        max_episode_seconds: float | None = None,
-        close_env: bool = False,
-        trial_index_base: int = 0,
-        latency: int = 0,
-        hooks: object | None = None,
-    ) -> dict[str, Any]:
-        """Native worker loop against a remote env for a fixed episode count.
-
-        Returns the report; see :meth:`_run_local` for the shape and what
-        ``replan_every`` / ``latency`` do. ``seeds`` / the episode caps /
-        ``trial_index_base`` mirror :meth:`run` (explicit seeds, caps, and a
-        non-zero base need runtime-owned resets, i.e. autoreset disabled).
-        """
-        return self._install_worker().run_local_for_episodes(
-            env_address,
-            episodes,
-            replan_every,
-            seeds,
-            max_episode_steps,
-            max_episode_seconds,
-            close_env,
-            trial_index_base,
-            latency,
-            hooks,
-        )
-
     def _workflow_edition(self) -> str:
         """The edition this model runs at; an edition this build does not know raises."""
         from .._editions import resolve_workflow_edition

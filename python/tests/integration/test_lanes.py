@@ -55,14 +55,14 @@ def test_env_server_hosts_a_list_of_envs_as_independently_reset_lanes() -> None:
         return np.zeros(2, dtype=np.float32)
 
     try:
-        result = rlmesh_numpy.Model(predict)._run_local_for_episodes(
+        result = rlmesh_numpy.Model(predict).run(
             server.address, episodes=4, seeds=[11, 12, 13, 14]
         )
     finally:
         server.shutdown()
 
     assert seen and seen[0].shape == (2,)
-    assert len(result["episodes"]) == 4
+    assert len(result.episodes) == 4
     assert lanes[0].reset_seeds == [11, 13, 14]
     assert lanes[1].reset_seeds == [12]
     assert sorted(seed for lane in lanes for seed in lane.reset_seeds) == [

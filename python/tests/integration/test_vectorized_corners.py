@@ -110,9 +110,7 @@ def test_vectorized_route_dispatches_predict_batch() -> None:
     env = VecEnv()
     server = _serve_env(env)
     try:
-        _policy_cls(calls, batch_shapes)()._run_local_for_episodes(
-            server.address, episodes=1
-        )
+        _policy_cls(calls, batch_shapes)().run(server.address, episodes=1)
     finally:
         server.shutdown()
 
@@ -184,7 +182,7 @@ def test_chunk_only_model_collapses_to_batched_corner_at_horizon_1() -> None:
     env = VecEnv()
     server = _serve_env(env)
     try:
-        ChunkOnly()._run_local_for_episodes(server.address, episodes=1)
+        ChunkOnly().run(server.address, episodes=1)
     finally:
         server.shutdown()
 

@@ -423,124 +423,6 @@ impl PyModel {
         }
     }
 
-    #[pyo3(signature = (env_address, replan_every=None, latency=0))]
-    fn run_local(
-        &self,
-        py: Python<'_>,
-        env_address: &str,
-        replan_every: Option<u32>,
-        latency: u32,
-    ) -> PyResult<Py<PyAny>> {
-        self.run_local_for_episodes(
-            py,
-            env_address,
-            1,
-            replan_every,
-            None,
-            None,
-            None,
-            false,
-            None,
-            latency,
-            None,
-        )
-    }
-
-    /// `hooks` is a relay object receiving the runtime's per-episode events as
-    /// plain data: `episode_started(episode_id, index, env_index, seed, trial)`,
-    /// `observation(env_index, episode_ids, values)`, `action(env_index, values)`,
-    /// `step(env_index, rewards, terminated, truncated, autoreset_roll, info)`,
-    /// and `episode_completed(episode_id, index, env_index, seed, trial, steps,
-    /// reward, terminated, truncated, success, duration_s)`. An exception it
-    /// raises aborts the run and is re-raised as-is.
-    #[pyo3(signature = (env_address, episodes, replan_every=None, seeds=None, max_episode_steps=None, max_episode_seconds=None, close_env=false, trial_index_base=None, latency=0, hooks=None))]
-    #[allow(clippy::too_many_arguments)]
-    fn run_local_for_episodes(
-        &self,
-        py: Python<'_>,
-        env_address: &str,
-        episodes: u64,
-        replan_every: Option<u32>,
-        seeds: Option<Vec<i64>>,
-        max_episode_steps: Option<i64>,
-        max_episode_seconds: Option<f64>,
-        close_env: bool,
-        trial_index_base: Option<u64>,
-        latency: u32,
-        hooks: Option<Py<PyAny>>,
-    ) -> PyResult<Py<PyAny>> {
-        let lease = rlmesh::binding::model::claim_run(self.run_gate.clone()).map_err(to_py_err)?;
-        let mut hooks = crate::facade::PyFacadeHooks::optional(hooks, self.last_error.clone());
-        let cancel = rlmesh::ext::CancelToken::new();
-        let signal = cancel.clone();
-        let max_episode = max_episode_seconds
-            .map(|seconds| rlmesh::binding::max_episode_from_secs(seconds).map_err(to_py_err))
-            .transpose()?;
-        let max_episode_steps = max_episode_steps
-            .map(|steps| {
-                u64::try_from(steps).map_err(|_| {
-                    pyo3::exceptions::PyValueError::new_err("max_episode_steps must be >= 1")
-                })
-            })
-            .transpose()?;
-        let mut prepared = self.prepared(true);
-        prepared.presentation = Some(Box::new(hooks.clone()));
-        prepared.run_lease = Some(lease.clone());
-        let options = rlmesh::RunOptions {
-            episodes: Some(episodes),
-            seeds,
-            max_episode_steps,
-            max_episode,
-            clock: replan_every
-                .map_or_else(rlmesh::Clock::stepped, |every| {
-                    rlmesh::Clock::stepped().replan_every(every)
-                })
-                .latency(latency)
-                .into(),
-            trial_index_base: trial_index_base.unwrap_or(0),
-            close_env,
-            hooks: Some(&mut hooks),
-            cancel: Some(cancel),
-            ..Default::default()
-        };
-        let target = crate::facade::AddressTarget {
-            address: env_address.to_owned(),
-        };
-        let poll = crate::facade::signal_poll(self.last_error.clone(), move || signal.cancel());
-        self.last_error
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
-        let result = py
-            .detach(|| {
-                rlmesh::binding::model::with_caller_poll(poll, || {
-                    rlmesh::binding::model::run_prepared(
-                        prepared,
-                        rlmesh::binding::model::adapted_env(Box::new(target)),
-                        options,
-                    )
-                })
-            })
-            .map_err(|error| {
-                self.last_error
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .take()
-                    .unwrap_or_else(|| to_py_err(error))
-            })?;
-        let out = crate::facade::result_to_py(py, &result)?;
-        for episode in out
-            .get_item("episodes")?
-            .expect("report episodes")
-            .try_iter()?
-        {
-            let episode = episode?;
-            let index: i64 = episode.get_item("index")?.extract()?;
-            episode.set_item("index", index + 1)?;
-        }
-        Ok(out.into_any().unbind())
-    }
-
     /// Serves the model as the participant `name` in the session at
     /// `address`, until a signal or [`stop_serving`](Self::stop_serving).
     #[pyo3(signature = (address, name, options=None, envelope=None, max_batch_size=None, batch_window_ms=None, batch_byte_budget=None, max_in_flight_batches=None, batch_records=None, workflow_edition=None))]
@@ -613,8 +495,6 @@ class PyModel:
     def run_routes_facade(self, routes: list[tuple[object, dict[str, typing.Any]]]) -> tuple[list[typing.Any], BaseException | None]: ...
     def bind_facade(self, target: object, replan_every: int | None = None, close_env: bool = False) -> PyBinding: ...
     def stop_serving(self) -> None: ...
-    def run_local(self, env_address: str, replan_every: int | None = None, latency: int = 0) -> dict[str, typing.Any]: ...
-    def run_local_for_episodes(self, env_address: str, episodes: int, replan_every: int | None = None, seeds: list[int] | None = None, max_episode_steps: int | None = None, max_episode_seconds: float | None = None, close_env: bool = False, trial_index_base: int | None = None, latency: int = 0, hooks: object | None = None) -> dict[str, typing.Any]: ...
     def serve(self, address: str, name: str, options: ServeOptions | None = None, envelope: str | None = None, max_batch_size: int | None = None, batch_window_ms: int | None = None, batch_byte_budget: int | None = None, max_in_flight_batches: int | None = None, batch_records: str | os.PathLike[str] | None = None, workflow_edition: str | None = None) -> None: ...
 "#
     }

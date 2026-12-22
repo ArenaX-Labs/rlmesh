@@ -192,7 +192,7 @@ impl PyRunContext {
 
 #[derive(Clone)]
 pub(crate) struct PyFacadeHooks {
-    relay: Option<Arc<Py<PyAny>>>,
+    relay: Arc<Py<PyAny>>,
     error: LastPyError,
     /// Whether the Python hooks override a transform, asked once so a run
     /// without one never takes the GIL for them.
@@ -214,15 +214,7 @@ fn flow_of(answer: &Bound<'_, PyAny>) -> PyResult<Flow> {
 impl PyFacadeHooks {
     pub(crate) fn new(relay: Py<PyAny>, error: LastPyError) -> Self {
         Self {
-            relay: Some(Arc::new(relay)),
-            error,
-            transforms: None,
-            flow: Flow::Continue,
-        }
-    }
-    pub(crate) fn optional(relay: Option<Py<PyAny>>, error: LastPyError) -> Self {
-        Self {
-            relay: relay.map(Arc::new),
+            relay: Arc::new(relay),
             error,
             transforms: None,
             flow: Flow::Continue,
@@ -232,10 +224,7 @@ impl PyFacadeHooks {
         &self,
         call: impl for<'py> FnOnce(Python<'py>, &Bound<'py, PyAny>) -> PyResult<()>,
     ) -> rlmesh::Result<()> {
-        let Some(relay) = &self.relay else {
-            return Ok(());
-        };
-        Python::attach(|py| call(py, relay.bind(py))).map_err(|err| {
+        Python::attach(|py| call(py, self.relay.bind(py))).map_err(|err| {
             let native = rlmesh::Error::Internal(err.to_string());
             self.error
                 .lock()
@@ -301,26 +290,22 @@ impl PyFacadeHooks {
 
 impl RunHooks for PyFacadeHooks {
     fn observes(&self) -> bool {
-        self.relay.as_ref().is_none_or(|relay| {
-            Python::attach(|py| {
-                relay
-                    .bind(py)
-                    .call_method0("observes")
-                    .and_then(|observes| observes.extract::<bool>())
-                    .unwrap_or(true)
-            })
+        Python::attach(|py| {
+            self.relay
+                .bind(py)
+                .call_method0("observes")
+                .and_then(|observes| observes.extract::<bool>())
+                .unwrap_or(true)
         })
     }
 
     fn transforms_actions(&self) -> Option<String> {
-        self.relay.as_ref().and_then(|relay| {
-            Python::attach(|py| {
-                relay
-                    .bind(py)
-                    .call_method0("transforms_actions")
-                    .and_then(|name| name.extract::<Option<String>>())
-                    .unwrap_or_else(|_| Some("a hook".into()))
-            })
+        Python::attach(|py| {
+            self.relay
+                .bind(py)
+                .call_method0("transforms_actions")
+                .and_then(|name| name.extract::<Option<String>>())
+                .unwrap_or_else(|_| Some("a hook".into()))
         })
     }
 
@@ -519,26 +504,4 @@ pub(crate) fn signal_poll(
             cancel();
         }
     })
-}
-
-pub(crate) struct AddressTarget {
-    pub address: String,
-}
-impl rlmesh::binding::model::EnvAdapter for AddressTarget {
-    fn owns_env(&self) -> bool {
-        false
-    }
-    fn open(
-        &mut self,
-        _: rlmesh::binding::model::CallerJobs,
-    ) -> rlmesh::Result<rlmesh::binding::model::AdaptedEnv> {
-        Ok(rlmesh::binding::model::AdaptedEnv {
-            address: self.address.clone(),
-            close_over_wire: true,
-            local: false,
-        })
-    }
-    fn release(&mut self, _: bool) -> rlmesh::Result<()> {
-        Ok(())
-    }
 }
