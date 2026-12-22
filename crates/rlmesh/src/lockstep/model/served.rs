@@ -359,25 +359,26 @@ pub(crate) fn envelope_execution_horizon(envelope: &str) -> Result<Option<u32>, 
     }
     let envelope: serde_json::Value = serde_json::from_str(envelope)
         .map_err(|why| Error::Protocol(format!("model describe envelope: {why}")))?;
-    let value = envelope
-        .get("execution_horizon")
-        .filter(|v| !v.is_null())
-        .or_else(|| {
-            envelope
-                .pointer("/model_spec/timing/execution")
-                .filter(|v| !v.is_null())
-        });
-    let Some(value) = value else {
-        return Ok(None);
+    let declared = |pointer: &str| {
+        envelope
+            .pointer(pointer)
+            .filter(|v| !v.is_null())
+            .map(|value| {
+                value.as_u64().map(i128::from).ok_or_else(|| {
+                    Error::invalid_argument(format!("invalid model execution_horizon: {value}"))
+                })
+            })
+            .transpose()
     };
-    let horizon = value
-        .as_u64()
-        .and_then(|h| u32::try_from(h).ok())
-        .ok_or_else(|| {
-            Error::invalid_argument(format!("invalid model execution_horizon: {value}"))
-        })?;
-    super::super::super::run::resolve_execution_horizon(Some(horizon.into()), None, None, None)
-        .map(Some)
+    let loaded = declared("/execution_horizon")?;
+    let timing = match loaded {
+        Some(_) => None,
+        None => declared("/model_spec/timing/execution")?,
+    };
+    if loaded.or(timing).is_none() {
+        return Ok(None);
+    }
+    crate::run::resolve_execution_horizon(None, loaded, timing, None).map(Some)
 }
 
 fn unexpected(reply: &ModelReply) -> Error {

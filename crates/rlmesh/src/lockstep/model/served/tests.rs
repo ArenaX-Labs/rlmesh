@@ -20,6 +20,16 @@ fn served_timing_is_validated_and_loaded_timing_wins() {
         assert!(read(&format!(r#"{{"execution_horizon":{bad}}}"#)).is_err());
     }
     assert!(read("broken").is_err());
+    for (envelope, name) in [
+        (r#"{"execution_horizon":5000}"#, "execution_horizon"),
+        (
+            r#"{"model_spec":{"timing":{"execution":5000}}}"#,
+            "timing.execution",
+        ),
+    ] {
+        let refused = read(envelope).unwrap_err().to_string();
+        assert!(refused.contains(&format!("{name} must be <=")), "{refused}");
+    }
 }
 
 #[test]
