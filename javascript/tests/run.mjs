@@ -18,6 +18,7 @@ if (suite) {
     .filter((f) => f.endsWith(".test.ts"))
     .map((f) => `tests/${f}`);
   await esbuild.build({
+    absWorkingDir: process.cwd(),
     entryPoints,
     outdir: ".test-dist",
     bundle: true,

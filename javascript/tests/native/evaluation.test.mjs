@@ -445,6 +445,9 @@ test("images cross 10,000 times without being kept", async () => {
   );
 });
 
+/** A program that does not end fails its test, and does not hang it. */
+const LIMIT = { timeout: 60_000 };
+
 /** A program that prints `up` and then waits, sent Ctrl-C: how it ended, and what it printed. */
 async function interrupted(t, body) {
   const program = `import { defineEnv, defineModel, run, serve, spaces } from ${JSON.stringify(DIST)};
@@ -477,7 +480,7 @@ async function interrupted(t, body) {
   };
 }
 
-test("Ctrl-C closes what is open and ends the program, wherever it was", async (t) => {
+test("Ctrl-C closes what is open and ends the program, wherever it was", LIMIT, async (t) => {
   const stopped = (lines) => ({ ended: 130, lines, errors: "" });
   assert.deepEqual(
     await interrupted(t, `await serve(env(() => o), '${FREE}'); up();`),
@@ -507,7 +510,7 @@ test("Ctrl-C closes what is open and ends the program, wherever it was", async (
   );
 });
 
-test("a program with a Ctrl-C of its own keeps it", async (t) => {
+test("a program with a Ctrl-C of its own keeps it", LIMIT, async (t) => {
   assert.deepEqual(
     await interrupted(
       t,
@@ -515,4 +518,27 @@ test("a program with a Ctrl-C of its own keeps it", async (t) => {
     ),
     { ended: 7, lines: ["mine"], errors: "" },
   );
+});
+
+test("the addon leaves Ctrl-C to Node, also while a run waits", LIMIT, async (t) => {
+  // The addon alone, without the package's listener. Were the library to take the signal, it would end
+  // the run, and the program would go on.
+  const file =
+    process.env.RLMESH_NATIVE ??
+    new URL(`../../dist/rlmesh.${process.platform}-${process.arch}.node`, import.meta.url).pathname;
+  const program = `const { runModel, NativeStop } = require(${JSON.stringify(file)});
+    const space = JSON.stringify({ kind: "box", shape: [1], dtype: "float32", details: { bounds_kind: "uniform", low: -1, high: 1 } });
+    const spaces = { observationSpace: space, actionSpace: space };
+    const answer = async () => ({ value: { observation: Float32Array.of(0), info: {} } });
+    const env = { copies: 1, ...spaces, reset: answer, step: answer, close: async () => ({ value: undefined }) };
+    const model = { ...spaces, predict: () => { console.log("up"); return new Promise(() => {}); } };
+    runModel(model, env, {}, undefined, new NativeStop()).catch(() => console.log("the library ended the run"));
+    setInterval(() => {}, 1000);`;
+  const child = spawn(process.execPath, ["-e", program], { stdio: ["ignore", "pipe", "inherit"] });
+  t.after(() => child.kill("SIGKILL"));
+  let output = "";
+  await new Promise((resolve) => child.stdout.on("data", (text) => ((output += text), resolve())));
+  child.kill("SIGINT");
+  const [, signal] = await once(child, "close");
+  assert.deepEqual([signal, output], ["SIGINT", "up\n"]);
 });

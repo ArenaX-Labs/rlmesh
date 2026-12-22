@@ -21,9 +21,7 @@ export interface EnvInstance<O, A> {
    * Play one action. `terminated` ends the episode because it is over, and `truncated` because it took
    * too long. In the `info` of the last step, `success` says whether the episode went well: runs count it.
    */
-  step(
-    action: Received<A>,
-  ): MaybePromise<{
+  step(action: Received<A>): MaybePromise<{
     observation: Given<O>;
     reward?: number;
     terminated?: boolean;

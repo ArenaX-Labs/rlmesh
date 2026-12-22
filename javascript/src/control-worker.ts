@@ -1,10 +1,5 @@
 import { ControlSession } from "../pkg/rlmesh.js";
-import {
-  type InitMessage,
-  type ToWorker,
-  type WorkerPort,
-  nowMs,
-} from "./messages.js";
+import { type InitMessage, type ToWorker, type WorkerPort, nowMs } from "./messages.js";
 import { ReconnectingSocket, protocols } from "./socket.js";
 import type { LeaseEnd, Mode, PartInfo } from "./types.js";
 

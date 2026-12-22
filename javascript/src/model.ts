@@ -1,4 +1,4 @@
-import type { NativeModel } from "./addon.js";
+import type { NativeModel, NativeObservation } from "./addon.js";
 import { type MaybePromise, toNativeCallback } from "./callbacks.js";
 import { type InputValue, type OutputValue, type Spec, joinOutput, specJson } from "./spec.js";
 import { type Given, type Received, type Space, spaceJson } from "./spaces.js";
@@ -37,7 +37,7 @@ export interface Model<O = any, A = any> {
  * writes. One with a spec runs on any environment whose values have the roles it needs.
  *
  * `predict` answers one action. With `chunk`, it answers a list of that many, the next one first. It may
- * be `async`: with several copies of an environment, every observation is asked for at once.
+ * be `async`: with several copies of an environment, the observations that wait are asked for at once.
  */
 export function defineModel<
   const O extends Space = never,
@@ -73,12 +73,7 @@ export function nativeModel(model: Model, onError: (error: unknown) => void): Na
   const toWire = (action: unknown, path: string) =>
     form ? form.toWire(action, path) : joinOutput(spec!.output, action, path);
 
-  async function answer({
-    observation,
-    episode: id,
-    seed,
-    asked,
-  }: Parameters<NativeModel["predict"]>[0][number]) {
+  async function answer({ observation, episode: id, seed, asked }: NativeObservation) {
     const answered = await model.predict(observation, { id, seed, asked });
     if (!chunk) return toWire(answered, "action");
     if (!Array.isArray(answered) || answered.length !== chunk)
