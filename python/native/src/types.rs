@@ -88,7 +88,6 @@ pub(crate) fn py_err_text(err: &PyErr) -> String {
     Python::attach(|py| raw_exception_text(err.value(py)))
 }
 
-/// Convert rlmesh facade Error to Python exception.
 /// The refusal of an object that a forked process inherited.
 pub fn inherited(what: &str) -> PyErr {
     let err = rlmesh_session::SessionError::Forked;
@@ -97,6 +96,7 @@ pub fn inherited(what: &str) -> PyErr {
     ))
 }
 
+/// Convert rlmesh facade Error to Python exception.
 pub fn to_py_err(err: Error) -> PyErr {
     match err {
         Error::Attached(attached) => Python::attach(|py| {
