@@ -115,10 +115,7 @@ impl EnvServer {
         env: crate::run::LoopbackEnv,
         declared: Option<String>,
     ) -> Result<EnvServer> {
-        let address = format!(
-            "{}/env",
-            crate::lockstep::local_run_session().map_err(|err| Error::Internal(err.to_string()))?
-        );
+        let address = format!("{}/env", crate::lockstep::local_run_session());
         let options = EnvServerOptions {
             address: Some(address.clone()),
             close_env_on_shutdown: false,

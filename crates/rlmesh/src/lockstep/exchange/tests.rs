@@ -88,68 +88,6 @@ async fn a_direct_play_given_up_mid_tick_finishes_that_tick_before_the_next_call
     assert_eq!(*gated.events.lock().unwrap(), ["tick", "ticked", "call"]);
 }
 
-#[tokio::test]
-async fn a_measured_decode_survives_an_unmeasured_wire_and_adds_to_a_measured_one() {
-    let handled = || async {
-        Ok(LockstepReply {
-            timing: Some(rlmesh_session::wire::EndpointTiming {
-                decode_ns: Some(1_234),
-                ..Default::default()
-            }),
-            ..LockstepReply::default()
-        })
-    };
-    let arrived = std::time::Instant::now();
-    let alone = timed(handled(), arrived, Duration::ZERO).await.unwrap();
-    assert_eq!(alone.timing.unwrap().decode_ns, Some(1_234));
-    let summed = timed(handled(), arrived, Duration::from_nanos(66))
-        .await
-        .unwrap();
-    assert_eq!(summed.timing.unwrap().decode_ns, Some(1_300));
-}
-
-#[tokio::test]
-async fn replies_that_end_early_name_the_server_going_away() {
-    let robot = ParticipantId::new("env").unwrap();
-    let started = tokio::time::Instant::now();
-    let gone = unanswered(&robot, started, Duration::from_secs(600));
-    assert!(
-        matches!(&gone, GymError::Closed(why) if why.contains("'env' went away")),
-        "{gone:?}"
-    );
-    let late = unanswered(&robot, started, Duration::from_millis(50));
-    assert!(matches!(late, GymError::Timeout(_)), "{late:?}");
-}
-
-#[test]
-fn dropping_a_zenoh_link_takes_no_wakeup_of_another_future() {
-    use crate::lockstep::testing::{LinkedHost, timer_survives};
-    use rlmesh_session::wire::{PriorityClass, Role};
-
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    let (host, driver, link) = runtime.block_on(async {
-        let host = LinkedHost::start().await;
-        let driver = host
-            .attach("driver", Role::Controller, PriorityClass::Model)
-            .await;
-        let session = crate::lockstep::session::lockstep_session(driver.transport(), &host.address)
-            .await
-            .unwrap();
-        let robot = ParticipantId::new("robot").unwrap();
-        let link = ZenohLink::new(
-            session,
-            host.keys().lockstep(&robot),
-            driver.sealer(),
-            robot,
-            LeaseToken(0),
-        );
-        (host, driver, link)
-    });
-    let dropped = timer_survives(async move { drop(link) });
-    assert!(dropped, "a dropped link's session took a pending wakeup");
-    drop((driver, host));
-}
-
 /// Starts a play of `lanes` on `link` and gives it up while its first tick runs.
 async fn abandon(gated: &Gated, link: &DirectLink, lanes: Vec<u32>) {
     let play = LockstepPlay {

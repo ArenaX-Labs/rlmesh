@@ -34,7 +34,7 @@ fn an_answer_no_longer_kept_is_no_refusal_of_the_call() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_pair_bindings_debug_shows_its_address_without_the_key() {
-    let binding = bind_env("127.0.0.1:0/shown", false).await.unwrap();
+    let binding = bind_env("127.0.0.1:0/shown").await.unwrap();
     let invite = binding.address();
     let key = invite.split_once('#').unwrap().1.split('/').next().unwrap();
     assert!(key.len() > 16, "{invite}");
@@ -81,7 +81,7 @@ async fn a_driver_waits_for_a_starting_envs_key_while_another_program_holds_its_
         async move { reach(&address, None, Duration::from_secs(10), false, None).await }
     });
     drop(squatter);
-    let binding = bind_env(&address, false).await.unwrap();
+    let binding = bind_env(&address).await.unwrap();
     let shutdown = CancellationToken::new();
     tokio::spawn(binding.serve(
         Arc::new(retry::Counting::default()),
@@ -97,14 +97,14 @@ async fn a_driver_waits_for_a_starting_envs_key_while_another_program_holds_its_
 async fn only_the_exact_in_process_address_reaches_a_runs_env() {
     let session = reserve_in_process();
     let address = format!("{session}/env");
-    let binding = bind_env(&address, false).await.unwrap();
-    assert!(served_here(&address));
+    let binding = bind_env(&address).await.unwrap();
+    assert!(in_process_slot(&address).is_some());
     let run = session.rsplit('/').next().unwrap();
     assert!(
-        !served_here(&format!("10.0.0.5:7447/{run}/env")),
+        in_process_slot(&format!("10.0.0.5:7447/{run}/env")).is_none(),
         "another host"
     );
-    let keyed = bind_env("127.0.0.1:0/keyed", false).await.unwrap();
+    let keyed = bind_env("127.0.0.1:0/keyed").await.unwrap();
     let key = keyed
         .address()
         .split_once('#')
@@ -115,7 +115,7 @@ async fn only_the_exact_in_process_address_reaches_a_runs_env() {
         .unwrap()
         .to_string();
     assert!(
-        !served_here(&format!("127.0.0.1:0/{run}#{key}/env")),
+        in_process_slot(&format!("127.0.0.1:0/{run}#{key}/env")).is_none(),
         "an address with a key"
     );
     keyed.close().await;
@@ -520,9 +520,7 @@ mod queued {
     }
 
     async fn serve(name: &str, stop_timeout: Option<Duration>) -> Serving_ {
-        let binding = bind_env(&format!("127.0.0.1:0/{name}"), false)
-            .await
-            .unwrap();
+        let binding = bind_env(&format!("127.0.0.1:0/{name}")).await.unwrap();
         let probe = binding.pair_probe().unwrap();
         let address = binding.address();
         let env = Arc::new(Gated::new(0));
@@ -702,7 +700,7 @@ mod queued {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_closed_direct_clients_clones_cannot_step_the_next_drivers_env() {
         let address = format!("{}/direct", reserve_in_process());
-        let binding = bind_env(&address, false).await.unwrap();
+        let binding = bind_env(&address).await.unwrap();
         let env = Arc::new(Gated::new(64));
         let shutdown = CancellationToken::new();
         tokio::spawn(binding.serve(env.clone(), ServeOptions::default(), shutdown.clone()));
@@ -786,9 +784,7 @@ mod play {
     }
 
     async fn served_over_pair(env: Arc<Ticker>, name: &str) -> (Paired, CancellationToken) {
-        let binding = bind_env(&format!("127.0.0.1:0/{name}"), false)
-            .await
-            .unwrap();
+        let binding = bind_env(&format!("127.0.0.1:0/{name}")).await.unwrap();
         let address = binding.address();
         let shutdown = CancellationToken::new();
         tokio::spawn(binding.serve(env, ServeOptions::default(), shutdown.clone()));
@@ -888,7 +884,7 @@ mod play {
         let mut toy = Ticker::new(2, 1000);
         toy.panics_at = Some(1);
         let gym = served(Arc::new(Ticker::new(2, 1000)));
-        let binding = bind_env("127.0.0.1:0/step-panics", false).await.unwrap();
+        let binding = bind_env("127.0.0.1:0/step-panics").await.unwrap();
         let address = binding.address();
         let shutdown = CancellationToken::new();
         tokio::spawn(binding.serve(Arc::new(toy), ServeOptions::default(), shutdown.clone()));
@@ -1299,8 +1295,6 @@ mod play {
         let client = crate::lockstep::LockstepClient::new(
             Arc::new(DirectLink::new(Arc::downgrade(&handler))),
             map,
-            rlmesh_session::wire::Epoch(0),
-            rlmesh_session::wire::LeaseToken(0),
         );
         let spec = crate::run::runtime::RuntimeSessionSpec {
             session_id: "lying".into(),
@@ -1542,9 +1536,7 @@ mod play {
 
     /// Serves `handler` on the pair and reaches it as a driver does.
     async fn pair_handler(handler: &Arc<dyn LockstepHandler>, gym: &GymEnv, name: &str) -> Paired {
-        let binding = bind_env(&format!("127.0.0.1:0/{name}"), false)
-            .await
-            .unwrap();
+        let binding = bind_env(&format!("127.0.0.1:0/{name}")).await.unwrap();
         let address = binding.address();
         let EnvBinding::Pair(server) = binding else {
             panic!("a pair binding");
@@ -1630,8 +1622,6 @@ mod play {
         let client = crate::lockstep::LockstepClient::new(
             Arc::new(DirectLink::new(Arc::downgrade(&handler))),
             map,
-            rlmesh_session::wire::Epoch(0),
-            rlmesh_session::wire::LeaseToken(0),
         );
         let actions: Vec<Vec<Bytes>> = (0..2)
             .map(|_| encode_leaf_slab(&[value(1.0, 0.0)], &space()).unwrap())
@@ -1776,8 +1766,6 @@ mod play {
             let client = crate::lockstep::LockstepClient::new(
                 Arc::new(DirectLink::new(Arc::downgrade(&handler))),
                 map.clone(),
-                rlmesh_session::wire::Epoch(0),
-                rlmesh_session::wire::LeaseToken(0),
             );
             let asks = crate::lockstep::PlayAsks {
                 observe_at: if name == "a needed observation" {
@@ -1800,9 +1788,7 @@ mod play {
         env: Arc<Ticker>,
         name: &str,
     ) -> (crate::lockstep::LockstepClient, CancellationToken) {
-        let binding = bind_env(&format!("127.0.0.1:0/{name}"), false)
-            .await
-            .unwrap();
+        let binding = bind_env(&format!("127.0.0.1:0/{name}")).await.unwrap();
         let address = binding.address();
         let shutdown = CancellationToken::new();
         tokio::spawn(binding.serve(env, ServeOptions::default(), shutdown.clone()));

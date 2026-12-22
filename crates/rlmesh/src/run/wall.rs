@@ -131,7 +131,7 @@ struct Reached {
 }
 
 async fn reach(address: &str, name: &str, priority: Priority) -> Result<Reached> {
-    let (located, mut placed) = LockstepAddress::place(address, true)
+    let (located, mut placed) = LockstepAddress::place(address)
         .await
         .map_err(|e| lockstep_refusal(e, address))?;
     let robot = located.robot.clone();

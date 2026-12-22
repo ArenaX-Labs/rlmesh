@@ -215,7 +215,7 @@ async fn film(chunk: u32, served: &str, seeds: &[i64]) -> Vec<[i64; 3]> {
             PyServerEnv::Lanes(lanes) => Arc::new(WireLaneAdapter::new(lanes).unwrap()),
         }
     });
-    let binding = rlmesh::lockstep::bind_env("127.0.0.1:0/lanes", false)
+    let binding = rlmesh::lockstep::bind_env("127.0.0.1:0/lanes")
         .await
         .unwrap();
     let address = binding.address();

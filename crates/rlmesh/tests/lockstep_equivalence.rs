@@ -115,7 +115,7 @@ fn runtime() -> tokio::runtime::Runtime {
 
 fn serve(rt: &tokio::runtime::Runtime, env: CatalogEnv) -> String {
     let binding = rt
-        .block_on(rlmesh::lockstep::bind_env(":0/catalog", false))
+        .block_on(rlmesh::lockstep::bind_env(":0/catalog"))
         .unwrap();
     let address = binding.address();
     rt.spawn(binding.serve(

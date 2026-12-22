@@ -102,11 +102,11 @@ pub struct PlayAsks {
     pub observe_stop: bool,
 }
 
-/// What a driver holds for its run: the session participant whose lease
-/// it steps under.
+/// What a driver holds for its run: its connection to the env, or its place on an env in
+/// this process.
 #[async_trait]
 pub trait Keep: Send + Sync + 'static {
-    /// Releases the lease and detaches (the next driver can then take it).
+    /// Lets the env go, so the next driver can take it.
     async fn release(self: Box<Self>);
 }
 
@@ -114,8 +114,6 @@ struct Driver {
     link: Arc<dyn LockstepLink>,
     map: GymMap,
     num_envs: usize,
-    epoch: AtomicU64,
-    token: AtomicU64,
     step: AtomicU64,
     episodes: AtomicU64,
     keep: tokio::sync::Mutex<Option<Box<dyn Keep>>>,
@@ -137,19 +135,16 @@ pub struct LockstepClient {
 }
 
 impl LockstepClient {
-    /// Drives the env behind `link`, whose robot is `map` (channels bound),
-    /// in `epoch` under the lease `token`.
-    pub fn new(link: Arc<dyn LockstepLink>, map: GymMap, epoch: Epoch, token: LeaseToken) -> Self {
-        Self::with_keep(link, map, epoch, token, None)
+    /// Drives the env behind `link`, whose robot is `map` (channels bound).
+    pub fn new(link: Arc<dyn LockstepLink>, map: GymMap) -> Self {
+        Self::with_keep(link, map, None)
     }
 
-    /// [`Self::new`], keeping `keep` (the session participant) alive with
+    /// [`Self::new`], keeping `keep` (the driver's hold on the env) alive with
     /// the client.
     pub fn with_keep(
         link: Arc<dyn LockstepLink>,
         map: GymMap,
-        epoch: Epoch,
-        token: LeaseToken,
         keep: Option<Box<dyn Keep>>,
     ) -> Self {
         let num_envs = (map.info.contract.num_envs as usize).max(1);
@@ -158,8 +153,6 @@ impl LockstepClient {
                 link,
                 map,
                 num_envs,
-                epoch: AtomicU64::new(epoch.0),
-                token: AtomicU64::new(token.0),
                 step: AtomicU64::new(0),
                 episodes: AtomicU64::new(0),
                 keep: tokio::sync::Mutex::new(keep),
@@ -194,20 +187,6 @@ impl LockstepClient {
             .last
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = timing;
-    }
-
-    /// The epoch and lease token its steps carry.
-    pub fn authority(&self) -> (Epoch, LeaseToken) {
-        (
-            Epoch(self.inner.epoch.load(Ordering::Acquire)),
-            LeaseToken(self.inner.token.load(Ordering::Acquire)),
-        )
-    }
-
-    /// Moves to a new epoch and lease (after a re-arm and a fresh grant).
-    pub fn set_authority(&self, epoch: Epoch, token: LeaseToken) {
-        self.inner.token.store(token.0, Ordering::Release);
-        self.inner.epoch.store(epoch.0, Ordering::Release);
     }
 
     fn lanes(&self, named: &[u32]) -> usize {
@@ -265,12 +244,12 @@ impl LockstepClient {
         let width = self.lanes(lanes);
         let first = d.episodes.fetch_add(width as u64, Ordering::Relaxed) + 1;
         let reset = LockstepReset {
-            epoch: Epoch(d.epoch.load(Ordering::Acquire)),
+            epoch: Epoch(0),
             lanes: lanes.to_vec(),
             seeds: seeds.iter().map(|s| *s as u64).collect(),
             options_json: meta_json::optional_to_json(options),
             episode_ids: (first..first + width as u64).collect(),
-            lease_token: LeaseToken(d.token.load(Ordering::Acquire)),
+            lease_token: LeaseToken(0),
         };
         let reply = d.link.call(Request::Reset(reset), timeout).await?;
         self.timed(reply.timing);
@@ -312,9 +291,9 @@ impl LockstepClient {
         let width = self.lanes(lanes);
         let commands = tagged(&d.map.action, map::pack(&d.map.action, leaves, width)?);
         let step = LockstepStep {
-            epoch: Epoch(d.epoch.load(Ordering::Acquire)),
+            epoch: Epoch(0),
             step: d.step.fetch_add(1, Ordering::Relaxed) + 1,
-            lease_token: LeaseToken(d.token.load(Ordering::Acquire)),
+            lease_token: LeaseToken(0),
             lanes: lanes.to_vec(),
             commands,
         };

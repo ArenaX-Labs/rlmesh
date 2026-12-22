@@ -58,7 +58,7 @@ pub(crate) fn lockstep_error(error: crate::lockstep::GymError) -> Error {
         GymError::Session(SessionError::Timeout(waited, waiting)) => {
             Error::Timeout(waited, Some(waiting))
         }
-        GymError::Closed(why) | GymError::Unreachable(why) => Error::Connection(why),
+        GymError::Closed(why) => Error::Connection(why),
         error @ GymError::Session(_) if !error.is_transient() => Error::Protocol(error.to_string()),
         GymError::Session(error) => Error::Connection(error.to_string()),
         GymError::Map(why) | GymError::Config(why) | GymError::Value(why) => {

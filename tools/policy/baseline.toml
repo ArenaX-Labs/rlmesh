@@ -1,9 +1,9 @@
 # Counts in test code that check:policy allows and that may only go down
 # (tools/policy/hygiene.py says what each one matches). Lower them with
 # `python tools/policy/check_rlmesh_policy.py --write-baseline`.
-rust-sleeps = 149
+rust-sleeps = 145
 python-sleeps = 31
-rust-elapsed-assertions = 83
+rust-elapsed-assertions = 82
 python-elapsed-assertions = 12
 rust-port-helpers = 0
 python-port-helpers = 3

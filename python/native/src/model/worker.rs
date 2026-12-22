@@ -268,7 +268,7 @@ impl PyModel {
                         // The signal watcher can drain the serve before the poll sees the signal: check once more so Ctrl-C still raises KeyboardInterrupt.
                         result = &mut serve => break interrupted
                             .map_or_else(crate::client::check_signals, Err)
-                            .and_then(|()| result.map_err(crate::server::py_env_server::serve_err)),
+                            .and_then(|()| result.map_err(crate::session::gym_err)),
                         _ = poll.tick() => {
                             if let Err(err) = crate::client::check_signals() {
                                 if interrupted.is_some() {

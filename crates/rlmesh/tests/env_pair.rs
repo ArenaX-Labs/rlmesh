@@ -27,10 +27,9 @@ fn actions(seq: u8) -> Vec<SpaceValue> {
 }
 
 async fn serve(name: &str) -> (String, PairProbe, CancellationToken) {
-    let binding = rlmesh::lockstep::bind_env(&format!("127.0.0.1:0/{name}"), false)
+    let binding = rlmesh::lockstep::bind_env(&format!("127.0.0.1:0/{name}"))
         .await
         .unwrap();
-    assert!(!binding.is_session());
     let probe = binding.pair_probe().expect("a pair server");
     let address = binding.address();
     let cancel = CancellationToken::new();
@@ -317,24 +316,27 @@ async fn a_second_driver_in_one_process_is_told_the_env_is_held() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_recorded_env_serves_over_the_session_and_no_other_env_joins_one_running() {
-    let recorded = rlmesh::lockstep::bind_env("127.0.0.1:0/rec", true)
-        .await
-        .unwrap();
-    assert!(recorded.is_session());
-    let invite = recorded.address();
-    let (host, _) = invite.split_once('#').unwrap();
-    for beside in [invite.replace("/rec", "/beside"), format!("{host}/beside")] {
-        let refused = rlmesh::lockstep::bind_env(&beside, false).await;
+async fn an_env_never_joins_a_robot_session_that_runs() {
+    let host = rlmesh_session::address::host_at(
+        "127.0.0.1:0".parse().unwrap(),
+        "lab",
+        Duration::from_secs(1),
+        false,
+    )
+    .await
+    .unwrap();
+    let invite = host.address.participant_invite("beside");
+    let (keyless, _) = invite.split_once('#').unwrap();
+    for beside in [invite.as_str(), keyless] {
+        let refused = rlmesh::lockstep::bind_env(beside).await;
         let refused = refused.unwrap_err().to_string();
-        assert!(refused.contains("a port of its own"), "{refused}");
+        assert!(refused.contains("is taken: "), "{refused}");
     }
-    recorded.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_env_runs_only_lanes_its_connection_has_reset() {
-    let binding = rlmesh::lockstep::bind_env("127.0.0.1:0/lanes", false)
+    let binding = rlmesh::lockstep::bind_env("127.0.0.1:0/lanes")
         .await
         .unwrap();
     let address = binding.address();

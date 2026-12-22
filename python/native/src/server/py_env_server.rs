@@ -18,28 +18,7 @@ use crate::lifecycle::PyServeOptions;
 use crate::spaces::env_contract_to_py;
 use crate::types::to_py_err;
 
-type ServeResult = Result<(), ServeError>;
-
-enum ServeError {
-    Failed(String),
-    HostLost(String),
-}
-
-impl From<String> for ServeError {
-    fn from(message: String) -> Self {
-        Self::Failed(message)
-    }
-}
-
-/// An evaluation server's serve failure: losing its session host is a `ConnectionError`.
-pub(crate) fn serve_err(err: rlmesh::lockstep::GymError) -> PyErr {
-    match err {
-        rlmesh::lockstep::GymError::Unreachable(why) => {
-            PyErr::new::<pyo3::exceptions::PyConnectionError, _>(why)
-        }
-        other => crate::session::gym_err(other),
-    }
-}
+type ServeResult = Result<(), String>;
 
 const DEFAULT_SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 
@@ -181,13 +160,7 @@ fn construct_server(
         .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(e.to_string()))?;
     // Without the GIL: the host it joins may be a Python thread of this process still starting.
     let binding = Python::attach(|py| {
-        py.detach(|| {
-            runtime.block_on(rlmesh::lockstep::pair::bind_env_with(
-                address,
-                std::env::var_os("RLMESH_LOCKSTEP_RECORD").is_some_and(|path| !path.is_empty()),
-                &options,
-            ))
-        })
+        py.detach(|| runtime.block_on(rlmesh::lockstep::pair::bind_env_with(address, &options)))
     })
     .map_err(|e| match e {
         rlmesh::lockstep::GymError::Config(why) => {
@@ -626,7 +599,7 @@ fn run_server(
     });
     let result = server
         .join()
-        .unwrap_or_else(|_| Err("server thread panicked".to_string().into()));
+        .unwrap_or_else(|_| Err("server thread panicked".to_string()));
     drop(sigterm);
     result
 }
@@ -662,19 +635,13 @@ where
             rlmesh::lockstep::ServeOptions {
                 workflow_edition: Some(workflow_edition),
                 driver_defaults: None,
-                record: std::env::var_os("RLMESH_LOCKSTEP_RECORD")
-                    .filter(|path| !path.is_empty())
-                    .map(Into::into),
                 announce,
                 stop_timeout: Some(grace),
             },
             cancel,
         )
         .await
-        .map_err(|err| match err {
-            rlmesh::lockstep::GymError::Unreachable(why) => ServeError::HostLost(why),
-            other => ServeError::Failed(other.to_string()),
-        });
+        .map_err(|err| err.to_string());
     stop.abort();
     // One budget from the shutdown on: the serve's stop spent part of it.
     let close_timeout = Some(
@@ -689,15 +656,10 @@ where
     };
     match (serve_result, close_result) {
         (Ok(()), Ok(())) => Ok(()),
-        (Err(err), Ok(())) => Err(err),
-        (Ok(()), Err(err)) => Err(err.into()),
-        (Err(ServeError::HostLost(lost)), Err(close_err)) => Err(ServeError::HostLost(format!(
-            "{lost}; close hook failed: {close_err}"
-        ))),
-        (Err(ServeError::Failed(serve_err)), Err(close_err)) => Err(format!(
+        (Err(err), Ok(())) | (Ok(()), Err(err)) => Err(err),
+        (Err(serve_err), Err(close_err)) => Err(format!(
             "environment server failed: {serve_err}; close hook failed: {close_err}"
-        )
-        .into()),
+        )),
     }
 }
 
@@ -752,11 +714,6 @@ fn join_background_server(handle: JoinHandle<ServeResult>) -> PyResult<()> {
     }
 }
 
-fn serve_failed(err: impl Into<ServeError>) -> PyErr {
-    match err.into() {
-        ServeError::HostLost(why) => PyErr::new::<pyo3::exceptions::PyConnectionError, _>(why),
-        ServeError::Failed(message) => {
-            crate::types::RLMeshException::new_err(format!("serve failed: {message}"))
-        }
-    }
+fn serve_failed(message: String) -> PyErr {
+    crate::types::RLMeshException::new_err(format!("serve failed: {message}"))
 }

@@ -1835,7 +1835,7 @@ async fn served_run(
         common::EchoVectorEnv::new(0, shape.lengths.to_vec()),
         shape.lengths.len(),
     );
-    let binding = rlmesh::lockstep::bind_env("127.0.0.1:0/frames", false)
+    let binding = rlmesh::lockstep::bind_env("127.0.0.1:0/frames")
         .await
         .unwrap();
     let address = binding.address();
@@ -2045,7 +2045,7 @@ async fn lane_run(plays: bool, served: bool) -> LaneRun {
     };
     let schedule = ChunkSchedule::new(PACES[0].every, 0, 1, None).unwrap();
     let report = if served {
-        let binding = rlmesh::lockstep::bind_env("127.0.0.1:0/lanes", false)
+        let binding = rlmesh::lockstep::bind_env("127.0.0.1:0/lanes")
             .await
             .unwrap();
         let address = binding.address();
