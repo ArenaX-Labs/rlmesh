@@ -6,11 +6,12 @@ This folder holds the Python side of the env step benchmark. Use it to see what 
 mise run bench                                       # every workload, 3 runs, rewrites docs/bench/env-step.md
 mise run bench -- --workload image_640x480 --runs 1  # one workload, prints only
 mise run bench -- --profile image_640x480 --layer python
+RLMESH_PAIR_PROTECTION=encrypted mise run bench -- --workload image_640x480   # encrypted payloads
 ```
 
 ## What it measures
 
-Each workload is an environment that returns the same preallocated observation every step, so a step measures transfer only. The server and the client run as two processes pinned to separate CPUs. Each workload runs three ways:
+Each workload is an environment that returns the same preallocated observation every step, so a step measures transfer only. A step goes over the pair channel, as between any served environment and its driver, and its payloads are integrity-protected, the default on loopback. The server and the client run as two processes pinned to separate CPUs. Each workload runs three ways:
 
 | Layer  | Server                                                  | Client                                         |
 | ------ | ------------------------------------------------------- | ---------------------------------------------- |
@@ -33,6 +34,7 @@ A timing run holds the lock named in `[bench.env-step]` of `registry.toml` exclu
 | Column                 | What it is                                                                                                                                                                                |
 | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Floor, Rust, Python ms | The median step round trip, taken as the median over the runs                                                                                                                             |
+| p99 ms                 | The step round trip that 99 of 100 steps stay under, taken as the median over the runs                                                                                                    |
 | / floor                | The step's time over the raw socket round trip of the same bytes                                                                                                                          |
 | Python/Rust            | What the Python binding adds over the Rust baseline                                                                                                                                       |
 | alloc srv / cli        | Bytes a step allocates in the server and in the client, as a multiple of the payload, or in KiB below 64 KiB                                                                              |

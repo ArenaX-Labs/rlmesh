@@ -236,6 +236,7 @@ def drive(args: argparse.Namespace) -> None:
                 "steps": args.steps,
                 "p50_ns": int(np.percentile(a, 50)),
                 "p95_ns": int(np.percentile(a, 95)),
+                "p99_ns": int(np.percentile(a, 99)),
                 "min_ns": int(a[0]),
                 "client_bytes": client[0],
                 "client_blocks": client[1],

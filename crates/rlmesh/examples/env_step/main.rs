@@ -46,10 +46,11 @@ fn drive(name: &str, address: &str, warmup: u64, steps: u64) {
     let t = &driven.times_ns;
     let (c, s, n) = (driven.client, driven.server, steps);
     println!(
-        "{{\"layer\":\"rust\",\"workload\":\"{name}\",\"payload\":{},\"steps\":{n},\"p50_ns\":{},\"p95_ns\":{},\"min_ns\":{},\"client_bytes\":{},\"client_blocks\":{},\"client_cpu_ns\":{},\"server_bytes\":{},\"server_blocks\":{},\"server_cpu_ns\":{}}}",
+        "{{\"layer\":\"rust\",\"workload\":\"{name}\",\"payload\":{},\"steps\":{n},\"p50_ns\":{},\"p95_ns\":{},\"p99_ns\":{},\"min_ns\":{},\"client_bytes\":{},\"client_blocks\":{},\"client_cpu_ns\":{},\"server_bytes\":{},\"server_blocks\":{},\"server_cpu_ns\":{}}}",
         driven.payload,
         median(t),
         percentile(t, 0.95),
+        percentile(t, 0.99),
         t[0],
         c.bytes,
         c.blocks,

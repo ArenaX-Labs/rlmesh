@@ -9,6 +9,7 @@ Each workload runs as two pinned processes three ways: a raw TCP round trip of t
 never overlaps a build that takes the lock shared. The table gives the median of the runs; a
 full run over every workload rewrites `[bench.env-step].results`. --profile records one workload
 under `perf record -g` instead and prints where each side spent its time.
+RLMESH_PAIR_PROTECTION=encrypted measures encrypted payloads.
 """
 
 from __future__ import annotations
@@ -37,6 +38,8 @@ import registry
 ROOT = registry.ROOT
 CONFIG = registry.load().manifest["bench"]["env-step"]
 OUT = ROOT / "target" / "bench"
+# What a server on loopback protects its payloads with by default.
+PROTECTION = os.environ.setdefault("RLMESH_PAIR_PROTECTION", "integrity")
 PYTHON_PHASES = {
     "server.step.decode_action": "decode",
     "server.step.python_call": "call",
@@ -234,8 +237,10 @@ COLUMNS = [
     "Payload B",
     "Floor ms",
     "Rust ms",
+    "Rust p99 ms",
     "Rust / floor",
     "Python ms",
+    "Python p99 ms",
     "Python / floor",
     "Python/Rust",
     "Rust alloc srv / cli",
@@ -276,8 +281,10 @@ def cells(row: dict[str, Any]) -> list[str]:
         f"{payload:,}",
         ms(floor),
         ms(rust),
+        ms(row["rust"]["p99_ns"]),
         f"{rust / floor:.1f}",
         ms(py),
+        ms(row["python"]["p99_ns"]),
         f"{py / floor:.1f}",
         f"{py / rust:.2f}",
         allocated(row["rust"], payload),
@@ -339,7 +346,7 @@ def machine(
     ).stdout.split()
     return [
         f"- Commit `{commit}`{' with uncommitted changes' if dirty else ''}; rlmesh {version[0]} on Python {version[1]}, its extension built from `{version[4]}`; {platform.system()} {platform.release()}.",
-        f"- Protocol `{version[2]}`, session wire revision {version[3]}.",
+        f"- Over the pair channel, payloads at the `{PROTECTION}` level. Protocol `{version[2]}`, session wire revision {version[3]}.",
         f"- {model}, governor `{governor.read_text().strip() if governor.exists() else 'unknown'}`; server on CPUs {SERVER_CPUS}, client on {CLIENT_CPUS}"
         f"{'' if shutil.which('taskset') else ' (not pinned: taskset is missing)'}.",
         f"- Recorded {time.strftime('%Y-%m-%d')}. Median of {args.runs} run{'s' if args.runs != 1 else ''} of {args.steps} steps after {args.warmup} warm-up steps; 1-minute load {loads[0]:.2f} at the start, at most {loads[1]:.2f} during a run.",
