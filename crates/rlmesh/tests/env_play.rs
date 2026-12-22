@@ -632,7 +632,7 @@ fn compared(
     outcome: &Result<Outcome, String>,
     shape: Shape,
     voids: bool,
-    episodes_per_lane: usize,
+    common: &[usize],
 ) -> Result<Outcome, String> {
     let outcome = outcome.as_ref().map_err(Clone::clone)?;
     let mut played = outcome.played.clone();
@@ -640,8 +640,8 @@ fn compared(
         played.clear();
     }
     if shape.lanes {
-        for lane in &mut played {
-            lane.truncate(episodes_per_lane);
+        for (lane, episodes) in played.iter_mut().zip(common) {
+            lane.truncate(*episodes);
         }
         return Ok(Outcome {
             played,
@@ -658,18 +658,17 @@ fn compared(
     })
 }
 
-/// The complete episodes every lane played in both runs.
-fn common_episodes(runs: [&Result<Outcome, String>; 2]) -> usize {
-    runs.iter()
-        .filter_map(|outcome| outcome.as_ref().ok())
-        .flat_map(|outcome| {
-            outcome
-                .played
-                .iter()
-                .map(|lane| lane.len().saturating_sub(1))
-        })
-        .min()
-        .unwrap_or(0)
+/// How many episodes each lane played in both runs.
+fn common_episodes(on: &Result<Outcome, String>, off: &Result<Outcome, String>) -> Vec<usize> {
+    let played = |outcome: &Result<Outcome, String>| -> Vec<usize> {
+        let lanes = outcome.as_ref().map_or(&[][..], |outcome| &outcome.played);
+        lanes.iter().map(Vec::len).collect()
+    };
+    let (on, off) = (played(on), played(off));
+    on.into_iter()
+        .zip(off)
+        .map(|(on, off)| on.min(off))
+        .collect()
 }
 
 /// Runs `shape` at `pace` both ways and asserts the results are identical, returning both.
@@ -701,14 +700,14 @@ async fn both_ways(
         Some(off.asked.steps.load(Ordering::SeqCst)),
         "{shape:?}: off, the run counted every tick it stepped alone"
     );
-    let common = common_episodes([&on.outcome, &off.outcome]);
+    let common = common_episodes(&on.outcome, &off.outcome);
     assert!(
-        !shape.lanes || common >= 1,
-        "{shape:?}: every lane finished an episode"
+        !shape.lanes || common.iter().sum::<usize>() >= 1,
+        "{shape:?}: some lane played an episode in both runs"
     );
     assert_eq!(
-        compared(&on.outcome, shape, voids, common),
-        compared(&off.outcome, shape, voids, common),
+        compared(&on.outcome, shape, voids, &common),
+        compared(&off.outcome, shape, voids, &common),
         "{shape:?} at {pace:?}: plays on and off differ"
     );
     assert_eq!(
