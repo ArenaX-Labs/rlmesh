@@ -35,7 +35,8 @@ mise run test:javascript:e2e       # the page's client under Node, against a rea
 mise run demo:web                  # the pages, for a look
 ```
 
-CI runs none of these, because 0.2 does not publish the package.
+CI runs `test:javascript` and `test:javascript:native` on pull requests that change the binding or its examples.
+It does not run them for a change to the shared Rust alone.
 
 The package loads the addon in `RLMESH_NATIVE` if that is set, else `dist/rlmesh.{platform}-{arch}.node`, else
 the package `@rlmesh/{platform}-{arch}`. It refuses an addon of another version.

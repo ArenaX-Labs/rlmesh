@@ -70,7 +70,7 @@ path = "csharp"
 crates = ["rlmesh-capi"]
 test = "test:csharp"
 ci = false
-ci_reason = "0.2 does not publish the C# package, so CI does not build or test it (csharp/MAINTAINING.md)"
+ci_reason = "0.2 does not publish the C# package, so only pull requests that change its files test it (.github/workflows/bindings.yml)"
 version_files = [{ file = "csharp/src/RLMesh.csproj", text = "<Version>{version}</Version>" }]
 
 [bindings.javascript]
@@ -79,7 +79,7 @@ crates = ["rlmesh-node", "rlmesh-wasm"]
 inputs = ["examples/javascript"]
 test = "test:javascript"
 ci = false
-ci_reason = "0.2 does not publish the npm package, so CI does not build or test the Node or browser bindings (javascript/docs)"
+ci_reason = "0.2 does not publish the npm package, so only pull requests that change its files test it (.github/workflows/bindings.yml)"
 version_files = [
   { file = "javascript/package.json", text = '"version": "{version}"' },
   { file = "javascript/package-lock.json", text = '"version": "{version}"' },
@@ -92,7 +92,7 @@ crates = ["rlmesh-capi"]
 inputs = ["csharp"]
 test = "test:csharp"
 ci = false
-ci_reason = "0.2 does not publish the Unity package, so CI does not build or test it (csharp/MAINTAINING.md)"
+ci_reason = "0.2 does not publish the Unity package, so CI tests it only with the C# binding (csharp/MAINTAINING.md)"
 version_files = [
   { file = "integrations/unity/package.json", text = '"version": "{version}"' },
   { file = "integrations/unity/package.json", text = '"com.rlmesh.rlmesh": "{version}"' },

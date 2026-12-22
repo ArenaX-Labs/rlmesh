@@ -211,13 +211,22 @@ def resolve_base(
     return default, "default branch"
 
 
-def write_github_output(selection: Plan, inventory: Registry, path: Path) -> None:
-    """Append `name=true|false` for each CI check to a GitHub Actions output file."""
+def write_github_output(
+    selection: Plan, changed: list[str], inventory: Registry, path: Path
+) -> None:
+    """Append `name=true|false` lines to a GitHub Actions output file.
+
+    A CI check is true when the plan has it, a binding or integration when a
+    file under its own path or inputs changed.
+    """
+    selected = {
+        check.name: check.name in selection.checks for check in inventory.checks
+    }
+    for component in inventory.components:
+        selected[component.name] = any(map(component.touched_by, changed))
     with path.open("a") as output:
-        for check in inventory.checks:
-            output.write(
-                f"{check.name}={str(check.name in selection.checks).lower()}\n"
-            )
+        for name, value in selected.items():
+            output.write(f"{name}={str(value).lower()}\n")
 
 
 def git(*args: str) -> str:
@@ -277,7 +286,7 @@ def main() -> None:
     print(f"base: {base} ({rule})")
     print(f"{len(changed)} changed file(s)\n{selection.describe(inventory)}")
     if args.github_output is not None:
-        write_github_output(selection, inventory, args.github_output)
+        write_github_output(selection, changed, inventory, args.github_output)
     if args.dry_run:
         return
 

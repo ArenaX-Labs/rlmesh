@@ -357,12 +357,26 @@ def test_base_is_the_first_rule_that_applies() -> None:
     assert base(branch=None) == ("origin/main", "default branch")
 
 
+def ci_output(changed: list[str], path: Path) -> list[str]:
+    write_github_output(plan(changed, INVENTORY, ci=True), changed, INVENTORY, path)
+    return path.read_text().splitlines()
+
+
 def test_ci_output_names_every_check_and_appends(tmp_path: Path) -> None:
     output = tmp_path / "github-output"
     output.write_text("existing=value\n")
-    selection = plan(["crates/rlmesh-protocol/src/wire.rs"], INVENTORY, ci=True)
-    write_github_output(selection, INVENTORY, output)
-    assert output.read_text() == "existing=value\nsansio=true\nwindows=false\n"
+    assert ci_output(["crates/rlmesh-protocol/src/wire.rs"], output)[:3] == [
+        "existing=value",
+        "sansio=true",
+        "windows=false",
+    ]
+
+
+def test_ci_output_names_a_binding_only_for_its_own_files(tmp_path: Path) -> None:
+    lines = ci_output(["crates/rlmesh-capi/src/lib.rs", "Cargo.lock"], tmp_path / "a")
+    assert lines[2:] == ["python=false", "cpp=false", "esp32=false"]
+    lines = ci_output(["cpp/README.md", ".mise/tasks/test/esp32/x"], tmp_path / "b")
+    assert lines[2:] == ["python=false", "cpp=true", "esp32=true"]
 
 
 def test_checks_follow_their_crates_in_ci_only() -> None:
