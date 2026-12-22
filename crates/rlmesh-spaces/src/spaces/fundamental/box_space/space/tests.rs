@@ -83,9 +83,9 @@ fn test_uint_builder_encodes_large_float_bounds_without_signed_wrap() {
 }
 
 #[test]
-fn test_validate_refuses_a_box_of_shape_unit_by_its_rank() {
-    let spec = SpaceSpec {
-        shape: vec![],
+fn test_validate_takes_a_box_of_shape_unit_and_refuses_a_dimension_of_zero() {
+    let spec = |shape: Vec<i64>| SpaceSpec {
+        shape,
         dtype: DType::Float32,
         spec: Some(SpaceKind::Box(BoxSpec {
             bounds: Some(BoxBounds::Uniform(UniformBounds {
@@ -94,10 +94,11 @@ fn test_validate_refuses_a_box_of_shape_unit_by_its_rank() {
             })),
         })),
     };
-    let error = crate::spaces::validate_space(&spec)
+    assert!(crate::spaces::validate_space(&spec(vec![])).is_ok());
+    let error = crate::spaces::validate_space(&spec(vec![0, 3]))
         .unwrap_err()
         .to_string();
-    assert_eq!(error, "$: [Box] shape must be set (rank >= 1)");
+    assert_eq!(error, "$: [Box] shape[0] must be > 0");
 }
 
 #[test]

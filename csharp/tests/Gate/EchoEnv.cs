@@ -49,6 +49,7 @@ static class Gate
         "box_u32" => new BoxSpace(0, 1 << 30, [2], DType.UInt32),
         "box_bool" => new BoxSpace(0, 1, [3], DType.Bool),
         "box_mixed_bounds" => throw new Unsupported("a C# BoxSpace takes one bound for every element"),
+        "box_scalar" => new BoxSpace(-1, 1, []),
         "discrete" => new DiscreteSpace(4),
         "discrete_start" => new DiscreteSpace(5, start: -2),
         "multi_binary" => new MultiBinarySpace(4),
@@ -67,7 +68,6 @@ static class Gate
         "tuple" => new TupleSpace(new DiscreteSpace(2), new BoxSpace(-1, 1, [2])),
         "tuple_nested" => new TupleSpace(new DictSpace(new() { ["a"] = new DiscreteSpace(2) }), new TupleSpace(new MultiBinarySpace(2), new BoxSpace(-1, 1, [2]))),
         "text" => new TextSpace(12, charset: "abc xyz"),
-        "scalar_box" => new BoxSpace(-1, 1, []),
         _ => new BoxSpace(-1, 1, [3]),
     };
 

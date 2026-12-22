@@ -152,15 +152,6 @@ def test_a_step_both_terminated_and_truncated_arrives_so() -> None:
     assert flags == [(False, False), (False, False), (True, True)]
 
 
-def test_a_scalar_box_is_refused_at_once_by_name() -> None:
-    started = time.perf_counter()
-    child = program("env", "scalar_box", ADDRESS)
-    line = first_line(child)
-    _, err = child.communicate(timeout=30)
-    assert child.returncode != 0 and "shape" in err, (line, err)
-    assert time.perf_counter() - started < 2
-
-
 class Echoed(gym.Wrapper):  # type: ignore[misc]
     def __init__(self, env: Any) -> None:
         super().__init__(env)

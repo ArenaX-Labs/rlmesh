@@ -216,6 +216,7 @@ SPACES = {
     "box_i32": spaces.Box(-(2**20), 2**20, (3,), np.int32),
     "box_u32": spaces.Box(0, 2**30, (2,), np.uint32),
     "box_bool": spaces.Box(0, 1, (3,), np.bool_),
+    "box_scalar": spaces.Box(-1, 1, (), np.float32),
     "discrete": spaces.Discrete(4),
     "discrete_start": spaces.Discrete(5, start=-2),
     "multi_discrete": spaces.MultiDiscrete([3, 5, 2]),
@@ -254,6 +255,7 @@ ACTION_SPACES = [
     "box_f64_inf",
     "box_i8",
     "box_i32",
+    "box_scalar",
     "discrete",
     "discrete_start",
     "multi_discrete_2d",
@@ -646,7 +648,6 @@ REFUSED = {
         lambda: SpaceEnv(spaces.OneOf((spaces.Discrete(2), spaces.Discrete(3)))),
         "OneOf",
     ),
-    "scalar_box": (lambda: SpaceEnv(spaces.Box(-1, 1, (), np.float32)), "shape"),
     "info_object": (lambda: SpaceEnv(info=lambda t: {"thing": Unencodable()}), "thing"),
     "info_big_int": (lambda: SpaceEnv(info=lambda t: {"big": 2**70}), "big"),
 }

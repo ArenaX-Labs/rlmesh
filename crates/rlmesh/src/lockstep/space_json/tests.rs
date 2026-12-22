@@ -42,6 +42,16 @@ fn details(space: &SpaceSpec) -> Value {
 }
 
 #[test]
+fn a_box_of_no_dimensions_is_bounded_by_one_number_a_side() {
+    for bounds in [uniform(-1.0, 0.5), each(&[-1.0], &[0.5])] {
+        let space = boxed(DType::Float32, &[], bounds);
+        assert_eq!(details(&space), json!({"low": -1.0, "high": 0.5}));
+        let back = from_json(&to_json(&space)).expect("a space");
+        assert_eq!(back, boxed(DType::Float32, &[], uniform(-1.0, 0.5)));
+    }
+}
+
+#[test]
 fn equal_bounds_are_equal_however_they_were_declared() {
     const INF: f64 = f64::INFINITY;
     let one = 0.1_f32;

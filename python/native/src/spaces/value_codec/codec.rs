@@ -362,22 +362,10 @@ pub(crate) fn decode_array_like_value_with_backend<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let dtype = dtype_name(space.dtype as i32);
     if backend.prefers_numpy(py)? {
-        let array = py
+        return py
             .import("numpy")?
-            .call_method1("frombuffer", (bytes, dtype))?;
-        if space.shape.is_empty() {
-            return array.call_method0("item");
-        }
-        return array.call_method1("reshape", (space.shape.clone(),));
-    }
-    if space.shape.is_empty() {
-        let scalars = decode_scalars(bytes, resolve_dtype(space.dtype))?;
-        return scalar_to_bound(
-            py,
-            scalars.first().ok_or_else(|| {
-                pyo3::exceptions::PyValueError::new_err("expected one decoded scalar")
-            })?,
-        );
+            .call_method1("frombuffer", (bytes, dtype))?
+            .call_method1("reshape", (space.shape.clone(),));
     }
     make_tensor(py, bytes.to_vec(), shape_to_usize(&space.shape)?, dtype)
 }

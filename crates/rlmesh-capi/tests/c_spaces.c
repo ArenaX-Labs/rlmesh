@@ -214,6 +214,14 @@ int main(void) {
   CHECK(rlmesh_space_shape(u, dims, 2, &n) == RLMESH_OK && dims[0] == 3);
   rlmesh_space_free(u);
 
+  RLMeshBox* number = NULL;
+  RLMeshValue* half = NULL;
+  CHECK(rlmesh_box_new(rlmesh_bound_float(0.0), rlmesh_bound_float(1.0), NULL, 0, NULL, &number) ==
+        RLMESH_OK);
+  CHECK(rlmesh_value_float(0.5, &half) == RLMESH_OK && rlmesh_space_contains(number, half));
+  rlmesh_value_free(half);
+  rlmesh_space_free(number);
+
   RLMeshBox* bad = NULL;
   bopt.dtype = RLMESH_DTYPE_INT32;
   CHECK(rlmesh_box_new(rlmesh_bound_float(0.5), rlmesh_bound_float(3.0), shape, 1, &bopt, &bad) ==

@@ -234,10 +234,6 @@ fn int_dtype_f64_bounds(dtype: DType) -> (f64, f64) {
 }
 
 pub(crate) fn validate_box_at(space: &SpaceSpec, path: &str) -> Result<(), SpaceError> {
-    if space.shape.is_empty() {
-        return err_space!(path, "Box", "shape must be set (rank >= 1)");
-    }
-
     if space.dtype == DType::Unspecified {
         return err_space!(path, "Box", "dtype must be set");
     }

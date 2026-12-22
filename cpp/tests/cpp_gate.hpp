@@ -34,6 +34,7 @@ inline Space gate_space(const std::string& row) {
   if (row == "box_i32") return typed_box(-(1 << 20), 1 << 20, {3}, DType::Int32);
   if (row == "box_u32") return typed_box(0, 1 << 30, {2}, DType::Uint32);
   if (row == "box_bool") return typed_box(0, 1, {3}, DType::Bool);
+  if (row == "box_scalar") return f32_box(-1, 1, {});
   if (row == "discrete") return Discrete(4);
   if (row == "discrete_start") return Discrete(5, DiscreteOptions{-2});
   if (row == "multi_discrete") return MultiDiscrete({3, 5, 2});
@@ -52,7 +53,6 @@ inline Space gate_space(const std::string& row) {
   if (row == "tuple_nested")
     return Tuple({Dict({{"a", Discrete(2)}}), Tuple({MultiBinary({2}), f32_box(-1, 1, {2})})});
   if (row == "text") return Text(12, TextOptions{1, "abc xyz"});
-  if (row == "scalar_box") return f32_box(-1, 1, {});
   return f32_box(-1, 1, {3});
 }
 

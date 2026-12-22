@@ -1019,6 +1019,22 @@ fn cases() -> Vec<(&'static str, EnvContract)> {
                 2,
             ),
         ),
+        (
+            "a tagged reading and an action of no dimensions, in two lanes",
+            contract(
+                "Valve-v0",
+                dict(vec![
+                    ("grip", boxed(DType::Float64, &[], 0.0, 1.0)),
+                    ("count", boxed(DType::Uint8, &[], 0.0, 9.0)),
+                ]),
+                boxed(DType::Float32, &[], -1.0, 1.0),
+                Some(json!({
+                    "observation": {"grip": {"type": "state", "role": "proprio/gripper"}},
+                    "action": {"components": [{"role": "action/gripper", "dim": 1}]},
+                })),
+                2,
+            ),
+        ),
     ]
 }
 

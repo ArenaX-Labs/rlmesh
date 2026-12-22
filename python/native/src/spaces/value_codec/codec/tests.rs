@@ -285,7 +285,7 @@ fn encode_without_numpy_accepts_matching_tensor() {
 }
 
 #[test]
-fn decode_with_numpy_scalar_box_returns_scalar() {
+fn decode_with_numpy_keeps_the_shape_and_dtype_of_a_box_of_shape_unit() {
     Python::attach(|py| {
         numpy(py);
         let space = box_spec(Vec::<i64>::new());
@@ -293,10 +293,9 @@ fn decode_with_numpy_scalar_box_returns_scalar() {
 
         let decoded =
             decode_array_like_value_with_backend(py, &bytes, &space, ValueBackend::Auto).unwrap();
-        assert!(
-            !decoded.hasattr("shape").unwrap(),
-            "expected a scalar, got an array-like: {decoded:?}"
-        );
+        let shape: Vec<i64> = decoded.getattr("shape").unwrap().extract().unwrap();
+        assert!(shape.is_empty());
+        assert_eq!(decoded.getattr("dtype").unwrap().str().unwrap(), "float32");
         assert!((decoded.extract::<f64>().unwrap() - 0.5).abs() < 1e-6);
     });
 }

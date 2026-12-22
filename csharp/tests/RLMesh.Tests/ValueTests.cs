@@ -88,6 +88,7 @@ public sealed class ValueTests
         }
         // What the README's table of spaces says a value is, and how it reads one.
         Assert.True(new BoxSpace(-1, 1, [3]).Contains(new float[] { 0, 0, 0 })); Assert.Equal(3, new BoxSpace(-1, 1, [3]).Sample().AsArray<float>().Length);
+        Assert.True(new BoxSpace(0, 1, []).Contains(0.5)); Assert.Single(new BoxSpace(0, 1, []).Sample().AsArray<float>());
         Assert.True(new BoxSpace(0, 255, [2, 2, 3], DType.UInt8).Contains(Tensor.From(new byte[12], 2, 2, 3)));
         Assert.True(new MultiDiscreteSpace(3, 5).Contains(new long[] { 2, 4 })); Assert.Equal(2, new MultiDiscreteSpace(3, 5).Sample().AsArray<long>().Length);
         Assert.True(new MultiBinarySpace(4).Contains(new byte[] { 1, 0, 0, 1 })); Assert.Equal(4, new MultiBinarySpace(4).Sample().AsArray<byte>().Length);
