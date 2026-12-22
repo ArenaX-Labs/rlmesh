@@ -49,6 +49,6 @@ def predict(observation: numpy_realtime.Observation) -> dict[str, Any]:
 
 
 assert_type(
-    numpy_realtime.drive({"hz": 10}, "bot", predict, session="", seed=0), RunStats
+    numpy_realtime.drive({"hz": 10}, "bot", predict, session="", duration=1.0), RunStats
 )
 assert_type(realtime.drive({"hz": 10}, None, predict, session=""), RunStats)
