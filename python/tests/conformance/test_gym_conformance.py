@@ -391,7 +391,7 @@ def test_actions_are_cast_to_the_space_dtype_and_refused_when_the_kind_differs()
         remote.reset(seed=0)
         remote.step(np.array([0.1, 0.2, 0.3]))
         remote.step([0.5, -0.5, 1.0])
-        with pytest.raises(TypeError, match="shape"):
+        with pytest.raises(ValueError, match="shape"):
             remote.step(np.zeros(4))
     assert [a.dtype for a in box.actions] == [np.float32, np.float32]
     assert box.actions[1].tolist() == [0.5, -0.5, 1.0]

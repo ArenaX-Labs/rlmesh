@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use pyo3::prelude::*;
-use pyo3::types::{PyAny, PyDict, PyList, PyTuple};
+use pyo3::types::{PyAny, PyBytes, PyDict, PyList, PyString, PyTuple};
 use rlmesh_spaces::spaces::{SpaceKind, SpaceSpec};
 use rlmesh_spaces::{Conformance, SpaceValue, Tensor, conform};
 
@@ -426,6 +426,15 @@ fn batched_items<'py>(
     }
 
     let normalized = normalize_space_value_input(value)?;
+    if normalized.is_instance_of::<PyString>()
+        || normalized.is_instance_of::<PyBytes>()
+        || normalized.is_instance_of::<PyDict>()
+    {
+        return Err(pyo3::exceptions::PyTypeError::new_err(format!(
+            "expected {num_envs} batched values, got a {}",
+            normalized.get_type().name()?
+        )));
+    }
     let items = normalized.try_iter()?.collect::<PyResult<Vec<_>>>()?;
     if items.len() != num_envs {
         return Err(pyo3::exceptions::PyValueError::new_err(format!(

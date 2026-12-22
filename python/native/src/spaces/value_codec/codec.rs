@@ -176,6 +176,13 @@ pub(super) fn py_any_to_space_value_unchecked(
         Some(SpaceKind::Discrete(_)) => {
             let unwrapped = scalar_from_native_tensor(value)?;
             let normalized = normalize_space_value_input(unwrapped.as_ref().unwrap_or(value))?;
+            if normalized.is_instance_of::<PyList>() || normalized.is_instance_of::<PyTuple>() {
+                let mut shape = Nested::default();
+                flatten_scalars(&normalized, 0, &mut shape, &mut Vec::new())?;
+                shape.fit(place, space)?;
+            } else if let Some(tensor) = extract_tensor(value)? {
+                fit(place, &shape_to_usize(tensor.inner.shape())?, space)?;
+            }
             let value = if let Ok(flag) = normalized.extract::<bool>() {
                 i64::from(flag)
             } else if let Ok(number) = normalized.extract::<i64>() {
@@ -557,15 +564,12 @@ fn encode_scalars(
     let mut flattened = Vec::new();
     let mut shape = Nested::default();
     flatten_scalars(value, 0, &mut shape, &mut flattened)?;
-    if shape.ragged {
-        return Err(to_py_err(place.ragged(&space.shape)));
-    }
-    let fit = fit(place, &shape.dims, space)?;
     let dtype = resolve_dtype(space.dtype);
     let mut bytes = Vec::with_capacity(flattened.len() * dtype_size(dtype));
     for item in flattened {
         pack_scalar_bytes(item.bind(value.py()), dtype, &mut bytes)?;
     }
+    let fit = shape.fit(place, space)?;
     Ok(fit.arrange(bytes.into(), dtype_size(dtype)).into_owned())
 }
 
@@ -577,6 +581,13 @@ struct Nested {
 }
 
 impl Nested {
+    fn fit(&self, place: &Place<'_>, space: &SpaceSpec) -> PyResult<Fit> {
+        if self.ragged {
+            return Err(to_py_err(place.ragged(&space.shape)));
+        }
+        fit(place, &self.dims, space)
+    }
+
     fn list(&mut self, depth: usize, len: usize) {
         match self.dims.get(depth) {
             Some(dim) => self.ragged |= *dim != len,

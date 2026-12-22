@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Mapping
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from ..spaces import to_gymnasium_space
 from ..spaces._internals import spec_details
@@ -102,7 +103,7 @@ def _cast(value: Any, dtype: Any, where: str) -> Any:
 def action_converter(
     space: Any, spec: SpaceSpec, batch: int | None = None, where: str = ""
 ) -> Convert:
-    """Gymnasium actions to the wire's leaf dtypes and shapes.
+    """Gymnasium actions to the wire's leaf dtypes; the native codec checks shapes and keys.
 
     ``batch`` is the leading lane count of a vector env's actions.
     """
@@ -122,7 +123,11 @@ def action_converter(
         def dict_action(value: Any) -> Any:
             if not isinstance(value, Mapping):
                 raise _refuse(where, f"expected a dict, got {type(value).__name__}")
-            return {key: convert(value[key]) for key, convert in children.items()}
+            items = cast("Mapping[Any, Any]", value).items()
+            return {
+                key: children[key](item) if key in children else item
+                for key, item in items
+            }
 
         return dict_action
     if isinstance(space, spaces.Tuple):
@@ -137,10 +142,11 @@ def action_converter(
     if isinstance(space, spaces.Text):
         return _identity
     dtype = np.dtype(spec.dtype)
-    shape = lead + tuple(space.shape)
+    discrete = isinstance(space, spaces.Discrete)
     multi_binary = isinstance(space, spaces.MultiBinary)
 
     def leaf(value: Any) -> Any:
+        array: Any
         if multi_binary:
             array = np.asarray(value)
             if array.dtype.kind not in "biu":
@@ -148,10 +154,12 @@ def action_converter(
             array = array.astype(dtype)
         else:
             array = _cast(value, dtype, where)
-        if array.shape != shape:
-            raise _refuse(where, f"shape {array.shape} does not fit {shape}")
-        if not shape:
-            return array.item()
+        if (
+            discrete
+            and array.size == math.prod(lead)
+            and array.shape[: len(lead)] == lead
+        ):
+            return array.reshape(lead) if lead else array.item()
         return array
 
     return leaf

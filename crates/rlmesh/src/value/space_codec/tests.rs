@@ -227,3 +227,33 @@ fn tuples_take_a_tuple_or_a_list() {
     ));
     assert!(!space_contains(&pair, &Value::List(vec![Value::Int(1)])));
 }
+
+#[test]
+fn a_choice_of_another_shape_is_a_value_error_and_one_of_another_type_a_type_error() {
+    let choice = spec(
+        &[],
+        CoreDType::Int64,
+        WireKind::Discrete(rlmesh_spaces::types::DiscreteSpec { n: 9, start: 0 }),
+    );
+    let ones = |shape: &[usize]| {
+        let count = shape.iter().product::<usize>();
+        Value::Tensor(Tensor::new(&vec![1; count], shape, DType::Uint8).unwrap())
+    };
+    assert!(value_to_space(&choice, &ones(&[1])).is_ok());
+    let pair = Value::List(vec![Value::Int(1), Value::Int(2)]);
+    for (wrong, shape) in [(ones(&[2]), "(2,)"), (pair, "(2,)"), (ones(&[0]), "(0,)")] {
+        let err = value_to_space(&choice, &wrong).unwrap_err();
+        assert_eq!(err.class(), crate::ErrorClass::ValueError);
+        assert_eq!(
+            err.to_string(),
+            format!("$: the value's shape is {shape}, and the space's is ()")
+        );
+    }
+    let pair = rlmesh_spaces::spaces::BoxSpaceBuilder::unbounded([2])
+        .build()
+        .unwrap();
+    for space in [&choice, &pair] {
+        let err = value_to_space(space, &Value::Text("left".into())).unwrap_err();
+        assert_eq!(err.class(), crate::ErrorClass::TypeError);
+    }
+}

@@ -170,7 +170,7 @@ fn value_to_space_unchecked(
             resolved(spec.dtype, CoreDType::Float32),
             place,
         )?),
-        Some(WireKind::Discrete(_)) => SpaceValue::Discrete(discrete(value)?),
+        Some(WireKind::Discrete(_)) => SpaceValue::Discrete(discrete(value, place)?),
         Some(WireKind::MultiBinary(_)) => {
             let dtype = resolved(spec.dtype, CoreDType::Int8);
             let bytes = array_bytes(value, spec, dtype, place)?;
@@ -245,7 +245,11 @@ fn scalars(bytes: &[u8], dtype: CoreDType) -> Result<Vec<Scalar>> {
     decode_scalars(bytes, dtype).map_err(|err| Error::invalid_argument(err.to_string()))
 }
 
-fn discrete(value: &Value) -> Result<i64> {
+fn discrete(value: &Value, place: &Place<'_>) -> Result<i64> {
+    if matches!(value, Value::Tensor(_) | Value::List(_) | Value::Tuple(_)) {
+        let shape = input_shape(value).ok_or_else(|| place.ragged(&[]))?;
+        place.fit(shape.iter().copied(), &[])?;
+    }
     match value {
         Value::Int(number) => Ok(*number),
         Value::Bool(flag) => Ok(i64::from(*flag)),
@@ -315,12 +319,12 @@ fn array_bytes<'a>(
     }
     let mut flat = Vec::new();
     flatten(value, &mut flat)?;
-    let shape = input_shape(value).ok_or_else(|| place.ragged(&spec.shape))?;
-    let fit = place.fit(shape.iter().copied(), &spec.shape)?;
     let mut bytes = Vec::with_capacity(flat.len() * size);
     for item in flat {
         pack(item, dtype, &mut bytes)?;
     }
+    let shape = input_shape(value).ok_or_else(|| place.ragged(&spec.shape))?;
+    let fit = place.fit(shape.iter().copied(), &spec.shape)?;
     Ok(fit.arrange(Cow::Owned(bytes), size))
 }
 

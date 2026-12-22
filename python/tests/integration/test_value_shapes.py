@@ -323,19 +323,172 @@ def test_an_action_key_the_env_does_not_have_is_dropped_and_named_once(
     assert all(action["arm"].keys() == {"pos"} for action in env.seen)
 
 
-def test_a_misspelt_key_passed_by_hand_is_refused_as_missing() -> None:
-    env = Keyed(gym.spaces.Dict({"arm": FLOATS}))
+def refused(path: str, got: str, declared: str) -> str:
+    return f"{path}: the value's shape is {got}, and the space's is {declared}"
+
+
+@pytest.fixture(params=["neutral", "numpy", "torch", "jax"])
+def client(request: pytest.FixtureRequest) -> tuple[Any, Callable[[Any], Any]]:
+    """A flavor of the package, and how its user makes an array."""
+    name = request.param
+    if name == "neutral":
+        return rlmesh, np.asarray
+    pytest.importorskip(name)
+    module = pytest.importorskip(f"rlmesh.{name}")
+    if name == "torch":
+        import torch
+
+        return module, lambda array: torch.from_numpy(np.ascontiguousarray(array))
+    if name == "jax":
+        import jax.numpy as jnp
+
+        return module, jnp.asarray
+    return module, np.asarray
+
+
+Wrong = list[tuple[Any, type[Exception], str]]
+
+
+def refuses(step: Callable[[Any], Any], wrong: Wrong) -> None:
+    got = []
+    for action, _, _ in wrong:
+        with pytest.raises(Exception) as raised:
+            step(action)
+        got.append((raised.type, str(raised.value)))
+    for (action, kind, text), (raised_as, said) in zip(wrong, got, strict=True):
+        assert issubclass(raised_as, kind) and text in said, (action, raised_as, said)
+
+
+ARM = gym.spaces.Dict({"arm": FLOATS})
+
+
+def test_a_wrong_action_is_refused_alike_by_every_client_and_binding(
+    client: Any,
+) -> None:
+    module, array = client
+    nine = gym.spaces.MultiDiscrete(np.full((2, 3), 9))
+    turned = refused("$", "(3, 2)", "(2, 3)")
+    tables: list[tuple[Any, Wrong]] = [
+        (
+            ARM,
+            [
+                ("left", TypeError, ""),
+                ({"arm": "left"}, TypeError, ""),
+                ({"arm": {"pos": array(STATE)}}, TypeError, ""),
+                (
+                    {"arm": array(STATE.T)},
+                    ValueError,
+                    refused("$.arm", "(3, 2)", "(2, 3)"),
+                ),
+                (
+                    {"arm": STATE.ravel().tolist()},
+                    ValueError,
+                    refused("$.arm", "(6,)", "(2, 3)"),
+                ),
+                ({"amr": array(STATE)}, ValueError, "missing key 'arm'"),
+            ],
+        ),
+        (gym.spaces.MultiBinary((2, 3)), [(array(BITS.T), ValueError, turned)]),
+        (nine, [(STATE.T.astype(np.int64).tolist(), ValueError, turned)]),
+        (
+            gym.spaces.Discrete(3),
+            [
+                (array(np.array([1, 2])), ValueError, refused("$", "(2,)", "()")),
+                ("left", TypeError, ""),
+            ],
+        ),
+    ]
+    for space, wrong in tables:
+        env = Keyed(space)
+        server = rlmesh.EnvServer(env, "127.0.0.1:0")
+        server.start()
+        try:
+            with module.RemoteEnv(server.address) as remote:
+                remote.reset(seed=0)
+                refuses(remote.step, wrong)
+        finally:
+            server.shutdown()
+        with module.Model(lambda _: None).bind(env) as binding:
+            binding.reset()
+            refuses(binding.step, wrong)
+        assert env.seen == []
+
+
+def test_a_wrong_batch_is_refused_alike_by_every_client(client: Any) -> None:
+    module, array = client
+
+    def batch(lane: Any) -> dict[str, Any]:
+        return {"arm": array(np.stack([lane, lane]))}
+
+    wrong: Wrong = [
+        ("left", TypeError, ""),
+        ({"arm": "left"}, TypeError, ""),
+        (batch(STATE.T), ValueError, refused("$.arm", "(3, 2)", "(2, 3)")),
+        (batch(STATE.ravel()), ValueError, refused("$.arm", "(6,)", "(2, 3)")),
+        ({"amr": batch(STATE)["arm"]}, ValueError, "missing key 'arm'"),
+        (
+            {"arm": array(np.stack([STATE] * 3))},
+            ValueError,
+            "expected 2 batched values, got 3",
+        ),
+        ([{"arm": array(STATE)}] * 2, TypeError, ""),
+    ]
+    envs = [Keyed(ARM), Keyed(ARM)]
+    server = rlmesh.EnvServer(envs, "127.0.0.1:0")
+    server.start()
+    try:
+        with module.RemoteVectorEnv(server.address) as remote:
+            remote.reset(seed=0)
+            refuses(remote.step, wrong)
+            assert [env.seen for env in envs] == [[], []]
+            remote.step({**batch(STATE), "spare": array(np.zeros(2))})
+    finally:
+        server.shutdown()
+    for env in envs:
+        assert env.seen[0].keys() == {"arm"}
+        assert np.array_equal(env.seen[0]["arm"], STATE)
+
+
+def test_ones_and_an_undeclared_key_pass_alike_by_every_client_and_binding(
+    client: Any,
+) -> None:
+    module, array = client
+    env = Keyed(ARM)
+    action = {"arm": array(STATE[None]), "spare": 1}
     server = rlmesh.EnvServer(env, "127.0.0.1:0")
     server.start()
     try:
-        with rlmesh.RemoteEnv(server.address) as remote:
+        with module.RemoteEnv(server.address) as remote:
             remote.reset(seed=0)
-            with pytest.raises(ValueError, match="missing key 'arm'"):
-                remote.step({"amr": STATE})
+            remote.step(action)
     finally:
         server.shutdown()
-    with rlmesh.numpy.Model(lambda _: {"arm": STATE}).bind(env) as binding:
+    with module.Model(lambda _: None).bind(env) as binding:
         binding.reset()
-        with pytest.raises(ValueError, match="missing key 'arm'"):
-            binding.step({"amr": STATE})
-    assert env.seen == []
+        binding.step(action)
+    assert len(env.seen) == 2
+    for seen in env.seen:
+        assert seen.keys() == {"arm"} and np.array_equal(seen["arm"], STATE)
+
+
+@pytest.mark.parametrize("published", [False, True])
+def test_a_vector_env_whose_image_tag_contradicts_its_space_is_not_served(
+    published: bool,
+) -> None:
+    tags = adapt.EnvTags(
+        observation={"camera": adapt.ImageTag(adapt.IMAGE_PRIMARY, layout="chw")},
+        action=ACTION,
+    )
+    env: Any = Vector(np.stack([PICTURE, PICTURE]))
+    options: dict[str, Any] = {"tags": tags}
+    if published:
+        env, options = adapt.tag(env, tags, validate=False), {}
+    with pytest.raises(adapt.AdapterResolutionError, match='looks like "hwc"'):
+        rlmesh.EnvServer(env, "127.0.0.1:0", **options)
+
+
+def test_one_number_of_the_wrong_dtype_is_not_called_several_actions() -> None:
+    env = Acts(gym.spaces.Box(0, 9, (), np.float32))
+    with pytest.raises(ValueError, match="float64") as refused:
+        rlmesh.numpy.Model(lambda _: np.array([2.5])).run(env, episodes=1)
+    assert "returned 1 actions" not in str(refused.value)

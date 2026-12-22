@@ -164,7 +164,7 @@ pub(crate) fn split_lanes(
 
 fn check_width(items: Vec<Value>, num_envs: usize) -> Result<Vec<Value>> {
     if items.len() != num_envs {
-        return Err(batch_error(format!(
+        return Err(Error::invalid_argument(format!(
             "a batch of {} values for {num_envs} envs",
             items.len()
         )));

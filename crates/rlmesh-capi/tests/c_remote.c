@@ -321,7 +321,7 @@ int main(void) {
   CHECK(rlmesh_remote_vector_env_cancel_handle(vector, &handle_token) == RLMESH_OK);
   CHECK(rlmesh_ext_cancel_token_cancel(handle_token) == RLMESH_OK);
   CHECK(rlmesh_remote_vector_env_step(vector, wrong_width, &obs, rewards, terms, truncs, 2, &len,
-                                      &info) == RLMESH_ERR_TYPE);
+                                      &info) == RLMESH_ERR_INVALID_ARGUMENT);
   CHECK(rlmesh_remote_vector_env_step(vector, malformed, &obs, rewards, terms, truncs, 2, &len,
                                       &info) == RLMESH_ERR_INVALID_ARGUMENT);
   CHECK(rlmesh_remote_vector_env_step(vector, actions, &obs, rewards, terms, truncs, 2, &len,
