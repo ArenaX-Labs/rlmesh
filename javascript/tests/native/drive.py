@@ -4,47 +4,35 @@ import json
 import sys
 
 import numpy as np
-from rlmesh.numpy import realtime
+import rlmesh
+import rlmesh.numpy
 
-SPEC = {
-    "hz": 10,
-    "inputs": {
-        "pos": {"kind": "joints", "at": "arm", "fields": ["pos"]},
-        "opening": {"kind": "gripper", "at": "gripper"},
-    },
-    "actions": {
-        "arm": {
-            "kind": "joints",
-            "at": "arm",
-            "command": "position",
-            "hz": 50,
-            "chunk": 10,
-        },
-        "gripper": {
-            "kind": "gripper",
-            "at": "gripper",
-            "command": "position",
-            "hz": 50,
-            "chunk": 10,
-        },
-    },
-}
 WANTED = [0.5, 0.25, 0.75]
+FOREVER = len(sys.argv) > 2
 
 read: list[float] = []
 
 
-def predict(obs, controller):
-    read[:] = [float(x) for x in [*obs["pos"].ravel(), *obs["opening"].ravel()]]
-    if read == WANTED and len(sys.argv) == 2:
-        controller.stop()
-    return {
-        "arm": np.tile(np.float32(WANTED[:2]), (10, 1)),
-        "gripper": np.full((10, 1), WANTED[2], np.float32),
-    }
+class Drive(rlmesh.numpy.Model):
+    spec = rlmesh.NO_ADAPTER
+    native_chunk = 10
+
+    def predict_chunk(self, observation, horizon):
+        arm, gripper = observation["arm"]["pos"], observation["gripper"]
+        read[:] = [*arm.tolist(), *gripper.tolist()]
+        return np.tile(np.float32(WANTED), (10, 1))
 
 
-with realtime.Controller(SPEC, session=sys.argv[1], name="driver") as driver:
-    driver.bind("arm7")
-    driver.run(predict, duration=30)
+class UntilRead(rlmesh.RunHooks):
+    def on_step(self, event):
+        if read == WANTED and not FOREVER:
+            raise rlmesh.StopRun
+
+
+Drive().run(
+    f"{sys.argv[1]}/arm7",
+    clock=rlmesh.Clock.wall(tick_hz=50, replan_every=5),
+    duration=30,
+    hooks=UntilRead(),
+)
 print(json.dumps(read))

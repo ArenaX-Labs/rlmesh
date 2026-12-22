@@ -59,7 +59,7 @@ const PARTS = {
   task: { kind: "text" },
 };
 
-test("a Python controller drives a Node robot, which holds when it stops", async () => {
+test("a Python model drives a Node robot, which holds when it stops", async () => {
   const session = `127.0.0.1:${await freePort()}`;
   await using robot = await connectRobot(
     { name: "arm7", parts: { arm: ARM, gripper: PARTS.gripper } },

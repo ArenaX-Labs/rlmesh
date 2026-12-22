@@ -124,6 +124,12 @@ await using session = await hostSession(); // on a free port
 await using robot = await connectRobot(deskArm, { session });
 ```
 
+A Python model drives the robot at `robot.address`, 10 actions a second here:
+
+```python
+model.run(address, clock=rlmesh.Clock.wall(tick_hz=10))
+```
+
 `session.address` and `robot.address` hold the session's key. Whoever has it can join, so treat it as a
 password.
 
