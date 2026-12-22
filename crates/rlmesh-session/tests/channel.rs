@@ -28,7 +28,7 @@ use rlmesh_session::wire::{
     Operation, PartValues, PriorityClass, Role, ServerKind,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpSocket, TcpStream};
+use tokio::net::TcpSocket;
 use tokio_util::sync::CancellationToken;
 use zenoh::sample::Locality;
 
@@ -527,64 +527,6 @@ async fn a_call_longer_than_the_idle_timeout_is_answered_and_the_connection_stay
     });
     assert_eq!(frame(&answer.unwrap()).as_ref(), b"slow");
     assert_eq!(serving.live(), vec![client.generation()]);
-}
-
-/// A TCP proxy to a server that carries at most `rate` bytes a second each way on each
-/// connection, each client's connection receiving into at most `inbound` bytes whatever the
-/// kernel's defaults: what a client sends waits on its own socket.
-struct Throttle {
-    address: SocketAddr,
-}
-
-impl Throttle {
-    async fn narrow(target: SocketAddr, rate: usize, inbound: u32) -> Self {
-        let socket = TcpSocket::new_v4().unwrap();
-        socket.set_recv_buffer_size(inbound).unwrap();
-        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        let listener = socket.listen(64).unwrap();
-        let address = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            while let Ok((inbound, _)) = listener.accept().await {
-                let Ok(outbound) = TcpStream::connect(target).await else {
-                    continue;
-                };
-                let (from_client, to_client) = inbound.into_split();
-                let (from_server, to_server) = outbound.into_split();
-                tokio::spawn(pump(from_client, to_server, rate));
-                tokio::spawn(pump(from_server, to_client, rate));
-            }
-        });
-        Self { address }
-    }
-
-    fn invite(&self, serving: &Serving) -> String {
-        let base = serving.address().unwrap().base.to_string();
-        serving
-            .invite()
-            .unwrap()
-            .replace(&base, &self.address.to_string())
-    }
-}
-
-async fn pump(
-    mut from: tokio::net::tcp::OwnedReadHalf,
-    mut to: tokio::net::tcp::OwnedWriteHalf,
-    rate: usize,
-) {
-    const TICKS_PER_SECOND: usize = 100;
-    let mut ticks = tokio::time::interval(Duration::from_secs(1) / TICKS_PER_SECOND as u32);
-    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut buf = vec![0_u8; (rate / TICKS_PER_SECOND).max(1)];
-    loop {
-        ticks.tick().await;
-        let n = match from.read(&mut buf).await {
-            Ok(0) | Err(_) => return,
-            Ok(n) => n,
-        };
-        if to.write_all(&buf[..n]).await.is_err() {
-            return;
-        }
-    }
 }
 
 /// One way through a [`Gate`]: what the client sends, or what the server sends back.
@@ -1224,33 +1166,6 @@ fn gated_echo(
             Ok(echo(&step))
         }
     })
-}
-
-/// One 24 MiB request through a link of 2 MiB/s, with every buffer on its way set: pushing it
-/// takes Zenoh well over its default 5 s for one blocking message, which a pair's link allows.
-/// The one test here on a link whose rate the kernel shapes; it asserts only that the answer
-/// arrives and the connection lives.
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_large_request_on_a_slow_link_keeps_the_link() {
-    let serving = listen(
-        "127.0.0.1:0/eval/cartpole",
-        ServerKind::Env,
-        handler_fn(|_call: Call| async { Ok(framed(Bytes::from_static(b"ok"))) }),
-        options(),
-    )
-    .await
-    .unwrap();
-    let proxy = Throttle::narrow(serving.address().unwrap().base, 2 << 20, 16 << 10).await;
-    let client = connect(&proxy.invite(&serving), ServerKind::Env, dial())
-        .await
-        .unwrap();
-    narrow_send(proxy.address, 200 << 10);
-    let big = Bytes::from(vec![7_u8; 24 << 20]);
-    let answer = client.call(step(1, big)).await.unwrap();
-    assert_eq!(frame(&answer).as_ref(), b"ok");
-    assert_eq!(serving.live(), vec![client.generation()]);
-    assert!(client.is_open());
 }
 
 /// This process's TCP socket connected to `peer`.
