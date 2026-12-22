@@ -180,7 +180,7 @@ impl<'a> Binder<'a> {
         if let Some(from) = slot.entry.range {
             let to = fields
                 .iter()
-                .map(|f| field_range(part, kind, &f.name, &f.unit))
+                .map(|f| field_range(part, kind, f, &slot.unit(kind, f)))
                 .collect::<Option<Vec<_>>>()
                 .and_then(|r| {
                     r.first()
@@ -258,19 +258,7 @@ impl<'a> Binder<'a> {
             if q == Quantity::None {
                 continue;
             }
-            let from = slot
-                .entry
-                .units
-                .iter()
-                .find(|(n, _)| n == &f.name)
-                .map(|(_, u)| u.clone())
-                .unwrap_or_else(|| {
-                    if q == Quantity::Custom {
-                        f.unit.clone()
-                    } else {
-                        q.si().to_string()
-                    }
-                });
+            let from = slot.unit(kind, f);
             match self.unit_step(slot, part, kind, &f.name, &from, &f.unit, &path) {
                 Ok(Some(step)) => plan.steps.push(step),
                 Ok(None) => {}

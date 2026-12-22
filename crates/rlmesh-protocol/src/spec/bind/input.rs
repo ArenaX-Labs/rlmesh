@@ -132,23 +132,10 @@ impl<'a> Binder<'a> {
                 }
             }
             for f in &mut fields {
-                let q = quantity(kind, &f.name, &f.unit);
-                let target = slot
-                    .entry
-                    .units
-                    .iter()
-                    .find(|(n, _)| n == &f.name)
-                    .map(|(_, u)| u.clone())
-                    .unwrap_or_else(|| {
-                        if q == Quantity::Custom {
-                            f.unit.clone()
-                        } else {
-                            q.si().to_string()
-                        }
-                    });
-                if q == Quantity::None {
+                if quantity(kind, &f.name, &f.unit) == Quantity::None {
                     continue;
                 }
+                let target = slot.unit(kind, f);
                 match self.unit_step(slot, part, kind, &f.name, &f.unit, &target, &path) {
                     Ok(Some(step)) => {
                         if !f.dtype.is_float() {
@@ -228,7 +215,10 @@ impl<'a> Binder<'a> {
             if let Some(to) = slot.entry.range {
                 let from = fields
                     .iter()
-                    .map(|f| field_range(part, kind, &f.name, &f.unit))
+                    .map(|f| {
+                        let declared = source_fields.iter().find(|d| d.name == f.name)?;
+                        field_range(part, kind, declared, &f.unit)
+                    })
                     .collect::<Option<Vec<_>>>()
                     .and_then(|r| {
                         r.first()
