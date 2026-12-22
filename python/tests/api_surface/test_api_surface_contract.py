@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import json
 
 from rlmesh_api_surface import (
@@ -9,23 +10,26 @@ from rlmesh_api_surface import (
 )
 from rlmesh_api_surface.api_surface import CONTRACT_SNAPSHOT
 
+# One collection reads every module and takes tens of seconds.
+python_surface = functools.cache(collect_python_api_surface)
+
 
 def test_api_surface_contract() -> None:
     expected = json.loads(CONTRACT_SNAPSHOT.read_text(encoding="utf-8"))
 
-    surface = collect_python_api_surface()
+    surface = python_surface()
 
     assert surface.to_contract() == expected
 
 
 def test_stable_public_api_has_documentation() -> None:
-    surface = collect_python_api_surface()
+    surface = python_surface()
 
     assert surface.missing_stable_documentation() == []
 
 
 def test_bridge_and_deferred_parameter_labels() -> None:
-    objects = collect_python_api_surface().to_contract()["rlmesh"]["objects"]
+    objects = python_surface().to_contract()["rlmesh"]["objects"]
     assert objects["sanitize_metadata"]["stability"] == "Bridge"
     assert objects["params"]["stability"] == "Experimental"
     for name in ("Model", "EnvFactory"):
@@ -33,7 +37,7 @@ def test_bridge_and_deferred_parameter_labels() -> None:
 
 
 def test_adapter_function_and_plumbing_labels() -> None:
-    objects = collect_python_api_surface().to_contract()["rlmesh.adapters"]["objects"]
+    objects = python_surface().to_contract()["rlmesh.adapters"]["objects"]
     assert objects["tag"]["kind"] == "function"
     assert "validate: bool = True" in objects["tag"]["signature"]
     assert "signature" not in objects["Adapter"]
@@ -45,7 +49,7 @@ def test_adapter_function_and_plumbing_labels() -> None:
 
 
 def test_recording_types_are_stable_with_internal_helpers() -> None:
-    contract = collect_python_api_surface().to_contract()
+    contract = python_surface().to_contract()
     assert contract["rlmesh"]["objects"]["FrameSources"]["stability"] == "Stable"
     objects = contract["rlmesh.recorder"]["objects"]
     for name in ("SCHEMA", "MediaRef", "EpisodeRecord", "WorkloadRecord", "Recorder"):
@@ -55,7 +59,7 @@ def test_recording_types_are_stable_with_internal_helpers() -> None:
 
 
 def test_members_name_a_capability_only_where_it_differs() -> None:
-    contract = collect_python_api_surface().to_contract()
+    contract = python_surface().to_contract()
     server = contract["rlmesh"]["objects"]["EnvServer"]
     assert server["capability"] == ["env.serve.background"]
     assert server["members"]["serve"]["capability"] == ["env.serve.foreground"]
@@ -67,7 +71,7 @@ def test_members_name_a_capability_only_where_it_differs() -> None:
 
 
 def test_a_reexport_takes_the_tag_of_the_object_it_names() -> None:
-    contract = collect_python_api_surface().to_contract()
+    contract = python_surface().to_contract()
     assert contract["rlmesh.spaces"]["objects"]["SpaceSpec"]["capability"] == [
         "values.space_specs"
     ]
@@ -77,7 +81,7 @@ def test_a_reexport_takes_the_tag_of_the_object_it_names() -> None:
 
 
 def test_conformance_exemptions_stay_out_of_the_snapshot() -> None:
-    surface = collect_python_api_surface()
+    surface = python_surface()
     assert "conformance_exempt" not in api_surface_contract_json(surface)
     docs = docs_api_surface_payload(surface, package_version="0", metadata={})
     assert "conformance_exempt" not in json.dumps(docs)
