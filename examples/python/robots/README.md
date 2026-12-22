@@ -9,6 +9,17 @@ uv run python examples/python/robots/shadow_first.py --drive
 
 `model.run(robot.address, clock=rlmesh.Clock.wall())` drives a robot that keeps its own time. It is Experimental.
 
+## Two arms
+
+Two arms under one model are one `Robot`, so one program runs both.
+
+```python
+left = robot.add("left_arm", parts.Joints(...))
+right = robot.add("right_arm", parts.Joints(...))
+```
+
+The model's spec tells them apart by `part=LEFT_ARM` and `part=RIGHT_ARM`, from `rlmesh.adapters`. One model cannot drive two robot programs.
+
 ## What RLMesh does not do for you
 
 - Use it only where you can stop the robot by other means. It must never be the only thing between a robot and a person.
@@ -22,7 +33,7 @@ uv run python examples/python/robots/shadow_first.py --drive
 1. Test the hardware e-stop with a run up. Stay outside the robot's reach with one hand on the stop, and keep everyone else away.
 2. Set the lowest speed and force and a small workspace in the robot's own controller. Give every commanded part `limits`.
 3. Write the model's spec from how the model was trained, not from the refusal.
-4. State the model's rate once, in the spec's `Timing(tick_hz=...)`. Read it back from `result.clock`.
+4. State the model's rate once, in the spec's `Timing(tick_hz=...)`. Read it back from `result.clock`. A model that starts a chunk less often than the robot's parts can wait is refused, with the numbers to change.
 5. If the model commands deltas, check that each action is one step and not an offset from the start of its chunk.
 6. Run with `mode="shadow"` for a minute. Print each action beside the measured pose, and check its unit, sign, order and size by eye.
 7. Read every caution in `result.advisories` and do what it says.

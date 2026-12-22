@@ -664,6 +664,7 @@ fn prepare(
     name: &str,
 ) -> Result<Prepared> {
     let wall = call.settings.wall;
+    let shadow = matches!(call.settings.mode, RunMode::Shadow);
     let cancelled = &call.cancelled;
     let handler = call.handler.as_mut();
     let spec = match wait(cancelled, handler.drives())? {
@@ -731,12 +732,13 @@ fn prepare(
                     .filter(|(entry, _)| read_by(&needs, entry))
                     .map(|(entry, p)| (entry.as_str(), *p))
                     .collect();
+                let paced = spec::paced(robot, &commanded, &cadence, shadow)?;
                 let max_age = wall.max_age_given();
                 let controlled =
                     spec::controlled(name, robot, &read, &commanded, &cadence, max_age)?;
-                Ok((contract, needs, cadence, controlled))
+                Ok((contract, needs, cadence, controlled, paced))
             });
-    let (contract, needs, cadence, controlled) = match settled {
+    let (contract, needs, cadence, controlled, paced) = match settled {
         Ok(settled) => settled,
         Err(err) => {
             release(setup.as_ref(), &env_id);
@@ -752,7 +754,7 @@ fn prepare(
         reads,
         cadence.chunk,
     );
-    unchecked.extend(changed);
+    unchecked.extend(changed.into_iter().chain(paced));
     Ok(Prepared {
         native_chunk: needs.native_chunk.or(call.declared.native_chunk),
         contract,

@@ -136,6 +136,59 @@ fn the_action_grid_is_the_clock_s_rate_else_the_spec_s_and_never_the_robot_s() {
 }
 
 #[test]
+fn a_cadence_that_stops_the_robot_is_refused_and_only_said_in_shadow() {
+    let robot = ParticipantId::new("arm").unwrap();
+    let paced = |parts: &[PartSpec], (tick_hz, replan_every, chunk): (f64, u32, u32), shadow| {
+        let commanded: Vec<&PartSpec> = parts.iter().filter(|p| p.command.is_some()).collect();
+        let cadence = Cadence {
+            tick_hz,
+            tick_hz_given: true,
+            replan_every,
+            chunk,
+        };
+        spec::paced(&robot, &commanded, &cadence, shadow).map_err(|err| err.to_string())
+    };
+    // The parts' defaults: an action is played for 200 ms, and the next waited for 100 ms.
+    let defaults = parts(VLA_ROBOT);
+    assert_eq!(paced(&defaults, (10.0, 3, 8), false), Ok(Vec::new()));
+    let refused = paced(&defaults, (10.0, 4, 8), false).unwrap_err();
+    for named in [
+        "arm:tcp (pose, delta) stops the robot between chunks (QUEUE_DRY)",
+        "every 400 ms",
+        "for 200 ms at most once its chunk arrives (max_action_age_ms)",
+        "waits 100 ms for the next one (hold_max_ms)",
+        "replan_every=2 or less",
+        "if its owner agrees",
+    ] {
+        assert!(refused.contains(named), "{named}: {refused}");
+    }
+    let said = paced(&defaults, (10.0, 4, 8), true).unwrap();
+    assert_eq!(said.len(), 2, "one for each part: {said:?}");
+    assert_eq!(said[0], refused);
+    let slow = paced(&defaults, (2.0, 1, 1), false).unwrap_err();
+    assert!(
+        slow.contains("answer more often: one of its ticks is 500 ms"),
+        "{slow}"
+    );
+
+    let holds = parts(
+        r#"{"lamp": {"kind": "value", "hz": 10, "command": "set", "safe": "hold", "latch": true}}"#,
+    );
+    assert_eq!(paced(&holds, (1.0, 1, 1), false), Ok(Vec::new()));
+
+    let wheel = parts(
+        r#"{"wheel": {"kind": "joints", "names": ["axle"], "hz": 100, "command": "velocity",
+                      "safe": "stop"}}"#,
+    );
+    assert_eq!(paced(&wheel, (20.0, 1, 2), false), Ok(Vec::new()));
+    for shadow in [false, true] {
+        let gaps = paced(&wheel, (20.0, 1, 1), shadow).unwrap_err();
+        assert!(gaps.contains("arm:wheel (joints, velocity)"), "{gaps}");
+        assert!(gaps.contains("at least 3 actions at once"), "{gaps}");
+    }
+}
+
+#[test]
 fn each_clock_refuses_the_other_s_settings_by_name() {
     let settings = [("episodes", true), ("seeds", false)];
     let wall = [("duration", true), ("mode", true)];

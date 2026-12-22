@@ -1392,6 +1392,10 @@ class ModelBase(Generic[ObsT, ActT]):
           :attr:`RunResult.advisories <rlmesh.RunResult.advisories>` lists the
           part behind each role. A model with ``spec=NO_ADAPTER`` drives every
           commandable part with the values it answers.
+        - Two arms under one model are one robot, with a part for each such
+          as ``left_arm`` and ``right_arm``, which the spec tells apart by
+          ``part=LEFT_ARM`` and ``part=RIGHT_ARM``. One model cannot drive two
+          robot programs at once.
         - What the spec and the robot say of a value must agree: its ``unit``,
           a gripper's ``polarity`` and ``range``, the order of joints
           (``labels``), a pose's ``frame`` and ``reference``. What only one of

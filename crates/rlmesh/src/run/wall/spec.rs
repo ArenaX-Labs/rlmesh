@@ -82,6 +82,66 @@ pub(crate) fn tick_rate(
     )))
 }
 
+/// What of `commanded` cannot be driven at `cadence`: refused when a part has no action to play
+/// for part of every chunk and cannot hold its target, or when the robot is certain to stop
+/// itself between chunks. In a `shadow` run nothing moves, so there the second is returned, to
+/// be said.
+pub(crate) fn paced(
+    robot: &ParticipantId,
+    commanded: &[&PartSpec],
+    cadence: &Cadence,
+    shadow: bool,
+) -> Result<Vec<String>> {
+    let replan = cadence.replan_every;
+    let span = |ticks: u32| {
+        Duration::try_from_secs_f64(f64::from(ticks) / cadence.tick_hz).unwrap_or(Duration::MAX)
+    };
+    let ms = |span: Duration| super::finished::shown(span.as_secs_f64() * 1000.0);
+    let period = ms(span(replan));
+    let mut said = Vec::new();
+    for part in commanded {
+        let Some(command) = part.command.as_ref().filter(|command| !command.latch) else {
+            continue;
+        };
+        let place = format!("{robot}:{} ({}, {})", part.path, part.kind, command.mode);
+        if !command.hold_last && !command.is_delta() && cadence.chunk <= replan {
+            return Err(Error::invalid_argument(format!(
+                "{place} cannot hold a target, so it needs an action at all times, and the run \
+                 has none for it while the model predicts: it starts a chunk every {period} ms \
+                 and each covers {} ms. Have the model answer at least {} actions at once",
+                ms(span(cadence.chunk)),
+                replan + 2
+            )));
+        }
+        let (age, hold) = (command.max_action_age, command.hold_max);
+        let lasts = age + hold;
+        if span(replan) <= lasts {
+            continue;
+        }
+        let ticks = lasts.saturating_sub(Duration::from_nanos(1)).as_nanos();
+        let sooner = match ticks / span(1).as_nanos().max(1) {
+            0 => format!(
+                "Have the model answer more often: one of its ticks is {} ms",
+                ms(span(1))
+            ),
+            most => format!("Replan sooner, with replan_every={most} or less on the clock"),
+        };
+        let line = format!(
+            "{place} stops the robot between chunks (QUEUE_DRY): the run starts a chunk every \
+             {period} ms, and the part plays an action for {} ms at most once its chunk arrives \
+             (max_action_age_ms) and waits {} ms for the next one (hold_max_ms). {sooner}, or \
+             raise max_action_age_ms or hold_max_ms on the robot's part if its owner agrees",
+            ms(age),
+            ms(hold)
+        );
+        if !shadow {
+            return Err(Error::invalid_argument(line));
+        }
+        said.push(line);
+    }
+    Ok(said)
+}
+
 /// The names a run gives its inputs and actions: each part's path with `/` as `_`, else
 /// `prefix` and its place.
 fn entry_names(prefix: &str, paths: &[&str]) -> Vec<String> {
