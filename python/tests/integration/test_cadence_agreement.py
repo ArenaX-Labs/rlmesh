@@ -73,3 +73,19 @@ def test_a_python_run_follows_the_cadence_rust_decides(
         result = policy.run(_Env(), episodes=1, clock=clock)
     assert result.clock is not None
     assert result.clock.replan_every == expected
+
+
+@pytest.mark.parametrize("served", [False, True], ids=["local", "served"])
+def test_a_replan_every_beyond_the_models_chunk_is_refused_by_that_name(
+    served: bool,
+) -> None:
+    model = _Declares(None)
+    scope = served_model(model) if served else contextlib.nullcontext(None)
+    with scope as address:
+        policy = Model(address) if address is not None else model
+        with pytest.raises(
+            ValueError,
+            match="replan_every=9 ticks exceeds the model's chunk of 8 actions: it "
+            "cannot produce that many actions per predict; replan every 8 ticks or fewer",
+        ):
+            policy.run(_Env(), episodes=1, clock=rlmesh.Clock.stepped(replan_every=9))

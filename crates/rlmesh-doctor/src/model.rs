@@ -290,7 +290,7 @@ fn run_checks(probe: &mut Probe, model: &RemoteModel, synthesized: &SynthesizedE
                 CheckStatus::Warn
             },
             format!(
-                "bound to {} at execution_horizon=1{unsupported}",
+                "bound to {} at replan_every=1{unsupported}",
                 binding.contract().id()
             ),
         )

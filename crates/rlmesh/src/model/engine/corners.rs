@@ -269,12 +269,10 @@ pub(super) fn take_prefix(
 ) -> Result<Vec<Value>> {
     match native_chunk {
         Some(native) if frames.len() != native as usize => {
-            return Err(Error::invalid_argument(format!(
-                "model declares native_chunk={native} but its chunk corner returned {} \
-                 frames at execution_horizon={horizon}: return the WHOLE native chunk and \
-                 let the runtime execute its prefix (do not slice to the horizon), or drop \
-                 the declaration",
+            return Err(Error::invalid_argument(chunk_length_text(
+                native,
                 frames.len(),
+                horizon,
             )));
         }
         Some(_) => {}
@@ -289,18 +287,28 @@ pub(super) fn take_prefix(
     }
     if frames.is_empty() && horizon > 1 {
         return Err(Error::invalid_argument(
-            "a chunked model (execute_horizon>1) returned an empty action chunk",
+            "a chunked model returned an empty action chunk",
         ));
     }
     frames.truncate(horizon as usize);
     Ok(frames)
 }
 
-pub(crate) fn short_chunk_text(frames: usize, horizon: u32) -> String {
+/// The warning about an undeclared chunk shorter than `replan_every`.
+pub fn short_chunk_text(frames: usize, horizon: impl std::fmt::Display) -> String {
     format!(
-        "the model returned {frames} actions for execution_horizon={horizon}; replaying what \
-         there is and re-planning early. Declare Model.native_chunk so the horizon can be \
-         validated up front."
+        "the model returned {frames} actions for replan_every={horizon}; replaying what there \
+         is and replanning early. Declare the model's native_chunk so a run can check \
+         replan_every before it starts."
+    )
+}
+
+/// The refusal of a chunk that is not as long as the model declares.
+pub fn chunk_length_text(native: u32, frames: usize, horizon: impl std::fmt::Display) -> String {
+    format!(
+        "the model declares native_chunk={native} but its chunk corner returned {frames} \
+         actions at replan_every={horizon}: return the whole chunk, of which the run plays the \
+         first replan_every actions, or drop the declaration"
     )
 }
 

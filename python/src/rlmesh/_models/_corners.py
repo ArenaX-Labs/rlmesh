@@ -285,10 +285,10 @@ def _dechunk(
             got = _chunk_len(chunk, batched=batched)
             if got is not None and got != declared:
                 raise ValueError(
-                    f"model declares native_chunk={declared} but its chunk corner "
-                    f"returned {got} frames at execution_horizon=1: return the WHOLE "
-                    "native chunk and let the runtime execute its prefix (do not "
-                    "slice to the horizon), or drop the declaration"
+                    f"the model declares native_chunk={declared} but its chunk corner "
+                    f"returned {got} actions at replan_every=1: return the whole chunk, "
+                    "of which the run plays the first replan_every actions, or drop the "
+                    "declaration"
                 )
         if not batched:
             return _first_frame(chunk)

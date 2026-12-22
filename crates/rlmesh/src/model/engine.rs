@@ -25,7 +25,8 @@ mod route;
 mod setup;
 mod staged;
 
-pub(crate) use corners::{ShortChunkWarned, short_chunk_text};
+pub(crate) use corners::ShortChunkWarned;
+pub use corners::{chunk_length_text, short_chunk_text};
 use predict::{GroupLane, predict_grouped_fused, predict_route};
 use route::{HeldCells, RouteEntry, Routes, SpecLessHorizons, frame_history_limit};
 use setup::AdaptedRouteSetup;

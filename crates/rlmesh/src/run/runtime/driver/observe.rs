@@ -364,7 +364,7 @@ where
 fn backlog_error(state: &RouteState, rows: usize) -> RuntimeError {
     RuntimeError::Protocol(format!(
         "route {} buffered {rows} observation-history rows without a predict: the model \
-         endpoint returned a chunk longer than any execution horizon the runtime supports",
+         endpoint returned a chunk longer than any replan_every a run takes",
         state.env_id(),
     ))
 }

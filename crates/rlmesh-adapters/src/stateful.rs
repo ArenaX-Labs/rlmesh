@@ -328,7 +328,7 @@ pub fn split_chunk(raw_action: Value) -> Result<Vec<Value>, ApplyError> {
                 match horizon {
                     Some(h) if h != frames.len() => {
                         return Err(ApplyError::new(format!(
-                            "action chunk fields disagree on horizon: {h} vs {}",
+                            "action chunk fields disagree on length: {h} vs {}",
                             frames.len()
                         )));
                     }

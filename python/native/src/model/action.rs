@@ -96,13 +96,9 @@ impl PyPredict {
         if let Some(native) = self.native_chunk
             && frames.len() != native as usize
         {
-            return Err(RLMeshError::invalid_argument(format!(
-                "model declares native_chunk={native} but its chunk corner returned {} \
-                 frames at execution_horizon={horizon}: return the WHOLE native chunk and \
-                 let the runtime execute its prefix (do not slice to the horizon), or drop \
-                 the declaration",
-                frames.len()
-            )));
+            return Err(RLMeshError::invalid_argument(
+                rlmesh::binding::model::chunk_length_text(native, frames.len(), horizon),
+            ));
         }
         if self.native_chunk.is_none() && frames.len() < horizon {
             let first = self
@@ -111,12 +107,7 @@ impl PyPredict {
                 .expect("short-chunk set poisoned")
                 .insert(warn_key.to_string());
             if first {
-                let message = format!(
-                    "the model returned {} actions for execution_horizon={horizon}; \
-                     replaying what there is and re-planning early. Declare \
-                     Model.native_chunk so the horizon can be validated up front.",
-                    frames.len()
-                );
+                let message = rlmesh::binding::model::short_chunk_text(frames.len(), horizon);
                 py.detach(|| {
                     rlmesh::binding::emit_warning(rlmesh::WarningCategory::RuntimeWarning, message)
                 })?;

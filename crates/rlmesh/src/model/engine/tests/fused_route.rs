@@ -1160,7 +1160,7 @@ async fn resolve_bounds_the_horizon_and_answers_the_declared_chunk() {
             Some(6),
             1,
             8,
-            Err("native_chunk=6"),
+            Err("replan_every=8 ticks exceeds the model's chunk of 6 actions"),
         ),
         ("at the declared chunk", 6, Some(6), 1, 6, Ok(Some(6))),
         ("undeclared", 6, None, 1, 4, Ok(None)),

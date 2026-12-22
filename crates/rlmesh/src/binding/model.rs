@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 pub use crate::model::bind::{Binding, BoundStep};
-pub use crate::model::engine::AdaptedModelHandler;
+pub use crate::model::engine::{AdaptedModelHandler, chunk_length_text, short_chunk_text};
 pub use crate::model::handler::{
     HeldState, HistoryNeeds, ModelHandler, ModelPreprocess, ModelResetOptions, ModelRouteSetup,
     PredictFrames, PreprocessedBatch, ResolveOptions, RouteNeeds,

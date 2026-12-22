@@ -9,7 +9,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use rlmesh_adapters::v1::{ENV_METADATA_KEY, Value as AdapterValue};
 
-use super::engine::{AdaptedModelHandler, ShortChunkWarned, short_chunk_text};
+use super::engine::{AdaptedModelHandler, ShortChunkWarned, chunk_length_text, short_chunk_text};
 use super::facade::{Row, Shared};
 use super::handler::PredictFrames;
 use super::policy::{Corners, SpecArg};
@@ -118,7 +118,7 @@ pub(crate) fn split_frames(chunk: Value) -> Result<Vec<Value>> {
                 match horizon {
                     Some(h) if h != frames.len() => {
                         return Err(Error::invalid_argument(format!(
-                            "action chunk fields disagree on horizon: {h} vs {}",
+                            "action chunk fields disagree on length: {h} vs {}",
                             frames.len()
                         )));
                     }
@@ -546,12 +546,10 @@ impl ModelPredict {
         let mut frames = split_frames(chunk)?;
         match self.shared.decl.native_chunk {
             Some(native) if frames.len() != native as usize => {
-                return Err(Error::invalid_argument(format!(
-                    "model declares native_chunk={native} but its chunk corner returned {} \
-                     frames at execution_horizon={horizon}: return the WHOLE native chunk and \
-                     let the runtime execute its prefix (do not slice to the horizon), or drop \
-                     the declaration",
-                    frames.len()
+                return Err(Error::invalid_argument(chunk_length_text(
+                    native,
+                    frames.len(),
+                    horizon,
                 )));
             }
             None if frames.len() < horizon as usize && self.warned.first(warn_key) => {
@@ -565,7 +563,7 @@ impl ModelPredict {
         frames.truncate(horizon as usize);
         if frames.is_empty() {
             return Err(Error::invalid_argument(
-                "a chunked model (execute_horizon>1) returned an empty action chunk",
+                "a chunked model returned an empty action chunk",
             ));
         }
         frames
