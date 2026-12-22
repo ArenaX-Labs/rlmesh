@@ -8,6 +8,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use crate::Error;
 use crate::adapters::{EnvTags, ImageLayout, ObsLeaf, ObsNode, SpecMetadata};
 
+const NAMED_KEYS: usize = 16;
+
 /// A leaf's place in its space, from the root down.
 #[derive(Clone, Copy)]
 pub struct Place<'a> {
@@ -125,13 +127,22 @@ impl<'a> Place<'a> {
         let mut hasher = DefaultHasher::new();
         place.hash(&mut hasher);
         let mut said = edge.said();
-        if said.keys.insert(hasher.finish()) {
-            said.due.push(format!(
+        if said.keys.len() > NAMED_KEYS || !said.keys.insert(hasher.finish()) {
+            return;
+        }
+        let note = if said.keys.len() > NAMED_KEYS {
+            format!(
+                "further keys that are not in the {} space are dropped without a word",
+                edge.space
+            )
+        } else {
+            format!(
                 "{} is not in the {} space, and is dropped",
                 place.path(),
                 edge.space
-            ));
-        }
+            )
+        };
+        said.due.push(note);
     }
 
     /// The error for nested lists whose lengths differ.
@@ -390,6 +401,17 @@ mod tests {
             ]
         );
         pass();
+        assert!(edge.take_notes().is_empty());
+        for key in 0..100 {
+            root.undeclared(&key.to_string());
+        }
+        let notes = edge.take_notes();
+        assert_eq!(notes.len(), NAMED_KEYS - 2 + 1);
+        assert_eq!(
+            notes.last().map(String::as_str),
+            Some("further keys that are not in the action space are dropped without a word")
+        );
+        root.undeclared("late");
         assert!(edge.take_notes().is_empty());
     }
 }
