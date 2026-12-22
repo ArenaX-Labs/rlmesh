@@ -1,7 +1,7 @@
 //! Part paths: the only address of a part.
 //!
-//! A path is 1-6 `/`-separated segments of `[a-z][a-z0-9_]*`, each 1-32 characters, at most 96
-//! bytes in all, with no leading `/`, so every path is a run of valid Zenoh key chunks and every
+//! A robot's path is 1-6 `/`-separated segments of `[a-z][a-z0-9_]*`, each 1-32 characters, at
+//! most 96 bytes in all (a served env's may be deeper: [`PartLimits::ENV`]), with no leading `/`, so every path is a run of valid Zenoh key chunks and every
 //! segment an identifier in Python, Rust and C#. Segments starting with `_` are reserved (the
 //! edge's `{path}/_applied` stream, [`APPLIED`], and the host's `_session/...` streams) and are
 //! never declared.
@@ -13,6 +13,7 @@ use core::fmt;
 use core::str::FromStr;
 
 use crate::wire::ids::IdError;
+use crate::wire::part::PartLimits;
 
 /// The most segments a path has.
 pub const MAX_DEPTH: usize = 6;
@@ -39,12 +40,17 @@ pub fn is_identifier(segment: &str, max: usize) -> bool {
 pub struct PartPath(String);
 
 impl PartPath {
-    /// Validates the length, depth and segments of `path`.
+    /// Validates the length, depth and segments of a robot's `path`.
     pub fn new(path: impl Into<String>) -> Result<Self, IdError> {
+        Self::within(path, &PartLimits::ROBOT)
+    }
+
+    /// Validates the segments of `path`, and its length and depth against `limits`.
+    pub fn within(path: impl Into<String>, limits: &PartLimits) -> Result<Self, IdError> {
         let path = path.into();
         let refuse = |reason: &str| Err(IdError::new("path", &path, reason));
-        if path.is_empty() || path.len() > MAX_PATH_LEN {
-            return refuse("must be 1-96 bytes");
+        if path.is_empty() || path.len() > limits.path_bytes {
+            return refuse(&format!("must be 1-{} bytes", limits.path_bytes));
         }
         let mut depth = 0;
         for segment in path.split('/') {
@@ -56,8 +62,8 @@ impl PartPath {
                 return refuse("segments must be 1-32 characters of [a-z][a-z0-9_]*");
             }
         }
-        if depth > MAX_DEPTH {
-            return refuse("must have at most 6 segments");
+        if depth > limits.depth {
+            return refuse(&format!("must have at most {} segments", limits.depth));
         }
         Ok(Self(path))
     }
@@ -131,6 +137,11 @@ mod tests {
             &long,
         ] {
             assert!(PartPath::new(bad).is_err(), "{bad:?} accepted");
+        }
+        let deep = |levels: usize| vec!["s".repeat(32); levels].join("/");
+        assert!(PartPath::within(deep(32), &PartLimits::ENV).is_ok());
+        for bad in [deep(33), "s/".repeat(32) + "s", "s".repeat(33), "_s".into()] {
+            assert!(PartPath::within(bad, &PartLimits::ENV).is_err());
         }
         let path = PartPath::new("arm/tcp").expect("path");
         assert_eq!(path.applied(), "arm/tcp/_applied");

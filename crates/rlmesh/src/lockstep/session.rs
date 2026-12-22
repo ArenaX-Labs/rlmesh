@@ -1172,17 +1172,54 @@ fn chunk_agrees(
     )))
 }
 
+/// Refuses a pair env whose described lane count is not its contract's.
+fn lanes_agree(
+    contract: &rlmesh_spaces::EnvContract,
+    described: Option<u32>,
+    robot: &ParticipantId,
+) -> Result<(), GymError> {
+    match described {
+        Some(lanes) if lanes != contract.num_envs.max(1) => Err(GymError::Config(format!(
+            "env {robot:?} describes {lanes} lanes and its contract declares {}: serve it with \
+             one build of this release",
+            contract.num_envs.max(1)
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// Warns of what a later release's tags hold that this driver skipped.
+fn warn_of_skipped_tags(
+    contract: &rlmesh_spaces::EnvContract,
+    robot: &ParticipantId,
+) -> Result<(), GymError> {
+    let skipped = crate::lockstep::map::contract_tags(contract)?.map_or(Vec::new(), |(_, s)| s);
+    if skipped.is_empty() {
+        return Ok(());
+    }
+    let message = format!(
+        "the tags of env {:?} at {robot} hold what this rlmesh ({}) does not know and skipped: {}. \
+         A newer rlmesh may read it",
+        contract.id,
+        env!("CARGO_PKG_VERSION"),
+        skipped.join(", ")
+    );
+    crate::warnings::warn(crate::WarningCategory::UserWarning, message)
+        .map_err(|err| GymError::Config(err.to_string()))
+}
+
 async fn gym_client(
     reached: Reached,
     robot: ParticipantId,
     options: ConnectOptions,
 ) -> Result<LockstepClient, GymError> {
-    let (described_hz, described_chunk) = match &reached {
+    let (described_hz, described_chunk, described_lanes) = match &reached {
         Reached::Pair(paired) => (
             paired.description.tick_hz,
             Some(paired.description.chunk_ticks.max(1)),
+            Some(paired.description.lanes),
         ),
-        Reached::Session(_) => (0.0, None),
+        Reached::Session(_) => (0.0, None, None),
     };
     let info = reached
         .parts()
@@ -1193,6 +1230,8 @@ async fn gym_client(
         .and_then(|mut info| {
             crate::clock::adopt_tick_hz(&mut info.contract, described_hz);
             chunk_agrees(&info.contract, described_chunk, &robot)?;
+            lanes_agree(&info.contract, described_lanes, &robot)?;
+            warn_of_skipped_tags(&info.contract, &robot)?;
             Ok(info)
         });
     let map = info.and_then(|info| {

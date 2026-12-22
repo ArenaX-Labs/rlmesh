@@ -191,6 +191,7 @@ async fn a_driver_refuses_an_env_without_the_stepped_clock_naming_both() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_driver_refuses_by_name_what_a_later_env_needs() {
+    let _env = ENV.lock().await;
     let env = LockstepDescription {
         spec_version: 1,
         clocks: vec![ClockMode::Stepped],

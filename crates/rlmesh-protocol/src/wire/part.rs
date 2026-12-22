@@ -23,7 +23,7 @@ use core::fmt;
 use core::time::Duration;
 
 use crate::wire::ids::{ChannelId, ParticipantId};
-use crate::wire::path::{APPLIED, PartPath};
+use crate::wire::path::{APPLIED, MAX_DEPTH, MAX_PATH_LEN, MAX_SEGMENT_LEN, PartPath};
 
 /// The most fields a part has.
 pub const MAX_FIELDS: usize = 16;
@@ -59,6 +59,10 @@ pub struct PartLimits {
     pub elements: u64,
     /// The most bytes of one raw value.
     pub sample_bytes: usize,
+    /// The most segments of a part's path.
+    pub depth: usize,
+    /// The most bytes of a part's path.
+    pub path_bytes: usize,
 }
 
 impl PartLimits {
@@ -68,6 +72,8 @@ impl PartLimits {
         dims: MAX_DIMS,
         elements: MAX_FIELD_ELEMENTS,
         sample_bytes: MAX_SAMPLE_BYTES,
+        depth: MAX_DEPTH,
+        path_bytes: MAX_PATH_LEN,
     };
     /// A served env's, whose values answer one request: up to the 1 GiB one message carries.
     pub const ENV: Self = Self {
@@ -75,6 +81,9 @@ impl PartLimits {
         dims: 8,
         elements: 1 << 30,
         sample_bytes: 1 << 30,
+        depth: 32,
+        // 32 of the longest segments and what joins them.
+        path_bytes: 32 * (MAX_SEGMENT_LEN + 1) - 1,
     };
 }
 

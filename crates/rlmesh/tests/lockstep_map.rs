@@ -382,7 +382,10 @@ fn bimanual_contract() -> EnvContract {
 #[test]
 fn a_robot_s_parts_give_back_the_tags_its_gym_env_mapped_them_from() {
     for contract in [catalog_contract(1), bimanual_contract()] {
-        let tags = map::contract_tags(&contract).expect("tags");
+        let tags = map::contract_tags(&contract)
+            .expect("readable")
+            .expect("tags")
+            .0;
         let mut gym = GymMap::new(info(contract), 1000.0).expect("map");
         gym.number_channels();
         let entries: Vec<String> = gym
@@ -513,6 +516,10 @@ fn wide(leaves: usize, leaf: &SpaceSpec) -> SpaceSpec {
     dict(names.iter().map(|n| (n.as_str(), leaf.clone())).collect())
 }
 
+fn nested(levels: usize, name: &str, leaf: &SpaceSpec) -> SpaceSpec {
+    (0..levels).fold(leaf.clone(), |space, _| dict(vec![(name, space)]))
+}
+
 #[test]
 fn an_env_may_hold_what_a_robots_part_may_not() {
     let scalar = boxed(DType::Float32, &[1]);
@@ -520,6 +527,10 @@ fn an_env_may_hold_what_a_robots_part_may_not() {
         ("stacked frames", boxed(DType::Uint8, &[4, 3, 224, 224, 3])),
         ("99.5 MB", boxed(DType::Float32, &[4, 1080, 1920, 3])),
         ("300 arrays", wide(300, &scalar)),
+        (
+            "32 levels",
+            nested(32, "a key no path takes as it is, cut short", &scalar),
+        ),
     ] {
         assert_eq!(observing(space, 1).err(), None, "{what}");
     }
@@ -532,7 +543,17 @@ fn an_env_may_hold_what_a_robots_part_may_not() {
             1,
             "1073741848 bytes (at most 1073741824)",
         ),
-        (scalar, (1 << 20) + 1, "1048577 lanes (at most 1048576)"),
+        (
+            scalar.clone(),
+            (1 << 20) + 1,
+            "1048577 lanes (at most 1048576)",
+        ),
+        (nested(33, "k", &scalar), 1, "must have at most 32 segments"),
+        (
+            nested(1, &"k".repeat(4097), &scalar),
+            1,
+            "under keys of more than 4096 bytes",
+        ),
     ] {
         let refused = observing(space, lanes).expect_err(why);
         assert!(refused.contains(why), "{refused}");

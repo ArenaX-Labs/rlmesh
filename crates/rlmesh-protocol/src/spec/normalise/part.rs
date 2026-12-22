@@ -374,7 +374,7 @@ pub(super) fn part(
     mut decl: PartDecl,
     sizes: &PartLimits,
 ) -> Result<PartSpec, CtlError> {
-    let part_path = PartPath::new(path).map_err(|err| invalid(path, err.reason))?;
+    let part_path = PartPath::within(path, sizes).map_err(|err| invalid(path, err.reason))?;
     let kind = Kind::parse(&decl.kind).map_err(|err| invalid(path, err))?;
     let mut attrs = BTreeMap::new();
     for (key, value) in &decl.extra {

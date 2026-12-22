@@ -9,7 +9,8 @@ use core::time::Duration;
 use crate::wire::error::WireError;
 use crate::wire::ids::{ChannelId, ParticipantId};
 use crate::wire::part::{
-    ChannelPriority, CommandSpec, DType, Encoding, FieldLimit, FieldSpec, MergePolicy, PartSpec,
+    ChannelPriority, CommandSpec, DType, Encoding, FieldLimit, FieldSpec, MergePolicy, PartLimits,
+    PartSpec,
 };
 use crate::wire::path::PartPath;
 
@@ -152,6 +153,10 @@ pub(super) fn part_to_pb(p: &PartSpec) -> pb::PartSpec {
 }
 
 pub(super) fn part_from_pb(p: pb::PartSpec) -> Result<PartSpec, WireError> {
+    part_within(p, &PartLimits::ROBOT)
+}
+
+pub(super) fn part_within(p: pb::PartSpec, limits: &PartLimits) -> Result<PartSpec, WireError> {
     let encoding = match p.encoding.as_str() {
         "" | "raw" => Encoding::Raw,
         "jpeg" => Encoding::Jpeg {
@@ -170,7 +175,7 @@ pub(super) fn part_from_pb(p: pb::PartSpec) -> Result<PartSpec, WireError> {
         }
     };
     Ok(PartSpec {
-        path: PartPath::new(p.path)?,
+        path: PartPath::within(p.path, limits)?,
         kind: p.kind,
         channel: ChannelId(p.channel),
         applied_channel: (p.applied_channel > 0).then_some(ChannelId(p.applied_channel)),

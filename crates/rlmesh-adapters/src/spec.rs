@@ -6,7 +6,7 @@
 //! [`reject_unknowns_env`] and [`reject_unknowns_model`] (see [`strict`]): publishing runs it,
 //! reading does not, so an unsupported feature surfaces only at resolve when a model input
 //! references it. The envelope wire structs and fixed containers (`EnvTags`, `ModelSpec`,
-//! `Action`) still deny unknown fields, and every value guard (`dim >= 1`, a non-reversed `range`)
+//! `Action`) still deny unknown fields ([`read_peer_tags`] takes them out of a peer's tags), and every value guard (`dim >= 1`, a non-reversed `range`)
 //! is a hard parse error.
 //!
 //! Both specs are recursive trees (`ObsNode`, `InputNode`) whose container type is the runtime
@@ -27,6 +27,7 @@ mod leaf_codec;
 mod model;
 mod num;
 mod parse;
+mod peer_tags;
 mod rotation_literal;
 mod rotations;
 mod setters;
@@ -50,6 +51,7 @@ pub use model::{
     render_requests,
 };
 pub use parse::{parse, parse_value};
+pub use peer_tags::read_peer_tags;
 pub use rotation_literal::RotationLiteral;
 pub(crate) use rotation_literal::rotation_fault;
 pub use rotations::RotationEncoding;

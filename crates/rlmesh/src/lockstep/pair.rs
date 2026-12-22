@@ -20,7 +20,8 @@ use rlmesh_session::address::{Address, Placement};
 use rlmesh_session::channel::{
     self, Answers, Call, Connection, DialOptions, ListenOptions, Serving,
 };
-use rlmesh_session::wire::version::{self, SPEC_VERSION};
+use rlmesh_session::wire::codec;
+use rlmesh_session::wire::version::{self, ENV_SPEC_VERSION};
 use rlmesh_session::wire::{
     Answer, ChannelId, ClockMode, CtlError, CtlStatus, LockstepDescription, LockstepOp,
     LockstepReply, LockstepRequest, LockstepResponse, LockstepResult, Operation, PartLimits,
@@ -593,7 +594,7 @@ async fn close_serving(serving: Arc<Serving>) {
 pub fn describe(robot: &ParticipantId, map: &mut GymMap) -> Result<LockstepDescription, GymError> {
     let mut parts = rlmesh_session::spec::normalise_within(
         robot,
-        SPEC_VERSION,
+        ENV_SPEC_VERSION,
         &map.robot_json,
         &PartLimits::ENV,
     )
@@ -608,9 +609,9 @@ pub fn describe(robot: &ParticipantId, map: &mut GymMap) -> Result<LockstepDescr
         part.applied_channel = part.command.as_ref().map(|_| next());
     }
     map.bind_channels(&parts)?;
-    Ok(LockstepDescription {
+    let description = LockstepDescription {
         parts,
-        spec_version: SPEC_VERSION,
+        spec_version: ENV_SPEC_VERSION,
         clocks: vec![ClockMode::Stepped],
         chunk_ticks: crate::clock::declared_env_chunk(&map.info.contract).map_err(GymError::Map)?,
         tick_hz: crate::clock::declared_tick_hz(&map.info.contract)
@@ -619,7 +620,9 @@ pub fn describe(robot: &ParticipantId, map: &mut GymMap) -> Result<LockstepDescr
             .unwrap_or(0.0),
         lanes: map.info.contract.num_envs.max(1),
         requires: Vec::new(),
-    })
+    };
+    codec::check_description(&description).map_err(|err| GymError::Map(err.to_string()))?;
+    Ok(description)
 }
 
 async fn plan_ahead(
@@ -1640,10 +1643,10 @@ fn runnable(
     robot: &ParticipantId,
     supports: &[String],
 ) -> Result<(), String> {
-    if description.spec_version > SPEC_VERSION {
+    if description.spec_version > ENV_SPEC_VERSION {
         return Err(format!(
             "env {robot:?} describes its parts by spec version {}, newer than this driver's \
-             {SPEC_VERSION}: upgrade the driver",
+             {ENV_SPEC_VERSION}: upgrade the driver",
             description.spec_version
         ));
     }

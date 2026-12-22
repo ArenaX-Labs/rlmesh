@@ -12,7 +12,9 @@
 use std::collections::BTreeMap;
 
 use bytes::Bytes;
-use rlmesh_adapters::v1::{EnvTags, ObsLeaf, ObsNode, space_spec_from_json, space_spec_to_json};
+use rlmesh_adapters::v1::{
+    EnvTags, ObsLeaf, ObsNode, read_peer_tags, space_spec_from_json, space_spec_to_json,
+};
 use rlmesh_session::wire::{ChannelId, DType, Layout, PartLimits, PartSpec, ParticipantId};
 use rlmesh_spaces::{AutoresetMode, EnvContract, SpaceKind, SpaceSpec};
 use serde_json::{Value, json};
@@ -42,6 +44,8 @@ pub struct GymEnvInfo {
 
 /// The most bytes one lane's observation and action take together: what one message carries.
 const MAX_LANE_BYTES: usize = 1 << 30;
+/// The most bytes of the keys that lead to one array: every part repeats its own.
+const MAX_KEY_BYTES: usize = 4096;
 /// The most lanes a served env has.
 const MAX_LANES: u32 = 1 << 20;
 
@@ -339,11 +343,21 @@ fn walk(spec: &SpaceSpec, keys: &mut Vec<KeySeg>, out: &mut Vec<Leaf>) -> Result
                 keys.pop();
             }
         }
-        _ => out.push(Leaf {
-            keys: keys.clone(),
-            spec: spec.clone(),
-            lane_bytes: lane_bytes(spec)?,
-        }),
+        _ => {
+            let key_bytes: usize = keys.iter().map(KeySeg::len).sum();
+            if key_bytes > MAX_KEY_BYTES || out.len() == PartLimits::ENV.parts {
+                return Err(bad(format!(
+                    "the env has more than {} arrays in one space, or one under keys of more \
+                     than {MAX_KEY_BYTES} bytes",
+                    PartLimits::ENV.parts
+                )));
+            }
+            out.push(Leaf {
+                keys: keys.clone(),
+                spec: spec.clone(),
+                lane_bytes: lane_bytes(spec)?,
+            });
+        }
     }
     Ok(())
 }
@@ -364,13 +378,27 @@ fn tag_at<'t>(node: &'t ObsNode, keys: &[KeySeg]) -> Option<&'t ObsLeaf> {
     }
 }
 
-/// The v1 tags a contract publishes (`None`: untagged, or unreadable).
-pub fn contract_tags(contract: &EnvContract) -> Option<EnvTags> {
-    let value = contract
+/// The v1 tags a contract publishes, and each key of them this build does not know and skipped;
+/// `None` when it is untagged.
+///
+/// # Errors
+/// [`GymError::Map`] for a value it cannot read, naming the tag.
+pub fn contract_tags(contract: &EnvContract) -> Result<Option<(EnvTags, Vec<String>)>, GymError> {
+    let published = contract
         .metadata
-        .as_ref()?
-        .get(rlmesh_adapters::v1::ENV_METADATA_KEY)?;
-    serde_json::from_value(native_json(value)).ok()
+        .as_ref()
+        .and_then(|metadata| metadata.get(rlmesh_adapters::v1::ENV_METADATA_KEY));
+    let Some(value) = published else {
+        return Ok(None);
+    };
+    read_peer_tags(native_json(value)).map(Some).map_err(|why| {
+        bad(format!(
+            "the tags of env {:?} hold a value this rlmesh ({}) cannot read: {why}. A newer rlmesh \
+             may know it: upgrade this side",
+            contract.id,
+            env!("CARGO_PKG_VERSION")
+        ))
+    })
 }
 
 fn native_json(value: &rlmesh_spaces::MetaValue) -> Value {
@@ -465,7 +493,7 @@ impl GymMap {
             .ok_or_else(|| bad("the env has no action space"))?;
         let obs_leaves = leaves(obs_space)?;
         let act_leaves = leaves(act_space)?;
-        let tags = contract_tags(&info.contract);
+        let tags = contract_tags(&info.contract)?.map(|(tags, _)| tags);
 
         let mut drafts: Vec<Draft> = Vec::new();
         let mut by_path: BTreeMap<String, usize> = BTreeMap::new();
@@ -582,7 +610,7 @@ impl GymMap {
         let robot = ParticipantId::new("gym").map_err(|e| bad(e.to_string()))?;
         let specs = rlmesh_session::spec::normalise_within(
             &robot,
-            rlmesh_session::wire::version::SPEC_VERSION,
+            rlmesh_session::wire::version::ENV_SPEC_VERSION,
             &robot_json,
             &PartLimits::ENV,
         )
@@ -633,7 +661,7 @@ impl GymMap {
         if by_path.contains_key(&draft.path) || (under_action && !commanded) {
             draft.path = escape::distinct(&draft.path, &draft.origin);
         }
-        rlmesh_session::wire::PartPath::new(&draft.path).map_err(|e| {
+        rlmesh_session::wire::PartPath::within(&draft.path, &PartLimits::ENV).map_err(|e| {
             bad(format!(
                 "leaf {} maps to the path {:?}, which is refused: {}",
                 draft.origin, draft.path, e.reason
@@ -879,9 +907,14 @@ impl GymMap {
                 .iter()
                 .find(|d| d.path == part.spec.path)
                 .ok_or_else(|| bad(format!("the robot declares no part {}", part.spec.path)))?;
-            if found.fields != part.spec.fields {
+            let command = |spec: &PartSpec| spec.command.as_ref().map(|c| c.fields.clone());
+            if found.fields != part.spec.fields
+                || found.encoding != part.spec.encoding
+                || command(found) != command(&part.spec)
+            {
                 return Err(bad(format!(
-                    "part {} is declared with other fields than this env's map",
+                    "part {} is declared with other fields, commands or another encoding than \
+                     this env's map",
                     part.spec.path
                 )));
             }

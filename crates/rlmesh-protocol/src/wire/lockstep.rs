@@ -234,7 +234,7 @@ pub enum LockstepResult {
     Frame(Bytes),
     /// The route is up.
     Probe,
-    /// The env's failure, as JSON `{code, message, recoverable}`.
+    /// The env's failure, as JSON `{code, message, recoverable}`, with an optional `class`.
     Failure(String),
     /// Ticks a play played (a pair only).
     Ticks(Box<LockstepTicks>),

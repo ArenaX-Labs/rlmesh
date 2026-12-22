@@ -66,6 +66,7 @@ mod bound;
 mod channel;
 mod convert;
 mod ctl;
+mod describe;
 mod handshake;
 mod health;
 mod keys;
@@ -87,6 +88,7 @@ pub use ctl::{
     decode_estop_signal, decode_reply, decode_request, decode_unauthenticated, decode_view_reply,
     decode_view_reply_into, encode_estop_signal, encode_reply, encode_request, encode_view_reply,
 };
+pub use describe::{MAX_DESCRIPTION_BYTES, MAX_DESCRIPTION_ENTRIES, check_description};
 pub use handshake::{
     decode_handshake_accept, decode_handshake_reply, decode_handshake_reply_suites,
     decode_handshake_request, encode_handshake_accept, encode_handshake_refusal_with_suites,

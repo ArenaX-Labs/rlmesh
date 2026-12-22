@@ -393,7 +393,7 @@ fn an_env_describe_and_its_description_round_trip_on_a_pair_only() {
         ..pb::LockstepDescription::default()
     };
     let decoded =
-        super::super::channel::description_from_pb(later).expect("a later clock is skipped");
+        super::super::describe::description_from_pb(later).expect("a later clock is skipped");
     assert_eq!(decoded.clocks, vec![ClockMode::Stepped, ClockMode::Wall]);
 
     let describe = pb::LockstepRequest {
@@ -460,4 +460,50 @@ fn a_kept_pair_message_encodes_to_the_codecs_bytes() {
             encode_channel_request(&request)
         );
     }
+}
+
+#[test]
+fn a_description_is_measured_before_it_is_decoded() {
+    use crate::wire::codec::{MAX_DESCRIPTION_BYTES, MAX_DESCRIPTION_ENTRIES};
+    let field = |tag: u32, body: &[u8]| {
+        let mut out = Vec::new();
+        prost::encoding::encode_key(tag, prost::encoding::WireType::LengthDelimited, &mut out);
+        prost::encoding::encode_varint(body.len() as u64, &mut out);
+        out.extend_from_slice(body);
+        out
+    };
+    let reply = |description: &[u8]| {
+        let mut out = vec![0x08, 1, 0x10, 1, 0x28, 1];
+        out.extend(field(20, &field(6, description)));
+        Bytes::from(out)
+    };
+    let over = |description: &[u8], why: &str| {
+        let err = decode_channel_reply(reply(description)).expect_err(why);
+        assert!(err.to_string().contains(why), "{err}");
+    };
+    let entries = "more than 65536 parts";
+    over(&field(1, &[]).repeat(MAX_DESCRIPTION_ENTRIES + 1), entries);
+    over(&field(8, b"f").repeat(MAX_DESCRIPTION_ENTRIES + 1), entries);
+    // Two parts, each with half of them: a command's fields, a part's names and attributes.
+    let half = MAX_DESCRIPTION_ENTRIES / 2;
+    for inner in [
+        field(13, &field(2, &[]).repeat(half)),
+        field(9, &[]).repeat(half),
+        field(14, &[]).repeat(half),
+    ] {
+        over(&field(1, &inner).repeat(2), entries);
+    }
+    over(
+        &vec![0; MAX_DESCRIPTION_BYTES + 1],
+        "bytes (at most 16777216)",
+    );
+    // Protobuf merges a description sent in pieces, so the pieces count together.
+    let piece = field(20, &field(6, &field(1, &[]).repeat(half)));
+    let mut pieces = vec![0x08, 1, 0x10, 1, 0x28, 1];
+    pieces.extend(piece.repeat(3));
+    let err = decode_channel_reply(Bytes::from(pieces)).expect_err("in pieces");
+    assert!(err.to_string().contains(entries), "{err}");
+    // A field no message here defines is not counted, however often it comes.
+    let later = field(900, &[]).repeat(MAX_DESCRIPTION_ENTRIES + 1);
+    assert!(decode_channel_reply(reply(&later)).is_ok());
 }

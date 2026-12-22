@@ -158,12 +158,16 @@ pub fn failure_to_json(failure: &EnvironmentError) -> Vec<u8> {
 }
 
 /// The inverse of [`failure_to_json`]; `None` for anything else (a
-/// transport-level error reply).
+/// transport-level error reply). A code this build does not know, a later
+/// one's, reads as [`ErrorCode::Internal`]; the rest of the failure is kept.
 pub fn failure_from_json(bytes: &[u8]) -> Option<EnvironmentError> {
     let value: Value = serde_json::from_slice(bytes).ok()?;
     let code = value.get("code")?.as_str()?;
     Some(EnvironmentError {
-        code: CODES.into_iter().find(|c| c.as_str() == code)?,
+        code: CODES
+            .into_iter()
+            .find(|c| c.as_str() == code)
+            .unwrap_or(ErrorCode::Internal),
         message: value.get("message")?.as_str()?.to_string(),
         is_recoverable: value.get("recoverable")?.as_bool()?,
         class: value

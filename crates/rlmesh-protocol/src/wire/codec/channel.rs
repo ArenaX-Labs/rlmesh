@@ -1,7 +1,7 @@
 //! The pair channel's handshake fields, requests and replies.
 
-use super::convert::{clock_mode_from_pb, clock_mode_to_pb};
 use super::ctl::{status_from_pb, status_to_pb};
+use super::describe::{check_reply, description_from_pb, description_to_pb};
 use super::lockstep::{
     lockstep_request_from_pb, lockstep_request_to_pb, lockstep_response_from_pb,
     lockstep_response_to_pb,
@@ -9,7 +9,6 @@ use super::lockstep::{
 use super::model::{
     model_reply_from_pb, model_reply_to_pb, model_request_from_pb, model_request_to_pb,
 };
-use super::part::{part_from_pb, part_to_pb};
 use super::pb;
 use crate::prelude::*;
 
@@ -26,7 +25,6 @@ use crate::wire::channel::{
 };
 use crate::wire::error::WireError;
 use crate::wire::ids::ParticipantId;
-use crate::wire::lockstep::LockstepDescription;
 
 fn profile_to_pb(profile: Profile) -> pb::Profile {
     match profile {
@@ -86,45 +84,6 @@ fn security_from_pb(raw: i32) -> Result<Option<Security>, WireError> {
             format!("unknown security {raw}"),
         )),
     }
-}
-
-fn description_to_pb(d: &LockstepDescription) -> pb::LockstepDescription {
-    pb::LockstepDescription {
-        parts: d.parts.iter().map(part_to_pb).collect(),
-        spec_version: d.spec_version,
-        clocks: d
-            .clocks
-            .iter()
-            .map(|c| clock_mode_to_pb(*c) as i32)
-            .collect(),
-        chunk_ticks: d.chunk_ticks,
-        tick_hz: d.tick_hz,
-        lanes: d.lanes,
-        requires: d.requires.clone(),
-    }
-}
-
-pub(super) fn description_from_pb(
-    d: pb::LockstepDescription,
-) -> Result<LockstepDescription, WireError> {
-    Ok(LockstepDescription {
-        parts: d
-            .parts
-            .into_iter()
-            .map(part_from_pb)
-            .collect::<Result<_, _>>()?,
-        spec_version: d.spec_version,
-        clocks: d
-            .clocks
-            .into_iter()
-            .filter(|&raw| raw != pb::ClockMode::Unspecified as i32)
-            .filter_map(|raw| clock_mode_from_pb(raw).ok())
-            .collect(),
-        chunk_ticks: d.chunk_ticks,
-        tick_hz: d.tick_hz,
-        lanes: d.lanes,
-        requires: d.requires,
-    })
 }
 
 /// Encodes msg 1 of a pair handshake.
@@ -424,9 +383,11 @@ fn channel_reply_to_pb(reply: &ChannelReply) -> pb::ChannelReply {
 /// copy). A refusal's body, if any, is ignored.
 ///
 /// # Errors
-/// [`WireError`] for bytes that are not one, or one with no status.
-pub fn decode_channel_reply(buf: impl Buf) -> Result<ChannelReply, WireError> {
+/// [`WireError`] for bytes that are not one, one with no status, or a description over its
+/// limits ([`MAX_DESCRIPTION_BYTES`](super::MAX_DESCRIPTION_BYTES)).
+pub fn decode_channel_reply(buf: impl Buf + Clone) -> Result<ChannelReply, WireError> {
     use pb::channel_reply::Body;
+    check_reply(buf.clone())?;
     let r = pb::ChannelReply::decode(buf)?;
     if r.status == pb::CtlStatus::Unspecified as i32 {
         return Err(WireError::malformed("channel reply", "no status"));

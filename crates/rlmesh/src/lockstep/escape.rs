@@ -22,6 +22,16 @@ pub enum KeySeg {
     Item(usize),
 }
 
+impl KeySeg {
+    /// The bytes it takes, at least one.
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            Self::Key(key) => key.len().max(1),
+            Self::Item(_) => 1,
+        }
+    }
+}
+
 impl std::fmt::Display for KeySeg {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

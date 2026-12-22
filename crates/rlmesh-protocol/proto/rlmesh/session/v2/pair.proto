@@ -341,9 +341,13 @@ message LockstepProbe {}
 // Asks a pair env what it is.
 message LockstepDescribe {}
 
-// What an env is, for a client with no session state.
+// What an env is, for a client with no session state. At most 16 MiB, and at most 65,536 parts,
+// fields, names, attributes, limits and required features together: an env refuses to serve one
+// over either, and a driver refuses it undecoded.
 message LockstepDescription {
-  // Its parts, normalised, with their channel ids.
+  // Its parts, normalised, with their channel ids. A driver reads of a part only what lays out
+  // its bytes: `path`, `fields`, `encoding` and the command's fields. Only a `requires` or a
+  // newer `spec_version` stops a driver that would misread anything else.
   repeated PartSpec parts = 1;
   // The version of the table its parts follow. A driver refuses one above its own.
   uint32 spec_version = 2;
@@ -372,7 +376,9 @@ message LockstepResponse {
     // A rendered frame's PNG bytes; empty for none.
     bytes frame = 3;
     LockstepProbe probe = 4;
-    // The env's failure, as JSON `{code, message, recoverable}`.
+    // The env's failure, as JSON `{code, message, recoverable}`, and `class` when the env raised
+    // an exception class it names. A reader takes a code it does not know as INTERNAL and keeps
+    // the rest.
     string failure = 5;
     // The answer to a describe (a pair only).
     LockstepDescription description = 6;
