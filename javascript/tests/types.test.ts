@@ -1,41 +1,26 @@
-// Calls that must not compile (`mise run typecheck:javascript`), and the refusal codes the host can send.
+// Calls that must not compile (`mise run typecheck:javascript`), and the codes that a host's refusals become.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import type { ErrorCode } from "../src/error.js";
+import { type ErrorCode, errorCode } from "../src/error.js";
 import { connectRobot, defineRobot } from "../src/node.js";
 
-const HOST = {
-  BUSY: 0,
-  ESTOP_LATCHED: 0,
-  EXPIRED: 0,
-  FORBIDDEN: 0,
-  GROUP_BUSY: 0,
-  INCOMPATIBLE: 0,
-  INVALID_REQUEST: 0,
-  INVALID_TRANSITION: 0,
-  LEASE_BUSY: 0,
-  NOT_ATTACHED: 0,
-  NOT_AUTHORIZED: 0,
-  NOT_BOUND: 0,
-  NOT_PRESENT: 0,
-  NOT_READY: 0,
-  STALE_EPOCH: 0,
-  STALE_TOKEN: 0,
-  UNAUTHENTICATED: 0,
-  UNKNOWN_PATH: 0,
-  UNSUPPORTED: 0,
-} satisfies Partial<Record<ErrorCode, 0>>;
-
-test("the error codes include every one of the host's refusals", () => {
+test("the host's refusals that a program can act on are codes, and the others are FAILED", () => {
   const proto = readFileSync(
     "../crates/rlmesh-protocol/proto/rlmesh/session/v2/session.proto",
     "utf8",
   );
-  const names = [...proto.matchAll(/^\s*CTL_STATUS_([A-Z_]+) = \d+;/gm)]
-    .map((m) => m[1]!)
-    .filter((n) => n !== "UNSPECIFIED" && n !== "OK");
-  assert.deepEqual(names.sort(), Object.keys(HOST).sort());
+  const refusals = [...proto.matchAll(/^\s*CTL_STATUS_([A-Z_]+) = \d+;/gm)].map((m) => m[1]!);
+  const kept: ErrorCode[] = [
+    "ESTOP_LATCHED",
+    "FORBIDDEN",
+    "GROUP_BUSY",
+    "INCOMPATIBLE",
+    "LEASE_BUSY",
+    "NOT_BOUND",
+    "NOT_READY",
+  ];
+  assert.deepEqual(refusals.filter((code) => errorCode(code) !== "FAILED").sort(), kept);
 });
 
 export async function wrong() {

@@ -83,7 +83,8 @@ const platform = (options: ConnectOptions): Platform => ({
   worker(name, onMessage, onError) {
     const worker = new Worker(
       new URL(options.workerUrl ?? new URL("./worker.js", import.meta.url)),
-      { name: `rlmesh-${name}` },
+      // Not the program's own flags, of which `--input-type` stops a Worker.
+      { name: `rlmesh-${name}`, execArgv: [] },
     );
     worker.on("message", onMessage);
     worker.on("error", (event) => onError(String(event)));

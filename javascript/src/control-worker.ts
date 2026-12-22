@@ -1,6 +1,7 @@
 import { ControlSession } from "../pkg/rlmesh.js";
 import { type InitMessage, type ToWorker, type WorkerPort, nowMs } from "./messages.js";
 import { ReconnectingSocket, protocols } from "./socket.js";
+import { explainLoss } from "./lease-loss.js";
 import type { LeaseEnd, Mode, PartInfo } from "./types.js";
 
 /** What a frame from the host said, as the wasm reads it. */
@@ -28,6 +29,8 @@ const QUICK_BEATS = 8;
 const QUICK_BEAT_MS = 10;
 const BEAT_MS = 50;
 const SHARE_CLOCK_MS = 250;
+/** How long the program may be silent before this gives back the parts that it drives. */
+const LONGEST_SILENCE_MS = 250;
 
 /** Holds this connection's leases, sends its commands and requests, and tells the page the session's state. */
 export function controlWorker(
@@ -41,6 +44,8 @@ export function controlWorker(
   const requests = new Map<number, number>();
   /** The repeated command of each part. */
   const drives = new Map<string, ReturnType<typeof setInterval>>();
+  /** When the program last said something. */
+  let heardAt = nowMs();
   /** Whether the gateway has let this connection in. */
   let attached = false;
   /** Whether the host knows what this connection may command. */
@@ -99,7 +104,10 @@ export function controlWorker(
 
   function onRevoked({ revoked }: HostEvent) {
     if (!revoked) return;
-    for (const { path, reason } of revoked) leaseEnded(path, "taken", reason);
+    for (const { path, reason: said } of revoked) {
+      const { cause, reason } = explainLoss(said);
+      leaseEnded(path, cause, reason);
+    }
     for (const frame of session.orphans(nowMs())) socket.send(frame);
   }
 
@@ -160,6 +168,7 @@ export function controlWorker(
     clearTimeout(nextBeat);
     if (!attached) return;
     socket.send(session.heartbeat(nowMs()));
+    if (drives.size > 0) post({ op: "are_you_there" });
     for (const path of session.expired(nowMs())) {
       leaseEnded(path, "lapsed", "this connection was silent for too long");
       release(path);
@@ -186,6 +195,7 @@ export function controlWorker(
     if (!values) return;
     const periodMs = 1000 / hz;
     const command = guard(() => {
+      if (isSilent()) return giveUp();
       if (active && socket.isOpen && session.holds(path, nowMs()))
         socket.send(session.command(path, values, periodMs, nowMs()));
     });
@@ -198,7 +208,19 @@ export function controlWorker(
     drives.delete(path);
   }
 
+  /** Gives back what it drives. A frozen program would not hear that somebody let go of a key. */
+  function giveUp() {
+    for (const path of [...drives.keys()]) {
+      leaseEnded(path, "lapsed", `this program was silent for ${LONGEST_SILENCE_MS} ms`);
+      release(path);
+    }
+  }
+
+  const isSilent = () => nowMs() - heardAt > LONGEST_SILENCE_MS;
+
   return (message) => {
+    if (isSilent()) giveUp();
+    heardAt = nowMs();
     switch (message.op) {
       case "lease":
         leases.set(message.path, message.id);

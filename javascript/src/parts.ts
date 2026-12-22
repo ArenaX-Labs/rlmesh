@@ -1,4 +1,5 @@
-import type { Numbers, Sized, TypedArray } from "./arrays.js";
+import { type DType, type Numbers, type Sized, type TypedArray, checkDType } from "./arrays.js";
+import { checkPositive, checkType, checkWhole } from "./check.js";
 import type { Range } from "./roles.js";
 import { snakeCase } from "./snake-case.js";
 
@@ -74,9 +75,14 @@ export type Part =
   | { kind: "text" | "reward" | "success"; doc?: string }
   | ({
       kind: `${string}/${string}`;
-      fields: Readonly<Record<string, readonly [dtype: string, shape: readonly number[]]>>;
+      fields: Readonly<Record<string, readonly [dtype: DType | "bool", shape: readonly number[]]>>;
     } & Published &
       Commanded<string>);
+
+/** A part that takes commands. */
+export type CommandedPart = Extract<Part, { command: string }>;
+export const isCommanded = (part: Part): part is CommandedPart =>
+  "command" in part && part.command !== undefined;
 
 /** A robot's parts, by path. */
 export type Parts = Readonly<Record<string, Part>>;
@@ -95,7 +101,37 @@ export function defineRobot<const P extends Parts>(robot: {
   name: string;
   parts: P & Known<P>;
 }): Robot<P> {
+  checkType("name", robot.name, "string");
+  for (const [path, part] of Object.entries(robot.parts as Parts)) checkPart(path, part);
   return robot;
+}
+
+const RATES_AND_TIMES = ["hz", "controlHz", "maxAgeMs", "holdMaxMs", "maxActionAgeMs"];
+const COUNTS = ["count", "width", "height"];
+
+/** Checks the numbers of a part. Its session checks the rest when the robot joins. */
+function checkPart(path: string, part: Part): void {
+  for (const [option, value] of Object.entries(part)) {
+    const what = `${path}.${option}`;
+    if (value === undefined) continue;
+    if (RATES_AND_TIMES.includes(option)) checkPositive(what, value);
+    if (COUNTS.includes(option)) checkWhole(what, value, 1);
+    if (option === "limits") checkLimits(what, value);
+    if (option === "fields" && !Array.isArray(value))
+      for (const [name, [dtype]] of Object.entries(value as object))
+        checkDType(`the dtype of ${what}.${name}`, dtype);
+  }
+}
+
+function checkLimits(what: string, limits: object): void {
+  for (const [field, limit] of Object.entries(limits) as [string, Limit][]) {
+    const ranges = !Array.isArray(limit) ? [] : Array.isArray(limit[0]) ? limit : [limit];
+    for (const [low, high] of ranges as Range[])
+      if (!(low <= high))
+        throw new RangeError(
+          `${what}.${field} goes from ${low} to ${high}: the lowest comes first`,
+        );
+  }
 }
 
 /** The parts as a session reads them. Paths, and the fields of a part, keep their names. */

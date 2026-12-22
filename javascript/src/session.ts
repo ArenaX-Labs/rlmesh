@@ -1,4 +1,4 @@
-import { RLMeshError, type ErrorCode } from "./error.js";
+import { RLMeshError, errorCode } from "./error.js";
 import { differenceFrom } from "./description.js";
 import { CHANNELS, type Channel, type FromWorker, type ToWorker } from "./messages.js";
 import type { Parts, Robot } from "./parts.js";
@@ -206,7 +206,15 @@ export class Session implements Disposable {
 
   private changed() {
     this.changes++;
-    for (const listener of [...this.listeners]) listener();
+    for (const listener of [...this.listeners])
+      try {
+        listener();
+      } catch (error) {
+        // As the error of an event's listener: the others hear of the change, and nobody misses the error.
+        queueMicrotask(() => {
+          throw error;
+        });
+      }
   }
 
   private onMessage(channel: Channel, message: FromWorker) {
@@ -222,14 +230,14 @@ export class Session implements Disposable {
         );
       case "answer":
         return this.pending.get(message.id)?.(
-          message.error
-            ? new RLMeshError((message.code as ErrorCode) ?? "FAILED", message.error)
-            : undefined,
+          message.error ? new RLMeshError(errorCode(message.code), message.error) : undefined,
         );
       case "state":
         return this.onState(message);
       case "ready":
         return this.ready();
+      case "are_you_there":
+        return this.workers.get(channel)?.post({ op: "here" });
       case "share":
         for (const other of CHANNELS)
           if (other !== "control") this.workers.get(other)?.post(message);
@@ -240,8 +248,7 @@ export class Session implements Disposable {
         return this.changed();
       case "lease_ended": {
         const { id, cause, reason } = message;
-        if (cause !== "released")
-          for (const part of this.known.values()) part.loseLease(id, { cause, reason });
+        for (const part of this.known.values()) part.loseLease(id, { cause, reason });
         return;
       }
       case "warning":

@@ -27,6 +27,9 @@ The [README](../README.md#connect-a-robot) has a complete program. This page has
 | `text`           |                                                                                    | a string                                                        |                                  |                               |
 | `yours/name`     | `fields: { name: [dtype, shape] }`                                                 | an object by field                                              | your own word                    | by field                      |
 
+A driven wheel is a `joints` part with `command: "velocity"`. `velocity` is a whole body, such as a base.
+In a kind of your own, a `dtype` is `bool`, `float32`, `float64`, or an integer type such as `uint8`.
+
 A part with a `command` also needs `safe`, which names what it does when nobody
 commands it: `stop`, `hold`, or a behaviour of your own firmware. It can also have:
 
@@ -45,7 +48,7 @@ commands it: `stop`, `hold`, or a behaviour of your own firmware. It can also ha
 | Function          | When it is called                                                                                                                   |
 | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
 | `read()`          | At the part's `hz`. What it returns is published                                                                                    |
-| `command(value)`  | For each command that is due. The value is within the part's limits and yours to keep                                               |
+| `command(value)`  | For a command that is due, once the last call has returned. The value is within the part's limits and yours to keep                 |
 | `safe(behaviour)` | Once each time commands stop, and before `control` ends if the part was still being commanded. `behaviour` is the name you declared |
 
 A part with a `command` needs `command` and `safe`. Every other function is optional, and any may be
@@ -64,8 +67,12 @@ waiting when a `command` arrives. If both use one wire, let your driver take the
 | One of your functions throws           | rejects with that error            |
 | Another process takes the robot's name | rejects with the code `NAME_TAKEN` |
 
-When a `safe` throws, it is called again before the end. If it keeps throwing, or a `command` has not
-returned after 5 seconds, `control` rejects with the code `UNSAFE`: a part may still be moving.
+`safe` does not wait for a `command` that is still out. When that command returns later, `safe` is called again,
+since the command may have moved the part.
+
+When a `safe` throws, it is called again before the end. If it keeps throwing, or a `command` or a `safe` has not
+returned after 5 seconds, `control` rejects with the code `UNSAFE`: a part may still be moving. The session then
+lets nobody take a part of this robot until `rearm()`.
 
 After a network gap the robot joins its session again by itself. A part that was moving is told to be
 safe before it takes a new command.
@@ -121,7 +128,7 @@ await using robot = await connectRobot(deskArm, { session });
 password.
 
 What you open stays open until you close it, or until Ctrl-C, whether or not your program still refers to
-it.
+it. Your program goes on as long.
 
 `recordSession` writes a whole session to an MCAP file, which any MCAP reader opens:
 
@@ -142,11 +149,11 @@ What a session refuses or loses is an `RLMeshError`. Its `code` says which.
 | `FORBIDDEN`                | This robot may not do that, such as clear another robot's e-stop             |
 | `NAME_TAKEN`               | Another process joined under this robot's name. Close this one               |
 | `TIMEOUT`                  | Nothing answered in time                                                     |
-| `UNSAFE`                   | A `safe` kept throwing, or a `command` never returned: a part may still move |
+| `UNSAFE`                   | A `safe` kept throwing, or a function never returned: a part may still move  |
 | `CLOSED`                   | The robot is closed                                                          |
 | `ADDON`                    | There is no native addon for this machine, or it is another version's        |
 | `INTERRUPTED`              | You pressed Ctrl-C                                                           |
 | `FAILED`                   | Anything else                                                                |
 
-The type `ErrorCode` lists them all. A wrong argument is a `RangeError` or a
+The type `ErrorCode` lists them all, with those of [evaluation](../README.md#when-something-goes-wrong) and of a page. A wrong argument is a `RangeError` or a
 `TypeError`.

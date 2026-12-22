@@ -218,7 +218,14 @@ test("a part is taken, driven and lost, and a page can render each", async () =>
   await Promise.all(both);
   await arm.take();
   assert.equal(workers.ops("control").filter((op) => op === "lease").length, 1, "asked for once");
-  assert.throws(() => arm.drive([1]), /takes 2 numbers, not 1/);
+  assert.throws(() => arm.drive([1]), /arm7\/arm has 1 numbers, not 2/);
+  assert.throws(() => arm.drive([1, NaN]), { name: "RangeError", message: /arm7\/arm.*NaN/ });
+  assert.throws(() => arm.drive({ pos: [Infinity, 0] } as any), /Infinity/);
+  assert.throws(() => arm.drive(["fast", 1] as any), {
+    name: "TypeError",
+    message: 'arm7/arm[0] is "fast", and takes a number',
+  });
+  assert.throws(() => arm.drive(undefined as any), /arm7\/arm is missing/);
   assert.throws(() => arm.drive([1, 2], { hz: 5 }), RangeError);
   arm.drive([1, 2], { hz: 50 });
   const drive = workers.posted.control!.at(-1)!;
@@ -350,6 +357,42 @@ test("session.robot waits for the robot to join", async () => {
   workers.emit.control!(state([ARM, CAM, { ...ARM, path: "late/arm", robot: "late" }]));
   assert.equal((await waiting).arm.path, "late/arm");
   session.close();
+});
+
+test("a listener that throws takes nothing from the others, and its error is not swallowed", async (t) => {
+  const { session } = await join();
+  const { arm } = await session.robot(arm7);
+  const thrown: unknown[] = [];
+  const later = queueMicrotask;
+  t.mock.method(globalThis, "queueMicrotask", (f: () => void) =>
+    later(() => {
+      try {
+        f();
+      } catch (error) {
+        thrown.push(error);
+      }
+    }),
+  );
+  const slip = new Error("a slip in render");
+  session.onChange(() => {
+    if (arm.yours) throw slip;
+  });
+  let heard = false;
+  session.onChange(() => (heard = arm.yours));
+  await arm.take();
+  assert.deepEqual([arm.yours, heard, thrown[0]], [true, true, slip]);
+  session.close();
+});
+
+test("a loop over a session that is over ends, or throws what ended it", async () => {
+  const { session } = await join();
+  const { arm } = await session.robot(arm7);
+  session.close();
+  assert.equal((await arm.samples().next()).done, true);
+  const { workers, session: ended } = await join();
+  const parts = await ended.robot(arm7);
+  workers.emit.control!({ op: "closed", code: 4410, reason: "host_lost", final: true });
+  await assert.rejects(parts.arm.samples().next(), { code: "ENDED" });
 });
 
 test("a crashed Worker and an ended session throw in every open loop", async () => {

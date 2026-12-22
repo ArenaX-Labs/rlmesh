@@ -62,13 +62,13 @@ async function until(what, done) {
 async function first(samples, wanted) {
   for await (const sample of samples) if (wanted(sample)) return sample;
 }
-/** Takes `part`, once the lease that a dead connection had on it has lapsed. */
+/** Takes `part`, once the lease that a dead connection had on it has lapsed, and the gateway knows a new robot. */
 async function take(part) {
   for (;;) {
     try {
       return await part.take();
     } catch (error) {
-      if (error.code !== "LEASE_BUSY") throw error;
+      if (error.code !== "LEASE_BUSY" && !/may not command/.test(error.message)) throw error;
       await sleep(20);
     }
   }
@@ -151,7 +151,10 @@ test("a page reads joints and images, and takes the arm from a model that then h
   const moved = await first(parts.arm.samples(), (s) => Math.abs(s.value.pos[0] - 0.4) < 0.01);
   assert.ok(Math.abs(moved.ageMs) < 1000, `one clock: ${moved.ageMs} ms old`);
   await until("the model to hear of it", () => theirs.lost !== undefined);
-  assert.deepEqual([theirs.yours, theirs.lost.cause], [false, "taken"]);
+  assert.deepEqual(
+    [theirs.yours, theirs.lost],
+    [false, { cause: "taken", reason: `${session.id} took it` }],
+  );
   await assert.rejects(theirs.take(), { code: "LEASE_BUSY" });
   parts.arm.release();
   await take(theirs);
@@ -221,7 +224,8 @@ test("an e-stop from a page stops the motor while its loop runs", async () => {
   await until("the wheel to turn", () => turning.calls.wheel.at(-1) === 3);
   await session.estop("smoke");
   await until("the brake", () => turning.calls.wheel.at(-1) === "brake");
-  assert.equal(wheel.lost.cause, "taken");
+  assert.equal(wheel.lost.cause, "estop");
+  assert.match(wheel.lost.reason, /^web-\w+ stopped the session: smoke$/);
   await turning.robot.close();
   await turning.ended;
   assert.equal(turning.calls.wheel.filter((c) => c === "brake").length, 1);
@@ -230,6 +234,83 @@ test("an e-stop from a page stops the motor while its loop runs", async () => {
   await arm.robot.arm();
   await arm.robot.rearm();
   await until("the page to hear of it", () => session.mode === "armed");
+});
+
+/** A program of its own that joins the session as an operator, and does each line it is sent. */
+function other(t, body) {
+  const program = `import { readSync } from "node:fs";
+    import { connect } from ${JSON.stringify(new URL("../../dist/node.js", import.meta.url).href)};
+    const session = await connect(${JSON.stringify({ url: `ws://127.0.0.1:${PORT}`, token: TOKEN, priority: "operator" })});
+    /** Blocks the thread until the next line, as a long calculation or an alert does. */
+    const freeze = () => readSync(0, Buffer.alloc(1));
+    ${body}`;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", program], {
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  running.add(child);
+  t.after(() => child.kill("SIGKILL"));
+  let said = "";
+  child.stdout.on("data", (text) => (said += text));
+  return {
+    kill: () => child.kill("SIGKILL"),
+    wake: () => child.stdin.write("\n"),
+    says: (text) => until(text, () => said.includes(text)),
+  };
+}
+
+test("a frozen page loses the part that it drives, and has to take it again", async (t) => {
+  const parts = { wheel: { ...joints, command: "velocity", safe: "brake" } };
+  const turning = await operate(defineRobot({ name: "trolley", parts }), host.address);
+  const { calls } = turning;
+  const page = other(
+    t,
+    `const { wheel } = await session.robot({ name: "trolley", parts: ${JSON.stringify(parts)} });
+    await wheel.take();
+    wheel.drive([3]);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    freeze();
+    wheel.drive([9]); // The page has not heard yet that it lost the wheel.
+    await new Promise((resolve) => session.onChange(() => wheel.yours || resolve()));
+    console.log("awake", wheel.lost.cause, wheel.lost.reason);
+    freeze();
+    await wheel.take();
+    wheel.drive([2]);
+    setInterval(() => {}, 1000);`,
+  );
+  await until("the wheel to turn", () => calls.wheel.at(-1) === 3);
+  await until("the brake", () => calls.wheel.at(-1) === "brake");
+  page.wake();
+  await page.says("awake lapsed this program was silent for 250 ms");
+  assert.equal(calls.wheel.at(-1), "brake");
+  page.wake();
+  await until("the wheel to turn again", () => calls.wheel.at(-1) === 2);
+  assert.ok(!calls.wheel.includes(9));
+  page.kill();
+  await until("the brake", () => calls.wheel.at(-1) === "brake");
+  await turning.robot.close();
+  await turning.ended;
+});
+
+test("a robot that was killed is no longer present, and the page says why it lost it", async (t) => {
+  const parts = { wheel: { ...joints, command: "velocity", safe: "brake" } };
+  const child = spawn(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `import { connectRobot } from ${JSON.stringify(new URL("../../dist/node.js", import.meta.url).href)};
+      await connectRobot({ name: "dolly", parts: ${JSON.stringify(parts)} }, { session: process.env.HOST });`,
+    ],
+    { env: { ...process.env, HOST: host.address }, stdio: ["ignore", "ignore", "inherit"] },
+  );
+  t.after(() => child.kill("SIGKILL"));
+  const { wheel } = await session.robot({ name: "dolly", parts });
+  assert.equal(wheel.present, true);
+  await arm.robot.rearm("dolly").catch(() => {});
+  await take(wheel);
+  child.kill("SIGKILL");
+  await until("the page to miss it", () => !wheel.present);
+  assert.deepEqual([wheel.yours, wheel.lost], [false, { cause: "left", reason: "dolly is gone" }]);
 });
 
 test("a page keeps its part, and goes on driving it, while another robot joins and leaves", async () => {

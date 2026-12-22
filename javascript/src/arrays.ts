@@ -1,4 +1,4 @@
-import { addon } from "./addon.js";
+import { refusal } from "./check.js";
 
 export type TypedArray =
   | Uint8Array
@@ -61,7 +61,6 @@ type Constructor = {
   new (b: ArrayBufferLike, at: number, n: number): TypedArray;
   BYTES_PER_ELEMENT: number;
 };
-const Float16 = (globalThis as { Float16Array?: unknown }).Float16Array as Constructor | undefined;
 const CONSTRUCTORS = {
   uint8: Uint8Array,
   bool: Uint8Array,
@@ -72,13 +71,20 @@ const CONSTRUCTORS = {
   int16: Int16Array,
   int32: Int32Array,
   int64: BigInt64Array,
-  float16: Float16 ?? Uint16Array,
   float32: Float32Array,
   float64: Float64Array,
 } as unknown as Record<string, Constructor>;
 const isFloat = (dtype: string) => dtype.startsWith("float");
 
-/** The addon's bytes as the typed array of `dtype` (`float16` as its bits where there is no `Float16Array`). */
+export function checkDType(what: string, dtype: unknown): void {
+  const known = Object.keys(CONSTRUCTORS);
+  if (!known.includes(dtype as string)) throw refusal(what, dtype, `one of ${known.join(", ")}`);
+}
+
+/** An array of `n` zeros. */
+export const zeros = (dtype: string, n: number): TypedArray => new CONSTRUCTORS[dtype]!(n);
+
+/** The addon's bytes as the typed array of `dtype`. */
 export function fromBytes(dtype: string, bytes: Uint8Array): TypedArray {
   const Type = CONSTRUCTORS[dtype]!;
   const aligned = bytes.byteOffset % Type.BYTES_PER_ELEMENT === 0 ? bytes : bytes.slice();
@@ -90,10 +96,7 @@ const isNumberList = (value: unknown): value is TypedArray | ArrayLike<number> =
 
 /** `given` as an array of `elements` `dtype`s. A number that an integer dtype cannot hold is refused, never rounded or wrapped. */
 export function toArray(what: string, given: unknown, dtype: string, elements: number): TypedArray {
-  if (!isNumberList(given))
-    throw new TypeError(
-      `${what} is ${given === undefined ? "missing" : `a ${typeof given}`}, and takes numbers`,
-    );
+  if (!isNumberList(given)) throw refusal(what, given, "a list of numbers");
   if (given.length !== elements)
     throw new RangeError(`${what} has ${given.length} numbers, not ${elements}`);
   const Type = CONSTRUCTORS[dtype]!;
@@ -103,7 +106,7 @@ export function toArray(what: string, given: unknown, dtype: string, elements: n
   for (let i = 0; i < elements; i++) {
     const x = given[i];
     if (typeof x !== "number" && typeof x !== "bigint" && typeof x !== "boolean")
-      throw new TypeError(`${what}[${i}] is ${typeof x}, not a number`);
+      throw refusal(`${what}[${i}]`, x, "a number");
     if (!isFloat(dtype) && !Number.isInteger(Number(x)))
       throw new RangeError(`${what}[${i}] is ${x}, not a whole number`);
     (out as any)[i] = big ? BigInt(x) : Number(x);
@@ -122,11 +125,6 @@ export function toBytes(
 ): Uint8Array {
   const given =
     typeof values === "number" || typeof values === "boolean" ? [Number(values)] : values;
-  if (dtype === "float16" && !Float16 && !(given instanceof Uint16Array)) {
-    if (given.length !== elements)
-      throw new RangeError(`${what} has ${given.length} numbers, not ${elements}`);
-    return addon().float16Bytes(Float64Array.from(given as ArrayLike<number>, Number));
-  }
   const out = toArray(what, given, dtype, elements);
   return new Uint8Array(out.buffer, out.byteOffset, out.byteLength);
 }

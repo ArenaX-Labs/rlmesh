@@ -83,8 +83,11 @@ fn part(snapshot: &AuthoritySnapshot, part: &PartSpec) -> Object {
     o
 }
 
+/// The parts of every robot that is there. The host keeps one that fell silent, as absent.
 pub fn parts(snapshot: &AuthoritySnapshot) -> Array {
-    snapshot.parts.iter().map(|p| part(snapshot, p)).collect()
+    let is_here = |p: &&PartSpec| snapshot.participant(&p.owner).is_none_or(|r| r.present);
+    let here = snapshot.parts.iter().filter(is_here);
+    here.map(|p| part(snapshot, p)).collect()
 }
 
 pub fn stream(snapshot: &AuthoritySnapshot, path: &str) -> Option<StreamSpec> {

@@ -5,6 +5,7 @@
  * |---|---|
  * | `UNREACHABLE`, `TIMEOUT` | Nothing is at that address, or it did not answer in time |
  * | `ENVIRONMENT`, `MODEL` | The code at the other address threw |
+ * | `INCOMPATIBLE` | The other side is another server than the address names, or of another version |
  * | `ADAPTER` | The environment has no value with a role that the model's spec needs |
  * | `INTERRUPTED` | Ctrl-C ended the program |
  * | `LEASE_BUSY`, `GROUP_BUSY` | An equal or higher class commands the part, or another part of its group |
@@ -12,51 +13,44 @@
  * | `ESTOP_LATCHED` | The session is in an emergency stop |
  * | `FORBIDDEN`, `NOT_BOUND` | This connection may not do that |
  * | `NOT_YOURS` | You do not have this part |
- * | `UNSAFE` | A `safe` kept throwing, or a `command` never returned, so a part may still be moving |
+ * | `UNSAFE` | A `safe` kept throwing, or a function never returned, so a part may still be moving |
  * | `NAME_TAKEN` | Another process joined under this robot's name |
  * | `DISCONNECTED`, `ENDED`, `CLOSED` | The connection dropped, the session is over, or you closed it |
  * | `TOKEN` | The gateway refused the token |
  * | `WORKER`, `ADDON` | A background Worker crashed, or there is no native addon for this machine |
  * | `FAILED` | Anything else |
- *
- * The others are refusals of a session's host, by its own names.
  */
-export type ErrorCode =
-  | "ESTOP_LATCHED"
-  | "FORBIDDEN"
-  | "GROUP_BUSY"
-  | "INCOMPATIBLE"
-  | "INVALID_REQUEST"
-  | "INVALID_TRANSITION"
-  | "LEASE_BUSY"
-  | "NOT_ATTACHED"
-  | "NOT_BOUND"
-  | "NOT_READY"
-  | "STALE_EPOCH"
-  | "STALE_TOKEN"
-  | "BUSY"
-  | "EXPIRED"
-  | "NOT_AUTHORIZED"
-  | "NOT_PRESENT"
-  | "UNAUTHENTICATED"
-  | "UNKNOWN_PATH"
-  | "UNSUPPORTED"
-  | "ADAPTER"
-  | "ADDON"
-  | "CLOSED"
-  | "DISCONNECTED"
-  | "ENDED"
-  | "ENVIRONMENT"
-  | "INTERRUPTED"
-  | "MODEL"
-  | "NAME_TAKEN"
-  | "NOT_YOURS"
-  | "FAILED"
-  | "TIMEOUT"
-  | "TOKEN"
-  | "UNREACHABLE"
-  | "UNSAFE"
-  | "WORKER";
+export type ErrorCode = (typeof CODES)[number];
+
+const CODES = [
+  "ADAPTER",
+  "ADDON",
+  "CLOSED",
+  "DISCONNECTED",
+  "ENDED",
+  "ENVIRONMENT",
+  "ESTOP_LATCHED",
+  "FAILED",
+  "FORBIDDEN",
+  "GROUP_BUSY",
+  "INCOMPATIBLE",
+  "INTERRUPTED",
+  "LEASE_BUSY",
+  "MODEL",
+  "NAME_TAKEN",
+  "NOT_BOUND",
+  "NOT_READY",
+  "NOT_YOURS",
+  "TIMEOUT",
+  "TOKEN",
+  "UNREACHABLE",
+  "UNSAFE",
+  "WORKER",
+] as const;
+
+/** The code that a session's host or the addon gave, or `FAILED` for one that says nothing to a program. */
+export const errorCode = (given: string | undefined): ErrorCode =>
+  CODES.find((code) => code === given) ?? "FAILED";
 
 export class RLMeshError extends Error {
   override name = "RLMeshError";

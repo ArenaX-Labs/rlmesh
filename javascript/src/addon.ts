@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import type { CallbackResult } from "./callbacks.js";
-import { RLMeshError, type ErrorCode } from "./error.js";
+import { RLMeshError, errorCode } from "./error.js";
 
 export interface NativeField {
   name: string;
@@ -180,7 +180,7 @@ function rethrow(error: unknown): never {
   if (!code) throw error;
   if (code === "RANGE") throw new RangeError(message);
   if (code === "TYPE") throw new TypeError(message);
-  throw new RLMeshError(code as ErrorCode, message!);
+  throw new RLMeshError(errorCode(code), message!);
 }
 
 /** Runs `f`, which calls the addon, and throws its errors as this package's. */

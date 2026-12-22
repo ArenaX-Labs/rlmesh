@@ -27,7 +27,9 @@ export type ToWorker =
   | { op: "subscribe" | "unsubscribe"; path: string }
   | { op: "lease" | "release"; id: number; path: string }
   | { op: "verb"; id: number; verb: string; arg: string }
-  | { op: "drive"; id: number; path: string; values: Float64Array | null; hz: number };
+  | { op: "drive"; id: number; path: string; values: Float64Array | null; hz: number }
+  /** The answer to `are_you_there`. */
+  | { op: "here" };
 export type FromWorker =
   | ShareMessage
   | { op: "state"; mode: Mode; modeReason: string; parts: PartInfo[] }
@@ -35,6 +37,8 @@ export type FromWorker =
   | { op: "ready" }
   /** The connection can command, under this name. */
   | { op: "attached"; id: string }
+  /** Asked while the worker drives a part, which it does only for a program that answers. */
+  | { op: "are_you_there" }
   | { op: "sample"; path: string; sample: RawSample }
   | { op: "answer"; id: number; error?: string; code?: string }
   /** The gateway refused a subscription. */

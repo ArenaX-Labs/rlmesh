@@ -1,4 +1,4 @@
-import type { Sized } from "./arrays.js";
+import { type Sized, toArray } from "./arrays.js";
 import { RLMeshError } from "./error.js";
 import type { Channel, ToWorker } from "./messages.js";
 import { type CommandOf, type Fields, type JointsOf, type Part, isByField } from "./parts.js";
@@ -69,11 +69,8 @@ export interface SamplesOptions extends ReadOptions {
 
 /** Why you lost a part that you did not release. */
 export interface LostPart {
-  /**
-   * Somebody took it, it lapsed because this page fell silent, the connection dropped, its robot left, or
-   * the session closed.
-   */
-  readonly cause: Exclude<LeaseEnd, "released">;
+  readonly cause: LeaseEnd;
+  /** The same for a person, with who did it. */
   readonly reason: string;
 }
 
@@ -108,8 +105,9 @@ interface CommandedPart<P> {
   /** Give the part back. The robot makes it safe. */
   release(): void;
   /**
-   * Repeat this command `hz` times a second (default 100, at least 10) until the next one. Null stops. The
-   * robot makes the part safe when commands stop.
+   * Repeat this command `hz` times a second (default 100, at least 10) until the next one. The
+   * robot makes the part safe when commands stop. A part that you drive is `lost` when this thread is busy
+   * for 250 ms. Null stops too, but the robot then waits for a `rearm`: call `release` instead.
    */
   drive(value: Loose<P extends Part ? CommandOf<P> : any> | null, options?: { hz?: number }): void;
 }
@@ -149,6 +147,9 @@ const letGo = ({ value }: Sample): void => {
   if (value instanceof SharedImage) value.letGo();
 };
 
+const endReader = (reader: Reader<Sample>, error?: Error): void =>
+  error ? reader.fail(error) : reader.close();
+
 /** The one object for a part, for as long as the session lasts. A page sees it as a `RemotePart`. @internal */
 export class SessionPart implements AnyPart<any>, CameraPart, CommandedPart<any> {
   present = true;
@@ -156,6 +157,8 @@ export class SessionPart implements AnyPart<any>, CameraPart, CommandedPart<any>
   lost: LostPart | undefined;
   /** This page's number for the lease it has, or asks for. */
   private lease?: number;
+  /** Set once the session is over, with the error that ended it. */
+  private over?: { error?: Error };
   /** `take`, while it waits for the host. */
   private taking?: Promise<void>;
   private readonly readers = { own: new Set<Reader<Sample>>(), played: new Set<Reader<Sample>>() };
@@ -209,6 +212,10 @@ export class SessionPart implements AnyPart<any>, CameraPart, CommandedPart<any>
   /** Adds a reader, and returns how to remove it. The part's stream comes only while it has one. */
   private addReader(reader: Reader<Sample>, { played = false }: ReadOptions): () => void {
     if (played && !this.info.command) throw new RangeError(`${this.path} takes no commands`);
+    if (this.over) {
+      queueMicrotask(() => endReader(reader, this.over?.error));
+      return () => reader.close();
+    }
     const readers = played ? this.readers.played : this.readers.own;
     const path = played ? `${this.path}/_applied` : this.path;
     const channel = this.info.bulk && !played ? "bulk" : "state";
@@ -275,18 +282,17 @@ export class SessionPart implements AnyPart<any>, CameraPart, CommandedPart<any>
   /** The numbers of a command, field after field. */
   private commandNumbers(value: unknown): Float64Array {
     const fields = this.info.command?.fields ?? [];
-    let numbers: number[];
-    if (isByField(value)) {
-      const missing = fields.find((field) => value[field.name] === undefined);
-      if (missing) throw new TypeError(`${this.path} needs ${missing.name}`);
-      numbers = fields.flatMap((field) => Array.from(value[field.name] as ArrayLike<number>));
-    } else {
-      numbers =
-        typeof value === "object" ? Array.from(value as ArrayLike<number>) : [Number(value)];
-    }
     const length = fields.reduce((sum, field) => sum + field.length, 0);
-    if (numbers.length !== length)
-      throw new RangeError(`${this.path} takes ${length} numbers, not ${numbers.length}`);
+    const lists: [what: string, given: unknown, length: number][] = isByField(value)
+      ? fields.map(({ name, length }) => [`${this.path}.${name}`, value[name], length])
+      : [[this.path, value, length]];
+    const numbers = lists.flatMap(([what, given, length]) => {
+      if (typeof given === "boolean") return [Number(given)];
+      const list = typeof given === "number" ? [given] : given;
+      return [...(toArray(what, list, "float64", length) as Float64Array)];
+    });
+    const bad = numbers.find((n) => !Number.isFinite(n));
+    if (bad !== undefined) throw new RangeError(`the command for ${this.path} has ${bad} in it`);
     return Float64Array.from(numbers);
   }
 
@@ -337,7 +343,8 @@ export class SessionPart implements AnyPart<any>, CameraPart, CommandedPart<any>
 
   /** The session is over, because of `error` or because the page closed it. */
   endWith(error: Error | undefined): void {
-    this.endReaders((reader) => (error ? reader.fail(error) : reader.close()));
+    this.over = { error };
+    this.endReaders((reader) => endReader(reader, error));
     this.loseLease(this.lease, {
       cause: "closed",
       reason: error?.message ?? "the session is closed",

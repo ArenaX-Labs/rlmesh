@@ -31,8 +31,26 @@ export interface PartInfo {
   holder?: string;
 }
 
-/** Why a lease ended. */
-export type LeaseEnd = "released" | "taken" | "lapsed" | "disconnected" | "left" | "closed";
+/** Why you no longer have a part. */
+export type LeaseEnd =
+  /** Somebody took it. */
+  | "taken"
+  /** The session was disarmed. */
+  | "disarmed"
+  /** The session is in an emergency stop. */
+  | "estop"
+  /** The robot stopped by itself, such as when no command it could play had come. */
+  | "safe"
+  /** This page or program fell silent. */
+  | "lapsed"
+  /** The connection dropped. */
+  | "disconnected"
+  /** Its robot left, or is gone. */
+  | "left"
+  /** The session is over, or you closed it. */
+  | "closed"
+  /** The host ended it for another reason. */
+  | "ended";
 
 /** A sample as the worker decodes it. @internal */
 export interface RawSample {

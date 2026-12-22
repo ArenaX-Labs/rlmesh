@@ -38,7 +38,7 @@ then says what it does with them.
 
 A loop over `samples()` that falls behind loses the oldest, counted in `dropped`. It keeps 1 camera image,
 or 1024 other samples, and `maxQueue` changes that. The loop ends when you leave it, or `signal` aborts. It
-throws when the session fails or ends.
+throws when the session fails or ends, also when it had before you asked.
 
 ## Take a part
 
@@ -50,7 +50,26 @@ throws when the session fails or ends.
 | `release()`            | Give it back                                                                     |
 | `lost`                 | Why it is no longer yours, when you did not release it: a `cause` and a `reason` |
 
-The robot makes the part safe when commands stop.
+The robot makes the part safe when commands stop. `release()` is how to stop when you are done. `drive(null)` stops
+too, but the robot then takes your silence for a fault: you lose the part, and nobody can take it until
+`session.rearm(robot)`.
+
+**A frozen page drives nothing.** A Worker repeats the command, and asks the page's thread every 50 ms whether it is
+there. After 250 ms without an answer, as in a long calculation or while an `alert()` is open, the Worker gives the part
+back, and the robot makes it safe. The page finds it `lost`, and nothing moves until somebody takes it again. A program
+in Node is treated the same.
+
+| `lost.cause`        | You no longer have the part because                            |
+| ------------------- | -------------------------------------------------------------- |
+| `taken`             | Somebody of a higher class took it                             |
+| `disarmed`, `estop` | The session was disarmed, or is in an emergency stop           |
+| `safe`              | The robot stopped by itself                                    |
+| `left`              | The robot left, or its program died                            |
+| `lapsed`            | This page was silent, or frozen                                |
+| `disconnected`      | The connection dropped                                         |
+| `closed`, `ended`   | The session is over, or its host ended this for another reason |
+
+`lost.reason` says it for a person, with a name: `web-2 disarmed the session`.
 
 A connection takes parts at its `priority`: `model` by default. `operator` takes a part from a model, and
 needs a gateway started with `--max-priority operator`. `observer` takes nothing.
@@ -62,7 +81,8 @@ machine that hosts the session.
 ## Render what changes
 
 `session.onChange(render)` calls `render` at once, and again whenever something changes that a page can
-read: `mode`, `connected`, `ended`, the parts, who holds them, and which are yours. It returns how to stop.
+read: `mode`, `connected`, `ended`, the parts, who holds them, and which are yours. It returns how to stop. What
+`render` throws is an uncaught error of the page, and the other listeners still hear of the change.
 
 In React, [`use-session.ts`](../../examples/javascript/web/react/use-session.ts) is one hook that covers it.
 
@@ -70,7 +90,7 @@ In React, [`use-session.ts`](../../examples/javascript/web/react/use-session.ts)
 | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
 | The connection drops          | `connected` is false, and the client connects again by itself. Readers go on. Your parts are `lost`, and the robot makes them safe |
 | Another robot joins or leaves | You keep your parts and go on driving them. A part driven by velocity or torque is told to be safe until the next command arrives  |
-| A robot leaves                | Its parts are not `present`, and those of yours are `lost`                                                                         |
+| A robot leaves, or dies       | Its parts are not `present`, and those of yours are `lost`. Loops wait for it to come back                                         |
 | The session ends              | `ended` says why, with the code `ENDED`, and open loops throw it                                                                   |
 | A background Worker crashes   | `ended` has the code `WORKER`, and open loops throw it. Load the page again                                                        |
 

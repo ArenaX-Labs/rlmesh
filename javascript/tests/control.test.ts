@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { RLMeshError } from "../src/error.js";
 import { defineRobot } from "../src/parts.js";
-import { connectRobot, type ConnectedRobot } from "../src/robot.js";
+import { connectRobot as connect, type ConnectedRobot } from "../src/robot.js";
 
 type Due =
   | {
@@ -44,6 +44,7 @@ module.exports = {
       return due ?? null;
     },
     clearEstop: async () => { throw new Error('FORBIDDEN\\ncart-2 latched this e-stop'); },
+    reportSafe: (reason) => script.log.push('refuses commands: ' + reason),
     handoverDone: () => script.log.push('handover done'),
     close: async () => script.log.push('left'),
   }),
@@ -63,6 +64,12 @@ const wheel = {
   safe: "brake",
 } as const;
 const cart = defineRobot({ name: "cart", parts: { wheel } });
+/** A robot that is closed at the end, without which this program would go on. */
+const connectRobot: typeof connect = async (robot) => {
+  const joined = await connect(robot);
+  after(() => joined.close());
+  return joined;
+};
 const never = new Promise<never>(() => {});
 const boom = () => {
   throw new Error("bus");
@@ -145,10 +152,11 @@ test("a brake that fails is tried again, its error is reported, and one that kee
     ended: "bus",
     log: ["go 3", "brake", "brake"],
   });
-  assert.match(
-    (await drive([command("wheel", 3)], abort, { safe: boom })).ended,
-    /^wheel may still be moving: safe failed \(Error: bus\)$/,
-  );
+  const why = "wheel may still be moving: safe failed (Error: bus)";
+  assert.deepEqual(await drive([command("wheel", 3)], abort, { safe: boom }), {
+    ended: why,
+    log: ["go 3", "brake", "brake", "brake", `refuses commands: ${why}`],
+  });
 });
 
 test("a robot whose name was taken brakes, and then control says so", async () => {
@@ -260,6 +268,110 @@ test("a slow part holds up no other, and one that never settles holds up no brak
   );
   t.mock.timers.tick(5000);
   await ended;
+});
+
+test("a brake waits for no command, and comes again after one that returns late", async () => {
+  let written = () => {};
+  const slow = () => new Promise<void>((resolve) => (written = resolve));
+  const more = { command: slow as () => void };
+  const stopped = { path: "wheel", safe: "brake" };
+  // The robot goes on giving commands while one is out. They are not kept.
+  const dues = [command("wheel", 3), stopped, command("wheel", 4), null];
+  const seen = await drive(dues, (stop) => (written(), setImmediate(abort, stop)), more);
+  assert.deepEqual(seen, { ended: "resolved", log: ["go 3", "brake", "brake"] });
+});
+
+test("a command that returns while the brake is still out is braked after it", async () => {
+  let [written, braked] = [() => {}, () => {}];
+  const writing = new Promise<void>((resolve) => (written = resolve));
+  let first = true;
+  const more = {
+    command: (() => writing) as () => void,
+    safe: (() => {
+      if (!first) return;
+      first = false;
+      return new Promise<void>((resolve) => (braked = resolve));
+    }) as () => void,
+  };
+  const dues = [command("wheel", 3), { path: "wheel", safe: "brake" }, null, null];
+  const seen = await drive(
+    dues,
+    (stop) => (written(), setImmediate(() => (braked(), setImmediate(abort, stop)))),
+    more,
+  );
+  assert.deepEqual(seen, { ended: "resolved", log: ["go 3", "brake", "brake"] });
+});
+
+test("a command that fails during a brake is braked after it", async () => {
+  let fail = () => {};
+  const failing = new Promise<void>((_, reject) => (fail = () => reject(new Error("bus"))));
+  let braked = () => {};
+  let first = true;
+  const more = {
+    command: (() => failing) as () => void,
+    safe: (() => {
+      if (!first) return;
+      first = false;
+      return new Promise<void>((resolve) => (braked = resolve));
+    }) as () => void,
+  };
+  const dues = [command("wheel", 3), { path: "wheel", safe: "brake" }];
+  const seen = await drive(dues, () => (fail(), setImmediate(() => braked())), more);
+  assert.deepEqual(seen, { ended: "bus", log: ["go 3", "brake", "brake"] });
+});
+
+test("a safe that closes the robot is called once, and does not wait for itself", async () => {
+  const robot = await connectRobot(cart);
+  const stop = new AbortController();
+  play({ wheel: [command("wheel", 3)] }, () => stop.abort());
+  await robot.control(
+    {
+      wheel: {
+        command: () => {},
+        async safe(behaviour) {
+          script.log.push(behaviour);
+          await robot.close();
+        },
+      },
+    },
+    { signal: stop.signal },
+  );
+  assert.deepEqual(script.log, ["brake", "left"]);
+});
+
+test("a robot that ended unsafe is told to be safe once more when it closes", async () => {
+  const robot = await connectRobot(cart);
+  const stop = new AbortController();
+  play({ wheel: [command("wheel", 3)] }, () => stop.abort());
+  let broken = true;
+  const handler = { command: () => {}, safe: () => (broken ? boom() : script.log.push("brake")) };
+  const controlling = () => robot.control({ wheel: handler }, { signal: stop.signal });
+  await assert.rejects(controlling(), { code: "UNSAFE" });
+  await assert.rejects(controlling(), { code: "UNSAFE" });
+  script.log.length = 0;
+  broken = false;
+  await robot.close();
+  assert.deepEqual(script.log, ["brake", "left"]);
+});
+
+test("a call that never returns ends control, and nobody can take the robot after it", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const [call, calls] of [
+    ["command", ["go 3", "brake"]],
+    ["safe", ["go 3", "brake"]],
+  ] as const) {
+    let hung = () => {};
+    const hanging = new Promise<void>((resolve) => (hung = resolve));
+    const stopped = { path: "wheel", safe: "brake" };
+    const controlled = drive([command("wheel", 3), stopped], hung, { [call]: () => never });
+    await hanging;
+    t.mock.timers.tick(5000);
+    const ended = `wheel may still be moving: its ${call} has not returned after 5 s`;
+    assert.deepEqual(await controlled, {
+      ended,
+      log: [...calls, ...(call === "command" ? ["brake"] : []), `refuses commands: ${ended}`],
+    });
+  }
 });
 
 test("a part named like a group is asked for itself", async () => {
