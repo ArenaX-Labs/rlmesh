@@ -75,7 +75,7 @@ pub struct ListenOptions {
 pub(super) struct Listening {
     pub(super) address: SessionAddress,
     server: String,
-    transport: Transport,
+    transport: Option<Transport>,
     key_file: Option<KeyFile>,
     _session_participants: zenoh::pubsub::Subscriber<()>,
 }
@@ -86,21 +86,31 @@ impl Listening {
     }
 
     pub(super) async fn drained(&self, deadline: tokio::time::Instant) -> bool {
-        self.transport.drained(deadline).await
+        match &self.transport {
+            Some(transport) => transport.drained(deadline).await,
+            None => true,
+        }
     }
 
     pub(super) async fn close(mut self) {
+        if let Some(transport) = self.end() {
+            let _ = transport.close().await;
+        }
+    }
+
+    fn end(&mut self) -> Option<Transport> {
+        let transport = self.transport.take()?;
         forget(self.address.base);
         self.key_file.take();
-        let _ = self.transport.close().await;
+        Some(transport)
     }
 }
 
 impl Drop for Listening {
     fn drop(&mut self) {
-        forget(self.address.base);
-        self.key_file.take();
-        let transport = self.transport.clone();
+        let Some(transport) = self.end() else {
+            return;
+        };
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
                 let _ = transport.close().await;
@@ -324,7 +334,7 @@ pub async fn listen<H: Handler>(
     serving.listening = Some(Listening {
         address: session,
         server: server_name,
-        transport,
+        transport: Some(transport),
         key_file,
         _session_participants: session_participants,
     });
@@ -402,6 +412,31 @@ pub const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::channel::handler_fn;
+    use crate::wire::{CtlError, CtlStatus};
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_closing_server_leaves_the_one_that_took_its_port_known() {
+        let mut serving = listen(
+            "127.0.0.1:0/eval/cartpole",
+            ServerKind::Env,
+            handler_fn(|_| async { Err(CtlError::new(CtlStatus::Unsupported, "no")) }),
+            ListenOptions::default(),
+        )
+        .await
+        .unwrap();
+        let listening = serving.listening.take().unwrap();
+        let base = listening.address.base;
+        let successor = in_process(base).unwrap();
+        let mut closing = Box::pin(listening.close());
+        let first = std::future::poll_fn(|cx| std::task::Poll::Ready(closing.as_mut().poll(cx)));
+        assert!(first.await.is_pending());
+        assert!(in_process(base).is_none());
+        servers().lock().unwrap().insert(base, successor);
+        closing.await;
+        assert!(in_process(base).is_some());
+        forget(base);
+    }
 
     #[test]
     fn a_server_bounds_what_its_links_reassemble_and_waits_for_a_part_where_a_client_waits_for_a_request()

@@ -220,6 +220,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - A `RemoteEnv` or `RemoteVectorEnv` that a forked process inherits refuses `reset`, `step` and `render` at once and says to start the process with spawn or forkserver. Every call waited for ever, `close` included; `close` now returns and leaves the parent's connection alone.
 - A process that was forked with `os.fork` exits normally while its parent serves an environment or a model, or holds an open `Binding`. It waited for ever for them to stop. In the child, `EnvServer.start`, `serve` and `wait` on the parent's server are refused. `multiprocessing`, `ProcessPoolExecutor` and PyTorch's `DataLoader` were not affected.
 - `RLMESH_PAIR_PROTECTION`, `RLMESH_PAIR_MIN_PROTECTION`, `RLMESH_HOST_IDENTITY` and `RLMESH_PORT` are refused by name when their value is not valid Unicode. They counted as unset, so a client told to accept only encryption accepted integrity.
+- A server that closes while another in the same process takes its port no longer hides the new one from clients in that process, which then did not find its key.
 
 ## [0.2.0-alpha.7] - 2026-12-17
 
