@@ -160,16 +160,17 @@ int main(int argc, char** argv) {
 | Rule      | What to do                                                                                                                                                                                                                                                                                  |
 | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Structs   | Start every options struct and vtable from its `_INIT` macro, then set fields. A number other than 0 needs no `has_` flag. Pass `NULL` for options you do not need.                                                                                                                         |
-| Handles   | Free what a function writes to an `out` pointer. Every `_free` accepts `NULL`.                                                                                                                                                                                                              |
+| Handles   | Free what a function writes to an `out` pointer, unless its type is `const`: then it is borrowed. Every `_free` accepts `NULL`.                                                                                                                                                             |
 | Callbacks | Write an owned value to each `out` pointer. RLMesh frees it. The values passed in are borrowed for the call.                                                                                                                                                                                |
 | Errors    | A function that returns nonzero left a message in `rlmesh_last_error_message()`. In a callback, return the status of the call that failed and its message goes along. For an error of your own, call `rlmesh_callback_set_error` and return `RLMESH_ERR_ENVIRONMENT` or `RLMESH_ERR_MODEL`. |
-| Threads   | Callbacks run on library threads, except in `rlmesh_env_server_serve`, which runs a single environment on your thread.                                                                                                                                                                      |
+| Threads   | A served environment runs on a library thread, or on yours in `rlmesh_env_server_serve`. An environment that you pass to a run directly also runs on your thread. A model always runs on a library thread.                                                                                  |
 
 ## Connect any model to any environment
 
 Tags say what each part of an environment's observation and action means. A spec says what a model reads and writes. RLMesh compares the two and converts images, rotations and ranges between them:
 
 ```c
+/* at file scope */
 static const RLMeshEnvTagsDesc TAGS = {
     .struct_size = sizeof(RLMeshEnvTagsDesc),
     .observation = RLMESH_DICT(
@@ -194,6 +195,7 @@ static const RLMeshModelSpecDesc SPEC = {
         RLMESH_ACTUATOR(.role = RLMESH_ADAPTERS_ACTION_GRIPPER, .dim = 1, .range = RLMESH_RANGE(0, 1))),
 };
 
+/* in a function */
 RLMeshEnvTags* tags = NULL;
 RLMeshModelSpec* spec = NULL;
 rlmesh_env_tags_new(&TAGS, &tags);    /* set as the env server's options.tags */

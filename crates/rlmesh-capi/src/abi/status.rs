@@ -229,6 +229,17 @@ type HostPayload = Arc<Mutex<Option<OpaquePayload>>>;
 thread_local! {
     static CALLBACK_PAYLOAD: RefCell<Option<HostPayload>> = const { RefCell::new(None) };
 }
+thread_local! {
+    static CALLBACK_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+/// In a callback, a call that succeeds after one that failed shows the failure was handled, so
+/// the callback's own error must not take its text.
+fn forget_handled_error() {
+    if CALLBACK_DEPTH.with(std::cell::Cell::get) > 0 {
+        let handled = LAST_ERROR.with(|slot| slot.borrow_mut().take());
+        drop(handled);
+    }
+}
 pub(crate) struct CallbackFrame {
     message: Option<(String, bool)>,
     class: Option<RLMeshErrorClass>,
@@ -241,6 +252,7 @@ impl CallbackFrame {
             class: CALLBACK_CLASS.with(|s| s.take()),
             payload: CALLBACK_PAYLOAD.with(|s| s.borrow_mut().take()),
         };
+        CALLBACK_DEPTH.with(|depth| depth.set(depth.get() + 1));
         // A new callback must not observe an earlier request's last error.
         let previous = LAST_ERROR.with(|slot| slot.borrow_mut().take());
         drop(previous);
@@ -249,6 +261,7 @@ impl CallbackFrame {
 }
 impl Drop for CallbackFrame {
     fn drop(&mut self) {
+        CALLBACK_DEPTH.with(|depth| depth.set(depth.get() - 1));
         CALLBACK_MESSAGE.with(|s| *s.borrow_mut() = self.message.take());
         CALLBACK_CLASS.with(|s| s.set(self.class.take()));
         // Drop the replaced payload outside the TLS borrow so its deleter may reenter.
@@ -529,7 +542,10 @@ where
     F: FnOnce() -> Result<(), CapiError>,
 {
     match catch_unwind(AssertUnwindSafe(f)) {
-        Ok(Ok(())) => RLMeshStatus::Ok,
+        Ok(Ok(())) => {
+            forget_handled_error();
+            RLMeshStatus::Ok
+        }
         Ok(Err(err)) => {
             store(&err);
             err.status

@@ -111,7 +111,7 @@ pub(crate) unsafe fn options(
             .map(rlmesh::binding::max_episode_from_secs)
             .transpose()?;
         r.close_env = o.close_env;
-        r.trust_entrypoints = ffi::given(o.has_trust_entrypoints, o.trust_entrypoints);
+        r.trust_entrypoints = o.has_trust_entrypoints.then_some(o.trust_entrypoints);
         r.clock = unsafe { crate::clock::read(o.clock) }?.map(Into::into);
         r.suites = unsafe { ffi::suites(o.suites, o.suites_len) }?;
         r.post_quantum_integrity = o.post_quantum_integrity;

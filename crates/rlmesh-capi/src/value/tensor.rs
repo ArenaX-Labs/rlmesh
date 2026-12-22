@@ -51,6 +51,9 @@ pub unsafe extern "C" fn rlmesh_value_array(
     out: *mut *mut RLMeshValue,
 ) -> RLMeshStatus {
     guard(|| {
+        if out.is_null() {
+            return Err(CapiError::invalid_arg("null out"));
+        }
         let dtype =
             dtype_from_c(dtype).ok_or_else(|| CapiError::invalid_arg("invalid tensor dtype"))?;
         let shape = unsafe { slice_arg(shape, shape_len, "shape") }?

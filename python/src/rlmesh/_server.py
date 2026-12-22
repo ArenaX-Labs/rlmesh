@@ -213,13 +213,14 @@ class EnvServer:
 
                 metadata = getattr(one, "metadata", None)
                 if isinstance(metadata, Mapping):
-                    from .adapters import EnvTags, tag
+                    from .adapters import EnvTags
+                    from .adapters.tag import check_tags
 
                     published = EnvTags.from_metadata(
                         cast("Mapping[str, Any]", metadata)
                     )
                     if published is not None:
-                        one = tag(one, published)
+                        check_tags(one, published)
             _check_expected_branch(one)
             if native_values:
                 from ._server_bridge import BridgedEnv

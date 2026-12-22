@@ -33,7 +33,7 @@ pub struct RLMeshDescribeJsonOptions {
     pub _reserved: [u8; 3],
 }
 fn kind(has: bool, k: i32) -> Result<Option<rlmesh::DescribeKind>, CapiError> {
-    if !has {
+    if !has && k == 0 {
         return Ok(None);
     }
     match k {

@@ -4,6 +4,8 @@ use crate::specs::{json_to_value, value_to_json};
 use crate::{Error, Metadata, Result, Value};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value as Json;
+use std::collections::BTreeSet;
+use std::sync::Mutex;
 
 fn err(e: impl std::fmt::Display) -> Error {
     Error::invalid_argument(e.to_string())
@@ -21,10 +23,17 @@ pub(crate) fn checked<T: Serialize + DeserializeOwned + PartialEq>(spec: &T) -> 
     Ok(read)
 }
 
-/// Warn the author of `declaration` about each word in it that no vocabulary here lists.
+/// Warn the author of `declaration` about each word in it that no vocabulary here lists, once in
+/// the process: a factory hands the same tags over for every env it makes.
 pub(crate) fn warn_unknown_words(declaration: &impl Serialize) -> Result<()> {
+    static WARNED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
     let json = serde_json::to_value(declaration).map_err(err)?;
-    core::unknown_words(&json)
+    let mut fresh = core::unknown_words(&json);
+    fresh.retain(|text| {
+        let mut warned = WARNED.lock().unwrap_or_else(|err| err.into_inner());
+        warned.insert(text.clone())
+    });
+    fresh
         .into_iter()
         .try_for_each(|text| crate::warnings::warn(crate::WarningCategory::UserWarning, text))
 }

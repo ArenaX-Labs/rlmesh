@@ -36,7 +36,10 @@ pub fn unknown_word(field: &str, word: &str) -> Option<String> {
 pub fn unknown_words(declaration: &Value) -> Vec<String> {
     fn walk(field: &str, value: &Value, found: &mut Vec<String>) {
         match value {
-            Value::Object(map) => map.iter().for_each(|(key, value)| walk(key, value, found)),
+            Value::Object(map) => map
+                .iter()
+                .filter(|(key, _)| !super::strict::is_reserved_ext(key))
+                .for_each(|(key, value)| walk(key, value, found)),
             Value::Array(items) => items.iter().for_each(|item| walk(field, item, found)),
             Value::String(word) => {
                 found.extend(unknown_word(field, word).filter(|text| !found.contains(text)));
@@ -61,7 +64,8 @@ mod tests {
                 "frame": {"type": "state", "components": [
                     {"role": "proprio/eef_rot", "encoding": ["quat", "rot6d"], "frame": "tool"},
                     {"role": "proprio/eef_rot", "part": "left", "encoding": "quat"}]},
-                "image": {"type": "image", "role": "image/primary", "resample": "linear", "fit": ["pad"]}},
+                "image": {"type": "image", "role": "image/primary", "resample": "linear", "fit": ["pad"],
+                          "x-note": {"frame": "see the docs"}}},
             "output": {"components": [{"role": "action/gripper", "dim": 1, "reference": "last"}]},
             "allow": ["drop_action", "drop_state"]
         }));

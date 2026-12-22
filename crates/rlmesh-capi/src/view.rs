@@ -57,7 +57,7 @@ pub(crate) unsafe fn read(ptr: *const RLMeshView) -> Result<Option<View>, CapiEr
         fps: v.fps,
         port: v.port,
         quality: v.quality,
-        step_hz: v.has_step_hz.then_some(v.step_hz),
+        step_hz: crate::ffi::given(v.has_step_hz, v.step_hz),
     }))
 }
 unsafe fn required(ptr: *const RLMeshView) -> Result<View, CapiError> {

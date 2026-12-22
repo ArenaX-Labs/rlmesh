@@ -211,7 +211,7 @@ unsafe fn put_extra(out: &mut Map<String, Json>, extra: *const c_char) -> Result
     let fields: Map<String, Json> = serde_json::from_str(&text)
         .map_err(|error| CapiError::invalid_arg(format!("extra: not a JSON object: {error}")))?;
     for (field, value) in fields {
-        if out.insert(field.clone(), value).is_some() {
+        if field == "type" || out.insert(field.clone(), value).is_some() {
             return Err(CapiError::invalid_arg(format!(
                 "extra: {field:?} is set twice"
             )));
@@ -458,6 +458,11 @@ impl Member for RLMeshNode {
     }
 }
 
+fn plain(key: &str) -> bool {
+    key.chars()
+        .all(|c| c.is_ascii_alphanumeric() || "_-".contains(c))
+}
+
 impl RLMeshNode {
     unsafe fn children(&self) -> Result<Json> {
         let list = unsafe { self.value.cast::<RLMeshNodeList>().as_ref() }
@@ -470,7 +475,8 @@ impl RLMeshNode {
         for (index, entry) in entries.iter().enumerate() {
             let key = unsafe { crate::ffi::text(entry.key) }?;
             let step = match (self.kind, &key) {
-                (1, Some(key)) => format!(".{key}"),
+                (1, Some(key)) if plain(key) => format!(".{key}"),
+                (1, Some(key)) => format!("[{key:?}]"),
                 (1, None) => {
                     return Err(at(
                         &format!("[{index}]"),

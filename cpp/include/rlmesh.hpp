@@ -678,6 +678,7 @@ struct Warning {
   friend bool operator==(const Warning& self, const Warning& other) {
     return self.category == other.category && self.message == other.message;
   }
+  friend bool operator!=(const Warning& self, const Warning& other) { return !(self == other); }
 };
 /// `<Category>: <message>`.
 inline std::string to_string(const Warning& warning) {
@@ -970,6 +971,8 @@ class Value {
     handle_ = {p, rlmesh_value_free};
   }
   Value(std::nullptr_t) = delete;
+  template <class T, std::enable_if_t<!std::is_same_v<std::remove_cv_t<T>, char>, int> = 0>
+  Value(T*) = delete;
   Value(bool v) {
     RLMeshValue* p = nullptr;
     detail::check_status(rlmesh_value_bool(v, &p));
@@ -1143,6 +1146,7 @@ class Metadata {
     }
     return true;
   }
+  friend bool operator!=(const Metadata& self, const Metadata& other) { return !(self == other); }
 };
 using InfoDict = Metadata;
 using Kwargs = Metadata;
@@ -1190,6 +1194,9 @@ class OptionalList {
 
   friend constexpr bool operator==(const OptionalList& self, const OptionalList& other) {
     return self.value_ == other.value_;
+  }
+  friend constexpr bool operator!=(const OptionalList& self, const OptionalList& other) {
+    return !(self == other);
   }
 };
 namespace spaces {
@@ -1432,6 +1439,7 @@ class Space {
   friend bool operator==(const Space& self, const Space& other) {
     return rlmesh_space_equals(self.ptr_, other.ptr_);
   }
+  friend bool operator!=(const Space& self, const Space& other) { return !(self == other); }
 };
 
 inline Space SpaceSpec::to_space() const {
@@ -1954,6 +1962,9 @@ class ObsTransform {
   friend bool operator==(const ObsTransform& self, const ObsTransform& v) {
     return rlmesh_obs_transform_equals(self.raw(), v.raw());
   }
+  friend bool operator!=(const ObsTransform& self, const ObsTransform& other) {
+    return !(self == other);
+  }
 };
 struct Advisory {
   AdvisorySeverity severity = AdvisorySeverity::Info;
@@ -1973,6 +1984,7 @@ struct Advisory {
   friend bool operator==(const Advisory& self, const Advisory& other) {
     return self.severity == other.severity && self.message == other.message;
   }
+  friend bool operator!=(const Advisory& self, const Advisory& other) { return !(self == other); }
 };
 inline std::string to_string(const Advisory& a) { return a.message; }
 // Env tags and model specs as structs. An unset field keeps its default, which its comment
@@ -2467,6 +2479,7 @@ class ModelSpec {
   friend bool operator==(const ModelSpec& self, const ModelSpec& v) {
     return rlmesh_model_spec_equals(self.raw(), v.raw());
   }
+  friend bool operator!=(const ModelSpec& self, const ModelSpec& other) { return !(self == other); }
 };
 class EnvTags {
   std::shared_ptr<RLMeshEnvTags> handle_{};
@@ -2519,6 +2532,7 @@ class EnvTags {
   friend bool operator==(const EnvTags& self, const EnvTags& v) {
     return rlmesh_env_tags_equals(self.raw(), v.raw());
   }
+  friend bool operator!=(const EnvTags& self, const EnvTags& other) { return !(self == other); }
 };
 inline constexpr const char* IMAGE_PRIMARY = "image/primary";
 inline constexpr const char* IMAGE_SECONDARY = "image/secondary";
@@ -2723,6 +2737,9 @@ using AdapterResolutionError = rlmesh::AdapterResolutionError;
 namespace adapt = adapters;
 struct NoAdapter {
   friend constexpr bool operator==(const NoAdapter&, const NoAdapter&) noexcept { return true; }
+  friend constexpr bool operator!=(const NoAdapter& self, const NoAdapter& other) {
+    return !(self == other);
+  }
 };
 inline constexpr NoAdapter NO_ADAPTER{};
 using SpecArg = std::variant<adapters::ModelSpec, NoAdapter>;
@@ -3320,6 +3337,7 @@ struct Variant {
   friend bool operator==(const Variant& self, const Variant& other) {
     return self.id == other.id && self.params == other.params && self.metadata == other.metadata;
   }
+  friend bool operator!=(const Variant& self, const Variant& other) { return !(self == other); }
 };
 inline std::string to_string(const Variant& v) {
   auto p = detail::own<RLMeshVariant, rlmesh_variant_free>(v.raw());
@@ -3751,6 +3769,12 @@ template <class P>
 using Preprocess = Corner<P, CallPreprocess, false, false>;
 template <class P>
 using PreprocessBatch = Corner<P, CallPreprocessBatch, true, false>;
+// It runs beside a predict, so it gets no context.
+template <class P>
+inline constexpr bool has_preprocess = Preprocess<P>::exists && !Preprocess<P>::context;
+template <class P>
+inline constexpr bool has_preprocess_batch =
+    PreprocessBatch<P>::exists && !PreprocessBatch<P>::context;
 template <class P>
 using predict_member_expression = decltype(&P::predict);
 template <class P>
@@ -3813,16 +3837,16 @@ struct PolicyTable {
                       !(detail::is_detected<detail::load_keys_expression, P>),
                   "nullary load cannot declare load_keys");
     static_assert(
-        !detail::is_detected<detail::preprocess_member_expression, P> || Preprocess<P>::exists,
+        !detail::is_detected<detail::preprocess_member_expression, P> || has_preprocess<P>,
         "preprocess must take const Value& and return Value");
     static_assert(!detail::is_detected<detail::preprocess_batch_member_expression, P> ||
-                      PreprocessBatch<P>::exists,
+                      has_preprocess_batch<P>,
                   "preprocess_batch must take Span<const Value> and return std::vector<Value>");
-    if constexpr (Preprocess<P>::exists)
+    if constexpr (has_preprocess<P>)
       table.preprocess = [](void* u, const RLMeshValue* o, RLMeshValue** out) noexcept {
         return Preprocess<P>::one(u, o, 0, nullptr, out);
       };
-    if constexpr (PreprocessBatch<P>::exists)
+    if constexpr (has_preprocess_batch<P>)
       table.preprocess_batch = [](void* u, const RLMeshValue* const* o, size_t n,
                                   RLMeshValue** out) noexcept {
         return PreprocessBatch<P>::many(u, o, n, 0, nullptr, out);
@@ -4305,6 +4329,9 @@ struct RandomSample {
   friend constexpr bool operator==(const RandomSample&, const RandomSample&) noexcept {
     return true;
   }
+  friend constexpr bool operator!=(const RandomSample& self, const RandomSample& other) {
+    return !(self == other);
+  }
 };
 inline constexpr RandomSample RANDOM_SAMPLE{};
 inline std::string to_string(RandomSample) { return "RANDOM_SAMPLE"; }
@@ -4384,6 +4411,7 @@ class ClockSpan {
     return self.raw_.kind == other.raw_.kind && self.raw_.ticks == other.raw_.ticks &&
            self.raw_.seconds == other.raw_.seconds;
   }
+  friend bool operator!=(const ClockSpan& self, const ClockSpan& other) { return !(self == other); }
 };
 /// A run's timing. Start from `Clock::stepped()`: the model's own cadence and no latency.
 struct Clock {
@@ -4417,6 +4445,7 @@ struct Clock {
     return self.kind == other.kind && self.replan_every == other.replan_every &&
            self.latency == other.latency && self.tick_hz == other.tick_hz;
   }
+  friend bool operator!=(const Clock& self, const Clock& other) { return !(self == other); }
 };
 inline std::string to_string(const Clock& v) {
   auto c = v.raw();
@@ -4474,6 +4503,9 @@ struct EnvTransport {
   friend bool operator==(const EnvTransport& self, const EnvTransport& other) noexcept {
     return self.kind == other.kind && self.reason == other.reason && self.plays == other.plays &&
            self.played_ticks == other.played_ticks && self.stepped_ticks == other.stepped_ticks;
+  }
+  friend bool operator!=(const EnvTransport& self, const EnvTransport& other) {
+    return !(self == other);
   }
 };
 /// One line for people.
@@ -4533,6 +4565,9 @@ struct ClockSummary {
            self.model_chunk == other.model_chunk && self.env_chunk == other.env_chunk &&
            self.latency == other.latency && self.note == other.note &&
            self.transport == other.transport;
+  }
+  friend bool operator!=(const ClockSummary& self, const ClockSummary& other) {
+    return !(self == other);
   }
 };
 /// The summary for people, a line each for the clock, replan cadence, latency, env and
@@ -4600,6 +4635,9 @@ struct EpisodeResult {
            self.step_ms == other.step_ms && self.trial == other.trial &&
            self.end_reason == other.end_reason;
   }
+  friend bool operator!=(const EpisodeResult& self, const EpisodeResult& other) {
+    return !(self == other);
+  }
 };
 inline std::string to_string(const EpisodeResult& v) {
   auto c = v.raw();
@@ -4633,6 +4671,9 @@ struct TelemetryRow {
            self.metric == other.metric && self.unit == other.unit && self.count == other.count &&
            self.avg == other.avg && self.p50 == other.p50 && self.p95 == other.p95 &&
            self.p99 == other.p99;
+  }
+  friend bool operator!=(const TelemetryRow& self, const TelemetryRow& other) {
+    return !(self == other);
   }
 };
 inline std::string to_string(const TelemetryRow& v) {
@@ -4759,6 +4800,7 @@ struct RunResult {
            self.advisories == other.advisories && self.stop_reason == other.stop_reason &&
            self.clock == other.clock;
   }
+  friend bool operator!=(const RunResult& self, const RunResult& other) { return !(self == other); }
 
  private:
   // The episodes alone, for the library to count.
@@ -4833,6 +4875,9 @@ class SharedFunction<R(A...), EmptyError> {
   friend constexpr bool operator==(const SharedFunction& self, const SharedFunction& other) {
     return self.function_ == other.function_;
   }
+  friend constexpr bool operator!=(const SharedFunction& self, const SharedFunction& other) {
+    return !(self == other);
+  }
 };
 using ReadFn = SharedFunction<Value(const ReadItem&)>;
 using RenderFn = SharedFunction<Value()>;
@@ -4884,6 +4929,9 @@ struct FrameSources {
   friend bool operator==(const FrameSources& self, const FrameSources& other) {
     return self.roles == other.roles && self.render_label == other.render_label &&
            self.render == other.render;
+  }
+  friend bool operator!=(const FrameSources& self, const FrameSources& other) {
+    return !(self == other);
   }
 };
 class RunContext {
@@ -4948,6 +4996,7 @@ struct StepEvent {
            self.predict_ms == other.predict_ms && self.step_ms == other.step_ms &&
            self.read == other.read && self.final_observation == other.final_observation;
   }
+  friend bool operator!=(const StepEvent& self, const StepEvent& other) { return !(self == other); }
 };
 /// Observes a run. A hook that throws fails the run with what it threw, except `EndEpisode`
 /// and `StopRun`, which end an episode or the run.
@@ -5247,6 +5296,7 @@ struct MediaRef {
            self.format == other.format && self.frame_count == other.frame_count &&
            self.width == other.width && self.height == other.height && self.fps == other.fps;
   }
+  friend bool operator!=(const MediaRef& self, const MediaRef& other) { return !(self == other); }
 };
 struct EpisodeRecord {
   int64_t index = 0;
@@ -5321,6 +5371,9 @@ struct EpisodeRecord {
            self.included_in_metrics == other.included_in_metrics && self.media == other.media &&
            self.end_reason == other.end_reason;
   }
+  friend bool operator!=(const EpisodeRecord& self, const EpisodeRecord& other) {
+    return !(self == other);
+  }
 };
 struct WorkloadRecord {
   std::string model{}, env{}, task{};
@@ -5392,6 +5445,9 @@ struct WorkloadRecord {
     return self.model == other.model && self.env == other.env && self.task == other.task &&
            self.config == other.config && self.episodes == other.episodes &&
            self.stop_reason == other.stop_reason;
+  }
+  friend bool operator!=(const WorkloadRecord& self, const WorkloadRecord& other) {
+    return !(self == other);
   }
 };
 struct RecorderOptions {

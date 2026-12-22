@@ -19,7 +19,7 @@ class RLMESHUNREAL_API URLMeshEnvComponent : public UActorComponent
 public:
 	URLMeshEnvComponent();
 
-	/** Session participant address to serve at. Port 0 picks a free port; GetServedAddress returns it. */
+	/** Address to serve at. Port 0 picks a free port; GetServedAddress returns it. */
 	UPROPERTY(EditAnywhere, Category = "RLMesh")
 	FString Address = TEXT("127.0.0.1:7447/env");
 

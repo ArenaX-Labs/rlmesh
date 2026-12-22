@@ -77,10 +77,9 @@ pub(crate) unsafe fn serve_options(
         close_timeout: ffi::given(o.has_close_timeout_seconds, o.close_timeout_seconds)
             .map(|seconds| ffi::duration(seconds, "close_timeout_seconds"))
             .transpose()?,
-        protection: o
-            .has_protection
-            .then(|| {
-                protection(o.protection).ok_or_else(|| CapiError::invalid_arg("invalid protection"))
+        protection: ffi::given(o.has_protection, o.protection)
+            .map(|value| {
+                protection(value).ok_or_else(|| CapiError::invalid_arg("invalid protection"))
             })
             .transpose()?,
         suites: unsafe { ffi::suites(o.suites, o.suites_len) }?,

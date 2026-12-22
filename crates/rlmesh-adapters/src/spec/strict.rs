@@ -166,7 +166,7 @@ fn reject_action_roles(action: &Action, policy: RolePolicy) -> Result<(), String
     Ok(())
 }
 
-fn is_reserved_ext(key: &str) -> bool {
+pub(super) fn is_reserved_ext(key: &str) -> bool {
     key.starts_with("x-") || key.starts_with("ext.")
 }
 

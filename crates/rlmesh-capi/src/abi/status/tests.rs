@@ -217,6 +217,14 @@ fn a_callback_that_returns_a_failed_calls_status_keeps_that_calls_text() {
         panic!("a predict failure is the Model class");
     };
     assert_eq!(model.message, "expected 3 float32 elements");
+    assert_eq!(guard(|| Ok(())), RLMeshStatus::Ok);
+    let rlmesh::Error::Model(handled) = crate::ffi::callback_error("model", status) else {
+        panic!("a predict failure is the Model class");
+    };
+    assert_eq!(
+        handled.message,
+        format!("callback failed with status {status}")
+    );
     let rlmesh::Error::Model(other) = crate::ffi::callback_error("model", status + 1) else {
         panic!("a predict failure is the Model class");
     };

@@ -2138,8 +2138,8 @@ typedef struct RLMeshModelVtable {
   /* The CPU half of a predict (NULL = none), run on another thread while the predict before
    * it runs: it may share user_data with a running predict slot, and must not read or change
    * per-episode state. predict and predict_chunk then receive what preprocess wrote, and the
-   * batch slots what preprocess_batch wrote. preprocess_batch NULL calls preprocess per row.
-   * A failure fails the predict. */
+   * batch slots what preprocess_batch wrote. It must not close or free its model. preprocess_batch
+   * NULL calls preprocess per row. A failure fails the predict. */
   RLMeshStatus (*preprocess)(void* user_data, const RLMeshValue* observation, RLMeshValue** out);
   RLMeshStatus (*preprocess_batch)(void* user_data, const RLMeshValue* const* observations,
                                    size_t count, RLMeshValue** out);

@@ -659,6 +659,7 @@ fn an_author_is_warned_of_an_unknown_word_and_a_reader_is_not() {
     assert_eq!(*seen.lock().unwrap(), [""; 0]);
     let mut metadata = Metadata::new();
     stamp(&tags, &mut metadata).unwrap();
+    stamp(&tags, &mut metadata).unwrap();
     assert_eq!(EnvTags::from_metadata(&metadata).unwrap(), Some(tags));
     let spec = ModelSpec::new(
         state(ConcatPart {

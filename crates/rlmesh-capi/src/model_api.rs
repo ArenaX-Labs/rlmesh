@@ -569,12 +569,10 @@ impl DynPolicy for CPolicy {
         };
         let episode = RLMeshValue::new(Value::Dict(episode.clone()));
         let mut out = std::ptr::null_mut();
-        let s = {
-            let _callback_frame = crate::abi::status::CallbackFrame::enter();
-            unsafe { f(self.owner.ptr, &episode, &mut out) }
-        };
+        let _callback_frame = crate::abi::status::CallbackFrame::enter();
+        let returned = unsafe { f(self.owner.ptr, &episode, &mut out) };
         let options = unsafe { ffi::take(out) };
-        status(s)?;
+        status(returned)?;
         match options {
             None | Some(Value::None) => Ok(None),
             Some(Value::Dict(options)) => Ok(Some(options)),

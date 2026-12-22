@@ -1245,8 +1245,11 @@ def test_an_author_is_warned_once_of_each_unknown_word_and_a_reader_is_not() -> 
         adapt.tag(env, tags, validate=False)
     assert caught[0].filename == __file__
     with warnings.catch_warnings():
-        warnings.simplefilter("error")
+        warnings.filterwarnings("error", message="unknown ")
         assert adapt.EnvTags.from_metadata(env.metadata) == tags
+        # A server reads an env's published tags to check them, not to warn again.
+        env.reset = env.step = env.close = lambda *args, **kwargs: None
+        rlmesh.EnvServer(env, "127.0.0.1:0/env")
 
 
 def test_negative_u32_fields_rejected_by_rust_codec() -> None:

@@ -370,10 +370,10 @@ pub unsafe extern "C" fn rlmesh_media_ref_new(
             ..Default::default()
         };
         if let Some(o) = unsafe { sizing::read(options, "RLMeshMediaRefOptions") }? {
-            r.frame_count = o.has_frame_count.then_some(o.frame_count);
-            r.width = o.has_width.then_some(o.width);
-            r.height = o.has_height.then_some(o.height);
-            r.fps = o.has_fps.then_some(o.fps);
+            r.frame_count = crate::ffi::given(o.has_frame_count, o.frame_count);
+            r.width = crate::ffi::given(o.has_width, o.width);
+            r.height = crate::ffi::given(o.has_height, o.height);
+            r.fps = crate::ffi::given(o.has_fps, o.fps);
         }
         unsafe {
             /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */

@@ -34,7 +34,7 @@ def tag(env: EnvT, tags: EnvTags, *, validate: bool = True) -> EnvT:
         raise AdapterResolutionError(str(exc)) from None
     warn_unknown_words(tags, stacklevel=2)
     if validate:
-        _validate(env, tags)
+        check_tags(env, tags)
     existing = getattr(env, "metadata", None)
     merged: dict[str, Any] = (
         dict(cast("Mapping[str, Any]", existing))
@@ -47,7 +47,8 @@ def tag(env: EnvT, tags: EnvTags, *, validate: bool = True) -> EnvT:
     return env
 
 
-def _validate(env: object, tags: EnvTags) -> None:
+def check_tags(env: object, tags: EnvTags) -> None:
+    """Raise unless ``tags`` fit the env's single-lane spaces."""
     is_vector = any(
         hasattr(env, name)
         for name in ("num_envs", "single_observation_space", "single_action_space")
