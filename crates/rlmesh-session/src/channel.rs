@@ -24,11 +24,6 @@
 //! query's priority (Zenoh sets no other), so a working notice or a refusal of a call goes at the
 //! call's.
 //!
-//! An answer over [`PART_BYTES`](core::PART_BYTES) travels as several replies, each opened as it
-//! comes, off the threads Zenoh receives on, and joined where [`Replies`] hands it over. While
-//! its parts cross the link, other connections' messages and this one's control messages go
-//! between them; this connection's later answers go after them.
-//!
 //! A server learns that a client's link closed from Zenoh's own transport events and ends that
 //! connection at once ([`core::ChannelServer::peer_lost`]). A client learns that its server went
 //! away when a query's replies end without its last, and that it is stuck or unreachable when
@@ -46,14 +41,10 @@
 //! Elsewhere, and for bytes a proxy or router has already taken, a message that holds the rest
 //! back for over three quarters of the idle timeout can end a healthy connection.
 //!
-//! A link that brings nothing for 10 to 12 s is given up, so a gap of about 5 s is survived.
-//! On Linux and macOS a server resets such a link itself, and also one whose peer still sends
-//! keep-alives but takes nothing. Elsewhere only Zenoh's 12 s apply. A peer that takes nothing
-//! holds a send to it until the wait for that one message runs out: 5 s for a server, whose
-//! largest message is a part of an answer, and for a client, whose requests go whole, 5 s and
-//! the size limit at 1 MiB/s. If its link closes meanwhile, nothing leaves the process on any
-//! link until that wait is over. So a server process killed during a large request on a slow
-//! link can still end its client's other connections.
+//! A gap in the link of about 5 s is survived, but one of 2 s or more can end the connection
+//! while an answer of several MB is on its way. How long each side waits, and why, is in
+//! `channel/limits.rs`. A server process killed during a large request on a slow link can end its
+//! client's other connections.
 //!
 //! [`Transport`]: crate::transport::Transport
 
@@ -193,7 +184,6 @@ impl Error {
     }
 }
 
-/// Adds the features of `more` that `own` does not name yet.
 fn add_features(own: &mut Vec<String>, more: &[String]) {
     for feature in more {
         if !own.contains(feature) {
@@ -236,29 +226,9 @@ pub(crate) const QUERY_TIMEOUT: Duration = Duration::from_secs(7 * 24 * 3600);
 /// A message as Zenoh delivered it, read where it lies.
 pub(crate) struct Payload(pub(crate) zenoh::bytes::ZBytes);
 
-/// Slices of a [`Payload`] handed over without a heap list.
-const STACK_SLICES: usize = 32;
-
 impl core::Received for Payload {
-    fn with_segments(&self, with: &mut dyn FnMut(&[&[u8]])) {
-        let mut stack: [&[u8]; STACK_SLICES] = [&[]; STACK_SLICES];
-        let mut slices = self.0.slices();
-        let mut n = 0;
-        for slice in slices.by_ref() {
-            if n == STACK_SLICES {
-                let mut all = stack.to_vec();
-                all.push(slice);
-                all.extend(slices);
-                return with(&all);
-            }
-            stack[n] = slice;
-            n += 1;
-        }
-        with(&stack[..n]);
-    }
-
-    fn segments(&self) -> Vec<&[u8]> {
-        self.0.slices().collect()
+    fn for_each_segment<'a>(&'a self, each: &mut dyn FnMut(&'a [u8])) {
+        self.0.slices().for_each(each);
     }
 }
 

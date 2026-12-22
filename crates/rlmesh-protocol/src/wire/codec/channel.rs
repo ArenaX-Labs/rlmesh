@@ -395,24 +395,24 @@ fn channel_reply_to_pb(reply: &ChannelReply) -> pb::ChannelReply {
 /// # Errors
 /// [`WireError`] for bytes that are not one, one with no status, or a description over its
 /// limits ([`MAX_DESCRIPTION_BYTES`](super::MAX_DESCRIPTION_BYTES)).
-pub fn decode_channel_reply(buf: impl Buf + Clone) -> Result<ChannelReply, WireError> {
-    let checked = check_reply(buf.clone())?;
-    channel_reply_from_pb(pb::ChannelReply::decode(buf)?, checked)
+pub fn decode_channel_reply(mut buf: impl Buf + Clone) -> Result<ChannelReply, WireError> {
+    let (mut reply, data) = decode_channel_reply_in_place(buf.clone())?;
+    if let Ok(Some(ChannelBody::Part(part))) = &mut reply.result {
+        buf.advance(data.start);
+        part.data = buf.copy_to_bytes(data.len());
+    }
+    Ok(reply)
 }
 
-/// The body of an encoded reply, whatever its other fields say: how the parts of an answer are
-/// read once joined.
+/// The body of an answer joined from its parts: what its other fields say does not count.
 pub(crate) fn decode_channel_body(buf: impl Buf + Clone) -> Result<Option<ChannelBody>, WireError> {
     let checked = check_reply(buf.clone())?;
     channel_body_from_pb(pb::ChannelReply::decode(buf)?.body, checked)
 }
 
-/// The fields [`encode_channel_part`] and [`decode_channel_reply_in_place`] handle themselves:
-/// `ChannelReply.part` and `ChannelPart.data`.
 const PART: u32 = 22;
 const PART_DATA: u32 = 1;
 
-/// Encodes a reply that carries a part whose data lies in several buffers, none of them copied.
 pub(crate) fn encode_channel_part(
     request_id: u64,
     index: u32,
@@ -448,8 +448,7 @@ pub(crate) fn encode_channel_part(
     out
 }
 
-/// [`decode_channel_reply`], but a part's data stays where it is: the part comes without it, and
-/// beside the reply comes where in `buf` it lies.
+/// A part comes without its data, and beside the reply comes where in `buf` that lies.
 pub(crate) fn decode_channel_reply_in_place(
     mut buf: impl Buf + Clone,
 ) -> Result<(ChannelReply, Range<usize>), WireError> {
@@ -484,7 +483,7 @@ pub(crate) fn decode_channel_reply_in_place(
     Ok((channel_reply_from_pb(reply, checked)?, data))
 }
 
-/// What `buf` has left once the length-delimited field it stands at is read, at least `end`.
+/// What `buf` has left after the length-delimited field it stands at, at least `end`.
 fn end_of_field(wire_type: WireType, buf: &mut impl Buf, end: usize) -> Result<usize, WireError> {
     check_wire_type(WireType::LengthDelimited, wire_type)?;
     let len = decode_varint(buf)?;

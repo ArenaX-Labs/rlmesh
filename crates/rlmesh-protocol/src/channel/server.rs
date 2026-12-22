@@ -106,8 +106,7 @@ pub struct ServerConfig {
     pub handshake_timeout_ns: u64,
     /// Features it implements.
     pub supports: Vec<String>,
-    /// Features its clients must implement, by default [`PAIR_PARTS`]: it sends an answer over
-    /// [`PART_BYTES`](super::PART_BYTES) in parts to every client.
+    /// Features its clients must implement, by default [`PAIR_PARTS`].
     pub requires: Vec<String>,
     /// The crypto suites it allows; each handshake reads this list once.
     pub suites: Suites,
@@ -341,18 +340,16 @@ struct Connection {
     /// The bytes of `running`'s kept answers.
     retained: usize,
     done: ReplyWindow,
-    /// The requests with parts of an answer handed over to send, each part wanted while its
-    /// entry lives ([`Outgoing::is_wanted`]).
+    /// A part handed over to send is wanted while its request's entry lives.
     parted: BTreeMap<u64, Arc<()>>,
 }
 
-/// What each part of an answer to request `id` holds while it waits to be sent.
 fn wanted(parted: &mut BTreeMap<u64, Arc<()>>, id: u64) -> Weak<()> {
     parted.retain(|_, unsent| Arc::weak_count(unsent) > 0);
     Arc::downgrade(parted.entry(id).or_default())
 }
 
-/// [`wanted`] for a retry, which sends every part again: those still waiting go unsent.
+/// A retry sends every part again, so those still waiting go unsent.
 fn wanted_again(parted: &mut BTreeMap<u64, Arc<()>>, id: u64) -> Weak<()> {
     parted.remove(&id);
     wanted(parted, id)
@@ -653,8 +650,7 @@ impl Inbound {
                         },
                         Err(_) => Step::Unauthenticated,
                     }
-                })
-                .unwrap_or(Step::Malformed);
+                });
                 return Self { step };
             }
             step => return Self { step },
@@ -759,8 +755,6 @@ fn send_or_finish(
     }
 }
 
-/// [`send`] for several replies, the final one `last`, each dropped unsent once `wanted` is
-/// gone.
 #[must_use]
 fn send_all(
     down: &mut SealSender,
@@ -1213,7 +1207,7 @@ impl ChannelServer {
     /// [`inbound`](Self::inbound) for a request held in the buffers it arrived in: an
     /// integrity-only one is verified there and never joined into one buffer.
     pub fn inbound_received(&self, msg: Box<dyn Received>) -> Inbound {
-        let Some(Ok(header)) = read(msg.as_ref(), Header::parse_segments) else {
+        let Ok(header) = read(msg.as_ref(), Header::parse_segments) else {
             return Inbound {
                 step: Step::Malformed,
             };

@@ -19,6 +19,12 @@ use crate::wire::{
     CtlStatus, LockstepOp, LockstepRequest, LockstepResponse, LockstepResult, LockstepStep,
 };
 
+impl PartialEq for Joined {
+    fn eq(&self, other: &Self) -> bool {
+        self.answer().ok() == other.answer().ok()
+    }
+}
+
 const SECOND: u64 = 1_000_000_000;
 
 fn pid(id: &str) -> ParticipantId {

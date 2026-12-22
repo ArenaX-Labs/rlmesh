@@ -475,7 +475,7 @@ fn a_part_of_an_answer_round_trips_and_its_data_may_stay_where_it_is() {
     }
     g.check();
 
-    // Fields in another order, one twice and an unknown one: read as the codec reads them.
+    // Fields in another order, one twice and an unknown one: read as prost reads them.
     let odd: &[&[u8]] = &[
         &[0xb2, 0x01, 11],
         &[0x18, 9, 0x0a, 2, 1, 2, 0x20, 7, 0x0a, 1, 3],
@@ -483,17 +483,25 @@ fn a_part_of_an_answer_round_trips_and_its_data_may_stay_where_it_is() {
     ];
     let odd = Bytes::from(odd.concat());
     let (left, at) = decode_channel_reply_in_place(odd.clone()).expect("decode");
-    let mut read = decode_channel_reply(odd.clone()).expect("decode");
-    let Ok(Some(ChannelBody::Part(part))) = &mut read.result else {
-        panic!("not a part: {read:?}");
+    let prost = pb::ChannelReply::decode(odd.clone()).expect("decode");
+    let Some(pb::channel_reply::Body::Part(part)) = prost.body else {
+        panic!("not a part: {prost:?}");
     };
-    assert_eq!(core::mem::take(&mut part.data), odd.slice(at));
-    assert_eq!(left, read);
+    assert_eq!(part.data, odd.slice(at));
+    let Ok(Some(ChannelBody::Part(read))) = left.result else {
+        panic!("not a part: {left:?}");
+    };
+    assert_eq!((read.more, read.size), (part.more, part.size));
+    assert_eq!(
+        (left.request_id, left.index),
+        (prost.request_id, prost.index)
+    );
     for cut in 1..odd.len() {
         let short = odd.slice(..cut);
+        let ok = pb::CtlStatus::Ok as i32;
         assert_eq!(
-            decode_channel_reply_in_place(short.clone()).is_ok(),
-            decode_channel_reply(short).is_ok(),
+            decode_channel_reply(short.clone()).is_ok(),
+            pb::ChannelReply::decode(short).is_ok_and(|reply| reply.status == ok),
             "cut at {cut}"
         );
     }
@@ -504,8 +512,8 @@ fn a_part_of_an_answer_round_trips_and_its_data_may_stay_where_it_is() {
         &[0x10, 1, 0xb0, 0x01, 1],
     ];
     for long in long {
-        assert!(decode_channel_reply_in_place(*long).is_err(), "{long:?}");
         assert!(decode_channel_reply(*long).is_err(), "{long:?}");
+        assert!(pb::ChannelReply::decode(*long).is_err(), "{long:?}");
     }
 }
 

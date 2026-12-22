@@ -1,8 +1,4 @@
 //! An answer over [`PART_BYTES`] in several replies: cut on the server, joined on the client.
-//!
-//! A transport waits for a whole message, so a server that sent a large answer whole would wait
-//! as long on a client that is gone. Neither side copies a large slab to cut an answer or to keep
-//! its parts; joining it copies each slab once, into the value.
 
 use alloc::collections::VecDeque;
 use core::ops::Range;
@@ -19,21 +15,17 @@ use crate::wire::channel::{Answer, ChannelBody, ChannelPart};
 use crate::wire::codec;
 use crate::wire::error::WireError;
 
-/// A part under this is copied out of the buffers it arrived in, so that tiny parts cannot each
-/// hold a transport's whole receive buffer.
+/// A smaller part is copied out of the buffer it arrived in, which it would hold whole.
 const KEPT_IN_PLACE: usize = 64 << 10;
 
 pub(super) fn malformed(why: impl Into<String>) -> WireError {
     WireError::malformed("channel reply", why.into())
 }
 
-/// How many replies carry an answer of `len` encoded bytes.
 pub(super) fn count(len: usize) -> usize {
     len.div_ceil(PART_BYTES).max(1)
 }
 
-/// Cuts `whole`, an answer to `request_id` over [`PART_BYTES`], into replies from `index` on.
-/// `last` marks the request's last answer.
 pub(super) fn cut(whole: &Plain, request_id: u64, index: u32, last: bool) -> Vec<Stored> {
     let mut out = Segments::new();
     whole.write(&mut out);
@@ -74,10 +66,8 @@ fn take(rest: &mut VecDeque<Bytes>, mut len: usize) -> Vec<Bytes> {
     taken
 }
 
-/// An arrived part's data.
 pub(super) enum Data {
     Own(Bytes),
-    /// Where it lies in the message it came in.
     In(Box<dyn Received>, Range<usize>),
 }
 
@@ -87,9 +77,9 @@ impl Data {
             return Self::In(msg, at);
         }
         let mut own = Vec::with_capacity(at.len());
-        for segment in within(msg.segments(), &at) {
-            own.extend_from_slice(segment);
-        }
+        within(msg.as_ref(), &at, &mut |segment| {
+            own.extend_from_slice(segment)
+        });
         Self::Own(Bytes::from(own))
     }
 
@@ -100,29 +90,26 @@ impl Data {
         }
     }
 
-    fn segments(&self) -> Vec<&[u8]> {
+    fn for_each_segment<'a>(&'a self, each: &mut dyn FnMut(&'a [u8])) {
         match self {
-            Self::Own(bytes) => vec![bytes],
-            Self::In(msg, at) => within(msg.segments(), at),
+            Self::Own(bytes) => each(bytes),
+            Self::In(msg, at) => within(msg.as_ref(), at, each),
         }
     }
 }
 
-/// The bytes `at` of a message that lies in `segments`.
-fn within<'a>(segments: Vec<&'a [u8]>, at: &Range<usize>) -> Vec<&'a [u8]> {
+fn within<'a>(msg: &'a dyn Received, at: &Range<usize>, each: &mut dyn FnMut(&'a [u8])) {
     let mut start = 0;
-    segments
-        .into_iter()
-        .filter_map(|segment| {
-            let from = at.start.saturating_sub(start).min(segment.len());
-            let to = at.end.saturating_sub(start).min(segment.len());
-            start += segment.len();
-            (from < to).then(|| &segment[from..to])
-        })
-        .collect()
+    msg.for_each_segment(&mut |segment| {
+        let from = at.start.saturating_sub(start).min(segment.len());
+        let to = at.end.saturating_sub(start).min(segment.len());
+        start += segment.len();
+        if from < to {
+            each(&segment[from..to]);
+        }
+    });
 }
 
-/// An answer some of whose parts arrived.
 pub(super) struct Joining {
     size: usize,
     got: usize,
@@ -139,8 +126,7 @@ impl core::fmt::Debug for Joining {
 }
 
 impl Joining {
-    /// Takes the next part into `joining` (`None`: no answer is under way), leaving it as it was
-    /// if the part is wrong: the whole answer once its last part is in.
+    /// The whole answer once its last part is in. A wrong part leaves `joining` as it was.
     pub(super) fn take(
         joining: &mut Option<Self>,
         part: &ChannelPart,
@@ -189,20 +175,22 @@ impl Joining {
     }
 }
 
-/// An answer all of whose parts arrived, not yet read: [`answer`](Self::answer) it outside
-/// whatever lock holds its client, since that copies all of it.
+/// An answer all of whose parts arrived.
 pub struct Joined {
     parts: Vec<Data>,
     server: ServerKind,
 }
 
 impl Joined {
-    /// Decodes it, each large slab copied once, into a buffer of its own.
+    /// Reads it, which copies all of it: not under the client's lock.
     ///
     /// # Errors
     /// [`WireError`] for parts that join to no answer of its server's kind.
     pub fn answer(&self) -> Result<Answer, WireError> {
-        let segments: Vec<&[u8]> = self.parts.iter().flat_map(Data::segments).collect();
+        let mut segments = Vec::new();
+        for part in &self.parts {
+            part.for_each_segment(&mut |segment| segments.push(segment));
+        }
         match codec::decode_channel_body(SegmentBuf::new(&segments))? {
             Some(ChannelBody::Answer(answer)) => {
                 fits(&answer, self.server)?;
@@ -210,16 +198,6 @@ impl Joined {
             }
             _ => Err(malformed("an answer's parts that hold no answer")),
         }
-    }
-}
-
-impl PartialEq for Joined {
-    fn eq(&self, other: &Self) -> bool {
-        let bytes = |joined: &Self| -> Vec<u8> {
-            let segments = joined.parts.iter().flat_map(Data::segments);
-            segments.flatten().copied().collect()
-        };
-        self.server == other.server && bytes(self) == bytes(other)
     }
 }
 
@@ -231,7 +209,6 @@ impl core::fmt::Debug for Joined {
     }
 }
 
-/// Refuses an answer a server of kind `server` does not give.
 pub(super) fn fits(answer: &Answer, server: ServerKind) -> Result<(), WireError> {
     match (answer, server) {
         (Answer::Env(_) | Answer::EnvDescription(_), ServerKind::Env)

@@ -7,8 +7,7 @@
 //!
 //! The same scan tells a peer that is still moving bytes from one that went quiet:
 //! [`LinkGuard::alive`] for an accepted link, counting what the peer sends, and [`LinkProbe`]
-//! for a dialled one, counting what the peer takes or sends, which on Linux also resets it once
-//! its peer is silent.
+//! for a dialled one, counting what the peer takes or sends.
 //!
 //! The scan runs on Linux (`/proc/self/fd`, `TCP_INFO`) and macOS (`/dev/fd`,
 //! `TCP_CONNECTION_INFO`). On Linux listening sockets also carry a `TCP_USER_TIMEOUT`
@@ -243,8 +242,7 @@ impl LinkProbe {
         self.motion.observe(now, taken.saturating_add(received))
     }
 
-    /// Resets the link if its peer sent nothing for `silence`: how long it had been silent, or
-    /// `None` when it stays, its socket is gone, or the system does not say (all but Linux).
+    /// How long the peer had sent nothing, if the link was reset for it. Only Linux tells.
     pub(crate) fn cut_if_silent(&self, silence: Duration) -> Option<Duration> {
         let silent = sys::silent_for(self.fd, &self.key)?;
         (silent >= silence && sys::cut(self.fd, &self.key)).then_some(silent)
@@ -536,7 +534,6 @@ mod sys {
         Some((u64::try_from(waiting).unwrap_or(0), acked, received))
     }
 
-    /// What the kernel says of a TCP socket, as long as it says.
     #[cfg(target_os = "linux")]
     fn tcp_info(fd: RawFd) -> Option<Vec<u8>> {
         let mut info = [0_u8; 256];
@@ -554,8 +551,6 @@ mod sys {
         ok.then(|| info[..info.len().min(len as usize)].to_vec())
     }
 
-    /// How long the peer of descriptor `fd`, while it still holds the socket `held` names, has
-    /// sent no data.
     #[cfg(target_os = "linux")]
     pub(super) fn silent_for(fd: RawFd, held: &Key) -> Option<Duration> {
         const LAST_DATA_RECEIVED_MS: usize = 52;
@@ -636,7 +631,6 @@ mod sys {
         (key(fd)? == *held).then(|| counters(fd)).flatten()
     }
 
-    /// Resets descriptor `fd`'s socket, while it still is the one `held` names.
     pub(super) fn cut(fd: RawFd, held: &Key) -> bool {
         // SAFETY: duplicating a descriptor has no effect on the original.
         let dup = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };

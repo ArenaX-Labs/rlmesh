@@ -22,7 +22,9 @@ class RemoteEnvBase(RemoteClientBase[ValueT, ActionT]):
     A client owns one wire session and is not thread-safe: it serves one
     caller at a time, so dial one client per thread.
 
-    A gap in the link of about 5 s is survived: the call waits. When nothing comes
+    A gap in the link of about 5 s is survived: the call waits. While an answer of
+    several MB is on its way, a gap of 2 s or more, packet loss, or less than about
+    2 Mbit/s for this client can end the connection. When nothing comes
     from the env's side for 10 to 12 s, the call raises ``ConnectionError``. While a
     large action is being sent that can take up to about 70 s, and this process's
     other connections may end meanwhile. On Linux that happens only when the env's

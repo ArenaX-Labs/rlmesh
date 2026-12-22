@@ -157,7 +157,8 @@ class EnvServer:
     once. When its machine or link vanishes without closing, the env is free after
     10 to 12 s: until then another driver tries again for 1 s and then raises
     ``ConnectionError``, saying the env is held by another driver. A driver and its
-    env survive a gap in their link of about 5 s.
+    env survive a gap in their link of about 5 s, or of under 2 s while an answer of
+    several MB is on its way.
 
     ``close_env_on_shutdown`` (default ``True``) calls the env's ``close()`` when
     the server stops; pass ``False`` for a server standing in front of an env

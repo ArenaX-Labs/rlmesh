@@ -104,7 +104,8 @@ pub struct Outbound {
 }
 
 /// What a reply was ([`ChannelClient::open`]).
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
+#[cfg_attr(test, derive(PartialEq))]
 pub enum Incoming {
     /// The hello was answered: the connection is open.
     Welcome {
@@ -122,7 +123,7 @@ pub enum Incoming {
         /// The answer, or the refusal.
         result: Result<Answer, CtlError>,
     },
-    /// The last part of an answer to a call: the answer, still to be read.
+    /// The last part of an answer to a call.
     Joined {
         /// The request.
         request_id: u64,
@@ -130,7 +131,7 @@ pub enum Incoming {
         index: u32,
         /// The request's final reply: it is no longer in flight.
         last: bool,
-        /// The answer.
+        /// The whole answer.
         answer: Joined,
     },
     /// A part of an answer to a call, with more of it to come.
@@ -267,7 +268,7 @@ impl InboundReply {
 
     fn open_received(msg: Box<dyn Received>, opening: &Opening, keyexpr: &str) -> Self {
         let header = *opening.header();
-        let opened = read(msg.as_ref(), |msg| {
+        let opened: Result<_, OpenError> = read(msg.as_ref(), |msg| {
             Ok(match opening.finish_segments(keyexpr, msg)? {
                 Body::Clear(body) => (codec::decode_channel_reply_in_place(body), None),
                 Body::Decrypted(body) => {
@@ -276,7 +277,7 @@ impl InboundReply {
                 }
             })
         });
-        let step = match opened.unwrap_or(Err(OpenError::Truncated)) {
+        let step = match opened {
             Ok((reply, body)) => ReplyStep::Opened {
                 header,
                 reply: reply.map(|(reply, at)| {
@@ -910,8 +911,7 @@ impl ChannelClient {
     /// integrity-only one is verified there, and each large slab in it is copied once, into an
     /// aligned buffer of its own, as it is decoded.
     pub fn inbound_received(&self, msg: Box<dyn Received>) -> InboundReply {
-        let header =
-            read(msg.as_ref(), Header::parse_segments).unwrap_or(Err(OpenError::Truncated));
+        let header = read(msg.as_ref(), Header::parse_segments);
         let step = match header.and_then(|header| self.down.begin_parsed(header)) {
             Ok(opening) => ReplyStep::OpeningReceived {
                 msg,

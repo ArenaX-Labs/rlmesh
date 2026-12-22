@@ -19,9 +19,8 @@
 //!   `m/{name}`). A request may have several replies; the server keeps the replies of its last
 //!   completed requests, so a retry under the same request id gets the first result and never
 //!   runs the operation twice.
-//! - Parts: an answer over [`PART_BYTES`] goes as several replies, which the client joins
-//!   ([`Joined`]). Requests go whole. A server drops the parts it has not sent of an answer
-//!   whose request was cancelled or whose connection ended ([`Outgoing::is_wanted`]).
+//! - Parts: an answer over [`PART_BYTES`] goes as several replies, which the client joins. A
+//!   request goes whole.
 //! - Liveness: an idle timeout from the last authenticated message, a client keep-alive after a
 //!   quarter of it, working notices from the server on a slow request, an explicit close, and
 //!   the transport's own report of a lost peer.
@@ -81,12 +80,9 @@ pub const MIN_IDLE_TIMEOUT_MS: u32 = 5_000;
 pub const DEFAULT_REPLY_WINDOW: u32 = 8;
 /// The bytes of replies a server keeps per connection; the oldest request's go first.
 pub const DEFAULT_REPLY_WINDOW_BYTES: usize = 64 << 20;
-/// The most bytes of an answer a server sends in one reply: a larger answer goes in parts of this
-/// size, and a client takes parts of any size.
-///
-/// A server's link gives a message 5 s to be pushed, so this size sets the slowest link that
-/// large answers cross: about 0.2 MB/s, or 2 Mbit/s. Twice the size needs a link twice as fast,
-/// and a slower one ends the run. Half of it would cut a 640x480 image, which goes whole here.
+/// The most bytes of an answer a server sends in one reply. An answer in parts needs a connection
+/// that really gets 2 Mbit/s, and one with parts of twice the size twice that. A 640x480 image
+/// still goes whole.
 pub const PART_BYTES: usize = 1 << 20;
 /// The largest answer a client joins from parts.
 pub const MAX_ANSWER_BYTES: usize = 1 << 30;
@@ -289,43 +285,42 @@ impl Address {
 /// A received message held in the buffers it arrived in
 /// ([`ChannelClient::inbound_received`], [`ChannelServer::inbound_received`]).
 pub trait Received: Send + 'static {
-    /// Calls `with` once with its bytes, in order.
-    fn with_segments(&self, with: &mut dyn FnMut(&[&[u8]]));
-
-    /// Its bytes, in order, buffer by buffer.
-    fn segments(&self) -> Vec<&[u8]>;
+    /// Hands over its bytes, buffer by buffer, in order.
+    fn for_each_segment<'a>(&'a self, each: &mut dyn FnMut(&'a [u8]));
 }
 
 impl Received for Vec<u8> {
-    fn with_segments(&self, with: &mut dyn FnMut(&[&[u8]])) {
-        with(&[self]);
-    }
-
-    fn segments(&self) -> Vec<&[u8]> {
-        vec![self]
+    fn for_each_segment<'a>(&'a self, each: &mut dyn FnMut(&'a [u8])) {
+        each(self);
     }
 }
 
 impl Received for Vec<Bytes> {
-    fn with_segments(&self, with: &mut dyn FnMut(&[&[u8]])) {
-        with(&self.segments());
-    }
-
-    fn segments(&self) -> Vec<&[u8]> {
-        self.iter().map(Bytes::as_ref).collect()
+    fn for_each_segment<'a>(&'a self, each: &mut dyn FnMut(&'a [u8])) {
+        self.iter().for_each(|segment| each(segment));
     }
 }
 
-/// Reads `msg` through `f`: `None` if it never handed over its bytes.
-pub(crate) fn read<R>(msg: &dyn Received, f: impl FnOnce(&SegmentBuf<'_>) -> R) -> Option<R> {
-    let mut f = Some(f);
-    let mut out = None;
-    msg.with_segments(&mut |segments| {
-        if let Some(f) = f.take() {
-            out = Some(f(&SegmentBuf::new(segments)));
+/// Segments read without a heap list: a camera frame's.
+const STACK_SEGMENTS: usize = 32;
+
+pub(crate) fn read<R>(msg: &dyn Received, f: impl FnOnce(&SegmentBuf<'_>) -> R) -> R {
+    let mut stack: [&[u8]; STACK_SEGMENTS] = [&[]; STACK_SEGMENTS];
+    let mut heap = Vec::new();
+    let mut count = 0;
+    msg.for_each_segment(&mut |segment| {
+        if let Some(slot) = stack.get_mut(count) {
+            *slot = segment;
+        } else {
+            heap.push(segment);
         }
+        count += 1;
     });
-    out
+    if heap.is_empty() {
+        return f(&SegmentBuf::new(&stack[..count]));
+    }
+    heap.splice(..0, stack);
+    f(&SegmentBuf::new(&heap))
 }
 
 /// A message to seal: a small one encoded once, a larger one in its wire form, whose large
@@ -345,7 +340,6 @@ enum PlainBody {
 }
 
 impl Plain {
-    /// An encoded message in the buffers it lies in.
     fn segments(segments: Vec<Bytes>) -> Self {
         Self {
             len: segments.iter().map(Bytes::len).sum(),
@@ -401,8 +395,7 @@ impl Outgoing {
         }
     }
 
-    /// Whether it is still worth sending: false for a part of an answer whose request was
-    /// cancelled or whose connection ended.
+    /// False for a part of an answer nobody waits for any more.
     pub fn is_wanted(&self) -> bool {
         self.wanted.as_ref().is_none_or(|w| w.strong_count() > 0)
     }

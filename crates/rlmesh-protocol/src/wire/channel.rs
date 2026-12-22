@@ -222,8 +222,8 @@ pub enum ChannelBody {
     Part(ChannelPart),
 }
 
-/// A part of an answer: the parts' `data`, joined in order, is the encoded [`ChannelReply`] that
-/// would have carried the answer whole.
+/// A part of an answer: joined, the parts are the encoded [`ChannelReply`] that would have carried
+/// it whole.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ChannelPart {
     /// The next bytes of the answer.

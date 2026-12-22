@@ -177,10 +177,8 @@ pub const PAIR_ENV_DESCRIBE: &str = "env.describe";
 /// client reads them in order.
 pub const PAIR_REPLIES: &str = "replies.several";
 
-/// A pair server may send one answer as several replies
-/// ([`ChannelBody::Part`](crate::wire::channel::ChannelBody::Part)), and a pair client joins
-/// them. Every pair server requires it: only an answer in parts lets it give up soon on a client
-/// that is gone.
+/// A pair client joins an answer sent in parts
+/// ([`ChannelBody::Part`](crate::wire::channel::ChannelBody::Part)). Every pair server requires it.
 pub const PAIR_PARTS: &str = "replies.parts";
 
 /// A pair env server plays a chunk of ticks for one request

@@ -2,8 +2,7 @@
 //! answers, the keep-alive and silence timer, deadlines, retries, cancel and close.
 //!
 //! Every reply is opened and handed to its request on the thread Zenoh receives it on, in the
-//! order it came off the link; only the pass over a large body runs elsewhere. An answer in parts
-//! is joined where its caller takes it.
+//! order it came off the link; only the pass over a large body runs elsewhere.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -72,8 +71,7 @@ pub struct DialOptions {
     pub timeout: Duration,
     /// The lowest payload level it accepts.
     pub min_security: Security,
-    /// Features it implements, besides those of every pair client of this build
-    /// ([`ClientConfig::supports`]).
+    /// Features it implements, besides those of every pair client ([`ClientConfig::supports`]).
     pub supports: Vec<String>,
     /// Features the server must implement.
     pub requires: Vec<String>,
@@ -187,8 +185,7 @@ impl Default for DialOptions {
 /// One answer and whether the channel said it was its request's last.
 type Delivered = (Result<Arrived, Error>, bool);
 
-/// An answer as it waits for its caller: one that came in parts is joined only when it is taken,
-/// so that copy holds up no other reply.
+/// Parts are joined only when the caller takes the answer, so the copy holds up no other reply.
 #[derive(Debug)]
 enum Arrived {
     Whole(Answer),
@@ -633,8 +630,7 @@ impl Inner {
 
     /// Samples its link to the server: one seen moving counts as the server heard from then,
     /// since a large request or answer can hold back every reply on it for longer than the
-    /// idle timeout. One that brought nothing for [`SILENCE`] is reset: a request still waiting
-    /// on it would hold back every other link of this process once Zenoh closes it.
+    /// idle timeout. One that brought nothing for [`SILENCE`] is reset.
     fn watch_link(&self) {
         let (seen, silent) = {
             let mut probe = self.probe.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1451,8 +1447,7 @@ pub struct Replies {
     answers: Arc<Mailbox>,
     inner: Weak<Inner>,
     runtime: tokio::runtime::Handle,
-    /// The answer in parts being joined, kept here so a caller that stops waiting for it finds it
-    /// again.
+    /// Kept here, so a caller that stops waiting for it finds it again.
     joining: Option<(JoinHandle<Result<Answer, WireError>>, bool)>,
     ended: bool,
 }

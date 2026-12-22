@@ -61,9 +61,8 @@ pub struct ListenOptions {
     pub pending_handshakes: Option<usize>,
     /// Features it states in its accept; a client that requires one it lacks refuses it.
     pub supports: Vec<String>,
-    /// Features it states its clients must implement, besides those every pair server requires
-    /// ([`ServerConfig::requires`]); a client lacking one refuses it, and its hello is refused
-    /// `INCOMPATIBLE` should it not.
+    /// Features its clients must implement, besides those every pair server requires
+    /// ([`ServerConfig::requires`]); a client lacking one is refused.
     pub requires: Vec<String>,
     /// The crypto suites it allows (`None`: as [`SUITES_VAR`](super::SUITES_VAR) names, else
     /// classical only). A client is accepted only on the best suite both allow.
@@ -156,8 +155,6 @@ fn receive_limit(limit: u32) -> usize {
     (limit as usize).saturating_add(OVERHEAD + ZENOH_FRAMING)
 }
 
-/// A pair server's link settings: room on its sends for one part of an answer, and nothing over
-/// its request limit of `limit` bytes reassembled.
 pub(super) fn server_tuning(limit: u32) -> TransportTuning {
     TransportTuning {
         max_message_bytes: Some(receive_limit(limit)),
@@ -165,8 +162,7 @@ pub(super) fn server_tuning(limit: u32) -> TransportTuning {
     }
 }
 
-/// A pair client's link settings: it learns the server's limit only in the accept, after the
-/// link is up, so its sends get room for a request of the default limit.
+/// A client learns the server's limit only once its link is up, so it assumes the default.
 pub(super) fn client_tuning() -> TransportTuning {
     limits::tuning(limits::request_wait(DEFAULT_MAX_MESSAGE_BYTES))
 }

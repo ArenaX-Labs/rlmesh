@@ -246,8 +246,7 @@ pub struct ServingStats {
     pub replies: u64,
     /// Replies sealed, outside the core's lock, and given to Zenoh.
     pub sealed: u64,
-    /// Replies done with: given to Zenoh, failed to seal or send, or a part of an answer
-    /// nobody waits for any more.
+    /// Replies done with: given to Zenoh, failed, or no longer wanted.
     pub delivered: u64,
     /// Queries dropped unread for their size.
     pub oversized: u64,
