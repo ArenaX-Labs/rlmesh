@@ -47,6 +47,7 @@ fn tuning_lands_in_the_zenoh_config() {
         guard: GuardLimits::default(),
         max_message_bytes: Some(1 << 20),
         more_sessions: false,
+        receive_buffers: Some(1 << 20),
     };
     let endpoints = Endpoints {
         listen: vec!["tcp/127.0.0.1:0".into()],
@@ -70,6 +71,7 @@ fn tuning_lands_in_the_zenoh_config() {
         "70000000"
     );
     assert_eq!(get("transport/link/rx/max_message_size"), "1048576");
+    assert_eq!(get("transport/link/rx/buffer_size"), "1048576");
     for other in ["control", "real_time", "data", "data_low"] {
         assert_eq!(
             get(&format!("transport/link/tx/queue/size/{other}")),

@@ -44,6 +44,10 @@ const BLOCK_MARGIN: Duration = Duration::from_secs(5);
 /// The longest a pair's link waits on one message, whatever its limit.
 const MAX_BLOCK_WAIT: Duration = Duration::from_secs(600);
 
+/// The receive buffers a pair's link keeps for reuse, a camera frame's worth. Lower, a larger
+/// message allocates and zeroes the rest each time.
+const RECEIVE_BUFFERS: usize = 1 << 20;
+
 /// How long a pair's link lets one message of `limit` bytes take to be pushed: the transfer at
 /// [`FLOOR_RATE`] and a margin, at most [`MAX_BLOCK_WAIT`]. Zenoh counts it over the whole
 /// message, so lower, a large message on a slow link never arrives.
@@ -67,6 +71,7 @@ pub(super) fn tuning(limit: u32) -> TransportTuning {
         keep_alive: KEEP_ALIVES,
         block_wait: Some(block_wait(limit)),
         more_sessions: true,
+        receive_buffers: Some(RECEIVE_BUFFERS),
         guard: GuardLimits {
             silence: Some(SILENCE),
             stall: STALL,

@@ -241,6 +241,9 @@ pub struct TransportTuning {
     /// Lets a [`Layout::Shared`] transport open more Zenoh sessions on its one link: a pair's
     /// client asks through one after another.
     pub more_sessions: bool,
+    /// The bytes of receive buffers each link keeps for reuse; `None` keeps Zenoh's 64 KiB, one
+    /// buffer. A message that needs more allocates and zeroes the rest each time.
+    pub receive_buffers: Option<usize>,
 }
 
 /// The `usrpwd` gate of an embedded host's links: the password
@@ -280,6 +283,7 @@ impl Default for TransportTuning {
             max_message_bytes: None,
             guard: GuardLimits::default(),
             more_sessions: false,
+            receive_buffers: None,
         }
     }
 }
@@ -483,6 +487,13 @@ pub fn zenoh_config(
             &mut config,
             "transport/link/rx/max_message_size",
             max.to_string(),
+        )?;
+    }
+    if let Some(bytes) = tuning.receive_buffers {
+        set(
+            &mut config,
+            "transport/link/rx/buffer_size",
+            bytes.to_string(),
         )?;
     }
     if let Some(link) = &tuning.link {
