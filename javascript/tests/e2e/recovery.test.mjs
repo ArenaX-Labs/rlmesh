@@ -62,13 +62,13 @@ async function until(what, done) {
 async function first(samples, wanted) {
   for await (const sample of samples) if (wanted(sample)) return sample;
 }
-/** Takes `part`, once the lease that a dead connection had on it has lapsed, and the gateway knows a new robot. */
+/** Takes `part`, once the lease that a dead connection had on it has lapsed. */
 async function take(part) {
   for (;;) {
     try {
       return await part.take();
     } catch (error) {
-      if (error.code !== "LEASE_BUSY" && !/may not command/.test(error.message)) throw error;
+      if (error.code !== "LEASE_BUSY") throw error;
       await sleep(20);
     }
   }

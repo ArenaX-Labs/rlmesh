@@ -24,6 +24,8 @@ interface HostEvent {
   again?: string;
 }
 
+/** How long the host may take to learn what this connection may command: after a freeze, or for a new robot. */
+const LEARNING_MS = 1000;
 /** The first heartbeats are quick, so that the clock settles. */
 const QUICK_BEATS = 8;
 const QUICK_BEAT_MS = 10;
@@ -158,10 +160,28 @@ export function controlWorker(
       requests.set(request, id);
       if (!attached || !socket.send(frame)) throw new Error("not connected");
     } catch (error) {
-      if (error instanceof WebAssembly.RuntimeError) throw error;
-      post({ op: "answer", id, error: (error as Error).message });
+      refuse(id, error);
     }
   }
+  function refuse(id: number, error: unknown) {
+    if (error instanceof WebAssembly.RuntimeError) throw error;
+    post({ op: "answer", id, error: (error as Error).message });
+  }
+
+  /** Asks for a part, again and again until `giveUpAt` while the host does not let this connection command it. */
+  const askForLease = guard((id: number, path: string, giveUpAt: number) => {
+    if (leases.get(path) !== id) return refuse(id, new Error(`${path} was released`));
+    let frame: Uint8Array;
+    try {
+      frame = session.request_lease(path, nowMs());
+    } catch (error) {
+      const mayComeYet = init.priority !== "observer" && nowMs() < giveUpAt;
+      if (error instanceof WebAssembly.RuntimeError || !mayComeYet) return refuse(id, error);
+      setTimeout(askForLease, BEAT_MS, id, path, giveUpAt);
+      return;
+    }
+    ask(id, () => frame);
+  });
 
   /** Heartbeats hold the leases and keep the clock. */
   const beat = guard((count: number) => {
@@ -224,7 +244,7 @@ export function controlWorker(
     switch (message.op) {
       case "lease":
         leases.set(message.path, message.id);
-        return ask(message.id, () => session.request_lease(message.path, nowMs()));
+        return askForLease(message.id, message.path, nowMs() + LEARNING_MS);
       case "verb":
         return ask(message.id, () => session.verb(message.verb, message.arg));
       // The page may not have heard yet that its lease ended.
