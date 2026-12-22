@@ -320,6 +320,11 @@
     "rlmesh.ProtocolException": {
       "description": "Raised for a protocol-level fault: a generation mismatch, a refused edition, a failed handshake, or a malformed message."
     },
+    "rlmesh.UnsafeError": {
+      "stability": "Experimental",
+      "capability": "none",
+      "capability_reason": "A real-time robot's own control loop raises it; conformance covers environments, models and their values."
+    },
     "rlmesh.ServeOptions": {
       "description": "Server lifecycle options.",
       "capability": "env.serve.background",

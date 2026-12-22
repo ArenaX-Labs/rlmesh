@@ -37,7 +37,9 @@ time: see ``on_handover`` on :class:`~rlmesh.realtime.Robot`). Units are SI
 unless ``units`` says otherwise.
 The host checks every rule when the robot connects.
 
-``latch=True`` keeps applying the last target while the lease is held. A
+``latch=True`` keeps applying the last target while the lease is held. The
+lease outlives a hung program, so one that hangs keeps a latched part at its
+last target. A
 command that holds its target can latch: ``POSITION`` on :class:`Joints`,
 :class:`Hand` and :class:`Gripper`, ``ABSOLUTE`` on :class:`Pose`, and
 ``SET``. :class:`Switch` and :class:`Value` latch by default. A latched

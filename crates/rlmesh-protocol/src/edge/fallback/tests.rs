@@ -529,6 +529,25 @@ fn a_lost_view_runs_the_safe_behaviour_once_before_idling() {
 }
 
 #[test]
+fn a_command_stands_until_a_safe_behaviour_follows_it() {
+    let (mut idle, mut queues) = ladder(10, false);
+    assert_eq!(idle.standing(), None);
+    assert!(quiet(&idle.tick(0, held(1), &mut queues)));
+    assert_eq!(idle.standing(), None);
+
+    let (mut f, mut queues) = driving();
+    assert_eq!(f.standing(), Some(0));
+    assert!(ran_safe(&f.tick(1, None, &mut queues)));
+    assert_eq!((f.standing(), f.driven()), (None, Some(0)));
+
+    let (mut next, mut queues) = ladder(10, false);
+    next.owe_safe(0);
+    assert_eq!(next.standing(), Some(0), "the ladder before it drove");
+    assert!(ran_safe(&next.tick(0, None, &mut queues)));
+    assert_eq!(next.standing(), None);
+}
+
+#[test]
 fn a_ladder_that_replaces_another_runs_the_safe_behaviour_before_what_is_queued() {
     let (old, _) = driving();
     let (mut f, mut queues) = ladder(10, false);

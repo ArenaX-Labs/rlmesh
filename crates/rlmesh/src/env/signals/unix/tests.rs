@@ -162,3 +162,43 @@ fn a_signal_nothing_acted_on_goes_to_the_programs_handler_and_one_acted_on_does_
         assert_eq!(PROGRAMS.load(Ordering::SeqCst), had, "acted on: {acted}");
     }
 }
+
+#[test]
+fn a_serve_leaves_the_signals_to_a_robot_loop_and_is_stopped_by_it() {
+    let before = crate::lifecycle::ShutdownTrigger::new();
+    let _before = super::super::enter(before.clone());
+    install_programs();
+    hold(true);
+    assert_eq!(current(), programs());
+    let during = crate::lifecycle::ShutdownTrigger::new();
+    let during_scope = super::super::enter(during.clone());
+    assert_eq!(current(), programs(), "a serve that starts meanwhile");
+    stop_serves("sigint");
+    assert!(during_scope.interrupted());
+    for stopped in [&before, &during] {
+        assert_eq!(stopped.reason().as_deref(), Some("sigint"));
+    }
+    hold(false);
+    assert_eq!(
+        current(),
+        ours(),
+        "the loop is over, and the serves are not"
+    );
+}
+
+#[test]
+fn a_signal_from_just_before_a_robot_loop_still_stops_the_serve() {
+    install_programs();
+    // A stop flag in place keeps a watcher from starting and acting first.
+    *STATE.lock().unwrap() = Some(Registry {
+        stop_watcher: Some(Arc::default()),
+        ..Registry::default()
+    });
+    let trigger = crate::lifecycle::ShutdownTrigger::new();
+    let _serve = super::super::enter(trigger.clone());
+    // SAFETY: a plain libc call; the handler in place is ours.
+    unsafe { libc::raise(libc::SIGINT) };
+    hold(true);
+    assert_eq!(trigger.reason().as_deref(), Some("sigint"));
+    assert_eq!(PROGRAMS.load(Ordering::SeqCst), 0, "it went to the serve");
+}

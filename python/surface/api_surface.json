@@ -46,6 +46,7 @@
       "StopRun",
       "TelemetryRow",
       "Tensor",
+      "UnsafeError",
       "Variant",
       "Vector",
       "View",
@@ -1544,6 +1545,13 @@
         },
         "signature": "Tensor(buffer: object, shape: Sequence[int], dtype: str) -> Tensor",
         "stability": "Stable"
+      },
+      "UnsafeError": {
+        "capability": [
+          "none"
+        ],
+        "kind": "class",
+        "stability": "Experimental"
       },
       "Variant": {
         "capability": [
@@ -3871,6 +3879,10 @@
             "kind": "function",
             "signature": "connect() -> Self"
           },
+          "control": {
+            "kind": "function",
+            "signature": "control(safe: Mapping[str, Callable[[], object]]) -> Control"
+          },
           "disarm": {
             "kind": "function",
             "signature": "disarm() -> None"
@@ -5239,6 +5251,10 @@
             "kind": "function",
             "signature": "connect() -> Self"
           },
+          "control": {
+            "kind": "function",
+            "signature": "control(safe: Mapping[str, Callable[[], object]]) -> Control"
+          },
           "disarm": {
             "kind": "function",
             "signature": "disarm() -> None"
@@ -5927,6 +5943,10 @@
           "connect": {
             "kind": "function",
             "signature": "connect() -> Self"
+          },
+          "control": {
+            "kind": "function",
+            "signature": "control(safe: Mapping[str, Callable[[], object]]) -> Control"
           },
           "disarm": {
             "kind": "function",
@@ -9976,6 +9996,10 @@
           "connect": {
             "kind": "function",
             "signature": "connect() -> Self"
+          },
+          "control": {
+            "kind": "function",
+            "signature": "control(safe: Mapping[str, Callable[[], object]]) -> Control"
           },
           "disarm": {
             "kind": "function",

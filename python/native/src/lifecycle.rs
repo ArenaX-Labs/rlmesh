@@ -217,6 +217,23 @@ pub fn described_driver_defaults(
     Ok(rlmesh::binding::described_driver_defaults(edition, mode).map(|json| json.to_string()))
 }
 
+/// Leave the signals to the program, whose robot loop makes its parts safe
+/// first, instead of to a foreground serve in another thread.
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
+#[pyfunction]
+#[pyo3(signature = (held))]
+pub fn hold_signals(held: bool) {
+    rlmesh::binding::hold_signals(held);
+}
+
+/// Stop the foreground serves as `signal` (`sigint`, `sigterm`) would have.
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
+#[pyfunction]
+#[pyo3(signature = (signal))]
+pub fn stop_serves(signal: &str) {
+    rlmesh::binding::stop_serves(signal);
+}
+
 /// Call `hook` with `{kind, participant, address, port, pid}` as each env or
 /// model this process serves becomes able to answer (`None` clears it). The
 /// address is redacted; `python -m rlmesh.serve` prints its serving line here.

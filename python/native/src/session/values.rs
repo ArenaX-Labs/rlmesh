@@ -33,6 +33,7 @@ pub(crate) fn part_dict<'py>(py: Python<'py>, part: &PartSpec) -> PyResult<Bound
             c.set_item("group", command.group.as_deref())?;
             c.set_item("safe", &command.safe_behavior)?;
             c.set_item("control_hz", part.control_hz)?;
+            c.set_item("hold_max_s", command.hold_max.as_secs_f64())?;
             d.set_item("command", c)?;
         }
         None => d.set_item("command", py.None())?,

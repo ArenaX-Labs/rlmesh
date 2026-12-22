@@ -26,6 +26,7 @@ from . import spaces as spaces
 from . import specs as specs
 from . import types as types
 from ._authoring import EnvFactory, trial_index
+from ._control import UnsafeError
 from ._editions import WorkflowEditionWarning, current_workflow_edition
 from ._metadata import sanitize_metadata
 from ._models import (
@@ -165,6 +166,7 @@ __all__ = [
     "StopRun",
     "TelemetryRow",
     "Tensor",
+    "UnsafeError",
     "Variant",
     "Vector",
     "View",

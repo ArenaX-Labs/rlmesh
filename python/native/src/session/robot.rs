@@ -177,6 +177,13 @@ impl PyRobot {
         due.map(|due| PyDue::new(py, &robot, due)).transpose()
     }
 
+    /// The parts whose last command still stands: no safe behaviour has
+    /// followed it, on a closed robot too.
+    fn standing(&self) -> Vec<String> {
+        self.robot()
+            .map_or_else(|_| self.parting.standing(), |robot| robot.standing())
+    }
+
     /// The robot switched control modes after a handover of `path`'s
     /// group: the group may dispatch again. Nothing on a closed robot.
     fn handover_done(&self, path: &str) -> PyResult<()> {

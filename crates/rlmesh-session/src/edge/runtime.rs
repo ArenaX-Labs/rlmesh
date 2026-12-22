@@ -300,6 +300,10 @@ impl Edge {
         }
     }
 
+    pub(super) fn standing(&self) -> Option<ChannelId> {
+        self.shared.core().standing()
+    }
+
     /// Whether its next tick still has a safe behaviour to give.
     pub(super) fn owes_safe(&self) -> bool {
         self.shared.core().owes_safe()

@@ -325,6 +325,12 @@ impl Fallback {
         self.owed
     }
 
+    /// The member whose last command still stands: no safe behaviour has followed it, whether
+    /// this ladder gave it or the one before.
+    pub fn standing(&self) -> Option<usize> {
+        self.driven.filter(|_| self.moving || self.owed)
+    }
+
     /// Another ladder replaces this one, or nothing will: it dispatches nothing more. If it
     /// ever drove a member its next tick is the safe behaviour, and it idles after that, so it
     /// never fights what drives the actuators next. Returns [`Self::driven`].

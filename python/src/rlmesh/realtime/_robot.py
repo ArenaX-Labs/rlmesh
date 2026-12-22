@@ -9,6 +9,7 @@ from types import TracebackType
 from typing import TYPE_CHECKING, Any, ClassVar, Generic, Literal, cast
 
 from .._client._endpoint import redact_address
+from .._control import Control
 from .._rlmesh import SessionException, V2Due, V2LockstepRobot, V2Robot
 from .._value_conversion import ValueBridge, identity_bridge
 from . import parts
@@ -105,24 +106,20 @@ class Robot(Generic[ArrayT]):
                 safe=Safe.HOLD,
             ),
         )
-        with robot.connect():
-            robot.arm()
-            rate = realtime.Rate(50)
-            while running:
-                target = servos.due()
-                if target is not None:
-                    write_servos(target)
-                elif servos.safe:
-                    hold_servos()
+        with robot.connect(), robot.control({"servos": hold_servos}) as ticks:
+            for commands in ticks:
+                if "servos" in commands:
+                    write_servos(commands["servos"])
                 servos.publish(read_servos())
-                rate.sleep()
 
-    The host normalises the parts, and every commandable part gets an edge.
+    :meth:`control` makes every part safe however the loop ends. The host
+    normalises the parts, and every commandable part gets an edge.
     ``on_handover(group, from_path, to_path)`` runs when a command group's
     lease moves between members (switch the device's control mode there, and
     stop the member it leaves); the group dispatches nothing until it
-    returns. Without it the old member's last command stands until the next
-    tick, so give one to a group with a velocity or torque member.
+    returns. :meth:`control` makes the old member safe first. In a loop of
+    your own its last command stands until the next tick, so give one to a
+    group with a velocity or torque member.
 
     ``session`` is a :class:`Host` or its address. The default, ``""``,
     joins the local session or hosts it, by the hosting rule (:class:`Host`),
@@ -141,12 +138,10 @@ class Robot(Generic[ArrayT]):
     After that ``publish``, and a ``due`` with nothing to do, raise
     ``SessionException``.
 
-    **A blocked loop cannot stop a motor.** A motor keeps its last command
-    until the loop gives it another, and only :meth:`Part.due` tells the
-    loop to. A loop held up by a blocking read, or one that has ended,
-    leaves a velocity or torque motor running. Stop the motors in a
-    ``finally`` around the loop, for a call that raises, and give such a
-    motor a hardware watchdog or a driver timeout.
+    **Give a velocity or torque motor a hardware watchdog,** or a driver that
+    stops it when commands stop: it keeps its last command until something
+    gives it another. :meth:`control` says what it cannot stop. A loop of
+    your own on :meth:`Part.due` stops nothing when it hangs or ends.
 
     Commands come out as read-only ``rlmesh.Tensor`` values. To get them as
     NumPy, Torch or JAX arrays, import ``realtime`` from ``rlmesh.numpy``,
@@ -176,6 +171,7 @@ class Robot(Generic[ArrayT]):
         self._address = _address(session)
         self._timeout = timeout
         self._on_handover = on_handover
+        self._control: Control | None = None
         self._map: dict[str, dict[str, Any]] = {}
         self._native: V2Robot | None = None
         self._lockstep: V2LockstepRobot | None = None
@@ -229,7 +225,7 @@ class Robot(Generic[ArrayT]):
             warnings.warn(
                 f"{self._name}: {', '.join(moving)} keeps its last command until the "
                 "tick after its group's lease moves to another member; pass on_handover= "
-                "to stop it there",
+                "to stop it there, or loop with control(), which does",
                 stacklevel=2,
             )
         if self._clock is Clock.LOCKSTEP:
@@ -379,6 +375,62 @@ class Robot(Generic[ArrayT]):
 
         lockstep.serve(on_step, on_reset, background, timeout)
 
+    def control(self, safe: Mapping[str, Callable[[], object]]) -> Control:
+        """Run the robot's control loop, and leave no part on its last command.
+
+        ::
+
+            with Bus("/dev/ttyACM0") as bus, robot.connect():
+                with robot.control({"arm": bus.hold, "gripper": bus.release}) as ticks:
+                    for commands in ticks:
+                        if "arm" in commands:
+                            bus.write_arm(commands["arm"])
+                        if "gripper" in commands:
+                            bus.write_gripper(commands["gripper"])
+                        arm.publish(bus.read_arm())
+
+        Each tick gives the commands that are due, by path, within the parts'
+        limits. A part that is not in them has nothing new to do. Ticks come
+        at the highest control rate of the commanded parts, and a late one
+        skips those it missed. In asyncio, write ``async for`` in the same
+        plain ``with``.
+
+        ``safe`` has one function for each commanded part: what does its
+        declared ``safe`` behaviour. It runs once each time commands stop (a
+        disarm, an e-stop, a lost host), after which the loop goes on, and
+        once when the block ends while a command stands, whatever ended it:
+        ``break``, an exception, Ctrl-C, SIGTERM, SIGHUP, a cancelled task. The
+        exception comes out unchanged afterwards. When another process took
+        the robot's name, the loop raises ``SessionException``.
+
+        **When the loop hangs,** for longer than the part's ``hold_max_ms``
+        (100 ms by default), its safe function runs while the loop is still
+        away, and again after each further ``hold_max_ms``. It runs once more
+        when the loop is back, and then commands resume.
+        This also happens to a loop that is only slow. So a safe function must
+        work while your loop is inside the driver: give the driver a lock that
+        no call holds for long, or stop the motor by another way.
+
+        Safe functions run one at a time on a thread of their own, in the
+        order you give them, and otherwise the loop waits for them. Put the
+        most dangerous part first. Send the stop, and do not wait for the
+        motor to stand still: after 1 s a function counts as hung and the next
+        one runs. One that raises is called once more. If a part may still be
+        moving, the robot is e-stopped, so that nobody can command it, and the
+        block raises :class:`rlmesh.UnsafeError`, which names the part.
+
+        Run it in the main thread: signals reach no other. A
+        handler of your own still gets its signal. Nothing here can stop a
+        motor after SIGKILL, SIGQUIT, ``os._exit``, a crash in native code or a
+        power loss, while the process is frozen, or while a driver written in C
+        hangs holding Python's lock. That takes a hardware watchdog.
+        """
+        if self._clock is Clock.LOCKSTEP:
+            raise TypeError(f"robot {self.name} runs lockstep: serve() has its loop")
+        return Control(
+            self, safe, self._commanded, lambda due: Tick(due, self._bridge).value
+        )
+
     def arm(self) -> None:
         """DISARMED or SAFE to ARMED, in a fresh epoch; nothing when already armed.
 
@@ -480,16 +532,7 @@ class Robot(Generic[ArrayT]):
 class Part(Generic[ArrayT]):
     """One part of a :class:`Robot`: what :meth:`Robot.add` returns.
 
-    Its calls work once the robot is connected::
-
-        target = servos.due()  # this tick's command, or None
-        if target is not None:
-            write_servos(target)
-        elif servos.safe:
-            hold_servos()
-        servos.publish(read_servos())
-
-    A call the part cannot take (:meth:`due` on a part that takes no
+    Its calls work once the robot is connected. A call the part cannot take (:meth:`due` on a part that takes no
     commands, :meth:`publish_jpeg` on one that is not a JPEG camera) raises
     ``TypeError``.
     """
@@ -526,8 +569,9 @@ class Part(Generic[ArrayT]):
         return self.tick is not None and self.tick.safe is not None
 
     def due(self) -> ArrayT | dict[str, ArrayT] | None:
-        """Tick the part's edge: the command to apply now, or ``None``.
+        """Tick the part's edge yourself: the command to apply now, or ``None``.
 
+        :meth:`Robot.control` does this for every part, and makes them safe.
         One array, or a dict for a multi-field command, after the edge's
         validation and clamping. Call it once per control tick, at the
         part's control rate: the call is the edge's tick, so its lateness is

@@ -182,6 +182,18 @@ pub fn foreground_sigterm_scope(
     crate::env::signals::enter_with(trigger, false)
 }
 
+/// Leaves the signals to the program while its robot loop runs: a foreground serve takes them
+/// again when it is over.
+pub fn hold_signals(held: bool) {
+    crate::env::signals::hold(held);
+}
+
+/// Stops the foreground serves as `signal` (`sigint`, `sigterm`) would: how a robot loop passes
+/// on the one it held.
+pub fn stop_serves(signal: &str) {
+    crate::env::signals::stop_serves(signal);
+}
+
 /// Ends the process as an unhandled SIGINT does: the Python binding's
 /// foreground model serve on a second Ctrl-C while its stop waits on a
 /// call that will not return.

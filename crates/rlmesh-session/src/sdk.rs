@@ -539,6 +539,12 @@ impl Parting {
         Some(robot)
     }
 
+    /// The parts whose safe behaviour is still owed ([`Robot::standing`] of a closed robot).
+    pub fn standing(&self) -> Vec<String> {
+        let owed = self.owed();
+        owed.iter().map(|(_, due)| due.path.clone()).collect()
+    }
+
     /// The safe behaviour `path`'s group still owes, once.
     pub fn due(&self, path: &str) -> Option<Due> {
         let mut owed = self.owed();

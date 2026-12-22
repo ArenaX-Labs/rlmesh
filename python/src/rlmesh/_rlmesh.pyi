@@ -109,6 +109,7 @@ __all__ = [
     "env_address",
     "episode_seed",
     "eval_report",
+    "hold_signals",
     "identity_key",
     "is_v2_address",
     "launch_identity",
@@ -138,6 +139,7 @@ __all__ = [
     "sandbox_stop_env",
     "set_ready_hook",
     "space_spec_from_gym_space",
+    "stop_serves",
     "text_space_spec",
     "tuple_space_spec",
     "validate_workflow_edition",
@@ -1434,6 +1436,11 @@ class V2Robot:
         group a command drove answers with its safe behaviour first after the
         robot joined again, and once after `close`.
         """
+    def standing(self) -> builtins.list[builtins.str]:
+        r"""
+        The parts whose last command still stands: no safe behaviour has
+        followed it, on a closed robot too.
+        """
     def handover_done(self, path: builtins.str) -> None:
         r"""
         The robot switched control modes after a handover of `path`'s
@@ -1552,6 +1559,12 @@ def episode_seed(base_seed: int, seed_key: str, slot: int) -> int: ...
 
 def eval_report(paths: list[str]) -> tuple[str, str]: ...
 
+def hold_signals(held: builtins.bool) -> None:
+    r"""
+    Leave the signals to the program, whose robot loop makes its parts safe
+    first, instead of to a foreground serve in another thread.
+    """
+
 def identity_key(identity: str) -> str: ...
 
 def is_v2_address(text: str) -> bool: ...
@@ -1632,6 +1645,11 @@ def set_ready_hook(hook: typing.Optional[typing.Any]) -> None:
     """
 
 def space_spec_from_gym_space(space: object) -> SpaceSpec: ...
+
+def stop_serves(signal: builtins.str) -> None:
+    r"""
+    Stop the foreground serves as `signal` (`sigint`, `sigterm`) would have.
+    """
 
 def text_space_spec(max_length: int, min_length: int = 1, charset: str | None = None) -> SpaceSpec: ...
 

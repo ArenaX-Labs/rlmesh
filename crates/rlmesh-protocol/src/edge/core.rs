@@ -501,6 +501,13 @@ impl EdgeCore {
         self.fallback.owes_safe()
     }
 
+    /// The part whose last command still stands: no safe behaviour has followed it.
+    pub fn standing(&self) -> Option<ChannelId> {
+        self.fallback
+            .standing()
+            .map(|i| self.members[i].part.channel)
+    }
+
     /// Another edge replaces this one, or the robot is closing: it dispatches nothing more, and
     /// if it ever drove a part its next tick is the safe behaviour. Returns [`Self::driven`].
     pub fn retire(&mut self) -> Option<ChannelId> {

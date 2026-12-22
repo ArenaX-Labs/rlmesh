@@ -1,8 +1,8 @@
 """A Python robot and a Python controller in one real-time session (protocol v2).
 
 The robot is a UR10e arm without physics (commanded joints become measured
-ones). It publishes its joints at 500 Hz and asks its edge, on every control
-tick, which command is due. The controller binds to it by kind and path, then
+ones). Its control loop runs at 500 Hz: each tick plays the command that is due
+and publishes the joints, and the arm stops however the loop ends. The controller binds to it by kind and path, then
 replans a small sine around the measured pose at 20 Hz: chunks of ten
 10 ms actions that the edge plays between replans.
 
@@ -29,22 +29,41 @@ UR_JOINTS = [
 ]
 
 
+class Driver:
+    """Stands in for the arm's own driver.
+
+    ``stop`` can be called while another thread is inside ``move``, as a safe
+    function must be: it takes no lock, and it only sends.
+    """
+
+    def __init__(self) -> None:
+        self.q = np.array([0.0, -1.57, 1.57, -1.57, -1.57, 0.0])
+        self.moving = False
+
+    def move(self, target: np.ndarray) -> None:
+        self.q, self.moving = target.astype(np.float64), True
+
+    def stop(self) -> None:
+        self.moving = False
+
+
 def robot_loop(
+    robot: realtime.Robot,
     arm: realtime.Part,
     ft: realtime.Part,
-    stop: threading.Event,
+    done: threading.Event,
     applied: list[float],
 ) -> None:
-    q = np.array([0.0, -1.57, 1.57, -1.57, -1.57, 0.0])
-    rate = realtime.Rate(500)
-    while not stop.is_set():
-        arm.publish(pos=q, vel=np.zeros(6))
-        ft.publish(force=[0.0, 0.0, 9.8], torque=[0.0, 0.0, 0.0])
-        target = arm.due()
-        if isinstance(target, np.ndarray):
-            q = target.astype(np.float64)
-            applied.append(float(q[0]))
-        rate.sleep()
+    driver = Driver()
+    with robot.control({"arm": driver.stop}) as ticks:
+        for commands in ticks:
+            if "arm" in commands:
+                driver.move(commands["arm"])
+                applied.append(float(driver.q[0]))
+            arm.publish(pos=driver.q, vel=np.zeros(6))
+            ft.publish(force=[0.0, 0.0, 9.8], torque=[0.0, 0.0, 0.0])
+            if done.is_set():
+                break
 
 
 def main() -> None:
@@ -71,8 +90,9 @@ def main() -> None:
         robot.connect()
         robot.arm()
         task.publish("wave the first joint")
-        stop, applied = threading.Event(), list[float]()
-        loop = threading.Thread(target=robot_loop, args=(arm, ft, stop, applied))
+        done, applied = threading.Event(), list[float]()
+        # A robot's own program runs this loop in its main thread, where Ctrl-C reaches it.
+        loop = threading.Thread(target=robot_loop, args=(robot, arm, ft, done, applied))
         loop.start()
 
         def predict(obs: realtime.Observation) -> dict[str, Any]:
@@ -97,7 +117,7 @@ def main() -> None:
         ) as controller:
             print(controller.bind("ur10e").binding)
             stats = controller.run(predict, duration=args.seconds)
-        stop.set()
+        done.set()
         loop.join()
         edge = arm.edge_stats()
         robot.close()

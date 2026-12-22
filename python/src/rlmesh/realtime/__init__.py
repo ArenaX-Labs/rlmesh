@@ -31,7 +31,7 @@ robot's edge plays, holds, or replaces with its safe behaviour::
         )
         controller.bind("gimbal-1")
         print(controller.binding)  # the binding table
-        # robot loop: servos.publish(read_servos()); target = servos.due()
+        # the robot's loop, in its own program: robot.control({"servos": hold})
         controller.run(lambda obs: {"servos": obs["q"].reshape([1, 2])}, duration=5.0)
 
 :mod:`~rlmesh.realtime.inputs` and :mod:`~rlmesh.realtime.actions` each

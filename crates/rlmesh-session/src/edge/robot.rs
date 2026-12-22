@@ -375,6 +375,15 @@ impl Robot {
         Ok(due)
     }
 
+    /// The parts whose last command still stands, no safe behaviour having followed it: what a
+    /// control loop that ends has to stop.
+    pub fn standing(&self) -> Vec<String> {
+        let parts = self.edges.iter().filter_map(Edge::standing);
+        parts
+            .filter_map(|part| self.path_of(part).map(str::to_string))
+            .collect()
+    }
+
     fn due_of(&self, tick: EdgeTick) -> Option<Due> {
         if tick.action.is_none() && tick.safe_behavior.is_none() && tick.handover.is_none() {
             return None;
