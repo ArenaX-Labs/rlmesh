@@ -879,7 +879,6 @@ def test_client_rejects_invalid_timeout() -> None:
 
 
 def test_background_server_survives_unrelated_sigint() -> None:
-    import os
     import signal as signal_module
 
     import rlmesh
@@ -899,7 +898,9 @@ def test_background_server_survives_unrelated_sigint() -> None:
             remote = rlmesh.RemoteEnv(server.address)
             remote.close()
 
-            os.kill(os.getpid(), signal_module.SIGINT)
+            # Not os.kill: a thread that starts right then may take a signal for the whole
+            # process, and Python wakes no main thread for it.
+            signal_module.raise_signal(signal_module.SIGINT)
             assert handled.wait(10), "the SIGINT never reached its handler"
 
             survivor = rlmesh.RemoteEnv(server.address)
