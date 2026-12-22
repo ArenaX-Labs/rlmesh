@@ -11,6 +11,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use bytes::Bytes;
+use rlmesh::binding::Edition;
 use rlmesh::binding::runtime::DriverDefaults;
 use rlmesh::lockstep::map::{self, GymEnvInfo, GymMap, Leaf};
 use rlmesh::lockstep::session::GYM_HZ;
@@ -877,6 +878,174 @@ fn tagged_cases() -> Vec<(&'static str, EnvContract)> {
     ]
 }
 
+/// What the table does with shapes, bounds and tags that no case above holds.
+fn further_cases() -> Vec<(&'static str, EnvContract)> {
+    let f32s = |n| floats(DType::Float32, n);
+    let f64s =
+        |low: Vec<f64>, high: Vec<f64>, shape: &[i64]| each(DType::Float64, shape, low, high);
+    let bits = |shape: &[i64]| SpaceSpec {
+        shape: shape.to_vec(),
+        dtype: DType::Int8,
+        spec: Some(SpaceKind::MultiBinary(MultiBinarySpec)),
+    };
+    let typed = |dtype, shape: &[i64], low: &[i64], high: &[i64]| {
+        let bytes = |edge| rlmesh_spaces::encode_i64_scalars(edge, dtype).expect("integers");
+        let each = TypedElementwiseBounds {
+            low: bytes(low),
+            high: bytes(high),
+        };
+        bounds(dtype, shape, BoxBounds::TypedElementwise(each))
+    };
+    let by = |f: fn(i64) -> f64, count| (0..count).map(f).collect::<Vec<_>>();
+    let eight = [1, 2, 1, 2, 1, 2, 1, 2];
+    let mut empty = untagged("Empty-v0", f32s(1), f32s(1));
+    empty.metadata = Some(MetaMap::new());
+    let mut array_range = tagged(
+        "Ranged-v0",
+        vec![("q", f32s(2), state("proprio/joint_pos", json!({})))],
+        1,
+    );
+    let range = Tensor::from_slice(
+        &[-2.5_f64, 2.5].map(f64::to_le_bytes).concat(),
+        &[2],
+        DType::Float64,
+    );
+    let tags = array_range
+        .metadata
+        .iter_mut()
+        .flat_map(MetaMap::values_mut);
+    for tags in tags {
+        let MetaValue::Map(tags) = tags else { continue };
+        let Some(MetaValue::Map(nodes)) = tags.get_mut("observation") else {
+            continue;
+        };
+        let Some(MetaValue::Map(tag)) = nodes.get_mut("q") else {
+            continue;
+        };
+        let range = MetaValue::Tensor(range.clone().expect("a tensor"));
+        tag.insert("range".into(), range);
+    }
+    vec![
+        (
+            "keys that only begin with a path the table keeps",
+            untagged(
+                "Masks-v0",
+                dict(vec![("action_mask", bits(&[3])), ("actions", f32s(1))]),
+                bits(&[2]),
+            ),
+        ),
+        (
+            "integer spaces of one and of three dimensions",
+            untagged(
+                "Grids-v0",
+                dict(vec![
+                    ("cube", grid(&[2, 1, 2], vec![2, 3, 4, 5], vec![0, 1, 0, 0])),
+                    ("bit", bits(&[1])),
+                    ("bits", bits(&[2, 1, 2])),
+                ]),
+                grid(&[2, 1, 2], vec![2, 3, 4, 5], Vec::new()),
+            ),
+        ),
+        (
+            "bounds at the ends of their type",
+            untagged(
+                "Ends-v0",
+                dict(vec![
+                    ("half", boxed(DType::Float16, &[2], -0.1, 0.1)),
+                    ("wide", boxed(DType::Int64, &[2], -9.3e18, 9.3e18)),
+                    (
+                        "large",
+                        typed(DType::Uint64, &[3], &[0, 1, i64::MIN], &[-1, -2, -3]),
+                    ),
+                    ("zeros", f64s(vec![-0.0, 0.0], vec![0.0, 0.0], &[2])),
+                    ("zero", f64s(vec![-0.0, -0.0], vec![0.0, 0.0], &[2])),
+                ]),
+                f32s(1),
+            ),
+        ),
+        (
+            "bounds that differ along axes apart",
+            untagged(
+                "Axes-v0",
+                dict(vec![
+                    (
+                        "crossed",
+                        f64s(
+                            by(|i| (i % 3) as f64, 6),
+                            by(|i| (i / 3 + 5) as f64, 6),
+                            &[2, 3],
+                        ),
+                    ),
+                    (
+                        "outer",
+                        f64s(
+                            by(|i| (i / 4 * 2 + i % 2) as f64, 8),
+                            vec![9.0; 8],
+                            &[2, 2, 2],
+                        ),
+                    ),
+                    (
+                        "eight",
+                        f64s(
+                            by(|i| (i / 8 * 2 + i % 2) as f64, 16),
+                            vec![9.0; 16],
+                            &eight,
+                        ),
+                    ),
+                ]),
+                f32s(1),
+            ),
+        ),
+        (
+            "tags beside others of their kind, and under keys marked ignorable",
+            tagged(
+                "Tagged-v0",
+                vec![
+                    ("cam", image(), {
+                        json!({"type": "image", "role": "image/primary", "upside_down": true})
+                    }),
+                    (
+                        "q",
+                        f32s(2),
+                        state("proprio/joint_pos", json!({"labels": ["a", "b"]})),
+                    ),
+                    (
+                        "dq",
+                        f32s(2),
+                        state("proprio/joint_vel", json!({"labels": ["c", "d"]})),
+                    ),
+                    (
+                        "column",
+                        boxed(DType::Float32, &[2, 1], -1.0, 1.0),
+                        state("proprio/joint_pos", json!({"part": "left"})),
+                    ),
+                    (
+                        "x-depth",
+                        f32s(2),
+                        json!({"type": "depth", "role": "depth/primary"}),
+                    ),
+                ],
+                1,
+            ),
+        ),
+        ("a range given as an array", array_range),
+        ("metadata with nothing in it", empty),
+    ]
+}
+
+/// What an env of today's edition publishes for its driver to apply.
+fn publishing(mode: AutoresetMode) -> GymEnvInfo {
+    let mut info = info(untagged(
+        "Published-v0",
+        floats(DType::Float32, 1),
+        discrete(2),
+    ));
+    info.contract.autoreset_mode = mode;
+    let edition = Edition::parse("2026.12").expect("an edition");
+    info.driver_defaults = Some(DriverDefaults::published(edition, mode));
+    info
+}
+
 /// What an env publishes beside its spaces and tags.
 fn published() -> GymEnvInfo {
     let mut env = contract("Told-v1", floats(DType::Float32, 1), discrete(2), None, 4);
@@ -1171,16 +1340,32 @@ fn a_gym_env_describes_the_parts_and_slabs_it_always_has() {
         "# What a Gym env describes as parts on the pair, and its step's part slabs (lanes as \
          its num_envs). A change here is a wire change: it needs a negotiated feature.\n",
     );
-    let contracts = [cases(), corner_cases(), bounded_cases(), tagged_cases()];
-    let told = (
-        "all an env publishes beside its spaces and tags",
-        published(),
-    );
+    let contracts = [
+        cases(),
+        corner_cases(),
+        bounded_cases(),
+        tagged_cases(),
+        further_cases(),
+    ];
+    let told = [
+        (
+            "all an env publishes beside its spaces and tags",
+            published(),
+        ),
+        (
+            "driver defaults of an env its driver resets",
+            publishing(AutoresetMode::Disabled),
+        ),
+        (
+            "driver defaults of an env that resets itself",
+            publishing(AutoresetMode::NextStep),
+        ),
+    ];
     for (name, info) in contracts
         .into_iter()
         .flatten()
         .map(|(name, contract)| (name, info(contract)))
-        .chain([told])
+        .chain(told)
     {
         text.push('\n');
         text.push_str(&describe(name, info));
