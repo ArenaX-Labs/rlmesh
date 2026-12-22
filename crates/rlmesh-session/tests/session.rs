@@ -596,6 +596,47 @@ async fn estop_latches_until_a_local_clear_then_disarm_and_arm() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_robot_whose_clear_the_host_refuses_hears_who_holds_the_stop() {
+    let arm = StaticKeypair::generate(&mut Os).expect("key");
+    let public = *arm.public();
+    let world = World::start_with(|c| {
+        c.devices.push(Device {
+            id: "arm".into(),
+            public,
+            access: DeviceAccess::new(Some(PriorityClass::Scripted)),
+        });
+    })
+    .await;
+    let mut config = world.config("arm", vec![Role::Embodiment], PriorityClass::Scripted, 0);
+    let host = *world.host.credential().host_static();
+    config.credential = Some(Credential::new(arm, host));
+    let arm = Participant::attach(world.transport().await, config)
+        .await
+        .expect("the arm, on its own device");
+    let cart = world
+        .join("cart", vec![Role::Embodiment], PriorityClass::Scripted, 0)
+        .await;
+
+    let nothing = arm.clear_estop().wait().await;
+    nothing.expect("a host with no stop has nothing left to clear");
+
+    cart.latch_estop("button");
+    cart.wait_for("the stop", WAIT, |s| s.estop_latched)
+        .await
+        .expect("latched");
+    let refused = arm.clear_estop().wait().await.expect_err("the cart's stop");
+    assert!(
+        refused.to_string().contains("cart latched this e-stop"),
+        "{refused}"
+    );
+    assert_eq!(status(refused), CtlStatus::Forbidden);
+    assert!(world.host.snapshot().estop_latched);
+
+    cart.clear_estop().wait().await.expect("its own stop");
+    assert!(!world.host.snapshot().estop_latched);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_late_observer_gets_the_snapshot_by_query() {
     let world = World::start().await;
     let _robot = world.robot().await;

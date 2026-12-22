@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::spec::normalise::authored_paths;
 use crate::wire::{ChannelId, PartSpec};
-use crate::{ImagePublisher, Offer, Participant, SamplePublisher, SessionError};
+use crate::{ClearAnswer, ImagePublisher, Offer, Participant, SamplePublisher, SessionError};
 use bytes::Bytes;
 
 #[cfg(doc)]
@@ -436,9 +436,10 @@ impl Robot {
 
     /// Clears the local latch (only this process can) and tells the host
     /// `Clear`, after any unsent `Estop`: the session ends in ESTOP,
-    /// unlatched, and disarm then arm resume it.
-    pub fn clear_estop(&self) {
-        self.participant.clear_estop();
+    /// unlatched, and disarm then arm resume it. The host may refuse
+    /// ([`ClearAnswer::wait`]).
+    pub fn clear_estop(&self) -> ClearAnswer {
+        self.participant.clear_estop()
     }
 
     /// The counters of the edge serving `path`.

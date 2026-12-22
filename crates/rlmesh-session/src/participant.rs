@@ -30,7 +30,7 @@ mod verbs;
 
 pub use config::ParticipantConfig;
 pub(crate) use edge::LocalLatch;
-pub use edge::{AuthorityView, EdgeReport, ManualView, SafeReporter};
+pub use edge::{AuthorityView, ClearAnswer, EdgeReport, ManualView, SafeReporter};
 pub use endpoints::HealthSubscription;
 pub use sealer::Sealer;
 pub use shared::Pending;
@@ -55,7 +55,7 @@ use zenoh::sample::SampleKind;
 use crate::clock::{Clock, OffsetEstimate};
 use crate::error::SessionError;
 use crate::participant::attach::ask;
-use crate::participant::edge::Report;
+use crate::participant::edge::{Cleared, Report};
 use crate::participant::shared::{KeyWork, SharedLink};
 use crate::report::RunSource;
 use crate::sample::Outlet;
@@ -97,6 +97,9 @@ struct Shared {
     epoch: Arc<AtomicU64>,
     /// This participant's clock when it last took a newer snapshot.
     view_local_ns: Arc<AtomicI64>,
+    /// Clears asked for, and the host's answers.
+    clears: AtomicU64,
+    cleared: watch::Sender<Cleared>,
     /// When the host was last heard: a state or an echo that verified.
     heard_ns: AtomicI64,
     heartbeats_enabled: AtomicBool,

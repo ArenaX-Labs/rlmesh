@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import io
 import json
 import os
@@ -965,7 +966,7 @@ def test_a_local_estop_stops_the_robot_at_once_and_the_host_learns_why(
             "ESTOP_LOCAL at the host",
             lambda: (ur.robot.mode, ur.robot.mode_reason) == ("estop", "estop_local"),
         )
-        ur.robot.clear_estop()
+        assert ur.robot.clear_estop() is True
         wait_until("the clear", lambda: ur.robot.mode_reason == "estop_cleared")
         assert ur.robot.mode == "estop", "leaving ESTOP still needs disarm and arm"
         ur.robot.disarm()
@@ -1316,3 +1317,16 @@ def test_a_moving_group_member_with_no_handover_callback_is_warned_of_once(
         warnings.simplefilter("error")
         connect("two", arm, session=host, on_handover=lambda *_: None)[0].close()
         connect("three", {"arm": joint}, session=host)[0].close()
+
+
+def test_clearing_an_e_stop_with_no_host_says_the_host_did_not_answer() -> None:
+    host = rlmesh.Host()
+    robot, _ = connect("cart", WHEEL, session=host)
+    try:
+        robot.estop("button")
+        wait_until("the stop at the host", lambda: robot.mode == "estop")
+        host.close()
+        assert robot.clear_estop(timeout=0.2) is False
+    finally:
+        with contextlib.suppress(rlmesh.SessionException):
+            robot.close()

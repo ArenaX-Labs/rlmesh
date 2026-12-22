@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::wire::{
-    AuthoritySnapshot, ChunkTiming, ClockRefusal, Command, CtlStatus, Epoch, Mode, ParticipantId,
-    Reason, ReasonCode,
+    AuthoritySnapshot, ChunkTiming, ClockRefusal, Command, CtlError, CtlStatus, Epoch, Mode,
+    ParticipantId, Reason, ReasonCode,
 };
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
@@ -243,8 +243,36 @@ pub(super) enum Report {
         at_ns: i64,
     },
     /// It cleared the latch, after `after` latches, the last for
-    /// `reason`.
-    Clear { after: u64, reason: Reason },
+    /// `reason`: its `id`th clear.
+    Clear { after: u64, reason: Reason, id: u64 },
+}
+
+/// The host's answer to the newest clear it answered, and that clear's id.
+pub(super) type Cleared = Option<(u64, Result<(), CtlError>)>;
+
+/// The host's answer to a [`Participant::clear_estop`], for a caller that wants it.
+#[derive(Debug)]
+pub struct ClearAnswer {
+    id: u64,
+    answers: watch::Receiver<Cleared>,
+}
+
+impl ClearAnswer {
+    /// Waits for it. The host may refuse: another participant latched the stop, and only that
+    /// one or a robot on the host's own machine clears it. A host with no stop to clear counts
+    /// as cleared.
+    ///
+    /// # Errors
+    /// [`SessionError::Rejected`] when the host refused; [`SessionError::Closed`] when this
+    /// participant closed first.
+    pub async fn wait(mut self) -> Result<(), SessionError> {
+        let answered = |a: &Cleared| a.as_ref().is_some_and(|(id, _)| *id >= self.id);
+        let answer = self.answers.wait_for(answered).await;
+        match answer.as_deref() {
+            Ok(Some((_, result))) => result.clone().map_err(SessionError::Rejected),
+            _ => Err(SessionError::Closed),
+        }
+    }
 }
 
 impl Report {
@@ -288,11 +316,11 @@ impl StopOrder {
                     at_ns,
                 }]
             }
-            Report::Clear { after, reason } if after > self.estops => {
+            Report::Clear { after, reason, id } if after > self.estops => {
                 self.estops = after;
                 vec![
                     Report::estop(&reason, after),
-                    Report::Clear { after, reason },
+                    Report::Clear { after, reason, id },
                 ]
             }
             other => vec![other],
@@ -378,9 +406,17 @@ impl Participant {
     /// Clears the local e-stop latch: the only way to, since no wire path
     /// clears it. `Clear` is queued behind any unsent `Estop`, so the host
     /// ends in ESTOP, unlatched, and leaving it still needs disarm and arm.
-    pub fn clear_estop(&self) {
+    /// The host may refuse the clear and stay latched: the answer says so to
+    /// a caller that waits for it, and a refusal is logged either way.
+    pub fn clear_estop(&self) -> ClearAnswer {
         let (after, reason) = self.shared.estop.clear();
-        let _ = self.shared.reports.send(Report::Clear { after, reason });
+        let id = self.shared.clears.fetch_add(1, Ordering::Relaxed) + 1;
+        let answers = self.shared.cleared.subscribe();
+        let _ = self
+            .shared
+            .reports
+            .send(Report::Clear { after, reason, id });
+        ClearAnswer { id, answers }
     }
 
     /// Whether the local e-stop is latched.
@@ -424,6 +460,20 @@ pub(super) async fn report_stops(
     }
 }
 
+fn answer_clear(shared: &Shared, id: u64, result: &Result<(), SessionError>) {
+    let answer = match result {
+        Ok(()) => Ok(()),
+        // Nothing was latched there.
+        Err(SessionError::Rejected(err)) if err.status == CtlStatus::InvalidTransition => Ok(()),
+        Err(SessionError::Rejected(err)) => {
+            warn!(participant = %shared.id, %err, "the host refused to clear the e-stop");
+            Err(err.clone())
+        }
+        Err(_) => return,
+    };
+    shared.cleared.send_replace(Some((id, answer)));
+}
+
 async fn send_stop(shared: &Shared, report: &Report, cancel: &CancellationToken) -> bool {
     let mut request_id = None;
     loop {
@@ -460,7 +510,12 @@ async fn send_stop(shared: &Shared, report: &Report, cancel: &CancellationToken)
         request_id = id;
         let result = reply.and_then(|reply| reply.result.map_err(SessionError::Rejected));
         match Attempt::of(&result, shared.generation_ended()) {
-            Attempt::Done => return true,
+            Attempt::Done => {
+                if let Report::Clear { id, .. } = report {
+                    answer_clear(shared, *id, &result);
+                }
+                return true;
+            }
             Attempt::Anew => request_id = None,
             Attempt::Retry => {
                 if let Err(err) = &result {
@@ -478,7 +533,6 @@ async fn send_stop(shared: &Shared, report: &Report, cancel: &CancellationToken)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::CtlError;
 
     #[test]
     fn stop_reports_keep_estop_before_clear_and_retry_through_spoofed_refusals() {
@@ -492,6 +546,7 @@ mod tests {
         let clear = |after| Report::Clear {
             after,
             reason: latch.clone(),
+            id: after,
         };
         let mut order = StopOrder::default();
         let sent: Vec<Report> = [clear(1), estop(1), estop(2), clear(2)]

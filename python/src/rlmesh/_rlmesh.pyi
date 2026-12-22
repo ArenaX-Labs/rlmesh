@@ -1464,11 +1464,12 @@ class V2Robot:
         told in the background. Latched until `clear_estop`, then disarm and
         arm.
         """
-    def clear_estop(self) -> None:
+    def clear_estop(self, timeout_s: builtins.float = ...) -> builtins.bool:
         r"""
         Clears the local e-stop latch and tells the host `Clear` (after any
         unsent e-stop): the session stays ESTOP, unlatched, until disarm and
-        arm.
+        arm. Waits up to `timeout_s` for the host's answer: true when it
+        cleared, false when it has not answered; a refusal raises.
         """
     def report_safe(self, reason: builtins.str) -> None:
         r"""

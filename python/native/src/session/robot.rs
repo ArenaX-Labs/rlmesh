@@ -247,10 +247,19 @@ impl PyRobot {
 
     /// Clears the local e-stop latch and tells the host `Clear` (after any
     /// unsent e-stop): the session stays ESTOP, unlatched, until disarm and
-    /// arm.
-    fn clear_estop(&self) -> PyResult<()> {
-        self.robot()?.clear_estop();
-        Ok(())
+    /// arm. Waits up to `timeout_s` for the host's answer: true when it
+    /// cleared, false when it has not answered; a refusal raises.
+    #[pyo3(signature = (timeout_s=2.0))]
+    fn clear_estop(&self, py: Python<'_>, timeout_s: f64) -> PyResult<bool> {
+        let wait = timeout(timeout_s)?;
+        let answer = self.robot()?.clear_estop();
+        block_on(py, async move {
+            match tokio::time::timeout(wait, answer.wait()).await {
+                Ok(Ok(())) => Ok(true),
+                Err(_) | Ok(Err(SessionError::Closed)) => Ok(false),
+                Ok(Err(err)) => Err(session_err(err)),
+            }
+        })
     }
 
     /// Tells the host the robot fell back on its own account (a device

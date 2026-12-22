@@ -415,13 +415,19 @@ class Robot(Generic[ArrayT]):
         """
         self._live.estop(reason)
 
-    def clear_estop(self) -> None:
-        """Clear the local e-stop latch and tell the host (after any unsent e-stop); then disarm and arm.
+    def clear_estop(self, *, timeout: float = 2.0) -> bool:
+        """Clear the e-stop latch here and at the host (after any unsent e-stop); then disarm and arm.
+
+        The latch here clears at once. ``True`` when the host cleared its own
+        too, ``False`` when it did not answer within ``timeout`` seconds: it
+        may still hold the stop. Raises :class:`SessionRefused` when the host
+        refuses, because someone else latched the stop: only they, or a robot
+        on the host's own machine, clear it.
 
         A robot that was away from its host waits for a disarm and an arm
         after it is back: one done while it was away does not count.
         """
-        self._live.clear_estop()
+        return self._live.clear_estop(timeout)
 
     def report_safe(self, reason: str) -> None:
         """Tell the host the robot fell back on its own (a device watchdog fired)."""

@@ -97,8 +97,8 @@ pub use host::{HistoryConfig, HostConfig, KeepRecording, SessionHost};
 pub use media::{ImagePublisher, MediaStats, Offer};
 pub use metrics::ParticipantHealth;
 pub use participant::{
-    AuthorityView, EdgeReport, HealthSubscription, ManualView, Participant, ParticipantConfig,
-    Pending, SafeReporter, Sealer,
+    AuthorityView, ClearAnswer, EdgeReport, HealthSubscription, ManualView, Participant,
+    ParticipantConfig, Pending, SafeReporter, Sealer,
 };
 pub use sample::{
     Fresh, Received, SamplePublisher, SampleStats, SampleSubscriber, SubscribeOptions,

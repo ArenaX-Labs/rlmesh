@@ -3861,7 +3861,7 @@
           },
           "clear_estop": {
             "kind": "function",
-            "signature": "clear_estop() -> None"
+            "signature": "clear_estop(*, timeout: float = 2.0) -> bool"
           },
           "close": {
             "kind": "function",
@@ -5229,7 +5229,7 @@
           },
           "clear_estop": {
             "kind": "function",
-            "signature": "clear_estop() -> None"
+            "signature": "clear_estop(*, timeout: float = 2.0) -> bool"
           },
           "close": {
             "kind": "function",
@@ -5918,7 +5918,7 @@
           },
           "clear_estop": {
             "kind": "function",
-            "signature": "clear_estop() -> None"
+            "signature": "clear_estop(*, timeout: float = 2.0) -> bool"
           },
           "close": {
             "kind": "function",
@@ -9967,7 +9967,7 @@
           },
           "clear_estop": {
             "kind": "function",
-            "signature": "clear_estop() -> None"
+            "signature": "clear_estop(*, timeout: float = 2.0) -> bool"
           },
           "close": {
             "kind": "function",
