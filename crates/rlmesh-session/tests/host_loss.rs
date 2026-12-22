@@ -153,6 +153,23 @@ impl Cart {
         wait_until("the cart joined again", again).await;
     }
 
+    /// An e-stop set and cleared between two ticks: it brakes, and stops the session.
+    async fn stop_and_clear(&self) {
+        let robot = self.robot();
+        robot.estop("pin");
+        robot.clear_estop();
+        let first = answer(self.due("wheel"));
+        let braked = matches!(first, Some((EdgeMode::Safe | EdgeMode::Estop, "brake")));
+        assert!(braked, "{first:?}");
+        // The host stops the session for it, and then every tick brakes.
+        robot
+            .participant()
+            .wait_for("the host's stop", WAIT, |s| s.mode == Mode::Estop)
+            .await
+            .expect("the host hears the stop");
+        assert_eq!(answer(self.due("wheel")), Some((EdgeMode::Estop, "brake")));
+    }
+
     fn assert_brakes_once(&self) {
         assert_eq!(answer(self.due("wheel")), Some((EdgeMode::Safe, "brake")));
         assert_eq!(answer(self.due("wheel")), None);
@@ -197,19 +214,7 @@ async fn a_robot_that_lost_its_host_takes_a_local_e_stop_at_once() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_e_stop_cleared_before_the_next_tick_still_brakes() {
     let cart = Cart::driven().await;
-    let robot = cart.robot();
-    robot.estop("pin");
-    robot.clear_estop();
-    let first = answer(cart.due("wheel"));
-    let braked = matches!(first, Some((EdgeMode::Safe | EdgeMode::Estop, "brake")));
-    assert!(braked, "{first:?}");
-    // The host stops the session for it, and then every tick brakes.
-    robot
-        .participant()
-        .wait_for("the host's stop", WAIT, |s| s.mode == Mode::Estop)
-        .await
-        .expect("the host hears the stop");
-    assert_eq!(answer(cart.due("wheel")), Some((EdgeMode::Estop, "brake")));
+    cart.stop_and_clear().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -323,9 +328,7 @@ async fn a_robot_another_follows_drives_nothing_more() {
 async fn a_robot_that_rejoined_is_driven_again_though_an_earlier_e_stop_was_cleared() {
     let cart = Cart::driven().await;
     let keeper = cart.keep_joined();
-    cart.robot().estop("pin");
-    cart.robot().clear_estop();
-    cart.assert_brakes_once();
+    cart.stop_and_clear().await;
     let cleared = cart.controller.wait_for("the clear", WAIT, |s| {
         s.mode_reason.code == ReasonCode::EstopCleared
     });
