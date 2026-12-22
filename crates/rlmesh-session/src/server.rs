@@ -18,6 +18,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use tokio::sync::Mutex;
 use tracing::{info, warn};
@@ -56,6 +57,8 @@ type Presence = (bool, SessionId, String);
 pub struct SessionServer {
     hosts: Hosts,
     stopped: Stopped,
+    /// Shut down: no participant starts a session any more.
+    closed: Arc<AtomicBool>,
     table: Table,
     #[cfg(feature = "record")]
     recorders: Recorders,
@@ -118,6 +121,7 @@ impl SessionServer {
         }
         let hosts: Hosts = Arc::default();
         let stopped: Stopped = Arc::default();
+        let closed: Arc<AtomicBool> = Arc::default();
         let table: Table = Arc::new(std::sync::Mutex::new((
             config.devices.clone(),
             config.pins.clone(),
@@ -181,6 +185,7 @@ impl SessionServer {
         tokio::spawn({
             let hosts = hosts.clone();
             let stopped = stopped.clone();
+            let closed = closed.clone();
             let table = table.clone();
             let limit = limit.clone();
             let unclaimed = unclaimed.clone();
@@ -205,12 +210,15 @@ impl SessionServer {
                         present.remove(&session);
                     }
                     let mut hosts = hosts.lock().await;
+                    if closed.load(Ordering::Relaxed) {
+                        return;
+                    }
                     let stopped = stopped
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .contains(&session);
                     if !empty && !stopped && !hosts.contains_key(&session) {
-                        let max = limit.load(std::sync::atomic::Ordering::Relaxed);
+                        let max = limit.load(Ordering::Relaxed);
                         if hosts.len() >= max {
                             warn!(%session, max, "session not started: at the session limit");
                             continue;
@@ -284,9 +292,7 @@ impl SessionServer {
                         .iter()
                         .filter(|(_, at)| {
                             at.elapsed()
-                                >= std::time::Duration::from_nanos(
-                                    after.load(std::sync::atomic::Ordering::Relaxed),
-                                )
+                                >= std::time::Duration::from_nanos(after.load(Ordering::Relaxed))
                         })
                         .map(|(s, _)| *s)
                         .collect();
@@ -329,6 +335,7 @@ impl SessionServer {
         Ok(Self {
             hosts,
             stopped,
+            closed,
             table,
             #[cfg(feature = "record")]
             recorders,
@@ -344,8 +351,7 @@ impl SessionServer {
     /// it finds no host. A session started for a participant's token stops
     /// within 10 s unless a participant attached to it.
     pub fn limit_sessions(&self, max: usize) {
-        self.limit
-            .store(max.max(1), std::sync::atomic::Ordering::Relaxed);
+        self.limit.store(max.max(1), Ordering::Relaxed);
     }
 
     /// How long a session started for a participant's token waits for a
@@ -353,7 +359,7 @@ impl SessionServer {
     pub fn stop_unclaimed_after(&self, after: std::time::Duration) {
         self.unclaimed_ns.store(
             u64::try_from(after.as_nanos()).unwrap_or(u64::MAX),
-            std::sync::atomic::Ordering::Relaxed,
+            Ordering::Relaxed,
         );
     }
 
@@ -428,7 +434,11 @@ impl SessionServer {
                 finish_recorder(&self.recorders, session).await;
             }
         }
-        let hosts: Vec<SessionHost> = self.hosts.lock().await.drain().map(|(_, h)| h).collect();
+        let hosts: Vec<SessionHost> = {
+            let mut hosts = self.hosts.lock().await;
+            self.closed.store(true, Ordering::Relaxed);
+            hosts.drain().map(|(_, h)| h).collect()
+        };
         for host in hosts {
             host.shutdown().await;
         }
@@ -556,6 +566,9 @@ mod tests {
             "at the limit, none starts"
         );
         server.shutdown().await;
+        let _late = token(SessionId::new()).await;
+        let started = tokio::time::timeout(std::time::Duration::from_millis(300), wait_for(1));
+        assert!(started.await.is_err(), "none starts once it is shut down");
         transport.close().await.expect("close");
     }
 }
