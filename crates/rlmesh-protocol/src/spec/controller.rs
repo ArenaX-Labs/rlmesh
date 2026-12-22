@@ -39,10 +39,6 @@ use crate::spec::normalise::{FieldDecl, Ordered};
 use crate::spec::rotation::Rotation;
 use crate::spec::selector::{RUN_OPTIONS, Selector};
 
-mod builder;
-pub use builder::{ActionEntry, Array, ControllerSpecBuilder, InputEntry, PerElement};
-pub(crate) use builder::{Draft, Val, builder, key, named, setter};
-
 const MAX_ENTRY_NAME: usize = 128;
 const MAX_HZ: f64 = 10_000.0;
 const MAX_MS: f64 = 60_000.0;
