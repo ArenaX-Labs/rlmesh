@@ -15,7 +15,12 @@ use std::borrow::Cow;
 use bytes::Bytes;
 use rayon::prelude::*;
 
-use crate::{self as native, Scalar, SpaceKind, SpaceSpec, SpaceValue};
+use crate::errors::SpaceError;
+use crate::{
+    DType, Scalar, SpaceKind, SpaceSpec, SpaceValue, Storage, Tensor, assemble_value,
+    check_int_in_dtype_range, decode_scalars, dtype_size, encode_i64_scalars, flatten_leaves,
+    leaf_specs,
+};
 
 /// What the leaf codec refuses.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -37,40 +42,12 @@ pub enum LeafError {
 
 const PARALLEL_SLAB_MIN_BYTES: usize = 64 * 1024;
 
-/// Encode a single typed value into one `Bytes` per canonical leaf.
-pub fn encode_leaves(value: &SpaceValue, spec: &SpaceSpec) -> Result<Vec<Bytes>, LeafError> {
-    let values = native::flatten_leaves(spec, value).map_err(structural_encode)?;
-    native::leaf_specs(spec)
-        .into_iter()
-        .zip(values)
-        .map(|(leaf_spec, leaf_value)| encode_leaf(leaf_value, leaf_spec))
-        .collect()
-}
-
-/// Rebuild a single typed value from its canonical leaf bytes.
-pub fn decode_leaves(leaves: &[Bytes], spec: &SpaceSpec) -> Result<SpaceValue, LeafError> {
-    let specs = native::leaf_specs(spec);
-    if leaves.len() != specs.len() {
-        return Err(LeafError::LengthMismatch(format!(
-            "got {} leaves, spec expects {}",
-            leaves.len(),
-            specs.len()
-        )));
-    }
-    let values = leaves
-        .iter()
-        .zip(specs)
-        .map(|(bytes, leaf_spec)| decode_whole_leaf(bytes, leaf_spec))
-        .collect::<Result<Vec<_>, _>>()?;
-    native::assemble_value(spec, values).map_err(structural_decode)
-}
-
 /// Encode `values.len()` lanes into one slab `Bytes` per canonical leaf.
 pub fn encode_leaf_slab(values: &[SpaceValue], spec: &SpaceSpec) -> Result<Vec<Bytes>, LeafError> {
-    let specs = native::leaf_specs(spec);
+    let specs = leaf_specs(spec);
     let lanes = values
         .iter()
-        .map(|value| native::flatten_leaves(spec, value))
+        .map(|value| flatten_leaves(spec, value))
         .collect::<Result<Vec<_>, _>>()
         .map_err(structural_encode)?;
 
@@ -84,14 +61,13 @@ pub fn encode_leaf_slab(values: &[SpaceValue], spec: &SpaceSpec) -> Result<Vec<B
                 .collect::<Result<Vec<_>, _>>()?;
             let slab = match tensors.as_slice() {
                 [only] => only.clone(),
-                lanes => native::Tensor::stack(lanes)
-                    .map_err(|err| LeafError::Encode(err.to_string()))?,
+                lanes => Tensor::stack(lanes).map_err(|err| LeafError::Encode(err.to_string()))?,
             };
             Ok(tensor_wire_bytes(&slab))
         } else {
             // A fixed-stride slab has no per-lane framing: a wrong-arity lane would be re-sliced across lanes on decode.
             let stride = leaf_stride(leaf_spec)?;
-            let mut slab = Slab::new(stride, lanes.len());
+            let mut slab = Vec::with_capacity(stride.saturating_mul(lanes.len()));
             for (lane, leaf_value) in column.enumerate() {
                 let leaf = encode_leaf(leaf_value, leaf_spec)?;
                 if leaf.len() != stride {
@@ -100,9 +76,9 @@ pub fn encode_leaf_slab(values: &[SpaceValue], spec: &SpaceSpec) -> Result<Vec<B
                         leaf.len()
                     )));
                 }
-                slab.push(leaf);
+                slab.extend_from_slice(&leaf);
             }
-            Ok(slab.finish())
+            Ok(Bytes::from(slab))
         }
     };
     let estimated_bytes = specs
@@ -154,7 +130,7 @@ fn decode_slabs(
     n: usize,
     views: bool,
 ) -> Result<Vec<SpaceValue>, LeafError> {
-    let specs = native::leaf_specs(spec);
+    let specs = leaf_specs(spec);
     if leaves.len() != specs.len() {
         return Err(LeafError::LengthMismatch(format!(
             "got {} leaf slabs, spec expects {}",
@@ -186,38 +162,8 @@ fn decode_slabs(
     }
     per_lane
         .into_iter()
-        .map(|values| native::assemble_value(spec, values).map_err(structural_decode))
+        .map(|values| assemble_value(spec, values).map_err(structural_decode))
         .collect()
-}
-
-/// One lane's leaf is its own slab: only several lanes are copied together.
-enum Slab {
-    One(Option<Bytes>),
-    Many(Vec<u8>),
-}
-
-impl Slab {
-    fn new(stride: usize, lanes: usize) -> Self {
-        if lanes == 1 {
-            Self::One(None)
-        } else {
-            Self::Many(Vec::with_capacity(stride.saturating_mul(lanes)))
-        }
-    }
-
-    fn push(&mut self, leaf: Bytes) {
-        match self {
-            Self::One(only) => *only = Some(leaf),
-            Self::Many(buf) => buf.extend_from_slice(&leaf),
-        }
-    }
-
-    fn finish(self) -> Bytes {
-        match self {
-            Self::One(only) => only.unwrap_or_default(),
-            Self::Many(buf) => Bytes::from(buf),
-        }
-    }
 }
 
 fn encode_leaf(value: &SpaceValue, spec: &SpaceSpec) -> Result<Bytes, LeafError> {
@@ -252,7 +198,7 @@ fn wrong_kind(spec: &SpaceSpec) -> LeafError {
 
 /// The tensor of a box leaf. The wire carries raw bytes only: a same-byte-count tensor of
 /// another shape or dtype would reinterpret on decode.
-fn box_leaf<'a>(value: &'a SpaceValue, spec: &SpaceSpec) -> Result<&'a native::Tensor, LeafError> {
+fn box_leaf<'a>(value: &'a SpaceValue, spec: &SpaceSpec) -> Result<&'a Tensor, LeafError> {
     let SpaceValue::Box(tensor) = value else {
         return Err(wrong_kind(spec));
     };
@@ -273,7 +219,7 @@ fn box_leaf<'a>(value: &'a SpaceValue, spec: &SpaceSpec) -> Result<&'a native::T
 fn decode_whole_leaf(leaf: &Bytes, spec: &SpaceSpec) -> Result<SpaceValue, LeafError> {
     match spec.spec.as_ref() {
         Some(SpaceKind::Box(_)) => Ok(SpaceValue::Box(
-            native::Tensor::from_bytes(leaf.clone(), &spec.shape, spec.dtype)
+            Tensor::from_bytes(leaf.clone(), &spec.shape, spec.dtype)
                 .map_err(|err| LeafError::Decode(format!("invalid box payload: {err}")))?,
         )),
         _ => decode_leaf(leaf, spec),
@@ -283,11 +229,11 @@ fn decode_whole_leaf(leaf: &Bytes, spec: &SpaceSpec) -> Result<SpaceValue, LeafE
 fn decode_leaf(bytes: &[u8], spec: &SpaceSpec) -> Result<SpaceValue, LeafError> {
     match spec.spec.as_ref() {
         Some(SpaceKind::Box(_)) => Ok(SpaceValue::Box(
-            native::Tensor::from_slice(bytes, &spec.shape, spec.dtype)
+            Tensor::from_slice(bytes, &spec.shape, spec.dtype)
                 .map_err(|err| LeafError::Decode(format!("invalid box payload: {err}")))?,
         )),
         Some(SpaceKind::Discrete(_)) => {
-            exact_len(bytes.len(), native::dtype_size(spec.dtype), "discrete")?;
+            exact_len(bytes.len(), dtype_size(spec.dtype), "discrete")?;
             let value = *decode_int_sequence(bytes, spec.dtype)?
                 .first()
                 .ok_or_else(|| LeafError::LengthMismatch("empty discrete leaf".into()))?;
@@ -305,7 +251,7 @@ fn decode_leaf(bytes: &[u8], spec: &SpaceSpec) -> Result<SpaceValue, LeafError> 
         Some(SpaceKind::MultiDiscrete(_)) => {
             exact_len(
                 bytes.len(),
-                numel(spec)? * native::dtype_size(spec.dtype),
+                numel(spec)? * dtype_size(spec.dtype),
                 "multidiscrete",
             )?;
             Ok(SpaceValue::MultiDiscrete(decode_int_sequence(
@@ -349,7 +295,7 @@ fn decode_leaf_column(
         let shape: Vec<i64> = std::iter::once(n as i64)
             .chain(spec.shape.iter().copied())
             .collect();
-        return native::Tensor::from_bytes(slab.clone(), &shape, spec.dtype)
+        return Tensor::from_bytes(slab.clone(), &shape, spec.dtype)
             .and_then(|batch| batch.unstack())
             .map(|lanes| lanes.into_iter().map(SpaceValue::Box).collect())
             .map_err(|err| LeafError::Decode(format!("invalid box payload: {err}")));
@@ -433,9 +379,8 @@ fn read_u64(buf: &[u8], cur: &mut usize) -> Result<u64, LeafError> {
     Ok(u64::from_le_bytes(bytes.try_into().expect("8-byte slice")))
 }
 
-fn range_check(value: i64, dtype: native::DType) -> Result<(), LeafError> {
-    native::check_int_in_dtype_range(value, dtype)
-        .map_err(|err| LeafError::OutOfRange(err.to_string()))
+fn range_check(value: i64, dtype: DType) -> Result<(), LeafError> {
+    check_int_in_dtype_range(value, dtype).map_err(|err| LeafError::OutOfRange(err.to_string()))
 }
 
 fn exact_len(got: usize, want: usize, what: &str) -> Result<(), LeafError> {
@@ -451,7 +396,7 @@ fn leaf_stride(spec: &SpaceSpec) -> Result<usize, LeafError> {
     let per_elem = if matches!(spec.spec.as_ref(), Some(SpaceKind::MultiBinary(_))) {
         1
     } else {
-        native::dtype_size(spec.dtype)
+        dtype_size(spec.dtype)
     };
     numel(spec)?
         .checked_mul(per_elem)
@@ -480,7 +425,7 @@ fn decode_utf8(bytes: &[u8]) -> Result<String, LeafError> {
         .to_owned())
 }
 
-fn tensor_wire_bytes(tensor: &native::Tensor) -> Bytes {
+fn tensor_wire_bytes(tensor: &Tensor) -> Bytes {
     match tensor.to_contiguous_bytes() {
         Cow::Borrowed(_) => {
             let start = tensor.byte_offset();
@@ -491,7 +436,7 @@ fn tensor_wire_bytes(tensor: &native::Tensor) -> Bytes {
     }
 }
 
-struct SharedStorage(native::Storage);
+struct SharedStorage(Storage);
 
 impl AsRef<[u8]> for SharedStorage {
     fn as_ref(&self) -> &[u8] {
@@ -499,18 +444,18 @@ impl AsRef<[u8]> for SharedStorage {
     }
 }
 
-fn encode_int_sequence(values: &[i64], dtype: native::DType) -> Result<Vec<u8>, LeafError> {
-    native::encode_i64_scalars(values, dtype)
+fn encode_int_sequence(values: &[i64], dtype: DType) -> Result<Vec<u8>, LeafError> {
+    encode_i64_scalars(values, dtype)
         .map_err(|_| LeafError::Encode(format!("unsupported scalar encoding for dtype {dtype:?}")))
 }
 
-fn decode_int_sequence(bytes: &[u8], dtype: native::DType) -> Result<Vec<i64>, LeafError> {
-    if dtype == native::DType::Unspecified {
+fn decode_int_sequence(bytes: &[u8], dtype: DType) -> Result<Vec<i64>, LeafError> {
+    if dtype == DType::Unspecified {
         return Err(LeafError::Decode(
             "cannot decode scalar bytes with unspecified dtype".to_string(),
         ));
     }
-    native::decode_scalars(bytes, dtype)
+    decode_scalars(bytes, dtype)
         .map_err(|err| LeafError::Decode(err.to_string()))?
         .into_iter()
         .map(|value| match value {
@@ -541,11 +486,11 @@ fn float_to_int(value: f64) -> Result<i64, LeafError> {
     Ok(value as i64)
 }
 
-fn structural_encode(err: native::errors::SpaceError) -> LeafError {
+fn structural_encode(err: SpaceError) -> LeafError {
     LeafError::Encode(err.to_string())
 }
 
-fn structural_decode(err: native::errors::SpaceError) -> LeafError {
+fn structural_decode(err: SpaceError) -> LeafError {
     LeafError::Decode(err.to_string())
 }
 

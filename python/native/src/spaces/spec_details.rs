@@ -135,7 +135,7 @@ fn add_box_details(
     scalar_typed_uniform: bool,
 ) -> PyResult<()> {
     match &spec.bounds {
-        Some(BoxBounds::Unbounded(_)) => {
+        Some(BoxBounds::Unbounded) => {
             details.set_item("bounds_kind", "unbounded")?;
         }
         Some(BoxBounds::Uniform(bounds)) => {

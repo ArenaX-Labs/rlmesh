@@ -94,7 +94,7 @@ fn sample_box<R: rand::Rng + ?Sized>(
         block.clear();
         Ok(())
     };
-    if is_integer_dtype(space.dtype) {
+    if space.dtype.is_integer() {
         // Integer bounds are decoded as integers, never through f64.
         let (low, high) = integer_box_bounds(spec, numel, space.dtype)?;
         for index in 0..numel {
@@ -186,7 +186,7 @@ fn box_bounds(spec: &BoxSpec, numel: usize, dtype: DType) -> Bounds<f64> {
                 each(floats(&bounds.high)?, numel)?,
             )
         }
-        Some(BoxBounds::Unbounded(_)) | None => {
+        Some(BoxBounds::Unbounded) | None => {
             (Edges::All(f64::NEG_INFINITY), Edges::All(f64::INFINITY))
         }
     })
@@ -222,7 +222,7 @@ fn integer_box_bounds(spec: &BoxSpec, numel: usize, dtype: DType) -> Bounds<IntE
                 each(ints(&bounds.high)?, numel)?,
             )
         }
-        Some(BoxBounds::Unbounded(_)) | None => (Edges::All(None), Edges::All(None)),
+        Some(BoxBounds::Unbounded) | None => (Edges::All(None), Edges::All(None)),
     })
 }
 
@@ -294,20 +294,6 @@ fn sample_integer_box_scalar<R: rand::Rng + ?Sized>(
     let lo = lo.clamp(i64_min, i64_max) as i64;
     let hi = hi.clamp(i64_min, i64_max) as i64;
     Ok(Scalar::Int(rng.random_range(lo..=hi)))
-}
-
-fn is_integer_dtype(dtype: DType) -> bool {
-    matches!(
-        dtype,
-        DType::Uint8
-            | DType::Int8
-            | DType::Int16
-            | DType::Int32
-            | DType::Int64
-            | DType::Uint16
-            | DType::Uint32
-            | DType::Uint64
-    )
 }
 
 fn integer_dtype_bounds(dtype: DType) -> (i128, i128) {

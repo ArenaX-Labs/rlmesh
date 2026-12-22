@@ -30,7 +30,7 @@ impl BoxSpaceBuilder {
         Self {
             shape: shape.into(),
             dtype: DType::Float32,
-            bounds: PendingBounds::Ready(BoxBounds::Unbounded(true)),
+            bounds: PendingBounds::Ready(BoxBounds::Unbounded),
         }
     }
 
@@ -263,7 +263,7 @@ pub(crate) fn validate_box_at(space: &SpaceSpec, path: &str) -> Result<(), Space
         })?;
 
     match &b.bounds {
-        Some(BoxBounds::Unbounded(_)) => Ok(()),
+        Some(BoxBounds::Unbounded) => Ok(()),
 
         Some(BoxBounds::Uniform(s)) => {
             if s.low.is_nan() || s.high.is_nan() {

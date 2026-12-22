@@ -175,7 +175,7 @@ impl Box {
     /// How the bounds are stored: `None` when the spec has no bounds.
     pub fn bounds_kind(&self) -> Option<BoundsKind> {
         Some(match self.wire_bounds()? {
-            BoxBounds::Unbounded(_) => BoundsKind::Unbounded,
+            BoxBounds::Unbounded => BoundsKind::Unbounded,
             BoxBounds::Uniform(_) => BoundsKind::Uniform,
             BoxBounds::Elementwise(_) => BoundsKind::Elementwise,
             BoxBounds::TypedUniform(_) => BoundsKind::TypedUniform,
@@ -199,7 +199,7 @@ impl Box {
         };
         let floats = |values: &[f64]| values.iter().map(|v| Bound::Float(*v)).collect();
         Some(match self.wire_bounds()? {
-            BoxBounds::Unbounded(_) => return None,
+            BoxBounds::Unbounded => return None,
             BoxBounds::Uniform(b) => (
                 BoxBound::Uniform(Bound::Float(b.low)),
                 BoxBound::Uniform(Bound::Float(b.high)),

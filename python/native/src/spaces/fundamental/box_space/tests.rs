@@ -48,7 +48,7 @@ fn make_box_keeps_unbounded_float32_bounds_at_float32() {
             shape: vec![3],
             dtype: DType::Float32,
             spec: Some(SpaceKind::Box(BoxSpec {
-                bounds: Some(BoxBounds::Unbounded(true)),
+                bounds: Some(BoxBounds::Unbounded),
             })),
         };
 

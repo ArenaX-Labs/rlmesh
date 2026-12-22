@@ -39,7 +39,7 @@ pub struct BoxSpec {
 /// Bounds for a Box space (the proto `BoxBounds.bounds` oneof).
 #[derive(Debug, Clone, PartialEq)]
 pub enum BoxBounds {
-    Unbounded(bool),
+    Unbounded,
     Uniform(UniformBounds),
     Elementwise(ElementwiseBounds),
     TypedUniform(TypedUniformBounds),

@@ -77,7 +77,7 @@ fn box_bounds_f64(
     dtype: DType,
 ) -> (Option<Vec<f64>>, Option<Vec<f64>>) {
     match bounds {
-        None | Some(BoxBounds::Unbounded(_)) => (None, None),
+        None | Some(BoxBounds::Unbounded) => (None, None),
         Some(BoxBounds::Uniform(uniform)) => (Some(vec![uniform.low]), Some(vec![uniform.high])),
         Some(BoxBounds::Elementwise(elementwise)) => (
             Some(elementwise.low.clone()),
@@ -174,7 +174,7 @@ mod tests {
 
     #[test]
     fn projects_unbounded_box_as_none() {
-        let spec = box_spec(vec![2, 2], DType::Float64, Some(BoxBounds::Unbounded(true)));
+        let spec = box_spec(vec![2, 2], DType::Float64, Some(BoxBounds::Unbounded));
         let view = SpaceView::from(&spec);
         assert_eq!(view.low, None);
         assert_eq!(view.high, None);

@@ -93,7 +93,7 @@ fn box_bounds_summary(spec: &BoxSpec, dtype: DType) -> (String, String) {
         Some(BoxBounds::Elementwise(_)) | Some(BoxBounds::TypedElementwise(_)) => {
             ("[…]".to_string(), "[…]".to_string())
         }
-        Some(BoxBounds::Unbounded(_)) | None => ("-inf".to_string(), "inf".to_string()),
+        Some(BoxBounds::Unbounded) | None => ("-inf".to_string(), "inf".to_string()),
     }
 }
 

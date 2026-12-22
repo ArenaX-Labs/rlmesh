@@ -39,13 +39,6 @@ pub(crate) fn conform_box(space: &SpaceSpec, value: &SpaceValue, path: &str) -> 
     }
 
     let dtype = tensor.dtype();
-    if dtype == DType::Unspecified {
-        return Conformance::Structural(SpaceError::invalid(
-            path,
-            "Box value dtype is unspecified",
-        ));
-    }
-
     let numel = tensor.numel();
     let bounds = match box_bounds(space, numel, dtype, path) {
         Ok(bounds) => bounds,
@@ -53,18 +46,6 @@ pub(crate) fn conform_box(space: &SpaceSpec, value: &SpaceValue, path: &str) -> 
     };
 
     let data = tensor.to_contiguous_bytes();
-    let elem = dtype_size(dtype);
-    if !data.len().is_multiple_of(elem) {
-        let err = ScalarError::ByteLengthMismatch {
-            len: data.len(),
-            elem,
-            dtype,
-        };
-        return Conformance::Structural(SpaceError::invalid(
-            path,
-            format!("cannot decode Box value: {err}"),
-        ));
-    }
 
     // NaN is a structural rejection that outranks any out-of-bounds element seen earlier.
     let finding = match bounds {
@@ -163,7 +144,7 @@ fn box_bounds<'a>(
                 high: &bounds.high,
             }
         }
-        Some(BoxBounds::Unbounded(_)) | None => Bounds::Uniform((None, None)),
+        Some(BoxBounds::Unbounded) | None => Bounds::Uniform((None, None)),
     })
 }
 
@@ -216,7 +197,7 @@ fn scan_uniform(data: &[u8], dtype: DType, (low, high): Bound) -> Option<Finding
         DType::Int32 => scan_int::<i32, 4>(data, i32::from_le_bytes, (low, high), range::<i32>()),
         DType::Uint64 => scan_int::<u64, 8>(data, u64::from_le_bytes, (low, high), range::<u64>()),
         DType::Int64 => scan_int::<i64, 8>(data, i64::from_le_bytes, (low, high), range::<i64>()),
-        _ => unreachable!("conform_box rejects an unspecified dtype"),
+        _ => unreachable!("a tensor has a dtype"),
     }
 }
 
@@ -315,7 +296,7 @@ fn scan_elementwise(data: &[u8], dtype: DType, low: &[f64], high: &[f64]) -> Opt
         DType::Int32 => scan_at::<_, 4>(data, |b| i128::from(i32::from_le_bytes(b)), int),
         DType::Uint64 => scan_at::<_, 8>(data, |b| i128::from(u64::from_le_bytes(b)), int),
         DType::Int64 => scan_at::<_, 8>(data, |b| i128::from(i64::from_le_bytes(b)), int),
-        DType::Unspecified => unreachable!("conform_box rejects an unspecified dtype"),
+        DType::Unspecified => unreachable!("a tensor has a dtype"),
     }
 }
 
@@ -343,7 +324,7 @@ fn scan_typed_elementwise(data: &[u8], dtype: DType, low: &[u8], high: &[u8]) ->
         DType::Int32 => typed(data, low, high, i32::from_le_bytes),
         DType::Uint64 => typed(data, low, high, u64::from_le_bytes),
         DType::Int64 => typed(data, low, high, i64::from_le_bytes),
-        DType::Unspecified => unreachable!("conform_box rejects an unspecified dtype"),
+        DType::Unspecified => unreachable!("a tensor has a dtype"),
     }
 }
 
