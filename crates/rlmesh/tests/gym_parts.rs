@@ -19,9 +19,9 @@ use rlmesh_session::wire::{
     Answer, ChannelBody, ChannelReply, FieldSpec, Layout, PartSpec, ParticipantId,
 };
 use rlmesh_spaces::{
-    AutoresetMode, BoxBounds, BoxSpec, DType, DictSpec, DiscreteSpec, EnvContract, MetaMap,
-    MetaValue, MultiBinarySpec, MultiDiscreteSpec, SpaceKind, SpaceSpec, TextSpec, TupleSpec,
-    UniformBounds,
+    AutoresetMode, BoxBounds, BoxSpec, DType, DictSpec, DiscreteSpec, ElementwiseBounds,
+    EnvContract, MetaMap, MetaValue, MultiBinarySpec, MultiDiscreteSpec, SpaceKind, SpaceSpec,
+    TextSpec, TupleSpec, TypedElementwiseBounds, TypedUniformBounds, UniformBounds,
 };
 use serde_json::json;
 
@@ -124,19 +124,8 @@ fn contract(
     }
 }
 
-fn manipulation(num_envs: u32) -> EnvContract {
-    contract(
-        "Manipulation-v0",
-        dict(vec![
-            ("agentview", image()),
-            ("wrist", image()),
-            ("eef_pos", floats(DType::Float32, 3)),
-            ("eef_quat", floats(DType::Float32, 4)),
-            ("gripper", floats(DType::Float32, 2)),
-            ("instruction", text()),
-        ]),
-        floats(DType::Float32, 7),
-        Some(json!({
+fn manipulation_tags() -> serde_json::Value {
+    json!({
             "observation": {
                 "agentview": {"type": "image", "role": "image/primary"},
                 "wrist": {"type": "image", "role": "image/wrist", "upside_down": true},
@@ -151,9 +140,284 @@ fn manipulation(num_envs: u32) -> EnvContract {
                 {"role": "action/delta_eef_rot", "dim": 3, "encoding": "axis_angle"},
                 {"role": "action/gripper", "dim": 1, "range": [-1.0, 1.0]},
             ]},
-        })),
+    })
+}
+
+fn manipulation(num_envs: u32) -> EnvContract {
+    contract(
+        "Manipulation-v0",
+        dict(vec![
+            ("agentview", image()),
+            ("wrist", image()),
+            ("eef_pos", floats(DType::Float32, 3)),
+            ("eef_quat", floats(DType::Float32, 4)),
+            ("gripper", floats(DType::Float32, 2)),
+            ("instruction", text()),
+        ]),
+        floats(DType::Float32, 7),
+        Some(manipulation_tags()),
         num_envs,
     )
+}
+
+fn bounds(dtype: DType, shape: &[i64], bounds: BoxBounds) -> SpaceSpec {
+    SpaceSpec {
+        spec: Some(SpaceKind::Box(BoxSpec {
+            bounds: Some(bounds),
+        })),
+        ..boxed(dtype, shape, 0.0, 0.0)
+    }
+}
+
+fn grid(shape: &[i64], nvec: Vec<i64>, start: Vec<i64>) -> SpaceSpec {
+    SpaceSpec {
+        shape: shape.to_vec(),
+        dtype: DType::Int64,
+        spec: Some(SpaceKind::MultiDiscrete(MultiDiscreteSpec { nvec, start })),
+    }
+}
+
+fn untagged(id: &str, observation: SpaceSpec, action: SpaceSpec) -> EnvContract {
+    contract(id, observation, action, None, 1)
+}
+
+/// The manipulation env, its tags changed.
+fn retagged(edit: impl FnOnce(&mut serde_json::Value)) -> EnvContract {
+    let mut env = manipulation(1);
+    let mut tags = manipulation_tags();
+    edit(&mut tags);
+    env.metadata = Some(MetaMap::from_iter([(
+        rlmesh::lockstep::adapters::ENV_METADATA_KEY.to_string(),
+        native(&tags),
+    )]));
+    env
+}
+
+/// What the table does off the usual path.
+fn corner_cases() -> Vec<(&'static str, EnvContract)> {
+    let one = || floats(DType::Float32, 1);
+    let every_number = [
+        ("bool", DType::Bool),
+        ("float16", DType::Float16),
+        ("int8", DType::Int8),
+        ("int16", DType::Int16),
+        ("int32", DType::Int32),
+        ("uint16", DType::Uint16),
+        ("uint32", DType::Uint32),
+    ];
+    let deep = |levels: usize| (0..levels).fold(one(), |space, _| dict(vec![("in", space)]));
+    vec![
+        (
+            "every other number type",
+            untagged(
+                "Numbers-v0",
+                dict(
+                    every_number
+                        .map(|(k, d)| (k, boxed(d, &[3], 0.0, 1.0)))
+                        .into(),
+                ),
+                boxed(DType::Uint8, &[2], 0.0, 9.0),
+            ),
+        ),
+        (
+            "bounds of every kind",
+            untagged(
+                "Bounds-v0",
+                dict(vec![
+                    (
+                        "unbounded",
+                        bounds(DType::Float32, &[2], BoxBounds::Unbounded(true)),
+                    ),
+                    (
+                        "each",
+                        bounds(
+                            DType::Float64,
+                            &[2],
+                            BoxBounds::Elementwise(ElementwiseBounds {
+                                low: vec![-1.0, f64::NEG_INFINITY],
+                                high: vec![0.5, 2.0],
+                            }),
+                        ),
+                    ),
+                    (
+                        "typed",
+                        bounds(
+                            DType::Int64,
+                            &[2],
+                            BoxBounds::TypedUniform(TypedUniformBounds {
+                                low: i64::MIN.to_le_bytes().into(),
+                                high: i64::MAX.to_le_bytes().into(),
+                            }),
+                        ),
+                    ),
+                    (
+                        "typed_each",
+                        bounds(
+                            DType::Int16,
+                            &[2],
+                            BoxBounds::TypedElementwise(TypedElementwiseBounds {
+                                low: vec![0, 0, 1, 0],
+                                high: vec![2, 0, 3, 1],
+                            }),
+                        ),
+                    ),
+                ]),
+                one(),
+            ),
+        ),
+        (
+            "arrays of no, four and eight dimensions",
+            untagged(
+                "Shapes-v0",
+                dict(vec![
+                    ("scalar", boxed(DType::Float32, &[], 0.0, 1.0)),
+                    ("four", boxed(DType::Uint8, &[2, 1, 2, 3], 0.0, 255.0)),
+                    (
+                        "eight",
+                        boxed(DType::Float32, &[1, 2, 1, 2, 1, 2, 1, 2], 0.0, 1.0),
+                    ),
+                ]),
+                boxed(DType::Float32, &[2, 3], -1.0, 1.0),
+            ),
+        ),
+        (
+            "integer spaces with starts and more than one dimension",
+            untagged(
+                "Starts-v0",
+                dict(vec![
+                    (
+                        "from_five",
+                        SpaceSpec {
+                            spec: Some(SpaceKind::Discrete(DiscreteSpec { n: 3, start: 5 })),
+                            ..discrete(3)
+                        },
+                    ),
+                    (
+                        "bits",
+                        SpaceSpec {
+                            shape: vec![2, 3],
+                            dtype: DType::Int8,
+                            spec: Some(SpaceKind::MultiBinary(MultiBinarySpec)),
+                        },
+                    ),
+                ]),
+                grid(&[2, 2], vec![2, 3, 4, 5], vec![0, 1, 0, -1]),
+            ),
+        ),
+        ("a text action", untagged("Talk-v0", text(), text())),
+        (
+            "a nested action",
+            untagged(
+                "Arms-v0",
+                one(),
+                dict(vec![
+                    ("arm", dict(vec![("left", one()), ("right", one())])),
+                    (
+                        "keys",
+                        SpaceSpec {
+                            shape: Vec::new(),
+                            dtype: DType::Unspecified,
+                            spec: Some(SpaceKind::Tuple(TupleSpec {
+                                spaces: vec![discrete(2), one()],
+                            })),
+                        },
+                    ),
+                ]),
+            ),
+        ),
+        (
+            "keys no path takes as they are, some of which meet",
+            untagged(
+                "Keys-v0",
+                dict(vec![
+                    ("Pos", one()),
+                    ("pos", one()),
+                    ("agent-pos.x", one()),
+                    ("agent pos/x", one()),
+                    ("0rgb", one()),
+                    ("_hidden", one()),
+                    ("", one()),
+                    ("Größe", one()),
+                    ("a_key_of_exactly_32_characters__", one()),
+                    ("a_key_of_33_characters_is_cut_here", one()),
+                    ("action", one()),
+                    ("task", one()),
+                ]),
+                dict(vec![("Go", one()), ("go", one())]),
+            ),
+        ),
+        (
+            "an observation under action, beside an action that takes its path",
+            untagged(
+                "Under-v0",
+                dict(vec![("action", dict(vec![("go", one()), ("x", one())]))]),
+                dict(vec![("go", one())]),
+            ),
+        ),
+        (
+            "31 levels deep, and 32 with the action's own",
+            untagged("Deep-v0", deep(31), deep(31)),
+        ),
+        (
+            "no observation at all",
+            untagged("Blind-v0", dict(Vec::new()), one()),
+        ),
+        (
+            "tags on arrays that no core kind takes",
+            contract(
+                "Misfits-v0",
+                dict(vec![
+                    ("cam", image()),
+                    ("same_role", image()),
+                    ("chw", boxed(DType::Uint8, &[3, 4, 6], 0.0, 255.0)),
+                    ("gray", boxed(DType::Uint8, &[4, 6], 0.0, 255.0)),
+                    ("other_role", image()),
+                    ("q", floats(DType::Float32, 2)),
+                    ("dq", floats(DType::Float32, 3)),
+                    ("q_again", floats(DType::Float32, 2)),
+                    ("half", floats(DType::Float16, 1)),
+                    ("grip", floats(DType::Float32, 3)),
+                    ("ft", floats(DType::Float32, 6)),
+                    ("flat", floats(DType::Float32, 3)),
+                    ("later", floats(DType::Float32, 3)),
+                ]),
+                floats(DType::Float32, 1),
+                Some(json!({
+                    "observation": {
+                        "cam": {"type": "image", "role": "image/primary"},
+                        "same_role": {"type": "image", "role": "image/primary"},
+                        "chw": {"type": "image", "role": "image/secondary", "layout": "chw"},
+                        "gray": {"type": "image", "role": "image/wrist"},
+                        "other_role": {"type": "image", "role": "x/overhead"},
+                        "q": {"type": "state", "role": "proprio/joint_pos"},
+                        "dq": {"type": "state", "role": "proprio/joint_vel"},
+                        "q_again": {"type": "state", "role": "proprio/joint_pos"},
+                        "half": {"type": "state", "role": "proprio/gripper"},
+                        "grip": {"type": "state", "role": "proprio/gripper", "part": "a__b"},
+                        "ft": {"type": "state", "role": "proprio/eef_wrench"},
+                        "flat": {"type": "split", "fields": [
+                            {"role": "proprio/eef_pos", "dim": 2}, {"dim": 1}]},
+                        "later": {"type": "depth", "role": "depth/primary"},
+                    },
+                    "action": {"components": [{"role": "action/gripper", "dim": 1}]},
+                })),
+                1,
+            ),
+        ),
+        (
+            "tag keys this build does not know, which it skips",
+            retagged(|tags| {
+                tags["later"] = json!({"a": 1});
+                tags["action"]["later"] = json!(2);
+                tags["action"]["components"][0]["later"] = json!(3);
+                tags["observation"]["agentview"]["later"] = json!(4);
+            }),
+        ),
+        (
+            "a tag value this build cannot read",
+            retagged(|tags| tags["observation"]["wrist"]["layout"] = json!("hwc_planar")),
+        ),
+    ]
 }
 
 fn cases() -> Vec<(&'static str, EnvContract)> {
@@ -349,7 +613,9 @@ fn part_line(part: &PartSpec, layout: &Layout, zero_copy: bool) -> String {
 
 fn describe(name: &str, contract: EnvContract) -> String {
     let lanes = contract.num_envs.max(1) as usize;
-    let mut map = GymMap::new(info(contract), GYM_HZ).expect("a Gym map");
+    let Ok(mut map) = GymMap::new(info(contract), GYM_HZ) else {
+        return format!("# {name}\nrefused\n");
+    };
     let description =
         rlmesh::lockstep::pair::describe(&ParticipantId::new("env").expect("an id"), &mut map)
             .expect("a description");
@@ -391,7 +657,7 @@ fn a_gym_env_describes_the_parts_and_slabs_it_always_has() {
         "# What a Gym env describes as parts on the pair, and its step's part slabs (lanes as \
          its num_envs). A change here is a wire change: it needs a negotiated feature.\n",
     );
-    for (name, contract) in cases() {
+    for (name, contract) in cases().into_iter().chain(corner_cases()) {
         text.push('\n');
         text.push_str(&describe(name, contract));
     }

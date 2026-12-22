@@ -2,12 +2,17 @@
 //! become parts by ([`GymMap`](super::GymMap)) and a lockstep robot's parts
 //! become tags by ([`robot_env`](super::robot_env)).
 //!
-//! This table and [`map`](super::map) are part of the pair's wire: a driver rebuilds an env's
-//! parts from its spaces and tags, and refuses any difference. Together they are the table of
-//! `spec_version` 1, and `tests/vectors/gym_parts.txt` in `rlmesh-protocol` pins it.
+//! This table is part of the pair's wire: a driver rebuilds an env's parts from its spaces and
+//! tags, and refuses any difference. The table of `spec_version` 1 is this file,
+//! [`map`](super::map), [`escape`](super::escape), the normaliser (`rlmesh-protocol`'s `spec`)
+//! and the readers of spaces and tags in `rlmesh-adapters` (`space_json.rs`, `spec/peer_tags.rs`).
+//! `tests/vectors/gym_parts.txt` in `rlmesh-protocol` pins it; add a case for whatever it does not
+//! show before you change the code.
 //!
 //! - The table of `spec_version` 1 never changes. A new role or kind goes into a new version,
 //!   and the code of version 1 stays.
+//! - A driver skips a tag key it does not know, with a warning, and refuses a tag value it cannot
+//!   read, by name. So a new key may join the tags of version 1; a new value of an old one may not.
 //! - An env describes itself by a newer table only to a driver whose hello lists the feature
 //!   that names it, and by version 1 to every other.
 //! - A driver reads an env by the table of the version the env states, and refuses one newer
