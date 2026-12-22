@@ -13,7 +13,7 @@
  * | `ESTOP_LATCHED` | The session is in an emergency stop |
  * | `FORBIDDEN`, `NOT_BOUND` | This connection may not do that |
  * | `NOT_YOURS` | You do not have this part |
- * | `UNSAFE` | A `safe` kept throwing, or a function never returned, so a part may still be moving |
+ * | `UNSAFE` | A `safe` kept throwing, a function never returned, or a robot did not confirm an e-stop, so a part may still be moving |
  * | `NAME_TAKEN` | Another process joined under this robot's name |
  * | `DISCONNECTED`, `ENDED`, `CLOSED` | The connection dropped, the session is over, or you closed it |
  * | `TOKEN` | The gateway refused the token |

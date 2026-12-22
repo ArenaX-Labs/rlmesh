@@ -329,10 +329,11 @@ impl Gateway {
         let participant = Participant::attach(self.transport.clone(), config).await?;
         let (echoes, mut opened) = mpsc::unbounded_channel();
         participant.relay_heartbeats(echoes);
+        let echo_out = out.clone();
         let relay = tokio::spawn(async move {
             while let Some(echo) = opened.recv().await {
                 let frame = frame::tagged(frame::ECHO, &codec::encode_echo(&echo));
-                let _ = out.try_send(Outbound::Binary(Bytes::from(frame)));
+                let _ = echo_out.try_send(Outbound::Binary(Bytes::from(frame)));
             }
         });
         let link = BrowserLink {
@@ -340,6 +341,7 @@ impl Gateway {
             participant: Arc::new(participant),
             id,
             controller: priority.is_some(),
+            out,
             chunks: Mutex::new(BTreeMap::new()),
             bound: Arc::new(Mutex::new(Vec::new())),
             tasks: vec![relay],
@@ -368,6 +370,7 @@ pub struct BrowserLink {
     participant: Arc<Participant>,
     id: ParticipantId,
     controller: bool,
+    out: mpsc::Sender<Outbound>,
     chunks: Mutex<BTreeMap<ChannelId, zenoh::pubsub::Publisher<'static>>>,
     bound: Arc<Mutex<Vec<ChannelId>>>,
     tasks: Vec<JoinHandle<()>>,
@@ -422,6 +425,9 @@ async fn rebind(
 fn refusal(err: &SessionError) -> CtlError {
     match err.refusal() {
         Some(refusal) => refusal.clone(),
+        None if matches!(err, SessionError::NotStopped { .. }) => {
+            CtlError::new(CtlStatus::InvalidRequest, err.to_string())
+        }
         None => CtlError::new(CtlStatus::InvalidRequest, format!("gateway: {err}")),
     }
 }
@@ -513,7 +519,7 @@ impl BrowserLink {
             frame::CHUNK => self.on_chunk(frame_bytes.slice(1..)).await,
             frame::REQUEST => {
                 let id = frame::read_id(&frame_bytes)?;
-                Some(self.on_request(id, &frame_bytes[5..]).await)
+                self.on_request(id, &frame_bytes[5..]).await
             }
             other => Some(report("error", format!("unexpected frame 0x{other:02x}"))),
         }
@@ -613,10 +619,10 @@ impl BrowserLink {
         Ok(())
     }
 
-    async fn on_request(&self, id: u32, body: &[u8]) -> Outbound {
+    async fn on_request(&self, id: u32, body: &[u8]) -> Option<Outbound> {
         let request = match codec::decode_request(body) {
             Ok(request) => request,
-            Err(err) => return report("error", format!("request: {err}")),
+            Err(err) => return Some(report("error", format!("request: {err}"))),
         };
         let p = &self.participant;
         let result: Result<Vec<crate::wire::Lease>, CtlError> = if request.from != self.id {
@@ -659,37 +665,49 @@ impl BrowserLink {
                     .await
                     .map(|_| Vec::new())
                     .map_err(|e| refusal(&e)),
-                Command::Estop { reason, .. } => p
-                    .estop(reason)
-                    .await
-                    .map(|_| Vec::new())
-                    .map_err(|e| refusal(&e)),
+                Command::Estop { reason, .. } => match p.start_estop(reason).await {
+                    Ok(stopping) => {
+                        // The browser's next frames do not wait for the robots.
+                        let (p, out) = (p.clone(), self.out.clone());
+                        tokio::spawn(async move {
+                            let stopped = stopping.applied().await.map(|()| Vec::new());
+                            let stopped = stopped.map_err(|e| refusal(&e));
+                            let _ = out.send(answer(&p, id, stopped)).await;
+                        });
+                        return None;
+                    }
+                    Err(err) => Err(refusal(&err)),
+                },
                 other => Err(CtlError::new(
                     CtlStatus::Forbidden,
                     format!("the gateway does not forward {}", verb_name(&other)),
                 )),
             }
         };
-        let Some(state) = p.authority() else {
-            return report("error", "no authority snapshot");
-        };
-        let (result, leases) = match result {
-            Ok(leases) => (Ok(()), leases),
-            Err(err) => (Err(err), Vec::new()),
-        };
-        let reply = CtlReply {
-            request_id: 0,
-            result,
-            state,
-            leases,
-            keys: Vec::new(),
-        };
-        Outbound::Binary(Bytes::from(frame::with_id(
-            frame::REPLY,
-            id,
-            &codec::encode_reply(&reply),
-        )))
+        Some(answer(p, id, result))
     }
+}
+
+fn answer(p: &Participant, id: u32, result: Result<Vec<crate::wire::Lease>, CtlError>) -> Outbound {
+    let Some(state) = p.authority() else {
+        return report("error", "no authority snapshot");
+    };
+    let (result, leases) = match result {
+        Ok(leases) => (Ok(()), leases),
+        Err(err) => (Err(err), Vec::new()),
+    };
+    let reply = CtlReply {
+        request_id: 0,
+        result,
+        state,
+        leases,
+        keys: Vec::new(),
+    };
+    Outbound::Binary(Bytes::from(frame::with_id(
+        frame::REPLY,
+        id,
+        &codec::encode_reply(&reply),
+    )))
 }
 
 impl Drop for BrowserLink {

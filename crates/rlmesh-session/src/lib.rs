@@ -92,7 +92,7 @@ pub use controller::{
     Controller, ControllerConfig, ControllerError, Parked, Predictor, Resume, RunConfig, RunError,
     RunMode, SendError, Sent, Step, StepAction,
 };
-pub use error::SessionError;
+pub use error::{SessionError, Unconfirmed};
 pub use host::{HistoryConfig, HostConfig, KeepRecording, SessionHost};
 pub use media::{ImagePublisher, MediaStats, Offer};
 pub use metrics::ParticipantHealth;

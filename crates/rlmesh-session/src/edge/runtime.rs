@@ -84,12 +84,11 @@ impl Shared {
             .core
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let latches = self.latch.latches();
-        let code = self.latch.code();
+        let (latches, latched, code) = self.latch.now();
         if self.latches_seen.swap(latches, Ordering::SeqCst) != latches {
             core.set_local_estop(Some(code));
         }
-        core.set_local_estop(self.latch.is_latched().then_some(code));
+        core.set_local_estop(latched.then_some(code));
         core
     }
 
@@ -182,7 +181,7 @@ impl Edge {
             report: participant.edge_report(),
             reporter: participant.safe_reporter(),
             latch: participant.estop_latch(),
-            latches_seen: AtomicU64::new(participant.estop_latch().latches()),
+            latches_seen: AtomicU64::new(participant.estop_latch().now().0),
             on_accept,
             tick_ns: AtomicI64::new(0),
             stall: Mutex::default(),

@@ -1,6 +1,8 @@
 //! `ctl` verbs, and what the participant's heartbeats carry.
 
-use std::sync::atomic::Ordering;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::spec::{BindError, Binding, ControllerSpec, RunOptions, Target};
@@ -13,11 +15,12 @@ use crate::wire::{
 use crate::wire::{Heartbeat, HeartbeatEcho};
 #[cfg(feature = "gateway")]
 use tokio::sync::mpsc;
+use tokio::sync::watch;
 use tracing::warn;
 
-use crate::error::SessionError;
+use crate::error::{SessionError, Unconfirmed};
 use crate::participant::tasks::health_code;
-use crate::participant::{Participant, lock};
+use crate::participant::{AuthorityView, Participant, lock};
 use crate::report::RunSource;
 use crate::sample::{SampleSubscriber, SubscribeOptions};
 use crate::transport::{CONTROL_CONGESTION, CONTROL_PRIORITY};
@@ -47,6 +50,53 @@ fn names_itself(
          controller to it",
         named.join(", ")
     )))
+}
+
+const STOP_WITHIN: Duration = Duration::from_secs(2);
+
+type Parts = BTreeSet<(ParticipantId, String)>;
+
+/// A stop that is on its way to the robots.
+pub(crate) struct Stopping {
+    view: AuthorityView,
+    left: watch::Receiver<Parts>,
+    _applied: Vec<SampleSubscriber>,
+}
+
+impl Stopping {
+    pub(crate) async fn applied(mut self) -> Result<(), SessionError> {
+        let all = self.left.wait_for(BTreeSet::is_empty);
+        if matches!(tokio::time::timeout(STOP_WITHIN, all).await, Ok(Ok(_))) {
+            return Ok(());
+        }
+        let view = self.view.current();
+        let set = view.as_ref().is_some_and(|s| s.estop_latched);
+        let left = self.left.borrow().clone();
+        let mut robots = BTreeMap::<ParticipantId, Vec<String>>::new();
+        for (robot, part) in left {
+            robots.entry(robot).or_default().push(part);
+        }
+        if robots.is_empty() {
+            return Ok(());
+        }
+        let robots = robots.into_iter().map(|(robot, parts)| Unconfirmed {
+            parts,
+            unreachable: view.as_ref().and_then(|v| unreachable_for(v, &robot)),
+            robot,
+        });
+        Err(SessionError::NotStopped {
+            set,
+            robots: robots.collect(),
+        })
+    }
+}
+
+/// How long the host has not heard `robot`, by the newest snapshot, which is all on its clock.
+fn unreachable_for(view: &AuthoritySnapshot, robot: &ParticipantId) -> Option<Duration> {
+    let absent = view.participant(robot).filter(|r| !r.present)?;
+    let since_ns = absent.left.as_ref().map_or(view.host_ns, |why| why.at_ns);
+    let gone_ns = view.host_ns.saturating_sub(since_ns);
+    Some(Duration::from_nanos(u64::try_from(gone_ns).unwrap_or(0)))
 }
 
 impl Participant {
@@ -87,18 +137,35 @@ impl Participant {
         Ok(self.shared.ctl(Command::Disarm).await?.0)
     }
 
-    /// Emergency stop: publishes this member's e-stop signal,
-    /// which every robot edge latches directly (`ESTOP_SIGNAL`), and tells
-    /// the host (`Estop`) in the background. Returns once the signal is
-    /// out; a missing host reply is only a warning. The confirmation is
-    /// each robot's `_applied` mode: [`Self::wait_for_estop`].
+    /// Emergency stop, for every robot of the session: returns once each one
+    /// has applied it on every part it takes commands for, its loop back from
+    /// stopping them, or fails after 2 s with the robots that have not said
+    /// so. One the host lost is named too, until it joins again: it may still
+    /// be on its last command. One that closed is not.
+    ///
+    /// The stop itself goes out at once: the robots latch this member's
+    /// signal directly, and the host is told in the background. A robot
+    /// applies it in its control loop, so a loop that calls this for its own
+    /// robot waits for itself: use [`Self::latch_estop`] there. A robot that
+    /// did stop is named too when its loop takes about a second for a turn, or
+    /// ended with the stop.
     ///
     /// # Errors
-    /// [`SessionError::Key`] once this process is no longer attached (its
-    /// key ended): only the robot's own stop is left.
+    /// [`SessionError::NotStopped`]; [`SessionError::Key`] once this process
+    /// is no longer attached (its key ended): only the robot's own stop is
+    /// left.
     pub async fn estop(&self, reason: impl Into<String>) -> Result<(), SessionError> {
+        self.start_estop(reason.into()).await?.applied().await
+    }
+
+    /// Sends the stop, and listens to the robots from the same moment.
+    pub(crate) async fn start_estop(&self, reason: String) -> Result<Stopping, SessionError> {
+        let (sent, stopping) = tokio::join!(self.send_estop(reason), self.watch_stops());
+        sent.and(stopping)
+    }
+
+    async fn send_estop(&self, reason: String) -> Result<(), SessionError> {
         let shared = &self.shared;
-        let reason = reason.into();
         let key = shared.keys.estop(&shared.id);
         let signal = EstopSignal {
             reason: reason.clone(),
@@ -133,41 +200,34 @@ impl Participant {
         Ok(())
     }
 
-    /// Waits until every robot's edge applies ESTOP (its first commandable
-    /// part's `_applied` mode): what [`Self::estop`] confirms by.
-    ///
-    /// # Errors
-    /// [`SessionError::Timeout`]; a subscription's error.
-    pub async fn wait_for_estop(&self, timeout: Duration) -> Result<(), SessionError> {
+    async fn watch_stops(&self) -> Result<Stopping, SessionError> {
         let view = self.authority().ok_or(SessionError::Closed)?;
-        let mut robots: Vec<&ParticipantId> = Vec::new();
-        let mut applied = Vec::new();
-        for part in view.parts.iter().filter(|p| p.command.is_some()) {
-            if !robots.contains(&&part.owner) {
-                robots.push(&part.owner);
-                let options = SubscribeOptions::default();
-                let path = part.path.as_str();
-                applied.push(self.subscribe_applied(&part.owner, path, options).await?);
-            }
+        let name = |p: &PartSpec| (p.owner.clone(), p.path.to_string());
+        let commanded: Vec<_> = view.parts.iter().filter(|p| p.command.is_some()).collect();
+        let (moving, left) = watch::channel(commanded.iter().map(|p| name(p)).collect::<Parts>());
+        let mut applied = Vec::with_capacity(commanded.len());
+        for part in commanded {
+            let (name, moving) = (name(part), moving.clone());
+            // The first says that the loop is told to stop its motor, the next that it came back.
+            let told = AtomicBool::new(false);
+            let options = SubscribeOptions {
+                on_sample: Some(Arc::new(move |received| {
+                    let applied = received.sample.applied;
+                    let stops = applied.is_some_and(|a| a.mode == EdgeMode::Estop);
+                    if stops && told.swap(true, Ordering::Relaxed) {
+                        moving.send_if_modified(|moving| moving.remove(&name));
+                    }
+                })),
+                ..SubscribeOptions::default()
+            };
+            let path = part.path.as_str();
+            applied.push(self.subscribe_applied(&part.owner, path, options).await?);
         }
-        let stopped = |s: &SampleSubscriber| {
-            s.latest()
-                .and_then(|f| f.received.sample.applied)
-                .is_some_and(|a| a.mode == EdgeMode::Estop)
-        };
-        let started = tokio::time::Instant::now();
-        while !applied.iter().all(stopped) {
-            if started.elapsed() >= timeout {
-                return Err(SessionError::Timeout(timeout, "every robot's ESTOP".into()));
-            }
-            tokio::time::sleep(Duration::from_millis(2)).await;
-        }
-        Ok(())
-    }
-
-    /// Releases a latched e-stop: an embodiment's local clear.
-    pub async fn clear(&self) -> Result<AuthoritySnapshot, SessionError> {
-        Ok(self.shared.ctl(Command::Clear).await?.0)
+        Ok(Stopping {
+            view: self.authority_view(),
+            left,
+            _applied: applied,
+        })
     }
 
     /// Asks the host to keep its recent recording of this session as an

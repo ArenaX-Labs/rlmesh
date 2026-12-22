@@ -259,9 +259,7 @@ fn lease_a_chunk_begun_before_an_e_stop_is_dropped_after_the_re_arm() {
         let robot = world.robot.participant();
         world.rt.block_on(robot.estop("test")).unwrap();
         world.until("the lease ended", |s| s.leases.is_empty());
-        world.robot.clear_estop();
-        // The session clears once the robot's own loop has.
-        while world.rt.block_on(robot.clear()).is_err() {}
+        world.rt.block_on(world.robot.clear_estop().wait()).unwrap();
         world.disarm();
         world.arm();
     });

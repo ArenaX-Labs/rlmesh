@@ -496,10 +496,16 @@ impl Participant {
             .link
             .set(Mutex::new(Link::new(config.id.clone(), attached)));
 
+        let (estops, estop) = shared.estop.held();
         let mut participant = Self {
             shared: shared.clone(),
             tasks: vec![
-                tokio::spawn(report_stops(shared.clone(), report_rx, cancel.clone())),
+                tokio::spawn(report_stops(
+                    shared.clone(),
+                    report_rx,
+                    estops,
+                    cancel.clone(),
+                )),
                 tokio::spawn(install_demands(shared.clone(), cancel.clone())),
                 tokio::spawn(report_streams(shared.clone(), cancel.clone())),
                 tokio::spawn(work_keys(shared.clone(), key_rx, cancel.clone())),
@@ -522,13 +528,10 @@ impl Participant {
                 supports: config.supports.clone(),
                 requires: config.requires.clone(),
                 workflow_edition: config.workflow_edition.clone(),
-                estop: config.estop.clone().or_else(|| shared.estop.reason()),
+                estop,
             })
             .await?;
         if config.roles.contains(&Role::Embodiment) {
-            if let Some(reason) = config.estop.clone() {
-                shared.latch(reason);
-            }
             let subscriber = control
                 .declare_subscriber(keys.estops())
                 .callback({

@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::wire::version::LEASE_HANDBACK;
-use crate::wire::{ParticipantId, PriorityClass, Reason, Role, SessionId, TenantId};
+use crate::wire::{ParticipantId, PriorityClass, Role, SessionId, TenantId};
 use rlmesh_protocol::auth::Credential;
 
 use crate::clock::{Clock, MonotonicClock};
@@ -53,10 +53,6 @@ pub struct ParticipantConfig {
     pub requires: Vec<String>,
     /// The workflow edition it declares (empty: none).
     pub workflow_edition: String,
-    /// An embodiment's e-stop latch carried from its previous session
-    /// ([`Participant::local_estop`]): it attaches latched, and the session
-    /// starts in ESTOP.
-    pub estop: Option<Reason>,
     pub(crate) latch: Option<Arc<LocalLatch>>,
     pub(crate) own: Option<OwnSeats>,
     /// What it attaches with: its device's key and the host's static key
@@ -95,7 +91,6 @@ impl ParticipantConfig {
             supports,
             requires: Vec::new(),
             workflow_edition: String::new(),
-            estop: None,
             latch: None,
             own: None,
             credential: None,

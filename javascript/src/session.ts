@@ -133,9 +133,19 @@ export class Session implements Disposable {
   rearm(robot: string): Promise<void> {
     return this.verb("rearm", robot);
   }
-  /** Stop every robot in the session. A robot on the machine that hosts the session can clear it. */
-  estop(reason = "estop"): Promise<void> {
-    return this.verb("estop", reason);
+  /**
+   * Stop every robot in the session, at once. Resolves once each one has stopped its motors. Rejects with
+   * `UNSAFE` when one has not said so after 2 seconds, and names it, a robot that is out of reach too. A
+   * robot on the machine that hosts the session can clear the stop.
+   */
+  async estop(reason = "estop"): Promise<void> {
+    try {
+      await this.verb("estop", reason);
+    } catch (error) {
+      if (error instanceof RLMeshError && error.code === "FAILED")
+        throw new RLMeshError("UNSAFE", error.message);
+      throw error;
+    }
   }
 
   close(): void {

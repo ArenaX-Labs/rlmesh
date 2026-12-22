@@ -4,8 +4,9 @@
 //! the names errors and statuses carry. A binding only converts values to and from its
 //! language.
 
-use std::sync::Arc;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -14,9 +15,9 @@ use crate::address::{Address, HostingOptions, Placed, SessionAddress, place_with
 use crate::controller::Controller;
 use crate::edge::{Due, EdgeConfig, EdgeError, EdgeMode, Published, Rejection, Robot};
 use crate::error::SessionError;
-use crate::participant::{LIVE_WAIT, NameRefusals, OwnSeats};
+use crate::participant::{LIVE_WAIT, LocalLatch, NameRefusals, OwnSeats};
 use crate::spec::apply::Tensor;
-use crate::wire::{CtlStatus, PriorityClass, ReasonCode, Role};
+use crate::wire::{CtlStatus, PriorityClass, ReasonCode, Role, SessionId, TenantId};
 
 /// How a binding reports a [`SessionError`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -153,8 +154,10 @@ impl EmbeddedHost {
 }
 
 /// Joins as robot `name` and declares `robot_json` (the authored map). Every
-/// robot `name` this process joins to one host shares its e-stop latch, so a
-/// stop outlives a rejoin until it is cleared locally.
+/// robot `name` starts with the e-stop an earlier one of this process latched
+/// itself and has not cleared, in whatever session. A stop from a member of a
+/// session stays in that session, and so does one that the program sets on the
+/// earlier robot once this has returned.
 pub async fn connect_robot(
     address: &SessionAddress,
     name: &str,
@@ -164,17 +167,19 @@ pub async fn connect_robot(
     join_robot(address, name, robot_json, timeout, None).await
 }
 
+/// The robot that `keep_joined` joins again: its seats, and what stops it.
+struct Before {
+    own: OwnSeats,
+    latch: Arc<LocalLatch>,
+}
+
 async fn join_robot(
     address: &SessionAddress,
     name: &str,
     robot_json: &str,
     timeout: Duration,
-    own: Option<OwnSeats>,
+    before: Option<&Before>,
 ) -> Result<Robot, EdgeError> {
-    let latch = address
-        .credential()
-        .ok()
-        .map(|c| process_latch(*c.host_static(), name));
     let participant = address
         .join_with(
             name,
@@ -182,12 +187,33 @@ async fn join_robot(
             PriorityClass::Scripted,
             timeout,
             |config| {
-                config.latch = latch;
-                config.own = own;
+                let host = address.credential().map(|c| *c.host_static());
+                config.latch = host.ok().map(|host| {
+                    let latch = process_latch(address, host, name);
+                    let mut stop = before.and_then(|b| b.latch.own());
+                    if before.is_none() {
+                        each_other_latch(name, &latch, |other, _| {
+                            stop = stop.take().or(other.own())
+                        });
+                    }
+                    if let Some(stop) = stop.filter(|_| latch.own().is_none()) {
+                        latch.latch(stop);
+                    }
+                    latch
+                });
+                config.own = before.map(|b| b.own.clone());
             },
         )
         .await?;
-    Robot::declare(participant, robot_json, EdgeConfig::default()).await
+    let robot = Robot::declare(participant, robot_json, EdgeConfig::default()).await?;
+    if before.is_none() {
+        let participant = robot.participant();
+        // Again: the program may have stopped an earlier robot while this one joined.
+        each_other_latch(name, &participant.estop_latch(), |other, open| {
+            participant.take_over_stop(other, open);
+        });
+    }
+    Ok(robot)
 }
 
 /// The robot a binding drives: read on every call, swapped by
@@ -297,28 +323,33 @@ fn taken_over(robot: &Robot, name: &str) {
 /// Joins again until it has, and swaps the new robot into `slot`: `false` when the slot emptied
 /// or another process has the name.
 async fn rejoin(slot: &RobotSlot, address: &SessionAddress, name: &str, robot_json: &str) -> bool {
-    let own = OwnSeats::default();
-    if let Some(robot) = current(slot) {
-        own.lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .extend(robot.participant().seat());
-    }
+    let Some(robot) = current(slot) else {
+        return false;
+    };
+    let seat = robot.participant().seat();
+    let before = Before {
+        own: Arc::new(Mutex::new(seat.into_iter().collect())),
+        latch: robot.participant().estop_latch(),
+    };
+    drop(robot);
     let mut refusals = NameRefusals::default();
     loop {
         if current(slot).is_none() {
             return false;
         }
-        let joined = join_robot(address, name, robot_json, REJOIN_ATTACH, Some(own.clone())).await;
+        let joined = join_robot(address, name, robot_json, REJOIN_ATTACH, Some(&before)).await;
         match joined {
             Ok(robot) => {
                 let mut held = slot
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let Some(before) = held.as_ref() else {
+                let Some(old) = held.as_ref() else {
                     return false;
                 };
-                robot.follow(before);
-                *held = Some(Arc::new(robot));
+                robot.follow(old);
+                let robot = Arc::new(robot);
+                *held = Some(robot.clone());
+                robot.participant().take_over_stop(&before.latch, false);
                 tracing::info!(robot = %name, "joined again");
                 return true;
             }
@@ -344,17 +375,32 @@ async fn rejoin(slot: &RobotSlot, address: &SessionAddress, name: &str, robot_js
     }
 }
 
-fn process_latch(home: [u8; 32], name: &str) -> Arc<crate::participant::LocalLatch> {
-    type Latches =
-        std::collections::HashMap<([u8; 32], String), Arc<crate::participant::LocalLatch>>;
-    static LATCHES: std::sync::OnceLock<std::sync::Mutex<Latches>> = std::sync::OnceLock::new();
+type Session = ([u8; 32], TenantId, SessionId);
+type Latches = HashMap<String, HashMap<Session, Arc<LocalLatch>>>;
+static LATCHES: LazyLock<Mutex<Latches>> = LazyLock::new(Mutex::default);
+
+fn latches() -> MutexGuard<'static, Latches> {
     LATCHES
-        .get_or_init(Default::default)
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .entry((home, name.to_string()))
-        .or_default()
-        .clone()
+}
+
+fn process_latch(address: &SessionAddress, host: [u8; 32], name: &str) -> Arc<LocalLatch> {
+    let session = (host, address.tenant.clone(), address.session);
+    let mut latches = latches();
+    let sessions = latches.entry(name.to_string()).or_default();
+    sessions.entry(session).or_default().clone()
+}
+
+/// Calls `f` with what stops each robot `name` of this process in another session than `mine`'s,
+/// and whether that robot is still open.
+fn each_other_latch(name: &str, mine: &Arc<LocalLatch>, mut f: impl FnMut(&LocalLatch, bool)) {
+    let latches = latches();
+    for other in latches.get(name).into_iter().flat_map(HashMap::values) {
+        if !Arc::ptr_eq(other, mine) {
+            f(other, Arc::strong_count(other) > 1);
+        }
+    }
 }
 
 /// Publishes one sample from its fields' bytes, in declaration order: a
@@ -676,7 +722,11 @@ mod tests {
         let (_host, address, ghost) = cart().await;
         let own = OwnSeats::default();
         own.lock().expect("own").extend(ghost.participant().seat());
-        let join = || join_robot(&address, "cart", CART, WAIT, Some(own.clone()));
+        let before = Before {
+            own: own.clone(),
+            latch: Arc::default(),
+        };
+        let join = || join_robot(&address, "cart", CART, WAIT, Some(&before));
         let err = join().await.err().expect("refused").to_string();
         assert!(err.contains("already in this session"), "{err}");
         ghost.participant().free_name(WAIT).await;

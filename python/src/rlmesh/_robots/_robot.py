@@ -388,7 +388,12 @@ class Robot(Generic[ArrayT]):
 
         The next :meth:`Part.due` purges every queue and asks for the safe
         behaviour (mode ``estop``), and the host is told in the background.
-        Latched until :meth:`clear_estop`, then disarm and arm.
+        Latched until :meth:`clear_estop`, also when this program joins the
+        robot to another session. Then disarm and arm.
+
+        It returns at once. To see that a part's loop has applied it, watch the
+        ``estop`` ticks of ``part.edge_stats()["modes"]`` grow: the loop was
+        told to make the part safe, and from the second on it came back from it.
         """
         self._live.estop(reason)
 

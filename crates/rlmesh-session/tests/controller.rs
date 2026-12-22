@@ -11,8 +11,8 @@ use rlmesh_session::wire::{
 };
 use rlmesh_session::{
     AuthorityEvent, Controller, ControllerConfig, HostConfig, InputStats, Observation, Parked,
-    Participant, ParticipantConfig, Predictor, RunConfig, RunError, RunEvent, Sent, SessionError,
-    SessionHost, SkipReason, SystemMonotonicClock, TrafficClass, Transport, TransportConfig,
+    Participant, ParticipantConfig, Predictor, RunConfig, RunError, RunEvent, Sent, SessionHost,
+    SkipReason, SystemMonotonicClock, TrafficClass, Transport, TransportConfig,
 };
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -570,7 +570,7 @@ async fn a_local_estop_stops_the_robot_at_once_and_reaches_the_host_before_its_c
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_estop_is_confirmed_once_the_robots_edge_applies_it() {
+async fn an_estop_returns_once_the_robots_edge_applied_it() {
     let world = World::start().await;
     let robot = world.robot().await;
     let (stop, log): (_, Log) = (Arc::new(AtomicBool::new(false)), Arc::default());
@@ -582,15 +582,9 @@ async fn an_estop_is_confirmed_once_the_robots_edge_applies_it() {
         .wait_for("the robot's parts", WAIT, |s| !s.parts.is_empty())
         .await
         .expect("parts");
-    let early = operator.wait_for_estop(Duration::from_millis(50)).await;
-    assert!(
-        matches!(&early, Err(SessionError::Timeout(_, what)) if what == "every robot's ESTOP"),
-        "{early:?}"
-    );
-
     operator.estop("test").await.expect("estop");
-    operator.wait_for_estop(WAIT).await.expect("confirmed");
-    assert!(robot.participant().estop_latched());
+    let modes = robot.edge_stats("arm").expect("an edge").modes;
+    assert!(modes.iter().any(|(mode, _)| *mode == EdgeMode::Estop));
     stop.store(true, Ordering::Relaxed);
     robot_loop.join().expect("robot loop");
 }
