@@ -45,6 +45,7 @@ struct PyPredict {
     on_close: Option<Py<PyAny>>,
     on_route_drop: Option<Py<PyAny>>,
     short_warned: std::sync::Mutex<std::collections::HashSet<String>>,
+    edge: rlmesh::binding::Edge,
     last_error: LastPyError,
     reset_options_fn: Option<Py<PyAny>>,
     nested: Option<Arc<crate::nested::Nested>>,

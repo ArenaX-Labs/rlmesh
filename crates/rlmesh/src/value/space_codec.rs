@@ -9,7 +9,7 @@ use rlmesh_spaces::{
     check_int_in_dtype_range, decode_scalars, encode_i64_scalars, f64_to_f16_bits,
 };
 
-use super::place::{ImageLeaves, Place};
+use super::place::{Edge, Place};
 use super::{Metadata, Value};
 use crate::{Error, Result, Tensor};
 
@@ -143,15 +143,15 @@ fn input_shape(value: &Value) -> Option<Vec<i64>> {
 }
 
 pub(crate) fn value_to_space(spec: &WireSpec, value: &Value) -> Result<SpaceValue> {
-    observation_to_space(spec, value, None)
+    value_at_edge(spec, value, None)
 }
 
-pub(crate) fn observation_to_space(
+pub(crate) fn value_at_edge(
     spec: &WireSpec,
     value: &Value,
-    images: Option<&ImageLeaves>,
+    edge: Option<&Edge>,
 ) -> Result<SpaceValue> {
-    let encoded = value_to_space_unchecked(spec, value, &Place::root(images))?;
+    let encoded = value_to_space_unchecked(spec, value, &Place::root(edge))?;
     if let rlmesh_spaces::Conformance::Structural(err) = rlmesh_spaces::conform(spec, &encoded) {
         return Err(Error::invalid_argument(err.to_string()));
     }
@@ -201,6 +201,11 @@ fn value_to_space_unchecked(
                         key.clone(),
                         value_to_space_unchecked(child, item, &place.key(key))?,
                     );
+                }
+            }
+            if map.len() != values.len() {
+                for key in map.keys().filter(|key| !values.contains_key(*key)) {
+                    place.undeclared(key);
                 }
             }
             SpaceValue::Dict(values)

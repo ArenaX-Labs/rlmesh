@@ -53,15 +53,20 @@ fn tagged(
     tag(Camera { declared, sent }, &tags, Default::default())
 }
 
-#[test]
-fn a_tagged_image_in_the_other_layout_reaches_the_client_in_its_spaces_and_is_told_once() {
-    let _lock = crate::warnings::tests::HANDLER_LOCK.lock().unwrap();
+fn warnings() -> Arc<std::sync::Mutex<Vec<String>>> {
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
     let sink = Arc::clone(&seen);
     crate::set_warning_handler(Some(std::boxed::Box::new(move |warning| {
         sink.lock().unwrap().push(warning.message.clone());
         Ok(())
     })));
+    seen
+}
+
+#[test]
+fn a_tagged_image_in_the_other_layout_reaches_the_client_in_its_spaces_and_is_told_once() {
+    let _lock = crate::warnings::tests::HANDLER_LOCK.lock().unwrap();
+    let seen = warnings();
     let hwc: Vec<u8> = (0..6).flat_map(|p| [p, p + 6, p + 12]).collect();
     let chw: Vec<u8> = (0..3)
         .flat_map(|c| (0..6).map(move |p| p * 3 + c))
@@ -131,4 +136,66 @@ fn a_tag_that_contradicts_its_space_is_refused_when_the_env_is_tagged() {
         .unwrap();
     let text = err.to_string();
     assert!(text.contains("the space looks like \"hwc\""), "{text}");
+}
+
+fn pair(extra: Option<&str>) -> Value {
+    let mut fields = Metadata::new();
+    for key in ["a", "b"].into_iter().chain(extra) {
+        fields.insert(key, Value::Int(0));
+    }
+    Value::Dict(fields)
+}
+
+struct Spare;
+
+impl Env for Spare {
+    fn observation_space(&self) -> Space {
+        let choice = || Discrete::new(2, DiscreteOptions::default()).unwrap();
+        crate::spaces::Dict::new([("a", choice()), ("b", choice())])
+            .unwrap()
+            .into()
+    }
+    fn action_space(&self) -> Space {
+        self.observation_space()
+    }
+    fn reset(&mut self, _: Option<i64>, _: Option<&InfoDict>) -> Result<(Value, InfoDict)> {
+        Ok((pair(Some("late")), InfoDict::new()))
+    }
+    fn step(&mut self, action: Option<Value>) -> Result<(Value, f64, bool, bool, InfoDict)> {
+        assert_eq!(action, Some(pair(None)));
+        Ok((pair(Some("early")), 0.0, false, true, InfoDict::new()))
+    }
+}
+
+#[test]
+fn an_undeclared_key_is_dropped_and_named_once_from_an_env_and_from_a_model() {
+    let _lock = crate::warnings::tests::HANDLER_LOCK.lock().unwrap();
+    let seen = warnings();
+    let model = crate::Model::new(
+        |observation: Value| {
+            assert_eq!(observation, pair(None));
+            Ok(pair(Some("grip")))
+        },
+        crate::ModelOptions::default(),
+    )
+    .unwrap();
+    let options = crate::RunOptions {
+        episodes: Some(3),
+        ..Default::default()
+    };
+    model.run(&mut Spare, options).unwrap();
+    crate::set_warning_handler(None);
+    let seen: Vec<String> = seen.lock().unwrap().clone();
+    let ends = |end: &str| seen.iter().filter(|text| text.ends_with(end)).count();
+    for (end, times) in [
+        ("$.late is not in the observation space, and is dropped", 1),
+        ("$.early is not in the observation space, and is dropped", 1),
+        (
+            "the model: $.grip is not in the action space, and is dropped",
+            1,
+        ),
+        ("is dropped", 3),
+    ] {
+        assert_eq!(ends(end), times, "{end}: {seen:?}");
+    }
 }

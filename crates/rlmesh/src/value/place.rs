@@ -1,8 +1,9 @@
 //! Where a value stands in its space, and whether its shape may stand there.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::collections::{BTreeMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::Error;
 use crate::adapters::{EnvTags, ImageLayout, ObsLeaf, ObsNode, SpecMetadata};
@@ -12,10 +13,10 @@ use crate::adapters::{EnvTags, ImageLayout, ObsLeaf, ObsNode, SpecMetadata};
 pub struct Place<'a> {
     up: Option<&'a Place<'a>>,
     step: Step<'a>,
-    images: Option<&'a ImageLeaves>,
+    edge: Option<&'a Edge>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Hash)]
 enum Step<'a> {
     Root,
     Key(&'a str),
@@ -54,12 +55,12 @@ impl Fit {
 }
 
 impl<'a> Place<'a> {
-    /// The whole value. An image of `images` may arrive in the other layout.
-    pub fn root(images: Option<&'a ImageLeaves>) -> Self {
+    /// The whole value, on its way over `edge`.
+    pub fn root(edge: Option<&'a Edge>) -> Self {
         Self {
             up: None,
             step: Step::Root,
-            images,
+            edge,
         }
     }
 
@@ -77,7 +78,7 @@ impl<'a> Place<'a> {
         Self {
             up: Some(self),
             step,
-            images: self.images,
+            edge: self.edge,
         }
     }
 
@@ -104,8 +105,8 @@ impl<'a> Place<'a> {
             return Ok(Fit::AsIs);
         }
         let got: Vec<i64> = got.collect();
-        if let Some(images) = self.images
-            && let Some(fit) = images.across(self, &got, declared)
+        if let Some(edge) = self.edge
+            && let Some(fit) = edge.across(self, &got, declared)
         {
             return Ok(fit);
         }
@@ -115,6 +116,22 @@ impl<'a> Place<'a> {
             return Ok(Fit::AsIs);
         }
         Err(self.refused(&shown(&got), declared))
+    }
+
+    /// Notes that the Dict here holds `key`, which its space does not name.
+    pub fn undeclared(&self, key: &str) {
+        let Some(edge) = self.edge else { return };
+        let place = self.key(key);
+        let mut hasher = DefaultHasher::new();
+        place.hash(&mut hasher);
+        let mut said = edge.said();
+        if said.keys.insert(hasher.finish()) {
+            said.due.push(format!(
+                "{} is not in the {} space, and is dropped",
+                place.path(),
+                edge.space
+            ));
+        }
     }
 
     /// The error for nested lists whose lengths differ.
@@ -139,43 +156,67 @@ fn shown(shape: &[i64]) -> String {
     }
 }
 
-/// The image leaves an env's tags name, by path, with their layouts.
-#[derive(Debug, Default)]
-pub struct ImageLeaves {
-    leaves: BTreeMap<String, ImageLayout>,
-    note: Mutex<Note>,
+impl Hash for Place<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        if let Some(up) = self.up {
+            up.hash(state);
+        }
+        self.step.hash(state);
+    }
+}
+
+/// Where values leave the code that made them: the layouts of its tagged images, and what its author
+/// was told about them, each thing once.
+#[derive(Debug)]
+pub struct Edge {
+    space: &'static str,
+    images: BTreeMap<String, ImageLayout>,
+    said: Mutex<Said>,
 }
 
 #[derive(Debug, Default)]
-enum Note {
-    #[default]
-    None,
-    Due(String),
-    Told,
+struct Said {
+    converts: bool,
+    keys: HashSet<u64>,
+    due: Vec<String>,
 }
 
-impl ImageLeaves {
-    /// Those of an env whose contract is `contract`. None when it publishes no tags.
-    pub fn of(contract: &rlmesh_spaces::EnvContract) -> Self {
+impl Edge {
+    /// The observations of the env that publishes `contract`.
+    pub fn of_env(contract: &rlmesh_spaces::EnvContract) -> Self {
         let tags = crate::EnvContract::from_wire(contract)
             .ok()
             .and_then(|contract| EnvTags::from_metadata(contract.metadata()?).ok()?);
-        let mut leaves = BTreeMap::new();
+        let mut images = BTreeMap::new();
         if let Some(tags) = tags {
-            collect(&tags.observation, "$".to_owned(), &mut leaves);
+            collect(&tags.observation, "$".to_owned(), &mut images);
         }
         Self {
-            leaves,
-            note: Mutex::default(),
+            space: "observation",
+            images,
+            said: Mutex::default(),
         }
     }
 
+    /// The actions of a model.
+    pub fn of_model() -> Self {
+        Self {
+            space: "action",
+            images: BTreeMap::new(),
+            said: Mutex::default(),
+        }
+    }
+
+    fn said(&self) -> MutexGuard<'_, Said> {
+        self.said.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn across(&self, place: &Place<'_>, got: &[i64], declared: &[i64]) -> Option<Fit> {
-        if self.leaves.is_empty() {
+        if self.images.is_empty() {
             return None;
         }
         let path = place.path();
-        let layout = *self.leaves.get(&path)?;
+        let layout = *self.images.get(&path)?;
         let (&[a, b, c], &[x, y, z]) = (got, declared) else {
             return None;
         };
@@ -186,9 +227,9 @@ impl ImageLeaves {
         if !fits || rows == 1 || columns == 1 {
             return None;
         }
-        let mut note = self.note.lock().unwrap_or_else(|err| err.into_inner());
-        if matches!(*note, Note::None) {
-            *note = Note::Due(format!(
+        let mut said = self.said();
+        if !std::mem::replace(&mut said.converts, true) {
+            said.due.push(format!(
                 "the image {path} arrives as {}, which is layout {name:?}, and its space is {}: \
                  each one is converted, which takes time. Return it as its space declares it, or \
                  declare it as it is, to save that",
@@ -196,22 +237,16 @@ impl ImageLeaves {
                 shown(declared)
             ));
         }
+        drop(said);
         Some(Fit::Across {
             rows: usize::try_from(rows).ok()?,
             columns: usize::try_from(columns).ok()?,
         })
     }
 
-    /// What to tell the author, once: that images are being converted.
-    pub fn take_note(&self) -> Option<String> {
-        let mut note = self.note.lock().unwrap_or_else(|err| err.into_inner());
-        match std::mem::replace(&mut *note, Note::Told) {
-            Note::Due(text) => Some(text),
-            other => {
-                *note = other;
-                None
-            }
-        }
+    /// What the author is to be told now.
+    pub fn take_notes(&self) -> Vec<String> {
+        std::mem::take(&mut self.said().due)
     }
 }
 
@@ -238,10 +273,10 @@ fn collect(node: &ObsNode, path: String, leaves: &mut BTreeMap<String, ImageLayo
 mod tests {
     use super::*;
 
-    fn images(layout: ImageLayout) -> ImageLeaves {
-        ImageLeaves {
-            leaves: BTreeMap::from([("$.camera".to_owned(), layout)]),
-            note: Mutex::default(),
+    fn camera(layout: ImageLayout) -> Edge {
+        Edge {
+            images: BTreeMap::from([("$.camera".to_owned(), layout)]),
+            ..Edge::of_model()
         }
     }
 
@@ -302,8 +337,8 @@ mod tests {
             ),
         ];
         for (got, declared, tagged, wanted) in cases {
-            let images = tagged.map(images);
-            let root = Place::root(images.as_ref());
+            let edge = tagged.map(camera);
+            let root = Place::root(edge.as_ref());
             let fit = root.key("camera").fit(got.iter().copied(), declared);
             match (fit, wanted) {
                 (Ok(fit), Ok(wanted)) => assert_eq!(fit, wanted, "{got:?} {declared:?}"),
@@ -332,23 +367,29 @@ mod tests {
     }
 
     #[test]
-    fn a_conversion_is_noted_once() {
-        let images = images(ImageLayout::Hwc);
-        assert_eq!(images.take_note(), None);
-        let root = Place::root(Some(&images));
-        for _ in 0..2 {
+    fn a_conversion_and_each_undeclared_key_are_noted_once() {
+        let edge = camera(ImageLayout::Hwc);
+        assert!(edge.take_notes().is_empty());
+        let root = Place::root(Some(&edge));
+        let pass = || {
             root.key("camera")
                 .fit([3, 72, 96].into_iter(), &[72, 96, 3])
                 .expect("the other layout");
-        }
-        let note = images.take_note().expect("a note");
-        assert!(
-            note.starts_with("the image $.camera arrives as (3, 72, 96)"),
-            "{note}"
+            root.undeclared("a");
+            root.key("b").item(1).undeclared("a");
+        };
+        pass();
+        pass();
+        let notes = edge.take_notes();
+        assert!(notes[0].starts_with("the image $.camera arrives as (3, 72, 96)"));
+        assert_eq!(
+            notes[1..],
+            [
+                "$.a is not in the action space, and is dropped",
+                "$.b[1].a is not in the action space, and is dropped",
+            ]
         );
-        root.key("camera")
-            .fit([3, 72, 96].into_iter(), &[72, 96, 3])
-            .expect("the other layout");
-        assert_eq!(images.take_note(), None);
+        pass();
+        assert!(edge.take_notes().is_empty());
     }
 }

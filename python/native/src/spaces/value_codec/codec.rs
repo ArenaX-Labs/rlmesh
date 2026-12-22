@@ -5,7 +5,7 @@ use pyo3::types::{PyBool, PyBytes, PyDict, PyList, PyString, PyTuple};
 use rlmesh_spaces::spaces::{SpaceKind, SpaceSpec};
 use rlmesh_spaces::{Conformance, DType, Scalar, SpaceValue, Tensor, conform};
 
-use rlmesh::binding::{Fit, ImageLeaves, Place};
+use rlmesh::binding::{Edge, Fit, Place};
 
 use super::ValueBackend;
 use super::normalization::normalize_space_value_input;
@@ -147,17 +147,17 @@ pub(crate) fn py_any_to_space_value_with_backend(
     space: &SpaceSpec,
     backend: ValueBackend,
 ) -> PyResult<SpaceValue> {
-    observation_to_space_value(py, value, space, backend, None)
+    value_at_edge(py, value, space, backend, None)
 }
 
-pub(crate) fn observation_to_space_value(
+pub(crate) fn value_at_edge(
     py: Python<'_>,
     value: &Bound<'_, PyAny>,
     space: &SpaceSpec,
     backend: ValueBackend,
-    images: Option<&ImageLeaves>,
+    edge: Option<&Edge>,
 ) -> PyResult<SpaceValue> {
-    let encoded = py_any_to_space_value_unchecked(py, value, space, backend, &Place::root(images))?;
+    let encoded = py_any_to_space_value_unchecked(py, value, space, backend, &Place::root(edge))?;
     if let Conformance::Structural(err) = conform(space, &encoded) {
         return Err(pyo3::exceptions::PyValueError::new_err(err.to_string()));
     }
@@ -226,6 +226,9 @@ pub(super) fn py_any_to_space_value_unchecked(
                     );
                 }
             }
+            if dict.len() != values.len() {
+                note_undeclared(dict, &spec.keys, place)?;
+            }
             SpaceValue::Dict(values)
         }
         Some(SpaceKind::Tuple(spec)) => {
@@ -262,6 +265,21 @@ pub(super) fn py_any_to_space_value_unchecked(
             ));
         }
     })
+}
+
+pub(super) fn note_undeclared(
+    dict: &Bound<'_, PyDict>,
+    declared: &[String],
+    place: &Place<'_>,
+) -> PyResult<()> {
+    for key in dict.keys() {
+        let key = key.str()?;
+        let key = key.to_str()?;
+        if !declared.iter().any(|name| name == key) {
+            place.undeclared(key);
+        }
+    }
+    Ok(())
 }
 
 fn box_tensor(

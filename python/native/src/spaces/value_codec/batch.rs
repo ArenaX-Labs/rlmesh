@@ -5,12 +5,13 @@ use pyo3::types::{PyAny, PyDict, PyList, PyTuple};
 use rlmesh_spaces::spaces::{SpaceKind, SpaceSpec};
 use rlmesh_spaces::{Conformance, SpaceValue, Tensor, conform};
 
-use rlmesh::binding::{ImageLeaves, Place};
+use rlmesh::binding::{Edge, Place};
 
 use super::ValueBackend;
 use super::codec::{
-    encode_i64_sequence_bytes, py_any_to_space_value_unchecked, space_value_to_py_neutral,
-    space_value_to_py_with_backend, tensor_from_shape, validate_received_value,
+    encode_i64_sequence_bytes, note_undeclared, py_any_to_space_value_unchecked,
+    space_value_to_py_neutral, space_value_to_py_with_backend, tensor_from_shape,
+    validate_received_value,
 };
 use super::normalization::normalize_space_value_input;
 use crate::spaces::tensor::{extract_tensor, wrap_native_tensor};
@@ -104,18 +105,18 @@ pub(crate) fn py_any_to_batched_space_values_with_backend(
     num_envs: usize,
     backend: ValueBackend,
 ) -> PyResult<Vec<SpaceValue>> {
-    observations_to_space_values(py, value, space, num_envs, backend, None)
+    values_at_edge(py, value, space, num_envs, backend, None)
 }
 
-pub(crate) fn observations_to_space_values(
+pub(crate) fn values_at_edge(
     py: Python<'_>,
     value: &Bound<'_, PyAny>,
     space: &SpaceSpec,
     num_envs: usize,
     backend: ValueBackend,
-    images: Option<&ImageLeaves>,
+    edge: Option<&Edge>,
 ) -> PyResult<Vec<SpaceValue>> {
-    let place = Place::root(images);
+    let place = Place::root(edge);
     let values =
         py_any_to_batched_space_values_unchecked(py, value, space, num_envs, backend, &place)?;
     for value in &values {
@@ -142,6 +143,9 @@ fn py_any_to_batched_space_values_unchecked(
         Some(SpaceKind::Dict(spec)) => {
             let normalized = normalize_space_value_input(value)?;
             let dict = normalized.cast::<PyDict>()?;
+            if dict.len() != spec.keys.len() {
+                note_undeclared(dict, &spec.keys, place)?;
+            }
             let child_batches = spec
                 .keys
                 .iter()

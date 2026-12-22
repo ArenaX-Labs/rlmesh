@@ -4,9 +4,7 @@ use rlmesh::binding::model::ModelObservation;
 use rlmesh_spaces::SpaceValue;
 
 use super::PyPredict;
-use crate::spaces::{
-    ValueBackend, py_any_to_batched_space_values_with_backend, py_any_to_space_value_with_backend,
-};
+use crate::spaces::{ValueBackend, value_at_edge, values_at_edge};
 
 impl PyPredict {
     fn label(&self) -> String {
@@ -66,12 +64,25 @@ impl PyPredict {
         if action.is_instance_of::<pyo3::exceptions::PyBaseException>() {
             return Err(self.internal(PyErr::from_value(action.clone())));
         }
-        py_any_to_space_value_with_backend(py, action, space, ValueBackend::Native).map_err(|err| {
-            from_predict
-                .then(|| self.chunk_misfit(action, space))
-                .flatten()
-                .unwrap_or_else(|| self.misfit("an action", space, &err))
-        })
+        let edge = Some(&self.edge);
+        let action =
+            value_at_edge(py, action, space, ValueBackend::Native, edge).map_err(|err| {
+                from_predict
+                    .then(|| self.chunk_misfit(action, space))
+                    .flatten()
+                    .unwrap_or_else(|| self.misfit("an action", space, &err))
+            })?;
+        self.told(py, action)
+    }
+
+    pub(super) fn told<T>(&self, py: Python<'_>, encoded: T) -> rlmesh::Result<T> {
+        for note in self.edge.take_notes() {
+            let text = format!("{}: {note}", self.label());
+            py.detach(|| {
+                rlmesh::binding::emit_warning(rlmesh::WarningCategory::UserWarning, text)
+            })?;
+        }
+        Ok(encoded)
     }
 
     /// One lane's native chunk as its executed frames: checked against a declared
@@ -85,14 +96,16 @@ impl PyPredict {
         warn_key: &str,
     ) -> rlmesh::Result<Vec<SpaceValue>> {
         let frames_len = leading_axis_len(chunk).unwrap_or(horizon);
-        let frames = py_any_to_batched_space_values_with_backend(
+        let frames = values_at_edge(
             py,
             chunk,
             action_space,
             frames_len,
             ValueBackend::Native,
+            Some(&self.edge),
         )
         .map_err(|err| self.misfit("an action chunk", action_space, &err))?;
+        let frames = self.told(py, frames)?;
         if let Some(native) = self.native_chunk
             && frames.len() != native as usize
         {

@@ -11,8 +11,8 @@ use super::action::short_chunk_key;
 use super::route::RouteEnvs;
 use crate::adapters::{decode_value, encode_value};
 use crate::spaces::{
-    ValueBackend, batched_space_values_to_py_neutral, py_any_to_batched_space_values_with_backend,
-    py_any_to_meta_map, space_value_to_py_neutral,
+    ValueBackend, batched_space_values_to_py_neutral, py_any_to_meta_map,
+    space_value_to_py_neutral, values_at_edge,
 };
 
 impl PyPredict {
@@ -199,12 +199,13 @@ impl PredictFn for PyPredict {
                     .encode_action(py, action.bind(py), action_space, true)
                     .map(|action| vec![action]))
             } else {
-                py_any_to_batched_space_values_with_backend(
+                values_at_edge(
                     py,
                     action.bind(py),
                     action_space,
                     observation.num_envs,
                     ValueBackend::Native,
+                    Some(&self.edge),
                 )
                 .map_err(|err| {
                     pyo3::exceptions::PyTypeError::new_err(format!(
@@ -215,7 +216,7 @@ impl PredictFn for PyPredict {
                         observation.num_envs, observation.num_envs
                     ))
                 })
-                .map(Ok)
+                .map(|actions| self.told(py, actions))
             }
         })
         .map_err(|err| self.internal(err))?
@@ -546,6 +547,7 @@ mod tests {
                 on_close: None,
                 on_route_drop: None,
                 short_warned: Default::default(),
+                edge: rlmesh::binding::Edge::of_model(),
                 reset_options_fn: None,
                 nested: None,
                 last_error: Default::default(),

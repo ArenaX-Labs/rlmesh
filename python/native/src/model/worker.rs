@@ -46,6 +46,7 @@ impl PyModel {
             on_close: self.on_close.as_ref().map(|cb| cb.clone_ref(py)),
             on_route_drop: self.on_route_drop.as_ref().map(|cb| cb.clone_ref(py)),
             short_warned: Default::default(),
+            edge: rlmesh::binding::Edge::of_model(),
             last_error: Arc::clone(&self.last_error),
             reset_options_fn: self.reset_options_fn.as_ref().map(|cb| cb.clone_ref(py)),
             nested: nested.clone(),

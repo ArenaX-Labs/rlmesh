@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
-use rlmesh::binding::ImageLeaves;
+use rlmesh::binding::Edge;
 use rlmesh::binding::env::{
     EndpointPhases, Env as RLMeshEnv, VectorCloseResult as EnvCloseResult,
     VectorEnv as RLMeshVectorEnv, VectorResetRequest as EnvResetRequest,
@@ -28,8 +28,8 @@ use super::conversion::{
 };
 use crate::spaces::{
     ValueBackend, batched_space_values_to_py_neutral, batched_space_values_to_py_with_backend,
-    meta_map_to_pydict, observation_to_space_value, observations_to_space_values,
-    py_any_to_meta_map, space_value_to_py_with_backend,
+    meta_map_to_pydict, py_any_to_meta_map, space_value_to_py_with_backend, value_at_edge,
+    values_at_edge,
 };
 use crate::telemetry::ProfileCollector;
 use crate::types::space_value_size as native_value_size;
@@ -113,7 +113,7 @@ fn env_name(env: &Bound<'_, PyAny>) -> String {
 struct Outgoing {
     env: String,
     space: SpaceSpec,
-    images: ImageLeaves,
+    edge: Edge,
 }
 
 impl Outgoing {
@@ -123,8 +123,8 @@ impl Outgoing {
         observation: &Bound<'_, PyAny>,
         backend: ValueBackend,
     ) -> PyResult<SpaceValue> {
-        let images = Some(&self.images);
-        let encoded = observation_to_space_value(py, observation, &self.space, backend, images);
+        let edge = Some(&self.edge);
+        let encoded = value_at_edge(py, observation, &self.space, backend, edge);
         self.told(py, encoded)
     }
 
@@ -135,15 +135,14 @@ impl Outgoing {
         num_envs: usize,
         backend: ValueBackend,
     ) -> PyResult<Vec<SpaceValue>> {
-        let images = Some(&self.images);
-        let encoded =
-            observations_to_space_values(py, observations, &self.space, num_envs, backend, images);
+        let edge = Some(&self.edge);
+        let encoded = values_at_edge(py, observations, &self.space, num_envs, backend, edge);
         self.told(py, encoded)
     }
 
     fn told<T>(&self, py: Python<'_>, encoded: PyResult<T>) -> PyResult<T> {
         let encoded = encoded.map_err(|err| self.misfit(&err))?;
-        if let Some(note) = self.images.take_note() {
+        for note in self.edge.take_notes() {
             let text = format!("env {:?}: {note}", self.env);
             py.detach(|| rlmesh::binding::emit_warning(rlmesh::WarningCategory::UserWarning, text))
                 .map_err(crate::types::to_py_err)?;
@@ -346,7 +345,7 @@ impl PyEnvironment {
             let outgoing = Arc::new(Outgoing {
                 env: env_name(env_ref),
                 space: env_contract.observation_space.clone().unwrap_or_default(),
-                images: ImageLeaves::of(&env_contract),
+                edge: Edge::of_env(&env_contract),
             });
             let action_space = env_contract.action_space.clone().unwrap_or_default();
 

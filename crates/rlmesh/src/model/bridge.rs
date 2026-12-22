@@ -48,6 +48,7 @@ pub(crate) fn engine_handler_configured(
         Arc::new(ModelPredict {
             shared,
             warned: ShortChunkWarned::default(),
+            edge: crate::value::place::Edge::of_model(),
             instruction,
             envs,
         }),
@@ -297,6 +298,7 @@ struct ModelPredict {
     envs: RouteEnvs,
     shared: Arc<Shared>,
     warned: ShortChunkWarned,
+    edge: crate::value::place::Edge,
 }
 
 #[derive(Clone, Default)]
@@ -347,10 +349,16 @@ impl ModelPredict {
     }
 
     fn encode_action(
+        &self,
         value: &Value,
         space: &crate::binding::spaces::SpaceSpec,
     ) -> Result<SpaceValue> {
-        crate::binding::value_to_space(space, value)
+        let action = crate::value::space_codec::value_at_edge(space, value, Some(&self.edge))?;
+        for note in self.edge.take_notes() {
+            let text = format!("the model: {note}");
+            crate::warnings::warn(crate::WarningCategory::UserWarning, text)?;
+        }
+        Ok(action)
     }
 }
 
@@ -518,7 +526,7 @@ impl ModelPredict {
                     None => Ok(PredictFrames {
                         actions: lane_items
                             .iter()
-                            .map(|action| Self::encode_action(action, &action_space))
+                            .map(|action| self.encode_action(action, &action_space))
                             .collect::<Result<_>>()?,
                         replay: Vec::new(),
                     }),
@@ -568,7 +576,7 @@ impl ModelPredict {
         }
         frames
             .iter()
-            .map(|frame| Self::encode_action(frame, action_space))
+            .map(|frame| self.encode_action(frame, action_space))
             .collect()
     }
 }
@@ -791,7 +799,7 @@ impl PredictFn for ModelPredict {
             }
             let action = self.shared.call(move |core| core.predict(input, &row))?;
             return Ok(PredictFrames {
-                actions: vec![Self::encode_action(&action, &action_space)?],
+                actions: vec![self.encode_action(&action, &action_space)?],
                 replay: Vec::new(),
             });
         }
@@ -823,7 +831,7 @@ impl PredictFn for ModelPredict {
         Ok(PredictFrames {
             actions: actions
                 .iter()
-                .map(|action| Self::encode_action(action, &action_space))
+                .map(|action| self.encode_action(action, &action_space))
                 .collect::<Result<_>>()?,
             replay: Vec::new(),
         })

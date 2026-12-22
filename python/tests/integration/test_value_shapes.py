@@ -166,6 +166,12 @@ class Acts(gym.Env[Any, Any]):
         return 0, 0.0, len(self.seen) == 2, False, {}
 
 
+class Keyed(Acts):
+    def step(self, action: Any) -> tuple[int, float, bool, bool, dict[str, Any]]:
+        self.seen.append(action)
+        return 0, 0.0, len(self.seen) % 2 == 0, False, {}
+
+
 BITS = np.array([[1, 0, 1], [0, 1, 1]], np.int8)
 
 
@@ -214,9 +220,11 @@ class Vector(gym.vector.VectorEnv[Any, Any, Any]):
         self.single_action_space = gym.spaces.Box(-9, 9, (2,), np.float32)
         self.metadata = {"autoreset_mode": gym.vector.AutoresetMode.NEXT_STEP}
         self.camera = camera
+        self.extra: dict[str, Any] = {}
 
     def reset(self, **_: Any) -> tuple[Any, dict[str, Any]]:
-        return {"camera": self.camera, "state": np.stack([STATE, STATE])}, {}
+        state = np.stack([STATE, STATE])
+        return {"camera": self.camera, "state": state, **self.extra}, {}
 
 
 def test_a_vector_envs_images_are_converted_or_refused_lane_by_lane() -> None:
@@ -254,3 +262,80 @@ def test_a_torch_envs_image_is_converted() -> None:
             assert np.array_equal(remote.reset(seed=0)[0]["camera"], PICTURE)
     finally:
         server.shutdown()
+
+
+@BOTH
+def test_an_undeclared_key_is_dropped_and_named_once(drive: Drive) -> None:
+    right = {"camera": PICTURE, "state": STATE}
+    env = Env(image(PICTURE.shape), {**right, "a": 1}, {**right, "a": 1, "b": CHW})
+    with pytest.warns(UserWarning, match="is dropped") as told:
+        for seen in drive(env):
+            assert seen.keys() == right.keys()
+    texts = [str(warning.message) for warning in told]
+    assert texts == [
+        f'env "Env": $.{key} is not in the observation space, and is dropped'
+        for key in ("a", "b")
+    ]
+
+
+def test_an_undeclared_key_of_a_vector_env_is_named_once() -> None:
+    lanes = np.stack([PICTURE, PICTURE])
+    env = Vector(lanes)
+    env.extra = {"spare": np.zeros(2)}
+    server = rlmesh.EnvServer(env, "127.0.0.1:0")
+    server.start()
+    try:
+        with (
+            rlmesh.numpy.RemoteVectorEnv(server.address) as remote,
+            pytest.warns(UserWarning, match=r"\$\.spare is not in") as told,
+        ):
+            for _ in range(3):
+                assert set(remote.reset(seed=0)[0]) == {"camera", "state"}
+    finally:
+        server.shutdown()
+    assert len(told) == 1
+
+
+@pytest.mark.parametrize("chunked", [False, True])
+def test_an_action_key_the_env_does_not_have_is_dropped_and_named_once(
+    chunked: bool,
+) -> None:
+    space = gym.spaces.Dict({"arm": gym.spaces.Dict({"pos": FLOATS})})
+
+    class Spare(rlmesh.numpy.Model):
+        def predict(self, observation: Any) -> Any:
+            _ = observation
+            return {"arm": {"pos": STATE, "force": 1.0}}
+
+    class Chunks(rlmesh.numpy.Model):
+        def predict_chunk(self, observation: Any) -> Any:
+            _ = observation
+            both = np.stack([STATE, STATE])
+            return {"arm": {"pos": both, "force": np.ones(2)}}
+
+    env = Keyed(space)
+    with pytest.warns(UserWarning, match="is dropped") as told:
+        (Chunks() if chunked else Spare()).run(env, episodes=2)
+    assert len(told) == 1
+    assert "$.arm.force is not in the action space, and is dropped" in str(
+        told[0].message
+    )
+    assert all(action["arm"].keys() == {"pos"} for action in env.seen)
+
+
+def test_a_misspelt_key_passed_by_hand_is_refused_as_missing() -> None:
+    env = Keyed(gym.spaces.Dict({"arm": FLOATS}))
+    server = rlmesh.EnvServer(env, "127.0.0.1:0")
+    server.start()
+    try:
+        with rlmesh.RemoteEnv(server.address) as remote:
+            remote.reset(seed=0)
+            with pytest.raises(ValueError, match="missing key 'arm'"):
+                remote.step({"amr": STATE})
+    finally:
+        server.shutdown()
+    with rlmesh.numpy.Model(lambda _: {"arm": STATE}).bind(env) as binding:
+        binding.reset()
+        with pytest.raises(ValueError, match="missing key 'arm'"):
+            binding.step({"amr": STATE})
+    assert env.seen == []

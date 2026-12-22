@@ -23,7 +23,7 @@ use crate::binding::spaces::{
     request::{CloseResult, ResetRequest, ResetResult, StepRequest, StepResult},
 };
 use crate::specs::EnvContract;
-use crate::value::place::ImageLeaves;
+use crate::value::place::{Edge, Place};
 use crate::value::{meta_codec, space_codec};
 use crate::{Error, ErrorClass, InfoDict, Metadata, Result, Value};
 
@@ -148,7 +148,7 @@ pub(super) fn observation_misfit(env: &str, space: &spaces::SpaceSpec, err: &Err
 struct Outgoing {
     env: String,
     space: spaces::SpaceSpec,
-    images: ImageLeaves,
+    edge: Edge,
 }
 
 impl Outgoing {
@@ -156,7 +156,7 @@ impl Outgoing {
         Arc::new(Self {
             env: contract.id.clone(),
             space: contract.observation_space.clone().unwrap_or_default(),
-            images: ImageLeaves::of(contract),
+            edge: Edge::of_env(contract),
         })
     }
 
@@ -167,10 +167,10 @@ impl Outgoing {
     ) -> std::result::Result<Vec<spaces::SpaceValue>, EnvRuntimeError> {
         let encoded = observations
             .iter()
-            .map(|value| space_codec::observation_to_space(&self.space, value, Some(&self.images)))
+            .map(|value| space_codec::value_at_edge(&self.space, value, Some(&self.edge)))
             .collect::<Result<Vec<_>>>()
             .map_err(|err| self.misfit(op, &err))?;
-        if let Some(note) = self.images.take_note() {
+        for note in self.edge.take_notes() {
             let text = format!("env {:?}: {note}", self.env);
             crate::warnings::warn(crate::WarningCategory::UserWarning, text)
                 .map_err(|err| authored_failure(op, &err))?;
@@ -463,8 +463,13 @@ fn vector_observations(
     batch: Value,
     num_envs: usize,
 ) -> std::result::Result<Vec<spaces::SpaceValue>, EnvRuntimeError> {
-    let lanes =
-        split_lanes(&outgoing.space, batch, num_envs).map_err(|err| outgoing.misfit(op, &err))?;
+    let lanes = split_lanes(
+        &outgoing.space,
+        batch,
+        num_envs,
+        &Place::root(Some(&outgoing.edge)),
+    )
+    .map_err(|err| outgoing.misfit(op, &err))?;
     outgoing.encode(op, &lanes)
 }
 

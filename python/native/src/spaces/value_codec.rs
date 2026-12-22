@@ -7,11 +7,11 @@ use pyo3::prelude::*;
 
 pub(crate) use self::batch::{
     batched_space_values_to_py_neutral, batched_space_values_to_py_with_backend,
-    observations_to_space_values, py_any_to_batched_space_values_with_backend,
+    py_any_to_batched_space_values_with_backend, values_at_edge,
 };
 pub(crate) use self::codec::{
-    observation_to_space_value, py_any_to_space_value_with_backend, space_value_to_py_neutral,
-    space_value_to_py_with_backend, tensor_from_shape,
+    py_any_to_space_value_with_backend, space_value_to_py_neutral, space_value_to_py_with_backend,
+    tensor_from_shape, value_at_edge,
 };
 pub(crate) use self::metadata::{meta_map_to_pydict, py_any_to_meta_map};
 

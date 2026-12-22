@@ -7,6 +7,7 @@ use rlmesh_spaces::types::SpaceKind as WireKind;
 use rlmesh_spaces::{DType as CoreDType, Scalar, SpaceSpec as WireSpec, decode_scalars};
 
 use crate::ext::TensorExt;
+use crate::value::place::Place;
 use crate::{DType, Error, Metadata, Result, Tensor, Value};
 
 fn is_stacked(spec: &WireSpec) -> bool {
@@ -96,14 +97,19 @@ pub(crate) fn stack_lanes(spec: &WireSpec, lanes: Vec<Value>) -> Result<Value> {
 }
 
 pub(crate) fn unstack_lanes(spec: &WireSpec, batch: Value, num_envs: usize) -> Result<Vec<Value>> {
-    let lanes = split_lanes(spec, batch, num_envs)?;
+    let lanes = split_lanes(spec, batch, num_envs, &Place::root(None))?;
     for lane in &lanes {
         crate::value::space_codec::value_to_space(spec, lane)?;
     }
     Ok(lanes)
 }
 
-pub(crate) fn split_lanes(spec: &WireSpec, batch: Value, num_envs: usize) -> Result<Vec<Value>> {
+pub(crate) fn split_lanes(
+    spec: &WireSpec,
+    batch: Value,
+    num_envs: usize,
+    place: &Place<'_>,
+) -> Result<Vec<Value>> {
     if let Value::List(items) = batch {
         return check_width(items, num_envs);
     }
@@ -114,16 +120,27 @@ pub(crate) fn split_lanes(spec: &WireSpec, batch: Value, num_envs: usize) -> Res
                 let Some(column) = map.remove(key) else {
                     continue;
                 };
-                for (lane, value) in lanes.iter_mut().zip(split_lanes(child, column, num_envs)?) {
+                for (lane, value) in
+                    lanes
+                        .iter_mut()
+                        .zip(split_lanes(child, column, num_envs, &place.key(key))?)
+                {
                     lane.insert(key.clone(), value);
                 }
+            }
+            for key in map.keys() {
+                place.undeclared(key);
             }
             Ok(lanes.into_iter().map(Value::Dict).collect())
         }
         (Some(WireKind::Tuple(tuple)), Value::Tuple(children)) => {
             let mut lanes = vec![Vec::with_capacity(children.len()); num_envs];
-            for (child, column) in tuple.spaces.iter().zip(children) {
-                for (lane, value) in lanes.iter_mut().zip(split_lanes(child, column, num_envs)?) {
+            for (index, (child, column)) in tuple.spaces.iter().zip(children).enumerate() {
+                for (lane, value) in
+                    lanes
+                        .iter_mut()
+                        .zip(split_lanes(child, column, num_envs, &place.item(index))?)
+                {
                     lane.push(value);
                 }
             }

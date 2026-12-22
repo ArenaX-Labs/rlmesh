@@ -88,8 +88,8 @@ observation without its `flag` does not compile.
 
 A number outside a box's bounds, or a text that is too long, still goes through. The first time, the
 step's `info` says so under `rlmesh.conformance.warning`. Set `RLMESH_VALIDATION_POLICY=strict` to
-refuse such values, or `off` to say nothing. `NaN` and a choice that a space does not have are always
-refused.
+refuse such values, or `off` to say nothing. `NaN`, and a choice or a name that a space does not have, are
+always refused.
 
 | Space                              | Value                                                                                      |
 | ---------------------------------- | ------------------------------------------------------------------------------------------ |
