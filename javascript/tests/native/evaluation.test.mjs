@@ -395,6 +395,28 @@ test("an aborted run rejects with the reason, whatever it was waiting for", asyn
   );
 });
 
+test("an action that is a list keeps the shape of the box in it, alone and in a chunk", async () => {
+  const space = {
+    observationSpace: spaces.box(0, 1, [1]),
+    actionSpace: [spaces.discrete(3), spaces.box(-9, 9, [2, 3])],
+  };
+  const got = [];
+  const env = defineEnv({
+    ...space,
+    make: () => ({
+      reset: () => ({ observation: [0] }),
+      step([pick, arm]) {
+        got.push([pick, ...arm]);
+        return { observation: [0], truncated: got.length % 2 === 0 };
+      },
+    }),
+  });
+  const action = [2, [1, 2, 3, 4, 5, 6]];
+  await run(defineModel({ ...space, predict: () => action }), env);
+  await run(defineModel({ ...space, chunk: 2, predict: () => [action, action] }), env);
+  assert.deepEqual(got, Array(4).fill([2, 1, 2, 3, 4, 5, 6]));
+});
+
 test("a server whose step never settles still closes, and closes its environment once", async () => {
   let closed = 0;
   let stepping;

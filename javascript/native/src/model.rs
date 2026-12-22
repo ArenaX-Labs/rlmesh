@@ -10,7 +10,7 @@ use rlmesh::binding::model::{AdaptedModelHandler, model_handler};
 use rlmesh::binding::resolve_workflow_edition;
 use rlmesh::ext::model_spec_from_json;
 use rlmesh::lockstep::{GymError, ModelBinding, ModelService};
-use rlmesh::spaces::Space;
+use rlmesh::spaces::{Space, SpaceSpec};
 use rlmesh::types::BatchPredictContext;
 use rlmesh::{Corners, Error, Model, ModelOptions, NO_ADAPTER, Policy, Value};
 use tokio_util::sync::CancellationToken;
@@ -69,6 +69,7 @@ impl JsModel {
         &self,
         observations: Vec<Value>,
         context: &BatchPredictContext<'_>,
+        shape: fn(&SpaceSpec, Value) -> Value,
     ) -> rlmesh::Result<Vec<Value>> {
         if context.iter().any(|row| row.predict_index == 0) {
             self.check(context)?;
@@ -84,21 +85,11 @@ impl JsModel {
             .map_err(|thrown| thrown.in_model())?;
         Ok(actions
             .into_iter()
-            .map(|Js(answer)| self.shaped(answer))
+            .map(|Js(answer)| match &self.spaces {
+                Some((_, action)) => shape(action.spec(), answer),
+                None => answer,
+            })
             .collect())
-    }
-
-    fn shaped(&self, answer: Value) -> Value {
-        match (&self.spaces, answer) {
-            (Some(_), Value::List(chunk)) => Value::List(
-                chunk
-                    .into_iter()
-                    .map(|action| self.shaped(action))
-                    .collect(),
-            ),
-            (Some((_, action)), answer) => shaped(action.spec(), answer),
-            (None, answer) => answer,
-        }
     }
 
     fn episode_end(&self, episode: &str) -> rlmesh::Result<()> {
@@ -107,6 +98,15 @@ impl JsModel {
         };
         ask(episode_end, episode.to_string(), &self.stop, Duration::ZERO)?
             .map_err(|thrown| thrown.in_model())
+    }
+}
+
+fn chunk_shaped(action: &SpaceSpec, answer: Value) -> Value {
+    match answer {
+        Value::List(chunk) => {
+            Value::List(chunk.into_iter().map(|one| shaped(action, one)).collect())
+        }
+        other => other,
     }
 }
 
@@ -124,7 +124,7 @@ impl Policy for ActionPolicy {
         observations: Vec<Value>,
         context: &mut BatchPredictContext<'_>,
     ) -> rlmesh::Result<Vec<Value>> {
-        self.0.predict(observations, context)
+        self.0.predict(observations, context, shaped)
     }
 
     fn on_episode_end(&mut self, episode: &str) -> rlmesh::Result<()> {
@@ -146,7 +146,7 @@ impl Policy for ChunkPolicy {
         _: u32,
         context: &mut BatchPredictContext<'_>,
     ) -> rlmesh::Result<Vec<Value>> {
-        self.0.predict(observations, context)
+        self.0.predict(observations, context, chunk_shaped)
     }
 
     fn on_episode_end(&mut self, episode: &str) -> rlmesh::Result<()> {
