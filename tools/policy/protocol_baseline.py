@@ -6,8 +6,9 @@ A freeze covers the one file an entry's ``freezes`` names. The rest of its
 clean one, under a new wire revision. At freeze, ``regen NAME`` snapshots that file.
 After it additive changes are allowed and breaking ones are not: ``verify``
 keeps the live file identical to the baseline, so no edit lands unseen, and
-``breaking`` runs ``buf breaking`` against the release tag that froze it, which
-is the guard. An addition retakes the baseline with ``regen NAME`` in the same
+compares the entry's ``pins`` (byte vectors and fixtures, for what the proto
+cannot show) with the release tag that froze it. ``breaking`` runs ``buf
+breaking`` against that tag. An addition retakes the baseline with ``regen NAME`` in the same
 change as the proto edit (docs/release.md, "Change a frozen protocol").
 """
 
@@ -54,6 +55,9 @@ def _protocols(root: Path) -> dict[str, dict]:
         for key in ("proto", "freezes", "baseline"):
             if not isinstance(entry.get(key), str):
                 raise SystemExit(f"[protocols.{name!r}].{key} must be a string")
+        pins = entry.get("pins")
+        if not isinstance(pins, list) or not all(isinstance(p, str) for p in pins):
+            raise SystemExit(f"[protocols.{name!r}].pins must be a list of strings")
         frozen_in = entry.get("frozen_in")
         if frozen_in is not None and (not isinstance(frozen_in, str) or not frozen_in):
             raise SystemExit(
@@ -103,7 +107,9 @@ def verify_protocols(
         if not live.is_file():
             errors.append(f"{name}: live proto file missing: {live}")
             continue
-        errors.extend(f"{name}: {e}" for e in _reserved(root, root / entry["proto"], live))
+        errors.extend(
+            f"{name}: {e}" for e in _reserved(root, root / entry["proto"], live)
+        )
         if "frozen_in" not in entry:
             errors.extend(
                 f"{name}: {e}" for e in _unbumped_wire_change(root, entry, git, against)
@@ -125,6 +131,13 @@ def verify_protocols(
                 "tools/policy/protocol_baseline.py breaking` passes, retake the baseline "
                 f"in this change with `python tools/policy/protocol_baseline.py regen {name}`; "
                 "if the breaking check fails, the change is not allowed on a frozen protocol"
+            )
+        tag, git = entry["frozen_in"], git or _reader(root)
+        if not _being_cut(root, git, tag):
+            errors.extend(
+                f"{name}: changed or removed since {tag}: {broken}; {tag} froze it, so an "
+                "addition may only add to it"
+                for broken in _pin_breaks(root, git, tag, entry["pins"])
             )
     return errors
 
@@ -214,17 +227,49 @@ def _json_break(old: Any, new: Any, at: str = "") -> list[str]:
 
 
 def _crypto_break(root: Path, git: Git, ref: str) -> list[str]:
+    return _json_file_break(root, git, ref, CRYPTO_VECTORS)
+
+
+def _json_file_break(
+    root: Path, git: Git, ref: str, name: str, key: str | None = None
+) -> list[str]:
     try:
-        old = json.loads(git("show", f"{ref}:{CRYPTO_VECTORS}"))
+        old = json.loads(git("show", f"{ref}:{name}"))
     except subprocess.CalledProcessError:
         return []
-    path = root / CRYPTO_VECTORS
-    new = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+    path = root / name
+    new = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    if key is not None:
+        old, new = ({key: v[key]} if key in v else {} for v in (old, new))
     for vectors in (old, new):
         if isinstance(vectors, dict):
             vectors.pop("about", None)
     where = _json_break(old, new)
-    return [f"{CRYPTO_VECTORS} ({', '.join(where[:3])})"] if where else []
+    return [f"{name} ({', '.join(where[:3])})"] if where else []
+
+
+def _pin_breaks(root: Path, git: Git, tag: str, pins: list[str]) -> list[str]:
+    """What of `pins` changed or lost something it held at `tag`."""
+    texts = [pin for pin in pins if "#" not in pin]
+    diff = git("diff", "-U0", tag, "--no-renames", "--", *texts) if texts else ""
+    broken = _wire_break([], diff)
+    for pin in pins:
+        name, _, key = pin.partition("#")
+        if key:
+            broken += _json_file_break(root, git, tag, name, key)
+    return broken
+
+
+def _being_cut(root: Path, git: Git, tag: str) -> bool:
+    """Whether `tag` is the release this tree is about to become: the freeze lands in that
+    release's own commit, whose checks run before it is tagged."""
+    if git("tag", "--list", tag).strip():
+        return False
+    if tag == f"v{registry.workspace_version(root)}":
+        return True
+    raise SystemExit(
+        f"cannot read {tag}; fetch release tags before checking compatibility"
+    )
 
 
 def _wire_changes(root: Path, entry: dict, git: Git, ref: str) -> list[str]:
@@ -276,9 +321,13 @@ def breaking_protocols(root: Path) -> int:
         if "frozen_in" not in entry:
             print(f"{name}: provisional, no breaking-change check until it freezes")
             continue
-        status |= _breaking_against(
-            root, entry["proto"], entry["freezes"], entry["frozen_in"]
-        )
+        if _being_cut(root, _reader(root), entry["frozen_in"]):
+            print(
+                f"{name}: {entry['frozen_in']} is not tagged yet, nothing to compare with"
+            )
+            continue
+        live = f"{entry['proto']}/{entry['freezes']}"
+        status |= _breaking_against(root, live, entry["frozen_in"])
     return status
 
 
@@ -301,7 +350,8 @@ def main(argv: list[str] | None = None) -> int:
     regen_parser = sub.add_parser("regen", help="re-snapshot the baseline (idempotent)")
     regen_parser.add_argument("protocol", help="a [protocols.NAME] entry")
     verify_parser = sub.add_parser(
-        "verify", help="verify baseline == live, no stray `reserved`, and wire revision bumps"
+        "verify",
+        help="verify baseline == live, no stray `reserved`, and wire revision bumps",
     )
     verify_parser.add_argument(
         "--base",
@@ -322,34 +372,19 @@ def main(argv: list[str] | None = None) -> int:
     return 2
 
 
-def _breaking_against(root: Path, prefix: str, frozen: str, tag: str) -> int:
-    """`buf breaking` of the file `frozen` under `prefix` against `tag`'s."""
-    try:
-        paths = subprocess.check_output(
-            ["git", "ls-tree", "-r", "--name-only", tag, "--", prefix],
-            cwd=root,
-            text=True,
-        ).splitlines()
-    except subprocess.CalledProcessError as error:
-        raise SystemExit(
-            f"cannot read {tag}; fetch release tags before checking compatibility"
-        ) from error
-    if not paths:
-        raise SystemExit(f"{tag} has no protocol tree")
+def _breaking_against(root: Path, live: str, tag: str) -> int:
+    """`buf breaking` of the file `live` alone, which imports no other, against `tag`'s."""
     with tempfile.TemporaryDirectory(prefix="rlmesh-wire-") as temporary:
-        baseline = Path(temporary)
-        for name in paths:
-            target = baseline / Path(name).relative_to(prefix)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(
-                subprocess.check_output(["git", "show", f"{tag}:{name}"], cwd=root)
-            )
+        now, then = Path(temporary) / "now", Path(temporary) / "then"
+        for tree, text in (
+            (now, (root / live).read_text(encoding="utf-8")),
+            (then, _git(root, "show", f"{tag}:{live}")),
+        ):
+            tree.mkdir()
+            (tree / "frozen.proto").write_text(text, encoding="utf-8")
         print(f"checking wire compatibility against {tag}", flush=True)
         return subprocess.run(
-            [
-                *("buf", "breaking", str(root / prefix), "--against", str(baseline)),
-                *("--path", str(root / prefix / frozen)),
-            ],
+            ["buf", "breaking", str(now), "--against", str(then)],
             cwd=root,
             check=False,
         ).returncode

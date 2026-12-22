@@ -95,14 +95,17 @@ In the release commit:
 
 1. Add `frozen_in = "v0.2.0"` to it.
 2. Run `python tools/policy/protocol_baseline.py regen rlmesh-realtime-v1` to snapshot `pair.proto` in `crates/rlmesh-protocol/baselines/rlmesh-realtime-v1`.
-3. Run `mise run check`. From then on `check:policy` keeps `pair.proto` byte-identical to the baseline and checks it against the tag. The byte goldens (`crates/rlmesh-protocol/tests/vectors/wire`) already catch any change to an encoding.
+3. Run `mise run check`. From then on `check:policy` keeps `pair.proto` byte-identical to the baseline and checks it against the tag, which does not exist yet in the release commit itself: there it only checks the baseline.
+
+The entry's `pins` freeze with the file. They hold what the proto cannot show: the pair's byte vectors, its handshake and the table a Gym env's spaces become parts by (`crates/rlmesh-protocol/tests/vectors/gym_parts.txt`; the rule for a later table is in `crates/rlmesh/src/lockstep/part_roles.rs`). Add a new pair vector file to `pins`.
 
 ## Change a frozen protocol
 
 After the freeze, additive changes are allowed: new fields, new messages, new enum values where an older peer ignores them or safely refuses them (the compatibility table in `crates/rlmesh-protocol/src/wire/version.rs` names which), and new feature strings. Breaking changes are not; a breaking change is a new generation on new keys. `check:policy` runs two checks on a frozen protocol:
 
 - `protocol_baseline.py verify` fails on any difference between `pair.proto` and its stored baseline, so no edit to it lands unseen, additive or not. A change to `session.proto` alone passes.
-- `protocol_baseline.py breaking` runs `buf breaking` on `pair.proto` (the `FILE` rules in `buf.yaml`) against the release tag that froze it (`frozen_in`). This is the guard: it fails on a removed or renumbered field, a changed type or a renamed message.
+- `verify` also compares each of the entry's `pins` with the release tag that froze it (`frozen_in`). A new line, or a new key of a JSON file, passes; a changed or removed one fails, so regenerating a vector cannot hide a changed encoding.
+- `protocol_baseline.py breaking` runs `buf breaking` on `pair.proto` (its `FILE` rules) against the same tag. It fails on a removed or renumbered field, a changed type or a renamed message.
 
 To land an addition, in one change:
 

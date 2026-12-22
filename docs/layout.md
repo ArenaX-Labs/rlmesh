@@ -43,7 +43,7 @@ A Rust crate under a language directory is a member of the root Cargo workspace,
 | Table              | Records                                                        |
 | ------------------ | -------------------------------------------------------------- |
 | `[editions]`       | The current workflow edition and each sealed one               |
-| `[protocols.*]`    | A governed wire protocol: its proto files and what freezes     |
+| `[protocols.*]`    | A governed wire protocol: its proto files, what freezes, pins  |
 | `[api.*]`          | The Rust, C and C++ API surfaces and their stability labels    |
 | `[bindings.*]`     | A language: its path, crates, inputs, test task, version files |
 | `[integrations.*]` | A host: the same fields                                        |

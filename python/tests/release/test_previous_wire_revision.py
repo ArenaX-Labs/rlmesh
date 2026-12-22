@@ -1,4 +1,5 @@
-"""This tree and the last release across a revision change: a side that can tell says so, naming both."""
+"""This tree and the last release: each drives what the other serves, or, across a revision
+change, a side that can tell says so, naming both."""
 
 from __future__ import annotations
 
@@ -21,14 +22,31 @@ ADVICE = "rebuild both from the same release"
 pytestmark = pytest.mark.timeout(300)
 
 SERVE = """
+import socket
 import sys
+import threading
 import gymnasium as gym
+import numpy as np
 import rlmesh
+import rlmesh.numpy as rn
+
+class Lean(rn.Model):
+    native_chunk = 4
+
+    def predict_chunk(self, observation):
+        return np.full(4, int(observation[2] > 0), np.int64)
 
 server = rlmesh.EnvServer(gym.make("CartPole-v1"), ":0/env")
 server.start()
-print("ADDRESS", server.address, flush=True)
+with socket.create_server(("127.0.0.1", 0)) as free:
+    base = f"127.0.0.1:{free.getsockname()[1]}"
+model = Lean()
+serving = threading.Thread(target=model.serve, args=(base,), kwargs={"name": "lean"})
+serving.start()
+print("ADDRESS", server.address, base + "/lean", flush=True)
 sys.stdin.read()
+model.close()
+serving.join()
 server.shutdown()
 """
 
@@ -42,6 +60,27 @@ except Exception as exc:
     print("REFUSED", type(exc).__name__, exc, flush=True)
 else:
     print("CONNECTED", flush=True)
+"""
+
+# Steps the env itself, then drives it by the served model.
+PLAY = """
+import sys
+import rlmesh
+import rlmesh.numpy as rn
+
+address, model = sys.argv[1], sys.argv[3]
+env = rn.RemoteEnv(address, connect_timeout_seconds=float(sys.argv[2]))
+observation, _ = env.reset(seed=7)
+steps, done = [], False
+while not done:
+    observation, reward, terminated, truncated, _ = env.step(int(observation[2] > 0))
+    steps.append((observation.tolist(), float(reward)))
+    done = terminated or truncated
+env.close()
+run = rn.Model(model).run(
+    address, seeds=[7, 8], clock=rlmesh.Clock.stepped(replan_every=4)
+)
+print("PLAYED", steps, [(e.steps, float(e.reward)) for e in run.episodes], flush=True)
 """
 
 
@@ -98,8 +137,6 @@ def previous(tmp_path_factory: pytest.TempPathFactory) -> Previous:
     current = Revisions(
         int(current_wire.group(1)), int(current_pair.group(1)), int(pair_since.group(1))
     )
-    if (released.wire, released.pair) == (current.wire, current.pair):
-        pytest.skip(f"{tag} speaks this tree's revisions {current}")
     venv = tmp_path_factory.mktemp("previous") / "venv"
     subprocess.run(["uv", "venv", "-q", "-p", "3.11", str(venv)], check=True)
     python = venv / "bin" / "python"
@@ -123,6 +160,7 @@ def _session(
     client: Path | str,
     runtime: Path,
     *,
+    script: str = DIAL,
     over_session: bool = False,
     connect_timeout: float = 20,
 ) -> tuple[str, str]:
@@ -143,20 +181,20 @@ def _session(
     outcome = ""
     try:
         assert server.stdout is not None
-        address = ""
+        address, model = "", ""
         for line in server.stdout:
             if line.startswith("ADDRESS "):
-                address = line.split(" ", 1)[1].strip()
+                _, address, model = line.split()
                 break
         assert address, "the host printed no address"
         dial = subprocess.run(
-            [str(client), "-c", DIAL, address, str(connect_timeout)],
+            [str(client), "-c", script, address, str(connect_timeout), model],
             capture_output=True,
             text=True,
             env=env,
             timeout=120,
         )
-        outcome = dial.stdout.strip()
+        outcome = dial.stdout.strip() or dial.stderr
     finally:
         _, log = server.communicate(input="", timeout=30)
     return outcome, log
@@ -168,19 +206,20 @@ def _names_both(text: str, label: str, released: int, current: int) -> None:
         assert named in text, text
 
 
-def test_a_previous_release_and_this_tree_refuse_each_other_by_session_wire_revision(
+def test_a_previous_release_and_this_tree_meet_on_the_robot_session_by_wire_revision(
     previous: Previous, tmp_path: Path
 ) -> None:
     old, released, current = previous.python, previous.released, previous.current
-    if released.wire == current.wire:
-        pytest.skip(f"both speak session wire revision {current.wire}")
     for host, client in ((old, sys.executable), (sys.executable, old)):
         outcome, _ = _session(host, client, tmp_path, over_session=True)
+        if released.wire == current.wire:
+            assert outcome == "CONNECTED", outcome
+            continue
         assert outcome.startswith("REFUSED"), outcome
         _names_both(outcome, "revision", released.wire, current.wire)
 
 
-def test_a_previous_release_and_this_tree_name_both_revisions_on_the_env_path(
+def test_a_previous_release_and_this_tree_play_on_the_pair_or_name_both_revisions(
     previous: Previous, tmp_path: Path
 ) -> None:
     old, released, current = previous.python, previous.released, previous.current
@@ -207,6 +246,8 @@ def test_a_previous_release_and_this_tree_name_both_revisions_on_the_env_path(
             assert outcome.startswith("REFUSED"), outcome
             _names_both(outcome, "pair revision", released.pair, current.pair)
     else:
+        alone, _ = _session(sys.executable, sys.executable, tmp_path, script=PLAY)
+        assert alone.startswith("PLAYED [("), alone
         for host, client in ((old, sys.executable), (sys.executable, old)):
-            outcome, _ = _session(host, client, tmp_path)
-            assert outcome == "CONNECTED", outcome
+            outcome, _ = _session(host, client, tmp_path, script=PLAY)
+            assert outcome == alone, outcome

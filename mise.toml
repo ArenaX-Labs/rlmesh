@@ -227,7 +227,7 @@ description = "Run Python API surface tests"
 run = "uv run pytest python/tests/api_surface -q"
 
 [tasks."test:python:wire-previous"]
-description = "Run this tree against the last release (from PyPI) and check that a session wire or pair revision change is named by each side that can tell, on the robot session and the env path"
+description = "Run this tree against the last release (from PyPI): each drives the env and the model the other serves, or, across a session wire or pair revision change, each side that can tell names it"
 run = "uv run pytest python/tests/release -q"
 
 [tasks."test:python:mujoco"]

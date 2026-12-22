@@ -16,7 +16,7 @@ use rlmesh_protocol::crypto::{Key, Rng, RngError, StaticKeypair};
 use rlmesh_protocol::datagram;
 use rlmesh_protocol::spec::normalise;
 use rlmesh_protocol::wire::version::SPEC_VERSION;
-use rlmesh_protocol::wire::version::{PAIR_REVISION, WIRE_REVISION};
+use rlmesh_protocol::wire::version::PAIR_REVISION;
 use rlmesh_protocol::wire::{
     Answer, ChannelAccept, ChannelBody, ChannelHello, ChannelLimits, ChannelOp, ChannelReply,
     ChannelRequest, LockstepOp, LockstepRequest, LockstepResponse, LockstepResult, Operation,
@@ -514,7 +514,8 @@ fn pair_vector() -> Value {
         supports: Vec::new(),
         requires: Vec::new(),
         pair_revision: PAIR_REVISION,
-        wire_revision: WIRE_REVISION,
+        // A literal: the session's revision may move and leave the pair's frozen vectors alone.
+        wire_revision: 4,
         suites: vec![CLASSICAL_ID],
     });
     let (init, msg1) = IkInitiator::start_suite(

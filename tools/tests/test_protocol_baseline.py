@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -10,92 +11,114 @@ import pytest
 
 from tools.policy import protocol_baseline
 
+NAME = "rlmesh-realtime-v1"
+PAIR = "proto/rlmesh/pair.proto"
+ROBOT = "proto/rlmesh/robot.proto"
+LINES = "vectors/pair.txt"
+CRYPTO_PIN = "vectors/crypto.json"
 
-def test_regenerating_snapshot_cannot_hide_a_wire_break(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    name = "crates/rlmesh-protocol/proto/rlmesh/test.proto"
-    original = b'syntax = "proto3"; package test; message Value { string text = 1; }\n'
-    live = tmp_path / name
-    live.parent.mkdir(parents=True)
-    live.write_bytes(original)
-    unfrozen = live.with_name("robot.proto")
-    unfrozen.write_bytes(original.replace(b"Value", b"Robot"))
-    (tmp_path / "registry.toml").write_text(
-        '[protocols."rlmesh-realtime-v1"]\n'
-        'proto = "crates/rlmesh-protocol/proto"\n'
-        'freezes = "rlmesh/test.proto"\n'
-        'baseline = "baseline"\nfrozen_in = "v0.2.0"\n'
+
+def git(root: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+        cwd=root,
+        check=True,
+        capture_output=True,
+        env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull},
     )
-    run = subprocess.run
 
-    def tagged_run(command: list[str], **kwargs: Any) -> Any:
-        if command[0] == "git":
-            assert command[-1] == "refs/tags/v0.2.0^{commit}"
-            return subprocess.CompletedProcess(command, 0)
-        return run(command, **kwargs)
 
-    def tagged_output(command: list[str], **kwargs: Any) -> str | bytes:
-        if command[1] == "ls-tree":
-            assert command[4] == "v0.2.0"
-            return f"{name}\n{name.replace('test', 'robot')}\n"
-        if command[2].endswith("robot.proto"):
-            return original.replace(b"Value", b"Robot")
-        assert command == ["git", "show", f"v0.2.0:{name}"]
-        return original
+def edit(root: Path, name: str, old: str, new: str) -> None:
+    text = (root / name).read_text()
+    assert old in text
+    (root / name).write_text(text.replace(old, new))
 
-    monkeypatch.setattr(subprocess, "run", tagged_run)
-    monkeypatch.setattr(subprocess, "check_output", tagged_output)
-    assert protocol_baseline.regen_protocol(tmp_path, "rlmesh-realtime-v1") == 0
-    unfrozen.write_bytes(b'syntax = "proto3"; package test; message Robot {}\n')
-    assert protocol_baseline.breaking_protocols(tmp_path) == 0
-    assert protocol_baseline.verify(tmp_path) == 0
-    live.write_bytes(original.replace(b"text = 1", b"text = 2"))
-    assert protocol_baseline.verify(tmp_path) != 0
-    assert protocol_baseline.regen_protocol(tmp_path, "rlmesh-realtime-v1") == 0
-    assert protocol_baseline.verify(tmp_path) == 0
-    assert protocol_baseline.breaking_protocols(tmp_path) != 0
+
+@pytest.fixture
+def frozen(tmp_path: Path) -> Path:
+    """A repo whose release v0.2.0 froze `PAIR` and its pins, tagged."""
+    files = {
+        "Cargo.toml": '[workspace.package]\nversion = "0.2.0"\n',
+        "registry.toml": f'[protocols."{NAME}"]\nproto = "proto"\n'
+        'freezes = "rlmesh/pair.proto"\nbaseline = "baseline"\nfrozen_in = "v0.2.0"\n'
+        f'pins = ["{LINES}", "{CRYPTO_PIN}#pair"]\n',
+        PAIR: 'syntax = "proto3"; package test; message Pair { string text = 1; }\n',
+        ROBOT: 'syntax = "proto3"; package test; message Robot { string text = 1; }\n',
+        LINES: "Hello#1 0a\nHello#2 0b\n",
+        CRYPTO_PIN: '{"pair": {"k": "00"}, "robot": {"k": "00"}}',
+    }
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    assert protocol_baseline.regen_protocol(tmp_path, NAME) == 0
+    git(tmp_path, "init", "-q")
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-qm", "release")
+    git(tmp_path, "tag", "v0.2.0")
+    return tmp_path
+
+
+def test_a_freeze_covers_the_pair_file_and_no_other(frozen: Path) -> None:
+    edit(frozen, ROBOT, "text = 1", "text = 2")
+    assert protocol_baseline.verify(frozen) == 0
+    assert protocol_baseline.breaking_protocols(frozen) == 0
+
+
+def test_regenerating_snapshot_cannot_hide_a_wire_break(frozen: Path) -> None:
+    edit(frozen, PAIR, "text = 1", "text = 2")
+    assert protocol_baseline.regen_protocol(frozen, NAME) == 0
+    assert protocol_baseline.verify(frozen) == 0
+    assert protocol_baseline.breaking_protocols(frozen) != 0
 
 
 def test_a_frozen_protocol_off_its_baseline_names_the_way_to_land_an_addition(
-    tmp_path: Path,
+    frozen: Path,
 ) -> None:
-    live = tmp_path / "crates/rlmesh-protocol/proto/rlmesh/test.proto"
-    live.parent.mkdir(parents=True)
-    live.write_text('syntax = "proto3"; package test; message Value {}\n')
-    (tmp_path / "registry.toml").write_text(
-        '[protocols."rlmesh-realtime-v1"]\n'
-        'proto = "crates/rlmesh-protocol/proto"\n'
-        'freezes = "rlmesh/test.proto"\n'
-        'baseline = "baseline"\nfrozen_in = "v0.2.0"\n'
-    )
-    assert protocol_baseline.regen_protocol(tmp_path, "rlmesh-realtime-v1") == 0
-    live.write_text(
-        'syntax = "proto3"; package test; message Value { string a = 1; }\n'
-    )
-    [hint] = protocol_baseline.verify_protocols(tmp_path)
-    assert "rlmesh-realtime-v1: differs from baseline: rlmesh/test.proto" in hint
+    edit(frozen, PAIR, "text = 1;", "text = 1; string more = 2;")
+    [hint] = protocol_baseline.verify_protocols(frozen)
+    assert f"{NAME}: differs from baseline: rlmesh/pair.proto" in hint
     assert "protocol_baseline.py breaking` passes" in hint
-    assert "protocol_baseline.py regen rlmesh-realtime-v1" in hint
+    assert f"protocol_baseline.py regen {NAME}" in hint
     assert "not allowed on a frozen protocol" in hint
+    assert protocol_baseline.breaking_protocols(frozen) == 0
 
 
-def test_frozen_protocol_requires_its_release_tag(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("name", "old", "new", "broken"),
+    [
+        (LINES, "0b\n", "0b\nHello#3 0c\n", ""),
+        (LINES, "Hello#2 0b", "Hello#2 0c", LINES),
+        (LINES, "Hello#2 0b\n", "", LINES),
+        (CRYPTO_PIN, '"robot": {"k": "00"}', '"robot": {"k": "01"}', ""),
+        (CRYPTO_PIN, '"pair": {"k": "00"}', '"pair": {"k": "01"}', "/pair/k changed"),
+        (CRYPTO_PIN, '"pair": {"k": "00"}, ', "", "/pair removed"),
+    ],
+)
+def test_a_pin_may_grow_after_the_freeze_but_not_change(
+    frozen: Path, name: str, old: str, new: str, broken: str
 ) -> None:
-    (tmp_path / "registry.toml").write_text(
-        '[protocols."rlmesh-realtime-v1"]\n'
-        'proto = "crates/rlmesh-protocol/proto"\n'
-        'freezes = "rlmesh/test.proto"\n'
-        'baseline = "baseline"\nfrozen_in = "v0.2.0"\n'
-    )
+    edit(frozen, name, old, new)
+    errors = protocol_baseline.verify_protocols(frozen)
+    assert len(errors) == bool(broken), errors
+    assert all(broken in e and "since v0.2.0" in e for e in errors), errors
 
-    def missing_tag(command: list[str], **kwargs: Any) -> Any:
-        raise subprocess.CalledProcessError(128, command)
 
-    monkeypatch.setattr(subprocess, "check_output", missing_tag)
-    with pytest.raises(SystemExit, match=r"cannot read v0\.2\.0"):
-        protocol_baseline.breaking_protocols(tmp_path)
+def test_a_renamed_pin_is_a_removed_one(frozen: Path) -> None:
+    git(frozen, "mv", LINES, "vectors/other.txt")
+    [error] = protocol_baseline.verify_protocols(frozen)
+    assert LINES in error
+
+
+def test_the_release_that_freezes_checks_before_its_tag_exists_and_no_later_one_does(
+    frozen: Path,
+) -> None:
+    git(frozen, "tag", "-d", "v0.2.0")
+    assert protocol_baseline.verify(frozen) == 0
+    assert protocol_baseline.breaking_protocols(frozen) == 0
+    edit(frozen, "Cargo.toml", "0.2.0", "0.2.1")
+    for check in (protocol_baseline.verify, protocol_baseline.breaking_protocols):
+        with pytest.raises(SystemExit, match=r"cannot read v0\.2\.0"):
+            check(frozen)
 
 
 VERSION = "pub const WIRE_REVISION: u32 = {};\n"

@@ -6,6 +6,9 @@ use crate::wire::channel::{
 };
 use crate::wire::version::PAIR_REVISION;
 
+/// A literal: the session's revision may move and leave the pair's frozen vectors alone.
+const SESSION_REVISION: u32 = 4;
+
 fn accept() -> ChannelAccept {
     ChannelAccept {
         profile: Profile::Pair,
@@ -23,7 +26,7 @@ fn accept() -> ChannelAccept {
         supports: vec!["stream.chunks".into()],
         requires: vec!["frame.fixed".into()],
         pair_revision: PAIR_REVISION,
-        wire_revision: WIRE_REVISION,
+        wire_revision: SESSION_REVISION,
         suites: vec![1],
     }
 }
@@ -36,7 +39,7 @@ fn pair_handshake_fields_round_trip() {
         noise: vec![9; 96],
         profile: Profile::Pair,
         pair_revision: PAIR_REVISION,
-        wire_revision: WIRE_REVISION,
+        wire_revision: SESSION_REVISION,
         server: None,
         suite: 1,
         offered_suites: vec![1],
@@ -78,7 +81,7 @@ fn pair_handshake_fields_round_trip() {
         decode_channel_handshake(&encode_handshake_request(&HandshakeRequest {
             participant: pid("arm"),
             noise: vec![1],
-            wire_revision: WIRE_REVISION,
+            wire_revision: SESSION_REVISION,
         }))
         .expect("decode")
         .profile,
@@ -151,7 +154,7 @@ fn an_offer_decodes_to_the_same_ids_packed_or_unpacked() {
         noise: vec![9; 96],
         profile: Profile::Pair,
         pair_revision: PAIR_REVISION,
-        wire_revision: WIRE_REVISION,
+        wire_revision: SESSION_REVISION,
         server: None,
         suite: 1,
         offered_suites: vec![1, 300],
