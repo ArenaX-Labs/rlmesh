@@ -11,17 +11,14 @@ use thiserror::Error;
 
 use crate::dtype::{DType, dtype_size};
 
-/// Device a tensor's storage lives on, mirroring DLPack's `DLDeviceType`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(i32)]
 #[non_exhaustive]
 pub enum Device {
-    /// Host CPU memory (`kDLCPU`).
     Cpu = 1,
 }
 
 impl Device {
-    /// Python's spelling of the device (`"cpu"`).
     pub fn as_str(self) -> &'static str {
         match self {
             Device::Cpu => "cpu",
@@ -35,7 +32,6 @@ impl std::fmt::Display for Device {
     }
 }
 
-/// Errors raised by [`Tensor`] constructors and transformations.
 #[derive(Error, Debug, Clone, PartialEq, Eq)]
 pub enum TensorError {
     #[error("tensor dtype must be specified")]
@@ -70,7 +66,6 @@ pub enum TensorError {
     Overflow,
 }
 
-/// C-contiguous (row-major) strides for `shape`, in element units.
 pub fn contiguous_strides(shape: &[i64]) -> Vec<i64> {
     let mut strides = vec![0i64; shape.len()];
     let mut stride = 1i64;
@@ -81,13 +76,6 @@ pub fn contiguous_strides(shape: &[i64]) -> Vec<i64> {
     strides
 }
 
-/// An n-dimensional, immutable tensor backed by shared [`Storage`].
-///
-/// The layout follows DLPack: C-order shape, element-unit strides (`None` means
-/// C-contiguous) and a byte offset into the storage. Constructors validate that every
-/// addressable element falls inside the storage, so accessors never fail.
-///
-/// Equality is logical: dtype, shape and element bytes in C order, whatever the layout.
 #[derive(Debug, Clone)]
 pub struct Tensor {
     storage: Storage,
@@ -98,7 +86,6 @@ pub struct Tensor {
 }
 
 impl Tensor {
-    /// Adopt `data` as a C-contiguous tensor without copying.
     pub fn from_vec(data: Vec<u8>, shape: Vec<i64>, dtype: DType) -> Result<Self, TensorError> {
         let expected = checked_nbytes(&shape, dtype)?;
         if data.len() != expected {
@@ -110,7 +97,6 @@ impl Tensor {
         Self::from_storage(Storage::from_vec(data), dtype, shape, None, 0)
     }
 
-    /// Copy `data` into a fresh 64-byte-aligned C-contiguous tensor.
     pub fn from_slice(data: &[u8], shape: &[i64], dtype: DType) -> Result<Self, TensorError> {
         let expected = checked_nbytes(shape, dtype)?;
         if data.len() != expected {
@@ -122,8 +108,6 @@ impl Tensor {
         Self::from_storage(Storage::from_slice(data), dtype, shape.to_vec(), None, 0)
     }
 
-    /// A C-contiguous tensor over `data`: shared without copying when it is 64-byte aligned,
-    /// copied into a fresh 64-byte-aligned buffer otherwise.
     pub fn from_bytes(data: Bytes, shape: &[i64], dtype: DType) -> Result<Self, TensorError> {
         if !data.as_ptr().addr().is_multiple_of(storage::ALIGN) {
             return Self::from_slice(&data, shape, dtype);
@@ -138,16 +122,11 @@ impl Tensor {
         Self::from_storage(Storage::from_bytes(data), dtype, shape.to_vec(), None, 0)
     }
 
-    /// A zero-filled, 64-byte-aligned C-contiguous tensor.
     pub fn zeros(shape: &[i64], dtype: DType) -> Result<Self, TensorError> {
         let nbytes = checked_nbytes(shape, dtype)?;
         Self::from_storage(Storage::zeroed(nbytes), dtype, shape.to_vec(), None, 0)
     }
 
-    /// A tensor view over `storage` with full layout control.
-    ///
-    /// `strides` are in element units; `None` means C-contiguous. Dims and strides
-    /// must be non-negative and every addressable element must fall inside the storage.
     pub fn from_storage(
         storage: Storage,
         dtype: DType,
@@ -172,7 +151,7 @@ impl Tensor {
             }
         }
         let required = required_bytes(&shape, strides.as_deref(), dtype)?;
-        // Holds even for zero-element views: accessors slice `storage[byte_offset..]` unconditionally.
+        // Also for an empty view: accessors slice from `byte_offset` whatever the size.
         if byte_offset > storage.len() || required > storage.len() - byte_offset {
             return Err(TensorError::OutOfBounds {
                 required,
@@ -189,22 +168,18 @@ impl Tensor {
         })
     }
 
-    /// Element data type.
     pub fn dtype(&self) -> DType {
         self.dtype
     }
 
-    /// Dimension sizes in C order.
     pub fn shape(&self) -> &[i64] {
         &self.shape
     }
 
-    /// Explicit element-unit strides, or `None` when C-contiguous.
     pub fn strides(&self) -> Option<&[i64]> {
         self.strides.as_deref()
     }
 
-    /// Element-unit strides, materializing the C-contiguous default.
     pub fn effective_strides(&self) -> Cow<'_, [i64]> {
         match &self.strides {
             Some(strides) => Cow::Borrowed(strides),
@@ -212,32 +187,26 @@ impl Tensor {
         }
     }
 
-    /// Offset in bytes from the start of the storage to the first element.
     pub fn byte_offset(&self) -> usize {
         self.byte_offset
     }
 
-    /// Device the storage lives on.
     pub fn device(&self) -> Device {
         Device::Cpu
     }
 
-    /// The shared backing storage.
     pub fn storage(&self) -> &Storage {
         &self.storage
     }
 
-    /// Number of elements.
     pub fn numel(&self) -> usize {
         self.shape.iter().map(|&dim| dim as usize).product()
     }
 
-    /// Logical size of the element data in bytes (`numel * dtype_size`).
     pub fn nbytes(&self) -> usize {
         self.numel() * dtype_size(self.dtype)
     }
 
-    /// Whether elements are laid out C-contiguously.
     pub fn is_contiguous(&self) -> bool {
         let Some(strides) = &self.strides else {
             return true;
@@ -257,10 +226,6 @@ impl Tensor {
         true
     }
 
-    /// A tensor with the same elements and a new shape.
-    ///
-    /// At most one dimension may be `-1`, inferred from the element count. Returns a
-    /// zero-copy view when the layout is contiguous, and a contiguous copy otherwise.
     pub fn reshape(&self, shape: &[i64]) -> Result<Self, TensorError> {
         let shape = self.resolve_reshape_dims(shape)?;
         let to = checked_numel(&shape)?;
@@ -312,7 +277,6 @@ impl Tensor {
             .collect())
     }
 
-    /// The element bytes in C order.
     pub fn to_contiguous_bytes(&self) -> Cow<'_, [u8]> {
         if self.is_contiguous() {
             let start = self.byte_offset;
@@ -323,10 +287,6 @@ impl Tensor {
         Cow::Owned(out)
     }
 
-    /// Stack tensors of identical dtype and shape along a new leading axis: a view over their
-    /// storage when they already lie side by side in it, as [`unstack`](Self::unstack) leaves
-    /// them, and a 64-byte-aligned copy otherwise. The view keeps the whole of that storage
-    /// alive, however little of it is stacked.
     pub fn stack(tensors: &[Tensor]) -> Result<Tensor, TensorError> {
         let Some(first) = tensors.first() else {
             return Err(TensorError::EmptyStack);
@@ -358,8 +318,6 @@ impl Tensor {
         Self::from_storage(storage, first.dtype, shape, None, 0)
     }
 
-    /// Whether `rest`, tensors of this one's shape, lie in its storage right after it, one
-    /// behind the other, and it starts on a 64-byte boundary.
     fn is_followed_by(&self, rest: &[Tensor]) -> bool {
         let start = self.storage.as_slice().as_ptr().addr() + self.byte_offset;
         start.is_multiple_of(storage::ALIGN)
@@ -371,7 +329,6 @@ impl Tensor {
             })
     }
 
-    /// Split along axis 0 into zero-copy views sharing this storage.
     pub fn unstack(&self) -> Result<Vec<Tensor>, TensorError> {
         if self.shape.is_empty() {
             return Err(TensorError::UnstackScalar);

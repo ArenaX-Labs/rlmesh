@@ -12,19 +12,12 @@ pub struct ElementwiseBounds {
     pub high: Vec<f64>,
 }
 
-/// A single low/high bound pair carried as raw little-endian bytes in the
-/// enclosing space's dtype (one scalar each).
-///
-/// `low`/`high` must each be exactly `dtype_size(dtype)` bytes, so integer dtypes
-/// (notably `int64`/`uint64`) carry exact bounds instead of passing through `f64`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TypedUniformBounds {
     pub low: Vec<u8>,
     pub high: Vec<u8>,
 }
 
-/// Per-element low/high bounds carried as raw little-endian bytes in the
-/// enclosing space's dtype, in row-major (C) order.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TypedElementwiseBounds {
     pub low: Vec<u8>,
@@ -36,7 +29,6 @@ pub struct BoxSpec {
     pub bounds: Option<BoxBounds>,
 }
 
-/// Bounds for a Box space (the proto `BoxBounds.bounds` oneof).
 #[derive(Debug, Clone, PartialEq)]
 pub enum BoxBounds {
     Unbounded,
@@ -52,16 +44,9 @@ pub struct DiscreteSpec {
     pub start: i64,
 }
 
-/// Empty marker for a MultiBinary space: its dimensions come entirely from
-/// [`SpaceSpec::shape`] (rank-1 `[n]` for a flat vector, rank-N for a tensor of
-/// bits).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct MultiBinarySpec;
 
-/// Per-element category counts for a MultiDiscrete space, flattened row-major
-/// (C order). The logical shape is [`SpaceSpec::shape`] (`[len]` or `[rows, cols]`);
-/// `nvec` holds `numel(shape)` entries. Element `i` takes values in
-/// `[start[i], start[i] + nvec[i])`; an empty `start` is all zeros.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MultiDiscreteSpec {
     pub nvec: Vec<i64>,
@@ -69,12 +54,10 @@ pub struct MultiDiscreteSpec {
 }
 
 impl MultiDiscreteSpec {
-    /// Element `i`'s lowest value.
     pub fn start(&self, i: usize) -> i64 {
         self.start.get(i).copied().unwrap_or(0)
     }
 
-    /// Whether any element starts away from zero.
     pub fn has_start(&self) -> bool {
         self.start.iter().any(|s| *s != 0)
     }
@@ -169,26 +152,15 @@ impl From<SpaceType> for i32 {
     }
 }
 
-/// Per-lane autoreset convention an environment follows (mirrors the proto
-/// `AutoresetMode` and gymnasium's `AutoresetMode`).
-///
-/// The proto `UNSPECIFIED` (0) decodes to `Disabled`, the explicit-reset default. Unknown
-/// values are rejected by [`AutoresetMode::try_from`] rather than folded to a default. The
-/// discriminants must match the proto (`UNSPECIFIED=0, NEXT_STEP=1, SAME_STEP=2, DISABLED=3`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[repr(i32)]
 pub enum AutoresetMode {
-    /// Terminal obs at step `t`; the env internally resets the done lane and
-    /// delivers the fresh obs at `t+1`.
     NextStep = 1,
-    /// Reset obs delivered in the same step the lane reports done.
     SameStep = 2,
-    /// No autoreset; a done lane stays inactive until an explicit reset.
     #[default]
     Disabled = 3,
 }
 
-/// Error from [`AutoresetMode::try_from`] when an i32 names no known mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnknownAutoresetMode(pub i32);
 
@@ -226,7 +198,6 @@ pub struct EnvContract {
     pub metadata: Option<crate::meta::MetaMap>,
     pub render_mode: String,
     pub num_envs: u32,
-    /// Per-lane autoreset convention the runtime honors.
     pub autoreset_mode: AutoresetMode,
 }
 

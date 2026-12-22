@@ -1,5 +1,3 @@
-//! Human-readable, Gymnasium-style [`Display`] for space specs.
-
 use core::fmt;
 
 use crate::dtype::DType;

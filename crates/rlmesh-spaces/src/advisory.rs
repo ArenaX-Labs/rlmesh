@@ -1,25 +1,12 @@
-//! Non-fatal adapter advisories with a severity tier.
-//!
-//! Advisories report degradations the adapter tolerated instead of failing; the consumer decides
-//! what to do with them. `Caution` marks the adapter substituting or fabricating model-visible
-//! data (a role-rebound camera, a zero-filled frame), so a harness can hard-fail on it alone;
-//! `Info` marks benign hints and lossy-but-requested steps (layout nudges, no-op ranges,
-//! crop/letterbox).
-
 use std::fmt;
 
-/// How much an advisory should worry an automated consumer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AdvisorySeverity {
-    /// A benign note: an authoring nudge or an explicitly-requested lossy step.
     Info,
-    /// The adapter substituted or fabricated data the model consumes; the run
-    /// proceeds, but the model may not be seeing what its author expects.
     Caution,
 }
 
 impl AdvisorySeverity {
-    /// The stable lowercase wire/API name (`"info"` / `"caution"`).
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Info => "info",
@@ -28,7 +15,6 @@ impl AdvisorySeverity {
     }
 }
 
-/// One non-fatal note raised at join, resolve, or plan derivation.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Advisory {
     pub severity: AdvisorySeverity,
@@ -36,7 +22,6 @@ pub struct Advisory {
 }
 
 impl Advisory {
-    /// A benign note (see [`AdvisorySeverity::Info`]).
     pub fn info(message: impl Into<String>) -> Self {
         Self {
             severity: AdvisorySeverity::Info,
@@ -44,7 +29,6 @@ impl Advisory {
         }
     }
 
-    /// A data-substitution/fabrication note (see [`AdvisorySeverity::Caution`]).
     pub fn caution(message: impl Into<String>) -> Self {
         Self {
             severity: AdvisorySeverity::Caution,

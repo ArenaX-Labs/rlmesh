@@ -1,17 +1,4 @@
-//! Space specifications, values, and tensors for RLMesh.
-//!
-//! A [`SpaceSpec`] describes an observation or action space: Box, Discrete, MultiBinary,
-//! MultiDiscrete and Text, plus the Dict and Tuple composites, as in Gymnasium. A
-//! [`SpaceValue`] is a value drawn from one. [`contains`] and [`conform`] check membership,
-//! [`sample_with`] draws seeded values, and [`flatten_leaves`]/[`assemble_value`] move between
-//! a composite value and its ordered leaves. [`leaves`] encodes each leaf as raw
-//! little-endian bytes, one value or a lane slab at a time.
-//!
-//! [`Tensor`] is an immutable n-dimensional view over shared [`Storage`] with DLPack-compatible
-//! dtype, shape and strides; [`dlpack_type`] maps [`DType`] to DLPack type codes.
-//!
-//! Sampling and the scalar byte codec are shared with the Python bindings, so a given seed or
-//! value encodes to identical bytes in both.
+//! Space specifications, values and tensors for RLMesh.
 
 pub mod errors;
 

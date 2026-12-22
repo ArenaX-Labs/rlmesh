@@ -1,5 +1,3 @@
-//! Box conformance against the reference implementation it replaced.
-
 use proptest::prelude::*;
 
 use super::value::conform_box;

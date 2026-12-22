@@ -1,17 +1,9 @@
-//! Canonical leaf flatten / assemble over a `SpaceSpec`.
-//!
-//! Order is depth-first pre-order: Dict children in declared key order (`DictSpec.keys`, not
-//! the value's map order), Tuple by index, and a fundamental space is one leaf. Decode pairs
-//! [`leaf_specs`] with the wire leaves, encode pairs [`flatten_leaves`] with them, and
-//! [`assemble_value`] rebuilds the typed tree.
-
 use std::collections::BTreeMap;
 
 use super::SpaceValue;
 use crate::errors::SpaceError;
 use crate::types::{SpaceKind, SpaceSpec};
 
-/// Fundamental leaf specs in canonical pre-order.
 #[must_use]
 pub fn leaf_specs(spec: &SpaceSpec) -> Vec<&SpaceSpec> {
     let mut out = Vec::new();
@@ -19,6 +11,7 @@ pub fn leaf_specs(spec: &SpaceSpec) -> Vec<&SpaceSpec> {
     out
 }
 
+/// The wire's leaf order: Dict children as declared, never as the map sorts them.
 fn collect_specs<'a>(spec: &'a SpaceSpec, out: &mut Vec<&'a SpaceSpec>) {
     match &spec.spec {
         Some(SpaceKind::Dict(d)) => d.spaces.iter().for_each(|s| collect_specs(s, out)),
@@ -27,9 +20,6 @@ fn collect_specs<'a>(spec: &'a SpaceSpec, out: &mut Vec<&'a SpaceSpec>) {
     }
 }
 
-/// Leaf values of `value` in canonical order, driven by `spec`'s declared
-/// structure. Dict children follow the declared key order, never the value's
-/// `BTreeMap` order.
 pub fn flatten_leaves<'v>(
     spec: &SpaceSpec,
     value: &'v SpaceValue,
@@ -77,11 +67,6 @@ fn flatten_into<'v>(
     }
 }
 
-/// Rebuild a typed [`SpaceValue`] tree from per-leaf values in canonical order.
-///
-/// # Errors
-/// [`SpaceError`] when `leaves.len()` is not the spec's leaf count. Leaf values are not
-/// checked against their specs.
 pub fn assemble_value(spec: &SpaceSpec, leaves: Vec<SpaceValue>) -> Result<SpaceValue, SpaceError> {
     let mut it = leaves.into_iter();
     let value = assemble_from(spec, &mut it)?;

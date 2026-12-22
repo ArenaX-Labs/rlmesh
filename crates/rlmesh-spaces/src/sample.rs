@@ -1,15 +1,3 @@
-//! Deterministic, seedable sampling of values from a space spec.
-//!
-//! The Python bindings sample through the same code, so a given seed gives byte-identical
-//! samples in Rust and Python. The RNG is pinned to [`ChaCha12Rng`] rather than `rand`'s
-//! `StdRng`, which `rand` may change between releases.
-//!
-//! As in Gymnasium, integer Box elements are uniform over `[ceil(low), floor(high)]`,
-//! unbounded or half-bounded continuous elements draw from exponential or normal tails, Text
-//! draws a length then characters from the charset, and composites recurse in declared order.
-//! An unbounded side of an integer Box is its dtype's limit, or ±2^53 for a 64-bit dtype, so
-//! every sample is exact as an `f64`.
-
 use std::collections::BTreeMap;
 
 use rand::RngExt;
@@ -24,17 +12,8 @@ use crate::types::{
     BoxSpec, DictSpec, MultiDiscreteSpec, SpaceKind, SpaceSpec, TextSpec, TupleSpec,
 };
 
-/// The pinned sampler RNG.
 pub use chacha20::ChaCha12Rng;
 
-/// Sample a value from `spec`, drawing from `rng`.
-///
-/// `rng` advances in place, so repeated calls on one RNG draw fresh samples. Use
-/// [`sample_seeded`] for a one-shot reproducible draw.
-///
-/// # Errors
-/// [`SpaceError`] for a spec that cannot be sampled, such as an empty `Discrete`, a
-/// non-positive `MultiDiscrete` dimension or inverted bounds.
 pub fn sample_with<R: rand::Rng + ?Sized>(
     spec: &SpaceSpec,
     rng: &mut R,
@@ -68,10 +47,6 @@ pub fn sample_with<R: rand::Rng + ?Sized>(
     }
 }
 
-/// Sample a value from `spec` using a fresh [`ChaCha12Rng`] seeded with `seed`.
-///
-/// The same `(spec, seed)` always yields the same value. For a stream of fresh samples,
-/// call [`sample_with`] repeatedly on one RNG.
 pub fn sample_seeded(spec: &SpaceSpec, seed: u64) -> Result<SpaceValue, SpaceError> {
     use rand::SeedableRng;
     let mut rng = ChaCha12Rng::seed_from_u64(seed);
@@ -95,7 +70,6 @@ fn sample_box<R: rand::Rng + ?Sized>(
         Ok(())
     };
     if space.dtype.is_integer() {
-        // Integer bounds are decoded as integers, never through f64.
         let (low, high) = integer_box_bounds(spec, numel, space.dtype)?;
         for index in 0..numel {
             let scalar =
@@ -116,7 +90,7 @@ fn sample_box<R: rand::Rng + ?Sized>(
         }
     }
     flush(&mut block)?;
-    // `from_slice` (not `from_vec`) lands the buffer in 64-byte-aligned storage, which zero-copy DLPack/numpy consumers rely on.
+    // `from_slice` aligns the buffer, which zero-copy readers need.
     Tensor::from_slice(&bytes, &space.shape, dtype)
         .map_err(|err| SpaceError::invalid("$", err.to_string()))
 }
@@ -140,7 +114,6 @@ impl<T: Copy> Edges<T> {
 
 type Bounds<T> = Result<(Edges<T>, Edges<T>), SpaceError>;
 
-/// One bound per element, or a refusal: a spec that skipped validation is not sampled as unbounded.
 fn each<T>(edges: Vec<T>, numel: usize) -> Result<Edges<T>, SpaceError> {
     if edges.len() == numel {
         Ok(Edges::Each(edges))
@@ -152,7 +125,6 @@ fn each<T>(edges: Vec<T>, numel: usize) -> Result<Edges<T>, SpaceError> {
     }
 }
 
-/// The scalars of typed bounds: `count` of them, or one for a uniform bound.
 fn typed(bytes: &[u8], dtype: DType) -> Result<Vec<Scalar>, SpaceError> {
     decode_scalars(bytes, dtype).map_err(|err| SpaceError::invalid("$", err.to_string()))
 }
@@ -305,6 +277,7 @@ fn integer_dtype_bounds(dtype: DType) -> (i128, i128) {
         DType::Uint16 => (0, i128::from(u16::MAX)),
         DType::Int32 => (i128::from(i32::MIN), i128::from(i32::MAX)),
         DType::Uint32 => (0, i128::from(u32::MAX)),
+        // ±2^53 keeps every sample exact as an `f64`.
         DType::Uint64 => (0, 1i128 << 53),
         _ => (-(1i128 << 53), 1i128 << 53),
     }
@@ -366,8 +339,8 @@ fn sample_dict<R: rand::Rng + ?Sized>(
     spec: &DictSpec,
     rng: &mut R,
 ) -> Result<SpaceValue, SpaceError> {
-    // Draw in declared key order (the order the value codec walks) so the RNG stream is stable; the BTreeMap's sorted order is irrelevant.
     let mut values = BTreeMap::new();
+    // In declared order: a seed's samples depend on it.
     for (key, child) in spec.keys.iter().zip(spec.spaces.iter()) {
         values.insert(key.clone(), sample_with(child, rng)?);
     }

@@ -47,7 +47,7 @@ pub(crate) fn conform_box(space: &SpaceSpec, value: &SpaceValue, path: &str) -> 
 
     let data = tensor.to_contiguous_bytes();
 
-    // NaN is a structural rejection that outranks any out-of-bounds element seen earlier.
+    // A NaN outranks an element that is only out of bounds.
     let finding = match bounds {
         Bounds::Uniform(bound) => scan_uniform(&data, dtype, bound),
         Bounds::Elementwise { low, high } => scan_elementwise(&data, dtype, low, high),
@@ -75,9 +75,7 @@ pub(crate) fn conform_box(space: &SpaceSpec, value: &SpaceValue, path: &str) -> 
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Finding {
-    /// The first NaN element (structural).
     Nan(usize),
-    /// The first out-of-bounds element, when there is no NaN (range).
     Range(usize, Side),
 }
 
@@ -88,11 +86,8 @@ enum Side {
 }
 
 enum Bounds<'a> {
-    /// The same bound for every element (uniform or absent bounds).
     Uniform(Bound),
-    /// One `double` bound per element.
     Elementwise { low: &'a [f64], high: &'a [f64] },
-    /// One dtype-typed little-endian bound per element.
     TypedElementwise { low: &'a [u8], high: &'a [u8] },
 }
 

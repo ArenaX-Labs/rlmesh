@@ -1,15 +1,3 @@
-//! Thin-bytes leaf codec: a value's bytes are a pure function of its route
-//! `SpaceSpec`. [`flatten_leaves`](crate::flatten_leaves),
-//! [`leaf_specs`](crate::leaf_specs) and [`assemble_value`](crate::assemble_value)
-//! give the canonical pre-order; this module turns each fundamental leaf into
-//! raw little-endian bytes and back.
-//!
-//! Single value: one `Bytes` per leaf (Text is raw UTF-8). Batch: one `Bytes`
-//! per leaf holding the row-major `(N, *shape)` slab, the per-lane bytes
-//! concatenated for fixed-stride leaves; Text carries an explicit
-//! `[u64 count][u64 byte_len…]` header. **N is an authoritative input on
-//! decode, never recovered by division.**
-
 use std::borrow::Cow;
 
 use bytes::Bytes;
@@ -22,27 +10,21 @@ use crate::{
     leaf_specs,
 };
 
-/// What the leaf codec refuses.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum LeafError {
-    /// A value that does not fit its leaf space.
     #[error("encode error: {0}")]
     Encode(String),
-    /// Bytes that do not decode as their leaf space.
     #[error("decode error: {0}")]
     Decode(String),
-    /// An integer value did not fit its declared dtype on encode.
     #[error("out of range: {0}")]
     OutOfRange(String),
-    /// A leaf or batch-slab byte length did not match the spec.
     #[error("length mismatch: {0}")]
     LengthMismatch(String),
 }
 
 const PARALLEL_SLAB_MIN_BYTES: usize = 64 * 1024;
 
-/// Encode `values.len()` lanes into one slab `Bytes` per canonical leaf.
 pub fn encode_leaf_slab(values: &[SpaceValue], spec: &SpaceSpec) -> Result<Vec<Bytes>, LeafError> {
     let specs = leaf_specs(spec);
     let lanes = values
@@ -65,7 +47,6 @@ pub fn encode_leaf_slab(values: &[SpaceValue], spec: &SpaceSpec) -> Result<Vec<B
             };
             Ok(tensor_wire_bytes(&slab))
         } else {
-            // A fixed-stride slab has no per-lane framing: a wrong-arity lane would be re-sliced across lanes on decode.
             let stride = leaf_stride(leaf_spec)?;
             let mut slab = Vec::with_capacity(stride.saturating_mul(lanes.len()));
             for (lane, leaf_value) in column.enumerate() {
@@ -103,8 +84,6 @@ pub fn encode_leaf_slab(values: &[SpaceValue], spec: &SpaceSpec) -> Result<Vec<B
     }
 }
 
-/// Split each leaf slab into `n` lanes and reassemble `n` typed values, each with memory of its
-/// own.
 pub fn decode_leaf_slab(
     leaves: &[Bytes],
     spec: &SpaceSpec,
@@ -113,9 +92,7 @@ pub fn decode_leaf_slab(
     decode_slabs(leaves, spec, n, false)
 }
 
-/// [`decode_leaf_slab`] whose box lanes are views over their slab, for a caller that stacks them
-/// again ([`Tensor::stack`](crate::Tensor::stack) then copies nothing): one lane kept keeps every
-/// lane's memory.
+/// One lane kept keeps every lane's memory.
 pub fn decode_leaf_slab_views(
     leaves: &[Bytes],
     spec: &SpaceSpec,
@@ -196,8 +173,7 @@ fn wrong_kind(spec: &SpaceSpec) -> LeafError {
     ))
 }
 
-/// The tensor of a box leaf. The wire carries raw bytes only: a same-byte-count tensor of
-/// another shape or dtype would reinterpret on decode.
+/// The bytes carry no shape: the same bytes under another would decode as a different value.
 fn box_leaf<'a>(value: &'a SpaceValue, spec: &SpaceSpec) -> Result<&'a Tensor, LeafError> {
     let SpaceValue::Box(tensor) = value else {
         return Err(wrong_kind(spec));
@@ -214,8 +190,6 @@ fn box_leaf<'a>(value: &'a SpaceValue, spec: &SpaceSpec) -> Result<&'a Tensor, L
     Ok(tensor)
 }
 
-/// A leaf that is its whole buffer: a box shares it when it is aligned, so no other lane is
-/// kept alive with it. A buffer that is a slice of a larger one keeps that one alive.
 fn decode_whole_leaf(leaf: &Bytes, spec: &SpaceSpec) -> Result<SpaceValue, LeafError> {
     match spec.spec.as_ref() {
         Some(SpaceKind::Box(_)) => Ok(SpaceValue::Box(
@@ -477,7 +451,7 @@ fn float_to_int(value: f64) -> Result<i64, LeafError> {
             "fractional value {value} is not a valid integer"
         )));
     }
-    // `i64::MAX as f64` rounds up to 2^63, so the exclusive upper bound is 2^63.
+    // `i64::MAX as f64` rounds up to 2^63.
     if value < i64::MIN as f64 || value >= -(i64::MIN as f64) {
         return Err(LeafError::Decode(format!(
             "value {value} is out of range for a 64-bit integer"

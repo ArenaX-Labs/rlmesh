@@ -1,5 +1,3 @@
-//! Value-conformance contract suite for the `2026.06` workflow edition.
-
 use std::collections::BTreeMap;
 
 use rlmesh_spaces::spaces::{
@@ -11,11 +9,8 @@ use rlmesh_spaces::{DType, Tensor};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Expect {
-    /// Full member: structural and range conformance both hold.
     Member,
-    /// Structural deviation: rejected regardless of validation policy.
     Structural,
-    /// Range deviation: tolerated under `warn`, rejected under `strict`.
     Range,
 }
 

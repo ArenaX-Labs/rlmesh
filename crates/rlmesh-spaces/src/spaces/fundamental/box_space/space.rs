@@ -50,8 +50,6 @@ impl BoxSpaceBuilder {
         }
     }
 
-    /// A uniform integer bound pair, carried as dtype-typed bytes so values such as
-    /// `i64::MAX`/`u64::MAX` round-trip exactly.
     pub fn int_scalar(low: i64, high: i64, shape: impl Into<Vec<i64>>) -> Self {
         Self {
             shape: shape.into(),
@@ -60,7 +58,6 @@ impl BoxSpaceBuilder {
         }
     }
 
-    /// Per-element integer bounds (row-major), carried as dtype-typed bytes.
     pub fn int_tensor(low: Vec<i64>, high: Vec<i64>, shape: impl Into<Vec<i64>>) -> Self {
         Self {
             shape: shape.into(),
@@ -69,8 +66,6 @@ impl BoxSpaceBuilder {
         }
     }
 
-    /// A uniform unsigned-integer bound pair, carried as dtype-typed bytes so
-    /// values up to `u64::MAX` round-trip exactly.
     pub fn uint_scalar(low: u64, high: u64, shape: impl Into<Vec<i64>>) -> Self {
         Self {
             shape: shape.into(),
@@ -79,8 +74,6 @@ impl BoxSpaceBuilder {
         }
     }
 
-    /// Per-element unsigned-integer bounds (row-major), carried as dtype-typed
-    /// bytes so values up to `u64::MAX` round-trip exactly.
     pub fn uint_tensor(low: Vec<u64>, high: Vec<u64>, shape: impl Into<Vec<i64>>) -> Self {
         Self {
             shape: shape.into(),
@@ -199,8 +192,7 @@ fn reject_non_integral_int_bound(
             format!("integer-dtype bound {name}={value} must be a finite whole number")
         );
     }
-    // i64::MAX/u64::MAX are not representable in f64: compare against the exclusive bound
-    // `max_exclusive` instead of `true_max`.
+    // The largest 64-bit integers are no `f64`, so the upper limit is exclusive.
     let (min, max_exclusive) = int_dtype_f64_bounds(dtype);
     let changes_admitted_set = match side {
         BoundSide::Low => value >= max_exclusive,
@@ -383,8 +375,6 @@ fn decode_typed(bytes: &[u8], dtype: DType, path: &str) -> Result<Vec<Scalar>, S
     })
 }
 
-/// `low > high` in the dtype's native domain, via the centralized
-/// [`Scalar::cmp_typed`].
 pub(crate) fn scalar_gt(low: Scalar, high: Scalar, dtype: DType) -> bool {
     low.cmp_typed(high, dtype) == Some(std::cmp::Ordering::Greater)
 }

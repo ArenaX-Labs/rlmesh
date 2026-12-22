@@ -7,18 +7,13 @@ mod code {
     pub const BOOL: u8 = 6;
 }
 
-/// A DLPack `DLDataType` triple describing a tensor element type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DLPackType {
-    /// `DLDataTypeCode` (0 = int, 1 = uint, 2 = float, 6 = bool).
     pub code: u8,
-    /// Element width in bits.
     pub bits: u8,
-    /// Vector lanes; always 1 for RLMesh tensors.
     pub lanes: u16,
 }
 
-/// Map a dtype to its DLPack data type.
 pub fn dlpack_type(dtype: DType) -> Option<DLPackType> {
     let (code, bits) = match dtype {
         DType::Unspecified => return None,
@@ -42,7 +37,6 @@ pub fn dlpack_type(dtype: DType) -> Option<DLPackType> {
     })
 }
 
-/// Map a DLPack data type back to a dtype.
 pub fn dtype_from_dlpack(ty: DLPackType) -> Option<DType> {
     if ty.lanes != 1 {
         return None;

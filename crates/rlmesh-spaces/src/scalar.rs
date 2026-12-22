@@ -5,8 +5,6 @@ use thiserror::Error;
 
 use crate::dtype::{DType, dtype_size};
 
-/// A dtype-independent scalar element decoded from or encoded into tensor
-/// bytes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Scalar {
     Bool(bool),
@@ -15,8 +13,6 @@ pub enum Scalar {
 }
 
 impl Scalar {
-    /// Lossy integer view: `Bool` maps to 0/1, `Float` truncates toward zero
-    /// (saturating at the `i64` range).
     pub fn as_i64(self) -> i64 {
         match self {
             Scalar::Bool(value) => i64::from(value),
@@ -25,10 +21,7 @@ impl Scalar {
         }
     }
 
-    /// Reinterpret an integer scalar's bit pattern as `u64` for the one dtype
-    /// (`Uint64`) whose values do not fit `i64`, undoing the bit-cast
-    /// [`decode_scalars`] stores them with; `Bool` maps to 0/1 and `Float`
-    /// saturates.
+    /// Undoes the cast that stores a `u64` in [`Scalar::Int`].
     pub fn as_u64(self) -> u64 {
         match self {
             Scalar::Bool(value) => u64::from(value),
@@ -37,9 +30,6 @@ impl Scalar {
         }
     }
 
-    /// Dtype-aware `f64` view: for `Uint64` the stored `i64` is reinterpreted
-    /// as `u64` first, so values above `i64::MAX` convert to the correct
-    /// positive magnitude.
     pub fn to_f64(self, dtype: DType) -> f64 {
         match self {
             Scalar::Bool(value) => f64::from(u8::from(value)),
@@ -49,12 +39,6 @@ impl Scalar {
         }
     }
 
-    /// Total order between two decoded scalars in their dtype's native domain.
-    ///
-    /// Integer dtypes compare as integers (`Uint64` unsigned, the rest signed)
-    /// and float dtypes as floats. A `Float` bound against an `Int` value is
-    /// compared exactly by real-number value, never by truncating either side.
-    /// Returns `None` only when a `Float` operand is NaN.
     pub fn cmp_typed(self, other: Scalar, dtype: DType) -> Option<Ordering> {
         match (self, other) {
             (Scalar::Float(a), Scalar::Float(b)) => a.partial_cmp(&b),
@@ -125,7 +109,6 @@ fn refine_int_vs_float(int_cmp_floor: Ordering, f: f64, floor: f64) -> Ordering 
     }
 }
 
-/// Errors raised by the scalar byte codec.
 #[derive(Error, Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ScalarError {
@@ -156,8 +139,6 @@ fn signed_dtype_range(dtype: DType) -> Option<(i64, i64)> {
     })
 }
 
-/// Reject a signed-integer bound that does not fit `dtype`'s exact integer
-/// range.
 pub fn check_int_in_dtype_range(value: i64, dtype: DType) -> Result<(), ScalarError> {
     if dtype == DType::Unspecified {
         return Err(ScalarError::UnspecifiedDtype);
@@ -173,8 +154,6 @@ pub fn check_int_in_dtype_range(value: i64, dtype: DType) -> Result<(), ScalarEr
     Ok(())
 }
 
-/// Reject an unsigned-integer bound that does not fit `dtype`'s exact integer
-/// range.
 pub fn check_uint_in_dtype_range(value: u64, dtype: DType) -> Result<(), ScalarError> {
     if dtype == DType::Unspecified {
         return Err(ScalarError::UnspecifiedDtype);
@@ -200,12 +179,6 @@ pub fn check_uint_in_dtype_range(value: u64, dtype: DType) -> Result<(), ScalarE
     Ok(())
 }
 
-/// Encode scalars as little-endian element bytes of `dtype`.
-///
-/// Booleans become 0/1 in any dtype; floats targeting `Uint8` use a saturating
-/// cast, while floats targeting other integer dtypes saturate to `i64` and then
-/// wrap to the target width; integers targeting float dtypes convert through
-/// `f64`.
 pub fn encode_scalars(values: &[Scalar], dtype: DType) -> Result<Vec<u8>, ScalarError> {
     if dtype == DType::Unspecified {
         return Err(ScalarError::UnspecifiedDtype);
@@ -217,7 +190,6 @@ pub fn encode_scalars(values: &[Scalar], dtype: DType) -> Result<Vec<u8>, Scalar
     Ok(encoded)
 }
 
-/// Encode integers as little-endian element bytes of `dtype`.
 pub fn encode_i64_scalars(values: &[i64], dtype: DType) -> Result<Vec<u8>, ScalarError> {
     if dtype == DType::Unspecified {
         return Err(ScalarError::UnspecifiedDtype);
@@ -263,30 +235,18 @@ fn float_value(value: Scalar) -> f64 {
     }
 }
 
-/// Correctly round an `f64` to IEEE-754 binary16 bits (round to nearest, ties
-/// to even), identically on every architecture.
 pub fn f64_to_f16_bits(value: f64) -> u16 {
-    // Round-to-odd through f32 avoids double rounding, matching a direct f64->f16 round as numpy does.
-    // `half::f16::from_f64` double-rounds on x86 F16C and in its software fallback.
+    // Round to odd through f32: `half::f16::from_f64` rounds twice.
     let nearest = value as f32;
     let odd = if f64::from(nearest) == value || value.is_nan() {
         nearest
     } else {
-        // The neighbour towards zero with its last bit set, so a value past `f32` stays finite.
         let away = f64::from(nearest).abs() > value.abs();
         f32::from_bits((nearest.to_bits() - u32::from(away)) | 1)
     };
     f16::from_f32(odd).to_bits()
 }
 
-/// Decode little-endian element bytes of `dtype` into scalars.
-///
-/// `u64` values above `i64::MAX` wrap, since [`Scalar`] has no unsigned variant;
-/// read them back with [`Scalar::as_u64`] or [`Scalar::to_f64`].
-///
-/// # Errors
-///
-/// Trailing bytes that do not form a whole element.
 pub fn decode_scalars(bytes: &[u8], dtype: DType) -> Result<Vec<Scalar>, ScalarError> {
     if dtype == DType::Unspecified {
         return Err(ScalarError::UnspecifiedDtype);
@@ -305,12 +265,6 @@ pub fn decode_scalars(bytes: &[u8], dtype: DType) -> Result<Vec<Scalar>, ScalarE
         .collect())
 }
 
-/// Decode one little-endian element of `dtype` (`chunk` is exactly
-/// `dtype_size(dtype)` bytes) with [`decode_scalars`]' semantics.
-///
-/// # Panics
-///
-/// On `Unspecified` or a chunk of the wrong length; callers check both.
 pub(crate) fn decode_scalar(chunk: &[u8], dtype: DType) -> Scalar {
     match dtype {
         DType::Bool => Scalar::Bool(chunk[0] != 0),

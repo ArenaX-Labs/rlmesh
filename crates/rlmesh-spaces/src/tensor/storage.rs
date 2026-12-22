@@ -4,50 +4,34 @@ use bytes::Bytes;
 
 pub(crate) const ALIGN: usize = 64;
 
-/// Reference-counted, immutable byte storage shared by one or more
-/// [`Tensor`](super::Tensor) views.
-///
-/// Buffers allocated here ([`from_slice`](Storage::from_slice),
-/// [`zeroed`](Storage::zeroed)) are 64-byte aligned; a buffer adopted with
-/// [`from_vec`](Storage::from_vec) or shared with [`from_bytes`](Storage::from_bytes) keeps
-/// its allocation and has no alignment guarantee.
 #[derive(Debug, Clone)]
 pub struct Storage(Inner);
 
 #[derive(Debug, Clone)]
 enum Inner {
-    /// Storage-allocated buffer, 64-byte aligned.
     Aligned(Arc<AlignedBytes>),
-    /// Caller-owned buffer adopted without copying.
     Adopted(Arc<Vec<u8>>),
-    /// A buffer shared with its other holders.
     Shared(Bytes),
 }
 
 impl Storage {
-    /// Adopt an existing buffer without copying.
     pub fn from_vec(data: Vec<u8>) -> Self {
         Storage(Inner::Adopted(Arc::new(data)))
     }
 
-    /// Share `data` without copying.
     pub fn from_bytes(data: Bytes) -> Self {
         Storage(Inner::Shared(data))
     }
 
-    /// Copy `data` into a fresh 64-byte-aligned buffer.
     pub fn from_slice(data: &[u8]) -> Self {
         Self::aligned_with(data.len(), |buf| buf.extend_from_slice(data))
     }
 
-    /// Allocate a zero-filled 64-byte-aligned buffer of `len` bytes.
     pub fn zeroed(len: usize) -> Self {
         Self::aligned_with(len, |buf| buf.resize(buf.len() + len, 0))
     }
 
-    /// Build a 64-byte-aligned buffer by letting `fill` append exactly `len`
-    /// payload bytes. `fill` must only append: growing past the reserved capacity
-    /// would reallocate and lose the alignment.
+    /// `fill` appends exactly `len` bytes: growing the buffer would lose its alignment.
     pub(crate) fn aligned_with(len: usize, fill: impl FnOnce(&mut Vec<u8>)) -> Self {
         let mut bytes = AlignedBytes::with_aligned_offset(len);
         fill(&mut bytes.buf);
@@ -55,7 +39,6 @@ impl Storage {
         Storage(Inner::Aligned(Arc::new(bytes)))
     }
 
-    /// The full backing buffer.
     pub fn as_slice(&self) -> &[u8] {
         match &self.0 {
             Inner::Aligned(bytes) => bytes.as_slice(),
@@ -64,18 +47,14 @@ impl Storage {
         }
     }
 
-    /// Length of the backing buffer in bytes.
     pub fn len(&self) -> usize {
         self.as_slice().len()
     }
 
-    /// Whether the backing buffer is empty.
     pub fn is_empty(&self) -> bool {
         self.as_slice().is_empty()
     }
 
-    /// Whether two storages are the same buffer: the same allocation, or for a buffer shared
-    /// with [`from_bytes`](Storage::from_bytes) the same span of it.
     pub fn ptr_eq(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
             (Inner::Aligned(a), Inner::Aligned(b)) => Arc::ptr_eq(a, b),

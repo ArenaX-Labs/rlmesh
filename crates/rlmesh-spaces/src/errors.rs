@@ -8,7 +8,6 @@ pub enum SpaceError {
 }
 
 impl SpaceError {
-    /// Build an [`SpaceError::Invalid`] at `path` with `msg`.
     pub(crate) fn invalid(path: impl Into<String>, msg: impl Into<String>) -> Self {
         SpaceError::Invalid {
             path: path.into(),
@@ -16,8 +15,6 @@ impl SpaceError {
         }
     }
 
-    /// The value path this error is anchored at (advisory; used to dedup
-    /// conformance warnings per path).
     #[must_use]
     pub fn path(&self) -> &str {
         match self {

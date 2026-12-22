@@ -1,5 +1,3 @@
-//! Space values and conformance.
-
 use std::collections::BTreeMap;
 
 use crate::errors::SpaceError;
@@ -10,43 +8,21 @@ use crate::spaces::fundamental::{
 use crate::spaces::{SpaceSpec, SpaceType};
 use crate::tensor::Tensor;
 
-/// Runtime value carried by an RLMesh space.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SpaceValue {
-    /// Continuous tensor.
     Box(Tensor),
-
-    /// Single integer.
     Discrete(i64),
-
-    /// Boolean array.
     MultiBinary(Vec<bool>),
-
-    /// Integer array.
     MultiDiscrete(Vec<i64>),
-
-    /// String value.
     Text(String),
-
-    /// Named child values.
     Dict(BTreeMap<String, SpaceValue>),
-
-    /// Ordered child values.
     Tuple(Vec<SpaceValue>),
 }
 
-/// Classified outcome of checking a value against a space.
-///
-/// Structural deviations (wrong shape, dtype, arity or domain, a missing Dict key, a NaN element)
-/// are always rejected. Range deviations (Box bounds, Text charset and length) are governed by
-/// [`ValidationPolicy`]. A structural deviation anywhere masks any range deviation.
 #[derive(Debug)]
 pub enum Conformance {
-    /// The value is a full member of the space.
     Ok,
-    /// A deviation that must be rejected regardless of policy.
     Structural(SpaceError),
-    /// A bounds/charset/length deviation the serving side may tolerate.
     Range(SpaceError),
 }
 
@@ -64,16 +40,10 @@ impl Conformance {
     }
 }
 
-/// Validate that `value` belongs to `space`: structural and range conformance
-/// must both hold. The serving side inspects [`conform`] instead, to apply its
-/// [`ValidationPolicy`].
 pub fn contains(space: &SpaceSpec, value: &SpaceValue) -> Result<(), SpaceError> {
     conform(space, value).into_result()
 }
 
-/// Classify `value` against `space` in a single traversal, separating
-/// structural deviations (always rejected) from range deviations
-/// (policy-governed).
 pub fn conform(space: &SpaceSpec, value: &SpaceValue) -> Conformance {
     conform_at(space, value, "$")
 }
@@ -100,35 +70,22 @@ fn structural(result: Result<(), SpaceError>) -> Conformance {
     }
 }
 
-/// The serving side's policy for **range** deviations (Box bounds, Text charset
-/// and length). Structural deviations are always rejected regardless. Observations and actions
-/// share one policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ValidationPolicy {
-    /// Deliver a range-deviant value and report a conformance warning.
     #[default]
     Warn,
-    /// Reject a range-deviant value, as if it were structural.
     Strict,
-    /// Skip range checks entirely; structural conformance still applies.
     Off,
 }
 
-/// What the serving side should do with a value, given its [`Conformance`] and
-/// the active [`ValidationPolicy`].
 #[derive(Debug)]
 pub enum PolicyOutcome {
-    /// Deliver the value with no warning.
     Accept,
-    /// Deliver the value but report this range deviation as a conformance warning.
     Warn(SpaceError),
-    /// Reject the value: a structural deviation, or a range deviation under
-    /// `Strict`.
     Reject(SpaceError),
 }
 
 impl ValidationPolicy {
-    /// Resolve an already-classified [`Conformance`] under this policy.
     #[must_use]
     pub fn evaluate(self, conformance: Conformance) -> PolicyOutcome {
         match conformance {
@@ -142,7 +99,6 @@ impl ValidationPolicy {
         }
     }
 
-    /// Classify `value` against `space` and resolve the outcome under this policy.
     #[must_use]
     pub fn check(self, space: &SpaceSpec, value: &SpaceValue) -> PolicyOutcome {
         self.evaluate(conform(space, value))
