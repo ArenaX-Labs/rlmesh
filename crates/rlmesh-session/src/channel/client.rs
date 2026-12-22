@@ -246,6 +246,8 @@ struct State {
     mailboxes: Vec<Arc<Mailbox>>,
     /// When it last took an authenticated reply.
     replied_ns: u64,
+    /// What [`keep`] sleeps until at the latest: only an earlier deadline wakes it.
+    due_ns: u64,
 }
 
 /// What a query's callback hands the receiver, in the order Zenoh delivers it.
@@ -639,6 +641,7 @@ impl Inner {
         };
         let rx = self.lock().mailboxes.pop().unwrap_or_else(Mailbox::empty);
         let tx = Sink(rx.clone());
+        let mut sooner = false;
         let prepared = {
             let now = self.clock.now_ns();
             let mut state = self.lock();
@@ -662,6 +665,7 @@ impl Inner {
                 let at =
                     started_ns.saturating_add(u64::try_from(within.as_nanos()).unwrap_or(u64::MAX));
                 state.core.set_deadline(request_id, at)?;
+                sooner = at < state.due_ns;
             }
             state.requests.insert(
                 request_id,
@@ -674,7 +678,7 @@ impl Inner {
             );
             prepared
         };
-        if within.is_some() {
+        if sooner {
             self.wake.notify_one();
         }
         let request_id = prepared.request_id;
@@ -926,7 +930,12 @@ async fn receive(inner: Weak<Inner>, mut events: mpsc::UnboundedReceiver<Event>)
 async fn keep(inner: Weak<Inner>) {
     loop {
         let Some((at, wake)) = inner.upgrade().and_then(|inner| {
-            let mut at = inner.clock.instant(inner.lock().core.next_deadline()?);
+            let due_ns = {
+                let mut state = inner.lock();
+                state.due_ns = state.core.next_deadline()?;
+                state.due_ns
+            };
+            let mut at = inner.clock.instant(due_ns);
             if let Some(from) = inner.watched_from() {
                 let from = inner.clock.instant(from);
                 let now = tokio::time::Instant::now();
@@ -1243,6 +1252,7 @@ impl Connection {
                 requests: HashMap::new(),
                 mailboxes: Vec::new(),
                 replied_ns: clock.now_ns(),
+                due_ns: 0,
             }),
             calls: tokio::sync::Mutex::new(()),
             events,
