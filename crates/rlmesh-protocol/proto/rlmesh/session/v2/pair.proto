@@ -622,16 +622,16 @@ message ChannelRequest {
 }
 
 // One reply to a pair request: server to client, sealed under the connection's down key. Each
-// arm's kind is fixed when it is defined: the answer arms (env, model) travel as kind 25 (at the
-// accept's level); the control arms (welcome, working), an empty OK and every refusal travel as
-// kind 27 (always encrypted).
+// arm's kind is fixed when it is defined: the answer arms (env, model, part) travel as kind 25 (at
+// the accept's level); the control arms (welcome, working), an empty OK and every refusal travel
+// as kind 27 (always encrypted).
 message ChannelReply {
   uint64 request_id = 1;
   // OK when a body is set.
   CtlStatus status = 2;
   string message = 3;
-  // The answer's place among the request's answers: 0, 1, 2 ... A working notice carries the
-  // index of the answer still to come.
+  // The answer's place among the request's answers: 0, 1, 2 ... Each part of an answer has a place
+  // of its own. A working notice carries the index of the answer still to come.
   uint32 index = 4;
   // The request's final reply.
   bool last = 5;
@@ -645,7 +645,23 @@ message ChannelReply {
     ChannelWorking working = 11;
     LockstepResponse env = 20;
     ModelReply model = 21;
+    // Sent only to a client that states `replies.parts`, which every pair server requires.
+    ChannelPart part = 22;
   }
+}
+
+// A part of an answer too large for one reply. The `data` of an answer's parts, joined in order,
+// is the encoded `ChannelReply` that would have carried it whole: the client takes that one's body
+// and ignores its other fields. An answer's parts follow each other: between two of them comes
+// only a working notice, or a refusal, which ends the request. `last` is set on the last part of
+// the request's last answer.
+message ChannelPart {
+  // The next bytes of the answer, at least one. A server may cut an answer anywhere.
+  bytes data = 1;
+  // Another part of this answer follows.
+  bool more = 2;
+  // The whole answer's bytes, at most 1 GiB: on its first part only.
+  uint64 size = 3;
 }
 
 // The client's first request on a connection.

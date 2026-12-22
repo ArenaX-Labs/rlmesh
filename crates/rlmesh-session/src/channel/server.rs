@@ -246,7 +246,8 @@ pub struct ServingStats {
     pub replies: u64,
     /// Replies sealed, outside the core's lock, and given to Zenoh.
     pub sealed: u64,
-    /// Replies done with: given to Zenoh, or failed to seal or send.
+    /// Replies done with: given to Zenoh, failed to seal or send, or a part of an answer
+    /// nobody waits for any more.
     pub delivered: u64,
     /// Queries dropped unread for their size.
     pub oversized: u64,
@@ -764,6 +765,11 @@ async fn lane(shared: Arc<Shared>, mut replies: mpsc::UnboundedReceiver<Out>, bl
 
 async fn deliver(shared: &Arc<Shared>, out: Out, blocking: bool) {
     let Out { query, message } = out;
+    if !message.is_wanted() {
+        shared.lock().stats.delivered += 1;
+        shared.delivered.notify_waiters();
+        return;
+    }
     let key = shared.reply_key.clone();
     let large = message.sealed_len() >= BULK_INLINE;
     #[cfg(test)]

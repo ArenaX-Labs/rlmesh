@@ -1,9 +1,10 @@
 //! The server's side: handshakes, candidates, live connections and their requests.
 
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
-use alloc::sync::Arc;
+use alloc::sync::{Arc, Weak};
 use bytes::Bytes;
 
+use super::parts;
 use super::window::{ReplyWindow, Stored};
 use super::{
     Address, DEFAULT_CANDIDATES, DEFAULT_HANDSHAKE_TIMEOUT_NS, DEFAULT_LIMITS, DEFAULT_MAX_SHARED,
@@ -24,7 +25,7 @@ use crate::wire::channel::{
 use crate::wire::codec;
 use crate::wire::error::WireError;
 use crate::wire::version::{
-    PAIR_REVISION, WIRE_REVISION, missing_features, pair_revision_mismatch,
+    PAIR_PARTS, PAIR_REVISION, WIRE_REVISION, missing_features, pair_revision_mismatch,
 };
 use crate::wire::{CtlError, CtlStatus, Epoch, LeaseToken, LockstepOp, ParticipantId};
 
@@ -105,7 +106,8 @@ pub struct ServerConfig {
     pub handshake_timeout_ns: u64,
     /// Features it implements.
     pub supports: Vec<String>,
-    /// Features its clients must implement.
+    /// Features its clients must implement, by default [`PAIR_PARTS`]: it sends an answer over
+    /// [`PART_BYTES`](super::PART_BYTES) in parts to every client.
     pub requires: Vec<String>,
     /// The crypto suites it allows; each handshake reads this list once.
     pub suites: Suites,
@@ -135,7 +137,7 @@ impl ServerConfig {
             candidates: policy.candidates(),
             handshake_timeout_ns: DEFAULT_HANDSHAKE_TIMEOUT_NS,
             supports: Vec::new(),
-            requires: Vec::new(),
+            requires: vec![PAIR_PARTS.to_string()],
             suites: Suites::default(),
             post_quantum_integrity: false,
         }
@@ -339,6 +341,21 @@ struct Connection {
     /// The bytes of `running`'s kept answers.
     retained: usize,
     done: ReplyWindow,
+    /// The requests with parts of an answer handed over to send, each part wanted while its
+    /// entry lives ([`Outgoing::is_wanted`]).
+    parted: BTreeMap<u64, Arc<()>>,
+}
+
+/// What each part of an answer to request `id` holds while it waits to be sent.
+fn wanted(parted: &mut BTreeMap<u64, Arc<()>>, id: u64) -> Weak<()> {
+    parted.retain(|_, unsent| Arc::weak_count(unsent) > 0);
+    Arc::downgrade(parted.entry(id).or_default())
+}
+
+/// [`wanted`] for a retry, which sends every part again: those still waiting go unsent.
+fn wanted_again(parted: &mut BTreeMap<u64, Arc<()>>, id: u64) -> Weak<()> {
+    parted.remove(&id);
+    wanted(parted, id)
 }
 
 impl Connection {
@@ -364,6 +381,7 @@ impl Connection {
                 format!("cancel {id} names request {target}, not an earlier one"),
             ));
         }
+        self.parted.remove(&target);
         if let Some(running) = self.running.remove(&target) {
             self.retained -= running.bytes;
             out.push(ServerEvent::Cancel {
@@ -717,15 +735,15 @@ fn send(
     last: bool,
     out: &mut Vec<ServerEvent>,
 ) -> bool {
-    let Ok(sealing) = down.begin(reply.kind) else {
-        return false;
-    };
-    out.push(ServerEvent::Send {
+    send_all(
+        down,
+        keyexpr,
         query,
-        message: Outgoing::new(sealing, keyexpr, reply.plain.clone()),
+        core::slice::from_ref(reply),
         last,
-    });
-    true
+        None,
+        out,
+    )
 }
 
 /// [`send`] for a query no running request owns: it is finished if the seal fails.
@@ -741,18 +759,30 @@ fn send_or_finish(
     }
 }
 
+/// [`send`] for several replies, the final one `last`, each dropped unsent once `wanted` is
+/// gone.
 #[must_use]
-fn resend(
+fn send_all(
     down: &mut SealSender,
     keyexpr: &Arc<str>,
     query: QueryId,
     replies: &[Stored],
-    complete: bool,
+    last: bool,
+    wanted: Option<&Weak<()>>,
     out: &mut Vec<ServerEvent>,
 ) -> bool {
     replies.iter().enumerate().all(|(i, reply)| {
-        let last = complete && i + 1 == replies.len();
-        send(down, keyexpr, query, reply, last, out)
+        let Ok(sealing) = down.begin(reply.kind) else {
+            return false;
+        };
+        let mut message = Outgoing::new(sealing, keyexpr, reply.plain.clone());
+        message.wanted = wanted.cloned();
+        out.push(ServerEvent::Send {
+            query,
+            message,
+            last: last && i + 1 == replies.len(),
+        });
+        true
     })
 }
 
@@ -1388,6 +1418,7 @@ impl ChannelServer {
                 self.config.limits.reply_window as usize,
                 self.config.reply_window_bytes,
             ),
+            parted: BTreeMap::new(),
         };
         out.push(ServerEvent::Opened {
             generation: connection.generation,
@@ -1569,12 +1600,14 @@ impl ChannelServer {
                 let old = core::mem::replace(&mut running.query, query);
                 running.seq = seq;
                 out.push(ServerEvent::Finish { query: old });
-                return resend(
+                let wanted = wanted_again(&mut connection.parted, id);
+                return send_all(
                     &mut connection.down,
                     key,
                     query,
                     &running.answers,
                     false,
+                    Some(&wanted),
                     out,
                 );
             } else {
@@ -1593,7 +1626,9 @@ impl ChannelServer {
                 return refuse(connection, stale(), false, out);
             }
             let replies = replies.to_vec();
-            return resend(&mut connection.down, key, query, &replies, true, out);
+            let wanted = wanted_again(&mut connection.parted, id);
+            let down = &mut connection.down;
+            return send_all(down, key, query, &replies, true, Some(&wanted), out);
         }
         if !connection.arrive(id) {
             return refuse(connection, stale(), false, out);
@@ -1710,24 +1745,45 @@ impl ChannelServer {
         let Some(running) = connection.running.get_mut(&request_id) else {
             return out;
         };
-        let full = !last && result.is_ok() && running.next_index == u32::MAX;
-        let result = if full {
-            Err(refused(
+        let index = running.next_index;
+        let mut last = last || result.is_err();
+        let reply = |result: Result<Answer, CtlError>, last| {
+            stored(&ChannelReply {
+                request_id,
+                result: result.map(|answer| Some(ChannelBody::Answer(answer))),
+                index,
+                last,
+            })
+        };
+        let answered = result.is_ok();
+        let mut whole = reply(result, last);
+        let mut count = match parts::count(whole.plain.len()) {
+            count if answered => u32::try_from(count).unwrap_or(u32::MAX),
+            _ => 1,
+        };
+        // The index after it must be left for the next answer, unless there is none.
+        let full = index.checked_add(count - u32::from(last)).is_none();
+        if full {
+            let refusal = refused(
                 CtlStatus::InvalidRequest,
                 format!("request {request_id} has sent the most replies a request may"),
-            ))
+            );
+            (whole, count, last) = (reply(Err(refusal), true), 1, true);
+        }
+        let (mut cut, mut wants) = (Vec::new(), None);
+        if count > 1 {
+            cut = parts::cut(&whole.plain, request_id, index, last);
+            wants = Some(wanted(&mut connection.parted, request_id));
+        }
+        let replies = if cut.is_empty() {
+            core::slice::from_ref(&whole)
         } else {
-            result
+            &cut
         };
-        let last = last || result.is_err();
-        let reply = stored(&ChannelReply {
-            request_id,
-            result: result.map(|answer| Some(ChannelBody::Answer(answer))),
-            index: running.next_index,
-            last,
-        });
+        let size: usize = replies.iter().map(|reply| reply.plain.len()).sum();
         let query = running.query;
-        if !send(&mut connection.down, key, query, &reply, last, &mut out) {
+        let down = &mut connection.down;
+        if !send_all(down, key, query, replies, last, wants.as_ref(), &mut out) {
             self.exhausted(at, query, &mut out);
             return out;
         }
@@ -1738,11 +1794,10 @@ impl ChannelServer {
             });
         }
         if !last {
-            running.next_index += 1;
+            running.next_index += count;
         }
         running.last_sent_ns = now_ns;
         if running.replayable {
-            let size = reply.plain.len();
             if connection.retained + size > budget {
                 connection.retained -= running.bytes;
                 running.answers = Vec::new();
@@ -1751,7 +1806,11 @@ impl ChannelServer {
             } else {
                 connection.retained += size;
                 running.bytes += size;
-                running.answers.push(reply);
+                if cut.is_empty() {
+                    running.answers.push(whole);
+                } else {
+                    running.answers.append(&mut cut);
+                }
             }
         }
         if last && let Some(done) = connection.running.remove(&request_id) {

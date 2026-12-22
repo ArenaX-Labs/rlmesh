@@ -1,7 +1,7 @@
 //! The pair channel's handshake fields, requests and replies.
 
 use super::ctl::{status_from_pb, status_to_pb};
-use super::describe::{check_reply, description_from_pb, description_to_pb};
+use super::describe::{Checked, check_reply, description_from_pb, description_to_pb};
 use super::lockstep::{
     lockstep_request_from_pb, lockstep_request_to_pb, lockstep_response_from_pb,
     lockstep_response_to_pb,
@@ -13,7 +13,12 @@ use super::pb;
 use crate::prelude::*;
 
 use bytes::{Buf, Bytes};
+use core::ops::Range;
 use prost::Message as _;
+use prost::encoding::{
+    DecodeContext, WireType, check_wire_type, decode_key, decode_varint, encode_key, encode_varint,
+    encoded_len_varint, key_len,
+};
 
 use crate::segments::{SHARED_MIN, Segments};
 use alloc::sync::Arc;
@@ -21,7 +26,7 @@ use alloc::sync::Arc;
 use crate::crypto::Security;
 use crate::wire::channel::{
     Answer, ChannelAccept, ChannelBody, ChannelHandshake, ChannelHello, ChannelLimits, ChannelOp,
-    ChannelReply, ChannelRequest, Operation, Profile, ServerKind,
+    ChannelPart, ChannelReply, ChannelRequest, Operation, Profile, ServerKind,
 };
 use crate::wire::error::WireError;
 use crate::wire::ids::ParticipantId;
@@ -364,6 +369,11 @@ fn channel_reply_to_pb(reply: &ChannelReply) -> pb::ChannelReply {
                 ChannelBody::Answer(Answer::Model(model, timing)) => {
                     Body::Model(model_reply_to_pb(model, timing.as_ref()))
                 }
+                ChannelBody::Part(part) => Body::Part(pb::ChannelPart {
+                    data: part.data.clone(),
+                    more: part.more,
+                    size: part.size,
+                }),
             }),
         ),
         Err(err) => (status_to_pb(err.status), err.message.clone(), None),
@@ -386,37 +396,147 @@ fn channel_reply_to_pb(reply: &ChannelReply) -> pb::ChannelReply {
 /// [`WireError`] for bytes that are not one, one with no status, or a description over its
 /// limits ([`MAX_DESCRIPTION_BYTES`](super::MAX_DESCRIPTION_BYTES)).
 pub fn decode_channel_reply(buf: impl Buf + Clone) -> Result<ChannelReply, WireError> {
-    use pb::channel_reply::Body;
     let checked = check_reply(buf.clone())?;
-    let r = pb::ChannelReply::decode(buf)?;
+    channel_reply_from_pb(pb::ChannelReply::decode(buf)?, checked)
+}
+
+/// The body of an encoded reply, whatever its other fields say: how the parts of an answer are
+/// read once joined.
+pub(crate) fn decode_channel_body(buf: impl Buf + Clone) -> Result<Option<ChannelBody>, WireError> {
+    let checked = check_reply(buf.clone())?;
+    channel_body_from_pb(pb::ChannelReply::decode(buf)?.body, checked)
+}
+
+/// The fields [`encode_channel_part`] and [`decode_channel_reply_in_place`] handle themselves:
+/// `ChannelReply.part` and `ChannelPart.data`.
+const PART: u32 = 22;
+const PART_DATA: u32 = 1;
+
+/// Encodes a reply that carries a part whose data lies in several buffers, none of them copied.
+pub(crate) fn encode_channel_part(
+    request_id: u64,
+    index: u32,
+    last: bool,
+    data: Vec<Bytes>,
+    more: bool,
+    size: u64,
+) -> Vec<Bytes> {
+    let tail = pb::ChannelPart {
+        data: Bytes::new(),
+        more,
+        size,
+    }
+    .encode_to_vec();
+    let len: usize = data.iter().map(Bytes::len).sum();
+    let part = key_len(PART_DATA) + encoded_len_varint(len as u64) + len + tail.len();
+    let mut head = pb::ChannelReply {
+        request_id,
+        status: pb::CtlStatus::Ok as i32,
+        index,
+        last,
+        ..pb::ChannelReply::default()
+    }
+    .encode_to_vec();
+    encode_key(PART, WireType::LengthDelimited, &mut head);
+    encode_varint(part as u64, &mut head);
+    encode_key(PART_DATA, WireType::LengthDelimited, &mut head);
+    encode_varint(len as u64, &mut head);
+    let mut out = Vec::with_capacity(data.len() + 2);
+    out.push(Bytes::from(head));
+    out.extend(data);
+    out.push(Bytes::from(tail));
+    out
+}
+
+/// [`decode_channel_reply`], but a part's data stays where it is: the part comes without it, and
+/// beside the reply comes where in `buf` it lies.
+pub(crate) fn decode_channel_reply_in_place(
+    mut buf: impl Buf + Clone,
+) -> Result<(ChannelReply, Range<usize>), WireError> {
+    let checked = check_reply(buf.clone())?;
+    let len = buf.remaining();
+    let mut reply = pb::ChannelReply::default();
+    let mut data = 0..0;
+    while buf.has_remaining() {
+        let (tag, wire_type) = decode_key(&mut buf)?;
+        if tag != PART {
+            reply.merge_field(tag, wire_type, &mut buf, DecodeContext::default())?;
+            continue;
+        }
+        let end = end_of_field(wire_type, &mut buf, 0)?;
+        let mut part = pb::ChannelPart::default();
+        data = 0..0;
+        while buf.remaining() > end {
+            let (tag, wire_type) = decode_key(&mut buf)?;
+            if tag != PART_DATA {
+                part.merge_field(tag, wire_type, &mut buf, DecodeContext::default())?;
+                continue;
+            }
+            let after = end_of_field(wire_type, &mut buf, end)?;
+            data = len - buf.remaining()..len - after;
+            buf.advance(data.len());
+        }
+        if buf.remaining() != end {
+            return Err(WireError::malformed("channel reply", "a part past its end"));
+        }
+        reply.body = Some(pb::channel_reply::Body::Part(part));
+    }
+    Ok((channel_reply_from_pb(reply, checked)?, data))
+}
+
+/// What `buf` has left once the length-delimited field it stands at is read, at least `end`.
+fn end_of_field(wire_type: WireType, buf: &mut impl Buf, end: usize) -> Result<usize, WireError> {
+    check_wire_type(WireType::LengthDelimited, wire_type)?;
+    let len = decode_varint(buf)?;
+    usize::try_from(len)
+        .ok()
+        .and_then(|len| buf.remaining().checked_sub(len))
+        .filter(|after| *after >= end)
+        .ok_or_else(|| WireError::malformed("channel reply", "a field past its end"))
+}
+
+fn channel_reply_from_pb(r: pb::ChannelReply, checked: Checked) -> Result<ChannelReply, WireError> {
     if r.status == pb::CtlStatus::Unspecified as i32 {
         return Err(WireError::malformed("channel reply", "no status"));
     }
     let result = match status_from_pb(r.status, r.message) {
         Err(err) => Err(err),
-        Ok(()) => Ok(match r.body {
-            None => None,
-            Some(Body::Welcome(welcome)) => Some(ChannelBody::Welcome(welcome.generation)),
-            Some(Body::Working(_)) => Some(ChannelBody::Working),
-            Some(Body::Env(pb::LockstepResponse {
-                result: Some(pb::lockstep_response::Result::Description(description)),
-                ..
-            })) => Some(ChannelBody::Answer(Answer::EnvDescription(Box::new(
-                description_from_pb(description, checked)?,
-            )))),
-            Some(Body::Env(env)) => Some(ChannelBody::Answer(Answer::Env(
-                lockstep_response_from_pb(env)?,
-            ))),
-            Some(Body::Model(model)) => {
-                let (reply, timing) = model_reply_from_pb(model)?;
-                Some(ChannelBody::Answer(Answer::Model(Box::new(reply), timing)))
-            }
-        }),
+        Ok(()) => Ok(channel_body_from_pb(r.body, checked)?),
     };
     Ok(ChannelReply {
         request_id: r.request_id,
         result,
         index: r.index,
         last: r.last,
+    })
+}
+
+fn channel_body_from_pb(
+    body: Option<pb::channel_reply::Body>,
+    checked: Checked,
+) -> Result<Option<ChannelBody>, WireError> {
+    use pb::channel_reply::Body;
+    Ok(match body {
+        None => None,
+        Some(Body::Welcome(welcome)) => Some(ChannelBody::Welcome(welcome.generation)),
+        Some(Body::Working(_)) => Some(ChannelBody::Working),
+        Some(Body::Env(pb::LockstepResponse {
+            result: Some(pb::lockstep_response::Result::Description(description)),
+            ..
+        })) => Some(ChannelBody::Answer(Answer::EnvDescription(Box::new(
+            description_from_pb(description, checked)?,
+        )))),
+        Some(Body::Env(env)) => Some(ChannelBody::Answer(Answer::Env(lockstep_response_from_pb(
+            env,
+        )?))),
+        Some(Body::Model(model)) => {
+            let (reply, timing) = model_reply_from_pb(model)?;
+            Some(ChannelBody::Answer(Answer::Model(Box::new(reply), timing)))
+        }
+        Some(Body::Part(part)) => Some(ChannelBody::Part(ChannelPart {
+            data: part.data,
+            more: part.more,
+            size: part.size,
+        })),
     })
 }

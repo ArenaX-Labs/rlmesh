@@ -9,6 +9,7 @@
 
 use std::time::Duration;
 
+use super::core::PART_BYTES;
 use crate::crypto::sealed::OVERHEAD;
 use crate::transport::{GuardLimits, TransportTuning};
 
@@ -22,7 +23,7 @@ pub(super) const KEEP_ALIVES: u32 = 4;
 
 /// How long a server's guard lets a link bring nothing before it resets its socket. It comes
 /// before [`LEASE`], because a send still waiting on a link blocks Zenoh's close of it, and with
-/// it every link of the process, for up to [`block_wait`]; a reset socket ends that send first.
+/// it every link of the process, for up to [`PART_WAIT`]; a reset socket ends that send first.
 /// Lower, it ends the runs a lower [`LEASE`] would.
 pub(super) const SILENCE: Duration = Duration::from_secs(10);
 
@@ -40,40 +41,52 @@ const _: () = assert!(SILENCE.as_secs() < LEASE.as_secs(), "the guard first");
 const _: () = assert!(LEASE.as_secs() / (KEEP_ALIVES as u64) * 2 < SILENCE.as_secs());
 const _: () = assert!(UNACKNOWLEDGED.as_secs() > LEASE.as_secs(), "a backstop");
 
-/// The slowest link, in bytes a second, over which a pair's largest message is pushed before
+/// How long a server's links let one message take to be pushed: Zenoh's own default. An answer
+/// goes in parts ([`PART_BYTES`]), so the largest message is one part. Lower, a part on a link
+/// under 0.4 MB/s never arrives. Higher, a client that is gone keeps the server from every other
+/// client for longer: nothing leaves the process while Zenoh closes a link a send still waits on.
+///
+/// A send that took all of it is no sign that its client is gone: it may have waited behind
+/// another client's.
+pub(super) const PART_WAIT: Duration = Duration::from_secs(5);
+
+const _: () = assert!(PART_BYTES as u64 / PART_WAIT.as_secs() < 1 << 19);
+
+/// The slowest link, in bytes a second, over which a client's largest request is pushed before
 /// Zenoh gives up on the link.
 const FLOOR_RATE: u64 = 1 << 20;
-/// Zenoh's own wait for one blocking message, kept as a margin on top of the transfer.
+/// What a request gets on top of its transfer.
 const BLOCK_MARGIN: Duration = Duration::from_secs(5);
-/// The longest a pair's link waits on one message, whatever its limit.
+/// The longest a client's link waits on one message, whatever its limit.
 const MAX_BLOCK_WAIT: Duration = Duration::from_secs(600);
 
 /// The receive buffers a pair's link keeps for reuse, a camera frame's worth. Lower, a larger
 /// message allocates and zeroes the rest each time.
 const RECEIVE_BUFFERS: usize = 1 << 20;
 
-/// How long a pair's link lets one message of `limit` bytes take to be pushed: the transfer at
-/// [`FLOOR_RATE`] and a margin, at most [`MAX_BLOCK_WAIT`]. Zenoh counts it over the whole
-/// message, so lower, a large message on a slow link never arrives.
-pub(super) fn block_wait(limit: u32) -> Duration {
+/// How long a client's link lets a request of `limit` bytes, which goes whole, take to be pushed:
+/// the transfer at [`FLOOR_RATE`] and a margin, at most [`MAX_BLOCK_WAIT`]. Zenoh counts it over
+/// the whole message, so lower, a large request on a slow link never arrives.
+pub(super) fn request_wait(limit: u32) -> Duration {
     let sealed = u64::from(limit) + OVERHEAD as u64;
     let transfer = Duration::from_millis(sealed.saturating_mul(1000) / FLOOR_RATE);
     (BLOCK_MARGIN + transfer).min(MAX_BLOCK_WAIT)
 }
 
 /// How long past a peer's last authenticated message its link moving bytes still counts as the
-/// peer heard: the time its link lets one message of `limit` bytes take to be pushed. Lower, a
-/// large message that holds back the keep-alives behind it ends a healthy connection.
+/// peer heard, at both ends: the time a client's link lets a request of `limit` bytes take to be
+/// pushed. Lower, a large request that holds back the keep-alives behind it ends a healthy
+/// connection.
 pub(super) fn hold_ns(limit: u32) -> u64 {
-    u64::try_from(block_wait(limit).as_nanos()).unwrap_or(u64::MAX)
+    u64::try_from(request_wait(limit).as_nanos()).unwrap_or(u64::MAX)
 }
 
-/// The link settings both ends share, for messages of up to `limit` bytes.
-pub(crate) fn tuning(limit: u32) -> TransportTuning {
+/// The link settings both ends share, on links that let one message take `wait` to be pushed.
+pub(crate) fn tuning(wait: Duration) -> TransportTuning {
     TransportTuning {
         lease: LEASE,
         keep_alive: KEEP_ALIVES,
-        block_wait: Some(block_wait(limit)),
+        block_wait: Some(wait),
         more_sessions: true,
         receive_buffers: Some(RECEIVE_BUFFERS),
         guard: GuardLimits {
@@ -91,12 +104,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_pairs_link_waits_for_its_largest_message_at_the_floor_rate_up_to_a_cap() {
-        let default = block_wait(DEFAULT_MAX_MESSAGE_BYTES);
+    fn a_clients_link_waits_for_its_largest_request_at_the_floor_rate_up_to_a_cap() {
+        let default = request_wait(DEFAULT_MAX_MESSAGE_BYTES);
         assert!(default >= Duration::from_secs(69), "{default:?}");
         assert!(default < Duration::from_secs(70), "{default:?}");
-        assert_eq!(block_wait(0), BLOCK_MARGIN);
-        assert_eq!(block_wait(u32::MAX), MAX_BLOCK_WAIT);
+        assert_eq!(request_wait(0), BLOCK_MARGIN);
+        assert_eq!(request_wait(u32::MAX), MAX_BLOCK_WAIT);
+    }
+
+    #[test]
+    fn motion_holds_a_connection_for_as_long_as_a_request_may_take_not_a_part() {
+        let hold = Duration::from_nanos(hold_ns(DEFAULT_MAX_MESSAGE_BYTES));
+        assert_eq!(hold, request_wait(DEFAULT_MAX_MESSAGE_BYTES));
+        assert!(hold > PART_WAIT);
     }
 
     #[test]

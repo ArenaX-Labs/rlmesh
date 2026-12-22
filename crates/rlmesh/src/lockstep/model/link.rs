@@ -425,11 +425,15 @@ fn gone(model: &ParticipantId) -> GymError {
 /// A pair channel failure of a model call, as the driver reports it.
 fn call_error(err: channel::Error, model: &ParticipantId) -> GymError {
     use channel::Error;
+    use channel::core::ChannelError;
     match err {
         Error::Gone { .. } | Error::Closed | Error::Cancelled(_) => gone(model),
         Error::Refused { refusal, .. } if refusal.status == CtlStatus::NotReady => gone(model),
         Error::Session(err) => GymError::Closed(format!(
             "the served model '{model}' cannot be reached on this connection any more: {err}"
+        )),
+        Error::Channel(ChannelError::Gap { .. }) => GymError::Closed(format!(
+            "part of an answer of the served model '{model}' was lost on its way"
         )),
         Error::Silent { idle, .. } => GymError::Closed(format!(
             "the served model '{model}' went silent: nothing from its server for {idle:?}, so its \

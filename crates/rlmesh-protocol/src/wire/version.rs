@@ -177,6 +177,12 @@ pub const PAIR_ENV_DESCRIBE: &str = "env.describe";
 /// client reads them in order.
 pub const PAIR_REPLIES: &str = "replies.several";
 
+/// A pair server may send one answer as several replies
+/// ([`ChannelBody::Part`](crate::wire::channel::ChannelBody::Part)), and a pair client joins
+/// them. Every pair server requires it: only an answer in parts lets it give up soon on a client
+/// that is gone.
+pub const PAIR_PARTS: &str = "replies.parts";
+
 /// A pair env server plays a chunk of ticks for one request
 /// ([`LockstepOp::Play`](crate::wire::LockstepOp::Play)) and streams them back.
 pub const PAIR_ENV_PLAY: &str = "env.play";
@@ -202,7 +208,7 @@ pub const PAIR_ENV_FEATURES: &[&str] = &[
 pub const PAIR_MODEL_FEATURES: &[&str] = &[PAIR_REPLIES, PAIR_MODEL_CHUNK_STARTS];
 
 /// The features a pair client of this build states in its hello.
-pub const PAIR_CLIENT_FEATURES: &[&str] = &[PAIR_REPLIES];
+pub const PAIR_CLIENT_FEATURES: &[&str] = &[PAIR_REPLIES, PAIR_PARTS];
 
 /// The features a pair server of `kind` in this build states in its accept.
 pub fn pair_server_features(kind: crate::wire::ServerKind) -> Vec<String> {

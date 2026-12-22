@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use rlmesh_session::address::{Address, LEASE_GRACE, host_at, session_id};
-use rlmesh_session::channel::core::{Address as ChannelAddress, ChannelError, DEFAULT_LIMITS};
+use rlmesh_session::channel::core::{
+    Address as ChannelAddress, ChannelError, DEFAULT_LIMITS, PART_BYTES, Policy,
+};
 use rlmesh_session::channel::{
     Answers, Call, Connection, DialOptions, Error, Handler, ListenOptions, Serving, connect,
     handler_fn, listen,
@@ -19,6 +21,7 @@ use rlmesh_session::crypto::{Security, StaticKeypair};
 use rlmesh_session::error::SessionError;
 use rlmesh_session::host::OsRng;
 use rlmesh_session::transport::{Transport, TransportConfig, TransportTuning};
+use rlmesh_session::wire::version::PAIR_PARTS;
 use rlmesh_session::wire::{
     Answer, ChannelId, ChannelLimits, CtlError, CtlStatus, LockstepOp, LockstepReply,
     LockstepRequest, LockstepResponse, LockstepResult, LockstepStep, ModelReply, ModelRequest,
@@ -986,20 +989,42 @@ fn paced() -> Flow {
     }
 }
 
+/// An env whose step 1 answers a frame of `size` bytes, counting up, and any other one byte.
+fn answers_large_first(size: usize) -> impl Handler {
+    handler_fn(move |call: Call| async move {
+        let Operation::Env(LockstepRequest {
+            op: LockstepOp::Step(step),
+            ..
+        }) = call.operation
+        else {
+            return Err(CtlError::new(CtlStatus::Unsupported, "a step"));
+        };
+        let size = if step.step == 1 { size } else { 1 };
+        let bytes: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+        Ok(framed(Bytes::from(bytes)))
+    })
+}
+
+/// The replies handed over and not yet given to Zenoh.
+fn unsent(serving: &Serving) -> u64 {
+    let stats = serving.stats();
+    stats.replies - stats.delivered
+}
+
 /// An env whose step answers a frame of `size` bytes.
 fn answers_with(size: usize) -> impl Handler {
     handler_fn(move |_call: Call| async move { Ok(framed(Bytes::from(vec![7_u8; size]))) })
 }
 
-/// A 5 MiB answer down a link that hands it on a chunk at a time, for longer than the idle
-/// timeout, to a caller that gave up on it: the acknowledgements of the client's keep-alives
+/// An answer of almost one part down a link that hands it on a chunk at a time, for longer than
+/// the idle timeout, to a caller that gave up on it: the acknowledgements of the client's keep-alives
 /// wait behind it, so no reply reaches the client, which holds the connection while what it
 /// receives moves. Its keep-alives reach the server all along. One worker runs client and
 /// server, so the server's large send holds no worker.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn a_large_answer_given_up_on_holds_the_connection_while_it_crosses() {
-    const ANSWER: usize = 5 << 20;
+    const ANSWER: usize = PART_BYTES - 1024;
     let serving = listen(
         "127.0.0.1:0/eval/cartpole",
         ServerKind::Env,
@@ -1012,7 +1037,11 @@ async fn a_large_answer_given_up_on_holds_the_connection_while_it_crosses() {
     let client = connect(&gate.invite(&serving), ServerKind::Env, dial())
         .await
         .unwrap();
-    gate.set(Way::Down, paced());
+    let slowly = Flow::Paced {
+        chunk: 32 << 10,
+        every: Duration::from_millis(100),
+    };
+    gate.set(Way::Down, slowly);
     let before = serving.stats().requests;
     let given_up = client
         .call_within(step(1, Bytes::new()), Duration::from_millis(500))
@@ -1035,6 +1064,90 @@ async fn a_large_answer_given_up_on_holds_the_connection_while_it_crosses() {
         "the step, its cancel and keep-alives reached the server while the answer crossed: \
          {arrived}"
     );
+}
+
+/// Two clients of one server, the first behind a link that takes nothing: while a part of its
+/// answer waits there, the second one's calls are answered. Once its link moves, it gets its
+/// answer on the same connection.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_is_answered_while_a_part_of_anothers_answer_waits() {
+    const ANSWER: usize = 40 << 20;
+    let serving = listen(
+        "127.0.0.1:0/eval/cartpole",
+        ServerKind::Env,
+        answers_large_first(ANSWER),
+        ListenOptions {
+            policy: Some(Policy::Shared { max: 2 }),
+            ..options()
+        },
+    )
+    .await
+    .unwrap();
+    let gate = Gate::start(serving.address().unwrap().base).await;
+    let behind = connect(&gate.invite(&serving), ServerKind::Env, dial())
+        .await
+        .unwrap();
+    let other = connect(&serving.invite().unwrap(), ServerKind::Env, dial())
+        .await
+        .unwrap();
+    gate.set(Way::Down, Flow::Stopped);
+    let large = behind.call(step(1, Bytes::new()));
+    let (large, ()) = tokio::join!(large, async {
+        until(Duration::from_secs(30), || unsent(&serving) > 1)
+            .await
+            .expect("the parts were handed over");
+        for n in 2..5 {
+            let answer = other.call(step(n, Bytes::new())).await.unwrap();
+            assert_eq!(frame(&answer).len(), 1);
+        }
+        assert!(unsent(&serving) > 1, "the parts still waited");
+        gate.set(Way::Down, Flow::Open);
+    });
+    let large = large.unwrap();
+    let expected: Vec<u8> = (0..ANSWER).map(|i| (i % 251) as u8).collect();
+    assert!(*frame(&large) == expected, "the whole answer, in order");
+    assert_eq!(
+        serving.live(),
+        vec![behind.generation(), other.generation()]
+    );
+}
+
+/// A caller that gives up on an answer in parts, most of which its link has not taken yet: the
+/// server sends no more of them, and the next call is answered on the same connection.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_parts_of_an_answer_given_up_on_are_not_sent() {
+    const ANSWER: usize = 40 << 20;
+    let serving = listen(
+        "127.0.0.1:0/eval/cartpole",
+        ServerKind::Env,
+        answers_large_first(ANSWER),
+        options(),
+    )
+    .await
+    .unwrap();
+    let gate = Gate::start(serving.address().unwrap().base).await;
+    let client = connect(&gate.invite(&serving), ServerKind::Env, dial())
+        .await
+        .unwrap();
+    gate.set(Way::Down, Flow::Stopped);
+    let large = client.request(step(1, Bytes::new())).await.unwrap();
+    until(Duration::from_secs(30), || unsent(&serving) > 1)
+        .await
+        .expect("the parts were handed over");
+    let before = serving.stats().requests;
+    drop(large);
+    until(Duration::from_secs(30), || {
+        serving.stats().requests > before
+    })
+    .await
+    .expect("the cancel arrived");
+    gate.set(Way::Down, Flow::Open);
+    let answer = client.call(step(2, Bytes::new())).await.unwrap();
+    assert_eq!(frame(&answer).len(), 1);
+    let crossed = gate.moved(Way::Down);
+    assert!(crossed < ANSWER / 2, "{crossed} bytes crossed");
 }
 
 /// A client whose own tasks stop once it has sent a 5 MiB request, which a link takes at once
@@ -1361,7 +1474,11 @@ async fn a_listening_server_states_its_features_and_a_client_lacking_one_it_requ
     .await
     .unwrap();
     assert_eq!(client.accept().supports, vec!["edition:3".to_string()]);
-    assert_eq!(client.accept().requires, vec!["chunks".to_string()]);
+    assert_eq!(
+        client.accept().requires,
+        vec![PAIR_PARTS.to_string(), "chunks".to_string()],
+        "its own besides what every pair server requires"
+    );
     let lacking = connect(&invite, ServerKind::Model, dial())
         .await
         .unwrap_err();

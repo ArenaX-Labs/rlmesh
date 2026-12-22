@@ -32,6 +32,17 @@ fn an_answer_no_longer_kept_is_no_refusal_of_the_call() {
     assert!(matches!(denied, GymError::Refused(_)), "{denied:?}");
 }
 
+#[test]
+fn a_lost_part_of_an_answer_is_a_lost_connection_not_the_envs_error() {
+    let gap = channel::Error::Channel(channel::core::ChannelError::Gap {
+        request_id: 3,
+        expected: 1,
+        got: 2,
+    });
+    let lost = call_error(gap, &ParticipantId::new("env").unwrap());
+    assert!(matches!(lost, GymError::Closed(_)), "{lost:?}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_pair_bindings_debug_shows_its_address_without_the_key() {
     let binding = bind_env("127.0.0.1:0/shown", false).await.unwrap();

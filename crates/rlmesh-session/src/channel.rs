@@ -24,6 +24,11 @@
 //! query's priority (Zenoh sets no other), so a working notice or a refusal of a call goes at the
 //! call's.
 //!
+//! An answer over [`PART_BYTES`](core::PART_BYTES) travels as several replies, each opened as it
+//! comes, off the threads Zenoh receives on, and joined where [`Replies`] hands it over. While
+//! its parts cross the link, other connections' messages and this one's control messages go
+//! between them; this connection's later answers go after them.
+//!
 //! A server learns that a client's link closed from Zenoh's own transport events and ends that
 //! connection at once ([`core::ChannelServer::peer_lost`]). A client learns that its server went
 //! away when a query's replies end without its last, and that it is stuck or unreachable when
@@ -43,9 +48,11 @@
 //!
 //! A link that brings nothing for 10 to 12 s is given up, so a gap of about 5 s is survived.
 //! On Linux and macOS a server resets such a link itself, and also one whose peer still sends
-//! keep-alives but takes nothing. Elsewhere only Zenoh's 12 s apply, and a peer that stops
-//! reading holds a send to it until the wait for that one message runs out: 5 s, and the size
-//! limit at 1 MiB/s.
+//! keep-alives but takes nothing. Elsewhere only Zenoh's 12 s apply. A peer that takes nothing
+//! holds a send to it until the wait for that one message runs out: 5 s for a server, whose
+//! largest message is a part of an answer, and for a client, whose requests go whole, 5 s and
+//! the size limit at 1 MiB/s. If its link closes meanwhile, nothing leaves the process on any
+//! link until that wait is over.
 //!
 //! [`Transport`]: crate::transport::Transport
 
@@ -185,6 +192,15 @@ impl Error {
     }
 }
 
+/// Adds the features of `more` that `own` does not name yet.
+fn add_features(own: &mut Vec<String>, more: &[String]) {
+    for feature in more {
+        if !own.contains(feature) {
+            own.push(feature.clone());
+        }
+    }
+}
+
 /// A monotonic clock in nanoseconds since its creation, and the tokio instant of a reading.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Clock {
@@ -238,6 +254,10 @@ impl core::Received for Payload {
             n += 1;
         }
         with(&stack[..n]);
+    }
+
+    fn segments(&self) -> Vec<&[u8]> {
+        self.0.slices().collect()
     }
 }
 

@@ -2,7 +2,7 @@ use super::*;
 use crate::crypto::Security;
 use crate::wire::channel::{
     Answer, ChannelAccept, ChannelBody, ChannelHandshake, ChannelHello, ChannelLimits, ChannelOp,
-    ChannelReply, ChannelRequest, Operation, Profile, ServerKind,
+    ChannelPart, ChannelReply, ChannelRequest, Operation, Profile, ServerKind,
 };
 use crate::wire::version::PAIR_REVISION;
 
@@ -429,6 +429,87 @@ fn an_env_describe_and_its_description_round_trip_on_a_pair_only() {
 }
 
 #[test]
+fn a_part_of_an_answer_round_trips_and_its_data_may_stay_where_it_is() {
+    use super::super::channel::{decode_channel_reply_in_place, encode_channel_part};
+    let mut g = Goldens::new("channel_parts");
+    let whole = encode_channel_reply(&ChannelReply {
+        request_id: 5,
+        result: Ok(Some(ChannelBody::Answer(Answer::Env(LockstepResponse {
+            request_id: 0,
+            result: LockstepResult::Frame(Bytes::from_static(b"twelve bytes")),
+        })))),
+        index: 0,
+        last: true,
+    });
+    let whole = Bytes::copy_from_slice(g.add("channel_reply", &whole));
+    let half = whole.len() / 2;
+    for (index, data, more, size) in [
+        (0, whole.slice(..half), true, whole.len() as u64),
+        (1, whole.slice(half..), false, 0),
+    ] {
+        let reply = ChannelReply {
+            request_id: 5,
+            result: Ok(Some(ChannelBody::Part(ChannelPart {
+                data: data.clone(),
+                more,
+                size,
+            }))),
+            index,
+            last: !more,
+        };
+        assert!(reply.is_answer());
+        let bytes = encode_channel_reply(&reply);
+        let bytes = Bytes::copy_from_slice(g.add("channel_reply", &bytes));
+        assert_eq!(decode_channel_reply(bytes.clone()).expect("decode"), reply);
+
+        let segments = vec![data.slice(..3), data.slice(3..)];
+        let pieces = encode_channel_part(5, index, !more, segments, more, size);
+        assert_eq!(pieces.concat(), bytes, "the codec's own bytes");
+
+        let (left, at) = decode_channel_reply_in_place(bytes.clone()).expect("decode");
+        assert_eq!(bytes.slice(at), data);
+        let Ok(Some(ChannelBody::Part(part))) = left.result else {
+            panic!("not a part: {left:?}");
+        };
+        assert_eq!((part.data.len(), part.more, part.size), (0, more, size));
+    }
+    g.check();
+
+    // Fields in another order, one twice and an unknown one: read as the codec reads them.
+    let odd: &[&[u8]] = &[
+        &[0xb2, 0x01, 11],
+        &[0x18, 9, 0x0a, 2, 1, 2, 0x20, 7, 0x0a, 1, 3],
+        &[0x10, 1, 0x08, 5, 0x30, 1],
+    ];
+    let odd = Bytes::from(odd.concat());
+    let (left, at) = decode_channel_reply_in_place(odd.clone()).expect("decode");
+    let mut read = decode_channel_reply(odd.clone()).expect("decode");
+    let Ok(Some(ChannelBody::Part(part))) = &mut read.result else {
+        panic!("not a part: {read:?}");
+    };
+    assert_eq!(core::mem::take(&mut part.data), odd.slice(at));
+    assert_eq!(left, read);
+    for cut in 1..odd.len() {
+        let short = odd.slice(..cut);
+        assert_eq!(
+            decode_channel_reply_in_place(short.clone()).is_ok(),
+            decode_channel_reply(short).is_ok(),
+            "cut at {cut}"
+        );
+    }
+    let long: &[&[u8]] = &[
+        &[0x10, 1, 0xb2, 0x01, 4, 0x0a, 3, 1, 2, 3],
+        &[0x10, 1, 0xb2, 0x01, 1, 0x18, 9],
+        &[0x10, 1, 0xb2, 0x01, 0xff, 0xff, 0xff, 0xff, 0x0f],
+        &[0x10, 1, 0xb0, 0x01, 1],
+    ];
+    for long in long {
+        assert!(decode_channel_reply_in_place(*long).is_err(), "{long:?}");
+        assert!(decode_channel_reply(*long).is_err(), "{long:?}");
+    }
+}
+
+#[test]
 fn a_kept_pair_message_encodes_to_the_codecs_bytes() {
     use crate::segments::Segments;
     use crate::wire::codec::{ChannelMessage, ChannelWire};
@@ -472,6 +553,26 @@ fn a_kept_pair_message_encodes_to_the_codecs_bytes() {
     }
 }
 
+/// Reads a reply as [`decode_channel_reply`] does and as a client does, whole and joined from
+/// parts: all three must agree.
+fn read_every_way(reply: Bytes) -> Result<ChannelReply, crate::wire::error::WireError> {
+    use super::super::channel::{decode_channel_body, decode_channel_reply_in_place};
+    let read = decode_channel_reply(reply.clone());
+    let in_place = decode_channel_reply_in_place(reply.clone());
+    let body = decode_channel_body(reply);
+    match &read {
+        Ok(read) => {
+            assert_eq!(&in_place.expect("in place").0, read);
+            assert_eq!(Ok(body.expect("its body")), read.result);
+        }
+        Err(err) => {
+            assert_eq!(in_place.expect_err("in place").to_string(), err.to_string());
+            assert_eq!(body.expect_err("its body").to_string(), err.to_string());
+        }
+    }
+    read
+}
+
 #[test]
 fn a_later_description_is_refused_by_what_it_requires_before_anything_else_of_it() {
     use pb::lockstep_response::Result as R;
@@ -486,7 +587,7 @@ fn a_later_description_is_refused_by_what_it_requires_before_anything_else_of_it
             })),
             ..pb::ChannelReply::default()
         };
-        decode_channel_reply(Bytes::from(reply.encode_to_vec()))
+        read_every_way(Bytes::from(reply.encode_to_vec()))
             .expect_err("a later env")
             .to_string()
     };
@@ -581,7 +682,7 @@ fn a_description_is_measured_before_it_is_decoded() {
         Bytes::from(out)
     };
     let over = |description: &[u8], why: &str| {
-        let err = decode_channel_reply(reply(description)).expect_err(why);
+        let err = read_every_way(reply(description)).expect_err(why);
         assert!(err.to_string().contains(why), "{err}");
     };
     let entries = "more than 65536 parts";
@@ -608,9 +709,9 @@ fn a_description_is_measured_before_it_is_decoded() {
     let piece = field(20, &field(6, &field(1, &[]).repeat(half)));
     let mut pieces = vec![0x08, 1, 0x10, 1, 0x28, 1];
     pieces.extend(piece.repeat(3));
-    let err = decode_channel_reply(Bytes::from(pieces)).expect_err("in pieces");
+    let err = read_every_way(Bytes::from(pieces)).expect_err("in pieces");
     assert!(err.to_string().contains(entries), "{err}");
     // A field no message here defines is not counted, however often it comes.
     let later = field(900, &[]).repeat(MAX_DESCRIPTION_ENTRIES + 1);
-    assert!(decode_channel_reply(reply(&later)).is_ok());
+    assert!(read_every_way(reply(&later)).is_ok());
 }

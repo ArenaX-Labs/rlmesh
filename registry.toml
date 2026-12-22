@@ -20,6 +20,7 @@ pins = [
   "crates/rlmesh-protocol/tests/vectors/wire/channel.txt",
   "crates/rlmesh-protocol/tests/vectors/wire/channel_describe.txt",
   "crates/rlmesh-protocol/tests/vectors/wire/channel_messages.txt",
+  "crates/rlmesh-protocol/tests/vectors/wire/channel_parts.txt",
   "crates/rlmesh-protocol/tests/vectors/wire/lockstep.txt",
   "crates/rlmesh-protocol/tests/vectors/wire/lockstep_play.txt",
   "crates/rlmesh-protocol/tests/vectors/wire/model.txt",

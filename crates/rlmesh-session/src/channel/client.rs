@@ -2,13 +2,15 @@
 //! answers, the keep-alive and silence timer, deadlines, retries, cancel and close.
 //!
 //! Every reply is opened and handed to its request on the thread Zenoh receives it on, in the
-//! order it came off the link; only the pass over a large body runs elsewhere.
+//! order it came off the link; only the pass over a large body runs elsewhere. An answer in parts
+//! is joined where its caller takes it.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use tokio::sync::{Notify, mpsc};
+use tokio::task::JoinHandle;
 use tracing::{debug, info};
 use zenoh::Wait;
 use zenoh::bytes::ZBytes;
@@ -22,11 +24,11 @@ use zenoh::session::ZenohId;
 
 use super::core::{
     Address as ChannelAddress, ChannelClient, ChannelError, ClientConfig, ClientHandshake,
-    InboundReply, Incoming, Outgoing, read_retry_hint,
+    InboundReply, Incoming, Joined, Outgoing, read_retry_hint,
 };
 use super::{
     BULK_INLINE, CALL_PRIORITY, CONTROL_PRIORITY, Clock, Error, Payload, QUERY_TIMEOUT, Sequencer,
-    bulk, off_thread,
+    add_features, bulk, off_thread,
 };
 use crate::auth::Credential;
 use crate::crypto::suite::{Suite, Suites};
@@ -34,6 +36,7 @@ use crate::crypto::{Kind, Security, StaticKeypair};
 use crate::error::SessionError;
 use crate::host::OsRng;
 use crate::transport::{LinkProbe, SessionLease, Transport, segmented_payload};
+use crate::wire::error::WireError;
 use crate::wire::keys::SessionKeys;
 use crate::wire::{
     Answer, ChannelAccept, ChannelLimits, CtlError, CtlStatus, Operation, ParticipantId,
@@ -68,7 +71,8 @@ pub struct DialOptions {
     pub timeout: Duration,
     /// The lowest payload level it accepts.
     pub min_security: Security,
-    /// Features it implements.
+    /// Features it implements, besides those of every pair client of this build
+    /// ([`ClientConfig::supports`]).
     pub supports: Vec<String>,
     /// Features the server must implement.
     pub requires: Vec<String>,
@@ -180,7 +184,15 @@ impl Default for DialOptions {
 /// A request's answers on their way to its [`Replies`], in order; closed once the request is
 /// over. Most requests have one answer, so it holds one without a larger buffer.
 /// One answer and whether the channel said it was its request's last.
-type Delivered = (Result<Answer, Error>, bool);
+type Delivered = (Result<Arrived, Error>, bool);
+
+/// An answer as it waits for its caller: one that came in parts is joined only when it is taken,
+/// so that copy holds up no other reply.
+#[derive(Debug)]
+enum Arrived {
+    Whole(Answer),
+    InParts(Joined),
+}
 
 #[derive(Debug, Default)]
 struct Mailbox {
@@ -207,12 +219,12 @@ impl Mailbox {
 
 impl Sink {
     /// Hands on a failure that ends the request.
-    fn send(&self, answer: Result<Answer, Error>) {
-        self.reply(answer, true);
+    fn fail(&self, error: Error) {
+        self.reply(Err(error), true);
     }
 
     /// Hands on an answer, and whether the channel said it was the request's last.
-    fn reply(&self, answer: Result<Answer, Error>, last: bool) {
+    fn reply(&self, answer: Result<Arrived, Error>, last: bool) {
         self.0
             .state
             .lock()
@@ -497,7 +509,7 @@ impl Inner {
             (request, cancel)
         };
         if let Some(request) = request {
-            request.sink.send(Err(error));
+            request.sink.fail(error);
         }
         if let Some(cancel) = cancel {
             let _ = self.controls.send(cancel.message);
@@ -527,14 +539,28 @@ impl Inner {
         if taken.is_ok() {
             state.replied_ns = now;
         }
-        match taken {
+        let answer = match taken {
             Ok(Incoming::Reply {
                 request_id,
                 last,
                 result,
                 ..
             }) => {
-                let answer = result.map_err(|refusal| Error::refused(request_id, refusal));
+                let answer = result.map(Arrived::Whole);
+                let answer = answer.map_err(|refusal| Error::refused(request_id, refusal));
+                Ok((request_id, last, answer))
+            }
+            Ok(Incoming::Joined {
+                request_id,
+                last,
+                answer,
+                ..
+            }) => Ok((request_id, last, Ok(Arrived::InParts(answer)))),
+            Ok(_) => return,
+            Err(err) => Err(err),
+        };
+        match answer {
+            Ok((request_id, last, answer)) => {
                 let request = if last {
                     state.requests.remove(&request_id)
                 } else {
@@ -544,7 +570,7 @@ impl Inner {
                     request.sink.reply(answer, last);
                 }
             }
-            Ok(_) | Err(ChannelError::Closed) => {}
+            Err(ChannelError::Closed) => {}
             Err(ChannelError::Open(err)) => debug!(%err, "a pair reply did not open"),
             Err(err) => {
                 drop(state);
@@ -639,22 +665,20 @@ impl Inner {
             };
             if poll.silent {
                 for (request_id, request) in state.requests.drain() {
-                    request.sink.send(Err(Error::Silent {
+                    request.sink.fail(Error::Silent {
                         request_id,
                         idle: self.idle,
-                    }));
+                    });
                 }
                 silent = true;
                 sends.extend(poll.close.map(|out| out.message));
             }
             for expired in poll.expired {
                 if let Some(request) = state.requests.remove(&expired.request_id) {
-                    request
-                        .sink
-                        .send(Err(Error::Channel(ChannelError::TimedOut {
-                            request_id: expired.request_id,
-                            after: request.within.unwrap_or_default(),
-                        })));
+                    request.sink.fail(Error::Channel(ChannelError::TimedOut {
+                        request_id: expired.request_id,
+                        after: request.within.unwrap_or_default(),
+                    }));
                 }
                 sends.extend(expired.cancel.map(|out| out.message));
             }
@@ -762,6 +786,8 @@ impl Inner {
             request_id,
             answers: rx,
             inner: Arc::downgrade(self),
+            runtime: self.runtime.clone(),
+            joining: None,
             ended: false,
         })
     }
@@ -774,7 +800,7 @@ impl Inner {
             (out.message, state.requests.remove(&request_id))
         };
         if let Some(request) = request {
-            request.sink.send(Err(Error::Cancelled(request_id)));
+            request.sink.fail(Error::Cancelled(request_id));
         }
         let _ = self.controls.send(message);
         Ok(())
@@ -801,7 +827,7 @@ impl Inner {
         let now = self.clock.now_ns();
         let mut state = self.lock();
         for (_, request) in state.requests.drain() {
-            request.sink.send(Err(Error::Closed));
+            request.sink.fail(Error::Closed);
         }
         release(self.queries.clone());
         state.core.close(now).ok().map(|out| out.message)
@@ -979,7 +1005,7 @@ pub struct Connection {
     inner: Arc<Inner>,
     accept: ChannelAccept,
     suite: Suite,
-    keeper: Option<tokio::task::JoinHandle<()>>,
+    keeper: Option<JoinHandle<()>>,
 }
 
 impl std::fmt::Debug for Connection {
@@ -1146,7 +1172,7 @@ impl Connection {
         let session = transport.control().clone();
         let mut config = ClientConfig::new(address.clone(), client_name(&options)?);
         config.min_security = options.min_security;
-        config.supports.clone_from(&options.supports);
+        add_features(&mut config.supports, &options.supports);
         config.requires.clone_from(&options.requires);
         config.build.clone_from(&options.build);
         config.suites = super::allowed_suites(options.suites.as_ref())?;
@@ -1417,6 +1443,10 @@ pub struct Replies {
     request_id: u64,
     answers: Arc<Mailbox>,
     inner: Weak<Inner>,
+    runtime: tokio::runtime::Handle,
+    /// The answer in parts being joined, kept here so a caller that stops waiting for it finds it
+    /// again.
+    joining: Option<(JoinHandle<Result<Answer, WireError>>, bool)>,
     ended: bool,
 }
 
@@ -1435,14 +1465,30 @@ impl Replies {
     /// always is), or `None` after the last one.
     pub async fn next_reply(&mut self) -> Option<(Result<Answer, Error>, bool)> {
         loop {
+            if let Some((joining, last)) = &mut self.joining {
+                let (joined, last) = (joining.await, *last);
+                self.joining = None;
+                let answer = match joined {
+                    Ok(answer) => answer.map_err(|err| Error::Channel(err.into())),
+                    Err(_) => Err(Error::Closed),
+                };
+                return Some((answer, last));
+            }
             {
                 let mut state = self
                     .answers
                     .state
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner);
-                if let Some(answer) = state.0.pop_front() {
-                    return Some(answer);
+                match state.0.pop_front() {
+                    Some((Ok(Arrived::Whole(answer)), last)) => return Some((Ok(answer), last)),
+                    Some((Err(err), last)) => return Some((Err(err), last)),
+                    Some((Ok(Arrived::InParts(parts)), last)) => {
+                        let joining = self.runtime.spawn_blocking(move || parts.answer());
+                        self.joining = Some((joining, last));
+                        continue;
+                    }
+                    None => {}
                 }
                 if state.1 {
                     self.ended = true;

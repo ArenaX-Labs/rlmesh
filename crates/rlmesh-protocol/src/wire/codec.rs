@@ -78,11 +78,14 @@ mod reader;
 mod state;
 mod stream;
 mod view;
-pub(crate) use channel::peek_channel_request_id;
 pub use channel::{
     ChannelMessage, ChannelWire, decode_channel_accept, decode_channel_handshake,
     decode_channel_reply, decode_channel_request, encode_channel_accept, encode_channel_handshake,
     encode_channel_reply, encode_channel_request,
+};
+pub(crate) use channel::{
+    decode_channel_body, decode_channel_reply_in_place, encode_channel_part,
+    peek_channel_request_id,
 };
 pub use ctl::{
     decode_estop_signal, decode_reply, decode_request, decode_unauthenticated, decode_view_reply,

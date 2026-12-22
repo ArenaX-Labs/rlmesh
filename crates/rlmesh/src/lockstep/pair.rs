@@ -1076,6 +1076,9 @@ fn call_error(err: channel::Error, robot: &ParticipantId) -> GymError {
         Error::Refused { refusal, .. } if refusal.status == CtlStatus::Expired => {
             GymError::Closed(refusal.message)
         }
+        Error::Channel(ChannelError::Gap { .. }) => GymError::Closed(format!(
+            "part of an answer of the served env '{robot}' was lost on its way"
+        )),
         Error::Silent { idle, .. } => GymError::Closed(format!(
             "the served env '{robot}' went silent: nothing from its server for {idle:?}, so its \
              machine or the link to it is down"

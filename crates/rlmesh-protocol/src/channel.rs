@@ -19,6 +19,9 @@
 //!   `m/{name}`). A request may have several replies; the server keeps the replies of its last
 //!   completed requests, so a retry under the same request id gets the first result and never
 //!   runs the operation twice.
+//! - Parts: an answer over [`PART_BYTES`] goes as several replies, which the client joins
+//!   ([`Joined`]). Requests go whole. A server drops the parts it has not sent of an answer
+//!   whose request was cancelled or whose connection ended ([`Outgoing::is_wanted`]).
 //! - Liveness: an idle timeout from the last authenticated message, a client keep-alive after a
 //!   quarter of it, working notices from the server on a slow request, an explicit close, and
 //!   the transport's own report of a lost peer.
@@ -40,10 +43,11 @@ use crate::wire::codec;
 use crate::wire::error::WireError;
 use crate::wire::ids::{ParticipantId, SessionId, TenantId};
 use crate::wire::keys::SessionKeys;
-use alloc::sync::Arc;
+use alloc::sync::{Arc, Weak};
 use bytes::{BufMut, Bytes};
 
 mod client;
+mod parts;
 mod server;
 mod window;
 
@@ -51,6 +55,7 @@ pub use client::{
     ChannelClient, ClientConfig, ClientHandshake, Expired, InboundReply, Incoming, Outbound, Poll,
     Prepared,
 };
+pub use parts::Joined;
 pub use server::{
     ChannelServer, Clients, EndReason, HandshakeAnswer, Inbound, MAX_FEATURE_BYTES, MAX_FEATURES,
     Policy, QueryId, ServerConfig, ServerCounters, ServerEvent,
@@ -76,6 +81,11 @@ pub const MIN_IDLE_TIMEOUT_MS: u32 = 5_000;
 pub const DEFAULT_REPLY_WINDOW: u32 = 8;
 /// The bytes of replies a server keeps per connection; the oldest request's go first.
 pub const DEFAULT_REPLY_WINDOW_BYTES: usize = 64 << 20;
+/// The most bytes of an answer a server sends in one reply: a larger answer goes in parts of this
+/// size. A client takes parts of any size.
+pub const PART_BYTES: usize = 2 << 20;
+/// The largest answer a client joins from parts.
+pub const MAX_ANSWER_BYTES: usize = 1 << 30;
 /// The most calls a server runs at once on one connection.
 pub const DEFAULT_MAX_IN_FLIGHT: u32 = 256;
 /// The largest request a server takes.
@@ -214,8 +224,8 @@ pub enum ChannelError {
         /// The deadline, from when the request was made.
         after: core::time::Duration,
     },
-    /// An answer skipped one: the replies of request `request_id` from index `expected` on
-    /// were lost.
+    /// An answer, or a part of one, skipped one: the replies of request `request_id` from index
+    /// `expected` on were lost.
     #[error("request {request_id} skipped from answer {expected} to {got}")]
     Gap {
         /// The request.
@@ -277,17 +287,28 @@ impl Address {
 pub trait Received: Send + 'static {
     /// Calls `with` once with its bytes, in order.
     fn with_segments(&self, with: &mut dyn FnMut(&[&[u8]]));
+
+    /// Its bytes, in order, buffer by buffer.
+    fn segments(&self) -> Vec<&[u8]>;
 }
 
 impl Received for Vec<u8> {
     fn with_segments(&self, with: &mut dyn FnMut(&[&[u8]])) {
         with(&[self]);
     }
+
+    fn segments(&self) -> Vec<&[u8]> {
+        vec![self]
+    }
 }
 
 impl Received for Vec<Bytes> {
     fn with_segments(&self, with: &mut dyn FnMut(&[&[u8]])) {
-        with(&self.iter().map(Bytes::as_ref).collect::<Vec<_>>());
+        with(&self.segments());
+    }
+
+    fn segments(&self) -> Vec<&[u8]> {
+        self.iter().map(Bytes::as_ref).collect()
     }
 }
 
@@ -316,9 +337,18 @@ pub(crate) struct Plain {
 enum PlainBody {
     Encoded(Bytes),
     Message(codec::ChannelMessage),
+    Segments(Arc<[Bytes]>),
 }
 
 impl Plain {
+    /// An encoded message in the buffers it lies in.
+    fn segments(segments: Vec<Bytes>) -> Self {
+        Self {
+            len: segments.iter().map(Bytes::len).sum(),
+            body: PlainBody::Segments(segments.into()),
+        }
+    }
+
     pub(crate) fn new(wire: codec::ChannelWire) -> Self {
         match wire {
             codec::ChannelWire::Encoded(bytes) => Self {
@@ -340,6 +370,9 @@ impl Plain {
         match &self.body {
             PlainBody::Encoded(bytes) => out.put(bytes.clone()),
             PlainBody::Message(message) => message.encode_into(out),
+            PlainBody::Segments(segments) => {
+                segments.iter().for_each(|segment| out.put(segment.clone()));
+            }
         }
     }
 }
@@ -351,6 +384,7 @@ pub struct Outgoing {
     sealing: Sealing,
     keyexpr: Arc<str>,
     plain: Plain,
+    wanted: Option<Weak<()>>,
 }
 
 impl Outgoing {
@@ -359,7 +393,14 @@ impl Outgoing {
             sealing,
             keyexpr: keyexpr.clone(),
             plain,
+            wanted: None,
         }
+    }
+
+    /// Whether it is still worth sending: false for a part of an answer whose request was
+    /// cancelled or whose connection ended.
+    pub fn is_wanted(&self) -> bool {
+        self.wanted.as_ref().is_none_or(|w| w.strong_count() > 0)
     }
 
     /// Its kind: each kind has its own sequence numbers and replay window.
@@ -403,6 +444,7 @@ impl Clone for Outgoing {
             sealing: self.sealing.duplicate(),
             keyexpr: self.keyexpr.clone(),
             plain: self.plain.clone(),
+            wanted: self.wanted.clone(),
         }
     }
 }

@@ -14,6 +14,8 @@
 #[allow(unused_imports)]
 use crate::prelude::*;
 
+use bytes::Bytes;
+
 use crate::crypto::Security;
 use crate::wire::authority::CtlError;
 use crate::wire::ids::ParticipantId;
@@ -216,6 +218,20 @@ pub enum ChannelBody {
     Working,
     /// An env's or a model's answer.
     Answer(Answer),
+    /// A part of an answer too large for one reply.
+    Part(ChannelPart),
+}
+
+/// A part of an answer: the parts' `data`, joined in order, is the encoded [`ChannelReply`] that
+/// would have carried the answer whole.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChannelPart {
+    /// The next bytes of the answer.
+    pub data: Bytes,
+    /// Another part of the answer follows.
+    pub more: bool,
+    /// The whole answer's bytes, on its first part only (0: not the first).
+    pub size: u64,
 }
 
 /// One reply to a pair request: server to client, sealed under the down key.
@@ -236,6 +252,9 @@ impl ChannelReply {
     /// Whether it carries an answer (sealed at the connection's level) rather than a control
     /// message (always encrypted).
     pub fn is_answer(&self) -> bool {
-        matches!(self.result, Ok(Some(ChannelBody::Answer(_))))
+        matches!(
+            self.result,
+            Ok(Some(ChannelBody::Answer(_) | ChannelBody::Part(_)))
+        )
     }
 }

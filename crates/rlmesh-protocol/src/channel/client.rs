@@ -5,6 +5,7 @@ use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use bytes::Bytes;
 
+use super::parts::{Data, Joined, Joining, fits, malformed};
 use super::{
     Address, ChannelError, DEFAULT_SECURITY, MAX_HANDSHAKE_REPLY_BYTES, MIN_IDLE_TIMEOUT_MS,
     Outgoing, Plain, at_least, level_name, reply_kind, request_kind,
@@ -24,7 +25,7 @@ use crate::wire::channel::{
 use crate::wire::codec;
 use crate::wire::error::WireError;
 use crate::wire::version::{
-    PAIR_REVISION, WIRE_REVISION, missing_features, pair_revision_mismatch,
+    PAIR_REVISION, WIRE_REVISION, missing_features, pair_client_features, pair_revision_mismatch,
 };
 use crate::wire::{CtlError, ParticipantId};
 
@@ -37,7 +38,7 @@ pub struct ClientConfig {
     pub name: ParticipantId,
     /// The lowest payload level it accepts.
     pub min_security: Security,
-    /// Features it implements.
+    /// Features it implements, by default [`pair_client_features`].
     pub supports: Vec<String>,
     /// Features the server must implement.
     pub requires: Vec<String>,
@@ -60,7 +61,7 @@ impl ClientConfig {
             address,
             name,
             min_security: DEFAULT_SECURITY,
-            supports: Vec::new(),
+            supports: pair_client_features(),
             requires: Vec::new(),
             build: String::new(),
             suites: Suites::default(),
@@ -103,7 +104,7 @@ pub struct Outbound {
 }
 
 /// What a reply was ([`ChannelClient::open`]).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub enum Incoming {
     /// The hello was answered: the connection is open.
     Welcome {
@@ -120,6 +121,24 @@ pub enum Incoming {
         last: bool,
         /// The answer, or the refusal.
         result: Result<Answer, CtlError>,
+    },
+    /// The last part of an answer to a call: the answer, still to be read.
+    Joined {
+        /// The request.
+        request_id: u64,
+        /// The part's place among the request's answers.
+        index: u32,
+        /// The request's final reply: it is no longer in flight.
+        last: bool,
+        /// The answer.
+        answer: Joined,
+    },
+    /// A part of an answer to a call, with more of it to come.
+    Part {
+        /// The request.
+        request_id: u64,
+        /// The part's place among the request's answers.
+        index: u32,
     },
     /// The server is still working on the request.
     Working {
@@ -187,7 +206,7 @@ enum ReplyStep {
     },
     Opened {
         header: Header,
-        reply: Result<ChannelReply, WireError>,
+        reply: Result<(ChannelReply, Option<Data>), WireError>,
     },
 }
 
@@ -228,7 +247,7 @@ impl InboundReply {
                 msg,
                 opening,
                 keyexpr,
-            } => return Self::open_received(msg.as_ref(), &opening, &keyexpr),
+            } => return Self::open_received(msg, &opening, &keyexpr),
             step => return Self { step },
         };
         let step = match opening.finish(&keyexpr, &mut msg) {
@@ -238,7 +257,7 @@ impl InboundReply {
                 let body = Bytes::from(msg).slice(HEADER_LEN..len - TAG_LEN);
                 ReplyStep::Opened {
                     header,
-                    reply: codec::decode_channel_reply(body),
+                    reply: codec::decode_channel_reply(body).map(|reply| (reply, None)),
                 }
             }
             Err(err) => ReplyStep::Failed(err.into()),
@@ -246,20 +265,31 @@ impl InboundReply {
         Self { step }
     }
 
-    fn open_received(msg: &dyn Received, opening: &Opening, keyexpr: &str) -> Self {
+    fn open_received(msg: Box<dyn Received>, opening: &Opening, keyexpr: &str) -> Self {
         let header = *opening.header();
-        let step = read(msg, |msg| match opening.finish_segments(keyexpr, msg) {
-            Ok(Body::Clear(body)) => ReplyStep::Opened {
+        let opened = read(msg.as_ref(), |msg| {
+            Ok(match opening.finish_segments(keyexpr, msg)? {
+                Body::Clear(body) => (codec::decode_channel_reply_in_place(body), None),
+                Body::Decrypted(body) => {
+                    let reply = codec::decode_channel_reply_in_place(body.clone());
+                    (reply, Some(body))
+                }
+            })
+        });
+        let step = match opened.unwrap_or(Err(OpenError::Truncated)) {
+            Ok((reply, body)) => ReplyStep::Opened {
                 header,
-                reply: codec::decode_channel_reply(body),
-            },
-            Ok(Body::Decrypted(body)) => ReplyStep::Opened {
-                header,
-                reply: codec::decode_channel_reply(body),
+                reply: reply.map(|(reply, at)| {
+                    let part = matches!(reply.result, Ok(Some(ChannelBody::Part(_))));
+                    let data = part.then(|| match body {
+                        Some(body) => Data::Own(body.slice(at)),
+                        None => Data::arrived(msg, HEADER_LEN + at.start..HEADER_LEN + at.end),
+                    });
+                    (reply, data)
+                }),
             },
             Err(err) => ReplyStep::Failed(err.into()),
-        })
-        .unwrap_or(ReplyStep::Failed(OpenError::Truncated.into()));
+        };
         Self { step }
     }
 }
@@ -533,6 +563,7 @@ struct Pending {
     kind: Kind,
     plain: Plain,
     next_index: u32,
+    joining: Option<Joining>,
     deadline_ns: Option<u64>,
 }
 
@@ -659,6 +690,7 @@ impl ChannelClient {
                     kind,
                     plain,
                     next_index: 0,
+                    joining: None,
                     deadline_ns: None,
                 },
             );
@@ -910,7 +942,7 @@ impl ChannelClient {
         self.down.commit(&header)?;
         self.heard_ns = self.heard_ns.max(now_ns);
         self.replied_ns = self.replied_ns.max(now_ns);
-        let reply = reply?;
+        let (reply, data) = reply?;
         let kind = header.kind;
         if reply_kind(reply.is_answer()) != kind {
             return Err(WireError::malformed("channel reply", "under the wrong kind").into());
@@ -920,9 +952,6 @@ impl ChannelClient {
         let generation = self.accept.generation;
         let Some(pending) = self.pending.get_mut(&request_id) else {
             return Ok(Incoming::Stray { request_id });
-        };
-        let malformed = |why: &str| -> Result<Incoming, ChannelError> {
-            Err(WireError::malformed("channel reply", why.to_string()).into())
         };
         match pending.what {
             What::Hello => {
@@ -934,12 +963,15 @@ impl ChannelClient {
                     Ok(Some(ChannelBody::Working)) | Ok(Some(ChannelBody::Welcome(_)))
                         if !reply.last =>
                     {
-                        return malformed("an interim reply to a hello");
+                        return Err(malformed("an interim reply to a hello").into());
                     }
                     _ => {
                         self.pending.remove(&request_id);
                         self.state = State::Closed;
-                        return malformed("a hello answered without this connection's welcome");
+                        return Err(malformed(
+                            "a hello answered without this connection's welcome",
+                        )
+                        .into());
                     }
                 };
                 self.pending.remove(&request_id);
@@ -958,66 +990,89 @@ impl ChannelClient {
                 let result = match reply.result {
                     Ok(None) => Ok(()),
                     Err(err) => Err(err),
-                    Ok(Some(_)) => return malformed("a body on an acknowledgement"),
+                    Ok(Some(_)) => return Err(malformed("a body on an acknowledgement").into()),
                 };
                 if !reply.last {
-                    return malformed("an acknowledgement that is not the last reply");
+                    return Err(malformed("an acknowledgement that is not the last reply").into());
                 }
                 self.pending.remove(&request_id);
                 Ok(Incoming::Ack { request_id, result })
             }
             What::Call => {
-                let result = match reply.result {
+                let (index, last) = (reply.index, reply.last);
+                let body = match reply.result {
                     Ok(Some(ChannelBody::Working)) => {
-                        if reply.last {
-                            return malformed("a working notice as the last reply");
+                        if last {
+                            return Err(malformed("a working notice as the last reply").into());
                         }
                         return Ok(Incoming::Working { request_id });
                     }
-                    Ok(Some(ChannelBody::Answer(answer))) => {
-                        let fits = matches!(
-                            (&answer, server),
-                            (Answer::Env(_) | Answer::EnvDescription(_), ServerKind::Env)
-                                | (Answer::Model(..), ServerKind::Model)
-                        );
-                        if !fits {
-                            return malformed("an answer of the other server kind");
+                    Ok(Some(body @ (ChannelBody::Answer(_) | ChannelBody::Part(_)))) => {
+                        if !last && index == u32::MAX {
+                            return Err(malformed("an answer past the last index").into());
                         }
-                        if !reply.last && reply.index == u32::MAX {
-                            return malformed("an answer past the last index");
-                        }
-                        Ok(answer)
+                        Ok(body)
                     }
                     Err(err) => Err(err),
                     Ok(None | Some(ChannelBody::Welcome(_))) => {
-                        return malformed("a call answered with no answer");
+                        return Err(malformed("a call answered with no answer").into());
                     }
                 };
-                if reply.index > pending.next_index {
+                if index > pending.next_index {
                     return Err(ChannelError::Gap {
                         request_id,
                         expected: pending.next_index,
-                        got: reply.index,
+                        got: index,
                     });
                 }
-                if result.is_ok() && reply.index < pending.next_index {
-                    return Ok(Incoming::Duplicate {
-                        request_id,
-                        index: reply.index,
-                    });
+                if body.is_ok() && index < pending.next_index {
+                    return Ok(Incoming::Duplicate { request_id, index });
                 }
-                let last = reply.last || result.is_err();
+                let incoming = match body {
+                    Ok(ChannelBody::Part(part)) => {
+                        if last && part.more {
+                            return Err(malformed("a last part with more to come").into());
+                        }
+                        let data = data.unwrap_or(Data::Own(part.data.clone()));
+                        match Joining::take(&mut pending.joining, &part, data, server)? {
+                            None => Incoming::Part { request_id, index },
+                            Some(answer) => Incoming::Joined {
+                                request_id,
+                                index,
+                                last,
+                                answer,
+                            },
+                        }
+                    }
+                    Ok(ChannelBody::Answer(answer)) => {
+                        fits(&answer, server)?;
+                        if pending.joining.is_some() {
+                            return Err(malformed("an answer between another's parts").into());
+                        }
+                        Incoming::Reply {
+                            request_id,
+                            index,
+                            last,
+                            result: Ok(answer),
+                        }
+                    }
+                    Err(refusal) => {
+                        self.pending.remove(&request_id);
+                        return Ok(Incoming::Reply {
+                            request_id,
+                            index,
+                            last: true,
+                            result: Err(refusal),
+                        });
+                    }
+                    Ok(_) => return Err(malformed("a call answered with no answer").into()),
+                };
                 if last {
                     self.pending.remove(&request_id);
                 } else {
                     pending.next_index += 1;
                 }
-                Ok(Incoming::Reply {
-                    request_id,
-                    index: reply.index,
-                    last,
-                    result,
-                })
+                Ok(incoming)
             }
         }
     }

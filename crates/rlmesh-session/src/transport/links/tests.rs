@@ -131,7 +131,7 @@ fn a_link_stalls_only_when_its_peer_takes_almost_nothing_for_the_whole_window() 
 
 /// A pair's limits, as its server gives them to its guard.
 fn pair() -> GuardLimits {
-    crate::channel::limits::tuning(0).guard
+    crate::channel::limits::tuning(Duration::ZERO).guard
 }
 
 /// Scans a link every [`SCAN`] for `secs` seconds, its counters (waiting, taken, received) at

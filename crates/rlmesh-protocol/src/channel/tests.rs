@@ -3,6 +3,8 @@ mod decode;
 mod join;
 mod liveness;
 mod order;
+#[cfg(feature = "std")]
+mod parts;
 mod requests;
 mod split;
 mod suites;
@@ -117,7 +119,10 @@ impl Rig {
 
     /// A client with static key `seed` joined and welcomed.
     fn join(&mut self, seed: u8, name: &str) -> ChannelClient {
-        let config = self.client_config(name);
+        self.join_as(seed, self.client_config(name))
+    }
+
+    fn join_as(&mut self, seed: u8, config: ClientConfig) -> ChannelClient {
         let mut client = self.dial(seed, config).0.expect("joined");
         let hello = client.hello(self.now).expect("hello");
         let (events, got) = self.send(&hello.message);

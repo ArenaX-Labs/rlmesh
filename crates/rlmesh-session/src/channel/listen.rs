@@ -13,6 +13,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use super::Error;
+use super::add_features;
 use super::client::{Connection, DialOptions};
 use super::core::{
     Address as ChannelAddress, Clients, DEFAULT_MAX_MESSAGE_BYTES, Policy, ServerConfig,
@@ -60,8 +61,9 @@ pub struct ListenOptions {
     pub pending_handshakes: Option<usize>,
     /// Features it states in its accept; a client that requires one it lacks refuses it.
     pub supports: Vec<String>,
-    /// Features it states its clients must implement; a client lacking one refuses it, and its
-    /// hello is refused `INCOMPATIBLE` should it not.
+    /// Features it states its clients must implement, besides those every pair server requires
+    /// ([`ServerConfig::requires`]); a client lacking one refuses it, and its hello is refused
+    /// `INCOMPATIBLE` should it not.
     pub requires: Vec<String>,
     /// The crypto suites it allows (`None`: as [`SUITES_VAR`](super::SUITES_VAR) names, else
     /// classical only). A client is accepted only on the best suite both allow.
@@ -154,20 +156,19 @@ fn receive_limit(limit: u32) -> usize {
     (limit as usize).saturating_add(OVERHEAD + ZENOH_FRAMING)
 }
 
-/// A pair server's link settings: room on its sends for its largest message on a slow link,
-/// and nothing over its request limit reassembled.
+/// A pair server's link settings: room on its sends for one part of an answer, and nothing over
+/// its request limit of `limit` bytes reassembled.
 pub(super) fn server_tuning(limit: u32) -> TransportTuning {
     TransportTuning {
         max_message_bytes: Some(receive_limit(limit)),
-        ..limits::tuning(limit)
+        ..limits::tuning(limits::PART_WAIT)
     }
 }
 
 /// A pair client's link settings: it learns the server's limit only in the accept, after the
-/// link is up, so its sends get room for the default limit and the answers it takes are bounded
-/// only by Zenoh.
+/// link is up, so its sends get room for a request of the default limit.
 pub(super) fn client_tuning() -> TransportTuning {
-    limits::tuning(DEFAULT_MAX_MESSAGE_BYTES)
+    limits::tuning(limits::request_wait(DEFAULT_MAX_MESSAGE_BYTES))
 }
 
 type Servers = HashMap<SocketAddr, (Transport, AddressKey)>;
@@ -304,8 +305,8 @@ pub async fn listen<H: Handler>(
     if let Some(pending) = options.pending_handshakes {
         config.candidates = pending;
     }
-    config.supports.clone_from(&options.supports);
-    config.requires.clone_from(&options.requires);
+    add_features(&mut config.supports, &options.supports);
+    add_features(&mut config.requires, &options.requires);
     config.suites = super::allowed_suites(options.suites.as_ref())?;
     config.post_quantum_integrity = options.post_quantum_integrity;
     let server_name = config.address.server.to_string();
@@ -407,19 +408,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_server_bounds_what_its_links_reassemble_and_both_ends_share_the_pairs_limits() {
+    fn a_server_bounds_what_its_links_reassemble_and_waits_for_a_part_where_a_client_waits_for_a_request()
+     {
         let server = server_tuning(DEFAULT_MAX_MESSAGE_BYTES);
         assert_eq!(
             server.max_message_bytes,
             Some(DEFAULT_MAX_MESSAGE_BYTES as usize + OVERHEAD + ZENOH_FRAMING)
         );
         assert_eq!(client_tuning().max_message_bytes, None);
+        assert_eq!(server.block_wait, Some(Duration::from_secs(5)));
+        let client = client_tuning();
+        assert!(client.block_wait >= Some(Duration::from_secs(69)));
         assert_eq!(
             TransportTuning {
                 max_message_bytes: None,
+                block_wait: client.block_wait,
                 ..server
             },
-            client_tuning()
+            client,
+            "the rest is the same at both ends"
         );
     }
 }

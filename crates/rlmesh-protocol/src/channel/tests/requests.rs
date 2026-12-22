@@ -637,9 +637,13 @@ fn a_call_counts_its_request_with_its_id_at_its_widest() {
         }
         let mut config = ServerConfig::new(address(kind), Clients::Any);
         config.limits.max_message_bytes = u32::try_from(widest).unwrap();
+        // The limit covers the hello too, so one with no features fits it.
+        config.requires.clear();
         let mut rig = Rig::with(config);
         rig.now = 3 * SECOND;
-        let mut client = rig.join(2, "driver");
+        let mut bare = rig.client_config("driver");
+        bare.supports.clear();
+        let mut client = rig.join_as(2, bare);
         let prepared = client
             .prepare_request(operation.clone(), rig.now)
             .expect("request");
