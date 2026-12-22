@@ -501,10 +501,9 @@ def test_a_model_set_to_resume_on_its_own_takes_the_arm_back_when_the_operator_l
         operator.acquire()
         wait_until("the model's lease gone", lambda: not model.holds)
         assert model.stats()["parked"] == []
+        wait_until("a start skipped", lambda: model.stats()["skipped"]["parked"] > 0)
         operator.release()
         wait_until("the model driving again, unresumed", driving)
-        stats = model.stats()
-        assert stats["skipped"]["parked"] > 0
         assert not [e for e in model.events() if e["kind"] == "parked"]
         model.stop()
         thread.join(WAIT)

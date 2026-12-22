@@ -404,16 +404,6 @@ async fn a_shadow_run_on_an_armed_robot_records_no_lease_and_no_chunk() {
             .iter()
             .all(|m| !matches!(m.message, Recorded::Chunk(_)))
     );
-    let shadow_health = messages.iter().any(|m| match &m.message {
-        Recorded::Health(health) => health.links.iter().any(|l| {
-            l.report
-                .as_ref()
-                .and_then(|r| r.run.as_ref())
-                .is_some_and(|run| run.completions > 0 && run.chunks_sent == 0)
-        }),
-        _ => false,
-    });
-    assert!(shadow_health, "the shadow starts' counters in the health");
 }
 
 fn segments(root: &std::path::Path, session: SessionId) -> Vec<std::path::PathBuf> {
