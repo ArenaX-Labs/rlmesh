@@ -13,6 +13,25 @@ fn a_reserved_session_binds_once_and_only_its_env_is_in_process() {
     assert!(in_process_slot(&format!("{session}/env")).is_none());
 }
 
+#[test]
+fn an_answer_no_longer_kept_is_no_refusal_of_the_call() {
+    let refused = |status| {
+        let refusal = CtlError::new(status, "why");
+        let request_id = 3;
+        call_error(
+            channel::Error::Refused {
+                request_id,
+                refusal,
+            },
+            &ParticipantId::new("env").unwrap(),
+        )
+    };
+    let expired = refused(CtlStatus::Expired);
+    assert!(matches!(expired, GymError::Closed(_)), "{expired:?}");
+    let denied = refused(CtlStatus::InvalidRequest);
+    assert!(matches!(denied, GymError::Refused(_)), "{denied:?}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_pair_bindings_debug_shows_its_address_without_the_key() {
     let binding = bind_env("127.0.0.1:0/shown", false).await.unwrap();

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import signal
 import threading
 import time
 from types import SimpleNamespace
@@ -604,7 +605,7 @@ def test_a_step_that_timed_out_is_not_followed_by_another_until_a_reset() -> Non
         with pytest.raises(TimeoutError, match=r"may have run, so reset the env"):
             remote.step(0)
         for _ in range(2):
-            with pytest.raises(RuntimeError, match=r"call reset before the next step"):
+            with pytest.raises(RuntimeError, match=r"needs a reset before it can step"):
                 remote.step(0)
         env.release.set()
         assert remote.reset(seed=7)[1]["seed"] == 7
@@ -614,6 +615,37 @@ def test_a_step_that_timed_out_is_not_followed_by_another_until_a_reset() -> Non
         remote.close()
     finally:
         env.release.set()
+        server.shutdown()
+
+
+@pytest.mark.parametrize("lanes", [1, 2])
+def test_an_interrupt_that_loses_a_steps_answer_needs_a_reset(lanes: int) -> None:
+    import rlmesh
+
+    class InterruptedEnv(TinyEnv):
+        def step(self, action: object):
+            signal.raise_signal(signal.SIGINT)
+            return super().step(action)
+
+    env: Any = InterruptedEnv()
+    server = env_server(env if lanes == 1 else [env, TinyEnv()])
+    server.start()
+    try:
+        if lanes == 1:
+            remote: Any = rlmesh.RemoteEnv(server.address)
+            action: Any = 0
+        else:
+            remote = rlmesh.RemoteVectorEnv(server.address)
+            action = [0, 0]
+        remote.reset(seed=0)
+        with pytest.raises(KeyboardInterrupt):
+            remote.step(action)
+        with pytest.raises(RuntimeError, match=r"needs a reset before it can step"):
+            remote.step(action)
+        assert env.step_count == 1
+        remote.reset(seed=0)
+        remote.close()
+    finally:
         server.shutdown()
 
 

@@ -151,9 +151,9 @@ impl RemoteVectorEnv {
     /// by a reset since the last step; a lane stepped after its episode
     /// ended, without a reset, does not count).
     ///
-    /// After a step that may have run unseen (it timed out, was cancelled, or its connection was
-    /// lost), every step fails (the RuntimeError class) until a `reset`, also on a new
-    /// client of the same env in this process.
+    /// It fails (the RuntimeError class) before this client's first `reset`, and after a step that
+    /// may have run unseen (it timed out, was cancelled, or its connection was lost) until the
+    /// next one.
     #[allow(clippy::type_complexity)]
     pub fn step(
         &mut self,
@@ -194,7 +194,6 @@ impl RemoteVectorEnv {
         subscriptions: Vec<crate::ext::CancelSubscription>,
     ) -> Result<(Value, Vec<f64>, Vec<bool>, Vec<bool>, InfoDict)> {
         let observation = self.shared.contract.observation_space().wire().clone();
-        let before = self.core_mut()?.steps_sent();
         let stepped = self
             .io_subscribed(subscriptions, move |core| {
                 Box::pin(async move {
@@ -210,7 +209,9 @@ impl RemoteVectorEnv {
                 })
             })
             .await;
-        self.core_mut()?.note_cancelled(before, &stepped);
+        if matches!(stepped, Err(Error::Cancelled)) {
+            self.core_mut()?.lose_answer();
+        }
         stepped
     }
 }

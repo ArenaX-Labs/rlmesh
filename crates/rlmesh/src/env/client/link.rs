@@ -87,20 +87,13 @@ fn outcome_known(error: &crate::lockstep::GymError) -> bool {
         GymError::Env(_)
             | GymError::Refused(_)
             | GymError::Value(_)
+            | GymError::Map(_)
             | GymError::Config(_)
             | GymError::Session(rlmesh_session::SessionError::Rejected(_))
     )
 }
 
 impl Link {
-    /// The steps sent so far, answered or not.
-    pub(super) fn steps_sent(&self) -> u64 {
-        match self {
-            Self::Lockstep { client, .. } => client.steps_sent(),
-            Self::View { view, .. } => open_view(view).map_or(0, |view| view.steps_sent()),
-        }
-    }
-
     pub(super) fn address(&self) -> &str {
         match self {
             Self::Lockstep { address, .. } | Self::View { address, .. } => address,
@@ -210,8 +203,7 @@ impl Link {
                 let [action] = actions else {
                     return Err(Error::invalid_argument("a Gym view has one lane"));
                 };
-                let actions =
-                    crate::lockstep::view::action_values(action).map_err(lockstep_error)?;
+                let actions = crate::lockstep::view::action_values(action).map_err(&mut failed)?;
                 let step = open_view(view)?.step(&actions).await.map_err(&mut failed)?;
                 let (reward, terminated, truncated) =
                     (step.reward, step.terminated, step.truncated);

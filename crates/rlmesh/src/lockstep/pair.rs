@@ -964,6 +964,10 @@ fn call_error(err: channel::Error, robot: &ParticipantId) -> GymError {
     match err {
         Error::Gone { .. } | Error::Closed | Error::Cancelled(_) => gone(robot),
         Error::Refused { refusal, .. } if refusal.status == CtlStatus::NotReady => gone(robot),
+        // It may have run, its answer no longer kept.
+        Error::Refused { refusal, .. } if refusal.status == CtlStatus::Expired => {
+            GymError::Closed(refusal.message)
+        }
         Error::Silent { idle, .. } => GymError::Closed(format!(
             "the served env '{robot}' went silent: nothing from its server for {idle:?}, so its \
              machine or the link to it is down"

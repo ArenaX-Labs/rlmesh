@@ -69,8 +69,8 @@ impl Holding {
             assert_eq!(err.class(), ErrorClass::RuntimeError, "{err}");
             assert_eq!(
                 err.to_string(),
-                "RemoteEnv does not know whether its last step ran, so the env may be a step \
-                 ahead: call reset before the next step"
+                "RemoteEnv needs a reset before it can step: it has not reset the env on this \
+                 connection, or its last step may have run without its answer arriving"
             );
         }
         assert_eq!(remote.render(None).unwrap(), None);
@@ -105,7 +105,7 @@ fn a_step_that_timed_out_is_not_followed_by_another_until_a_reset() {
 }
 
 #[test]
-fn a_step_cancelled_while_it_runs_leaves_the_same_doubt_to_the_next_client() {
+fn a_step_cancelled_while_it_runs_is_not_followed_by_another_until_a_reset() {
     let held = held();
     let mut remote = dial(held.server.address()).unwrap();
     reset(&mut remote, None);
@@ -118,12 +118,19 @@ fn a_step_cancelled_while_it_runs_leaves_the_same_doubt_to_the_next_client() {
     });
     assert_eq!(err, Error::Cancelled);
     held.gate.send(()).unwrap();
+    held.refuses_until_a_reset(&mut remote);
     remote.close().unwrap();
-    held.refuses_until_a_reset(&mut dial(held.server.address()).unwrap());
-    let mut settled = dial(held.server.address()).unwrap();
-    held.gate.send(()).unwrap();
-    step(&mut settled, 1).unwrap();
-    settled.close().unwrap();
+    held.server.shutdown().unwrap();
+}
+
+#[test]
+fn a_new_client_resets_the_env_before_its_first_step() {
+    let held = held();
+    for _ in 0..2 {
+        let mut remote = dial(held.server.address()).unwrap();
+        held.refuses_until_a_reset(&mut remote);
+        remote.close().unwrap();
+    }
     held.server.shutdown().unwrap();
 }
 
@@ -167,7 +174,8 @@ fn a_connection_lost_in_the_middle_of_a_step_leaves_the_env_to_a_reset() {
     assert_eq!(err.class(), ErrorClass::ConnectionError, "{err}");
     assert!(
         err.to_string().ends_with(
-            ". The step may have run, so connect again and reset the env before the next step"
+            ". The step may have run, so reset the env before the next step, on a new connection \
+             if this one is lost"
         ),
         "{err}"
     );

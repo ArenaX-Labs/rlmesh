@@ -162,6 +162,7 @@ void a_cancel_beats_the_answer() {
   script->fire = &handle;
   cancelled([&] { remote.step(0); });
   script->fire = nullptr;
+  remote.reset();
   remote.step(0);
   remote.close();
   server.shutdown();
@@ -175,6 +176,7 @@ void a_cancel_beats_the_answer() {
   lanes->fire = &vector_handle;
   cancelled([&] { vector.step(actions); });
   lanes->fire = nullptr;
+  vector.reset();
   vector.step(actions);
   vector.close();
   vector_server.shutdown();

@@ -583,11 +583,6 @@ impl GymView {
         self.observe(0.0, false, false, 0, Vec::new(), reply.info_json)
     }
 
-    /// The steps sent so far, answered or not.
-    pub(crate) fn steps_sent(&self) -> u64 {
-        self.step.load(Ordering::Acquire)
-    }
-
     /// One view step: `actions` by action entry name.
     pub async fn step(&self, actions: &[(String, Value)]) -> Result<ViewStep, GymError> {
         self.play(actions, false).await

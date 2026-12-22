@@ -246,6 +246,11 @@ impl ClientCore {
         })
     }
 
+    /// A Ctrl-C raised once the step's method returns loses its answer: raised here instead.
+    fn interrupted_step(&mut self) -> PyResult<()> {
+        check_signals().inspect_err(|_| self.client.lose_answer())
+    }
+
     fn plan_rpc(
         &mut self,
         py: Python<'_>,
@@ -474,6 +479,7 @@ client_class!(PyEnvClient, "env_client", "RemoteEnv", {
                 info.as_any(),
             ],
         )?;
+        this.core.interrupted_step()?;
         let _ = total_guard.finish(action_bytes_len + obs_bytes_len + info_bytes_len);
         Ok(tuple.into_any().unbind())
     }
@@ -534,7 +540,7 @@ client_class!(PyVectorEnvClient, "vector_env_client", "RemoteVectorEnv", {
         let truncated = vector_bool_to_py(py, &result.truncated)?;
         let info = info_to_pydict(py, result.info.as_ref())?;
 
-        Ok(PyTuple::new(
+        let tuple = PyTuple::new(
             py,
             [
                 obs.as_any(),
@@ -543,9 +549,9 @@ client_class!(PyVectorEnvClient, "vector_env_client", "RemoteVectorEnv", {
                 truncated.bind(py).as_any(),
                 info.as_any(),
             ],
-        )?
-        .into_any()
-        .unbind())
+        )?;
+        this.core.interrupted_step()?;
+        Ok(tuple.into_any().unbind())
     }
 });
 
