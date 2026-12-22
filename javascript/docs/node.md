@@ -115,10 +115,11 @@ of it.
 `control` ends in one of these ways, and every part that was moving is safe
 first:
 
-| Cause                               | `control`               |
-| ----------------------------------- | ----------------------- |
-| `signal` aborts, or `robot.close()` | resolves                |
-| `tick` or a handler throws          | rejects with that error |
+| Cause                                  | `control`                          |
+| -------------------------------------- | ---------------------------------- |
+| `signal` aborts, or `robot.close()`    | resolves                           |
+| `tick` or a handler throws             | rejects with that error            |
+| Another process takes the robot's name | rejects with the code `NAME_TAKEN` |
 
 When a `safe` handler throws, it is called again before the loop ends. If it keeps
 throwing, `control` rejects with the code `UNSAFE`, which names the parts that may
@@ -196,6 +197,7 @@ What a session refuses or loses is a `SessionError`. Its `code` says which.
 | `LEASE_BUSY`, `GROUP_BUSY` | An equal or higher class commands the part, or another part of its group     |
 | `NOT_READY`                | The robot cannot be commanded yet, or stopped on its own and needs `rearm()` |
 | `ESTOP_LATCHED`            | The session is in an emergency stop                                          |
+| `NAME_TAKEN`               | Another process joined under this robot's name. Close this one               |
 | `TIMEOUT`                  | Nothing answered in time                                                     |
 | `UNSAFE`                   | A `safe` handler kept throwing, so a part may still be moving                |
 | `CLOSED`                   | The robot is closed                                                          |

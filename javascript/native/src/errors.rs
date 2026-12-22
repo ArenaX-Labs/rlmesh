@@ -27,6 +27,7 @@ pub(super) fn session_err(err: SessionError) -> Error {
             SessionError::Rejected(refusal) | SessionError::Unverified(refusal),
         ) => error(&status, refusal.message),
         (ErrorKind::Refused(status), err) => error(&status, err),
+        (_, err @ SessionError::TakenOver(_)) => error("NAME_TAKEN", err),
         (ErrorKind::Timeout, err) => error("TIMEOUT", err),
         (ErrorKind::Value, err) => invalid(err),
         (ErrorKind::Session, err) => session(err),

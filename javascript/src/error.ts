@@ -9,7 +9,8 @@
  * | `FORBIDDEN`, `NOT_BOUND` | This connection may not do that |
  *
  * And this side's: `TIMEOUT`, `DISCONNECTED` (the connection dropped), `ENDED` (the session is over),
- * `CLOSED` (you closed it), `UNSAFE` (a `safe` handler kept throwing, so a part may still be moving), `TOKEN` (the gateway refused the token), `LEASE_HELD` and `LEASE_ENDED`
+ * `CLOSED` (you closed it), `UNSAFE` (a `safe` handler kept throwing, so a part may still be moving),
+ * `NAME_TAKEN` (another process joined under this robot's name, so this one is out of the session), `TOKEN` (the gateway refused the token), `LEASE_HELD` and `LEASE_ENDED`
  * (your own lease), `WORKER` (a background Worker crashed), `ADDON` (no native addon for this machine)
  * and `SESSION` for the rest.
  */
@@ -17,7 +18,7 @@ export type SessionErrorCode =
   | 'ESTOP_LATCHED' | 'FORBIDDEN' | 'GROUP_BUSY' | 'INCOMPATIBLE' | 'INVALID_REQUEST' | 'INVALID_TRANSITION'
   | 'LEASE_BUSY' | 'NOT_ATTACHED' | 'NOT_BOUND' | 'NOT_READY' | 'STALE_EPOCH' | 'STALE_TOKEN'
   | 'BUSY' | 'EXPIRED' | 'NOT_AUTHORIZED' | 'NOT_PRESENT' | 'UNAUTHENTICATED' | 'UNKNOWN_PATH' | 'UNSUPPORTED'
-  | 'ADDON' | 'CLOSED' | 'DISCONNECTED' | 'ENDED' | 'LEASE_ENDED' | 'LEASE_HELD' | 'SESSION' | 'TIMEOUT' | 'TOKEN' | 'UNSAFE' | 'WORKER';
+  | 'ADDON' | 'CLOSED' | 'DISCONNECTED' | 'ENDED' | 'LEASE_ENDED' | 'LEASE_HELD' | 'NAME_TAKEN' | 'SESSION' | 'TIMEOUT' | 'TOKEN' | 'UNSAFE' | 'WORKER';
 
 export class SessionError extends Error {
   override name = 'SessionError';

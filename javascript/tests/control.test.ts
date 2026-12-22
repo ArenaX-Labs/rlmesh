@@ -4,9 +4,10 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
+import { SessionError } from '../src/error.js';
 import { Robot, type ControlOptions } from '../src/robot.js';
 
-type Due = { path: string; value?: { name: string; dtype: string; data: Uint8Array }[]; safe?: string; handover?: string[] } | null;
+type Due = { path: string; value?: { name: string; dtype: string; data: Uint8Array }[]; safe?: string; handover?: string[] } | Error | null;
 const state: { dues: Due[]; log: string[] } = ((globalThis as any).scripted = { dues: [], log: [] });
 const dir = mkdtempSync(join(tmpdir(), 'rlmesh-control-'));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -18,7 +19,13 @@ module.exports = {
   version: () => 'test',
   NativeRate: class { sleep() { return new Promise((r) => setImmediate(r)); } },
   connectRobot: async () => ({
-    fields: {}, due: (path) => (globalThis.scripted.asked?.push(path), dues.shift() ?? null), handoverDone: () => log.push('handover done'), close: async () => log.push('left'),
+    fields: {}, due: (path) => {
+      globalThis.scripted.asked?.push(path);
+      const due = dues.shift() ?? null;
+      if (due instanceof Error) throw due;
+      return due;
+    },
+    handoverDone: () => log.push('handover done'), close: async () => log.push('left'),
   }),
 };`,
 );
@@ -86,6 +93,16 @@ test('a brake that fails once the loop is over is tried again, and one that keep
     throw new Error('bus');
   };
   assert.match((await play([command('wheel', 3)], abort, { safe: never })).ended, /^wheel may still be moving: safe failed \(Error: bus\)$/);
+});
+
+test('a robot whose name was taken brakes, and then control says so', async () => {
+  const taken = new Error('NAME_TAKEN\nanother process joined as robot cart');
+  state.dues.splice(0, Infinity, command('wheel', 3), { path: 'wheel', safe: 'brake' }, taken);
+  state.log.length = 0;
+  const robot = await Robot.connect('cart', { wheel: joints });
+  const wheel = { command: () => state.log.push('go'), safe: (behaviour: string) => state.log.push(behaviour) };
+  await assert.rejects(robot.control({ wheel }), (e) => e instanceof SessionError && e.code === 'NAME_TAKEN' && e.message === 'another process joined as robot cart');
+  assert.deepEqual(state.log, ['go', 'brake']);
 });
 
 test('close waits for a command in flight, and brakes after it', async () => {
