@@ -20,6 +20,10 @@ pub struct ControllerConfig {
     pub lease_retry: Duration,
     /// An inference running this long is reported.
     pub pending_after: Duration,
+    /// The run ends when a part it uses comes back declared differently in anything (its joint
+    /// names or their order, its frame, its limits), even if the controller still binds to it:
+    /// for a caller that settled what its values mean from the parts it first bound.
+    pub fixed_parts: bool,
 }
 
 impl Default for ControllerConfig {
@@ -29,6 +33,7 @@ impl Default for ControllerConfig {
             bind_timeout: Duration::from_secs(10),
             lease_retry: Duration::from_millis(250),
             pending_after: Duration::from_secs(2),
+            fixed_parts: false,
         }
     }
 }
@@ -117,11 +122,15 @@ pub struct RunConfig {
     /// What a part a higher class took does once it is free.
     pub resume: Resume,
     /// When the run ends (its duration, a stop, or an error its
-    /// [`Predictor::ended`](super::Predictor::ended) says ended it), the parts its leases took
-    /// from a lower class go back to that class's controller, as by
-    /// [`Controller::release_to`]. A run that fails releases them plainly, so that controller
+    /// [`Predictor::ended`](super::Predictor::ended) says ended it), each part its leases took
+    /// from a lower class goes back to the controller it took it from, and the others are
+    /// released. A run that fails releases them plainly, so that controller
     /// stays parked: a robot never moves again because the run that held it broke.
     pub hand_back: bool,
+    /// The run never waits behind another holder: it ends when, before its first start, someone
+    /// of its class or a higher one holds one of its parts, and when someone of its class does
+    /// later. A part a higher class took while the run held none is as good as taken from it.
+    pub refuse_held: bool,
 }
 
 impl RunConfig {
@@ -150,6 +159,13 @@ impl RunConfig {
     #[must_use]
     pub fn hand_back(mut self, hand_back: bool) -> Self {
         self.hand_back = hand_back;
+        self
+    }
+
+    /// Ends the run rather than wait behind another holder.
+    #[must_use]
+    pub fn refuse_held(mut self, refuse_held: bool) -> Self {
+        self.refuse_held = refuse_held;
         self
     }
 }
@@ -184,7 +200,8 @@ mod tests {
             .duration(Duration::from_secs(3))
             .mode(RunMode::Shadow)
             .resume(Resume::Auto)
-            .hand_back(true);
+            .hand_back(true)
+            .refuse_held(true);
         assert_eq!(
             config,
             RunConfig {
@@ -192,6 +209,7 @@ mod tests {
                 mode: RunMode::Shadow,
                 resume: Resume::Auto,
                 hand_back: true,
+                refuse_held: true,
             }
         );
     }

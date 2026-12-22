@@ -739,7 +739,7 @@ fn driven_since(log: &Log, target: f32, since: Instant) -> bool {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn one_controller_drives_two_eyes_and_keeps_driving_one_when_the_other_drops_off() {
+async fn one_controller_drives_two_eyes_and_neither_once_one_drops_off() {
     let world = World::start_with(|config| config.rearm_robots = true).await;
     let eye = |name: &'static str| {
         let world = &world;
@@ -803,14 +803,19 @@ async fn one_controller_drives_two_eyes_and_keeps_driving_one_when_the_other_dro
             .is_some_and(|p| !p.present)
     })
     .await;
-    let lost = Instant::now();
-    while !driven_since(&log_one, 0.25, lost) {
-        assert!(
-            lost.elapsed() < WAIT,
-            "eye 1 keeps moving after eye 2 is lost"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    wait_until("the other eye safe", || {
+        edge_mode(&log_one) == Some(EdgeMode::Safe)
+    })
+    .await;
+    let sent = tracker.stats().chunks_sent;
+    let skipped = tracker.stats().skipped(SkipReason::NoLease);
+    wait_until("starts skipped", || {
+        tracker.stats().skipped(SkipReason::NoLease)
+            + tracker.stats().skipped(SkipReason::PublisherGone)
+            >= skipped + 10
+    })
+    .await;
+    assert_eq!(tracker.stats().chunks_sent, sent);
     let eye_one = rlmesh_session::wire::ParticipantId::new("eye-1").expect("id");
     let mut told = Vec::new();
     loop {
@@ -1073,7 +1078,7 @@ async fn an_sdk_robot_the_host_dropped_joins_again_on_its_own() {
     })
     .await;
     wait_until("eye 2 driven again", || driven_since(&log_two, 0.25, back)).await;
-    wait_until("eye 1 still driven", || driven_since(&log_one, 0.25, back)).await;
+    wait_until("eye 1 driven again", || driven_since(&log_one, 0.25, back)).await;
 
     tracker.stop();
     run.join().expect("run thread").expect("a clean stop");
@@ -1535,14 +1540,6 @@ const NO_LAPSE: Duration = Duration::from_secs(2);
 const EYE_HOLDING: &str = r#"{
     "eyes": {"kind": "joints", "names": ["pan", "tilt"], "fields": ["pos"], "hz": 500,
              "command": "position", "safe": "hold", "hold_max_ms": 2000}
-}"#;
-
-const EYE_TWO: &str = r#"{
-    "hz": 50,
-    "actions": {
-        "two": {"kind": "joints", "at": "eye-2:eyes", "command": "position", "hz": 100,
-                "chunk": 5}
-    }
 }"#;
 
 fn stream(

@@ -109,6 +109,29 @@ impl SkipReason {
     }
 }
 
+/// Why a predicted chunk was dropped whole, for every part it commands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DropReason {
+    /// The leases its observation was taken under are not the ones held now (`lease_changed`):
+    /// the robot was stopped, or someone else had it, while the model predicted.
+    LeaseChanged,
+    /// An action holds a value that is not finite (`not_finite`).
+    NotFinite,
+}
+
+impl DropReason {
+    /// Every reason, in report order.
+    pub const ALL: [Self; 2] = [Self::LeaseChanged, Self::NotFinite];
+
+    /// The report name (`lease_changed`, `not_finite`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::LeaseChanged => "lease_changed",
+            Self::NotFinite => "not_finite",
+        }
+    }
+}
+
 impl fmt::Display for SkipReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.name())
@@ -249,6 +272,8 @@ pub struct RunStats {
     pub skipped: [u64; SkipReason::ALL.len()],
     /// Chunks sent.
     pub chunks_sent: u64,
+    /// Predicted chunks dropped whole, by reason ([`DropReason::ALL`] order).
+    pub dropped: [u64; DropReason::ALL.len()],
     /// Starts a shadow run predicted: `predict` completed and its actions were checked, and
     /// nothing was sent.
     pub shadow_predictions: u64,
@@ -289,6 +314,11 @@ impl RunStats {
     /// Slots skipped for `reason`.
     pub fn skipped(&self, reason: SkipReason) -> u64 {
         self.skipped[reason.index()]
+    }
+
+    /// Chunks dropped for `reason`.
+    pub fn dropped(&self, reason: DropReason) -> u64 {
+        self.dropped[reason as usize]
     }
 }
 
@@ -459,6 +489,11 @@ impl StartSchedule {
         }
     }
 
+    /// Counts a predicted chunk dropped whole.
+    pub fn dropped(&mut self, reason: DropReason) {
+        self.stats.dropped[reason as usize] += 1;
+    }
+
     /// Counts a start a shadow run predicted.
     pub fn shadowed(&mut self) {
         self.stats.shadow_predictions += 1;
@@ -528,7 +563,7 @@ impl StartSchedule {
 /// Phases a clocked run loop's starts just after the publication of one
 /// sampled input (wall clock only; sans-IO, times injected).
 ///
-/// The aligned input is the first bound input with a `latest` contract. At each snapshot
+/// The aligned input is the first bound input with a `latest` contract at the replan rate. At each snapshot
 /// the aligner measures the phase of its newest sample (`(snapshot − capture) mod P`),
 /// takes the freshest tenth over a window of starts and moves the grid so that phase is
 /// [`Self::margin`]: once in full (always later, so no slot is skipped), then by half the
@@ -558,10 +593,11 @@ impl PhaseAlign {
     pub fn input(binding: &Binding) -> Option<usize> {
         binding.inputs.iter().position(|row| {
             row.channel.is_some_and(|channel| {
-                binding
-                    .contracts
-                    .iter()
-                    .any(|c| c.channel == channel && c.mode == ContractMode::Latest)
+                binding.contracts.iter().any(|c| {
+                    c.channel == channel
+                        && c.mode == ContractMode::Latest
+                        && c.delivery_hz <= binding.replan_hz
+                })
             })
         })
     }

@@ -245,6 +245,7 @@ impl Controller {
             spec: spec.clone(),
             options: options.clone(),
             retry_for: config.bind_timeout,
+            fixed_parts: config.fixed_parts,
             bound: Mutex::new(Arc::new(Bound {
                 binding: Arc::new(binding.clone()),
                 inputs,

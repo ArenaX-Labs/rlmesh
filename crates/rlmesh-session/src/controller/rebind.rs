@@ -99,6 +99,7 @@ pub(super) struct Rebinder {
     pub(super) spec: ControllerSpec,
     pub(super) options: RunOptions,
     pub(super) retry_for: Duration,
+    pub(super) fixed_parts: bool,
     pub(super) bound: Mutex<Arc<Bound>>,
     pub(super) sources: Mutex<Sources>,
 }
@@ -297,6 +298,14 @@ impl Rebinder {
                 )));
             }
         };
+        if self.fixed_parts
+            && let Some(why) = redeclared(old, &next)
+        {
+            return Err(Failed::Stands(format!(
+                "{why}: this run settled what its values mean from the parts it first saw, so it \
+                 stopped. Start it again"
+            )));
+        }
         let restarted: Vec<&ParticipantId> = changed
             .iter()
             .filter(|robot| {
@@ -433,48 +442,75 @@ fn what_changed(view: &AuthoritySnapshot, old: &Binding, changed: &[ParticipantI
             said.push(format!("{} is no longer declared", part.qualified()));
             continue;
         };
-        let mut diffs = Vec::new();
-        if now.kind != part.kind {
-            diffs.push(format!("kind {}, now {}", part.kind, now.kind));
-        }
-        let fields = |p: &PartSpec| -> Vec<String> {
-            p.fields
-                .iter()
-                .map(|f| format!("{} {:?}{:?}", f.name, f.dtype, f.shape))
-                .collect()
-        };
-        if fields(now) != fields(part) {
-            diffs.push(format!(
-                "fields {}, now {}",
-                fields(part).join(", "),
-                fields(now).join(", ")
-            ));
-        }
-        if now.hz.to_bits() != part.hz.to_bits() {
-            diffs.push(format!("{} Hz, now {} Hz", part.hz, now.hz));
-        }
-        if now.names != part.names {
-            diffs.push(format!("names {:?}, now {:?}", part.names, now.names));
-        }
-        if now.command != part.command {
-            diffs.push("its command, changed".into());
-        }
-        if diffs.is_empty() && now.channel != part.channel {
-            diffs.push("declared again".into());
-        }
-        if !diffs.is_empty() {
-            said.push(format!(
-                "{} came back changed ({})",
-                part.qualified(),
-                diffs.join("; ")
-            ));
-        }
+        said.extend(change(part, now).or_else(|| {
+            (now.channel != part.channel)
+                .then(|| format!("{} came back changed (declared again)", part.qualified()))
+        }));
     }
     if said.is_empty() {
         let robots: Vec<String> = changed.iter().map(ToString::to_string).collect();
         return format!("{} declared other parts", robots.join(", "));
     }
     said.join("; ")
+}
+
+/// What differs in `now`, a part declared again, from `part`; `None` when nothing does.
+fn change(part: &PartSpec, now: &PartSpec) -> Option<String> {
+    let mut diffs = Vec::new();
+    if now.kind != part.kind {
+        diffs.push(format!("kind {}, now {}", part.kind, now.kind));
+    }
+    let fields = |p: &PartSpec| -> Vec<String> {
+        p.fields
+            .iter()
+            .map(|f| format!("{} {:?}{:?}", f.name, f.dtype, f.shape))
+            .collect()
+    };
+    if fields(now) != fields(part) {
+        diffs.push(format!(
+            "fields {}, now {}",
+            fields(part).join(", "),
+            fields(now).join(", ")
+        ));
+    }
+    if now.hz.to_bits() != part.hz.to_bits() {
+        diffs.push(format!("{} Hz, now {} Hz", part.hz, now.hz));
+    }
+    if now.names != part.names {
+        diffs.push(format!("names {:?}, now {:?}", part.names, now.names));
+    }
+    if now.frame != part.frame {
+        diffs.push(format!("frame {:?}, now {:?}", part.frame, now.frame));
+    }
+    if now.command != part.command {
+        diffs.push("its command, changed".into());
+    }
+    let mut same = now.clone();
+    (same.channel, same.applied_channel) = (part.channel, part.applied_channel);
+    if diffs.is_empty() && same != *part {
+        diffs.push("its declaration, changed".into());
+    }
+    (!diffs.is_empty()).then(|| {
+        format!(
+            "{} came back changed ({})",
+            part.qualified(),
+            diffs.join("; ")
+        )
+    })
+}
+
+/// How the parts `next` uses differ from those `old` did, beyond where they are published.
+fn redeclared(old: &Binding, next: &Binding) -> Option<String> {
+    let mut said: Vec<String> = Vec::new();
+    for (entry, now) in rows(next) {
+        let was = rows(old).find(|(e, _)| *e == entry);
+        if let Some(text) = was.and_then(|(_, part)| change(part, now))
+            && !said.contains(&text)
+        {
+            said.push(text);
+        }
+    }
+    (!said.is_empty()).then(|| said.join("; "))
 }
 
 fn rebound_parts(old: &Binding, next: &Binding, restarted: &[&ParticipantId]) -> Vec<String> {

@@ -1,7 +1,7 @@
 use crate::spec::Binding;
 use crate::spec::apply::{ApplyError, Value};
 use crate::spec::controller::ChunkStart;
-use crate::wire::{ChannelId, FieldSpec, InputRange};
+use crate::wire::{ChannelId, Epoch, FieldSpec, InputRange, LeaseToken};
 use bytes::Bytes;
 
 use crate::chunk::ChunkDraft;
@@ -37,6 +37,23 @@ pub enum Sent {
     Dropped,
 }
 
+/// The leases on every part a controller commands, as it held them at one moment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Under {
+    epoch: Epoch,
+    tokens: Vec<(ChannelId, LeaseToken)>,
+}
+
+#[cfg(test)]
+impl Under {
+    pub(super) fn test(token: u64) -> Self {
+        Self {
+            epoch: Epoch(1),
+            tokens: vec![(ChannelId(1), LeaseToken(token))],
+        }
+    }
+}
+
 pub(super) struct Packed {
     pub(super) entry: String,
     pub(super) part: Option<(ChannelId, String)>,
@@ -45,6 +62,24 @@ pub(super) struct Packed {
 }
 
 impl Controller {
+    /// The leases it commands every one of its parts with now; `None` while one is missing, or
+    /// a higher class has one of its parts.
+    pub(super) fn under(&self) -> Option<Under> {
+        let tokens: Vec<(ChannelId, LeaseToken)> = self
+            .leases()
+            .iter()
+            .map(|lease| (lease.channel, lease.token))
+            .collect();
+        if tokens.len() < self.binding().channels().len() {
+            return None;
+        }
+        let epoch = self
+            .participant
+            .authority_view()
+            .with(|view| view.map(|view| view.epoch))?;
+        Some(Under { epoch, tokens })
+    }
+
     /// Packs `values` (one per action entry) and sends one chunk per
     /// commanded part, computed from the snapshot taken at `snapshot_ns`
     /// (session time) from the inputs `based_on`.
@@ -55,7 +90,7 @@ impl Controller {
         snapshot_ns: i64,
     ) -> Result<Vec<(String, Sent)>, SendError> {
         let packed = self.pack(values, based_on, snapshot_ns)?;
-        let sent = self.publish(&packed)?;
+        let sent = self.publish(&packed, None)?;
         Ok(packed.into_iter().map(|p| p.entry).zip(sent).collect())
     }
 
@@ -124,7 +159,12 @@ impl Controller {
         Ok(packed)
     }
 
-    pub(super) fn publish(&self, packed: &[Packed]) -> Result<Vec<Sent>, SendError> {
+    /// Sends each part's chunk under its lease, which must be the one `under` names, when given.
+    pub(super) fn publish(
+        &self,
+        packed: &[Packed],
+        under: Option<&Under>,
+    ) -> Result<Vec<Sent>, SendError> {
         let mut sent = Vec::with_capacity(packed.len());
         for p in packed {
             let Some((channel, _)) = &p.part else {
@@ -135,7 +175,8 @@ impl Controller {
                 .leases
                 .group()
                 .lease(*channel, self.participant.clock().now_ns())
-                .map(|lease| lease.token);
+                .map(|lease| lease.token)
+                .filter(|token| under.is_none_or(|u| u.tokens.contains(&(*channel, *token))));
             let publishers = self.leases.publishers();
             let outcome = match publishers
                 .get(channel)

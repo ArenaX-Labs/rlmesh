@@ -3,7 +3,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use crate::spec::apply::{Value, unpack_actions};
+use crate::spec::apply::{Tensor, Value, unpack_actions};
 use crate::wire::{ChannelId, ClockMode, FieldSpec, InputRange, ParticipantId, Reason};
 use bytes::Bytes;
 use tokio_util::sync::CancellationToken;
@@ -11,11 +11,12 @@ use tracing::{debug, warn};
 
 use crate::cache::{Observation, ObserveError, Skip};
 use crate::participant::Participant;
-use crate::schedule::{PhaseAlign, RunEvent, RunStats, SkipReason, StartSchedule};
+use crate::schedule::{DropReason, PhaseAlign, RunEvent, RunStats, SkipReason, StartSchedule};
 
 use super::Controller;
 use super::config::{Resume, RunConfig, RunMode};
-use super::send::{Packed, SendError, Sent};
+use super::parking::HeldBy;
+use super::send::{Packed, SendError, Sent, Under};
 use super::status::push_event;
 
 const IDLE_SLICE_NS: i64 = 20_000_000;
@@ -34,8 +35,8 @@ pub struct StepAction {
     pub t0_ns: i64,
     /// The chunk's action period.
     pub dt_ns: u64,
-    /// The chunk's seq; `None` when it was not sent (a shadow run, no
-    /// lease on the part, a dropped entry).
+    /// The chunk's seq; `None` when it was not sent (a shadow run, a
+    /// dropped chunk or entry).
     pub seq: Option<u64>,
     /// The actions, packed back to back at the command's stride.
     pub packed: Bytes,
@@ -97,8 +98,9 @@ pub enum RunError<E> {
     /// (`ROBOT_LOST`) or the host's liveliness went away (`HOST_LOST`).
     #[error("the session was lost: {0}")]
     Lost(Reason),
-    /// A part the binding uses came back as something the controller cannot
-    /// bind to (another kind, shape or rate): the part, what changed and
+    /// The run cannot go on with its parts. Someone else holds one of them
+    /// ([`RunConfig::refuse_held`]). Or a part the binding uses came back
+    /// as something the controller cannot bind to (another kind, shape or rate): the part, what changed and
     /// the binder's refusal. Also the host refusing to let it bind again: a
     /// permanent refusal at once, a passing one (a race with a change, no
     /// free pending-grant slot) once it has recurred for the bind timeout.
@@ -195,8 +197,10 @@ pub(super) trait RunIo {
     fn set_phase_offset(&self, offset_ns: i64);
     fn schedule(&self) -> MutexGuard<'_, StartSchedule>;
     fn push_event(&self, event: RunEvent);
-    fn commands(&self) -> bool;
-    fn holds_any(&self) -> bool;
+    /// The leases on every part it commands, while it holds them all.
+    fn held(&self) -> Option<Under>;
+    fn held_by(&self) -> Option<HeldBy>;
+    fn yield_to(&self, by: &HeldBy);
     fn taken_over(&self) -> bool;
     fn waits_for(&self, skip: Option<&Skip>, shadow: bool) -> Option<String>;
     fn observe(&self) -> Result<(Observation, i64), ObserveError>;
@@ -211,7 +215,8 @@ pub(super) trait RunIo {
         based_on: &[InputRange],
         snapshot_ns: i64,
     ) -> Result<Vec<Packed>, SendError>;
-    fn publish(&self, packed: &[Packed]) -> Result<Vec<Sent>, SendError>;
+    /// Sends `packed` under exactly the leases `under`; `None` when they are not held now.
+    fn publish(&self, packed: &[Packed], under: &Under) -> Result<Option<Vec<Sent>>, SendError>;
     fn report_clock_refusals(&self, refused: &mut Vec<ChannelId>);
 }
 
@@ -219,6 +224,7 @@ pub(super) struct RunLoop {
     run: u64,
     end: Option<i64>,
     shadow: bool,
+    refuse_held: bool,
     phase: Option<PhaseAlign>,
     recovered_at: Option<i64>,
     clock_refused: Vec<ChannelId>,
@@ -231,6 +237,8 @@ pub(super) struct RunLoop {
     quiet: Option<(i64, bool)>,
     /// The inputs the last skipped start missed.
     missed: Option<Skip>,
+    /// Why the last predicted chunk was dropped.
+    dropping: Option<DropReason>,
 }
 
 impl RunLoop {
@@ -239,6 +247,8 @@ impl RunLoop {
             run,
             end,
             shadow,
+            refuse_held: false,
+            dropping: None,
             phase,
             recovered_at: None,
             clock_refused: Vec::new(),
@@ -284,8 +294,21 @@ impl RunLoop {
             Some(Halt::Rebind(why)) => return Next::Done(Err(RunError::Rebind(why))),
             None => {}
         }
+        // An action is valid only under the leases held before its inputs were read.
+        let under = (!self.shadow).then(|| io.held()).flatten();
+        let started = io.schedule().started();
         if !self.shadow {
             io.report_waiting(&mut self.waiting);
+            if self.refuse_held
+                && under.is_none()
+                && !io.taken_over()
+                && let Some(by) = io.held_by()
+            {
+                if !(started && by.higher) {
+                    return Next::Done(Err(RunError::Rebind(by.refusal())));
+                }
+                io.yield_to(&by);
+            }
         }
         // The schedule runs on `local − offset`: a phase offset delays the
         // whole grid without touching the schedule.
@@ -300,8 +323,7 @@ impl RunLoop {
             let wake = next.min(t + IDLE_SLICE_NS);
             return Next::Sleep(self.end.map_or(wake, |end| wake.min(end)));
         }
-        let started = io.schedule().started();
-        if self.warm && !started && self.unleased(io) {
+        if self.warm && !started && self.unleased(io, under.as_ref()) {
             return self.skip(io, t, off, None);
         }
         let (observation, snapshot_ns) = match io.observe() {
@@ -328,7 +350,7 @@ impl RunLoop {
             phase.sample(&observation.meta, snapshot_ns);
         }
         self.warm = true;
-        if self.unleased(io) {
+        if self.unleased(io, under.as_ref()) {
             if let Some(phase) = self.phase.as_mut() {
                 phase.update();
             }
@@ -349,21 +371,44 @@ impl RunLoop {
             Ok(values) => values,
             Err(err) => return Next::Done(failed(predictor, err)),
         };
-        let sent = match io.pack(&values, &based_on, snapshot_ns) {
-            Ok(packed) if self.shadow => {
-                io.schedule().shadowed();
-                Ok((packed, Vec::new()))
-            }
-            Ok(packed) => io.publish(&packed).map(|sent| (packed, sent)),
-            Err(err) => Err(err),
-        };
-        let (packed, sent) = match sent {
-            Ok(sent) => sent,
+        let mut dropped = not_finite(&values).then_some(DropReason::NotFinite);
+        let packed = match io.pack(&values, &based_on, snapshot_ns) {
+            Ok(packed) => packed,
+            Err(_) if dropped.is_some() => Vec::new(),
             Err(err) => {
                 io.schedule().sent(false);
                 return Next::Done(Err(RunError::Send(err)));
             }
         };
+        let mut sent = Vec::new();
+        if self.shadow {
+            io.schedule().shadowed();
+        } else if let (None, Some(under)) = (dropped, &under) {
+            match io.publish(&packed, under) {
+                Ok(Some(all)) => sent = all,
+                Ok(None) => dropped = Some(DropReason::LeaseChanged),
+                Err(err) => {
+                    io.schedule().sent(false);
+                    return Next::Done(Err(RunError::Send(err)));
+                }
+            }
+        }
+        if let Some(reason) = dropped {
+            io.schedule().dropped(reason);
+            if self.dropping != Some(reason) {
+                let why = match reason {
+                    DropReason::NotFinite => "an action holds a value that is not finite",
+                    DropReason::LeaseChanged => {
+                        "the robot was stopped or changed hands while the model predicted"
+                    }
+                };
+                warn!(
+                    reason = reason.name(),
+                    "a predicted chunk was dropped, for every part: {why}"
+                );
+            }
+        }
+        self.dropping = dropped;
         if !self.shadow {
             io.report_clock_refusals(&mut self.clock_refused);
             let mut schedule = io.schedule();
@@ -401,15 +446,15 @@ impl RunLoop {
 }
 
 impl RunLoop {
-    /// Whether the start commands and holds no lease to command with. Asks for the leases.
-    fn unleased(&mut self, io: &impl RunIo) -> bool {
+    /// Whether the start lacks one of the leases it commands with (`under`). Asks for them.
+    fn unleased(&mut self, io: &impl RunIo, under: Option<&Under>) -> bool {
         if self.shadow {
             return false;
         }
         io.want_leases();
         io.report_held(&mut self.held);
         io.report_parked(&mut self.parked);
-        io.commands() && !io.holds_any()
+        under.is_none()
     }
 
     /// Skips the start due at `t` for `reason` (`None`: it holds no lease), and says once what
@@ -459,6 +504,15 @@ fn failed<P: Predictor>(predictor: &P, error: P::Error) -> Result<(), RunError<P
     }
 }
 
+fn not_finite(values: &[(String, Value)]) -> bool {
+    let bad = |t: &Tensor| t.to_f64().iter().any(|v| !v.is_finite());
+    values.iter().any(|(_, value)| match value {
+        Value::Tensor(tensor) => bad(tensor),
+        Value::Dict(fields) => fields.iter().any(|(_, tensor)| bad(tensor)),
+        Value::Text(_) => false,
+    })
+}
+
 fn skip_reason(io: &impl RunIo, skip: &Skip) -> SkipReason {
     let reason = skip.reason();
     if reason == SkipReason::WindowGap {
@@ -504,12 +558,16 @@ impl RunIo for Controller {
         push_event(&self.events, event);
     }
 
-    fn commands(&self) -> bool {
-        self.binding().actions.iter().any(|a| a.part.is_some())
+    fn held(&self) -> Option<Under> {
+        self.under()
     }
 
-    fn holds_any(&self) -> bool {
-        Controller::holds_any(self) && !self.leases.taken_over()
+    fn held_by(&self) -> Option<HeldBy> {
+        self.leases.held_by(&self.participant)
+    }
+
+    fn yield_to(&self, by: &HeldBy) {
+        self.leases.yield_to(&self.participant, &by.lease);
     }
 
     fn taken_over(&self) -> bool {
@@ -561,8 +619,11 @@ impl RunIo for Controller {
         Controller::pack(self, values, based_on, snapshot_ns)
     }
 
-    fn publish(&self, packed: &[Packed]) -> Result<Vec<Sent>, SendError> {
-        Controller::publish(self, packed)
+    fn publish(&self, packed: &[Packed], under: &Under) -> Result<Option<Vec<Sent>>, SendError> {
+        if self.under().as_ref() != Some(under) {
+            return Ok(None);
+        }
+        Controller::publish(self, packed, Some(under)).map(Some)
     }
 
     fn report_clock_refusals(&self, refused: &mut Vec<ChannelId>) {
@@ -605,13 +666,19 @@ impl Controller {
             self.give_back();
         }
         let mut state = RunLoop::new(run, end, shadow, phase);
+        state.refuse_held = config.refuse_held;
         self.leases.begin_run(now());
         let result = state.drive(self, predictor, &now, |wake| sleep_until(now, wake));
         self.leases.end_run(now());
         *self.waited.lock().unwrap_or_else(PoisonError::into_inner) = state.waited(self);
         self.leases.want.store(false, Ordering::Relaxed);
         self.leases.auto_resume.store(false, Ordering::Relaxed);
-        if !(config.hand_back && result.is_ok() && self.hand_back_taken()) {
+        if config.hand_back && result.is_ok() {
+            let back = self.leases.hand_back_each(&self.participant);
+            if let Err(err) = self.runtime.block_on(back) {
+                warn!(%err, "handing the run's parts back failed");
+            }
+        } else {
             self.give_back();
         }
         result

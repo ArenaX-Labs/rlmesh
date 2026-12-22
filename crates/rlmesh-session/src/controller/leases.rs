@@ -32,6 +32,9 @@ pub(super) struct Leases {
     parked: Mutex<Vec<Parked>>,
     taken: Mutex<BTreeMap<ChannelId, Taken>>,
     over: Mutex<Over>,
+    /// One lease was lost and they are not all held again yet: the others are given back, and
+    /// they come back all together or not at all.
+    pub(super) apart: AtomicBool,
     pub(super) ends_seen: AtomicU64,
     pub(super) events: Arc<Mutex<VecDeque<RunEvent>>>,
     settle: Mutex<()>,
@@ -55,6 +58,7 @@ impl Leases {
             parked: Mutex::new(Vec::new()),
             taken: Mutex::new(BTreeMap::new()),
             over: Mutex::default(),
+            apart: AtomicBool::new(false),
             ends_seen: AtomicU64::new(0),
             events,
             settle: Mutex::new(()),
@@ -187,11 +191,10 @@ impl Leases {
         // The held lease is read under the senders' lock: a rebind or grant sets the group
         // before it adds the next lease's sender, so a sender added meanwhile is seen as held.
         let mut publishers = self.publishers();
-        if self.taken_over() {
-            publishers.clear();
-            return;
-        }
         let held = self.group().lease(channel, now).map(|l| l.token);
+        if held.is_none() {
+            self.apart.store(true, Ordering::Relaxed);
+        }
         if publishers
             .get(&channel)
             .is_some_and(|p| Some(p.token()) != held)
@@ -356,8 +359,8 @@ impl Leases {
         } else {
             self.group().unheld(participant.clock().now_ns())
         };
-        // A request is all or none, so after a takeover every robot's parts go in one.
-        let together = self.taken_over();
+        // A request is all or none, so after a loss every robot's parts go in one.
+        let together = self.apart();
         let mut robots: Vec<(ParticipantId, Vec<ChannelId>)> = Vec::new();
         participant.authority_view().with(|view| {
             let Some(view) = view else {
@@ -416,7 +419,7 @@ impl Leases {
             return Err(err);
         }
         self.stand_down(participant).await?;
-        if self.taken_over() {
+        if self.apart() {
             return Ok(Vec::new());
         }
         for lease in &granted {
@@ -442,8 +445,30 @@ impl Leases {
         self.give_back(participant).await
     }
 
+    fn apart(&self) -> bool {
+        self.apart.load(Ordering::Relaxed)
+    }
+
+    /// Once one lease was lost, gives back whatever is still held, until they are all held
+    /// again. The request lock is held.
+    async fn stand_down(&self, participant: &Participant) -> Result<(), SessionError> {
+        if !self.apart() {
+            return Ok(());
+        }
+        let now = participant.clock().now_ns();
+        if self.group().holds_all(now) {
+            self.apart.store(false, Ordering::Relaxed);
+            self.over().end(now);
+            return Ok(());
+        }
+        if self.group().held(now).is_empty() {
+            return Ok(());
+        }
+        self.give_back(participant).await
+    }
+
     /// [`Self::release`], the request lock held.
-    pub(super) async fn give_back(&self, participant: &Participant) -> Result<(), SessionError> {
+    async fn give_back(&self, participant: &Participant) -> Result<(), SessionError> {
         let commands = self.group().release();
         self.publishers().clear();
         for command in commands {
@@ -505,7 +530,7 @@ pub(super) async fn keep_leases(
     let mut view = participant.watch();
     loop {
         leases.sync(&participant);
-        if leases.taken_over() {
+        if leases.apart() {
             let _request = leases.request.lock().await;
             if let Err(err) = leases.stand_down(&participant).await {
                 debug!(participant = %participant.id(), %err, "giving the other parts back failed");

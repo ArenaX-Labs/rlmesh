@@ -5,7 +5,7 @@ use crate::wire::{
     AuthoritySnapshot, ChannelId, Command, CtlError, CtlReply, CtlStatus, Lease, LeaseToken,
     ParticipantId, PriorityClass, ReasonCode,
 };
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::error::SessionError;
 use crate::participant::Participant;
@@ -57,6 +57,45 @@ pub(super) struct Taken {
     priority: PriorityClass,
 }
 
+/// Another holder of one of a controller's parts, of its class or a higher one.
+#[derive(Clone, Debug)]
+pub(super) struct HeldBy {
+    part: String,
+    pub(super) lease: Lease,
+    pub(super) higher: bool,
+}
+
+impl HeldBy {
+    /// Why a run that waits behind nobody ends.
+    pub(super) fn refusal(&self) -> String {
+        format!(
+            "{} is held by {} ({}), and a run waits behind nobody: stop that one first",
+            self.part, self.lease.holder, self.lease.priority
+        )
+    }
+}
+
+#[cfg(test)]
+impl HeldBy {
+    pub(super) fn test(higher: bool) -> Self {
+        Self {
+            part: "arm".into(),
+            lease: Lease {
+                channel: ChannelId(1),
+                holder: ParticipantId::new("someone").expect("id"),
+                priority: PriorityClass::Model,
+                token: LeaseToken(9),
+                ttl_ns: 0,
+                granted_ns: 0,
+                expires_ns: 0,
+                binding: crate::wire::Fingerprint::from(1),
+                key_id: 0,
+            },
+            higher,
+        }
+    }
+}
+
 /// How long a higher class kept the binding's parts from a run.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Over {
@@ -70,7 +109,7 @@ impl Over {
         self.total_ns + self.since_ns.map_or(0, |since| (now_ns - since).max(0))
     }
 
-    fn end(&mut self, now_ns: i64) {
+    pub(super) fn end(&mut self, now_ns: i64) {
         *self = Self {
             since_ns: None,
             total_ns: self.total_ns(now_ns),
@@ -97,35 +136,92 @@ impl Leases {
         self.over().since_ns.is_some()
     }
 
-    /// While taken over, gives back whatever is still held: the parts come back all together or
-    /// not at all. Ends the takeover once they are all held. The request lock is held.
-    pub(super) async fn stand_down(&self, participant: &Participant) -> Result<(), SessionError> {
-        if !self.taken_over() {
-            return Ok(());
-        }
-        let now = participant.clock().now_ns();
-        if self.group().holds_all(now) {
-            self.over().end(now);
-            return Ok(());
-        }
-        if self.group().held(now).is_empty() {
-            return Ok(());
-        }
-        self.give_back(participant).await
-    }
-
-    /// The classes the held leases took their parts from, each once.
-    fn taken_from(&self, now_ns: i64) -> Vec<PriorityClass> {
-        let taken = self.taken();
-        let mut classes = Vec::new();
-        for lease in self.group().held(now_ns) {
-            if let Some(t) = taken.get(&lease.channel).filter(|t| t.token == lease.token)
-                && !classes.contains(&t.priority)
-            {
-                classes.push(t.priority);
+    /// Gives every held lease back: each part taken from a lower class to the controller it was
+    /// taken from, which resumes it, and the others plainly. One the host will not hand back is
+    /// released.
+    pub(super) async fn hand_back_each(
+        &self,
+        participant: &Participant,
+    ) -> Result<(), SessionError> {
+        self.want.store(false, Ordering::Relaxed);
+        let mut backs: Vec<(LeaseToken, ParticipantId, Vec<ChannelId>)> = Vec::new();
+        {
+            let _request = self.request.lock().await;
+            let taken = self.taken().clone();
+            for lease in self.group().held(participant.clock().now_ns()) {
+                let from = taken.get(&lease.channel).filter(|t| t.token == lease.token);
+                let Some(from) = from else { continue };
+                match backs
+                    .iter_mut()
+                    .find(|(token, to, _)| *token == lease.token && *to == from.holder)
+                {
+                    Some((_, _, channels)) => channels.push(lease.channel),
+                    None => backs.push((lease.token, from.holder.clone(), vec![lease.channel])),
+                }
+            }
+            for (token, to, channels) in backs {
+                let command = Command::ReleaseLease {
+                    channels: channels.clone(),
+                    token,
+                    to: Some(to.clone()),
+                };
+                match participant.command(command).await.map(|reply| reply.result) {
+                    Ok(Ok(())) => {
+                        info!(participant = %participant.id(), %to, ?channels, "handed back");
+                        self.group().released(&channels);
+                        self.publishers().retain(|c, _| !channels.contains(c));
+                        self.taken().retain(|c, _| !channels.contains(c));
+                    }
+                    Ok(Err(err)) => warn!(%to, %err, "not handed back; releasing the parts"),
+                    Err(err) => warn!(%to, %err, "not handed back; releasing the parts"),
+                }
             }
         }
-        classes
+        self.release(participant).await
+    }
+
+    /// Someone else of this controller's class or a higher one who holds one of its parts, or
+    /// another part of one's command group.
+    pub(super) fn held_by(&self, participant: &Participant) -> Option<HeldBy> {
+        let me = participant.id();
+        let channels = self.group().channels();
+        participant.authority_view().with(|view| {
+            let view = view?;
+            let class = view.participant(me)?.priority;
+            let group = |c: ChannelId| {
+                let part = view.part(c)?;
+                Some((&part.owner, part.command.as_ref()?.group.as_ref()?))
+            };
+            let mine = |c: ChannelId| {
+                channels.contains(&c)
+                    || group(c).is_some_and(|g| channels.iter().any(|m| group(*m) == Some(g)))
+            };
+            let lease = view
+                .leases
+                .iter()
+                .find(|l| &l.holder != me && l.priority >= class && mine(l.channel))?;
+            Some(HeldBy {
+                part: view.part_name(lease.channel),
+                lease: lease.clone(),
+                higher: lease.priority > class,
+            })
+        })
+    }
+
+    /// A higher class took a part while this controller held no lease on it: it stands down as
+    /// if the part had been taken from it.
+    pub(super) fn yield_to(&self, participant: &Participant, by: &Lease) {
+        let now = participant.clock().now_ns();
+        self.over().since_ns.get_or_insert(now);
+        self.apart.store(true, Ordering::Relaxed);
+        if self.auto_resume.load(Ordering::Relaxed) {
+            return;
+        }
+        participant.authority_view().with(|view| {
+            if let Some(view) = view {
+                self.park(view, by.channel, by);
+            }
+        });
     }
 
     pub(super) fn park(&self, snapshot: &AuthoritySnapshot, channel: ChannelId, by: &Lease) {
@@ -338,22 +434,6 @@ impl Leases {
 }
 
 impl Controller {
-    /// Hands the held leases back to the one class they took their parts from: whether it
-    /// did, so a run that ends does not release them plainly after.
-    pub(super) fn hand_back_taken(&self) -> bool {
-        let [class] = self.leases.taken_from(self.participant.clock().now_ns())[..] else {
-            return false;
-        };
-        let handed = self.leases.hand_back(&self.participant, class);
-        match self.runtime.block_on(handed) {
-            Ok(_) => true,
-            Err(err) => {
-                tracing::warn!(%err, "handing the parts back after the run failed; releasing them");
-                false
-            }
-        }
-    }
-
     /// The parts a higher class took from this controller, kept from it
     /// until [`Self::resume`].
     pub fn parked(&self) -> Vec<Parked> {
