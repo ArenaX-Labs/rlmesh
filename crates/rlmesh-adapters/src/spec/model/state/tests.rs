@@ -362,6 +362,7 @@ fn an_action_source_part_carries_only_its_identity_labels_and_fill() {
         r#""axis_offset": [1.0]"#,
         r#""frame": "world""#,
         r#""provenance": "sensed""#,
+        r#""polarity": "open""#,
     ] {
         let doc = format!(r#"{{"components": [{{"role": "r", "source": "action", {field}}}]}}"#);
         let err = serde_json::from_str::<State>(&doc).unwrap_err();

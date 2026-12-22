@@ -45,6 +45,8 @@ fn role_less_actuator_carries_only_dim_and_fill() {
     for doc in [
         r#"{"components": [{"dim": 2, "frame": "world"}]}"#,
         r#"{"components": [{"dim": 2, "reference": "current"}]}"#,
+        r#"{"components": [{"dim": 2, "polarity": "open"}]}"#,
+        r#"{"components": [{"dim": 2, "unit": 0.01}]}"#,
     ] {
         let err = serde_json::from_str::<Action>(doc).unwrap_err();
         assert!(err.to_string().contains("role-less"), "{err}");

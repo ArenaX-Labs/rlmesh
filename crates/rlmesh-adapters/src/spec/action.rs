@@ -288,10 +288,13 @@ impl TryFrom<ActionWire> for Action {
                         || component.reference.is_some()
                         || component.part.is_some()
                         || component.labels.is_some()
+                        || component.polarity.is_some()
+                        || component.unit.is_some()
                     {
                         return Err("a role-less (opaque) actuator carries only dim and \
                              fill; drop encoding/range/scale/offset/axis_scale/axis_offset/\
-                             invert/threshold/binary/clip/optional/frame/reference/part/labels (an opaque actuator is already always filled)"
+                             invert/threshold/binary/clip/optional/frame/reference/part/labels/polarity/\
+                             unit (an opaque actuator is already always filled)"
                             .to_owned());
                     }
                 }

@@ -227,11 +227,13 @@ impl TryFrom<ConcatPartWire> for ConcatPart {
                 || wire.axis_offset.is_some()
                 || wire.frame.is_some()
                 || wire.provenance.is_some()
+                || wire.polarity.is_some()
             {
                 return Err(format!(
                     "{locus}: source \"action\" reads the model's own raw output and carries \
                      only part/labels/dim/fill; drop encoding/index/range/optional/\
-                     post_rotate/scale/offset/axis_scale/axis_offset/frame/provenance"
+                     post_rotate/scale/offset/axis_scale/axis_offset/frame/provenance/\
+                     polarity"
                 ));
             }
         }
