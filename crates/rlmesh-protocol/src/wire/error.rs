@@ -33,6 +33,9 @@ pub enum WireError {
         /// Why.
         why: Unread,
     },
+    /// Well formed, of a release later than this one: what this build lacks.
+    #[error("{0}")]
+    Newer(String),
 }
 
 /// Why a bounded decoder refused a message.
@@ -60,6 +63,13 @@ impl WireError {
             Self::Unread { why, .. } => Some(*why),
             _ => None,
         }
+    }
+
+    /// A value this build does not know: `what` it is.
+    pub(crate) fn unknown(what: impl core::fmt::Display) -> Self {
+        Self::Newer(format!(
+            "{what}, which this rlmesh does not know: a newer rlmesh may know it"
+        ))
     }
 
     pub(crate) fn malformed(message: &'static str, reason: impl Into<String>) -> Self {

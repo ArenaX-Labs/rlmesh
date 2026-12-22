@@ -573,7 +573,7 @@ fn a_bad_fingerprint_or_part_is_malformed() {
     let mut state = state_to_pb(&snapshot());
     state.parts[1].fields[0].dtype = 13;
     assert!(
-        malformed(state_from_pb(state), "field spec", "dtype 13"),
+        matches!(state_from_pb(state), Err(WireError::Newer(why)) if why.contains("dtype 13")),
         "bfloat16 is not a v0.2 dtype"
     );
     let mut state = state_to_pb(&snapshot());

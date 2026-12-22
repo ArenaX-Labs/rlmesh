@@ -387,7 +387,7 @@ fn channel_reply_to_pb(reply: &ChannelReply) -> pb::ChannelReply {
 /// limits ([`MAX_DESCRIPTION_BYTES`](super::MAX_DESCRIPTION_BYTES)).
 pub fn decode_channel_reply(buf: impl Buf + Clone) -> Result<ChannelReply, WireError> {
     use pb::channel_reply::Body;
-    check_reply(buf.clone())?;
+    let checked = check_reply(buf.clone())?;
     let r = pb::ChannelReply::decode(buf)?;
     if r.status == pb::CtlStatus::Unspecified as i32 {
         return Err(WireError::malformed("channel reply", "no status"));
@@ -402,7 +402,7 @@ pub fn decode_channel_reply(buf: impl Buf + Clone) -> Result<ChannelReply, WireE
                 result: Some(pb::lockstep_response::Result::Description(description)),
                 ..
             })) => Some(ChannelBody::Answer(Answer::EnvDescription(Box::new(
-                description_from_pb(description)?,
+                description_from_pb(description, checked)?,
             )))),
             Some(Body::Env(env)) => Some(ChannelBody::Answer(Answer::Env(
                 lockstep_response_from_pb(env)?,

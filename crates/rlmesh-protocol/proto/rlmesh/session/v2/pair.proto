@@ -342,12 +342,14 @@ message LockstepProbe {}
 message LockstepDescribe {}
 
 // What an env is, for a client with no session state. At most 16 MiB, and at most 65,536 parts,
-// fields, names, attributes, limits and required features together: an env refuses to serve one
-// over either, and a driver refuses it undecoded.
+// commands, fields, names, attributes, limits and required features together: an env refuses to
+// serve one over either, and a driver refuses it undecoded. A driver reads `spec_version` and
+// every `requires` before anything else of it.
 message LockstepDescription {
   // Its parts, normalised, with their channel ids. A driver reads of a part only what lays out
-  // its bytes: `path`, `fields`, `encoding` and the command's fields. Only a `requires` or a
-  // newer `spec_version` stops a driver that would misread anything else.
+  // its bytes: `path`, `fields`, `encoding` and the command's fields. It refuses an encoding, a
+  // dtype or a `priority` it does not know, by name. Only a `requires` or a newer `spec_version`
+  // stops a driver that would misread anything else.
   repeated PartSpec parts = 1;
   // The version of the table its parts follow. A driver refuses one above its own.
   uint32 spec_version = 2;

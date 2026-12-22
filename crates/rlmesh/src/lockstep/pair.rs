@@ -20,13 +20,13 @@ use rlmesh_session::address::{Address, Placement};
 use rlmesh_session::channel::{
     self, Answers, Call, Connection, DialOptions, ListenOptions, Serving,
 };
-use rlmesh_session::wire::codec;
 use rlmesh_session::wire::version::{self, ENV_SPEC_VERSION};
 use rlmesh_session::wire::{
     Answer, ChannelId, ClockMode, CtlError, CtlStatus, LockstepDescription, LockstepOp,
     LockstepReply, LockstepRequest, LockstepResponse, LockstepResult, Operation, PartLimits,
     ParticipantId, ServerKind,
 };
+use rlmesh_session::wire::{WireError, codec};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use tracing::info;
@@ -1084,6 +1084,9 @@ fn call_error(err: channel::Error, robot: &ParticipantId) -> GymError {
             GymError::Refused(refusal.message)
         }
         Error::Channel(ChannelError::TimedOut { after, .. }) => GymError::Timeout(after),
+        Error::Channel(ChannelError::Wire(WireError::Newer(why))) => {
+            GymError::Config(format!("env {robot:?}: {why}"))
+        }
         other => connect_error(other),
     }
 }
@@ -1636,35 +1639,12 @@ pub(crate) fn least(
         .unwrap_or(channel::core::DEFAULT_SECURITY))
 }
 
-/// Why a driver of this build cannot run the env `description` describes: its parts follow a
-/// newer table, it or a part requires a feature this driver lacks, or it cannot be stepped one
-/// tick per request.
+/// Why a driver of this build cannot step the env `description` describes one tick per request.
 fn runnable(
     description: &LockstepDescription,
     robot: &ParticipantId,
     supports: &[String],
 ) -> Result<(), String> {
-    if description.spec_version > ENV_SPEC_VERSION {
-        return Err(format!(
-            "env {robot:?} describes its parts by spec version {}, newer than this driver's \
-             {ENV_SPEC_VERSION}: upgrade the driver",
-            description.spec_version
-        ));
-    }
-    let own = version::pair_client_features();
-    let parts = description.parts.iter();
-    for (what, requires) in std::iter::once((String::new(), &description.requires))
-        .chain(parts.map(|part| (format!(" for part {}", part.path), &part.requires)))
-    {
-        let missing = version::missing_features(requires, &own);
-        if !missing.is_empty() {
-            return Err(format!(
-                "env {robot:?} requires {}{what}, which this driver does not implement: upgrade \
-                 the driver",
-                missing.join(", ")
-            ));
-        }
-    }
     if !description.clocks.contains(&ClockMode::Stepped) {
         let listed: Vec<&str> = description.clocks.iter().map(|c| clock_name(*c)).collect();
         return Err(format!(

@@ -31,10 +31,7 @@ fn field_to_pb(f: &FieldSpec) -> pb::FieldSpec {
 fn field_from_pb(f: pb::FieldSpec) -> Result<FieldSpec, WireError> {
     Ok(FieldSpec {
         dtype: DType::from_code(f.dtype).ok_or_else(|| {
-            WireError::malformed(
-                "field spec",
-                format!("field {:?} dtype {}", f.name, f.dtype),
-            )
+            WireError::unknown(format!("the field {:?} has the dtype {}", f.name, f.dtype))
         })?,
         name: f.name,
         shape: f.shape,
@@ -168,12 +165,18 @@ pub(super) fn part_within(p: pb::PartSpec, limits: &PartLimits) -> Result<PartSp
                 })?,
         },
         other => {
-            return Err(WireError::malformed(
-                "part spec",
-                format!("{} encoding {other:?}", p.path),
-            ));
+            return Err(WireError::unknown(format!(
+                "the part {} has the encoding {other:?}",
+                p.path
+            )));
         }
     };
+    let priority = channel_priority_from_pb(p.priority).map_err(|_| {
+        WireError::unknown(format!(
+            "the part {} has the priority {}",
+            p.path, p.priority
+        ))
+    })?;
     Ok(PartSpec {
         path: PartPath::within(p.path, limits)?,
         kind: p.kind,
@@ -188,7 +191,7 @@ pub(super) fn part_within(p: pb::PartSpec, limits: &PartLimits) -> Result<PartSp
         max_age: (p.max_age_ns > 0).then(|| Duration::from_nanos(p.max_age_ns)),
         command: p.command.map(command_from_pb).transpose()?,
         attrs: p.attrs,
-        priority: channel_priority_from_pb(p.priority)?,
+        priority,
         owner: ParticipantId::new(p.owner)?,
         event: p.event,
         requires: p.requires,

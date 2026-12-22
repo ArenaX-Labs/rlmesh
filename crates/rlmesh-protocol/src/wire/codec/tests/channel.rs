@@ -338,7 +338,7 @@ fn an_env_describe_and_its_description_round_trip_on_a_pair_only() {
         lanes: 4,
         requires: vec!["frames.zstd".into()],
     };
-    let reply = ChannelReply {
+    let answer = |description| ChannelReply {
         request_id: 2,
         result: Ok(Some(ChannelBody::Answer(Answer::EnvDescription(Box::new(
             description,
@@ -346,11 +346,19 @@ fn an_env_describe_and_its_description_round_trip_on_a_pair_only() {
         index: 0,
         last: true,
     };
+    let bytes = encode_channel_reply(&answer(description.clone()));
+    let refused = decode_channel_reply(Bytes::copy_from_slice(g.add("channel_reply", &bytes)));
+    assert!(
+        matches!(refused, Err(crate::wire::error::WireError::Newer(why)) if why.contains("x.depth for part wrist/cam"))
+    );
+    let mut known = description;
+    known.requires = vec![crate::wire::version::PAIR_REPLIES.into()];
+    known.parts[1].requires.clone_from(&known.requires);
+    let reply = answer(known);
     assert!(reply.is_answer());
-    let bytes = encode_channel_reply(&reply);
+    let known = encode_channel_reply(&reply);
     assert_eq!(
-        decode_channel_reply(Bytes::copy_from_slice(g.add("channel_reply", &bytes)))
-            .expect("decode"),
+        decode_channel_reply(Bytes::copy_from_slice(&known)).expect("decode"),
         reply
     );
     let unset = ChannelReply {
@@ -381,6 +389,7 @@ fn an_env_describe_and_its_description_round_trip_on_a_pair_only() {
         .expect("decode"),
         stepped
     );
+    g.add("channel_reply", &known);
     g.check();
 
     let later = pb::LockstepDescription {
@@ -392,8 +401,9 @@ fn an_env_describe_and_its_description_round_trip_on_a_pair_only() {
         ],
         ..pb::LockstepDescription::default()
     };
-    let decoded =
-        super::super::describe::description_from_pb(later).expect("a later clock is skipped");
+    let checked = super::super::describe::check_reply(Bytes::new()).expect("nothing to refuse");
+    let decoded = super::super::describe::description_from_pb(later, checked)
+        .expect("a later clock is skipped");
     assert_eq!(decoded.clocks, vec![ClockMode::Stepped, ClockMode::Wall]);
 
     let describe = pb::LockstepRequest {
@@ -463,6 +473,99 @@ fn a_kept_pair_message_encodes_to_the_codecs_bytes() {
 }
 
 #[test]
+fn a_later_description_is_refused_by_what_it_requires_before_anything_else_of_it() {
+    use pb::lockstep_response::Result as R;
+    let answer = |description: pb::LockstepDescription| {
+        let reply = pb::ChannelReply {
+            request_id: 1,
+            status: pb::CtlStatus::Ok as i32,
+            last: true,
+            body: Some(pb::channel_reply::Body::Env(pb::LockstepResponse {
+                request_id: 1,
+                result: Some(R::Description(description)),
+            })),
+            ..pb::ChannelReply::default()
+        };
+        decode_channel_reply(Bytes::from(reply.encode_to_vec()))
+            .expect_err("a later env")
+            .to_string()
+    };
+    let field = pb::FieldSpec {
+        name: "image".into(),
+        dtype: crate::wire::DType::U8 as u32,
+        ..pb::FieldSpec::default()
+    };
+    let part = pb::PartSpec {
+        path: "scene/cam".into(),
+        fields: vec![field.clone()],
+        priority: pb::ChannelPriority::Data as i32,
+        owner: "later".into(),
+        ..pb::PartSpec::default()
+    };
+    let unknown = [
+        (
+            pb::PartSpec {
+                encoding: "av1".into(),
+                ..part.clone()
+            },
+            "the part scene/cam has the encoding \"av1\"",
+        ),
+        (
+            pb::PartSpec {
+                fields: vec![pb::FieldSpec { dtype: 99, ..field }],
+                ..part.clone()
+            },
+            "the field \"image\" has the dtype 99",
+        ),
+        (
+            pb::PartSpec {
+                priority: 99,
+                ..part.clone()
+            },
+            "the part scene/cam has the priority 99",
+        ),
+        (
+            pb::PartSpec {
+                path: "no such/path".into(),
+                ..part.clone()
+            },
+            "path",
+        ),
+        (
+            pb::PartSpec {
+                names: vec![String::new(); 1 << 16],
+                ..part
+            },
+            "more than 65536",
+        ),
+    ];
+    for (mut part, why) in unknown {
+        let alone = pb::LockstepDescription {
+            parts: vec![part.clone()],
+            spec_version: 1,
+            ..pb::LockstepDescription::default()
+        };
+        let refused = answer(alone.clone());
+        assert!(refused.contains(why), "{refused}");
+        if why.starts_with("the ") {
+            assert!(refused.contains("a newer rlmesh may know it"), "{refused}");
+        }
+
+        let mut named = alone.clone();
+        named.requires = vec!["replies.several".into(), "frames.av1".into()];
+        assert!(answer(named).starts_with("it requires frames.av1, which"));
+        let mut newer = alone.clone();
+        newer.spec_version = 2;
+        assert!(answer(newer).contains("spec version 2, newer than this driver's 1"));
+        part.requires = vec!["frames.av1".into()];
+        let of = format!("it requires frames.av1 for part {}, which", part.path);
+        let mut parts = alone;
+        parts.parts.push(part);
+        assert!(answer(parts).starts_with(&of));
+    }
+}
+
+#[test]
 fn a_description_is_measured_before_it_is_decoded() {
     use crate::wire::codec::{MAX_DESCRIPTION_BYTES, MAX_DESCRIPTION_ENTRIES};
     let field = |tag: u32, body: &[u8]| {
@@ -483,7 +586,11 @@ fn a_description_is_measured_before_it_is_decoded() {
     };
     let entries = "more than 65536 parts";
     over(&field(1, &[]).repeat(MAX_DESCRIPTION_ENTRIES + 1), entries);
-    over(&field(8, b"f").repeat(MAX_DESCRIPTION_ENTRIES + 1), entries);
+    let known = crate::wire::version::PAIR_REPLIES.as_bytes();
+    over(
+        &field(8, known).repeat(MAX_DESCRIPTION_ENTRIES + 1),
+        entries,
+    );
     // Two parts, each with half of them: a command's fields, a part's names and attributes.
     let half = MAX_DESCRIPTION_ENTRIES / 2;
     for inner in [
@@ -494,7 +601,7 @@ fn a_description_is_measured_before_it_is_decoded() {
         over(&field(1, &inner).repeat(2), entries);
     }
     over(
-        &vec![0; MAX_DESCRIPTION_BYTES + 1],
+        &field(900, &vec![0; MAX_DESCRIPTION_BYTES]),
         "bytes (at most 16777216)",
     );
     // Protobuf merges a description sent in pieces, so the pieces count together.

@@ -610,7 +610,13 @@ fn every_decoder_refuses_or_round_trips_any_mangling_of_a_valid_message() {
         ),
         target(
             "decode_channel_reply",
-            take(&["channel_reply"]),
+            take(&["channel_reply"])
+                .into_iter()
+                .filter(|bytes| {
+                    let read = codec::decode_channel_reply(bytes.as_slice());
+                    !matches!(read, Err(WireError::Newer(_)))
+                })
+                .collect(),
             codec(
                 shared(codec::decode_channel_reply),
                 codec::encode_channel_reply,
