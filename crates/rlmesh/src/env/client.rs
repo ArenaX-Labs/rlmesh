@@ -5,6 +5,9 @@ use std::time::Duration;
 use crate::spaces::Space;
 use crate::{ConnectAddress, EnvContract, Error, Metadata, Result};
 
+/// How a Python server sends a Gymnasium env's registration; it is no part of the env's metadata.
+const GYM_SPEC_KEY: &str = "rlmesh.gym.spec";
+
 macro_rules! client_common {
     ($Client:ident, $name:literal) => {
         impl $Client {
@@ -292,10 +295,12 @@ impl Shared {
     fn of(core: &EnvClientCore) -> Result<Shared> {
         let contract = EnvContract::from_wire(core.env_contract())
             .map_err(|err| Error::Protocol(err.to_string()))?;
+        let mut metadata = contract.metadata().cloned().unwrap_or_default();
+        metadata.remove(GYM_SPEC_KEY);
         Ok(Shared {
             address: core.address().to_string(),
             env_id: core.env_id().to_string(),
-            metadata: contract.metadata().cloned().unwrap_or_default(),
+            metadata,
             observation_space: Space::new(contract.observation_space().clone()),
             action_space: Space::new(contract.action_space().clone()),
             num_envs: core.num_envs() as u64,

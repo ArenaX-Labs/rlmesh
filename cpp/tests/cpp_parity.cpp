@@ -997,6 +997,7 @@ void vector_and_chunks() {
   {
     RemoteVectorEnv remote(rlmesh::RemoteEnvOptions{server.address()});
     assert(remote.num_envs() == 2);
+    assert(remote.metadata().at("autoreset_mode") == Value("Disabled"));
     auto [obs, info] = remote.reset(VectorSeed(std::vector<int64_t>{0, 1}));
     (void)obs;
     (void)info;

@@ -4,6 +4,7 @@ use super::client_core::{EnvClientCore, cancellable, connect_core, teardown};
 use super::link::wire_lane;
 use super::{Lendable, RemoteEnvOptions, Shared};
 use crate::drive::{block_on_library, in_library, refuse_in_async_context};
+use crate::env::sync_wire::{AUTORESET_KEY, autoreset_word};
 use crate::spaces::{Space, SpaceSpec};
 use crate::{EnvContract, Error, InfoDict, Metadata, Result, Value, VectorSeed};
 
@@ -58,8 +59,12 @@ impl RemoteVectorEnv {
         let mut core = connect_core(options).await?;
         core.require_vector()?;
         core.set_name("RemoteVectorEnv");
+        let mut shared = Shared::of(&core)?;
+        // The mode the server runs, which the env's own metadata may not say.
+        let mode = autoreset_word(shared.contract.autoreset_mode());
+        shared.metadata.insert(AUTORESET_KEY, mode);
         Ok(RemoteVectorEnv {
-            shared: Shared::of(&core)?,
+            shared,
             core: Some(Box::new(core)),
             cancel: crate::ext::CancelToken::new(),
         })

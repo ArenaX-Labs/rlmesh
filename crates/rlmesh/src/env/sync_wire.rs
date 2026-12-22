@@ -29,7 +29,7 @@ use crate::{Error, ErrorClass, InfoDict, Metadata, Result, Value};
 /// The id a served env reports when it declares none.
 pub const UNKNOWN_ENV_ID: &str = "UnknownEnv-v1";
 
-const AUTORESET_KEY: &str = "autoreset_mode";
+pub(crate) const AUTORESET_KEY: &str = "autoreset_mode";
 
 pub(crate) fn autoreset_mode(metadata: Option<&Metadata>) -> Result<AutoresetMode> {
     let Some(value) = metadata.and_then(|metadata| metadata.get(AUTORESET_KEY)) else {
@@ -54,6 +54,15 @@ pub(crate) fn autoreset_mode(metadata: Option<&Metadata>) -> Result<AutoresetMod
             "metadata[\"autoreset_mode\"] must be a gymnasium AutoresetMode enum or one of \
              \"NextStep\"/\"SameStep\"/\"Disabled\", got {other:?}"
         ))),
+    }
+}
+
+/// The word [`autoreset_mode`] reads as `mode`.
+pub(crate) fn autoreset_word(mode: AutoresetMode) -> &'static str {
+    match mode {
+        AutoresetMode::NextStep => "NextStep",
+        AutoresetMode::SameStep => "SameStep",
+        AutoresetMode::Disabled => "Disabled",
     }
 }
 

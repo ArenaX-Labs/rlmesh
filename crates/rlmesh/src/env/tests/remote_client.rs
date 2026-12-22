@@ -337,3 +337,55 @@ fn a_01_grpc_server_is_named_not_timed_out() {
         );
     }
 }
+
+#[test]
+fn a_vector_clients_metadata_says_how_the_server_restarts_a_lane() {
+    struct Declared(Pair, &'static str);
+    impl VectorEnv for Declared {
+        fn num_envs(&self) -> u64 {
+            self.0.num_envs()
+        }
+        fn single_observation_space(&self) -> Space {
+            self.0.single_observation_space()
+        }
+        fn single_action_space(&self) -> Space {
+            self.0.single_action_space()
+        }
+        fn metadata(&self) -> Option<Metadata> {
+            let mut metadata = Metadata::new();
+            metadata.insert("rlmesh.gym.spec", "{}");
+            metadata.insert("mine", 1);
+            if !self.1.is_empty() {
+                metadata.insert("autoreset_mode", self.1);
+            }
+            Some(metadata)
+        }
+        fn reset(
+            &mut self,
+            seed: Option<VectorSeed>,
+            options: Option<&InfoDict>,
+        ) -> Result<(Value, InfoDict)> {
+            self.0.reset(seed, options)
+        }
+        fn step(
+            &mut self,
+            actions: Value,
+        ) -> Result<(Value, Vec<f64>, Vec<bool>, Vec<bool>, InfoDict)> {
+            self.0.step(actions)
+        }
+    }
+    for (declared, reported) in [("", "Disabled"), ("NextStep", "NextStep")] {
+        let pair = Pair {
+            num_envs: 2,
+            seen: Arc::default(),
+        };
+        let server = EnvServer::vector(Declared(pair, declared), quick()).unwrap();
+        server.start().unwrap();
+        let remote =
+            RemoteVectorEnv::new(RemoteEnvOptions::default().address(server.address())).unwrap();
+        let mut expected = Metadata::new();
+        expected.insert("mine", 1);
+        expected.insert("autoreset_mode", reported);
+        assert_eq!(remote.metadata(), &expected);
+    }
+}
