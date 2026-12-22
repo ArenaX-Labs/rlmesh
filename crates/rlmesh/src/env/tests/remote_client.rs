@@ -62,7 +62,6 @@ fn a_request_past_its_timeout_is_a_timeout_error() {
     let err = step(&mut remote, 1).unwrap_err();
     release.send(()).unwrap();
     assert_eq!(err.class(), ErrorClass::TimeoutError);
-    assert_eq!(err.to_string(), "operation timed out after 250ms");
     drop(remote);
     server.shutdown().unwrap();
 }
@@ -170,6 +169,9 @@ fn immediate_remote_completion_observes_handle_cancellation() {
         remote.step(crate::Value::Int(0)).unwrap_err(),
         crate::Error::Cancelled
     );
+    let refused = remote.step(crate::Value::Int(0)).unwrap_err();
+    assert_eq!(refused.class(), ErrorClass::RuntimeError, "{refused}");
+    remote.reset(None, None).unwrap();
     remote.step(crate::Value::Int(0)).unwrap();
     remote.close().unwrap();
     server.shutdown().unwrap();

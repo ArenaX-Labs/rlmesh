@@ -1,7 +1,8 @@
 //! The any-arity client core both clients wrap: connect, reset, step, render
 //! and close over a [`Link`], and its teardown.
 
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
 use rlmesh_spaces::{MetaMap, MetaValue};
@@ -39,6 +40,30 @@ pub struct CoreConnect {
     pub post_quantum_integrity: bool,
 }
 
+/// The addresses whose env this process last left after a step with an unknown outcome: a new
+/// client of one resets it before it steps.
+static LEFT_UNKNOWN: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+
+fn left_unknown() -> std::sync::MutexGuard<'static, HashSet<String>> {
+    LEFT_UNKNOWN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn may_have_run(error: Error) -> Error {
+    match error {
+        Error::Timeout(after, None) => Error::Timeout(
+            after,
+            Some(
+                "the env's answer. The step may have run, so reset the env before the next step"
+                    .into(),
+            ),
+        ),
+        Error::Connection(why) => Error::Connection(format!(
+            "{why}. The step may have run, so connect again and reset the env before the next step"
+        )),
+        other => other,
+    }
+}
+
 fn join_error(error: crate::lockstep::GymError) -> Error {
     match error {
         crate::lockstep::GymError::Session(rlmesh_session::SessionError::Timeout(
@@ -67,9 +92,19 @@ pub struct EnvClientCore {
     workflow_edition: String,
     request_timeout: Option<Duration>,
     closed: bool,
+    /// The steps sent whose outcomes are known; `None` after another client's unknown one.
+    known_steps: Option<u64>,
     warned_shadowed_info_key: bool,
     runtime_info: bool,
     name: &'static str,
+}
+
+impl Drop for EnvClientCore {
+    fn drop(&mut self) {
+        if !self.closed {
+            self.note_unknown();
+        }
+    }
 }
 
 impl std::fmt::Debug for EnvClientCore {
@@ -160,8 +195,10 @@ impl EnvClientCore {
                 (link, env_contract, spaces, num_envs, workflow_edition)
             }
         };
+        let known_steps = Self::known_at(inner.address());
         Ok(Self {
             inner,
+            known_steps,
             env_contract,
             observation_space: spaces.0,
             action_space: spaces.1,
@@ -181,6 +218,7 @@ impl EnvClientCore {
         let (observation_space, action_space) = view.spaces();
         let robot = address.rsplit('/').next().unwrap_or_default().to_string();
         Self {
+            known_steps: Self::known_at(&address),
             inner: Link::View {
                 view: Arc::new(std::sync::Mutex::new(Some(Arc::new(view)))),
                 address,
@@ -306,6 +344,39 @@ impl EnvClientCore {
         Ok(())
     }
 
+    fn known_at(address: &str) -> Option<u64> {
+        (!left_unknown().contains(address)).then_some(0)
+    }
+
+    fn step_unknown(&self) -> bool {
+        self.known_steps != Some(self.inner.steps_sent())
+    }
+
+    fn note_unknown(&self) {
+        if self.step_unknown() {
+            left_unknown().insert(self.address().to_string());
+        }
+    }
+
+    pub(super) fn steps_sent(&self) -> u64 {
+        self.inner.steps_sent()
+    }
+
+    /// A step sent after `before` that `result` reports as cancelled may have finished all the
+    /// same, unseen by the caller.
+    pub(super) fn note_cancelled<T>(&mut self, before: u64, result: &Result<T>) {
+        if matches!(result, Err(Error::Cancelled)) && self.steps_sent() != before {
+            self.known_steps = None;
+        }
+    }
+
+    fn note_reset(&mut self) {
+        if self.step_unknown() {
+            self.known_steps = Some(self.steps_sent());
+            left_unknown().remove(self.address());
+        }
+    }
+
     fn insert_runtime_info(&mut self, info: &mut MetaMap, key: &'static str, value: MetaValue) {
         if !self.runtime_info {
             return;
@@ -393,6 +464,7 @@ impl EnvClientCore {
         .await?;
         validate_count(&observations, self.num_envs, "observations")
             .map_err(|error| Error::Environment(EnvironmentError::from_wire(error)))?;
+        self.note_reset();
         let mut info = info.unwrap_or_default();
         let ids = self.episode_ids_value();
         self.insert_runtime_info(&mut info, "episode_ids", ids);
@@ -413,13 +485,32 @@ impl EnvClientCore {
 
     /// Apply one action per lane and return the wire transition; `info`
     /// carries `episode_ids` and `completed_episodes`.
+    ///
+    /// After a step whose outcome is unknown (it timed out, was cancelled, or its connection was
+    /// lost), it fails with [`Error::Runtime`] until a reset of every lane.
     pub async fn step(&mut self, req: VectorStepRequest) -> Result<VectorStepResult> {
         self.check_open()?;
         let timeout = self.call_timeout(req.timeout_ms);
         validate_action_count(&req.actions, self.num_envs)
             .map_err(|error| Error::Environment(EnvironmentError::from_wire(error)))?;
+        if self.step_unknown() {
+            return Err(Error::Runtime(format!(
+                "{} does not know whether its last step ran, so the env may be a step ahead: call \
+                 reset before the next step",
+                self.name
+            )));
+        }
         let pushed_ids = self.episode_ids.clone();
         let inner = &mut self.inner;
+        let mut known = false;
+        let stepped = bounded(
+            timeout,
+            inner.step(&req.actions, pushed_ids, timeout, &mut known),
+        )
+        .await;
+        if known || stepped.is_ok() {
+            self.known_steps = Some(self.inner.steps_sent());
+        }
         let VectorStepResult {
             observations,
             rewards,
@@ -428,7 +519,14 @@ impl EnvClientCore {
             info,
             completed_episodes,
             ..
-        } = bounded(timeout, inner.step(&req.actions, pushed_ids, timeout)).await?;
+        } = stepped.map_err(|err| {
+            if self.step_unknown() {
+                self.note_unknown();
+                may_have_run(err)
+            } else {
+                err
+            }
+        })?;
 
         let env_count = self.num_envs;
         for check in [
@@ -497,6 +595,7 @@ impl EnvClientCore {
             return Ok(());
         }
         self.closed = true;
+        self.note_unknown();
         let bound = self.request_timeout.unwrap_or(CLOSE_GRACE);
         match &self.inner {
             Link::Lockstep { client, .. } => {

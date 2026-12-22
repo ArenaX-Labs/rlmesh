@@ -124,6 +124,10 @@ impl RemoteEnv {
     /// the step that ends an episode, else `0`, including a step after the
     /// end; through a robot's Gym view, `1` on every step the robot reports
     /// terminated or truncated).
+    ///
+    /// After a step that may have run unseen (it timed out, was cancelled, or its connection was
+    /// lost), every step fails (the RuntimeError class) until a `reset`, also on a new client of
+    /// the same env in this process.
     #[allow(clippy::type_complexity)]
     pub fn step(&mut self, action: Value) -> Result<(Value, f64, bool, bool, InfoDict)> {
         refuse_in_async_context("RemoteEnv::step")?;
@@ -149,19 +153,23 @@ impl RemoteEnv {
             Some(s) => s,
             None => self.admit(None)?,
         };
-        self.io_subscribed(subscriptions, move |core| {
-            Box::pin(async move {
-                let (lanes, rewards, terminated, truncated, info) =
-                    core.step_values(vec![action]).await?;
-                Ok((
-                    lanes.into_iter().next().unwrap_or(Value::None),
-                    rewards.first().copied().unwrap_or_default(),
-                    terminated.first().copied().unwrap_or_default(),
-                    truncated.first().copied().unwrap_or_default(),
-                    info,
-                ))
+        let before = self.core_mut()?.steps_sent();
+        let stepped = self
+            .io_subscribed(subscriptions, move |core| {
+                Box::pin(async move {
+                    let (lanes, rewards, terminated, truncated, info) =
+                        core.step_values(vec![action]).await?;
+                    Ok((
+                        lanes.into_iter().next().unwrap_or(Value::None),
+                        rewards.first().copied().unwrap_or_default(),
+                        terminated.first().copied().unwrap_or_default(),
+                        truncated.first().copied().unwrap_or_default(),
+                        info,
+                    ))
+                })
             })
-        })
-        .await
+            .await;
+        self.core_mut()?.note_cancelled(before, &stepped);
+        stepped
     }
 }

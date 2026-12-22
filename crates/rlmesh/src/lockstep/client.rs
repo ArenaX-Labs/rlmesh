@@ -196,6 +196,11 @@ impl LockstepClient {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = timing;
     }
 
+    /// The steps sent so far, answered or not.
+    pub(crate) fn steps_sent(&self) -> u64 {
+        self.inner.step.load(Ordering::Acquire)
+    }
+
     /// The epoch and lease token its steps carry.
     pub fn authority(&self) -> (Epoch, LeaseToken) {
         (
@@ -313,7 +318,7 @@ impl LockstepClient {
         let commands = tagged(&d.map.action, map::pack(&d.map.action, leaves, width)?);
         let step = LockstepStep {
             epoch: Epoch(d.epoch.load(Ordering::Acquire)),
-            step: d.step.fetch_add(1, Ordering::Relaxed) + 1,
+            step: d.step.fetch_add(1, Ordering::AcqRel) + 1,
             lease_token: LeaseToken(d.token.load(Ordering::Acquire)),
             lanes: lanes.to_vec(),
             commands,

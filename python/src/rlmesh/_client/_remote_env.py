@@ -25,7 +25,9 @@ class RemoteEnvBase(RemoteClientBase[ValueT, ActionT]):
     Args:
         address: Endpoint address such as ``"localhost:5555"`` (short for ``"localhost:5555/env"``).
         connect_timeout_seconds: Optional dial timeout in seconds.
-        request_timeout_seconds: Optional per-request timeout in seconds.
+        request_timeout_seconds: Optional per-request timeout in seconds. A step
+            that times out may have run: every later ``step`` raises
+            ``RuntimeError`` until a ``reset``.
         suites: The crypto suites the handshake may run, such as ``["classical"]``;
             ``None`` follows ``RLMESH_PAIR_SUITES``, else classical only. A server
             sharing none is refused, naming both lists.

@@ -475,7 +475,7 @@ def test_client_constructor_default_timeout_applies() -> None:
         try:
             client.reset()
             with pytest.raises(
-                TimeoutError, match=r"^operation timed out after 900ms$"
+                TimeoutError, match=r"^operation timed out after 900ms waiting for "
             ):
                 client.step(0)
         finally:
@@ -582,6 +582,38 @@ def test_concurrent_client_calls_name_the_single_caller_rule() -> None:
             worker.join(10.0)
         remote.close()
     finally:
+        server.shutdown()
+
+
+def test_a_step_that_timed_out_is_not_followed_by_another_until_a_reset() -> None:
+    import rlmesh
+
+    class CountingEnv(BlockingStepEnv):
+        calls = 0
+
+        def step(self, action: object):
+            self.calls += 1
+            return super().step(action)
+
+    env = CountingEnv()
+    server = env_server(env)
+    server.start()
+    try:
+        remote = rlmesh.RemoteEnv(server.address, request_timeout_seconds=0.5)
+        remote.reset(seed=0)
+        with pytest.raises(TimeoutError, match=r"may have run, so reset the env"):
+            remote.step(0)
+        for _ in range(2):
+            with pytest.raises(RuntimeError, match=r"call reset before the next step"):
+                remote.step(0)
+        env.release.set()
+        assert remote.reset(seed=7)[1]["seed"] == 7
+        assert env.calls == 1
+        assert remote.step(0)[0] == 1
+        assert env.calls == 2
+        remote.close()
+    finally:
+        env.release.set()
         server.shutdown()
 
 

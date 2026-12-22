@@ -12,6 +12,7 @@ mod redaction;
 mod remote_client;
 mod serving;
 mod shutdown;
+mod unknown_step;
 
 thread_local! {
     static CLIENT: tokio::runtime::Runtime = tokio::runtime::Builder::new_current_thread()

@@ -79,7 +79,28 @@ pub(crate) fn lockstep_error(error: crate::lockstep::GymError) -> Error {
     }
 }
 
+/// Whether a step that failed so is known: the env answered it, or it was refused before it ran.
+fn outcome_known(error: &crate::lockstep::GymError) -> bool {
+    use crate::lockstep::GymError;
+    matches!(
+        error,
+        GymError::Env(_)
+            | GymError::Refused(_)
+            | GymError::Value(_)
+            | GymError::Config(_)
+            | GymError::Session(rlmesh_session::SessionError::Rejected(_))
+    )
+}
+
 impl Link {
+    /// The steps sent so far, answered or not.
+    pub(super) fn steps_sent(&self) -> u64 {
+        match self {
+            Self::Lockstep { client, .. } => client.steps_sent(),
+            Self::View { view, .. } => open_view(view).map_or(0, |view| view.steps_sent()),
+        }
+    }
+
     pub(super) fn address(&self) -> &str {
         match self {
             Self::Lockstep { address, .. } | Self::View { address, .. } => address,
@@ -152,12 +173,18 @@ impl Link {
         }
     }
 
+    /// Sets `known` when the step failed with a known outcome.
     pub(super) async fn step(
         &mut self,
         actions: &[spaces::SpaceValue],
         episode_ids: Vec<String>,
         timeout: Option<Duration>,
+        known: &mut bool,
     ) -> Result<VectorStepResult> {
+        let mut failed = |error| {
+            *known = outcome_known(&error);
+            lockstep_error(error)
+        };
         match self {
             Self::Lockstep {
                 client, episodes, ..
@@ -165,7 +192,7 @@ impl Link {
                 let step = client
                     .step(&[], actions, timeout)
                     .await
-                    .map_err(lockstep_error)?;
+                    .map_err(&mut failed)?;
                 let mut result = VectorStepResult {
                     observations: step.observations,
                     rewards: step.rewards,
@@ -185,10 +212,7 @@ impl Link {
                 };
                 let actions =
                     crate::lockstep::view::action_values(action).map_err(lockstep_error)?;
-                let step = open_view(view)?
-                    .step(&actions)
-                    .await
-                    .map_err(lockstep_error)?;
+                let step = open_view(view)?.step(&actions).await.map_err(&mut failed)?;
                 let (reward, terminated, truncated) =
                     (step.reward, step.terminated, step.truncated);
                 let (observation, info) = view_outcome(step)?;
