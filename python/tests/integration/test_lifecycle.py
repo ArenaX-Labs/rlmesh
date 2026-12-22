@@ -624,7 +624,8 @@ def test_an_interrupt_that_loses_a_steps_answer_needs_a_reset(lanes: int) -> Non
 
     class InterruptedEnv(TinyEnv):
         def step(self, action: object):
-            signal.raise_signal(signal.SIGINT)
+            if self.step_count == 0:
+                signal.raise_signal(signal.SIGINT)
             return super().step(action)
 
     env: Any = InterruptedEnv()
