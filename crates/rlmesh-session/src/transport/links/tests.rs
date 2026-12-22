@@ -84,15 +84,23 @@ fn a_links_motion_counts_for_that_link_alone_though_another_on_another_port_shar
 fn a_link_stalls_only_when_its_peer_takes_almost_nothing_for_the_whole_window() {
     let start = Instant::now();
     let at = |ms: u64| start + Duration::from_millis(ms);
-    let window = u64::try_from(LINK_STALL.as_millis()).expect("ms");
+    let limit = GuardLimits::default().stall;
+    let window = u64::try_from(limit.as_millis()).expect("ms");
     let mut stall = None;
-    assert!(!stalled(&mut stall, 0, 0, at(0)));
-    assert!(!stalled(&mut stall, 0, 0, at(window * 2)));
+    assert!(!stalled(&mut stall, limit, 0, 0, at(0)));
+    assert!(!stalled(&mut stall, limit, 0, 0, at(window * 2)));
     let from = window * 2;
-    assert!(!stalled(&mut stall, 9000, 100, at(from)));
-    assert!(!stalled(&mut stall, 9000, 600, at(from + window - 1)));
+    assert!(!stalled(&mut stall, limit, 9000, 100, at(from)));
+    assert!(!stalled(
+        &mut stall,
+        limit,
+        9000,
+        600,
+        at(from + window - 1)
+    ));
     assert!(stalled(
         &mut stall,
+        limit,
         9000,
         100 + STALL_PROGRESS - 1,
         at(from + window)
@@ -101,24 +109,137 @@ fn a_link_stalls_only_when_its_peer_takes_almost_nothing_for_the_whole_window() 
     let mut taken = 0;
     for ms in (0..window * 5).step_by(250) {
         taken += STALL_PROGRESS / 4;
-        assert!(!stalled(&mut stall, 9000, taken, at(ms)), "{ms} ms");
+        assert!(!stalled(&mut stall, limit, 9000, taken, at(ms)), "{ms} ms");
     }
     let mut stall = None;
     let mut taken = 0;
     for ms in (0..window * 5).step_by(250) {
-        assert!(!stalled(&mut stall, 3, taken, at(ms)), "{ms} ms");
+        assert!(!stalled(&mut stall, limit, 3, taken, at(ms)), "{ms} ms");
         taken += 3;
     }
     let mut stall = None;
-    assert!(!stalled(&mut stall, 3, 0, at(0)));
-    assert!(!stalled(&mut stall, 6, 0, at(window - 1)));
-    assert!(stalled(&mut stall, 9, 0, at(window)));
+    assert!(!stalled(&mut stall, limit, 3, 0, at(0)));
+    assert!(!stalled(&mut stall, limit, 6, 0, at(window - 1)));
+    assert!(stalled(&mut stall, limit, 9, 0, at(window)));
     let mut stall = None;
-    assert!(!stalled(&mut stall, 10, 0, at(0)));
-    assert!(!stalled(&mut stall, 0, 0, at(window - 1)));
-    assert!(!stalled(&mut stall, 10, 0, at(window)));
-    assert!(!stalled(&mut stall, 10, 0, at(window * 2 - 1)));
-    assert!(stalled(&mut stall, 10, 0, at(window * 2)));
+    assert!(!stalled(&mut stall, limit, 10, 0, at(0)));
+    assert!(!stalled(&mut stall, limit, 0, 0, at(window - 1)));
+    assert!(!stalled(&mut stall, limit, 10, 0, at(window)));
+    assert!(!stalled(&mut stall, limit, 10, 0, at(window * 2 - 1)));
+    assert!(stalled(&mut stall, limit, 10, 0, at(window * 2)));
+}
+
+/// A pair's limits, as its server gives them to its guard.
+fn pair() -> GuardLimits {
+    GuardLimits {
+        silence: Some(Duration::from_secs(10)),
+        stall: Duration::from_secs(10),
+        unacknowledged: Duration::from_secs(30),
+    }
+}
+
+/// Scans a link every [`SCAN`] for `secs` seconds, its counters (waiting, taken, received) at
+/// each millisecond as `at` says: when the guard cuts it, and why.
+fn scan(
+    limits: &GuardLimits,
+    secs: u64,
+    at: impl Fn(u64) -> (u64, u64, u64),
+) -> Option<(u64, Dead)> {
+    let start = Instant::now();
+    let mut watched = Watched::default();
+    let every = usize::try_from(SCAN.as_millis()).expect("ms");
+    (0..=secs * 1000).step_by(every).find_map(|ms| {
+        let (waiting, taken, received) = at(ms);
+        let link = Link {
+            fd: 0,
+            key: sys::Key::default(),
+            local: None,
+            peer: None,
+            waiting,
+            taken,
+            received,
+        };
+        judge(
+            &mut watched,
+            limits,
+            &link,
+            start + Duration::from_millis(ms),
+        )
+        .map(|dead| (ms, dead))
+    })
+}
+
+const KEEP_ALIVE_MS: u64 = 3000;
+/// What a keep-alive adds to a link's count.
+const KEEP_ALIVE: u64 = 5;
+const MIB: u64 = 1 << 20;
+
+fn keep_alives(ms: u64) -> u64 {
+    ms / KEEP_ALIVE_MS * KEEP_ALIVE
+}
+
+#[test]
+fn a_pair_keeps_a_peer_that_uploads_slowly_and_acknowledges_nothing_meanwhile() {
+    let upload = |ms: u64| (33, 100, ms * MIB / 1000);
+    assert_eq!(scan(&pair(), 120, upload), None);
+    let cut = scan(&GuardLimits::default(), 120, upload);
+    assert!(
+        matches!(cut, Some((_, Dead::Stalled(_)))),
+        "a robot session's guard counts only what its peer takes: {cut:?}"
+    );
+}
+
+#[test]
+fn a_pair_keeps_a_peer_that_downloads_slowly_and_sends_only_keep_alives() {
+    let download = |ms: u64| (4 * MIB, ms * 200, keep_alives(ms));
+    assert_eq!(scan(&pair(), 120, download), None);
+}
+
+#[test]
+fn a_pair_keeps_an_idle_peer_that_sends_only_keep_alives() {
+    assert_eq!(scan(&pair(), 120, |ms| (0, 100, keep_alives(ms))), None);
+}
+
+#[test]
+fn a_pair_cuts_a_peer_ten_seconds_after_its_last_byte_whatever_waits_for_it() {
+    let last = 30_000;
+    for (waiting, taking) in [(0, 0), (33, 0), (4 * MIB, 0), (4 * MIB, 200)] {
+        let frozen = |ms: u64| match ms.checked_sub(last) {
+            None => (0, ms, keep_alives(ms)),
+            Some(since) => (waiting, last + since * taking, keep_alives(last)),
+        };
+        assert_eq!(
+            scan(&pair(), 120, frozen),
+            Some((last + 10_000, Dead::Silent(Duration::from_secs(10)))),
+            "{waiting} bytes waiting, {taking} taken a millisecond"
+        );
+    }
+    assert_eq!(
+        scan(&GuardLimits::default(), 120, |_| (0, 100, 100)),
+        None,
+        "a robot session's guard cuts no link for its silence"
+    );
+}
+
+#[test]
+fn a_pair_keeps_a_peer_across_a_gap_shorter_than_its_limit() {
+    let gap = 30_000..39_000;
+    let across = |ms: u64| {
+        let heard = if gap.contains(&ms) { gap.start } else { ms };
+        (200, heard, keep_alives(heard))
+    };
+    assert_eq!(scan(&pair(), 120, across), None);
+}
+
+#[test]
+fn a_pair_cuts_a_peer_that_sends_keep_alives_and_stops_reading() {
+    let stops = 30_000;
+    let unread = |ms: u64| (4 * MIB, ms.min(stops) * 200, keep_alives(ms));
+    let cut = scan(&pair(), 120, unread);
+    assert!(
+        matches!(cut, Some((at, Dead::Stalled(_))) if (stops + 10_000..stops + 10_500).contains(&at)),
+        "{cut:?}"
+    );
 }
 
 /// A connected pair on loopback, dialled and accepted, and another such pair beside it on the

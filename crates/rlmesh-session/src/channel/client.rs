@@ -1197,7 +1197,7 @@ impl Connection {
             owned,
             clock,
             idle: Duration::from_millis(u64::from(limits.idle_timeout_ms)),
-            hold_ns: super::listen::hold_ns(limits.max_message_bytes),
+            hold_ns: super::limits::hold_ns(limits.max_message_bytes),
             max_len: limits.max_message_bytes as usize,
             retries: options.retries,
         });

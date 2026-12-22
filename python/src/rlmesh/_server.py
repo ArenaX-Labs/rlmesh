@@ -151,6 +151,12 @@ class EnvServer:
     can answer and removes it when it stops (see ``python -m rlmesh.serve
     --help``).
 
+    One driver holds the env at a time. When its process ends, the env is free at
+    once. When its machine or link vanishes without closing, the env is free after
+    10 to 12 s: until then another driver tries again for 1 s and then raises
+    ``ConnectionError``, saying the env is held by another driver. A driver and its
+    env survive a gap in their link of about 5 s.
+
     ``close_env_on_shutdown`` (default ``True``) calls the env's ``close()`` when
     the server stops; pass ``False`` for a server standing in front of an env
     its caller owns, whose ``close()`` stays the caller's.

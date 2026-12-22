@@ -17,6 +17,7 @@ use super::client::{Connection, DialOptions};
 use super::core::{
     Address as ChannelAddress, Clients, DEFAULT_MAX_MESSAGE_BYTES, Policy, ServerConfig,
 };
+use super::limits;
 use super::protection::{PROTECTION_VAR, default_protection, protection_from_env};
 use super::server::{Handler, Serving};
 use crate::address::{
@@ -145,29 +146,8 @@ async fn warn_session_participants(
     Ok(subscriber)
 }
 
-/// The slowest link, in bytes a second, over which a pair's largest message is pushed before
-/// Zenoh gives up on the link.
-const FLOOR_RATE: u64 = 1 << 20;
-/// Zenoh's own wait for one blocking message, kept as a margin on top of the transfer.
-const BLOCK_MARGIN: Duration = Duration::from_secs(5);
-/// The longest a pair's link waits on one message, whatever its limit.
-const MAX_BLOCK_WAIT: Duration = Duration::from_secs(600);
 /// Room for Zenoh's own framing of a request (its key, source and extensions).
 const ZENOH_FRAMING: usize = 64 << 10;
-
-/// How long a pair's link lets one message of `limit` bytes take to be pushed: the transfer at
-/// [`FLOOR_RATE`] and a margin, at most [`MAX_BLOCK_WAIT`].
-pub(super) fn block_wait(limit: u32) -> Duration {
-    let sealed = u64::from(limit) + OVERHEAD as u64;
-    let transfer = Duration::from_millis(sealed.saturating_mul(1000) / FLOOR_RATE);
-    (BLOCK_MARGIN + transfer).min(MAX_BLOCK_WAIT)
-}
-
-/// How long past a peer's last authenticated message its link moving bytes still counts as the
-/// peer heard: the time its link lets one message of `limit` bytes take to be pushed.
-pub(super) fn hold_ns(limit: u32) -> u64 {
-    u64::try_from(block_wait(limit).as_nanos()).unwrap_or(u64::MAX)
-}
 
 /// The largest message a pair server's link reassembles for a request limit of `limit`.
 fn receive_limit(limit: u32) -> usize {
@@ -178,9 +158,8 @@ fn receive_limit(limit: u32) -> usize {
 /// and nothing over its request limit reassembled.
 pub(super) fn server_tuning(limit: u32) -> TransportTuning {
     TransportTuning {
-        block_wait: Some(block_wait(limit)),
         max_message_bytes: Some(receive_limit(limit)),
-        ..TransportTuning::default()
+        ..limits::tuning(limit)
     }
 }
 
@@ -188,10 +167,7 @@ pub(super) fn server_tuning(limit: u32) -> TransportTuning {
 /// link is up, so its sends get room for the default limit and the answers it takes are bounded
 /// only by Zenoh.
 pub(super) fn client_tuning() -> TransportTuning {
-    TransportTuning {
-        block_wait: Some(block_wait(DEFAULT_MAX_MESSAGE_BYTES)),
-        ..TransportTuning::default()
-    }
+    limits::tuning(DEFAULT_MAX_MESSAGE_BYTES)
 }
 
 type Servers = HashMap<SocketAddr, (Transport, AddressKey)>;
@@ -423,25 +399,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_pairs_link_waits_for_its_largest_message_at_the_floor_rate_up_to_a_cap() {
-        let default = block_wait(DEFAULT_MAX_MESSAGE_BYTES);
-        assert!(default >= Duration::from_secs(69), "{default:?}");
-        assert!(default < Duration::from_secs(70), "{default:?}");
-        assert_eq!(block_wait(0), BLOCK_MARGIN);
-        assert_eq!(block_wait(u32::MAX), MAX_BLOCK_WAIT);
+    fn a_server_bounds_what_its_links_reassemble_and_both_ends_share_the_pairs_limits() {
         let server = server_tuning(DEFAULT_MAX_MESSAGE_BYTES);
-        assert_eq!(server.block_wait, Some(default));
         assert_eq!(
             server.max_message_bytes,
             Some(DEFAULT_MAX_MESSAGE_BYTES as usize + OVERHEAD + ZENOH_FRAMING)
         );
         assert_eq!(client_tuning().max_message_bytes, None);
-        assert_eq!(TransportTuning::default().max_message_bytes, None);
-        assert_eq!(client_tuning().block_wait, Some(default));
         assert_eq!(
-            TransportTuning::default().block_wait,
-            None,
-            "a robot session's links keep Zenoh's wait"
+            TransportTuning {
+                max_message_bytes: None,
+                ..server
+            },
+            client_tuning()
         );
     }
 }

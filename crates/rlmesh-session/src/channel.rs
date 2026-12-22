@@ -41,9 +41,11 @@
 //! Elsewhere, and for bytes a proxy or router has already taken, a message that holds the rest
 //! back for over three quarters of the idle timeout can end a healthy connection.
 //!
-//! Zenoh closes a link whose blocking push of one message takes longer than its
-//! `wait_before_close` (5 s): a message near the size limit needs a link fast enough to carry it
-//! in that time.
+//! A link that brings nothing for 10 to 12 s is given up, so a gap of about 5 s is survived.
+//! On Linux and macOS a server resets such a link itself, and also one whose peer still sends
+//! keep-alives but takes nothing. Elsewhere only Zenoh's 12 s apply, and a peer that stops
+//! reading holds a send to it until the wait for that one message runs out: 5 s, and the size
+//! limit at 1 MiB/s.
 //!
 //! [`Transport`]: crate::transport::Transport
 
@@ -59,6 +61,7 @@ use crate::wire::CtlError;
 pub use rlmesh_protocol::channel as core;
 
 mod client;
+mod limits;
 mod listen;
 mod protection;
 mod server;

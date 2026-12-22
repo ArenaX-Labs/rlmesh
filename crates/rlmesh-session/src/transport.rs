@@ -45,7 +45,10 @@ use crate::error::SessionError;
 
 mod links;
 
+pub use links::GuardLimits;
 pub(crate) use links::LinkProbe;
+#[cfg(test)]
+pub(crate) use links::SCAN as GUARD_SCAN;
 use links::{Cut, LinkGuard};
 
 const CLOSE_STEP: Duration = Duration::from_secs(1);
@@ -232,6 +235,8 @@ pub struct TransportTuning {
     /// The largest message this side reassembles from a link's fragments; `None` keeps Zenoh's
     /// 1 GiB. Zenoh drops a larger one fragment by fragment, never buffering it whole.
     pub max_message_bytes: Option<usize>,
+    /// When a listener's guard cuts a link it accepted.
+    pub guard: GuardLimits,
 }
 
 /// The `usrpwd` gate of an embedded host's links: the password
@@ -269,6 +274,7 @@ impl Default for TransportTuning {
             link: None,
             block_wait: None,
             max_message_bytes: None,
+            guard: GuardLimits::default(),
         }
     }
 }
@@ -855,7 +861,7 @@ async fn guard(sessions: &[zenoh::Session], config: &TransportConfig) -> Option<
             }
         }
     }
-    LinkGuard::start(ports).map(Arc::new)
+    LinkGuard::start(ports, config.tuning.guard).map(Arc::new)
 }
 
 /// `n` `tcp/127.0.0.1:{port}` endpoints on ports that were free a moment

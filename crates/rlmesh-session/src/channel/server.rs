@@ -1028,7 +1028,7 @@ impl Serving {
         let session = transport.control();
         let handshake_key = config.address.handshake_key();
         let limit = config.limits.max_message_bytes as usize + OVERHEAD;
-        let hold_ns = super::listen::hold_ns(config.limits.max_message_bytes);
+        let hold_ns = super::limits::hold_ns(config.limits.max_message_bytes);
         let core = ChannelServer::new(identity, config);
         let request_key = core.request_key().to_string();
         let (jobs, job_rx) = mpsc::unbounded_channel();

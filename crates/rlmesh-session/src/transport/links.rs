@@ -3,17 +3,15 @@
 //! A peer that keeps its TCP connection up but stops reading never lapses its Zenoh lease,
 //! and every send to it, and closing its transport, then waits until the socket fails. So
 //! a [`LinkGuard`] scans the process's sockets accepted on the listening ports every
-//! [`SCAN`], and shuts down, with a zero linger, a link that had bytes waiting the whole of
-//! [`LINK_STALL`] while its peer acknowledged neither what waited at first nor
-//! [`STALL_PROGRESS`] bytes. A slow or idle link acknowledges far more than that.
+//! [`SCAN`], and shuts down, with a zero linger, those its [`GuardLimits`] call dead.
 //!
 //! The same scan tells a peer that is still moving bytes from one that went quiet:
 //! [`LinkGuard::alive`] for an accepted link, counting what the peer sends, and [`LinkProbe`]
 //! for a dialled one, counting what the peer takes or sends.
 //!
 //! The scan runs on Linux (`/proc/self/fd`, `TCP_INFO`) and macOS (`/dev/fd`,
-//! `TCP_CONNECTION_INFO`). On Linux listening sockets also carry a `TCP_USER_TIMEOUT` of
-//! `LINK_SILENCE`, inherited by accepted sockets. Elsewhere the guard cuts nothing, and only
+//! `TCP_CONNECTION_INFO`). On Linux listening sockets also carry a `TCP_USER_TIMEOUT`
+//! ([`GuardLimits::unacknowledged`]), inherited by accepted sockets. Elsewhere the guard cuts nothing, and only
 //! [`Transport::close`]'s deadline applies.
 //!
 //! [`Transport::close`]: super::Transport::close
@@ -26,11 +24,9 @@ use std::time::{Duration, Instant};
 use tracing::{debug, warn};
 
 pub(crate) const SCAN: Duration = Duration::from_millis(250);
-pub(crate) const LINK_STALL: Duration = Duration::from_millis(2500);
+/// What a peer must take, or send where that counts, for a link with more waiting not to stall.
 pub(crate) const STALL_PROGRESS: u64 = 1024;
 const DRAIN_POLL: Duration = Duration::from_millis(10);
-#[cfg(target_os = "linux")]
-pub(crate) const LINK_SILENCE: Duration = Duration::from_secs(2);
 /// What a link must move, both ways together, over [`MOTION_WINDOW`] to [`MOTION_WINDOW`]
 /// twice for its peer to count as alive: an idle link's keep-alives move a few hundred bytes.
 pub(crate) const MOTION_BYTES: u64 = 4096;
@@ -38,6 +34,31 @@ pub(crate) const MOTION_WINDOW: Duration = Duration::from_secs(1);
 
 /// A TCP link by its local and peer addresses: one socket among those a guard watches.
 pub(crate) type Ends = (SocketAddr, SocketAddr);
+
+/// When a listener's guard cuts a link it accepted. The default is a robot session's, whose
+/// heartbeats tell it who is there: the guard cuts only a peer that stops reading.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GuardLimits {
+    /// How long a link may bring nothing from its peer. With it, what the peer sends also counts
+    /// against [`stall`](Self::stall): a peer that sends a large message acknowledges late.
+    /// `None` never cuts a link for its silence.
+    pub silence: Option<Duration>,
+    /// How long a link may hold bytes of which its peer takes less than 1 KiB, or all of them if
+    /// fewer waited at first.
+    pub stall: Duration,
+    /// How long the kernel keeps sent bytes unacknowledged before it resets the link (Linux).
+    pub unacknowledged: Duration,
+}
+
+impl Default for GuardLimits {
+    fn default() -> Self {
+        Self {
+            silence: None,
+            stall: Duration::from_millis(2500),
+            unacknowledged: Duration::from_secs(2),
+        }
+    }
+}
 
 #[derive(Debug)]
 pub(crate) struct LinkGuard {
@@ -57,7 +78,7 @@ pub(crate) enum Cut {
 }
 
 impl LinkGuard {
-    pub(crate) fn start(mut ports: Vec<u16>) -> Option<Self> {
+    pub(crate) fn start(mut ports: Vec<u16>, limits: GuardLimits) -> Option<Self> {
         ports.retain(|port| *port != 0);
         ports.sort_unstable();
         ports.dedup();
@@ -73,12 +94,12 @@ impl LinkGuard {
                 _stop: stop,
             });
         }
-        sys::bound_silent_links(&ports);
+        sys::bound_silent_links(&ports, limits.unacknowledged);
         let watched = ports.clone();
         let seen = Arc::clone(&alive);
         let spawned = std::thread::Builder::new()
             .name("rlmesh-links".into())
-            .spawn(move || watch(&watched, &seen, &stopped));
+            .spawn(move || watch(&watched, limits, &seen, &stopped));
         match spawned {
             Ok(_) => debug!(?ports, "watching accepted links"),
             Err(err) => {
@@ -229,14 +250,63 @@ struct Stall {
     taken: u64,
 }
 
-fn stalled(stall: &mut Option<Stall>, waiting: u64, taken: u64, now: Instant) -> bool {
+/// What a guard remembers of one link between scans.
+#[derive(Clone, Copy, Debug, Default)]
+struct Watched {
+    /// The bytes its peer had sent, and since when it has sent no more.
+    heard: Option<(u64, Instant)>,
+    stall: Option<Stall>,
+}
+
+/// Why a guard cuts a link, and how long it has been so.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Dead {
+    /// Its peer sent nothing.
+    Silent(Duration),
+    /// Its peer took almost nothing of what waits.
+    Stalled(Duration),
+}
+
+/// Whether `link`, as scanned at `now`, is dead by `limits`.
+fn judge(watched: &mut Watched, limits: &GuardLimits, link: &Link, now: Instant) -> Option<Dead> {
+    let mut progress = link.taken;
+    if let Some(silence) = limits.silence {
+        let since = match watched.heard {
+            Some((received, since)) if received == link.received => since,
+            _ => now,
+        };
+        watched.heard = Some((link.received, since));
+        let silent = now.duration_since(since);
+        if silent >= silence {
+            return Some(Dead::Silent(silent));
+        }
+        progress = progress.saturating_add(link.received);
+    }
+    let since = watched.stall.map_or(now, |stall| stall.since);
+    stalled(
+        &mut watched.stall,
+        limits.stall,
+        link.waiting,
+        progress,
+        now,
+    )
+    .then(|| Dead::Stalled(now.duration_since(since)))
+}
+
+fn stalled(
+    stall: &mut Option<Stall>,
+    limit: Duration,
+    waiting: u64,
+    taken: u64,
+    now: Instant,
+) -> bool {
     if waiting == 0 {
         *stall = None;
         return false;
     }
     match stall {
         Some(s) if taken.saturating_sub(s.taken) < s.waiting.min(STALL_PROGRESS) => {
-            now.duration_since(s.since) >= LINK_STALL
+            now.duration_since(s.since) >= limit
         }
         _ => {
             *stall = Some(Stall {
@@ -275,19 +345,23 @@ fn record_motion(
     alive.extend(moved);
 }
 
-fn watch(ports: &[u16], alive: &Mutex<HashMap<Ends, Instant>>, stop: &mpsc::Receiver<()>) {
-    let mut stalls: HashMap<sys::Key, Option<Stall>> = HashMap::new();
+fn watch(
+    ports: &[u16],
+    limits: GuardLimits,
+    alive: &Mutex<HashMap<Ends, Instant>>,
+    stop: &mpsc::Receiver<()>,
+) {
+    let mut watched: HashMap<sys::Key, Watched> = HashMap::new();
     let mut motions: HashMap<sys::Key, Motion> = HashMap::new();
     let mut quiet = crate::quiet::Quiet::default();
     while let Err(mpsc::RecvTimeoutError::Timeout) = stop.recv_timeout(SCAN) {
         let now = Instant::now();
         let links = sys::accepted(ports);
         record_motion(&mut motions, alive, &links, now);
-        let mut seen = HashMap::with_capacity(stalls.len());
+        let mut seen = HashMap::with_capacity(watched.len());
         for link in links {
-            let mut stall = stalls.get(&link.key).copied().flatten();
-            let since = stall.map(|s| s.since);
-            if stalled(&mut stall, link.waiting, link.taken, now) {
+            let mut state = watched.get(&link.key).copied().unwrap_or_default();
+            if let Some(dead) = judge(&mut state, &limits, &link, now) {
                 let peer = link.peer.map(|p| p.ip().to_string()).unwrap_or_default();
                 if sys::cut(&link)
                     && let Some(held_back) = quiet.admit(
@@ -296,20 +370,27 @@ fn watch(ports: &[u16], alive: &Mutex<HashMap<Ends, Instant>>, stop: &mpsc::Rece
                         crate::clock::Clock::now_ns(&crate::clock::SystemMonotonicClock),
                     )
                 {
-                    let unread_for = since.map(|since| now.duration_since(since));
-                    warn!(
-                        peer = ?link.peer,
-                        waiting = link.waiting,
-                        ?unread_for,
-                        held_back,
-                        "a peer took almost nothing sent to it: its link is cut"
-                    );
+                    match dead {
+                        Dead::Silent(silent_for) => warn!(
+                            peer = ?link.peer,
+                            ?silent_for,
+                            held_back,
+                            "a peer sent nothing, not even a keep-alive: its link is cut"
+                        ),
+                        Dead::Stalled(unread_for) => warn!(
+                            peer = ?link.peer,
+                            waiting = link.waiting,
+                            ?unread_for,
+                            held_back,
+                            "a peer took almost nothing sent to it: its link is cut"
+                        ),
+                    }
                 }
-                stall = None;
+                state = Watched::default();
             }
-            seen.insert(link.key, stall);
+            seen.insert(link.key, state);
         }
-        stalls = seen;
+        watched = seen;
     }
 }
 
@@ -558,8 +639,8 @@ mod sys {
     }
 
     #[cfg(target_os = "linux")]
-    pub(super) fn bound_silent_links(ports: &[u16]) {
-        let timeout_ms = super::LINK_SILENCE.as_millis() as libc::c_int;
+    pub(super) fn bound_silent_links(ports: &[u16], unacknowledged: std::time::Duration) {
+        let timeout_ms = unacknowledged.as_millis() as libc::c_int;
         let mut bounded = 0;
         for fd in descriptors() {
             if on_ports(fd, ports) != Some(true) {
@@ -581,7 +662,7 @@ mod sys {
     }
 
     #[cfg(not(target_os = "linux"))]
-    pub(super) fn bound_silent_links(_ports: &[u16]) {}
+    pub(super) fn bound_silent_links(_ports: &[u16], _unacknowledged: std::time::Duration) {}
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -610,7 +691,7 @@ mod sys {
         false
     }
 
-    pub(super) fn bound_silent_links(_ports: &[u16]) {}
+    pub(super) fn bound_silent_links(_ports: &[u16], _unacknowledged: std::time::Duration) {}
 }
 
 #[cfg(test)]

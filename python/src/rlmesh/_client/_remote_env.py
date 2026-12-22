@@ -22,6 +22,9 @@ class RemoteEnvBase(RemoteClientBase[ValueT, ActionT]):
     A client owns one wire session and is not thread-safe: it serves one
     caller at a time, so dial one client per thread.
 
+    A gap in the link of about 5 s is survived: the call waits. When nothing comes
+    from the env's side for 12 s, the call raises ``ConnectionError``.
+
     Args:
         address: Endpoint address such as ``"localhost:5555"`` (short for ``"localhost:5555/env"``).
         connect_timeout_seconds: Optional dial timeout in seconds.

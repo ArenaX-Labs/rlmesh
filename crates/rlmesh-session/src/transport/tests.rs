@@ -44,6 +44,7 @@ fn tuning_lands_in_the_zenoh_config() {
         open_timeout: Some(Duration::from_secs(25)),
         link: None,
         block_wait: Some(Duration::from_secs(70)),
+        guard: GuardLimits::default(),
         max_message_bytes: Some(1 << 20),
     };
     let endpoints = Endpoints {
