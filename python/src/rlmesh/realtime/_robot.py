@@ -389,6 +389,11 @@ class Robot(Generic[ArrayT]):
                             bus.write_gripper(commands["gripper"])
                         arm.publish(bus.read_arm())
 
+        The driver's ``with`` goes outside, so that the driver is still open
+        when a part has to stop. **What must happen for safety belongs in the
+        safe function, not in closing the driver:** once the block has ended, a
+        second signal can end the program before the driver has closed.
+
         Each tick gives the commands that are due, by path, within the parts'
         limits. A part that is not in them has nothing new to do. Ticks come
         at the highest control rate of the commanded parts, and a late one
