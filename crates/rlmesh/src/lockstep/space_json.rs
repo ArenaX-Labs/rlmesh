@@ -59,44 +59,96 @@ pub fn to_json(spec: &SpaceSpec) -> Value {
     value
 }
 
-/// The inverse of [`to_json`]: bounds that differ within an array come back whole.
-/// [`check`] first: whole bounds may be far larger than their JSON.
-pub(super) fn from_json(value: &Value) -> Result<SpaceSpec, String> {
-    let mut spec = space_spec_from_json(value).map_err(|e| e.to_string())?;
-    fill(&mut spec, value)?;
-    Ok(spec)
+/// A contract's observation and action spaces, the inverse of [`to_json`]: bounds that differ
+/// within an array come back whole.
+pub(super) fn read_spaces(contract: &Value) -> Result<[Option<SpaceSpec>; 2], String> {
+    let mut spaces = bare_spaces(contract)?;
+    let boxes = boxes_of(&mut spaces, contract);
+    limit(&boxes, contract)?;
+    for (space, json) in boxes {
+        space.spec = Some(SpaceKind::Box(BoxSpec {
+            bounds: Some(read_bounds(space, &json["details"])?),
+        }));
+    }
+    Ok(spaces)
 }
 
-/// A Box whose bounds differ within it, and what they take in memory, whole.
-type Varying<'v> = (usize, &'v Value);
+/// Refuses a contract's JSON whose bounds would take more than [`MAX_BOUNDS_BYTES`] whole.
+pub(super) fn check(contract: &Value) -> Result<(), String> {
+    limit(&boxes_of(&mut bare_spaces(contract)?, contract), contract)
+}
 
-fn varying<'v>(space: &'v Value, out: &mut Vec<Varying<'v>>) {
-    let details = &space["details"];
-    match &details["spaces"] {
-        Value::Object(spaces) => spaces.values().for_each(|child| varying(child, out)),
-        Value::Array(spaces) => spaces.iter().for_each(|child| varying(child, out)),
-        _ if details["low"].is_object() || details["high"].is_object() => {
-            let dtype = space["dtype"].as_str().and_then(DType::from_name);
-            let each = match dtype {
-                Some(DType::Float16 | DType::Float32) | None => 8,
-                Some(dtype) => dtype_size(dtype),
-            };
-            let dims = space["shape"].as_array().into_iter().flatten();
-            let bytes = dims
-                .map(|d| d.as_u64().unwrap_or(0) as usize)
-                .fold(2 * each, usize::saturating_mul);
-            out.push((bytes, space));
+const SIDES: [&str; 2] = ["observation_space", "action_space"];
+
+fn bare_spaces(contract: &Value) -> Result<[Option<SpaceSpec>; 2], String> {
+    let mut spaces = [None, None];
+    for (space, side) in spaces.iter_mut().zip(SIDES) {
+        *space = match contract.get(side) {
+            None => return Err(format!("no {side}")),
+            Some(Value::Null) => None,
+            Some(json) => Some(space_spec_from_json(json).map_err(|e| e.to_string())?),
+        };
+    }
+    Ok(spaces)
+}
+
+type Boxed<'a> = (&'a mut SpaceSpec, &'a Value);
+
+fn boxes_of<'a>(spaces: &'a mut [Option<SpaceSpec>; 2], contract: &'a Value) -> Vec<Boxed<'a>> {
+    let mut out = Vec::new();
+    for (space, side) in spaces.iter_mut().zip(SIDES) {
+        if let Some(space) = space {
+            boxes(space, &contract[side], &mut out);
+        }
+    }
+    out
+}
+
+fn boxes<'a>(space: &'a mut SpaceSpec, json: &'a Value, out: &mut Vec<Boxed<'a>>) {
+    if matches!(space.spec, Some(SpaceKind::Box(_))) {
+        return out.push((space, json));
+    }
+    let children = &json["details"]["spaces"];
+    match &mut space.spec {
+        Some(SpaceKind::Dict(dict)) => {
+            for (key, child) in dict.keys.iter().zip(&mut dict.spaces) {
+                boxes(child, &children[key], out);
+            }
+        }
+        Some(SpaceKind::Tuple(tuple)) => {
+            for (i, child) in tuple.spaces.iter_mut().enumerate() {
+                boxes(child, &children[i], out);
+            }
         }
         _ => {}
     }
 }
 
-fn varying_of(contract: &Value) -> Vec<Varying<'_>> {
-    let mut out = Vec::new();
-    for side in ["observation_space", "action_space"] {
-        varying(&contract[side], &mut out);
+/// What a Box's bounds take in memory, whole; 0 for one low and one high.
+fn whole_bytes((space, json): &Boxed<'_>) -> usize {
+    let details = &json["details"];
+    if !details["low"].is_object() && !details["high"].is_object() {
+        return 0;
     }
-    out
+    let each = match space.dtype {
+        DType::Float16 | DType::Float32 => size_of::<f64>(),
+        dtype => dtype_size(dtype),
+    };
+    let dims = space.shape.iter().map(|d| usize::try_from(*d).unwrap_or(0));
+    dims.fold(2 * each, usize::saturating_mul)
+}
+
+fn limit(boxes: &[Boxed<'_>], contract: &Value) -> Result<(), String> {
+    let sizes = || boxes.iter().map(whole_bytes);
+    let total = sizes().fold(0, usize::saturating_add);
+    match sizes().zip(boxes).max_by_key(|(bytes, _)| *bytes) {
+        Some((bytes, (_, json))) if total > MAX_BOUNDS_BYTES => Err(format!(
+            "the bounds that differ within an array take {total} bytes in memory (at most \
+             {MAX_BOUNDS_BYTES}), {bytes} of them for {}: bound it with one low and one high",
+            name_of(contract, json)
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// The keys that lead to `target` in a contract: `observation["cam"]`.
@@ -117,69 +169,39 @@ fn name_of(contract: &Value, target: &Value) -> String {
             _ => None,
         }
     }
-    ["observation", "action"]
+    SIDES
         .into_iter()
         .find_map(|side| {
-            let space = &contract[format!("{side}_space")];
-            Some(format!("{side}{}", below(space, target)?))
+            let space = &contract[side];
+            let name = side.trim_end_matches("_space");
+            Some(format!("{name}{}", below(space, target)?))
         })
         .unwrap_or_default()
 }
 
-/// Refuses a contract's JSON whose bounds would take more than [`MAX_BOUNDS_BYTES`] whole.
-pub(super) fn check(contract: &Value) -> Result<(), String> {
-    let varying = varying_of(contract);
-    let total = varying
-        .iter()
-        .fold(0_usize, |total, (bytes, _)| total.saturating_add(*bytes));
-    match varying.iter().max_by_key(|(bytes, _)| *bytes) {
-        Some((bytes, space)) if total > MAX_BOUNDS_BYTES => Err(format!(
-            "the bounds that differ within an array take {total} bytes in memory (at most \
-             {MAX_BOUNDS_BYTES}), {bytes} of them for {}: bound it with one low and one high",
-            name_of(contract, space)
-        )),
-        _ => Ok(()),
-    }
-}
-
 /// What makes the description of an env with this contract too large, and what to do about it.
 pub(super) fn largest_bounds(contract: &Value) -> Option<String> {
-    let sized = varying_of(contract)
+    let mut spaces = bare_spaces(contract).ok()?;
+    let (bytes, json) = boxes_of(&mut spaces, contract)
         .into_iter()
-        .map(|(_, space)| (space["details"].to_string().len(), space));
-    let (bytes, space) = sized.max_by_key(|(bytes, _)| *bytes)?;
+        .filter(|one| whole_bytes(one) > 0)
+        .map(|(_, json)| (json["details"].to_string().len(), json))
+        .max_by_key(|(bytes, _)| *bytes)?;
     Some(format!(
         "the bounds of {} take {bytes} of them, as they differ from element to element: bound it \
          by channel, or with one low and one high",
-        name_of(contract, space)
+        name_of(contract, json)
     ))
 }
 
-fn fill(spec: &mut SpaceSpec, value: &Value) -> Result<(), String> {
-    let details = &value["details"];
-    let (shape, dtype) = (&spec.shape, spec.dtype);
-    match &mut spec.spec {
-        Some(SpaceKind::Dict(dict)) => {
-            for (key, child) in dict.keys.iter().zip(&mut dict.spaces) {
-                fill(child, &details["spaces"][key])?;
-            }
-        }
-        Some(SpaceKind::Tuple(tuple)) => {
-            for (i, child) in tuple.spaces.iter_mut().enumerate() {
-                fill(child, &details["spaces"][i])?;
-            }
-        }
-        Some(SpaceKind::Box(space)) => {
-            let edge = |name: &str| {
-                read_edge(&details[name], shape, dtype).ok_or(format!(
-                    "a Box of shape {shape:?} has no valid {name} bound of {dtype}"
-                ))
-            };
-            space.bounds = Some(whole(edge("low")?, edge("high")?, dtype));
-        }
-        _ => {}
-    }
-    Ok(())
+fn read_bounds(space: &SpaceSpec, details: &Value) -> Result<BoxBounds, String> {
+    let (shape, dtype) = (&space.shape, space.dtype);
+    let edge = |name: &str| {
+        read_edge(&details[name], shape, dtype).ok_or(format!(
+            "a Box of shape {shape:?} has no valid {name} bound of {dtype}"
+        ))
+    };
+    Ok(whole(edge("low")?, edge("high")?, dtype))
 }
 
 /// An edge of a Box as its dtype's bytes: one element, or all of them.

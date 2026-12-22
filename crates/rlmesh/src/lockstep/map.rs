@@ -161,21 +161,15 @@ pub fn contract_to_json(c: &EnvContract) -> Value {
 /// builders' invariants, as a v1 handshake holds them.
 pub fn contract_from_json(c: &Value) -> Result<EnvContract, GymError> {
     let bad = |why: String| GymError::Map(format!("env contract: {why}"));
-    space_json::check(c).map_err(bad)?;
+    let spaces = space_json::read_spaces(c).map_err(bad)?;
+    for space in spaces.iter().flatten() {
+        rlmesh_spaces::validate_space(space).map_err(|e| bad(e.to_string()))?;
+    }
+    let [observation_space, action_space] = spaces;
     let field = |name: &str| -> Result<Value, GymError> {
         c.get(name)
             .cloned()
             .ok_or_else(|| bad(format!("no {name}")))
-    };
-    let space = |v: Value| -> Result<Option<SpaceSpec>, GymError> {
-        match v {
-            Value::Null => Ok(None),
-            v => {
-                let spec = space_json::from_json(&v).map_err(bad)?;
-                rlmesh_spaces::validate_space(&spec).map_err(|e| bad(e.to_string()))?;
-                Ok(Some(spec))
-            }
-        }
     };
     let number = |name: &str| field(name)?.as_i64().ok_or_else(|| bad(name.into()));
     Ok(EnvContract {
@@ -192,8 +186,8 @@ pub fn contract_from_json(c: &Value) -> Result<EnvContract, GymError> {
             .ok()
             .and_then(|mode| AutoresetMode::try_from(mode).ok())
             .ok_or_else(|| bad("autoreset_mode".into()))?,
-        observation_space: space(field("observation_space")?)?,
-        action_space: space(field("action_space")?)?,
+        observation_space,
+        action_space,
         metadata: match field("metadata")? {
             Value::Null => None,
             v => Some(meta_json::map_from_value(v).map_err(bad)?),

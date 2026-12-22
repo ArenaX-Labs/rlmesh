@@ -31,6 +31,11 @@ fn ints(low: &[i64], high: &[i64], dtype: DType) -> BoxBounds {
     })
 }
 
+fn from_json(space: &Value) -> Result<SpaceSpec, String> {
+    let [space, _] = read_spaces(&json!({"observation_space": space, "action_space": null}))?;
+    Ok(space.expect("a space"))
+}
+
 /// The bounds of a space's JSON, checked to come back as a space that describes itself so.
 fn details(space: &SpaceSpec) -> Value {
     let json = to_json(space);
@@ -215,5 +220,41 @@ fn a_box_of_no_dimensions_has_one_low_and_one_high() {
         assert_eq!(json["details"], json!({"low": -1.0, "high": 2.0}));
         let back = from_json(&json).expect("a space");
         assert_eq!(back, boxed(DType::Float32, &[], uniform(-1.0, 2.0)));
+    }
+}
+
+#[test]
+fn bounds_are_counted_whatever_stands_beside_them() {
+    let huge = |beside: &[(&str, Value)]| {
+        let mut space = json!({
+            "kind": "box", "shape": [1_u64 << 40, 2], "dtype": "uint8",
+            "details": {"low": {"shape": [2], "values": [0, 1]}, "high": 9},
+        });
+        for (key, value) in beside {
+            space["details"][key] = value.clone();
+        }
+        space
+    };
+    let tuple = |spaces: Value, beside: Value| {
+        json!({"kind": "tuple", "shape": [], "dtype": "float32",
+               "details": {"spaces": spaces, "low": beside, "high": 0}})
+    };
+    let dict = json!({"kind": "dict", "shape": [], "dtype": "float32",
+                      "details": {"keys": ["a"], "spaces": {"a": huge(&[])}}});
+    for space in [
+        huge(&[]),
+        huge(&[("spaces", json!({}))]),
+        huge(&[("spaces", json!([]))]),
+        huge(&[("spaces", json!({"a": 1})), ("keys", json!([]))]),
+        huge(&[("bounds_kind", json!("unbounded"))]),
+        tuple(
+            json!([huge(&[("spaces", json!({}))])]),
+            json!({"shape": []}),
+        ),
+        dict,
+    ] {
+        let why = from_json(&space).expect_err("too large whole");
+        assert!(why.contains("4398046511104 bytes in memory"), "{why}");
+        assert!(why.contains("for observation"), "{why}");
     }
 }
