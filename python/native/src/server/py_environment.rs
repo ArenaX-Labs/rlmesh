@@ -535,7 +535,8 @@ where
 {
     let work = move |py: Python<'_>| as_server_callback(server_id, || work(py));
     let result = match dispatch {
-        Dispatch::Pinned => Python::attach(work),
+        // In place, as the call may start a runtime: a lane's close can be an RLMesh client's.
+        Dispatch::Pinned => tokio::task::block_in_place(|| Python::attach(work)),
         Dispatch::Facade(caller, error) => caller
             .run(move || {
                 let result = Python::attach(work);

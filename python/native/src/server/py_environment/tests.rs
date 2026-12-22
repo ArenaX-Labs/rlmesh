@@ -1,6 +1,6 @@
 use super::*;
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn malformed_actions_are_recoverable_before_python_callbacks() {
     let env = Python::attach(|py| {
         pyo3::types::PyModule::from_code(

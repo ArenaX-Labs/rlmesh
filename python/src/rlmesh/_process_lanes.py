@@ -195,6 +195,8 @@ class _Child:
             if status < 0
             else f"exited with status {status}"
         )
+        if status == -signal.SIGKILL:
+            how += ", as the kernel does when memory runs out"
         return LaneExitedError(f"lane {self.index}: its environment process {how}")
 
 

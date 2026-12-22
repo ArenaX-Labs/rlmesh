@@ -218,6 +218,23 @@ def test_a_lane_that_fails_to_start_fails_the_server(serve: Any) -> None:
     assert "before the server was ready" in output
 
 
+def test_a_lane_that_dies_before_the_server_listens_is_the_error(
+    serve: Any, tmp_path: Path
+) -> None:
+    alive = tmp_path / "alive"
+    os.mkfifo(alive)
+    served = serve(
+        2, "process", "DiesBeforeServing", extra={"LANE_TOY_ALIVE": str(alive)}
+    )
+    assert served.proc.wait(60) == 1
+    output = served.output()
+    assert output.splitlines()[-1].endswith(
+        "its environment process was killed by signal 9, as the kernel does when "
+        "memory runs out"
+    ), output
+    assert "panic" not in output.lower(), output
+
+
 def test_one_lane_serves_in_this_process(serve: Any) -> None:
     import rlmesh.numpy as rlmesh_numpy
 

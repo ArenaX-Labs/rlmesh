@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import os
+import select
+import signal
 import time
+from collections.abc import Iterator
 from typing import Any
 
 import numpy as np
@@ -102,6 +105,27 @@ class Filmed(Busy):
 class FilmedFactory(rlmesh.EnvFactory):
     def make(self) -> Filmed:
         return Filmed()
+
+
+class DiesBeforeServing(Factory):
+    """A lane's process is killed while the server lists the variants, before it listens.
+
+    Every lane writes its pid to a FIFO and holds it open, so its end is the end of all lanes.
+    """
+
+    def make(self, work: int = 0, fail: bool = False) -> Busy:
+        self.alive = os.open(os.environ["LANE_TOY_ALIVE"], os.O_RDWR)
+        os.write(self.alive, f"{os.getpid()}\n".encode())
+        return super().make(work, fail)
+
+    @classmethod
+    def enumerate_variants(cls) -> Iterator[rlmesh.Variant]:
+        alive = os.open(os.environ["LANE_TOY_ALIVE"], os.O_RDONLY)
+        os.kill(int(os.read(alive, 4096).split()[0]), signal.SIGKILL)
+        ended, _, _ = select.select([alive], [], [], 20)
+        if not ended or os.read(alive, 1):
+            raise AssertionError("a lane outlived the one that died")
+        yield rlmesh.Variant("only", {}, name="only")
 
 
 class DeclaresProvisionalName(Factory):
