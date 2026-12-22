@@ -16,8 +16,8 @@ use pyo3_stub_gen::derive::{gen_stub_pyclass, gen_stub_pyfunction, gen_stub_pyme
 use rlmesh_adapters::v1::{
     Advisory, ApplyError, CustomTransform, EncodingTransform, EnvTags, FrameBuffers, InputNode,
     ModelLeaf, ModelSpec, NoEncodings, NodePath, ObsPlan, PathSeg, ResolvedAdapter, RolePolicy,
-    SkipCustoms, SpaceView, SpaceViewKind, Value, assemble_obs, build_describe_envelope, join,
-    observe_obs, parse, record_action, reject_unknowns_env, reject_unknowns_model,
+    SkipCustoms, SpaceView, SpaceViewKind, Value, assemble_obs, build_describe_envelope,
+    join_for_author, observe_obs, parse, record_action, reject_unknowns_env, reject_unknowns_model,
     reject_unsanctioned_roles_env, reject_unsanctioned_roles_model, resolve, roles, unknown_word,
 };
 use serde::de::DeserializeOwned;
@@ -688,7 +688,7 @@ pub fn adapters_join_check(
         .map_err(|message| PyValueError::new_err(format!("invalid env tags: {message}")))?;
     let obs_view = join_space_view(observation_space)?;
     let action_view = join_space_view(action_space)?;
-    let features = join(&tags, &obs_view, &action_view)
+    let features = join_for_author(&tags, &obs_view, &action_view)
         .map_err(|err| PyValueError::new_err(err.to_string()))?;
     Ok(features
         .advisories

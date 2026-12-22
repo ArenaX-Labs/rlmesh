@@ -1,3 +1,4 @@
+use crate::ext::TensorExt;
 use rlmesh_spaces::types::{MultiBinarySpec, MultiDiscreteSpec, TupleSpec};
 
 use super::*;
@@ -124,11 +125,20 @@ fn array_kinds_read_as_tensors_of_the_space_dtype() {
     assert_eq!(tensor.tobytes(), [1, 0, 0, 1]);
     assert!(space_contains(&bits, &value));
     assert!(!space_contains(&bits, &Value::List(vec![Value::Int(1)])));
-    let two = Value::List([1, 0, 2, 1].map(Value::Int).to_vec());
+    let two = Value::List(vec![
+        Value::List([1, 0].map(Value::Int).to_vec()),
+        Value::List([2, 1].map(Value::Int).to_vec()),
+    ]);
     assert!(!space_contains(&bits, &two));
     assert_eq!(
         value_to_space(&bits, &two).unwrap_err().to_string(),
         "$: [MultiBinary] element 2 is 2; an element is 0 or 1"
+    );
+
+    let flat = Value::List([1, 0, 0, 1].map(Value::Int).to_vec());
+    assert_eq!(
+        value_to_space(&bits, &flat).unwrap_err().to_string(),
+        "$: the value's shape is (4,), and the space's is (2, 2)"
     );
 
     let counts = spec(
@@ -153,14 +163,14 @@ fn array_kinds_read_as_tensors_of_the_space_dtype() {
 }
 
 #[test]
-fn a_box_tensor_shares_its_storage_and_a_wrong_size_is_refused() {
+fn a_box_tensor_shares_its_storage_and_another_shape_is_refused() {
     use rlmesh_spaces::spaces::BoxSpaceBuilder;
 
     let frame = BoxSpaceBuilder::unbounded([2, 3])
         .dtype(CoreDType::Uint8)
         .build()
         .unwrap();
-    let tensor = Tensor::new(&[1, 2, 3, 4, 5, 6], &[6], DType::Uint8).unwrap();
+    let tensor = Tensor::new(&[1, 2, 3, 4, 5, 6], &[1, 2, 3], DType::Uint8).unwrap();
     let Ok(SpaceValue::Box(encoded)) = value_to_space(&frame, &Value::Tensor(tensor.clone()))
     else {
         panic!("a Box value");
@@ -168,13 +178,26 @@ fn a_box_tensor_shares_its_storage_and_a_wrong_size_is_refused() {
     assert_eq!(encoded.shape(), [2, 3]);
     assert!(encoded.storage().ptr_eq(tensor.core().storage()));
 
-    let batch = Tensor::new(&[0; 12], &[2, 2, 3], DType::Uint8).unwrap();
-    assert_eq!(
-        value_to_space(&frame, &Value::Tensor(batch))
-            .unwrap_err()
-            .to_string(),
-        "invalid box value: data is 12 bytes but shape and dtype require exactly 6"
-    );
+    let ints = |items: &[i64]| Value::List(items.iter().copied().map(Value::Int).collect());
+    let tensor = |shape: &[usize]| {
+        Tensor::zeros(shape, DType::Uint8)
+            .map(Value::Tensor)
+            .unwrap()
+    };
+    for (value, shown) in [
+        (tensor(&[2, 2, 3]), "(2, 2, 3)"),
+        (tensor(&[3, 2]), "(3, 2)"),
+        (ints(&[1, 2, 3, 4, 5, 6]), "(6,)"),
+        (
+            Value::List(vec![ints(&[1, 2, 3, 4]), ints(&[5, 6])]),
+            "made of lists of different lengths",
+        ),
+    ] {
+        assert_eq!(
+            value_to_space(&frame, &value).unwrap_err().to_string(),
+            format!("$: the value's shape is {shown}, and the space's is (2, 3)")
+        );
+    }
 }
 
 #[test]

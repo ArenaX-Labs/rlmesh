@@ -59,7 +59,7 @@ public sealed unsafe class TagTests
         Assert.Equal(defined.Order(), constants.Order());
     }
 
-    private sealed class Tagged(EnvTags tags) : Env
+    private sealed class Tagged(EnvTags tags, Tensor? camera = null) : Env
     {
         internal int Closes;
         private float position;
@@ -67,7 +67,7 @@ public sealed unsafe class TagTests
         public override EnvSpace ActionSpace { get; } = new BoxSpace(-1, 1, [1]);
         public override EnvTags? Tags => tags;
         public override IReadOnlyDictionary<string, Value>? Metadata { get; } = new Dictionary<string, Value> { ["author"] = "test" };
-        private Value Observe() => new Dictionary<string, Value> { ["camera"] = Tensor.From(new byte[48], 4, 4, 3), ["state"] = new[] { position, 0 }, ["task"] = "go" };
+        private Value Observe() => new Dictionary<string, Value> { ["camera"] = camera ?? Tensor.From(new byte[48], 4, 4, 3), ["state"] = new[] { position, 0 }, ["task"] = "go" };
         public override ResetResult Reset(long? seed, IReadOnlyDictionary<string, Value> options) { position = 0; return new(Observe()); }
         public override StepResult Step(Value action) { position += action.AsArray<float>()[0]; return new(Observe(), position, Truncated: position > 2); }
         public override void Close() => Closes++;
@@ -87,6 +87,18 @@ public sealed unsafe class TagTests
         using var server = new EnvServer(new Tagged(tags));
         server.Start();
         ServingTests.Python(server.Address, "tagged");
+    }
+
+    [Theory]
+    [InlineData("other-layout", 3, 4, 4)]
+    [InlineData("other-shape", 4, 3, 4)]
+    public void AnImageOfAnotherShapeIsConvertedOrRefused(string scenario, params int[] shape)
+    {
+        var tags = new EnvTags(new DictTag(new() { ["camera"] = new ImageTag(Roles.ImagePrimary) }), new Actuator(Roles.ActionJointPos, 1));
+        byte[] pixels = Enumerable.Range(0, 48).Select(i => (byte)i).ToArray();
+        using var server = new EnvServer(new Tagged(tags, Tensor.From(pixels, shape)));
+        server.Start();
+        ServingTests.Python(server.Address, scenario);
     }
 
     [Fact]

@@ -86,6 +86,17 @@ pub enum JoinError {
         tag: (f64, f64),
         space: (f64, f64),
     },
+    #[error(
+        "the image tag of {key:?} says layout {declared:?}, and its space then has {channels} \
+         channels: the space looks like {other:?}, so tag it layout={other:?}, or declare the \
+         space as {declared:?}"
+    )]
+    ImageLayout {
+        key: String,
+        channels: u32,
+        declared: &'static str,
+        other: &'static str,
+    },
     #[error("the action space must be a Box but it is {actual}")]
     ActionClass { actual: String },
     #[error(
@@ -151,6 +162,29 @@ fn check_observation_role(role: &str, key: &str) -> Result<()> {
 
 type Result<T> = std::result::Result<T, JoinError>;
 
+/// [`join`], refusing an image tag that contradicts its space, which [`join`] only notes so that an
+/// env already published with one still runs.
+pub fn join_for_author(
+    tags: &EnvTags,
+    obs_space: &SpaceView,
+    action_space: &SpaceView,
+) -> Result<EnvFeatures> {
+    let features = join(tags, obs_space, action_space)?;
+    for feature in &features.observation {
+        if let EnvFeature::Image(image) = feature
+            && let Some((declared, other)) = contradicted_layout(image)
+        {
+            return Err(JoinError::ImageLayout {
+                key: image.source.to_string(),
+                channels: image.channels,
+                declared,
+                other,
+            });
+        }
+    }
+    Ok(features)
+}
+
 /// Join the env observation tree and action layout against their spaces.
 pub fn join(
     tags: &EnvTags,
@@ -212,20 +246,24 @@ fn role_registry_advisory(role: &str) -> Option<Advisory> {
 
 const PLAUSIBLE_CHANNELS: u32 = 4;
 
-fn image_layout_advisory(image: &EnvImage) -> Option<Advisory> {
+fn contradicted_layout(image: &EnvImage) -> Option<(&'static str, &'static str)> {
     let (declared, opposite_channels, other) = match image.layout {
         ImageLayout::Hwc => ("hwc", image.height, "chw"),
         ImageLayout::Chw => ("chw", image.width, "hwc"),
     };
     (image.channels > PLAUSIBLE_CHANNELS && (1..=PLAUSIBLE_CHANNELS).contains(&opposite_channels))
-        .then(|| {
-            Advisory::info(format!(
-                "image {}: shape implies {} channels under layout={declared}; this looks like \
-                 {other} — declare layout=\"{other}\" if so",
-                quoted(&image.role),
-                image.channels,
-            ))
-        })
+        .then_some((declared, other))
+}
+
+fn image_layout_advisory(image: &EnvImage) -> Option<Advisory> {
+    contradicted_layout(image).map(|(declared, other)| {
+        Advisory::info(format!(
+            "image {}: shape implies {} channels under layout={declared}; this looks like \
+             {other} — declare layout=\"{other}\" if so",
+            quoted(&image.role),
+            image.channels,
+        ))
+    })
 }
 
 fn join_node(

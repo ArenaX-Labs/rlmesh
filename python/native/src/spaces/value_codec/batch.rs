@@ -5,6 +5,8 @@ use pyo3::types::{PyAny, PyDict, PyList, PyTuple};
 use rlmesh_spaces::spaces::{SpaceKind, SpaceSpec};
 use rlmesh_spaces::{Conformance, SpaceValue, Tensor, conform};
 
+use rlmesh::binding::{ImageLeaves, Place};
+
 use super::ValueBackend;
 use super::codec::{
     encode_i64_sequence_bytes, py_any_to_space_value_unchecked, space_value_to_py_neutral,
@@ -102,7 +104,20 @@ pub(crate) fn py_any_to_batched_space_values_with_backend(
     num_envs: usize,
     backend: ValueBackend,
 ) -> PyResult<Vec<SpaceValue>> {
-    let values = py_any_to_batched_space_values_unchecked(py, value, space, num_envs, backend)?;
+    observations_to_space_values(py, value, space, num_envs, backend, None)
+}
+
+pub(crate) fn observations_to_space_values(
+    py: Python<'_>,
+    value: &Bound<'_, PyAny>,
+    space: &SpaceSpec,
+    num_envs: usize,
+    backend: ValueBackend,
+    images: Option<&ImageLeaves>,
+) -> PyResult<Vec<SpaceValue>> {
+    let place = Place::root(images);
+    let values =
+        py_any_to_batched_space_values_unchecked(py, value, space, num_envs, backend, &place)?;
     for value in &values {
         if let Conformance::Structural(err) = conform(space, value) {
             return Err(pyo3::exceptions::PyValueError::new_err(err.to_string()));
@@ -117,6 +132,7 @@ fn py_any_to_batched_space_values_unchecked(
     space: &SpaceSpec,
     num_envs: usize,
     backend: ValueBackend,
+    place: &Place<'_>,
 ) -> PyResult<Vec<SpaceValue>> {
     if num_envs == 0 {
         return Ok(vec![]);
@@ -139,6 +155,7 @@ fn py_any_to_batched_space_values_unchecked(
                                 child_space,
                                 num_envs,
                                 backend,
+                                &place.key(key),
                             )
                         })
                         .transpose()
@@ -182,13 +199,15 @@ fn py_any_to_batched_space_values_unchecked(
             let child_batches = items
                 .iter()
                 .zip(spec.spaces.iter())
-                .map(|(item, child_space)| {
+                .enumerate()
+                .map(|(index, (item, child_space))| {
                     py_any_to_batched_space_values_unchecked(
                         py,
                         item,
                         child_space,
                         num_envs,
                         backend,
+                        &place.item(index),
                     )
                 })
                 .collect::<PyResult<Vec<_>>>()?;
@@ -215,7 +234,7 @@ fn py_any_to_batched_space_values_unchecked(
             };
             items
                 .iter()
-                .map(|item| py_any_to_space_value_unchecked(py, item, space, backend))
+                .map(|item| py_any_to_space_value_unchecked(py, item, space, backend, place))
                 .collect()
         }
     }

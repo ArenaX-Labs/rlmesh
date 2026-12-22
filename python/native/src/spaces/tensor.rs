@@ -91,8 +91,8 @@ impl PyTensor {
             return Self::from_parts(bytes.as_bytes(), shape, dtype);
         }
         // Only a buffer of single bytes: a wider item is read value by value below.
-        let copied = with_contiguous_bytes(buffer, |item_size, bytes| {
-            (item_size == 1).then(|| Self::from_parts(bytes, shape.clone(), dtype.clone()))
+        let copied = with_contiguous_bytes(buffer, |view, bytes| {
+            (view.item_size() == 1).then(|| Self::from_parts(bytes, shape.clone(), dtype.clone()))
         });
         if let Some(Some(tensor)) = copied {
             return tensor;
@@ -408,14 +408,14 @@ pub(crate) fn extract_tensor<'py>(
     }
 }
 
-/// Runs `read` on the item size and the element bytes of a C-contiguous buffer exporter,
-/// without copying them.
+/// Runs `read` on the view and the element bytes of a C-contiguous buffer exporter, without
+/// copying them.
 pub(crate) fn with_contiguous_bytes<R>(
     exporter: &Bound<'_, PyAny>,
-    read: impl FnOnce(usize, &[u8]) -> R,
+    read: impl FnOnce(&pyo3::buffer::PyUntypedBuffer, &[u8]) -> R,
 ) -> Option<R> {
     let buffer = pyo3::buffer::PyUntypedBuffer::get(exporter).ok()?;
-    c_contiguous_bytes(&buffer).map(|bytes| read(buffer.item_size(), bytes))
+    c_contiguous_bytes(&buffer).map(|bytes| read(&buffer, bytes))
 }
 
 /// A buffer view's element bytes, without copying them, when the view is C-contiguous.

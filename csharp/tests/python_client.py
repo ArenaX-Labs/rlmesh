@@ -84,6 +84,21 @@ elif scenario == "tagged":
         published = adapters.EnvTags.from_metadata(env.metadata)
         assert published is not None and env.metadata["author"] == "test"
         assert published.observation_roles.images == ("image/primary",), published
+elif scenario == "other-layout":
+    with rlmesh.numpy.RemoteEnv(address) as env:
+        sent = np.arange(48, dtype=np.uint8).reshape(3, 4, 4)
+        np.testing.assert_array_equal(env.reset()[0]["camera"], sent.transpose(1, 2, 0))
+elif scenario == "other-shape":
+    with rlmesh.numpy.RemoteEnv(address) as env:
+        try:
+            env.reset()
+        except Exception as error:
+            wrong = (
+                "$.camera: the value's shape is (4, 3, 4), and the space's is (4, 4, 3)"
+            )
+            assert wrong in str(error), error
+        else:
+            raise AssertionError("a camera of another shape was not refused")
 elif scenario == "protected":
     os.environ["RLMESH_PAIR_MIN_PROTECTION"] = "encrypted"
     try:

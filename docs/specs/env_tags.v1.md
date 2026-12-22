@@ -53,7 +53,9 @@ A camera frame. The space leaf must be a 3-D `Box`; height, width, and channels 
 | `upside_down` | no       | `false` | The camera is mounted rotated 180°.                                                              |
 | `part`        | no       |         | The body part the camera sits on, when the role repeats across a body (`left_arm`, `head`, ...). |
 
-A shape whose channel count looks implausible under the declared layout but plausible under the other (for example `[3, 224, 224]` declared `hwc`) produces an advisory, not an error.
+A shape whose channel count looks implausible under the declared layout but plausible under the other (for example `[3, 224, 224]` declared `hwc`) is refused when the env is tagged or served. A model that meets such an env anyway gets an advisory.
+
+An image that the env returns in exactly the other layout is converted to the one its space declares, and the env's author is told once. A value of any other shape is refused.
 
 ### `state`
 

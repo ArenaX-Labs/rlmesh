@@ -96,14 +96,14 @@ pub(crate) fn stack_lanes(spec: &WireSpec, lanes: Vec<Value>) -> Result<Value> {
 }
 
 pub(crate) fn unstack_lanes(spec: &WireSpec, batch: Value, num_envs: usize) -> Result<Vec<Value>> {
-    let lanes = unstack_lanes_unchecked(spec, batch, num_envs)?;
+    let lanes = split_lanes(spec, batch, num_envs)?;
     for lane in &lanes {
         crate::value::space_codec::value_to_space(spec, lane)?;
     }
     Ok(lanes)
 }
 
-fn unstack_lanes_unchecked(spec: &WireSpec, batch: Value, num_envs: usize) -> Result<Vec<Value>> {
+pub(crate) fn split_lanes(spec: &WireSpec, batch: Value, num_envs: usize) -> Result<Vec<Value>> {
     if let Value::List(items) = batch {
         return check_width(items, num_envs);
     }
@@ -114,10 +114,7 @@ fn unstack_lanes_unchecked(spec: &WireSpec, batch: Value, num_envs: usize) -> Re
                 let Some(column) = map.remove(key) else {
                     continue;
                 };
-                for (lane, value) in lanes
-                    .iter_mut()
-                    .zip(unstack_lanes_unchecked(child, column, num_envs)?)
-                {
+                for (lane, value) in lanes.iter_mut().zip(split_lanes(child, column, num_envs)?) {
                     lane.insert(key.clone(), value);
                 }
             }
@@ -126,10 +123,7 @@ fn unstack_lanes_unchecked(spec: &WireSpec, batch: Value, num_envs: usize) -> Re
         (Some(WireKind::Tuple(tuple)), Value::Tuple(children)) => {
             let mut lanes = vec![Vec::with_capacity(children.len()); num_envs];
             for (child, column) in tuple.spaces.iter().zip(children) {
-                for (lane, value) in lanes
-                    .iter_mut()
-                    .zip(unstack_lanes_unchecked(child, column, num_envs)?)
-                {
+                for (lane, value) in lanes.iter_mut().zip(split_lanes(child, column, num_envs)?) {
                     lane.push(value);
                 }
             }

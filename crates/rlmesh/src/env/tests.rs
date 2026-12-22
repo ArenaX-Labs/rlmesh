@@ -11,6 +11,7 @@ mod factories;
 mod redaction;
 mod remote_client;
 mod serving;
+mod shapes;
 mod shutdown;
 mod unknown_step;
 

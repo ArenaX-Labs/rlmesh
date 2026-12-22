@@ -10,8 +10,8 @@ from live_support import served_model
 
 ACTION_MISFIT = (
     'model "OneFloat" returned an action that doesn\'t fit the action space '
-    "Box(-10.0, 10.0, (4,), float32): data is 4 bytes but shape and dtype require "
-    "exactly 16"
+    "Box(-10.0, 10.0, (4,), float32): $: the value's shape is (), and the space's is "
+    "(4,)"
 )
 
 
@@ -107,8 +107,8 @@ def test_an_envs_misfit_observation_names_the_env_and_space() -> None:
                 env.reset()
         text = (
             'env "BoxEnv" returned an observation that doesn\'t fit its declared '
-            "observation space Box(-10.0, 10.0, (3,), float32): data is 4 bytes but "
-            "shape and dtype require exactly 12"
+            "observation space Box(-10.0, 10.0, (3,), float32): $: the value's shape is "
+            "(1,), and the space's is (3,)"
         )
         assert str(failed.value) == text
         assert isinstance(failed.value, rlmesh.EnvironmentException)

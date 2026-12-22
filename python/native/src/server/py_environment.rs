@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
+use rlmesh::binding::ImageLeaves;
 use rlmesh::binding::env::{
     EndpointPhases, Env as RLMeshEnv, VectorCloseResult as EnvCloseResult,
     VectorEnv as RLMeshVectorEnv, VectorResetRequest as EnvResetRequest,
@@ -27,8 +28,8 @@ use super::conversion::{
 };
 use crate::spaces::{
     ValueBackend, batched_space_values_to_py_neutral, batched_space_values_to_py_with_backend,
-    meta_map_to_pydict, py_any_to_batched_space_values_with_backend, py_any_to_meta_map,
-    py_any_to_space_value_with_backend, space_value_to_py_with_backend,
+    meta_map_to_pydict, observation_to_space_value, observations_to_space_values,
+    py_any_to_meta_map, space_value_to_py_with_backend,
 };
 use crate::telemetry::ProfileCollector;
 use crate::types::space_value_size as native_value_size;
@@ -77,7 +78,7 @@ fn inject_conformance_warnings(info: &mut Option<MetaMap>, warnings: Vec<Conform
 /// A Rust wrapper around a Python gymnasium environment.
 pub struct PyEnvironment {
     env: Py<PyAny>,
-    observation_space: SpaceSpec,
+    outgoing: Arc<Outgoing>,
     action_space: SpaceSpec,
     env_contract: EnvContract,
     num_envs: usize,
@@ -89,7 +90,6 @@ pub struct PyEnvironment {
     value_backend: ValueBackend,
     dispatch: Dispatch,
     server_id: u64,
-    name: Arc<str>,
 }
 
 fn env_name(env: &Bound<'_, PyAny>) -> String {
@@ -110,15 +110,58 @@ fn env_name(env: &Bound<'_, PyAny>) -> String {
         .unwrap_or_else(|_| "env".to_owned())
 }
 
-fn observation_misfit(name: &str, space: &SpaceSpec, err: &PyErr) -> PyErr {
-    let detail = crate::types::py_err_text(err);
-    let detail = detail
-        .strip_prefix("invalid box value: ")
-        .unwrap_or(&detail);
-    pyo3::exceptions::PyValueError::new_err(format!(
-        "env {name:?} returned an observation that doesn't fit its declared observation \
-         space {space}: {detail}"
-    ))
+struct Outgoing {
+    env: String,
+    space: SpaceSpec,
+    images: ImageLeaves,
+}
+
+impl Outgoing {
+    fn encode(
+        &self,
+        py: Python<'_>,
+        observation: &Bound<'_, PyAny>,
+        backend: ValueBackend,
+    ) -> PyResult<SpaceValue> {
+        let images = Some(&self.images);
+        let encoded = observation_to_space_value(py, observation, &self.space, backend, images);
+        self.told(py, encoded)
+    }
+
+    fn encode_batch(
+        &self,
+        py: Python<'_>,
+        observations: &Bound<'_, PyAny>,
+        num_envs: usize,
+        backend: ValueBackend,
+    ) -> PyResult<Vec<SpaceValue>> {
+        let images = Some(&self.images);
+        let encoded =
+            observations_to_space_values(py, observations, &self.space, num_envs, backend, images);
+        self.told(py, encoded)
+    }
+
+    fn told<T>(&self, py: Python<'_>, encoded: PyResult<T>) -> PyResult<T> {
+        let encoded = encoded.map_err(|err| self.misfit(&err))?;
+        if let Some(note) = self.images.take_note() {
+            let text = format!("env {:?}: {note}", self.env);
+            py.detach(|| rlmesh::binding::emit_warning(rlmesh::WarningCategory::UserWarning, text))
+                .map_err(crate::types::to_py_err)?;
+        }
+        Ok(encoded)
+    }
+
+    fn misfit(&self, err: &PyErr) -> PyErr {
+        let detail = crate::types::py_err_text(err);
+        let detail = detail
+            .strip_prefix("invalid box value: ")
+            .unwrap_or(&detail);
+        pyo3::exceptions::PyValueError::new_err(format!(
+            "env {:?} returned an observation that doesn't fit its declared observation \
+             space {}: {detail}",
+            self.env, self.space
+        ))
+    }
 }
 
 thread_local! {
@@ -300,13 +343,16 @@ impl PyEnvironment {
 
             let (env_contract, uses_vector_api) = derive_env_contract(env_ref)?;
             let num_envs = env_contract.num_envs as usize;
-            let name: Arc<str> = env_name(env_ref).into();
-            let observation_space = env_contract.observation_space.clone().unwrap_or_default();
+            let outgoing = Arc::new(Outgoing {
+                env: env_name(env_ref),
+                space: env_contract.observation_space.clone().unwrap_or_default(),
+                images: ImageLeaves::of(&env_contract),
+            });
             let action_space = env_contract.action_space.clone().unwrap_or_default();
 
             Ok(Self {
                 env,
-                observation_space,
+                outgoing,
                 action_space,
                 env_contract,
                 num_envs,
@@ -326,7 +372,6 @@ impl PyEnvironment {
                 } else {
                     ValueBackend::Auto
                 },
-                name,
             })
         })
     }
@@ -661,12 +706,11 @@ impl PyEnvironment {
 
         let total_guard = self.profiler.start("server.reset.total");
         let env = Python::attach(|py| self.env.clone_ref(py));
-        let observation_space = self.observation_space.clone();
+        let outgoing = Arc::clone(&self.outgoing);
         let seed = req.seed;
         let options = req.options;
         let profiler = Arc::clone(&self.profiler);
         let value_backend = self.value_backend;
-        let name = Arc::clone(&self.name);
 
         let (observation, mut info, phases) = spawn_py(
             self.dispatch.clone(),
@@ -686,12 +730,10 @@ impl PyEnvironment {
                 let result = env_ref.call_method("reset", (), Some(&kwargs))?;
                 let user = call_guard.finish(0);
 
-                let (obs, info) = normalize_reset_result(py, result, &observation_space)?;
+                let (obs, info) = normalize_reset_result(py, result, &outgoing.space)?;
 
                 let encode_guard = profiler.start("server.reset.encode_obs");
-                let observation =
-                    py_any_to_space_value_with_backend(py, &obs, &observation_space, value_backend)
-                        .map_err(|err| observation_misfit(&name, &observation_space, &err))?;
+                let observation = outgoing.encode(py, &obs, value_backend)?;
                 let encode = encode_guard.finish(native_value_size(&observation));
 
                 let info = if info.is_none() {
@@ -717,7 +759,7 @@ impl PyEnvironment {
         Self::enforce(
             self.policy,
             &mut self.warned,
-            &self.observation_space,
+            &self.outgoing.space,
             &observation,
             "observation",
             &mut warnings,
@@ -749,13 +791,12 @@ impl PyEnvironment {
 
         let total_guard = self.profiler.start("server.step.total");
         let env = Python::attach(|py| self.env.clone_ref(py));
-        let observation_space = self.observation_space.clone();
+        let outgoing = Arc::clone(&self.outgoing);
         let action_space = self.action_space.clone();
         let action = req.action;
         let action_size = action.as_ref().map(native_value_size).unwrap_or(0);
         let profiler = Arc::clone(&self.profiler);
         let value_backend = self.value_backend;
-        let name = Arc::clone(&self.name);
 
         let (observation, reward, terminated, truncated, mut info, phases) = spawn_py(
             self.dispatch.clone(),
@@ -782,9 +823,7 @@ impl PyEnvironment {
                     normalize_single_step_result(result)?;
 
                 let encode_guard = profiler.start("server.step.encode_obs");
-                let observation =
-                    py_any_to_space_value_with_backend(py, &obs, &observation_space, value_backend)
-                        .map_err(|err| observation_misfit(&name, &observation_space, &err))?;
+                let observation = outgoing.encode(py, &obs, value_backend)?;
                 let encode = encode_guard.finish(native_value_size(&observation));
 
                 let info = if info.is_none() {
@@ -812,7 +851,7 @@ impl PyEnvironment {
         Self::enforce(
             self.policy,
             &mut self.warned,
-            &self.observation_space,
+            &self.outgoing.space,
             &observation,
             "observation",
             &mut warnings,
@@ -964,13 +1003,12 @@ impl PyEnvironment {
     ) -> Result<EnvResetResult, EnvRuntimeError> {
         let total_guard = self.profiler.start("server.reset.total");
         let env = Python::attach(|py| self.env.clone_ref(py));
-        let observation_space = self.observation_space.clone();
+        let outgoing = Arc::clone(&self.outgoing);
         let seeds = req.seeds;
         let options = req.options;
         let num_envs = self.num_envs;
         let profiler = Arc::clone(&self.profiler);
         let value_backend = self.value_backend;
-        let name = Arc::clone(&self.name);
 
         let (observations, mut info, obs_bytes, phases) = spawn_py(
             self.dispatch.clone(),
@@ -994,17 +1032,10 @@ impl PyEnvironment {
                 let result = env_ref.call_method("reset", (), Some(&kwargs))?;
                 let user = call_guard.finish(0);
 
-                let (obs, info) = normalize_reset_result(py, result, &observation_space)?;
+                let (obs, info) = normalize_reset_result(py, result, &outgoing.space)?;
 
                 let encode_guard = profiler.start("server.reset.encode_obs");
-                let observations = py_any_to_batched_space_values_with_backend(
-                    py,
-                    &obs,
-                    &observation_space,
-                    num_envs,
-                    value_backend,
-                )
-                .map_err(|err| observation_misfit(&name, &observation_space, &err))?;
+                let observations = outgoing.encode_batch(py, &obs, num_envs, value_backend)?;
                 let obs_bytes = observations.iter().map(native_value_size).sum::<usize>();
                 let encode = encode_guard.finish(obs_bytes);
 
@@ -1032,7 +1063,7 @@ impl PyEnvironment {
             Self::enforce(
                 self.policy,
                 &mut self.warned,
-                &self.observation_space,
+                &self.outgoing.space,
                 observation,
                 "observation",
                 &mut warnings,
@@ -1074,12 +1105,11 @@ impl PyEnvironment {
         let total_guard = self.profiler.start("server.step.total");
         let env = Python::attach(|py| self.env.clone_ref(py));
         let action_space = self.action_space.clone();
-        let observation_space = self.observation_space.clone();
+        let outgoing = Arc::clone(&self.outgoing);
         let actions = req.actions;
         let num_envs = self.num_envs;
         let profiler = Arc::clone(&self.profiler);
         let value_backend = self.value_backend;
-        let name = Arc::clone(&self.name);
 
         let (
             observations,
@@ -1119,14 +1149,7 @@ impl PyEnvironment {
                     normalize_vector_step_result(result, num_envs)?;
 
                 let encode_guard = profiler.start("server.step.encode_obs");
-                let observations = py_any_to_batched_space_values_with_backend(
-                    py,
-                    &obs,
-                    &observation_space,
-                    num_envs,
-                    value_backend,
-                )
-                .map_err(|err| observation_misfit(&name, &observation_space, &err))?;
+                let observations = outgoing.encode_batch(py, &obs, num_envs, value_backend)?;
                 let obs_bytes = observations.iter().map(native_value_size).sum::<usize>();
                 let encode = encode_guard.finish(obs_bytes);
 
@@ -1157,7 +1180,7 @@ impl PyEnvironment {
             Self::enforce(
                 self.policy,
                 &mut self.warned,
-                &self.observation_space,
+                &self.outgoing.space,
                 observation,
                 "observation",
                 &mut warnings,
@@ -1263,7 +1286,7 @@ impl Drop for PyEnvironment {
 #[async_trait]
 impl RLMeshEnv for PySingleEnv {
     fn observation_space(&self) -> &SpaceSpec {
-        &self.0.observation_space
+        &self.0.outgoing.space
     }
 
     fn action_space(&self) -> &SpaceSpec {
@@ -1326,7 +1349,7 @@ impl RLMeshEnv for PySingleEnv {
 #[async_trait]
 impl RLMeshVectorEnv for PyVectorEnv {
     fn observation_space(&self) -> &SpaceSpec {
-        &self.0.observation_space
+        &self.0.outgoing.space
     }
 
     fn steps_off_runtime(&self) -> bool {

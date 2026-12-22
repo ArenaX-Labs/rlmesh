@@ -1,5 +1,5 @@
 use super::super::ValueBackend;
-use super::{decode_array_like_value_with_backend, encode_array_like_value_with_backend};
+use super::{Place, decode_array_like_value_with_backend, encode_array_like_value_with_backend};
 use crate::spaces::tensor::wrap_native_tensor;
 use pyo3::Python;
 use pyo3::types::PyAnyMethods;
@@ -58,8 +58,14 @@ fn encode_without_numpy_rejects_dtype_mismatched_tensor() {
         .unwrap();
         let value = wrap_native_tensor(py, tensor).unwrap();
 
-        let err = encode_array_like_value_with_backend(py, &value, &space, ValueBackend::Native)
-            .unwrap_err();
+        let err = encode_array_like_value_with_backend(
+            py,
+            &value,
+            &space,
+            ValueBackend::Native,
+            &Place::root(None),
+        )
+        .unwrap_err();
         assert!(
             err.to_string().contains("does not match space dtype"),
             "unexpected error: {err}"
@@ -83,8 +89,14 @@ fn encode_rejects_dtype_mismatched_tensor_on_numpy_backend() {
         .unwrap();
         let value = wrap_native_tensor(py, tensor).unwrap();
 
-        let err = encode_array_like_value_with_backend(py, &value, &space, ValueBackend::Auto)
-            .unwrap_err();
+        let err = encode_array_like_value_with_backend(
+            py,
+            &value,
+            &space,
+            ValueBackend::Auto,
+            &Place::root(None),
+        )
+        .unwrap_err();
         assert!(
             err.to_string().contains("does not match space dtype"),
             "unexpected error: {err}"
@@ -107,7 +119,14 @@ fn encode_rejects_non_integral_float_for_integer_dtype() {
             .call1((vec![1.0f64, 2.0],))
             .unwrap();
         assert!(
-            encode_array_like_value_with_backend(py, &integral, &space, ValueBackend::Auto).is_ok()
+            encode_array_like_value_with_backend(
+                py,
+                &integral,
+                &space,
+                ValueBackend::Auto,
+                &Place::root(None)
+            )
+            .is_ok()
         );
 
         let fractional = numpy
@@ -115,8 +134,14 @@ fn encode_rejects_non_integral_float_for_integer_dtype() {
             .unwrap()
             .call1((vec![1.5f64, 2.0],))
             .unwrap();
-        let err = encode_array_like_value_with_backend(py, &fractional, &space, ValueBackend::Auto)
-            .unwrap_err();
+        let err = encode_array_like_value_with_backend(
+            py,
+            &fractional,
+            &space,
+            ValueBackend::Auto,
+            &Place::root(None),
+        )
+        .unwrap_err();
         assert!(
             err.to_string().contains("not integral"),
             "unexpected error: {err}"
@@ -127,9 +152,14 @@ fn encode_rejects_non_integral_float_for_integer_dtype() {
             .unwrap()
             .call1((vec![3e9f64, 2.0],))
             .unwrap();
-        let err =
-            encode_array_like_value_with_backend(py, &out_of_range, &space, ValueBackend::Auto)
-                .unwrap_err();
+        let err = encode_array_like_value_with_backend(
+            py,
+            &out_of_range,
+            &space,
+            ValueBackend::Auto,
+            &Place::root(None),
+        )
+        .unwrap_err();
         assert!(
             err.to_string().contains("not representable"),
             "unexpected error: {err}"
@@ -151,8 +181,14 @@ fn encode_rejects_out_of_range_integer_array() {
             .unwrap()
             .call1((vec![300i64, 0],))
             .unwrap();
-        let err = encode_array_like_value_with_backend(py, &over, &space, ValueBackend::Auto)
-            .unwrap_err();
+        let err = encode_array_like_value_with_backend(
+            py,
+            &over,
+            &space,
+            ValueBackend::Auto,
+            &Place::root(None),
+        )
+        .unwrap_err();
         assert!(
             err.to_string().contains("not representable"),
             "unexpected error: {err}"
@@ -164,7 +200,14 @@ fn encode_rejects_out_of_range_integer_array() {
             .call1((vec![255i64, 0],))
             .unwrap();
         assert!(
-            encode_array_like_value_with_backend(py, &within, &space, ValueBackend::Auto).is_ok()
+            encode_array_like_value_with_backend(
+                py,
+                &within,
+                &space,
+                ValueBackend::Auto,
+                &Place::root(None)
+            )
+            .is_ok()
         );
     });
 }
@@ -183,8 +226,14 @@ fn encode_rejects_float_at_int64_max_boundary() {
             .unwrap()
             .call1((vec![9223372036854775808.0f64],))
             .unwrap();
-        let err = encode_array_like_value_with_backend(py, &over, &space, ValueBackend::Auto)
-            .unwrap_err();
+        let err = encode_array_like_value_with_backend(
+            py,
+            &over,
+            &space,
+            ValueBackend::Auto,
+            &Place::root(None),
+        )
+        .unwrap_err();
         assert!(
             err.to_string().contains("not representable"),
             "unexpected error: {err}"
@@ -196,7 +245,14 @@ fn encode_rejects_float_at_int64_max_boundary() {
             .call1((vec![9223372036854774784.0f64],))
             .unwrap();
         assert!(
-            encode_array_like_value_with_backend(py, &within, &space, ValueBackend::Auto).is_ok()
+            encode_array_like_value_with_backend(
+                py,
+                &within,
+                &space,
+                ValueBackend::Auto,
+                &Place::root(None)
+            )
+            .is_ok()
         );
     });
 }
@@ -216,8 +272,14 @@ fn encode_without_numpy_accepts_matching_tensor() {
         .unwrap();
         let value = wrap_native_tensor(py, tensor).unwrap();
 
-        let bytes =
-            encode_array_like_value_with_backend(py, &value, &space, ValueBackend::Native).unwrap();
+        let bytes = encode_array_like_value_with_backend(
+            py,
+            &value,
+            &space,
+            ValueBackend::Native,
+            &Place::root(None),
+        )
+        .unwrap();
         assert_eq!(bytes.len(), 3 * 4);
     });
 }

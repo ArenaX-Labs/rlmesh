@@ -151,14 +151,14 @@ pub(super) fn normalize_reset_result<'py>(
         let info = tuple.get_item(1)?;
         if info.is_none() || info.cast::<PyDict>().is_ok() {
             let obs = tuple.get_item(0)?;
+            // A Tuple space's observation may itself be a pair that ends in a dict.
+            let fits_whole = || {
+                let auto = ValueBackend::Auto;
+                py_any_to_space_value_with_backend(py, &result, observation_space, auto).is_ok()
+            };
             if !is_tuple_space(observation_space)
-                || py_any_to_space_value_with_backend(
-                    py,
-                    &obs,
-                    observation_space,
-                    ValueBackend::Auto,
-                )
-                .is_ok()
+                || ((obs.is_instance_of::<PyTuple>() || obs.is_instance_of::<PyList>())
+                    && !fits_whole())
             {
                 return Ok((obs, info));
             }

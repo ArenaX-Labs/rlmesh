@@ -72,6 +72,19 @@ fn modern_reset_splits_two_tuple_observation_space() {
 }
 
 #[test]
+fn an_observation_that_does_not_fit_its_tuple_space_keeps_its_info() {
+    Python::attach(|py| {
+        let result = ((7i64, "x"), PyDict::new(py))
+            .into_pyobject(py)
+            .unwrap()
+            .into_any();
+        let (obs, _) = normalize_reset_result(py, result, &tuple_two_space()).unwrap();
+
+        assert_eq!(obs.get_item(0).unwrap().extract::<i64>().unwrap(), 7);
+    });
+}
+
+#[test]
 fn legacy_obs_only_two_tuple_is_not_split_for_tuple_space() {
     Python::attach(|py| {
         let second = PyDict::new(py);

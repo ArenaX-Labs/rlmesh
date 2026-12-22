@@ -82,18 +82,18 @@ test("Python steps an environment of every kind of space, and gets its error", a
       ...Object.fromEntries(dtypes.map((dtype) => [dtype, spaces.box(0, 100, [1, 2], { dtype })])),
       name: spaces.text(9),
       pick: spaces.discrete(4),
-      pair: [spaces.discrete(2), spaces.box(0, 9, [1])],
+      pair: [spaces.discrete(2), spaces.box(0, 9, [2, 2])],
     },
     actionSpace: spaces.box(-1, 1, [2, 1], { dtype: "float64" }),
     make: () => ({
       reset: ({ seed }) => ({
-        observation: { ...numbers(seed), name: "élan", pick: 3, pair: [1, [5]] },
+        observation: { ...numbers(seed), name: "élan", pick: 3, pair: [1, [5, 6, 7, 8]] },
       }),
       async step(action) {
         got.push(action);
         if (action[0] < 0) throw new RangeError("no way back");
         return {
-          observation: { ...numbers(5), name: "", pick: 0, pair: [0, [6]] },
+          observation: { ...numbers(5), name: "", pick: 0, pair: [0, [6, 6, 6, 6]] },
           reward: 0.5,
           truncated: true,
           info: { success: false, note: "x", list: [1, 2.5] },
@@ -113,7 +113,24 @@ test("Python steps an environment of every kind of space, and gets its error", a
         [dtype, [1, 2], [[5, 7]]],
       ],
     );
-  assert.deepEqual([first.name, first.pick, first.pair], ["élan", 3, [1, ["float32", [1], [5]]]]);
+  assert.deepEqual(
+    [first.name, first.pick, first.pair],
+    [
+      "élan",
+      3,
+      [
+        1,
+        [
+          "float32",
+          [2, 2],
+          [
+            [5, 6],
+            [7, 8],
+          ],
+        ],
+      ],
+    ],
+  );
   assert.deepEqual(
     [reward, terminated, truncated, info],
     [0.5, false, true, { success: false, note: "x", list: [1, 2.5] }],

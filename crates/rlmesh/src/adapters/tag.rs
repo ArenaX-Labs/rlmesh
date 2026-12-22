@@ -90,7 +90,7 @@ impl<E> From<TagError<E>> for Error {
     }
 }
 pub(crate) fn validate(tags: &EnvTags, observation: &Space, action: &Space) -> Result<()> {
-    core::join(
+    core::join_for_author(
         &checked(tags).map_err(resolution_error)?,
         &core::SpaceView::from(observation.spec().wire()),
         &core::SpaceView::from(action.spec().wire()),
@@ -107,7 +107,7 @@ fn prepare(tags: &EnvTags, spaces: Option<(Space, Space)>) -> Result<Metadata> {
         let fragment = tags.to_metadata()?;
         warn_unknown_words(tags)?;
         if let Some((obs, action)) = spaces {
-            let joined = core::join(
+            let joined = core::join_for_author(
                 &checked(tags)?,
                 &core::SpaceView::from(obs.spec().wire()),
                 &core::SpaceView::from(action.spec().wire()),

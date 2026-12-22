@@ -53,6 +53,19 @@ pub fn space_spec_wire(spec: &crate::spaces::SpaceSpec) -> &rlmesh_spaces::Space
     spec.wire()
 }
 
+/// The children of a Tuple space, in order; none for a space of another kind.
+pub fn tuple_spaces(spec: &crate::spaces::SpaceSpec) -> Vec<crate::spaces::SpaceSpec> {
+    match &spec.wire().spec {
+        Some(rlmesh_spaces::spaces::SpaceKind::Tuple(tuple)) => tuple
+            .spaces
+            .iter()
+            .cloned()
+            .map(crate::spaces::SpaceSpec::from_wire)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// The shared [`Tensor`] for a core tensor; refuses an unspecified dtype.
 pub fn tensor_from_core(tensor: rlmesh_spaces::Tensor) -> Result<Tensor> {
     if tensor.dtype() == rlmesh_spaces::DType::Unspecified {
@@ -106,6 +119,8 @@ pub fn value_to_space(
 ) -> Result<rlmesh_spaces::SpaceValue> {
     crate::value::space_codec::value_to_space(spec, value)
 }
+
+pub use crate::value::place::{Fit, ImageLeaves, Place};
 
 /// A [`Metadata`] encoded for the wire.
 pub fn metadata_to_wire(map: &Metadata) -> Result<rlmesh_spaces::MetaMap> {

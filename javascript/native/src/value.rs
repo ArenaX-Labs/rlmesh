@@ -180,6 +180,14 @@ pub fn shaped(space: &SpaceSpec, value: Value) -> Value {
         Value::Tensor(flat) if space.kind() == SpaceKind::Box => {
             Value::Tensor(flat.reshape(space.shape()).unwrap_or(flat))
         }
+        Value::List(items) if space.kind() == SpaceKind::Tuple => {
+            let children = rlmesh::binding::tuple_spaces(space);
+            let item = |(i, item)| match children.get(i) {
+                Some(child) => shaped(child, item),
+                None => item,
+            };
+            Value::List(items.into_iter().enumerate().map(item).collect())
+        }
         Value::Dict(entries) => {
             let space = space.to_space();
             let Some(children) = space.as_dict() else {

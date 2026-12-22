@@ -45,7 +45,7 @@ pub mod v1 {
     };
     pub use crate::envelope::{EnvelopeError, Kind, build_describe_envelope};
     pub use crate::error::{AdapterResolutionError, ErrorCode};
-    pub use crate::join::{JoinError, join};
+    pub use crate::join::{JoinError, join, join_for_author};
     pub use crate::keys::{
         DESCRIBE_METADATA_KEY, DESCRIBE_SCHEMA_VERSION, ENV_BRANCH_METADATA_KEY, ENV_METADATA_KEY,
         MODEL_METADATA_KEY,

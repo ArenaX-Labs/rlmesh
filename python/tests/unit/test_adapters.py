@@ -1203,7 +1203,7 @@ def test_tag_without_validation_skips_the_check() -> None:
     assert adapt.EnvTags.from_metadata(env.metadata) == bad
 
 
-def test_tag_warns_on_mislabeled_image_layout() -> None:
+def test_an_image_tag_that_contradicts_its_space_is_refused() -> None:
     env = _fake_env(
         gym.spaces.Dict(
             {"cam": gym.spaces.Box(low=0, high=255, shape=(3, 64, 64), dtype=np.uint8)}
@@ -1213,9 +1213,11 @@ def test_tag_warns_on_mislabeled_image_layout() -> None:
         observation={"cam": adapt.ImageTag(role=adapt.IMAGE_PRIMARY)},
         action=LIBERO_ACTION,
     )
-    with pytest.warns(UserWarning, match="looks like chw"):
+    with pytest.raises(
+        adapt.AdapterResolutionError, match=r'"cam" says layout "hwc".*looks like "chw"'
+    ):
         adapt.tag(env, tags)
-    assert adapt.EnvTags.from_metadata(env.metadata) == tags
+    assert adapt.EnvTags.from_metadata(env.metadata) is None
 
 
 def test_an_author_is_warned_once_of_each_unknown_word_and_a_reader_is_not() -> None:

@@ -9,6 +9,7 @@ use rlmesh_spaces::{
     check_int_in_dtype_range, decode_scalars, encode_i64_scalars, f64_to_f16_bits,
 };
 
+use super::place::{ImageLeaves, Place};
 use super::{Metadata, Value};
 use crate::{Error, Result, Tensor};
 
@@ -142,24 +143,37 @@ fn input_shape(value: &Value) -> Option<Vec<i64>> {
 }
 
 pub(crate) fn value_to_space(spec: &WireSpec, value: &Value) -> Result<SpaceValue> {
-    let encoded = value_to_space_unchecked(spec, value)?;
+    observation_to_space(spec, value, None)
+}
+
+pub(crate) fn observation_to_space(
+    spec: &WireSpec,
+    value: &Value,
+    images: Option<&ImageLeaves>,
+) -> Result<SpaceValue> {
+    let encoded = value_to_space_unchecked(spec, value, &Place::root(images))?;
     if let rlmesh_spaces::Conformance::Structural(err) = rlmesh_spaces::conform(spec, &encoded) {
         return Err(Error::invalid_argument(err.to_string()));
     }
     Ok(encoded)
 }
 
-fn value_to_space_unchecked(spec: &WireSpec, value: &Value) -> Result<SpaceValue> {
+fn value_to_space_unchecked(
+    spec: &WireSpec,
+    value: &Value,
+    place: &Place<'_>,
+) -> Result<SpaceValue> {
     Ok(match spec.spec.as_ref() {
         Some(WireKind::Box(_)) => SpaceValue::Box(box_tensor(
             value,
             spec,
             resolved(spec.dtype, CoreDType::Float32),
+            place,
         )?),
         Some(WireKind::Discrete(_)) => SpaceValue::Discrete(discrete(value)?),
         Some(WireKind::MultiBinary(_)) => {
             let dtype = resolved(spec.dtype, CoreDType::Int8);
-            let bytes = array_bytes(value, spec, dtype)?;
+            let bytes = array_bytes(value, spec, dtype, place)?;
             SpaceValue::MultiBinary(
                 rlmesh_spaces::spaces::multi_binary_bits(
                     scalars(&bytes, dtype)?.into_iter().map(|s| s.as_i64()),
@@ -169,7 +183,7 @@ fn value_to_space_unchecked(spec: &WireSpec, value: &Value) -> Result<SpaceValue
         }
         Some(WireKind::MultiDiscrete(_)) => {
             let dtype = resolved(spec.dtype, CoreDType::Int64);
-            let bytes = array_bytes(value, spec, dtype)?;
+            let bytes = array_bytes(value, spec, dtype, place)?;
             SpaceValue::MultiDiscrete(
                 scalars(&bytes, dtype)?
                     .into_iter()
@@ -183,7 +197,10 @@ fn value_to_space_unchecked(spec: &WireSpec, value: &Value) -> Result<SpaceValue
             let mut values = std::collections::BTreeMap::new();
             for (key, child) in dict.keys.iter().zip(&dict.spaces) {
                 if let Some(item) = map.get(key) {
-                    values.insert(key.clone(), value_to_space_unchecked(child, item)?);
+                    values.insert(
+                        key.clone(),
+                        value_to_space_unchecked(child, item, &place.key(key))?,
+                    );
                 }
             }
             SpaceValue::Dict(values)
@@ -208,7 +225,10 @@ fn value_to_space_unchecked(spec: &WireSpec, value: &Value) -> Result<SpaceValue
                 items
                     .iter()
                     .zip(&tuple.spaces)
-                    .map(|(item, child)| value_to_space_unchecked(child, item))
+                    .enumerate()
+                    .map(|(index, (item, child))| {
+                        value_to_space_unchecked(child, item, &place.item(index))
+                    })
                     .collect::<Result<_>>()?,
             )
         }
@@ -251,9 +271,14 @@ fn integral(number: f64) -> Result<i64> {
 }
 
 /// A Box value as a tensor of the space's shape. A contiguous tensor that holds the space's
-/// elements shares its storage, so a frame is not copied on its way to the wire.
-fn box_tensor(value: &Value, spec: &WireSpec, dtype: CoreDType) -> Result<CoreTensor> {
-    let bytes = array_bytes(value, spec, dtype)?;
+/// elements in their order shares its storage, so a frame is not copied on its way to the wire.
+fn box_tensor(
+    value: &Value,
+    spec: &WireSpec,
+    dtype: CoreDType,
+    place: &Place<'_>,
+) -> Result<CoreTensor> {
+    let bytes = array_bytes(value, spec, dtype, place)?;
     if let (Value::Tensor(tensor), Cow::Borrowed(_)) = (value, &bytes)
         && spec.shape.iter().all(|&dim| dim >= 0)
         && let Ok(shared) = tensor.core().reshape(&spec.shape)
@@ -264,7 +289,13 @@ fn box_tensor(value: &Value, spec: &WireSpec, dtype: CoreDType) -> Result<CoreTe
         .map_err(|err| Error::invalid_argument(format!("invalid box value: {err}")))
 }
 
-fn array_bytes<'a>(value: &'a Value, spec: &WireSpec, dtype: CoreDType) -> Result<Cow<'a, [u8]>> {
+fn array_bytes<'a>(
+    value: &'a Value,
+    spec: &WireSpec,
+    dtype: CoreDType,
+    place: &Place<'_>,
+) -> Result<Cow<'a, [u8]>> {
+    let size = rlmesh_spaces::dtype_size(dtype);
     if let Value::Tensor(tensor) = value {
         let core = tensor.core();
         if core.dtype() != dtype {
@@ -274,23 +305,18 @@ fn array_bytes<'a>(value: &'a Value, spec: &WireSpec, dtype: CoreDType) -> Resul
                 crate::DType::from_core(dtype).as_str(),
             )));
         }
-        let base: i64 = spec.shape.iter().product();
-        let base = usize::try_from(base).unwrap_or(0);
-        let numel = core.numel();
-        if (base == 0 && numel != 0) || (base != 0 && !numel.is_multiple_of(base)) {
-            return Err(Error::invalid_argument(format!(
-                "tensor element count {numel} is not a multiple of the space element count {base}"
-            )));
-        }
-        return Ok(core.to_contiguous_bytes());
+        let fit = place.fit(core.shape().iter().copied(), &spec.shape)?;
+        return Ok(fit.arrange(core.to_contiguous_bytes(), size));
     }
     let mut flat = Vec::new();
     flatten(value, &mut flat)?;
-    let mut bytes = Vec::with_capacity(flat.len() * rlmesh_spaces::dtype_size(dtype));
+    let shape = input_shape(value).ok_or_else(|| place.ragged(&spec.shape))?;
+    let fit = place.fit(shape.iter().copied(), &spec.shape)?;
+    let mut bytes = Vec::with_capacity(flat.len() * size);
     for item in flat {
         pack(item, dtype, &mut bytes)?;
     }
-    Ok(Cow::Owned(bytes))
+    Ok(fit.arrange(Cow::Owned(bytes), size))
 }
 
 fn flatten<'a>(value: &'a Value, out: &mut Vec<&'a Value>) -> Result<()> {

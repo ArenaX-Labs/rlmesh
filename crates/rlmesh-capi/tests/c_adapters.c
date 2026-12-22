@@ -73,9 +73,107 @@ static RLMeshModelSpec* custom_spec(const char* entrypoint) {
   CHECK(rlmesh_model_spec_from_json(json, &spec) == RLMESH_OK && spec);
   return spec;
 }
+static RLMeshValue* frame(const size_t* shape) {
+  unsigned char bytes[18];
+  for (size_t i = 0; i < sizeof(bytes); ++i) bytes[i] = (unsigned char)i;
+  RLMeshTensor* tensor = NULL;
+  RLMeshValue* value = NULL;
+  CHECK(rlmesh_tensor_new(bytes, sizeof(bytes), shape, 3, RLMESH_DTYPE_UINT8, &tensor) ==
+        RLMESH_OK);
+  CHECK(rlmesh_value_tensor(tensor, &value) == RLMESH_OK);
+  rlmesh_tensor_free(tensor);
+  return value;
+}
+static RLMeshStatus camera_reset(void* shape, const int64_t* seed, const RLMeshValue* options,
+                                 RLMeshValue** obs, RLMeshValue** info) {
+  (void)seed;
+  (void)options;
+  (void)info;
+  *obs = frame(shape);
+  return RLMESH_OK;
+}
+static RLMeshStatus camera_step(void* shape, const RLMeshValue* action, RLMeshValue** obs,
+                                double* reward, bool* terminated, bool* truncated,
+                                RLMeshValue** info) {
+  RLMeshStatus status = step(NULL, action, obs, reward, terminated, truncated, info);
+  rlmesh_value_free(*obs);
+  *obs = frame(shape);
+  return status;
+}
+static RLMeshStatus see_hwc(void* seen, const RLMeshValue* obs, const RLMeshPredictContext* context,
+                            RLMeshValue** out) {
+  (void)context;
+  RLMeshTensor* image = NULL;
+  RLMeshBytes bytes = {0};
+  size_t shape[3] = {0}, dims = 0;
+  CHECK(rlmesh_value_as_tensor(obs, &image) == RLMESH_OK);
+  CHECK(rlmesh_tensor_shape(image, shape, 3, &dims) == RLMESH_OK && dims == 3);
+  CHECK(shape[0] == 2 && shape[1] == 3 && shape[2] == 3);
+  CHECK(rlmesh_tensor_tobytes(image, &bytes) == RLMESH_OK && bytes.len == 18);
+  CHECK(bytes.data[0] == 0 && bytes.data[1] == 6 && bytes.data[2] == 12 && bytes.data[3] == 1);
+  rlmesh_bytes_free(bytes);
+  rlmesh_tensor_free(image);
+  ++*(int*)seen;
+  *out = vector(0.);
+  return RLMESH_OK;
+}
+static void image_shapes(void) {
+  RLMeshBox *image = NULL, *action = NULL;
+  RLMeshBoxOptions options = RLMESH_BOX_OPTIONS_INIT;
+  const int64_t declared[] = {2, 3, 3}, one[] = {1};
+  options.dtype = RLMESH_DTYPE_UINT8;
+  CHECK(rlmesh_box_new(rlmesh_bound_int(0), rlmesh_bound_int(255), declared, 3, &options, &image) ==
+        RLMESH_OK);
+  options.dtype = RLMESH_DTYPE_FLOAT64;
+  CHECK(rlmesh_box_new(rlmesh_bound_float(-1.), rlmesh_bound_float(1.), one, 1, &options,
+                       &action) == RLMESH_OK);
+  RLMeshEnvTags* tags = NULL;
+  CHECK(rlmesh_env_tags_from_json(
+            "{\"observation\":{\"type\":\"image\",\"role\":\"image/primary\",\"layout\":\"hwc\"},"
+            "\"action\":{\"components\":[{\"role\":\"action/joint_pos\",\"dim\":1}]}}",
+            &tags) == RLMESH_OK);
+  RLMeshEnvVtable vtable = RLMESH_ENV_VTABLE_INIT;
+  vtable.reset = camera_reset;
+  vtable.step = camera_step;
+  RLMeshEnvAttributes attributes = RLMESH_ENV_ATTRIBUTES_INIT;
+  attributes.observation_space = image;
+  attributes.action_space = action;
+  int seen = 0;
+  RLMeshModelVtable policy = RLMESH_MODEL_VTABLE_INIT;
+  policy.predict = see_hwc;
+  policy.workflow_edition = rlmesh_current_workflow_edition();
+  RLMeshModelOptions mo = RLMESH_MODEL_OPTIONS_INIT;
+  mo.spec = (RLMeshSpecArg){RLMESH_SPEC_KIND_NO_ADAPTER, NULL};
+  RLMeshModel* model = NULL;
+  CHECK(rlmesh_model_new(&policy, &seen, &mo, &model) == RLMESH_OK);
+  size_t chw[] = {3, 2, 3}, turned[] = {3, 3, 2};
+  size_t* sent[] = {chw, turned};
+  for (int refused = 0; refused < 2; ++refused) {
+    RLMeshEnv* env = NULL;
+    CHECK(rlmesh_env_new(&vtable, sent[refused], &attributes, &env) == RLMESH_OK);
+    CHECK(rlmesh_adapters_tag(env, tags, NULL) == RLMESH_OK);
+    RLMeshRunResult* result = NULL;
+    RLMeshStatus status =
+        rlmesh_run(rlmesh_model_target(model), rlmesh_env_target(env), NULL, &result);
+    if (refused) {
+      CHECK(status != RLMESH_OK &&
+            strstr(rlmesh_last_error_message(),
+                   "$: the value's shape is (3, 3, 2), and the space's is (2, 3, 3)"));
+    } else {
+      CHECK(status == RLMESH_OK && seen == 1);
+      rlmesh_run_result_free(result);
+    }
+    rlmesh_env_free(env);
+  }
+  rlmesh_model_free(model);
+  rlmesh_env_tags_free(tags);
+  rlmesh_space_free(image);
+  rlmesh_space_free(action);
+}
 static void layouts(void);
 int main(void) {
   layouts();
+  image_shapes();
   RLMeshModelSpec* spec = NULL;
   CHECK(rlmesh_model_spec_from_json(
             "{\"input\":{\"type\":\"state\",\"components\":[{\"role\":\"proprio/joint_pos\","
