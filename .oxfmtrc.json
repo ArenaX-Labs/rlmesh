@@ -6,6 +6,7 @@
     ".zed/**",
     "target/**",
     "**/dist/**",
+    "javascript/src/managed/gen/**",
     "**/*.proto",
     "site/*",
     "python/surface/**",

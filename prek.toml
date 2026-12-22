@@ -50,11 +50,11 @@ pass_filenames = false
 files = "\\.proto$"
 
 [[repos.hooks]]
-id = "config-format"
-name = "config format"
+id = "oxfmt"
+name = "TypeScript, Markdown and config format"
 language = "system"
 entry = "mise exec -- oxfmt --check --no-error-on-unmatched-pattern"
-files = "\\.(md|toml|ya?ml|jsonc?)$"
+files = "\\.(tsx?|mjs|md|toml|ya?ml|jsonc?)$"
 
 [[repos.hooks]]
 id = "typos"
