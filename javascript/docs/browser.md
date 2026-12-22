@@ -1,172 +1,172 @@
 # Robots in a page
 
-Status: unreleased. The browser client needs `rlmesh-gateway`, which is behind the
-`gateway` cargo feature. CI builds and tests the gateway, not this client. Build both
-from source to try them. The API may change.
+Status: unreleased. The page's client needs `rlmesh-gateway`, which is behind the `gateway` cargo
+feature. CI builds and tests the gateway, not this client. Build both from source to try them. The API
+may change.
 
-A page watches a robot, and takes it over from the model that drives it. This one
-shows the camera, a slider for each joint and an emergency stop:
+A page watches a robot, and takes it over from the model that drives it. This one shows a camera and
+gauges for the joints:
 
 ```ts
-// Watch a robot and take its arm: the camera, one slider per joint, and an emergency stop.
-import { connect, type Lease } from "rlmesh";
+// Shows a robot's camera and its joints.
+import { connect } from "rlmesh";
+import { deskArm } from "../../desk-arm/desk-arm.ts";
+import { find } from "../find.ts";
 
-const ARM = "arm7/arm";
-const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+const status = find("#status", HTMLOutputElement);
+const gauges = document.querySelectorAll("meter");
 
-const session = await connect(undefined, { priority: "operator" });
-let lease: Lease | undefined;
+const session = await connect({ priority: "observer" });
+const { camera, joints } = await session.robot(deskArm);
 
-const joints = session.parts.get(ARM)!.command!.fields[0]!.length;
-const sliders = Array.from({ length: joints }, () => {
-  const slider = Object.assign(document.createElement("input"), {
-    type: "range",
-    min: "-1.5",
-    max: "1.5",
-    step: "0.01",
-  });
-  slider.oninput = () =>
-    lease?.drive(
-      sliders.map((s) => s.valueAsNumber),
-      { hz: 100 },
-    );
-  $("joints").append(slider);
-  return slider;
+camera.show(find("#camera", HTMLCanvasElement));
+
+joints.watch(({ pos }) => {
+  for (const [joint, angle] of pos.entries()) gauges.item(joint).value = angle;
 });
 
-$("take").onclick = async () => {
-  if (lease?.active) return lease.release();
-  $<HTMLButtonElement>("take").disabled = true;
-  try {
-    lease = await session.lease(ARM);
-  } catch (e) {
-    $("status").textContent = String(e);
-    return;
-  } finally {
-    $<HTMLButtonElement>("take").disabled = false;
-  }
-  lease.drive(
-    sliders.map((s) => s.valueAsNumber),
-    { hz: 100 },
-  );
-  show();
-  $("status").textContent += `, given up: ${(await lease.ended).reason}`;
-  show();
-};
-$("stop").onclick = () =>
-  session.estop("the page").catch((e) => ($("status").textContent = `NOT STOPPED: ${e.message}`));
+session.onChange(() => {
+  status.value = session.ended?.message ?? (session.connected ? session.mode : "Reconnecting");
+});
+```
 
-function show() {
-  $("take").textContent = lease?.active ? "Give it back" : "Take the arm";
-  $("status").textContent =
-    `${session.connected ? session.mode : "reconnecting"}, held by ${session.parts.get(ARM)?.holder ?? "nobody"}`;
+And this one lets a person take the arm:
+
+```ts
+// Lets a person take a robot's arm: a slider for each joint, and an emergency stop.
+import { connect } from "rlmesh";
+import { deskArm } from "../../desk-arm/desk-arm.ts";
+import { find } from "../find.ts";
+
+const status = find("#status", HTMLOutputElement);
+const problem = find("#problem", HTMLParagraphElement);
+const panel = find("#joints", HTMLFieldSetElement);
+const sliders = panel.querySelectorAll("input");
+const takeButton = find("#take", HTMLButtonElement);
+const stopButton = find("#stop", HTMLButtonElement);
+
+const session = await connect({ priority: "operator" });
+const { camera, joints } = await session.robot(deskArm);
+
+camera.show(find("#camera", HTMLCanvasElement));
+joints.watch(followArm);
+session.onChange(render);
+
+panel.oninput = drive;
+takeButton.onclick = () => takeOrGiveBack().catch(report);
+stopButton.onclick = () => session.estop("from the page").catch(report);
+
+function render() {
+  const holder = joints.yours ? "you" : (joints.holder ?? "nobody");
+  status.value =
+    session.ended?.message ??
+    (session.connected ? `${session.mode}, held by ${holder}` : "Reconnecting");
+  takeButton.textContent = joints.yours ? "Give it back" : "Take the arm";
+  panel.disabled = !joints.yours;
 }
-session.onChange(show);
-show();
 
-void (async () => {
-  const canvas = $<HTMLCanvasElement>("camera");
-  for await (const { image } of session.subscribe("arm7/scene/cam")) {
-    if (!image) continue;
-    canvas.width = image.width;
-    canvas.height = image.height;
-    canvas.getContext("2d")!.drawImage(image, 0, 0);
-    image.close();
-  }
-})();
+async function takeOrGiveBack() {
+  problem.textContent = "";
+  if (joints.yours) return joints.release();
+  await joints.take();
+  drive();
+}
 
-// The sliders follow the arm until you hold it.
-for await (const { data } of session.subscribe(ARM, { maxQueue: 1 })) {
-  if (!lease?.active) sliders.forEach((s, i) => (s.valueAsNumber = data[i]!));
+function drive() {
+  joints.drive(Array.from(sliders, (slider) => slider.valueAsNumber));
+}
+
+/** The sliders show where the arm is, until they are what moves it. */
+function followArm({ pos }: { pos: Float64Array }) {
+  if (joints.yours) return;
+  for (const [joint, angle] of pos.entries()) sliders.item(joint).valueAsNumber = angle;
+}
+
+function report(error: Error) {
+  problem.textContent = error.message;
 }
 ```
 
-`index.html`:
+[The demo](../../examples/javascript/web/README.md) has their HTML and CSS, and a version in React. Start
+it with `mise run demo:web`, which prints a link to each page. The page's token is in the link, and
+`connect()` finds it. From another origin, or in Node, pass both: `connect({ url, token })`.
 
-```html
-<!doctype html>
-<meta charset="utf-8" />
-<title>arm7</title>
-<style>
-  body {
-    font: 16px system-ui;
-    max-width: 640px;
-    margin: 2rem auto;
-  }
-  canvas,
-  input {
-    width: 100%;
-  }
-</style>
-<canvas id="camera"></canvas>
-<p id="status">connecting</p>
-<div id="joints"></div>
-<button id="take">Take the arm</button>
-<button id="stop">Emergency stop</button>
-<script type="module" src="main.js"></script>
-```
+## Find the parts
 
-Build and open it with `mise run demo:web`, which runs an example robot and prints
-the page's link. The page's token is in the link, and `connect()` finds it. From
-another origin, or in Node, pass both: `connect(url, { token })`.
+`session.robot(deskArm)` gives the parts of a robot by the names in its description. It waits for the
+robot to join, for as long as `connect`'s `timeoutMs`. It rejects when the robot in the session is not as
+described, and says where they differ.
+
+A page that does not know its robot reads `session.parts`, a `Map` from path, such as `desk-arm/joints`, to
+the same parts. Each has its `info`: `kind`, `hz`, `names`, `fields`, and how it is commanded.
+
+A part lasts as long as the session. When its robot leaves, `present` is false. When the robot comes back,
+everything that watches it goes on.
 
 ## Read a part
 
-`session.parts` is a `Map` from path, such as `arm7/arm`, to a part: its `kind`,
-`hz`, `fields`, how it is commanded, and who holds it. `subscribe(path)` reads its samples:
+| Call                       | Gives                                                                                         |
+| -------------------------- | --------------------------------------------------------------------------------------------- |
+| `camera.show(canvas)`      | The newest image on a canvas, at the camera's size. Returns how to stop                       |
+| `part.watch(show)`         | The newest value, at most once for each frame that the screen shows. Returns how to stop      |
+| `part.samples({ signal })` | Every sample in order, for `for await`. Each has its `value`, `seq`, `capturedAt` and `ageMs` |
 
-```ts
-for await (const sample of session.subscribe("arm7/arm")) plot(sample.data);
-```
+A joint set's value is an object by field, such as `{ pos }`. A gripper's is a number, and a camera's has a
+`bitmap`, ready to draw, and the image's `bytes`. The bitmap is yours until the next image.
 
-| Sample                | Meaning                                                                                        |
-| --------------------- | ---------------------------------------------------------------------------------------------- |
-| `data`                | Every field's numbers, one after another, or an image's bytes. Yours to keep                   |
-| `image`               | A camera's image as an `ImageBitmap`, in browsers. Call `close()` on it when you have drawn it |
-| `text`                | A text part's string                                                                           |
-| `capturedAt`, `ageMs` | When the robot took it, and its age on arrival, on this machine's clock                        |
-| `mode`                | With `{ applied: true }`: what the robot does with its commands                                |
+`{ played: true }` reads the commands that the robot plays, in place of what it senses. The sample's `mode`
+then says what it does with them.
 
-`{ applied: true }` reads the commands the robot plays in place of its sensors.
-A reader that falls behind loses the oldest samples, counted in `dropped`. It
-keeps 1 camera image, or 1024 other samples, and `maxQueue` changes that. For a gauge
-of a fast part, use `maxQueue: 1`.
-
-Leaving the loop, `close()` or an aborted `signal` ends a subscription. So does the
-robot leaving. The loop throws when the session fails or ends.
+A loop over `samples()` that falls behind loses the oldest, counted in `dropped`. It keeps 1 camera image,
+or 1024 other samples, and `maxQueue` changes that. The loop ends when you leave it, or `signal` aborts. It
+throws when the session fails or ends.
 
 ## Take a part
 
-`lease(path)` takes command of one part, and `drive(values, { hz })` repeats a
-command until the next one, 10 to 1000 times a second. The robot stops the part
-when commands stop.
+| On a part              | Meaning                                                                          |
+| ---------------------- | -------------------------------------------------------------------------------- |
+| `take()`               | Take command of it. Rejects when somebody of the same or a higher class has it   |
+| `yours`, `holder`      | Whether you have it, and the name of who does                                    |
+| `drive(value, { hz })` | Repeat this command until the next one, 10 to 1000 times a second. Default: 100  |
+| `release()`            | Give it back                                                                     |
+| `lost`                 | Why it is no longer yours, when you did not release it: a `cause` and a `reason` |
 
-- A connection takes parts at its `priority`: `model` by default. `operator` takes a
-  part from a model, and needs a gateway started with `--max-priority operator`.
-  `observer` takes nothing.
-- `lease.ended` settles when the lease ends, with a `cause`: `released`, `taken`,
-  `disconnected` or `closed`.
-- `release()` gives the part back.
+The robot makes the part safe when commands stop.
 
-`arm()`, `disarm()`, `rearm(robot)` and `estop(reason)` do what they do for
-[a robot](node.md#arm-and-stop), for the whole session. An e-stop from a page
-is cleared by a robot on the machine that hosts the session.
+A connection takes parts at its `priority`: `model` by default. `operator` takes a part from a model, and
+needs a gateway started with `--max-priority operator`. `observer` takes nothing.
 
-## When something goes away
+`session.arm()`, `disarm()`, `rearm(robot)` and `estop(reason)` do what they do for
+[a robot](node.md#arm-and-stop), for the whole session. An e-stop from a page is cleared by a robot on the
+machine that hosts the session.
 
-`onChange(listener)` calls you when the mode, the parts, who holds them, or the
-connection changes.
+## Render what changes
 
-| Event                         | What happens                                                                                                                                      |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The connection drops          | `connected` is false, and the client connects again by itself. Subscriptions go on. Leases end, and the robot stops those parts                   |
-| Another robot joins or leaves | The page keeps the parts it holds and goes on driving them. A part driven by velocity or torque is told to be safe until the next command arrives |
-| A robot leaves                | Its parts go. Their subscriptions and leases end                                                                                                  |
-| The session ends              | `closed` settles with `ENDED`, and open loops throw it                                                                                            |
-| A background Worker crashes   | `closed` settles with `WORKER`, and open loops throw it. Load the page again                                                                      |
+`session.onChange(render)` calls `render` at once, and again whenever something changes that a page can
+read: `mode`, `connected`, `ended`, the parts, who holds them, and which are yours. It returns how to stop.
 
-Refusals and failures are a [`SessionError`](node.md#errors) with a `code`. This client adds
-`DISCONNECTED`, `ENDED`, `CLOSED`, `TOKEN`, `LEASE_HELD`, `LEASE_ENDED` and `WORKER`.
+In React, one hook covers it:
+
+```ts
+import { useSyncExternalStore } from "react";
+import type { Session } from "rlmesh";
+
+/** Renders the component again whenever the session, or a part in it, changes. */
+export function useSession(session: Session) {
+  useSyncExternalStore(session.onChange, () => session.changes);
+}
+```
+
+| Event                         | What happens                                                                                                                       |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| The connection drops          | `connected` is false, and the client connects again by itself. Readers go on. Your parts are `lost`, and the robot makes them safe |
+| Another robot joins or leaves | You keep your parts and go on driving them. A part driven by velocity or torque is told to be safe until the next command arrives  |
+| A robot leaves                | Its parts are not `present`, and those of yours are `lost`                                                                         |
+| The session ends              | `ended` says why, with the code `ENDED`, and open loops throw it                                                                   |
+| A background Worker crashes   | `ended` has the code `WORKER`, and open loops throw it. Load the page again                                                        |
+
+Refusals and failures are an [`RLMeshError`](node.md#errors) with a `code`. In a page they can also be
+`DISCONNECTED`, `ENDED`, `TOKEN`, `WORKER`, and `NOT_YOURS`, for driving a part you do not have.
 
 ## How it connects
 
@@ -249,34 +249,11 @@ revoke` detaches exactly that browser.
   aws-lc-rs provider) on the same port; handshakes run off the accept loop with a
   10 s timeout. Pages are served with COOP, COEP and CORP.
 
-## Running it
+## Pair a browser
 
-Both `rlmesh` binaries in a browser pairing need the feature: the one that
-runs `pair --browser`, and the robot's rlmeshd, which refuses a browser
-pairing without it.
+Both `rlmesh` binaries in a browser pairing need the `gateway` feature: the one that runs
+`pair --browser`, and the robot's rlmeshd, which refuses a browser pairing without it.
 
 ```sh
 cargo build --release -p rlmesh-cli --features gateway
 ```
-
-The demo and the tests build what they need:
-
-```sh
-mise run demo:web     # the example robot and the gateway; open the http://127.0.0.1:18080/#t=… it prints
-mise run test:javascript      # wasm tests under Node, the .wasm checks, strict tsc, unit tests
-mise run test:javascript:e2e  # the client under Node, against real robots and a real gateway
-mise run check:sans-io
-```
-
-The tools (wasm-bindgen 0.2.129, which must equal the crate pin, and
-binaryen's wasm-opt) are scoped in `javascript/mise.toml` with their own
-tool lock, like the C# tools: `setup:javascript` installs them, the wasm32 Rust target
-and the npm dev dependencies, and no other check needs them.
-
-The sans-IO crate (`rlmesh-protocol`: the wire, the spec and the state
-machines) carries its own `clippy.toml` that bans `Instant::now`,
-`SystemTime::now`, `thread::spawn` and `thread::sleep` (clippy does not merge
-config files, so it repeats the workspace settings). `check:sans-io` builds it for wasm32-unknown-unknown,
-runs clippy with those bans denied, and refuses an IO dependency (tokio, mio,
-socket2, zenoh, tonic, hyper, async-std, getrandom, wasm-bindgen, js-sys,
-web-sys, libc) on the wasm target.

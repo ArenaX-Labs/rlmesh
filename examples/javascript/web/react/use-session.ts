@@ -1,5 +1,5 @@
-import { useSyncExternalStore } from 'react';
-import type { Session } from 'rlmesh';
+import { useSyncExternalStore } from "react";
+import type { Session } from "rlmesh";
 
 /** Renders the component again whenever the session, or a part in it, changes. */
 export function useSession(session: Session) {

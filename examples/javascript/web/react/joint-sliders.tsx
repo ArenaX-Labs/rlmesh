@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
-import type { RemotePart } from 'rlmesh';
-import type { deskArm } from '../../desk-arm/desk-arm.ts';
+import { useEffect, useState } from "react";
+import type { RemotePart } from "rlmesh";
+import type { deskArm } from "../../desk-arm/desk-arm.ts";
 
 type Joints = RemotePart<typeof deskArm.parts.joints>;
 

@@ -1,17 +1,17 @@
 // A cart on a track that has to stop at a flag. A camera watches it.
-import { defineEnv, spaces } from 'rlmesh';
-import { drawTrack } from './draw.ts';
+import { defineEnv, spaces } from "rlmesh";
+import { drawTrack } from "./draw.ts";
 
 const TICK = 1 / 20; // seconds
 
 export const cart = defineEnv({
   observationSpace: {
-    camera: spaces.box(0, 255, [64, 128, 3], { dtype: 'uint8', role: 'image/primary' }),
-    position: spaces.box(-3, 3, [1], { role: 'proprio/joint_pos' }),
-    velocity: spaces.box(-9, 9, [1], { role: 'proprio/joint_vel' }),
-    flag: spaces.box(-3, 3, [1], { role: 'x/target_pos' }),
+    camera: spaces.box(0, 255, [64, 128, 3], { dtype: "uint8", role: "image/primary" }),
+    position: spaces.box(-3, 3, [1], { role: "proprio/joint_pos" }),
+    velocity: spaces.box(-9, 9, [1], { role: "proprio/joint_vel" }),
+    flag: spaces.box(-3, 3, [1], { role: "x/target_pos" }),
   },
-  actionSpace: spaces.box(-1, 1, [1], { role: 'action/joint_vel' }),
+  actionSpace: spaces.box(-1, 1, [1], { role: "action/joint_vel" }),
   tickHz: 20,
 
   make() {
@@ -40,7 +40,13 @@ export const cart = defineEnv({
 
         const distance = Math.abs(flag - position);
         const success = distance < 0.05 && Math.abs(velocity) < 0.1;
-        return { observation: observe(), reward: -distance, terminated: success, truncated: steps === 200, info: { success } };
+        return {
+          observation: observe(),
+          reward: -distance,
+          terminated: success,
+          truncated: steps === 200,
+          info: { success },
+        };
       },
     };
   },

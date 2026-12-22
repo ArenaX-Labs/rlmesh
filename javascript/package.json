@@ -2,7 +2,7 @@
   "name": "rlmesh",
   "version": "0.2.0-alpha.8",
   "private": true,
-  "description": "RLMesh robots in JavaScript: put a robot on a session from Node or Electron, and watch and drive robots from a page",
+  "description": "RLMesh in JavaScript: serve environments, run models and put robots on a session from Node, and watch and drive robots from a page",
   "license": "MIT OR Apache-2.0",
   "files": [
     "dist"

@@ -46,20 +46,33 @@ export class SimulatedArm {
       y += Math.sin(heading) * length;
     });
     for (const side of [-1, 1]) {
-      drawLink(image, { x, y, heading: heading + side * (0.2 + this.opening * 0.5), length: 22, thickness: 3 });
+      drawLink(image, {
+        x,
+        y,
+        heading: heading + side * (0.2 + this.opening * 0.5),
+        length: 22,
+        thickness: 3,
+      });
     }
     return image;
   }
 }
 
 /** Draws a line with round ends, by stamping discs along it. */
-function drawLink(image: Uint8Array, link: { x: number; y: number; heading: number; length: number; thickness: number }) {
+function drawLink(
+  image: Uint8Array,
+  link: { x: number; y: number; heading: number; length: number; thickness: number },
+) {
   for (let along = 0; along <= link.length; along += 2) {
-    const [centreX, centreY] = [link.x + Math.cos(link.heading) * along, link.y + Math.sin(link.heading) * along];
+    const [centreX, centreY] = [
+      link.x + Math.cos(link.heading) * along,
+      link.y + Math.sin(link.heading) * along,
+    ];
     for (let dy = -link.thickness; dy <= link.thickness; dy++) {
       for (let dx = -link.thickness; dx <= link.thickness; dx++) {
         const [x, y] = [Math.round(centreX + dx), Math.round(centreY + dy)];
-        const inside = dx * dx + dy * dy <= link.thickness ** 2 && x >= 0 && x < WIDTH && y >= 0 && y < HEIGHT;
+        const inside =
+          dx * dx + dy * dy <= link.thickness ** 2 && x >= 0 && x < WIDTH && y >= 0 && y < HEIGHT;
         if (inside) image.set([45, 90, 200], (y * WIDTH + x) * 3);
       }
     }

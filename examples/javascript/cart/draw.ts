@@ -10,8 +10,16 @@ export function drawTrack({ position, flag }: { position: number; flag: number }
   return image;
 }
 
-/** Fills a rectangle whose middle is `centre` metres along the track. */
-function fill(image: Uint8Array, box: { centre: number; width: number; top: number; bottom: number; colour: [number, number, number] }) {
+/** A rectangle whose middle is `centre` metres along the track. The rest is in pixels. */
+interface Rectangle {
+  centre: number;
+  width: number;
+  top: number;
+  bottom: number;
+  colour: [red: number, green: number, blue: number];
+}
+
+function fill(image: Uint8Array, box: Rectangle) {
   const middle = ((box.centre + 3) / 6) * WIDTH;
   const left = Math.max(0, Math.round(middle - box.width / 2));
   const right = Math.min(WIDTH, Math.round(middle + box.width / 2));

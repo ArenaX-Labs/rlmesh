@@ -59,8 +59,18 @@ for (const server of ['serve', 'serve-many']) {
 }
 
 test('the desk arm joins a session, and ends with Ctrl-C', async (t) => {
-  const arm = start(t, 'desk-arm/robot.ts', { SESSION: '127.0.0.1:0' });
+  const arm = start(t, 'desk-arm/robot.ts', { DESK_ARM_SESSION: '127.0.0.1:0' });
   await arm.says('the arm is at 127.0.0.1:');
   arm.interrupt();
   assert.equal((await arm.ended).status, 130);
+});
+
+test('every program in the docs is one of the examples', () => {
+  const DOCS = new URL('../../', import.meta.url).pathname;
+  const files = readdirSync(EXAMPLES, { recursive: true }).filter((name) => /\.(ts|html)$/.test(name) && !name.includes('node_modules') && !name.includes('dist/'));
+  const programs = new Set(files.map((name) => readFileSync(join(EXAMPLES, name), 'utf8')));
+  const blocks = ['README.md', ...readdirSync(join(DOCS, 'docs')).map((name) => `docs/${name}`)].flatMap((name) => [...readFileSync(join(DOCS, name), 'utf8').matchAll(/^```(?:ts|html)\n([^]*?)^```$/gm)].map(([, code]) => ({ name, code })));
+  const whole = blocks.filter(({ code }) => /^(\/\/ |import |<!doctype)/.test(code));
+  assert.ok(whole.length >= 14, `${whole.length} programs`);
+  for (const { name, code } of whole) assert.ok(programs.has(code), `${name} has a program that no example is:\n${code}`);
 });

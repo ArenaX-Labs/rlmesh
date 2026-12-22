@@ -1,0 +1,36 @@
+# Maintaining the JavaScript binding
+
+## Where things are
+
+| Path                 | What it is                                                                                                                  |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `src/`               | The package. `node.ts` and `browser.ts` are what each side exports                                                          |
+| `native/`            | The Node addon (`rlmesh-node`), over the public `rlmesh` crate for environments and models, and `rlmesh-session` for robots |
+| `wasm/`              | The page's core (`rlmesh-wasm`), over `rlmesh-protocol` alone                                                               |
+| `src/managed/`       | `rlmesh/managed`. `mise run generate:javascript` writes `gen/` from the platform's public API                               |
+| `docs/`, `README.md` | For users. Every program in them is a file in `examples/javascript`, and a test compares the two                            |
+
+`src/addon.ts` holds the types of everything the addon gives. The addon calls the program's functions
+through `answering` in `src/call.ts`, which never throws: it answers with a value, or with an error's name and
+message, and keeps the error itself to throw again.
+
+## Build and test
+
+```sh
+mise run build:javascript          # the package, with the wasm that pages need
+mise run build:javascript:native   # the addon, into javascript/dist
+mise run test:javascript           # wasm, size, type and unit checks
+mise run test:javascript:native    # what Node does, against Python too, and the examples (needs `mise run setup:python`)
+mise run test:javascript:e2e       # the page's client under Node, against a real gateway and Node robots
+mise run demo:web                  # the pages, for a look
+```
+
+CI runs none of these, because 0.2 does not publish the package.
+
+The package loads the addon in `RLMESH_NATIVE` if that is set, else `dist/rlmesh.{platform}-{arch}.node`, else
+the package `@rlmesh/{platform}-{arch}`. It refuses an addon of another version.
+
+`setup:javascript` installs the tools in `javascript/mise.toml`, the wasm32 Rust target and the npm
+dependencies of the package and its examples. The wasm-bindgen tool must be the version that `Cargo.toml` pins.
+The wasm may weigh 112 KiB gzipped. `check:sans-io` keeps clocks, threads and IO out of `rlmesh-protocol`, which
+the wasm is built from.

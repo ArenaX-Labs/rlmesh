@@ -1,5 +1,5 @@
 // Runs a model on the cart for three seeded episodes, and prints how each one went.
-import { defineModel, run, spaces } from 'rlmesh';
+import { defineModel, run, spaces } from "rlmesh";
 
 const steer = defineModel({
   observationSpace: { position: spaces.box(-3, 3, [1]), flag: spaces.box(-3, 3, [1]) },
@@ -10,7 +10,7 @@ const steer = defineModel({
   },
 });
 
-const result = await run(steer, '127.0.0.1:5555/cart', { seeds: [1, 2, 3] });
+const result = await run(steer, "127.0.0.1:5555/cart", { seeds: [1, 2, 3] });
 
-console.table(result.episodes, ['seed', 'steps', 'reward', 'success']);
+console.table(result.episodes, ["seed", "steps", "reward", "success"]);
 console.log(`${result.meanReward.toFixed(1)} reward an episode`);

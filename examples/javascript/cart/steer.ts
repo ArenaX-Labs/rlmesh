@@ -1,13 +1,13 @@
 // The same model for any environment that tags a joint and a target. It answers eight actions at a time.
-import { defineModel } from 'rlmesh';
+import { defineModel } from "rlmesh";
 
 export const steer = defineModel({
   spec: {
     input: {
-      joint: { role: 'proprio/joint_pos', dim: 1 },
-      target: { role: 'x/target_pos', dim: 1 },
+      joint: { role: "proprio/joint_pos", dim: 1 },
+      target: { role: "x/target_pos", dim: 1 },
     },
-    output: { role: 'action/joint_vel', dim: 1, range: [-1, 1] },
+    output: { role: "action/joint_vel", dim: 1, range: [-1, 1] },
   },
 
   chunk: 8,
