@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import subprocess
+import sys
 import threading
 import time
 
@@ -52,6 +54,36 @@ def test_a_second_env_at_a_serving_envs_address_is_refused_at_construction() -> 
             rlmesh.EnvServer(Env(), server.address)
     finally:
         server.shutdown()
+
+
+_FEW_HANDLES = """
+import resource, sys, rlmesh
+resource.setrlimit(resource.RLIMIT_NOFILE, (24, resource.getrlimit(resource.RLIMIT_NOFILE)[1]))
+try:
+    rlmesh.RemoteEnv(sys.argv[1])
+except ConnectionError as refused:
+    print(refused)
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs setrlimit (POSIX)")
+def test_a_driver_short_of_file_handles_hears_that_and_not_that_its_key_is_wrong() -> (
+    None
+):
+    server = rlmesh.EnvServer(Env(), ":0/env")
+    server.start()
+    try:
+        said = subprocess.run(
+            [sys.executable, "-c", _FEW_HANDLES, server.address],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        ).stdout
+    finally:
+        server.shutdown()
+    assert "this process cannot open a connection: Too many open files" in said
+    assert "raise the limit (ulimit -n)" in said
+    assert "key" not in said
 
 
 class CountedEnv(Env):

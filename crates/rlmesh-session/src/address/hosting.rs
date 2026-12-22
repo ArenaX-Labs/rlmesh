@@ -155,10 +155,31 @@ pub(super) async fn listening(base: SocketAddr) -> bool {
 }
 
 async fn accepts(addr: SocketAddr) -> bool {
-    matches!(
-        tokio::time::timeout(LISTEN_PROBE, tokio::net::TcpStream::connect(addr)).await,
-        Ok(Ok(_))
-    )
+    reach(addr).await.is_ok()
+}
+
+async fn reach(addr: SocketAddr) -> std::io::Result<()> {
+    let connect = tokio::net::TcpStream::connect(addr);
+    let connected = tokio::time::timeout(LISTEN_PROBE, connect).await;
+    connected
+        .unwrap_or_else(|_| Err(std::io::ErrorKind::TimedOut.into()))
+        .map(drop)
+}
+
+/// The system's error when this process cannot open a few sockets more, with what helps.
+fn no_sockets() -> Option<SessionError> {
+    let opened: Result<Vec<_>, _> = (0..8).map(|_| tokio::net::TcpSocket::new_v4()).collect();
+    let err = opened.err()?;
+    // EMFILE, ENFILE and Windows' WSAEMFILE.
+    let files = matches!(err.raw_os_error(), Some(23 | 24 | 10024));
+    let help = if files {
+        ". The first connection of a process takes about 30: raise the limit (ulimit -n), or close \
+         files it no longer needs"
+    } else {
+        ""
+    };
+    let why = format!("this process cannot open a connection: {err}{help}");
+    Some(SessionError::Io(std::io::Error::new(err.kind(), why)))
 }
 
 const LISTEN_PROBE: Duration = Duration::from_secs(2);
@@ -360,9 +381,14 @@ async fn join_client(
     };
     let mut refused = 0;
     loop {
+        let mut unreached = None;
         while tokio::time::Instant::now() < deadline {
-            if listening(base).await {
+            unreached = reach(joinable(base)).await.err();
+            if unreached.is_none() {
                 break;
+            }
+            if let Some(why) = no_sockets() {
+                return Err(why);
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -382,7 +408,14 @@ async fn join_client(
             }
         }
         if tokio::time::Instant::now() >= deadline {
-            return Err(last.unwrap_or_else(|| SessionError::Zenoh("no answer in time".into())));
+            // A refusal or silence is a host that is not up; anything else is on the way there.
+            use std::io::ErrorKind::{ConnectionRefused, TimedOut};
+            let on_the_way =
+                unreached.filter(|e| ![ConnectionRefused, TimedOut].contains(&e.kind()));
+            return Err(on_the_way.map_or_else(
+                || last.unwrap_or_else(|| SessionError::Zenoh("no answer in time".into())),
+                SessionError::Io,
+            ));
         }
         let by_host = answered
             && tokio::time::timeout_at(deadline, holds(joinable(base)))
@@ -390,7 +423,7 @@ async fn join_client(
                 .unwrap_or(false);
         refused = if by_host { refused + 1 } else { 0 };
         if refused >= REFUSED_ROUNDS {
-            return Err(refused_link(base));
+            return Err(no_sockets().unwrap_or_else(|| refused_link(base)));
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
