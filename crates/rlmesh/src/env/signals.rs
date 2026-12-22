@@ -8,7 +8,8 @@
 //!
 //! SIGINT stops every foreground server (it drains and closes its env, and `serve()` fails
 //! with the cancellation class) and cancels every run; SIGTERM stops a server gracefully,
-//! waiting for the env or model call in progress. A second signal of either kind while the
+//! waiting for the env or model call in progress. One that comes too late to stop anything goes to
+//! what was there before. A second signal of either kind while the
 //! stop runs restores that signal's default disposition and re-raises it. On Windows nothing
 //! is installed.
 
@@ -121,6 +122,9 @@ mod unix {
     /// One signal's handler while a registration needs it.
     struct Taken {
         signal: libc::c_int,
+        count: &'static AtomicUsize,
+        /// The count when the watcher last looked, or when it was taken.
+        acted: usize,
         /// The signals since it was taken; from the second on, the handler gives up to the
         /// default. It rests at one, for a program that puts our handler back later.
         seen: &'static AtomicUsize,
@@ -139,6 +143,7 @@ mod unix {
             }
             if self.saved.is_none() {
                 self.seen.store(0, Ordering::SeqCst);
+                self.arrived();
             }
             let previous = replace(self.signal, &action(ours()), |current| {
                 from_any || [libc::SIG_DFL, ours()].contains(&current)
@@ -154,11 +159,18 @@ mod unix {
             previous.is_some()
         }
 
-        fn give_back(&mut self) {
-            if let Some(saved) = self.saved.take() {
-                replace(self.signal, &saved, |current| current == ours());
-                self.seen.store(1, Ordering::SeqCst);
-            }
+        /// Whether the signal came since the last look.
+        fn arrived(&mut self) -> bool {
+            let now = self.count.load(Ordering::SeqCst);
+            std::mem::replace(&mut self.acted, now) != now
+        }
+
+        /// The signal, when one came that nothing acted on: it is for the handler that is back.
+        fn give_back(&mut self) -> Option<libc::c_int> {
+            let saved = self.saved.take()?;
+            replace(self.signal, &saved, |current| current == ours());
+            self.seen.store(1, Ordering::SeqCst);
+            self.arrived().then_some(self.signal)
         }
     }
 
@@ -172,16 +184,18 @@ mod unix {
 
     impl Default for Registry {
         fn default() -> Self {
-            let taken = |signal, seen| Taken {
+            let taken = |signal, count, seen| Taken {
                 signal,
+                count,
+                acted: 0,
                 seen,
                 saved: None,
             };
             Self {
                 next_id: 0,
                 servers: HashMap::new(),
-                int: taken(libc::SIGINT, &INTERRUPTS),
-                term: taken(libc::SIGTERM, &TERMINATIONS),
+                int: taken(libc::SIGINT, &SIGINTS, &INTERRUPTS),
+                term: taken(libc::SIGTERM, &SIGTERMS, &TERMINATIONS),
                 stop_watcher: None,
             }
         }
@@ -275,9 +289,6 @@ mod unix {
     ) -> Option<u64> {
         let mut state = STATE.lock().unwrap_or_else(|err| err.into_inner());
         let registry = state.get_or_insert_with(Registry::default);
-        // Read before a handler is installed, not on the watcher's thread.
-        let ints = SIGINTS.load(Ordering::SeqCst);
-        let terms = SIGTERMS.load(Ordering::SeqCst);
         if sigint && !registry.int.take(matches!(stop, Stop::Serve(_))) {
             return None;
         }
@@ -289,7 +300,7 @@ mod unix {
             let flag = Arc::clone(&stop);
             let _ = std::thread::Builder::new()
                 .name("rlmesh-signals".to_string())
-                .spawn(move || watch(&flag, ints, terms));
+                .spawn(move || watch(&flag));
             registry.stop_watcher = Some(stop);
         }
         registry.next_id += 1;
@@ -318,38 +329,44 @@ mod unix {
         } else {
             left.next().is_some()
         };
+        let mut late = [None; 2];
         if !needed {
-            registry.int.give_back();
+            late[0] = registry.int.give_back();
         }
         if !registry.servers.values().any(|server| server.sigterm) {
-            registry.term.give_back();
+            late[1] = registry.term.give_back();
         }
         if registry.servers.is_empty()
             && let Some(stop) = registry.stop_watcher.take()
         {
             stop.store(true, Ordering::SeqCst);
         }
+        drop(state);
+        for signal in late.into_iter().flatten() {
+            // SAFETY: a plain libc call with a valid signal number.
+            unsafe { libc::raise(signal) };
+        }
     }
 
-    fn watch(stop: &AtomicBool, mut ints: usize, mut terms: usize) {
+    fn watch(stop: &AtomicBool) {
         while !stop.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(20));
-            let now_ints = SIGINTS.load(Ordering::SeqCst);
-            let now_terms = SIGTERMS.load(Ordering::SeqCst);
-            let sigint = now_ints != ints;
-            let sigterm = now_terms != terms;
-            (ints, terms) = (now_ints, now_terms);
-            if !sigint && !sigterm {
-                continue;
-            }
-            let state = STATE.lock().unwrap_or_else(|err| err.into_inner());
-            for server in state.iter().flat_map(|state| state.servers.values()) {
-                if sigint && server.sigint {
-                    server.interrupted.store(true, Ordering::SeqCst);
-                    server.stop.fire("sigint");
-                } else if sigterm && server.sigterm {
-                    server.stop.fire("sigterm");
-                }
+            act();
+        }
+    }
+
+    fn act() {
+        let mut state = STATE.lock().unwrap_or_else(|err| err.into_inner());
+        let Some(registry) = state.as_mut() else {
+            return;
+        };
+        let (sigint, sigterm) = (registry.int.arrived(), registry.term.arrived());
+        for server in registry.servers.values() {
+            if sigint && server.sigint {
+                server.interrupted.store(true, Ordering::SeqCst);
+                server.stop.fire("sigint");
+            } else if sigterm && server.sigterm {
+                server.stop.fire("sigterm");
             }
         }
     }

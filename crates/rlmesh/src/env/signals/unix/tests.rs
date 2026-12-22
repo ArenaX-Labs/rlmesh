@@ -7,8 +7,13 @@ fn install_programs() -> libc::sigaction {
     sigaction(libc::SIGINT, &action(programs()))
 }
 
+/// The signals the program's own handler had.
+static PROGRAMS: AtomicUsize = AtomicUsize::new(0);
+
 fn programs() -> libc::sighandler_t {
-    extern "C" fn handler(_: libc::c_int) {}
+    extern "C" fn handler(_: libc::c_int) {
+        PROGRAMS.fetch_add(1, Ordering::SeqCst);
+    }
     handler as extern "C" fn(libc::c_int) as usize
 }
 
@@ -33,7 +38,7 @@ async fn a_signal_received_before_the_watcher_starts_is_delivered() {
     SIGTERMS.store(1, Ordering::SeqCst);
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
-    let watcher = std::thread::spawn(move || watch(&flag, 0, 0));
+    let watcher = std::thread::spawn(move || watch(&flag));
     trigger.cancelled().await;
     stop.store(true, Ordering::SeqCst);
     watcher.join().unwrap();
@@ -121,4 +126,26 @@ fn our_handler_put_back_after_the_run_yields_to_the_default() {
     assert_eq!(INTERRUPTS.load(Ordering::SeqCst), 0);
     drop(next);
     assert_eq!(current(), libc::SIG_DFL);
+}
+
+#[test]
+fn a_signal_nothing_acted_on_goes_to_the_programs_handler_and_one_acted_on_does_not() {
+    install_programs();
+    for (acted, had) in [(false, 1), (true, 1)] {
+        // A stop flag in place keeps a watcher from starting and acting first.
+        *STATE.lock().unwrap() = Some(Registry {
+            stop_watcher: Some(Arc::default()),
+            ..Registry::default()
+        });
+        let trigger = crate::lifecycle::ShutdownTrigger::new();
+        let serve = super::super::enter(trigger.clone());
+        // SAFETY: a plain libc call; the handler in place is ours.
+        unsafe { libc::raise(libc::SIGINT) };
+        if acted {
+            act();
+        }
+        drop(serve);
+        assert_eq!(trigger.reason().is_some(), acted);
+        assert_eq!(PROGRAMS.load(Ordering::SeqCst), had, "acted on: {acted}");
+    }
 }
