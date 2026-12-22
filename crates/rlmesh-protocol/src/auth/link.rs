@@ -159,7 +159,7 @@ impl Link {
     }
 
     /// The keys, for two-phase sealing and opening of large samples ([`Keyring::begin_sample`],
-    /// [`Keyring::begin_open_sample`]).
+    /// [`Keyring::begin_open_stream`]).
     pub fn keyring_mut(&mut self) -> &mut Keyring {
         &mut self.keyring
     }
