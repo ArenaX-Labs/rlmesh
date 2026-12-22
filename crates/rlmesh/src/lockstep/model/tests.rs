@@ -236,12 +236,18 @@ fn a_model_in_another_process_drives_a_local_env() {
 }
 
 fn namespaces() -> bool {
-    Command::new("unshare")
+    let allowed = Command::new("unshare")
         .args(["-rn", "ip", "link", "set", "lo", "up"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-        .is_ok_and(|status| status.success())
+        .is_ok_and(|status| status.success());
+    assert!(
+        allowed || std::env::var_os("RLMESH_REQUIRE_NETNS").is_none_or(|value| value != "1"),
+        "no unprivileged network namespaces, and RLMESH_REQUIRE_NETNS=1 needs them; on Ubuntu, \
+         sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 allows them"
+    );
+    allowed
 }
 
 fn publish(published: SocketAddr, relay: PathBuf) -> tokio::runtime::Runtime {
@@ -293,7 +299,7 @@ fn a_model_that_cannot_reach_its_driver_drives_a_local_env_and_one_served_elsewh
     let scratch = Scratch::new();
     let relay = scratch.relay();
     let Some((_model, address, _published)) = contained(&scratch, &relay) else {
-        eprintln!("skipped: no unprivileged network namespaces here");
+        eprintln!("SKIPPED: nothing was tested, no unprivileged network namespaces here");
         return;
     };
     assert_eq!(drive(&scratch, &address, false), "STEPS=6");

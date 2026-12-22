@@ -58,18 +58,22 @@ if [ "${RLMESH_TEST_NO_NETNS:-}" != 1 ] && command -v unshare >/dev/null && comm
     RLMESH_NETNS_INSIDE=1 exec unshare -Urn --fork --kill-child -- sh "$0" "$@"
 fi
 
+if [ "${RLMESH_REQUIRE_NETNS:-}" = 1 ]; then
+    say "FAILED: no user network namespaces, and RLMESH_REQUIRE_NETNS=1 needs them; on Ubuntu, sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 allows them"
+    exit 1
+fi
 if [ -n "${RLMESH_TEST_NETEM:-}" ]; then
-    say "skipped: a slowed link needs user network namespaces"
+    say "SKIPPED: a slowed link needs user network namespaces"
     exit 77
 fi
 
 ip=$(ip -4 route get 192.0.2.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n 1) || ip=
 case "$ip" in
 "" | 127.*)
-    say "skipped: no user network namespaces and no non-loopback address on this machine"
+    say "SKIPPED: no user network namespaces and no non-loopback address on this machine"
     exit 77
     ;;
 esac
-say "no user network namespaces: host and client on this machine's address $ip"
+say "PROVED LESS: no user network namespaces, so host and client share this machine and its address $ip"
 CLIENT_PREFIX=
 run_pair "$ip" "$@"

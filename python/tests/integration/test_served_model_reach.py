@@ -162,15 +162,21 @@ def _published(relay: Path) -> Iterator[int]:
             process.wait(timeout=10)
 
 
-def _namespaces() -> bool:
-    if sys.platform != "linux" or shutil.which("unshare") is None:
-        return False
-    probe = subprocess.run(
-        ["unshare", "-rn", "ip", "link", "set", "lo", "up"],
-        capture_output=True,
-        check=False,
-    )
-    return probe.returncode == 0
+def _need_namespaces() -> None:
+    if sys.platform == "linux" and shutil.which("unshare") is not None:
+        probe = subprocess.run(
+            ["unshare", "-rn", "ip", "link", "set", "lo", "up"],
+            capture_output=True,
+            check=False,
+        )
+        if probe.returncode == 0:
+            return
+    if os.environ.get("RLMESH_REQUIRE_NETNS") == "1":
+        pytest.fail(
+            "no unprivileged network namespaces, and RLMESH_REQUIRE_NETNS=1 needs them; on Ubuntu, "
+            "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 allows them"
+        )
+    pytest.skip("no unprivileged network namespaces")
 
 
 def test_a_model_in_another_process_drives_a_local_env_by_its_address_alone(
@@ -192,10 +198,10 @@ def test_a_model_in_another_process_drives_a_local_env_by_its_address_alone(
     assert result.total_steps == 6
 
 
-@pytest.mark.skipif(not _namespaces(), reason="no unprivileged network namespaces")
 def test_a_model_that_cannot_reach_its_driver_drives_a_local_env(
     tmp_path: Path,
 ) -> None:
+    _need_namespaces()
     import rlmesh
 
     script = tmp_path / "serve_model.py"

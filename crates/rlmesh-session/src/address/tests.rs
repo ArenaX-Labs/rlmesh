@@ -790,7 +790,7 @@ fn across(netem: Option<&str>) {
     }
     eprintln!("{text}");
     if output.status.code() == Some(77) {
-        eprintln!("skipped: no network namespaces (or, unslowed, no non-loopback address)");
+        eprintln!("SKIPPED: nothing was tested");
         return;
     }
     assert!(output.status.success(), "{text}");

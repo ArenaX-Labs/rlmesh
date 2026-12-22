@@ -25,6 +25,12 @@ test-group = 'realtime'
 retries = 2
 slow-timeout = { period = "30s", terminate-after = 3, grace-period = "5s" }
 
+# These need user network namespaces. nextest has no skipped result, so their output, which says when
+# they tested nothing or less, is shown although they pass.
+[[profile.default.overrides]]
+filter = 'test(=address::tests::a_launched_host_is_joined_from_another_machine) + test(=address::tests::a_slow_link_to_a_host_is_no_refusal) + test(=lockstep::model::tests::a_model_that_cannot_reach_its_driver_drives_a_local_env_and_one_served_elsewhere)'
+success-output = "final"
+
 [[profile.default.overrides]]
 filter = 'kind(lib)'
 slow-timeout = { period = "10s", terminate-after = 6 }

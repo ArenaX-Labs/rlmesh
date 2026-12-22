@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import time
+import warnings
 from pathlib import Path
 
 import gymnasium  # noqa: F401
@@ -238,3 +239,6 @@ def test_a_served_env_is_reachable_from_another_machine(tmp_path: Path) -> None:
     host = scrubbed(host_log.read_text(encoding="utf-8")) if host_log.exists() else ""
     assert done.returncode == 0, f"{output}\nhost:\n{host}"
     assert "ACROSS the keyed address joined" in output, output
+    for line in output.splitlines():
+        if "PROVED LESS" in line:
+            warnings.warn(line, stacklevel=1)

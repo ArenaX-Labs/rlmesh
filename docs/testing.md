@@ -62,6 +62,12 @@ A loopback host leaves its key and link-gate files in the runtime directory. On 
 
 A bare `cargo test` sets none. Its hosts write to your real runtime directory and remove their files when they close.
 
+### Network namespaces
+
+Five tests put a host, a model or a driver where the other side cannot reach it, or on a slowed link. They need the network namespaces a Linux user may create without root. Ubuntu refuses them by default, and `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` allows them until the next boot.
+
+Without them, a Python test skips. A Rust test passes, because nextest has no skipped result, and its output after the run says `SKIPPED`. A test that can still run on one machine does, and says `PROVED LESS`. With `RLMESH_REQUIRE_NETNS=1`, which CI sets, each of the five fails instead.
+
 ## Python tests
 
 | Setting                               | Effect                                                                                                      |

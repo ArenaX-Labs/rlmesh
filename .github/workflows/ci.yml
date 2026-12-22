@@ -77,16 +77,21 @@ jobs:
       - name: Install ffmpeg for the recorder's codec test
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
 
+      - name: Allow the network namespaces the link tests need
+        run: sudo sysctl -e -w kernel.apparmor_restrict_unprivileged_userns=0
+
       - name: Tests
+        env:
+          RLMESH_REQUIRE_NETNS: "1"
         run: mise run --skip-tools test:ci
 
-      - name: Disk left after the test builds, and the runner's kernel and TCP buffer settings
+      - name: Disk left after the test builds, and the runner's kernel, namespace and TCP buffer settings
         if: always()
         run: |
           df -h / /tmp
           du -sh target/* 2>/dev/null | sort -rh | head -12
           uname -r; nproc
-          sysctl -e net.ipv4.tcp_wmem net.ipv4.tcp_rmem net.core.wmem_max net.core.rmem_max net.core.wmem_default net.core.rmem_default net.ipv4.tcp_notsent_lowat net.ipv4.tcp_congestion_control net.ipv4.tcp_shrink_window || true
+          sysctl -e kernel.apparmor_restrict_unprivileged_userns net.ipv4.tcp_wmem net.ipv4.tcp_rmem net.core.wmem_max net.core.rmem_max net.core.wmem_default net.core.rmem_default net.ipv4.tcp_notsent_lowat net.ipv4.tcp_congestion_control net.ipv4.tcp_shrink_window || true
 
       - name: Rust package verification
         if: github.event_name != 'pull_request'
