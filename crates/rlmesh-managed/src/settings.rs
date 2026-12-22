@@ -35,17 +35,23 @@ impl fmt::Debug for Settings {
 
 impl Settings {
     /// Reads `RLMESH_CONFIG_DIR`, `RLMESH_DATA_DIR`, `RLMESH_API_KEY` and
-    /// `RLMESH_PLATFORM_URL`; blank values are unset.
+    /// `RLMESH_PLATFORM_URL`; blank values are unset. A key or URL that is not valid Unicode
+    /// counts as set, so the platform refuses it and no signed-in profile takes its place.
     pub fn from_env() -> Self {
         let var = |name: &str| {
-            std::env::var(name)
-                .ok()
-                .map(|value| value.trim().to_owned())
+            std::env::var_os(name)
+                .map(|value| value.to_string_lossy().trim().to_owned())
                 .filter(|value| !value.is_empty())
         };
+        let dir = |name: &str| match std::env::var_os(name)?.into_string() {
+            Ok(text) => Some(text.trim().to_owned())
+                .filter(|text| !text.is_empty())
+                .map(PathBuf::from),
+            Err(raw) => Some(PathBuf::from(raw)),
+        };
         Self {
-            config_dir: var("RLMESH_CONFIG_DIR").map(PathBuf::from),
-            data_dir: var("RLMESH_DATA_DIR").map(PathBuf::from),
+            config_dir: dir("RLMESH_CONFIG_DIR"),
+            data_dir: dir("RLMESH_DATA_DIR"),
             api_key: var("RLMESH_API_KEY"),
             platform_url: var("RLMESH_PLATFORM_URL")
                 .map(|value| normalize_base_url(&value))
@@ -74,6 +80,21 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    #[allow(unsafe_code)]
+    fn a_variable_that_is_not_unicode_still_counts_as_set() {
+        use std::os::unix::ffi::OsStrExt;
+        let bytes = std::ffi::OsStr::from_bytes(b"/key\xff");
+        for var in ["RLMESH_API_KEY", "RLMESH_PLATFORM_URL", "RLMESH_DATA_DIR"] {
+            // SAFETY: nextest runs each test in a process of its own.
+            unsafe { std::env::set_var(var, bytes) };
+        }
+        let settings = Settings::from_env();
+        assert!(settings.api_key.is_some() && settings.platform_url.is_some());
+        assert_eq!(settings.data_dir, Some(PathBuf::from(bytes)));
+    }
 
     #[test]
     fn isolated_settings_take_their_directories_and_an_api_key() {

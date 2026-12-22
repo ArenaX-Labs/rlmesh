@@ -235,6 +235,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - C: `rlmesh_run_result_episodes_get` fills a struct whose storage is not initialised, as the other getters do. Only its `struct_size` is read.
 - The description of an adapter shows a state part's `offset` after its `scale` for each axis, in the order they apply: `(*[2.0,3.0] +0.5)`. The numbers were right.
 - Python: `State(source="action", polarity=...)` is refused when it is made. It was refused only by `resolve`.
+- An environment whose expected contract branch (`RLMESH_EXPECTED_ENV_BRANCH`) is not valid Unicode is refused. The check was skipped, and it was served. `RLMESH_GATEWAY_TOKEN`, `RLMESH_GATEWAY_ADDRESS` and `RLMESH_BOARD_DATA` are refused by name too. `RLMESH_API_KEY`, `RLMESH_PLATFORM_URL`, the directory and the sandbox variables no longer count as unset, which put a default or a signed-in profile in their place.
 
 ## [0.2.0-alpha.7] - 2026-12-17
 

@@ -66,6 +66,7 @@ mod listen;
 mod protection;
 mod server;
 mod suites;
+pub(crate) use suites::env_text;
 
 pub use client::{Connection, DialBudget, DialOptions, Replies};
 pub use listen::{ListenOptions, connect, listen};

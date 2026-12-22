@@ -307,13 +307,16 @@ impl EnvServer {
 }
 
 fn check_expected_branch(metadata: Option<&crate::Metadata>) -> Result<()> {
-    let Ok(expected) = std::env::var("RLMESH_EXPECTED_ENV_BRANCH") else {
+    let Some(expected) = std::env::var_os("RLMESH_EXPECTED_ENV_BRANCH") else {
         return Ok(());
     };
+    let expected = expected.to_str().ok_or_else(|| {
+        Error::invalid_argument("RLMESH_EXPECTED_ENV_BRANCH is not valid Unicode")
+    })?;
     if expected.trim().is_empty() {
         return Ok(());
     }
-    let expected_json: serde_json::Value = serde_json::from_str(&expected).map_err(|err| {
+    let expected_json: serde_json::Value = serde_json::from_str(expected).map_err(|err| {
         Error::invalid_argument(format!(
             "RLMESH_EXPECTED_ENV_BRANCH is not valid JSON: {err}"
         ))
