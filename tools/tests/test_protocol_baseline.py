@@ -19,9 +19,12 @@ def test_regenerating_snapshot_cannot_hide_a_wire_break(
     live = tmp_path / name
     live.parent.mkdir(parents=True)
     live.write_bytes(original)
+    unfrozen = live.with_name("robot.proto")
+    unfrozen.write_bytes(original.replace(b"Value", b"Robot"))
     (tmp_path / "registry.toml").write_text(
         '[protocols."rlmesh-realtime-v1"]\n'
         'proto = "crates/rlmesh-protocol/proto"\n'
+        'freezes = "rlmesh/test.proto"\n'
         'baseline = "baseline"\nfrozen_in = "v0.2.0"\n'
     )
     run = subprocess.run
@@ -35,14 +38,20 @@ def test_regenerating_snapshot_cannot_hide_a_wire_break(
     def tagged_output(command: list[str], **kwargs: Any) -> str | bytes:
         if command[1] == "ls-tree":
             assert command[4] == "v0.2.0"
-            return name + "\n"
+            return f"{name}\n{name.replace('test', 'robot')}\n"
+        if command[2].endswith("robot.proto"):
+            return original.replace(b"Value", b"Robot")
         assert command == ["git", "show", f"v0.2.0:{name}"]
         return original
 
     monkeypatch.setattr(subprocess, "run", tagged_run)
     monkeypatch.setattr(subprocess, "check_output", tagged_output)
+    assert protocol_baseline.regen_protocol(tmp_path, "rlmesh-realtime-v1") == 0
+    unfrozen.write_bytes(b'syntax = "proto3"; package test; message Robot {}\n')
     assert protocol_baseline.breaking_protocols(tmp_path) == 0
+    assert protocol_baseline.verify(tmp_path) == 0
     live.write_bytes(original.replace(b"text = 1", b"text = 2"))
+    assert protocol_baseline.verify(tmp_path) != 0
     assert protocol_baseline.regen_protocol(tmp_path, "rlmesh-realtime-v1") == 0
     assert protocol_baseline.verify(tmp_path) == 0
     assert protocol_baseline.breaking_protocols(tmp_path) != 0
@@ -57,17 +66,15 @@ def test_a_frozen_protocol_off_its_baseline_names_the_way_to_land_an_addition(
     (tmp_path / "registry.toml").write_text(
         '[protocols."rlmesh-realtime-v1"]\n'
         'proto = "crates/rlmesh-protocol/proto"\n'
+        'freezes = "rlmesh/test.proto"\n'
         'baseline = "baseline"\nfrozen_in = "v0.2.0"\n'
     )
     assert protocol_baseline.regen_protocol(tmp_path, "rlmesh-realtime-v1") == 0
     live.write_text(
         'syntax = "proto3"; package test; message Value { string a = 1; }\n'
     )
-    *diffs, hint = protocol_baseline.verify_protocols(tmp_path)
-    assert diffs == [
-        "rlmesh-realtime-v1: differs from baseline: test.proto",
-        "rlmesh-realtime-v1: differs from baseline (content): test.proto",
-    ]
+    [hint] = protocol_baseline.verify_protocols(tmp_path)
+    assert "rlmesh-realtime-v1: differs from baseline: rlmesh/test.proto" in hint
     assert "protocol_baseline.py breaking` passes" in hint
     assert "protocol_baseline.py regen rlmesh-realtime-v1" in hint
     assert "not allowed on a frozen protocol" in hint
@@ -79,6 +86,7 @@ def test_frozen_protocol_requires_its_release_tag(
     (tmp_path / "registry.toml").write_text(
         '[protocols."rlmesh-realtime-v1"]\n'
         'proto = "crates/rlmesh-protocol/proto"\n'
+        'freezes = "rlmesh/test.proto"\n'
         'baseline = "baseline"\nfrozen_in = "v0.2.0"\n'
     )
 

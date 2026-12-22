@@ -27,8 +27,8 @@ pub const SPEC_VERSION: u32 = 1;
 
 /// This build's session wire revision: which transport and wire a 0.2
 /// pre-release speaks, so two builds of one version that cannot talk say so
-/// instead of timing out. Bumped on any wire-breaking change before 0.2.0
-/// freezes the protocol, frozen from then on. 0 on the wire means absent.
+/// instead of timing out. Bumped on any change that breaks the robot session's
+/// wire. 0 on the wire means absent.
 pub const WIRE_REVISION: u32 = 4;
 
 /// This build's pair channel revision: sent in a pair `HandshakeRequest` and

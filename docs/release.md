@@ -81,24 +81,28 @@ mise run bump X.Y.Z
 
 It rewrites every manifest and install snippet, runs `cargo update` and `uv lock`, then runs `check:policy`, which fails loudly if it missed any place that carries the version. A version bump never changes the workflow edition. A stable release seals a provisional current edition in `registry.toml` with `sealed_in` and `spec_sha256`. See [workflow editions](editions/index.md).
 
-**Before 0.2.0, a push that breaks the session wire bumps `WIRE_REVISION`.** Until 0.2.0 freezes the real-time protocol, a change that stops a build from talking to the previous one, such as an encoding, a key or the transport, bumps `WIRE_REVISION` in `crates/rlmesh-protocol/src/wire/version.rs` in the same push. Add a line to its `REVISIONS` naming what changed. Two builds that cannot talk then refuse each other by name instead of timing out.
+**A push that breaks the session wire bumps `WIRE_REVISION`.** 0.2.0 freezes the pair channel only, so this holds for the robot session after it too. A change that stops a build from talking to the previous one, such as an encoding, a key or the transport, bumps `WIRE_REVISION` in `crates/rlmesh-protocol/src/wire/version.rs` in the same push. Add a line to its `REVISIONS` naming what changed. Two builds that cannot talk then refuse each other by name instead of timing out.
 
 The prerelease number (`mise run bump 0.2.0-alpha.N+1`) goes up when the release is cut, together with any wire revision change since the last release, so two releases never share a number across a wire break. A change that keeps the wire compatible needs neither.
 
 ## Freeze a wire protocol
 
-The real-time session protocol (`rlmesh.session.v2`, `[protocols."rlmesh-realtime-v1"]` in `registry.toml`) is provisional until the 0.2.0 release freezes it. Anything in `session.proto` then is permanent, so delete dead messages and values before. In the release commit:
+The real-time protocol (`rlmesh.session.v2`, `[protocols."rlmesh-realtime-v1"]` in `registry.toml`) is two files in one package. `pair.proto` holds every message that a client and a served env or model send each other, and the types the robot session shares with them. `session.proto` imports it and holds the rest of the robot session. The 0.2.0 release freezes `pair.proto`, the file the entry's `freezes` names. The robot session stays provisional: it may add to a shared type, never break one. Anything in `pair.proto` is permanent once frozen, so delete dead messages and values before.
+
+The pair runs on Zenoh, so the freeze also covers Zenoh's own protocol, its link password included, at the version `Cargo.toml` pins (1.10.1). After 0.2.0, move Zenoh only to a release that still links with that one: a peer it cannot link with fails below our version check, with no message that names the cause.
+
+In the release commit:
 
 1. Add `frozen_in = "v0.2.0"` to it.
-2. Run `python tools/policy/protocol_baseline.py regen rlmesh-realtime-v1` to snapshot `crates/rlmesh-protocol/baselines/rlmesh-realtime-v1`.
-3. Run `mise run check`. From then on `check:policy` keeps the live tree byte-identical to the baseline and checks it against the tag. The byte goldens (`crates/rlmesh-protocol/tests/vectors/wire`) already catch any change to an encoding.
+2. Run `python tools/policy/protocol_baseline.py regen rlmesh-realtime-v1` to snapshot `pair.proto` in `crates/rlmesh-protocol/baselines/rlmesh-realtime-v1`.
+3. Run `mise run check`. From then on `check:policy` keeps `pair.proto` byte-identical to the baseline and checks it against the tag. The byte goldens (`crates/rlmesh-protocol/tests/vectors/wire`) already catch any change to an encoding.
 
 ## Change a frozen protocol
 
 After the freeze, additive changes are allowed: new fields, new messages, new enum values where an older peer ignores them or safely refuses them (the compatibility table in `crates/rlmesh-protocol/src/wire/version.rs` names which), and new feature strings. Breaking changes are not; a breaking change is a new generation on new keys. `check:policy` runs two checks on a frozen protocol:
 
-- `protocol_baseline.py verify` fails on any difference between the live proto tree and its stored baseline, so no proto edit lands unseen, additive or not.
-- `protocol_baseline.py breaking` runs `buf breaking` (the `FILE` rules in `buf.yaml`) against the release tag that froze it (`frozen_in`). This is the guard: it fails on a removed or renumbered field, a changed type or a renamed message.
+- `protocol_baseline.py verify` fails on any difference between `pair.proto` and its stored baseline, so no edit to it lands unseen, additive or not. A change to `session.proto` alone passes.
+- `protocol_baseline.py breaking` runs `buf breaking` on `pair.proto` (the `FILE` rules in `buf.yaml`) against the release tag that froze it (`frozen_in`). This is the guard: it fails on a removed or renumbered field, a changed type or a renamed message.
 
 To land an addition, in one change:
 

@@ -7,7 +7,7 @@ import { connectRobot, defineRobot } from "../src/node.js";
 
 test("the host's refusals that a program can act on are codes, and the others are FAILED", () => {
   const proto = readFileSync(
-    "../crates/rlmesh-protocol/proto/rlmesh/session/v2/session.proto",
+    "../crates/rlmesh-protocol/proto/rlmesh/session/v2/pair.proto",
     "utf8",
   );
   const refusals = [...proto.matchAll(/^\s*CTL_STATUS_([A-Z_]+) = \d+;/gm)].map((m) => m[1]!);

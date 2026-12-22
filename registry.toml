@@ -10,6 +10,8 @@ dropped = "0.2 replaces the 0.1 gRPC protocol with realtime sessions"
 
 [protocols."rlmesh-realtime-v1"]
 proto = "crates/rlmesh-protocol/proto"
+# The one file a freeze covers: the pair channel's. The robot session's may still change.
+freezes = "rlmesh/session/v2/pair.proto"
 baseline = "crates/rlmesh-protocol/baselines/rlmesh-realtime-v1"
 
 [api.rust]

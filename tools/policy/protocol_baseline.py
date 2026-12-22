@@ -2,18 +2,18 @@
 """Manage baselines for the governed realtime protocols in ``registry.toml``.
 
 Provisional protocols are linted and checked for forbidden reserved fields.
-At freeze, ``regen NAME`` snapshots the baseline. After the freeze additive
-changes are allowed and breaking ones are not: ``verify`` keeps the live tree
-identical to the baseline, so no proto edit lands unseen, and ``breaking`` runs
-``buf breaking`` against the release tag that froze it, which is the guard. An
-addition retakes the baseline with ``regen NAME`` in the same change as the
-proto edit (docs/release.md, "Change a frozen protocol").
+A freeze covers the one file an entry's ``freezes`` names; the rest of its
+``proto`` tree may still change. At freeze, ``regen NAME`` snapshots that file.
+After it additive changes are allowed and breaking ones are not: ``verify``
+keeps the live file identical to the baseline, so no edit lands unseen, and
+``breaking`` runs ``buf breaking`` against the release tag that froze it, which
+is the guard. An addition retakes the baseline with ``regen NAME`` in the same
+change as the proto edit (docs/release.md, "Change a frozen protocol").
 """
 
 from __future__ import annotations
 
 import argparse
-import filecmp
 import json
 import re
 import shutil
@@ -51,7 +51,7 @@ def _protocols(root: Path) -> dict[str, dict]:
     if not isinstance(protocols, dict):
         raise SystemExit("[protocols] must be a table of protocol tables")
     for name, entry in protocols.items():
-        for key in ("proto", "baseline"):
+        for key in ("proto", "freezes", "baseline"):
             if not isinstance(entry.get(key), str):
                 raise SystemExit(f"[protocols.{name!r}].{key} must be a string")
         frozen_in = entry.get("frozen_in")
@@ -62,8 +62,10 @@ def _protocols(root: Path) -> dict[str, dict]:
     return protocols
 
 
-def _protocol_paths(root: Path, entry: dict) -> tuple[Path, Path]:
-    return root / entry["proto"] / "rlmesh", root / entry["baseline"] / "rlmesh"
+def _frozen_paths(root: Path, entry: dict) -> tuple[Path, Path]:
+    """The live file a freeze covers and its baseline."""
+    frozen = entry["freezes"]
+    return root / entry["proto"] / frozen, root / entry["baseline"] / frozen
 
 
 def _reserved(root: Path, live: Path) -> list[str]:
@@ -80,25 +82,14 @@ def _reserved(root: Path, live: Path) -> list[str]:
     return errors
 
 
-def _compare(live: Path, base: Path, errors: list[str]) -> None:
-    _collect_diffs(filecmp.dircmp(str(live), str(base)), "", errors)
-    for path in sorted(p for p in live.rglob("*") if p.is_file()):
-        rel = path.relative_to(live)
-        if (base / rel).is_file() and not filecmp.cmp(path, base / rel, shallow=False):
-            msg = f"differs from baseline (content): {rel}"
-            if msg not in errors:
-                errors.append(msg)
-
-
 def regen_protocol(root: Path, name: str) -> int:
     protocols = _protocols(root)
     if name not in protocols:
         raise SystemExit(f"no [protocols.{name!r}] in {registry.FILE}")
-    live, base = _protocol_paths(root, protocols[name])
-    if base.exists():
-        shutil.rmtree(base)
-    base.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(live, base)
+    live, base = _frozen_paths(root, protocols[name])
+    shutil.rmtree(root / protocols[name]["baseline"], ignore_errors=True)
+    base.parent.mkdir(parents=True)
+    shutil.copyfile(live, base)
     print(f"baseline re-snapshotted: {base.relative_to(root)} (protocol {name!r})")
     return 0
 
@@ -108,11 +99,11 @@ def verify_protocols(
 ) -> list[str]:
     errors: list[str] = []
     for name, entry in _protocols(root).items():
-        live, base = _protocol_paths(root, entry)
-        if not live.is_dir():
-            errors.append(f"{name}: live proto tree missing: {live}")
+        live, base = _frozen_paths(root, entry)
+        if not live.is_file():
+            errors.append(f"{name}: live proto file missing: {live}")
             continue
-        errors.extend(f"{name}: {e}" for e in _reserved(root, live))
+        errors.extend(f"{name}: {e}" for e in _reserved(root, root / entry["proto"]))
         if "frozen_in" not in entry:
             errors.extend(
                 f"{name}: {e}" for e in _unbumped_wire_change(root, entry, git, against)
@@ -123,17 +114,14 @@ def verify_protocols(
                     f"({base.relative_to(root)}); freeze it in {registry.FILE} first"
                 )
             continue
-        if not base.is_dir():
+        if not base.is_file():
             errors.append(
                 f"{name}: baseline missing: {base} (python tools/policy/protocol_baseline.py regen {name})"
             )
             continue
-        diffs: list[str] = []
-        _compare(live, base, diffs)
-        errors.extend(f"{name}: {e}" for e in diffs)
-        if diffs:
+        if live.read_bytes() != base.read_bytes():
             errors.append(
-                f"{name}: if the change is additive and `python "
+                f"{name}: differs from baseline: {entry['freezes']}; if the change is additive and `python "
                 "tools/policy/protocol_baseline.py breaking` passes, retake the baseline "
                 f"in this change with `python tools/policy/protocol_baseline.py regen {name}`; "
                 "if the breaking check fails, the change is not allowed on a frozen protocol"
@@ -288,21 +276,10 @@ def breaking_protocols(root: Path) -> int:
         if "frozen_in" not in entry:
             print(f"{name}: provisional, no breaking-change check until it freezes")
             continue
-        status |= _breaking_against(root, entry["proto"], entry["frozen_in"])
+        status |= _breaking_against(
+            root, entry["proto"], entry["freezes"], entry["frozen_in"]
+        )
     return status
-
-
-def _collect_diffs(cmp: filecmp.dircmp, prefix: str, errors: list[str]) -> None:
-    for name in cmp.left_only:
-        errors.append(f"only in live proto tree: {prefix}{name}")
-    for name in cmp.right_only:
-        errors.append(f"only in baseline: {prefix}{name}")
-    for name in cmp.diff_files:
-        errors.append(f"differs from baseline: {prefix}{name}")
-    for name in cmp.funny_files:
-        errors.append(f"could not compare: {prefix}{name}")
-    for name, sub in cmp.subdirs.items():
-        _collect_diffs(sub, f"{prefix}{name}/", errors)
 
 
 def verify(root: Path, against: str | None = None) -> int:
@@ -345,8 +322,8 @@ def main(argv: list[str] | None = None) -> int:
     return 2
 
 
-def _breaking_against(root: Path, prefix: str, tag: str) -> int:
-    """`buf breaking` of the live tree under `prefix` against `tag`'s."""
+def _breaking_against(root: Path, prefix: str, frozen: str, tag: str) -> int:
+    """`buf breaking` of the file `frozen` under `prefix` against `tag`'s."""
     try:
         paths = subprocess.check_output(
             ["git", "ls-tree", "-r", "--name-only", tag, "--", prefix],
@@ -369,7 +346,10 @@ def _breaking_against(root: Path, prefix: str, tag: str) -> int:
             )
         print(f"checking wire compatibility against {tag}", flush=True)
         return subprocess.run(
-            ["buf", "breaking", str(root / prefix), "--against", str(baseline)],
+            [
+                *("buf", "breaking", str(root / prefix), "--against", str(baseline)),
+                *("--path", str(root / prefix / frozen)),
+            ],
             cwd=root,
             check=False,
         ).returncode

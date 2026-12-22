@@ -2,7 +2,8 @@
 //!
 //! The only module that knows how messages look on the wire; everything else speaks the
 //! plain types it encodes and decodes. Every payload is one protobuf message of
-//! `rlmesh.session.v2` (`proto/rlmesh/session/v2/session.proto`); the key says which.
+//! `rlmesh.session.v2` (`proto/rlmesh/session/v2`: `pair.proto` holds what the pair channel sends,
+//! `session.proto` the rest); the key says which.
 //!
 //! - Control messages ([`Request`], [`CtlReply`], [`AuthoritySnapshot`], [`DeviceView`],
 //!   [`Heartbeat`], [`HeartbeatEcho`], [`ParticipantReport`], [`HistoryQuery`]) encode to one buffer and decode from any byte slice.

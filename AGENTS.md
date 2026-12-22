@@ -48,7 +48,8 @@ this themselves).
 
 - The realtime session protocol `crates/rlmesh-protocol/proto/` is the
   only governed wire contract (`[protocols."rlmesh-realtime-v1"]` in
-  `registry.toml`, provisional until 0.2.0 freezes it). buf lints it; byte
+  `registry.toml`). 0.2.0 freezes the pair channel's half, `pair.proto`; the
+  robot session's, `session.proto`, stays provisional. buf lints both; byte
   goldens (`crates/rlmesh-protocol/tests/vectors/wire`) guard encodings;
   `check:policy` enforces a frozen one, which takes additive changes only
   (`docs/release.md`, "Change a frozen protocol").
