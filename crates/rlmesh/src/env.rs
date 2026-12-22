@@ -66,8 +66,8 @@ pub trait Env {
     }
 
     /// The current frame as an image value (cast to uint8; `[H, W, 3]`,
-    /// `[H, W, 4]`, `[3, H, W]`, `[4, H, W]` or `[H, W]` are encoded, any other
-    /// shape gives no frame). `None` (the default) is no frame.
+    /// `[H, W, 4]`, `[3, H, W]`, `[4, H, W]` or `[H, W]` are encoded, anything
+    /// else is a TypeError). `None` (the default) is no frame.
     fn render(&mut self) -> Result<Option<Value>> {
         Ok(None)
     }
@@ -151,7 +151,9 @@ pub trait VectorEnv {
     fn step(&mut self, actions: Value)
     -> Result<(Value, Vec<f64>, Vec<bool>, Vec<bool>, InfoDict)>;
 
-    /// The current frames, batched; `None` (the default) is no frame.
+    /// The current frames, one per sub-environment, as a list or stacked; each
+    /// is an image as [`Env::render`] gives one. A single frame of the whole
+    /// vector is sub-environment 0's. `None` (the default) is no frame.
     fn render(&mut self) -> Result<Option<Value>> {
         Ok(None)
     }

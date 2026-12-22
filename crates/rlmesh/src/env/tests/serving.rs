@@ -594,3 +594,130 @@ fn an_observation_that_does_not_fit_is_a_value_error_naming_the_env_and_its_spac
     remote.close().unwrap();
     server.shutdown().unwrap();
 }
+
+/// Renders what it is given; its observations are [`Pair`]'s.
+struct Renders(Pair, Option<Value>);
+
+impl VectorEnv for Renders {
+    fn num_envs(&self) -> u64 {
+        self.0.num_envs()
+    }
+    fn single_observation_space(&self) -> Space {
+        self.0.single_observation_space()
+    }
+    fn single_action_space(&self) -> Space {
+        self.0.single_action_space()
+    }
+    fn reset(
+        &mut self,
+        seed: Option<VectorSeed>,
+        options: Option<&InfoDict>,
+    ) -> Result<(Value, InfoDict)> {
+        self.0.reset(seed, options)
+    }
+    fn step(
+        &mut self,
+        actions: Value,
+    ) -> Result<(Value, Vec<f64>, Vec<bool>, Vec<bool>, InfoDict)> {
+        self.0.step(actions)
+    }
+    fn render(&mut self) -> Result<Option<Value>> {
+        Ok(self.1.clone())
+    }
+}
+
+type Shown = Option<(Vec<usize>, u8)>;
+
+/// Each lane's frame of a vector env of `lanes` that renders `frames`: its shape and first byte.
+fn rendered(lanes: u64, frames: Option<Value>) -> Vec<Result<Shown>> {
+    let pair = Pair {
+        num_envs: lanes,
+        seen: Arc::default(),
+    };
+    let server = EnvServer::vector(Renders(pair, frames), quick()).unwrap();
+    server.start().unwrap();
+    let mut remote = dial_vector(server.address());
+    let shown = (0..lanes)
+        .map(|lane| {
+            Ok(remote.render(Some(lane))?.map(|frame| match frame {
+                Value::Tensor(frame) => (frame.shape().to_vec(), frame.tobytes()[0]),
+                other => panic!("{other:?}"),
+            }))
+        })
+        .collect();
+    remote.close().unwrap();
+    server.shutdown().unwrap();
+    shown
+}
+
+fn image(shape: &[usize], lanes: usize) -> Value {
+    let each = shape.iter().product::<usize>() / lanes;
+    let bytes = (0..lanes).flat_map(|lane| vec![lane as u8 + 5; each]);
+    Value::Tensor(Tensor::from_vec(bytes.collect(), shape, DType::Uint8).unwrap())
+}
+
+#[test]
+fn a_vector_env_renders_each_lanes_own_frame() {
+    let own = |shape: &[usize]| -> Vec<_> {
+        (5..8)
+            .map(|value| Ok(Some((shape.to_vec(), value))))
+            .collect()
+    };
+    let listed = |lanes: usize| {
+        let frames = (0..lanes).map(|lane| {
+            let bytes = vec![lane as u8 + 5; 4 * 6 * 3];
+            Value::Tensor(Tensor::from_vec(bytes, &[4, 6, 3], DType::Uint8).unwrap())
+        });
+        Value::List(frames.collect())
+    };
+    assert_eq!(rendered(3, Some(listed(3))), own(&[4, 6, 3]));
+    assert_eq!(rendered(3, Some(image(&[3, 4, 6, 3], 3))), own(&[4, 6, 3]));
+    assert_eq!(rendered(3, Some(image(&[3, 4, 6], 3))), own(&[4, 6]));
+    assert_eq!(rendered(3, None), vec![Ok(None); 3]);
+    assert_eq!(
+        rendered(3, Some(Value::List(vec![Value::None; 3]))),
+        vec![Ok(None); 3]
+    );
+
+    let short = rendered(3, Some(listed(2)));
+    let err = short[2].as_ref().unwrap_err();
+    assert_eq!(raised(err), Some("ValueError"), "{err}");
+    assert!(
+        err.to_string()
+            .contains("no frame for lane 2: the env rendered 2"),
+        "{err}"
+    );
+}
+
+#[test]
+fn one_frame_of_a_whole_vector_env_is_lane_0s_and_no_image_is_an_error() {
+    let tiled = rendered(3, Some(image(&[4, 18, 3], 1)));
+    assert_eq!(tiled[0], Ok(Some((vec![4, 18, 3], 5))));
+    for shown in &tiled[1..] {
+        let err = shown.as_ref().unwrap_err();
+        assert_eq!(raised(err), Some("ValueError"), "{err}");
+        assert!(
+            err.to_string()
+                .contains("have its render() return one frame per lane"),
+            "{err}"
+        );
+    }
+    let alone = Pair {
+        num_envs: 1,
+        seen: Arc::default(),
+    };
+    let whole = image(&[4, 18, 3], 1);
+    let server = EnvServer::vector(Renders(alone, Some(whole.clone())), quick()).unwrap();
+    server.start().unwrap();
+    let mut remote = dial(server.address()).unwrap();
+    assert_eq!(remote.render(None).unwrap(), Some(whole));
+    remote.close().unwrap();
+    server.shutdown().unwrap();
+
+    for frames in [image(&[3, 5, 6, 7], 3), Value::Text("ansi".into())] {
+        let shown = rendered(3, Some(frames));
+        let err = shown[0].as_ref().unwrap_err();
+        assert_eq!(raised(err), Some("TypeError"), "{err}");
+        assert!(err.to_string().contains("which is no image"), "{err}");
+    }
+}

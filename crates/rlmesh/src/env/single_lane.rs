@@ -2,7 +2,7 @@
 
 use rlmesh_spaces::SpaceSpec as WireSpec;
 
-use super::batch::{batch1, first_item, info0, lane0};
+use super::batch::{batch1, info0, lane_frame, lane0};
 use super::sync_wire::autoreset_mode;
 use super::{Env, VectorEnv, VectorSeed};
 use crate::spaces::Space;
@@ -104,7 +104,7 @@ impl Env for SingleLaneEnv {
 
     fn render(&mut self) -> Result<Option<Value>> {
         match self.env.render()? {
-            Some(frames) => first_item(frames).map(Some).map_err(lane_error),
+            Some(frames) => lane_frame(frames, 0, 1).map(Some).map_err(lane_error),
             None => Ok(None),
         }
     }

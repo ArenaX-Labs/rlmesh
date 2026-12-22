@@ -10,7 +10,7 @@ use rlmesh_spaces::AutoresetMode;
 use rlmesh_spaces::errors::EnvRuntimeError;
 use tokio::sync::oneshot;
 
-use super::batch::{encode_frame, first_item, stack_lanes, unstack_lanes};
+use super::batch::{encode_frame, lane_frame, stack_lanes, unstack_lanes};
 use super::traits;
 use super::types::{
     CloseResult as VectorCloseResult, ResetRequest as VectorResetRequest,
@@ -22,7 +22,6 @@ use crate::binding::spaces::{
     self, CloseRequest, RenderFrame, RenderRequest, RenderResult,
     request::{CloseResult, ResetRequest, ResetResult, StepRequest, StepResult},
 };
-use crate::ext::TensorExt;
 use crate::specs::EnvContract;
 use crate::value::{meta_codec, space_codec};
 use crate::{Error, ErrorClass, InfoDict, Metadata, Result, Value};
@@ -279,7 +278,7 @@ fn info_to_wire(
 
 fn frame_result(frame: Option<Value>) -> std::result::Result<RenderResult, EnvRuntimeError> {
     let frame = match frame {
-        Some(frame) => encode_frame(&frame).map_err(|err| encode_failure("render", err))?,
+        Some(frame) => encode_frame(&frame).map_err(|err| refused(&err))?,
         None => None,
     };
     Ok(RenderResult {
@@ -528,25 +527,16 @@ impl traits::VectorEnv for SyncVector {
         &mut self,
         req: RenderRequest,
     ) -> std::result::Result<RenderResult, EnvRuntimeError> {
-        let lane = req.env_index.unwrap_or(0);
+        let (lane, lanes) = (req.env_index.unwrap_or(0), self.num_envs);
         self.actor
             .call("render", move |env| {
                 let frames = env
                     .render()
                     .map_err(|err| authored_failure("render", &err))?;
-                let frame = match frames {
-                    Some(Value::List(items) | Value::Tuple(items)) => items.into_iter().nth(lane),
-                    Some(Value::Tensor(tensor)) => tensor
-                        .unstack()
-                        .map_err(|err| encode_failure("render", err))?
-                        .into_iter()
-                        .nth(lane)
-                        .map(Value::Tensor),
-                    Some(other) => {
-                        Some(first_item(other).map_err(|err| encode_failure("render", err))?)
-                    }
-                    None => None,
-                };
+                let frame = frames
+                    .map(|frames| lane_frame(frames, lane, lanes))
+                    .transpose()
+                    .map_err(|err| refused(&err))?;
                 frame_result(frame)
             })
             .await

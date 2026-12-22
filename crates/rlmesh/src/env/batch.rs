@@ -319,6 +319,56 @@ fn mask_lane0(mask: &Value) -> bool {
     }
 }
 
+fn frame_shape(frame: &Value) -> Vec<usize> {
+    match frame {
+        Value::Tensor(tensor) => tensor.shape().to_vec(),
+        Value::List(items) | Value::Tuple(items) => std::iter::once(items.len())
+            .chain(items.first().map(frame_shape).unwrap_or_default())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// `lane`'s frame of what the `render()` of a vector env of `lanes` returned: its item of the
+/// frames, one per lane. One frame of the whole vector is lane 0's.
+pub(crate) fn lane_frame(rendered: Value, lane: usize, lanes: usize) -> Result<Value> {
+    let listed = match &rendered {
+        Value::List(items) | Value::Tuple(items) => {
+            matches!(items.first(), None | Some(Value::Tensor(_) | Value::None))
+        }
+        _ => false,
+    };
+    let shape = frame_shape(&rendered);
+    let per_lane = match shape[..] {
+        _ if listed => true,
+        [_, _, _, _] => true,
+        [_, _, 3 | 4] => false,
+        [first, _, _] => first == lanes,
+        _ => false,
+    };
+    if !per_lane {
+        if lane > 0 && matches!(shape.len(), 2 | 3) {
+            return Err(Error::invalid_argument(format!(
+                "no frame for lane {lane}: this env renders one frame for all its lanes, which is \
+                 lane 0's; have its render() return one frame per lane"
+            )));
+        }
+        return Ok(rendered);
+    }
+    let mut frames = match rendered {
+        Value::List(items) | Value::Tuple(items) => items,
+        Value::Tensor(tensor) => tensor.unstack()?.into_iter().map(Value::Tensor).collect(),
+        other => vec![other],
+    };
+    if lane >= frames.len() {
+        return Err(Error::invalid_argument(format!(
+            "no frame for lane {lane}: the env rendered {}",
+            frames.len()
+        )));
+    }
+    Ok(frames.swap_remove(lane))
+}
+
 pub(crate) fn encode_frame(frame: &Value) -> Result<Option<Vec<u8>>> {
     let Some((shape, bytes)) = frame_u8(frame)? else {
         return Ok(None);
@@ -340,7 +390,12 @@ pub(crate) fn encode_frame(frame: &Value) -> Result<Option<Vec<u8>>> {
             chw_to_hwc(&bytes, 4, *h, *w),
         ),
         [h, w] => (dim(*w), dim(*h), image::ExtendedColorType::L8, bytes),
-        _ => return Ok(None),
+        _ => {
+            return Err(Error::Type(format!(
+                "render() returned a {} of shape {shape:?}, which is no image",
+                frame.kind().python_name()
+            )));
+        }
     };
     let mut encoded = Vec::new();
     PngEncoder::new(&mut encoded)
@@ -382,7 +437,11 @@ fn frame_u8(frame: &Value) -> Result<Option<(Vec<usize>, Vec<u8>)>> {
             nested_u8(frame, 0, &mut shape, &mut data)?;
             Ok(Some((shape, data)))
         }
-        _ => Ok(None),
+        Value::None => Ok(None),
+        other => Err(Error::Type(format!(
+            "render() returned a {}, which is no image",
+            other.kind().python_name()
+        ))),
     }
 }
 
@@ -531,7 +590,9 @@ mod tests {
         .unwrap();
         assert!(encode_frame(&Value::Tensor(chw)).unwrap().is_some());
         let odd = Tensor::from_vec(vec![0u8; 5], &[5], DType::Uint8).unwrap();
-        assert!(encode_frame(&Value::Tensor(odd)).unwrap().is_none());
+        let refused = encode_frame(&Value::Tensor(odd)).unwrap_err();
+        assert_eq!(refused.class(), crate::ErrorClass::TypeError, "{refused}");
+        assert_eq!(encode_frame(&Value::None).unwrap(), None);
         let nested = Value::List(vec![Value::List(vec![Value::Int(1), Value::Int(300)])]);
         assert!(encode_frame(&nested).unwrap().is_some());
     }
