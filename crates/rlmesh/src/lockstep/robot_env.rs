@@ -541,7 +541,8 @@ fn tags_among(
         .map(|(part, mut component, name)| {
             let dim = component.json["dim"].as_u64().unwrap_or(0) as usize;
             let limits = uniform(bounds.get(offset..offset + dim).unwrap_or_default());
-            if let Some(range) = limits.filter(|_| component.json.get("range").is_none()) {
+            let said = component.json.get("range").or(component.json.get("unit"));
+            if let Some(range) = limits.filter(|_| said.is_none()) {
                 component.json["range"] = json!([range.0, range.1]);
             }
             offset += dim;
@@ -641,7 +642,7 @@ fn observed_leaf(given: &Given<'_>, part: Option<String>) -> Option<ObsLeaf> {
 /// The unit a model meets the values of `fields` in, 1.0 for SI: what the session delivers and
 /// takes, whatever unit the part declares. A rotation's is radians, for an encoding that has
 /// angles. `None` when they are no measure SI has a unit for.
-fn measured<'f>(kind: &str, fields: impl Iterator<Item = &'f FieldSpec>) -> Option<f64> {
+pub(crate) fn measured<'f>(kind: &str, fields: impl Iterator<Item = &'f FieldSpec>) -> Option<f64> {
     use rlmesh_session::spec::units::Quantity;
     let kind = rlmesh_session::spec::Kind::parse(kind).ok()?;
     let mut any = false;

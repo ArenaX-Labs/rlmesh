@@ -33,24 +33,41 @@ impl Cadence {
     }
 }
 
-/// The action grid's rate, and whether the clock gave it: the clock's `tick_hz`, else the rate
-/// the spec's `timing` says the model was trained at. A robot's own rate is not the model's.
+/// The action grid's rate, and what to say of it: the clock's `tick_hz`, else the rate the
+/// spec's `timing` says the model was trained at. Two that differ are refused unless `change`
+/// allows it. A robot's own rate is not the model's.
 pub(crate) fn tick_rate(
     wall: &Wall,
     timing: Option<f64>,
+    change: bool,
     robot: &str,
     commanded: &[&PartSpec],
-) -> Result<(f64, bool)> {
+) -> Result<(f64, Option<String>)> {
     if let Some(hz) = wall.tick_hz_given() {
         if !(hz.is_finite() && hz > 0.0) {
             return Err(Error::invalid_argument(format!(
                 "tick_hz {hz} is not a positive number of ticks per second"
             )));
         }
-        return Ok((hz, true));
+        let Some(own) = timing.filter(|own| *own != hz) else {
+            return Ok((hz, None));
+        };
+        let times = super::finished::shown(hz / own);
+        let said = format!(
+            "the clock's tick_hz is {hz} and the spec's timing says the model gives {own} actions \
+             a second, so the robot goes through its actions {times} times as fast as it was \
+             trained to"
+        );
+        return match change {
+            true => Ok((hz, Some(said))),
+            false => Err(Error::invalid_argument(format!(
+                "{said}. Leave tick_hz out of the clock, or, to run it at that speed on purpose, \
+                 add \"change_rate\" to the spec's allow"
+            ))),
+        };
     }
     if let Some(hz) = timing {
-        return Ok((hz, false));
+        return Ok((hz, None));
     }
     let parts: Vec<String> = commanded
         .iter()

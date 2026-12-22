@@ -68,6 +68,9 @@ class ModelSpec:
               ``polarity`` the two sides declare differently.
             - ``"convert_units"``: rescale a command or a reading whose
               ``unit`` the two sides declare differently.
+            - ``"change_rate"``: run on a robot at another ``tick_hz`` than
+              this spec's ``timing`` gives, faster or slower. An evaluation
+              ignores it.
     """
 
     input: InputNode

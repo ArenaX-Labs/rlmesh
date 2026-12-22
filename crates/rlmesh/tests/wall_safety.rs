@@ -83,28 +83,42 @@ fn shadow_moves_nothing_on_an_armed_free_robot_nor_once_the_run_beside_it_ends()
 }
 
 #[test]
-fn units_of_a_limit_in_degrees_are_converted_before_a_model_s_range_maps_onto_it() {
-    let world = World::start(
-        r#"{"arm": {"kind": "joints", "names": ["a", "b"], "fields": ["pos"], "hz": 100,
-            "units": {"pos": "deg"}, "command": "position", "safe": "stop",
-            "max_action_age_ms": 1000, "limits": {"pos": [-170, 170]}}}"#,
-    );
-    world.arm();
-    let robot = world.publishing(&["arm"]);
-    let spec = r#"{
-      "input": {"q": {"type": "state", "components": [
-        {"role": "proprio/joint_pos", "labels": ["a", "b"], "unit": 1}]}},
-      "output": {"components": [
+fn units_say_what_a_command_means_whatever_limits_the_robot_declares() {
+    let spec = r#"{"input": {}, "allow": ["convert_units"], "output": {"components": [
         {"dim": 2, "role": "action/joint_pos", "labels": ["a", "b"], "range": [-1, 1],
-         "unit": 2.9670597283903604}]}}"#;
-    let model = spec_model(&Always(vec![0.1, 0.0]), spec);
-    let (moved, _) = during(&model, &world.address(), at(wall(20.0, 1)), |_| {
-        robot.until("arm", |_| true)
-    });
-    assert!(
-        (moved[0] - 17.0).abs() < 1e-3,
-        "a tenth of 170 degrees: {moved:?}"
-    );
+         "unit": 0.5}]}}"#;
+    let model = spec_model(&Always(vec![0.0, 1.0]), spec);
+    for limits in [
+        "",
+        r#", "limits": {"pos": [-170, 170]}"#,
+        r#", "limits": {"pos": [0, 90]}"#,
+    ] {
+        let world = World::start(&format!(
+            r#"{{"arm": {{"kind": "joints", "names": ["a", "b"], "fields": ["pos"], "hz": 100,
+                "units": {{"pos": "deg"}}, "command": "position", "safe": "stop",
+                "max_action_age_ms": 1000{limits}}}}}"#
+        ));
+        world.arm();
+        let robot = world.publishing(&["arm"]);
+        let (moved, result) = during(&model, &world.address(), at(wall(20.0, 1)), |_| {
+            robot.until("arm", |_| true)
+        });
+        let half_a_radian = 0.5_f32.to_degrees();
+        assert!(
+            moved[0].abs() < 1e-3 && (moved[1] - half_a_radian).abs() < 1e-3,
+            "{limits}: {moved:?}"
+        );
+        let said = result.unwrap().advisories;
+        let bare = said
+            .iter()
+            .any(|a| a.message.contains("declares no limits for pos"));
+        assert_eq!(bare, limits.is_empty(), "{said:?}");
+        assert!(
+            said.iter()
+                .any(|a| a.message.contains("the first one at once")),
+            "{said:?}"
+        );
+    }
 }
 
 #[test]
@@ -317,18 +331,6 @@ fn meaning_that_one_side_leaves_open_is_refused_and_what_both_state_is_converted
     });
     assert!((moved.0 - 0.05).abs() < 1e-6, "one unit is 5 cm: {moved:?}");
     assert!(moved.1.abs() < 1e-6, "closed: {moved:?}");
-
-    let bare = r#"{"arm": {"kind": "joints", "count": 6, "hz": 100, "command": "position",
-        "safe": "stop"}}"#;
-    let world = World::start(bare);
-    world.arm();
-    let robot = world.publishing(&["arm"]);
-    let ranged = JOINT_SPEC.replace(
-        r#""role": "action/joint_pos""#,
-        r#""role": "action/joint_pos", "range": [0, 1]"#,
-    );
-    let nothing = refused(&world, &robot, &ranged, vec![0.5; 6]);
-    assert!(nothing.contains("has nothing to map onto"), "{nothing}");
 }
 
 #[test]
@@ -356,6 +358,10 @@ fn split_of_a_binary_gripper_is_the_middle_of_the_range_its_spec_states() {
         });
         assert_eq!(moved[0], level, "the model said {value}");
     }
+    let robot = world.publishing(&ALL);
+    let twice = grips(r#", "range": [-1, 1], "threshold": 0"#);
+    let always_open = refused(&world, &robot, &twice, answer(-0.3));
+    assert!(always_open.contains("threshold=0.5"), "{always_open}");
 }
 
 #[test]
@@ -448,10 +454,29 @@ fn rate_of_a_model_s_actions_is_the_clock_s_or_the_spec_s_and_never_the_robot_s(
     let timed = VLA_SPEC.trim_end().strip_suffix('}').unwrap();
     let timed = format!(r#"{timed}, "timing": {{"tick_hz": 10}}}}"#);
     let model = spec_model(&zeros, &timed);
-    for (clock, rate) in [(Clock::wall(), 10.0), (Clock::wall().tick_hz(20.0), 20.0)] {
-        let ((), result) = during(&model, &address, at(clock.into()), |run| run.step(1));
-        assert_eq!(result.unwrap().clock.unwrap().tick_hz, Some(rate));
-    }
+    let ((), result) = during(&model, &address, at(Clock::wall().into()), |run| {
+        run.step(1)
+    });
+    assert_eq!(result.unwrap().clock.unwrap().tick_hz, Some(10.0));
+
+    let faster = run(&model, &address, at(wall(50.0, 1)))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        faster.contains("tick_hz is 50") && faster.contains("5 times as fast"),
+        "{faster}"
+    );
+    let allowed = timed.replacen('{', r#"{"allow": ["change_rate"], "#, 1);
+    let model = spec_model(&zeros, &allowed);
+    let ((), result) = during(&model, &address, at(wall(5.0, 1)), |run| run.step(1));
+    let result = result.unwrap();
+    assert_eq!(result.clock.unwrap().tick_hz, Some(5.0));
+    let slower = |a: &rlmesh::adapters::Advisory| a.message.contains("0.5 times as fast");
+    assert!(
+        result.advisories.iter().any(slower),
+        "{:?}",
+        result.advisories
+    );
 }
 
 #[test]

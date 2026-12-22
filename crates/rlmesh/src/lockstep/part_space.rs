@@ -11,8 +11,8 @@ use std::collections::BTreeMap;
 use rlmesh_session::spec::normalise::attrs;
 use rlmesh_session::wire::{DType, FieldSpec, PartSpec};
 use rlmesh_spaces::{
-    BoxBounds, BoxSpec, DictSpec, ElementwiseBounds, Scalar, SpaceKind, SpaceSpec, TextSpec,
-    TypedUniformBounds, UniformBounds,
+    BoxBounds, BoxSpec, DictSpec, Scalar, SpaceKind, SpaceSpec, TextSpec, TypedUniformBounds,
+    UniformBounds,
 };
 use serde_json::Value as Json;
 
@@ -47,18 +47,15 @@ pub fn entry_of(fields: &[FieldSpec]) -> Entry {
 /// The observation space of a part's published fields.
 pub fn observed_space(part: &PartSpec) -> SpaceSpec {
     let ranges = ranges(part);
-    let bounds = |field: &str| ranges.get(field).map(|r| vec![*r]);
+    let bounds = |field: &str| ranges.get(field).copied();
     entry_space(&entry_of(&part.fields), &part.fields, bounds)
 }
 
-/// One float vector of a part's `fields`, in order, bounded by each field's
-/// declared `range`; `None` when one is not a 1-D float field or their dtypes
-/// differ.
+/// One float vector of a part's `fields`, in order; `None` when one is not a 1-D float field or
+/// their dtypes differ.
 pub fn concat_space(part: &PartSpec, fields: &[&str]) -> Option<SpaceSpec> {
-    let ranges = ranges(part);
     let mut dtype = None;
-    let mut pairs = Vec::new();
-    let mut bounded = false;
+    let mut width = 0;
     for name in fields {
         let field = part.fields.iter().find(|f| f.name == *name)?;
         let ([len], DType::F32 | DType::F64) = (field.shape.as_slice(), field.dtype) else {
@@ -67,13 +64,9 @@ pub fn concat_space(part: &PartSpec, fields: &[&str]) -> Option<SpaceSpec> {
         if dtype.replace(field.dtype).is_some_and(|d| d != field.dtype) {
             return None;
         }
-        let range = ranges.get(*name).copied();
-        bounded |= range.is_some();
-        let pair = range.unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
-        pairs.extend(std::iter::repeat_n(pair, *len as usize));
+        width += len;
     }
-    let len = pairs.len() as u32;
-    Some(array_space(dtype?, &[len], bounded.then_some(pairs)))
+    Some(array_space(dtype?, &[width], None))
 }
 
 /// A `Dict` space of `entries`, in order.
@@ -98,7 +91,8 @@ pub fn to_si(part: &PartSpec, field: &FieldSpec, bound: f64) -> Option<f64> {
     rlmesh_session::spec::units::to_si(quantity, &field.unit, bound)
 }
 
-/// Each published field's declared range, in the unit a model speaks.
+/// The declared range of each published field that is no measure: a measured one's unit says all
+/// of it, and a range would be mapped onto the model's.
 pub fn ranges(part: &PartSpec) -> BTreeMap<String, (f64, f64)> {
     let Some(Ok(Json::Object(ranges))) = part
         .attrs
@@ -111,32 +105,19 @@ pub fn ranges(part: &PartSpec) -> BTreeMap<String, (f64, f64)> {
         .into_iter()
         .filter_map(|(name, pair)| {
             let field = part.fields.iter().find(|f| f.name == name)?;
-            let at = |i: usize| to_si(part, field, pair.get(i)?.as_f64()?);
+            let at = |i: usize| pair.get(i)?.as_f64();
+            let measured = crate::lockstep::robot_env::measured(&part.kind, [field].into_iter());
+            if measured.is_some() {
+                return None;
+            }
             Some((name, (at(0)?, at(1)?)))
         })
         .collect()
 }
 
-fn float_bounds(pairs: &[(f64, f64)], numel: usize) -> Option<BoxBounds> {
-    match pairs {
-        [(low, high)] => Some(BoxBounds::Uniform(UniformBounds {
-            low: *low,
-            high: *high,
-        })),
-        pairs if pairs.len() == numel => Some(BoxBounds::Elementwise(ElementwiseBounds {
-            low: pairs.iter().map(|p| p.0).collect(),
-            high: pairs.iter().map(|p| p.1).collect(),
-        })),
-        _ => None,
-    }
-}
-
-fn array_space(dtype: DType, shape: &[u32], bounds: Option<Vec<(f64, f64)>>) -> SpaceSpec {
+fn array_space(dtype: DType, shape: &[u32], bounds: Option<(f64, f64)>) -> SpaceSpec {
     let native = rlmesh_spaces::DType::from_name(dtype.name()).unwrap_or_default();
-    let numel = shape.iter().map(|d| *d as usize).product();
-    let declared = bounds
-        .filter(|_| matches!(dtype, DType::F32 | DType::F64))
-        .and_then(|pairs| float_bounds(&pairs, numel));
+    let declared = bounds.filter(|_| matches!(dtype, DType::F32 | DType::F64));
     let typed = |low: Scalar, high: Scalar| {
         let bytes = |s| rlmesh_spaces::encode_scalars(&[s], native).unwrap_or_default();
         BoxBounds::TypedUniform(TypedUniformBounds {
@@ -145,7 +126,7 @@ fn array_space(dtype: DType, shape: &[u32], bounds: Option<Vec<(f64, f64)>>) -> 
         })
     };
     let bounds = match (declared, dtype) {
-        (Some(declared), _) => declared,
+        (Some((low, high)), _) => BoxBounds::Uniform(UniformBounds { low, high }),
         (None, DType::F16 | DType::F32 | DType::F64) => BoxBounds::Uniform(UniformBounds {
             low: f64::NEG_INFINITY,
             high: f64::INFINITY,
@@ -177,7 +158,7 @@ fn array_space(dtype: DType, shape: &[u32], bounds: Option<Vec<(f64, f64)>>) -> 
 pub fn entry_space(
     entry: &Entry,
     fields: &[FieldSpec],
-    bounds: impl Fn(&str) -> Option<Vec<(f64, f64)>>,
+    bounds: impl Fn(&str) -> Option<(f64, f64)>,
 ) -> SpaceSpec {
     match entry {
         Entry::Array { dtype, shape } => {

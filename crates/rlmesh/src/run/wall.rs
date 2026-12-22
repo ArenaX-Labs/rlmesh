@@ -22,11 +22,12 @@
 //! |---|---|---|
 //! | `shadow` | A shadow run takes no lease and sends nothing, whatever the robot's state and whoever else runs | session `controller/run.rs` |
 //! | `meaning` | What a number means on both sides is proven aspect by aspect, by the table in [`meaning`], or the run is refused with everything that is open and the lines that would close it | `agree` |
-//! | `units` | A part's limits, declared in its own unit, reach the model in SI, and a unit the spec does not state is refused | `part_space::to_si`, `agree` |
+//! | `arrives` | Values put through the finished conversion arrive as what the spec says they mean, whatever limits the robot declares (`run/wall/finished/tests.rs`) | [`finished`] |
+//! | `units` | A unit the spec does not state is refused | `agree` |
 //! | `frame` | A pose frame that differs, or that a spec has no word for, is refused with what the robot's driver has to convert | `agree` |
-//! | `split` | A binary gripper splits at the middle of the range its spec states, and is only ever given one of the two levels | `agree`, the adapter |
+//! | `split` | A binary gripper splits at the middle of the range its spec states, and is only ever given one of the two levels | [`finished`], the adapter |
 //! | `one spec` | The run reads the model's spec once and checks, adapts and splits by that one (`python/tests/integration/test_wall_run.py`) | the binding's worker |
-//! | `rate` | The clock or the spec says how many actions a second the model gives, and never the robot | `spec::tick_rate` |
+//! | `rate` | The clock or the spec says how many actions a second the model gives, and never the robot; two that differ are refused | `spec::tick_rate` |
 //! | `settled` | A robot whose parts are not as they were checked is refused as the run binds, and gets no command after it (`run/wall/tests.rs`) | session `controller/{bind,send}.rs` |
 //! | `changed` | A robot that comes back with its parts declared differently ends the run | session `controller/rebind.rs` |
 //! | `lease` | A chunk goes out only under the leases held before its observation was read; after a stop or a change of hands it is dropped | session `controller/run.rs` |
@@ -41,6 +42,7 @@
 //! What nothing can check is said before the lease, a line for each part, with what to do about it.
 
 mod agree;
+mod finished;
 mod meaning;
 mod predictor;
 mod settings;
@@ -57,6 +59,7 @@ use rlmesh_session::controller::{
     Controller, ControllerConfig, ControllerError, RunConfig, RunError, SendError,
 };
 pub use rlmesh_session::controller::{Resume, RunMode};
+use rlmesh_session::spec::Projection;
 pub use rlmesh_session::wire::PriorityClass as Priority;
 use rlmesh_session::wire::{PartSpec, ParticipantId, ReasonCode, Role};
 use tokio_util::sync::CancellationToken;
@@ -649,12 +652,7 @@ fn prepare(
             )));
         }
     };
-    let whole = RobotContract::from_parts(robot.as_str(), parts, spec.as_deref(), None)
-        .map_err(crate::env::client::lockstep_error)?;
-    agree::agree(robot, parts, &whole, spec.as_deref())?;
-    let named = agree::named(parts, &whole, spec.as_deref())?;
-    let whole = RobotContract::from_parts(robot.as_str(), &named, spec.as_deref(), None)
-        .map_err(crate::env::client::lockstep_error)?;
+    let (named, whole) = agree::agree(robot, parts, spec.as_deref())?;
     let entries: Vec<(String, &PartSpec)> =
         parts.iter().map(|p| (dotted(p.path.as_str()), p)).collect();
     let commanded: Vec<&PartSpec> = entries
@@ -663,7 +661,12 @@ fn prepare(
         .map(|(_, p)| *p)
         .collect();
     let timing = spec.as_ref().and_then(|spec| spec.timing.tick_hz);
-    let (tick_hz, tick_hz_given) = spec::tick_rate(&wall, timing, robot.as_str(), &commanded)?;
+    let change = Projection::ChangeRate.name();
+    let change = spec
+        .as_ref()
+        .is_some_and(|spec| spec.allow.iter().any(|name| name == change));
+    let (tick_hz, changed) = spec::tick_rate(&wall, timing, change, robot.as_str(), &commanded)?;
+    let tick_hz_given = wall.tick_hz_given().is_some();
     let replan = match wall.replan_every_span() {
         None => Replan::Model,
         Some(span) => Replan::Ticks(crate::clock::wall_ticks(span, tick_hz)?),
@@ -714,9 +717,16 @@ fn prepare(
             return Err(err);
         }
     };
-    let unchecked = agree::unproven(robot, parts, &contract, spec.as_deref(), |entry, field| {
-        read_at(needs.reads.as_deref(), entry, field)
-    });
+    let reads = |entry: &str, field: Option<&str>| read_at(needs.reads.as_deref(), entry, field);
+    let mut unchecked = agree::unproven(
+        robot,
+        parts,
+        &contract,
+        spec.as_deref(),
+        reads,
+        cadence.chunk,
+    );
+    unchecked.extend(changed);
     Ok(Prepared {
         native_chunk: needs.native_chunk.or(call.declared.native_chunk),
         contract,

@@ -243,7 +243,7 @@ pub const OBSERVED: &[Observed] = &[
         leaf: Leaf::Text,
         ..Observed::state("text", At::Exact(INSTRUCTION.1), &["text"], INSTRUCTION.0)
     },
-    Observed::state("joints", At::Tail(FINGERS), &["pos"], GRIPPER_STATE),
+    Observed::state("joints", At::Tail(FINGERS), &["pos"], GRIPPER_STATE).labelled(),
     Observed::state("joints", At::Any(ARM), &["pos"], JOINT_FIELDS[0].1).labelled(),
     Observed::state("joints", At::Any(ARM), &["vel"], JOINT_FIELDS[1].1).labelled(),
     Observed::state("joints", At::Any(ARM), &["effort"], JOINT_FIELDS[2].1).labelled(),

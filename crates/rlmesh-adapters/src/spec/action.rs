@@ -111,7 +111,8 @@ pub struct Actuator {
     pub unit: Option<f64>,
     /// Env-side, for a robot: an action with a value anywhere that is not finite comes out as
     /// infinity throughout, for the robot's side to drop whole, rather than thresholded, clamped or
-    /// converted into a command.
+    /// converted into a command. The action space's bounds are the robot's limits, and give the
+    /// command no `range`.
     #[doc(hidden)]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub drops_nonfinite: bool,

@@ -1396,14 +1396,23 @@ class ModelBase(Generic[ObsT, ActT]):
           a gripper's ``polarity`` and ``range``, the order of joints
           (``labels``), a pose's ``frame`` and ``reference``. What only one of
           them says is refused before the run takes the robot, with the lines
-          to add to the spec.
+          to add to the spec. So is a spec whose ``unit``, ``scale``,
+          ``range`` and ``threshold`` together do not give what each one says,
+          with the lines that say it once.
+        - A value with a ``unit`` is converted by it alone. Its ``range`` is
+          not mapped onto the robot's limits.
         - What nothing can check is in :attr:`RunResult.advisories
           <rlmesh.RunResult.advisories>` and in the log, with what to do about
           it: where a joint's zero is, which way it turns, which point of the
-          arm a pose moves.
+          arm a pose moves, that each action of a delta chunk is one step, and
+          which commanded parts declare no limits.
+        - A first target goes out at once, however far it is from where the
+          part is.
         - The model's rate is ``Clock.wall(tick_hz=)``, else ``tick_hz`` in the
           spec's :class:`~rlmesh.adapters.Timing`. A run with neither is
-          refused.
+          refused, and so is one where the two differ, unless the spec allows
+          ``"change_rate"``: at twice the rate the robot goes through its
+          actions twice as fast.
         - ``duration`` is a time: seconds, or ``"90s"``. Unset, the run goes on
           until a hook raises :class:`~rlmesh.StopRun` or it is interrupted.
         - ``mode`` is ``"command"`` (the default) or ``"shadow"``, which

@@ -106,7 +106,10 @@ class Actuator:
             its controller takes. When both declare one, a model unit must be
             the same step through the range map and both scales, or resolution
             is refused unless the model allows ``"convert_units"``. A robot is
-            refused unless a model states it. Keyword-only.
+            refused unless a model states it, and there a per-axis ``scale``
+            of one size, such as ``[57.3, -57.3]``, is refused beside it: give
+            the size once, as ``unit``, and the signs as ``scale``.
+            Keyword-only.
 
     ``scale``, ``offset``, ``invert``, and ``threshold`` declare a side's actuator
     convention. They can be set on either side and compose as literal transforms

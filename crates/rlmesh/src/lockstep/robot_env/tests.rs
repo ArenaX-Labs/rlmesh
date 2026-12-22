@@ -397,7 +397,7 @@ fn two_parts_giving_one_role_each_name_their_body_part_or_else_their_path() {
 fn a_wrench_is_one_vector_of_force_then_torque() {
     let robot = contract(
         r#"{"wrist/ft": {"kind": "wrench", "frame": "tool", "hz": 100,
-                         "range": {"force": [-50, 50], "torque": [-5, 5]}},
+                         "range": {"force": [-50, 50]}},
             "arm": {"kind": "joints", "count": 2, "command": "position", "safe": "hold"}}"#,
     )
     .unwrap();
@@ -408,13 +408,6 @@ fn a_wrench_is_one_vector_of_force_then_torque() {
     };
     let wrench = &entries.spaces[0];
     assert_eq!(wrench.shape, [6]);
-    let Some(SpaceKind::Box(BoxSpec {
-        bounds: Some(BoxBounds::Elementwise(bounds)),
-    })) = &wrench.spec
-    else {
-        panic!("{wrench:?}");
-    };
-    assert_eq!(bounds.low, [-50.0, -50.0, -50.0, -5.0, -5.0, -5.0]);
     let tags = crate::lockstep::map::contract_tags(&robot.contract).unwrap();
     let leaf = leaf(&tags, "wrist.ft", None).map(identity);
     assert_eq!(
@@ -629,34 +622,25 @@ fn a_spec_may_drop_a_role_no_part_takes() {
 }
 
 #[test]
-fn a_limit_in_degrees_reaches_the_model_in_radians() {
+fn a_limit_in_degrees_bounds_the_action_space_in_radians_and_scales_nothing() {
     let robot = contract(
         r#"{"arm": {"kind": "joints", "names": ["a", "b"], "units": {"pos": "deg"},
                     "range": {"pos": [-90, 90]}, "command": "position", "safe": "stop",
                     "limits": {"pos": [-180, 180]}}}"#,
     )
     .unwrap();
+    let action = robot.contract.action_space.as_ref().unwrap();
+    let Some(SpaceKind::Box(BoxSpec {
+        bounds: Some(BoxBounds::Uniform(bounds)),
+    })) = &action.spec
+    else {
+        panic!("{action:?}");
+    };
+    assert!((bounds.high - std::f64::consts::PI).abs() < 1e-6);
     let tags = crate::lockstep::map::contract_tags(&robot.contract).unwrap();
-    let (low, high) = tags.action.components[0].range.unwrap();
-    let pi = std::f64::consts::PI;
-    assert!(
-        (low + pi).abs() < 1e-9 && (high - pi).abs() < 1e-9,
-        "{low}, {high}"
-    );
-    let bounds = |space: &SpaceSpec| match &space.spec {
-        Some(SpaceKind::Box(BoxSpec {
-            bounds: Some(BoxBounds::Uniform(bounds)),
-        })) => bounds.high,
-        other => panic!("{other:?}"),
-    };
-    let contract = &robot.contract;
-    assert!((bounds(contract.action_space.as_ref().unwrap()) - pi).abs() < 1e-6);
-    let Some(SpaceKind::Dict(entries)) = &contract.observation_space.as_ref().unwrap().spec else {
-        panic!("parts by entry");
-    };
-    let Some(SpaceKind::Dict(fields)) = &entries.spaces[0].spec else {
-        panic!("the arm's fields");
-    };
-    let pos = fields.keys.iter().position(|k| k == "pos").unwrap();
-    assert!((bounds(&fields.spaces[pos]) - pi / 2.0).abs() < 1e-6);
+    assert_eq!(tags.action.components[0].range, None);
+    for role in &robot.roles {
+        let range = role.states.get("range");
+        assert!(range.is_none_or(Json::is_null), "{role:?}");
+    }
 }

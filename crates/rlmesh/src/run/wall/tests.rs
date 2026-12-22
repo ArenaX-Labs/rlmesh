@@ -112,7 +112,7 @@ fn the_action_grid_is_the_clock_s_rate_else_the_spec_s_and_never_the_robot_s() {
         r#"{"a": {"kind": "joints", "count": 2, "hz": 100, "command": "position", "safe": "hold"}}"#,
     );
     let commanded: Vec<&PartSpec> = robot.iter().collect();
-    let refused = spec::tick_rate(&Clock::wall(), None, "arm", &commanded)
+    let refused = spec::tick_rate(&Clock::wall(), None, false, "arm", &commanded)
         .unwrap_err()
         .to_string();
     for named in [
@@ -122,9 +122,17 @@ fn the_action_grid_is_the_clock_s_rate_else_the_spec_s_and_never_the_robot_s() {
     ] {
         assert!(refused.contains(named), "{named}: {refused}");
     }
-    let rate = |clock: crate::clock::Wall| spec::tick_rate(&clock, Some(5.0), "arm", &commanded);
-    assert_eq!(rate(Clock::wall()).unwrap(), (5.0, false));
-    assert_eq!(rate(Clock::wall().tick_hz(10.0)).unwrap(), (10.0, true));
+    let rate = |hz: Option<f64>, change| {
+        let clock = hz.map_or(Clock::wall(), |hz| Clock::wall().tick_hz(hz));
+        spec::tick_rate(&clock, Some(5.0), change, "arm", &commanded)
+    };
+    for same in [None, Some(5.0)] {
+        assert_eq!(rate(same, false).unwrap(), (5.0, None));
+    }
+    let slower = rate(Some(2.5), false).unwrap_err().to_string();
+    assert!(slower.contains("0.5 times as fast"), "{slower}");
+    let (hz, said) = rate(Some(2.5), true).unwrap();
+    assert!(hz == 2.5 && said.unwrap().contains("0.5 times as fast"));
 }
 
 #[test]
@@ -195,18 +203,18 @@ fn a_run_names_the_observed_parts_no_role_covers() {
 
 /// What a run says of `spec` on `robot` before it takes it, or why it is refused.
 fn agreed(robot: &str, spec: Option<&str>) -> std::result::Result<Vec<String>, String> {
-    let parts = parts(robot);
     let spec: Option<ModelSpec> = spec.map(|spec| serde_json::from_str(spec).unwrap());
-    let contract = RobotContract::from_parts("arm", &parts, spec.as_ref(), None).unwrap();
-    let id = ParticipantId::new("arm").unwrap();
-    agree::agree(&id, &parts, &contract, spec.as_ref()).map_err(|e| e.to_string())?;
-    let every = |_: &str, _: Option<&str>| true;
+    let id = rlmesh_session::wire::ParticipantId::new("arm").unwrap();
+    let (parts, contract) =
+        agree::agree(&id, &parts(robot), spec.as_ref()).map_err(|e| e.to_string())?;
+    let spec = spec.as_ref();
     Ok(agree::unproven(
         &id,
         &parts,
         &contract,
-        spec.as_ref(),
-        every,
+        spec,
+        |_, _| true,
+        8,
     ))
 }
 
@@ -247,36 +255,6 @@ fn a_reading_from_a_pose_that_may_not_be_the_end_effector_must_be_named() {
     assert!(refused.contains("part=\"base_odom\""), "{refused}");
     let said = reads(r#", "part": "base_odom""#).unwrap();
     assert!(said[0].contains("the pose of \"base\""), "{said:?}");
-}
-
-#[test]
-fn a_range_maps_onto_the_part_s_and_the_unit_is_what_it_makes_of_one() {
-    let reads = |declared: &str, range: &str, unit: &str| {
-        let robot = format!(
-            r#"{{"arm": {{"kind": "joints", "names": ["a"], "units": {{"pos": "deg"}}{declared},
-                "command": "position", "safe": "stop"}}}}"#
-        );
-        let spec = format!(
-            r#"{{"input": {{"s": {{"type": "state", "components": [
-                {{"role": "proprio/joint_pos", "labels": ["a"], "range": {range}{unit}}}]}}}},
-              "output": {{"components": [
-                {{"dim": 1, "role": "action/joint_pos", "labels": ["a"], "unit": 1}}]}}}}"#
-        );
-        agreed(&robot, Some(&spec))
-    };
-    let limits = r#", "range": {"pos": [-90, 90]}"#;
-    let refused = reads(limits, "[-1, 1]", "").unwrap_err();
-    assert!(refused.contains("unit=1.5707963267948966"), "{refused}");
-    assert!(reads(limits, "[-1, 1]", r#", "unit": 1.5707963267948966"#).is_ok());
-    let wrong = reads(limits, "[-1, 1]", r#", "unit": 1.0"#).unwrap_err();
-    assert!(wrong.contains("convert_units"), "{wrong}");
-    let unit = r#", "unit": 1.0"#;
-    assert!(reads("", "[-1, 1]", unit).is_ok(), "a unit says it all");
-    let refused = reads("", "[0, 1]", unit).unwrap_err();
-    assert!(
-        refused.contains("(0.0, 1.0) has nothing to map onto"),
-        "{refused}"
-    );
 }
 
 #[test]

@@ -565,7 +565,10 @@ fn resolve_action(action: &Action, action_space: &SpaceView) -> Result<Action> {
         }
         check_role_dim_law(role, component.dim, role)?;
         check_role_identity(role, role)?;
-        let space_range = slice_uniform_finite_range(action_space, offset, component.dim);
+        // A robot's limits are not a scale: its tag alone says what a range maps onto.
+        let space_range = (!component.drops_nonfinite)
+            .then(|| slice_uniform_finite_range(action_space, offset, component.dim))
+            .flatten();
         let range = reconcile_range(space_range, component.range, role)?;
         components.push(Actuator {
             range,

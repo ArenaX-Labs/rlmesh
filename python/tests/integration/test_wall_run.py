@@ -532,3 +532,58 @@ def test_a_wall_clock_run_is_not_recorded_as_episodes(arm: Arm, tmp_path: Any) -
     with pytest.raises(ValueError, match="no episodes"):
         rlmesh.RunResult.merge([result])
     assert "predicts" in repr(result)
+
+
+def test_the_lines_a_refusal_prints_build_the_spec_that_runs() -> None:
+    degree = 0.017453292519943295
+
+    class Turns(rlmesh.numpy.Model):
+        native_chunk = 4
+
+        def predict(self, observation: Any) -> Any:
+            return self.predict_chunk(observation, 1)[0]
+
+        def predict_chunk(self, observation: Any, horizon: int) -> Any:
+            return np.tile(np.array([90, 90], np.float32), (4, 1))
+
+    def spec(line: adapt.Actuator, *allow: str) -> adapt.ModelSpec:
+        return adapt.ModelSpec(input={}, output=adapt.Action(line), allow=allow)
+
+    raw = adapt.Actuator(
+        adapt.ACTION_JOINT_POS,
+        dim=2,
+        labels=["a", "b"],
+        unit=degree,
+        scale=[degree, -degree],
+    )
+    with realtime.Host() as host:
+        robot = realtime.Robot("arm", session=host)
+        arm = robot.add(
+            "arm",
+            parts.Joints(
+                names=["a", "b"], hz=100, command=Command.POSITION, safe=Safe.HOLD
+            ),
+        )
+        with closing(robot):
+            robot.connect()
+            robot.arm()
+            with pytest.raises(ValueError, match="say it once") as refused:
+                Turns(spec=spec(raw)).run(robot.address, clock=CLOCK, duration=WAIT)
+            text = str(refused.value)
+            assert '"convert_units"' in text, text
+            line = next(line for line in text.splitlines() if line.startswith("    "))
+            pasted = eval(line, {"Actuator": adapt.Actuator})
+            assert pasted.scale == (1.0, -1.0) and pasted.unit == degree
+            model = Turns(spec=spec(pasted, "convert_units"))
+            with ThreadPoolExecutor(1) as pool:
+                run = pool.submit(model.run, robot.address, clock=CLOCK, duration=2)
+                dues: list[Any] = []
+
+                def commanded() -> bool:
+                    if (due := arm.due()) is not None:
+                        dues.append(np.asarray(due))
+                    return bool(dues) or run.done()
+
+                wait_until("a command", commanded)
+                assert np.allclose(dues[0], [np.pi / 2, -np.pi / 2])
+                run.result(WAIT)

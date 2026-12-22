@@ -3,7 +3,7 @@ use rlmesh_session::spec::{Kind, kinds, units};
 use rlmesh_session::wire::{FieldSpec, PartSpec, ParticipantId};
 use serde_json::{Value as Json, json};
 
-use super::super::agree::{agree, named, unproven};
+use super::super::agree::{agree, unproven};
 use super::*;
 use crate::lockstep::robot_env::tests::parts;
 use crate::lockstep::robot_env::{PartRole, RobotContract};
@@ -52,7 +52,10 @@ fn declared(kind: &str, mode: Option<&str>) -> (&'static str, Json) {
         "text" => ("task", json!({})),
         "reward" => ("reward", json!({})),
         "success" => ("success", json!({})),
-        CUSTOM => ("thing", json!({"fields": {"v": ["float32", [2]]}})),
+        CUSTOM => (
+            "thing",
+            json!({"frame": "tool", "fields": {"v": ["float32", [2]]}}),
+        ),
         other => panic!("a part kind was added: give {other} a sample here and rows in TABLE"),
     };
     part["kind"] = json!(kind);
@@ -129,12 +132,7 @@ fn arm() -> ParticipantId {
 fn checked(robot: &[PartSpec], spec: &Json) -> Result<Vec<String>, String> {
     let text = spec.to_string();
     let parsed: ModelSpec = serde_json::from_str(&text).map_err(|e| format!("{e}: {text}"))?;
-    let contract =
-        RobotContract::from_parts("arm", robot, Some(&parsed), None).map_err(|e| e.to_string())?;
-    agree(&arm(), robot, &contract, Some(&parsed)).map_err(|e| e.to_string())?;
-    let named = named(robot, &contract, Some(&parsed)).map_err(|e| e.to_string())?;
-    let contract =
-        RobotContract::from_parts("arm", &named, Some(&parsed), None).map_err(|e| e.to_string())?;
+    let (_, contract) = agree(&arm(), robot, Some(&parsed)).map_err(|e| e.to_string())?;
     let tags = crate::lockstep::map::contract_tags(&contract.contract).expect("tags");
     let space = |space: &Option<rlmesh_spaces::SpaceSpec>| {
         crate::spaces::SpaceSpec::from_wire(space.clone().expect("a space"))
@@ -147,9 +145,14 @@ fn checked(robot: &[PartSpec], spec: &Json) -> Result<Vec<String>, String> {
         crate::adapters::ResolveOptions::default(),
     )
     .map_err(|e| e.to_string())?;
-    Ok(unproven(&arm(), robot, &contract, Some(&parsed), |_, _| {
-        true
-    }))
+    Ok(unproven(
+        &arm(),
+        robot,
+        &contract,
+        Some(&parsed),
+        |_, _| true,
+        8,
+    ))
 }
 
 /// The leaf a spec that says all `at` says would hold.
@@ -221,7 +224,7 @@ fn stated(aspect: Aspect, at: &PartRole) -> Option<(&'static str, Json)> {
         Aspect::Reference => ("reference", json!("target")),
         Aspect::Order => ("labels", json!(["b", "a"])),
         Aspect::Encoding => ("encoding", json!("euler_xyz")),
-        Aspect::Zero | Aspect::Point | Aspect::Rate => return None,
+        Aspect::Zero | Aspect::Point | Aspect::Rate | Aspect::Step => return None,
     })
     .filter(|(key, _)| at.states.get(*key).is_some_and(|v| !v.is_null()) || *key == "range")
 }
@@ -290,7 +293,7 @@ fn every_rule_does_what_the_table_says_of_it() {
                 Rule::Proven if aspect == Aspect::Rate => {
                     let commanded = [&robot[0]];
                     let rate = |clock: crate::clock::Wall, timing| {
-                        super::super::spec::tick_rate(&clock, timing, "arm", &commanded)
+                        super::super::spec::tick_rate(&clock, timing, false, "arm", &commanded)
                     };
                     let why = rate(crate::Clock::wall(), None).unwrap_err().to_string();
                     assert!(
@@ -298,8 +301,12 @@ fn every_rule_does_what_the_table_says_of_it() {
                         "{why}"
                     );
                     let own = rate(crate::Clock::wall(), Some(10.0)).unwrap();
-                    let clock = rate(crate::Clock::wall().tick_hz(20.0), Some(10.0)).unwrap();
-                    assert_eq!((own, clock), ((10.0, false), (20.0, true)));
+                    assert_eq!(own, (10.0, None));
+                    let both = rate(crate::Clock::wall().tick_hz(20.0), Some(10.0));
+                    let both = both.unwrap_err().to_string();
+                    for named in ["is 20", "gives 10", "2 times as fast", "\"change_rate\""] {
+                        assert!(both.contains(named), "{named}: {both}");
+                    }
                 }
                 Rule::Proven => {
                     let role = role.unwrap_or_else(|| panic!("{place}: no role"));
@@ -326,7 +333,9 @@ fn every_rule_does_what_the_table_says_of_it() {
                         });
                         checked(&robot, &spec)
                     };
-                    match converts(aspect) {
+                    // A direction is no rotation, so nothing converts it.
+                    let direction = row.fields == ["gravity"] && aspect == Aspect::Encoding;
+                    match converts(aspect).filter(|_| !direction) {
                         Some("") => {
                             differ(&[]).unwrap_or_else(|why| panic!("{place} {aspect:?}: {why}"));
                         }
@@ -355,17 +364,98 @@ fn every_rule_does_what_the_table_says_of_it() {
                         });
                         checked(&robot, &spec)
                     };
-                    ranged(json!([-1, 1])).unwrap_or_else(|why| panic!("{place}: {why}"));
                     let why = ranged(json!([0, 1])).unwrap_err();
-                    assert!(
-                        why.contains("write the mapping as scale and offset"),
-                        "{why}"
-                    );
+                    assert!(why.contains("only a gripper's range is mapped"), "{why}");
                 }
             }
         }
     }
     assert!(walked > 300, "{walked}");
+}
+
+/// What `row` leaves unproven of what `part` states for `role`, or says nothing of.
+fn weak(row: &Row, role: &PartRole, part: &PartSpec) -> Vec<String> {
+    let mut weak = Vec::new();
+    for (key, value) in role.states.as_object().expect("a tag") {
+        let aspect = match key.as_str() {
+            _ if value.is_null() || *value == json!(false) => continue,
+            "unit" => Aspect::Unit,
+            "polarity" => Aspect::Sign,
+            "range" => Aspect::Range,
+            "frame" => Aspect::Frame,
+            "reference" => Aspect::Reference,
+            "labels" => Aspect::Order,
+            "encoding" => Aspect::Encoding,
+            "type" | "role" | "dim" | "part" | "provenance" | "drops_nonfinite" | "layout"
+            | "upside_down" => {
+                continue;
+            }
+            other => panic!("a part states {other}: say which aspect of the table it is"),
+        };
+        let ranged = aspect == Aspect::Range && row.rule(aspect) == Rule::IfStated;
+        if row.rule(aspect) != Rule::Proven && !ranged {
+            weak.push(format!("{key} is stated and {:?}", row.rule(aspect)));
+        }
+    }
+    // A place has a zero: a joint's is where its maker put it, any other's its frame's.
+    let place = role.role.ends_with("rot")
+        || fields(part, role.mode.as_deref())
+            .iter()
+            .filter(|f| row.fields.contains(&f.name.as_str()))
+            .any(|f| ["rad", "deg", "m", "mm"].contains(&f.unit.as_str()));
+    let zero = row.rule(Aspect::Zero);
+    let joints = ["joints", "hand"].contains(&part.kind.as_str());
+    let kept = matches!(zero, Rule::Said(_)) || zero == Rule::Fixed && !joints;
+    if place && role.mode.as_deref() != Some("delta") && !kept {
+        weak.push(format!("its zero is {zero:?}"));
+    }
+    weak
+}
+
+#[test]
+fn whatever_a_part_states_for_a_role_is_proven_and_a_place_has_a_zero() {
+    let check = |table: &[Row]| -> Vec<String> {
+        let mut found = Vec::new();
+        for kind in every_kind() {
+            for mode in [None]
+                .into_iter()
+                .chain(modes(kind).iter().copied().map(Some))
+            {
+                // A model commands no switch.
+                if (kind, mode) == ("switch", Some("set")) {
+                    continue;
+                }
+                let (path, part) = declared(kind, mode);
+                let robot = robot(path, &part);
+                let contract = RobotContract::from_parts("arm", &robot, None, None).unwrap();
+                let roles = contract.roles.iter();
+                for role in roles.filter(|r| r.path == path && r.mode.is_some() == mode.is_some()) {
+                    for field in super::super::agree::fields(role, &robot[0]) {
+                        let row = row_of(table, kind, field, mode).unwrap();
+                        let weak = weak(row, role, &robot[0]);
+                        found.extend(weak.iter().map(|w| format!("{kind} {field} {mode:?}: {w}")));
+                    }
+                }
+            }
+        }
+        found
+    };
+    assert_eq!(check(TABLE), [""; 0]);
+
+    // Each of these passed every other test when it was weakened, with the document written again.
+    for (kind, field, mode, aspect) in [
+        ("velocity", "angular", None, Aspect::Frame),
+        ("joints", "pos", Some("position"), Aspect::Zero),
+        ("wrench", "force", Some("wrench"), Aspect::Unit),
+        ("pose", "pos", Some("delta"), Aspect::Reference),
+    ] {
+        let mut table = TABLE.to_vec();
+        let at = table
+            .iter()
+            .position(|r| r.kind == kind && r.fields.contains(&field) && r.mode == mode);
+        table[at.unwrap()].rules[aspect as usize] = Rule::None;
+        assert!(!check(&table).is_empty(), "{kind} {field} {aspect:?}");
+    }
 }
 
 #[test]
@@ -525,7 +615,10 @@ fn a_part_that_cannot_say_what_a_spec_can_is_named_with_what_to_do() {
             }
         });
         let said = checked(&nameless, &spec).unwrap_or_else(|why| panic!("{labels:?}: {why}"));
-        assert!(said[0].contains("names none of its joints"), "{said:?}");
+        let none = said
+            .iter()
+            .any(|line| line.contains("names none of its joints"));
+        assert!(none, "{said:?}");
     }
 }
 
@@ -571,6 +664,7 @@ fn rendered() -> String {
             }
         }
     }
+    gaps.push(SIZES);
     out.push_str(
         "\nWhat is said, and what the user can do:\n\n| Nothing checks | What to do |\n|---|---|\n",
     );
