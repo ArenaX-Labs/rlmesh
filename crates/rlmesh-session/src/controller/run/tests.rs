@@ -387,11 +387,13 @@ fn a_run_with_no_start_says_once_what_it_waits_for_and_again_as_it_ends() {
         next_start(&mut state, &world, &mut model);
     }
     assert_eq!(world.asked_why.get(), 0);
+    let waited = Some(r#"Some(["arm"]) false"#);
+    assert_eq!(state.waited(&world).as_deref(), waited, "as it ends");
+    world.asked_why.set(0);
     while world.now.get() < T0 + 9_000 * MS {
         next_start(&mut state, &world, &mut model);
     }
     assert_eq!(world.asked_why.get(), 1);
-    let waited = Some(r#"Some(["arm"]) false"#);
     assert_eq!(state.waited(&world).as_deref(), waited);
     *world.skip.borrow_mut() = None;
     assert_eq!(next_start(&mut state, &world, &mut model).0, "started");

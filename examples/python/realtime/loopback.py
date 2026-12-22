@@ -85,7 +85,7 @@ def main() -> None:
                 max_action_age_ms=1000,
             ),
         )
-        ft = robot.add("wrist/ft", parts.Wrench(hz=500, frame="tool0"))
+        ft = robot.add("wrist/ft", parts.Wrench(hz=500, frame="tool"))
         task = robot.add("task", parts.Text())
         robot.connect()
         robot.arm()

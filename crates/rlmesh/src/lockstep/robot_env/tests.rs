@@ -627,6 +627,21 @@ fn a_model_that_cannot_drive_the_robot_is_refused_naming_its_parts_and_modes() {
 }
 
 #[test]
+fn an_absolute_pose_in_a_frame_a_spec_has_no_word_for_is_refused_by_its_frame() {
+    let robot = r#"{"arm/tcp": {"kind": "pose", "frame": "base", "child": "tool0",
+        "command": "absolute", "safe": "hold"}}"#;
+    let refused = drives(robot, &[("action/eef_pos", None)]).unwrap_err();
+    for named in ["arm/tcp is in frame \"base\"", "robot_base"] {
+        assert!(refused.contains(named), "{named}: {refused}");
+    }
+    let known = robot.replace("\"base\"", "\"robot_base\"");
+    assert_eq!(
+        drives(&known, &[("action/eef_pos", None)]).unwrap(),
+        ["arm.tcp"]
+    );
+}
+
+#[test]
 fn a_role_two_parts_take_is_refused_until_the_output_names_one() {
     let joints = r#"{"kind": "joints", "count": 2, "command": "position", "safe": "hold"}"#;
     let robot = format!(r#"{{"left/arm/arm": {joints}, "right/arm/arm": {joints}}}"#);

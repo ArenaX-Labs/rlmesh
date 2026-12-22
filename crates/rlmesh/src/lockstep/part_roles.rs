@@ -20,29 +20,8 @@
 //! # Parts to roles
 //!
 //! [`OBSERVED`] and [`COMMANDED`] are the specification of how a robot's
-//! parts become the tags a model's spec binds against. Each row names a kind,
-//! where its part sits, the fields or command mode it reads and the role they
-//! carry:
-//!
-//! | Kind | At | Reads | Role |
-//! |---|---|---|---|
-//! | `camera` | `…/scene/cam` | `image` | `image/primary` |
-//! | `camera` | `…/scene/cam_side` | `image` | `image/secondary` |
-//! | `camera` | `…/wrist/cam` | `image` | `image/wrist` |
-//! | `text` | `task` | `text` | `text/instruction` |
-//! | `joints` | `…/gripper/fingers` | `pos` | `proprio/gripper` |
-//! | `joints` | any, tail `arm` | `pos`, `vel`, `effort` | `proprio/joint_pos`, `proprio/joint_vel`, `x/joint_torque` |
-//! | `gripper` | any, tail `gripper` | `pos` | `proprio/gripper` |
-//! | `wrench` | any, tail `wrist/ft` | `force` then `torque`, one vector | `proprio/eef_wrench` |
-//! | `pose` | any, tail `tcp` | `pos`, `rot` | `proprio/eef_pos`, `proprio/eef_rot` |
-//! | `imu` | any, tail `imu` | `ang_vel` | `proprio/base_ang_vel` |
-//! | `imu` | any, tail `imu` | `orientation` | `proprio/base_rot` |
-//! | `imu` | any, tail `imu` | `gravity`, when it publishes no `orientation` | `proprio/base_rot` as `gravity_xyz` |
-//! | `velocity` | any, tail `twist` | `angular`, when spatial (3 wide) | `proprio/base_ang_vel` |
-//! | `joints` | any, tail `arm` | command `position`, `velocity`, `torque` | `action/joint_pos`, `action/joint_vel`, `x/joint_torque` |
-//! | `gripper` | any, tail `gripper` | command `position` | `action/gripper` |
-//! | `pose` | any, tail `tcp` | command `absolute` | `action/eef_pos`, `action/eef_rot` |
-//! | `pose` | any, tail `tcp` | command `delta` | `action/delta_eef_pos`, `action/delta_eef_rot` |
+//! parts become the tags a model's spec binds against: a kind, where its part
+//! sits, the fields or command mode it reads and the role they carry.
 //!
 //! - A row at a tail or an exact path is more specific than a row at any
 //!   path: when one fits a part, the rows at any path for its kind do not

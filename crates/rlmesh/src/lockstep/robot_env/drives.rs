@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use rlmesh_adapters::v1::ModelSpec;
+use rlmesh_adapters::v1::{FRAMES, ModelSpec};
 use rlmesh_session::wire::PartSpec;
 use serde::Deserialize;
 use serde_json::Value as Json;
@@ -143,9 +143,19 @@ fn picked<'c, 'p>(
         let part = match (wanted, takes.as_slice()) {
             (_, []) if drops => continue,
             (_, []) => {
+                let wordless = commandable
+                    .iter()
+                    .find(|(_, p)| p.kind == "pose" && !FRAMES.contains(&p.frame.as_str()));
+                let why = wordless.map_or(String::new(), |(_, p)| {
+                    format!(
+                        ". {} is in frame {:?}, which a spec has no word for: the robot must \
+                         declare one of {FRAMES:?}",
+                        p.path, p.frame
+                    )
+                });
                 return Err(format!(
                     "no part of robot {robot} takes the model's action role {role:?}: it takes \
-                     commands at {}",
+                     commands at {}{why}",
                     every()
                 ));
             }
