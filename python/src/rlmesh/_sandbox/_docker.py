@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import socket
 import subprocess
+import threading
 from collections.abc import Mapping
 
 from .._rlmesh import (
@@ -19,6 +21,16 @@ from .._rlmesh import (
 #: HTTP/2 preface plus an empty SETTINGS frame; a v1 (gRPC) server answers with SETTINGS.
 _H2_PREFACE = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" + bytes([0, 0, 0, 4, 0, 0, 0, 0, 0])
 _H2_SETTINGS = 0x04
+
+#: Runs its arguments, then leaves a shell that removes the container named by ``$0`` unless it reads
+#: a line from stdin. Stdin ends without one when the caller gave up or its process ended.
+_GUARDED_RUN = """\
+exec 3<&0
+"$@" </dev/null 3<&-
+status=$?
+(read -r keep <&3 || exec docker rm -f "$0") >/dev/null 2>&1 &
+exit $status
+"""
 
 
 class Docker:
@@ -46,6 +58,42 @@ class Docker:
             timeout=timeout,
             env=None if env is None else {**os.environ, **env},
         )
+
+    def start(
+        self, cmd: list[str], *, name: str, timeout: float, env: Mapping[str, str]
+    ) -> subprocess.CompletedProcess[str]:
+        """Run ``cmd``, a ``docker run -d`` that names its container ``name``.
+
+        The container stays only if this returns with exit status 0. When it
+        fails, or a timeout, a Ctrl-C or the end of this process cuts it short,
+        the container is removed as soon as ``docker run`` has ended. That runs
+        in a session of its own, so the terminal's Ctrl-C does not reach it.
+        """
+        held, hold = os.pipe()
+        try:
+            try:
+                guard = subprocess.Popen(
+                    ["sh", "-c", _GUARDED_RUN, name, *cmd],
+                    stdin=held,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    env={**os.environ, **env},
+                    start_new_session=True,
+                )
+            finally:
+                os.close(held)
+            try:
+                stdout, stderr = guard.communicate(timeout=timeout)
+            except BaseException:
+                threading.Thread(target=guard.wait, daemon=True).start()
+                raise
+            if guard.returncode == 0:
+                with contextlib.suppress(BrokenPipeError):
+                    os.write(hold, b"\n")
+        finally:
+            os.close(hold)
+        return subprocess.CompletedProcess(cmd, guard.returncode, stdout, stderr)
 
     def accepts(self, base: tuple[str, int]) -> bool:
         """Whether something listens at ``base``."""

@@ -122,6 +122,7 @@ def test_build_options_ask_for_a_build() -> None:
 def test_prebuilt_run_cmd_is_hardened_with_image_last() -> None:
     cmd = sandbox.prebuilt_run_cmd(
         "img:1",
+        container="c1",
         env_vars={"RLMESH_MAKE_KWARGS": '{"suite": "a"}'},
         gpus="2",
         host_port=40000,
@@ -201,6 +202,7 @@ def test_sandbox_model_params_inject_make_kwargs(fake_docker: FakeDocker) -> Non
 def test_prebuilt_run_cmd_emits_user_before_image() -> None:
     cmd = sandbox.prebuilt_run_cmd(
         "img:1",
+        container="c1",
         env_vars={},
         gpus=None,
         host_port=40000,
@@ -216,6 +218,7 @@ def test_prebuilt_run_cmd_emits_user_before_image() -> None:
 def test_prebuilt_run_cmd_default_emits_no_user_flag() -> None:
     cmd = sandbox.prebuilt_run_cmd(
         "img:1",
+        container="c1",
         env_vars={},
         gpus=None,
         host_port=40000,
@@ -289,7 +292,7 @@ def test_sandbox_model_runtime_and_rejects_build_runtime_params() -> None:
             rlmesh.SandboxModel("m:latest", **{name: "x"})  # type: ignore[arg-type]
 
 
-def test_run_docker_converts_timeout_into_daemon_error(
+def test_a_docker_command_that_takes_too_long_is_named_with_the_wait(
     fake_docker: FakeDocker,
 ) -> None:
     fake_docker.reply(
@@ -297,7 +300,9 @@ def test_run_docker_converts_timeout_into_daemon_error(
         "inspect",
         raises=subprocess.TimeoutExpired(cmd=["docker", "inspect"], timeout=60.0),
     )
-    with pytest.raises(RuntimeError, match="Docker daemon not responding"):
+    with pytest.raises(
+        RuntimeError, match="waited 60s for 'docker inspect x', and Docker has not"
+    ):
         _sources.run_docker(["docker", "inspect", "x"])
 
 

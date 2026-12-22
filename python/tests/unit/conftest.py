@@ -70,6 +70,12 @@ class FakeDocker:
                 return reply
         raise AssertionError(f"unexpected docker call: {cmd}")
 
+    def start(
+        self, cmd: list[str], *, name: str, timeout: float, env: Mapping[str, str]
+    ) -> subprocess.CompletedProcess[str]:
+        assert cmd[cmd.index("--name") + 1] == name
+        return self.run(cmd, timeout=timeout, env=env)
+
     def start_build(self, source: str, **options: object) -> dict[str, str]:
         self.started.append({"source": source, **options})
         return self.start_reply

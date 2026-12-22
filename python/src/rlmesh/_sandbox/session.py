@@ -5,8 +5,10 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import subprocess
 import threading
 import time
+import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, fields
 from os import PathLike, fspath
@@ -15,7 +17,7 @@ from typing import TYPE_CHECKING, TypedDict, cast
 from .._client._endpoint import redact_address
 from .._rlmesh import names_revision_mismatch as _names_revision_mismatch
 from .._rlmesh import redact_secrets as _redact_secrets
-from . import _docker
+from . import _docker, _sources
 from ._sources import (
     docker_image_exists,
     docker_pull,
@@ -589,8 +591,11 @@ def start_prebuilt_container(
         if render_size is not None:
             env_vars["RLMESH_RENDER_SIZE"] = f"{render_size[0]}x{render_size[1]}"
 
+        # Named before it exists, so that a start cut short can still remove it.
+        container = f"rlmesh-sandbox-{name}-{uuid.uuid4().hex}"
         cmd = prebuilt_run_cmd(
             image,
+            container=container,
             env_vars=env_vars,
             gpus=gpus,
             devices=devices,
@@ -601,7 +606,18 @@ def start_prebuilt_container(
             owner_pid_ns=pid_namespace_id(),
             pass_env=[HOST_IDENTITY_VAR],
         )
-        proc = run_docker(cmd, env={HOST_IDENTITY_VAR: identity})
+        timeout = _sources.DOCKER_RUN_TIMEOUT_SECONDS
+        try:
+            proc = docker.start(
+                cmd, name=container, timeout=timeout, env={HOST_IDENTITY_VAR: identity}
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(
+                f"waited {timeout:.0f}s for Docker to start a container of {image!r}, "
+                "and it has not answered: its daemon is busy or stuck; the container is "
+                "removed if it still starts; see whether 'docker ps' answers, then try "
+                "again"
+            ) from exc
     if proc.returncode != 0:
         raise RuntimeError(
             f"failed to start prebuilt container ({proc.returncode}):\n{proc.stderr}"
@@ -618,6 +634,7 @@ def start_prebuilt_container(
 def prebuilt_run_cmd(
     image: str,
     *,
+    container: str,
     env_vars: Mapping[str, str],
     gpus: str | None,
     host_port: int,
@@ -640,6 +657,8 @@ def prebuilt_run_cmd(
         "docker",
         "run",
         "-d",
+        "--name",
+        container,
         "-p",
         f"127.0.0.1:{host_port}:{host_port}",
         "--cap-drop",

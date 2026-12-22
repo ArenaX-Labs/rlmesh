@@ -85,6 +85,10 @@ pub fn sandbox_start_env(
         })
     });
     let started = started.map_err(PyRuntimeError::new_err)?;
+    if let Err(interrupt) = py.check_signals() {
+        let _ = py.detach(|| super::discard_container(&started.container_id));
+        return Err(interrupt);
+    }
 
     Python::attach(|py| {
         let info = PyDict::new(py);

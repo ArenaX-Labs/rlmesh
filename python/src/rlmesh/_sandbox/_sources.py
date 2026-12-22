@@ -7,6 +7,7 @@ Lifecycle-free helpers used by :mod:`rlmesh._sandbox.session` and
 from __future__ import annotations
 
 import re
+import shlex
 import subprocess
 import sys
 import warnings
@@ -19,6 +20,11 @@ SourceKind = Literal["build", "prebuilt"]
 
 #: Upper bound for a quick Docker CLI call, so a wedged daemon errors instead of hanging.
 DOCKER_TIMEOUT_SECONDS = 60.0
+
+#: Upper bound for ``docker run -d`` of a local image. The daemon first mounts the image and sets up
+#: its devices, which took over 60 s for a 40 GB image on a busy machine. Ctrl-C ends the wait
+#: at any time, so this limit is only for a daemon that never answers.
+DOCKER_RUN_TIMEOUT_SECONDS = 300.0
 
 #: Upper bound for ``docker pull``; a large image over a slow link is legitimate.
 DOCKER_PULL_TIMEOUT_SECONDS = 1800.0
@@ -35,15 +41,15 @@ def run_docker(
     ``env`` adds to the CLI's environment: a secret a ``-e NAME`` passes on
     without putting it in argv.
 
-    A timeout becomes a ``RuntimeError`` naming the stalled command.
+    A timeout becomes a ``RuntimeError`` naming the command and the wait.
     """
     try:
         return _docker.DOCKER.run(cmd, timeout=timeout, env=env)
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(
-            f"Docker daemon not responding: '{' '.join(cmd[:2])}' did not "
-            f"complete within {timeout:.0f}s; check that Docker is running "
-            "and responsive, then retry"
+            f"waited {timeout:.0f}s for {shlex.join(cmd)!r}, and Docker has not "
+            "answered: its daemon is busy or stuck; see whether 'docker ps' answers, "
+            "then try again"
         ) from exc
 
 
@@ -234,6 +240,7 @@ def _log_resolution(source: str, kind: SourceKind, detail: str) -> None:
 
 __all__ = [
     "DOCKER_PULL_TIMEOUT_SECONDS",
+    "DOCKER_RUN_TIMEOUT_SECONDS",
     "DOCKER_TIMEOUT_SECONDS",
     "SourceKind",
     "docker_image_exists",

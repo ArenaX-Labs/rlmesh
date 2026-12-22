@@ -1,4 +1,5 @@
 use std::fs;
+use std::os::unix::process::CommandExt;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -103,6 +104,8 @@ pub async fn run_container_async(
     // The value rides docker's environment, never its argv.
     let (identity, key) = launch_identity()?;
     let output = Command::new("docker")
+        // Out of the terminal's reach: a Ctrl-C would end it before it says what became of the container.
+        .process_group(0)
         .env(HOST_IDENTITY_VAR, identity.as_str())
         .args(docker_run_args(
             &container_name,
@@ -114,7 +117,7 @@ pub async fn run_container_async(
         .output()
         .context("failed to start docker container")?;
     if !output.status.success() {
-        let _ = remove_container(&container_name);
+        let _ = discard_container(&container_name);
         bail!("docker run failed:\n{}", command_output(&output));
     }
 
