@@ -1134,7 +1134,7 @@ calls = []
 def mine(*_):
     calls.append(1)
     if len(calls) == 1:
-        os.kill(os.getpid(), signal.SIGTERM)
+        signal.raise_signal(signal.SIGTERM)
         say("still in the first")
     say("handled", len(calls))
 signal.signal(signal.SIGTERM, mine)
@@ -1142,7 +1142,7 @@ loop = threading.Thread(target=main)
 beside_the_loop()
 over.set()
 loop.join()
-os.kill(os.getpid(), signal.SIGTERM)
+signal.raise_signal(signal.SIGTERM)
 """
     setup = f"{IN_A_SECOND_THREAD}\nover = threading.Event()"
     cart = program("if over.is_set(): break", setup=setup, run=run)
