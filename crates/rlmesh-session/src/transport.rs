@@ -847,11 +847,12 @@ impl Sessions {
     }
 
     /// What [`zenoh::open`] does, keeping the runtime, which closing the session then leaves
-    /// open: dropping what this returns, or a failed start, closes both. It runs on Zenoh's own
-    /// threads, as there: the link belongs to the runtime it is opened on, and must stay up
-    /// while the caller's is blocked.
+    /// open: dropping what this returns, or a failed start, closes both. A link it dials
+    /// belongs to the runtime this runs on: never the caller's, which may be blocked while the
+    /// link must stay up, but Zenoh's receiving one, so what arrives wakes the thread that
+    /// reads it and not another that passes it on.
     async fn open(config: zenoh::Config) -> Result<Self, SessionError> {
-        let opening = ZRuntime::Application.spawn(async move {
+        let opening = ZRuntime::RX.spawn(async move {
             let mut runtime = RuntimeBuilder::new(config).build().await?;
             let session = zenoh::session::init(runtime.clone().into()).await?;
             let sessions = Self::shared(session, Some(runtime.clone()));
