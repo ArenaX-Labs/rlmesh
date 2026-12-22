@@ -349,9 +349,24 @@ fn validate_typed_bounds(
         );
     }
 
-    let low_scalars = decode_typed(low, dtype, path)?;
-    let high_scalars = decode_typed(high, dtype, path)?;
-    for (index, (lo, hi)) in low_scalars.iter().zip(high_scalars.iter()).enumerate() {
+    const CHUNK: usize = 4096;
+    let mut elements = 0..;
+    for (low, high) in low.chunks(CHUNK * elem).zip(high.chunks(CHUNK * elem)) {
+        let low = decode_typed(low, dtype, path)?;
+        let high = decode_typed(high, dtype, path)?;
+        validate_typed_chunk(&low, &high, &mut elements, dtype, path)?;
+    }
+    Ok(())
+}
+
+fn validate_typed_chunk(
+    low: &[Scalar],
+    high: &[Scalar],
+    elements: &mut std::ops::RangeFrom<usize>,
+    dtype: DType,
+    path: &str,
+) -> Result<(), SpaceError> {
+    for ((lo, hi), index) in low.iter().zip(high).zip(elements) {
         if matches!(*lo, Scalar::Float(v) if v.is_nan())
             || matches!(*hi, Scalar::Float(v) if v.is_nan())
         {
