@@ -16,8 +16,8 @@ fn current() -> libc::sighandler_t {
     sigaction(libc::SIGINT, std::ptr::null()).sa_sigaction
 }
 
-#[test]
-fn a_signal_received_before_the_watcher_starts_is_delivered() {
+#[tokio::test]
+async fn a_signal_received_before_the_watcher_starts_is_delivered() {
     let trigger = crate::lifecycle::ShutdownTrigger::new();
     let mut registry = Registry::default();
     registry.servers.insert(
@@ -34,12 +34,7 @@ fn a_signal_received_before_the_watcher_starts_is_delivered() {
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
     let watcher = std::thread::spawn(move || watch(&flag, 0, 0));
-    for _ in 0..100 {
-        if trigger.reason().is_some() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(2));
-    }
+    trigger.cancelled().await;
     stop.store(true, Ordering::SeqCst);
     watcher.join().unwrap();
     assert_eq!(trigger.reason().as_deref(), Some("sigterm"));
