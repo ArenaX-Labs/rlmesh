@@ -23,7 +23,7 @@ use core::fmt;
 use core::time::Duration;
 
 use crate::wire::ids::{ChannelId, ParticipantId};
-use crate::wire::path::{APPLIED, MAX_DEPTH, MAX_PATH_LEN, MAX_SEGMENT_LEN, PartPath};
+use crate::wire::path::{MAX_DEPTH, MAX_PATH_LEN, MAX_SEGMENT_LEN, PartPath};
 
 /// The most fields a part has.
 pub const MAX_FIELDS: usize = 16;
@@ -819,12 +819,6 @@ pub fn check_bools(fields: &[FieldSpec], layout: &Layout, value: &[u8]) -> Resul
         }
     }
     Ok(())
-}
-
-/// Whether `path` is an applied stream's key path.
-pub fn is_applied_path(path: &str) -> bool {
-    path.rsplit_once('/')
-        .is_some_and(|(_, last)| last == APPLIED)
 }
 
 #[cfg(test)]
