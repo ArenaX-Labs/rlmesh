@@ -144,7 +144,20 @@ fn a_signal_nothing_acted_on_goes_to_the_programs_handler_and_one_acted_on_does_
         if acted {
             act();
         }
-        drop(serve);
+        // The thread that ends the serve blocks the signal, as a program's worker threads may.
+        let ending = std::thread::spawn(move || {
+            // SAFETY: plain libc calls on a set they fill.
+            unsafe {
+                let mut blocked: libc::sigset_t = std::mem::zeroed();
+                libc::sigfillset(&mut blocked);
+                libc::pthread_sigmask(libc::SIG_BLOCK, &blocked, std::ptr::null_mut());
+            }
+            drop(serve);
+        });
+        ending.join().unwrap();
+        while PROGRAMS.load(Ordering::SeqCst) < had {
+            std::thread::yield_now();
+        }
         assert_eq!(trigger.reason().is_some(), acted);
         assert_eq!(PROGRAMS.load(Ordering::SeqCst), had, "acted on: {acted}");
     }

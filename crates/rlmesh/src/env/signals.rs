@@ -343,8 +343,9 @@ mod unix {
         }
         drop(state);
         for signal in late.into_iter().flatten() {
-            // SAFETY: a plain libc call with a valid signal number.
-            unsafe { libc::raise(signal) };
+            // To the process: this thread may block the signal, and `raise` reaches no other.
+            // SAFETY: plain libc calls with a valid signal number.
+            unsafe { libc::kill(libc::getpid(), signal) };
         }
     }
 
