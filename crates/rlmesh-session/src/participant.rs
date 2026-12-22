@@ -30,6 +30,7 @@ mod verbs;
 
 pub(crate) use attach::LIVE_WAIT;
 pub use config::ParticipantConfig;
+pub(crate) use config::{OwnSeats, Seat};
 pub(crate) use edge::LocalLatch;
 pub use edge::{AuthorityView, ClearAnswer, EdgeReport, ManualView, SafeReporter};
 pub use endpoints::HealthSubscription;
@@ -161,6 +162,11 @@ impl Participant {
             .link
             .get()
             .map(|link| lock(link).accept().generation)
+    }
+
+    pub(crate) fn seat(&self) -> Option<Seat> {
+        let link = lock(self.shared.link.get()?);
+        Some((link.accept().host_instance, link.accept().generation))
     }
 
     /// The session's keys.

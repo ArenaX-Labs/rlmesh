@@ -15,7 +15,7 @@ use crate::address::{Address, HostingOptions, Placed, SessionAddress, place_with
 use crate::controller::{Controller, ControllerConfig, ControllerError};
 use crate::edge::{Due, EdgeConfig, EdgeError, EdgeMode, Published, Rejection, Robot};
 use crate::error::SessionError;
-use crate::participant::LIVE_WAIT;
+use crate::participant::{LIVE_WAIT, OwnSeats};
 use crate::spec::apply::Tensor;
 use crate::spec::bind::Dir;
 use crate::spec::controller::Allow;
@@ -263,6 +263,16 @@ pub async fn connect_robot(
     robot_json: &str,
     timeout: Duration,
 ) -> Result<Robot, EdgeError> {
+    join_robot(address, name, robot_json, timeout, None).await
+}
+
+async fn join_robot(
+    address: &SessionAddress,
+    name: &str,
+    robot_json: &str,
+    timeout: Duration,
+    own: Option<OwnSeats>,
+) -> Result<Robot, EdgeError> {
     let latch = address
         .credential()
         .ok()
@@ -273,7 +283,10 @@ pub async fn connect_robot(
             vec![Role::Embodiment],
             PriorityClass::Scripted,
             timeout,
-            |config| config.latch = latch,
+            |config| {
+                config.latch = latch;
+                config.own = own;
+            },
         )
         .await?;
     Robot::declare(participant, robot_json, EdgeConfig::default()).await
@@ -340,19 +353,14 @@ fn dropped(robot: &Robot, silence: &mut Silence) -> Option<bool> {
 /// `robot_json` and is swapped into `slot`, so the binding's next call uses it. A
 /// command group the old robot drove answers its first `due` on the new one with
 /// its safe behaviour ([`Robot::follow`]). Runs until the slot empties or another
-/// process takes the name over: the robot in the slot then gives up, and its next
-/// calls say so ([`Robot::give_up`]).
+/// process takes the name over, seen in the session or when this one joins again: the
+/// robot in the slot then gives up, and its next calls say so ([`Robot::give_up`]).
 pub fn keep_joined(
     slot: RobotSlot,
     address: SessionAddress,
     name: String,
     robot_json: String,
 ) -> tokio::task::JoinHandle<()> {
-    let current = move |slot: &RobotSlot| {
-        slot.lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-    };
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(PRESENCE_CHECK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -364,41 +372,69 @@ pub fn keep_joined(
             };
             match dropped(&robot, &mut silence) {
                 Some(false) => continue,
-                None => {
-                    tracing::warn!(robot = %name, "another process took this robot's name over");
-                    robot.give_up();
-                    return;
-                }
+                None => return taken_over(&robot, &name),
                 Some(true) => {}
             }
             tracing::warn!(robot = %name, "the host dropped this robot: joining again");
             robot.participant().free_name(LIVE_WAIT).await;
             drop(robot);
-            loop {
-                if current(&slot).is_none() {
-                    return;
-                }
-                match connect_robot(&address, &name, &robot_json, REJOIN_ATTACH).await {
-                    Ok(robot) => {
-                        let mut held = slot
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        let Some(before) = held.as_ref() else {
-                            return;
-                        };
-                        robot.follow(before);
-                        *held = Some(Arc::new(robot));
-                        tracing::info!(robot = %name, "joined again");
-                        break;
-                    }
-                    Err(err) => {
-                        tracing::debug!(robot = %name, %err, "rejoin failed; trying again");
-                        tokio::time::sleep(Duration::from_secs(1)).await;
-                    }
-                }
+            if !rejoin(&slot, &address, &name, &robot_json).await {
+                return;
             }
         }
     })
+}
+
+fn current(slot: &RobotSlot) -> Option<Arc<Robot>> {
+    slot.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+fn taken_over(robot: &Robot, name: &str) {
+    tracing::warn!(robot = %name, "another process took this robot's name over");
+    robot.give_up();
+}
+
+/// Joins again until it has, and swaps the new robot into `slot`: `false` when the slot emptied
+/// or another process has the name.
+async fn rejoin(slot: &RobotSlot, address: &SessionAddress, name: &str, robot_json: &str) -> bool {
+    let own = OwnSeats::default();
+    if let Some(robot) = current(slot) {
+        own.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend(robot.participant().seat());
+    }
+    loop {
+        if current(slot).is_none() {
+            return false;
+        }
+        let joined = join_robot(address, name, robot_json, REJOIN_ATTACH, Some(own.clone())).await;
+        match joined {
+            Ok(robot) => {
+                let mut held = slot
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let Some(before) = held.as_ref() else {
+                    return false;
+                };
+                robot.follow(before);
+                *held = Some(Arc::new(robot));
+                tracing::info!(robot = %name, "joined again");
+                return true;
+            }
+            Err(EdgeError::Session(SessionError::TakenOver(_))) => {
+                if let Some(robot) = current(slot) {
+                    taken_over(&robot, name);
+                }
+                return false;
+            }
+            Err(err) => {
+                tracing::debug!(robot = %name, %err, "rejoin failed; trying again");
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        }
+    }
 }
 
 fn process_latch(home: [u8; 32], name: &str) -> Arc<crate::participant::LocalLatch> {
@@ -850,6 +886,63 @@ mod tests {
         let joined_again = gone + CHECK_NS;
         let heard = |now: i64| now - now % 500_000_000;
         assert_eq!(given_up(&mut silence, joined_again, heard), None, "settled");
+    }
+
+    const WAIT: Duration = Duration::from_secs(20);
+    const CART: &str = r#"{"wheel": {"kind": "joints", "count": 1, "fields": ["pos"], "hz": 50,
+        "command": "velocity", "safe": "brake"}}"#;
+
+    /// A session, and the robot `cart` in it.
+    async fn cart() -> (crate::SessionHost, SessionAddress, Arc<Robot>) {
+        let (transport, base) =
+            crate::transport::open_local_listener("127.0.0.1".parse().expect("ip"))
+                .await
+                .expect("transport");
+        let mut address = SessionAddress::new(base, "cart").expect("address");
+        let mut config = crate::HostConfig::new(address.tenant.clone(), address.session);
+        config.health_log = None;
+        address.key = Some(crate::address::AddressKey::of(&config.identity));
+        let host = crate::SessionHost::start(transport, config)
+            .await
+            .expect("host");
+        let robot = connect_robot(&address, "cart", CART, WAIT)
+            .await
+            .expect("the first cart");
+        (host, address, Arc::new(robot))
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_robot_that_joins_again_and_finds_another_under_its_name_is_told() {
+        let (_host, address, mine) = cart().await;
+        mine.participant().free_name(WAIT).await;
+        let _taker = connect_robot(&address, "cart", CART, WAIT)
+            .await
+            .expect("the name was free");
+        let slot: RobotSlot = Arc::new(std::sync::Mutex::new(Some(mine.clone())));
+        let again = tokio::time::timeout(WAIT, rejoin(&slot, &address, "cart", CART)).await;
+        assert!(!again.expect("it stops trying"));
+        let publish = mine.publish("wheel", 0, &[&0.0_f32.to_le_bytes()]);
+        for told in [publish.map(|_| ()), mine.due("wheel").map(|_| ())] {
+            let err = told.expect_err("the program is told");
+            assert!(
+                matches!(&err, SessionError::TakenOver(n) if n == "cart"),
+                "{err}"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_robot_refused_by_its_own_last_presence_waits_until_it_is_gone() {
+        let (_host, address, ghost) = cart().await;
+        let own = OwnSeats::default();
+        own.lock().expect("own").extend(ghost.participant().seat());
+        let join = || join_robot(&address, "cart", CART, WAIT, Some(own.clone()));
+        let err = join().await.err().expect("refused").to_string();
+        assert!(err.contains("already in this session"), "{err}");
+        ghost.participant().free_name(WAIT).await;
+        let robot = join().await.expect("the name is free");
+        let seat = robot.participant().seat().expect("attached");
+        assert_eq!(own.lock().expect("own").last(), Some(&seat));
     }
 
     #[test]

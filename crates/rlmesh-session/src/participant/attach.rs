@@ -25,7 +25,7 @@ use crate::participant::shared::KeyWork;
 use crate::participant::tasks::{
     health_code, heartbeat_loop, install_demands, report_streams, work_keys,
 };
-use crate::participant::{Participant, Shared, lock};
+use crate::participant::{Participant, Seat, Shared, lock};
 use crate::transport::{CONTROL_CONGESTION, CONTROL_PRIORITY, HEARTBEAT_CONGESTION, Transport};
 
 const NO_CREDENTIAL: &str = "no credential for this session: join with the address its host \
@@ -134,6 +134,25 @@ async fn handshake_with(
             "the host's handshake reply failed ({err}): the address's key is not this host's"
         ))
     })
+}
+
+/// Who is attached as `config.id`, by the host's signed state: `None` while nobody heartbeats
+/// under it, or when the host did not answer.
+async fn holder(
+    control: &zenoh::Session,
+    keys: &SessionKeys,
+    config: &ParticipantConfig,
+) -> Option<Seat> {
+    let instance = host_instance(control, keys, config.ctl_timeout)
+        .await
+        .ok()?;
+    // Only for the key the state is signed with: without an `Attach` it takes no effect.
+    let mut attached = handshake_with(control, keys, config, instance).await.ok()?;
+    let key = keys.host_state();
+    let signed = ask(control, &key, None, config.ctl_timeout).await.ok()?;
+    let state = auth::open_state(&mut attached.host, &key, &signed).ok()?;
+    let holder = state.participant(&config.id).filter(|p| p.present)?;
+    Some((instance, holder.generation))
 }
 
 pub(super) async fn ask(
@@ -401,6 +420,12 @@ impl Participant {
         if linked(&transport, config.host_timeout).await
             && live(&control, key.clone(), LIVE_WAIT).await
         {
+            if let Some(own) = &config.own
+                && let Some(holder) = holder(&control, &keys, &config).await
+                && !lock(own).contains(&holder)
+            {
+                return Err(SessionError::TakenOver(config.id.to_string()));
+            }
             return Err(SessionError::Config(format!(
                 "participant {} is already in this session: serve under another name, or stop \
                  the one there first",
@@ -427,6 +452,9 @@ impl Participant {
         );
         let attached = handshake(&control, &keys, &config, &dialed).await?;
         let generation = attached.accept.generation;
+        if let Some(own) = &config.own {
+            lock(own).push((attached.accept.host_instance, generation));
+        }
         let _ = shared
             .link
             .set(Mutex::new(Link::new(config.id.clone(), attached)));
