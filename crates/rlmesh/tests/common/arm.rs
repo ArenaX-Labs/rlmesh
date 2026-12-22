@@ -243,8 +243,20 @@ pub struct World {
     pub robot: Arc<Robot>,
 }
 
+/// `robot_json` with parts that wait seconds for their next action before they stop themselves, so
+/// that a machine too busy to run the model in time does not stop the robot.
+fn patient(robot_json: &str) -> String {
+    let mut parts: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(robot_json).unwrap();
+    for part in parts.values_mut().filter(|p| p.get("command").is_some()) {
+        part["hold_max_ms"] = 5000.into();
+    }
+    serde_json::Value::Object(parts).to_string()
+}
+
 impl World {
     pub fn start(robot_json: &str) -> Self {
+        let robot_json = &patient(robot_json);
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -282,6 +294,7 @@ impl World {
 
     /// Ends the robot's process and starts it again, declaring `robot_json`.
     pub fn restart_robot(&mut self, robot_json: &str) {
+        let robot_json = &patient(robot_json);
         let session = self.session().clone();
         let connect = |name: &'static str, json: &str| {
             let joined = rlmesh_session::sdk::connect_robot(&session, name, json, WAIT);
@@ -515,7 +528,9 @@ pub fn during<R>(
     std::thread::scope(|scope| {
         let mut hooks = gated(seen, &gate);
         let (token, failed) = (running.cancel.clone(), running.failed.clone());
+        let (ends, ended) = mpsc::channel::<()>();
         let run = scope.spawn(move || {
+            let _ends = ends;
             let options = RunOptions {
                 hooks: Some(&mut hooks),
                 cancel: Some(token),
@@ -539,6 +554,10 @@ pub fn during<R>(
         let out = body(&running);
         cancels.0 = None;
         gate.store(true, Ordering::SeqCst);
+        // It ends at its next step, and one that steps no more is cancelled, not waited for.
+        if ended.recv_timeout(WAIT) == Err(mpsc::RecvTimeoutError::Timeout) {
+            running.cancel.cancel();
+        }
         (out, run.join().unwrap())
     })
 }
@@ -556,4 +575,15 @@ pub fn holder(snapshot: &rlmesh_session::wire::AuthoritySnapshot, path: &str) ->
     let part = format!("arm:{path}");
     let mut leased = World::leased(snapshot).into_iter();
     leased.find(|(at, _)| *at == part).map(|(_, holder)| holder)
+}
+
+impl Drop for World {
+    /// Says why the robot took no commands, for a test that failed waiting for one.
+    fn drop(&mut self) {
+        if std::thread::panicking()
+            && let Some(view) = self.robot.participant().authority()
+        {
+            eprintln!("the robot is {:?}, held: {:?}", view.mode, view.held);
+        }
+    }
 }

@@ -180,13 +180,19 @@ fn a_chunk_s_actions_reach_the_robot_in_the_model_s_order() {
         clock: wall(20.0, 8),
         ..Default::default()
     };
-    let (sent, _) = during(&model(&Ramp), &world.address(), options, |_| {
+    let (sent, result) = during(&model(&Ramp), &world.address(), options, |_| {
         robot.until("tcp", |v| v[0] > 0.07);
         robot.of("tcp")
     });
     let first: Vec<f32> = sent.iter().map(|v| v[0]).collect();
     assert!(first[0] < 0.07, "{first:?}");
-    assert!(first.is_sorted(), "{first:?}");
+    // A chunk's actions rise, so the value falls only where another chunk takes over.
+    let falls = first.windows(2).filter(|pair| pair[1] < pair[0]).count() as u64;
+    let chunks = result.unwrap().wall.unwrap().chunks_sent / 2;
+    assert!(
+        falls < chunks && first.len() as u64 > 2 * falls,
+        "{first:?}"
+    );
 }
 
 #[test]
