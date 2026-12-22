@@ -81,3 +81,41 @@ def test_an_invalid_autoreset_mode_is_refused(mode):
 def test_a_valid_autoreset_mode_is_stripped(mode):
     view = SingleLaneEnv(_Meta({"autoreset_mode": mode, "render_fps": 30}))
     assert view.metadata == {"render_fps": 30}
+
+
+FRAME = np.arange(4 * 6 * 3, dtype=np.uint8).reshape(4, 6, 3)
+
+
+@pytest.mark.parametrize(
+    "rendered",
+    [
+        FRAME,
+        FRAME.tolist(),
+        (FRAME,),
+        FRAME[None],
+        FRAME[None].tolist(),
+        FRAME[..., 0],
+        FRAME[None, ..., 0],
+    ],
+    ids=["frame", "nested", "tuple", "stack", "nested-stack", "grey", "grey-stack"],
+)
+def test_the_one_lane_renders_its_whole_frame(rendered):
+    vector = _one_lane()
+    vector.render = lambda: rendered
+    server = rlmesh.EnvServer(vector, ":0/env")
+    server.start()
+    try:
+        with RemoteEnv(server.address) as env:
+            env.reset(seed=0)
+            shown = np.asarray(env.render())
+    finally:
+        server.shutdown()
+    grey = np.ndim(rendered) == 2 or np.shape(rendered) == (1, 4, 6)
+    np.testing.assert_array_equal(shown, FRAME[..., 0] if grey else FRAME)
+
+
+def test_a_one_lane_env_with_nothing_to_render_gives_no_frame():
+    for rendered in (None, (None,)):
+        vector = _one_lane()
+        vector.render = lambda rendered=rendered: rendered
+        assert SingleLaneEnv(vector).render() is None

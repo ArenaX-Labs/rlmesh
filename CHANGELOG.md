@@ -142,6 +142,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - A Rust, C, C++ or C# environment server whose session host is lost fails with the `ConnectionError` class, as a Python one does, and not with an internal error.
 - An observation that does not fit its declared space is a `ValueError` naming the environment and the space for a Rust, C, C++ or C# environment too. It reached the client as an internal error with no class.
 - A Rust, C, C++ or C# environment renders by the same rules as a Python one. A vector environment gives each sub-environment its own frame, and one frame of the whole vector for index 0 alone, where every index got one row of its pixels. A `render()` that returns something other than an image is a `TypeError` naming what it returned, where it gave no frame.
+- A Python vector environment of one sub-environment that renders a single frame gives the whole frame. It gave the frame's first row.
 
 #### Other bindings (not published)
 
