@@ -163,6 +163,14 @@ fn offset_and_the_per_axis_forms_serialize_only_when_set() {
             "both offset and axis_offset",
         ),
         (
+            r#"{"components": [{"role": "a", "dim": 2, "axis_scale": [1.0, 2.0, 3.0]}]}"#,
+            "declares dim 2 but axis_scale has 3 values",
+        ),
+        (
+            r#"{"components": [{"role": "a", "dim": 2, "axis_offset": [1.0]}]}"#,
+            "declares dim 2 but axis_offset has 1 values",
+        ),
+        (
             r#"{"components": [{"dim": 1, "offset": 1.0}]}"#,
             "role-less",
         ),

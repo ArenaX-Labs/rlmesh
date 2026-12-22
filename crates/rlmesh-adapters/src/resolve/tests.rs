@@ -811,8 +811,12 @@ mod labels {
             err.message
         );
         let model = r#"{"input":{"obs":{"type":"state","components":[{"role":"proprio/joint_pos","dim":12}]}},
-            "output":{"components":[{"role":"action/joint_pos","dim":12,"axis_offset":[1.0]}]}}"#;
-        let err = do_resolve(&go2_env(""), model).expect_err("short vector");
+            "output":{"components":[{"role":"action/joint_pos","dim":12}]}}"#;
+        let tags: EnvTags = serde_json::from_str(&go2_env("")).unwrap();
+        let mut spec: ModelSpec = serde_json::from_str(model).unwrap();
+        spec.output.components[0].axis_offset = Some(vec![1.0]);
+        let err = resolve(&tags, &space(GO2_OBS), &space(GO2_ACT), &spec, false)
+            .expect_err("short vector");
         assert_eq!(err.code, ErrorCode::DimMismatch);
         assert!(
             err.message.contains("the model's axis_offset has 1 values"),

@@ -230,6 +230,13 @@ impl TryFrom<ActionWire> for Action {
                     ));
                 }
                 crate::spec::labels::check_axis(axis, &format!("axis_{name}"), &locus)?;
+                if let Some(axis) = axis.filter(|axis| axis.len() != component.dim as usize) {
+                    return Err(format!(
+                        "{locus}: declares dim {} but axis_{name} has {} values; one value per axis",
+                        component.dim,
+                        axis.len()
+                    ));
+                }
             }
             if let Some(labels) = &component.labels {
                 crate::spec::labels::check_labels(labels, &locus)?;

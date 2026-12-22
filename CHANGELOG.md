@@ -138,6 +138,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - A `bool` Box with an unbounded side converts to a Gymnasium space that holds both values. `to_gymnasium_space(Box(-inf, inf, dtype="bool"))` had both bounds `True`, so the space refused `False`, and an upper bound of 0 raised `ValueError`.
 - Every lane of a Python environment served with more than one lane renders. `RemoteVectorEnv.render(env_index=1)` failed with `single-env render only supports env_index 0, got 1`, and a run that films its lanes got frames of lane 0 alone.
 - `RemoteVectorEnv.render(env_index=i)` returns sub-environment `i`'s frame of a Python vector environment, such as Gymnasium's `SyncVectorEnv`. It returned `None` for every index. A single frame for all the sub-environments, such as a tiled view, is index 0's alone, so `render()` still returns it and a run that films its lanes keeps one video of the whole vector. It came back for every index, and any other index now raises `ValueError`. Have `render()` return one frame per sub-environment to render each. A `render()` that returns something other than an image raises `TypeError` naming what it returned, where it gave `None`.
+- Env tags and a model's output refuse an actuator whose per-axis `scale` or `offset` does not have one value for each of its `dim` axes. Three values for a `dim` of 2 were accepted, and failed only when a model was adapted to the environment.
 
 #### Other bindings (not published)
 
