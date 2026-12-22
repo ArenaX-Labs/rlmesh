@@ -313,15 +313,21 @@ pub(super) fn cleanup_ready(resources: Resources, shared: &Arc<Shared>) -> Resul
     let thread = std::thread::Builder::new()
         .name("rlmesh-env-close".to_string())
         .spawn(move || {
+            let failure =
+                |err| super::super::sync_wire::authored_failure("close", &err).to_string();
             let result = in_callback(id, || match served {
-                Served::Lanes(mut lanes) => lanes.iter_mut().try_for_each(|lane| {
-                    in_callback(id, || lane.close()).map_err(|err| {
-                        super::super::sync_wire::authored_failure("close", &err).to_string()
+                Served::Lanes(mut lanes) => std::thread::scope(|scope| {
+                    let closing: Vec<_> = lanes
+                        .iter_mut()
+                        .map(|lane| scope.spawn(move || in_callback(id, || lane.close())))
+                        .collect();
+                    let closed: Vec<_> = closing.into_iter().map(|lane| lane.join()).collect();
+                    closed.into_iter().try_for_each(|lane| {
+                        lane.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                            .map_err(failure)
                     })
                 }),
-                Served::Vector(mut env) => in_callback(id, || env.close()).map_err(|err| {
-                    super::super::sync_wire::authored_failure("close", &err).to_string()
-                }),
+                Served::Vector(mut env) => in_callback(id, || env.close()).map_err(failure),
             });
             let _ = tx.send(result);
         })

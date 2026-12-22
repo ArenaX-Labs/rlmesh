@@ -774,6 +774,47 @@ fn one_frame_of_a_whole_vector_env_is_lane_0s_and_no_image_is_an_error() {
     }
 }
 
+/// Its `close` returns only once every other copy is closing too.
+struct ClosesTogether(Counter, Arc<std::sync::Barrier>);
+
+impl Env for ClosesTogether {
+    fn observation_space(&self) -> Space {
+        self.0.observation_space()
+    }
+    fn action_space(&self) -> Space {
+        self.0.action_space()
+    }
+    fn reset(&mut self, seed: Option<i64>, opts: Option<&InfoDict>) -> Result<(Value, InfoDict)> {
+        self.0.reset(seed, opts)
+    }
+    fn step(&mut self, action: Option<Value>) -> Result<(Value, f64, bool, bool, InfoDict)> {
+        self.0.step(action)
+    }
+    fn close(&mut self) -> Result<()> {
+        self.1.wait();
+        self.0.close()
+    }
+}
+
+#[test]
+fn copies_close_side_by_side_whether_or_not_they_were_served() {
+    for started in [true, false] {
+        let counters = Arc::new(Counters::default());
+        let all = Arc::new(std::sync::Barrier::new(4));
+        let copy = || ClosesTogether(Counter::new(&counters), Arc::clone(&all));
+        let server = EnvServer::lanes((0..4).map(|_| copy()).collect(), quick()).unwrap();
+        if started {
+            server.start().unwrap();
+        }
+        server.shutdown().unwrap();
+        assert_eq!(
+            counters.closes.load(Ordering::SeqCst),
+            4,
+            "started: {started}"
+        );
+    }
+}
+
 #[test]
 fn a_second_server_on_a_port_hears_what_is_served_there() {
     let counters = Arc::new(Counters::default());

@@ -175,14 +175,20 @@ impl LaneEnv {
         await_reply(rx, lane).await
     }
 
-    /// Close every lane, in lane order.
+    /// Close every lane, side by side: the first failure in lane order, once all have closed.
     pub async fn close(&self, req: CloseRequest) -> Result<(), spaces::EnvRuntimeError> {
-        for (lane, actor) in self.lanes.iter().enumerate() {
+        let closing = self.lanes.iter().enumerate().map(|(lane, actor)| {
             let (tx, rx) = oneshot::channel();
-            actor.send(Job::Close(req.clone(), tx), lane)?;
-            await_reply(rx, lane).await?;
-        }
-        Ok(())
+            let sent = actor.send(Job::Close(req.clone(), tx), lane);
+            async move {
+                sent?;
+                await_reply(rx, lane).await.map(drop)
+            }
+        });
+        futures::future::join_all(closing)
+            .await
+            .into_iter()
+            .collect()
     }
 }
 
