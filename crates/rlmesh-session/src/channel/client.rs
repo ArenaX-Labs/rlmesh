@@ -281,8 +281,9 @@ impl Drop for Ends {
 }
 
 /// Runs `f` on a connection that still lives, on the thread Zenoh receives on. If the handle
-/// turns out to be the last, it is dropped on the connection's runtime: dropping it closes the
-/// link, which waits for that thread.
+/// turns out to be the last, it is dropped on the connection's runtime: it holds a handle of a
+/// Zenoh session, and dropping the last of those waits for Zenoh to close the session, even one
+/// already closed. A thread Zenoh receives on must not wait for Zenoh.
 fn with(inner: &Weak<Inner>, f: impl FnOnce(&Arc<Inner>)) {
     let Some(inner) = inner.upgrade() else { return };
     f(&inner);

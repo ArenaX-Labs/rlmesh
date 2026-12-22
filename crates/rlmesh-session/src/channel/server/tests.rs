@@ -166,6 +166,66 @@ async fn another_connections_call_is_answered_while_a_large_answer_waits_to_be_s
     *SEAL_GATE.lock().unwrap() = None;
 }
 
+/// A large request is admitted off the serve loop, after the loop went back to sleep: the loop
+/// must then sleep until the call's first working notice, not until the idle timeout. The idle
+/// timeout is long, so nothing else wakes the loop while the test looks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_serve_loop_sleeps_until_a_large_requests_working_notice() {
+    let answer = Arc::new(tokio::sync::Notify::new());
+    let held = answer.clone();
+    let serving = listen(
+        "127.0.0.1:0/eval/policy",
+        ServerKind::Model,
+        crate::channel::handler_fn(move |_| {
+            let held = held.clone();
+            async move {
+                held.notified().await;
+                Ok(Answer::Model(Box::new(ModelReply::Done), None))
+            }
+        }),
+        ListenOptions {
+            security: Some(Security::Seal),
+            limits: Some(crate::wire::ChannelLimits {
+                idle_timeout_ms: 600_000,
+                ..crate::channel::core::DEFAULT_LIMITS
+            }),
+            ..ListenOptions::default()
+        },
+    )
+    .await
+    .unwrap();
+    let client = connect(
+        &serving.invite().unwrap(),
+        ServerKind::Model,
+        DialOptions {
+            ride: false,
+            ..DialOptions::default()
+        },
+    )
+    .await
+    .unwrap();
+    let idle = serving.shared.deadline().unwrap();
+    let large = ModelRequest::Release {
+        route: "x".repeat(8 << 20),
+    };
+    let mut replies = client.request(Operation::Model(large)).await.unwrap();
+
+    let sleeps = async {
+        loop {
+            let due = serving.shared.deadline().unwrap();
+            let until = *serving.shared.sleeps_until.lock().unwrap();
+            if due < idle && until == Some(due) {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+    };
+    let slept = tokio::time::timeout(Duration::from_secs(20), sleeps).await;
+    assert!(slept.is_ok(), "the loop still sleeps past the notice");
+    answer.notify_one();
+    assert!(replies.next().await.unwrap().is_ok());
+}
+
 #[test]
 fn intake_drops_an_oversized_query_and_sheds_past_its_queue_or_byte_budget() {
     let (oversized, shed) = (AtomicU64::new(0), AtomicU64::new(0));

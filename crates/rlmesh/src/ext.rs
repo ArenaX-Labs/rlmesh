@@ -84,7 +84,10 @@ pub trait TensorExt: Sized {
         element_strides: Option<&[usize]>,
         byte_offset: usize,
     ) -> Result<Self>;
-    /// Stack same-shaped tensors along a new leading dimension.
+    /// Stack same-shaped tensors along a new leading dimension. Tensors that already lie side
+    /// by side in one storage, as [`unstack`](Self::unstack) leaves them, are not copied: the
+    /// result is a view that keeps the whole of that storage alive, however little of it is
+    /// stacked. [`Tensor::copy`] gives a compact tensor.
     fn stack(tensors: &[Self]) -> Result<Self>;
     /// Split along the leading dimension.
     fn unstack(&self) -> Result<Vec<Self>>;

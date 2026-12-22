@@ -358,6 +358,11 @@ pub(super) struct Shared {
     replying: Arc<AtomicUsize>,
     /// Woken each time a reply is delivered.
     delivered: Notify,
+    /// Woken when a large request is admitted off the serve loop: its deadline may be the next.
+    admitted: Notify,
+    /// What the serve loop sleeps until.
+    #[cfg(test)]
+    sleeps_until: Mutex<Option<tokio::time::Instant>>,
     /// How long past a client's last authenticated message its link moving bytes still counts
     /// as the client heard.
     hold_ns: u64,
@@ -435,7 +440,12 @@ impl Shared {
             },
             len,
             move || inbound.open(),
-            move |arrival, inbound| shared.admit(arrival, inbound),
+            move |arrival, inbound| {
+                shared.admit(arrival, inbound);
+                if len >= BULK_INLINE {
+                    shared.admitted.notify_one();
+                }
+            },
         );
     }
 
@@ -858,6 +868,13 @@ async fn serve(
     let mut rate = HandshakeRate::new(tokio::time::Instant::now());
     loop {
         let deadline = shared.deadline();
+        #[cfg(test)]
+        {
+            *shared
+                .sleeps_until
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = deadline;
+        }
         let due = async {
             match deadline {
                 Some(at) => tokio::time::sleep_until(at).await,
@@ -869,6 +886,7 @@ async fn serve(
             () = cancel.cancelled() => break,
             Some((zid, open)) = queues.transports.recv() => shared.transport(zid, open),
             () = due => shared.tick(&transport),
+            () = shared.admitted.notified() => {}
             Some((query, permit)) = queues.handshakes.recv() => {
                 if rate.take(tokio::time::Instant::now()) {
                     shared.handshake(&mut rng, query, &handshake_key, permit);
@@ -1048,6 +1066,9 @@ impl Serving {
             oversized: AtomicU64::new(0),
             replying: Arc::new(AtomicUsize::new(0)),
             delivered: Notify::new(),
+            admitted: Notify::new(),
+            #[cfg(test)]
+            sleeps_until: Mutex::default(),
             hold_ns,
         });
         let (transports_tx, transports) = mpsc::unbounded_channel();

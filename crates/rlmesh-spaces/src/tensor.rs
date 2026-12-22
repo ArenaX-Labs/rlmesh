@@ -325,7 +325,8 @@ impl Tensor {
 
     /// Stack tensors of identical dtype and shape along a new leading axis: a view over their
     /// storage when they already lie side by side in it, as [`unstack`](Self::unstack) leaves
-    /// them, and a 64-byte-aligned copy otherwise.
+    /// them, and a 64-byte-aligned copy otherwise. The view keeps the whole of that storage
+    /// alive, however little of it is stacked.
     pub fn stack(tensors: &[Tensor]) -> Result<Tensor, TensorError> {
         let Some(first) = tensors.first() else {
             return Err(TensorError::EmptyStack);
