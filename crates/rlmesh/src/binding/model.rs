@@ -74,19 +74,10 @@ pub fn served_model(address: &str) -> Result<crate::RemoteModel> {
     crate::RemoteModel::new(crate::RemoteModelOptions::default().address(address))
 }
 
-/// Runs closures on the thread blocked in [`block_on_caller`]: a binding's
-/// hooks and signal checks on the thread that called a sync run (RUN-8).
+/// Runs closures, a binding's hooks and signal checks, on the thread that
+/// called a sync run.
 #[derive(Clone)]
 pub struct CallerJobs(crate::drive::CallerPort);
-
-/// The caller's end of [`CallerJobs`].
-pub struct CallerQueue(crate::drive::CallerQueue);
-
-/// A job port and its queue.
-pub fn caller_jobs() -> (CallerJobs, CallerQueue) {
-    let (port, queue) = crate::drive::caller_channel();
-    (CallerJobs(port), CallerQueue(queue))
-}
 
 impl CallerJobs {
     /// Run `f` on the caller's thread and await its result; fails with the
@@ -97,17 +88,6 @@ impl CallerJobs {
     ) -> Result<R> {
         self.0.call(move |_side| Ok(f())).await
     }
-}
-
-/// Poll `future` on this thread in segments (inside the library runtime's
-/// context), running each job between segments outside any async execution
-/// context: the facade's sync driver.
-pub fn block_on_caller<F: std::future::Future>(future: F, queue: &mut CallerQueue) -> F::Output {
-    let mut side = crate::drive::CallerSide {
-        env: None,
-        hooks: None,
-    };
-    crate::drive::block_on_caller(future, &mut queue.0, &mut side)
 }
 
 /// Drive `model` in-process against a remote env until the run's episode
