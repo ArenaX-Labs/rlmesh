@@ -260,7 +260,7 @@ def test_serve_env_normalizes_framework_for_guards(
     assert captured["device"] is None
 
 
-def test_envserver_vector_tags_skip_space_validation() -> None:
+def test_a_vector_envs_tags_are_checked_against_the_spaces_of_one_lane() -> None:
     import rlmesh
     import rlmesh.adapters as adapt
     from rlmesh import spaces
@@ -288,13 +288,18 @@ def test_envserver_vector_tags_skip_space_validation() -> None:
         observation={"cam": adapt.ImageTag(adapt.IMAGE_PRIMARY)},
         action=adapt.Action(adapt.Actuator(adapt.ACTION_GRIPPER, dim=1)),
     )
-    with pytest.raises(adapt.AdapterResolutionError, match="tagged as a Dict space"):
-        adapt.tag(_VectorEnv(), mismatched)
     vector = cast("Any", _VectorEnv())
-    with rlmesh.EnvServer(vector, ":0/env", tags=mismatched) as server:
+    with pytest.raises(adapt.AdapterResolutionError, match="tagged as a Dict space"):
+        adapt.tag(vector, mismatched)
+    with pytest.raises(adapt.AdapterResolutionError, match="tagged as a Dict space"):
+        rlmesh.EnvServer(vector, ":0/env", tags=mismatched)
+    fitting = adapt.EnvTags(
+        observation=adapt.StateTag(adapt.JOINT_POS), action=mismatched.action
+    )
+    with rlmesh.EnvServer(vector, ":0/env", tags=fitting) as server:
         published = server.env_contract.metadata
     assert published is not None
-    assert adapt.EnvTags.from_metadata(published) == mismatched
+    assert adapt.EnvTags.from_metadata(published) == fitting
 
 
 def test_from_tensor_rejects_bfloat16() -> None:

@@ -228,6 +228,15 @@ impl EnvServer {
                     }
                     None => vector_contract_of(env.as_ref())?,
                 };
+                if let Some(metadata) = contract.metadata()
+                    && let Some(published) = EnvTags::from_metadata(metadata)?
+                {
+                    crate::adapters::validate(
+                        &published,
+                        &env.single_observation_space(),
+                        &env.single_action_space(),
+                    )?;
+                }
                 check_expected_branch(contract.metadata())?;
                 contract
             }

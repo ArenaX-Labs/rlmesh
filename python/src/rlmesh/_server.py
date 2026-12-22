@@ -211,12 +211,11 @@ class EnvServer:
 
         def prepare(one: Any) -> Any:
             if tags is not None:
-                # Per-lane space validation is deferred for vector envs: served spaces are batched while tags describe one lane.
                 from .adapters import tag
 
-                one = tag(one, tags, validate=not is_vector)
-            elif not is_vector:
-                # Factory stamps use validate=False; validate a scalar env's published tags now to fail at startup.
+                one = tag(one, tags)
+            else:
+                # Factory stamps use validate=False; validate an env's published tags now to fail at startup.
                 from collections.abc import Mapping
 
                 metadata = getattr(one, "metadata", None)
