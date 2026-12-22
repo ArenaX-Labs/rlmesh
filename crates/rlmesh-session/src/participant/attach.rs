@@ -210,7 +210,7 @@ pub(crate) async fn host_seen(
 }
 
 /// How long a presence query waits for an answer.
-const LIVE_WAIT: Duration = Duration::from_millis(500);
+pub(crate) const LIVE_WAIT: Duration = Duration::from_millis(500);
 
 async fn live(control: &zenoh::Session, key: String, wait: Duration) -> bool {
     match control.liveliness().get(key).timeout(wait).await {
@@ -509,21 +509,18 @@ impl Participant {
             .take()
     }
 
-    /// Withdraws its presence and waits until the host's end of the link has: Zenoh keeps the
-    /// order on a link, so the answer to a query sent after the withdrawal comes after it.
-    async fn free_name(&self) {
+    /// Withdraws its presence and waits, up to `wait`, until the host's end of the link has:
+    /// Zenoh keeps the order on a link, so the answer to a query sent after the withdrawal
+    /// comes after it.
+    pub(crate) async fn free_name(&self, wait: Duration) {
+        self.set_heartbeats_enabled(false);
         let Some(token) = self.take_presence() else {
             return;
         };
         let _ = token.undeclare().await;
         if self.host_lost().is_none() {
             let key = self.shared.keys.participant(&self.shared.id);
-            live(
-                self.shared.transport.control(),
-                key,
-                self.shared.ctl_timeout,
-            )
-            .await;
+            live(self.shared.transport.control(), key, wait).await;
         }
     }
 
@@ -531,14 +528,25 @@ impl Participant {
     /// channels), then closes.
     pub async fn detach(self) -> Result<(), SessionError> {
         let result = self.shared.ctl(Command::Detach).await.map(|_| ());
-        self.close().await;
+        // A host that did not answer that is not asked again for as long.
+        let wait = match result {
+            Ok(()) | Err(SessionError::Rejected(_)) => self.shared.ctl_timeout,
+            Err(_) => LIVE_WAIT,
+        };
+        self.end(wait).await;
         result
     }
 
     /// Stops heartbeats and withdraws presence without detaching: the host
     /// sees liveliness loss (leases lapse, channels stay for a reconnect).
-    /// When it returns, its name is free for the next process to join under.
-    pub async fn close(mut self) {
+    /// When it returns, its name is free for the next process to join under, unless the host
+    /// did not answer within `ctl_timeout`.
+    pub async fn close(self) {
+        let wait = self.shared.ctl_timeout;
+        self.end(wait).await;
+    }
+
+    async fn end(mut self, wait: Duration) {
         self.cancel.cancel();
         for task in self.tasks.drain(..) {
             if let Err(err) = task.await
@@ -547,6 +555,6 @@ impl Participant {
                 warn!(participant = %self.shared.id, %err, "participant task failed");
             }
         }
-        self.free_name().await;
+        self.free_name(wait).await;
     }
 }

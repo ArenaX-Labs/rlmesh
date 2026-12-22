@@ -15,6 +15,7 @@ use crate::address::{Address, HostingOptions, Placed, SessionAddress, place_with
 use crate::controller::{Controller, ControllerConfig, ControllerError};
 use crate::edge::{Due, EdgeConfig, EdgeError, EdgeMode, Published, Rejection, Robot};
 use crate::error::SessionError;
+use crate::participant::LIVE_WAIT;
 use crate::spec::apply::Tensor;
 use crate::spec::bind::Dir;
 use crate::spec::controller::Allow;
@@ -371,7 +372,7 @@ pub fn keep_joined(
                 Some(true) => {}
             }
             tracing::warn!(robot = %name, "the host dropped this robot: joining again");
-            robot.participant().withdraw();
+            robot.participant().free_name(LIVE_WAIT).await;
             drop(robot);
             loop {
                 if current(&slot).is_none() {
@@ -509,8 +510,8 @@ impl Parting {
     }
 }
 
-/// Detaches a robot no other call holds; one still shared is dropped (its
-/// presence withdrawn) when the last call returns.
+/// Detaches a robot no other call holds, and its name is free when this returns;
+/// one still shared is dropped (its presence withdrawn) when the last call returns.
 pub async fn close_robot(robot: Arc<Robot>) -> Result<(), SessionError> {
     match Arc::try_unwrap(robot) {
         Ok(robot) => robot.detach().await,

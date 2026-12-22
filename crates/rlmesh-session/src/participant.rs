@@ -28,6 +28,7 @@ mod shared;
 mod tasks;
 mod verbs;
 
+pub(crate) use attach::LIVE_WAIT;
 pub use config::ParticipantConfig;
 pub(crate) use edge::LocalLatch;
 pub use edge::{AuthorityView, ClearAnswer, EdgeReport, ManualView, SafeReporter};
