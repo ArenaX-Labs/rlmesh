@@ -24,6 +24,13 @@ const ARM: &str = r#"{
             "command": "position", "safe": "stop", "hold_max_ms": 100, "max_action_age_ms": 1000}
 }"#;
 
+// For an arm that gets no chunk while a publisher is away: it holds for longer than the absence,
+// where `ARM` would go safe and end its lease.
+const PATIENT_ARM: &str = r#"{
+    "arm": {"kind": "joints", "count": 6, "fields": ["pos"], "hz": 500,
+            "command": "position", "safe": "stop", "hold_max_ms": 5000, "max_action_age_ms": 1000}
+}"#;
+
 const TRACKER: &str = r#"{"target": {"kind": "joints", "count": 2, "fields": ["pos"], "hz": 50}}"#;
 
 fn follow(at: &str, kind: &str) -> String {
@@ -341,8 +348,9 @@ fn run(controller: &Arc<Controller>) -> std::thread::JoinHandle<Result<(), RunEr
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_controller_reading_a_publishing_controller_reads_it_again_after_it_restarts() {
-    let world = World::start().await;
-    let arm = world.robot("ur10e", ARM).await;
+    // The host takes this long to miss the killed tracker, and the arm holds for longer.
+    let world = World::start_with(Duration::from_secs(2)).await;
+    let arm = world.robot("ur10e", PATIENT_ARM).await;
     arm.participant().arm().await.expect("arm");
     let log: Log = Arc::default();
     let arm_loop = spin_arm(arm.clone(), log.clone());
@@ -365,8 +373,8 @@ async fn a_controller_reading_a_publishing_controller_reads_it_again_after_it_re
         driven_since(&log, 0.25, started)
     })
     .await;
-    wait_until("the tracker past seq 40", || {
-        first_seq.load(Ordering::Relaxed) >= 40
+    wait_until("the tracker past seq 100", || {
+        first_seq.load(Ordering::Relaxed) >= 100
     })
     .await;
 
@@ -383,7 +391,11 @@ async fn a_controller_reading_a_publishing_controller_reads_it_again_after_it_re
         driver.stats().skipped(SkipReason::PublisherGone) > 0
     })
     .await;
-    assert!(driver.holds(), "the arm's lease is kept meanwhile");
+    let ended = world.host.snapshot().ended;
+    assert!(
+        driver.holds() && ended.is_empty(),
+        "the arm's lease is kept meanwhile: {ended:?}"
+    );
 
     let tracker = world.publisher("tracker", TRACKER).await;
     let second_seq = Arc::new(AtomicU64::new(0));
@@ -412,12 +424,6 @@ async fn a_controller_reading_a_publishing_controller_reads_it_again_after_it_re
     tracker_loop.end();
     arm_loop.end();
 }
-
-// The arm gets no chunk while the base is away, so it must hold for longer than the base's return.
-const PATIENT_ARM: &str = r#"{
-    "arm": {"kind": "joints", "count": 6, "fields": ["pos"], "hz": 500,
-            "command": "position", "safe": "stop", "hold_max_ms": 1000, "max_action_age_ms": 1000}
-}"#;
 
 const BASE: &str = r#"{
     "wheels": {"kind": "joints", "count": 2, "fields": ["pos"], "hz": 100,
