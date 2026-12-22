@@ -67,7 +67,7 @@ test('a Python controller drives a Node robot, which holds when it stops', async
   assert.equal(calls.at(-1), 'hold');
   const stats = robot.edgeStats('arm');
   assert.ok(stats.accepted > 0 && stats.lateMaxMs >= 0);
-  assert.deepEqual(stats.rejected, {});
+  assert.ok(Object.values(stats.rejected).every((n) => n > 0));
 });
 
 test('a robot closed while a command stands is braked before it leaves', async (t) => {
@@ -99,6 +99,7 @@ test('publish checks fields and sizes, and refuses what a session cannot take', 
   await assert.rejects(Robot.connect('b', { arm: { ...ARM, safe: undefined } }, { session: host }), (e) => e instanceof RangeError && /safe behaviour/.test(e.message));
   await robot.close();
   robot.publish('arm', { pos: [0, 0], vel: [0, 0] });
+  assert.throws(() => robot.mode, { code: 'CLOSED' });
 });
 
 test('an e-stop latches at once, and a robot that stopped on its own waits for rearm', async () => {

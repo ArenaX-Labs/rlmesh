@@ -120,7 +120,10 @@ first:
 | `signal` aborts, or `robot.close()` | resolves                |
 | `tick` or a handler throws          | rejects with that error |
 
-When a `safe` handler throws, it is called once more before the loop ends.
+When a `safe` handler throws, it is called again before the loop ends. If it keeps
+throwing, `control` rejects with the code `UNSAFE`, which names the parts that may
+still be moving. `robot.close()` waits for the loop to end, unless your own handler
+calls it.
 
 After a network gap the robot joins its session again by itself. A part that was
 moving is told to be safe before it takes a new command.
@@ -194,8 +197,10 @@ What a session refuses or loses is a `SessionError`. Its `code` says which.
 | `NOT_READY`                | The robot cannot be commanded yet, or stopped on its own and needs `rearm()` |
 | `ESTOP_LATCHED`            | The session is in an emergency stop                                          |
 | `TIMEOUT`                  | Nothing answered in time                                                     |
+| `UNSAFE`                   | A `safe` handler kept throwing, so a part may still be moving                |
+| `CLOSED`                   | The robot is closed                                                          |
 | `ADDON`                    | There is no native addon for this machine, or it is another version's        |
-| `SESSION`                  | Anything else, such as a call on a closed robot                              |
+| `SESSION`                  | Anything else                                                                |
 
 The type `SessionErrorCode` lists them all. A wrong argument is a `RangeError` or a
 `TypeError`.

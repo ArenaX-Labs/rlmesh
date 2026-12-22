@@ -18,7 +18,7 @@ module.exports = {
   version: () => 'test',
   NativeRate: class { sleep() { return new Promise((r) => setImmediate(r)); } },
   connectRobot: async () => ({
-    fields: {}, due: () => dues.shift() ?? null, handoverDone: () => log.push('handover done'), close: async () => log.push('left'),
+    fields: {}, due: (path) => (globalThis.scripted.asked?.push(path), dues.shift() ?? null), handoverDone: () => log.push('handover done'), close: async () => log.push('left'),
   }),
 };`,
 );
@@ -73,6 +73,48 @@ test('a brake that fails is tried again, and its error is the one reported', asy
     if (failures--) throw new Error('bus');
   };
   assert.deepEqual(await play([command('wheel', 3), { path: 'wheel', safe: 'brake' }], (stop) => stop.abort(), { safe }), { ended: 'bus', log: ['go 3', 'brake', 'brake'] });
+});
+
+test('a brake that fails once the loop is over is tried again, and one that keeps failing is reported', async () => {
+  let failures = 1;
+  const once = () => {
+    if (failures--) throw new Error('bus');
+  };
+  const abort = (stop: AbortController) => stop.abort();
+  assert.deepEqual(await play([command('wheel', 3)], abort, { safe: once }), { ended: 'bus', log: ['go 3', 'brake', 'brake'] });
+  const never = () => {
+    throw new Error('bus');
+  };
+  assert.match((await play([command('wheel', 3)], abort, { safe: never })).ended, /^wheel may still be moving: safe failed \(Error: bus\)$/);
+});
+
+test('close waits for a command in flight, and brakes after it', async () => {
+  state.dues.splice(0, Infinity, command('wheel', 3));
+  state.log.length = 0;
+  const robot = await Robot.connect('cart', { wheel: joints });
+  let written = () => {};
+  const writing = new Promise<void>((started) => {
+    void robot.control({
+      wheel: { command: () => (started(), new Promise<void>((r) => (written = () => (state.log.push('written'), r())))), safe: () => state.log.push('brake') },
+    });
+  });
+  await writing;
+  await assert.rejects(robot.control({ wheel: { command: () => {}, safe: () => {} } }), /already has a control loop/);
+  const closed = robot.close().then(() => state.log.push('closed'));
+  await new Promise((r) => setImmediate(r));
+  written();
+  await closed;
+  assert.deepEqual(state.log, ['brake', 'left', 'written', 'brake', 'closed']);
+});
+
+test('a part named like a group is asked for itself', async () => {
+  const asked: string[] = [];
+  (globalThis as any).scripted.asked = asked;
+  const robot = await Robot.connect('two', { base: joints, tool: { ...joints, group: 'base' } });
+  const stop = new AbortController();
+  const handler = { command: () => {}, safe: () => {} };
+  await robot.control({ base: handler, tool: handler }, { signal: stop.signal, tick: () => void (asked.length >= 2 && stop.abort()) });
+  assert.deepEqual(asked, ['base', 'tool']);
 });
 
 test('a part nobody commanded is not told to be safe', async () => {

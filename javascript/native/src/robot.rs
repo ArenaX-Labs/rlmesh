@@ -10,7 +10,7 @@ use rlmesh_session::sdk::{self, EmbeddedHost};
 use rlmesh_session::spec::apply::Tensor;
 use rlmesh_session::wire::{Encoding, FieldSpec, PartSpec, ParticipantId, ReasonCode};
 
-use crate::errors::{invalid, session, session_err};
+use crate::errors::{error, invalid, session, session_err};
 use crate::{place, seconds};
 
 /// Packed values, or a text.
@@ -125,7 +125,7 @@ impl NativeRobot {
             .lock()
             .ok()
             .and_then(|r| r.clone())
-            .ok_or_else(|| session(format!("robot {} is closed", self.name)))
+            .ok_or_else(|| error("CLOSED", format!("robot {} is closed", self.name)))
     }
 
     /// A raw frame of a JPEG part goes to the encoder thread; anything else is `Err`, handed back.

@@ -56,7 +56,10 @@ test('connect resolves once the session is known, with a Worker for each class',
 
 test('connect fails with a code when nothing answers, or the token is refused', async () => {
   const silent = new Workers();
-  await assert.rejects(Session.open(silent, 'ws://gw', { timeoutMs: 20 }), { code: 'TIMEOUT' });
+  const opening = Session.open(silent, 'ws://gw', { timeoutMs: 20 });
+  await new Promise((r) => setImmediate(r));
+  silent.emit.control!({ op: 'warning', reason: 'attach refused' });
+  await assert.rejects(opening, (e: SessionError) => e.code === 'TIMEOUT' && /attach refused/.test(e.message));
   assert.equal(silent.stopped.length, 3);
   const refused = new Workers((m, emit) => m.op === 'init' && emit({ op: 'closed', code: 4401, reason: '', final: true }));
   await assert.rejects(Session.open(refused, 'ws://gw', {}), { code: 'TOKEN' });
@@ -103,10 +106,12 @@ test('a lease drives, refuses what does not fit, and says how it ended', async (
   const lease = await session.lease('arm7/arm');
   await assert.rejects(session.lease('arm7/arm'), { code: 'LEASE_HELD' });
   assert.throws(() => lease.drive([1]), RangeError);
-  assert.throws(() => lease.drive([1, 2], { hz: 0 }), RangeError);
+  assert.throws(() => lease.drive([1, 2], { hz: 5 }), RangeError);
   lease.drive([1, 2], { hz: 50 });
-  assert.deepEqual(workers.posted.control!.at(-1), { op: 'drive', path: 'arm7/arm', values: Float64Array.of(1, 2), hz: 50 });
-  workers.emit.control!({ op: 'lease_ended', path: 'arm7/arm', cause: 'taken', reason: 'preempted by op' });
+  const drive = workers.posted.control!.at(-1)!;
+  assert.ok(drive.op === 'drive' && drive.id === lease.id && drive.hz === 50);
+  assert.deepEqual(drive.values, Float64Array.of(1, 2));
+  workers.emit.control!({ op: 'lease_ended', id: lease.id, cause: 'taken', reason: 'preempted by op' });
   assert.deepEqual([await lease.ended, lease.active], [{ cause: 'taken', reason: 'preempted by op' }, false]);
   assert.throws(() => lease.drive([1, 2]), { code: 'LEASE_ENDED' });
   using again = await session.lease('arm7/arm');
@@ -114,6 +119,25 @@ test('a lease drives, refuses what does not fit, and says how it ended', async (
   await assert.rejects(session.lease('arm7/cam'), /takes no commands/);
   session.close();
   assert.equal((await again.ended).cause, 'released');
+});
+
+test('a lease given back can be taken again at once, and news of the old one does not end the new', async () => {
+  const { workers, session } = await join();
+  const old = await session.lease('arm7/arm');
+  old.release();
+  const lease = await session.lease('arm7/arm');
+  workers.emit.control!({ op: 'lease_ended', id: old.id, cause: 'taken', reason: 'late' });
+  assert.ok(lease.active);
+  session.close();
+});
+
+test('a refused subscription throws in its loop', async () => {
+  const { workers, session } = await join();
+  const next = session.subscribe('arm7/arm').next();
+  workers.emit.state!({ op: 'refused', path: 'arm7/arm', reason: 'over the cap of 32 subscriptions' });
+  await assert.rejects(next, /over the cap/);
+  assert.throws(() => session.subscribe('arm7/cam', { applied: true }), /takes no commands/);
+  session.close();
 });
 
 test("a refusal carries the host's code, and a request dies with its connection", async () => {

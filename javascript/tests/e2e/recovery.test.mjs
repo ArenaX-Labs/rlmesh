@@ -125,9 +125,20 @@ test('a page drives a Node robot, and an e-stop from the page stops its motor wh
   const wheel = await page.lease('cart/wheel');
   wheel.drive([3]);
   await until('the wheel to turn', () => calls.at(-1) === 3);
+
+  await using other = await Robot.connect('other', { arm: { kind: 'joints', count: 1, hz: 100, command: 'position', safe: 'hold' } }, { session: host });
+  assert.equal((await wheel.ended).cause, 'taken', 'the session bound the page again');
+  await until('the host to have the wheel back', () => page.parts.get('cart/wheel').holder === undefined);
+  await until('the brake', () => calls.at(-1) === 'brake');
+  await other.close();
+
+  calls.length = 0;
+  const again = await leased(page, 'cart/wheel');
+  again.drive([5]);
+  await until('the wheel to turn again', () => calls.at(-1) === 5);
   await page.estop('smoke');
   await until('the brake', () => calls.at(-1) === 'brake');
-  assert.equal((await wheel.ended).cause, 'taken');
+  assert.equal((await again.ended).cause, 'taken');
   await cart.close();
   await loop;
   assert.equal(calls.filter((c) => c === 'brake').length, 1);

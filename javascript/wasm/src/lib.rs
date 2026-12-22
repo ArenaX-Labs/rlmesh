@@ -8,17 +8,17 @@
 pub mod decl;
 pub mod frame;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use bytes::Bytes;
 use js_sys::{Array, Float64Array, Object, Uint8Array};
 use rlmesh_protocol::clock::{OffsetEstimate, OffsetEstimator, OffsetEstimatorConfig};
-use rlmesh_protocol::lease::{LeaseChange, LeaseClient, LeaseState};
+use rlmesh_protocol::lease::{LeaseChange, LeaseClient};
 use rlmesh_protocol::stream::{SampleStats, check_sample};
 use rlmesh_protocol::wire::codec;
 use rlmesh_protocol::wire::{
-    AuthoritySnapshot, Command, CtlReply, Epoch, Health, Heartbeat, Mode, ParticipantId,
-    ReasonCode, Request, StreamSpec, TimingSample,
+    AuthoritySnapshot, ChannelId, Command, CtlReply, Epoch, Fingerprint, Health, Heartbeat, Lease,
+    LeaseToken, Mode, ParticipantId, ReasonCode, Request, StreamSpec, TimingSample,
 };
 use wasm_bindgen::prelude::*;
 
@@ -65,26 +65,29 @@ impl Streams {
         Streams::default()
     }
 
-    /// Takes the host's snapshot. A stream whose part was declared again starts over.
-    pub fn set_state(&mut self, bytes: &[u8]) -> Result<(), JsError> {
+    /// Takes the host's snapshot. Returns the streams whose part was declared again, which start over
+    /// and need a new subscription.
+    pub fn set_state(&mut self, bytes: &[u8]) -> Result<Vec<String>, JsError> {
         let snapshot = codec::decode_state(bytes).map_err(err)?;
         if self
             .state
             .as_ref()
             .is_some_and(|old| !snapshot.is_newer_than(old))
         {
-            return Ok(());
+            return Ok(Vec::new());
         }
+        let mut again = Vec::new();
         for stream in &mut self.streams {
             if let Some(spec) = decl::stream(&snapshot, &stream.path)
                 && spec.channel != stream.spec.channel
             {
                 stream.spec = spec;
                 stream.stats = SampleStats::default();
+                again.push(stream.path.clone());
             }
         }
         self.state = Some(snapshot);
-        Ok(())
+        Ok(again)
     }
 
     pub fn set_clock(&mut self, offset_ms: f64) {
@@ -184,8 +187,9 @@ pub struct ControlSession {
     sent: VecDeque<(u64, i64)>,
     completed: Option<TimingSample>,
     leases: BTreeMap<String, LeaseClient>,
-    grants: BTreeMap<u32, String>,
+    grants: BTreeMap<u32, (String, Fingerprint)>,
     requests: u32,
+    returned: BTreeSet<LeaseToken>,
 }
 
 impl ControlSession {
@@ -276,6 +280,7 @@ impl ControlSession {
             leases: BTreeMap::new(),
             grants: BTreeMap::new(),
             requests: 0,
+            returned: BTreeSet::new(),
         }
     }
 
@@ -285,7 +290,8 @@ impl ControlSession {
     }
 
     /// Takes one frame of the control socket. Returns `{type, request?, error?, code?, revoked?,
-    /// changed?, ...}`: the request it answers, the leases it ended, and the session when it changed.
+    /// changed?, again?, ...}`: the request it answers, the leases it ended, the session when it
+    /// changed, and a part to ask for again.
     pub fn on_frame(&mut self, bytes: Vec<u8>, now_ms: f64) -> Result<JsValue, JsError> {
         let now_ns = ms_to_ns(now_ms);
         let event = Object::new();
@@ -313,15 +319,16 @@ impl ControlSession {
                 let reply: CtlReply = codec::decode_reply(&bytes[5..]).map_err(err)?;
                 let clock = self.estimate(now_ns);
                 set(&event, "request", id);
-                if let Some(path) = self.grants.remove(&id)
+                if let Some((path, asked)) = self.grants.remove(&id)
                     && let Some(client) = self.leases.get_mut(&path)
                     && !client.on_reply(&reply, clock.as_ref(), now_ns)
                 {
-                    let why = match client.state(now_ns) {
-                        LeaseState::Refused { error } => error.to_string(),
-                        _ => format!("{path} was not granted"),
-                    };
-                    set(&event, "error", why);
+                    // Refused under a binding that changed while the request was on its way.
+                    let now = self.me.as_ref().and_then(|me| reply.state.binding(me));
+                    if now.is_some_and(|b| b.fingerprint != asked) {
+                        set(&event, "again", path.as_str());
+                    }
+                    set(&event, "error", format!("{path} was not granted in time"));
                     self.leases.remove(&path);
                 }
                 if let Err(e) = &reply.result {
@@ -389,7 +396,7 @@ impl ControlSession {
         let command = client.request(binding, None, ms_to_ns(now_ms));
         let (id, frame) = self.request(command)?;
         self.leases.insert(path.to_string(), client);
-        self.grants.insert(id, path.to_string());
+        self.grants.insert(id, (path.to_string(), binding));
         Ok(frame)
     }
 
@@ -408,6 +415,41 @@ impl ControlSession {
 
     pub fn lease_paths(&self) -> Vec<String> {
         self.leases.keys().cloned().collect()
+    }
+
+    /// The request frames that give back what the host grants this participant and nothing here holds:
+    /// a grant that came too late, or a lease the host issued again when the session's parts changed.
+    pub fn orphans(&mut self, now_ms: f64) -> Result<Vec<Uint8Array>, JsError> {
+        let (Some(me), Some(state)) = (&self.me, &self.state) else {
+            return Ok(Vec::new());
+        };
+        let clients = &mut self.leases;
+        let mut wanted = |lease: &&Lease| {
+            clients
+                .values_mut()
+                .filter(|c| c.channel() == lease.channel)
+                .any(|c| {
+                    c.token() == lease.token || c.state(ms_to_ns(now_ms)).name() == "requested"
+                })
+        };
+        let orphans: Vec<(ChannelId, LeaseToken)> = state
+            .leases
+            .iter()
+            .filter(|lease| &lease.holder == me && !self.returned.contains(&lease.token))
+            .filter(|lease| !wanted(lease))
+            .map(|lease| (lease.channel, lease.token))
+            .collect();
+        let give_back = |(channel, token)| {
+            self.returned.insert(token);
+            let command = Command::ReleaseLease {
+                channels: vec![channel],
+                token,
+                to: None,
+            };
+            self.request(command)
+                .map(|(_, frame)| Uint8Array::from(&frame[..]))
+        };
+        orphans.into_iter().map(give_back).collect()
     }
 
     /// The leases that lapsed on this side, though the host may still list them.

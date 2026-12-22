@@ -11,10 +11,10 @@ interface Init { op: 'init'; cls: string; module: WebAssembly.Module; url: strin
 interface Share { op: 'share'; state?: Uint8Array; offsetMs: number }
 export type ToWorker =
   | Init | Share
-  | { op: 'subscribe' | 'unsubscribe' | 'release'; path: string }
-  | { op: 'lease'; id: number; path: string }
+  | { op: 'subscribe' | 'unsubscribe'; path: string }
+  | { op: 'lease' | 'release'; id: number; path: string }
   | { op: 'verb'; id: number; verb: string; arg: string }
-  | { op: 'drive'; path: string; values: Float64Array | null; hz: number };
+  | { op: 'drive'; id: number; path: string; values: Float64Array | null; hz: number };
 export type FromWorker =
   | Share
   | { op: 'state'; mode: Mode; modeReason: string; parts: RemotePart[] }
@@ -22,7 +22,9 @@ export type FromWorker =
   | { op: 'attached'; id: string }
   | { op: 'sample'; path: string; sample: Sample }
   | { op: 'answer'; id: number; error?: string; code?: string }
-  | { op: 'lease_ended'; path: string; cause: LeaseEnd['cause']; reason: string }
+  | { op: 'refused'; path: string; reason: string }
+  | { op: 'warning'; reason: string }
+  | { op: 'lease_ended'; id: number; cause: LeaseEnd['cause']; reason: string }
   | { op: 'closed'; code: number; reason: string; final: boolean }
   | { op: 'fatal'; reason: string };
 
@@ -56,11 +58,16 @@ function data(init: Init) {
     }
     socket.send(JSON.stringify({ type: 'subscribe', id, path }));
   });
+  const unsubscribe = (path: string) => void socket.send(JSON.stringify({ type: 'unsubscribe', id: paths.indexOf(path) }));
   const socket = new ReconnectingSocket(init.url, protocols(init.token), {
     open: () => ready && wanted.forEach(subscribe),
     close: (code, reason, final) => post({ op: 'closed', code, reason, final }),
     message: guard((m) => {
-      if (typeof m === 'string') return;
+      if (typeof m === 'string') {
+        const refusal = JSON.parse(m) as { type: string; id?: number; message: string };
+        if (refusal.type === 'error' && refusal.id !== undefined) post({ op: 'refused', path: paths[refusal.id]!, reason: refusal.message });
+        return;
+      }
       const s = streams.decode(new Uint8Array(m), now()) as (Sample & { id: number; format: string; width: number; height: number }) | undefined;
       if (!s) return;
       const { id, format, width, height, ...sample } = s;
@@ -74,16 +81,17 @@ function data(init: Init) {
     if (m.op === 'share') {
       streams.set_clock(m.offsetMs);
       if (!m.state) return;
-      streams.set_state(m.state);
+      const again = streams.set_state(m.state);
+      for (const path of again) unsubscribe(path);
       const first = !ready;
       ready = true;
-      wanted.forEach((path) => (first || !paths.includes(path)) && subscribe(path));
+      wanted.forEach((path) => (first || !paths.includes(path) || again.includes(path)) && subscribe(path));
     } else if (m.op === 'subscribe') {
       wanted.add(m.path);
       if (ready) subscribe(m.path);
     } else if (m.op === 'unsubscribe') {
       wanted.delete(m.path);
-      socket.send(JSON.stringify({ type: 'unsubscribe', id: paths.indexOf(m.path) }));
+      unsubscribe(m.path);
     }
   };
 }
@@ -97,6 +105,8 @@ function rgba(rgb: Uint8Array, width: number, height: number): ImageData {
 function control(init: Init) {
   const session = new ControlSession();
   const drives = new Map<string, ReturnType<typeof setInterval>>();
+  /** The page's own number for the lease it has, or asks for, on each path. */
+  const mine = new Map<string, number>();
   const asked = new Map<number, number>();
   let attached = false;
   let active = false;
@@ -110,10 +120,13 @@ function control(init: Init) {
   };
   const ended = (path: string, cause: LeaseEnd['cause'], reason: string) => {
     stop(path);
-    post({ op: 'lease_ended', path, cause, reason });
+    const id = mine.get(path);
+    mine.delete(path);
+    if (id !== undefined) post({ op: 'lease_ended', id, cause, reason });
   };
   const release = (path: string) => {
     stop(path);
+    mine.delete(path);
     const frame = session.release(path);
     if (frame) socket.send(frame);
   };
@@ -140,7 +153,8 @@ function control(init: Init) {
     }),
     message: guard((m) => {
       if (typeof m === 'string') {
-        const hello = JSON.parse(m) as { type: string; participant: string };
+        const hello = JSON.parse(m) as { type: string; participant: string; message?: string };
+        if (hello.type === 'error') post({ op: 'warning', reason: hello.message ?? 'the gateway failed' });
         if (hello.type !== 'hello') return;
         session.set_participant(hello.participant);
         attached = true;
@@ -153,9 +167,10 @@ function control(init: Init) {
       for (const lost of e.revoked ?? []) ended(lost.path, 'taken', lost.reason);
       if (e.changed) {
         active = e.mode === 'active';
-        bound = e.parts.length > 0 && (e.bound || init.priority === 'observer');
+        bound = e.bound || e.parts.length === 0 || init.priority === 'observer';
         post({ op: 'state', mode: e.mode, modeReason: e.modeReason, parts: e.parts });
       }
+      if (e.revoked) for (const frame of session.orphans(now())) socket.send(frame);
       if (e.type === 'state' && (e.changed || now() - shared > 250)) {
         shared = now();
         const state = bytes.slice(1);
@@ -170,6 +185,7 @@ function control(init: Init) {
       const id = asked.get(e.request);
       if (id !== undefined) {
         asked.delete(e.request);
+        if (e.again && mine.get(e.again) === id) return ask(id, () => session.request_lease(e.again, now()));
         // `LeaseBusy` as every binding names it: `LEASE_BUSY`.
         post({ op: 'answer', id, error: e.error, code: e.code?.replace(/\B[A-Z]/g, '_$&').toUpperCase() });
       }
@@ -183,8 +199,8 @@ function control(init: Init) {
     if (!attached) return;
     socket.send(session.heartbeat(now()));
     for (const path of session.expired(now())) {
-      release(path);
       ended(path, 'taken', 'it lapsed: this connection was silent for too long');
+      release(path);
     }
     timer = setTimeout(beat, n < 8 ? 10 : 50, n + 1);
   });
@@ -192,12 +208,14 @@ function control(init: Init) {
   return (m: ToWorker) => {
     switch (m.op) {
       case 'lease':
+        mine.set(m.path, m.id);
         return ask(m.id, () => session.request_lease(m.path, now()));
       case 'verb':
         return ask(m.id, () => session.verb(m.verb, m.arg));
       case 'release':
-        return release(m.path);
+        return mine.get(m.path) === m.id ? release(m.path) : undefined;
       case 'drive': {
+        if (mine.get(m.path) !== m.id) return;
         stop(m.path);
         const { path, values, hz } = m;
         if (!values) return;
@@ -216,10 +234,10 @@ const receive = guard((m: ToWorker) => {
   if (m.op !== 'init') return handle?.(m);
   try {
     initSync({ module: m.module });
+    handle = m.cls === 'control' ? control(m) : data(m);
   } catch (e) {
-    return post({ op: 'fatal', reason: String(e) });
+    post({ op: 'fatal', reason: String(e) });
   }
-  handle = m.cls === 'control' ? control(m) : data(m);
 });
 if (parent) parent.on('message', receive);
 else (globalThis as any).onmessage = (e: MessageEvent) => receive(e.data);

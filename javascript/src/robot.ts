@@ -1,4 +1,6 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { addon, call, open, wait, type NativeRobot } from './addon.js';
+import { SessionError } from './error.js';
 import { pack, view, type Numbers, type TypedArray } from './arrays.js';
 import { address, type Host } from './host.js';
 import type { CommandedPath, CommandOf, Known, Part, Parts, PartSample } from './parts.js';
@@ -59,6 +61,9 @@ function plain(kind: string, values: [string, TypedArray][]): unknown {
 /** A robot in a session: it publishes its parts and plays the commands that reach them. */
 export class Robot<const P extends Parts = Parts> implements AsyncDisposable {
   private closing = false;
+  private loop?: Promise<void>;
+  /** Set in code the loop runs, which must not wait for the loop. */
+  private readonly inside = new AsyncLocalStorage<true>();
   private readonly moving = new Set<string>();
   private readonly safe = new Map<string, () => unknown>();
 
@@ -109,31 +114,38 @@ export class Robot<const P extends Parts = Parts> implements AsyncDisposable {
 
   /** Publish a camera frame that is already a JPEG, for a part with `encoding: 'jpeg'`. */
   publishJpeg(path: keyof P & string, jpeg: Uint8Array, opts: { captureNs?: bigint } = {}): void {
-    call(() => this.native.publishJpeg(path, jpeg, opts.captureNs));
+    if (!this.closing) call(() => this.native.publishJpeg(path, jpeg, opts.captureNs));
   }
 
   /**
    * Play the commands that reach this robot, until `signal` or `close()`, and then resolve. A part is
    * told to be `safe` each time its commands stop, and before the loop ends for any reason. An error
-   * thrown by your code ends the loop too, and `control` rejects with it once every part is safe.
+   * thrown by your code ends the loop too, and `control` rejects with it once every part is safe. A
+   * `safe` that throws is called again. If it keeps throwing, `control` rejects with the code `UNSAFE`.
    *
    * A process that dies, or a handler that never returns, leaves a motor on its last command. Give a
    * motor driven by velocity or torque a hardware watchdog.
    */
-  async control(handlers: { [K in CommandedPath<P>]: Handler<P[K]> }, opts: ControlOptions = {}): Promise<void> {
-    const all = handlers as unknown as Record<string, Handler>;
+  control(handlers: { [K in CommandedPath<P>]: Handler<P[K]> }, opts: ControlOptions = {}): Promise<void> {
+    if (this.loop) return Promise.reject(new TypeError(`${this.name} already has a control loop`));
+    this.loop = this.inside.run(true, () => this.play(handlers as unknown as Record<string, Handler>, opts)).finally(() => (this.loop = undefined));
+    return this.loop;
+  }
+
+  private async play(all: Record<string, Handler>, opts: ControlOptions): Promise<void> {
     const groups = new Map<string, string[]>();
     let hz = 0;
     for (const [path, part] of Object.entries(this.parts)) {
       if (!('command' in part) || !part.command) continue;
       if (typeof all[path]?.command !== 'function' || typeof all[path].safe !== 'function') throw new TypeError(`control needs a command and a safe handler for ${path}`);
-      const group = part.group ?? path;
+      const group = part.group ? `group ${part.group}` : `part ${path}`;
       groups.set(group, [...(groups.get(group) ?? []), path]);
       hz = Math.max(hz, part.controlHz ?? part.hz);
       this.safe.set(path, () => all[path]!.safe(part.safe));
     }
     const rate = call(() => new (addon().NativeRate)(opts.hz ?? hz));
     const ended = () => this.closing || opts.signal?.aborted;
+    let failed: { error: unknown } | undefined;
     try {
       while (!ended()) {
         await opts.tick?.();
@@ -156,10 +168,12 @@ export class Robot<const P extends Parts = Parts> implements AsyncDisposable {
         if (!ended()) await wait(() => rate.sleep());
       }
     } catch (error) {
-      await this.stop().catch(() => {});
-      throw error;
+      // Closing the robot under your code is how the loop was asked to end.
+      if (!(this.closing && error instanceof SessionError && error.code === 'CLOSED')) failed = { error };
     }
-    await this.stop();
+    for (let tries = 0; tries < 2 && this.moving.size; tries++) await this.stop().catch((error: unknown) => (failed ??= { error }));
+    if (this.moving.size) throw new SessionError('UNSAFE', `${[...this.moving].join(', ')} may still be moving: safe failed (${failed!.error})`);
+    if (failed) throw failed.error;
   }
 
   /** Tell the parts that are moving to be safe. One that fails is still moving; the others go on. */
@@ -215,7 +229,10 @@ export class Robot<const P extends Parts = Parts> implements AsyncDisposable {
     return call(() => this.native.edgeStats(path)) as EdgeStats;
   }
 
-  /** Tell every moving part to be safe, end `control`, and leave the session. */
+  /**
+   * Tell every moving part to be safe, leave the session, and end `control`. Resolves once the loop has
+   * ended, or at once when your own handler calls it.
+   */
   async close(): Promise<void> {
     this.closing = true;
     open.delete(this);
@@ -223,6 +240,7 @@ export class Robot<const P extends Parts = Parts> implements AsyncDisposable {
       await this.stop();
     } finally {
       await wait(() => this.native.close());
+      if (!this.inside.getStore()) await this.loop?.catch(() => {});
     }
   }
   [Symbol.asyncDispose](): Promise<void> {

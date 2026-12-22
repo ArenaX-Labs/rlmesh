@@ -138,7 +138,8 @@ robot leaving. The loop throws when the session fails or ends.
 ## Take a part
 
 `lease(path)` takes command of one part, and `drive(values, { hz })` repeats a
-command until the next one. The robot stops the part when commands stop.
+command until the next one, 10 to 1000 times a second. The robot stops the part
+when commands stop.
 
 - A connection takes parts at its `priority`: `model` by default. `operator` takes a
   part from a model, and needs a gateway started with `--max-priority operator`.
@@ -148,7 +149,8 @@ command until the next one. The robot stops the part when commands stop.
 - `release()` gives the part back.
 
 `arm()`, `disarm()`, `rearm(robot)` and `estop(reason)` do what they do for
-[a robot](node.md#arm-and-stop), for the whole session.
+[a robot](node.md#arm-and-stop), for the whole session. An e-stop from a page
+is cleared by a robot on the machine that hosts the session.
 
 ## When something goes away
 
@@ -158,6 +160,7 @@ connection changes.
 | Event                       | What happens                                                                                                                    |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
 | The connection drops        | `connected` is false, and the client connects again by itself. Subscriptions go on. Leases end, and the robot stops those parts |
+| A robot joins or leaves     | The page's leases end with `taken`, because the session settles again what the page may command. Take the part again            |
 | A robot leaves              | Its parts go. Their subscriptions and leases end                                                                                |
 | The session ends            | `closed` settles with `ENDED`, and open loops throw it                                                                          |
 | A background Worker crashes | `closed` settles with `WORKER`, and open loops throw it. Load the page again                                                    |

@@ -25,7 +25,7 @@ export class Lease implements Disposable {
   private live = true;
 
   /** @internal */
-  constructor(readonly path: string, private readonly length: number, private readonly post: (m: ToWorker) => void) {
+  constructor(readonly path: string, readonly id: number, private readonly length: number, private readonly post: (m: ToWorker) => void, private readonly forget: () => void) {
     this.ended = new Promise((resolve) => (this.end = resolve));
   }
 
@@ -33,18 +33,18 @@ export class Lease implements Disposable {
     return this.live;
   }
 
-  /** Command `values`, the part's command fields one after another, `hz` times a second until the next `drive`. Null stops. */
+  /** Command `values`, the part's command fields one after another, `hz` times a second (10 or more, so that the robot does not stop between two) until the next `drive`. Null stops. */
   drive(values: ArrayLike<number> | null, opts: { hz?: number } = {}): void {
     const hz = opts.hz ?? 100;
-    if (!(hz >= 1 && hz <= 1000)) throw new RangeError(`hz ${hz}: 1 to 1000`);
+    if (!(hz >= 10 && hz <= 1000)) throw new RangeError(`hz ${hz}: 10 to 1000`);
     if (values && values.length !== this.length) throw new RangeError(`${this.path} takes ${this.length} numbers, not ${values.length}`);
     if (!this.live) throw new SessionError('LEASE_ENDED', `the lease on ${this.path} has ended`);
-    this.post({ op: 'drive', path: this.path, values: values && Float64Array.from(values), hz });
+    this.post({ op: 'drive', id: this.id, path: this.path, values: values && Float64Array.from(values), hz });
   }
 
   /** Give the part back. */
   release(): void {
-    if (this.live) this.post({ op: 'release', path: this.path });
+    if (this.live) this.post({ op: 'release', id: this.id, path: this.path });
     this._end({ cause: 'released', reason: 'released' });
   }
   [Symbol.dispose]() {
@@ -53,8 +53,10 @@ export class Lease implements Disposable {
 
   /** @internal */
   _end(e: LeaseEnd) {
+    if (!this.live) return;
     this.live = false;
     this.end(e);
+    this.forget();
   }
 }
 
@@ -78,6 +80,8 @@ export class Session implements Disposable {
   private readonly leases = new Map<string, Lease>();
   private readonly pending = new Map<number, { resolve(): void; reject(e: Error): void }>();
   private requests = 0;
+  /** What the gateway last complained of. */
+  private warning = '';
   private over = false;
   private settle!: (e?: SessionError) => void;
   private ready!: () => void;
@@ -97,7 +101,7 @@ export class Session implements Disposable {
       worker.post({ op: 'init', cls, module, url: `${url.replace(/\/$/, '')}/${cls}`, token: opts.token, priority: opts.priority ?? 'model' });
     }
     const ms = opts.timeoutMs ?? 5000;
-    const timer = setTimeout(() => session.finish(new SessionError('TIMEOUT', `no session at ${url} within ${ms} ms`)), ms);
+    const timer = setTimeout(() => session.finish(new SessionError('TIMEOUT', `no session at ${url} within ${ms} ms${session.warning}`)), ms);
     const failed = await Promise.race([session.readyP, session.closed]);
     clearTimeout(timer);
     if (failed) throw failed;
@@ -114,6 +118,7 @@ export class Session implements Disposable {
   subscribe(path: string, opts: SubscribeOptions = {}): Subscription<Sample> {
     const part = this.part(path);
     const cls = part.bulk && !opts.applied ? 'bulk' : 'state';
+    if (opts.applied && !part.command) throw new RangeError(`${path} takes no commands`);
     const stream = opts.applied ? `${path}/_applied` : path;
     const readers = this.readers.get(stream) ?? new Set();
     this.readers.set(stream, readers);
@@ -138,33 +143,33 @@ export class Session implements Disposable {
     const fields = this.part(path).command?.fields;
     if (!fields) throw new RangeError(`${path} takes no commands`);
     if (this.leases.has(path)) throw new SessionError('LEASE_HELD', `this connection holds ${path}, or is asking for it`);
-    const lease = new Lease(path, fields.reduce((n, f) => n + f.length, 0), (m) => this.workers.get('control')?.post(m));
+    const id = ++this.requests;
+    const length = fields.reduce((n, f) => n + f.length, 0);
+    const lease = new Lease(path, id, length, (m) => this.workers.get('control')?.post(m), () => this.leases.delete(path));
     this.leases.set(path, lease);
     try {
-      await this.ask({ op: 'lease', path });
+      await this.ask({ op: 'lease', id, path });
     } catch (e) {
       lease.release();
-      this.leases.delete(path);
       throw e;
     }
-    void lease.ended.then(() => this.leases.get(path) === lease && this.leases.delete(path));
     return lease;
   }
 
   /** Let the session's robots be commanded. */
   arm(): Promise<void> {
-    return this.ask({ op: 'verb', verb: 'arm', arg: '' });
+    return this.verb('arm');
   }
   disarm(): Promise<void> {
-    return this.ask({ op: 'verb', verb: 'disarm', arg: '' });
+    return this.verb('disarm');
   }
   /** Let a robot that stopped on its own be commanded again. */
   rearm(robot: string): Promise<void> {
-    return this.ask({ op: 'verb', verb: 'rearm', arg: robot });
+    return this.verb('rearm', robot);
   }
   /** Stop every robot in the session. Only a robot itself can clear it. */
   estop(reason = 'estop'): Promise<void> {
-    return this.ask({ op: 'verb', verb: 'estop', arg: reason });
+    return this.verb('estop', reason);
   }
 
   close(): void {
@@ -180,8 +185,12 @@ export class Session implements Disposable {
     return part;
   }
 
-  private ask(m: { op: 'lease'; path: string } | { op: 'verb'; verb: string; arg: string }): Promise<void> {
-    const id = ++this.requests;
+  private verb(verb: string, arg = ''): Promise<void> {
+    return this.ask({ op: 'verb', id: ++this.requests, verb, arg });
+  }
+
+  private ask(m: { op: 'lease'; id: number; path: string } | { op: 'verb'; id: number; verb: string; arg: string }): Promise<void> {
+    const { id } = m;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
@@ -189,7 +198,7 @@ export class Session implements Disposable {
       }, 5000);
       const settle = <T extends unknown[]>(f: (...a: T) => void) => (...a: T) => (clearTimeout(timer), f(...a));
       this.pending.set(id, { resolve: settle(resolve), reject: settle(reject) });
-      this.workers.get('control')?.post({ ...m, id });
+      this.workers.get('control')?.post(m);
       if (this.over) this.pending.get(id)!.reject(new SessionError('CLOSED', 'the session is closed'));
     });
   }
@@ -238,7 +247,13 @@ export class Session implements Disposable {
         this.changed();
         break;
       case 'lease_ended':
-        this.endLease(m.path, { cause: m.cause, reason: m.reason });
+        for (const lease of [...this.leases.values()]) if (lease.id === m.id) lease._end({ cause: m.cause, reason: m.reason });
+        break;
+      case 'refused':
+        for (const reader of [...(this.readers.get(m.path) ?? [])]) reader.fail(new SessionError('SESSION', `${m.path}: ${m.reason}`));
+        break;
+      case 'warning':
+        this.warning = `: ${m.reason}`;
         break;
       case 'closed':
         if (m.final) this.finish(new SessionError(m.code === 4401 ? 'TOKEN' : m.code === 4403 ? 'FORBIDDEN' : 'ENDED', m.reason || `closed with ${m.code}`));
@@ -254,22 +269,17 @@ export class Session implements Disposable {
     }
   }
 
-  private endLease(path: string, e: LeaseEnd) {
-    this.leases.get(path)?._end(e);
-    this.leases.delete(path);
-  }
-
   /** A robot that left takes its parts with it: their readers and leases end. */
   private dropGone() {
     for (const [stream, readers] of this.readers) {
       if (!this.parts.has(stream.replace(/\/_applied$/, ''))) for (const reader of [...readers]) reader.close();
     }
-    for (const path of this.leases.keys()) if (!this.parts.has(path)) this.endLease(path, { cause: 'taken', reason: `${path} left the session` });
+    for (const path of [...this.leases.keys()]) if (!this.parts.has(path)) this.leases.get(path)!._end({ cause: 'taken', reason: `${path} left the session` });
   }
 
   private finish(error?: SessionError) {
     if (this.over) return;
-    for (const lease of [...this.leases.values()]) error ? this.endLease(lease.path, { cause: 'closed', reason: error.message }) : lease.release();
+    for (const lease of [...this.leases.values()]) error ? lease._end({ cause: 'closed', reason: error.message }) : lease.release();
     this.over = true;
     this.connected = false;
     for (const readers of this.readers.values()) for (const reader of [...readers]) error ? reader.fail(error) : reader.close();

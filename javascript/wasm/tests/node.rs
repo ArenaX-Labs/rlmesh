@@ -378,6 +378,17 @@ fn a_refusal_carries_its_code_and_each_verb_its_command() {
     assert!(!c.holds("arm7/arm", T0 + 2.0));
     assert!(c.lease_paths().is_empty());
 
+    assert!(get(&event, "again").is_undefined());
+
+    let request = c.request_lease("arm7/arm", T0 + 3.0).unwrap();
+    let mut state = snapshot(3, Vec::new());
+    state.bindings[0].fingerprint = Fingerprint::from(0xef01);
+    let stale = CtlReply { state, ..reply };
+    let id = frame::read_id(&request).unwrap();
+    let bytes = frame::with_id(frame::REPLY, id, &codec::encode_reply(&stale));
+    let event = c.on_frame(bytes, T0 + 4.0).unwrap();
+    assert_eq!(text(&event, "again"), "arm7/arm");
+
     assert_eq!(command(&c.verb("arm", "").unwrap()), Command::Arm);
     assert_eq!(command(&c.verb("disarm", "").unwrap()), Command::Disarm);
     assert_eq!(
@@ -408,4 +419,57 @@ fn a_part_says_how_it_is_read_and_commanded() {
     assert_eq!(get(vel, "offset").as_f64(), Some(7.0));
     assert_eq!(text(&get(&parts[0], "command"), "mode"), "position");
     assert!(get(&parts[2], "command").is_undefined());
+}
+
+/// The lease each request frame gives back, by token.
+fn given_back(c: &mut ControlSession) -> Vec<u64> {
+    let frames = c.orphans(T0 + 5.0).unwrap();
+    let token = |frame: &Uint8Array| match command(&frame.to_vec()) {
+        Command::ReleaseLease { token, .. } => token.0,
+        other => panic!("{other:?}"),
+    };
+    frames.iter().map(token).collect()
+}
+
+#[wasm_bindgen_test]
+fn a_lease_nothing_here_holds_is_given_back_once() {
+    let mut c = attached();
+    let expires = (T0 as i64) * MS + 10_000 * MS;
+    let mine = lease(10, "web-1", 7, expires);
+    grant(&mut c, "arm7/arm", mine, &[], 2);
+    assert!(given_back(&mut c).is_empty(), "held");
+    let state = |revision, token| {
+        let leases = vec![lease(10, "web-1", token, expires)];
+        control_frame(
+            frame::STATE,
+            &codec::encode_state(&snapshot(revision, leases)),
+        )
+    };
+    let event = c.on_frame(state(3, 8), T0 + 3.0).unwrap();
+    assert!(text(&list(&event, "revoked")[0], "reason").contains("re-issued"));
+    assert_eq!(given_back(&mut c), [8]);
+    assert!(given_back(&mut c).is_empty());
+
+    c.request_lease("arm7/arm", T0 + 4.0).unwrap();
+    c.on_frame(state(4, 9), T0 + 5.0).unwrap();
+    assert!(given_back(&mut c).is_empty(), "the answer is on its way");
+    c.release("arm7/arm").unwrap();
+    assert_eq!(given_back(&mut c), [9], "nobody waits for it any more");
+}
+
+#[wasm_bindgen_test]
+fn a_part_declared_again_needs_a_new_subscription() {
+    let mut s = Streams::new();
+    let first = snapshot(1, Vec::new());
+    assert!(
+        s.set_state(&codec::encode_state(&first))
+            .unwrap()
+            .is_empty()
+    );
+    s.add_stream("arm7/arm").unwrap();
+    s.add_stream("arm7/gripper").unwrap();
+    let mut second = snapshot(2, Vec::new());
+    second.parts[0].channel = ChannelId(77);
+    let again = s.set_state(&codec::encode_state(&second)).unwrap();
+    assert_eq!(again, ["arm7/arm"]);
 }
