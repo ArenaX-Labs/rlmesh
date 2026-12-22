@@ -554,11 +554,26 @@ pub fn resolve_from_contract(
     Ok(Adapter::new(parts))
 }
 pub(crate) fn contract_tags(c: &crate::EnvContract) -> Result<core::EnvTags> {
-    let tags = c
-        .metadata()
-        .and_then(|m| m.get(ENV_METADATA_KEY))
+    let tags = published_tags(c)?
         .ok_or_else(|| Error::adapter_resolution("env contract publishes no adapter tags"))?;
-    core::parse(&value_json(tags).map_err(resolution_error)?).map_err(resolution_error)
+    core::read_marked_tags(tags).map_err(resolution_error)
+}
+/// The tags of an env a later release may have written, for a driver: it skips what it does not
+/// know.
+pub(crate) fn driver_tags(c: &crate::EnvContract) -> Result<Option<core::EnvTags>> {
+    let Some(tags) = published_tags(c)? else {
+        return Ok(None);
+    };
+    let (tags, _) = core::read_peer_tags(tags).map_err(resolution_error)?;
+    Ok(Some(tags))
+}
+fn published_tags(c: &crate::EnvContract) -> Result<Option<serde_json::Value>> {
+    match c.metadata().and_then(|m| m.get(ENV_METADATA_KEY)) {
+        None | Some(Value::None) => Ok(None),
+        Some(tags) => serde_json::from_str(&value_json(tags).map_err(resolution_error)?)
+            .map(Some)
+            .map_err(resolution_error),
+    }
 }
 struct AdapterState {
     parts: ResolvedParts,

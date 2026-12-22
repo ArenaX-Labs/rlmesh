@@ -1,7 +1,7 @@
 //! Role-addressed readers and render-source discovery.
 use crate::value::repr::py_str;
 use crate::{EnvContract, Error, Metadata, Result, Value, adapters as a};
-use a::{AdapterBase, SpecMetadata};
+use a::AdapterBase;
 use std::{
     fmt,
     hash::{Hash, Hasher},
@@ -96,12 +96,11 @@ pub(crate) fn reader(contract: &EnvContract, items: &[ReadItem]) -> Result<Reade
     if items.is_empty() {
         return Err(Error::Type("reader() needs at least one item".into()));
     }
-    let tags = a::EnvTags::from_metadata(contract.metadata().unwrap_or(&Metadata::new()))?
-        .ok_or_else(|| {
-            Error::adapter_resolution(
-                "the env publishes no adapter tags, so there are no roles to read",
-            )
-        })?;
+    let tags = a::driver_tags(contract)?.ok_or_else(|| {
+        Error::adapter_resolution(
+            "the env publishes no adapter tags, so there are no roles to read",
+        )
+    })?;
     let mut pairs = Vec::new();
     let mut roles = Vec::new();
     for item in items {
@@ -147,16 +146,11 @@ pub(crate) fn image_roles(contract: Option<&EnvContract>) -> Result<Vec<String>>
     let Some(c) = contract else {
         return Ok(Vec::new());
     };
-    Ok(
-        a::EnvTags::from_metadata(c.metadata().unwrap_or(&Metadata::new()))?.map_or_else(
-            Vec::new,
-            |t| {
-                let mut roles = Vec::new();
-                image_tag_roles(&t.observation, &mut roles);
-                roles
-            },
-        ),
-    )
+    let mut roles = Vec::new();
+    if let Some(tags) = a::driver_tags(c)? {
+        image_tag_roles(&tags.observation, &mut roles);
+    }
+    Ok(roles)
 }
 /// An observation-bound read callback carried by `StepEvent`.
 pub type ReadFn = Arc<dyn Fn(&ReadItem) -> Result<Value> + Send + Sync>;

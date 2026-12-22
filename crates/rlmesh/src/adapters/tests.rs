@@ -688,3 +688,27 @@ fn an_author_is_warned_of_an_unknown_word_and_a_reader_is_not() {
         ]
     );
 }
+#[test]
+fn a_run_finds_the_image_roles_of_a_later_envs_tags() {
+    let tags = r#"{"later":1,"observation":{"cam":{"type":"image","role":"image/primary","lens":"wide"},
+        "depth":{"type":"depth","role":"depth/primary"}},"action":{"components":[],"rate":20}}"#;
+    let mut metadata = Metadata::new();
+    metadata.insert(
+        EnvTags::KEY,
+        crate::specs::json_to_value(serde_json::from_str(tags).unwrap()),
+    );
+    let space: crate::spaces::Space = crate::spaces::Discrete::new(2, Default::default())
+        .unwrap()
+        .into();
+    let contract = crate::specs::EnvContract::new(
+        "Later-v0".into(),
+        space.spec().clone(),
+        space.spec().clone(),
+        None,
+        1,
+        Some(metadata),
+        rlmesh_spaces::AutoresetMode::Disabled,
+    );
+    let roles = crate::run::read::image_roles(Some(&contract)).unwrap();
+    assert_eq!(roles, ["image/primary"]);
+}

@@ -59,6 +59,9 @@ fn a_newer_envs_ignorable_tag_fields_resolve_and_run() {
     let mut tags = catalog_tags();
     tags["observation"]["cam"]["x-lens"] = "fisheye".into();
     tags["action"]["components"][0]["ext.vendor"] = serde_json::json!({"gain": 2});
+    tags["action"]["x-rate"] = 20.into();
+    tags["observation"]["x-note"] = "beside the cameras".into();
+    tags["ext.vendor"] = "at the top".into();
     assert_eq!(run_against(&tags).unwrap(), 1);
 }
 

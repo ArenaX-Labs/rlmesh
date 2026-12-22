@@ -390,7 +390,7 @@ pub(super) fn transform_failed(hook: &str, err: HookError) -> RuntimeError {
 pub(super) fn instruction_leaf(
     contract: &rlmesh_spaces::EnvContract,
 ) -> Option<(usize, rlmesh_spaces::SpaceSpec)> {
-    use crate::adapters::{EnvTags, INSTRUCTION, ObsLeaf, ObsNode, SpecMetadata};
+    use crate::adapters::{INSTRUCTION, ObsLeaf, ObsNode};
     use rlmesh_spaces::SpaceKind;
     fn leaves(space: &rlmesh_spaces::SpaceSpec) -> usize {
         rlmesh_spaces::leaf_specs(space).len()
@@ -424,7 +424,7 @@ pub(super) fn instruction_leaf(
         }
     }
     let facade = crate::specs::EnvContract::from_wire(contract).ok()?;
-    let tags = EnvTags::from_metadata(facade.metadata()?).ok()??;
+    let tags = crate::adapters::driver_tags(&facade).ok()??;
     let space = contract.observation_space.as_ref()?;
     let mut offset = 0;
     let found = walk(Some(&tags.observation), space, &mut offset)?;

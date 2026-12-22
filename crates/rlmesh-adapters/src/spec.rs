@@ -51,7 +51,7 @@ pub use model::{
     render_requests,
 };
 pub use parse::{parse, parse_value};
-pub use peer_tags::read_peer_tags;
+pub use peer_tags::{read_marked_tags, read_peer_tags};
 pub use rotation_literal::RotationLiteral;
 pub(crate) use rotation_literal::rotation_fault;
 pub use rotations::RotationEncoding;

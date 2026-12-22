@@ -19,21 +19,7 @@ use super::strict::is_reserved_ext;
 /// The path of a value this build cannot read, and what it reads there.
 pub fn read_peer_tags(mut json: Value) -> Result<(EnvTags, Vec<String>), String> {
     let mut skipped = Vec::new();
-    keep(&mut json, "", &["observation", "action"], &mut skipped);
-    if let Some(action) = json.get_mut("action") {
-        keep(action, "action", &["components", "clip"], &mut skipped);
-        let components = action.get_mut("components").and_then(Value::as_array_mut);
-        for (i, component) in components.into_iter().flatten().enumerate() {
-            if let Some(encoding) = component.get_mut("encoding") {
-                let at = format!("action.components[{i}].encoding");
-                let known = ["base", "name", "from_base", "to_base"];
-                keep(encoding, &at, &known, &mut skipped);
-            }
-        }
-    }
-    if let Some(observation) = json.get_mut("observation") {
-        keep_splits(observation, "observation", &mut skipped);
-    }
+    take_unknown(&mut json, false, &mut skipped);
     let tags: EnvTags = parse_value(json)?;
     unknown_in(&tags.observation, "observation", &mut skipped);
     for (i, component) in tags.action.components.iter().enumerate() {
@@ -43,38 +29,81 @@ pub fn read_peer_tags(mut json: Value) -> Result<(EnvTags, Vec<String>), String>
     Ok((tags, skipped))
 }
 
+/// The tags in `json` for a reader that must understand each key: only those marked ignorable
+/// (`x-`, `ext.`) are skipped, wherever they stand.
+///
+/// # Errors
+/// The path of a value or an unmarked key this build cannot read.
+pub fn read_marked_tags(mut json: Value) -> Result<EnvTags, String> {
+    take_unknown(&mut json, true, &mut Vec::new());
+    parse_value(json)
+}
+
+/// Takes the keys out of `json` that the tags' own structs would refuse: those this build does not
+/// know, or of these only the ones marked ignorable.
+fn take_unknown(json: &mut Value, marked: bool, skipped: &mut Vec<String>) {
+    keep(json, "", &["observation", "action"], marked, skipped);
+    if let Some(action) = json.get_mut("action") {
+        keep(action, "action", &["components", "clip"], marked, skipped);
+        let components = action.get_mut("components").and_then(Value::as_array_mut);
+        for (i, component) in components.into_iter().flatten().enumerate() {
+            if let Some(encoding) = component.get_mut("encoding") {
+                let at = format!("action.components[{i}].encoding");
+                let known = ["base", "name", "from_base", "to_base"];
+                keep(encoding, &at, &known, marked, skipped);
+            }
+        }
+    }
+    if let Some(observation) = json.get_mut("observation") {
+        keep_nodes(observation, "observation", marked, skipped);
+    }
+}
+
 fn list<'a>(keys: impl Iterator<Item = &'a String>, at: &str, skipped: &mut Vec<String>) {
     let unmarked = keys.filter(|name| !is_reserved_ext(name));
     skipped
         .extend(unmarked.map(|name| format!("{at}{}", key(name)).trim_start_matches('.').into()));
 }
 
-/// Takes every key but `known` out of the object at `at`, which would refuse the others.
-fn keep(json: &mut Value, at: &str, known: &[&str], skipped: &mut Vec<String>) {
+/// Takes every key but `known` out of the object at `at`, or every `marked` one of them.
+fn keep(json: &mut Value, at: &str, known: &[&str], marked: bool, skipped: &mut Vec<String>) {
     if let Some(object) = json.as_object_mut() {
-        let unknown = object.keys().filter(|name| !known.contains(&name.as_str()));
-        list(unknown, at, skipped);
-        object.retain(|name, _| known.contains(&name.as_str()));
+        let stays = |name: &str| known.contains(&name) || (marked && !is_reserved_ext(name));
+        list(object.keys().filter(|name| !stays(name)), at, skipped);
+        object.retain(|name, _| stays(name));
     }
 }
 
-fn keep_splits(node: &mut Value, at: &str, skipped: &mut Vec<String>) {
+fn keep_nodes(node: &mut Value, at: &str, marked: bool, skipped: &mut Vec<String>) {
     match node {
         Value::Array(items) => {
             for (i, item) in items.iter_mut().enumerate() {
-                keep_splits(item, &format!("{at}[{i}]"), skipped);
+                keep_nodes(item, &format!("{at}[{i}]"), marked, skipped);
             }
         }
         Value::Object(object) => match object.get("type").map(Value::as_str) {
-            Some(Some("split")) => keep(node, at, &["type", "fields"], skipped),
+            Some(Some("split")) => keep(node, at, &["type", "fields"], marked, skipped),
             Some(_) => {}
             None => {
+                object.retain(|name, child| !is_reserved_ext(name) || holds_a_tag(child));
                 for (name, child) in object {
-                    keep_splits(child, &format!("{at}{}", key(name)), skipped);
+                    keep_nodes(child, &format!("{at}{}", key(name)), marked, skipped);
                 }
             }
         },
         _ => {}
+    }
+}
+
+/// An env may name an observation as an ignorable key is named; what stands there tells them apart.
+fn holds_a_tag(node: &Value) -> bool {
+    match node {
+        Value::Array(items) => items.iter().any(holds_a_tag),
+        Value::Object(object) => match object.get("type") {
+            Some(kind) if kind.is_string() => true,
+            _ => object.values().any(holds_a_tag),
+        },
+        _ => false,
     }
 }
 
@@ -107,6 +136,7 @@ fn unknown_in(node: &ObsNode, at: &str, skipped: &mut Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::spec::reject_bare_fields_env;
     use serde_json::json;
 
     fn tags() -> Value {
@@ -151,14 +181,47 @@ mod tests {
             let object = newer.pointer_mut(at).expect("a place");
             object["later"] = json!({"a": 1});
             object["x-note"] = json!("ignorable");
-            let (read, skipped) = read_peer_tags(newer).expect(named);
+            object["ext.note"] = json!({"a": 1});
+            let (read, skipped) = read_peer_tags(newer.clone()).expect(named);
             assert_eq!(skipped, [named]);
+            assert_eq!(read.action.clip, known.action.clip, "{named}");
+
+            let strict = |tags| {
+                let tags = read_marked_tags(tags)?;
+                reject_bare_fields_env(&tags).map(|()| tags)
+            };
+            let refused = strict(newer.clone()).expect_err(named);
+            assert!(refused.contains("later"), "{refused}");
+            let object = newer.pointer_mut(at).and_then(Value::as_object_mut);
+            object.expect("a place").remove("later");
+            let read = strict(newer).expect(named);
             assert_eq!(read.action.clip, known.action.clip, "{named}");
         }
         let mut newer = tags();
         newer["observation"]["cam"] = json!({"type": "depth", "role": "depth/primary"});
         let (_, skipped) = read_peer_tags(newer).expect("a later leaf type");
         assert_eq!(skipped, ["observation.cam (type \"depth\")"]);
+    }
+
+    #[test]
+    fn a_marked_key_beside_the_observations_is_skipped_unless_it_is_one() {
+        let mut newer = tags();
+        newer["observation"]["x-note"] = json!({"written": ["by", "a later env"]});
+        let expected = read_marked_tags(tags()).expect("today's tags");
+        assert_eq!(read_marked_tags(newer.clone()), Ok(expected.clone()));
+        assert_eq!(read_peer_tags(newer), Ok((expected, Vec::new())));
+
+        let mut named = tags();
+        named["observation"]["x-pos"] = json!({"a": {"type": "state", "role": "proprio/eef_pos"}});
+        for tags in [
+            read_marked_tags(named.clone()),
+            read_peer_tags(named).map(|(t, _)| t),
+        ] {
+            let ObsNode::Dict(nodes) = tags.expect("a tag").observation else {
+                panic!("not a Dict");
+            };
+            assert!(nodes.contains_key("x-pos"));
+        }
     }
 
     #[test]

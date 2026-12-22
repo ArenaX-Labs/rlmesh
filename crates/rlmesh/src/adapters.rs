@@ -55,7 +55,8 @@ pub use execute::{
     Adapter, AdapterBase, ResolveOptions, WrappedPredict, resolve, resolve_from_contract,
 };
 pub(crate) use execute::{
-    contract_tags, inject_instruction, register, resolve_parts, restore_shape, unregister,
+    contract_tags, driver_tags, inject_instruction, register, resolve_parts, restore_shape,
+    unregister,
 };
 pub use metadata::SpecMetadata;
 pub(crate) use metadata::{format_json, warn_unknown_words};
