@@ -87,6 +87,14 @@ fn lockstep_messages_round_trip() {
         g.add("lockstep_response", &buf);
         assert_eq!(decode_lockstep_response(buf).expect("decode"), response);
     }
+    for op in [LockstepOp::Reset(reset), LockstepOp::Probe] {
+        g.add("lockstep_request", &encode_lockstep_request(&request(op)));
+    }
+    let probed = LockstepResponse {
+        request_id: 5,
+        result: LockstepResult::Probe,
+    };
+    g.add("lockstep_response", &encode_lockstep_response(&probed));
     g.check();
 }
 
