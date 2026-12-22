@@ -184,6 +184,7 @@ pub type Dispatched = Arc<Mutex<Vec<(String, Vec<f32>)>>>;
 /// A running robot loop: [`World::publishing`].
 pub struct Publishing {
     pub dispatched: Dispatched,
+    ticks: Arc<AtomicU64>,
     stop: mpsc::Sender<()>,
     old: Arc<Mutex<(Vec<&'static str>, i64)>>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -198,6 +199,14 @@ impl Publishing {
             if let Some(values) = found {
                 return values;
             }
+            std::thread::yield_now();
+        }
+    }
+
+    /// Waits until the robot's loop ran `n` more times.
+    pub fn tick(&self, n: u64) {
+        let until = self.ticks.load(Ordering::SeqCst) + n;
+        while self.ticks.load(Ordering::SeqCst) < until {
             std::thread::yield_now();
         }
     }
@@ -313,6 +322,8 @@ impl World {
         let (robot, aged, paths) = (self.robot.clone(), old.clone(), paths.to_vec());
         let dispatched = Dispatched::default();
         let log = dispatched.clone();
+        let ticks = Arc::<AtomicU64>::default();
+        let ticked = ticks.clone();
         let thread = std::thread::spawn(move || {
             loop {
                 let now = robot.participant().clock().now_ns();
@@ -336,6 +347,7 @@ impl World {
                         log.lock().unwrap().push(((*path).to_string(), values));
                     }
                 }
+                ticked.fetch_add(1, Ordering::SeqCst);
                 match stopped.recv_timeout(Duration::from_millis(20)) {
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                     _ => return,
@@ -344,6 +356,7 @@ impl World {
         });
         Publishing {
             dispatched,
+            ticks,
             stop,
             old,
             thread: Some(thread),

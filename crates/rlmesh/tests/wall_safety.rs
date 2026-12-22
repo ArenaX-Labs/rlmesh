@@ -101,7 +101,7 @@ fn units_of_a_limit_in_degrees_are_converted_before_a_model_s_range_maps_onto_it
     );
 }
 
-/// Answers its count as the pose's step, eight actions long, and waits inside a predict when told.
+/// Answers its count as the pose's step, a hundred actions long, and waits inside a predict when told.
 #[derive(Clone)]
 struct Counted {
     count: Arc<Mutex<f32>>,
@@ -112,10 +112,10 @@ struct Counted {
 
 impl Policy for Counted {
     const CORNERS: Corners = Corners::PREDICT.union(Corners::PREDICT_CHUNK);
-    const NATIVE_CHUNK: Option<u32> = Some(8);
+    const NATIVE_CHUNK: Option<u32> = Some(100);
 
     fn predict(&mut self, observation: Value) -> rlmesh::Result<Value> {
-        self.predict_chunk(observation, 8)
+        self.predict_chunk(observation, 100)
     }
 
     fn predict_chunk(&mut self, _: Value, _: u32) -> rlmesh::Result<Value> {
@@ -129,11 +129,15 @@ impl Policy for Counted {
             self.go.lock().unwrap().recv_timeout(WAIT).unwrap();
         }
         let row = [count / 1000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5];
-        let bytes: Vec<u8> = (0..8)
+        let bytes: Vec<u8> = (0..100)
             .flat_map(|_| row)
             .flat_map(f32::to_le_bytes)
             .collect();
-        Ok(Value::Tensor(Tensor::new(&bytes, &[8, 7], DType::Float32)?))
+        Ok(Value::Tensor(Tensor::new(
+            &bytes,
+            &[100, 7],
+            DType::Float32,
+        )?))
     }
 }
 
@@ -166,14 +170,20 @@ fn a_chunk_from_before(interrupt: impl FnOnce(&World, &str)) {
         world.until("the model holding the robot again", |s| {
             holder(s, "tcp") == me && holder(s, "gripper") == me
         });
+        robot.tick(20);
+        // The next predict is held too, so nothing but the first one's answer can be playing.
+        counted.hold.store(true, Ordering::SeqCst);
         go.send(()).unwrap();
-        robot.until("tcp", |v| v[0] > (held + 0.5) / 1000.0);
+        entered.recv_timeout(WAIT).unwrap();
+        robot.tick(20);
         let from_before = (held / 1000.0 - 1e-6)..(held / 1000.0 + 1e-6);
         let sent = robot.of("tcp");
         assert!(
             !sent.iter().any(|v| from_before.contains(&v[0])),
             "{sent:?}"
         );
+        go.send(()).unwrap();
+        robot.until("tcp", |v| v[0] > (held + 0.5) / 1000.0);
     });
     let wall = result.unwrap().wall.unwrap();
     assert_eq!(wall.dropped["lease_changed"], 1, "{wall:?}");
@@ -542,6 +552,79 @@ fn class_of_a_run_is_never_safety() {
         refused.contains("belongs to monitors and stops"),
         "{refused}"
     );
+}
+
+/// Raises the gripper reading, and notes what an observation holds.
+#[derive(Default)]
+struct Raises {
+    keys: Vec<String>,
+    after: Option<Value>,
+    refuses: bool,
+    asked: bool,
+}
+
+impl RunHooks for Raises {
+    fn transform_observation(
+        &mut self,
+        _: i64,
+        _: i64,
+        observation: &Value,
+    ) -> rlmesh::Result<Option<Value>> {
+        let Value::Dict(parts) = observation else {
+            panic!("{observation:?}");
+        };
+        let mut parts = parts.clone();
+        self.keys = parts.iter().map(|(key, _)| key.to_string()).collect();
+        self.asked = self.refuses;
+        let raised = Tensor::new(&9.0_f32.to_le_bytes(), &[1], DType::Float32)?;
+        parts.insert("gripper", Value::Tensor(raised));
+        Ok(Some(Value::Dict(parts)))
+    }
+
+    fn take_flow(&mut self) -> Flow {
+        match std::mem::take(&mut self.asked) {
+            true => Flow::Stop(Some("unsafe".into())),
+            false => Flow::Continue,
+        }
+    }
+
+    fn on_step(&mut self, event: &StepEvent) -> rlmesh::Result<Flow> {
+        self.after = Some(event.observation.clone());
+        Ok(Flow::Stop(None))
+    }
+}
+
+fn watched(hooks: &mut Raises) -> RunOptions<'_> {
+    RunOptions {
+        clock: Clock::wall().tick_hz(20.0).into(),
+        hooks: Some(hooks),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn seen_by_a_hook_is_only_what_the_model_reads_and_a_hook_can_change_or_refuse_it() {
+    let world = World::start(VLA_ROBOT);
+    world.arm();
+    let _robot = world.publishing(&ALL);
+    let model = spec_model(&Zeros(1), GRIPPER_SPEC);
+    let mut raises = Raises::default();
+    run(&model, &world.address(), watched(&mut raises)).unwrap();
+    assert_eq!(raises.keys, ["gripper"]);
+    let Some(Value::Dict(after)) = &raises.after else {
+        panic!("{:?}", raises.after);
+    };
+    let nine = Tensor::new(&9.0_f32.to_le_bytes(), &[1], DType::Float32).unwrap();
+    assert_eq!(after.get("gripper"), Some(&Value::Tensor(nine)));
+
+    let mut refuses = Raises {
+        refuses: true,
+        ..Raises::default()
+    };
+    let result = run(&model, &world.address(), watched(&mut refuses)).unwrap();
+    assert_eq!(result.stop_reason.as_deref(), Some("unsafe"));
+    assert_eq!(result.wall.unwrap().chunks_sent, 0);
+    assert!(refuses.after.is_none());
 }
 
 #[test]
