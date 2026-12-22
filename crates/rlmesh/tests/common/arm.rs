@@ -579,6 +579,7 @@ pub fn holder(snapshot: &rlmesh_session::wire::AuthoritySnapshot, path: &str) ->
 
 impl Drop for World {
     /// Says why the robot took no commands, for a test that failed waiting for one.
+    #[allow(clippy::print_stderr, reason = "a failing test's own output")]
     fn drop(&mut self) {
         if std::thread::panicking()
             && let Some(view) = self.robot.participant().authority()
