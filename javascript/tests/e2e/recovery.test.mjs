@@ -134,8 +134,11 @@ test('a page drives a Node robot, and an e-stop from the page stops its motor wh
 
   calls.length = 0;
   const again = await leased(page, 'cart/wheel');
+  // As a page posts it when it has not heard yet that the lease ended.
+  page.workers.get('control').post({ op: 'drive', id: wheel.id, path: 'cart/wheel', values: Float64Array.of(9), hz: 100 });
   again.drive([5]);
   await until('the wheel to turn again', () => calls.at(-1) === 5);
+  assert.ok(!calls.includes(9), 'an ended lease drives nothing');
   await page.estop('smoke');
   await until('the brake', () => calls.at(-1) === 'brake');
   assert.equal((await again.ended).cause, 'taken');

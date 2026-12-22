@@ -85,6 +85,17 @@ test('a robot closed while a command stands is braked before it leaves', async (
   assert.equal(calls.filter((c) => c === 'hold').length, 1);
 });
 
+test('closing a robot from its own tick ends the loop without an error', async () => {
+  await using host = await Host.open();
+  const robot = await Robot.connect('arm7', { arm: ARM }, { session: host });
+  const tick = async () => {
+    await robot.close();
+    robot.publish('arm', { pos: [0, 0], vel: [0, 0] });
+    return robot.mode;
+  };
+  await robot.control({ arm: { command: () => {}, safe: () => {} } }, { tick });
+});
+
 test('publish checks fields and sizes, and refuses what a session cannot take', async () => {
   await using host = await Host.open();
   await using robot = await Robot.connect('arm7', PARTS, { session: host });
