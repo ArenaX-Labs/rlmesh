@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -211,10 +211,8 @@ impl Controller {
             schedule,
             events,
             runtime: tokio::runtime::Handle::current(),
-            wait_timeout: config.bind_timeout,
             stop: AtomicBool::new(false),
             waited: Mutex::default(),
-            phase_offset_ns: AtomicI64::new(0),
             runs: AtomicU64::new(0),
             cancel,
             tasks,

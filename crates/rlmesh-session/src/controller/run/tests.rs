@@ -14,7 +14,6 @@ struct World {
     now: Cell<i64>,
     schedule: Mutex<StartSchedule>,
     halt: RefCell<Option<Halt>>,
-    offset: Cell<i64>,
     /// The lease token it holds every part under.
     holds: Cell<Option<u64>>,
     held_by: Cell<Option<bool>>,
@@ -37,7 +36,6 @@ impl World {
             now: Cell::new(T0),
             schedule: Mutex::new(StartSchedule::new(replan_hz)),
             halt: RefCell::new(None),
-            offset: Cell::new(0),
             holds: Cell::new(Some(1)),
             held_by: Cell::new(None),
             yielded: Cell::new(0),
@@ -69,10 +67,6 @@ impl RunIo for World {
     }
 
     fn report_waiting(&self, _reported: &mut Option<String>) {}
-
-    fn set_phase_offset(&self, offset_ns: i64) {
-        self.offset.set(offset_ns);
-    }
 
     fn schedule(&self) -> MutexGuard<'_, StartSchedule> {
         self.schedule.lock().expect("schedule")
@@ -316,7 +310,6 @@ fn a_moved_phase_shifts_the_next_start() {
     assert_eq!(next_start(&mut state, &world, &mut model).1, 0);
     state.phase.as_mut().expect("phase").offset_ns = 5 * MS;
     assert_eq!(next_start(&mut state, &world, &mut model).1, 105);
-    assert_eq!(world.offset.get(), 5 * MS);
 }
 
 #[test]

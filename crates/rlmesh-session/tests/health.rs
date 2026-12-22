@@ -154,6 +154,12 @@ async fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
+/// Has the controller take its leases, as a run does.
+async fn take_leases(controller: &Controller) {
+    controller.want_leases();
+    wait_until("the leases", || controller.holds()).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_observer_reads_every_link_and_each_robots_refusals_by_reason() {
     let world = World::start().await;
@@ -184,7 +190,7 @@ async fn an_observer_reads_every_link_and_each_robots_refusals_by_reason() {
     let prober = world
         .controller("prober", PROBE, PriorityClass::Operator)
         .await;
-    prober.acquire().await.expect("the prober takes eye 2");
+    take_leases(&prober).await;
     let nan = Value::Tensor(Tensor::from_f64(DType::F32, vec![5, 2], &[f64::NAN; 10]));
     let refused = |robot: &Robot| {
         robot

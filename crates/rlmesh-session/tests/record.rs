@@ -132,6 +132,12 @@ async fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
+/// Has the controller take its leases, as a run does.
+async fn take_leases(controller: &Controller) {
+    controller.want_leases();
+    wait_until("the leases", || controller.holds()).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_session_records_to_mcap_and_reads_back_with_its_lease_timeline() {
     let world = World::start().await;
@@ -204,7 +210,7 @@ async fn a_session_records_to_mcap_and_reads_back_with_its_lease_timeline() {
     };
     wait_until("the model holding the arm", || model.holds()).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    operator.acquire().await.expect("operator preempts");
+    take_leases(&operator).await;
     wait_until("the model preempted", || !model.holds()).await;
     for _ in 0..10 {
         if let Ok((observation, at)) = operator.observe() {

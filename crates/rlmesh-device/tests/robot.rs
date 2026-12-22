@@ -1463,15 +1463,12 @@ async fn a_controller_reading_a_boards_part_gets_its_lease_and_the_plan_applies(
         .await
         .expect("a binding with an input")
     };
+    controller.want_leases();
     let started = Instant::now();
-    let refused = loop {
-        match controller.acquire().await {
-            Ok(_) => break None,
-            Err(err) if started.elapsed() > WAIT => break Some(err),
-            Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
-        }
-    };
-    assert!(refused.is_none(), "never granted: {refused:?}");
+    while !controller.holds() {
+        assert!(started.elapsed() < WAIT, "never granted");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     let demand = world
         .host
         .snapshot()

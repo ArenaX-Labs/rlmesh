@@ -1,20 +1,17 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use rlmesh_session::edge::{EdgeConfig, EdgeMode, Robot};
 use rlmesh_session::spec::apply::{Tensor, Value};
 use rlmesh_session::spec::{ControllerSpec, RunOptions};
 use rlmesh_session::transport::open_local_listener;
-use rlmesh_session::wire::version::LEASE_HANDBACK;
 use rlmesh_session::wire::{
-    CtlStatus, DType, LeaseToken, Mode, PriorityClass, ReasonCode, Role, Sample, SessionId,
-    TenantId,
+    DType, LeaseToken, Mode, PriorityClass, ReasonCode, Role, Sample, SessionId, TenantId,
 };
 use rlmesh_session::{
-    AuthorityEvent, Controller, ControllerConfig, HandBack, HostConfig, InputStats, Observation,
-    Parked, Participant, ParticipantConfig, Predictor, RunConfig, RunError, RunEvent, SessionError,
+    AuthorityEvent, Controller, ControllerConfig, HostConfig, InputStats, Observation, Parked,
+    Participant, ParticipantConfig, Predictor, RunConfig, RunError, RunEvent, Sent, SessionError,
     SessionHost, SkipReason, SystemMonotonicClock, TrafficClass, Transport, TransportConfig,
 };
 
@@ -244,6 +241,12 @@ async fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
+/// Has the controller take its leases, as a run does.
+async fn take_leases(controller: &Controller) {
+    controller.want_leases();
+    wait_until("the leases", || controller.holds()).await;
+}
+
 fn driven_to(log: &Log, target: f32) -> bool {
     let log = log.lock().expect("log");
     log.len() >= 5
@@ -334,7 +337,8 @@ async fn an_operator_preempts_the_model_which_stays_stopped_until_resumed() {
     wait_until("the model driving", || driven_to(&log, 1.0)).await;
     let model_token = model.leases()[0].token;
 
-    let leases = operator.acquire().await.expect("operator class preempts");
+    take_leases(&operator).await;
+    let leases = operator.leases();
     assert!(leases[0].token > model_token);
     wait_until("the model's lease gone", || !model.holds()).await;
     let operator_driving = Arc::new(AtomicBool::new(true));
@@ -396,7 +400,7 @@ async fn an_operator_preempts_the_model_which_stays_stopped_until_resumed() {
     assert!(last > leases[0].token, "a fresh token after the hand-back");
     assert!(tokens.contains(&model_token));
 
-    operator.acquire().await.expect("operator preempts");
+    take_leases(&operator).await;
     wait_until("the model preempted", || !model.holds()).await;
     operator.participant().set_heartbeats_enabled(false);
     drop(operator);
@@ -423,7 +427,7 @@ async fn every_other_loss_leaves_the_model_asking_again() {
     let (stop, log): (_, Log) = (Arc::new(AtomicBool::new(false)), Arc::default());
     let robot_loop = spin(robot.clone(), stop.clone(), log.clone());
     let other = world.controller("other", PriorityClass::Model).await;
-    other.acquire().await.expect("first come");
+    take_leases(&other).await;
     let model = world.controller("model", PriorityClass::Model).await;
     let run = run_in_thread(&model, 1.0);
     wait_until("the model waiting for the arm", || {
@@ -923,7 +927,7 @@ async fn an_operator_taking_one_eye_stops_the_tracker_on_both_until_it_is_resume
     })
     .await;
 
-    operator.acquire().await.expect("the operator takes eye 1");
+    take_leases(&operator).await;
     operator.release().await.expect("and lets go");
     wait_until("both eyes safe", || {
         edge_mode(&log_one) == Some(EdgeMode::Safe) && edge_mode(&log_two) == Some(EdgeMode::Safe)
@@ -1123,7 +1127,7 @@ fn long_chunk_values() -> Vec<(String, Value)> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_first_chunk_after_an_explicit_acquire_is_accepted() {
+async fn the_first_chunk_after_a_grant_is_accepted() {
     let world = World::start().await;
     let robot = world.robot().await;
     for round in 0..5 {
@@ -1140,7 +1144,8 @@ async fn the_first_chunk_after_an_explicit_acquire_is_accepted() {
         )
         .await
         .expect("bind");
-        let leases = controller.acquire().await.expect("acquire");
+        take_leases(&controller).await;
+        let leases = controller.leases();
         wait_until("the robot's view to carry the granted lease", || {
             let view = robot.participant().authority();
             leases.iter().all(|lease| {
@@ -1151,10 +1156,14 @@ async fn the_first_chunk_after_an_explicit_acquire_is_accepted() {
         })
         .await;
         let before = robot.edge_stats("arm").expect("stats").accepted;
-        let now = controller.participant().session_now_ns();
-        controller
-            .send(&long_chunk_values(), &[], now)
-            .expect("send");
+        wait_until("the first chunk sent", || {
+            let now = controller.participant().session_now_ns();
+            let sent = controller
+                .send(&long_chunk_values(), &[], now)
+                .expect("send");
+            matches!(sent[0].1, Sent::Seq(_))
+        })
+        .await;
         wait_until("the first chunk reaches the edge", || {
             let stats = robot.edge_stats("arm").expect("stats");
             stats.accepted > before || stats.rejected_total() > 0
@@ -1167,95 +1176,13 @@ async fn the_first_chunk_after_an_explicit_acquire_is_accepted() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_acquire_whose_clock_is_never_mapped_says_whose() {
-    let world = World::start().await;
-    let robot = world.robot().await;
-    let transport = Transport::open(&TransportConfig::per_class_tcp(world.base))
-        .await
-        .expect("transport");
-    let mut config = ParticipantConfig::new(
-        world.tenant.clone(),
-        world.session,
-        rlmesh_session::wire::ParticipantId::new("mute").expect("id"),
-        vec![Role::Controller],
-        PriorityClass::Operator,
-    );
-    config.clock = SystemMonotonicClock.shared();
-    config.heartbeat_period = Duration::from_secs(3600);
-    config.credential = Some(world.host.credential());
-    let p = Participant::attach(transport, config)
-        .await
-        .expect("attach");
-    let mut controller = Controller::bind(
-        Arc::new(p),
-        &ControllerSpec::parse(COMMAND_ONLY).expect("controller"),
-        &RunOptions::named("mute").robot("ur10e").expect("robot"),
-        ControllerConfig {
-            bind_timeout: Duration::from_secs(3600),
-            ..ControllerConfig::default()
-        },
-    )
-    .await
-    .expect("bind");
-    controller.set_wait_timeout(Duration::from_millis(500));
-    let err = tokio::time::timeout(Duration::from_secs(60), controller.acquire())
-        .await
-        .expect("waits the wait timeout, not the bind timeout")
-        .expect_err("never mapped");
-    assert!(err.to_string().contains("the clock of mute:"), "{err}");
-    assert_eq!(robot.edge_stats("arm").expect("stats").rejected_total(), 0);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn an_acquire_waits_for_the_robots_publishers_to_install_its_plans() {
-    let world = World::start().await;
-    let robot = world
-        .join("ur10e", Role::Embodiment, PriorityClass::Scripted)
-        .await;
-    robot.declare_parts(UR10E).await.expect("declare");
-    robot.arm().await.expect("arm");
-    let p = world
-        .join("operator", Role::Controller, PriorityClass::Operator)
-        .await;
-    let mut controller = Controller::bind(
-        Arc::new(p),
-        &ControllerSpec::parse(CONTROLLER).expect("controller"),
-        &RunOptions::named("operator").robot("ur10e").expect("robot"),
-        ControllerConfig::default(),
-    )
-    .await
-    .expect("bind");
-    let ids = [robot.id().clone(), controller.participant().id().clone()];
-    wait_until("both clocks mapped", || {
-        let view = world.host.snapshot();
-        ids.iter().all(|id| view.clock(id).is_some())
-    })
-    .await;
-    controller.set_wait_timeout(Duration::from_millis(300));
-    let err = controller.acquire().await.expect_err("no publisher yet");
-    assert!(
-        matches!(&err, SessionError::Timeout(..)) && err.to_string().contains("ur10e:wrist/ft"),
-        "{err}"
-    );
-    assert!(!controller.holds_any());
-
-    let _publishers = (
-        robot.publisher("arm").await.expect("arm"),
-        robot.publisher("wrist/ft").await.expect("ft"),
-    );
-    controller.set_wait_timeout(WAIT);
-    let leases = controller.acquire().await.expect("installed: granted");
-    assert_eq!(leases.len(), 1);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_bind_and_acquire_without_a_limit_complete() {
+async fn a_bind_without_a_limit_completes() {
     let world = World::start().await;
     let _robot = world.robot().await;
     let p = world
         .join("unhurried", Role::Controller, PriorityClass::Operator)
         .await;
-    let mut controller = Controller::bind(
+    let controller = Controller::bind(
         Arc::new(p),
         &ControllerSpec::parse(COMMAND_ONLY).expect("controller"),
         &RunOptions::named("unhurried")
@@ -1268,11 +1195,7 @@ async fn a_bind_and_acquire_without_a_limit_complete() {
     )
     .await
     .expect("bind");
-    controller.set_wait_timeout(Duration::MAX);
-    tokio::time::timeout(Duration::from_secs(60), controller.acquire())
-        .await
-        .expect("acquired once the clocks are mapped")
-        .expect("acquire");
+    take_leases(&controller).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1631,7 +1554,7 @@ async fn an_operator_hands_back_the_eye_it_took_and_the_tracker_drives_both_agai
     })
     .await;
 
-    operator.acquire().await.expect("the operator takes eye 1");
+    take_leases(&operator).await;
     let (streaming, streamer) = stream(&operator, "one", 0.75);
     let taken = Instant::now();
     wait_until("the operator driving eye 1", || {
@@ -1646,18 +1569,7 @@ async fn an_operator_hands_back_the_eye_it_took_and_the_tracker_drives_both_agai
     streaming.store(false, Ordering::Relaxed);
     streamer.join().expect("the operator thread");
     let released = Instant::now();
-    let backs = operator
-        .release_to(PriorityClass::Model)
-        .await
-        .expect("handed back");
-    assert_eq!(
-        backs,
-        [HandBack {
-            to: tracker.participant().id().clone(),
-            parts: vec!["eye-1:eyes".into()],
-            taken: true,
-        }]
-    );
+    operator.hand_back().await.expect("handed back");
     wait_until("the tracker driving both eyes again", || {
         driven_since(&log_one, 0.25, released) && driven_since(&log_two, 0.25, released)
     })
@@ -1712,134 +1624,6 @@ async fn an_operator_hands_back_the_eye_it_took_and_the_tracker_drives_both_agai
     for spin in loops {
         spin.join().expect("eye loop");
     }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_hand_back_that_cannot_take_is_refused_and_the_operator_keeps_the_arm() {
-    let refusal = |result: Result<Vec<HandBack>, SessionError>| match result {
-        Err(SessionError::Rejected(err)) => (err.status, err.message),
-        other => panic!("not refused: {other:?}"),
-    };
-    let world = World::start_with(|config| {
-        config.lease_grace = NO_LAPSE;
-        config.rearm_robots = true;
-    })
-    .await;
-    let robot = world.robot().await;
-    let (stop, log): (_, Log) = (Arc::new(AtomicBool::new(false)), Arc::default());
-    let robot_loop = spin(robot.clone(), stop.clone(), log.clone());
-    let model = world
-        .controller_with("model", PriorityClass::Model, |c| c.supports.clear())
-        .await;
-    let operator = world.controller("operator", PriorityClass::Operator).await;
-    let run = run_in_thread(&model, 1.0);
-    wait_until("the model driving", || driven_to(&log, 1.0)).await;
-    operator.acquire().await.expect("operator preempts");
-    wait_until("the model parked", || !model.parked().is_empty()).await;
-    assert_eq!(
-        refusal(operator.release_to(PriorityClass::Model).await),
-        (
-            CtlStatus::Incompatible,
-            "cannot hand ur10e:arm back to model: it does not support lease.handback and would \
-             stay parked; release plainly and call resume() in its process"
-                .into()
-        )
-    );
-    assert!(operator.holds(), "nothing released");
-    assert_eq!(model.parked().len(), 1);
-
-    operator.release().await.expect("release");
-    operator.acquire().await.expect("free part");
-    let (status, message) = refusal(operator.release_to(PriorityClass::Model).await);
-    assert_eq!(status, CtlStatus::InvalidRequest);
-    assert!(
-        message.ends_with("took it from nobody, so none is parked on it"),
-        "{message}"
-    );
-    assert!(operator.holds());
-    operator.release().await.expect("release");
-    assert_eq!(
-        refusal(operator.release_to(PriorityClass::Model).await).1,
-        "operator holds no lease to hand back"
-    );
-    model.stop();
-    run.join().expect("run thread").0.expect("clean stop");
-
-    let old = World::start_with(|config| {
-        config.supports.retain(|f| f != LEASE_HANDBACK);
-        config.lease_grace = NO_LAPSE;
-        config.rearm_robots = true;
-    })
-    .await;
-    let robot = old.robot().await;
-    let (old_stop, old_log): (_, Log) = (Arc::new(AtomicBool::new(false)), Arc::default());
-    let old_loop = spin(robot.clone(), old_stop.clone(), old_log.clone());
-    let model = old.controller("model", PriorityClass::Model).await;
-    let operator = old.controller("operator", PriorityClass::Operator).await;
-    let run = run_in_thread(&model, 1.0);
-    wait_until("the model driving", || driven_to(&old_log, 1.0)).await;
-    operator.acquire().await.expect("operator preempts");
-    let (status, message) = refusal(operator.release_to(PriorityClass::Model).await);
-    assert_eq!(status, CtlStatus::Incompatible);
-    assert!(
-        message.starts_with("the session host does not support lease.handback"),
-        "{message}"
-    );
-    assert!(operator.holds());
-    model.stop();
-    run.join().expect("run thread").0.expect("clean stop");
-    for (stop, robot_loop) in [(stop, robot_loop), (old_stop, old_loop)] {
-        stop.store(true, Ordering::Relaxed);
-        robot_loop.join().expect("robot loop");
-    }
-}
-
-/// Polls `call` once and drops it, as an interrupted caller does.
-async fn dropped<T>(call: impl Future<Output = T>) {
-    let mut call = std::pin::pin!(call);
-    std::future::poll_fn(|cx| {
-        let _ = call.as_mut().poll(cx);
-        Poll::Ready(())
-    })
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_part_stays_parked_while_an_acquire_asks_for_it_and_when_that_is_dropped() {
-    let world = World::start_with(|config| {
-        config.lease_grace = NO_LAPSE;
-        config.presence_grace = NO_LAPSE;
-        config.rearm_robots = true;
-    })
-    .await;
-    let _robot = world.robot().await;
-    let model = world.controller("model", PriorityClass::Model).await;
-    let operator = world.controller("operator", PriorityClass::Operator).await;
-    model.acquire().await.expect("first come");
-    operator.acquire().await.expect("operator preempts");
-    wait_until("the model parked", || model.parked().len() == 1).await;
-
-    dropped(model.acquire()).await;
-    assert_eq!(model.parked().len(), 1);
-    let refused = model.acquire().await.expect_err("the operator holds it");
-    let status = refused.refusal().map(|r| r.status);
-    assert_eq!(status, Some(CtlStatus::LeaseBusy), "{refused}");
-    assert_eq!(model.parked().len(), 1);
-
-    operator.release().await.expect("release");
-    dropped(model.acquire()).await;
-    wait_until("the lease the host granted", || model.holds()).await;
-    assert!(model.parked().is_empty());
-
-    operator.acquire().await.expect("operator preempts");
-    wait_until("the model parked", || model.parked().len() == 1).await;
-    let refused = tokio::join!(model.acquire(), model.acquire());
-    assert!(refused.0.is_err() && refused.1.is_err());
-    assert_eq!(model.parked().len(), 1);
-    operator.release().await.expect("release");
-    let granted = tokio::join!(model.acquire(), model.acquire());
-    assert!(granted.0.is_ok() && granted.1.is_ok());
-    assert!(model.holds() && model.parked().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]

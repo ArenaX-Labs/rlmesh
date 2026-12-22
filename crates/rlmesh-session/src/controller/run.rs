@@ -195,7 +195,6 @@ pub(super) enum Next<E> {
 pub(super) trait RunIo {
     fn halted(&self, run: u64) -> Option<Halt>;
     fn report_waiting(&self, reported: &mut Option<String>);
-    fn set_phase_offset(&self, offset_ns: i64);
     fn schedule(&self) -> MutexGuard<'_, StartSchedule>;
     fn push_event(&self, event: RunEvent);
     /// The leases on every part it commands, while it holds them all.
@@ -317,7 +316,6 @@ impl RunLoop {
         // The schedule runs on `local − offset`: a phase offset delays the
         // whole grid without touching the schedule.
         let off = self.phase.as_ref().map_or(0, |p| p.offset_ns);
-        io.set_phase_offset(off);
         let t = now();
         if self.end.is_some_and(|end| t >= end) {
             return Next::Done(Ok(()));
@@ -554,10 +552,6 @@ impl RunIo for Controller {
         Controller::report_waiting(self, reported);
     }
 
-    fn set_phase_offset(&self, offset_ns: i64) {
-        self.phase_offset_ns.store(offset_ns, Ordering::Relaxed);
-    }
-
     fn schedule(&self) -> MutexGuard<'_, StartSchedule> {
         Controller::schedule(self)
     }
@@ -717,19 +711,6 @@ impl Controller {
     /// Asks a [`Self::run`] in progress to return.
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
-    }
-
-    /// How far the run loop's starts sit after the replan grid's first
-    /// slot, aligned to an input's publication (0 until aligned, and on
-    /// the virtual and lockstep clocks).
-    pub fn phase_offset(&self) -> Duration {
-        Duration::from_nanos(self.phase_offset_ns.load(Ordering::Relaxed).unsigned_abs())
-    }
-
-    /// The input the run loop's starts are aligned to, if any.
-    pub fn aligned_input(&self) -> Option<String> {
-        let binding = self.binding();
-        PhaseAlign::input(&binding).map(|i| binding.inputs[i].entry.clone())
     }
 
     /// The start and completion counters, with each input's samples

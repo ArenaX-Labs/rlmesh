@@ -11,12 +11,12 @@
 //!   controller stops commanding all of them and gives the others back, so they go to their safe
 //!   behaviour: a policy trained to move an arm and its gripper together never keeps the gripper
 //!   while a person holds the arm. It does not ask again when that holder lets go, detaches or is
-//!   lost, until [`Controller::resume`] or [`Controller::acquire`], so a robot never starts
+//!   lost, until [`Controller::resume`], so a robot never starts
 //!   moving because someone else released it. A run reports the part once
 //!   ([`RunEvent::Parked`]) and skips its starts as `parked`. [`Resume::Auto`] asks again as soon
 //!   as the part is free. Either way the parts come back all together or not at all.
 //! - **Hand-back.** The holder that took it may give it back explicitly
-//!   ([`Controller::release_to`]); the parts that release names (with their command group) are
+//!   ([`Controller::hand_back`]); the parts that release names (with their command group) are
 //!   resumed as by [`Controller::resume`] and reported as [`RunEvent::HandedBack`].
 //! - [`Controller::send`] packs `predict`'s output per action entry and sends one timed chunk per
 //!   commanded part: `t0` at the snapshot (or at send, `t0: "send"`), the binding's action grid,
@@ -57,7 +57,7 @@ mod send;
 mod status;
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -78,7 +78,7 @@ use crate::schedule::{RunEvent, StartSchedule};
 
 pub use self::bind::ControllerError;
 pub use self::config::{ControllerConfig, Resume, RunConfig, RunMode};
-pub use self::parking::{HandBack, Parked};
+pub use self::parking::Parked;
 pub use self::run::{Predictor, RunError, Step, StepAction, sleep_until};
 pub use self::send::{SendError, Sent};
 
@@ -93,10 +93,8 @@ pub struct Controller {
     schedule: Arc<Mutex<StartSchedule>>,
     events: Arc<Mutex<VecDeque<RunEvent>>>,
     runtime: tokio::runtime::Handle,
-    wait_timeout: Duration,
     stop: AtomicBool,
     waited: Mutex<Option<String>>,
-    phase_offset_ns: AtomicI64,
     runs: AtomicU64,
     cancel: CancellationToken,
     tasks: Vec<tokio::task::JoinHandle<()>>,
@@ -112,13 +110,6 @@ impl Controller {
     /// The participant.
     pub fn participant(&self) -> &Arc<Participant> {
         &self.participant
-    }
-
-    /// Sets how long [`Self::acquire`] and [`Self::release_to`] wait from now
-    /// on (bound, it is the bind timeout): a bind given a timeout of its own
-    /// leaves the later waits on the caller's usual one.
-    pub fn set_wait_timeout(&mut self, timeout: Duration) {
-        self.wait_timeout = timeout;
     }
 
     /// The session's live link health ([`Participant::health`]).

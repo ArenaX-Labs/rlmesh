@@ -211,6 +211,12 @@ async fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
+/// Has the controller take its leases, as a run does.
+async fn take_leases(controller: &Controller) {
+    controller.want_leases();
+    wait_until("the leases", || controller.holds()).await;
+}
+
 #[derive(Default)]
 struct Events(Vec<RunEvent>);
 
@@ -260,7 +266,7 @@ async fn a_shadow_run_takes_no_lease_and_sends_nothing_whatever_its_robot_s_stat
     let (stop, log): (_, Log) = (Arc::new(AtomicBool::new(false)), Arc::default());
     let robot_loop = spin(robot.clone(), stop.clone(), log.clone());
     let model = world.controller("model", PriorityClass::Model).await;
-    model.acquire().await.expect("a lease from before the run");
+    take_leases(&model).await;
     let counter = Counter::default();
     let run = run_in_thread(&model, &counter, RunMode::Shadow);
     wait_until("the lease given back", || !model.holds_any()).await;
@@ -271,7 +277,7 @@ async fn a_shadow_run_takes_no_lease_and_sends_nothing_whatever_its_robot_s_stat
     predicts_and_sends_nothing(&model, &counter, &robot).await;
     robot.participant().arm().await.expect("arm");
     let operator = world.controller("operator", PriorityClass::Operator).await;
-    operator.acquire().await.expect("operator lease");
+    take_leases(&operator).await;
     predicts_and_sends_nothing(&model, &counter, &robot).await;
     assert!(operator.holds());
     assert!(log.lock().expect("log").is_empty());
@@ -318,7 +324,7 @@ async fn operator_hand_back(resume: Resume) {
     let manual = resume == Resume::Manual;
 
     let operator = world.controller("operator", PriorityClass::Operator).await;
-    operator.acquire().await.expect("operator preempts");
+    take_leases(&operator).await;
     wait_until("the model preempted", || !model.holds()).await;
     stopped(&model, &counter, SkipReason::Parked).await;
     let released = Instant::now();
@@ -336,7 +342,7 @@ async fn operator_hand_back(resume: Resume) {
     })
     .await;
 
-    operator.acquire().await.expect("operator preempts");
+    take_leases(&operator).await;
     wait_until("the model preempted", || !model.holds()).await;
     let mut host_events = world.host.events();
     operator.participant().set_heartbeats_enabled(false);
