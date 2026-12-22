@@ -61,12 +61,12 @@ export interface StateOptions {
   labels?: readonly string[];
   /** Which way a larger gripper value goes. */
   polarity?: "open" | "close";
+  /** The size of one unit in SI: `0.0174533` for degrees, `0.05` for steps of 5 cm. */
+  unit?: number;
 }
 interface ActionOptions extends Omit<StateOptions, "provenance"> {
   /** What a delta is added to: the measured pose, or the last one commanded. */
   reference?: "current" | "target";
-  /** The size of one unit in SI: `0.05` for steps of 5 cm. */
-  unit?: number;
   /** On or off, as a gripper may be. */
   binary?: boolean;
   threshold?: number;

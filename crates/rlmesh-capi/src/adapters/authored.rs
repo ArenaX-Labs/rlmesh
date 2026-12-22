@@ -170,7 +170,7 @@ words! {
     StateContainers: ["array", "list"];
     TextContainers: ["str", "list"];
     Sources: ["observation", "action"];
-    Projections: ["drop_action", "select_state", "rebind_camera", "flip_gripper", "convert_units"];
+    Projections: ["drop_action", "select_state", "rebind_camera", "flip_gripper", "convert_units", "change_rate"];
 }
 
 #[repr(C)]
@@ -239,7 +239,7 @@ trait Leaf: SizedInput {
 /// Every field of the declaration type is listed, or this does not compile: the pattern has no
 /// `..`.
 macro_rules! leaves {
-    ($($name:ident for $native:ident $(($unknown:ident))? {
+    ($($name:ident for $native:ident $(($($unwritten:ident),+))? {
         $($field:ident: $member:ty,)+
         $(; $custom:ident as $key:literal: $custom_member:ty,)?
     })+) => {$(
@@ -255,7 +255,7 @@ macro_rules! leaves {
         unsafe impl SizedInput for $name {
             const BOOL_FIELDS: &'static [(usize, &'static str)] = &[];
         }
-        const _: fn(a::$native) = |a::$native { $($field: _,)+ $($unknown: _)? }| ();
+        const _: fn(a::$native) = |a::$native { $($field: _,)+ $($($unwritten: _),+)? }| ();
         impl Leaf for $name {
             const NAME: &'static str = stringify!($name);
             unsafe fn fields(&self) -> Result<Map<String, Json>> {
@@ -291,6 +291,7 @@ leaves! {
         part: Text,
         provenance: Word<Provenances>,
         polarity: Word<Polarities>,
+        unit: Number,
         labels: Labels,
     }
     RLMeshField for Field (unknown) {
@@ -302,6 +303,7 @@ leaves! {
         part: Text,
         provenance: Word<Provenances>,
         polarity: Word<Polarities>,
+        unit: Number,
         labels: Labels,
     }
     RLMeshSplit for SplitLayout {
@@ -346,6 +348,7 @@ leaves! {
         source: Word<Sources>,
         provenance: [Word<Provenances>; 4],
         polarity: Word<Polarities>,
+        unit: Number,
         optional: Flag,
         fill: Number,
         index: CountAt,
@@ -373,7 +376,7 @@ leaves! {
     RLMeshCustom for Custom (unknown) {
         transform: Text,
     }
-    RLMeshActuator for Actuator (unknown) {
+    RLMeshActuator for Actuator (unknown, drops_nonfinite) {
         role: Text,
         dim: Count,
         encoding: Word<Rotations>,
@@ -546,6 +549,7 @@ pub struct RLMeshModelSpecDesc {
     output: Leaves<RLMeshActuator>,
     allow: [Word<Projections>; 8],
     execution: Count,
+    tick_hz: Number,
 }
 const _: fn(a::EnvTags) = |a::EnvTags {
                                observation: _,
@@ -561,7 +565,10 @@ const _: fn(a::ModelSpec) = |a::ModelSpec {
                                  allow: _,
                                  timing: _,
                              }| ();
-const _: fn(a::Timing) = |a::Timing { execution: _ }| ();
+const _: fn(a::Timing) = |a::Timing {
+                              execution: _,
+                              tick_hz: _,
+                          }| ();
 
 trait Description: SizedInput {
     const NAME: &'static str;
@@ -610,6 +617,7 @@ impl Description for RLMeshModelSpecDesc {
             put(&mut output, "components", &self.output).map_err(|error| at(".output", error))?;
             put(&mut out, "allow", &self.allow)?;
             put(&mut timing, "execution", &self.execution)?;
+            put(&mut timing, "tick_hz", &self.tick_hz)?;
         }
         out.insert("output".into(), output.into());
         out.insert("timing".into(), timing.into());

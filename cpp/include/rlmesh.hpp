@@ -2017,7 +2017,8 @@ enum class Projection {
   SelectState = RLMESH_ALLOW_SELECT_STATE,
   RebindCamera = RLMESH_ALLOW_REBIND_CAMERA,
   FlipGripper = RLMESH_ALLOW_FLIP_GRIPPER,
-  ConvertUnits = RLMESH_ALLOW_CONVERT_UNITS
+  ConvertUnits = RLMESH_ALLOW_CONVERT_UNITS,
+  ChangeRate = RLMESH_ALLOW_CHANGE_RATE
 };
 /// A low and a high value.
 struct Range {
@@ -2058,6 +2059,7 @@ struct StateTag {
   std::optional<std::string> part{};
   std::optional<Provenance> provenance{};
   std::optional<Polarity> polarity{};
+  double unit = 0;                    ///< the SI size of one unit
   std::vector<std::string> labels{};  ///< one per element
   std::optional<std::string> extra{};
 
@@ -2070,6 +2072,7 @@ struct StateTag {
     c.part = detail::ptr(part);
     c.provenance = detail::word<decltype(c.provenance)>(provenance);
     c.polarity = detail::word<decltype(c.polarity)>(polarity);
+    c.unit = unit;
     c.labels = arena.strings(labels);
     c.labels_len = labels.size();
     c.extra = detail::ptr(extra);
@@ -2086,6 +2089,7 @@ struct Field {
   std::optional<std::string> part{};
   std::optional<Provenance> provenance{};
   std::optional<Polarity> polarity{};
+  double unit = 0;                    ///< the SI size of one unit
   std::vector<std::string> labels{};  ///< one per element
   std::optional<std::string> extra{};
 
@@ -2099,6 +2103,7 @@ struct Field {
     c.part = detail::ptr(part);
     c.provenance = detail::word<decltype(c.provenance)>(provenance);
     c.polarity = detail::word<decltype(c.polarity)>(polarity);
+    c.unit = unit;
     c.labels = arena.strings(labels);
     c.labels_len = labels.size();
     c.extra = detail::ptr(extra);
@@ -2193,6 +2198,7 @@ struct StatePart {
   std::optional<PartSource> source{};  ///< `Observation`; `Action` is the previous action
   std::vector<Provenance> provenance{};
   std::optional<Polarity> polarity{};
+  double unit = 0;  ///< the SI size of one unit the model reads
   bool optional = false;
   double fill = 0;
   std::optional<uint32_t> index{};
@@ -2214,6 +2220,7 @@ struct StatePart {
     c.source = detail::word<decltype(c.source)>(source);
     detail::words("provenance", provenance, c.provenance);
     c.polarity = detail::word<decltype(c.polarity)>(polarity);
+    c.unit = unit;
     c.optional = optional;
     c.fill = fill;
     c.index = detail::ptr(index);
@@ -2407,15 +2414,17 @@ class ModelSpec {
 
  public:
   explicit ModelSpec(RLMeshModelSpec* p) : handle_(p, rlmesh_model_spec_free) {}
-  /// `execution` is the actions of a chunk to play before the next predict.
+  /// `execution` is the actions of a chunk to play before the next predict, and `tick_hz` the
+  /// actions a second the model was trained to give.
   ModelSpec(const InputNode& input, const Action& output, const std::vector<Projection>& allow = {},
-            uint32_t execution = 0) {
+            uint32_t execution = 0, double tick_hz = 0) {
     detail::Arena arena;
     auto c = arena.sized<RLMeshModelSpecDesc>();
     c.input = input.raw(arena);
     c.output = arena.leaves(output.components);
     detail::words("allow", allow, c.allow);
     c.execution = execution;
+    c.tick_hz = tick_hz;
     RLMeshModelSpec* p = nullptr;
     detail::check_status(rlmesh_model_spec_new(&c, &p));
     handle_ = {p, rlmesh_model_spec_free};

@@ -21,10 +21,10 @@ public sealed unsafe class TagTests
         double[] two = { 1, 2 };
         Filled(new EnvTags(new TextTag("t"), new Actuator("a", 1)) { Clip = (-1, 1) }.Write(pins));
         Filled(Struct<RLMeshImageTag>(new ImageTag("i") { Layout = ImageLayout.Chw, UpsideDown = true, Part = "head", Extra = "{}" }.Write(pins)));
-        Filled(Struct<RLMeshStateTag>(new StateTag("s") { Encoding = RotationEncoding.Rot6D, Frame = Frame.Tool, Range = (0, 1), Part = "p", Provenance = Provenance.Estimated, Polarity = Polarity.Close, Labels = labels, Extra = "{}" }.Write(pins)));
+        Filled(Struct<RLMeshStateTag>(new StateTag("s") { Encoding = RotationEncoding.Rot6D, Frame = Frame.Tool, Range = (0, 1), Part = "p", Provenance = Provenance.Estimated, Polarity = Polarity.Close, Unit = 0.05, Labels = labels, Extra = "{}" }.Write(pins)));
         Filled(Struct<RLMeshTextTag>(new TextTag("t") { Extra = "{}" }.Write(pins)));
         Filled(Struct<RLMeshSplit>(new Split(new Field("f", 1)) { Extra = "{}" }.Write(pins)));
-        Filled(new Field("f", 2) { Encoding = RotationEncoding.Rot6D, Frame = Frame.Tool, Range = (0, 1), Part = "p", Provenance = Provenance.Estimated, Polarity = Polarity.Close, Labels = labels, Extra = "{}" }.Write(pins));
+        Filled(new Field("f", 2) { Encoding = RotationEncoding.Rot6D, Frame = Frame.Tool, Range = (0, 1), Part = "p", Provenance = Provenance.Estimated, Polarity = Polarity.Close, Unit = 0.05, Labels = labels, Extra = "{}" }.Write(pins));
         var each = new Actuator("a", 2)
         {
             Encoding = RotationEncoding.Rot6D, Frame = Frame.Tool, Range = (0, 1), Part = "p", Reference = Reference.Target, Polarity = Polarity.Close, Unit = 0.05, Binary = true,
