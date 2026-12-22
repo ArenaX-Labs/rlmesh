@@ -9,7 +9,7 @@ This crate publishes the `rlmesh` binary and is also embedded in the Python pack
 The Python package includes the `rlmesh` command:
 
 ```bash
-pip install rlmesh
+pip install --pre rlmesh
 ```
 
 To build the command from a release tag, install `protoc` and run:
