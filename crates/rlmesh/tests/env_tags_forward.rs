@@ -61,6 +61,7 @@ fn a_newer_envs_ignorable_tag_fields_resolve_and_run() {
     tags["action"]["components"][0]["ext.vendor"] = serde_json::json!({"gain": 2});
     tags["action"]["x-rate"] = 20.into();
     tags["observation"]["x-note"] = "beside the cameras".into();
+    tags["observation"]["x-calib"] = serde_json::json!({"type": "pinhole"});
     tags["ext.vendor"] = "at the top".into();
     assert_eq!(run_against(&tags).unwrap(), 1);
 }

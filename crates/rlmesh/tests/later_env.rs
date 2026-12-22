@@ -121,10 +121,15 @@ async fn a_tag_key_it_does_not_know_is_skipped_with_a_warning_that_names_it() {
         Ok(())
     })));
     drive(tagged(|_| {})).await.unwrap();
+    drive(tagged(|tags| {
+        tags["observation"]["x-calib"] = json!({"type": "pinhole"});
+    }))
+    .await
+    .unwrap();
     assert_eq!(
         *heard.lock().unwrap(),
         [""; 0],
-        "today's tags warn of nothing"
+        "neither today's tags nor a marked key warn"
     );
     drive(tagged(|tags| {
         tags["calibration"] = json!({"cam": [1, 2]});

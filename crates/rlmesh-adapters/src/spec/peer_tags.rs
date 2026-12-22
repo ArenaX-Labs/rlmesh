@@ -5,6 +5,7 @@
 //! the same text builds other parts and refuses the env. After 0.2.0 it may learn new tags, never
 //! read an old one differently.
 
+use rlmesh_spaces::spaces::{SpaceKind, SpaceSpec};
 use serde_json::Value;
 
 use super::env_tags::{EnvTags, ObsLeaf, ObsNode};
@@ -13,13 +14,17 @@ use super::strict::is_reserved_ext;
 
 /// The tags in `json`, and the path of each key and leaf type in it that this build does not know
 /// and skipped (`action.later`, `observation.cam.lens`). Keys marked ignorable (`x-`, `ext.`) are
-/// not listed.
+/// not listed. A key so marked beside the observations is a tag only where `observation`, the
+/// env's space, has it.
 ///
 /// # Errors
 /// The path of a value this build cannot read, and what it reads there.
-pub fn read_peer_tags(mut json: Value) -> Result<(EnvTags, Vec<String>), String> {
+pub fn read_peer_tags(
+    mut json: Value,
+    observation: Option<&SpaceSpec>,
+) -> Result<(EnvTags, Vec<String>), String> {
     let mut skipped = Vec::new();
-    take_unknown(&mut json, false, &mut skipped);
+    take_unknown(&mut json, observation, false, &mut skipped);
     let tags: EnvTags = parse_value(json)?;
     unknown_in(&tags.observation, "observation", &mut skipped);
     for (i, component) in tags.action.components.iter().enumerate() {
@@ -30,18 +35,26 @@ pub fn read_peer_tags(mut json: Value) -> Result<(EnvTags, Vec<String>), String>
 }
 
 /// The tags in `json` for a reader that must understand each key: only those marked ignorable
-/// (`x-`, `ext.`) are skipped, wherever they stand.
+/// (`x-`, `ext.`) are skipped, as [`read_peer_tags`] skips them.
 ///
 /// # Errors
 /// The path of a value or an unmarked key this build cannot read.
-pub fn read_marked_tags(mut json: Value) -> Result<EnvTags, String> {
-    take_unknown(&mut json, true, &mut Vec::new());
+pub fn read_marked_tags(
+    mut json: Value,
+    observation: Option<&SpaceSpec>,
+) -> Result<EnvTags, String> {
+    take_unknown(&mut json, observation, true, &mut Vec::new());
     parse_value(json)
 }
 
 /// Takes the keys out of `json` that the tags' own structs would refuse: those this build does not
 /// know, or of these only the ones marked ignorable.
-fn take_unknown(json: &mut Value, marked: bool, skipped: &mut Vec<String>) {
+fn take_unknown(
+    json: &mut Value,
+    space: Option<&SpaceSpec>,
+    marked: bool,
+    skipped: &mut Vec<String>,
+) {
     keep(json, "", &["observation", "action"], marked, skipped);
     if let Some(action) = json.get_mut("action") {
         keep(action, "action", &["components", "clip"], marked, skipped);
@@ -55,7 +68,7 @@ fn take_unknown(json: &mut Value, marked: bool, skipped: &mut Vec<String>) {
         }
     }
     if let Some(observation) = json.get_mut("observation") {
-        keep_nodes(observation, "observation", marked, skipped);
+        keep_nodes(observation, space, "observation", marked, skipped);
     }
 }
 
@@ -74,36 +87,43 @@ fn keep(json: &mut Value, at: &str, known: &[&str], marked: bool, skipped: &mut 
     }
 }
 
-fn keep_nodes(node: &mut Value, at: &str, marked: bool, skipped: &mut Vec<String>) {
+fn keep_nodes(
+    node: &mut Value,
+    space: Option<&SpaceSpec>,
+    at: &str,
+    marked: bool,
+    skipped: &mut Vec<String>,
+) {
+    let kind = space.and_then(|space| space.spec.as_ref());
     match node {
         Value::Array(items) => {
             for (i, item) in items.iter_mut().enumerate() {
-                keep_nodes(item, &format!("{at}[{i}]"), marked, skipped);
+                let space = match kind {
+                    Some(SpaceKind::Tuple(tuple)) => tuple.spaces.get(i),
+                    _ => None,
+                };
+                keep_nodes(item, space, &format!("{at}[{i}]"), marked, skipped);
             }
         }
         Value::Object(object) => match object.get("type").map(Value::as_str) {
             Some(Some("split")) => keep(node, at, &["type", "fields"], marked, skipped),
             Some(_) => {}
             None => {
-                object.retain(|name, child| !is_reserved_ext(name) || holds_a_tag(child));
+                let space = |name: &str| match kind {
+                    Some(SpaceKind::Dict(dict)) => {
+                        let at = dict.keys.iter().position(|key| key == name)?;
+                        dict.spaces.get(at)
+                    }
+                    _ => None,
+                };
+                object.retain(|name, _| !is_reserved_ext(name) || space(name).is_some());
                 for (name, child) in object {
-                    keep_nodes(child, &format!("{at}{}", key(name)), marked, skipped);
+                    let at = format!("{at}{}", key(name));
+                    keep_nodes(child, space(name), &at, marked, skipped);
                 }
             }
         },
         _ => {}
-    }
-}
-
-/// An env may name an observation as an ignorable key is named; what stands there tells them apart.
-fn holds_a_tag(node: &Value) -> bool {
-    match node {
-        Value::Array(items) => items.iter().any(holds_a_tag),
-        Value::Object(object) => match object.get("type") {
-            Some(kind) if kind.is_string() => true,
-            _ => object.values().any(holds_a_tag),
-        },
-        _ => false,
     }
 }
 
@@ -159,7 +179,7 @@ mod tests {
 
     #[test]
     fn a_later_key_is_skipped_and_named_wherever_it_stands() {
-        let (known, skipped) = read_peer_tags(tags()).expect("today's tags");
+        let (known, skipped) = read_peer_tags(tags(), None).expect("today's tags");
         assert_eq!(skipped, [""; 0]);
         for (at, named) in [
             ("", "later"),
@@ -182,12 +202,12 @@ mod tests {
             object["later"] = json!({"a": 1});
             object["x-note"] = json!("ignorable");
             object["ext.note"] = json!({"a": 1});
-            let (read, skipped) = read_peer_tags(newer.clone()).expect(named);
+            let (read, skipped) = read_peer_tags(newer.clone(), None).expect(named);
             assert_eq!(skipped, [named]);
             assert_eq!(read.action.clip, known.action.clip, "{named}");
 
             let strict = |tags| {
-                let tags = read_marked_tags(tags)?;
+                let tags = read_marked_tags(tags, None)?;
                 reject_bare_fields_env(&tags).map(|()| tags)
             };
             let refused = strict(newer.clone()).expect_err(named);
@@ -199,36 +219,50 @@ mod tests {
         }
         let mut newer = tags();
         newer["observation"]["cam"] = json!({"type": "depth", "role": "depth/primary"});
-        let (_, skipped) = read_peer_tags(newer).expect("a later leaf type");
+        let (_, skipped) = read_peer_tags(newer, None).expect("a later leaf type");
         assert_eq!(skipped, ["observation.cam (type \"depth\")"]);
     }
 
     #[test]
-    fn a_marked_key_beside_the_observations_is_skipped_unless_it_is_one() {
-        let mut newer = tags();
-        newer["observation"]["x-note"] = json!({"written": ["by", "a later env"]});
-        let expected = read_marked_tags(tags()).expect("today's tags");
-        assert_eq!(read_marked_tags(newer.clone()), Ok(expected.clone()));
-        assert_eq!(read_peer_tags(newer), Ok((expected, Vec::new())));
-
-        let mut named = tags();
-        named["observation"]["x-pos"] = json!({"a": {"type": "state", "role": "proprio/eef_pos"}});
-        for tags in [
-            read_marked_tags(named.clone()),
-            read_peer_tags(named).map(|(t, _)| t),
+    fn a_marked_key_beside_the_observations_is_a_tag_only_where_the_space_has_it() {
+        let both = |json: Value, space: &SpaceSpec| {
+            let (peer, skipped) = read_peer_tags(json.clone(), Some(space)).expect("a driver's");
+            assert_eq!(skipped, [""; 0]);
+            assert_eq!(read_marked_tags(json, Some(space)), Ok(peer.clone()));
+            peer
+        };
+        let spaces = |keys: &[&str]| SpaceSpec {
+            spec: Some(SpaceKind::Dict(rlmesh_spaces::DictSpec {
+                keys: keys.iter().map(|key| (*key).to_string()).collect(),
+                spaces: vec![SpaceSpec::default(); keys.len()],
+            })),
+            ..SpaceSpec::default()
+        };
+        let plain = both(tags(), &spaces(&["cam", "pair"]));
+        for value in [
+            json!({"written": ["by", "a later env"]}),
+            json!({"type": "pinhole"}),
+            json!({"a": {"type": "state", "role": "proprio/eef_pos"}}),
+            json!({"type": "image", "role": "image/wrist"}),
         ] {
-            let ObsNode::Dict(nodes) = tags.expect("a tag").observation else {
-                panic!("not a Dict");
-            };
-            assert!(nodes.contains_key("x-pos"));
+            let mut newer = tags();
+            newer["observation"]["x-calib"] = value;
+            assert_eq!(both(newer, &spaces(&["cam", "pair"])), plain);
         }
+        let mut named = tags();
+        named["observation"]["x-pos"] = json!({"type": "state", "role": "proprio/eef_pos"});
+        let ObsNode::Dict(nodes) = both(named, &spaces(&["cam", "pair", "x-pos"])).observation
+        else {
+            panic!("not a Dict");
+        };
+        assert!(nodes.contains_key("x-pos"));
     }
 
     #[test]
     fn a_value_it_cannot_read_is_named_with_its_tag() {
         let mut newer = tags();
         newer["observation"]["cam"]["layout"] = json!("hwc_planar");
-        let why = read_peer_tags(newer).expect_err("a later layout");
+        let why = read_peer_tags(newer, None).expect_err("a later layout");
         assert!(why.contains("observation.cam.layout"), "{why}");
         assert!(why.contains("hwc_planar"), "{why}");
     }

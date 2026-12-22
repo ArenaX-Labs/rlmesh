@@ -368,7 +368,8 @@ pub fn contract_tags(contract: &EnvContract) -> Result<Option<(EnvTags, Vec<Stri
     let Some(value) = published else {
         return Ok(None);
     };
-    read_peer_tags(native_json(value)).map(Some).map_err(|why| {
+    let tags = read_peer_tags(native_json(value), contract.observation_space.as_ref());
+    tags.map(Some).map_err(|why| {
         bad(format!(
             "the tags of env {:?} hold a value this rlmesh ({}) cannot read: {why}. A newer rlmesh \
              may know it: upgrade this side",
