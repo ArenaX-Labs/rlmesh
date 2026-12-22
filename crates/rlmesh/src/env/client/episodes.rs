@@ -27,6 +27,7 @@ struct Episode {
     steps: i64,
     reward: f64,
     start_ns: i64,
+    started: std::time::Instant,
 }
 
 fn unix_ns() -> i64 {
@@ -43,6 +44,7 @@ impl Episode {
             steps: 0,
             reward: 0.0,
             start_ns: unix_ns(),
+            started: std::time::Instant::now(),
         }
     }
 
@@ -52,7 +54,6 @@ impl Episode {
         terminated: bool,
         truncated: bool,
     ) -> super::super::types::EpisodeMetadata {
-        let end_ns = unix_ns();
         super::super::types::EpisodeMetadata {
             episode_id: self.id,
             seed: self.seed,
@@ -62,8 +63,8 @@ impl Episode {
             terminated,
             truncated,
             start_timestamp_ns: self.start_ns,
-            end_timestamp_ns: end_ns,
-            duration_ms: (end_ns - self.start_ns).max(0) / 1_000_000,
+            end_timestamp_ns: unix_ns(),
+            duration_ms: self.started.elapsed().as_millis() as i64,
             final_info: None,
         }
     }
@@ -132,5 +133,17 @@ impl Episodes {
             }
         }
         completed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Episode;
+
+    #[test]
+    fn a_wall_clock_set_during_an_episode_leaves_its_duration_alone() {
+        let mut episode = Episode::new("e".into(), None);
+        episode.start_ns -= 3_600_000_000_000;
+        assert!(episode.end(0, true, false).duration_ms < 60_000);
     }
 }

@@ -3,7 +3,7 @@
 mod route;
 mod types;
 
-pub(crate) use route::{RequestPhase, RouteState, now_unix_ns};
+pub(crate) use route::{RequestPhase, RouteState};
 pub(crate) use types::{EpisodeState, RouteSnapshot, SlotState, StartedEpisode};
 
 #[cfg(test)]

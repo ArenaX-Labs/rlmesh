@@ -71,7 +71,6 @@ where
         group: &Group<E>,
         response: &RuntimeEnvStep,
     ) -> Vec<CompletedEpisode> {
-        let now_ns = crate::run::runtime::state::now_unix_ns();
         let width = group.lanes.len();
         state
             .slots_at(&group.positions)
@@ -92,8 +91,7 @@ where
                     cumulative_reward: slot.cumulative_reward,
                     terminated,
                     truncated,
-                    start_timestamp_ns: slot.started_at_ns,
-                    end_timestamp_ns: now_ns,
+                    duration: slot.started_at.elapsed(),
                     final_info: lane_final_info(response.infos.as_ref(), lane, width),
                 })
             })
@@ -128,7 +126,6 @@ where
             .iter()
             .map(|metadata| metadata.env_index)
             .collect();
-        let now_ns = crate::run::runtime::state::now_unix_ns();
         state
             .slots_at(positions)
             .into_iter()
@@ -150,8 +147,7 @@ where
                     cumulative_reward: slot.cumulative_reward,
                     terminated: false,
                     truncated: true,
-                    start_timestamp_ns: slot.started_at_ns,
-                    end_timestamp_ns: now_ns,
+                    duration: slot.started_at.elapsed(),
                     final_info: lane_final_info(infos, lane, positions.len()),
                 })
             })
@@ -188,8 +184,7 @@ where
                     cumulative_reward: completed.cumulative_reward,
                     terminated: completed.terminated,
                     truncated: completed.truncated,
-                    duration_ms: (completed.end_timestamp_ns - completed.start_timestamp_ns).max(0)
-                        / 1_000_000,
+                    duration_ms: completed.duration.as_millis() as i64,
                     success: success_from_final_info(
                         &self.spec.driver_defaults.success_info_keys,
                         completed.final_info.as_ref(),
@@ -209,8 +204,7 @@ where
                 cumulative_reward: completed.cumulative_reward,
                 terminated: completed.terminated,
                 truncated: completed.truncated,
-                duration_ms: (completed.end_timestamp_ns - completed.start_timestamp_ns).max(0)
-                    / 1_000_000,
+                duration_ms: completed.duration.as_millis() as i64,
                 success: success_from_final_info(
                     &self.spec.driver_defaults.success_info_keys,
                     completed.final_info.as_ref(),
@@ -321,8 +315,7 @@ pub(super) struct CompletedEpisode {
     pub(super) cumulative_reward: f64,
     pub(super) terminated: bool,
     pub(super) truncated: bool,
-    pub(super) start_timestamp_ns: i64,
-    pub(super) end_timestamp_ns: i64,
+    pub(super) duration: std::time::Duration,
     pub(super) final_info: Option<MetaMap>,
 }
 

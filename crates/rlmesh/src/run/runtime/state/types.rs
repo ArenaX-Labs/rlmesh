@@ -26,7 +26,6 @@ pub(crate) struct SlotState {
     pub(crate) step: i64,
     pub(crate) reset: bool,
     pub(crate) cumulative_reward: f64,
-    pub(crate) started_at_ns: i64,
     pub(crate) started_at: tokio::time::Instant,
     pub(crate) predict_ns: u64,
     pub(crate) step_ns: u64,

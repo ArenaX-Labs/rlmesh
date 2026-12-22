@@ -226,6 +226,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - An optional state part that the environment lacks gets the right fill when it has one `offset` and a `scale` for each axis: `fill * scale + offset`, as a part that is there. The offset was scaled too: `fill=1, offset=0.5, scale=[2, 3]` gave 3 and 4.5 where 2.5 and 3.5 are right.
 - The gripper polarity check sees a negative `scale` that is given for each axis, as it sees a single one. A `scale=[-1]` that reverses the gripper passed as right, and one that corrects it was refused.
 - Rust, C, C++ and C#: `polarity` or `unit` on an actuator without a role, and `polarity` on a state part that reads the previous action, are refused, the first as in Python. They were accepted and did nothing.
+- An episode's `duration_s` and `duration_ms` do not change when the system clock is set during the episode. A clock set back gave 0, one set forward too much.
 
 ## [0.2.0-alpha.7] - 2026-12-17
 

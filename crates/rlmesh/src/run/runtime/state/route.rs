@@ -65,7 +65,6 @@ impl RouteState {
                 step: 0,
                 reset: true,
                 cumulative_reward: 0.0,
-                started_at_ns: now_unix_ns(),
                 started_at: tokio::time::Instant::now(),
                 predict_ns: 0,
                 step_ns: 0,
@@ -480,18 +479,10 @@ impl RouteState {
                 slot.step = 0;
                 slot.reset = true;
                 slot.cumulative_reward = 0.0;
-                slot.started_at_ns = now_unix_ns();
                 slot.started_at = tokio::time::Instant::now();
                 slot.predict_ns = 0;
                 slot.step_ns = 0;
             }
         }
     }
-}
-
-pub(crate) fn now_unix_ns() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX))
-        .unwrap_or(0)
 }

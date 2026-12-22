@@ -30,6 +30,7 @@ async fn max_episode_seconds_truncates_an_episode_on_the_step_that_reaches_it() 
         (episode.step_count, episode.terminated, episode.truncated),
         (3, false, true)
     );
+    assert_eq!(episode.duration_ms, 3_000);
 }
 
 #[tokio::test(start_paused = true)]
@@ -58,4 +59,5 @@ async fn step_timings_read_the_virtual_clock_exactly() {
         (episode.predict_ms, episode.step_ms),
         (Some(125.0), Some(250.0))
     );
+    assert_eq!(episode.duration_ms, 750);
 }
