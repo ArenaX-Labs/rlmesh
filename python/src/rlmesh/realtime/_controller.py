@@ -470,6 +470,12 @@ class Controller(Generic[ArrayT]):
         (``TimeoutError`` naming whose is missing). Returns the lease token
         per part, keyed ``robot:path`` (``{"ur10e:arm": token}``); raises :class:`SessionRefused` (``status`` ``LEASE_BUSY``,
         ``GROUP_BUSY``, ``NOT_READY``, ...) when they cannot be granted.
+
+        It asks for parts that a higher class took, too. With several robots
+        it may be granted some parts only: check the parts it returns. A part
+        it was not granted stays parked, also once it is free, until
+        :meth:`resume` or the next ``acquire()``. A call that is interrupted
+        may still be granted.
         """
         return dict(self._bound().acquire())
 

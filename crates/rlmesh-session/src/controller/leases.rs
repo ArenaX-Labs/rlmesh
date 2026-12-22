@@ -133,6 +133,16 @@ impl Leases {
                 .map(|c| group.preempted_by(*c).is_some())
                 .collect();
             group.on_reply_some(channels, reply, clock, now);
+            // With the group locked: a part is parked or held, never both. A lease that ran out
+            // before this answer came counts as granted, and is asked for again. One a higher
+            // class took meanwhile does not.
+            let granted = reply.leases.iter().filter(|l| {
+                reply.result.is_ok() && &l.holder == me && group.preempted_by(l.channel).is_none()
+            });
+            for lease in granted {
+                let part = reply.state.part_name(lease.channel);
+                self.parked().retain(|p| p.part != part);
+            }
             channels
                 .iter()
                 .zip(before)
@@ -340,7 +350,11 @@ impl Leases {
         let ttl_ns = self
             .ttl
             .map(|ttl| u64::try_from(ttl.as_nanos()).unwrap_or(u64::MAX));
-        let unheld = self.wanted(participant);
+        let unheld = if keeper {
+            self.wanted(participant)
+        } else {
+            self.group().unheld(participant.clock().now_ns())
+        };
         let mut robots: Vec<(ParticipantId, Vec<ChannelId>)> = Vec::new();
         participant.authority_view().with(|view| {
             let Some(view) = view else {
@@ -517,8 +531,9 @@ impl Controller {
         self.leases.group().held(self.participant.clock().now_ns())
     }
 
-    /// Takes the binding's leases now (all or none), preempting a lower class;
-    /// from then on the keeper holds them, parked or not. First waits for the
+    /// Takes the binding's leases now (each robot's all or none), parked parts too,
+    /// preempting a lower class; from then on the keeper holds them. A part stays
+    /// parked until its lease is granted. First waits for the
     /// host to map the clocks an edge needs and for the robots' publishers to
     /// install the delivery plans of the streams it reads.
     ///
@@ -526,7 +541,7 @@ impl Controller {
     ///
     /// [`SessionError::Timeout`] naming what is missing, past the wait timeout.
     /// A refusal (`LEASE_BUSY`, `GROUP_BUSY`, `NOT_READY`, ...) leaves the keeper
-    /// as it was, parked parts too.
+    /// as it was. A call that is dropped may still be granted, and then holds.
     pub async fn acquire(&self) -> Result<Vec<Lease>, SessionError> {
         let started = tokio::time::Instant::now();
         self.leases
@@ -534,14 +549,10 @@ impl Controller {
             .await?;
         let left = self.wait_timeout.saturating_sub(started.elapsed());
         self.leases.wait_for_plans(&self.participant, left).await?;
-        let parked = std::mem::take(&mut *self.leases.parked());
-        let leases = match self.leases.grant(&self.participant, false).await {
-            Ok(leases) => leases,
-            Err(err) => {
-                self.leases.parked().extend(parked);
-                return Err(err);
-            }
-        };
+        // In a task of its own: a call that is dropped still takes in what the host grants.
+        let (leases, participant) = (self.leases.clone(), self.participant.clone());
+        let granting = tokio::spawn(async move { leases.grant(&participant, false).await });
+        let leases = granting.await.map_err(|_| SessionError::Closed)??;
         self.leases.want.store(true, Ordering::Relaxed);
         Ok(leases)
     }

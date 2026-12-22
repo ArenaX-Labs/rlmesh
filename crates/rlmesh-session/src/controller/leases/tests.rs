@@ -354,3 +354,124 @@ async fn a_lease_lost_while_a_rebind_installs_the_next_keeps_the_next_ones_sende
         "the lease held has no sender, so every chunk is dropped while the lease looks held"
     );
 }
+
+fn parked(leases: &Leases) -> Vec<String> {
+    leases.parked().iter().map(|p| p.part.clone()).collect()
+}
+
+/// `on_grant_reply` for a request `leases` sends now.
+fn asks(leases: &Leases, me: &ParticipantId, channels: &[ChannelId], reply: &CtlReply, now: i64) {
+    let binding = Fingerprint::from(7);
+    let _ = leases.group().request_some(channels, binding, None, now);
+    leases.on_grant_reply(me, channels, reply, None, now);
+}
+
+#[test]
+fn a_part_stays_parked_until_its_own_lease_is_granted() {
+    const OTHER: ChannelId = ChannelId(4);
+    let model = id("model");
+    let leases = Leases::new(&model, &[PART, OTHER], None, Arc::default());
+    let of = |holder: &str, priority, channel, token| Lease {
+        channel,
+        ..lease(holder, priority, token)
+    };
+    let mine = |channel, token| of("model", PriorityClass::Model, channel, token);
+    let theirs = |channel, token| of("operator", PriorityClass::Operator, channel, token);
+    let both = snapshot(1, vec![mine(PART, 1), mine(OTHER, 2)], Vec::new());
+    asks(&leases, &model, &[PART, OTHER], &reply(Ok(()), both), MS);
+    let lost = |held: Lease, by: Lease| LeaseEnd {
+        by: Some(by),
+        ..end(held, ReasonCode::Preempted, 2)
+    };
+    let ended = vec![
+        lost(mine(PART, 1), theirs(PART, 3)),
+        lost(mine(OTHER, 2), theirs(OTHER, 4)),
+    ];
+    let taken = snapshot(2, vec![theirs(PART, 3), theirs(OTHER, 4)], ended.clone());
+    leases.apply(&model, &taken, None, 2 * MS);
+    assert_eq!(parked(&leases).len(), 2);
+
+    let refused = reply(Err(busy()), taken);
+    asks(&leases, &model, &[PART, OTHER], &refused, 3 * MS);
+    assert_eq!(parked(&leases).len(), 2);
+
+    let one = snapshot(3, vec![mine(PART, 5), theirs(OTHER, 4)], ended);
+    let granted = CtlReply {
+        leases: vec![mine(PART, 5)],
+        ..reply(Ok(()), one.clone())
+    };
+    asks(&leases, &model, &[PART], &granted, 4 * MS);
+    assert!(leases.group().lease(PART, 4 * MS).is_some());
+    assert_eq!(parked(&leases), [one.part_name(OTHER)]);
+}
+
+#[test]
+fn a_part_whose_grant_comes_after_the_next_takeover_is_held_or_parked_never_both() {
+    let Race {
+        model,
+        leases,
+        taken,
+        ..
+    } = race();
+    let refused = reply(Err(busy()), taken);
+    leases.on_grant_reply(&model, &[PART], &refused, None, 410 * MS);
+    let mine = lease("model", PriorityClass::Model, 3);
+    let again = lease("operator", PriorityClass::Operator, 4);
+    let preempted = LeaseEnd {
+        by: Some(again.clone()),
+        ..end(mine.clone(), ReasonCode::Preempted, 5)
+    };
+    let _ = leases
+        .group()
+        .request_some(&[PART], mine.binding, None, 420 * MS);
+    let retaken = snapshot(5, vec![again], vec![preempted]);
+    leases.apply(&model, &retaken, None, 430 * MS);
+    let late = reply(Ok(()), snapshot(4, vec![mine], Vec::new()));
+    leases.on_grant_reply(&model, &[PART], &late, None, 440 * MS);
+    let held = |now| leases.group().lease(PART, now).is_some();
+    assert_eq!((held(440 * MS), parked(&leases).len()), (true, 0));
+    leases.apply(&model, &retaken, None, 450 * MS);
+    assert_eq!((held(450 * MS), parked(&leases).len()), (false, 1));
+}
+
+#[test]
+fn a_grant_that_ran_out_on_its_way_unparks_the_part_unless_it_was_taken_meanwhile() {
+    let Race {
+        model,
+        leases,
+        taken,
+        ..
+    } = race();
+    let refused = reply(Err(busy()), taken);
+    leases.on_grant_reply(&model, &[PART], &refused, None, 410 * MS);
+    assert_eq!(parked(&leases).len(), 1);
+    let mine = |token| lease("model", PriorityClass::Model, token);
+    let ask = |now| {
+        let mut group = leases.group();
+        let _ = group.request_some(&[PART], Fingerprint::from(7), None, now);
+    };
+
+    ask(420 * MS);
+    let granted = reply(Ok(()), snapshot(4, vec![mine(3)], Vec::new()));
+    leases.on_grant_reply(&model, &[PART], &granted, None, 800 * MS);
+    assert_eq!(leases.group().unheld(800 * MS), [PART], "it ran out");
+    assert!(parked(&leases).is_empty(), "so the keeper asks again");
+
+    ask(810 * MS);
+    let theirs = lease("operator", PriorityClass::Operator, 5);
+    let preempted = LeaseEnd {
+        by: Some(theirs.clone()),
+        ..end(mine(3), ReasonCode::Preempted, 6)
+    };
+    leases.apply(
+        &model,
+        &snapshot(6, vec![theirs], vec![preempted]),
+        None,
+        820 * MS,
+    );
+    assert_eq!(parked(&leases).len(), 1);
+    let late = reply(Ok(()), snapshot(5, vec![mine(4)], Vec::new()));
+    leases.on_grant_reply(&model, &[PART], &late, None, 830 * MS);
+    let held = leases.group().lease(PART, 830 * MS).is_some();
+    assert_eq!((held, parked(&leases).len()), (false, 1));
+}

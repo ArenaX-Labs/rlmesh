@@ -1,5 +1,6 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use rlmesh_session::edge::{EdgeConfig, EdgeMode, Robot};
@@ -1805,6 +1806,54 @@ async fn a_hand_back_that_cannot_take_is_refused_and_the_operator_keeps_the_arm(
         stop.store(true, Ordering::Relaxed);
         robot_loop.join().expect("robot loop");
     }
+}
+
+/// Polls `call` once and drops it, as an interrupted caller does.
+async fn dropped<T>(call: impl Future<Output = T>) {
+    let mut call = std::pin::pin!(call);
+    std::future::poll_fn(|cx| {
+        let _ = call.as_mut().poll(cx);
+        Poll::Ready(())
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_part_stays_parked_while_an_acquire_asks_for_it_and_when_that_is_dropped() {
+    let world = World::start_with(|config| {
+        config.lease_grace = NO_LAPSE;
+        config.presence_grace = NO_LAPSE;
+        config.rearm_robots = true;
+    })
+    .await;
+    let _robot = world.robot().await;
+    let model = world.controller("model", PriorityClass::Model).await;
+    let operator = world.controller("operator", PriorityClass::Operator).await;
+    model.acquire().await.expect("first come");
+    operator.acquire().await.expect("operator preempts");
+    wait_until("the model parked", || model.parked().len() == 1).await;
+
+    dropped(model.acquire()).await;
+    assert_eq!(model.parked().len(), 1);
+    let refused = model.acquire().await.expect_err("the operator holds it");
+    let status = refused.refusal().map(|r| r.status);
+    assert_eq!(status, Some(CtlStatus::LeaseBusy), "{refused}");
+    assert_eq!(model.parked().len(), 1);
+
+    operator.release().await.expect("release");
+    dropped(model.acquire()).await;
+    wait_until("the lease the host granted", || model.holds()).await;
+    assert!(model.parked().is_empty());
+
+    operator.acquire().await.expect("operator preempts");
+    wait_until("the model parked", || model.parked().len() == 1).await;
+    let refused = tokio::join!(model.acquire(), model.acquire());
+    assert!(refused.0.is_err() && refused.1.is_err());
+    assert_eq!(model.parked().len(), 1);
+    operator.release().await.expect("release");
+    let granted = tokio::join!(model.acquire(), model.acquire());
+    assert!(granted.0.is_ok() && granted.1.is_ok());
+    assert!(model.holds() && model.parked().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]

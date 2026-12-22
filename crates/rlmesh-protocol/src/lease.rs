@@ -294,6 +294,8 @@ impl LeaseClient {
         else {
             return false;
         };
+        // A newer snapshot came before this reply, and may show the lease gone: it is judged again.
+        self.seen = Some((reply.state.revision, reply.state.host_ns));
         let by_request = sent_ns.saturating_add_unsigned(lease.ttl_ns);
         let deadline_ns =
             local_bound(lease.expires_ns, clock).map_or(by_request, |b| b.max(by_request));
