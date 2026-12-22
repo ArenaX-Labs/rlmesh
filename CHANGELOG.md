@@ -222,6 +222,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - `RLMESH_PAIR_PROTECTION`, `RLMESH_PAIR_MIN_PROTECTION`, `RLMESH_HOST_IDENTITY` and `RLMESH_PORT` are refused by name when their value is not valid Unicode. They counted as unset, so a client told to accept only encryption accepted integrity.
 - A server that closes while another in the same process takes its port no longer hides the new one from clients in that process, which then did not find its key.
 - Rust: a client that is dropped outside a Tokio runtime tells its server so. A client of a server in the same process kept the environment taken until the idle timeout, 30 seconds by default. Answers dropped there cancel their request.
+- Always-on recording goes on after a segment that cannot be finished, or cannot take its first snapshot: it reports itself degraded and tries again after one segment's time, as it did for other write errors. It ended without a word and reported itself healthy.
 
 ## [0.2.0-alpha.7] - 2026-12-17
 

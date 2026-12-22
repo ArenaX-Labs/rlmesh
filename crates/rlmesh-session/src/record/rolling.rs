@@ -1,10 +1,8 @@
 //! Always-on capture: rolling segments, their purge, and kept incidents.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 
-use crate::Participant;
 #[cfg(doc)]
 use crate::record::Recorder;
 use crate::record::capture::{Metadata, TopicKey};
@@ -70,7 +68,7 @@ pub(super) struct RollingSink {
     pub(super) rolling: Rolling,
     pub(super) dir: PathBuf,
     pub(super) session: SessionId,
-    pub(super) participant: Arc<Participant>,
+    pub(super) report: Box<dyn Fn(Health) + Send>,
     pub(super) current: Option<Segment>,
     pub(super) retry_at: i64,
     pub(super) authority: Option<Message>,
@@ -79,36 +77,35 @@ pub(super) struct RollingSink {
 }
 
 impl RollingSink {
-    pub(super) fn write(&mut self, m: Message, stats: &mut RecordStats) -> Result<(), RecordError> {
+    pub(super) fn write(&mut self, m: Message, stats: &mut RecordStats) {
         let segment = i64::try_from(self.rolling.segment.as_nanos()).unwrap_or(i64::MAX);
         let due = match &self.current {
             Some(current) => m.log_time >= current.started.saturating_add(segment),
             None => m.log_time >= self.retry_at,
         };
-        if due {
-            self.rotate(m.log_time, stats)?;
-            if self.current.is_none() {
-                self.retry_at = m.log_time.saturating_add(segment);
-            }
-        }
-        let written = match &mut self.current {
-            Some(current) => current.write(&m, stats),
-            None => {
-                stats.paused_drops += 1;
-                Ok(())
-            }
+        let ready = if due {
+            self.rotate(m.log_time, stats)
+        } else {
+            Ok(())
         };
+        let written = ready.and_then(|()| match &mut self.current {
+            Some(current) => current.write(&m, stats),
+            None => Ok(()),
+        });
         if let Err(err) = written {
-            warn!(%err, "recording paused: a segment write failed");
+            warn!(%err, "recording paused");
             self.current = None;
             self.pause(true);
-            self.retry_at = m.log_time.saturating_add(segment);
+        }
+        if self.current.is_none() {
             stats.paused_drops += 1;
+            if m.log_time >= self.retry_at {
+                self.retry_at = m.log_time.saturating_add(segment);
+            }
         }
         if m.topic.key == TopicKey::Authority {
             self.authority = Some(m);
         }
-        Ok(())
     }
 
     fn rotate(&mut self, log_time: i64, stats: &mut RecordStats) -> Result<(), RecordError> {
@@ -123,28 +120,15 @@ impl RollingSink {
             self.pause(true);
             return Ok(());
         }
-        if self.paused {
-            info!(dir = %self.dir.display(), "recording resumed");
-            self.pause(false);
-        }
         let wall_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis());
         let path = self.dir.join(format!("{wall_ms}.mcap"));
-        let created = std::fs::create_dir_all(&self.dir)
-            .map_err(|source| RecordError::Io {
-                path: self.dir.clone(),
-                source,
-            })
-            .and_then(|()| Segment::create(&path, log_time));
-        let mut segment = match created {
-            Ok(segment) => segment,
-            Err(err) => {
-                warn!(%err, "recording paused: cannot open a segment");
-                self.pause(true);
-                return Ok(());
-            }
-        };
+        std::fs::create_dir_all(&self.dir).map_err(|source| RecordError::Io {
+            path: self.dir.clone(),
+            source,
+        })?;
+        let mut segment = Segment::create(&path, log_time)?;
         if let Some(authority) = &self.authority {
             segment.write(authority, stats)?;
         }
@@ -155,13 +139,16 @@ impl RollingSink {
             }
         }
         self.current = Some(segment);
+        if self.paused {
+            info!(dir = %self.dir.display(), "recording resumed");
+            self.pause(false);
+        }
         Ok(())
     }
 
     fn pause(&mut self, paused: bool) {
         self.paused = paused;
-        self.participant
-            .set_health(if paused { Health::Degraded } else { Health::Ok });
+        (self.report)(if paused { Health::Degraded } else { Health::Ok });
     }
 
     pub(super) fn incident(&mut self, label: &'static str, log_time: i64) {

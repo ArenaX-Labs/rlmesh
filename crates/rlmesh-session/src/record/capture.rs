@@ -179,7 +179,8 @@ impl Recorder {
     /// (an observer): segments of [`Rolling::segment`] under
     /// `{dir}/rolling/{session}/`, each opening with the newest authority
     /// snapshot so it replays on its own. The oldest segments of every session go
-    /// when the budgets are exceeded. Below the free-space floor it stops writing
+    /// when the budgets are exceeded. Below the free-space floor, or when a segment
+    /// cannot be written, it stops writing
     /// (counted in [`RecordStats::paused_drops`]), reports itself degraded in its
     /// heartbeats and retries every segment period.
     pub async fn start_rolling(
@@ -192,11 +193,12 @@ impl Recorder {
             path: dir.clone(),
             source,
         })?;
+        let reporter = participant.clone();
         let sink = RollingSink {
             rolling,
             dir,
             session,
-            participant: participant.clone(),
+            report: Box::new(move |health| reporter.set_health(health)),
             current: None,
             retry_at: i64::MIN,
             authority: None,
