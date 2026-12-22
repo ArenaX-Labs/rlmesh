@@ -153,7 +153,7 @@ int main(void) {
   rlmesh_value_free(out);
   RLMeshFrameSources* empty = NULL;
   CHECK(rlmesh_run_context_frame_sources(custom_clone, &empty) == RLMESH_OK &&
-        rlmesh_frame_sources_labels_len(empty) == 0);
+        rlmesh_frame_sources_roles_len(empty) == 0);
   bool has = true;
   out = (RLMeshValue*)1;
   CHECK(rlmesh_frame_sources_render(empty, &out, &has) == RLMESH_OK && !has &&
@@ -193,7 +193,6 @@ int main(void) {
   rlmesh_value_free(out);
   state.inspect_source = NULL;
   CHECK(rlmesh_frame_sources_equals(caller, caller_clone));
-  CHECK(rlmesh_frame_sources_labels_len(caller) == 3);
   bytes = (RLMeshBytes){0};
   CHECK(rlmesh_frame_sources_default_label(caller, &bytes, &has) == RLMESH_OK && has &&
         bytes.len == 6 && memcmp(bytes.data, "render", 6) == 0);
@@ -287,7 +286,7 @@ int main(void) {
   rlmesh_frame_sources_free(state.kept_sources);
   state.kept_sources = NULL;
   CHECK(rlmesh_run_context_frame_sources(state.kept, &empty) == RLMESH_OK &&
-        rlmesh_frame_sources_labels_len(empty) == 0);
+        rlmesh_frame_sources_roles_len(empty) == 0);
   rlmesh_frame_sources_free(empty);
   RLMeshBindOptions bind_options = RLMESH_BIND_OPTIONS_INIT;
   RLMeshBinding* binding = NULL;

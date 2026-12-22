@@ -151,38 +151,6 @@ fn code_and_class_spellings_are_static_text() {
         Some("INVALID_REQUEST")
     );
     assert!(rlmesh_model_error_code_str(1).is_null());
-    assert_eq!(
-        text(rlmesh_error_class_name(
-            RLMeshErrorClass::RecoverableEnvironmentException as c_int
-        ))
-        .as_deref(),
-        Some("RecoverableEnvironmentException")
-    );
-    assert_eq!(
-        text(rlmesh_error_class_name(RLMeshErrorClass::OSError as c_int)).as_deref(),
-        Some("OSError")
-    );
-    assert!(rlmesh_error_class_name(0).is_null());
-    assert!(rlmesh_error_class_name(14).is_null());
-    for class in ErrorClass::ALL {
-        let value = RLMeshErrorClass::from_rust(class) as c_int;
-        assert_eq!(
-            text(rlmesh_error_class_name(value)).as_deref(),
-            Some(class.name())
-        );
-    }
-}
-
-#[test]
-fn is_subclass_follows_python_mro() {
-    use RLMeshErrorClass as C;
-    let sub = |a: C, b: C| rlmesh_error_class_is_subclass(a as c_int, b as c_int);
-    assert!(sub(C::ConnectionError, C::OSError));
-    assert!(sub(C::RecoverableEnvironmentException, C::RLMeshException));
-    assert!(sub(C::RLMeshException, C::RuntimeError));
-    assert!(sub(C::ValueError, C::ValueError));
-    assert!(!sub(C::ValueError, C::RLMeshException));
-    assert!(!sub(C::Invalid, C::Invalid));
 }
 
 #[test]
@@ -190,10 +158,6 @@ fn a_panic_reports_the_rlmesh_exception_class() {
     let status = guard(|| panic!("boom"));
     assert_eq!(status, RLMeshStatus::Panic);
     assert_eq!(rlmesh_last_error_class(), RLMeshErrorClass::RLMeshException);
-    assert!(rlmesh_error_class_is_subclass(
-        rlmesh_last_error_class() as c_int,
-        RLMeshErrorClass::RLMeshException as c_int
-    ));
 }
 
 #[test]
@@ -274,10 +238,8 @@ fn nested_callbacks_restore_pending_class_text_and_payload() {
     drop(frame);
     std::thread::spawn(move || {
         assert_eq!(guard(|| Err(error.into())), RLMeshStatus::Type);
-        let p = rlmesh_ext_last_error_take_payload();
-        assert!(!p.is_null());
-        assert!(rlmesh_ext_last_error_take_payload().is_null());
-        unsafe { free(p) };
+        drop(take_last_payload().expect("the payload crossed the threads"));
+        assert!(take_last_payload().is_none());
     })
     .join()
     .unwrap();

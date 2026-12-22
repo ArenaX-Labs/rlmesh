@@ -385,22 +385,6 @@ pub extern "C" fn rlmesh_run_result_equals(
     })
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_episode_result_equals(
-    a: *const RLMeshEpisodeResult,
-    b: *const RLMeshEpisodeResult,
-    out: *mut bool,
-) -> RLMeshStatus {
-    guard(|| {
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(
-                out,
-                { RLMeshEpisodeResult::read(a) }? == { RLMeshEpisodeResult::read(b) }?,
-            )
-        }
-    })
-}
-#[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_episode_result_repr(
     p: *const RLMeshEpisodeResult,
     out: *mut RLMeshBytes,
@@ -487,16 +471,6 @@ pub extern "C" fn rlmesh_telemetry_row_repr(
     out: *mut RLMeshBytes,
 ) -> RLMeshStatus {
     guard(|| ffi::bytes(out, row(p)?.to_string()))
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_telemetry_row_equals(
-    a: *const RLMeshTelemetryRow,
-    b: *const RLMeshTelemetryRow,
-) -> bool {
-    guard_value(false, || match (row(a), row(b)) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
-    })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_telemetry_row_free(p: *mut RLMeshTelemetryRow) {

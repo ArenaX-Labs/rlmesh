@@ -5,7 +5,6 @@ use crate::abi::{
 };
 use crate::codec::RLMeshBytes;
 use crate::ffi;
-use crate::value::handle::write_out;
 use rlmesh::clock::{
     ClockKind, ClockSummary, EnvTransport, PerTickReason, Span, Stepped, TransportKind,
 };
@@ -99,17 +98,6 @@ unsafe fn required(ptr: *const RLMeshClock) -> Result<Stepped, CapiError> {
     unsafe { read(ptr) }?.ok_or_else(|| CapiError::invalid_arg("null clock"))
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_clock_equals(
-    a: *const RLMeshClock,
-    b: *const RLMeshClock,
-    out: *mut bool,
-) -> RLMeshStatus {
-    guard(|| unsafe {
-        /* SAFETY: the FFI caller supplies live input structs and valid writable output storage for this call. */
-        write_out(out, { required(a) }? == { required(b) }?)
-    })
-}
-#[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_clock_repr(
     ptr: *const RLMeshClock,
     out: *mut RLMeshBytes,
@@ -185,20 +173,6 @@ impl RLMeshEnvTransport {
     unsafe fn required(ptr: *const Self) -> Result<EnvTransport, CapiError> {
         unsafe { Self::read(ptr) }?.ok_or_else(|| CapiError::invalid_arg("null env transport"))
     }
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_env_transport_equals(
-    a: *const RLMeshEnvTransport,
-    b: *const RLMeshEnvTransport,
-    out: *mut bool,
-) -> RLMeshStatus {
-    guard(|| unsafe {
-        /* SAFETY: the FFI caller supplies live input structs and valid writable output storage for this call. */
-        write_out(
-            out,
-            { RLMeshEnvTransport::required(a) }? == { RLMeshEnvTransport::required(b) }?,
-        )
-    })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_env_transport_str(
@@ -292,20 +266,6 @@ impl RLMeshClockSummary {
     unsafe fn required(ptr: *const Self) -> Result<ClockSummary, CapiError> {
         unsafe { Self::read(ptr) }?.ok_or_else(|| CapiError::invalid_arg("null clock summary"))
     }
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_clock_summary_equals(
-    a: *const RLMeshClockSummary,
-    b: *const RLMeshClockSummary,
-    out: *mut bool,
-) -> RLMeshStatus {
-    guard(|| unsafe {
-        /* SAFETY: the FFI caller supplies live input structs and valid writable output storage for this call. */
-        write_out(
-            out,
-            { RLMeshClockSummary::required(a) }? == { RLMeshClockSummary::required(b) }?,
-        )
-    })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_clock_summary_str(

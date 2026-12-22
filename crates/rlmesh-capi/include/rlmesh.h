@@ -503,14 +503,6 @@ RLMESH_API const char* rlmesh_last_error_code_str(void);
 RLMESH_API const char* rlmesh_error_code_str(RLMeshErrorCode code);
 RLMESH_API const char* rlmesh_model_error_code_str(RLMeshModelErrorCode code);
 
-/* The name of a class ("ConnectionError"), static; NULL for INVALID or an unknown value.
- * rlmesh_error_class_is_subclass tests class inheritance: it is reflexive and
- * transitive over the class hierarchy. CONNECTION_ERROR is a subclass of OS_ERROR;
- * the general error classes are not
- * subclasses of RLMESH_EXCEPTION. */
-RLMESH_API const char* rlmesh_error_class_name(RLMeshErrorClass cls);
-RLMESH_API bool rlmesh_error_class_is_subclass(RLMeshErrorClass cls, RLMeshErrorClass base);
-
 /* ---- build info, editions, warnings -------------------------------------- */
 
 /* How a build was made. */
@@ -1536,11 +1528,9 @@ RLMESH_API RLMeshStatus rlmesh_obs_transform_new(RLMeshObsTransformFn fn, void* 
                                                  RLMeshObsTransform** out);
 RLMESH_API RLMeshObsTransform* rlmesh_obs_transform_clone(const RLMeshObsTransform* transform);
 RLMESH_API void rlmesh_obs_transform_free(RLMeshObsTransform* transform);
-/* Callable identity survives cloning; hashes are process-local. NULL equals NULL and hashes to 0.
- */
+/* Callable identity survives cloning. NULL equals NULL. */
 RLMESH_API bool rlmesh_obs_transform_equals(const RLMeshObsTransform* a,
                                             const RLMeshObsTransform* b);
-RLMESH_API uint64_t rlmesh_obs_transform_hash(const RLMeshObsTransform* obs_transform);
 RLMESH_API RLMeshStatus rlmesh_advisory_equals(const RLMeshAdvisory* a, const RLMeshAdvisory* b,
                                                bool* out);
 RLMESH_API RLMeshStatus rlmesh_advisory_repr(const RLMeshAdvisory* value, RLMeshBytes* out);
@@ -1963,9 +1953,6 @@ RLMESH_API RLMeshStatus rlmesh_env_factory_make(RLMeshEnvFactory* factory,
                                                 const RLMeshValue* kwargs /* DICT; NULL = {} */,
                                                 RLMeshEnv** out_env,
                                                 RLMeshVectorEnv** out_vector_env);
-RLMESH_API RLMeshStatus rlmesh_env_factory_tags_for(RLMeshEnvFactory* factory,
-                                                    const RLMeshValue* params /* DICT; NULL = {} */,
-                                                    RLMeshEnvTags** out /* NULL = None */);
 RLMESH_API RLMeshStatus rlmesh_env_factory_enumerate_variants(
     RLMeshEnvFactory* factory, RLMeshVariantList** out /* NULL = not defined */);
 RLMESH_API RLMeshStatus rlmesh_env_factory_close(RLMeshEnvFactory* factory);
@@ -1988,14 +1975,10 @@ RLMESH_API RLMeshStatus rlmesh_ext_env_factory_start(
  * rlmesh_ext_env_server_describe_json reads the server's resolved env. */
 
 /* Factory declaration getters; they read the copied attributes. */
-RLMESH_API RLMeshStatus rlmesh_env_factory_tags(const RLMeshEnvFactory* env_factory,
-                                                RLMeshEnvTags** out /* NULL = None */);
 RLMESH_API RLMeshStatus rlmesh_env_factory_reset_options(const RLMeshEnvFactory* env_factory,
                                                          RLMeshValue** out /* LIST of TEXT */);
 RLMESH_API RLMeshStatus rlmesh_env_factory_tag_params(const RLMeshEnvFactory* env_factory,
                                                       RLMeshTagParamList** out);
-RLMESH_API RLMeshStatus rlmesh_env_factory_workflow_edition(const RLMeshEnvFactory* env_factory,
-                                                            bool* out_has, RLMeshBytes* out);
 
 /* Lists: items are borrowed until the list is freed. */
 RLMESH_API size_t rlmesh_variant_list_len(const RLMeshVariantList* variant_list);
@@ -2405,7 +2388,6 @@ typedef struct RLMeshClock {
    RLMESH_CLOCK_KIND_STEPPED,             \
    false,                                 \
    {0, 0, 0}}
-RLMESH_API RLMeshStatus rlmesh_clock_equals(const RLMeshClock* a, const RLMeshClock* b, bool* out);
 RLMESH_API RLMeshStatus rlmesh_clock_repr(const RLMeshClock* clock, RLMeshBytes* out);
 
 typedef enum RLMeshTransportKind {
@@ -2447,8 +2429,6 @@ typedef struct RLMeshEnvTransport {
 #define RLMESH_ENV_TRANSPORT_INIT                                               \
   {sizeof(RLMeshEnvTransport),     0,     0,  0, RLMESH_TRANSPORT_KIND_INVALID, \
    RLMESH_PER_TICK_REASON_INVALID, false, {0}}
-RLMESH_API RLMeshStatus rlmesh_env_transport_equals(const RLMeshEnvTransport* a,
-                                                    const RLMeshEnvTransport* b, bool* out);
 /* One line for people. */
 RLMESH_API RLMeshStatus rlmesh_env_transport_str(const RLMeshEnvTransport* env_transport,
                                                  RLMeshBytes* out);
@@ -2486,8 +2466,6 @@ typedef struct RLMeshClockSummary {
    false,                         \
    false,                         \
    {0}}
-RLMESH_API RLMeshStatus rlmesh_clock_summary_equals(const RLMeshClockSummary* a,
-                                                    const RLMeshClockSummary* b, bool* out);
 /* The summary for people, a line each for the clock, replan cadence, latency, env and
  * lateness. */
 RLMESH_API RLMeshStatus rlmesh_clock_summary_str(const RLMeshClockSummary* clock_summary,
@@ -2578,8 +2556,6 @@ typedef struct RLMeshEpisodeResult {
    false,                          \
    0,                              \
    NULL}
-RLMESH_API RLMeshStatus rlmesh_episode_result_equals(const RLMeshEpisodeResult* a,
-                                                     const RLMeshEpisodeResult* b, bool* out);
 RLMESH_API RLMeshStatus rlmesh_episode_result_repr(const RLMeshEpisodeResult* episode_result,
                                                    RLMeshBytes* out);
 typedef struct RLMeshRunResultOptions {
@@ -2660,8 +2636,6 @@ RLMESH_API double rlmesh_telemetry_row_p95(const RLMeshTelemetryRow* telemetry_r
 RLMESH_API double rlmesh_telemetry_row_p99(const RLMeshTelemetryRow* telemetry_row);
 RLMESH_API RLMeshStatus rlmesh_telemetry_row_repr(const RLMeshTelemetryRow* telemetry_row,
                                                   RLMeshBytes* out);
-RLMESH_API bool rlmesh_telemetry_row_equals(const RLMeshTelemetryRow* a,
-                                            const RLMeshTelemetryRow* b);
 RLMESH_API void rlmesh_telemetry_row_free(RLMeshTelemetryRow* telemetry_row);
 
 /* Contexts are shared and retained independently from hook invocation. Every
@@ -2781,59 +2755,6 @@ RLMESH_API RLMeshStatus rlmesh_run_hooks_on_episode_end(RLMeshRunHooks* hooks,
 RLMESH_API RLMeshStatus rlmesh_run_hooks_on_run_end(RLMeshRunHooks* hooks,
                                                     const RLMeshRunResult* result);
 
-/* Plain View configuration. Strings are borrowed here, copied by a consuming
- * run call. Parse writes no string allocation (source is NULL).
- * Initialize both inputs and parse outputs with RLMESH_VIEW_INIT. Seconds holds
- * require finite nonnegative values; overflow saturates to Duration::MAX. */
-typedef enum RLMeshViewBackend {
-  RLMESH_VIEW_BACKEND_INVALID = 0,
-  RLMESH_VIEW_BACKEND_TERMINAL = 1,
-  RLMESH_VIEW_BACKEND_HTTP = 2,
-  RLMESH_VIEW_BACKEND_BOTH = 3
-} RLMeshViewBackend;
-typedef enum RLMeshViewFormat {
-  RLMESH_VIEW_FORMAT_INVALID = 0,
-  RLMESH_VIEW_FORMAT_JPEG = 1,
-  RLMESH_VIEW_FORMAT_PNG = 2
-} RLMeshViewFormat;
-typedef enum RLMeshViewHold {
-  RLMESH_VIEW_HOLD_INVALID = 0,
-  RLMESH_VIEW_HOLD_OFF = 1,
-  RLMESH_VIEW_HOLD_UNTIL_QUIT = 2,
-  RLMESH_VIEW_HOLD_SECONDS = 3
-} RLMeshViewHold;
-typedef struct RLMeshView {
-  size_t struct_size;
-  const char* source;
-  uint64_t fps;
-  double hold_seconds;
-  double step_hz;
-  RLMeshViewBackend backend;
-  RLMeshViewFormat format;
-  RLMeshViewHold hold;
-  uint16_t port;
-  uint8_t quality;
-  bool has_step_hz;
-} RLMeshView;
-#define RLMESH_VIEW_MIN_SIZE sizeof(RLMeshView)
-#define RLMESH_VIEW_INIT            \
-  {                                 \
-      sizeof(RLMeshView),           \
-      NULL,                         \
-      30,                           \
-      0.0,                          \
-      0.0,                          \
-      RLMESH_VIEW_BACKEND_TERMINAL, \
-      RLMESH_VIEW_FORMAT_JPEG,      \
-      RLMESH_VIEW_HOLD_OFF,         \
-      8008,                         \
-      75,                           \
-      false}
-RLMESH_API RLMeshStatus rlmesh_view_validate(const RLMeshView* view);
-RLMESH_API RLMeshStatus rlmesh_view_parse(const char* text, RLMeshView* out);
-RLMESH_API RLMeshStatus rlmesh_view_equals(const RLMeshView* a, const RLMeshView* b, bool* out);
-RLMESH_API RLMeshStatus rlmesh_view_repr(const RLMeshView* view, RLMeshBytes* out);
-
 /* A number other than 0 needs no has_ flag, in this and every options struct. suites and
  * post_quantum_integrity are as in RLMeshServeOptions, for the connection to an env reached by
  * address. max_episode_seconds may be infinite: no limit. */
@@ -2856,7 +2777,6 @@ typedef struct RLMeshRunOptions {
   bool post_quantum_integrity;
   uint8_t _reserved[1];
   const char* instruction;  /* NULL = None; copied. */
-  const RLMeshView* view;   /* NULL = None; copied and validated by the facade. */
   const RLMeshClock* clock; /* NULL = RLMESH_CLOCK_INIT; copied. */
   const char* const* suites;
   size_t suites_len;
@@ -2883,11 +2803,10 @@ typedef struct RLMeshRunOptions {
    NULL,                        \
    NULL,                        \
    NULL,                        \
-   NULL,                        \
    0}
 /* NULL options means INIT; zero-initialized options are refused. Result remains
  * NULL on failure. Hooks/targets are borrowed until the call returns. Instruction
- * is copied. A run refuses view. */
+ * is copied. */
 RLMESH_API RLMeshStatus rlmesh_run(RLMeshModelTarget model, RLMeshEnvTarget env,
                                    const RLMeshRunOptions* options, RLMeshRunResult** out);
 RLMESH_API RLMeshStatus rlmesh_model_run(RLMeshModel* model, RLMeshEnvTarget env_or_address,
@@ -2916,13 +2835,12 @@ typedef struct RLMeshBindOptions {
    * and on_run_end fires at close. A hook that ends the episode makes the binding done,
    * and one that stops the run does the same and leaves the binding open. */
   RLMeshRunHooks* hooks;
-  const RLMeshView* view; /* NULL = None; native loop refuses a set view. */
   const char* const* suites;
   size_t suites_len;
 } RLMeshBindOptions;
 #define RLMESH_BIND_OPTIONS_MIN_SIZE sizeof(RLMeshBindOptions)
 #define RLMESH_BIND_OPTIONS_INIT \
-  {sizeof(RLMeshBindOptions), 0, false, false, false, {0}, NULL, NULL, NULL, 0}
+  {sizeof(RLMeshBindOptions), 0, false, false, false, {0}, NULL, NULL, 0}
 RLMESH_API RLMeshStatus rlmesh_bind(RLMeshModelTarget model, RLMeshEnvTarget target,
                                     const RLMeshBindOptions* options /* NULL = INIT */,
                                     RLMeshBinding** out);
@@ -3051,10 +2969,6 @@ RLMESH_API RLMeshStatus rlmesh_remote_vector_env_close(RLMeshRemoteVectorEnv* re
 RLMESH_API void rlmesh_remote_vector_env_free(RLMeshRemoteVectorEnv* remote_vector_env);
 RLMESH_API uint64_t
 rlmesh_remote_vector_env_num_envs(const RLMeshRemoteVectorEnv* remote_vector_env);
-RLMESH_API const RLMeshSpace* rlmesh_remote_vector_env_single_observation_space(
-    const RLMeshRemoteVectorEnv* remote_vector_env);
-RLMESH_API const RLMeshSpace* rlmesh_remote_vector_env_single_action_space(
-    const RLMeshRemoteVectorEnv* remote_vector_env);
 RLMESH_API RLMeshStatus rlmesh_remote_env_reset(RLMeshRemoteEnv* remote_env, const int64_t* seed,
                                                 const RLMeshValue* options,
                                                 RLMeshValue** out_observation,
@@ -3121,9 +3035,6 @@ RLMESH_API RLMeshStatus rlmesh_frame_sources_render_label(const RLMeshFrameSourc
                                                           RLMeshBytes* out, bool* out_has);
 RLMESH_API RLMeshStatus rlmesh_frame_sources_render(const RLMeshFrameSources* frame_sources,
                                                     RLMeshValue** out, bool* out_has);
-RLMESH_API size_t rlmesh_frame_sources_labels_len(const RLMeshFrameSources* frame_sources);
-RLMESH_API RLMeshStatus rlmesh_frame_sources_labels_get(const RLMeshFrameSources* frame_sources,
-                                                        size_t i, RLMeshBytes* out);
 RLMESH_API RLMeshStatus rlmesh_frame_sources_default_label(const RLMeshFrameSources* frame_sources,
                                                            RLMeshBytes* out, bool* out_has);
 RLMESH_API bool rlmesh_frame_sources_equals(const RLMeshFrameSources* a,
@@ -3155,7 +3066,6 @@ RLMESH_API void rlmesh_callback_set_error_class(RLMeshErrorClass error_class, co
  * The error carries it across worker threads. The failing caller may take it. */
 RLMESH_API void rlmesh_ext_callback_set_error_payload(void* payload,
                                                       void (*free_payload)(void* payload));
-RLMESH_API void* rlmesh_ext_last_error_take_payload(void);
 /* Tagged ownership transfer: the library never reads tag or payload bytes; the tag
  * identifies the payload's representation/owner domain. On success all outputs are
  * initialized (NULL when empty) and must be distinct writable slots. A failing call

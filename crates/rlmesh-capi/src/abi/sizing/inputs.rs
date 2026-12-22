@@ -170,7 +170,6 @@ input!(
     has_dl_device
 );
 input!(crate::variant::RLMeshVariantOptions);
-input!(crate::view::RLMeshView, has_step_hz);
 
 pub(crate) const fn field_size<T, F>(_get: fn(&T) -> &F) -> usize {
     std::mem::size_of::<F>()

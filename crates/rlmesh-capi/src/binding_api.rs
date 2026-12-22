@@ -26,7 +26,6 @@ pub struct RLMeshBindOptions {
     pub post_quantum_integrity: bool,
     pub _reserved: [u8; 1],
     pub hooks: *mut crate::run_hooks::RLMeshRunHooks,
-    pub view: *const crate::view::RLMeshView,
     pub suites: *const *const std::ffi::c_char,
     pub suites_len: usize,
 }
@@ -243,7 +242,6 @@ pub unsafe extern "C" fn rlmesh_bind(
             if o._reserved != [0; 1] {
                 return Err(CapiError::type_error("reserved bind bytes must be zero"));
             }
-            options.view = unsafe { crate::view::read(o.view) }?;
             options.close_env = o.close_env;
             options.replan_every = ffi::given(o.has_replan_every, o.replan_every);
             options.suites = unsafe { ffi::suites(o.suites, o.suites_len) }?;

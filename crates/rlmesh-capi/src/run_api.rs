@@ -82,7 +82,6 @@ pub struct RLMeshRunOptions {
     pub post_quantum_integrity: bool,
     pub _reserved: [u8; 1],
     pub instruction: *const c_char,
-    pub view: *const crate::view::RLMeshView,
     pub clock: *const crate::clock::RLMeshClock,
     pub suites: *const *const c_char,
     pub suites_len: usize,
@@ -116,7 +115,6 @@ pub(crate) unsafe fn options(
         r.suites = unsafe { ffi::suites(o.suites, o.suites_len) }?;
         r.post_quantum_integrity = o.post_quantum_integrity;
         r.instruction = unsafe { ffi::text(o.instruction) }?;
-        r.view = unsafe { crate::view::read(o.view) }?;
         r.trial_index_base = o.trial_index_base;
         r.cancel = unsafe { o.cancel.as_ref() }.map(|c| c.0.clone());
     }

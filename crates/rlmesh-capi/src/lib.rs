@@ -29,7 +29,6 @@ mod space_handle;
 mod spaces;
 mod value;
 mod variant;
-mod view;
 
 #[cfg(test)]
 mod tests {

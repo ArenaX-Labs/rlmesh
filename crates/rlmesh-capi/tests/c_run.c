@@ -395,11 +395,6 @@ static void a_clock_sets_the_cadence_and_the_result_says_so(void) {
   rlmesh_bytes_free(text);
   CHECK(rlmesh_env_transport_str(summary.transport, &text) == RLMESH_OK && text.len > 0);
   rlmesh_bytes_free(text);
-  bool equal = false;
-  RLMeshClockSummary other = summary;
-  CHECK(rlmesh_clock_summary_equals(&summary, &other, &equal) == RLMESH_OK && equal);
-  other.note = "changed";
-  CHECK(rlmesh_clock_summary_equals(&summary, &other, &equal) == RLMESH_OK && !equal);
   /* A result built from the lent parts is the result they came from. */
   RLMeshEpisodeResult episode = RLMESH_EPISODE_RESULT_INIT;
   CHECK(rlmesh_run_result_episodes_get(result, 0, &episode) == RLMESH_OK);
@@ -436,11 +431,7 @@ static void a_clock_sets_the_cadence_and_the_result_says_so(void) {
   rlmesh_run_result_free(result);
   rlmesh_run_hooks_free(hooks);
 
-  RLMeshClock same = clock;
-  CHECK(rlmesh_clock_equals(&clock, &same, &equal) == RLMESH_OK && equal);
-  same.latency = rlmesh_clock_span_ticks(1);
-  CHECK(rlmesh_clock_equals(&clock, &same, &equal) == RLMESH_OK && !equal);
-  CHECK(rlmesh_clock_repr(&same, &text) == RLMESH_OK && text.len > 0);
+  CHECK(rlmesh_clock_repr(&clock, &text) == RLMESH_OK && text.len > 0);
   rlmesh_bytes_free(text);
   clock.kind = RLMESH_CLOCK_KIND_INVALID;
   CHECK(rlmesh_clock_repr(&clock, &text) == RLMESH_ERR_INVALID_ARGUMENT);

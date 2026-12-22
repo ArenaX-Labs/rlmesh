@@ -4248,6 +4248,7 @@ class RemoteEnv {
     return {};
   }
   void close() { detail::check_status(rlmesh_remote_env_close(raw())); }
+  /// The env sees empty `options` as none.
   ResetResult reset(std::optional<int64_t> seed = {}, const InfoDict& options = {}) {
     return detail::reset_with(options, [&](auto... out) {
       return rlmesh_remote_env_reset(raw(), detail::ptr(seed), out...);
@@ -4311,6 +4312,7 @@ class RemoteVectorEnv {
     return {};
   }
   void close() { detail::check_status(rlmesh_remote_vector_env_close(raw())); }
+  /// The env sees empty `options` as none.
   ResetResult reset(const std::optional<VectorSeed>& seed = {}, const InfoDict& options = {}) {
     return detail::vector_reset_with(seed, options, [&](auto... args) {
       return rlmesh_remote_vector_env_reset(raw(), args...);
@@ -5160,6 +5162,7 @@ class Binding {
     return *this;
   }
   RLMeshBinding* raw() const { return handle_.get(); }
+  /// The env sees empty `options` as none.
   ResetResult reset(std::optional<int64_t> seed = {}, const InfoDict& options = {}) {
     return detail::reset_with(options, [&](auto... out) {
       return rlmesh_binding_reset(raw(), detail::ptr(seed), out...);

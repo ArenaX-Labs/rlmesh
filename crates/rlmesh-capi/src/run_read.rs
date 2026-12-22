@@ -423,10 +423,6 @@ pub unsafe extern "C" fn rlmesh_frame_sources_roles_len(p: *const RLMeshFrameSou
     guard_value(0, || sources(p).map_or(0, |p| p.projection.roles.len()))
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_frame_sources_labels_len(p: *const RLMeshFrameSources) -> usize {
-    guard_value(0, || sources(p).map_or(0, |p| p.projection.labels().len()))
-}
-#[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_frame_sources_roles_get(
     p: *const RLMeshFrameSources,
     i: usize,
@@ -440,24 +436,6 @@ pub unsafe extern "C" fn rlmesh_frame_sources_roles_get(
                 .roles
                 .get(i)
                 .ok_or_else(|| CapiError::invalid_arg("role index out of range"))?
-                .clone(),
-        )
-    })
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_frame_sources_labels_get(
-    p: *const RLMeshFrameSources,
-    i: usize,
-    out: *mut RLMeshBytes,
-) -> RLMeshStatus {
-    guard(|| {
-        let inner = &sources(p)?.projection;
-        ffi::bytes(
-            out,
-            inner
-                .labels()
-                .get(i)
-                .ok_or_else(|| CapiError::invalid_arg("label index out of range"))?
                 .clone(),
         )
     })

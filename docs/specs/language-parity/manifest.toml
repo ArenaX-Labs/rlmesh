@@ -858,7 +858,6 @@ also = [
   "RLMeshClock::kind",
   "RLMeshClock::has_tick_hz",
   "RLMeshClock::_reserved",
-  "rlmesh_clock_equals",
   "rlmesh_clock_repr",
   "RLMESH_CLOCK_MIN_SIZE",
   "RLMESH_CLOCK_INIT",
@@ -878,8 +877,6 @@ also_rules = { "RLMeshClock" = [
 ], "RLMeshClock::has_tick_hz" = [
   "RUN-39",
 ], "RLMeshClock::_reserved" = [
-  "RUN-39",
-], "rlmesh_clock_equals" = [
   "RUN-39",
 ], "rlmesh_clock_repr" = [
   "RUN-39",
@@ -1098,7 +1095,6 @@ also = [
   "RLMeshClockSummary::tick_hz_given",
   "RLMeshClockSummary::has_model_chunk",
   "RLMeshClockSummary::_reserved",
-  "rlmesh_clock_summary_equals",
   "rlmesh_clock_summary_str",
   "RLMESH_CLOCK_SUMMARY_MIN_SIZE",
   "RLMESH_CLOCK_SUMMARY_INIT",
@@ -1130,8 +1126,6 @@ also_rules = { "RLMeshClockSummary" = [
 ], "RLMeshClockSummary::has_model_chunk" = [
   "RUN-39",
 ], "RLMeshClockSummary::_reserved" = [
-  "RUN-39",
-], "rlmesh_clock_summary_equals" = [
   "RUN-39",
 ], "rlmesh_clock_summary_str" = [
   "RUN-39",
@@ -1444,7 +1438,6 @@ also = [
   "RLMeshEnvTransport::reason",
   "RLMeshEnvTransport::has_reason",
   "RLMeshEnvTransport::_reserved",
-  "rlmesh_env_transport_equals",
   "rlmesh_env_transport_str",
   "RLMESH_ENV_TRANSPORT_MIN_SIZE",
   "RLMESH_ENV_TRANSPORT_INIT",
@@ -1466,8 +1459,6 @@ also_rules = { "RLMeshEnvTransport" = [
 ], "RLMeshEnvTransport::has_reason" = [
   "RUN-39",
 ], "RLMeshEnvTransport::_reserved" = [
-  "RUN-39",
-], "rlmesh_env_transport_equals" = [
   "RUN-39",
 ], "rlmesh_env_transport_str" = [
   "RUN-39",
@@ -2523,9 +2514,8 @@ path = "rlmesh::env::EnvFactory::tags"
 params = {}
 
 ["rlmesh:EnvFactory.tags".c]
-status = "present"
-path = "rlmesh_env_factory_tags"
-params = {}
+status = "missing"
+gap = "G-41"
 
 ["rlmesh:EnvFactory.tags".cpp]
 status = "present"
@@ -2543,9 +2533,8 @@ path = "rlmesh::env::EnvFactory::tags_for"
 params = { "params" = "rlmesh::env::EnvFactory::tags_for#params" }
 
 ["rlmesh:EnvFactory.tags_for".c]
-status = "present"
-path = "rlmesh_env_factory_tags_for"
-params = { "params" = "rlmesh_env_factory_tags_for#params" }
+status = "missing"
+gap = "G-41"
 
 ["rlmesh:EnvFactory.tags_for".cpp]
 status = "present"
@@ -2581,9 +2570,8 @@ path = "rlmesh::env::EnvFactory::workflow_edition"
 params = {}
 
 ["rlmesh:EnvFactory.workflow_edition".c]
-status = "present"
-path = "rlmesh_env_factory_workflow_edition"
-params = {}
+status = "missing"
+gap = "G-41"
 
 ["rlmesh:EnvFactory.workflow_edition".cpp]
 status = "present"
@@ -3003,14 +2991,11 @@ also = [
   "RLMeshEpisodeResult::has_success",
   "RLMeshEpisodeResult::has_trial",
   "RLMeshEpisodeResult::struct_size",
-  "rlmesh_episode_result_equals",
   "rlmesh_episode_result_repr",
   "RLMeshEpisodeResult::end_reason",
 ]
 rule = ["R-3"]
-also_rules = { "rlmesh_episode_result_equals" = [
-  "R-10",
-], "rlmesh_episode_result_repr" = [
+also_rules = { "rlmesh_episode_result_repr" = [
   "R-10",
 ], "RLMeshEpisodeResult::end_reason" = [
   "R-11",
@@ -3300,7 +3285,6 @@ params = { "roles" = "rlmesh_frame_sources_new#roles", "render_label" = "rlmesh_
 also = [
   "rlmesh_frame_sources_equals",
   "rlmesh_frame_sources_free",
-  "rlmesh_frame_sources_labels_len",
   "rlmesh_frame_sources_new",
   "rlmesh_frame_sources_repr",
   "rlmesh_frame_sources_roles_len",
@@ -3311,8 +3295,6 @@ also_rules = { "rlmesh_frame_sources_equals" = [
   "R-10",
 ], "rlmesh_frame_sources_free" = [
   "R-11",
-], "rlmesh_frame_sources_labels_len" = [
-  "R-3",
 ], "rlmesh_frame_sources_new" = [
   "R-11",
 ], "rlmesh_frame_sources_repr" = [
@@ -3361,10 +3343,8 @@ path = "rlmesh::FrameSources::labels"
 params = {}
 
 ["rlmesh:FrameSources.labels".c]
-status = "present"
-path = "rlmesh_frame_sources_labels_get"
-params = {}
-rule = ["R-20"]
+status = "missing"
+gap = "G-41"
 
 ["rlmesh:FrameSources.labels".cpp]
 status = "present"
@@ -3815,7 +3795,8 @@ also_rules = { "rlmesh::bind" = ["D-4"] }
 ["rlmesh:Model.bind".c]
 status = "present"
 path = "rlmesh_model_bind"
-params = { "target" = "rlmesh_model_bind#target", "close_env" = "RLMeshBindOptions#close_env", "hooks" = "RLMeshBindOptions#hooks", "view" = "RLMeshBindOptions#view", "suites" = "RLMeshBindOptions#suites", "post_quantum_integrity" = "RLMeshBindOptions#post_quantum_integrity", "replan_every" = "RLMeshBindOptions#replan_every" }
+gaps = { "view" = "G-40" }
+params = { "target" = "rlmesh_model_bind#target", "close_env" = "RLMeshBindOptions#close_env", "hooks" = "RLMeshBindOptions#hooks", "suites" = "RLMeshBindOptions#suites", "post_quantum_integrity" = "RLMeshBindOptions#post_quantum_integrity", "replan_every" = "RLMeshBindOptions#replan_every" }
 default_skip = { "post_quantum_integrity" = "Python's None is false here: the override is off unless set." }
 also = [
   "RLMESH_BIND_OPTIONS_INIT",
@@ -4270,7 +4251,8 @@ rule = ["R-3"]
 ["rlmesh:Model.run".c]
 status = "present"
 path = "rlmesh_model_run"
-params = { "env_or_address" = "rlmesh_model_run#env_or_address", "seeds" = "RLMeshRunOptions#seeds", "episodes" = "RLMeshRunOptions#episodes", "max_episode_steps" = "RLMeshRunOptions#max_episode_steps", "max_episode_seconds" = "RLMeshRunOptions#max_episode_seconds", "hooks" = "RLMeshRunOptions#hooks", "instruction" = "RLMeshRunOptions#instruction", "close_env" = "RLMeshRunOptions#close_env", "trust_entrypoints" = "RLMeshRunOptions#trust_entrypoints", "trial_index_base" = "RLMeshRunOptions#trial_index_base", "view" = "RLMeshRunOptions#view", "suites" = "RLMeshRunOptions#suites", "post_quantum_integrity" = "RLMeshRunOptions#post_quantum_integrity", "clock" = "RLMeshRunOptions#clock" }
+gaps = { "view" = "G-40" }
+params = { "env_or_address" = "rlmesh_model_run#env_or_address", "seeds" = "RLMeshRunOptions#seeds", "episodes" = "RLMeshRunOptions#episodes", "max_episode_steps" = "RLMeshRunOptions#max_episode_steps", "max_episode_seconds" = "RLMeshRunOptions#max_episode_seconds", "hooks" = "RLMeshRunOptions#hooks", "instruction" = "RLMeshRunOptions#instruction", "close_env" = "RLMeshRunOptions#close_env", "trust_entrypoints" = "RLMeshRunOptions#trust_entrypoints", "trial_index_base" = "RLMeshRunOptions#trial_index_base", "suites" = "RLMeshRunOptions#suites", "post_quantum_integrity" = "RLMeshRunOptions#post_quantum_integrity", "clock" = "RLMeshRunOptions#clock" }
 default_skip = { "post_quantum_integrity" = "Python's None is false here: the override is off unless set." }
 also = [
   "RLMESH_RUN_OPTIONS_INIT",
@@ -6009,9 +5991,8 @@ path = "rlmesh::env::RemoteVectorEnv::single_action_space"
 params = {}
 
 ["rlmesh:RemoteVectorEnv.single_action_space".c]
-status = "present"
-path = "rlmesh_remote_vector_env_single_action_space"
-params = {}
+status = "missing"
+gap = "G-41"
 
 ["rlmesh:RemoteVectorEnv.single_action_space".cpp]
 status = "present"
@@ -6029,9 +6010,8 @@ path = "rlmesh::env::RemoteVectorEnv::single_observation_space"
 params = {}
 
 ["rlmesh:RemoteVectorEnv.single_observation_space".c]
-status = "present"
-path = "rlmesh_remote_vector_env_single_observation_space"
-params = {}
+status = "missing"
+gap = "G-41"
 
 ["rlmesh:RemoteVectorEnv.single_observation_space".cpp]
 status = "present"
@@ -7425,17 +7405,10 @@ rule = ["R-3"]
 status = "present"
 path = "RLMeshTelemetryRow"
 params = { "op" = "rlmesh_telemetry_row_new#op", "component" = "rlmesh_telemetry_row_new#component", "metric" = "rlmesh_telemetry_row_new#metric", "unit" = "rlmesh_telemetry_row_new#unit", "count" = "rlmesh_telemetry_row_new#count", "avg" = "rlmesh_telemetry_row_new#avg", "p50" = "rlmesh_telemetry_row_new#p50", "p95" = "rlmesh_telemetry_row_new#p95", "p99" = "rlmesh_telemetry_row_new#p99" }
-also = [
-  "rlmesh_telemetry_row_equals",
-  "rlmesh_telemetry_row_free",
-  "rlmesh_telemetry_row_new",
-  "rlmesh_telemetry_row_repr",
-]
+also = ["rlmesh_telemetry_row_free", "rlmesh_telemetry_row_new", "rlmesh_telemetry_row_repr"]
 rule = ["R-3"]
 
-also_rules = { "rlmesh_telemetry_row_equals" = [
-  "R-10",
-], "rlmesh_telemetry_row_free" = [
+also_rules = { "rlmesh_telemetry_row_free" = [
   "R-11",
 ], "rlmesh_telemetry_row_new" = [
   "R-11",
@@ -8299,33 +8272,8 @@ also_rules = { "rlmesh::View::parse" = ["R-3"], "rlmesh::View::validate" = ["R-3
 default_serializers = { "hold" = "view_hold" }
 
 ["rlmesh:View".c]
-status = "present"
-path = "RLMeshView"
-params = { "backend" = "RLMeshView#backend", "port" = "RLMeshView#port", "fps" = "RLMeshView#fps", "source" = "RLMeshView#source", "format" = "RLMeshView#format", "quality" = "RLMeshView#quality", "hold" = "RLMeshView#hold", "step_hz" = "RLMeshView#step_hz" }
-also = [
-  "RLMESH_VIEW_INIT",
-  "RLMESH_VIEW_MIN_SIZE",
-  "RLMeshView::has_step_hz",
-  "RLMeshView::hold_seconds",
-  "RLMeshView::struct_size",
-  "rlmesh_view_equals",
-  "rlmesh_view_parse",
-  "rlmesh_view_repr",
-  "rlmesh_view_validate",
-]
-rule = ["R-3"]
-
-also_rules = { "RLMeshView::hold_seconds" = [
-  "R-3",
-], "rlmesh_view_equals" = [
-  "R-10",
-], "rlmesh_view_parse" = [
-  "R-3",
-], "rlmesh_view_repr" = [
-  "R-10",
-], "rlmesh_view_validate" = [
-  "R-3",
-] }
+status = "missing"
+gap = "G-40"
 
 ["rlmesh:View".cpp]
 status = "missing"
@@ -8360,17 +8308,8 @@ also = [
 rule = ["R-3"]
 
 ["rlmesh:View.backend".c]
-status = "present"
-path = "RLMeshView::backend"
-params = {}
-also = [
-  "RLMeshViewBackend",
-  "RLMeshViewBackend::RLMESH_VIEW_BACKEND_BOTH",
-  "RLMeshViewBackend::RLMESH_VIEW_BACKEND_HTTP",
-  "RLMeshViewBackend::RLMESH_VIEW_BACKEND_INVALID",
-  "RLMeshViewBackend::RLMESH_VIEW_BACKEND_TERMINAL",
-]
-rule = ["R-3"]
+status = "missing"
+gap = "G-40"
 
 ["rlmesh:View.backend".cpp]
 status = "missing"
@@ -8404,16 +8343,8 @@ also = [
 rule = ["R-3"]
 
 ["rlmesh:View.format".c]
-status = "present"
-path = "RLMeshView::format"
-params = {}
-also = [
-  "RLMeshViewFormat",
-  "RLMeshViewFormat::RLMESH_VIEW_FORMAT_INVALID",
-  "RLMeshViewFormat::RLMESH_VIEW_FORMAT_JPEG",
-  "RLMeshViewFormat::RLMESH_VIEW_FORMAT_PNG",
-]
-rule = ["R-3"]
+status = "missing"
+gap = "G-40"
 
 ["rlmesh:View.format".cpp]
 status = "missing"
@@ -8430,9 +8361,8 @@ path = "rlmesh::View::fps"
 params = {}
 
 ["rlmesh:View.fps".c]
-status = "present"
-path = "RLMeshView::fps"
-params = {}
+status = "missing"
+gap = "G-40"
 
 ["rlmesh:View.fps".cpp]
 status = "missing"
@@ -8467,17 +8397,8 @@ also = [
 rule = ["R-3"]
 
 ["rlmesh:View.hold".c]
-status = "present"
-path = "RLMeshView::hold"
-params = {}
-also = [
-  "RLMeshViewHold",
-  "RLMeshViewHold::RLMESH_VIEW_HOLD_INVALID",
-  "RLMeshViewHold::RLMESH_VIEW_HOLD_OFF",
-  "RLMeshViewHold::RLMESH_VIEW_HOLD_SECONDS",
-  "RLMeshViewHold::RLMESH_VIEW_HOLD_UNTIL_QUIT",
-]
-rule = ["R-3"]
+status = "missing"
+gap = "G-40"
 
 ["rlmesh:View.hold".cpp]
 status = "missing"
@@ -8494,9 +8415,8 @@ path = "rlmesh::View::port"
 params = {}
 
 ["rlmesh:View.port".c]
-status = "present"
-path = "RLMeshView::port"
-params = {}
+status = "missing"
+gap = "G-40"
 
 ["rlmesh:View.port".cpp]
 status = "missing"
@@ -8513,9 +8433,8 @@ path = "rlmesh::View::quality"
 params = {}
 
 ["rlmesh:View.quality".c]
-status = "present"
-path = "RLMeshView::quality"
-params = {}
+status = "missing"
+gap = "G-40"
 
 ["rlmesh:View.quality".cpp]
 status = "missing"
@@ -8532,9 +8451,8 @@ path = "rlmesh::View::source"
 params = {}
 
 ["rlmesh:View.source".c]
-status = "present"
-path = "RLMeshView::source"
-params = {}
+status = "missing"
+gap = "G-40"
 
 ["rlmesh:View.source".cpp]
 status = "missing"
@@ -8551,9 +8469,8 @@ path = "rlmesh::View::step_hz"
 params = {}
 
 ["rlmesh:View.step_hz".c]
-status = "present"
-path = "RLMeshView::step_hz"
-params = {}
+status = "missing"
+gap = "G-40"
 
 ["rlmesh:View.step_hz".cpp]
 status = "missing"
@@ -9461,7 +9378,8 @@ also_rules = { "rlmesh::EnvTarget::factory" = [
 ["rlmesh:run".c]
 status = "present"
 path = "rlmesh_run"
-params = { "model" = "rlmesh_run#model", "env" = "rlmesh_run#env", "seeds" = "RLMeshRunOptions#seeds", "episodes" = "RLMeshRunOptions#episodes", "max_episode_steps" = "RLMeshRunOptions#max_episode_steps", "max_episode_seconds" = "RLMeshRunOptions#max_episode_seconds", "hooks" = "RLMeshRunOptions#hooks", "instruction" = "RLMeshRunOptions#instruction", "close_env" = "RLMeshRunOptions#close_env", "trust_entrypoints" = "RLMeshRunOptions#trust_entrypoints", "view" = "RLMeshRunOptions#view", "trial_index_base" = "RLMeshRunOptions#trial_index_base", "suites" = "RLMeshRunOptions#suites", "post_quantum_integrity" = "RLMeshRunOptions#post_quantum_integrity", "clock" = "RLMeshRunOptions#clock" }
+gaps = { "view" = "G-40" }
+params = { "model" = "rlmesh_run#model", "env" = "rlmesh_run#env", "seeds" = "RLMeshRunOptions#seeds", "episodes" = "RLMeshRunOptions#episodes", "max_episode_steps" = "RLMeshRunOptions#max_episode_steps", "max_episode_seconds" = "RLMeshRunOptions#max_episode_seconds", "hooks" = "RLMeshRunOptions#hooks", "instruction" = "RLMeshRunOptions#instruction", "close_env" = "RLMeshRunOptions#close_env", "trust_entrypoints" = "RLMeshRunOptions#trust_entrypoints", "trial_index_base" = "RLMeshRunOptions#trial_index_base", "suites" = "RLMeshRunOptions#suites", "post_quantum_integrity" = "RLMeshRunOptions#post_quantum_integrity", "clock" = "RLMeshRunOptions#clock" }
 default_skip = { "post_quantum_integrity" = "Python's None is false here: the override is off unless set." }
 also = [
   "RLMeshEnvTarget",
@@ -9480,7 +9398,6 @@ also = [
   "RLMeshRunOptions::seeds",
   "RLMeshRunOptions::trial_index_base",
   "RLMeshRunOptions::trust_entrypoints",
-  "RLMeshRunOptions::view",
   "rlmesh_env_target",
   "rlmesh_model_target",
   "RLMeshModelTargetKind",
@@ -10836,11 +10753,8 @@ also = [
   "RLMeshErrorClass::RLMESH_ERROR_CLASS_TIMEOUT_ERROR",
   "RLMeshErrorClass::RLMESH_ERROR_CLASS_TYPE_ERROR",
   "RLMeshErrorClass::RLMESH_ERROR_CLASS_VALUE_ERROR",
-  "rlmesh_error_class_is_subclass",
-  "rlmesh_error_class_name",
 ]
 
-also_rules = { "rlmesh_error_class_is_subclass" = ["R-3"], "rlmesh_error_class_name" = ["R-9"] }
 
 ["rlmesh.adapters:AdapterResolutionError".cpp]
 status = "present"
@@ -14248,7 +14162,6 @@ also = [
   "rlmesh_obs_transform_clone",
   "rlmesh_obs_transform_equals",
   "rlmesh_obs_transform_free",
-  "rlmesh_obs_transform_hash",
   "rlmesh_obs_transform_new",
 ]
 rule = ["R-3"]
@@ -14259,8 +14172,6 @@ also_rules = { "rlmesh_obs_transform_clone" = [
   "R-10",
 ], "rlmesh_obs_transform_free" = [
   "R-11",
-], "rlmesh_obs_transform_hash" = [
-  "R-3",
 ], "rlmesh_obs_transform_new" = [
   "R-11",
 ] }
@@ -21661,7 +21572,6 @@ c = [
   { path = "rlmesh_ext_dtype_size", rule = "R-25" },
   { path = "rlmesh_ext_env_server_describe_json", rule = "R-25" },
   { path = "rlmesh_ext_frame_sources_has_render", rule = "R-25" },
-  { path = "rlmesh_ext_last_error_take_payload", rule = "R-25" },
   { path = "rlmesh_ext_last_error_take_payload_owned", rule = "R-25" },
   { path = "rlmesh_ext_remote_env_reset", rule = "R-25" },
   { path = "rlmesh_ext_remote_env_step", rule = "R-25" },

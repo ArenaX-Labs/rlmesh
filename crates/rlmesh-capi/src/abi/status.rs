@@ -87,11 +87,6 @@ impl RLMeshErrorClass {
         }
     }
 
-    fn to_rust(value: c_int) -> Option<ErrorClass> {
-        let index = usize::try_from(value).ok()?.checked_sub(1)?;
-        ErrorClass::ALL.get(index).copied()
-    }
-
     fn for_status(status: RLMeshStatus) -> Self {
         match status {
             RLMeshStatus::Ok => Self::Invalid,
@@ -319,15 +314,6 @@ pub extern "C" fn rlmesh_ext_callback_set_tagged_error_payload(
         })))))
     });
     drop(previous);
-}
-/// Transfer the failing caller's last host exception. A second take is NULL.
-#[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_ext_last_error_take_payload() -> *mut c_void {
-    let Some(mut owned) = take_last_payload() else {
-        return std::ptr::null_mut();
-    };
-    owned.free = None;
-    owned.pointer
 }
 fn take_last_payload() -> Option<OpaquePayload> {
     let payload = LAST_ERROR.with(|slot| slot.borrow_mut().as_mut()?.payload.take())?;
@@ -708,49 +694,6 @@ pub extern "C" fn rlmesh_error_code_str(code: c_int) -> *const c_char {
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_model_error_code_str(code: c_int) -> *const c_char {
     static_cstr(model_code_from_wire(code).map(ModelErrorCode::as_str))
-}
-
-/// Python's spelling of a class (`"RecoverableEnvironmentException"`); NULL for
-/// `INVALID` or an unknown value. The string is static.
-#[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_error_class_name(class: c_int) -> *const c_char {
-    macro_rules! names {
-        ($($class:ident),*) => {
-            match RLMeshErrorClass::to_rust(class) {
-                $(Some(ErrorClass::$class) => concat!(stringify!($class), "\0").as_ptr().cast(),)*
-                _ => std::ptr::null(),
-            }
-        };
-    }
-    names!(
-        RLMeshException,
-        ProtocolException,
-        EnvironmentException,
-        RecoverableEnvironmentException,
-        ModelException,
-        ValueError,
-        AdapterResolutionError,
-        TypeError,
-        RuntimeError,
-        OSError,
-        ConnectionError,
-        TimeoutError,
-        KeyboardInterrupt
-    )
-}
-
-/// Class inheritance test: reflexive and transitive over the class hierarchy
-/// (`CONNECTION_ERROR` is a subclass of `OS_ERROR`). False when either value
-/// is `INVALID` or unknown.
-#[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_error_class_is_subclass(class: c_int, base: c_int) -> bool {
-    match (
-        RLMeshErrorClass::to_rust(class),
-        RLMeshErrorClass::to_rust(base),
-    ) {
-        (Some(class), Some(base)) => class.is_subclass_of(base),
-        _ => false,
-    }
 }
 
 #[cfg(test)]

@@ -477,18 +477,6 @@ pub unsafe extern "C" fn rlmesh_remote_vector_env_close(
             .map_err(Into::into)
     })
 }
-common_ptr!(
-    rlmesh_remote_vector_env_single_observation_space,
-    RLMeshRemoteVectorEnv,
-    RLMeshSpace,
-    observation
-);
-common_ptr!(
-    rlmesh_remote_vector_env_single_action_space,
-    RLMeshRemoteVectorEnv,
-    RLMeshSpace,
-    action
-);
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_remote_vector_env_num_envs(p: *const RLMeshRemoteVectorEnv) -> u64 {
     guard_value(0, || unsafe { p.as_ref() }.map_or(0, |h| h.common.num_envs))

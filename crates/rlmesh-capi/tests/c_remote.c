@@ -298,8 +298,6 @@ int main(void) {
   CHECK(rlmesh_remote_env_new(&eo, &remote) == RLMESH_ERR_INVALID_ARGUMENT && remote == NULL);
   CHECK(rlmesh_remote_vector_env_new(&eo, &vector) == RLMESH_OK);
   CHECK(rlmesh_remote_vector_env_num_envs(vector) == 2);
-  CHECK(rlmesh_remote_vector_env_single_action_space(vector) ==
-        rlmesh_remote_vector_env_action_space(vector));
   CHECK(rlmesh_remote_vector_env_reset(vector, NULL, 0, NULL, &obs, &info) == RLMESH_OK);
   rlmesh_value_free(obs);
   rlmesh_value_free(info);

@@ -5,7 +5,6 @@
 #include <stdio.h>
 #include <string.h>
 
-_Static_assert(sizeof(RLMeshView) == 2 * sizeof(size_t) + 40, "View has no padding");
 _Static_assert(sizeof(RLMeshRecorderOptions) == 2 * sizeof(size_t) + 16, "Recorder options layout");
 _Static_assert(sizeof(RLMeshRecorderCaptureOptions) == 9 * sizeof(size_t),
                "Capture options layout");
@@ -33,105 +32,6 @@ static void text_equal(const RLMeshValue* value, const char* text) {
   OK(rlmesh_value_as_text(value, &str));
   assert(str.len == strlen(text) && memcmp(str.data, text, str.len) == 0);
 }
-static void view_values(void) {
-  RLMeshView view = RLMESH_VIEW_INIT;
-  OK(rlmesh_view_validate(&view));
-  assert(view.fps == 30 && view.quality == 75 && view.port == 8008 && !view.source);
-  assert(view.backend == RLMESH_VIEW_BACKEND_TERMINAL && view.format == RLMESH_VIEW_FORMAT_JPEG);
-  assert(view.hold == RLMESH_VIEW_HOLD_OFF && !view.has_step_hz);
-  const char* valid[] = {"", " terminal ", "TERM", "tty", "both", "http", "http:", " HTTP:9000 "};
-  for (size_t i = 0; i < sizeof(valid) / sizeof(valid[0]); ++i) {
-    OK(rlmesh_view_parse(valid[i], &view));
-    OK(rlmesh_view_validate(&view));
-    assert(!view.source);
-  }
-  assert(view.backend == RLMESH_VIEW_BACKEND_HTTP && view.port == 9000);
-  RLMeshView other = RLMESH_VIEW_INIT;
-  OK(rlmesh_view_parse("http:9000", &other));
-  bool equal = false;
-  OK(rlmesh_view_equals(&view, &other, &equal));
-  assert(equal);
-  other.quality = 76;
-  OK(rlmesh_view_equals(&view, &other, &equal));
-  assert(!equal);
-  RLMeshView hold = RLMESH_VIEW_INIT;
-  hold.hold = RLMESH_VIEW_HOLD_SECONDS;
-  hold.hold_seconds = DBL_MAX;
-  OK(rlmesh_view_validate(&hold));
-  RLMeshView saturated = hold;
-  saturated.hold_seconds = ldexp(1.0, 64);
-  OK(rlmesh_view_equals(&hold, &saturated, &equal));
-  assert(equal);
-  saturated.hold_seconds = 0.0;
-  OK(rlmesh_view_equals(&hold, &saturated, &equal));
-  assert(!equal);
-  const double invalid_holds[] = {INFINITY, -INFINITY, NAN, -1.0};
-  for (size_t i = 0; i < sizeof(invalid_holds) / sizeof(invalid_holds[0]); ++i) {
-    hold.hold_seconds = invalid_holds[i];
-    assert(rlmesh_view_validate(&hold) == RLMESH_ERR_INVALID_ARGUMENT);
-    assert(rlmesh_last_error_class() == RLMESH_ERROR_CLASS_VALUE_ERROR);
-  }
-  RLMeshBytes repr = {0};
-  OK(rlmesh_view_repr(&view, &repr));
-  assert(repr.len > 20);
-  rlmesh_bytes_free(repr);
-  const char* invalid[] = {"http:0", "http:65536", "http:+1", "http: 1", "foo"};
-  for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i)
-    assert(rlmesh_view_parse(invalid[i], &view) == RLMESH_ERR_INVALID_ARGUMENT);
-  assert(rlmesh_view_parse(NULL, &view) == RLMESH_ERR_INVALID_ARGUMENT);
-  assert(rlmesh_view_parse("http", NULL) == RLMESH_ERR_INVALID_ARGUMENT);
-  for (int i = 0; i < 8; ++i) {
-    RLMeshView v = RLMESH_VIEW_INIT;
-    switch (i) {
-      case 0:
-        v.backend = RLMESH_VIEW_BACKEND_INVALID;
-        break;
-      case 1:
-        v.format = RLMESH_VIEW_FORMAT_INVALID;
-        break;
-      case 2:
-        v.hold = RLMESH_VIEW_HOLD_INVALID;
-        break;
-      case 3:
-        v.fps = 0;
-        break;
-      case 4:
-        v.port = 0;
-        break;
-      case 5:
-        v.quality = 101;
-        break;
-      case 6:
-        v.has_step_hz = true;
-        v.step_hz = NAN;
-        break;
-      case 7:
-        v.hold = RLMESH_VIEW_HOLD_SECONDS;
-        v.hold_seconds = -1;
-        break;
-    }
-    assert(rlmesh_view_validate(&v) == RLMESH_ERR_INVALID_ARGUMENT);
-    if (i < 3) assert(rlmesh_view_equals(&v, &view, &equal) == RLMESH_ERR_INVALID_ARGUMENT);
-  }
-  RLMeshView zero = {0};
-  assert(rlmesh_view_validate(&zero) == RLMESH_ERR_INVALID_ARGUMENT);
-  assert(rlmesh_view_parse("term", &zero) == RLMESH_ERR_INVALID_ARGUMENT);
-  struct Future {
-    RLMeshView known;
-    unsigned char tail[8];
-  } future = {RLMESH_VIEW_INIT, {0}};
-  future.known.struct_size = sizeof(future);
-  memset(future.tail, 0xA5, sizeof(future.tail));
-  OK(rlmesh_view_parse("both", &future.known));
-  assert(future.known.struct_size == sizeof(future) && future.known.source == NULL);
-  for (size_t i = 0; i < sizeof(future.tail); ++i) assert(future.tail[i] == 0xA5);
-  assert(rlmesh_view_validate(&future.known) == RLMESH_ERR_TYPE);
-  memset(future.tail, 0, sizeof(future.tail));
-  OK(rlmesh_view_validate(&future.known));
-  future.known.struct_size = RLMESH_VIEW_MIN_SIZE - 1;
-  assert(rlmesh_view_validate(&future.known) == RLMESH_ERR_INVALID_ARGUMENT);
-}
-
 static void record_snapshots(void) {
   RLMeshMediaRefOptions mo = RLMESH_MEDIA_REF_OPTIONS_INIT;
   mo.has_frame_count = true;
@@ -477,33 +377,10 @@ static void recorder_and_runs(const char* root) {
   mv.predict = predict;
   RLMeshModel* model = NULL;
   OK(rlmesh_model_new(&mv, NULL, NULL, &model));
-  RLMeshView view = RLMESH_VIEW_INIT;
   RLMeshRunOptions ro = RLMESH_RUN_OPTIONS_INIT;
   ro.has_episodes = true;
   ro.episodes = 1;
-  ro.view = &view;
   RLMeshRunResult* result = NULL;
-  assert(rlmesh_model_run(model, rlmesh_env_target(env), &ro, &result) == RLMESH_ERR_TYPE &&
-         !result);
-  view.hold = RLMESH_VIEW_HOLD_SECONDS;
-  view.hold_seconds = DBL_MAX;
-  assert(rlmesh_model_run(model, rlmesh_env_target(env), &ro, &result) == RLMESH_ERR_TYPE &&
-         !result);
-  const double invalid_holds[] = {INFINITY, NAN, -1.0};
-  for (size_t i = 0; i < sizeof(invalid_holds) / sizeof(invalid_holds[0]); ++i) {
-    view.hold_seconds = invalid_holds[i];
-    assert(rlmesh_model_run(model, rlmesh_env_target(env), &ro, &result) ==
-               RLMESH_ERR_INVALID_ARGUMENT &&
-           !result);
-  }
-  view.hold = RLMESH_VIEW_HOLD_OFF;
-  view.hold_seconds = 0.0;
-  view.fps = 0;
-  assert(rlmesh_run(RLMESH_RANDOM_SAMPLE, rlmesh_env_target(env), &ro, &result) ==
-             RLMESH_ERR_INVALID_ARGUMENT &&
-         !result);
-  view.fps = 30;
-  ro.view = NULL;
   OK(rlmesh_run(RLMESH_RANDOM_SAMPLE, rlmesh_env_target(env), &ro, &result));
   RLMeshRecorderOptions options = RLMESH_RECORDER_OPTIONS_INIT;
   options.result_set_id = "fixed";
@@ -653,10 +530,9 @@ static void recorder_and_runs(const char* root) {
 
 int main(int argc, char** argv) {
   assert(argc == 2 && rlmesh_abi_check());
-  view_values();
   record_snapshots();
   option_boundaries(argv[1]);
   recorder_and_runs(argv[1]);
-  puts("C View/Recorder OK");
+  puts("C Recorder OK");
   return 0;
 }

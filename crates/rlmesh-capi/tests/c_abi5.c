@@ -18,10 +18,6 @@ static RLMeshStatus predict(void* u, const RLMeshValue* o, const RLMeshPredictCo
   return RLMESH_OK;
 }
 static void invalid_bool_inputs(void) {
-  RLMeshView view = RLMESH_VIEW_INIT;
-  ((unsigned char*)&view)[offsetof(RLMeshView, has_step_hz)] = 2;
-  CHECK(rlmesh_view_validate(&view) == RLMESH_ERR_INVALID_ARGUMENT);
-  CHECK(strstr(rlmesh_last_error_message(), "invalid bool byte") != NULL);
   RLMeshToDlpackOptions dlpack = RLMESH_TO_DLPACK_OPTIONS_INIT;
   ((unsigned char*)&dlpack)[offsetof(RLMeshToDlpackOptions, copy)] = 2;
   struct DLManagedTensorVersioned* exported = NULL;
