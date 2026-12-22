@@ -1140,7 +1140,7 @@ from rlmesh.numpy.realtime import Command, Safe, parts
 
 ARM = parts.Joints(
     names=["a", "b"], hz=200, command=Command.POSITION, safe=Safe.STOP,
-    hold_max_ms=100, max_action_age_ms=1000,
+    hold_max_ms=400, max_action_age_ms=1000,
 )
 CONTROLLER = {
     "hz": 20,
