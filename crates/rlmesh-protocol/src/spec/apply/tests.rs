@@ -444,3 +444,87 @@ fn a_dict_chunk_packs_by_name_and_unpacks_to_the_same_arrays() {
             .is_err()
     );
 }
+
+#[test]
+fn a_range_reaches_the_declared_one_whatever_unit_either_side_is_in() {
+    let joints = |mode: &str, field: &str, more: &str| {
+        format!(
+            r#""kind": "joints", "count": 1, "fields": ["{field}"], "command": "{mode}",
+                "safe": "stop"{more}"#
+        )
+    };
+    let pos = joints("position", "pos", "");
+    let slide = joints("position", "pos", r#", "prismatic": true"#);
+    let vel = joints("velocity", "vel", "");
+    let effort = joints("torque", "effort", "");
+    let grip = r#""kind": "gripper", "command": "position", "safe": "stop""#.to_string();
+    let wide = format!(r#"{grip}, "width_m": [0.02, 0.1]"#);
+    let turns: &[&str] = &["", "rad", "deg"];
+    let lengths: &[&str] = &["", "m", "mm"];
+    let opens: &[&str] = &["", "normalized", "m"];
+    for (part, field, unit, declared, units) in [
+        (&pos, "pos", "rad", Some((-3.0, 1.0)), turns),
+        (&pos, "pos", "deg", Some((-180.0, 90.0)), turns),
+        (&slide, "pos", "m", Some((0.0, 0.5)), lengths),
+        (&slide, "pos", "mm", Some((-100.0, 500.0)), lengths),
+        (&vel, "vel", "rad/s", Some((-2.0, 2.0)), &["", "deg/s"]),
+        (&vel, "vel", "deg/s", Some((-90.0, 180.0)), &["", "deg/s"]),
+        (&effort, "effort", "N*m", Some((-30.0, 30.0)), &[""]),
+        (&grip, "pos", "normalized", None, &["", "normalized"]),
+        (&wide, "pos", "m", None, opens),
+    ] {
+        let range = declared.map_or(String::new(), |(low, high)| {
+            format!(r#", "range": {{"{field}": [{low}, {high}]}}"#)
+        });
+        let robot =
+            format!(r#"{{"p": {{{part}, "hz": 10, "units": {{"{field}": "{unit}"}}{range}}}}}"#);
+        let (low, high) = declared.unwrap_or(match unit {
+            "m" => (0.02, 0.1),
+            _ => (0.0, 1.0),
+        });
+        let kind = if part.contains("gripper") {
+            "gripper"
+        } else {
+            "joints"
+        };
+        for own in units {
+            let units = match *own {
+                "" => String::new(),
+                own => format!(r#", "units": {{"{field}": "{own}"}}"#),
+            };
+            let entry = format!(r#""kind": "{kind}", "at": "p", "range": [-1, 1]{units}"#);
+            let b = bound(
+                &robot,
+                &format!(
+                    r#"{{"hz": 10, "inputs": {{"i": {{{entry}}}}},
+                        "actions": {{"a": {{{entry}, "chunk": 4}}}}, "allow": ["units", "rescale"]}}"#
+                ),
+            );
+            let models = [-1.0, 0.0, 0.5, 1.0];
+            let robots: [f64; 4] = models.map(|v| low + (v + 1.0) / 2.0 * (high - low));
+            let close = |got: &[f64], want: &[f64]| {
+                let size = want.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+                got.iter()
+                    .zip(want)
+                    .all(|(g, w)| (g - w).abs() <= 1e-5 * size)
+            };
+            let place = format!("{kind} {field} in {unit}, the model in {own:?}");
+            let read: Vec<f64> = robots
+                .iter()
+                .flat_map(|v| input(&b, "i", &[&packed(fields(&b, "i"), &[&[*v]])]))
+                .collect();
+            assert!(
+                close(&read, &models),
+                "{place} reads {robots:?} as {read:?}"
+            );
+            let a = b.action("a").expect("a");
+            let chunk = Tensor::from_f64(DType::F32, vec![4, 1], &models);
+            let sent = a.pack(&Value::Tensor(chunk)).expect("pack");
+            let sent = &unpacked(&sent, a)[0].1;
+            assert!(
+                close(sent, &robots),
+                "{place} commands {models:?} as {sent:?}"
+            );
+        }
+    }
+}

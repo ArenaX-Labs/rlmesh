@@ -3,7 +3,7 @@ use super::table::Dir;
 use super::{Binder, Slot, cast};
 use crate::prelude::*;
 
-use crate::wire::part::{DType, PartSpec};
+use crate::wire::part::{DType, FieldSpec, PartSpec};
 use serde_json::Value;
 
 use crate::spec::controller::{Allow, Names};
@@ -11,17 +11,18 @@ use crate::spec::kinds::{Kind, quantity};
 use crate::spec::normalise::attrs;
 use crate::spec::plan::{Order, Step};
 use crate::spec::rotation::{self, Rotation, RotationChange};
-use crate::spec::units::{self, UnitChange};
+use crate::spec::units::{self, Quantity, UnitChange};
 
 fn width_m(part: &PartSpec) -> Option<(f64, f64)> {
     let value: Value = serde_json::from_str(part.attrs.get(attrs::WIDTH_M)?).ok()?;
     Some((value.get(0)?.as_f64()?, value.get(1)?.as_f64()?))
 }
 
+/// The range `part` declares for `field`, in `unit`.
 pub(super) fn field_range(
     part: &PartSpec,
     kind: Kind,
-    field: &str,
+    field: &FieldSpec,
     unit: &str,
 ) -> Option<(f64, f64)> {
     if kind == Kind::Gripper {
@@ -32,8 +33,25 @@ pub(super) fn field_range(
         };
     }
     let ranges: Value = serde_json::from_str(part.attrs.get(attrs::RANGE)?).ok()?;
-    let r = ranges.get(field)?;
-    Some((r.get(0)?.as_f64()?, r.get(1)?.as_f64()?))
+    let r = ranges.get(&field.name)?;
+    let quantity = quantity(kind, &field.name, &field.unit);
+    let factor = match units::change(quantity, &field.unit, unit) {
+        UnitChange::Auto(factor) | UnitChange::Allowed(factor) => factor,
+        _ => 1.0,
+    };
+    Some((r.get(0)?.as_f64()? * factor, r.get(1)?.as_f64()? * factor))
+}
+
+impl Slot<'_> {
+    /// The unit the entry is in for `field`: the one it names, else SI, else the part's own.
+    pub(super) fn unit(&self, kind: Kind, field: &FieldSpec) -> String {
+        let named = self.entry.units.iter().find(|(n, _)| n == &field.name);
+        match (named, quantity(kind, &field.name, &field.unit)) {
+            (Some((_, unit)), _) => unit.clone(),
+            (None, Quantity::Custom) => field.unit.clone(),
+            (None, quantity) => quantity.si().to_string(),
+        }
+    }
 }
 
 impl<'a> Binder<'a> {
