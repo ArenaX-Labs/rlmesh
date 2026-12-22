@@ -221,8 +221,8 @@ class Program:
         self.process.wait()
         for reader in self._readers:
             reader.join()
+        # The run ends with the host, once its robot is gone.
         self._ended.set()
-        self._driving.join(10)
         for pipe in (self.process.stdin, self.process.stdout, self.process.stderr):
             assert pipe is not None
             with contextlib.suppress(BrokenPipeError):
@@ -420,6 +420,74 @@ def test_a_serve_in_another_thread_takes_no_signal_from_the_control_loop(
     stops = ["right stop", "right stopped", "left stop", "left stopped"]
     assert after == stops + CLOSED, cart.errors
     assert "serve ended" in cart.lines
+
+
+@pytest.mark.parametrize("gap", [None, 0.0, 0.3])
+@pytest.mark.parametrize("sent", [signal.SIGINT, signal.SIGTERM])
+@pytest.mark.parametrize("first", ["run", "control"])
+def test_a_run_on_another_robot_gives_it_back_and_the_signal_comes_once(
+    program: Callable[..., Program], first: str, sent: signal.Signals, gap: float | None
+) -> None:
+    setup = textwrap.dedent("""
+        import numpy as np
+        from rlmesh.adapters import ACTION_JOINT_VEL, Action, Actuator, ModelSpec
+        van = rlmesh.numpy.Robot("van", session=sys.argv[1])
+        wheel = van.add("wheel", WHEEL)
+        driven = threading.Event()
+        # Whichever robot joins the armed session second is held until it is re-armed.
+        arm = rlmesh.numpy.Robot.arm
+        def arm_again(robot):
+            arm(robot)
+            robot.rearm(robot.name)
+        rlmesh.numpy.Robot.arm = arm_again
+        def loop():
+            while True:
+                if wheel.due() is not None:
+                    driven.set()
+                time.sleep(0.01)
+        class Turn(rlmesh.numpy.Model):
+            spec = ModelSpec({}, Action(
+                Actuator(ACTION_JOINT_VEL, dim=1, labels=["axle"], unit=1)))
+            native_chunk = 10
+            def predict_chunk(self, observation, horizon):
+                return np.ones((10, 1), np.float32)
+        def run():
+            clock = rlmesh.Clock.wall(tick_hz=50, replan_every=5)
+            try:
+                Turn().run(van.address, clock=clock)
+            except KeyboardInterrupt:
+                pass
+            say("run ended")
+        running = threading.Thread(target=run)
+        def begin():
+            van.connect().arm()
+            threading.Thread(target=loop, daemon=True).start()
+            running.start()
+            driven.wait()
+        def STOPPING(name):
+            time.sleep(0.05)
+            say(name, "stopped")""")
+    ending = "say('here'); turns = -10**9"
+    cart = program(
+        ending if first == "run" else f"begin(); {ending}",
+        setup=setup,
+        run="begin(); main()" if first == "run" else "main()",
+    )
+    cart.until("here")
+    cart.process.send_signal(sent)
+    if gap is not None:
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            cart.process.wait(gap)
+        cart.process.send_signal(sent)
+    status = cart.end()
+    assert status == (143 if sent == signal.SIGTERM else -sent), cart.errors
+    after = [line for line in cart.after_the_last_turn() if line != "run ended"]
+    stops = ["right stop", "right stopped", "left stop", "left stopped"]
+    assert after == stops + CLOSED, cart.errors
+    assert cart.errors.count("KeyboardInterrupt") <= 1, cart.errors
+    assert "the robot's parts are given back" in cart.errors
+    if gap is None:
+        assert "run ended" in cart.lines
 
 
 def test_a_signal_the_program_uses_for_itself_stops_no_serve(
@@ -844,9 +912,9 @@ def test_a_handover_that_hangs_leaves_no_other_part_moving(
     with contextlib.ExitStack() as drivers, robot:
         robot.arm()
         cart, second = robot.address, {"duration": 1}
-        drivers.enter_context(
-            driving(cart, [0.5, 0.5], axle("speed"), axle("wheel"), **second)
-        )
+        # A run of its own for the wheel, which the operator does not take.
+        for part in ("speed", "wheel"):
+            drivers.enter_context(driving(cart, [0.5], axle(part), **second))
         operated = False
         with robot.control(safe) as ticks:
             for commands in ticks:
