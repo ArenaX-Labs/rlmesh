@@ -240,6 +240,9 @@ impl Capture {
 }
 impl RunHooks for Capture {
     fn on_run_start(&mut self, context: Arc<dyn RunContext>) -> Result<()> {
+        if context.on_wall_clock() {
+            return Err(super::no_episodes());
+        }
         if !self.explicit_context {
             self.context = Some(context);
         }

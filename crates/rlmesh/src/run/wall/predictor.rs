@@ -7,10 +7,10 @@ use std::time::Instant;
 use rlmesh_session::cache::Observation;
 use rlmesh_session::controller::{Predictor, Step};
 use rlmesh_session::spec::apply::{Tensor, Value as PartValue};
-use rlmesh_session::wire::DType;
 use rlmesh_spaces::{SpaceSpec, SpaceValue};
 use tokio_util::sync::CancellationToken;
 
+use super::spec::Source;
 use crate::lockstep::robot_env::RobotContract;
 use crate::model::handler::ModelHandler;
 use crate::model::types::{EpisodeInfo, ModelObservation, ModelRouteContext};
@@ -25,22 +25,14 @@ pub(crate) struct Route {
     pub(crate) contract: Arc<RobotContract>,
     /// Each observed entry, and where its value comes from.
     pub(crate) entries: Vec<Source>,
-    /// Each controller action, and the commanded entry it carries.
-    pub(crate) actions: Vec<(String, String)>,
+    /// The name of each commanded part's action, in the contract's order.
+    pub(crate) actions: Vec<String>,
     /// Actions in each chunk the run sends.
     pub(crate) chunk: u32,
     /// The run's route identity, for the model.
     pub(crate) env_id: String,
     /// The run's id, for the model.
     pub(crate) session_id: String,
-}
-
-/// Where an observed entry's value comes from: a controller input, which reads a part of
-/// these fields.
-pub(crate) struct Source {
-    pub(crate) entry: String,
-    pub(crate) input: String,
-    pub(crate) fields: Vec<rlmesh_session::wire::FieldSpec>,
 }
 
 /// The last start, kept for the hooks that see it once it completes.
@@ -138,7 +130,12 @@ impl<'a, 'h> WallPredictor<'a, 'h> {
                 let at = at.ok_or_else(|| {
                     Error::Internal(format!("the start delivered no {}", source.input))
                 })?;
-                let value = by_field(values.swap_remove(at).1, &source.fields)?;
+                let value = values.swap_remove(at).1;
+                let fused = &self.route.contract.fused;
+                let value = match fused.iter().any(|(entry, _)| *entry == source.entry) {
+                    true => value,
+                    false => by_field(value, &source.fields)?,
+                };
                 Ok((source.entry.clone(), value))
             })
             .collect::<Result<Vec<_>>>()?;
@@ -149,8 +146,8 @@ impl<'a, 'h> WallPredictor<'a, 'h> {
     }
 
     /// One action frame (a value of the action space) after the hooks' `transform_action`, as
-    /// the flat vector's bytes in the contract's dtype.
-    fn frame(&mut self, frame: SpaceValue, first: bool) -> Result<(Vec<u8>, Option<Value>)> {
+    /// the flat vector's elements.
+    fn frame(&mut self, frame: SpaceValue, first: bool) -> Result<(Vec<f64>, Option<Value>)> {
         let space = self.action_space()?.clone();
         let mut frame = frame;
         let mut shown = None;
@@ -158,7 +155,15 @@ impl<'a, 'h> WallPredictor<'a, 'h> {
             let value = space_codec::value_from_space(&space, frame.clone())?;
             let value = match hooks.transform_action(0, self.starts, &value)? {
                 Some(changed) => {
-                    frame = space_codec::value_to_space(&space, &changed)?;
+                    frame = match space_codec::value_to_space(&space, &changed) {
+                        // The loop drops the chunk, as it does one the model answered so.
+                        Err(_) if not_finite(&changed) => {
+                            let fields = self.route.contract.commands.iter();
+                            let len = fields.flat_map(|c| &c.fields).map(|f| f.len).sum();
+                            return Ok((vec![f64::INFINITY; len], Some(changed)));
+                        }
+                        converted => converted?,
+                    };
                     changed
                 }
                 None => value,
@@ -173,15 +178,7 @@ impl<'a, 'h> WallPredictor<'a, 'h> {
                 "a model driving a robot returns one float vector per action",
             ));
         };
-        let elements = floats(&tensor)?;
-        let bytes = match self.route.contract.dtype {
-            DType::F64 => elements.iter().flat_map(|v| v.to_le_bytes()).collect(),
-            _ => elements
-                .iter()
-                .flat_map(|v| (*v as f32).to_le_bytes())
-                .collect(),
-        };
-        Ok((bytes, shown))
+        Ok((floats(&tensor)?, shown))
     }
 
     /// The observation after the hooks' `transform_observation`, and as they see it.
@@ -266,27 +263,12 @@ impl<'a, 'h> WallPredictor<'a, 'h> {
             )));
         }
         frames.truncate(chunk);
-        let mut per_entry: Vec<(String, Vec<PartValue>)> = self
-            .route
-            .contract
-            .commands
-            .iter()
-            .map(|c| (c.entry.clone(), Vec::with_capacity(chunk)))
-            .collect();
         let mut action = None;
+        let mut vectors = Vec::with_capacity(chunk);
         for (i, frame) in frames.into_iter().enumerate() {
-            let (bytes, shown) = self.frame(frame, i == 0)?;
-            if i == 0 {
-                action = shown;
-            }
-            let split = self
-                .route
-                .contract
-                .actions(&bytes)
-                .map_err(crate::env::client::lockstep_error)?;
-            for ((_, values), (_, value)) in per_entry.iter_mut().zip(split) {
-                values.push(value);
-            }
+            let (vector, shown) = self.frame(frame, i == 0)?;
+            action = action.or(shown);
+            vectors.push(vector);
         }
         if let Some(observed) = shown {
             let context: Arc<dyn RunContext> = self.context.clone();
@@ -297,19 +279,12 @@ impl<'a, 'h> WallPredictor<'a, 'h> {
                 predict_ms,
             });
         }
-        per_entry
-            .into_iter()
-            .map(|(entry, frames)| {
-                let name = self
-                    .route
-                    .actions
-                    .iter()
-                    .find(|(_, carried)| *carried == entry)
-                    .map(|(name, _)| name.clone())
-                    .ok_or_else(|| Error::Internal(format!("no action carries {entry}")))?;
-                Ok((name, stacked(frames)?))
-            })
-            .collect()
+        let parts = self
+            .route
+            .contract
+            .chunk(&vectors)
+            .map_err(crate::env::client::lockstep_error)?;
+        Ok(self.route.actions.iter().cloned().zip(parts).collect())
     }
 }
 
@@ -338,11 +313,10 @@ impl Predictor for WallPredictor<'_, '_> {
         Ok(())
     }
 
-    fn step(&mut self, step: &Step) -> Result<()> {
+    fn step(&mut self, _: &Step) -> Result<()> {
         let (Some(started), Some(hooks)) = (self.started.take(), self.hooks.as_deref_mut()) else {
             return Ok(());
         };
-        let _ = step;
         let event = StepEvent {
             episode: 0,
             seed: None,
@@ -397,6 +371,15 @@ fn by_field(value: PartValue, fields: &[rlmesh_session::wire::FieldSpec]) -> Res
     Ok(PartValue::Dict(out))
 }
 
+fn not_finite(value: &Value) -> bool {
+    match value {
+        Value::Tensor(tensor) => {
+            floats(tensor.core()).is_ok_and(|values| values.iter().any(|v| !v.is_finite()))
+        }
+        _ => false,
+    }
+}
+
 fn floats(tensor: &rlmesh_spaces::Tensor) -> Result<Vec<f64>> {
     let bytes = tensor.to_contiguous_bytes();
     match tensor.dtype() {
@@ -416,64 +399,6 @@ fn floats(tensor: &rlmesh_spaces::Tensor) -> Result<Vec<f64>> {
             "the model's action is {other:?}; a model driving a robot returns float32 or float64"
         ))),
     }
-}
-
-/// One entry's actions, frame by frame, as the value its action takes, with a leading chunk
-/// axis: one array when it has one field or every field is 1-D of one dtype (their elements in
-/// order), else an array per field, as the session's binder lays an action out.
-fn stacked(frames: Vec<PartValue>) -> Result<PartValue> {
-    let count = frames.len() as u32;
-    let mut columns: Vec<(String, Vec<Tensor>)> = Vec::new();
-    for frame in frames {
-        let fields = match frame {
-            PartValue::Tensor(tensor) => vec![(String::new(), tensor)],
-            PartValue::Dict(fields) => fields,
-            PartValue::Text(_) => return Err(Error::Internal("a text action".into())),
-        };
-        if columns.is_empty() {
-            columns = fields.into_iter().map(|(n, t)| (n, vec![t])).collect();
-        } else {
-            for ((_, column), (_, tensor)) in columns.iter_mut().zip(fields) {
-                column.push(tensor);
-            }
-        }
-    }
-    let Some(first) = columns.first().and_then(|(_, column)| column.first()) else {
-        return Err(Error::Internal("an empty chunk".into()));
-    };
-    let (dtype, single) = (first.dtype, columns.len() == 1);
-    let one_array = single
-        || columns
-            .iter()
-            .all(|(_, c)| c[0].dtype == dtype && c[0].shape.len() == 1);
-    let lead = |shape: &[u32]| -> Vec<u32> {
-        std::iter::once(count)
-            .chain(shape.iter().copied())
-            .collect()
-    };
-    if !one_array {
-        return Ok(PartValue::Dict(
-            columns
-                .into_iter()
-                .map(|(name, column)| {
-                    let tensor = Tensor {
-                        dtype: column[0].dtype,
-                        shape: lead(&column[0].shape),
-                        data: column.into_iter().flat_map(|t| t.data).collect(),
-                    };
-                    (name, tensor)
-                })
-                .collect(),
-        ));
-    }
-    let shape = match columns.as_slice() {
-        [(_, column)] => lead(&column[0].shape),
-        fields => lead(&[fields.iter().map(|(_, c)| c[0].shape[0]).sum()]),
-    };
-    let data = (0..count as usize)
-        .flat_map(|i| columns.iter().flat_map(move |(_, c)| c[i].data.clone()))
-        .collect();
-    Ok(PartValue::Tensor(Tensor { dtype, shape, data }))
 }
 
 #[cfg(test)]
@@ -532,11 +457,7 @@ mod tests {
         let contract = RobotContract::from_parts("arm", &parts, None, None).unwrap();
         let entries = all(&parts);
         let read: Vec<(&str, &PartSpec)> = entries.iter().map(|(e, p)| (e.as_str(), *p)).collect();
-        let commanded: Vec<(&str, &PartSpec)> = read
-            .iter()
-            .copied()
-            .filter(|(_, p)| p.command.is_some())
-            .collect();
+        let commanded: Vec<&PartSpec> = parts.iter().filter(|p| p.command.is_some()).collect();
         let cadence = Cadence {
             tick_hz: 10.0,
             tick_hz_given: true,
@@ -551,8 +472,9 @@ mod tests {
 
         let mut values = Vec::new();
         for (salt, (entry, part)) in read.iter().enumerate() {
-            let (name, _) = controlled.inputs.iter().find(|(_, e)| e == entry).unwrap();
-            let row = binding.inputs.iter().find(|r| r.entry == *name).unwrap();
+            let source = controlled.entries.iter().find(|s| s.entry == *entry);
+            let input = &source.unwrap().input;
+            let row = binding.inputs.iter().find(|r| r.entry == *input).unwrap();
             let sample = sample(part, salt);
             let delivered = row.apply(&[&sample]).unwrap();
             let value = by_field(delivered, &part.fields).unwrap();
@@ -590,32 +512,15 @@ mod tests {
             .flat_map(|c| &c.fields)
             .map(|f| f.len)
             .sum();
-        assert_eq!(contract.dtype, DType::F64);
-        let mut per_entry: Vec<(String, Vec<PartValue>)> = contract
-            .commands
-            .iter()
-            .map(|c| (c.entry.clone(), Vec::new()))
+        let vectors: Vec<Vec<f64>> = (0..CHUNK)
+            .map(|frame| (0..width).map(|i| (frame * 100 + i) as f64).collect())
             .collect();
-        for frame in 0..CHUNK {
-            let vector: Vec<u8> = (0..width)
-                .flat_map(|i| ((frame * 100 + i) as f64).to_le_bytes())
-                .collect();
-            for ((_, values), (_, value)) in
-                per_entry.iter_mut().zip(contract.actions(&vector).unwrap())
-            {
-                values.push(value);
-            }
-        }
-        for ((entry, frames), slice) in per_entry.into_iter().zip(&contract.commands) {
-            let (name, _) = controlled
-                .actions
-                .iter()
-                .find(|(_, e)| *e == entry)
-                .unwrap();
+        let chunks = contract.chunk(&vectors).unwrap();
+        let named = controlled.actions.iter().zip(&contract.commands);
+        for ((name, slice), chunk) in named.zip(chunks) {
+            let entry = &slice.entry;
             let row = binding.actions.iter().find(|r| r.entry == *name).unwrap();
-            let packed = row
-                .pack(&stacked(frames).unwrap())
-                .unwrap_or_else(|e| panic!("{entry}: {e}"));
+            let packed = row.pack(&chunk).unwrap_or_else(|e| panic!("{entry}: {e}"));
             let command = row.part.as_ref().unwrap().command.as_ref().unwrap();
             let PartValue::Dict(fields) = unpack_actions(&command.fields, &packed).unwrap() else {
                 panic!("{entry}: fields");

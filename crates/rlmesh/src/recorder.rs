@@ -341,6 +341,14 @@ impl std::fmt::Debug for Recorder {
             .finish_non_exhaustive()
     }
 }
+/// The refusal of a wall-clock run, which a bundle of episodes has no place for.
+pub(crate) fn no_episodes() -> Error {
+    Error::invalid_argument(
+        "a run on the wall clock has no episodes, and a result bundle holds nothing else: read \
+         what the run counted in its result's wall, and record the robot's session for its data",
+    )
+}
+
 impl Recorder {
     /// Construct a recorder, validating its capture and export options.
     pub fn new(options: RecorderOptions) -> Result<Self> {
@@ -386,6 +394,9 @@ impl Recorder {
         lock(&self.state).workloads.clone()
     }
     /// Record a completed run, without media.
+    ///
+    /// # Errors
+    /// The run was on the wall clock, which has no episodes.
     pub fn add(
         &mut self,
         result: &RunResult,
@@ -393,6 +404,9 @@ impl Recorder {
         env: &str,
         options: RecorderAddOptions,
     ) -> Result<WorkloadRecord> {
+        if result.wall.is_some() {
+            return Err(no_episodes());
+        }
         let mut state = lock(&self.state);
         let index = state.workload(model, env, options.task, options.config);
         state.telemetry[index].extend(result.telemetry.iter().cloned());

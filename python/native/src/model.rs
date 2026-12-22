@@ -74,8 +74,8 @@ pub struct PyModel {
     /// What the model declares about its replan cadence; a run or bind decides from it.
     cadence: rlmesh::binding::CadenceDecl,
     configure_fn: Option<Py<PyAny>>,
-    /// The action roles its spec outputs, by which a wall-clock run picks the parts it drives.
-    drives: Option<rlmesh::binding::model::ActionTargets>,
+    /// Gives its spec as JSON, for a run on a robot to check; `None` for a model without one.
+    spec_fn: Option<Py<PyAny>>,
     on_episode_end: Option<Py<PyAny>>,
     on_close: Option<Py<PyAny>>,
     on_route_drop: Option<Py<PyAny>>,

@@ -498,6 +498,7 @@ pub(super) fn plan_action(
         segments,
         clip,
         in_dim,
+        drops_nonfinite: env.iter().any(|a| a.drops_nonfinite),
     })
 }
 

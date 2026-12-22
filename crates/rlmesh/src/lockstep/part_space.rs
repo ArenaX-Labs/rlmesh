@@ -69,14 +69,14 @@ pub fn observed_space(part: &PartSpec) -> SpaceSpec {
 /// The action space of a part's command, `None` when it takes none.
 pub fn command_space(part: &PartSpec) -> Option<SpaceSpec> {
     let command = part.command.as_ref()?;
-    let bounds = |field: &str| {
-        let limit = command.limit(field)?;
-        let pairs: Vec<(f64, f64)> = limit
-            .low
-            .iter()
-            .copied()
-            .zip(limit.high.iter().copied())
-            .collect();
+    let bounds = |name: &str| {
+        let limit = command.limit(name)?;
+        let field = command.fields.iter().find(|f| f.name == name)?;
+        let si = |bound: &f64| to_si(part, field, *bound);
+        let pairs = limit.low.iter().zip(&limit.high);
+        let pairs: Vec<(f64, f64)> = pairs
+            .map(|(low, high)| Some((si(low)?, si(high)?)))
+            .collect::<Option<_>>()?;
         (!pairs.is_empty()).then_some(pairs)
     };
     Some(entry_space(
@@ -125,6 +125,14 @@ fn dict_space(keys: Vec<String>, spaces: Vec<SpaceSpec>) -> SpaceSpec {
     }
 }
 
+/// `bound`, declared in `field`'s own unit, in the unit a model speaks (SI): what the session
+/// converts a delivered value to and a command from. `None` when it converts by no factor.
+pub fn to_si(part: &PartSpec, field: &FieldSpec, bound: f64) -> Option<f64> {
+    let kind = rlmesh_session::spec::Kind::parse(&part.kind).ok()?;
+    let quantity = rlmesh_session::spec::kinds::quantity(kind, &field.name, &field.unit);
+    rlmesh_session::spec::units::to_si(quantity, &field.unit, bound)
+}
+
 fn ranges(part: &PartSpec) -> BTreeMap<String, (f64, f64)> {
     let Some(Ok(Json::Object(ranges))) = part
         .attrs
@@ -135,7 +143,11 @@ fn ranges(part: &PartSpec) -> BTreeMap<String, (f64, f64)> {
     };
     ranges
         .into_iter()
-        .filter_map(|(field, pair)| Some((field, (pair.get(0)?.as_f64()?, pair.get(1)?.as_f64()?))))
+        .filter_map(|(name, pair)| {
+            let field = part.fields.iter().find(|f| f.name == name)?;
+            let at = |i: usize| to_si(part, field, pair.get(i)?.as_f64()?);
+            Some((name, (at(0)?, at(1)?)))
+        })
         .collect()
 }
 

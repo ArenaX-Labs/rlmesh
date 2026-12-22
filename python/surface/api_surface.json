@@ -661,7 +661,7 @@
           },
           "run": {
             "kind": "function",
-            "signature": "run(env_or_address: LocalEnvTarget, *, seeds: Sequence[int] | None = None, episodes: int | None = None, max_episode_steps: int | None = None, max_episode_seconds: float | None = None, hooks: HooksArg = None, instruction: str | None = None, close_env: bool = False, trust_entrypoints: bool | None = None, clock: Clock | None = None, trial_index_base: int = 0, view: ViewArg = None, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None, duration: float | None = None, mode: Literal['command', 'shadow'] | None = None, priority: Literal['scripted', 'model', 'operator', 'safety'] | None = None, resume: Literal['manual', 'auto'] | None = None) -> RunResult"
+            "signature": "run(env_or_address: LocalEnvTarget, *, seeds: Sequence[int] | None = None, episodes: int | None = None, max_episode_steps: int | None = None, max_episode_seconds: float | None = None, hooks: HooksArg = None, instruction: str | None = None, close_env: bool = False, trust_entrypoints: bool | None = None, clock: Clock | None = None, trial_index_base: int = 0, view: ViewArg = None, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None, duration: float | str | timedelta | None = None, mode: Literal['command', 'shadow'] | None = None, priority: Literal['scripted', 'model', 'operator'] | None = None, resume: Literal['manual', 'auto'] | None = None) -> RunResult"
           },
           "run_routes": {
             "kind": "function",
@@ -1653,6 +1653,10 @@
             "kind": "attribute",
             "signature": "drifting: bool"
           },
+          "dropped": {
+            "kind": "attribute",
+            "signature": "dropped: Mapping[str, int]"
+          },
           "duration": {
             "kind": "attribute",
             "signature": "duration: float"
@@ -1673,10 +1677,6 @@
             "kind": "attribute",
             "signature": "parked: float"
           },
-          "send_errors": {
-            "kind": "attribute",
-            "signature": "send_errors: int"
-          },
           "shadow_predictions": {
             "kind": "attribute",
             "signature": "shadow_predictions: int"
@@ -1688,9 +1688,13 @@
           "starts": {
             "kind": "attribute",
             "signature": "starts: int"
+          },
+          "waited_for": {
+            "kind": "attribute",
+            "signature": "waited_for: str | None"
           }
         },
-        "signature": "WallRun(duration: float, starts: int, completions: int, skipped: Mapping[str, int], chunks_sent: int, shadow_predictions: int, send_errors: int, latency_p50_ms: float | None, latency_p99_ms: float | None, latency_max_ms: float | None, drifting: bool, parked: float)",
+        "signature": "WallRun(duration: float, starts: int, completions: int, skipped: Mapping[str, int], chunks_sent: int, dropped: Mapping[str, int], shadow_predictions: int, latency_p50_ms: float | None, latency_p99_ms: float | None, latency_max_ms: float | None, drifting: bool, parked: float, waited_for: str | None = None)",
         "stability": "Experimental"
       },
       "WorkflowEditionWarning": {
@@ -1737,7 +1741,7 @@
       },
       "run": {
         "kind": "function",
-        "signature": "run(model: object, env: EnvTarget, *, seeds: Sequence[int] | None = None, episodes: int | None = None, max_episode_steps: int | None = None, max_episode_seconds: float | None = None, hooks: HooksArg = None, instruction: str | None = None, close_env: bool = False, trust_entrypoints: bool | None = None, clock: Clock | None = None, view: ViewArg = None, trial_index_base: int = 0, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None, duration: float | None = None, mode: Literal['command', 'shadow'] | None = None, priority: Literal['scripted', 'model', 'operator', 'safety'] | None = None, resume: Literal['manual', 'auto'] | None = None)",
+        "signature": "run(model: object, env: EnvTarget, *, seeds: Sequence[int] | None = None, episodes: int | None = None, max_episode_steps: int | None = None, max_episode_seconds: float | None = None, hooks: HooksArg = None, instruction: str | None = None, close_env: bool = False, trust_entrypoints: bool | None = None, clock: Clock | None = None, view: ViewArg = None, trial_index_base: int = 0, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None, duration: float | str | timedelta | None = None, mode: Literal['command', 'shadow'] | None = None, priority: Literal['scripted', 'model', 'operator'] | None = None, resume: Literal['manual', 'auto'] | None = None)",
         "stability": "Stable"
       },
       "sanitize_metadata": {
@@ -3121,7 +3125,7 @@
           },
           "run": {
             "kind": "function",
-            "signature": "run(env_or_address: LocalEnvTarget, *, seeds: Sequence[int] | None = None, episodes: int | None = None, max_episode_steps: int | None = None, max_episode_seconds: float | None = None, hooks: HooksArg = None, instruction: str | None = None, close_env: bool = False, trust_entrypoints: bool | None = None, clock: Clock | None = None, trial_index_base: int = 0, view: ViewArg = None, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None, duration: float | None = None, mode: Literal['command', 'shadow'] | None = None, priority: Literal['scripted', 'model', 'operator', 'safety'] | None = None, resume: Literal['manual', 'auto'] | None = None) -> RunResult"
+            "signature": "run(env_or_address: LocalEnvTarget, *, seeds: Sequence[int] | None = None, episodes: int | None = None, max_episode_steps: int | None = None, max_episode_seconds: float | None = None, hooks: HooksArg = None, instruction: str | None = None, close_env: bool = False, trust_entrypoints: bool | None = None, clock: Clock | None = None, trial_index_base: int = 0, view: ViewArg = None, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None, duration: float | str | timedelta | None = None, mode: Literal['command', 'shadow'] | None = None, priority: Literal['scripted', 'model', 'operator'] | None = None, resume: Literal['manual', 'auto'] | None = None) -> RunResult"
           },
           "run_routes": {
             "kind": "function",
@@ -4475,7 +4479,7 @@
           },
           "run": {
             "kind": "function",
-            "signature": "run(env_or_address: LocalEnvTarget, *, seeds: Sequence[int] | None = None, episodes: int | None = None, max_episode_steps: int | None = None, max_episode_seconds: float | None = None, hooks: HooksArg = None, instruction: str | None = None, close_env: bool = False, trust_entrypoints: bool | None = None, clock: Clock | None = None, trial_index_base: int = 0, view: ViewArg = None, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None, duration: float | None = None, mode: Literal['command', 'shadow'] | None = None, priority: Literal['scripted', 'model', 'operator', 'safety'] | None = None, resume: Literal['manual', 'auto'] | None = None) -> RunResult"
+            "signature": "run(env_or_address: LocalEnvTarget, *, seeds: Sequence[int] | None = None, episodes: int | None = None, max_episode_steps: int | None = None, max_episode_seconds: float | None = None, hooks: HooksArg = None, instruction: str | None = None, close_env: bool = False, trust_entrypoints: bool | None = None, clock: Clock | None = None, trial_index_base: int = 0, view: ViewArg = None, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None, duration: float | str | timedelta | None = None, mode: Literal['command', 'shadow'] | None = None, priority: Literal['scripted', 'model', 'operator'] | None = None, resume: Literal['manual', 'auto'] | None = None) -> RunResult"
           },
           "run_routes": {
             "kind": "function",
@@ -9234,7 +9238,7 @@
           },
           "run": {
             "kind": "function",
-            "signature": "run(env_or_address: LocalEnvTarget, *, seeds: Sequence[int] | None = None, episodes: int | None = None, max_episode_steps: int | None = None, max_episode_seconds: float | None = None, hooks: HooksArg = None, instruction: str | None = None, close_env: bool = False, trust_entrypoints: bool | None = None, clock: Clock | None = None, trial_index_base: int = 0, view: ViewArg = None, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None, duration: float | None = None, mode: Literal['command', 'shadow'] | None = None, priority: Literal['scripted', 'model', 'operator', 'safety'] | None = None, resume: Literal['manual', 'auto'] | None = None) -> RunResult"
+            "signature": "run(env_or_address: LocalEnvTarget, *, seeds: Sequence[int] | None = None, episodes: int | None = None, max_episode_steps: int | None = None, max_episode_seconds: float | None = None, hooks: HooksArg = None, instruction: str | None = None, close_env: bool = False, trust_entrypoints: bool | None = None, clock: Clock | None = None, trial_index_base: int = 0, view: ViewArg = None, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None, duration: float | str | timedelta | None = None, mode: Literal['command', 'shadow'] | None = None, priority: Literal['scripted', 'model', 'operator'] | None = None, resume: Literal['manual', 'auto'] | None = None) -> RunResult"
           },
           "run_routes": {
             "kind": "function",

@@ -103,7 +103,9 @@ pub use participant::{
 pub use sample::{
     Fresh, Received, SamplePublisher, SampleStats, SampleSubscriber, SubscribeOptions,
 };
-pub use schedule::{InputStats, PhaseAlign, RunEvent, RunStats, SkipReason, StartSchedule};
+pub use schedule::{
+    DropReason, InputStats, PhaseAlign, RunEvent, RunStats, SkipReason, StartSchedule,
+};
 pub use server::SessionServer;
 pub use transport::{ClassQos, TrafficClass, Transport, TransportConfig, TransportTuning};
 

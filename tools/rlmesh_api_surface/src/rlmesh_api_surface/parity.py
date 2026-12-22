@@ -941,7 +941,9 @@ def check(
                             in {
                                 "rlmesh::BatchOptions",
                                 "rlmesh::Error::Attached",
+                                "rlmesh::RunContext::on_wall_clock",
                                 "rlmesh::RunHooks::artifacts",
+                                "rlmesh::adapters::Actuator::drops_nonfinite",
                                 "rlmesh::RunHooks::transforms_actions",
                                 "rlmesh::RunHooks::observes",
                                 "rlmesh::RunHooks::take_flow",

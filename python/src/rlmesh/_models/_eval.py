@@ -161,24 +161,29 @@ class WallRun:
     Experimental.
     """
 
-    #: How long the run drove the robot, in seconds.
+    #: How long the run lasted, in seconds, the time it waited or stood parked
+    #: included.
     duration: float
     #: Predicts started.
     starts: int
     #: Predicts completed.
     completions: int
-    #: Starts skipped, by reason: ``busy_skip`` (the model was still
-    #: predicting), ``waiting_for`` (an input it reads has not arrived yet),
-    #: ``stale_input`` (an input is older than ``max_age``), ``window_gap``,
-    #: ``decode``, ``no_lease``, ``publisher_gone`` and ``parked``. Every
-    #: reason is present, zero or not.
+    #: Starts skipped, by reason, every reason present: ``busy_skip`` (the
+    #: model was still predicting), ``waiting_for`` (an input it reads has not
+    #: arrived yet), ``stale_input`` (an input is older than ``max_age``),
+    #: ``decode`` (an input did not decode), ``no_lease`` (the robot was not
+    #: armed, or not yet given to the run), ``publisher_gone`` (the robot left)
+    #: and ``parked`` (a higher class had one of its parts).
     skipped: Mapping[str, int]
-    #: Chunks sent to the robot.
+    #: Chunks sent to the robot, one for each part the run commands.
     chunks_sent: int
+    #: Predicted chunks dropped whole, for every part, by reason, every reason
+    #: present: ``lease_changed`` (the robot was stopped or changed hands while
+    #: the model predicted) and ``not_finite`` (an action held NaN or an
+    #: infinity).
+    dropped: Mapping[str, int]
     #: Starts a shadow run predicted, sending nothing.
     shadow_predictions: int
-    #: Chunks that could not be packed or sent.
-    send_errors: int
     #: The latency from a start's snapshot to the end of its predict, in
     #: milliseconds: median, 99th percentile and longest.
     latency_p50_ms: float | None
@@ -187,9 +192,27 @@ class WallRun:
     #: Whether the completion rate was drifting behind the replan rate when the
     #: run ended.
     drifting: bool
-    #: How long a higher class held the run's parts, in seconds: the starts
-    #: skipped as ``parked``, times the time between starts.
+    #: How long the run commanded nothing because a higher class took one of
+    #: its parts, in seconds: from the first part taken until it held them all
+    #: again.
     parked: float
+    #: What the run waited for as it ended, when it never predicted or had
+    #: stopped to: an input, whoever holds the robot, a robot not armed.
+    waited_for: str | None = None
+
+    def __str__(self) -> str:
+        if self.starts == 0:
+            text = f"no predict in {self.duration:.1f} s on the wall clock"
+        else:
+            text = (
+                f"{self.duration:.1f} s on the wall clock, {self.completions} predicts, "
+                f"{self.chunks_sent} chunks sent"
+            )
+            if dropped := sum(self.dropped.values()):
+                text += f", {dropped} dropped"
+            if self.parked:
+                text += f", parked {self.parked:.1f} s"
+        return text if self.waited_for is None else f"{text}: {self.waited_for}"
 
 
 @dataclass(frozen=True)
@@ -302,6 +325,8 @@ class RunResult:
         keeps each episode's outcome, not its trial ordinal or latency; the
         run's telemetry rows are kept beside the workload. For media, record
         the run with :meth:`Recorder.capture <rlmesh.Recorder.capture>` instead.
+        A run on ``Clock.wall()`` has no episodes to keep and raises
+        ``ValueError``.
         """
         from ..recorder import Recorder
 
@@ -342,10 +367,16 @@ class RunResult:
         reason, and the routes' clock: theirs when every route followed the same
         one, else the first route's with a note naming each route's. Joins the
         per-route results of :meth:`Model.run_routes <rlmesh.Model.run_routes>`.
+        A result of ``Clock.wall()`` raises ``ValueError``: it has no episodes
+        to join.
         """
         from .._rlmesh import merge_clocks, merge_telemetry
 
         results = list(results)
+        if any(result.wall is not None for result in results):
+            raise ValueError(
+                "a run on the wall clock has no episodes to merge: read each result's wall"
+            )
         episodes = [e for result in results for e in result.episodes]
         advisories: list[Advisory] = []
         for advisory in (a for result in results for a in result.advisories):
@@ -363,6 +394,8 @@ class RunResult:
         )
 
     def __repr__(self) -> str:
+        if self.wall is not None:
+            return f"RunResult({self.wall})"
         return (
             f"RunResult(episodes={self.num_episodes}, mean_reward={self.mean_reward:.3f}, "
             f"total_steps={self.total_steps})"
@@ -427,6 +460,8 @@ class Interrupted(KeyboardInterrupt):
     def __init__(self, result: RunResult) -> None:
         super().__init__(
             f"run interrupted after {result.num_episodes} completed episode(s)"
+            if result.wall is None
+            else f"run interrupted: {result.wall}"
         )
         #: The episodes that completed before the interrupt.
         self.result = result

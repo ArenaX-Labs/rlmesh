@@ -4,7 +4,7 @@ use rlmesh_session::wire::{PartSpec, ParticipantId};
 
 use super::spec::{self, Cadence};
 use super::*;
-use crate::clock::{Clock, Span};
+use crate::clock::Clock;
 
 pub(super) fn parts(robot_json: &str) -> Vec<PartSpec> {
     let map = crate::lockstep::session::lockstep_robot_map(robot_json).unwrap();
@@ -52,11 +52,7 @@ fn a_robot_s_parts_bind_to_the_controller_spec_a_run_writes_for_them() {
         .filter(|(entry, _)| entry != "base.imu")
         .map(|(entry, p)| (entry.as_str(), *p))
         .collect();
-    let commanded: Vec<(&str, &PartSpec)> = entries
-        .iter()
-        .filter(|(_, p)| p.command.is_some())
-        .map(|(entry, p)| (entry.as_str(), *p))
-        .collect();
+    let commanded: Vec<&PartSpec> = parts.iter().filter(|p| p.command.is_some()).collect();
     let cadence = Cadence {
         tick_hz: 10.0,
         tick_hz_given: true,
@@ -75,9 +71,9 @@ fn a_robot_s_parts_bind_to_the_controller_spec_a_run_writes_for_them() {
     .unwrap();
     assert_eq!(controlled.spec.hz, 2.5);
     let names: Vec<(&str, &str)> = controlled
-        .inputs
+        .entries
         .iter()
-        .map(|(name, entry)| (name.as_str(), entry.as_str()))
+        .map(|source| (source.input.as_str(), source.entry.as_str()))
         .collect();
     assert_eq!(
         names,
@@ -142,107 +138,31 @@ fn the_action_grid_is_the_clock_s_rate_else_the_one_rate_the_commanded_parts_sha
 }
 
 #[test]
-fn replan_every_is_whole_ticks_at_the_grid_s_rate() {
-    assert_eq!(spec::ticks(Span::Ticks(4), 10.0).unwrap(), 4);
-    assert_eq!(
-        spec::ticks(Span::Time(Duration::from_millis(400)), 10.0).unwrap(),
-        4
-    );
-    let refused = spec::ticks(Span::Time(Duration::from_millis(150)), 10.0)
-        .unwrap_err()
-        .to_string();
-    assert!(refused.contains("1.5 ticks at 10 Hz"), "{refused}");
-    assert!(spec::ticks(Span::Ticks(0), 10.0).is_err());
-}
-
-#[test]
-fn each_setting_belongs_to_one_clock() {
-    let stepped = Clock::stepped().into();
-    let wall = Clock::wall().into();
-    let none = SetSettings::default();
-    assert!(check_clock_settings(&stepped, &none).is_ok());
-    assert!(check_clock_settings(&wall, &none).is_ok());
-    for set in [
-        SetSettings {
-            duration: true,
-            ..none
-        },
-        SetSettings { mode: true, ..none },
-        SetSettings {
-            priority: true,
-            ..none
-        },
-        SetSettings {
-            resume: true,
-            ..none
-        },
-    ] {
-        let refused = check_clock_settings(&stepped, &set)
-            .unwrap_err()
-            .to_string();
-        assert!(refused.contains("belongs to the wall clock"), "{refused}");
-        assert!(check_clock_settings(&wall, &set).is_ok());
-    }
-    for set in [
-        SetSettings {
-            episodes: true,
-            ..none
-        },
-        SetSettings {
-            seeds: true,
-            ..none
-        },
-        SetSettings {
-            max_episode_steps: true,
-            ..none
-        },
-        SetSettings {
-            max_episode_seconds: true,
-            ..none
-        },
-        SetSettings {
-            trial_index_base: true,
-            ..none
-        },
-        SetSettings {
-            suites: true,
-            ..none
-        },
-        SetSettings {
-            post_quantum_integrity: true,
-            ..none
-        },
-    ] {
-        let refused = check_clock_settings(&wall, &set).unwrap_err().to_string();
-        assert!(
-            refused.contains("belongs to the stepped clock"),
-            "{refused}"
-        );
-        assert!(check_clock_settings(&stepped, &set).is_ok());
-    }
-}
-
-#[test]
-fn a_setting_is_found_by_its_own_name() {
-    for mode in [RunMode::Command, RunMode::Shadow] {
-        assert_eq!(mode.name().parse::<RunMode>().unwrap(), mode);
-    }
-    for resume in [Resume::Manual, Resume::Auto] {
-        assert_eq!(resume.name().parse::<Resume>().unwrap(), resume);
-    }
-    for priority in [
-        Priority::Scripted,
-        Priority::Model,
-        Priority::Operator,
-        Priority::Safety,
-    ] {
-        assert_eq!(priority.name().parse::<Priority>().unwrap(), priority);
-    }
-    let refused = "boss".parse::<Priority>().unwrap_err().to_string();
+fn each_clock_refuses_the_other_s_settings_by_name() {
+    let settings = [("episodes", true), ("seeds", false)];
+    let wall = [("duration", true), ("mode", true)];
+    let refused = |clock: Clock| {
+        let refused = check_clock_settings(&clock, &settings, &wall).unwrap_err();
+        refused.to_string()
+    };
+    let stepped = refused(Clock::stepped().into());
     assert!(
-        refused.contains("scripted, model, operator, safety"),
-        "{refused}"
+        stepped.starts_with("duration, mode are refused: they belong to the wall clock"),
+        "{stepped}"
     );
+    let on_wall = refused(Clock::wall().into());
+    assert!(
+        on_wall.starts_with("episodes is refused: it belongs to the stepped clock"),
+        "{on_wall}"
+    );
+    assert!(check_clock_settings(&Clock::wall().into(), &settings[1..], &wall).is_ok());
+}
+
+#[test]
+fn replan_every_reads_a_time_as_the_stepped_clock_does() {
+    let thirtieth = crate::clock::Span::Time(Duration::from_nanos(33_333_000));
+    assert_eq!(crate::clock::wall_ticks(thirtieth, 30.0).unwrap(), 1);
+    assert!(crate::clock::wall_ticks(crate::clock::Span::Ticks(0), 30.0).is_err());
 }
 
 #[test]
@@ -254,9 +174,7 @@ fn the_binding_lines_name_the_part_and_path_behind_each_role() {
         vec!["scene.cam".to_string()],
         vec!["tcp".to_string(), "pos".to_string()],
     ];
-    let texts =
-        |lines: Vec<BoundRole>| -> Vec<String> { lines.into_iter().map(|l| l.text).collect() };
-    let lines = texts(binding_lines(&robot, &contract, &parts, Some(&reads)));
+    let lines = binding_lines(&robot, &contract, Some(&reads));
     assert_eq!(
         lines,
         [
@@ -267,7 +185,7 @@ fn the_binding_lines_name_the_part_and_path_behind_each_role() {
             "action/gripper commands arm:gripper (gripper, position)",
         ]
     );
-    let every = texts(binding_lines(&robot, &contract, &parts, None));
+    let every = binding_lines(&robot, &contract, None);
     assert!(
         every.contains(&"proprio/base_ang_vel is read from arm:base/imu (imu)".to_string()),
         "{every:#?}"
@@ -285,33 +203,34 @@ fn a_run_names_the_observed_parts_no_role_covers() {
     assert_eq!(uncovered(&contract, &parts), ["skin (tactile)"]);
 }
 
-#[test]
-fn a_pose_away_from_an_end_effector_s_path_is_doubted() {
-    let pose = r#"{"kind": "pose", "frame": "world", "child": "base", "hz": 50}"#;
-    let robot = format!(
-        r#"{{"base/odom": {pose}, "gripper": {{"kind": "gripper", "hz": 50,
-            "command": "position", "safe": "hold"}}}}"#
-    );
-    let doubted = |robot: &str| -> Vec<String> {
-        let parts = parts(robot);
-        let contract = RobotContract::from_parts("arm", &parts, None, None).unwrap();
-        let id = ParticipantId::new("arm").unwrap();
-        binding_lines(&id, &contract, &parts, None)
-            .into_iter()
-            .filter(|line| line.doubtful)
-            .map(|line| line.text)
-            .collect()
-    };
-    assert_eq!(
-        doubted(&robot),
-        [
-            "proprio/eef_pos is read from arm:base/odom (pose, field pos)",
-            "proprio/eef_rot is read from arm:base/odom (pose, field rot)",
-        ]
-    );
-    assert!(doubted(&robot.replace("base/odom", "left/arm/tcp")).is_empty());
+/// What [`agree`](agree::agree) says of `spec` on `robot`.
+fn agreed(robot: &str, spec: Option<&str>) -> std::result::Result<Vec<String>, String> {
+    let parts = parts(robot);
+    let spec: Option<ModelSpec> = spec.map(|spec| serde_json::from_str(spec).unwrap());
+    let contract = RobotContract::from_parts("arm", &parts, spec.as_ref(), None).unwrap();
+    let id = ParticipantId::new("arm").unwrap();
+    agree::agree(&id, &parts, &contract, spec.as_ref()).map_err(|e| e.to_string())
 }
 
+const UR10E: &str = include_str!("../../../../rlmesh-protocol/tests/fixtures/robots/ur10e.json");
+
+#[test]
+fn a_vla_that_leaves_its_values_open_is_told_every_line_to_write() {
+    let spec = r#"{
+      "input": {
+        "primary": {"type": "image", "role": "image/primary", "height": 224, "width": 224},
+        "instruction": {"type": "text", "role": "text/instruction"},
+        "state": {"type": "state", "components": [
+          {"dim": 3, "role": "proprio/eef_pos"},
+          {"encoding": "axis_angle", "role": "proprio/eef_rot"},
+          {"dim": 1, "role": "proprio/gripper"}]}},
+      "output": {"components": [
+        {"dim": 3, "role": "action/delta_eef_pos"},
+        {"dim": 3, "encoding": "axis_angle", "role": "action/delta_eef_rot"},
+        {"dim": 1, "role": "action/gripper"}]}}"#;
+    let refused = agreed(UR10E, Some(spec)).unwrap_err();
+    assert_eq!(refused, include_str!("ur10e_vla_refusal.txt").trim_end());
+}
 /// The machine's clock, moved on by a test.
 struct Moved(std::sync::atomic::AtomicI64);
 
@@ -366,7 +285,8 @@ fn a_run_ends_at_its_duration_on_the_session_s_clock() {
             }
         });
         let clock = Arc::new(Moved(std::sync::atomic::AtomicI64::new(0)));
-        crate::lockstep::session::test_clock::set(clock.clone());
+        let joins: Arc<dyn rlmesh_session::Clock> = clock.clone();
+        crate::lockstep::session::JOIN_CLOCK.with(|slot| *slot.borrow_mut() = Some(joins));
         let result = crate::run(
             crate::RANDOM_SAMPLE,
             address.as_str(),

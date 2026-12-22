@@ -219,10 +219,9 @@ impl ModelHandler for AdaptedModelHandler {
     }
 
     async fn drives(&mut self) -> Result<Drives> {
-        Ok(self
-            .resolver
+        self.resolver
             .as_ref()
-            .map_or(Drives::NoSpec, |r| r.drives()))
+            .map_or(Ok(Drives::NoSpec), |r| r.drives())
     }
 
     fn route_setup(&self) -> Option<Arc<dyn ModelRouteSetup>> {

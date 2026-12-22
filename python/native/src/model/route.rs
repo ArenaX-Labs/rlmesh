@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 use pyo3::prelude::*;
 use rlmesh::Error as RLMeshError;
+use rlmesh::adapters::SpecMetadata;
 use rlmesh::binding::model::{RouteConfig, RouteResolver};
 use rlmesh_spaces::EnvContract;
 use std::collections::HashMap;
@@ -54,16 +55,24 @@ impl RouteEnvs {
 pub(super) struct PyRouteResolver {
     pub(super) configure_fn: Py<PyAny>,
     pub(super) envs: RouteEnvs,
-    pub(super) drives: Option<rlmesh::binding::model::ActionTargets>,
+    pub(super) spec_fn: Option<Py<PyAny>>,
 }
 
 #[async_trait]
 impl RouteResolver for PyRouteResolver {
-    fn drives(&self) -> rlmesh::binding::model::Drives {
-        match &self.drives {
-            Some(targets) => rlmesh::binding::model::Drives::Spec(targets.clone()),
-            None => rlmesh::binding::model::Drives::NoSpec,
-        }
+    fn drives(&self) -> rlmesh::Result<rlmesh::binding::model::Drives> {
+        use rlmesh::binding::model::Drives;
+        let Some(spec_fn) = &self.spec_fn else {
+            return Ok(Drives::NoSpec);
+        };
+        let spec = Python::attach(|py| spec_fn.call0(py)?.extract::<Option<String>>(py));
+        let spec = spec.map_err(|err| {
+            RLMeshError::adapter_resolution(Python::attach(|py| err.value(py).to_string()))
+        })?;
+        Ok(match spec {
+            Some(spec) => Drives::Spec(Box::new(SpecMetadata::from_json(&spec)?)),
+            None => Drives::NoSpec,
+        })
     }
 
     async fn resolve(

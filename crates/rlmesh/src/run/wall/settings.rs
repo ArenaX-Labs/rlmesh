@@ -7,129 +7,29 @@ use std::time::Duration;
 use crate::clock::Clock;
 use crate::{Error, Result};
 
-/// Whether a wall-clock run commands its robot.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum RunMode {
-    /// It does. A start with no lease held (the robot not armed, a higher class holding its
-    /// parts) is skipped: the model predicts only while it can command.
-    #[default]
-    Command,
-    /// It never takes the robot and never sends a command, whatever the robot's state: the
-    /// model predicts, and its actions are checked as for sending, then dropped.
-    Shadow,
-}
-
-impl RunMode {
-    /// The mode's name: `command` or `shadow`.
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Command => "command",
-            Self::Shadow => "shadow",
-        }
-    }
-}
-
-/// What a wall-clock run does once a higher class took its parts and let them go.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum Resume {
-    /// The parts stay parked until the higher class's run hands them back when it ends.
-    #[default]
-    Manual,
-    /// The parts are asked for again as soon as they are free.
-    Auto,
-}
-
-impl Resume {
-    /// The setting's name: `manual` or `auto`.
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Manual => "manual",
-            Self::Auto => "auto",
-        }
-    }
-}
-
-/// The class a wall-clock run holds the robot's parts at: a run at a higher class takes
-/// them from a lower one.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Priority {
-    /// A scripted controller.
-    Scripted,
-    /// A model.
-    #[default]
-    Model,
-    /// A human operator: a model whose `predict` reads the operator's device.
-    Operator,
-    /// A safety supervisor.
-    Safety,
-}
-
-impl Priority {
-    /// The class's name: `scripted`, `model`, `operator` or `safety`.
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Scripted => "scripted",
-            Self::Model => "model",
-            Self::Operator => "operator",
-            Self::Safety => "safety",
-        }
-    }
-}
-
-macro_rules! named {
-    ($($ty:ty: [$($variant:ident),*] $what:literal;)*) => {$(
-        impl fmt::Display for $ty {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str(self.name())
-            }
-        }
-
-        impl std::str::FromStr for $ty {
-            type Err = Error;
-
-            fn from_str(name: &str) -> Result<Self> {
-                [$(Self::$variant),*]
-                    .into_iter()
-                    .find(|value| value.name() == name)
-                    .ok_or_else(|| {
-                        let names: Vec<&str> = [$(Self::$variant),*].iter().map(|v| v.name()).collect();
-                        Error::invalid_argument(format!(
-                            "{} {name:?}: {}",
-                            $what,
-                            names.join(", ")
-                        ))
-                    })
-            }
-        }
-    )*};
-}
-
-named! {
-    RunMode: [Command, Shadow] "mode";
-    Resume: [Manual, Auto] "resume";
-    Priority: [Scripted, Model, Operator, Safety] "priority";
-}
-
 /// What a wall-clock run counted: [`RunResult::wall`](crate::RunResult::wall).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WallRun {
-    /// How long the run's loop ran.
+    /// How long the run lasted, the time it waited or stood parked included.
     pub duration: Duration,
     /// Predicts started.
     pub starts: u64,
     /// Predicts completed.
     pub completions: u64,
-    /// Starts skipped, by reason: `busy_skip` (the model was still predicting), `waiting_for`
-    /// (an input it reads has not arrived yet), `stale_input` (an input is older than
-    /// `max_age`), `window_gap`, `decode`, `no_lease`, `publisher_gone` and `parked`. Every
-    /// reason is present, zero or not.
+    /// Starts skipped, by reason, every reason present: `busy_skip` (the model was still
+    /// predicting), `waiting_for` (an input it reads has not arrived yet), `stale_input` (an
+    /// input is older than `max_age`), `decode` (an input did not decode), `no_lease` (the robot
+    /// was not armed, or not yet given to the run), `publisher_gone` (the robot left) and
+    /// `parked` (a higher class had one of its parts).
     pub skipped: BTreeMap<String, u64>,
-    /// Chunks sent to the robot.
+    /// Chunks sent to the robot, one for each part the run commands.
     pub chunks_sent: u64,
+    /// Predicted chunks dropped whole, for every part, by reason, every reason present:
+    /// `lease_changed` (the robot was stopped or changed hands while the model predicted) and
+    /// `not_finite` (an action held NaN or an infinity).
+    pub dropped: BTreeMap<String, u64>,
     /// Starts a shadow run predicted, sending nothing.
     pub shadow_predictions: u64,
-    /// Chunks that could not be packed or sent.
-    pub send_errors: u64,
     /// The latency from a start's snapshot to the end of its predict: median, 99th percentile
     /// and longest.
     pub latency_p50: Option<Duration>,
@@ -139,57 +39,55 @@ pub struct WallRun {
     pub latency_max: Option<Duration>,
     /// Whether the completion rate was drifting behind the replan rate when the run ended.
     pub drifting: bool,
-    /// How long a higher class held the run's parts: the starts skipped as `parked`, times the
-    /// replan period.
+    /// How long the run commanded nothing because a higher class took one of its parts, from the
+    /// first part taken until it held them all again.
     pub parked: Duration,
+    /// What the run waited for as it ended, when it never predicted or had stopped to: an input,
+    /// whoever holds the robot, a robot not armed.
+    pub waited_for: Option<String>,
 }
 
-/// Whether each setting a run can take was set, by its name as `Model.run` takes it.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct SetSettings {
-    pub(crate) episodes: bool,
-    pub(crate) seeds: bool,
-    pub(crate) max_episode_steps: bool,
-    pub(crate) max_episode_seconds: bool,
-    pub(crate) trial_index_base: bool,
-    pub(crate) suites: bool,
-    pub(crate) post_quantum_integrity: bool,
-    pub(crate) close_env: bool,
-    pub(crate) view: bool,
-    pub(crate) duration: bool,
-    pub(crate) mode: bool,
-    pub(crate) priority: bool,
-    pub(crate) resume: bool,
+impl fmt::Display for WallRun {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let duration = self.duration.as_secs_f64();
+        if self.starts == 0 {
+            write!(f, "no predict in {duration:.1} s on the wall clock")?;
+        } else {
+            write!(
+                f,
+                "{duration:.1} s on the wall clock, {} predicts, {} chunks sent",
+                self.completions, self.chunks_sent
+            )?;
+            let dropped: u64 = self.dropped.values().sum();
+            if dropped > 0 {
+                write!(f, ", {dropped} dropped")?;
+            }
+            if !self.parked.is_zero() {
+                write!(f, ", parked {:.1} s", self.parked.as_secs_f64())?;
+            }
+        }
+        match &self.waited_for {
+            Some(why) => write!(f, ": {why}"),
+            None => Ok(()),
+        }
+    }
 }
 
-/// Which clock each run setting belongs to: the one place a run refuses a setting its clock
-/// gives no meaning to.
-pub(crate) fn check_clock_settings(clock: &Clock, set: &SetSettings) -> Result<()> {
-    let stepped = [
-        ("episodes", set.episodes),
-        ("seeds", set.seeds),
-        ("max_episode_steps", set.max_episode_steps),
-        ("max_episode_seconds", set.max_episode_seconds),
-        ("trial_index_base", set.trial_index_base),
-        ("suites", set.suites),
-        ("post_quantum_integrity", set.post_quantum_integrity),
-        ("close_env", set.close_env),
-        ("view", set.view),
-    ];
-    let wall = [
-        ("duration", set.duration),
-        ("mode", set.mode),
-        ("priority", set.priority),
-        ("resume", set.resume),
-    ];
+/// Refuses a run setting its clock gives no meaning to: `stepped` and `wall` are the settings
+/// of each clock, by their names in `Model.run`, and whether each was set.
+pub(crate) fn check_clock_settings(
+    clock: &Clock,
+    stepped: &[(&str, bool)],
+    wall: &[(&str, bool)],
+) -> Result<()> {
     let (foreign, why) = match clock {
         Clock::Stepped(_) => (
-            &wall[..],
+            wall,
             "it belongs to the wall clock, and this run is on the stepped clock, which runs \
              episodes against an env",
         ),
         Clock::Wall(_) => (
-            &stepped[..],
+            stepped,
             "it belongs to the stepped clock, and this run is on the wall clock, which drives \
              a robot for its duration or until it is stopped, with no episodes",
         ),

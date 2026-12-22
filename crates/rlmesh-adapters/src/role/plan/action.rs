@@ -94,4 +94,7 @@ pub struct ActionPlan {
     pub clip: Option<(f64, f64)>,
     /// The model action's width.
     pub in_dim: u32,
+    /// A model action with a value that is not finite comes out as infinity throughout, for the
+    /// env to drop whole: it is never thresholded, clamped or converted into a command.
+    pub drops_nonfinite: bool,
 }

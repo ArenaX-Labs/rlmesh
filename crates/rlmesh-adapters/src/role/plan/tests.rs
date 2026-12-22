@@ -99,6 +99,7 @@ fn binding(plans: Vec<ObsPlan>) -> Binding {
         segments: Vec::new(),
         clip: None,
         in_dim: 0,
+        drops_nonfinite: false,
     };
     Binding::new(plans, action, Vec::new(), Vec::new())
 }

@@ -193,9 +193,9 @@ def test_the_stepped_clock_refuses_what_the_wall_clock_owns() -> None:
         (name,) = setting
         with pytest.raises(ValueError, match=rf"{name} is refused: .*wall clock"):
             _Chunks().run(_Env(), **setting)  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="scripted, model, operator, safety"):
+    with pytest.raises(ValueError, match="scripted, model or operator"):
         _Chunks().run(_Env(), priority="boss")  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="duration must be a positive"):
+    with pytest.raises(ValueError, match="duration is a time above 0"):
         _Chunks().run(_Env(), duration=0)
 
 

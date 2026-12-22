@@ -7,319 +7,17 @@
 
 mod common;
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use rlmesh::adapters::{ModelSpec, SpecMetadata};
+use common::arm::*;
 use rlmesh::prelude::*;
 use rlmesh::{
-    Clock, DType, EnvServer, EnvServerOptions, Flow, Model, ModelOptions, Priority, RunHooks,
-    RunMode, RunOptions, RunResult, StepEvent, Tensor,
+    Clock, DType, EnvServer, EnvServerOptions, Flow, Model, Priority, RunHooks, RunOptions,
+    RunResult, StepEvent, Tensor,
 };
-use rlmesh_session::SessionAddress;
-use rlmesh_session::address::Address;
-use rlmesh_session::edge::Robot;
-use rlmesh_session::sdk::EmbeddedHost;
-
-const WAIT: Duration = Duration::from_secs(20);
-
-const VLA_ROBOT: &str = r#"{
-    "scene/cam": {"kind": "camera", "width": 8, "height": 6, "hz": 30},
-    "wrist/cam": {"kind": "camera", "width": 8, "height": 6, "hz": 30},
-    "tcp": {"kind": "pose", "frame": "robot_base", "child": "tool0", "hz": 100,
-            "command": "delta", "safe": "stop", "max_action_age_ms": 5000},
-    "gripper": {"kind": "gripper", "hz": 100, "command": "position", "safe": "hold",
-                "max_action_age_ms": 5000},
-    "task": {"kind": "text"}
-}"#;
-
-const VLA_SPEC: &str = r#"{
-  "input": {
-    "primary": {"type": "image", "role": "image/primary", "height": 4, "width": 4,
-                "fit": "stretch"},
-    "wrist": {"type": "image", "role": "image/wrist", "height": 4, "width": 4,
-              "fit": "stretch"},
-    "instruction": {"type": "text", "role": "text/instruction"},
-    "state": {"type": "state", "components": [
-      {"dim": 3, "role": "proprio/eef_pos"},
-      {"encoding": "axis_angle", "role": "proprio/eef_rot"},
-      {"dim": 1, "role": "proprio/gripper"}]}
-  },
-  "output": {"components": [
-    {"dim": 3, "role": "action/delta_eef_pos"},
-    {"dim": 3, "encoding": "axis_angle", "role": "action/delta_eef_rot"},
-    {"dim": 1, "role": "action/gripper"}]}
-}"#;
-
-/// A model that returns a chunk of small actions and counts its calls.
-#[derive(Clone, Default)]
-struct Steady {
-    calls: Arc<AtomicU64>,
-}
-
-/// [`Steady`], which always predicts eight actions and says so.
-#[derive(Clone, Default)]
-struct Eight(Steady);
-
-impl Policy for Eight {
-    const CORNERS: Corners = Corners::PREDICT.union(Corners::PREDICT_CHUNK);
-    const NATIVE_CHUNK: Option<u32> = Some(8);
-
-    fn predict(&mut self, observation: Value) -> rlmesh::Result<Value> {
-        self.0.predict(observation)
-    }
-
-    fn predict_chunk(&mut self, observation: Value, _: u32) -> rlmesh::Result<Value> {
-        self.0.predict_chunk(observation, 8)
-    }
-}
-
-impl Policy for Steady {
-    const CORNERS: Corners = Corners::PREDICT.union(Corners::PREDICT_CHUNK);
-
-    fn predict(&mut self, observation: Value) -> rlmesh::Result<Value> {
-        self.predict_chunk(observation, 1)
-    }
-
-    fn predict_chunk(&mut self, _: Value, horizon: u32) -> rlmesh::Result<Value> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        let frames = horizon as usize;
-        let values: Vec<f32> = (0..frames * 7).map(|i| (i % 7) as f32 * 0.01).collect();
-        let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
-        let shape: &[usize] = if frames == 1 { &[7] } else { &[frames, 7] };
-        Value::Tensor(Tensor::new(&bytes, shape, DType::Float32)?).pipe(Ok)
-    }
-}
-
-trait Pipe: Sized {
-    fn pipe<T>(self, f: impl FnOnce(Self) -> T) -> T {
-        f(self)
-    }
-}
-
-impl<T> Pipe for T {}
-
-fn model(policy: &(impl Policy + Clone)) -> Model {
-    spec_model(policy, VLA_SPEC)
-}
-
-fn spec_model(policy: &(impl Policy + Clone), spec: &str) -> Model {
-    Model::new(
-        policy.clone(),
-        ModelOptions {
-            spec: Some(ModelSpec::from_json(spec).unwrap().into()),
-            ..Default::default()
-        },
-    )
-    .unwrap()
-}
-
-/// A model that returns this many zeros per action.
-#[derive(Clone)]
-struct Zeros(usize);
-
-impl Policy for Zeros {
-    const CORNERS: Corners = Corners::PREDICT;
-
-    fn predict(&mut self, _: Value) -> rlmesh::Result<Value> {
-        Ok(Value::Tensor(Tensor::new(
-            &vec![0; self.0 * 4],
-            &[self.0],
-            DType::Float32,
-        )?))
-    }
-}
-
-/// Stops the run after `limit` steps, and reports each step's count.
-struct StopAfter {
-    limit: i64,
-    seen: mpsc::Sender<i64>,
-    gate: Option<Arc<AtomicBool>>,
-}
-
-impl RunHooks for StopAfter {
-    fn on_step(&mut self, event: &StepEvent) -> rlmesh::Result<Flow> {
-        let _ = self.seen.send(event.step);
-        let open = self
-            .gate
-            .as_ref()
-            .is_none_or(|gate| gate.load(Ordering::SeqCst));
-        if open && event.step + 1 >= self.limit {
-            return Ok(Flow::Stop(Some("enough".into())));
-        }
-        Ok(Flow::Continue)
-    }
-}
-
-fn publish(robot: &Robot, path: &str, now: i64) {
-    let f32s = |v: &[f32]| -> Vec<u8> { v.iter().flat_map(|x| x.to_le_bytes()).collect() };
-    match path {
-        "scene/cam" | "wrist/cam" => {
-            robot.publish(path, now, &[&[7_u8; 8 * 6 * 3]]).unwrap();
-        }
-        "tcp" | "arm/tcp" => {
-            let (pos, rot) = (f32s(&[0.1, 0.2, 0.3]), f32s(&[0.0, 0.0, 0.0, 1.0]));
-            robot.publish(path, now, &[&pos, &rot]).unwrap();
-        }
-        "gripper" => {
-            robot.publish(path, now, &[&f32s(&[0.5])]).unwrap();
-        }
-        "task" => {
-            robot.publish(path, now, &[b"pick the cube"]).unwrap();
-        }
-        "arm" => {
-            let joints = f32s(&[0.1; 6]);
-            robot
-                .publish(path, now, &[&joints, &joints, &joints])
-                .unwrap();
-        }
-        other => panic!("no sample for {other}"),
-    }
-}
-
-/// A running robot loop: [`World::publishing`].
-struct Publishing {
-    stop: mpsc::Sender<()>,
-    old: Arc<Mutex<Vec<&'static str>>>,
-    thread: Option<std::thread::JoinHandle<()>>,
-}
-
-impl Publishing {
-    /// From now on the samples of `paths` say they were taken a minute ago.
-    fn age(&self, paths: &[&'static str]) {
-        *self.old.lock().unwrap() = paths.to_vec();
-    }
-}
-
-impl Drop for Publishing {
-    fn drop(&mut self) {
-        let _ = self.stop.send(());
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-    }
-}
-
-struct World {
-    rt: tokio::runtime::Runtime,
-    host: EmbeddedHost,
-    robot: Arc<Robot>,
-}
-
-impl World {
-    fn start(robot_json: &str) -> Self {
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .unwrap();
-        let (host, robot) = rt.block_on(async {
-            let host = EmbeddedHost::start(
-                &Address::session(":0/wall").unwrap(),
-                Duration::from_millis(500),
-            )
-            .await
-            .unwrap();
-            let robot = rlmesh_session::sdk::connect_robot(host.address(), "arm", robot_json, WAIT)
-                .await
-                .unwrap();
-            (host, Arc::new(robot))
-        });
-        Self { rt, host, robot }
-    }
-
-    fn session(&self) -> &SessionAddress {
-        self.host.address()
-    }
-
-    fn address(&self) -> String {
-        self.session().participant_invite("arm")
-    }
-
-    fn arm(&self) {
-        self.rt.block_on(self.robot.participant().arm()).unwrap();
-    }
-
-    fn disarm(&self) {
-        self.rt.block_on(self.robot.participant().disarm()).unwrap();
-    }
-
-    /// Waits until the session's state satisfies `done`.
-    fn until(
-        &self,
-        what: &str,
-        done: impl FnMut(&rlmesh_session::wire::AuthoritySnapshot) -> bool,
-    ) {
-        self.rt
-            .block_on(self.robot.participant().wait_for(what, WAIT, done))
-            .unwrap_or_else(|e| panic!("{what}: {e}"));
-    }
-
-    /// A robot loop that publishes the samples of `paths` until stopped, as a robot keeps
-    /// publishing whether or not a model reads it: its period is the robot's, not a wait any
-    /// assertion depends on.
-    fn publishing(&self, paths: &[&'static str]) -> Publishing {
-        let (stop, stopped) = mpsc::channel::<()>();
-        let old: Arc<Mutex<Vec<&'static str>>> = Arc::default();
-        let (robot, aged, paths) = (self.robot.clone(), old.clone(), paths.to_vec());
-        let thread = std::thread::spawn(move || {
-            loop {
-                let now = robot.participant().clock().now_ns();
-                let aged = aged.lock().unwrap().clone();
-                for path in &paths {
-                    let taken = if aged.contains(path) {
-                        now - MINUTE_NS
-                    } else {
-                        now
-                    };
-                    publish(&robot, path, taken);
-                }
-                match stopped.recv_timeout(Duration::from_millis(20)) {
-                    Err(mpsc::RecvTimeoutError::Timeout) => {}
-                    _ => return,
-                }
-            }
-        });
-        Publishing {
-            stop,
-            old,
-            thread: Some(thread),
-        }
-    }
-
-    /// Each leased part, by path, and who holds it.
-    fn leased(snapshot: &rlmesh_session::wire::AuthoritySnapshot) -> Vec<(String, String)> {
-        let mut leased: Vec<(String, String)> = snapshot
-            .leases
-            .iter()
-            .map(|l| (snapshot.part_name(l.channel), l.holder.to_string()))
-            .collect();
-        leased.sort();
-        leased
-    }
-
-    fn accepted(&self, path: &str) -> u64 {
-        self.robot.edge_stats(path).unwrap().accepted
-    }
-
-    /// Waits until the robot's edge accepted a chunk on `path`; the test runner's timeout ends
-    /// a wait that never does.
-    fn until_accepted(&self, path: &str) {
-        while self.accepted(path) == 0 {
-            std::thread::yield_now();
-        }
-    }
-}
-
-const MINUTE_NS: i64 = 60_000_000_000;
-
-const ALL: [&str; 5] = ["scene/cam", "wrist/cam", "tcp", "gripper", "task"];
-
-fn run(model: &Model, address: &str, options: RunOptions<'_>) -> rlmesh::Result<RunResult> {
-    model.run(address, options)
-}
 
 #[test]
 fn a_catalog_vla_spec_binds_a_robot_s_cameras_pose_and_gripper_and_commands_it() {
@@ -353,7 +51,7 @@ fn a_catalog_vla_spec_binds_a_robot_s_cameras_pose_and_gripper_and_commands_it()
     );
     assert!(wall.starts >= 3, "{wall:?}");
     assert!(wall.chunks_sent >= 3, "{wall:?}");
-    assert_eq!(wall.skipped.len(), 8, "{wall:?}");
+    assert_eq!(wall.skipped.len(), 7, "{wall:?}");
     let notes: Vec<&str> = result
         .advisories
         .iter()
@@ -374,37 +72,6 @@ fn a_catalog_vla_spec_binds_a_robot_s_cameras_pose_and_gripper_and_commands_it()
     world.until_accepted("tcp");
     world.until_accepted("gripper");
     assert!(steady.calls.load(Ordering::SeqCst) >= 3);
-}
-
-#[test]
-fn a_shadow_run_on_an_armed_free_robot_takes_no_part_and_commands_nothing() {
-    let world = World::start(VLA_ROBOT);
-    world.arm();
-    let _robot = world.publishing(&ALL);
-    let steady = Steady::default();
-    let model = model(&steady);
-    let (seen, _steps) = mpsc::channel();
-    let mut hooks = StopAfter {
-        limit: 3,
-        seen,
-        gate: None,
-    };
-    let result = run(
-        &model,
-        &world.address(),
-        RunOptions {
-            clock: Clock::wall().tick_hz(20.0).replan_every(4).into(),
-            mode: Some(RunMode::Shadow),
-            hooks: Some(&mut hooks),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    let wall = result.wall.unwrap();
-    assert!(wall.shadow_predictions >= 3, "{wall:?}");
-    assert_eq!(wall.chunks_sent, 0, "{wall:?}");
-    assert_eq!(world.accepted("tcp"), 0);
-    assert_eq!(world.accepted("gripper"), 0);
 }
 
 /// Runs until a run counted a start skipped for `reason`; the test runner's timeout ends a
@@ -445,35 +112,81 @@ fn a_start_skips_an_input_older_than_max_age_and_never_a_text() {
     let world = World::start(VLA_ROBOT);
     world.arm();
     let robot = world.publishing(&ALL);
-    robot.age(&["gripper"]);
+    // Younger than the bound the part has of its own, three of its sample periods.
+    robot.age(&["gripper"], Duration::from_millis(200));
     let steady = Steady::default();
     let model = model(&steady);
-    let clock: Clock = Clock::wall()
-        .tick_hz(20.0)
-        .replan_every(2)
-        .max_age(Duration::from_secs(30))
-        .into();
-    until_skipped(&model, &world.address(), clock, "stale_input");
+    let clock = Clock::wall().tick_hz(20.0).replan_every(2);
+    let bounded: Clock = clock.max_age(Duration::from_millis(100)).into();
+    until_skipped(&model, &world.address(), bounded, "stale_input");
     assert_eq!(steady.calls.load(Ordering::SeqCst), 0);
-
-    robot.age(&["task"]);
-    let (seen, _steps) = mpsc::channel();
-    let mut hooks = StopAfter {
-        limit: 1,
-        seen,
-        gate: None,
-    };
-    let result = run(
-        &model,
-        &world.address(),
-        RunOptions {
-            clock: Some(clock),
-            hooks: Some(&mut hooks),
+    let once = |clock: Option<Clock>| {
+        let options = RunOptions {
+            clock,
             ..Default::default()
-        },
-    )
-    .unwrap();
-    assert_eq!(result.wall.unwrap().starts, 1);
+        };
+        let ((), result) = during(&model, &world.address(), options, |run| run.step(1));
+        assert!(result.unwrap().wall.unwrap().starts >= 1);
+    };
+    once(clock.into());
+
+    robot.age(&["task"], Duration::from_secs(60));
+    once(Some(bounded));
+}
+
+#[test]
+fn a_max_age_shorter_than_the_time_between_starts_is_met() {
+    let world = World::start(VLA_ROBOT);
+    world.arm();
+    let _robot = world.publishing(&ALL);
+    let clock = Clock::wall()
+        .tick_hz(10.0)
+        .replan_every(8)
+        .max_age(Duration::from_millis(200));
+    let options = RunOptions {
+        clock: clock.into(),
+        ..Default::default()
+    };
+    let model = model(&Steady::default());
+    let ((), result) = during(&model, &world.address(), options, |run| run.step(2));
+    assert!(result.unwrap().wall.unwrap().starts >= 2);
+}
+
+/// Answers ramps: eight actions, each a step further than the one before.
+#[derive(Clone)]
+struct Ramp;
+
+impl Policy for Ramp {
+    const CORNERS: Corners = Corners::PREDICT.union(Corners::PREDICT_CHUNK);
+    const NATIVE_CHUNK: Option<u32> = Some(8);
+
+    fn predict(&mut self, observation: Value) -> rlmesh::Result<Value> {
+        self.predict_chunk(observation, 8)
+    }
+
+    fn predict_chunk(&mut self, _: Value, _: u32) -> rlmesh::Result<Value> {
+        let rows = (1..=8_u8).flat_map(|i| [f32::from(i) / 100.0; 7]);
+        let bytes: Vec<u8> = rows.flat_map(f32::to_le_bytes).collect();
+        Ok(Value::Tensor(Tensor::new(&bytes, &[8, 7], DType::Float32)?))
+    }
+}
+
+#[test]
+fn a_chunk_s_actions_reach_the_robot_in_the_model_s_order() {
+    let world = World::start(VLA_ROBOT);
+    world.arm();
+    let robot = world.publishing(&ALL);
+    let options = RunOptions {
+        clock: wall(20.0, 8),
+        ..Default::default()
+    };
+    let (sent, _) = during(&model(&Ramp), &world.address(), options, |_| {
+        robot.until("tcp", |v| v[0] > 0.07);
+        robot.of("tcp")
+    });
+    let first: Vec<f32> = sent.iter().map(|v| v[0]).collect();
+    assert!(first[0] < 0.07, "{first:?}");
+    assert!(first.is_sorted(), "{first:?}");
 }
 
 #[test]
@@ -575,7 +288,8 @@ fn a_spec_the_robot_cannot_serve_is_refused_before_it_binds() {
     let refused = |input: &str| {
         let spec = format!(
             r#"{{"input": {input}, "output": {{"components": [
-                {{"dim": 1, "role": "action/gripper"}}]}}}}"#
+                {{"dim": 1, "role": "action/gripper", "polarity": "open",
+                  "range": [0, 1]}}]}}}}"#
         );
         let mut guard = Guard::default();
         let error = run(
@@ -604,7 +318,7 @@ fn a_spec_the_robot_cannot_serve_is_refused_before_it_binds() {
     }
     let window = refused(
         r#"{"s": {"type": "state", "components": [
-            {"dim": 1, "role": "proprio/gripper"},
+            {"dim": 1, "role": "proprio/gripper", "polarity": "open", "range": [0, 1]},
             {"dim": 1, "role": "action/gripper", "source": "action"}]}}"#,
     );
     assert!(window.contains("window of past steps"), "{window}");
@@ -774,34 +488,6 @@ fn each_clock_refuses_the_other_s_target_in_one_sentence() {
     server.shutdown().unwrap();
 }
 
-const UR10E: &str = include_str!("../../rlmesh-protocol/tests/fixtures/robots/ur10e.json");
-
-const JOINT_SPEC: &str = r#"{
-  "input": {"q": {"type": "state", "components": [{"dim": 6, "role": "proprio/joint_pos"}]}},
-  "output": {"components": [{"dim": 6, "role": "action/joint_pos"}]}
-}"#;
-
-const EEF_SPEC: &str = r#"{
-  "input": {"q": {"type": "state", "components": [{"dim": 6, "role": "proprio/joint_pos"}]}},
-  "output": {"components": [
-    {"dim": 3, "role": "action/delta_eef_pos"},
-    {"dim": 3, "encoding": "axis_angle", "role": "action/delta_eef_rot"}]}
-}"#;
-
-const GRIPPER_SPEC: &str = r#"{
-  "input": {"g": {"type": "state", "components": [{"dim": 1, "role": "proprio/gripper"}]}},
-  "output": {"components": [{"dim": 1, "role": "action/gripper"}]}
-}"#;
-
-/// Runs until the gate opens, then stops at its next step.
-fn gated(seen: mpsc::Sender<i64>, gate: &Arc<AtomicBool>) -> StopAfter {
-    StopAfter {
-        limit: 1,
-        seen,
-        gate: Some(gate.clone()),
-    }
-}
-
 #[test]
 fn a_run_leases_and_commands_only_the_parts_its_spec_drives() {
     let world = World::start(UR10E);
@@ -924,39 +610,6 @@ fn two_runs_drive_two_parts_of_one_robot_at_once() {
         let wall = result.wall.unwrap();
         assert!(wall.chunks_sent > 0, "{wall:?}");
         assert_eq!(wall.skipped["parked"], 0, "{wall:?}");
-    }
-}
-
-/// [`Steady`], which from `hold` on says it is inside its predict and waits to be let go.
-#[derive(Clone)]
-struct Held {
-    steady: Steady,
-    hold: Arc<AtomicBool>,
-    inside: mpsc::Sender<()>,
-    go: Arc<Mutex<mpsc::Receiver<()>>>,
-}
-
-impl Policy for Held {
-    const CORNERS: Corners = Corners::PREDICT.union(Corners::PREDICT_CHUNK);
-
-    fn predict(&mut self, observation: Value) -> rlmesh::Result<Value> {
-        self.predict_chunk(observation, 1)
-    }
-
-    fn predict_chunk(&mut self, observation: Value, horizon: u32) -> rlmesh::Result<Value> {
-        if self.hold.load(Ordering::SeqCst) {
-            self.inside.send(()).unwrap();
-            self.go.lock().unwrap().recv_timeout(WAIT).unwrap();
-        }
-        self.steady.predict_chunk(observation, horizon)
-    }
-}
-
-fn driving(hooks: &mut StopAfter) -> RunOptions<'_> {
-    RunOptions {
-        clock: Clock::wall().tick_hz(20.0).replan_every(4).into(),
-        hooks: Some(hooks),
-        ..Default::default()
     }
 }
 

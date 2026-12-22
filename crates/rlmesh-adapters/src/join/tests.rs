@@ -70,6 +70,7 @@ fn component(role: &str, dim: u32, encoding: Option<RotationEncoding>) -> Actuat
         reference: None,
         polarity: None,
         unit: None,
+        drops_nonfinite: false,
     }
 }
 

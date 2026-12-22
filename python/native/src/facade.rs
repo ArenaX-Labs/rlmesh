@@ -87,13 +87,14 @@ pub(crate) fn result_to_py<'py>(
             item.set_item("completions", wall.completions)?;
             item.set_item("skipped", wall.skipped.clone())?;
             item.set_item("chunks_sent", wall.chunks_sent)?;
+            item.set_item("dropped", wall.dropped.clone())?;
             item.set_item("shadow_predictions", wall.shadow_predictions)?;
-            item.set_item("send_errors", wall.send_errors)?;
             item.set_item("latency_p50_ms", ms(wall.latency_p50))?;
             item.set_item("latency_p99_ms", ms(wall.latency_p99))?;
             item.set_item("latency_max_ms", ms(wall.latency_max))?;
             item.set_item("drifting", wall.drifting)?;
             item.set_item("parked", wall.parked.as_secs_f64())?;
+            item.set_item("waited_for", wall.waited_for.as_deref())?;
             Some(item)
         }
         None => None,
@@ -198,6 +199,12 @@ pub(crate) struct PyRunContext {
 }
 #[pymethods]
 impl PyRunContext {
+    /// Whether the run is on the wall clock, which has no episodes.
+    #[getter]
+    fn on_wall_clock(&self) -> bool {
+        self.inner.on_wall_clock()
+    }
+
     #[getter]
     fn env_contract(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
         self.inner

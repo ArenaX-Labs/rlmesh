@@ -449,8 +449,8 @@ def test_an_operator_preempts_the_model_which_stays_stopped_until_resumed(
             (
                 "ur10e:arm",
                 "teleop",
-                "ur10e:arm was taken by teleop at Operator; this controller stays "
-                "stopped until controller.resume()",
+                "ur10e:arm was taken by teleop (operator): this controller commands none "
+                "of its parts until it is handed back or the controller resumed",
             )
         ]
 
@@ -504,7 +504,7 @@ def test_a_model_set_to_resume_on_its_own_takes_the_arm_back_when_the_operator_l
         operator.release()
         wait_until("the model driving again, unresumed", driving)
         stats = model.stats()
-        assert stats["skipped"]["parked"] == 0
+        assert stats["skipped"]["parked"] > 0
         assert not [e for e in model.events() if e["kind"] == "parked"]
         model.stop()
         thread.join(WAIT)

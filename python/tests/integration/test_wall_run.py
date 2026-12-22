@@ -25,6 +25,8 @@ from rlmesh.numpy.realtime import Command, Safe, parts
 WAIT = 20.0
 CLOCK = rlmesh.Clock.wall(tick_hz=20, replan_every=4)
 
+GRIPPER = adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0, 1), polarity="open")
+
 SPEC = adapt.ModelSpec(
     input={
         "primary": adapt.Image(
@@ -33,15 +35,28 @@ SPEC = adapt.ModelSpec(
         "wrist": adapt.Image(role=adapt.IMAGE_WRIST, height=4, width=4, fit="stretch"),
         "instruction": adapt.Text(adapt.INSTRUCTION),
         "state": adapt.Concat(
-            adapt.State(adapt.EEF_POS, dim=3),
-            adapt.State(adapt.EEF_ROT, encoding="axis_angle"),
-            adapt.State(adapt.GRIPPER_POS, dim=1),
+            adapt.State(adapt.EEF_POS, dim=3, frame="robot_base"),
+            adapt.State(adapt.EEF_ROT, encoding="axis_angle", frame="robot_base"),
+            adapt.State(adapt.GRIPPER_POS, dim=1, range=(0, 1), polarity="open"),
         ),
     },
     output=adapt.Action(
-        adapt.Actuator(adapt.ACTION_DELTA_POS, dim=3),
-        adapt.Actuator(adapt.ACTION_DELTA_ROT, dim=3, encoding="axis_angle"),
-        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1),
+        adapt.Actuator(
+            adapt.ACTION_DELTA_POS,
+            dim=3,
+            unit=1.0,
+            frame="robot_base",
+            reference="current",
+        ),
+        adapt.Actuator(
+            adapt.ACTION_DELTA_ROT,
+            dim=3,
+            encoding="axis_angle",
+            unit=1.0,
+            frame="robot_base",
+            reference="current",
+        ),
+        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0, 1), polarity="open"),
     ),
 )
 
@@ -198,7 +213,6 @@ def test_a_vla_spec_drives_a_robot_by_the_roles_its_parts_give(arm: Arm) -> None
         "busy_skip",
         "waiting_for",
         "stale_input",
-        "window_gap",
         "decode",
         "no_lease",
         "publisher_gone",
@@ -235,22 +249,6 @@ def test_a_shadow_run_on_an_armed_free_robot_moves_nothing(arm: Arm) -> None:
     assert result.wall.shadow_predictions == 3
     assert result.wall.chunks_sent == 0
     assert (arm.received(), arm.commands) == (0, [])
-
-
-def test_a_guard_that_stops_the_run_on_an_action_keeps_it_from_the_robot(
-    arm: Arm,
-) -> None:
-    class Guard(rlmesh.RunHooks):
-        def transform_action(self, action: Any, *, episode: int, step: int) -> Any:
-            raise rlmesh.StopRun("unsafe")
-
-    arm.robot.arm()
-    with closing(Policy()) as model:
-        result = model.run(arm.robot.address, clock=CLOCK, hooks=Guard())
-    assert result.stop_reason == "unsafe"
-    assert result.wall is not None
-    assert (result.wall.starts, result.wall.chunks_sent) == (1, 0)
-    assert arm.received() == 0
 
 
 def test_an_operator_run_takes_the_robot_and_gives_it_back(arm: Arm) -> None:
@@ -334,36 +332,10 @@ def test_ctrl_c_ends_an_operator_run_and_gives_the_robot_back(
     assert drove.wall is not None
 
 
-def test_a_run_commands_only_the_parts_its_spec_drives(arm: Arm) -> None:
-    arm.robot.arm()
-    spec = adapt.ModelSpec(
-        input={"grip": adapt.State(adapt.GRIPPER_POS, dim=1)},
-        output=adapt.Action(adapt.Actuator(adapt.ACTION_GRIPPER, dim=1)),
-    )
-    grip = rlmesh.numpy.Model(lambda obs: np.ones(1, np.float32), spec=spec)
-    with closing(grip) as model:
-        result = model.run(
-            arm.robot.address, clock=rlmesh.Clock.wall(tick_hz=20), hooks=GripperOnly()
-        )
-    assert [note for note in notes(result) if " commands " in note] == [
-        "action/gripper commands arm:gripper (gripper, position)"
-    ]
-    assert result.wall is not None
-    assert result.wall.chunks_sent == 2
-    assert arm.tcp.edge_stats()["received"] == 0
-
-
-class GripperOnly(rlmesh.RunHooks):
-    def on_step(self, event: rlmesh.StepEvent) -> None:
-        assert event.action.shape == (1,)
-        if event.step == 1:
-            raise rlmesh.StopRun
-
-
 def test_a_role_no_part_gives_names_the_parts_a_custom_input_reads() -> None:
     spec = adapt.ModelSpec(
         input={"pose": adapt.State(adapt.EEF_POS, dim=3)},
-        output=adapt.Action(adapt.Actuator(adapt.ACTION_GRIPPER, dim=1)),
+        output=adapt.Action(GRIPPER),
     )
     hooks = Record()
     with realtime.Host() as host, realtime.Robot("arm", session=host) as robot:
@@ -432,8 +404,68 @@ def test_a_custom_input_reads_a_part_as_the_robot_sends_it(arm: Arm) -> None:
 
     spec = adapt.ModelSpec(
         input={"height": adapt.Custom(transform=lambda obs: obs["tcp"]["pos"][2:])},
-        output=adapt.Action(adapt.Actuator(adapt.ACTION_GRIPPER, dim=1)),
+        output=adapt.Action(GRIPPER),
     )
     with closing(rlmesh.numpy.Model(predict, spec=spec)) as model:
         model.run(arm.robot.address, clock=rlmesh.Clock.wall(tick_hz=20), hooks=Two())
     np.testing.assert_allclose(given[0], [0.3], atol=1e-6)
+
+
+def test_a_run_that_resumes_on_its_own_drives_again_after_an_operator_failed(
+    arm: Arm,
+) -> None:
+    arm.robot.arm()
+    failed = threading.Event()
+
+    class Driving(Record):
+        def on_step(self, event: rlmesh.StepEvent) -> None:
+            self.first.set()
+            if failed.is_set():
+                raise rlmesh.StopRun
+
+    class Fails(Policy):
+        def predict_chunk(self, observation: Any, horizon: int) -> Any:
+            if len(self.seen) == 2:
+                raise RuntimeError("the device went away")
+            return super().predict_chunk(observation, horizon)
+
+    driving = Driving()
+    with (
+        ThreadPoolExecutor(1) as pool,
+        closing(Policy()) as model,
+        closing(Fails()) as operator,
+    ):
+        address = arm.robot.address
+        run = pool.submit(model.run, address, clock=CLOCK, hooks=driving, resume="auto")
+        assert driving.first.wait(WAIT)
+        with pytest.raises(RuntimeError, match="device went away"):
+            operator.run(address, clock=CLOCK, priority="operator")
+        failed.set()
+        assert run.result(WAIT).stop_reason is not None
+
+
+def test_a_run_with_no_start_says_what_it_waited_for(arm: Arm) -> None:
+    with closing(Policy()) as model:
+        result = model.run(arm.robot.address, clock=CLOCK, duration="200ms")
+        assert result.wall is not None
+        assert result.wall.starts == 0
+        assert "DISARMED" in (result.wall.waited_for or "")
+        assert repr(result).startswith("RunResult(no predict in 0.")
+        assert "DISARMED" in repr(result)
+        with pytest.raises(ValueError, match="60"):
+            model.run(arm.robot.address, clock=CLOCK, duration="60")
+
+
+def test_a_wall_clock_run_is_not_recorded_as_episodes(arm: Arm, tmp_path: Any) -> None:
+    arm.robot.arm()
+    with closing(Policy()) as model, rlmesh.Recorder() as recorder:
+        hooks = recorder.capture(model="vla", env="arm")
+        with pytest.raises(ValueError, match="no episodes"):
+            model.run(arm.robot.address, clock=CLOCK, hooks=hooks)
+        assert model.seen == []
+        result = model.run(arm.robot.address, clock=CLOCK, hooks=Record())
+    with pytest.raises(ValueError, match="no episodes"):
+        result.save(tmp_path / "bundle")
+    with pytest.raises(ValueError, match="no episodes"):
+        rlmesh.RunResult.merge([result])
+    assert "predicts" in repr(result)

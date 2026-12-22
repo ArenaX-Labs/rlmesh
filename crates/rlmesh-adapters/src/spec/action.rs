@@ -108,6 +108,12 @@ pub struct Actuator {
         deserialize_with = "crate::spec::num::de_opt_number"
     )]
     pub unit: Option<f64>,
+    /// Env-side, for a robot: an action with a value anywhere that is not finite comes out as
+    /// infinity throughout, for the robot's side to drop whole, rather than thresholded, clamped or
+    /// converted into a command.
+    #[doc(hidden)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drops_nonfinite: bool,
     /// Unrecognized additive fields, retained for round-trip and surfaced to the
     /// publish-door `reject_unknowns` guard.
     #[serde(flatten)]
@@ -138,6 +144,7 @@ impl Default for Actuator {
             labels: None,
             polarity: None,
             unit: None,
+            drops_nonfinite: false,
             unknown: BTreeMap::new(),
         }
     }

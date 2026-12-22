@@ -91,12 +91,13 @@ impl PyClock {
     /// robot's address.
     ///
     /// ``tick_hz`` is the rate of the model's actions, in ticks per second:
-    /// each chunk's actions are that far apart. Unset, the control rate the
-    /// robot's commanded parts share. ``replan_every`` is how often a chunk
-    /// starts, in ticks or a time; unset, the model's own cadence, else every
-    /// tick. ``max_age`` is the oldest input a start takes, a time of at least
-    /// the time between starts: a start with an older one among the inputs the
-    /// model reads is skipped and counted as ``stale_input``. A part that
+    /// each chunk's actions are that far apart. A model that answers several
+    /// actions per predict needs it. Unset for one that answers one, the
+    /// control rate the robot's commanded parts share. ``replan_every`` is how
+    /// often a chunk starts, in ticks or a time; unset, the model's own
+    /// cadence, else every tick. ``max_age`` is the oldest input a start
+    /// takes: a start with an older one among the inputs the model reads is
+    /// skipped and counted as ``stale_input``. A part that
     /// declares a shorter bound of its own keeps it. Unset, each part's own
     /// bound, else three of its sample periods. A text never goes stale. A
     /// start before an input's first sample is skipped and counted as
@@ -180,6 +181,28 @@ pub(crate) fn bind_ticks(value: &Bound<'_, PyAny>) -> PyResult<u32> {
              turn a time into ticks",
         )),
     }
+}
+
+/// A time as a run setting takes it: seconds, a time with its unit or a timedelta.
+pub(crate) fn duration(name: &str, value: &Bound<'_, PyAny>) -> PyResult<Duration> {
+    let number = value.extract::<f64>().ok();
+    let time = match number {
+        Some(seconds) => Duration::try_from_secs_f64(seconds).ok(),
+        None => match value.extract::<String>().map(|text| text.parse::<Span>()) {
+            Ok(Ok(Span::Time(time))) => Some(time),
+            Ok(_) => None,
+            Err(_) => value.extract::<Duration>().ok(),
+        },
+    };
+    time.filter(|time| !time.is_zero()).ok_or_else(|| {
+        PyValueError::new_err(format!(
+            "{name} is a time above 0: seconds (60), a time with its unit (\"500ms\") or a \
+             timedelta, got {}",
+            value
+                .repr()
+                .map_or_else(|_| "?".into(), |text| text.to_string())
+        ))
+    })
 }
 
 fn span(name: &str, value: &Bound<'_, PyAny>) -> PyResult<Span> {

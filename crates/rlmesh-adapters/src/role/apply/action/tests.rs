@@ -60,6 +60,7 @@ fn one_segment(
         }],
         clip: None,
         in_dim: 1,
+        drops_nonfinite: false,
     }
 }
 
@@ -82,6 +83,7 @@ fn per_actuator_clip_clamps_to_its_range() {
         ],
         clip: None,
         in_dim: 2,
+        drops_nonfinite: false,
     };
     let got = ActionPlan::apply(&plan, &numbers(&[5.0, 5.0])).unwrap();
     assert_eq!(got[0], 1.0);
@@ -105,6 +107,7 @@ fn opaque_fill_segment_emits_the_constant() {
         ],
         clip: None,
         in_dim: 1,
+        drops_nonfinite: false,
     };
     let got = ActionPlan::apply(&plan, &numbers(&[0.7])).unwrap();
     assert_eq!(got, vec![0.7, 0.5, 0.5, 0.5]);
@@ -121,6 +124,7 @@ fn model_side_corrections_apply_before_env_side() {
         }],
         clip: None,
         in_dim: 1,
+        drops_nonfinite: false,
     };
     let out = ActionPlan::apply(&plan, &numbers(&[0.3])).unwrap();
     assert!((out[0] - 0.6).abs() < 1e-6);
@@ -663,4 +667,23 @@ fn a_threshold_is_advised_only_when_it_splits_the_range_of_every_element() {
         );
         assert_eq!(says("set the"), advised, "{stuck:?}");
     }
+}
+
+#[test]
+fn an_action_that_is_not_finite_comes_out_infinite_only_for_an_env_that_drops_it() {
+    let binary = || Actuator {
+        binary: true,
+        ..gripper(Some((0.0, 1.0)))
+    };
+    let plan = resolve(binary(), gripper(Some((0.0, 1.0))), &mut Vec::new());
+    assert_eq!(plan.apply(&[f32::NAN]).unwrap(), [0.0]);
+    let env = Actuator {
+        drops_nonfinite: true,
+        ..gripper(Some((0.0, 1.0)))
+    };
+    let plan = resolve(binary(), env, &mut Vec::new());
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert_eq!(plan.apply(&[bad]).unwrap(), [f32::INFINITY]);
+    }
+    assert_eq!(plan.apply(&[0.9]).unwrap(), [1.0]);
 }

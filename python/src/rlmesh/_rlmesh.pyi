@@ -441,12 +441,13 @@ class Clock:
         robot's address.
         
         ``tick_hz`` is the rate of the model's actions, in ticks per second:
-        each chunk's actions are that far apart. Unset, the control rate the
-        robot's commanded parts share. ``replan_every`` is how often a chunk
-        starts, in ticks or a time; unset, the model's own cadence, else every
-        tick. ``max_age`` is the oldest input a start takes, a time of at least
-        the time between starts: a start with an older one among the inputs the
-        model reads is skipped and counted as ``stale_input``. A part that
+        each chunk's actions are that far apart. A model that answers several
+        actions per predict needs it. Unset for one that answers one, the
+        control rate the robot's commanded parts share. ``replan_every`` is how
+        often a chunk starts, in ticks or a time; unset, the model's own
+        cadence, else every tick. ``max_age`` is the oldest input a start
+        takes: a start with an older one among the inputs the model reads is
+        skipped and counted as ``stale_input``. A part that
         declares a shorter bound of its own keeps it. Unset, each part's own
         bound, else three of its sample periods. A text never goes stale. A
         start before an input's first sample is skipped and counted as
@@ -693,7 +694,7 @@ class PyEpisodeArtifacts:
 
 @typing.final
 class PyModel:
-    def __init__(self, predict_fn: collections.abc.Callable[[Value], Value], configure_fn: collections.abc.Callable[[EnvContract], object] | None = None, on_episode_end: collections.abc.Callable[[str], None] | None = None, on_close: collections.abc.Callable[[], None] | None = None, predict_chunk_fn: collections.abc.Callable[[Value, int], Value] | None = None, predict_batch_fn: collections.abc.Callable[[list[Value], list[dict[str, typing.Any]]], list[Value]] | None = None, predict_chunk_batch_fn: collections.abc.Callable[[list[Value], int, list[dict[str, typing.Any]]], list[Value]] | None = None, allow_fusion: bool = True, stacks_batches: bool = True, native_chunk: int | None = None, on_route_drop: collections.abc.Callable[[str], None] | None = None, reset_options_fn: collections.abc.Callable[[dict[str, typing.Any]], typing.Any] | None = None, name: str | None = None, preprocess_fn: collections.abc.Callable[[Value], typing.Any] | None = None, preprocess_chunk_fn: collections.abc.Callable[[Value], typing.Any] | None = None, preprocess_batch_fn: collections.abc.Callable[[list[Value]], typing.Any] | None = None, preprocess_chunk_batch_fn: collections.abc.Callable[[list[Value]], typing.Any] | None = None, execution_horizon: int | None = None, timing_execution: int | None = None, drives: list[tuple[str, str | None]] | None = None, drops_actions: bool = False) -> None: ...
+    def __init__(self, predict_fn: collections.abc.Callable[[Value], Value], configure_fn: collections.abc.Callable[[EnvContract], object] | None = None, on_episode_end: collections.abc.Callable[[str], None] | None = None, on_close: collections.abc.Callable[[], None] | None = None, predict_chunk_fn: collections.abc.Callable[[Value, int], Value] | None = None, predict_batch_fn: collections.abc.Callable[[list[Value], list[dict[str, typing.Any]]], list[Value]] | None = None, predict_chunk_batch_fn: collections.abc.Callable[[list[Value], int, list[dict[str, typing.Any]]], list[Value]] | None = None, allow_fusion: bool = True, stacks_batches: bool = True, native_chunk: int | None = None, on_route_drop: collections.abc.Callable[[str], None] | None = None, reset_options_fn: collections.abc.Callable[[dict[str, typing.Any]], typing.Any] | None = None, name: str | None = None, preprocess_fn: collections.abc.Callable[[Value], typing.Any] | None = None, preprocess_chunk_fn: collections.abc.Callable[[Value], typing.Any] | None = None, preprocess_batch_fn: collections.abc.Callable[[list[Value]], typing.Any] | None = None, preprocess_chunk_batch_fn: collections.abc.Callable[[list[Value]], typing.Any] | None = None, execution_horizon: int | None = None, timing_execution: int | None = None, spec_fn: collections.abc.Callable[[], str | None] | None = None) -> None: ...
     @staticmethod
     def served(address: str, timeout_s: float = 30, timing_execution: int | None = None, suites: list[str] | None = None, post_quantum_integrity: bool | None = None) -> PyModel: ...
     def set_inner_models(self, inners: list[tuple[int, PyModel]]) -> None: ...

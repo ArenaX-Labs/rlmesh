@@ -7,10 +7,10 @@ use std::time::Duration;
 
 use rlmesh_session::spec::{ControllerSpec, RunOptions};
 use rlmesh_session::wire::path::is_identifier;
-use rlmesh_session::wire::{FieldSpec, PartPath, PartSpec, ParticipantId};
+use rlmesh_session::wire::{FieldSpec, PartSpec, ParticipantId};
 use serde_json::{Map, Value as Json, json};
 
-use crate::clock::{Span, Wall};
+use crate::clock::Wall;
 use crate::{Error, Result};
 
 /// How a wall-clock run paces its model.
@@ -30,11 +30,6 @@ impl Cadence {
     /// Starts per second.
     pub(crate) fn replan_hz(&self) -> f64 {
         self.tick_hz / f64::from(self.replan_every)
-    }
-
-    /// The time between starts.
-    pub(crate) fn replan_period(&self) -> Duration {
-        Duration::from_secs_f64(1.0 / self.replan_hz())
     }
 }
 
@@ -67,30 +62,6 @@ pub(crate) fn tick_rate(wall: &Wall, robot: &str, commanded: &[&PartSpec]) -> Re
     }
 }
 
-/// `span` in ticks at `tick_hz`: refused unless it is a whole, positive number of them.
-pub(crate) fn ticks(span: Span, tick_hz: f64) -> Result<u32> {
-    let ticks = match span {
-        Span::Ticks(ticks) => ticks,
-        Span::Time(time) => {
-            let exact = time.as_secs_f64() * tick_hz;
-            let whole = exact.round();
-            if (exact - whole).abs() > 1e-6 || whole < 1.0 || whole > f64::from(u32::MAX) {
-                return Err(Error::invalid_argument(format!(
-                    "replan_every {span} is {exact} ticks at {tick_hz} Hz: give a whole number \
-                     of ticks, or a time that is one"
-                )));
-            }
-            whole as u32
-        }
-    };
-    if ticks == 0 {
-        return Err(Error::invalid_argument(
-            "replan_every 0: a wall-clock run starts a chunk every 1 tick or more",
-        ));
-    }
-    Ok(ticks)
-}
-
 /// The names a run gives its inputs and actions: each part's path with `/` as `_`, else
 /// `prefix` and its place.
 fn entry_names(prefix: &str, paths: &[&str]) -> Vec<String> {
@@ -119,13 +90,21 @@ fn schema(fields: &[FieldSpec]) -> Json {
     Json::Object(fields.collect())
 }
 
-/// A wall-clock run's controller spec and bind options, and each input's and action's name
-/// beside the contract entry it stands for.
+/// Where an observed entry's value comes from: a controller input, which reads a part of
+/// these fields.
+pub(crate) struct Source {
+    pub(crate) entry: String,
+    pub(crate) input: String,
+    pub(crate) fields: Vec<FieldSpec>,
+}
+
+/// A wall-clock run's controller spec and bind options, each observed entry's source, and the
+/// name of each commanded part's action, in the parts' order.
 pub(crate) struct Controlled {
     pub(crate) spec: ControllerSpec,
     pub(crate) options: RunOptions,
-    pub(crate) inputs: Vec<(String, String)>,
-    pub(crate) actions: Vec<(String, String)>,
+    pub(crate) entries: Vec<Source>,
+    pub(crate) actions: Vec<String>,
 }
 
 /// The controller spec that reads `read` (each part by its contract entry) at its latest
@@ -134,7 +113,7 @@ pub(crate) fn controlled(
     name: &str,
     robot: &ParticipantId,
     read: &[(&str, &PartSpec)],
-    commanded: &[(&str, &PartSpec)],
+    commanded: &[&PartSpec],
     cadence: &Cadence,
     max_age: Option<Duration>,
 ) -> Result<Controlled> {
@@ -142,22 +121,13 @@ pub(crate) fn controlled(
     let mut options = RunOptions::named(name)
         .robot(robot.as_str())
         .map_err(refused)?;
-    let in_names = entry_names(
-        "input",
-        &read
-            .iter()
-            .map(|(_, p)| p.path.as_str())
-            .collect::<Vec<_>>(),
-    );
-    let out_names = entry_names(
-        "action",
-        &commanded
-            .iter()
-            .map(|(_, p)| p.path.as_str())
-            .collect::<Vec<_>>(),
-    );
+    let read_paths: Vec<&str> = read.iter().map(|(_, p)| p.path.as_str()).collect();
+    let driven_paths: Vec<&str> = commanded.iter().map(|p| p.path.as_str()).collect();
+    let in_names = entry_names("input", &read_paths);
+    let actions = entry_names("action", &driven_paths);
     let mut inputs = Map::new();
-    for (name, (_, part)) in in_names.iter().zip(read) {
+    let mut entries = Vec::with_capacity(read.len());
+    for (name, (observed, part)) in in_names.into_iter().zip(read) {
         let mut entry = json!({"kind": part.kind});
         if part.kind.contains('/') {
             entry["fields"] = schema(&part.fields);
@@ -167,9 +137,14 @@ pub(crate) fn controlled(
         }
         inputs.insert(name.clone(), entry);
         options.at.insert(name.clone(), part.path.clone());
+        entries.push(Source {
+            entry: (*observed).to_string(),
+            input: name,
+            fields: part.fields.clone(),
+        });
     }
-    let mut actions = Map::new();
-    for (name, (_, part)) in out_names.iter().zip(commanded) {
+    let mut outputs = Map::new();
+    for (name, part) in actions.iter().zip(commanded) {
         let Some(command) = &part.command else {
             continue;
         };
@@ -185,27 +160,14 @@ pub(crate) fn controlled(
         if let Some(rotation) = command.fields.iter().find(|f| !f.rotation.is_empty()) {
             entry["rotation"] = json!(rotation.rotation);
         }
-        actions.insert(name.clone(), entry);
-        let path: PartPath = part.path.clone();
-        options.at.insert(name.clone(), path);
+        outputs.insert(name.clone(), entry);
+        options.at.insert(name.clone(), part.path.clone());
     }
-    let text = Json::Object(Map::from_iter([
-        ("hz".to_string(), json!(cadence.replan_hz())),
-        ("inputs".to_string(), Json::Object(inputs)),
-        ("actions".to_string(), Json::Object(actions)),
-    ]))
-    .to_string();
-    let spec = ControllerSpec::parse(&text).map_err(refused)?;
+    let text = json!({"hz": cadence.replan_hz(), "inputs": inputs, "actions": outputs});
     Ok(Controlled {
-        spec,
+        spec: ControllerSpec::parse(&text.to_string()).map_err(refused)?,
         options,
-        inputs: in_names
-            .into_iter()
-            .zip(read.iter().map(|(entry, _)| (*entry).to_string()))
-            .collect(),
-        actions: out_names
-            .into_iter()
-            .zip(commanded.iter().map(|(entry, _)| (*entry).to_string()))
-            .collect(),
+        entries,
+        actions,
     })
 }

@@ -1,0 +1,565 @@
+#![allow(clippy::unwrap_used)]
+
+//! What keeps a robot from moving when it should not: one test for each rule of the table in
+//! `src/run/wall.rs`, by its name. Every wait is on a condition.
+
+mod common;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use common::arm::*;
+use rlmesh::prelude::*;
+use rlmesh::{Clock, DType, Flow, Priority, RunHooks, RunMode, RunOptions, StepEvent, Tensor};
+
+fn at(clock: Option<Clock>) -> RunOptions<'static> {
+    RunOptions {
+        clock,
+        ..Default::default()
+    }
+}
+
+fn operating() -> RunOptions<'static> {
+    RunOptions {
+        priority: Some(Priority::Operator),
+        ..at(wall(20.0, 1))
+    }
+}
+
+const JOINT_GRIP_SPEC: &str = r#"{
+  "input": {"q": {"type": "state", "components": [{"dim": 6, "role": "proprio/joint_pos"}]}},
+  "output": {"components": [
+    {"dim": 6, "role": "action/joint_pos"},
+    {"dim": 1, "role": "action/gripper", "polarity": "open", "range": [0, 1]}]}
+}"#;
+
+/// Refused, before the robot was held or moved.
+fn refused(world: &World, robot: &Publishing, spec: &str, action: Vec<f32>) -> String {
+    let model = spec_model(&Always(action), spec);
+    let options = at(wall(20.0, 1));
+    let refused = run(&model, &world.address(), options).unwrap_err();
+    world.until("nobody holding the robot", |s| s.leases.is_empty());
+    assert!(robot.dispatched.lock().unwrap().is_empty());
+    refused.to_string()
+}
+
+#[test]
+fn shadow_moves_nothing_on_an_armed_free_robot_nor_once_the_run_beside_it_ends() {
+    let world = World::start(VLA_ROBOT);
+    world.arm();
+    let robot = world.publishing(&ALL);
+    let shadowing = || RunOptions {
+        mode: Some(RunMode::Shadow),
+        ..at(wall(20.0, 1))
+    };
+    let address = world.address();
+    let shadow = spec_model(&Always(vec![0.3; 7]), VLA_SPEC);
+    let ((), result) = during(&shadow, &address, shadowing(), |run| run.step(3));
+    let alone = result.unwrap().wall.unwrap();
+    assert!(alone.shadow_predictions >= 3, "{alone:?}");
+    assert_eq!(alone.chunks_sent, 0, "{alone:?}");
+    world.until("nobody holding the robot", |s| s.leases.is_empty());
+
+    let live = spec_model(&Always(vec![0.1; 7]), VLA_SPEC);
+    let ((), result) = during(&shadow, &address, shadowing(), |shadow| {
+        let ((), live) = during(&live, &address, at(wall(20.0, 1)), |_| {
+            robot.until("tcp", |v| v[0] == 0.1);
+            shadow.step(1);
+        });
+        live.unwrap();
+        world.until("the live run gone", |s| s.leases.is_empty());
+        shadow.step(4);
+        world.until("nobody holding the robot", |s| s.leases.is_empty());
+    });
+    assert_eq!(result.unwrap().wall.unwrap().chunks_sent, 0);
+    assert!(robot.of("tcp").iter().all(|v| v[0] == 0.1));
+}
+
+#[test]
+fn units_of_a_limit_in_degrees_are_converted_before_a_model_s_range_maps_onto_it() {
+    let world = World::start(
+        r#"{"arm": {"kind": "joints", "names": ["a", "b"], "fields": ["pos"], "hz": 100,
+            "units": {"pos": "deg"}, "command": "position", "safe": "stop",
+            "max_action_age_ms": 1000, "limits": {"pos": [-170, 170]}}}"#,
+    );
+    world.arm();
+    let robot = world.publishing(&["arm"]);
+    let spec = r#"{
+      "input": {"q": {"type": "state", "components": [
+        {"role": "proprio/joint_pos", "labels": ["a", "b"]}]}},
+      "output": {"components": [
+        {"dim": 2, "role": "action/joint_pos", "labels": ["a", "b"], "range": [-1, 1]}]}}"#;
+    let model = spec_model(&Always(vec![0.1, 0.0]), spec);
+    let (moved, _) = during(&model, &world.address(), at(wall(20.0, 1)), |_| {
+        robot.until("arm", |_| true)
+    });
+    assert!(
+        (moved[0] - 17.0).abs() < 1e-3,
+        "a tenth of 170 degrees: {moved:?}"
+    );
+}
+
+/// Answers its count as the pose's step, eight actions long, and waits inside a predict when told.
+#[derive(Clone)]
+struct Counted {
+    count: Arc<Mutex<f32>>,
+    hold: Arc<AtomicBool>,
+    inside: mpsc::Sender<f32>,
+    go: Arc<Mutex<mpsc::Receiver<()>>>,
+}
+
+impl Policy for Counted {
+    const CORNERS: Corners = Corners::PREDICT.union(Corners::PREDICT_CHUNK);
+    const NATIVE_CHUNK: Option<u32> = Some(8);
+
+    fn predict(&mut self, observation: Value) -> rlmesh::Result<Value> {
+        self.predict_chunk(observation, 8)
+    }
+
+    fn predict_chunk(&mut self, _: Value, _: u32) -> rlmesh::Result<Value> {
+        let count = {
+            let mut count = self.count.lock().unwrap();
+            *count += 1.0;
+            *count
+        };
+        if self.hold.swap(false, Ordering::SeqCst) {
+            self.inside.send(count).unwrap();
+            self.go.lock().unwrap().recv_timeout(WAIT).unwrap();
+        }
+        let row = [count / 1000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5];
+        let bytes: Vec<u8> = (0..8)
+            .flat_map(|_| row)
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        Ok(Value::Tensor(Tensor::new(&bytes, &[8, 7], DType::Float32)?))
+    }
+}
+
+/// Runs a model held inside a predict while `interrupt` stops the robot and gives it back, and
+/// asserts that what it answered then never reached the robot.
+fn a_chunk_from_before(interrupt: impl FnOnce(&World, &str)) {
+    let world = World::start(VLA_ROBOT);
+    world.arm();
+    let robot = world.publishing(&ALL);
+    let (inside, entered) = mpsc::channel();
+    let (go, waits) = mpsc::channel();
+    let counted = Counted {
+        count: Arc::default(),
+        hold: Arc::default(),
+        inside,
+        go: Arc::new(Mutex::new(waits)),
+    };
+    let model = spec_model(&counted, VLA_SPEC);
+    let address = world.address();
+    let ((), result) = during(&model, &address, at(wall(20.0, 4)), |_| {
+        robot.until("tcp", |v| v[0] > 0.0);
+        let mut me = None;
+        world.until("the model holding the robot", |s| {
+            me = holder(s, "tcp");
+            me.is_some()
+        });
+        counted.hold.store(true, Ordering::SeqCst);
+        let held = entered.recv_timeout(WAIT).unwrap();
+        interrupt(&world, &address);
+        world.until("the model holding the robot again", |s| {
+            holder(s, "tcp") == me && holder(s, "gripper") == me
+        });
+        go.send(()).unwrap();
+        robot.until("tcp", |v| v[0] > (held + 0.5) / 1000.0);
+        let from_before = (held / 1000.0 - 1e-6)..(held / 1000.0 + 1e-6);
+        let sent = robot.of("tcp");
+        assert!(
+            !sent.iter().any(|v| from_before.contains(&v[0])),
+            "{sent:?}"
+        );
+    });
+    let wall = result.unwrap().wall.unwrap();
+    assert_eq!(wall.dropped["lease_changed"], 1, "{wall:?}");
+}
+
+#[test]
+fn lease_a_chunk_begun_before_a_disarm_is_dropped_after_the_re_arm() {
+    a_chunk_from_before(|world, _| {
+        world.disarm();
+        world.until("the lease ended", |s| s.leases.is_empty());
+        world.arm();
+    });
+}
+
+#[test]
+fn lease_a_chunk_begun_before_an_e_stop_is_dropped_after_the_re_arm() {
+    a_chunk_from_before(|world, _| {
+        let robot = world.robot.participant();
+        world.rt.block_on(robot.estop("test")).unwrap();
+        world.until("the lease ended", |s| s.leases.is_empty());
+        world.robot.clear_estop();
+        world.rt.block_on(robot.clear()).unwrap();
+        world.disarm();
+        world.arm();
+    });
+}
+
+#[test]
+fn lease_a_chunk_begun_before_an_operator_drove_is_dropped_after_the_hand_back() {
+    a_chunk_from_before(|_, address| {
+        let operator = spec_model(&Always(vec![-0.5; 7]), VLA_SPEC);
+        let ((), result) = during(&operator, address, operating(), |run| run.step(2));
+        result.unwrap();
+    });
+}
+
+/// [`VLA_SPEC`] with its gripper output and its delta as `gripper` and `delta` say.
+fn vla(gripper: &str, delta: &str, allow: &str) -> String {
+    let spec = VLA_SPEC
+        .replace(
+            r#"{"dim": 1, "role": "action/gripper", "polarity": "open", "range": [0, 1]}"#,
+            &format!(r#"{{"dim": 1, "role": "action/gripper", {gripper}}}"#),
+        )
+        .replace(
+            r#""role": "action/delta_eef_pos", "unit": 1.0"#,
+            &format!(r#""role": "action/delta_eef_pos", {delta}"#),
+        );
+    let spec = spec.trim_end().strip_suffix('}').unwrap().to_string();
+    let spec = format!(r#"{spec}, "allow": {allow}}}"#);
+    assert_ne!(spec, VLA_SPEC);
+    spec
+}
+
+#[test]
+fn meaning_that_one_side_leaves_open_is_refused_and_what_both_state_is_converted() {
+    let world = World::start(VLA_ROBOT);
+    world.arm();
+    let robot = world.publishing(&ALL);
+    let close = vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+    let (closes, five_cm) = (
+        r#""polarity": "close", "range": [0, 1]"#,
+        r#""unit": 0.05, "range": [-1, 1]"#,
+    );
+    let open = refused(
+        &world,
+        &robot,
+        &vla(r#""binary": true"#, r#""invert": false"#, "[]"),
+        close.clone(),
+    );
+    for named in [
+        "action/gripper on arm:gripper: the spec does not state polarity",
+        "action/delta_eef_pos on arm:tcp: the spec does not state unit",
+        r#"Actuator("action/gripper", dim=1, binary=True, polarity="open")"#,
+        "Check each one against how the model was trained",
+    ] {
+        assert!(open.contains(named), "{named}: {open}");
+    }
+    let turned = refused(&world, &robot, &vla(closes, five_cm, "[]"), close.clone());
+    assert!(
+        turned.contains("flip_gripper") || turned.contains("convert_units"),
+        "{turned}"
+    );
+
+    let allowed = vla(closes, five_cm, r#"["flip_gripper", "convert_units"]"#);
+    let model = spec_model(&Always(close), &allowed);
+    let (moved, _) = during(&model, &world.address(), at(wall(20.0, 1)), |_| {
+        let gripper = robot.until("gripper", |_| true);
+        (robot.until("tcp", |_| true)[0], gripper[0])
+    });
+    assert!((moved.0 - 0.05).abs() < 1e-6, "one unit is 5 cm: {moved:?}");
+    assert!(moved.1.abs() < 1e-6, "closed: {moved:?}");
+
+    let bare = r#"{"arm": {"kind": "joints", "count": 6, "hz": 100, "command": "position",
+        "safe": "stop"}}"#;
+    let world = World::start(bare);
+    world.arm();
+    let robot = world.publishing(&["arm"]);
+    let ranged = JOINT_SPEC.replace(
+        r#""role": "action/joint_pos""#,
+        r#""role": "action/joint_pos", "range": [-1, 1]"#,
+    );
+    let nothing = refused(&world, &robot, &ranged, vec![0.5; 6]);
+    assert!(nothing.contains("has nothing to map onto"), "{nothing}");
+}
+
+#[test]
+fn frame_that_differs_or_has_no_word_is_refused_by_both_names() {
+    let refused_in = |frame: &str, spec: &str| {
+        let world = World::start(&VLA_ROBOT.replace("robot_base", frame));
+        world.arm();
+        let robot = world.publishing(&ALL);
+        refused(&world, &robot, spec, vec![0.0; 7])
+    };
+    let other = refused_in("tool", VLA_SPEC);
+    assert!(
+        other.contains(r#"the spec's frame is "robot_base" and the robot's is "tool""#),
+        "{other}"
+    );
+    let silent = VLA_SPEC.replace(r#", "frame": "robot_base""#, "");
+    for spec in [VLA_SPEC, silent.as_str()] {
+        let wordless = refused_in("base", spec);
+        for named in [
+            r#"the robot's is "base""#,
+            r#"["world", "robot_base", "tool"]"#,
+        ] {
+            assert!(wordless.contains(named), "{named}: {wordless}");
+        }
+    }
+}
+
+#[test]
+fn changed_parts_of_a_robot_that_came_back_end_the_run_before_it_moves() {
+    let declared = |names: &str| {
+        format!(
+            r#"{{"arm": {{"kind": "joints", "names": {names}, "fields": ["pos"], "hz": 100,
+                "command": "position", "safe": "stop", "max_action_age_ms": 1000}}}}"#
+        )
+    };
+    let mut world = World::start(&declared(r#"["base", "wrist"]"#));
+    world.arm();
+    let robot = world.publishing(&["arm"]);
+    let labels = r#""labels": ["base", "wrist"]"#;
+    let spec = format!(
+        r#"{{"input": {{"q": {{"type": "state", "components": [
+            {{"role": "proprio/joint_pos", {labels}}}]}}}},
+          "output": {{"components": [{{"dim": 2, "role": "action/joint_pos", {labels}}}]}}}}"#
+    );
+    let model = spec_model(&Always(vec![1.0, 0.0]), &spec);
+    let address = world.address();
+    let (ended, result) = during(&model, &address, at(wall(20.0, 1)), |run| {
+        robot.until("arm", |v| v == [1.0, 0.0]);
+        drop(robot);
+        world.restart_robot(&declared(r#"["wrist", "base"]"#));
+        let again = world.publishing(&["arm"]);
+        let arm = rlmesh_session::wire::ParticipantId::new("arm").unwrap();
+        let _ = world.rt.block_on(world.robot.participant().rearm(&arm));
+        world.arm();
+        while run.steps.recv_timeout(WAIT).is_ok() {}
+        again.of("arm")
+    });
+    assert!(
+        ended.is_empty(),
+        "the robot that came back moved: {ended:?}"
+    );
+    let error = result.unwrap_err().to_string();
+    for named in [r#"["base", "wrist"]"#, r#"["wrist", "base"]"#, "arm:arm"] {
+        assert!(error.contains(named), "{named}: {error}");
+    }
+}
+
+#[test]
+fn rate_of_a_chunked_model_s_actions_is_asked_for_and_never_guessed() {
+    let world = World::start(VLA_ROBOT);
+    world.arm();
+    let robot = world.publishing(&ALL);
+    let eight = model(&Eight::default());
+    let refused = run(&eight, &world.address(), at(Clock::wall().into()))
+        .unwrap_err()
+        .to_string();
+    for named in [
+        "8 actions per predict",
+        "tick_hz",
+        "100 Hz",
+        "a spec has no field",
+    ] {
+        assert!(refused.contains(named), "{named}: {refused}");
+    }
+    assert!(robot.of("tcp").is_empty());
+
+    let one = spec_model(&Always(vec![0.0; 7]), VLA_SPEC);
+    let options = at(Clock::wall().into());
+    let ((), result) = during(&one, &world.address(), options, |run| run.step(1));
+    assert_eq!(result.unwrap().clock.unwrap().tick_hz, Some(100.0));
+}
+
+#[test]
+fn held_parts_refuse_a_run_by_their_holder_s_name_and_it_never_drives_after() {
+    let world = World::start(VLA_ROBOT);
+    world.arm();
+    let robot = world.publishing(&ALL);
+    let address = world.address();
+    let first = spec_model(&Always(vec![0.1; 7]), VLA_SPEC);
+    let second = spec_model(&Always(vec![0.3; 7]), VLA_SPEC);
+    let ((), result) = during(&first, &address, operating(), |_| {
+        robot.until("tcp", |v| v[0] == 0.1);
+        let mut me = None;
+        world.until("the first holding the robot", |s| {
+            me = holder(s, "tcp");
+            me.is_some()
+        });
+        for options in [operating(), at(wall(20.0, 1))] {
+            let refused = run(&second, &address, options).unwrap_err().to_string();
+            let named = format!("is held by {} (operator)", me.as_ref().unwrap());
+            assert!(refused.contains(&named), "{refused}");
+        }
+    });
+    result.unwrap();
+    world.until("the robot free", |s| s.leases.is_empty());
+    assert!(robot.of("tcp").iter().all(|v| v[0] == 0.1));
+}
+
+/// A model drives `model`'s parts while an operator drives and gives back `operator`'s;
+/// `meanwhile` sees who holds what then.
+fn taken_over(
+    model: (&str, usize),
+    operator: (&str, usize),
+    meanwhile: impl Fn(Option<String>, Option<String>, &str),
+) -> rlmesh::WallRun {
+    let world = World::start(UR10E);
+    world.arm();
+    let _robot = world.publishing(&["arm", "arm/tcp", "gripper"]);
+    let address = world.address();
+    let of = |(spec, width): (&str, usize)| spec_model(&Zeros(width), spec);
+    let (model, operator) = (of(model), of(operator));
+    let ((), result) = during(&model, &address, at(wall(20.0, 1)), |run| {
+        run.step(1);
+        let mut before = (None, None);
+        world.until("the model holding its parts", |s| {
+            before = (holder(s, "arm"), holder(s, "gripper"));
+            before.0.is_some()
+        });
+        let me = before.0.clone().unwrap();
+        let ((), operated) = during(&operator, &address, operating(), |operator| {
+            operator.step(1);
+            let mut now = (None, None);
+            world.until("the model holding nothing", |s| {
+                now = (holder(s, "arm"), holder(s, "gripper"));
+                now.0.is_some() && now.0.as_ref() != Some(&me) && now.1.as_ref() != Some(&me)
+            });
+            meanwhile(now.0, now.1, &me);
+            while run.steps.try_recv().is_ok() {}
+            operator.step(3);
+            assert!(
+                run.steps.try_recv().is_err(),
+                "the model predicted meanwhile"
+            );
+        });
+        operated.unwrap();
+        world.until("each part back where it was", |s| {
+            (holder(s, "arm"), holder(s, "gripper")) == before
+        });
+        run.step(1);
+    });
+    result.unwrap().wall.unwrap()
+}
+
+#[test]
+fn hand_back_returns_what_was_taken_and_frees_what_was_not() {
+    let wall = taken_over((JOINT_SPEC, 6), (JOINT_GRIP_SPEC, 7), |arm, gripper, me| {
+        assert_eq!(arm, gripper, "the operator holds both");
+        assert_ne!(arm.as_deref(), Some(me));
+    });
+    assert!(wall.parked > Duration::ZERO, "{wall:?}");
+}
+
+#[test]
+fn all_or_none_of_its_parts_are_a_run_s_while_a_person_holds_one() {
+    let wall = taken_over((JOINT_GRIP_SPEC, 7), (JOINT_SPEC, 6), |_, gripper, _| {
+        assert_eq!(gripper, None, "the gripper is given back, not kept");
+    });
+    assert!(wall.parked > Duration::ZERO, "{wall:?}");
+}
+
+/// Puts a value that is not finite in the first action it sees.
+struct Breaks {
+    seen: mpsc::Sender<i64>,
+    broken: bool,
+}
+
+impl RunHooks for Breaks {
+    fn transform_action(&mut self, _: i64, _: i64, _: &Value) -> rlmesh::Result<Option<Value>> {
+        if std::mem::replace(&mut self.broken, true) {
+            return Ok(None);
+        }
+        let mut row = [0.0_f32; 7];
+        row[6] = f32::NAN;
+        let bytes: Vec<u8> = row.iter().flat_map(|v| v.to_le_bytes()).collect();
+        Ok(Some(Value::Tensor(Tensor::new(
+            &bytes,
+            &[7],
+            DType::Float32,
+        )?)))
+    }
+
+    fn on_step(&mut self, event: &StepEvent) -> rlmesh::Result<Flow> {
+        let _ = self.seen.send(event.step);
+        Ok(match event.step {
+            0 => Flow::Continue,
+            _ => Flow::Stop(None),
+        })
+    }
+}
+
+#[test]
+fn finite_or_dropped_for_every_part_and_the_run_goes_on() {
+    let world = World::start(VLA_ROBOT);
+    world.arm();
+    let robot = world.publishing(&ALL);
+    let address = world.address();
+    let binary = vla(
+        r#""polarity": "open", "binary": true"#,
+        r#""unit": 1.0"#,
+        "[]",
+    );
+    for (spec, at, bad) in [
+        (VLA_SPEC, 0, f32::INFINITY),
+        (binary.as_str(), 6, f32::NAN),
+        (binary.as_str(), 0, f32::NEG_INFINITY),
+    ] {
+        let mut action = vec![0.0; 7];
+        action[at] = bad;
+        let model = spec_model(&Always(action), spec);
+        let options = self::at(wall(20.0, 1));
+        let ((), result) = during(&model, &address, options, |run| run.step(3));
+        let wall = result.unwrap().wall.unwrap();
+        assert!(wall.dropped["not_finite"] >= 3, "{wall:?}");
+        assert_eq!(wall.chunks_sent, 0, "{wall:?}");
+    }
+    assert!(robot.dispatched.lock().unwrap().is_empty());
+
+    let (seen, _steps) = mpsc::channel();
+    let mut breaks = Breaks {
+        seen,
+        broken: false,
+    };
+    let options = RunOptions {
+        hooks: Some(&mut breaks),
+        ..self::at(wall(20.0, 1))
+    };
+    let model = spec_model(&Always(vec![0.0; 7]), VLA_SPEC);
+    let wall = run(&model, &address, options).unwrap().wall.unwrap();
+    assert_eq!(wall.dropped["not_finite"], 1, "{wall:?}");
+    assert_eq!(wall.chunks_sent, 2, "one start, two parts: {wall:?}");
+}
+
+#[test]
+fn class_of_a_run_is_never_safety() {
+    let world = World::start(VLA_ROBOT);
+    let options = RunOptions {
+        priority: Some(Priority::Safety),
+        ..at(wall(20.0, 1))
+    };
+    let refused = run(&model(&Steady::default()), &world.address(), options).unwrap_err();
+    let refused = refused.to_string();
+    assert!(
+        refused.contains("belongs to monitors and stops"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn a_robot_whose_host_goes_away_ends_the_run_in_words() {
+    let mut world = World::start(VLA_ROBOT);
+    world.arm();
+    let _robot = world.publishing(&ALL);
+    let address = world.address();
+    let model = model(&Steady::default());
+    let ((), result) = during(&model, &address, at(wall(20.0, 4)), |run| {
+        run.step(1);
+        world.close_host();
+        while run.steps.recv_timeout(WAIT).is_ok() {}
+    });
+    let error = result.unwrap_err();
+    assert!(matches!(error, rlmesh::Error::Connection(_)), "{error:?}");
+    assert_eq!(
+        error.to_string(),
+        "the robot's session ended: its host went away"
+    );
+}

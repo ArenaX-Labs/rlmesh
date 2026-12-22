@@ -404,7 +404,7 @@ pub trait RouteResolver: Send + Sync {
     /// The robot parts the spec it resolves drives, as [`ModelHandler::drives`] answers.
     ///
     /// [`ModelHandler::drives`]: crate::binding::model::ModelHandler::drives
-    fn drives(&self) -> Drives {
-        Drives::Unknown
+    fn drives(&self) -> Result<Drives> {
+        Ok(Drives::Unknown)
     }
 }

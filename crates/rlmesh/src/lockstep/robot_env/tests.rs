@@ -562,18 +562,18 @@ fn a_catalog_vla_spec_binds_cameras_pose_and_gripper_parts() {
 const UR10E: &str = include_str!("../../../../rlmesh-protocol/tests/fixtures/robots/ur10e.json");
 
 fn drives(robot_json: &str, roles: &[(&str, Option<&str>)]) -> Result<Vec<String>, String> {
-    let targets = ActionTargets {
-        roles: roles
-            .iter()
-            .map(|(role, part)| (role.to_string(), part.map(str::to_owned)))
-            .collect(),
-        drops: false,
-    };
-    chosen(robot_json, Some(&targets))
+    let output =
+        |(role, part): &(&str, Option<&str>)| json!({"role": role, "dim": 1, "part": part});
+    let components: Vec<Json> = roles.iter().map(output).collect();
+    chosen(robot_json, Some(&spec(json!({"components": components}))))
 }
 
-fn chosen(robot_json: &str, targets: Option<&ActionTargets>) -> Result<Vec<String>, String> {
-    RobotContract::from_parts("ur10e", &parts(robot_json), targets, None)
+fn spec(output: Json) -> ModelSpec {
+    serde_json::from_value(json!({"input": {}, "output": output})).unwrap()
+}
+
+fn chosen(robot_json: &str, spec: Option<&ModelSpec>) -> Result<Vec<String>, String> {
+    RobotContract::from_parts("ur10e", &parts(robot_json), spec, None)
         .map(|c| c.commands.into_iter().map(|c| c.entry).collect())
         .map_err(|e| e.to_string())
 }
@@ -660,28 +660,50 @@ fn a_role_two_parts_take_is_refused_until_the_output_names_one() {
     let one = format!(r#"{{"left/arm/arm": {joints}}}"#);
     assert!(drives(&one, &[(role, Some("right_arm"))]).is_err());
 
-    let spec = json!({"input": {}, "output": {"components": [
-        {"role": role, "dim": 2, "part": "right_arm"}]}});
-    let targets = ActionTargets::from_json(&spec).unwrap();
-    let robot = RobotContract::from_parts("ur10e", &parts(&robot), Some(&targets), None).unwrap();
-    resolve(&robot, spec).unwrap();
+    let one = spec(json!({"components": [{"role": role, "dim": 2, "part": "right_arm"}]}));
+    let robot = RobotContract::from_parts("ur10e", &parts(&robot), Some(&one), None).unwrap();
+    resolve(&robot, serde_json::to_value(&one).unwrap()).unwrap();
 }
 
 #[test]
-fn a_spec_reads_the_same_as_json_and_may_drop_a_role_no_part_takes() {
-    let json = json!({"input": {}, "allow": ["drop_action"], "output": {"components": [
+fn a_spec_may_drop_a_role_no_part_takes() {
+    let mut spec = spec(json!({"components": [
         {"role": "action/gripper", "dim": 1}, {"dim": 2},
-        {"role": "action/joint_vel", "dim": 6, "part": "left_arm"}]}});
-    let targets = ActionTargets::from_json(&json).unwrap();
-    assert_eq!(
-        targets.roles,
-        [
-            ("action/gripper".to_string(), None),
-            ("action/joint_vel".to_string(), Some("left_arm".to_string())),
-        ]
+        {"role": "action/joint_vel", "dim": 6, "part": "left_arm"}]}));
+    assert!(chosen(UR10E, Some(&spec)).is_err());
+    spec.allow = vec!["drop_action".into()];
+    assert_eq!(chosen(UR10E, Some(&spec)).unwrap(), ["gripper"]);
+}
+
+#[test]
+fn a_limit_in_degrees_reaches_the_model_in_radians() {
+    let robot = contract(
+        r#"{"arm": {"kind": "joints", "names": ["a", "b"], "units": {"pos": "deg"},
+                    "range": {"pos": [-90, 90]}, "command": "position", "safe": "stop",
+                    "limits": {"pos": [-180, 180]}}}"#,
+    )
+    .unwrap();
+    let tags = crate::lockstep::map::contract_tags(&robot.contract).unwrap();
+    let (low, high) = tags.action.components[0].range.unwrap();
+    let pi = std::f64::consts::PI;
+    assert!(
+        (low + pi).abs() < 1e-9 && (high - pi).abs() < 1e-9,
+        "{low}, {high}"
     );
-    assert_eq!(chosen(UR10E, Some(&targets)).unwrap(), ["gripper"]);
-    let spec: crate::adapters::ModelSpec = serde_json::from_value(json).unwrap();
-    assert_eq!(ActionTargets::of(&spec), targets);
-    assert_eq!(ActionTargets::from_json(&Json::Null), None);
+    let bounds = |space: &SpaceSpec| match &space.spec {
+        Some(SpaceKind::Box(BoxSpec {
+            bounds: Some(BoxBounds::Uniform(bounds)),
+        })) => bounds.high,
+        other => panic!("{other:?}"),
+    };
+    let contract = &robot.contract;
+    assert!((bounds(contract.action_space.as_ref().unwrap()) - pi).abs() < 1e-6);
+    let Some(SpaceKind::Dict(entries)) = &contract.observation_space.as_ref().unwrap().spec else {
+        panic!("parts by entry");
+    };
+    let Some(SpaceKind::Dict(fields)) = &entries.spaces[0].spec else {
+        panic!("the arm's fields");
+    };
+    let pos = fields.keys.iter().position(|k| k == "pos").unwrap();
+    assert!((bounds(&fields.spaces[pos]) - pi / 2.0).abs() < 1e-6);
 }

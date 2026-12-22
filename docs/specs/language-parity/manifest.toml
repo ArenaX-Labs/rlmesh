@@ -679,7 +679,9 @@ also = [
   "rlmesh::WallRun::skipped",
   "rlmesh::WallRun::chunks_sent",
   "rlmesh::WallRun::shadow_predictions",
-  "rlmesh::WallRun::send_errors",
+  "rlmesh::WallRun::dropped",
+  "rlmesh::WallRun::waited_for",
+  "rlmesh::WallRun::Display",
   "rlmesh::WallRun::latency_p50",
   "rlmesh::WallRun::latency_p99",
   "rlmesh::WallRun::latency_max",
@@ -708,7 +710,8 @@ also = [
   "rlmesh::Priority::PartialOrd",
   "rlmesh::Priority::Ord",
   "rlmesh::Priority::Display",
-  "rlmesh::Priority::FromStr",
+  "rlmesh::Priority::ALL",
+  "rlmesh::Priority::from_name",
   "rlmesh::Resume",
   "rlmesh::Resume::Manual",
   "rlmesh::Resume::Auto",
@@ -723,7 +726,8 @@ also = [
   "rlmesh::Resume::Eq",
   "rlmesh::Resume::Hash",
   "rlmesh::Resume::Display",
-  "rlmesh::Resume::FromStr",
+  "rlmesh::Resume::ALL",
+  "rlmesh::Resume::from_name",
   "rlmesh::RunMode",
   "rlmesh::RunMode::Command",
   "rlmesh::RunMode::Shadow",
@@ -738,7 +742,8 @@ also = [
   "rlmesh::RunMode::Eq",
   "rlmesh::RunMode::Hash",
   "rlmesh::RunMode::Display",
-  "rlmesh::RunMode::FromStr",
+  "rlmesh::RunMode::ALL",
+  "rlmesh::RunMode::from_name",
   "rlmesh::clock::Wall::max_age",
   "rlmesh::clock::Wall::max_age_given",
   "rlmesh::clock::Wall::tick_hz_given",
@@ -760,7 +765,11 @@ also_rules = { "rlmesh::WallRun" = [
   "RUN-38",
 ], "rlmesh::WallRun::shadow_predictions" = [
   "RUN-38",
-], "rlmesh::WallRun::send_errors" = [
+], "rlmesh::WallRun::dropped" = [
+  "RUN-38",
+], "rlmesh::WallRun::waited_for" = [
+  "RUN-38",
+], "rlmesh::WallRun::Display" = [
   "RUN-38",
 ], "rlmesh::WallRun::latency_p50" = [
   "RUN-38",
@@ -818,7 +827,9 @@ also_rules = { "rlmesh::WallRun" = [
   "RUN-38",
 ], "rlmesh::Priority::Display" = [
   "RUN-38",
-], "rlmesh::Priority::FromStr" = [
+], "rlmesh::Priority::ALL" = [
+  "RUN-38",
+], "rlmesh::Priority::from_name" = [
   "RUN-38",
 ], "rlmesh::Resume" = [
   "RUN-38",
@@ -848,7 +859,9 @@ also_rules = { "rlmesh::WallRun" = [
   "RUN-38",
 ], "rlmesh::Resume::Display" = [
   "RUN-38",
-], "rlmesh::Resume::FromStr" = [
+], "rlmesh::Resume::ALL" = [
+  "RUN-38",
+], "rlmesh::Resume::from_name" = [
   "RUN-38",
 ], "rlmesh::RunMode" = [
   "RUN-38",
@@ -878,7 +891,9 @@ also_rules = { "rlmesh::WallRun" = [
   "RUN-38",
 ], "rlmesh::RunMode::Display" = [
   "RUN-38",
-], "rlmesh::RunMode::FromStr" = [
+], "rlmesh::RunMode::ALL" = [
+  "RUN-38",
+], "rlmesh::RunMode::from_name" = [
   "RUN-38",
 ], "rlmesh::clock::Wall::max_age" = [
   "RUN-38",
@@ -21269,6 +21284,8 @@ rust = [
   { path = "rlmesh::clock::TransportKind::PartialEq", rule = "R-25" },
   { path = "rlmesh::clock::TransportKind::Eq", rule = "R-25" },
   { path = "rlmesh::RunHooks::observes", rule = "R-25" },
+  { path = "rlmesh::RunContext::on_wall_clock", rule = "R-25" },
+  { path = "rlmesh::adapters::Actuator::drops_nonfinite", rule = "R-25" },
   { path = "rlmesh::RunHooks::take_flow", rule = "R-25" },
   { path = "rlmesh::RunHooks::transform_action", rule = "R-25" },
   { path = "rlmesh::RunHooks::transform_observation", rule = "R-25" },

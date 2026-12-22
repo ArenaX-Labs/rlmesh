@@ -7,6 +7,22 @@ use super::route::{PyRouteResolver, RouteEnvs};
 use super::{ParsedRunOptions, PyModel, PyPredict, model_runtime};
 use crate::types::to_py_err;
 
+/// The setting `key` of `options` by its name, `names` being those it takes.
+fn named<T>(
+    options: &Bound<'_, pyo3::types::PyDict>,
+    key: &str,
+    of: impl FnOnce(&str) -> Option<T>,
+    names: &str,
+) -> PyResult<Option<T>> {
+    let Some(value) = options.get_item(key)?.filter(|v| !v.is_none()) else {
+        return Ok(None);
+    };
+    let name = value.extract::<String>()?;
+    of(&name)
+        .map(Some)
+        .ok_or_else(|| pyo3::exceptions::PyValueError::new_err(format!("{key} {name:?}: {names}")))
+}
+
 impl PyModel {
     fn build_handler(&self) -> Box<dyn ModelHandler> {
         if self.random {
@@ -58,7 +74,7 @@ impl PyModel {
                 Arc::new(PyRouteResolver {
                     configure_fn,
                     envs,
-                    drives: self.drives.clone(),
+                    spec_fn: Python::attach(|py| self.spec_fn.as_ref().map(|f| f.clone_ref(py))),
                 }) as Arc<dyn RouteResolver>
             });
         let handler = Box::new(AdaptedModelHandler::new(Arc::new(predict), resolver));
@@ -124,37 +140,25 @@ impl PyModel {
             ),
             None => None,
         };
-        let duration = option!("duration", f64)
-            .map(|v| {
-                std::time::Duration::try_from_secs_f64(v)
-                    .ok()
-                    .filter(|d| !d.is_zero())
-                    .ok_or_else(|| {
-                        pyo3::exceptions::PyValueError::new_err(format!(
-                            "duration must be a positive number of seconds, got {v}"
-                        ))
-                    })
-            })
+        let duration = options
+            .get_item("duration")?
+            .filter(|v| !v.is_none())
+            .map(|v| crate::clock::duration("duration", &v))
             .transpose()?;
-        let parse = |key: &str| -> PyResult<Option<String>> {
-            options
-                .get_item(key)?
-                .filter(|v| !v.is_none())
-                .map(|v| v.extract::<String>())
-                .transpose()
-        };
-        let mode = parse("mode")?
-            .map(|name| name.parse::<rlmesh::RunMode>())
-            .transpose()
-            .map_err(to_py_err)?;
-        let priority = parse("priority")?
-            .map(|name| name.parse::<rlmesh::Priority>())
-            .transpose()
-            .map_err(to_py_err)?;
-        let resume = parse("resume")?
-            .map(|name| name.parse::<rlmesh::Resume>())
-            .transpose()
-            .map_err(to_py_err)?;
+        let mode = named(
+            options,
+            "mode",
+            rlmesh::RunMode::from_name,
+            "command or shadow",
+        )?;
+        let resume = named(
+            options,
+            "resume",
+            rlmesh::Resume::from_name,
+            "manual or auto",
+        )?;
+        let classes = "scripted, model or operator";
+        let priority = named(options, "priority", rlmesh::Priority::from_name, classes)?;
         let trial_index_base = nonnegative(
             "trial_index_base",
             option!("trial_index_base", i128).unwrap_or(0),

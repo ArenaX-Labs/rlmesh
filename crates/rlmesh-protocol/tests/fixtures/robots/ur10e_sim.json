@@ -22,7 +22,7 @@
   },
   "arm/tcp": {
     "kind": "pose",
-    "frame": "base",
+    "frame": "robot_base",
     "child": "tool0",
     "hz": 500,
     "command": "delta",

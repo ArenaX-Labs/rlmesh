@@ -184,6 +184,9 @@ impl RunResult {
     /// one workload of `options.model` on `options.env`, a folder, or a zip when
     /// `path` ends `.zip`. The bundle keeps each episode's outcome, not its trial
     /// ordinal or latency; the run's telemetry rows are kept beside the workload.
+    ///
+    /// # Errors
+    /// The run was on the wall clock, which has no episodes to keep.
     pub fn save(
         &self,
         path: impl AsRef<std::path::Path>,
@@ -304,6 +307,9 @@ impl RunResult {
 
 impl fmt::Display for RunResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(wall) = &self.wall {
+            return write!(f, "RunResult({wall})");
+        }
         write!(
             f,
             "RunResult(episodes={}, mean_reward={}, total_steps={})",

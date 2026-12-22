@@ -6,25 +6,16 @@ use std::collections::BTreeSet;
 
 use rlmesh_adapters::v1::ModelSpec;
 use rlmesh_session::wire::PartSpec;
+use serde::Deserialize;
 use serde_json::Value as Json;
 
 use super::{Component, action_components, settle};
 
-/// The action roles a model's spec outputs, and whether it lets one the robot cannot take be
-/// discarded.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ActionTargets {
-    /// Each output's role, and the part it names when it names one.
-    pub roles: Vec<(String, Option<String>)>,
-    /// The spec allows the projection `drop_action`.
-    pub drops: bool,
-}
-
 /// What is known of the parts a model drives.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub enum Drives {
     /// Those its spec outputs.
-    Spec(ActionTargets),
+    Spec(Box<ModelSpec>),
     /// Every commandable part: the model is known to have no spec.
     NoSpec,
     /// Its handler, or the server it runs in, does not say.
@@ -36,11 +27,9 @@ impl Drives {
     /// What a served model's describe envelope says: a server that states neither a spec nor
     /// that the model has none has not said.
     pub fn of_envelope(envelope: &Json) -> Self {
-        if let Some(targets) = envelope
-            .get("model_spec")
-            .and_then(ActionTargets::from_json)
-        {
-            return Self::Spec(targets);
+        let spec = envelope.get("model_spec").filter(|spec| !spec.is_null());
+        if let Some(spec) = spec.and_then(|spec| ModelSpec::deserialize(spec).ok()) {
+            return Self::Spec(Box::new(spec));
         }
         match envelope.get("spec_less").and_then(Json::as_bool) {
             Some(true) => Self::NoSpec,
@@ -50,35 +39,6 @@ impl Drives {
 }
 
 const DROP_ACTION: &str = "drop_action";
-
-impl ActionTargets {
-    /// What `spec` outputs.
-    pub fn of(spec: &ModelSpec) -> Self {
-        let roles = spec.output.components.iter();
-        Self {
-            roles: roles
-                .filter_map(|c| Some((c.role.clone()?, c.part.clone())))
-                .collect(),
-            drops: spec.allow.iter().any(|name| name == DROP_ACTION),
-        }
-    }
-
-    /// What the model spec `json` outputs, read without the rest of it: `None` when it is no
-    /// spec (a model without one).
-    pub fn from_json(json: &Json) -> Option<Self> {
-        let text =
-            |value: &Json, key: &str| value.get(key).and_then(Json::as_str).map(str::to_owned);
-        let components = json.get("output")?.get("components")?.as_array()?;
-        let allow = json.get("allow").and_then(Json::as_array);
-        Some(Self {
-            roles: components
-                .iter()
-                .filter_map(|c| Some((text(c, "role")?, text(c, "part"))))
-                .collect(),
-            drops: allow.is_some_and(|names| names.iter().any(|n| n == DROP_ACTION)),
-        })
-    }
-}
 
 /// A commandable part as a refusal names it: `arm/tcp (pose, delta)`.
 fn shown(part: &PartSpec) -> String {
@@ -111,7 +71,7 @@ pub(super) fn named<'p>(
         .collect()
 }
 
-/// The parts of `commandable` a model drives, in their order: those `targets` name, or every
+/// The parts of `commandable` a model drives, in their order: those its `spec` outputs, or every
 /// one for a model without a spec.
 ///
 /// # Errors
@@ -120,10 +80,10 @@ pub(super) fn named<'p>(
 pub fn driven<'c, 'p>(
     robot: &str,
     commandable: &[(&'c str, &'p PartSpec)],
-    targets: Option<&ActionTargets>,
+    spec: Option<&ModelSpec>,
 ) -> Result<Vec<(&'c str, &'p PartSpec)>, String> {
-    let chosen = match targets {
-        Some(targets) => picked(robot, commandable, targets)?,
+    let chosen = match spec {
+        Some(spec) => picked(robot, commandable, spec)?,
         None => commandable.to_vec(),
     };
     for (i, (_, part)) in chosen.iter().enumerate() {
@@ -133,7 +93,7 @@ pub fn driven<'c, 'p>(
             .iter()
             .find(|(_, p)| group(p).as_ref() == Some(&shared))
         {
-            let fix = match targets {
+            let fix = match spec {
                 Some(_) => "output the roles of one of them",
                 None => {
                     "a model without a spec drives every commandable part, so give it a \
@@ -154,7 +114,7 @@ pub fn driven<'c, 'p>(
 fn picked<'c, 'p>(
     robot: &str,
     commandable: &[(&'c str, &'p PartSpec)],
-    targets: &ActionTargets,
+    spec: &ModelSpec,
 ) -> Result<Vec<(&'c str, &'p PartSpec)>, String> {
     let names = named(commandable, true);
     let every = || -> String {
@@ -162,7 +122,9 @@ fn picked<'c, 'p>(
         parts.join(", ")
     };
     let mut paths = BTreeSet::new();
-    for (role, wanted) in &targets.roles {
+    let drops = spec.allow.iter().any(|name| name == DROP_ACTION);
+    let roles = spec.output.components.iter();
+    for (role, wanted) in roles.filter_map(|c| Some((c.role.as_ref()?, &c.part))) {
         let takes: Vec<(&PartSpec, &Option<String>)> = names
             .iter()
             .filter(|(_, component, _)| component.role() == role)
@@ -179,7 +141,7 @@ fn picked<'c, 'p>(
             named.join(", ")
         };
         let part = match (wanted, takes.as_slice()) {
-            (_, []) if targets.drops => continue,
+            (_, []) if drops => continue,
             (_, []) => {
                 return Err(format!(
                     "no part of robot {robot} takes the model's action role {role:?}: it takes \

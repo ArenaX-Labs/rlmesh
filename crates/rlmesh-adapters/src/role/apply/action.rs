@@ -1,7 +1,7 @@
 use crate::role::apply::err;
 use crate::role::apply::geometry::convert_rotation_with;
 use crate::role::apply::state::{apply_affine, map_range};
-use crate::role::plan::ActionPlan;
+use crate::role::plan::{ActionPlan, ActionSegment};
 use rlmesh_protocol::spec::apply::ApplyError;
 
 impl ActionPlan {
@@ -14,6 +14,15 @@ impl ActionPlan {
                 plan.in_dim,
                 action.len()
             )));
+        }
+        if plan.drops_nonfinite && action.iter().any(|v| !v.is_finite()) {
+            let width = |s: &ActionSegment| match (s.fill, s.dst_encoding) {
+                (Some((width, _)), _) => width,
+                (None, Some(encoding)) => encoding.width(),
+                (None, None) => s.stop - s.start,
+            };
+            let width = plan.segments.iter().map(width).sum::<u32>();
+            return Ok(vec![f32::INFINITY; width as usize]);
         }
         let mut pieces: Vec<f32> = Vec::new();
         for segment in &plan.segments {

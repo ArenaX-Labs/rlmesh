@@ -362,15 +362,18 @@ impl Wall {
     }
 
     /// The rate of the model's actions, in ticks per second: each chunk's actions are this far
-    /// apart. Unset, the control rate the robot's commanded parts share.
+    /// apart. A model that answers several actions per predict needs it. Unset for one that
+    /// answers one, the control rate the robot's commanded parts share.
     #[must_use]
     pub fn tick_hz(mut self, tick_hz: f64) -> Self {
         self.tick_hz = Some(TickHz(tick_hz));
         self
     }
 
-    /// The oldest input a start takes, at least the time between starts: a start with an older
-    /// one among the inputs the model reads is skipped and counted as `stale_input`. A part
+    /// The oldest input a start takes: a start with an older one among the inputs the model reads
+    /// is skipped and counted as `stale_input`. Shorter than the time between starts, the robot
+    /// sends its samples more often to meet it. A bound shorter than the time between a part's
+    /// own samples is refused. A part
     /// that declares a shorter bound of its own keeps it. Unset, each part's own bound, else
     /// three of its sample periods. A text never goes stale. A start before an input's first
     /// sample is skipped and counted as `waiting_for`, with or without a bound.
@@ -618,7 +621,11 @@ impl ClockSummary {
             ClockKind::Stepped => ("stepped", "never (the world waits)"),
             ClockKind::Wall => ("wall", "its elapsed head is dropped"),
         };
-        let from = if self.tick_hz_given { "given" } else { "env" };
+        let from = match (self.tick_hz_given, self.kind) {
+            (true, _) => "given",
+            (false, ClockKind::Stepped) => "env",
+            (false, ClockKind::Wall) => "robot",
+        };
         let ticks = match self.tick_hz {
             Some(hz) => format!("{} Hz ticks ({from})", number(hz)),
             None => "ticks at no declared rate".to_string(),
@@ -626,12 +633,14 @@ impl ClockSummary {
         let model_chunk = self
             .model_chunk
             .map_or_else(|| "not declared".to_string(), |chunk| chunk.to_string());
-        let replan = format!(
-            "replan every {}{}; model chunk {model_chunk}; env chunk {}",
+        let mut replan = format!(
+            "replan every {}{}; model chunk {model_chunk}",
             ticks_text(self.replan_every),
             millis(self.replan_every),
-            self.env_chunk
         );
+        if self.kind == ClockKind::Stepped {
+            replan.push_str(&format!("; env chunk {}", self.env_chunk));
+        }
         let latency = match self.kind {
             ClockKind::Stepped if self.latency == 0 => {
                 "latency none (the model is charged no ticks)".to_string()
@@ -1050,6 +1059,18 @@ const TICKS_ALWAYS_WORK: &str = "Ticks always work";
 /// Half the resolution of a time a caller can write (a microsecond): a time this close to a
 /// whole number of ticks is that many ticks.
 const TIME_SLACK_SECS: f64 = 0.5e-6;
+
+/// A wall clock's `replan_every` in ticks at `tick_hz`, by the stepped clock's rule.
+pub(crate) fn wall_ticks(span: Span, tick_hz: f64) -> Result<u32> {
+    let mut problems = Vec::new();
+    match to_ticks("replan_every", span, Some(tick_hz), false, &mut problems) {
+        Some(0) => Err(Error::invalid_argument(
+            "replan_every 0: a wall-clock run starts a chunk every 1 tick or more",
+        )),
+        Some(ticks) => Ok(ticks),
+        None => Err(Error::invalid_argument(problems.join("; "))),
+    }
+}
 
 fn to_ticks(
     name: &str,

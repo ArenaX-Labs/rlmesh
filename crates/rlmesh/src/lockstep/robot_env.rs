@@ -11,10 +11,10 @@
 use std::collections::BTreeMap;
 
 use rlmesh_adapters::v1::{
-    ActionEncoding, ENV_METADATA_KEY, EnvTags, FRAMES, FrameRef, ImageLayout, ImageTag, ObsLeaf,
-    ObsNode, REFERENCES, StateTag, TextTag,
+    ActionEncoding, ENV_METADATA_KEY, EnvTags, FRAMES, FrameRef, ImageLayout, ImageTag, ModelSpec,
+    ObsLeaf, ObsNode, Polarity, REFERENCES, StateTag, TextTag,
 };
-use rlmesh_session::spec::apply::{Tensor, Value};
+use rlmesh_session::spec::apply::{Tensor, Value, lead};
 use rlmesh_session::spec::normalise::attrs;
 use rlmesh_session::wire::{DType, PartSpec};
 use rlmesh_spaces::{
@@ -30,7 +30,7 @@ use crate::lockstep::part_space;
 use crate::lockstep::view::{GymView, dotted, observation_value};
 
 mod drives;
-pub use drives::{ActionTargets, Drives, driven};
+pub use drives::{Drives, driven};
 
 /// One command field's place in the flat action vector.
 #[derive(Clone, Debug, PartialEq)]
@@ -71,6 +71,31 @@ pub struct RobotContract {
     /// The observation entries a role reads as one vector of several fields,
     /// and those fields in order.
     pub fused: Vec<(String, Vec<String>)>,
+    /// Each role a part gives or takes, observed ones first.
+    pub roles: Vec<PartRole>,
+}
+
+/// One role a part of a robot gives or takes.
+#[derive(Clone, Debug)]
+pub struct PartRole {
+    /// The role.
+    pub role: String,
+    /// The name a spec picks the part by (`part=`), when several give the role or the part
+    /// names a body part.
+    pub name: Option<String>,
+    /// Its entry in the observation, and the field it reads of several.
+    pub entry: String,
+    /// See [`entry`](Self::entry).
+    pub field: Option<&'static str>,
+    /// The part's path and kind.
+    pub path: String,
+    /// See [`path`](Self::path).
+    pub kind: String,
+    /// The command mode it takes the role in; `None` for a role it gives.
+    pub mode: Option<String>,
+    /// What the part states of the role's values, as its tag does (`polarity`, `unit`, `range`,
+    /// `frame`, ...).
+    pub states: Json,
 }
 
 impl RobotContract {
@@ -83,8 +108,8 @@ impl RobotContract {
         Self::new(robot, &view.observed_parts(), &view.commanded_parts())
     }
 
-    /// The contract of `robot` for a model that drives `targets` (`None`: a model without a
-    /// spec, which drives every commandable part) and reads `reads`, the entries it reads
+    /// The contract of `robot` for a model of `spec` (`None`: a model without one, which drives
+    /// every commandable part) and reads `reads`, the entries it reads
     /// (`None`: every part), its `parts` keyed by their dotted path. Roles are named as the
     /// whole robot tells its parts apart.
     ///
@@ -93,7 +118,7 @@ impl RobotContract {
     pub fn from_parts(
         robot: &str,
         parts: &[PartSpec],
-        targets: Option<&ActionTargets>,
+        spec: Option<&ModelSpec>,
         reads: Option<&[&str]>,
     ) -> Result<Self, GymError> {
         let entries: Vec<String> = parts.iter().map(|p| dotted(p.path.as_str())).collect();
@@ -102,7 +127,7 @@ impl RobotContract {
         if commandable.is_empty() {
             return Self::new(robot, &all, &[]);
         }
-        let commanded = driven(robot, &commandable, targets).map_err(GymError::Config)?;
+        let commanded = driven(robot, &commandable, spec).map_err(GymError::Config)?;
         let mut observed = all.clone();
         observed.retain(|(entry, _)| reads.is_none_or(|reads| reads.contains(entry)));
         Self::build(robot, &observed, &commanded, &all)
@@ -159,6 +184,7 @@ impl RobotContract {
                 wide |= field.dtype == DType::F64;
                 let len = field.shape.iter().map(|d| *d as usize).product();
                 let declared = command.limit(&field.name);
+                let si = |bound: f64| part_space::to_si(part, field, bound);
                 let pair = |i: usize| {
                     let at = |v: &[f64]| match v.len() {
                         1 => Some(v[0]),
@@ -167,6 +193,7 @@ impl RobotContract {
                     };
                     declared
                         .and_then(|l| Some((at(&l.low)?, at(&l.high)?)))
+                        .and_then(|(low, high)| Some((si(low)?, si(high)?)))
                         .unwrap_or((f64::NEG_INFINITY, f64::INFINITY))
                 };
                 fields.push(CommandField {
@@ -203,7 +230,7 @@ impl RobotContract {
                 })
                 .collect(),
         );
-        let tags = tags_among(observed, commanded, all, &bounds);
+        let (tags, roles) = tags_among(observed, commanded, all, &bounds);
         let metadata = tags
             .and_then(|tags| serde_json::to_value(tags).ok())
             .and_then(|tags| meta_json::map_from_value(json!({ ENV_METADATA_KEY: tags })).ok());
@@ -227,6 +254,7 @@ impl RobotContract {
             commands,
             dtype,
             fused,
+            roles,
         })
     }
 
@@ -273,6 +301,37 @@ impl RobotContract {
             })
             .collect::<Result<Vec<_>, GymError>>()?;
         observation_value(values)
+    }
+
+    /// A chunk of action vectors as each commanded part takes them, in the parts' order: one array
+    /// per command field, with a leading chunk axis.
+    ///
+    /// # Errors
+    /// A vector is not the action space's length.
+    pub fn chunk(&self, vectors: &[Vec<f64>]) -> Result<Vec<Value>, GymError> {
+        let fields = self.commands.iter().flat_map(|c| &c.fields);
+        let total: usize = fields.map(|f| f.len).sum();
+        if let Some(short) = vectors.iter().find(|v| v.len() != total) {
+            return Err(GymError::Value(format!(
+                "an action of {} values, and the parts it drives take {total}",
+                short.len()
+            )));
+        }
+        let field = |field: &CommandField| {
+            let values = vectors
+                .iter()
+                .flat_map(|v| &v[field.offset..field.offset + field.len]);
+            let shape = lead(vectors.len() as u32, &field.shape);
+            let values: Vec<f64> = values.copied().collect();
+            (
+                field.name.clone(),
+                Tensor::from_f64(field.dtype, shape, &values),
+            )
+        };
+        let parts = self.commands.iter();
+        Ok(parts
+            .map(|part| Value::Dict(part.fields.iter().map(field).collect()))
+            .collect())
     }
 
     /// One action vector (raw little-endian, [`Self::dtype`]) as the view's
@@ -492,7 +551,7 @@ pub fn robot_tags(
     commanded: &[(&str, &PartSpec)],
     bounds: &[(f64, f64)],
 ) -> Option<EnvTags> {
-    tags_among(observed, commanded, observed, bounds)
+    tags_among(observed, commanded, observed, bounds).0
 }
 
 fn commandable<'e, 'p>(parts: &[(&'e str, &'p PartSpec)]) -> Vec<(&'e str, &'p PartSpec)> {
@@ -506,7 +565,7 @@ fn tags_among(
     commanded: &[(&str, &PartSpec)],
     all: &[(&str, &PartSpec)],
     bounds: &[(f64, f64)],
-) -> Option<EnvTags> {
+) -> (Option<EnvTags>, Vec<PartRole>) {
     let mut given = Vec::new();
     for (entry, part) in all {
         let privileged = unprivileged(part.path.as_str()).1;
@@ -534,12 +593,23 @@ fn tags_among(
         |g| g.body.clone(),
         |g| g.part.path.to_string(),
     );
+    let mut roles = Vec::new();
     let mut observation: BTreeMap<String, ObsNode> = BTreeMap::new();
     let reads = |g: &Given<'_>| observed.iter().any(|(_, p)| p.path == g.part.path);
     for (g, part) in given.iter().zip(parts).filter(|(g, _)| reads(g)) {
-        let Some(leaf) = observed_leaf(g, part) else {
+        let Some(leaf) = observed_leaf(g, part.clone()) else {
             continue;
         };
+        roles.push(PartRole {
+            role: g.row.role.to_string(),
+            name: part,
+            entry: g.entry.to_string(),
+            field: g.field,
+            path: g.part.path.to_string(),
+            kind: g.part.kind.clone(),
+            mode: None,
+            states: serde_json::to_value(&leaf).unwrap_or_default(),
+        });
         match g.field {
             None => {
                 observation.insert(g.entry.to_string(), ObsNode::Leaf(leaf));
@@ -559,27 +629,42 @@ fn tags_among(
     let components: Vec<Json> = drives::named(&commandable(all), false)
         .into_iter()
         .filter(|(part, _, _)| drives(part))
-        .map(|(_, mut component, name)| {
+        .map(|(part, mut component, name)| {
             let dim = component.json["dim"].as_u64().unwrap_or(0) as usize;
-            if let Some(range) = uniform(bounds.get(offset..offset + dim).unwrap_or_default()) {
+            let limits = uniform(bounds.get(offset..offset + dim).unwrap_or_default());
+            if let Some(range) = limits.filter(|_| component.json.get("range").is_none()) {
                 component.json["range"] = json!([range.0, range.1]);
             }
             offset += dim;
-            if let Some(name) = name {
+            if let Some(name) = &name {
                 component.json["part"] = json!(name);
             }
+            component.json["drops_nonfinite"] = json!(true);
+            roles.push(PartRole {
+                role: component.role().to_string(),
+                name,
+                entry: dotted(part.path.as_str()),
+                field: None,
+                path: part.path.to_string(),
+                kind: part.kind.clone(),
+                mode: part.command.as_ref().map(|c| c.mode.clone()),
+                states: component.json.clone(),
+            });
             component.json
         })
         .collect();
-    let tags = json!({
-        "observation": serde_json::to_value(ObsNode::Dict(observation)).ok()?,
-        "action": {"components": components},
-    });
-    match rlmesh_adapters::v1::parse_value(tags) {
-        Ok(tags) => Some(tags),
+    let tags = serde_json::to_value(ObsNode::Dict(observation))
+        .map_err(|err| err.to_string())
+        .and_then(|observation| {
+            let action = json!({"components": components});
+            let tags = json!({"observation": observation, "action": action});
+            rlmesh_adapters::v1::parse_value(tags)
+        });
+    match tags {
+        Ok(tags) => (Some(tags), roles),
         Err(err) => {
             tracing::warn!(%err, "the robot's parts give no consistent tags; it publishes none");
-            None
+            (None, Vec::new())
         }
     }
 }
@@ -621,20 +706,24 @@ fn observed_leaf(given: &Given<'_>, part: Option<String>) -> Option<ObsLeaf> {
             let frame = (row.framed && FRAMES.contains(&spec.frame.as_str()))
                 .then(|| FrameRef::from(spec.frame.as_str()));
             let labels = (row.labels && !spec.names.is_empty()).then(|| spec.names.clone());
+            let gripper = spec.kind == "gripper";
             ObsLeaf::State(StateTag {
                 role: row.role.to_string(),
                 encoding,
-                range: None,
+                range: gripper.then_some(GRIPPER_RANGE),
                 frame,
                 provenance: privileged.then(|| FrameRef::from(roles::PRIVILEGED_PROVENANCE)),
                 part,
                 labels,
-                polarity: None,
+                polarity: gripper.then_some(Polarity::Open),
                 unknown: BTreeMap::new(),
             })
         }
     })
 }
+
+/// A `gripper` part's values: 0 closed to 1 open.
+const GRIPPER_RANGE: (f64, f64) = (0.0, 1.0);
 
 /// One action component a commanded part gives, before its `part` is
 /// settled.
@@ -685,6 +774,10 @@ fn action_components(part: &PartSpec) -> Vec<Component> {
             if let (true, Some(labels)) = (row.kind == "joints", labels) {
                 out["labels"] = json!(labels);
             }
+            if row.kind == "gripper" {
+                out["polarity"] = json!(Polarity::Open);
+                out["range"] = json!([GRIPPER_RANGE.0, GRIPPER_RANGE.1]);
+            }
             return vec![component(out, body)];
         }
         None => {}
@@ -731,6 +824,9 @@ fn pose_components(part: &PartSpec, dims: &[usize], row: &roles::Commanded) -> O
                 if let Some(value) = value {
                     out[key] = json!(value);
                 }
+            }
+            if delta {
+                out["unit"] = json!(1.0);
             }
             out
         })

@@ -54,6 +54,8 @@ from ._serving import (
 from ._weak import weak_self, weakly
 
 if TYPE_CHECKING:
+    from datetime import timedelta
+
     from rlmesh._rlmesh import Clock, PyModel, ServeOptions
     from rlmesh.params import ParamSpec
 
@@ -736,16 +738,12 @@ class ModelBase(Generic[ObsT, ActT]):
             setattr(self, "edition", declared)  # noqa: B010
             setattr(self, "workflow_edition", declared)  # noqa: B010
 
-    def _action_targets(self) -> tuple[list[tuple[str, str | None]] | None, bool]:
-        """The spec's output roles, and whether it lets one with no taker be dropped."""
+    def _spec_text(self) -> str | None:
+        """The spec as JSON, for a run on a robot to check; ``None`` without one."""
         from ..adapters import ModelSpec
+        from ..adapters.resolver import spec_text
 
-        spec = self.spec
-        if not isinstance(spec, ModelSpec):
-            return None, False
-        components = spec.output.components
-        roles = [(c.role, c.part) for c in components if c.role is not None]
-        return roles, "drop_action" in spec.allow
+        return spec_text(self.spec) if isinstance(self.spec, ModelSpec) else None
 
     def _timing_execution(self) -> object:
         """The cadence this model's spec declares (``timing.execution``), as given.
@@ -1296,7 +1294,6 @@ class ModelBase(Generic[ObsT, ActT]):
             if defines is not ModelBase
             else None,
         )
-        drives, drops_actions = self._action_targets()
         worker: PyModel = load_native("PyModel")(
             predict_fn=predict_neutral,
             reset_options_fn=reset_options,
@@ -1311,8 +1308,7 @@ class ModelBase(Generic[ObsT, ActT]):
             native_chunk=self._native_chunk(),
             execution_horizon=self._loaded_execution_horizon,
             timing_execution=self._timing_execution(),
-            drives=drives,
-            drops_actions=drops_actions,
+            spec_fn=self._spec_text,
             on_route_drop=self._drop_env_entries,
             name=self._error_name(),
             **preprocess_fns,
@@ -1341,9 +1337,9 @@ class ModelBase(Generic[ObsT, ActT]):
         view: ViewArg = None,
         suites: Sequence[str] | None = None,
         post_quantum_integrity: bool | None = None,
-        duration: float | None = None,
+        duration: float | str | timedelta | None = None,
         mode: Literal["command", "shadow"] | None = None,
-        priority: Literal["scripted", "model", "operator", "safety"] | None = None,
+        priority: Literal["scripted", "model", "operator"] | None = None,
         resume: Literal["manual", "auto"] | None = None,
     ) -> RunResult:
         """Drive this model against an env on the native runtime loop, or a robot on the wall clock.
@@ -1383,38 +1379,46 @@ class ModelBase(Generic[ObsT, ActT]):
         opts a caller's env into shutdown, and :meth:`close` is the model's own
         release.
 
-        ``Clock.wall()`` drives one robot, at its address
-        (:attr:`rlmesh.realtime.Robot.address`), while the robot keeps its own
-        time (Experimental). A ``ModelSpec`` binds to the robot's parts by the
-        role each part gives: a camera at ``scene/cam`` is ``image/primary``, a
-        pose is ``proprio/eef_pos`` and ``proprio/eef_rot``, a joint set is
-        ``proprio/joint_pos`` and a gripper is ``proprio/gripper``. When two
-        parts give one role, the spec's ``part=`` picks one. A part that gives
-        no role is read through :class:`rlmesh.adapters.Custom`. The run
-        commands only the parts the spec's output roles drive, so two runs can
-        drive two parts of one robot. A model without a spec drives every
-        commandable part. The run logs which part each role is read from or
-        commands before it takes the robot, and lists them in
-        :attr:`RunResult.advisories <rlmesh.RunResult.advisories>`.
+        **On a robot.** ``Clock.wall()`` drives one robot, at its address
+        (``session/robot``), until ``duration`` passes. The robot keeps its own
+        time, so a late action is a dropped one. Experimental.
 
-        - ``duration`` is how long the run drives the robot, in seconds. Unset,
-          it runs until a hook raises :class:`~rlmesh.StopRun` or it is
-          interrupted.
+        - The model's :class:`~rlmesh.adapters.ModelSpec` binds to the robot's
+          parts by role. The run commands only the parts the spec's outputs
+          name, so two runs can drive two parts of one robot.
+          :attr:`RunResult.advisories <rlmesh.RunResult.advisories>` lists the
+          part behind each role. A model with ``spec=NO_ADAPTER`` drives every
+          commandable part with the values it answers.
+        - What the spec and the robot say of a value must agree: an actuator's
+          ``unit``, a gripper's ``polarity`` and ``range``, a pose's ``frame``
+          and ``reference``. What only one of them says is refused before the
+          run takes the robot, with the lines to add to the spec.
+        - ``Clock.wall(tick_hz=)`` is the rate the model was trained to act at.
+          A model that answers several actions per predict needs it.
+        - ``duration`` is a time: seconds, or ``"90s"``. Unset, the run goes on
+          until a hook raises :class:`~rlmesh.StopRun` or it is interrupted.
         - ``mode`` is ``"command"`` (the default) or ``"shadow"``, which
           predicts and checks the actions, and never takes the robot or sends
           it a command, armed or not.
-        - ``priority`` is the class the run holds the robot at: ``"scripted"``,
-          ``"model"`` (the default), ``"operator"`` or ``"safety"``. A run at a
-          higher class takes the robot from a lower one, and gives it back when
-          it ends, unless it failed. A human operator is a model at
-          ``"operator"`` whose ``predict`` reads the operator's device.
-        - ``resume`` is what the run does once a higher class let the robot go
-          without giving it back. ``"manual"`` (the default) waits, and
-          ``"auto"`` takes the robot again.
+        - ``priority`` is ``"scripted"``, ``"model"`` (the default) or
+          ``"operator"``: a run takes the parts it drives from one of a lower
+          class, which then stops commanding all of its own. A person at the
+          controls is a model at ``"operator"`` whose ``predict`` reads their
+          device. A run whose parts someone of its class or a higher one holds
+          is refused.
+        - Ending an operator's run gives the parts back, and the model's run
+          moves the robot again at once, after Ctrl-C too. A run that failed
+          gives nothing back: the model's run stays stopped, unless its
+          ``resume`` is ``"auto"``, which takes the robot again once it is
+          free.
+        - A run waits for a robot that is not armed, that an e-stop holds, or
+          that left, and warns once saying what for. Arming the robot sets any
+          run that is still up moving.
 
-        A wall-clock run has no episodes: the result holds
-        :attr:`RunResult.wall <rlmesh.RunResult.wall>`, a duration and
-        counters. Each clock refuses the other's settings by name.
+        The result has no episodes. It holds :attr:`RunResult.wall
+        <rlmesh.RunResult.wall>`: a duration, counters, and what the run waited
+        for if it never predicted. Each clock refuses the other's settings by
+        name.
 
         On the stepped clock, a robot's address runs a
         :class:`~rlmesh.realtime.Robot` that joined with
@@ -2002,9 +2006,9 @@ def run(
     trial_index_base: int = 0,
     suites: Sequence[str] | None = None,
     post_quantum_integrity: bool | None = None,
-    duration: float | None = None,
+    duration: float | str | timedelta | None = None,
     mode: Literal["command", "shadow"] | None = None,
-    priority: Literal["scripted", "model", "operator", "safety"] | None = None,
+    priority: Literal["scripted", "model", "operator"] | None = None,
     resume: Literal["manual", "auto"] | None = None,
 ) -> RunResult:
     """Drive ``model`` against ``env`` to completion and return a :class:`RunResult`.
