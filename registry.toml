@@ -83,6 +83,7 @@ test = "test:cpp"
 [bindings.csharp]
 path = "csharp"
 crates = ["rlmesh-capi"]
+inputs = ["crates/rlmesh-capi/include/rlmesh.h"]
 test = "test:csharp"
 ci = false
 ci_reason = "0.2 does not publish the C# package, so only pull requests that change its files test it (.github/workflows/bindings.yml)"

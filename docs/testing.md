@@ -12,7 +12,7 @@ mise run test:affected
 
 It compares against `--base`, else `RLMESH_AFFECTED_BASE`, else the branch's upstream, else `origin/main`. It runs the tests of the crates changed since then and the crates that depend on changed sources, the changed Python test files or the whole Python suite, and the `[suites.*]` marked `affected` that the changed paths belong to. For every other binding, integration or suite the change reaches, it prints the task that tests it, taken from `registry.toml`.
 
-The pull request job, Fast Checks, does not build or test the entries marked `ci = false` in `registry.toml`: the C# binding, the Unity and ESP32 integrations and the JavaScript binding, for Node and the browser. A change to shared Rust or to the C header can break them without a failing check, so run `test:csharp`, `test:javascript`, `test:javascript:native` and `test:esp32:host` yourself after one.
+The pull request job, Fast Checks, does not build or test the entries marked `ci = false` in `registry.toml`: the C# binding, the Unity and ESP32 integrations and the JavaScript binding, for Node and the browser. A change to shared Rust can break them without a failing check, so run `test:csharp`, `test:javascript`, `test:javascript:native` and `test:esp32:host` yourself after one.
 
 ## Test sets apart from the default
 

@@ -2,8 +2,8 @@
 
 C#, Unity and Unreal distributions are fenced for 0.2, and release publishing
 is disabled. CI runs `test:csharp`, which covers Unity too, and
-`test:csharp:aot` on pull requests that change a file under `csharp/`. It does
-not run them for a change to the C header, the shared Rust or
+`test:csharp:aot` on pull requests that change a file under `csharp/` or the C
+header `rlmesh.h`. It does not run them for a change to the shared Rust or
 `integrations/unity` alone. The repository has no build of the NuGet or Unity
 package in 0.2. Packaging returns when the C# and Unity packages are released.
 
