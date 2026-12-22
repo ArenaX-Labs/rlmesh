@@ -348,8 +348,9 @@ async fn an_env_runs_only_lanes_its_connection_has_reset() {
     let ran = || trace.lock().unwrap().values().map(Vec::len).sum::<usize>();
     let refused = |lane: u32, result: Result<(), GymError>| {
         let err = result.expect_err("refused").to_string();
-        let why =
-            format!("needs a reset before it can step: this connection has not reset lane {lane}");
+        let why = format!(
+            "needs a reset before it can step: this connection's last reset of lane {lane}"
+        );
         assert!(err.contains(&why), "{err}");
     };
 

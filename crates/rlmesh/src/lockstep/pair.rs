@@ -793,7 +793,8 @@ fn not_reset(lane: u32) -> GymError {
     GymError::env(
         crate::ErrorCode::NotReady,
         format!(
-            "the env needs a reset before it can step: this connection has not reset lane {lane}"
+            "the env needs a reset before it can step: this connection's last reset of lane {lane} \
+             failed, or it has made none"
         ),
         true,
     )
