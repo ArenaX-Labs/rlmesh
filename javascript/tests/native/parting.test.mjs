@@ -98,6 +98,48 @@ test("a robot closed while it rejoins lets go of its name", async (t) => {
   assert.equal(next.mode, "armed");
 });
 
+test(
+  "Ctrl-C brakes a wheel that turns, and then ends the program",
+  { timeout: 60_000 },
+  async (t) => {
+    await using host = await hostSession();
+    const program = `import { connectRobot } from ${JSON.stringify(new URL("../../dist/node.js", import.meta.url).href)};
+    const cart = await connectRobot({ name: "cart", parts: ${JSON.stringify(WHEEL)} }, { session: process.env.HOST });
+    await cart.arm();
+    let turned = 0;
+    await cart.control({ wheel: {
+      read: () => 0,
+      command: () => { turned++; if (turned === 5) console.log("turning"); },
+      safe: (behaviour) => console.log(behaviour, turned >= 5),
+    } });
+    console.log("control ended");`;
+    const cart = spawn(process.execPath, ["--input-type=module", "-e", program], {
+      env: { ...process.env, HOST: host.address },
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    t.after(() => cart.kill("SIGKILL"));
+    const driver = spawn(
+      "uv",
+      ["run", "--no-sync", "python", join(REPO, "javascript/tests/native/spin.py"), host.address],
+      { cwd: REPO, stdio: ["ignore", "ignore", "ignore"] },
+    );
+    t.after(() => driver.kill());
+    let output = "";
+    await new Promise((resolve) =>
+      cart.stdout.on("data", (text) => {
+        output += text;
+        if (output.includes("turning")) resolve();
+      }),
+    );
+    cart.kill("SIGINT");
+    const [status, signal] = await once(cart, "close");
+    assert.deepEqual(
+      [signal ?? status, output.split("turning\n")[1]],
+      [130, "brake true\ncontrol ended\n"],
+    );
+  },
+);
+
 /** Three 32-byte keys in lowercase base32, as a host's identity is written. */
 function identity() {
   const base32 = (bytes) => {
