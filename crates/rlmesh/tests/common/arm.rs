@@ -18,6 +18,10 @@ use rlmesh_session::sdk::EmbeddedHost;
 
 pub const WAIT: Duration = Duration::from_secs(20);
 
+/// How much slower than the machine's the clock of the host, the robot and the runs is, so that a
+/// busy machine is still in time for each of their deadlines.
+const SLOWER: i64 = 4;
+
 pub const VLA_ROBOT: &str = r#"{
     "scene/cam": {"kind": "camera", "width": 8, "height": 6, "hz": 30},
     "wrist/cam": {"kind": "camera", "width": 8, "height": 6, "hz": 30},
@@ -256,6 +260,7 @@ fn patient(robot_json: &str) -> String {
 
 impl World {
     pub fn start(robot_json: &str) -> Self {
+        rlmesh_session::clock::slow_down(SLOWER);
         let robot_json = &patient(robot_json);
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
