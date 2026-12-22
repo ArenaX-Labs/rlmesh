@@ -3,7 +3,9 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -55,6 +57,28 @@ test('a robot that joined a restarted host brakes before anything else', async (
   braked(cart.native.due('wheel'));
   assert.equal(cart.native.due('wheel'), null);
   await cart.close();
+});
+
+test('a robot closed while it rejoins lets go of its name', async (t) => {
+  process.env.RLMESH_HOST_IDENTITY = identity();
+  t.after(() => delete process.env.RLMESH_HOST_IDENTITY);
+  const first = await Host.open();
+  const cart = await Robot.connect('cart', WHEEL, { session: first });
+  const address = first.address.split('#')[0];
+  await first.close();
+  // Something that never answers has the host's port, so the robot stays in the middle of joining.
+  const sockets = [];
+  const mute = createServer((socket) => sockets.push(socket));
+  t.after(() => mute.close());
+  await new Promise((joining) => mute.on('connection', (s) => s.once('data', joining)).listen(Number(address.split(':')[1]), '127.0.0.1'));
+  await cart.close().catch(() => {});
+  for (const socket of sockets) socket.destroy();
+  mute.close();
+  await once(mute, 'close');
+  await using again = await Host.open({ address });
+  await using next = await Robot.connect('cart', WHEEL, { session: again });
+  await next.arm();
+  assert.equal(next.mode, 'armed');
 });
 
 /** Three 32-byte keys in lowercase base32, as a host's identity is written. */

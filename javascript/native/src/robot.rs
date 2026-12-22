@@ -352,7 +352,9 @@ impl NativeRobot {
     #[napi]
     pub async fn close(&self) -> Result<()> {
         if let Some(keeper) = self.keeper.lock().ok().and_then(|mut k| k.take()) {
+            // Until it has ended it may still hold the robot, which then would not detach.
             keeper.abort();
+            let _ = keeper.await;
         }
         // The encoder finishes its queued frames and lets go of the robot.
         let encoder = self.encoder.lock().map(|mut e| e.take()).unwrap_or(None);
