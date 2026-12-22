@@ -1101,7 +1101,7 @@ class ModelBase(Generic[ObsT, ActT]):
             """The engine's assembled model input, in the framework, on device.
 
             A run's ``instruction=`` lands in every text leaf here, per lane,
-            in the leaf's declared shape (the Session loop does the same).
+            in the leaf's declared shape.
             """
             this = model()
             payload = this._payload_to_device(bridge.decode(observation))
@@ -1405,7 +1405,7 @@ class ModelBase(Generic[ObsT, ActT]):
         the :class:`~rlmesh.EpisodeResult` handed to ``on_episode_end`` is the
         same record the result holds. On a vectorized env episodes
         interleave. ``instruction`` overrides the text input of a spec'd model
-        in its declared shape, exactly as on the session loop.
+        in its declared shape.
 
         ``view`` watches the run live (``True``, a backend name, or a
         :class:`~rlmesh.View`), the first lane of a vectorized env: skipping

@@ -1,4 +1,4 @@
-"""The Gymnasium face of the NumPy remote clients."""
+"""The Gymnasium face of the remote clients."""
 
 from __future__ import annotations
 

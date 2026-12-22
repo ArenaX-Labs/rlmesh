@@ -745,11 +745,10 @@ impl Keyring {
         })
     }
 
-    /// Opens `msg` (which must be `kind`) and returns its body, sliced from the buffer without
-    /// a copy, and its key's scope.
+    /// Seals this participant's e-stop signal.
     ///
     /// # Errors
-    /// [`KeyError::NoKey`] without it: this generation isn't attached.
+    /// [`KeyError::NoKey`] without its key: this generation isn't attached.
     pub fn seal_estop(&mut self, keyexpr: &str, signal: &EstopSignal) -> Result<Vec<u8>, KeyError> {
         let (me, generation) = (self.me.clone(), self.generation);
         let body = codec::encode_estop_signal(signal);
@@ -777,6 +776,8 @@ impl Keyring {
         Ok(codec::decode_estop_signal(&body)?)
     }
 
+    /// Opens `msg` (which must be `kind`) and returns its body, sliced from the buffer without
+    /// a copy, and its key's scope.
     fn open_body(
         &mut self,
         keyexpr: &str,

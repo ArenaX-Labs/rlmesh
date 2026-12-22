@@ -419,7 +419,7 @@ class State:
             action-source part carries only ``part``, ``labels``, ``dim`` and
             ``fill``. Keyword-only and omitted from the wire when default.
         polarity: The gripper polarity the checkpoint reads
-            (``proprio/gripper_pos``): openness (``"open"``, a higher value is
+            (``proprio/gripper``): openness (``"open"``, a higher value is
             more open) or closedness (``"close"``), after this part's own
             ``scale``. An env reading of the other one is refused unless the
             spec allows ``"flip_gripper"``. Keyword-only and omitted from the

@@ -160,6 +160,7 @@ impl ParticipantKeys {
 
 /// The host's result of an IK handshake ([`IkResponder::accept`]): the keys leave only as
 /// the host's sender (`k_down`) and receiver (`k_up`).
+///
 /// ```compile_fail,E0599
 /// # fn f(keys: rlmesh_protocol::crypto::handshake::HostKeys) {
 /// let _ = keys.into_participant(1, 2); // the host never sends under `k_up`

@@ -475,7 +475,6 @@ impl Shared {
         state.events = events;
     }
 
-    /// Answers a handshake query, the reply sent as [`reply_clear`](Self::reply_clear) does.
     /// Answers a handshake query; its `permit` (its bytes in the intake budget) is held until
     /// the clear answer has gone out, so the budget covers every handshake still held.
     fn handshake(&self, rng: &mut OsRng, query: Query, key: &str, permit: Permit) {

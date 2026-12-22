@@ -24,7 +24,7 @@
 //! never block, and the host's broadcasts are resent until they land.
 //!
 //! [`Layout::Shared`] uses one session for every class instead (the host's
-//! listener, in-process tests, Unix sockets, QUIC); priorities are still set
+//! listener, in-process tests, Unix sockets); priorities are still set
 //! on every message.
 
 use std::collections::HashMap;

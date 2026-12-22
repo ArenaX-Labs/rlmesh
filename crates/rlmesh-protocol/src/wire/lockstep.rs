@@ -68,7 +68,7 @@ pub struct LockstepReply {
     pub step: u64,
     /// One slab per published part that changed this step.
     pub observations: Vec<PartValues>,
-    /// `f32 [N]`.
+    /// `f64 [N]`; readers take `f32 [N]` too.
     pub reward: Bytes,
     /// `bool [N]`.
     pub terminated: Bytes,

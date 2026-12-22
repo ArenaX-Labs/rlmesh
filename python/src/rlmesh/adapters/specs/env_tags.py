@@ -95,7 +95,7 @@ class StateTag:
             Keyword-only and omitted from the wire when unset.
         polarity: Openness (``"open"``: a higher reading is more open) or
             closedness (``"close"``) of a gripper reading
-            (``proprio/gripper_pos``). A model that reads the other one is
+            (``proprio/gripper``). A model that reads the other one is
             refused unless it allows ``"flip_gripper"``. Keyword-only and
             omitted from the wire when unset.
     """

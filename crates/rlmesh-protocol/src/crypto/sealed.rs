@@ -165,9 +165,9 @@ pub enum Protection {
 /// The level of a key's configured kinds (`Key.security`): `sign` (integrity only) or
 /// `seal` (encrypted).
 ///
-/// The host issues `Seal` when any part the key's scope covers is `seal`, and `Sign` otherwise,
+/// The host issues `Seal` when any part the key's scope covers is `seal`, and `Mac` otherwise,
 /// so a `k_cmd` or `k_obs` for a lease mixing both is `Seal` for all of its parts. `k_estop` is
-/// always `Sign`; `k_up`/`k_down` are always `Seal`.
+/// always `Mac`; `k_up`/`k_down` are always `Seal`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Security {
     /// Integrity only: a MAC under the key, so every holder of the key (a stream's readers too)

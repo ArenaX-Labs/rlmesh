@@ -180,8 +180,6 @@ impl Default for DialOptions {
     }
 }
 
-/// A request's answers on their way to its [`Replies`], in order; closed once the request is
-/// over. Most requests have one answer, so it holds one without a larger buffer.
 /// One answer and whether the channel said it was its request's last.
 type Delivered = (Result<Arrived, Error>, bool);
 
@@ -192,6 +190,8 @@ enum Arrived {
     InParts(Joined),
 }
 
+/// A request's answers on their way to its [`Replies`], in order; closed once the request is
+/// over.
 #[derive(Debug, Default)]
 struct Mailbox {
     /// The answers not yet taken, each with whether the channel said it was its request's last,

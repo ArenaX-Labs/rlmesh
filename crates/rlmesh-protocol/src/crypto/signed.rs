@@ -120,7 +120,7 @@ pub enum SignedError {
     /// A version other than 1.
     #[error("unknown version {0}")]
     Version(u8),
-    /// The kind byte is not 20, 21 or 22.
+    /// The kind byte is not 20, 22 or 23.
     #[error("unknown kind {0}")]
     UnknownKind(u8),
     /// Signed by another host instance than the handshake authenticated.

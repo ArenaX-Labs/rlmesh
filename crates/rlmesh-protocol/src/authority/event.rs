@@ -81,14 +81,14 @@ pub enum AuthorityEvent {
     LeaseRebound {
         /// The fenced lease.
         previous: Lease,
-        /// The lease.
+        /// The lease under the new binding.
         lease: Lease,
         /// Its part, `robot:path`.
         part: String,
     },
     /// A lease ended.
     LeaseEnded {
-        /// The lease under the new binding.
+        /// The lease.
         lease: Lease,
         /// Its part, `robot:path`.
         part: String,

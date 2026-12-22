@@ -497,11 +497,11 @@ class Adapter(AdapterBase[NumpyArray]):
     def advisories(self) -> list[Advisory]:
         """Per-env data-loss / fabrication notes for this resolved adapter.
 
-        The "warn" subset of :meth:`describe` -- e.g. a camera the env did not
+        The "warn" subset of :meth:`explain` -- e.g. a camera the env did not
         provide that is being zero-filled, or an aspect crop that drops pixels.
         Each note carries a ``severity``: ``"info"`` for benign hints and
         ``"caution"`` when the adapter substituted or fabricated model-visible
-        data (a role-rebound camera, a zero-filled frame) -- the tier a managed
+        data (a zero-filled frame) -- the tier a managed
         runner or eval harness may want to hard-fail on. ``str(note)`` is the
         message; empty when nothing noteworthy happened.
         """

@@ -74,8 +74,8 @@ pub fn decode_handshake_reply_suites(buf: &[u8]) -> Vec<u32> {
     pb::HandshakeReply::decode(buf).map_or_else(|_| Vec::new(), |reply| reply.suites)
 }
 
-/// Decodes the host's answer to a handshake: `Ok(msg 2)`, or its refusal
-/// (`Err(Ok(refusal))`, an unauthenticated hint). A refusal that names a revision mismatch is
+/// Decodes the host's answer to a handshake: `Ok(Ok(msg 2))`, or its refusal
+/// (`Ok(Err(refusal))`, an unauthenticated hint). A refusal that names a revision mismatch is
 /// `Incompatible` whatever status it carries, since a peer on another revision may number
 /// statuses otherwise.
 pub fn decode_handshake_reply(buf: &[u8]) -> Result<Result<Vec<u8>, CtlError>, WireError> {

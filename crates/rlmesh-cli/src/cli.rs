@@ -679,7 +679,6 @@ fn duration(text: &str) -> Result<std::time::Duration, String> {
     Ok(std::time::Duration::from_secs_f64(value * scale))
 }
 
-/// A span flag: a number with `s`, `m`, `h` or `d` (`30m`, `14d`).
 fn json_object(text: &str) -> Result<String, String> {
     match serde_json::from_str::<serde_json::Value>(text) {
         Ok(serde_json::Value::Object(_)) => Ok(text.to_owned()),
@@ -688,6 +687,7 @@ fn json_object(text: &str) -> Result<String, String> {
     }
 }
 
+/// A span flag: a number with `s`, `m`, `h` or `d` (`30m`, `14d`).
 fn span(text: &str) -> Result<std::time::Duration, String> {
     let wrong = || format!("{text:?}: a span with its unit, 90s, 30m, 2h or 14d");
     let unit = text.chars().last().ok_or_else(wrong)?;

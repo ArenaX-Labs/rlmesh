@@ -13,7 +13,7 @@
 //! rlmesh/v2/{tenant}/s/{session}/p/{participant}/hb/echo       heartbeat echoes (host -> participant, sealed)
 //! rlmesh/v2/{tenant}/s/{session}/p/{participant}/report        observer telemetry (participant -> host, sealed)
 //! rlmesh/v2/{tenant}/s/{session}/p/{participant}/keys          key deliveries (host -> participant, sealed)
-//! rlmesh/v2/{tenant}/s/{session}/estop/{participant}           e-stop signals (member -> every edge, signed)
+//! rlmesh/v2/{tenant}/s/{session}/estop/{participant}           e-stop signals (member -> every edge, sealed, integrity only)
 //! rlmesh/v2/{tenant}/s/{session}/d/{robot}/{path...}           samples
 //! rlmesh/v2/{tenant}/s/{session}/d/{robot}/{path...}/_applied  applied samples
 //! rlmesh/v2/{tenant}/s/{session}/c/{robot}/{path...}           action chunks

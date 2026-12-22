@@ -144,7 +144,7 @@ def _part_to_dict(part: State | Constant) -> Any:
 
     A ``CustomEncoding`` part serializes to its ``{base, ...}`` object when its
     arms are ``module:callable`` entrypoints; an in-process callable arm is
-    refused (see :func:`._codec.encoding_to_wire`). A :class:`Constant` is the
+    written as ``<local>``. A :class:`Constant` is the
     role-less form, ``{"dim": N[, "fill": v]}``.
     """
     if isinstance(part, Constant):

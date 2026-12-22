@@ -1,6 +1,5 @@
 //! Lockstep evaluation: a simulated env stepped by one driver, and the
-//! Gymnasium compatibility path (existing Gym envs and v1 model servers run
-//! unchanged on v2).
+//! Gymnasium compatibility path (existing Gym envs run unchanged).
 //!
 //! - `pair`: a served env on the pair channel (one link, one handshake, sealed
 //!   requests), and a run's own env in one process called directly.

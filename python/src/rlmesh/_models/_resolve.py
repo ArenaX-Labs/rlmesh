@@ -31,8 +31,8 @@ def resolve_adapter(
     wrongly.
 
     Frame-stacking state is episode-keyed in the native serving engine, so a
-    stateful (frame-stacking) adapter serves correctly against a vectorized route
-    -- the old single-lane rejection is lifted. (Model-*internal* state, which the
+    stateful (frame-stacking) adapter serves correctly against a vectorized route.
+    (Model-*internal* state, which the
     engine cannot key by episode, is gated to single-lane by a registration-time
     probe instead.)
     """

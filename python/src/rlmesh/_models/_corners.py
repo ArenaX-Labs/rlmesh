@@ -332,7 +332,7 @@ def _normalize_chunk(fn: Corner | None) -> Corner | None:  # pyright: ignore[rep
     """Adapt a chunk corner to the internal ``(obs, horizon)`` contract.
 
     Every internal caller -- :func:`_synthesize_corners`, :func:`_dechunk`, the native
-    neutral wrappers, the local replay -- passes ``(obs, horizon)`` positionally. A
+    neutral wrappers -- passes ``(obs, horizon)`` positionally. A
     corner that didn't ask for the horizon is wrapped to swallow it, and one that
     declared a keyword-only ``execution_horizon`` is called by keyword, so the rest
     of the pipeline is uniform and the author writes whichever signature their

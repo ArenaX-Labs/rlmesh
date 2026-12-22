@@ -439,7 +439,7 @@ mod sys {
     fn int_option(fd: RawFd, level: libc::c_int, name: libc::c_int) -> Option<libc::c_int> {
         let mut value: libc::c_int = 0;
         let mut len = size_of::<libc::c_int>() as libc::socklen_t;
-        // SAFETY: both pointers are valid for the given length; a
+        // SAFETY: both pointers are valid for the given length.
         let ok =
             unsafe { libc::getsockopt(fd, level, name, (&raw mut value).cast(), &raw mut len) }
                 == 0;
@@ -643,7 +643,7 @@ mod sys {
                 l_onoff: 1,
                 l_linger: 0,
             };
-            // SAFETY: the value is valid for the given length; both calls
+            // SAFETY: the value is valid for the given length, and `dup` is open.
             unsafe {
                 libc::setsockopt(
                     dup,

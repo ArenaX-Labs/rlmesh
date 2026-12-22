@@ -845,7 +845,7 @@ impl ChannelClient {
     }
 
     /// Cancels request `request_id` at `now_ns`: it leaves the flight, a late reply to it is
-    /// [`Incoming::Stray`], and a retry of it would be `STALE`.
+    /// [`Incoming::Stray`], and a retry of it would be `EXPIRED`.
     ///
     /// # Errors
     /// [`ChannelError::UnknownRequest`] if it is not in flight, [`ChannelError::NotOpen`],

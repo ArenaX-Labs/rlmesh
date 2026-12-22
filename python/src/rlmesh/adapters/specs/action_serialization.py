@@ -18,8 +18,8 @@ def action_to_dict(action: Action) -> dict[str, Any]:
     """Return the JSON-compatible dict form of an action layout.
 
     A ``CustomEncoding`` actuator serializes to its ``{base, ...}`` object when
-    its arms are ``module:callable`` entrypoints; an in-process callable arm is
-    refused (see :func:`._codec.encoding_to_wire`).
+    its arms are ``module:callable`` entrypoints; an in-process callable arm
+    is written as ``<local>``.
     """
     out: dict[str, Any] = {
         "components": [_actuator_to_dict(component) for component in action.components],

@@ -64,7 +64,7 @@ pub struct StateTag {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub labels: Option<Vec<String>>,
     /// Openness (`open`) or closedness (`close`) for a gripper reading
-    /// (`proprio/gripper_pos`); see `Polarity`.
+    /// (`proprio/gripper`); see `Polarity`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub polarity: Option<Polarity>,
     /// Unrecognized additive fields, retained for round-trip (see [`ImageTag`]).
@@ -253,9 +253,9 @@ pub struct Field {
     /// The axis names of this field, `dim` of them; see [`StateTag::labels`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub labels: Option<Vec<String>>,
-    /// Unrecognized additive fields, retained for round-trip (see [`ImageTag`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub polarity: Option<Polarity>,
+    /// Unrecognized additive fields, retained for round-trip (see [`ImageTag`]).
     #[serde(flatten)]
     pub unknown: BTreeMap<String, serde_json::Value>,
 }

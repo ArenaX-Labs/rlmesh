@@ -102,7 +102,7 @@ pub struct ConcatPart {
     /// not carry them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub labels: Option<Vec<String>>,
-    /// The gripper polarity the checkpoint reads (`proprio/gripper_pos`):
+    /// The gripper polarity the checkpoint reads (`proprio/gripper`):
     /// openness (`open`) or closedness (`close`); see
     /// `Polarity`.
     #[serde(default, skip_serializing_if = "Option::is_none")]

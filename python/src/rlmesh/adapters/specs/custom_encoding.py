@@ -47,7 +47,7 @@ class CustomEncoding:
         to_base: ``custom -> base``, used when the encoding tags an action
             component. A callable or entrypoint string (see ``from_base``). None
             when obs-only.
-        name: Display name surfaced in :meth:`Adapter.describe`.
+        name: Display name surfaced in :meth:`Adapter.explain`.
     """
 
     base: RotationEncoding

@@ -311,8 +311,6 @@ impl PyEnvironment {
     ///
     /// # Arguments
     /// * `env` - Python gymnasium.Env or gymnasium.vector.VectorEnv object
-    ///
-    /// # Arguments
     /// * `native_values` - when true, use `ValueBackend::Native` so a Python
     ///   framework bridge owns obs/action conversion; otherwise `Auto`.
     ///
@@ -423,7 +421,6 @@ impl PyEnvironment {
     }
 }
 
-/// Wrap scalar env objects as the lanes of one endpoint (one env = one lane).
 /// The wire contract of a local Python env, as an `EnvServer` would publish
 /// it, and whether the env uses the vector API (`num_envs` or `single_*`
 /// spaces). No I/O and no env call beyond attribute reads.
