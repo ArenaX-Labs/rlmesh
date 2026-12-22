@@ -226,7 +226,7 @@ impl Published {
     /// Whether a sample may go out: not once another process has the name, which is an error
     /// only when no part is still owed its safe behaviour.
     fn open(&self) -> Result<bool, SessionError> {
-        match self.name.load(Ordering::Relaxed) {
+        match self.name.load(Ordering::Acquire) {
             HELD => Ok(true),
             LOST => Ok(false),
             _ => Err(SessionError::TakenOver(self.owner.to_string())),
@@ -419,14 +419,15 @@ impl Robot {
     /// a motor on its last command.
     pub fn give_up(&self) {
         self.retire();
-        self.published.name.store(LOST, Ordering::Relaxed);
+        // After the retire: who reads LOST also sees what each edge owes.
+        self.published.name.store(LOST, Ordering::Release);
         self.settle_name();
     }
 
     fn settle_name(&self) {
         let name = &self.published.name;
-        if name.load(Ordering::Relaxed) == LOST && !self.edges.iter().any(Edge::owes_safe) {
-            name.store(TOLD, Ordering::Relaxed);
+        if name.load(Ordering::Acquire) == LOST && !self.edges.iter().any(Edge::owes_safe) {
+            name.store(TOLD, Ordering::Release);
         }
     }
 
@@ -489,7 +490,7 @@ impl Robot {
             ..
         } = self;
         drop(edges);
-        let held = published.name.load(Ordering::Relaxed) == HELD;
+        let held = published.name.load(Ordering::Acquire) == HELD;
         drop(published);
         if !held {
             // The host has forgotten this one: there is nothing to detach.
