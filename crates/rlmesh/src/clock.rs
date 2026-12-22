@@ -140,7 +140,9 @@ impl Clock {
 
     /// The wall clock: the world advances the ticks whether or not the model has answered.
     ///
-    /// Experimental: `Model::run` drives a robot on it, at the robot's address.
+    /// Experimental: `Model::run` drives a robot on it, at the robot's address. Ctrl-C ends
+    /// every such run in the process and gives the robots' parts back; a second one ends the
+    /// process.
     pub fn wall() -> Wall {
         Wall::default()
     }
