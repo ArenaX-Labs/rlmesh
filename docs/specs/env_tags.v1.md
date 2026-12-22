@@ -59,15 +59,16 @@ A shape whose channel count looks implausible under the declared layout but plau
 
 A numeric vector read whole. The space leaf must be numeric (`Box`, `Discrete`, `MultiBinary`, or `MultiDiscrete`); its width is its element count.
 
-| Field        | Required | Default      | Meaning                                                                                                                                                                  |
-| ------------ | -------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `role`       | yes      |              | The role, e.g. `proprio/joint_pos`. An observation may not carry an `action/` role.                                                                                      |
-| `encoding`   | no       |              | A rotation encoding (see [Rotation Encodings](#rotation-encodings)): one name, or a non-empty list in preference order. The first recognized entry must match the width. |
-| `range`      | no       | space bounds | `[min, max]`, finite, `min <= max`. Use it when the space is unbounded. When the space has finite uniform bounds, a declared range must agree with them.                 |
-| `frame`      | no       |              | The coordinate frame of an absolute pose: `world`, `robot_base`, or `tool`.                                                                                              |
-| `provenance` | no       |              | Where the numbers come from: `sensed`, `estimated`, or `privileged`.                                                                                                     |
-| `part`       | no       |              | The body part this vector belongs to.                                                                                                                                    |
-| `labels`     | no       |              | One distinct name per element, in the order the env emits them. A model that names labels is permuted onto these.                                                        |
+| Field        | Required | Default      | Meaning                                                                                                                                                                   |
+| ------------ | -------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `role`       | yes      |              | The role, e.g. `proprio/joint_pos`. An observation may not carry an `action/` role.                                                                                       |
+| `encoding`   | no       |              | A rotation encoding (see [Rotation Encodings](#rotation-encodings)): one name, or a non-empty list in preference order. The first recognized entry must match the width.  |
+| `range`      | no       | space bounds | `[min, max]`, finite, `min <= max`. Use it when the space is unbounded. When the space has finite uniform bounds, a declared range must agree with them.                  |
+| `frame`      | no       |              | The coordinate frame of an absolute pose: `world`, `robot_base`, or `tool`.                                                                                               |
+| `provenance` | no       |              | Where the numbers come from: `sensed`, `estimated`, or `privileged`.                                                                                                      |
+| `part`       | no       |              | The body part this vector belongs to.                                                                                                                                     |
+| `labels`     | no       |              | One distinct name per element, in the order the env emits them. A model that names labels is permuted onto these.                                                         |
+| `polarity`   | no       |              | What a larger gripper value does, `open` or `close`. A model that declares the other one reads it reversed when its spec allows `flip_gripper`, and is refused otherwise. |
 
 ### `split`
 
@@ -79,16 +80,17 @@ One flat numeric leaf whose fixed index ranges mean different things (for exampl
 
 `split` takes no other keys. Fields are laid out in order from offset 0, and their `dim`s must sum to the leaf's width. Each field:
 
-| Field        | Required | Default      | Meaning                                                                                               |
-| ------------ | -------- | ------------ | ----------------------------------------------------------------------------------------------------- |
-| `dim`        | yes      |              | Elements this field covers, an integer `>= 1`.                                                        |
-| `role`       | no       |              | The field's role. A field with no role is a **skip**: it advances the offset but produces no feature. |
-| `encoding`   | no       |              | As on `state`; must match `dim`.                                                                      |
-| `range`      | no       | slice bounds | As on `state`, checked against this field's slice of the space bounds.                                |
-| `frame`      | no       |              | As on `state`.                                                                                        |
-| `provenance` | no       |              | As on `state`.                                                                                        |
-| `part`       | no       |              | As on `state`.                                                                                        |
-| `labels`     | no       |              | As on `state`, exactly `dim` of them.                                                                 |
+| Field        | Required | Default      | Meaning                                                                                                                                                                   |
+| ------------ | -------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `dim`        | yes      |              | Elements this field covers, an integer `>= 1`.                                                                                                                            |
+| `role`       | no       |              | The field's role. A field with no role is a **skip**: it advances the offset but produces no feature.                                                                     |
+| `encoding`   | no       |              | As on `state`; must match `dim`.                                                                                                                                          |
+| `range`      | no       | slice bounds | As on `state`, checked against this field's slice of the space bounds.                                                                                                    |
+| `frame`      | no       |              | As on `state`.                                                                                                                                                            |
+| `provenance` | no       |              | As on `state`.                                                                                                                                                            |
+| `part`       | no       |              | As on `state`.                                                                                                                                                            |
+| `labels`     | no       |              | As on `state`, exactly `dim` of them.                                                                                                                                     |
+| `polarity`   | no       |              | What a larger gripper value does, `open` or `close`. A model that declares the other one reads it reversed when its spec allows `flip_gripper`, and is refused otherwise. |
 
 A skip carries only `dim`. Within one `split`, a `(role, part, provenance)` triple may appear once: one role may repeat across parts or provenances, never within the same one.
 
@@ -131,6 +133,8 @@ Any other key is a parse error. Each actuator:
 | `reference`   | no       |              | What a delta command is added to: `current` (the measured pose) or `target` (the last commanded target).                                                                                                                                                                                                             |
 | `part`        | no       |              | The body part this component drives.                                                                                                                                                                                                                                                                                 |
 | `labels`      | no       |              | One distinct name per axis, exactly `dim` of them.                                                                                                                                                                                                                                                                   |
+| `polarity`    | no       |              | What a larger gripper command does, `open` or `close`. A model that declares the other one is reversed when its spec allows `flip_gripper`, and is refused otherwise.                                                                                                                                                |
+| `unit`        | no       |              | The SI size of one command unit, a positive number (`0.05` for a delta of 5 cm). A model that declares another one is rescaled when its spec allows `convert_units`, and is refused otherwise.                                                                                                                       |
 
 An **opaque** component (no `role`) occupies its dims with the constant `fill` and is matched by no model; it may carry only `dim` and `fill`. A `(role, part)` pair may appear once in a layout.
 
