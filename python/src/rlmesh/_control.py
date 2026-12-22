@@ -2,19 +2,33 @@
 
 from __future__ import annotations
 
+import _thread
 import asyncio
 import contextlib
 import inspect
 import logging
+import os
 import signal
 import sys
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
+from functools import partial
 from types import FrameType, TracebackType
 from typing import TYPE_CHECKING, Any
 
-from ._rlmesh import RLMeshException, SessionException, hold_signals, stop_serves
+from ._rlmesh import (
+    RLMeshException,
+    SessionException,
+    ask_thread,
+    end_by_signal,
+    hold_signals,
+    raise_at_poll,
+    stop_serves,
+    take_interrupt,
+    taken_signal,
+    waits_for_poll,
+)
 
 if TYPE_CHECKING:
     from typing_extensions import Self
@@ -56,25 +70,53 @@ class _Signals:
 
     It reaches the program's own handler, or Python's, as soon as this module
     is done. SIGTERM and SIGHUP end the program as ``sys.exit`` does, unless
-    the program handles them.
+    the program handles them. Python has no handlers from another thread than
+    the main one: the guard of a block there looks for those two signals.
     """
 
     def __init__(self) -> None:
         #: The blocks open in the main thread, which alone gets signals.
         self._open: list[Control] = []
+        #: Those open in any thread.
+        self._loops: list[Control] = []
+        self._lock = threading.Lock()
+        #: What the program ends with, and whether the main thread knows.
+        self.status: int | None = None
+        self.told = threading.Event()
+        self._noted = False
         #: The program's handlers of each signal, the newest last.
         self._handlers: dict[int, list[Any]] = {}
         self._pending: list[int] = []
+        #: One that came to the main thread for the loops of other threads: a guard acts on it.
+        self._kept: int | None = None
         self._running: set[int] = set()
 
     def take(self, control: Control) -> None:
         """Handle signals for ``control`` too, and heed what handlers the program has by now."""
-        if threading.current_thread() is not threading.main_thread():
+        main = threading.current_thread() is threading.main_thread()
+        with self._lock:
+            if control not in self._loops:
+                if main and self.told.is_set() and not self._loops:
+                    self.status = None
+                elif not main and self.status is not None:
+                    _log.warning(
+                        "no control loop starts: a signal is ending the program"
+                    )
+                    raise SystemExit(self.status)
+                self._loops.append(control)
+                if len(self._loops) == 1:
+                    hold_signals(True)
+        if not main:
+            if not self._noted:
+                self._noted = True
+                _log.warning(
+                    "robot.control() runs outside the main thread: SIGTERM and SIGHUP "
+                    "still stop its parts, but Ctrl-C reaches only the main thread, "
+                    "which has to end this loop"
+                )
             return
         if control not in self._open:
             self._open.append(control)
-            if len(self._open) == 1:
-                hold_signals(True)
         for name in ("SIGINT", "SIGTERM", "SIGHUP"):
             signum = getattr(signal, name, None)
             handler = None if signum is None else signal.getsignal(signum)
@@ -89,18 +131,31 @@ class _Signals:
 
     def give_back(self, control: Control) -> None:
         """Handle no more for ``control``, and let through what was held back."""
-        if control not in self._open:
-            return
-        self._open.remove(control)
-        if not self._open:
-            for signum, handlers in self._handlers.items():
-                if signal.getsignal(signum) == self._on_signal:
-                    signal.signal(signum, handlers[-1])
-            hold_signals(False)
+        with self._lock:
+            if control not in self._loops:
+                return
+            self._loops.remove(control)
+            if control in self._open:
+                self._open.remove(control)
+            # Only the main thread can put the program's handlers back. After a loop of another
+            # that was the last, this module's stay until its next block, and pass on what comes.
+            restores = (
+                not self._loops
+                and threading.current_thread() is threading.main_thread()
+            )
+            if restores:
+                for signum, handlers in self._handlers.items():
+                    if signal.getsignal(signum) == self._on_signal:
+                        signal.signal(signum, handlers[-1])
+            if not self._loops:
+                hold_signals(False)
+                kept, self._kept = self._kept, None
+                if kept is not None:
+                    os.kill(os.getpid(), kept)
         try:
             self.deliver()
         finally:
-            if not self._open:
+            if restores:
                 # One the program installed in the block may still call this module's.
                 for handlers in self._handlers.values():
                     del handlers[1:]
@@ -135,21 +190,32 @@ class _Signals:
         if signum in self._running and frame is sys._getframe(1):  # pyright: ignore[reportPrivateUsage]
             self._pending.append(signum)
             return
+        ours = signal.getsignal(signum) == self._on_signal
+        if ours and not (
+            ending or self._open or callable((self._handlers[signum] or [None])[-1])
+        ):
+            self._kept = signum
+            if not self._loops:
+                end_by_signal(signum)
+            return
         try:
             self._forward(signum, frame)
         finally:
-            if ending:
+            if ending or not self._open:
                 self.deliver()
 
     def _forward(self, signum: int, frame: FrameType | None) -> None:
         handlers = self._handlers[signum]
         handler = handlers.pop() if handlers else signal.SIG_DFL
         self._running.add(signum)
-        # A serve in another thread left these to this module. Any other stops it by ending the
-        # program, unless the program handles it.
-        if signum in (signal.SIGINT, signal.SIGTERM) or not callable(handler):
-            stop_serves(signal.Signals(signum).name.lower())
         try:
+            if not callable(handler):
+                self._end_loops(signum)
+                self.told.set()
+            # A serve in another thread left these to this module. Any other stops it by ending
+            # the program, unless the program handles it.
+            if signum in (signal.SIGINT, signal.SIGTERM) or not callable(handler):
+                stop_serves(signal.Signals(signum).name.lower())
             if callable(handler):
                 _outside(handler, signum, frame)
             elif signum == signal.SIGINT:
@@ -160,8 +226,99 @@ class _Signals:
             self._running.discard(signum)
             handlers.append(handler)
 
+    def _end_loops(self, signum: int) -> None:
+        """End the loops outside the main thread, their parts safe, for the program's end."""
+        self.told.clear()
+        self.status = 128 + signum
+        for control in list(self._loops):
+            if control not in self._open:
+                control._leave()  # pyright: ignore[reportPrivateUsage]
+
+    def look(self) -> None:
+        """End the program for a signal nothing else handles, from a guard's thread."""
+        main = threading.main_thread()
+        interrupt = signal.getsignal(signal.SIGINT)
+        ours = interrupt in (signal.default_int_handler, self._on_signal)
+        if ours and not main.is_alive():
+            take_interrupt()
+        with self._lock:
+            kept, self._kept = self._kept, None
+        signum = taken_signal() or kept
+        if signum is None:
+            return
+        self._end_loops(signum)
+        ident = main.ident if main.is_alive() else None
+        if ident is None:
+            self.told.set()
+        else:
+            # Before the serve ends, which then raises it.
+            ask_thread(ident, partial(self._exit, 128 + signum))
+        stop_serves(signal.Signals(signum).name.lower())
+        if ident is None:
+            return
+        for _ in range(20):
+            time.sleep(0.05)
+            if not main.is_alive() or (self.told.is_set() and not waits_for_poll()):
+                return
+            ask_thread(ident)
+        if self.told.is_set():
+            ask_thread(ident, partial(sys.exit, 128 + signum))
+            return
+        # The main thread waits in one call that only a signal of Python's own ends.
+        self.told.set()
+        if callable(interrupt):
+            _thread.interrupt_main()
+            ask_thread(ident)
+        else:
+            end_by_signal(signum)
+
+    def forget(self) -> None:
+        """Leave the loops to the parent, in a child it forked: their guards run only there."""
+        for control in self._loops:
+            control._disown()  # pyright: ignore[reportPrivateUsage]
+        for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            handler = signal.getsignal(signum)
+            if handler == self._on_signal:
+                handler = (self._handlers[signum] or [signal.SIG_DFL])[-1]
+            elif not self._loops:
+                continue
+            if handler is not None:
+                signal.signal(signum, handler)
+        handlers = self._handlers
+        self.__init__()
+        self._handlers = handlers
+
+    def _exit(self, status: int) -> None:
+        if self.told.is_set():
+            return
+        self.told.set()
+        frame = sys._getframe(1)  # pyright: ignore[reportPrivateUsage]
+        while frame is not None:
+            if frame.f_code.co_filename.startswith(_PACKAGE):
+                raise_at_poll(SystemExit(status))
+                return
+            frame = frame.f_back
+        raise SystemExit(status)
+
 
 _signals = _Signals()
+if hasattr(os, "register_at_fork"):
+    # A child is not to miss a signal that comes before it has forgotten the loops.
+    _held = threading.local()
+
+    def _hold() -> None:
+        ending = {signal.SIGTERM, signal.SIGHUP}
+        _held.mask = signal.pthread_sigmask(signal.SIG_BLOCK, ending)
+
+    def _let_go() -> None:
+        signal.pthread_sigmask(signal.SIG_SETMASK, _held.mask)
+
+    def _forget() -> None:
+        _signals.forget()
+        _let_go()
+
+    os.register_at_fork(before=_hold, after_in_parent=_let_go, after_in_child=_forget)
+_PACKAGE = __file__.rpartition("_control")[0]
 _SHUTDOWN = getattr(getattr(threading, "_shutdown", None), "__code__", None)
 
 
@@ -225,8 +382,10 @@ class Control:
         self._told = 0
         #: Safe functions that did not return in time.
         self._hung: dict[str, threading.Thread] = {}
-        self._done = False
+        self._done = self._idle = False
         self._over = threading.Event()
+        #: Set once the loop has left the block.
+        self._out = threading.Event()
         self._thread = threading.current_thread()
         robot._control = self  # pyright: ignore[reportPrivateUsage]
         try:
@@ -241,6 +400,7 @@ class Control:
             _signals.deliver()
         except BaseException:
             self._over.set()
+            self._out.set()
             _signals.give_back(self)
             raise
         return self
@@ -253,12 +413,14 @@ class Control:
 
     def __next__(self) -> dict[str, Any]:
         if self._ended():
+            self._exit()
             raise StopIteration
         _outside(time.sleep, self._wait_s())
         return self._tick()
 
     async def __anext__(self) -> dict[str, Any]:
         if self._ended():
+            self._exit()
             raise StopAsyncIteration
         await asyncio.sleep(self._wait_s())
         return self._tick()
@@ -269,8 +431,13 @@ class Control:
         exc: BaseException | None,
         tb: TracebackType | None,
     ) -> None:
-        _signals.take(self)
-        self._finish()
+        main = threading.current_thread() is threading.main_thread()
+        if main:
+            _signals.take(self)
+        self._finish(again=not self._idle)
+        self._out.set()
+        if not main:
+            _signals.look()
         try:
             _signals.give_back(self)
         except BaseException as interrupt:
@@ -290,6 +457,33 @@ class Control:
             self._done = True
             self._over.set()
             self._make_safe([*self._native.standing(), *self._unsafe], back=True)
+
+    def _disown(self) -> None:
+        """Make this block do nothing more, in a forked child: a lock may be held for ever there."""
+        self._turn = threading.Lock()
+        self._over, self._out = threading.Event(), threading.Event()
+        self._over.set()
+        self._done = self._idle = True
+
+    def _leave(self) -> None:
+        """End the loop from another thread. It makes its parts safe itself, if it comes back."""
+        assert self._over is not None
+        self._over.set()
+        self._out.wait(_LOOK_S)
+        self._finish(again=False)
+
+    def _exit(self) -> None:
+        """End the loop's own thread too, when a signal ended the loop."""
+        status = _signals.status
+        if self in _signals._open or status is None:  # pyright: ignore[reportPrivateUsage]
+            return
+        self._out.set()
+        # Again, if the guard was first: this loop may have commanded a part since.
+        self._finish()
+        self._idle = True
+        # The main thread may wait for this one, and would go on.
+        _signals.told.wait(_LIMIT_S)
+        raise SystemExit(status)
 
     def _ended(self) -> bool:
         if self._over is None:
@@ -422,12 +616,12 @@ class Control:
         wait = 0.0
         while not over.wait(wait):
             if self._gone():
-                over.set()
-                # A thread the program leaves behind ends its loop itself, if it comes back.
-                self._thread.join(_LOOK_S)
-                self._finish()
+                self._leave()
+                _signals.look()
+                _signals.give_back(self)
                 self._warn("the program ended inside its control loop")
                 return
+            _signals.look()
             known = bool(self._late), len(self._unsafe)
             with self._turn:
                 late = [p for p in self._native.standing() if self._overdue_s(p) >= 0]

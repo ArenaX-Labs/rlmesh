@@ -93,6 +93,7 @@ __all__ = [
     "adapters_resolve",
     "adapters_spec_normalize",
     "adapters_unknown_word",
+    "ask_thread",
     "box_space_spec",
     "build_info",
     "current_workflow_edition",
@@ -100,6 +101,7 @@ __all__ = [
     "described_driver_defaults",
     "dict_space_spec",
     "discrete_space_spec",
+    "end_by_signal",
     "env_address",
     "episode_seed",
     "eval_report",
@@ -121,6 +123,7 @@ __all__ = [
     "pair_suites",
     "parse_address",
     "predict_seed",
+    "raise_at_poll",
     "redact_secrets",
     "resolve_execution_horizon",
     "resolve_workflow_edition",
@@ -134,9 +137,12 @@ __all__ = [
     "set_ready_hook",
     "space_spec_from_gym_space",
     "stop_serves",
+    "take_interrupt",
+    "taken_signal",
     "text_space_spec",
     "tuple_space_spec",
     "validate_workflow_edition",
+    "waits_for_poll",
 ]
 
 PrimitiveValue: TypeAlias = None | bool | int | float | str | bytes
@@ -1260,6 +1266,13 @@ def adapters_spec_normalize(side: str, spec_json: str, allow_custom: bool, role_
 
 def adapters_unknown_word(field: str, word: str) -> str | None: ...
 
+def ask_thread(ident: builtins.int, ask: typing.Optional[typing.Any] = None) -> None:
+    r"""
+    Have the main thread, `ident`, call `ask` as soon as it runs Python code,
+    and raise what that raises. With no `ask`, only interrupt the system call
+    it waits in.
+    """
+
 def box_space_spec(low: int | float, high: int | float, shape: list[int], dtype: str | None = None) -> SpaceSpec: ...
 
 def build_info() -> BuildInfo:
@@ -1287,6 +1300,11 @@ def described_driver_defaults(edition: builtins.str, env: typing.Any) -> typing.
 def dict_space_spec(entries: dict[str, object]) -> SpaceSpec: ...
 
 def discrete_space_spec(n: int, start: int = 0, dtype: str | None = None) -> SpaceSpec: ...
+
+def end_by_signal(signum: builtins.int) -> None:
+    r"""
+    End the process by the default action of `signum`.
+    """
 
 def env_address(text: str) -> str: ...
 
@@ -1348,6 +1366,12 @@ def parse_address(text: str, session: bool = False) -> dict[str, typing.Any]: ..
 
 def predict_seed(episode_seed: int, predict_index: int) -> int: ...
 
+def raise_at_poll(error: typing.Any) -> None:
+    r"""
+    Have the RLMesh call this thread is in raise `error` at its next poll,
+    and not the program's code that the call runs.
+    """
+
 def redact_secrets(text: str) -> str: ...
 
 def resolve_execution_horizon(explicit: typing.Optional[builtins.int] = None, loaded: typing.Optional[builtins.int] = None, timing: typing.Optional[builtins.int] = None, native_chunk: typing.Optional[builtins.int] = None) -> builtins.int: ...
@@ -1386,6 +1410,17 @@ def stop_serves(signal: builtins.str) -> None:
     Stop the foreground serves as `signal` (`sigint`, `sigterm`) would have.
     """
 
+def take_interrupt() -> None:
+    r"""
+    Hold SIGINT too, for a program whose main thread is over.
+    """
+
+def taken_signal() -> typing.Optional[builtins.int]:
+    r"""
+    The signal that came since the last call while the signals are held and
+    the program handles it not.
+    """
+
 def text_space_spec(max_length: int, min_length: int = 1, charset: str | None = None) -> SpaceSpec: ...
 
 def tuple_space_spec(spaces: list[object]) -> SpaceSpec: ...
@@ -1394,5 +1429,10 @@ def validate_workflow_edition(edition: builtins.str) -> builtins.str:
     r"""
     Refuse a workflow edition this build does not know, naming it, the editions
     this build knows, and the remedy; return it trimmed otherwise.
+    """
+
+def waits_for_poll() -> builtins.bool:
+    r"""
+    Whether what `raise_at_poll` was given still waits.
     """
 

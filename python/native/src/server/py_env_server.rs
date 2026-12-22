@@ -257,6 +257,8 @@ impl PyEnvServer {
         *state = ServerState::Stopped;
         drop(state);
 
+        // What the poll raised while the server drained.
+        crate::client::check_signals()?;
         result.map_err(serve_failed)
     }
 
@@ -593,7 +595,8 @@ fn run_server(
         .spawn(serve)
         .map_err(|e| format!("failed to spawn server thread: {e}"))?;
     run_foreground(jobs, || {
-        if crate::client::check_signals().is_err() {
+        if let Err(err) = crate::client::check_signals() {
+            crate::client::defer_interrupt(err);
             signal_shutdown.trigger("sigint");
         }
     });

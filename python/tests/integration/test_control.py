@@ -939,6 +939,349 @@ def test_a_handover_that_hangs_leaves_no_other_part_moving(
     assert waited == [True]
 
 
+IN_A_SECOND_THREAD = """
+import gymnasium
+class Env(gymnasium.Env):
+    observation_space = action_space = gymnasium.spaces.Discrete(2)
+    def reset(self, *, seed=None, options=None):
+        return 0, {}
+    def step(self, action):
+        time.sleep(0.01)
+        return 0, 0.0, False, False, {}
+class Zero(rlmesh.Model):
+    def predict(self, observation):
+        return 0
+class Block:
+    def __enter__(self):
+        return self
+    def __exit__(self, kind, *_):
+        say("main ends", kind and kind.__name__)
+def evaluate():
+    Zero().run(Env(), max_episode_steps=10**9)
+def serve():
+    rlmesh.EnvServer(Env(), ":0").serve()
+async def idle():
+    await asyncio.sleep(3600)
+class Policy(Zero):
+    spec = None
+def serve_a_model():
+    Policy().serve(":0", name="policy")
+def another_robots_block(name="other"):
+    other = realtime.Robot(name, session=sys.argv[1])
+    other.add("wheel", WHEEL)
+    return other.connect().control({"wheel": lambda: None})
+def beside_the_loop():
+    # The main thread opens and closes a block of its own while the loop drives.
+    loop.start()
+    while not turns:
+        time.sleep(0.01)
+    with another_robots_block("third") as ticks:
+        next(ticks)
+"""
+
+
+@pytest.mark.parametrize(
+    ("busy", "sent", "status", "raised"),
+    [
+        ("evaluate()", signal.SIGTERM, 143, "SystemExit"),
+        ("evaluate()", signal.SIGHUP, 129, "SystemExit"),
+        ("serve()", signal.SIGTERM, 143, "SystemExit"),
+        ("serve()", signal.SIGHUP, 129, "SystemExit"),
+        ("loop.join()", signal.SIGTERM, 143, "SystemExit"),
+        ("serve_a_model()", signal.SIGTERM, 143, "SystemExit"),
+        ("time.sleep(3600)", signal.SIGTERM, -signal.SIGINT, "KeyboardInterrupt"),
+        ("asyncio.run(idle())", signal.SIGTERM, -signal.SIGINT, "KeyboardInterrupt"),
+    ],
+)
+def test_a_signal_stops_a_loop_in_a_second_thread_before_the_program_ends(
+    program: Callable[..., Program],
+    busy: str,
+    sent: signal.Signals,
+    status: int,
+    raised: str,
+) -> None:
+    run = (
+        "loop = threading.Thread(target=main); loop.start()\n"
+        f"with Block():\n    {busy}\nsay('main went on')"
+    )
+    ending = "say('here'); turns = -10**9"
+    cart = program(ending, setup=IN_A_SECOND_THREAD, run=run)
+    cart.until("here")
+    cart.process.send_signal(sent)
+    assert cart.end() == status, cart.errors
+    after = [line for line in cart.after_the_last_turn() if "main" not in line]
+    assert after[:2] == STOPPED
+    assert after[-2:] == CLOSED
+    assert "main went on" not in cart.lines
+    assert f"main ends {raised}" in cart.lines
+    assert "robot.control() runs outside the main thread" in cart.errors
+
+
+def test_what_a_loop_does_after_a_signal_stopped_its_parts_is_stopped_too(
+    program: Callable[..., Program],
+) -> None:
+    setup = """
+stopped = threading.Event()
+STOPPING = lambda name: name == "left" and stopped.set()
+"""
+    ending = "say('here'); stopped.wait(); l.turn(3.0); turns = -10**9"
+    run = "loop = threading.Thread(target=main); loop.start(); loop.join()"
+    cart = program(ending, setup=setup, run=run)
+    cart.until("here")
+    cart.process.send_signal(signal.SIGTERM)
+    assert cart.end() == 143, cart.errors
+    assert cart.after_the_last_turn() == [*STOPPED, *CLOSED]
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        "server = rlmesh.EnvServer(Env(), ':0')\n"
+        "ready = lambda _: threading.Thread(target=server.shutdown).start()\n"
+        "rlmesh._rlmesh.set_ready_hook(ready); server.serve()",
+        "with another_robots_block() as ticks: next(ticks)",
+    ],
+    ids=["a serve", "a loop in the main thread"],
+)
+def test_a_signal_still_stops_a_loop_beside_which_something_else_ended(
+    program: Callable[..., Program], first: str
+) -> None:
+    run = (
+        f"loop = threading.Thread(target=main); loop.start()\n{first}\n"
+        "say('it ended', signal.getsignal(signal.SIGTERM)); loop.join()"
+    )
+    cart = program("say('here'); turns = -10**9", setup=IN_A_SECOND_THREAD, run=run)
+    wait_until("the end", lambda: any("it ended" in line for line in cart.lines))
+    cart.until("here")
+    cart.process.send_signal(signal.SIGTERM)
+    assert cart.end() == 143, cart.errors
+    assert cart.after_the_last_turn()[:2] == STOPPED
+    if "robot" in first:
+        assert "it ended 0" not in cart.lines, "the default action, for a moment"
+
+
+def test_a_serve_after_a_block_of_the_main_thread_ends_after_the_loops_parts_are_safe(
+    program: Callable[..., Program],
+) -> None:
+    run = """
+loop = threading.Thread(target=main)
+with Block():
+    beside_the_loop()
+    rlmesh._rlmesh.set_ready_hook(lambda _: say("serving"))
+    serve()
+"""
+    cart = program("pass", setup=IN_A_SECOND_THREAD, run=run)
+    cart.until("serving")
+    cart.process.send_signal(signal.SIGTERM)
+    assert cart.end() == 143, cart.errors
+    assert cart.after_the_last_turn()[:2] == STOPPED
+
+
+def test_a_serve_that_outlives_every_loop_still_ends_at_a_signal(
+    program: Callable[..., Program],
+) -> None:
+    run = """
+loop = threading.Thread(target=main)
+def ready(_):
+    threading.Thread(target=lambda: (over.set(), loop.join(), say("over"))).start()
+beside_the_loop()
+rlmesh._rlmesh.set_ready_hook(ready)
+serve()
+say("the serve returned")
+"""
+    setup = f"{IN_A_SECOND_THREAD}\nover = threading.Event()"
+    cart = program("if over.is_set(): break", setup=setup, run=run)
+    cart.until("over")
+    cart.process.send_signal(signal.SIGTERM)
+    assert cart.end() == 0, cart.errors
+    assert cart.lines[-1] == "the serve returned"
+
+
+@pytest.mark.parametrize("when", ["while it drives", "after it"])
+def test_a_programs_own_handler_outlives_a_block_beside_a_loop(
+    program: Callable[..., Program], when: str
+) -> None:
+    run = """
+def mine(*_):
+    over.set()
+    loop.join()
+    say("mine")
+    done.set()
+with another_robots_block() as ticks:
+    next(ticks)
+signal.signal(signal.SIGTERM, mine)
+loop = threading.Thread(target=main)
+beside_the_loop()
+if WHEN == "after it":
+    over.set()
+    loop.join()
+say("now")
+done.wait()
+""".replace("WHEN", repr(when))
+    setup = f"{IN_A_SECOND_THREAD}\nover, done = threading.Event(), threading.Event()"
+    cart = program("if over.is_set(): break", setup=setup, run=run)
+    cart.until("now")
+    cart.process.send_signal(signal.SIGTERM)
+    assert cart.end() == 0, cart.errors
+    assert "mine" in cart.lines
+
+
+def test_a_second_signal_during_the_programs_own_handler_is_heeded_after_it(
+    program: Callable[..., Program],
+) -> None:
+    run = """
+calls = []
+def mine(*_):
+    calls.append(1)
+    if len(calls) == 1:
+        os.kill(os.getpid(), signal.SIGTERM)
+        say("still in the first")
+    say("handled", len(calls))
+signal.signal(signal.SIGTERM, mine)
+loop = threading.Thread(target=main)
+beside_the_loop()
+over.set()
+loop.join()
+os.kill(os.getpid(), signal.SIGTERM)
+"""
+    setup = f"{IN_A_SECOND_THREAD}\nover = threading.Event()"
+    cart = program("if over.is_set(): break", setup=setup, run=run)
+    assert cart.end() == 0, cart.errors
+    assert cart.lines[-3:] == ["still in the first", "handled 1", "handled 2"]
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork (POSIX)")
+@pytest.mark.parametrize("beside", ["loop.start()", "beside_the_loop()", "in a block"])
+def test_a_forked_child_ends_at_a_signal_and_stops_no_part_of_its_parents(
+    program: Callable[..., Program], beside: str
+) -> None:
+    run = """
+import multiprocessing
+def fork():
+    end_one(lambda: os.read(up, 1))
+    for _ in range(5):
+        end_one(lambda: None)
+def end_one(wait):
+    child = multiprocessing.get_context("fork").Process(target=in_the_child)
+    child.start()
+    wait()
+    child.terminate()
+    child.join(10)
+    say("child ended", child.exitcode)
+    child.kill()
+def in_the_child():
+    os.write(ready, b"x")
+    time.sleep(3600)
+up, ready = os.pipe()
+loop = threading.Thread(target=main)
+if BESIDE:
+    loop.start()
+    while not turns: time.sleep(0.01)
+    with another_robots_block() as ticks:
+        fork()
+else:
+    START
+    while not turns: time.sleep(0.01)
+    fork()
+over.set()
+loop.join()
+""".replace("BESIDE", str(beside == "in a block")).replace(
+        "START", "pass" if beside == "in a block" else beside
+    )
+    setup = f"{IN_A_SECOND_THREAD}\nover = threading.Event()"
+    cart = program("if over.is_set(): break", setup=setup, run=run)
+    assert cart.end() == 0, cart.errors
+    assert cart.lines.count(f"child ended {-signal.SIGTERM}") == 6
+    assert [line for line in cart.lines if "stop" in line] == STOPPED
+
+
+def test_a_signal_ends_a_loop_that_is_late_to_hear_of_it(
+    program: Callable[..., Program],
+) -> None:
+    run = """
+loop = threading.Thread(target=main); loop.start()
+try:
+    with another_robots_block() as ticks:
+        for _ in ticks: pass
+finally:
+    gone.set()
+"""
+    setup = f"{IN_A_SECOND_THREAD}\ngone = threading.Event()"
+    ending = "say('here'); gone.wait(); turns = -10**9"
+    cart = program(ending, setup=setup, run=run)
+    cart.until("here")
+    cart.process.send_signal(signal.SIGTERM)
+    assert cart.end() == 143, cart.errors
+    assert cart.after_the_last_turn()[:2] == STOPPED
+    assert "after" not in cart.lines
+
+
+def test_a_block_whose_thread_died_keeps_no_signal_from_the_program(
+    program: Callable[..., Program],
+) -> None:
+    run = """
+loop = threading.Thread(target=leaves_the_block_open); loop.start(); loop.join()
+while True: time.sleep(0.01)
+"""
+    cart = program(
+        "open_blocks.append(ticks); return", setup="open_blocks = []", run=run
+    )
+    cart.until("left stop")
+    cart.process.send_signal(signal.SIGTERM)
+    assert cart.end() in (143, -signal.SIGTERM), cart.errors
+    assert cart.after_the_last_turn() == STOPPED
+
+
+def test_a_program_that_goes_on_after_a_signal_is_told_why_no_loop_starts(
+    program: Callable[..., Program],
+) -> None:
+    run = """
+loop = threading.Thread(target=main); loop.start()
+try: loop.join()
+except SystemExit: loop.join()
+again = threading.Thread(target=another_robots_block().__enter__); again.start(); again.join()
+say(signal.getsignal(signal.SIGTERM) is signal.SIG_DFL)
+"""
+    cart = program("say('here'); turns = -10**9", setup=IN_A_SECOND_THREAD, run=run)
+    cart.until("here")
+    cart.process.send_signal(signal.SIGTERM)
+    assert cart.end() == 0, cart.errors
+    assert "no control loop starts: a signal is ending the program" in cart.errors
+    assert "True" in cart.lines
+
+
+def test_a_programs_own_handler_wins_over_a_loop_in_a_second_thread(
+    program: Callable[..., Program],
+) -> None:
+    setup = "signal.signal(signal.SIGTERM, lambda *_: (say('mine'), ended.set()))\nended = threading.Event()"
+    run = "loop = threading.Thread(target=main); loop.start(); loop.join(); say('main went on')"
+    cart = program("if ended.is_set(): break", setup=setup, run=run)
+    cart.until("left turn", 10)
+    cart.process.send_signal(signal.SIGTERM)
+    assert cart.end() == 0, cart.errors
+    assert "mine" in cart.lines
+    after = cart.after_the_last_turn()
+    assert [line for line in after if line != "mine"] == [
+        *STOPPED,
+        *CLOSED,
+        "after",
+        "main went on",
+    ]
+
+
+def test_ctrl_c_stops_a_loop_that_outlives_the_main_thread(
+    program: Callable[..., Program],
+) -> None:
+    ending = "if not threading.main_thread().is_alive(): say('here'); turns = -10**9"
+    run = "threading.Thread(target=main).start()"
+    cart = program(ending, run=run)
+    cart.until("here")
+    wait_until("a second of driving", lambda: cart.lines.count("left turn") > 60)
+    cart.process.send_signal(signal.SIGINT)
+    cart.end()
+    assert cart.after_the_last_turn()[:2] == STOPPED
+
+
 def test_a_part_that_loses_its_group_to_another_stops_first(
     host: rlmesh.Host,
 ) -> None:

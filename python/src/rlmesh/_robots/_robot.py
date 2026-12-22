@@ -336,11 +336,19 @@ class Robot(Generic[ArrayT]):
         moving, the robot is e-stopped, so that nobody can command it, and the
         block raises :class:`rlmesh.UnsafeError`, which names the part.
 
-        Run it in the main thread: signals reach no other. A
-        handler of your own still gets its signal. Nothing here can stop a
-        motor after SIGKILL, SIGQUIT, ``os._exit``, a crash in native code or a
-        power loss, while the process is frozen, or while a driver written in C
-        hangs holding Python's lock. That takes a hardware watchdog.
+        SIGTERM and SIGHUP end the program as ``sys.exit`` does, once the parts
+        of every open loop are safe, in whichever thread a loop runs. A handler
+        of your own gets its signal instead, and so does that of a web server
+        in the main thread: end the loop when it shuts down. **Run the loop in the main thread
+        if you can.** In another one, Ctrl-C only raises ``KeyboardInterrupt``
+        in the main thread, and the loop drives on until the main thread ends
+        it. If the main thread waits in one long call such as ``time.sleep``, or
+        in ``asyncio.run``, when a SIGTERM comes, it ends as for Ctrl-C.
+
+        Nothing here can stop a motor after SIGKILL, SIGQUIT, ``os._exit``, a
+        crash in native code or a power loss, while the process is frozen, or
+        while a driver written in C hangs holding Python's lock. That takes a
+        hardware watchdog.
         """
         return Control(
             self, safe, self._commanded, lambda due: Tick(due, self._bridge).value

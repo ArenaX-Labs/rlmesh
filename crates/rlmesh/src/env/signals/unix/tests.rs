@@ -202,3 +202,25 @@ fn a_signal_from_just_before_a_robot_loop_still_stops_the_serve() {
     assert_eq!(trigger.reason().as_deref(), Some("sigint"));
     assert_eq!(PROGRAMS.load(Ordering::SeqCst), 0, "it went to the serve");
 }
+
+#[test]
+fn a_robot_loop_keeps_its_signals_when_a_serve_and_a_run_beside_it_end() {
+    let of = |signal| sigaction(signal, std::ptr::null()).sa_sigaction;
+    hold(true);
+    let run = enter_run(CancelToken::new());
+    take_interrupt();
+    drop(super::super::enter(crate::lifecycle::ShutdownTrigger::new()));
+    drop(run);
+    for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
+        assert_eq!(taken(), None);
+        for _ in 0..2 {
+            // SAFETY: a plain libc call; the handler in place is ours.
+            unsafe { libc::raise(signal) };
+        }
+        assert_eq!(taken(), Some(signal), "and the process lives on");
+    }
+    hold(false);
+    for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
+        assert_eq!(of(signal), libc::SIG_DFL);
+    }
+}
