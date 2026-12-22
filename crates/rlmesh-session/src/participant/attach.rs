@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use crate::wire::codec;
 use crate::wire::version::{PROTOCOL_MINOR, VIEW_DEVICE, host_revision_mismatch};
-use crate::wire::{Command, CtlError, CtlStatus, Health, Role, SessionId, SessionKeys, TenantId};
+use crate::wire::{
+    Command, CtlError, CtlStatus, Health, ParticipantId, Role, SessionId, SessionKeys, TenantId,
+};
 use rlmesh_protocol::auth;
 use rlmesh_protocol::auth::Link;
 use rlmesh_protocol::crypto::signed;
@@ -150,9 +152,26 @@ async fn holder(
     let mut attached = handshake_with(control, keys, config, instance).await.ok()?;
     let key = keys.host_state();
     let signed = ask(control, &key, None, config.ctl_timeout).await.ok()?;
-    let state = auth::open_state(&mut attached.host, &key, &signed).ok()?;
-    let holder = state.participant(&config.id).filter(|p| p.present)?;
-    Some((instance, holder.generation))
+    seat_in(&mut attached, &key, &signed, &config.id)
+}
+
+/// The seat `id` has in a state that `attached`'s host signed.
+fn seat_in(
+    attached: &mut auth::Attached,
+    key: &str,
+    signed: &[u8],
+    id: &ParticipantId,
+) -> Option<Seat> {
+    let state = auth::open_state(&mut attached.host, key, signed).ok()?;
+    let holder = state.participant(id).filter(|p| p.present)?;
+    Some((attached.accept.host_instance, holder.generation))
+}
+
+/// Whether `holder` attached after the seat this program last held. A generation it never held
+/// is not enough: a recorded state still verifies, and names an earlier holder.
+fn taken_by(own: &[Seat], holder: Seat) -> bool {
+    let after = |held: &Seat| held.0 != holder.0 || held.1 < holder.1;
+    !own.contains(&holder) && own.first().is_none_or(after)
 }
 
 pub(super) async fn ask(
@@ -422,7 +441,7 @@ impl Participant {
         {
             if let Some(own) = &config.own
                 && let Some(holder) = holder(&control, &keys, &config).await
-                && !lock(own).contains(&holder)
+                && taken_by(&lock(own), holder)
             {
                 return Err(SessionError::TakenOver(config.id.to_string()));
             }
@@ -586,3 +605,6 @@ impl Participant {
         self.free_name(wait).await;
     }
 }
+
+#[cfg(test)]
+mod tests;
