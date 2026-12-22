@@ -1,14 +1,24 @@
+/** What samples are handed to. */
+export interface Reader<T> {
+  push(item: T): void;
+  close(): void;
+  /** The samples stop because something failed. */
+  fail(error: Error): void;
+}
+
 /**
  * Samples as an async iterator. A reader that falls behind loses the oldest, counted in `dropped`. The
- * loop ends when you close it, or its robot leaves. It throws when the session fails or ends.
+ * loop ends when you close it. It throws when the session fails or ends.
  */
-export class Subscription<T> implements AsyncIterableIterator<T>, AsyncDisposable {
+export class Subscription<T> implements Reader<T>, AsyncIterableIterator<T>, AsyncDisposable {
   dropped = 0;
   private items: T[] = [];
   private waiting?: (r: IteratorResult<T>) => void;
   private reject?: (e: Error) => void;
   private done = false;
   private error?: Error;
+  /** What the loop has now. It is dropped when the loop asks for the next. */
+  private current?: T;
 
   /** @internal */
   constructor(private readonly maxQueue: number, private readonly onClose: () => void, private readonly onDrop: (item: T) => void = () => {}) {}
@@ -19,7 +29,7 @@ export class Subscription<T> implements AsyncIterableIterator<T>, AsyncDisposabl
     if (this.waiting) {
       const waiting = this.waiting;
       this.waiting = undefined;
-      return waiting({ value, done: false });
+      return waiting({ value: (this.current = value), done: false });
     }
     if (this.items.push(value) > this.maxQueue) {
       this.onDrop(this.items.shift()!);
@@ -28,7 +38,8 @@ export class Subscription<T> implements AsyncIterableIterator<T>, AsyncDisposabl
   }
 
   next(): Promise<IteratorResult<T>> {
-    if (this.items.length) return Promise.resolve({ value: this.items.shift()!, done: false });
+    this.dropCurrent();
+    if (this.items.length) return Promise.resolve({ value: (this.current = this.items.shift()!), done: false });
     if (this.error) {
       const error = this.error;
       this.error = undefined;
@@ -41,7 +52,13 @@ export class Subscription<T> implements AsyncIterableIterator<T>, AsyncDisposabl
     });
   }
 
+  private dropCurrent() {
+    if (this.current !== undefined) this.onDrop(this.current);
+    this.current = undefined;
+  }
+
   close() {
+    this.dropCurrent();
     if (this.done) return;
     this.done = true;
     this.items.splice(0).forEach(this.onDrop);

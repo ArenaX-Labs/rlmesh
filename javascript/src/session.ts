@@ -1,83 +1,43 @@
 import { RLMeshError, type ErrorCode } from './error.js';
-import { Subscription } from './queue.js';
-import type { ConnectOptions, Mode, Priority, RemotePart, Sample, SubscribeOptions } from './types.js';
+import type { Parts, Robot } from './parts.js';
+import { LivePart, mismatch, type Link, type RemotePart } from './remote-part.js';
+import type { ConnectOptions, Mode } from './types.js';
 import type { FromWorker, ToWorker } from './worker.js';
 
 type Class = 'control' | 'state' | 'bulk';
 const CLASSES: readonly Class[] = ['control', 'state', 'bulk'];
+const ANSWER_MS = 5000;
+/** How the gateway closes a socket that it will not have again. */
+const FINAL: Record<number, ErrorCode> = { 4401: 'TOKEN', 4403: 'FORBIDDEN' };
 
+/** Workers and wasm, as a page or Node has them. */
 export interface Platform {
   worker(name: string, onMessage: (m: FromWorker) => void, onError: (reason: string) => void): { post(m: ToWorker, transfer?: Transferable[]): void; terminate(): void };
   module(): Promise<WebAssembly.Module>;
 }
 
-/** Why a lease ended. */
-export interface LeaseEnd {
-  cause: 'released' | 'taken' | 'disconnected' | 'closed';
-  reason: string;
-}
-
-/** Command of one part. The robot runs the part's safe behaviour when commands stop. */
-export class Lease implements Disposable {
-  /** Settles when this lease ends, however it ends. */
-  readonly ended: Promise<LeaseEnd>;
-  private end!: (e: LeaseEnd) => void;
-  private live = true;
-
-  /** @internal */
-  constructor(readonly path: string, readonly id: number, private readonly length: number, private readonly post: (m: ToWorker) => void, private readonly forget: () => void) {
-    this.ended = new Promise((resolve) => (this.end = resolve));
-  }
-
-  get active() {
-    return this.live;
-  }
-
-  /** Command `values`, the part's command fields one after another, `hz` times a second (10 or more, so that the robot does not stop between two) until the next `drive`. Null stops. */
-  drive(values: ArrayLike<number> | null, opts: { hz?: number } = {}): void {
-    const hz = opts.hz ?? 100;
-    if (!(hz >= 10 && hz <= 1000)) throw new RangeError(`hz ${hz}: 10 to 1000`);
-    if (values && values.length !== this.length) throw new RangeError(`${this.path} takes ${this.length} numbers, not ${values.length}`);
-    if (!this.live) throw new RLMeshError('LEASE_ENDED', `the lease on ${this.path} has ended`);
-    this.post({ op: 'drive', id: this.id, path: this.path, values: values && Float64Array.from(values), hz });
-  }
-
-  /** Give the part back. */
-  release(): void {
-    if (this.live) this.post({ op: 'release', id: this.id, path: this.path });
-    this._end({ cause: 'released', reason: 'released' });
-  }
-  [Symbol.dispose]() {
-    this.release();
-  }
-
-  /** @internal */
-  _end(e: LeaseEnd) {
-    if (!this.live) return;
-    this.live = false;
-    this.end(e);
-    this.forget();
-  }
-}
-
-/** A session, joined through its gateway. */
+/** A session, joined through its gateway. `connect` gives one. */
 export class Session implements Disposable {
   /** This connection's name in the session. It changes when the connection does. */
   id = '';
   mode: Mode = 'disarmed';
   /** Why the session is in that mode. */
   modeReason = '';
-  /** Every part of every robot in the session, by path. */
-  parts: ReadonlyMap<string, RemotePart> = new Map();
-  /** False while a lost connection is being made again. Leases do not survive it. */
+  /** False while a lost connection is being made again. No part is yours after that. */
   connected = false;
-  /** Settles when the session is over: it ended, the token was refused, or `close()`. */
+  /** Every part of every robot in the session, by `{robot}/{part}`, for a page that does not know its robot. */
+  parts: ReadonlyMap<string, RemotePart> = new Map();
+  /** How many times anything here has changed, for a framework that wants a value to compare. */
+  changes = 0;
+  /** Why the session is over, once it is: it ended, or the token was refused. */
+  ended?: RLMeshError;
+  /** Settles when the session is over, with `ended`, or with nothing after `close()`. */
   readonly closed: Promise<RLMeshError | undefined>;
 
+  /** Every part that ever was in the session. A robot that comes back finds its own. */
+  private readonly known = new Map<string, LivePart>();
   private readonly workers = new Map<Class, ReturnType<Platform['worker']>>();
   private readonly listeners = new Set<() => void>();
-  private readonly readers = new Map<string, Set<Subscription<Sample>>>();
-  private readonly leases = new Map<string, Lease>();
   private readonly pending = new Map<number, { resolve(): void; reject(e: Error): void }>();
   private requests = 0;
   /** What the gateway last complained of. */
@@ -87,73 +47,46 @@ export class Session implements Disposable {
   private ready!: () => void;
   private readonly readyP = new Promise<void>((resolve) => (this.ready = resolve));
 
-  private constructor() {
+  private constructor(private readonly timeoutMs: number) {
     this.closed = new Promise((resolve) => (this.settle = resolve));
   }
 
   /** @internal */
-  static async open(platform: Platform, url: string, opts: ConnectOptions): Promise<Session> {
-    const session = new Session();
+  static async open(platform: Platform, url: string, options: ConnectOptions): Promise<Session> {
+    const { timeoutMs = 5000, token, priority = 'model' } = options;
+    const session = new Session(timeoutMs);
     const module = await platform.module();
     for (const cls of CLASSES) {
       const worker = platform.worker(cls, (m) => session.on(cls, m), (reason) => session.finish(new RLMeshError('WORKER', `the ${cls} worker failed: ${reason}`)));
       session.workers.set(cls, worker);
-      worker.post({ op: 'init', cls, module, url: `${url.replace(/\/$/, '')}/${cls}`, token: opts.token, priority: opts.priority ?? 'model' });
+      worker.post({ op: 'init', cls, module, url: `${url.replace(/\/$/, '')}/${cls}`, token, priority });
     }
-    const ms = opts.timeoutMs ?? 5000;
-    const timer = setTimeout(() => session.finish(new RLMeshError('TIMEOUT', `no session at ${url} within ${ms} ms${session.warning}`)), ms);
+    const timer = setTimeout(() => session.finish(new RLMeshError('TIMEOUT', `no session at ${url} within ${timeoutMs} ms${session.warning}`)), timeoutMs);
     const failed = await Promise.race([session.readyP, session.closed]);
     clearTimeout(timer);
     if (failed) throw failed;
     return session;
   }
 
-  /** Call `listener` whenever the mode, the parts, who holds them or the connection changes. Returns how to stop. */
-  onChange(listener: () => void): () => void {
-    this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
-  }
+  /** Calls `render` now, and again whenever anything you can read here or on a part has changed. Returns how to stop. */
+  readonly onChange = (render: () => void): (() => void) => {
+    this.listeners.add(render);
+    render();
+    return () => this.listeners.delete(render);
+  };
 
-  /** A part's samples as they arrive. */
-  subscribe(path: string, opts: SubscribeOptions = {}): Subscription<Sample> {
-    const part = this.part(path);
-    const cls = part.bulk && !opts.applied ? 'bulk' : 'state';
-    if (opts.applied && !part.command) throw new RangeError(`${path} takes no commands`);
-    const stream = opts.applied ? `${path}/_applied` : path;
-    const readers = this.readers.get(stream) ?? new Set();
-    this.readers.set(stream, readers);
-    const sub = new Subscription<Sample>(
-      opts.maxQueue ?? (cls === 'bulk' ? 1 : 1024),
-      () => {
-        opts.signal?.removeEventListener('abort', close);
-        if (readers.delete(sub) && !readers.size) this.workers.get(cls)?.post({ op: 'unsubscribe', path: stream });
-      },
-      (dropped) => dropped.image?.close(),
-    );
-    const close = () => sub.close();
-    opts.signal?.addEventListener('abort', close);
-    readers.add(sub);
-    if (readers.size === 1) this.workers.get(cls)!.post({ op: 'subscribe', path: stream });
-    if (opts.signal?.aborted || this.over) close();
-    return sub;
-  }
-
-  /** Take command of a part, from any lower class that holds it. */
-  async lease(path: string): Promise<Lease> {
-    const fields = this.part(path).command?.fields;
-    if (!fields) throw new RangeError(`${path} takes no commands`);
-    if (this.leases.has(path)) throw new RLMeshError('LEASE_HELD', `this connection holds ${path}, or is asking for it`);
-    const id = ++this.requests;
-    const length = fields.reduce((n, f) => n + f.length, 0);
-    const lease = new Lease(path, id, length, (m) => this.workers.get('control')?.post(m), () => this.leases.delete(path));
-    this.leases.set(path, lease);
-    try {
-      await this.ask({ op: 'lease', id, path });
-    } catch (e) {
-      lease.release();
-      throw e;
+  /**
+   * The parts of `robot`, by the names its description gives them. Waits for the robot to join. Rejects
+   * when the robot in the session is not as described, and says where they differ.
+   */
+  async robot<P extends Parts>(robot: Robot<P>): Promise<{ readonly [K in keyof P]: RemotePart<P[K]> }> {
+    const paths = Object.keys(robot.parts).map((name) => [name, `${robot.name}/${name}`] as const);
+    await this.until(() => paths.every(([, path]) => this.parts.has(path)), () => `${robot.name} is not in the session: ${paths.find(([, path]) => !this.parts.has(path))?.[1]} is missing`);
+    for (const [name, path] of paths) {
+      const differs = mismatch(this.known.get(path)!.info, robot.parts[name]!);
+      if (differs) throw new RangeError(differs);
     }
-    return lease;
+    return Object.fromEntries(paths.map(([name, path]) => [name, this.known.get(path)])) as never;
   }
 
   /** Let the session's robots be commanded. */
@@ -179,111 +112,117 @@ export class Session implements Disposable {
     this.close();
   }
 
-  private part(path: string): RemotePart {
-    const part = this.parts.get(path);
-    if (!part) throw new RangeError(`no part ${path}; the session has ${[...this.parts.keys()].join(', ') || 'none'}`);
-    return part;
+  /** Waits for `done`, which is looked at again at each change. */
+  private until(done: () => boolean, missing: () => string): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => finish(() => reject(new RLMeshError('TIMEOUT', missing()))), this.timeoutMs);
+      const look = () => {
+        if (done()) finish(resolve);
+        else if (this.over) finish(() => reject(new RLMeshError('CLOSED', 'the session is closed')));
+      };
+      const finish = (settle: () => void) => (clearTimeout(timer), this.listeners.delete(look), settle());
+      this.listeners.add(look);
+      look();
+    });
   }
 
-  private verb(verb: string, arg = ''): Promise<void> {
-    return this.ask({ op: 'verb', id: ++this.requests, verb, arg });
+  private async verb(verb: string, arg = ''): Promise<void> {
+    await this.ask((id) => ({ op: 'verb', id, verb, arg }));
   }
 
-  private ask(m: { op: 'lease'; id: number; path: string } | { op: 'verb'; id: number; verb: string; arg: string }): Promise<void> {
-    const { id } = m;
+  /** Sends a request with a number of its own, and resolves with that number once the host agreed. */
+  private ask(message: (id: number) => ToWorker): Promise<number> {
+    const id = ++this.requests;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(new RLMeshError('TIMEOUT', 'the session host did not answer within 5 s'));
-      }, 5000);
-      const settle = <T extends unknown[]>(f: (...a: T) => void) => (...a: T) => (clearTimeout(timer), f(...a));
-      this.pending.set(id, { resolve: settle(resolve), reject: settle(reject) });
-      this.workers.get('control')?.post(m);
+        reject(new RLMeshError('TIMEOUT', `the session host did not answer within ${ANSWER_MS / 1000} s`));
+      }, ANSWER_MS);
+      this.pending.set(id, { resolve: () => (clearTimeout(timer), resolve(id)), reject: (e) => (clearTimeout(timer), reject(e)) });
+      this.workers.get('control')?.post(message(id));
       if (this.over) this.pending.get(id)!.reject(new RLMeshError('CLOSED', 'the session is closed'));
     });
   }
 
+  private readonly link: Link = {
+    post: (to, message) => this.workers.get(to)?.post(message),
+    ask: (message) => this.ask(message),
+    changed: () => this.changed(),
+  };
+
   private changed() {
-    for (const listener of this.listeners) listener();
+    this.changes++;
+    for (const listener of [...this.listeners]) listener();
   }
 
   private on(cls: Class, m: FromWorker) {
     if (this.over) return;
     switch (m.op) {
-      case 'sample': {
-        const readers = this.readers.get(m.path);
-        if (!readers?.size) return m.sample.image?.close();
-        let first = true;
-        for (const reader of readers) {
-          // An image belongs to one reader; every other reader has the bytes.
-          reader.push(first ? m.sample : { ...m.sample, data: m.sample.data.slice(), image: undefined });
-          first = false;
-        }
-        break;
-      }
+      case 'sample':
+        return this.stream(m.path, (part, played) => part.receive(m.sample, played));
+      case 'refused':
+        return this.stream(m.path, (part) => part.fail(new RLMeshError('FAILED', `${m.path}: ${m.reason}`)));
       case 'answer': {
         const pending = this.pending.get(m.id);
         this.pending.delete(m.id);
         if (m.error) pending?.reject(new RLMeshError((m.code as ErrorCode) ?? 'FAILED', m.error));
         else pending?.resolve();
-        break;
+        return;
       }
-      case 'state':
+      case 'state': {
         this.mode = m.mode;
         this.modeReason = m.modeReason;
-        this.parts = new Map(m.parts.map((part) => [part.path, part]));
-        this.dropGone();
-        this.changed();
-        break;
+        const now = new Map(m.parts.map((info) => [info.path, info]));
+        for (const [path, info] of now) if (!this.known.has(path)) this.known.set(path, new LivePart(info, this.link));
+        for (const [path, part] of this.known) part.update(now.get(path));
+        this.parts = new Map([...now.keys()].map((path) => [path, this.known.get(path)! as RemotePart]));
+        return this.changed();
+      }
       case 'ready':
-        this.ready();
-        break;
+        return this.ready();
       case 'share':
         for (const other of ['state', 'bulk'] as const) this.workers.get(other)?.post(m);
-        break;
+        return;
       case 'attached':
         this.id = m.id;
         this.connected = true;
-        this.changed();
-        break;
+        return this.changed();
       case 'lease_ended':
-        for (const lease of [...this.leases.values()]) if (lease.id === m.id) lease._end({ cause: m.cause, reason: m.reason });
-        break;
-      case 'refused':
-        for (const reader of [...(this.readers.get(m.path) ?? [])]) reader.fail(new RLMeshError('FAILED', `${m.path}: ${m.reason}`));
-        break;
+        if (m.cause !== 'released') for (const part of this.known.values()) part.lose(m.id, { cause: m.cause, reason: m.reason });
+        return;
       case 'warning':
         this.warning = `: ${m.reason}`;
-        break;
+        return;
       case 'closed':
-        if (m.final) this.finish(new RLMeshError(m.code === 4401 ? 'TOKEN' : m.code === 4403 ? 'FORBIDDEN' : 'ENDED', m.reason || `closed with ${m.code}`));
-        else if (cls === 'control') {
-          this.connected = false;
-          for (const p of this.pending.values()) p.reject(new RLMeshError('DISCONNECTED', 'the connection dropped'));
-          this.pending.clear();
-          this.changed();
-        }
-        break;
+        if (m.final) return this.finish(new RLMeshError(FINAL[m.code] ?? 'ENDED', m.reason || `closed with ${m.code}`));
+        if (cls !== 'control') return;
+        this.connected = false;
+        this.refusePending(new RLMeshError('DISCONNECTED', 'the connection dropped'));
+        return this.changed();
       case 'fatal':
-        this.finish(new RLMeshError('WORKER', `the ${cls} worker failed: ${m.reason}`));
+        return this.finish(new RLMeshError('WORKER', `the ${cls} worker failed: ${m.reason}`));
     }
   }
 
-  /** A robot that left takes its parts with it: their readers and leases end. */
-  private dropGone() {
-    for (const [stream, readers] of this.readers) {
-      if (!this.parts.has(stream.replace(/\/_applied$/, ''))) for (const reader of [...readers]) reader.close();
-    }
-    for (const path of [...this.leases.keys()]) if (!this.parts.has(path)) this.leases.get(path)!._end({ cause: 'taken', reason: `${path} left the session` });
+  /** The part that `path` is a stream of: its own, or the commands it plays. */
+  private stream(path: string, f: (part: LivePart, played: boolean) => void) {
+    const own = path.replace(/\/_applied$/, '');
+    const part = this.known.get(own);
+    if (part) f(part, own !== path);
+  }
+
+  private refusePending(error: RLMeshError) {
+    for (const p of this.pending.values()) p.reject(error);
+    this.pending.clear();
   }
 
   private finish(error?: RLMeshError) {
     if (this.over) return;
-    for (const lease of [...this.leases.values()]) error ? lease._end({ cause: 'closed', reason: error.message }) : lease.release();
     this.over = true;
+    this.ended = error;
     this.connected = false;
-    for (const readers of this.readers.values()) for (const reader of [...readers]) error ? reader.fail(error) : reader.close();
-    for (const p of this.pending.values()) p.reject(error ?? new RLMeshError('CLOSED', 'the session is closed'));
+    for (const part of this.known.values()) part.fail(error);
+    this.refusePending(error ?? new RLMeshError('CLOSED', 'the session is closed'));
     for (const worker of this.workers.values()) worker.terminate();
     this.settle(error);
     this.changed();

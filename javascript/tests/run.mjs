@@ -1,6 +1,6 @@
 // Unit tests: bundle tests/*.test.ts with esbuild into .test-dist/, then `node --test`.
-// --e2e: the recovery tests in tests/e2e/*.test.mjs against dist/node.js and real robot + gateway binaries.
-// --native: tests/native/*.test.mjs, sessions in-process over dist/node.js and the native addon.
+// --e2e: tests/e2e/*.test.mjs, the browser client over dist/node.js against a real gateway.
+// --native: tests/native/*.test.mjs, everything Node does over dist/node.js and the native addon, and the examples.
 import * as esbuild from 'esbuild';
 import { spawnSync } from 'node:child_process';
 import { readdirSync, rmSync } from 'node:fs';

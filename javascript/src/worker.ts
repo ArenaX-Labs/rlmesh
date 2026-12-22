@@ -2,10 +2,10 @@
 // holds up the joints or the commands.
 
 import { ControlSession, initSync, Streams } from '../pkg/rlmesh.js';
-import type { LeaseEnd } from './session.js';
 import { protocols, ReconnectingSocket } from './socket.js';
-import type { Mode, RemotePart, Sample } from './types.js';
+import type { Mode, PartInfo, RawSample } from './types.js';
 
+type Cause = 'released' | 'taken' | 'disconnected' | 'closed';
 interface Init { op: 'init'; cls: string; module: WebAssembly.Module; url: string; token?: string; priority: string }
 /** The host's snapshot and this connection's clock, which the control Worker passes to the others. */
 interface Share { op: 'share'; state?: Uint8Array; offsetMs: number }
@@ -17,14 +17,14 @@ export type ToWorker =
   | { op: 'drive'; id: number; path: string; values: Float64Array | null; hz: number };
 export type FromWorker =
   | Share
-  | { op: 'state'; mode: Mode; modeReason: string; parts: RemotePart[] }
+  | { op: 'state'; mode: Mode; modeReason: string; parts: PartInfo[] }
   | { op: 'ready' }
   | { op: 'attached'; id: string }
-  | { op: 'sample'; path: string; sample: Sample }
+  | { op: 'sample'; path: string; sample: RawSample }
   | { op: 'answer'; id: number; error?: string; code?: string }
   | { op: 'refused'; path: string; reason: string }
   | { op: 'warning'; reason: string }
-  | { op: 'lease_ended'; id: number; cause: LeaseEnd['cause']; reason: string }
+  | { op: 'lease_ended'; id: number; cause: Cause; reason: string }
   | { op: 'closed'; code: number; reason: string; final: boolean }
   | { op: 'fatal'; reason: string };
 
@@ -68,7 +68,7 @@ function data(init: Init) {
         if (refusal.type === 'error' && refusal.id !== undefined) post({ op: 'refused', path: paths[refusal.id]!, reason: refusal.message });
         return;
       }
-      const s = streams.decode(new Uint8Array(m), now()) as (Sample & { id: number; format: string; width: number; height: number }) | undefined;
+      const s = streams.decode(new Uint8Array(m), now()) as (RawSample & { id: number; format: string; width: number; height: number }) | undefined;
       if (!s) return;
       const { id, format, width, height, ...sample } = s;
       const send = (image?: ImageBitmap) => post({ op: 'sample', path: paths[id]!, sample: image ? { ...sample, image } : sample }, [sample.data.buffer, ...(image ? [image] : [])] as Transferable[]);
@@ -111,6 +111,8 @@ function control(init: Init) {
   let attached = false;
   let active = false;
   let bound = false;
+  /** This connection's name, until the session has heard it. */
+  let joined: string | undefined;
   let ready = false;
   let shared = 0;
 
@@ -118,7 +120,7 @@ function control(init: Init) {
     clearInterval(drives.get(path));
     drives.delete(path);
   };
-  const ended = (path: string, cause: LeaseEnd['cause'], reason: string) => {
+  const ended = (path: string, cause: Cause, reason: string) => {
     stop(path);
     const id = mine.get(path);
     mine.delete(path);
@@ -143,7 +145,7 @@ function control(init: Init) {
   const socket = new ReconnectingSocket(init.url, protocols(init.token), {
     open: () => void socket.send(JSON.stringify({ type: 'hello', priority: init.priority })),
     close: guard((code, reason, final) => {
-      attached = false;
+      attached = bound = false;
       asked.clear();
       for (const path of session.lease_paths()) {
         session.forget(path);
@@ -158,7 +160,7 @@ function control(init: Init) {
         if (hello.type !== 'hello') return;
         session.set_participant(hello.participant);
         attached = true;
-        post({ op: 'attached', id: hello.participant });
+        joined = hello.participant;
         beat(0);
         return;
       }
@@ -169,6 +171,11 @@ function control(init: Init) {
         active = e.mode === 'active';
         bound = e.bound || e.parts.length === 0 || init.priority === 'observer';
         post({ op: 'state', mode: e.mode, modeReason: e.modeReason, parts: e.parts });
+      }
+      // Connected is when a part can be taken, which is once the host knows what this connection may command.
+      if (bound && joined !== undefined) {
+        post({ op: 'attached', id: joined });
+        joined = undefined;
       }
       if (e.revoked) for (const frame of session.orphans(now())) socket.send(frame);
       if (e.type === 'state' && (e.changed || now() - shared > 250)) {

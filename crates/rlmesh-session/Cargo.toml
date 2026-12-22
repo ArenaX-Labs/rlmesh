@@ -58,7 +58,6 @@ zenoh = { workspace = true, features = [
 zeroize = { workspace = true }
 
 [dev-dependencies]
-clap = { workspace = true, features = ["derive"] }
 rcgen = { workspace = true }
 serde_json = { workspace = true }
 socket2 = { workspace = true, features = ["all"] }

@@ -141,10 +141,10 @@ description = "Check the built .wasm imports only wasm-bindgen glue (no env/WASI
 run = "node javascript/tools/check-wasm.mjs javascript/pkg/rlmesh_bg.wasm --max-gzip 114688"
 
 [tasks."typecheck:javascript"]
-description = "Typecheck javascript and its examples with strict tsc --noEmit"
+description = "Typecheck javascript, and its examples against the built package, with strict tsc --noEmit"
 depends = ["setup:javascript"]
 dir = "{{ config_root }}/javascript"
-run = "npm run typecheck"
+run = ["npm run typecheck", "npm --prefix ../examples/javascript run typecheck"]
 
 [tasks."generate:python"]
 description = "Generate native Python stubs"
@@ -350,8 +350,13 @@ echo "$out $(wc -c <"$out" | tr -d ' ') bytes"
 """
 
 [tasks."demo:web"]
-description = "Run the browser example: the example robot and the gateway, serving examples/javascript/web on http://127.0.0.1:18080/ (open the #t= URL it prints)"
-run = ["mise run build:javascript --demo", "bash examples/javascript/web/run.sh"]
+description = "Build and start the web demo: a robot arm in Node, and pages that watch and drive it (open a link it prints)"
+run = [
+  "mise run build:javascript",
+  "mise run build:javascript:native",
+  "cargo build --release -p rlmesh-session --features gateway --bin rlmesh-gateway",
+  "npm --prefix examples/javascript run demo",
+]
 
 [tasks."release:rust:package"]
 description = "Verify the published Rust crates' packages without publishing"

@@ -1,4 +1,4 @@
-// Build the `rlmesh` package into dist/ (and, with --demo, the browser example into examples/javascript/web/dist/).
+// Build the `rlmesh` package into dist/.
 //
 //   dist/browser.js   `browser` export condition (Workers via `new Worker`, wasm via fetch)
 //   dist/node.js      `default` export condition (worker_threads, wasm from disk)
@@ -20,7 +20,6 @@ if (!nodeOnly && !existsSync('pkg/rlmesh_bg.wasm')) {
   console.error('pkg/rlmesh_bg.wasm missing: run `mise run build:javascript`');
   process.exit(1);
 }
-const demo = process.argv.includes('--demo');
 const common = { bundle: true, format: 'esm', target: 'es2022', sourcemap: true, logLevel: 'warning' };
 // The loader checks the addon's version against this one (native.ts).
 const { version } = JSON.parse(readFileSync('package.json', 'utf8'));
@@ -38,15 +37,3 @@ await esbuild.build({ ...worker, outfile: 'dist/worker.js' });
 cpSync('pkg/rlmesh_bg.wasm', 'dist/rlmesh_bg.wasm');
 execFileSync('npx', ['tsc', '-p', 'tsconfig.build.json'], { stdio: 'inherit' });
 for (const f of ['browser.js', 'node.js', 'worker.js', 'managed.js', 'managed.node.js', 'rlmesh_bg.wasm', 'browser.d.ts', 'node.d.ts']) console.log(`dist/${f}`, statSync(`dist/${f}`).size);
-
-if (demo) {
-  const web = '../examples/javascript/web';
-  rmSync(`${web}/dist`, { recursive: true, force: true });
-  mkdirSync(`${web}/dist`);
-  await esbuild.build({ ...common, minify: true, entryPoints: [`${web}/main.ts`], outfile: `${web}/dist/main.js`, platform: 'browser', alias: { rlmesh: './dist/browser.js' } });
-  await esbuild.build({ ...worker, minify: true, outfile: `${web}/dist/worker.js` });
-  cpSync(`${web}/index.html`, `${web}/dist/index.html`);
-  cpSync('pkg/rlmesh_bg.wasm', `${web}/dist/rlmesh_bg.wasm`);
-  cpSync('pkg/size.json', `${web}/dist/size.json`);
-  for (const f of ['main.js', 'worker.js', 'rlmesh_bg.wasm']) console.log(`${web}/dist/${f}`, statSync(`${web}/dist/${f}`).size);
-}

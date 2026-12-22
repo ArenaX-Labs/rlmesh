@@ -7,7 +7,9 @@ interface Closable { close(): Promise<unknown> }
 const LAST_WORDS_MS = 1000;
 /** Node's status when the program still waits for something that nothing will settle. */
 const UNSETTLED = 13;
-const SIGNALS = ['SIGINT', 'SIGTERM'] as const;
+/** The signals to act on, and the exit status that says a program ended by one. */
+const STATUS = { SIGINT: 130, SIGTERM: 143 };
+const SIGNALS = Object.keys(STATUS) as (keyof typeof STATUS)[];
 
 let interrupted = false;
 /**
@@ -39,13 +41,13 @@ async function onSignal(signal: NodeJS.Signals) {
     if (!(error instanceof RLMeshError && error.code === 'INTERRUPTED')) console.error(error);
     void closed.then(() => die(signal));
   });
-  process.once('exit', (code) => { if (!code || code === UNSETTLED) process.exitCode = 128 + (signal === 'SIGINT' ? 2 : 15); });
+  process.once('exit', (code) => { if (!code || code === UNSETTLED) process.exitCode = STATUS[signal as keyof typeof STATUS]; });
   const closed = Promise.allSettled([...everything].map((one) => one.close()));
   await closed;
   setTimeout(() => die(signal), LAST_WORDS_MS).unref();
 }
 
-function die(signal: NodeJS.Signals): void {
-  process.off(signal, onSignal);
-  process.kill(process.pid, signal);
+/** Ends the process as a signal does, but lets the program's `exit` listeners run. */
+function die(signal: NodeJS.Signals): never {
+  process.exit(STATUS[signal as keyof typeof STATUS]);
 }

@@ -1,4 +1,4 @@
-// The browser client under Node, against a real gateway: the example robot, then a Node one
+// The browser client under Node, against a real gateway and Node robots
 // (`mise run test:javascript:e2e`).
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { connect, Host, Robot } from '../../dist/node.js';
+import { connect, connectRobot, defineRobot, hostSession } from '../../dist/node.js';
 
 const TARGET = process.env.RLMESH_E2E_TARGET ?? new URL('../../../target/release', import.meta.url).pathname;
 const TOKEN = randomBytes(24).toString('hex');
@@ -17,24 +17,24 @@ const dir = mkdtempSync(join(tmpdir(), 'rlmesh-e2e-'));
 const running = new Set();
 let gatewayLog = '';
 
-function start(program, args, env = {}) {
+/** A gateway on `port` for the session at `address`, once it is ready. */
+function gatewayAt(port, address) {
+  const file = join(dir, `address-${port}`);
+  writeFileSync(file, address, { mode: 0o600 });
+  const args = ['--address-file', file, '--port', String(port), '--max-priority', 'operator', '--browsers', join(dir, 'none')];
+  const child = spawn(join(TARGET, 'rlmesh-gateway'), args, { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, RLMESH_GATEWAY_TOKEN: TOKEN, RUST_LOG: 'debug,zenoh=warn' } });
+  running.add(child);
   return new Promise((resolve, reject) => {
-    const child = spawn(join(TARGET, program), args, { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'warn', ...env } });
-    running.add(child);
     let log = '';
-    const read = (text) => {
+    child.stderr.on('data', (text) => {
       log += text;
-      if (program === 'rlmesh-gateway') gatewayLog += text;
+      gatewayLog += text;
       if (log.includes('READY')) resolve(child);
-    };
-    child.stdout.on('data', read);
-    child.stderr.on('data', read);
-    child.once('exit', (code) => (running.delete(child), reject(new Error(`${program} exited ${code}: ${log}`))));
+    });
+    child.once('exit', (code) => (running.delete(child), reject(new Error(`the gateway exited ${code}: ${log}`))));
   });
 }
-const gatewayAt = (port, ...session) =>
-  start('rlmesh-gateway', [...session, '--port', String(port), '--max-priority', 'operator', '--browsers', join(dir, 'none')], { RLMESH_GATEWAY_TOKEN: TOKEN, RUST_LOG: 'debug,zenoh=warn' });
-const examples = ['--connect', `127.0.0.1:${PORT}`, '--session-file', join(dir, 'session')];
+const page = (port, priority) => connect({ url: `ws://127.0.0.1:${port}`, token: TOKEN, priority });
 
 async function until(what, done) {
   for (let i = 0; i < 500; i++) {
@@ -46,140 +46,189 @@ async function until(what, done) {
 async function first(samples, wanted) {
   for await (const sample of samples) if (wanted(sample)) return sample;
 }
-/** The lease on `path`, once the one a dead connection held has lapsed. */
-async function leased(session, path) {
+/** Takes `part`, once the lease that a dead connection had on it has lapsed. */
+async function take(part) {
   for (;;) {
-    const lease = await session.lease(path).catch((e) => (e.code === 'LEASE_BUSY' ? null : Promise.reject(e)));
-    if (lease) return lease;
-    await sleep(20);
+    try {
+      return await part.take();
+    } catch (error) {
+      if (error.code !== 'LEASE_BUSY') throw error;
+      await sleep(20);
+    }
   }
 }
 
-let robot, gateway, session;
+const joints = { kind: 'joints', count: 1, fields: ['pos'], hz: 100, command: 'position', safe: 'hold' };
+/** An arm that goes where it is told, with a gripper and a camera. */
+const arm7 = defineRobot({ name: 'arm7', parts: { arm: joints, gripper: { kind: 'gripper', hz: 100, command: 'position', safe: 'hold' }, 'scene/cam': { kind: 'camera', width: 16, height: 8, hz: 20, encoding: 'jpeg' } } });
+
+/** `robot` in the session at `address`, armed, with the calls its commanded parts get. */
+async function operate(robot, address) {
+  const calls = Object.fromEntries(Object.keys(robot.parts).map((path) => [path, []]));
+  const connected = await connectRobot(robot, { session: address });
+  await connected.arm();
+  // One that joins a session already armed is held until somebody lets it move.
+  await connected.rearm();
+  const handlers = Object.entries(robot.parts).map(([path, part]) => {
+    if (part.kind === 'camera') return [path, { read: () => new Uint8Array(part.width * part.height * 3) }];
+    let at = 0;
+    return [path, { read: () => at, command: (value) => calls[path].push((at = value[0] ?? value)), safe: (behaviour) => calls[path].push(behaviour) }];
+  });
+  return { robot: connected, calls, ended: connected.control(Object.fromEntries(handlers)) };
+}
+let host, arm, gateway, session, parts;
 before(async () => {
-  robot = await start('examples/web_robot', ['--listen-base', `127.0.0.1:${PORT}`, '--session-file', join(dir, 'session')]);
-  gateway = await gatewayAt(PORT + 10, ...examples);
-  session = await connect(`ws://127.0.0.1:${PORT + 10}`, { token: TOKEN, priority: 'operator' });
+  host = await hostSession();
+  arm = await operate(arm7, host.address);
+  gateway = await gatewayAt(PORT, host.address);
+  session = await page(PORT, 'operator');
+  parts = await session.robot(arm7);
 });
-after(() => {
+after(async () => {
   session?.close();
+  await arm?.robot.close();
+  await host?.close();
   for (const child of running) child.kill('SIGKILL');
   rmSync(dir, { recursive: true, force: true });
 });
 
-test('a page reads joints and images, takes the arm, moves it and gives it back', async () => {
+test('a page reads joints and images, and takes the arm from a model that then has it again', async () => {
   assert.deepEqual([...session.parts.keys()].sort(), ['arm7/arm', 'arm7/gripper', 'arm7/scene/cam']);
-  const image = await first(session.subscribe('arm7/scene/cam'), () => true);
-  assert.deepEqual([...image.data.subarray(0, 2)], [0xff, 0xd8], 'a JPEG');
-  const arm = await session.lease('arm7/arm');
-  arm.drive([0.4, 0, 0, 0, 0, 0, 0]);
-  const moved = await first(session.subscribe('arm7/arm'), (s) => Math.abs(s.data[0] - 0.4) < 0.01);
+  const image = await first(parts['scene/cam'].samples(), () => true);
+  assert.deepEqual([...image.value.bytes.subarray(0, 2)], [0xff, 0xd8], 'a JPEG');
+
+  using model = await page(PORT, 'model');
+  const theirs = (await model.robot(arm7)).arm;
+  await theirs.take();
+  theirs.drive([0.1]);
+  await until('the model to move the arm', () => arm.calls.arm.at(-1) === Math.fround(0.1));
+  await until('the page to see who holds it', () => parts.arm.holder === model.id);
+
+  await parts.arm.take();
+  parts.arm.drive([0.4]);
+  const moved = await first(parts.arm.samples(), (s) => Math.abs(s.value.pos[0] - 0.4) < 0.01);
   assert.ok(Math.abs(moved.ageMs) < 1000, `one clock: ${moved.ageMs} ms old`);
-  arm.release();
-  await until('the policy to have it again', () => session.parts.get('arm7/arm').holder === 'controller');
+  await until('the model to hear of it', () => theirs.lost !== undefined);
+  assert.deepEqual([theirs.yours, theirs.lost.cause], [false, 'taken']);
+  await assert.rejects(theirs.take(), { code: 'LEASE_BUSY' });
+  parts.arm.release();
+  await take(theirs);
+  await until('the model to have it again', () => parts.arm.holder === model.id);
 });
 
 test('an observer joins, reads, and may command nothing', async () => {
-  using observer = await connect(`ws://127.0.0.1:${PORT + 10}`, { token: TOKEN, priority: 'observer' });
-  assert.ok(await first(observer.subscribe('arm7/arm'), () => true));
-  await assert.rejects(observer.lease('arm7/arm'));
+  using observer = await page(PORT, 'observer');
+  const seen = (await observer.robot(arm7)).arm;
+  assert.ok(await first(seen.samples(), () => true));
+  await assert.rejects(seen.take());
 });
 
-test('a killed gateway ends the lease and stops the part; the reader goes on when it is back', async () => {
-  const grip = await leased(session, 'arm7/gripper');
-  grip.drive([0.8]);
-  const played = session.subscribe('arm7/gripper', { applied: true });
-  await first(session.subscribe('arm7/gripper', { applied: true }), (s) => s.mode === 'driving');
+test('a killed gateway ends the lease and stops the part; the readers go on when it is back', async () => {
+  const { gripper } = parts;
+  await take(gripper);
+  gripper.drive(0.8);
+  const played = gripper.samples({ played: true });
+  await first(gripper.samples({ played: true }), (s) => s.mode === 'driving');
   gateway.kill('SIGKILL');
-  assert.equal((await grip.ended).cause, 'disconnected');
   await until('the drop', () => !session.connected);
+  assert.equal(gripper.lost.cause, 'disconnected');
   const before = session.id;
-  gateway = await gatewayAt(PORT + 10, ...examples);
+  gateway = await gatewayAt(PORT, host.address);
   await until('the reconnect', () => session.connected);
   assert.notEqual(session.id, before);
   await first(played, (s) => s.mode === 'safe');
-  const again = await leased(session, 'arm7/gripper');
-  again.drive([0.2]);
-  await first(session.subscribe('arm7/gripper', { applied: true }), (s) => s.mode === 'driving');
-  again.release();
+  await take(gripper);
+  gripper.drive(0.2);
+  await first(gripper.samples({ played: true }), (s) => s.mode === 'driving');
+  gripper.release();
 });
 
-test("the session's end is told to every loop, and the gateway exits", async () => {
-  const loop = first(session.subscribe('arm7/gripper'), () => false);
-  const exited = new Promise((resolve) => gateway.once('exit', resolve));
-  robot.kill('SIGKILL');
-  await assert.rejects(loop, { code: 'ENDED' });
-  assert.equal((await session.closed).code, 'ENDED');
-  assert.equal(await exited, 0);
+test('a robot that leaves and comes back finds the page still watching, and can be taken again', async () => {
+  const shown = [];
+  const stop = parts.arm.watch(({ pos }) => shown.push(pos[0]));
+  await take(parts.arm);
+  await arm.robot.close();
+  await arm.ended;
+  await until('the page to miss it', () => !parts.arm.present);
+  assert.equal(parts.arm.yours, false);
+  arm = await operate(arm7, host.address);
+  await until('the page to have it back', () => parts.arm.present);
+  shown.length = 0;
+  await until('its joints', () => shown.length > 0);
+  await take(parts.arm);
+  parts.arm.drive([0.7]);
+  await until('it to move', () => arm.calls.arm.at(-1) === Math.fround(0.7));
+  parts.arm.release();
+  stop();
 });
 
-test('a page drives a Node robot, and an e-stop from the page stops its motor while its loop runs', async () => {
-  await using host = await Host.open();
-  await using cart = await Robot.connect('cart', { wheel: { kind: 'joints', count: 1, fields: ['pos'], hz: 100, command: 'velocity', safe: 'brake' } }, { session: host });
-  await cart.arm();
-  const calls = [];
-  const loop = cart.control({ wheel: { command: ([v]) => calls.push(v), safe: (behaviour) => calls.push(behaviour) } }, { tick: () => cart.publish('wheel', 0) });
-  writeFileSync(join(dir, 'address'), host.address, { mode: 0o600 });
-  const served = await gatewayAt(PORT + 11, '--address-file', join(dir, 'address'));
-  using page = await connect(`ws://127.0.0.1:${PORT + 11}`, { token: TOKEN, priority: 'operator' });
-  const wheel = await page.lease('cart/wheel');
+test('an e-stop from a page stops the motor while its loop runs', async () => {
+  const turning = await operate(defineRobot({ name: 'cart', parts: { wheel: { ...joints, command: 'velocity', safe: 'brake' } } }), host.address);
+  const { wheel } = await session.robot({ name: 'cart', parts: { wheel: { ...joints, command: 'velocity', safe: 'brake' } } });
+  await take(wheel);
   wheel.drive([3]);
-  await until('the wheel to turn', () => calls.at(-1) === 3);
-
-  await page.estop('smoke');
-  await until('the brake', () => calls.at(-1) === 'brake');
-  assert.equal((await wheel.ended).cause, 'taken');
-  await cart.close();
-  await loop;
-  assert.equal(calls.filter((c) => c === 'brake').length, 1);
-  served.kill('SIGKILL');
+  await until('the wheel to turn', () => turning.calls.wheel.at(-1) === 3);
+  await session.estop('smoke');
+  await until('the brake', () => turning.calls.wheel.at(-1) === 'brake');
+  assert.equal(wheel.lost.cause, 'taken');
+  await turning.robot.close();
+  await turning.ended;
+  assert.equal(turning.calls.wheel.filter((c) => c === 'brake').length, 1);
+  await arm.robot.clearEstop();
+  await arm.robot.disarm();
+  await arm.robot.arm();
+  await arm.robot.rearm();
+  await until('the page to hear of it', () => session.mode === 'armed');
 });
 
 test('a page keeps its part, and goes on driving it, while another robot joins and leaves', async () => {
-  await using host = await Host.open();
-  const parts = (count) => ({ arm: { kind: 'joints', count, fields: ['pos'], hz: 100, command: 'position', safe: 'hold' } });
-  await using cart = await Robot.connect('cart', parts(1), { session: host });
-  await cart.arm();
-  const calls = [];
-  const loop = cart.control({ arm: { command: ([v]) => calls.push(v), safe: (behaviour) => calls.push(behaviour) } }, { tick: () => cart.publish('arm', 0) });
-  writeFileSync(join(dir, 'address'), host.address, { mode: 0o600 });
-  const served = await gatewayAt(PORT + 11, '--address-file', join(dir, 'address'));
-  using page = await connect(`ws://127.0.0.1:${PORT + 11}`, { token: TOKEN, priority: 'operator' });
-  const arm = await page.lease('cart/arm');
-  let ended = false;
+  await take(parts.arm);
+  parts.arm.drive([1]);
+  await until('the arm to move', () => arm.calls.arm.at(-1) === 1);
+  arm.calls.arm.length = 0;
   let other;
-  void arm.ended.then(() => (ended = true));
-  arm.drive([1]);
-  await until('the arm to move', () => calls.at(-1) === 1);
   for (const [value, change] of [
-    [2, async () => (other = await Robot.connect('other', parts(2), { session: host }))],
+    [2, async () => (other = await connectRobot({ name: 'other', parts: { arm: { ...joints, count: 2 } } }, { session: host }))],
     [3, () => other.close()],
   ]) {
     await change();
     // A command after the change, so it travelled under the lease as it is now.
-    await until('the page to see it', () => page.parts.has('other/arm') === (value === 2));
-    arm.drive([value]);
-    await until(`the arm to follow at ${value}`, () => calls.at(-1) === value);
-    assert.equal(page.parts.get('cart/arm').holder, page.id);
+    await until('the page to see it', () => session.parts.has('other/arm') === (value === 2));
+    parts.arm.drive([value]);
+    await until(`the arm to follow at ${value}`, () => arm.calls.arm.at(-1) === value);
+    assert.equal(parts.arm.holder, session.id);
   }
-  assert.deepEqual([ended, arm.active, calls.includes('hold')], [false, true, false]);
-  arm.release();
+  assert.deepEqual([parts.arm.yours, arm.calls.arm.includes('hold')], [true, false]);
+  const old = parts.arm.lease;
+  parts.arm.release();
 
   // As a page posts it when it has not heard yet that the lease ended.
-  const again = await leased(page, 'cart/arm');
-  page.workers.get('control').post({ op: 'drive', id: arm.id, path: 'cart/arm', values: Float64Array.of(9), hz: 100 });
-  again.drive([5]);
-  await until('the arm to move for the new lease', () => calls.at(-1) === 5);
-  assert.ok(!calls.includes(9), 'an ended lease drives nothing');
-  await cart.close();
-  await loop;
-  served.kill('SIGKILL');
+  await take(parts.arm);
+  session.workers.get('control').post({ op: 'drive', id: old, path: 'arm7/arm', values: Float64Array.of(9), hz: 100 });
+  parts.arm.drive([5]);
+  await until('the arm to move for the new lease', () => arm.calls.arm.at(-1) === 5);
+  assert.ok(!arm.calls.arm.includes(9), 'an ended lease drives nothing');
+});
+
+test('a robot that is not as described is refused', async () => {
+  await assert.rejects(session.robot({ name: 'arm7', parts: { arm: { ...joints, count: 6 } } }), { name: 'RangeError', message: 'arm7/arm has the number of joints 1, and 6 in its description' });
+  await assert.rejects(session.robot({ name: 'arm7', parts: { 'scene/cam': { ...arm7.parts['scene/cam'], width: 32 } } }), /arm7\/scene\/cam has the image size \[16,8\], and \[32,8\]/);
 });
 
 test('a Worker that cannot start fails connect at once, saying so', async () => {
   const wasmUrl = `file://${join(dir, 'empty.wasm')}`;
   writeFileSync(join(dir, 'empty.wasm'), Uint8Array.of(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0));
-  await assert.rejects(connect(`ws://127.0.0.1:${PORT}`, { wasmUrl }), { code: 'WORKER' });
+  await assert.rejects(connect({ url: `ws://127.0.0.1:${PORT}`, wasmUrl }), { code: 'WORKER' });
+});
+
+test("the session's end is told to every loop, and the gateway exits", async () => {
+  const loop = first(parts.gripper.samples(), () => false);
+  const exited = new Promise((resolve) => gateway.once('exit', resolve));
+  await arm.robot.close();
+  await host.close();
+  await assert.rejects(loop, { code: 'ENDED' });
+  assert.equal((await session.closed).code, 'ENDED');
+  assert.equal(await exited, 0);
 });
 
 test("the page's token never reaches the gateway's logs", () => {

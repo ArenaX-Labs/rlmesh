@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Install the browser binding's toolchain: wasm-bindgen and binaryen (javascript/mise.toml), the wasm32-unknown-unknown Rust target, and javascript's npm dev dependencies"
+#MISE description="Install the browser binding's toolchain: wasm-bindgen and binaryen (javascript/mise.toml), the wasm32-unknown-unknown Rust target, and the npm dependencies of javascript and its examples"
 #MISE dir="{{ config_root }}"
 
 set -euo pipefail
@@ -10,4 +10,7 @@ rustup target list --installed --toolchain "$(mise current rust)" | grep -qx was
   rustup target add --toolchain "$(mise current rust)" wasm32-unknown-unknown
 if [ ! -d javascript/node_modules ]; then
   (cd javascript && npm ci --no-audit --no-fund)
+fi
+if [ ! -d examples/javascript/node_modules ]; then
+  (cd examples/javascript && npm install --no-audit --no-fund)
 fi

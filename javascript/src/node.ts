@@ -19,8 +19,9 @@ export { hostSession, recordSession, type HostedSession, type Recording, type Se
 export { defineRobot, type CommandOf, type Part, type Parts, type PartSample, type Robot } from './parts.js';
 export { connectRobot, type ConnectedRobot, type EdgeStats, type Handler, type Handlers, type RobotOptions } from './robot.js';
 export type { Subscription } from './queue.js';
-export type { Lease, LeaseEnd, Session } from './session.js';
-export type * from './types.js';
+export type { Image, Loss, RemotePart, Sample, Seen } from './remote-part.js';
+export type { Session } from './session.js';
+export type { ConnectOptions, Field, Mode, PartInfo, Priority } from './types.js';
 
 const platform = (opts: ConnectOptions): Platform => ({
   worker(name, onMessage, onError) {
@@ -33,6 +34,6 @@ const platform = (opts: ConnectOptions): Platform => ({
 });
 
 /** Join a session through the gateway at `url`. */
-export function connect(url: string, opts: ConnectOptions = {}): Promise<Session> {
-  return Session.open(platform(opts), url, opts);
+export function connect(options: ConnectOptions & { url: string }): Promise<Session> {
+  return Session.open(platform(options), options.url, options);
 }

@@ -2,7 +2,6 @@
 #MISE description="Build javascript/wasm (rlmesh-wasm) for the browser (cargo --profile wasm, wasm-bindgen --target web, wasm-opt -Oz) and bundle javascript (dist/, .d.ts)"
 #MISE dir="{{ config_root }}"
 #MISE depends=["setup:javascript"]
-#USAGE flag "--demo" help="Also bundle the browser example (examples/javascript/web) into examples/javascript/web/dist"
 
 set -euo pipefail
 PATH="$(mise -C javascript bin-paths | paste -sd: -):$PATH"
@@ -20,4 +19,4 @@ printf '{"wasm":%s,"wasm_gzip9":%s,"glue_js":%s}\n' \
   "$(size "$pkg/rlmesh_bg.wasm")" "$(gzip -9 -c "$pkg/rlmesh_bg.wasm" | wc -c | tr -d ' ')" "$(size "$pkg/rlmesh.js")" | tee "$pkg/size.json"
 
 cd javascript
-node build.mjs ${usage_demo:+--demo}
+node build.mjs

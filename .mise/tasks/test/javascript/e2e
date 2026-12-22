@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-#MISE description="Run the browser client under Node against a real gateway, the example robot and a Node robot (local only, not CI)"
+#MISE description="Run the browser client under Node against a real gateway and Node robots (local only, not CI)"
 #MISE dir="{{ config_root }}"
 #MISE depends=["build:javascript"]
 
 set -euo pipefail
-cargo build --release -p rlmesh-session --features gateway --bin rlmesh-gateway --example web_robot
+mise run build:javascript:native
+cargo build --release -p rlmesh-session --features gateway --bin rlmesh-gateway
 RLMESH_E2E_TARGET="$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')/release" \
   node javascript/tests/run.mjs --e2e

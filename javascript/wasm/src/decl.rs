@@ -65,6 +65,8 @@ fn part(snapshot: &AuthoritySnapshot, part: &PartSpec) -> Object {
     set(&o, "robot", part.owner.as_str());
     set(&o, "kind", part.kind.as_str());
     set(&o, "hz", part.hz);
+    let names = part.names.iter().map(|n| JsValue::from_str(n));
+    set(&o, "names", names.collect::<Array>());
     set(&o, "fields", fields(&part.fields));
     let bulk = |s: StreamSpec| s.priority == ChannelPriority::Bulk;
     set(&o, "bulk", part.stream().is_ok_and(bulk));
