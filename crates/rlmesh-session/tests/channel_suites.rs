@@ -345,6 +345,39 @@ async fn invalid_pair_variables_are_errors_naming_them_and_blank_ones_are_unset(
                 .contains(PQ_INTEGRITY_VAR)
         );
     }
+    #[cfg(unix)]
+    {
+        use rlmesh_session::address::{HOST_IDENTITY_VAR, PORT_VAR, well_known_port};
+        use rlmesh_session::channel::{MIN_PROTECTION_VAR, PROTECTION_VAR, protection_from_env};
+        use std::os::unix::ffi::OsStrExt;
+        let bytes = std::ffi::OsStr::from_bytes(b"encrypted\xff");
+        for var in [
+            PROTECTION_VAR,
+            MIN_PROTECTION_VAR,
+            PORT_VAR,
+            HOST_IDENTITY_VAR,
+        ] {
+            set(var, bytes);
+        }
+        let protections = [PROTECTION_VAR, MIN_PROTECTION_VAR].map(protection_from_env);
+        let port = well_known_port();
+        // SAFETY: as above.
+        unsafe { std::env::remove_var(PROTECTION_VAR) };
+        let identity = server(ListenOptions::default()).await;
+        for var in [MIN_PROTECTION_VAR, PORT_VAR, HOST_IDENTITY_VAR] {
+            // SAFETY: as above.
+            unsafe { std::env::remove_var(var) };
+        }
+        for (level, var) in protections.iter().zip([PROTECTION_VAR, MIN_PROTECTION_VAR]) {
+            let err = level.as_ref().unwrap_err().to_string();
+            assert!(err.contains(var), "{err}");
+        }
+        assert!(port.unwrap_err().to_string().contains(PORT_VAR));
+        let Err(err) = identity else {
+            panic!("a server ignored its launcher's identity")
+        };
+        assert!(err.to_string().contains(HOST_IDENTITY_VAR), "{err}");
+    }
     set(PQ_INTEGRITY_VAR, "maybe".as_ref());
     let err = pq_integrity_from_env().unwrap_err().to_string();
     assert!(err.contains(PQ_INTEGRITY_VAR), "{err}");

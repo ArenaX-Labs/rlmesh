@@ -219,6 +219,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - The copies of a served environment close side by side. They closed one after another within 5 seconds in all, so 8 copies that take 1 second each were reported as timed out. One copy that fails to close no longer keeps the ones after it open. In Python, the copies of a server that never started still close one after another, on the thread that made them.
 - A `RemoteEnv` or `RemoteVectorEnv` that a forked process inherits refuses `reset`, `step` and `render` at once and says to start the process with spawn or forkserver. Every call waited for ever, `close` included; `close` now returns and leaves the parent's connection alone.
 - A process that was forked with `os.fork` exits normally while its parent serves an environment or a model, or holds an open `Binding`. It waited for ever for them to stop. In the child, `EnvServer.start`, `serve` and `wait` on the parent's server are refused. `multiprocessing`, `ProcessPoolExecutor` and PyTorch's `DataLoader` were not affected.
+- `RLMESH_PAIR_PROTECTION`, `RLMESH_PAIR_MIN_PROTECTION`, `RLMESH_HOST_IDENTITY` and `RLMESH_PORT` are refused by name when their value is not valid Unicode. They counted as unset, so a client told to accept only encryption accepted integrity.
 
 ## [0.2.0-alpha.7] - 2026-12-17
 

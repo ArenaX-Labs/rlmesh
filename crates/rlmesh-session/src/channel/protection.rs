@@ -5,6 +5,8 @@ use std::net::IpAddr;
 use crate::crypto::Security;
 use crate::error::SessionError;
 
+use super::suites::env_text;
+
 /// The level a pair server offers when its options name none: `integrity` or `encrypted`
 /// (unset: as [`default_protection`] decides for the address it binds).
 pub const PROTECTION_VAR: &str = "RLMESH_PAIR_PROTECTION";
@@ -50,14 +52,13 @@ pub fn parse_protection(text: &str) -> Result<Security, SessionError> {
 /// The level the environment variable `var` names (`None`: unset or empty).
 ///
 /// # Errors
-/// [`SessionError::Config`] naming the variable when it names no level.
+/// [`SessionError::Config`] naming the variable when it names no level or is not Unicode.
 pub fn protection_from_env(var: &str) -> Result<Option<Security>, SessionError> {
-    match std::env::var(var) {
-        Ok(text) if !text.trim().is_empty() => parse_protection(&text)
-            .map(Some)
-            .map_err(|err| SessionError::Config(format!("{var}: {err}"))),
-        _ => Ok(None),
-    }
+    env_text(var)?
+        .map(|text| {
+            parse_protection(&text).map_err(|err| SessionError::Config(format!("{var}: {err}")))
+        })
+        .transpose()
 }
 
 #[cfg(test)]

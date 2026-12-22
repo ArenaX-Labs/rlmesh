@@ -86,12 +86,13 @@ pub const PORT_VAR: &str = "RLMESH_PORT";
 /// The well-known local port: [`PORT_VAR`] when set to a port, else
 /// [`DEFAULT_PORT`].
 pub fn well_known_port() -> Result<u16, SessionError> {
-    match std::env::var(PORT_VAR) {
-        Ok(port) => port
+    match std::env::var_os(PORT_VAR) {
+        Some(port) => port
+            .to_string_lossy()
             .trim()
             .parse()
             .map_err(|_| SessionError::Config(format!("{PORT_VAR}={port:?} is not a port"))),
-        Err(_) => Ok(DEFAULT_PORT),
+        None => Ok(DEFAULT_PORT),
     }
 }
 /// The session an address names when it names none.
@@ -172,10 +173,10 @@ pub fn launched_address(identity: &str, session: &str) -> Result<Address, Sessio
 }
 
 pub(crate) fn launched_identity() -> Result<Option<HostIdentity>, SessionError> {
-    let Ok(text) = std::env::var(HOST_IDENTITY_VAR) else {
+    let Some(text) = std::env::var_os(HOST_IDENTITY_VAR) else {
         return Ok(None);
     };
-    host_identity(&Zeroizing::new(text)).map(Some)
+    host_identity(&Zeroizing::new(text.into_string().unwrap_or_default())).map(Some)
 }
 
 fn host_identity(text: &str) -> Result<HostIdentity, SessionError> {
