@@ -198,6 +198,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - The advisory for a `binary` actuator that can only ever open, or only close, also comes when the split is on the very edge of the range, such as a model's `range=(-1, 1), threshold=0.0` against a `(0, 1)` gripper: the threshold applies after the range is mapped. It says which threshold splits the range in the middle, `0.5` there. What the adapter sends has not changed.
 - `RemoteEnv` and `RemoteVectorEnv` no longer run an action twice when a step times out and the caller steps again. A client's `step` raises `RuntimeError` until its first `reset`, unless it drives a robot, which a reset may move, and again after a step that may have run unseen (it timed out, was cancelled or interrupted, or its answer or connection was lost) until the next one. The first error says that the step may have run.
 - Rust: `ext::reset_lanes` works for some of a served env's lanes. It returned an error after it had reset them. It answers with the observations of the lanes it reset, and the others go on where they were.
+- A run that is cancelled while it still waits for its environment ends at once, also with Ctrl-C. It waited up to 10 seconds.
 
 ## [0.2.0-alpha.7] - 2026-12-17
 

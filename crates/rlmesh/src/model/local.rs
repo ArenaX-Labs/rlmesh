@@ -119,7 +119,11 @@ where
             })
             .await?
         }
-        None => connect_env(&options).await?,
+        None => tokio::select! {
+            biased;
+            () = cancellation.cancelled() => return Err(Error::Cancelled),
+            route = connect_env(&options) => route?,
+        },
     };
     if env_contract.action_space.is_none() {
         return Err(Error::Internal(
@@ -804,4 +808,28 @@ fn refuse_multi_discrete_start(contract: &spaces::EnvContract) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use futures::FutureExt;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_cancelled_run_does_not_wait_for_an_env_that_never_answers() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let (_, key) = rlmesh_session::address::launch_identity().unwrap();
+        let address = format!("{}#{key}/env", listener.local_addr().unwrap());
+        let options = super::super::worker::RunLocalOptions::parse(&address).unwrap();
+        let cancellation = tokio_util::sync::CancellationToken::new();
+        let mut handler = crate::model::random::RandomSampleHandler::default();
+        let hooks = Arc::new(crate::run::runtime::NoopRuntimeHooks);
+        let run = run_local(&mut handler, options, cancellation.clone(), hooks);
+        let mut run = Box::pin(run);
+        assert!(run.as_mut().now_or_never().is_none(), "it is connecting");
+        cancellation.cancel();
+        let ended = run.now_or_never().expect("the run ends at once");
+        assert_eq!(ended.unwrap_err(), Error::Cancelled);
+    }
 }
