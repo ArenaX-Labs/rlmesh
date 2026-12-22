@@ -45,6 +45,8 @@ pub struct GymEnvInfo {
 const MAX_LANE_BYTES: usize = 1 << 30;
 /// The most bytes of the keys that lead to one array: every part repeats its own.
 const MAX_KEY_BYTES: usize = 4096;
+/// The most levels one metadata value nests: `serde_json` opens 127 containers, and three hold it.
+const MAX_METADATA_LEVELS: usize = 124;
 /// The most lanes a served env has.
 const MAX_LANES: u32 = 1 << 20;
 
@@ -193,6 +195,26 @@ pub fn contract_from_json(c: &Value) -> Result<EnvContract, GymError> {
             v => Some(meta_json::map_from_value(v).map_err(bad)?),
         },
     })
+}
+
+fn check_metadata(metadata: &Value) -> Result<(), GymError> {
+    fn levels(value: &Value) -> usize {
+        match value {
+            Value::Array(items) => 1 + items.iter().map(levels).max().unwrap_or(0),
+            Value::Object(object) => 1 + object.values().map(levels).max().unwrap_or(0),
+            _ => 0,
+        }
+    }
+    for (key, value) in metadata.as_object().into_iter().flatten() {
+        let levels = levels(value);
+        if levels > MAX_METADATA_LEVELS {
+            return Err(bad(format!(
+                "the env's metadata {key:?} nests {levels} levels deep (at most \
+                 {MAX_METADATA_LEVELS})"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// One fundamental leaf of a Gym space.
@@ -552,6 +574,7 @@ impl GymMap {
 
         let published = info.to_json();
         space_json::check(&published["contract"]).map_err(bad)?;
+        check_metadata(&published["contract"]["metadata"])?;
         let published = crate::adapters::sorted(published);
         let mut entries = Vec::with_capacity(drafts.len());
         for (n, draft) in drafts.iter().enumerate() {

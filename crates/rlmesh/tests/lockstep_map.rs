@@ -652,6 +652,24 @@ fn an_image_bounded_by_channel_is_described_in_few_bytes_and_one_by_element_is_r
 }
 
 #[test]
+fn metadata_nested_deeper_than_a_driver_reads_is_refused_where_it_is_served() {
+    let serve = |levels: usize| {
+        let mut contract = catalog_contract(1);
+        let deep = (0..levels).fold(MetaValue::Int(1), |value, _| MetaValue::List(vec![value]));
+        let metadata = contract.metadata.as_mut().expect("metadata");
+        metadata.insert("config".into(), deep);
+        GymMap::new(info(contract), 1000.0)
+    };
+    let gym = serve(124).expect("as deep as a driver reads");
+    let sent = &gym.observation.parts[0].spec.attrs["gym_env"];
+    let read = GymEnvInfo::from_attr(sent).expect("a driver reads it");
+    assert_eq!(read.contract.metadata, gym.info.contract.metadata);
+    let refused = serve(125).expect_err("one level more").to_string();
+    let named = "metadata \"config\" nests 125 levels deep (at most 124)";
+    assert!(refused.contains(named), "{refused}");
+}
+
+#[test]
 fn a_small_description_does_not_become_a_large_one() {
     let read = |keys: Vec<String>, dtype: &str| {
         let camera = serde_json::json!({
