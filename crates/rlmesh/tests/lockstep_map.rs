@@ -5,9 +5,9 @@ use rlmesh::lockstep::map::{self, GymEnvInfo, GymMap};
 use rlmesh::lockstep::robot_env;
 use rlmesh_adapters::v1::{ObsLeaf, ObsNode};
 use rlmesh_spaces::{
-    AutoresetMode, BoxBounds, BoxSpec, DType, DictSpec, DiscreteSpec, EnvContract, MetaMap,
-    MetaValue, MultiBinarySpec, MultiDiscreteSpec, SpaceKind, SpaceSpec, TextSpec, TupleSpec,
-    UniformBounds,
+    AutoresetMode, BoxBounds, BoxSpec, DType, DictSpec, DiscreteSpec, ElementwiseBounds,
+    EnvContract, MetaMap, MetaValue, MultiBinarySpec, MultiDiscreteSpec, SpaceKind, SpaceSpec,
+    TextSpec, TupleSpec, TypedElementwiseBounds, UniformBounds,
 };
 
 fn boxed(dtype: DType, shape: &[i64]) -> SpaceSpec {
@@ -256,7 +256,9 @@ fn a_catalog_env_maps_to_a_robot_and_its_slabs_round_trip_bit_exact() {
         assert!(gym.part("action").is_some_and(|p| p.spec.command.is_some()));
 
         let back = GymEnvInfo::from_attr(&cam.spec.attrs["gym_env"]).expect("gym_env");
-        assert_eq!(back, gym.info);
+        let again = GymMap::new(back, 1000.0).expect("map");
+        assert_eq!(again.robot_json, gym.robot_json);
+        assert_eq!(again.info.contract.metadata, gym.info.contract.metadata);
 
         for salt in [0_u8, 7, 200] {
             let leaves: Vec<Bytes> = gym
@@ -446,9 +448,10 @@ fn a_robot_s_parts_give_back_the_tags_its_gym_env_mapped_them_from() {
 fn gym_env_carries_the_driver_defaults_its_env_publishes_and_refuses_broken_ones() {
     let contract = map::contract_to_json(&catalog_contract(1));
     let attr = |defaults: &str| {
-        format!(
+        let text = format!(
             r#"{{"contract":{contract},"workflow_edition":"2099.01","capabilities":[]{defaults}}}"#
-        )
+        );
+        serde_json::json!(text).to_string()
     };
     let absent = GymEnvInfo::from_attr(&attr("")).expect("an unknown edition name parses");
     assert_eq!(absent.workflow_edition, "2099.01");
@@ -526,7 +529,8 @@ fn an_env_may_hold_what_a_robots_part_may_not() {
     for (what, space) in [
         ("stacked frames", boxed(DType::Uint8, &[4, 3, 224, 224, 3])),
         ("99.5 MB", boxed(DType::Float32, &[4, 1080, 1920, 3])),
-        ("300 arrays", wide(300, &scalar)),
+        ("4096 arrays, with the action's", wide(4095, &scalar)),
+        ("a key of 4096 bytes", nested(1, &"k".repeat(4096), &scalar)),
         (
             "32 levels",
             nested(32, "a key no path takes as it is, cut short", &scalar),
@@ -557,5 +561,121 @@ fn an_env_may_hold_what_a_robots_part_may_not() {
     ] {
         let refused = observing(space, lanes).expect_err(why);
         assert!(refused.contains(why), "{refused}");
+    }
+}
+
+#[test]
+fn every_number_an_env_publishes_reaches_its_driver_as_it_was() {
+    let int64 = |values: [i64; 2]| {
+        rlmesh_spaces::encode_i64_scalars(&values, DType::Int64).expect("integers")
+    };
+    let full = SpaceSpec {
+        spec: Some(SpaceKind::Box(BoxSpec {
+            bounds: Some(BoxBounds::TypedElementwise(TypedElementwiseBounds {
+                low: int64([i64::MIN, -(1 << 53) - 1]),
+                high: int64([i64::MAX, (1 << 53) + 1]),
+            })),
+        })),
+        ..boxed(DType::Int64, &[2])
+    };
+    let contract = EnvContract {
+        id: "Numbers-v0".into(),
+        action_space: Some(SpaceSpec {
+            shape: Vec::new(),
+            dtype: DType::Int64,
+            spec: Some(SpaceKind::Discrete(DiscreteSpec {
+                n: 2,
+                start: i64::MIN,
+            })),
+        }),
+        observation_space: Some(full),
+        metadata: Some(MetaMap::from_iter([
+            ("whole".into(), MetaValue::Float(2.0)),
+            ("large".into(), MetaValue::Int(i64::MAX)),
+            ("small".into(), MetaValue::Float(-0.0)),
+        ])),
+        render_mode: String::new(),
+        num_envs: 1,
+        autoreset_mode: AutoresetMode::Disabled,
+    };
+    let gym = GymMap::new(info(contract), 1000.0).expect("map");
+    let sent = &gym.observation.parts[0].spec.attrs["gym_env"];
+    let read = GymEnvInfo::from_attr(sent).expect("gym_env");
+    assert_eq!(read, gym.info);
+}
+
+#[test]
+fn an_image_bounded_by_channel_is_described_in_few_bytes_and_one_by_element_is_refused_by_name() {
+    let bounded = |bound: &dyn Fn(usize) -> (f64, f64)| {
+        let (low, high) = (0..480 * 640 * 3).map(bound).unzip();
+        SpaceSpec {
+            spec: Some(SpaceKind::Box(BoxSpec {
+                bounds: Some(BoxBounds::Elementwise(ElementwiseBounds { low, high })),
+            })),
+            ..boxed(DType::Float32, &[480, 640, 3])
+        }
+    };
+    let by_channel = bounded(&|i| [(-2.1, 2.6), (-2.0, 2.4), (-1.8, 2.6)][i % 3]);
+    let gym = observing(wide(4, &by_channel), 1).expect("four normalised cameras");
+    assert!(
+        gym.robot_json.len() < 4096,
+        "{} bytes",
+        gym.robot_json.len()
+    );
+    let read = GymEnvInfo::from_attr(&gym.observation.parts[0].spec.attrs["gym_env"]);
+    let space = read.expect("gym_env").contract.observation_space;
+    let Some(SpaceKind::Dict(cameras)) = space.and_then(|space| space.spec) else {
+        panic!("not a Dict");
+    };
+    let Some(SpaceKind::Box(BoxSpec {
+        bounds: Some(BoxBounds::Elementwise(whole)),
+    })) = &cameras.spaces[3].spec
+    else {
+        panic!("not bounds by element");
+    };
+    assert_eq!(whole.low.len(), 480 * 640 * 3);
+    assert_eq!(whole.low[..4], [-2.1_f32, -2.0, -1.8, -2.1].map(f64::from));
+
+    let by_element = bounded(&|i| (-1.0 / (i + 3) as f64, 1.0 / (i + 3) as f64));
+    let refused = observing(
+        dict(vec![("k", boxed(DType::Uint8, &[2])), ("cam", by_element)]),
+        1,
+    )
+    .expect_err("too large");
+    for named in [
+        "(at most 16777216)",
+        "the bounds of observation[\"cam\"] take",
+        "bound it by channel, or with one low and one high",
+    ] {
+        assert!(refused.contains(named), "{refused}");
+    }
+}
+
+#[test]
+fn a_small_description_does_not_become_a_large_one() {
+    let read = |keys: Vec<String>, dtype: &str| {
+        let camera = serde_json::json!({
+            "kind": "box", "shape": [1080, 1920, 3], "dtype": dtype,
+            "details": {"low": {"shape": [3], "values": [0, 1, 2]}, "high": 9},
+        });
+        let spaces: serde_json::Map<String, serde_json::Value> =
+            keys.iter().map(|k| (k.clone(), camera.clone())).collect();
+        let mut contract = map::contract_to_json(&catalog_contract(1));
+        contract["observation_space"]["details"] =
+            serde_json::json!({"keys": keys, "spaces": spaces});
+        map::contract_from_json(&contract).map_err(|err| err.to_string())
+    };
+    let cameras = |n: usize| (0..n).map(|i| format!("cam{i}")).collect::<Vec<_>>();
+    read(cameras(2), "float32").expect("two cameras");
+    let twice = read(vec!["cam0".into(); 2], "float32").expect_err("one key twice");
+    assert!(
+        twice.contains("the key \"cam0\" is listed twice"),
+        "{twice}"
+    );
+    for (n, dtype, total) in [(3, "float64", "298598400"), (22, "uint8", "273715200")] {
+        let refused = read(cameras(n), dtype).expect_err("over");
+        for named in [total, "observation[\"cam", "one low and one high"] {
+            assert!(refused.contains(named), "{refused}");
+        }
     }
 }

@@ -37,6 +37,7 @@ pub mod record;
 pub mod robot_env;
 pub mod served;
 pub mod session;
+pub mod space_json;
 mod stop;
 #[cfg(test)]
 pub(crate) mod testing;

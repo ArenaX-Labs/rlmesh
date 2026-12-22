@@ -4,8 +4,9 @@
 //!
 //! This table is part of the pair's wire: a driver rebuilds an env's parts from its spaces and
 //! tags, and refuses any difference. The table of `spec_version` 1 is this file,
-//! [`map`](super::map), [`escape`](super::escape), the normaliser (`rlmesh-protocol`'s `spec`)
-//! and the readers of spaces and tags in `rlmesh-adapters` (`space_json.rs`, `spec/peer_tags.rs`).
+//! [`map`](super::map), `space_json.rs`, [`escape`](super::escape), `meta_json.rs`, the normaliser
+//! (`rlmesh-protocol`'s `spec`) and the readers of spaces and tags in `rlmesh-adapters`
+//! (`space_json.rs`, `spec/peer_tags.rs`).
 //! `tests/vectors/gym_parts.txt` in `rlmesh-protocol` pins it; add a case for whatever it does not
 //! show before you change the code.
 //!

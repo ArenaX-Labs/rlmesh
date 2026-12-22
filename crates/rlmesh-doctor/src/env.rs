@@ -225,6 +225,13 @@ impl EnvChecks<'_, '_> {
             ));
             return;
         }
+        // The same bounds have more than one describe form.
+        let by_value = |space: &Json| {
+            rlmesh_adapters::v1::space_spec_from_json(space).map_or_else(
+                |_| space.clone(),
+                |spec| rlmesh::lockstep::space_json::to_json(&spec),
+            )
+        };
         let mut mismatches = Vec::new();
         for (field, live) in [
             ("observation_space", &self.observation),
@@ -232,7 +239,7 @@ impl EnvChecks<'_, '_> {
         ] {
             let declared = declared_spec.get(field).cloned().unwrap_or(Json::Null);
             let live = rlmesh_adapters::v1::space_spec_to_json(live).unwrap_or(Json::Null);
-            if let Some(diff) = first_difference(&live, &declared) {
+            if let Some(diff) = first_difference(&by_value(&live), &by_value(&declared)) {
                 mismatches.push(format!("{field} {diff}"));
             }
         }

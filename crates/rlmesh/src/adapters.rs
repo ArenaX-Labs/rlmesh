@@ -59,7 +59,7 @@ pub(crate) use execute::{
     unregister,
 };
 pub use metadata::SpecMetadata;
-pub(crate) use metadata::{format_json, warn_unknown_words};
+pub(crate) use metadata::{format_json, sorted, warn_unknown_words};
 pub use rlmesh_adapters::roles::body::{BASE_ANG_VEL, BASE_ROT, COMMAND_BASE_VEL};
 pub use rlmesh_adapters::roles::core::{
     ACTION_JOINT_POS, ACTION_JOINT_VEL, IMAGE_PRIMARY, IMAGE_SECONDARY, INSTRUCTION, JOINT_POS,

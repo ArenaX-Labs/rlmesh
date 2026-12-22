@@ -160,7 +160,7 @@ pub(crate) fn format_json(json: &Json) -> Result<String> {
     serde_json::to_string(&sorted(json.clone())).map_err(err)
 }
 
-fn sorted(json: Json) -> Json {
+pub(crate) fn sorted(json: Json) -> Json {
     match json {
         Json::Object(map) => {
             let mut pairs: Vec<_> = map.into_iter().collect();

@@ -111,6 +111,13 @@ pub fn space_spec_from_json(value: &Value) -> Result<SpaceSpec, SpaceJsonError> 
                     .ok_or_else(|| json_error("keys"))?,
                 None => spaces.keys().cloned().collect(),
             };
+            // Read twice at every level, a key would make a large space of a short text.
+            let mut seen = std::collections::BTreeSet::new();
+            if let Some(twice) = keys.iter().find(|key| !seen.insert(*key)) {
+                return Err(SpaceJsonError::Json(format!(
+                    "the key {twice:?} is listed twice"
+                )));
+            }
             let spaces = keys
                 .iter()
                 .map(|key| space_spec_from_json(spaces.get(key).ok_or_else(|| json_error(key))?))

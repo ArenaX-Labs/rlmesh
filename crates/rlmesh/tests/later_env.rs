@@ -40,9 +40,10 @@ fn tagged(edit: impl FnOnce(&mut serde_json::Value)) -> LockstepDescription {
         common::native(&tags),
     );
     let info = description.parts[0].attrs.get_mut("gym_env").unwrap();
-    let mut json: serde_json::Value = serde_json::from_str(info).unwrap();
+    let text: String = serde_json::from_str(info).unwrap();
+    let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
     json["contract"] = contract_to_json(&contract);
-    *info = json.to_string();
+    *info = json!(json.to_string()).to_string();
     description
 }
 

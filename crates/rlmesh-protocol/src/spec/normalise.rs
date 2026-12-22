@@ -85,9 +85,6 @@ pub mod attrs {
     pub const LAYOUT: &str = "layout";
     /// Free text describing the part.
     pub const DOC: &str = "doc";
-    /// Gym compatibility: the original Gym space of the part's
-    /// leaves (JSON).
-    pub const GYM_SPACE: &str = "gym_space";
     /// Gym compatibility: the v1 EnvTags tag of the part's leaves (JSON).
     pub const ENV_TAGS: &str = "env_tags";
     /// Gym compatibility: the original Dict/Tuple keys of each leaf (JSON).
@@ -97,7 +94,7 @@ pub mod attrs {
     pub const GYM_ENV: &str = "gym_env";
     /// The pass-through keys any part may carry (beyond `x_*`), recorded
     /// verbatim as canonical JSON.
-    pub const PASS_THROUGH: [&str; 4] = [GYM_SPACE, ENV_TAGS, GYM_KEY, GYM_ENV];
+    pub const PASS_THROUGH: [&str; 3] = [ENV_TAGS, GYM_KEY, GYM_ENV];
 }
 
 /// The authored map's top-level paths, in authored order. Duplicate keys

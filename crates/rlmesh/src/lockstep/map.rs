@@ -4,17 +4,15 @@
 //! Every observation leaf lands in exactly one part, so the v1 bytes of an observation are
 //! recoverable bit for bit from the parts. A tagged leaf whose role has no core kind, or whose
 //! leaf does not fit the kind's layout, keeps the custom kind of its space at its key path,
-//! with the tag in `env_tags`. Each part carries its original space (`gym_space`), keys
-//! (`gym_key`) and tag (`env_tags`) in `attrs`; the robot's first part carries the whole
-//! contract and handshake (`gym_env`), from which the driver rebuilds the exact spaces and this
-//! same map.
+//! with the tag in `env_tags`. Each part carries its original keys (`gym_key`) and tag
+//! (`env_tags`) in `attrs`; the robot's first part carries the whole contract and handshake
+//! (`gym_env`), from which the driver rebuilds the spaces and this same map.
 
 use std::collections::BTreeMap;
 
 use bytes::Bytes;
-use rlmesh_adapters::v1::{
-    EnvTags, ObsLeaf, ObsNode, read_peer_tags, space_spec_from_json, space_spec_to_json,
-};
+use rlmesh_adapters::v1::{EnvTags, ObsLeaf, ObsNode, read_peer_tags};
+use rlmesh_session::wire::codec::MAX_DESCRIPTION_BYTES;
 use rlmesh_session::wire::{ChannelId, DType, Layout, PartLimits, PartSpec, ParticipantId};
 use rlmesh_spaces::{AutoresetMode, EnvContract, SpaceKind, SpaceSpec};
 use serde_json::{Value, json};
@@ -24,10 +22,11 @@ use crate::lockstep::error::GymError;
 use crate::lockstep::escape::{self, KeySeg};
 use crate::lockstep::meta_json;
 use crate::lockstep::part_roles as roles;
+use crate::lockstep::space_json;
 
 /// What a driver needs to drive a Gym env it cannot handshake with: the
 /// contract and the handshake answers, carried in `gym_env` as plain JSON
-/// (spaces in their describe form, metadata as tagged meta JSON).
+/// (spaces in their describe form with a Box's bounds by value, metadata as tagged meta JSON).
 #[derive(Clone, Debug, PartialEq)]
 pub struct GymEnvInfo {
     /// The v1 env contract (spaces, metadata and tags, `num_envs`,
@@ -105,10 +104,13 @@ impl GymEnvInfo {
             .unwrap_or_else(DriverDefaults::unpublished)
     }
 
-    /// Parses a `gym_env` attribute.
+    /// Parses a `gym_env` attribute: JSON text in a JSON string, as an attribute's own numbers
+    /// are rounded to doubles and `1.0` there is `1`.
     pub fn from_attr(text: &str) -> Result<Self, GymError> {
         let bad = |why: String| GymError::Map(format!("gym_env: {why}"));
-        let value: Value = serde_json::from_str(text).map_err(|e| bad(e.to_string()))?;
+        let value: Value = serde_json::from_str::<String>(text)
+            .and_then(|text| serde_json::from_str(&text))
+            .map_err(|e| bad(e.to_string()))?;
         let field = |v: &'_ Value, name: &str| -> Result<Value, GymError> {
             v.get(name)
                 .cloned()
@@ -139,7 +141,11 @@ impl GymEnvInfo {
 /// An env contract as JSON: spaces, metadata and tags, `num_envs`,
 /// autoreset.
 pub fn contract_to_json(c: &EnvContract) -> Value {
-    let space = |spec: &Option<SpaceSpec>| spec.as_ref().map(space_json).unwrap_or(Value::Null);
+    let space = |spec: &Option<SpaceSpec>| {
+        spec.as_ref()
+            .map(space_json::to_json)
+            .unwrap_or(Value::Null)
+    };
     json!({
         "id": c.id,
         "render_mode": c.render_mode,
@@ -155,6 +161,7 @@ pub fn contract_to_json(c: &EnvContract) -> Value {
 /// builders' invariants, as a v1 handshake holds them.
 pub fn contract_from_json(c: &Value) -> Result<EnvContract, GymError> {
     let bad = |why: String| GymError::Map(format!("env contract: {why}"));
+    space_json::check(c).map_err(bad)?;
     let field = |name: &str| -> Result<Value, GymError> {
         c.get(name)
             .cloned()
@@ -164,7 +171,7 @@ pub fn contract_from_json(c: &Value) -> Result<EnvContract, GymError> {
         match v {
             Value::Null => Ok(None),
             v => {
-                let spec = space_spec_from_json(&v).map_err(|e| bad(e.to_string()))?;
+                let spec = space_json::from_json(&v).map_err(bad)?;
                 rlmesh_spaces::validate_space(&spec).map_err(|e| bad(e.to_string()))?;
                 Ok(Some(spec))
             }
@@ -194,36 +201,12 @@ pub fn contract_from_json(c: &Value) -> Result<EnvContract, GymError> {
     })
 }
 
-fn space_json(spec: &SpaceSpec) -> Value {
-    let mut value = space_spec_to_json(spec).unwrap_or(Value::Null);
-    if let Some(SpaceKind::Dict(dict)) = &spec.spec
-        && let Some(details) = value.get_mut("details").and_then(Value::as_object_mut)
-    {
-        details.insert("keys".into(), json!(dict.keys));
-        let spaces: serde_json::Map<String, Value> = dict
-            .keys
-            .iter()
-            .zip(&dict.spaces)
-            .map(|(key, child)| (key.clone(), space_json(child)))
-            .collect();
-        details.insert("spaces".into(), Value::Object(spaces));
-    } else if let Some(SpaceKind::Tuple(tuple)) = &spec.spec
-        && let Some(details) = value.get_mut("details").and_then(Value::as_object_mut)
-    {
-        details.insert(
-            "spaces".into(),
-            Value::Array(tuple.spaces.iter().map(space_json).collect()),
-        );
-    }
-    value
-}
-
 /// One fundamental leaf of a Gym space.
 #[derive(Clone, Debug)]
 pub struct Leaf {
     /// Its keys from the root.
     pub keys: Vec<KeySeg>,
-    /// Its space.
+    /// Its space, a Box without its bounds.
     pub spec: SpaceSpec,
     /// Bytes per lane (`None`: text, variable).
     pub lane_bytes: Option<usize>,
@@ -354,7 +337,7 @@ fn walk(spec: &SpaceSpec, keys: &mut Vec<KeySeg>, out: &mut Vec<Leaf>) -> Result
             }
             out.push(Leaf {
                 keys: keys.clone(),
-                spec: spec.clone(),
+                spec: space_json::bare(spec),
                 lane_bytes: lane_bytes(spec)?,
             });
         }
@@ -572,6 +555,9 @@ impl GymMap {
             )?;
         }
 
+        let published = info.to_json();
+        space_json::check(&published["contract"]).map_err(bad)?;
+        let published = crate::adapters::sorted(published);
         let mut entries = Vec::with_capacity(drafts.len());
         for (n, draft) in drafts.iter().enumerate() {
             let side_leaves = if n < obs_count {
@@ -582,18 +568,12 @@ impl GymMap {
             let mut keys = draft.keys.clone();
             let key_lists: Vec<&Vec<KeySeg>> =
                 draft.leaves.iter().map(|l| &side_leaves[*l].keys).collect();
-            let spaces: Vec<Value> = draft
-                .leaves
-                .iter()
-                .map(|l| space_spec_to_json(&side_leaves[*l].spec).unwrap_or(Value::Null))
-                .collect();
             keys.push(("gym_key", json_text(&json!(key_lists))));
-            keys.push(("gym_space", json_text(&json!(spaces))));
             if !draft.tags.is_empty() {
                 keys.push(("env_tags", json_text(&json!(draft.tags))));
             }
             if n == 0 {
-                keys.push(("gym_env", json_text(&info.to_json())));
+                keys.push(("gym_env", json_text(&json!(json_text(&published)))));
             }
             let body: Vec<String> = keys
                 .iter()
@@ -606,6 +586,14 @@ impl GymMap {
             ));
         }
         let robot_json = format!("{{{}}}", entries.join(","));
+        if robot_json.len() > MAX_DESCRIPTION_BYTES {
+            let why = space_json::largest_bounds(&published["contract"]);
+            return Err(bad(format!(
+                "the env describes itself in {} bytes (at most {MAX_DESCRIPTION_BYTES}){}",
+                robot_json.len(),
+                why.map(|why| format!("; {why}")).unwrap_or_default()
+            )));
+        }
 
         let robot = ParticipantId::new("gym").map_err(|e| bad(e.to_string()))?;
         let specs = rlmesh_session::spec::normalise_within(
