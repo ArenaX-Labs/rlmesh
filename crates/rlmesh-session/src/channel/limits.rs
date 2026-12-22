@@ -66,6 +66,7 @@ pub(super) fn tuning(limit: u32) -> TransportTuning {
         lease: LEASE,
         keep_alive: KEEP_ALIVES,
         block_wait: Some(block_wait(limit)),
+        more_sessions: true,
         guard: GuardLimits {
             silence: Some(SILENCE),
             stall: STALL,

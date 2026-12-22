@@ -33,7 +33,7 @@ use crate::crypto::suite::{Suite, Suites};
 use crate::crypto::{Kind, Security, StaticKeypair};
 use crate::error::SessionError;
 use crate::host::OsRng;
-use crate::transport::{LinkProbe, Transport, segmented_payload};
+use crate::transport::{LinkProbe, SessionLease, Transport, segmented_payload};
 use crate::wire::keys::SessionKeys;
 use crate::wire::{
     Answer, ChannelAccept, ChannelLimits, CtlError, CtlStatus, Operation, ParticipantId,
@@ -47,6 +47,16 @@ const CLOSE_WAIT: Duration = Duration::from_secs(1);
 const RETRY_BACKOFF: Duration = Duration::from_millis(50);
 /// How often a client samples its link to the server while it waits on an answer from it.
 const LINK_SAMPLE: Duration = Duration::from_millis(250);
+
+/// How many queries a connection asks through one Zenoh session.
+///
+/// Zenoh (1.10.1) starts a task for each query that sleeps until the query's timeout: the answer
+/// does not end it, only the close of its session does. A call's timeout is ten minutes by
+/// default and a play's seven days, so a driver would keep about 650 bytes of every call that
+/// long. Another session on the same link therefore takes over every so many queries, and the
+/// one before closes once the last call asked through it is over. Remove [`Asking`] and
+/// [`Transport::another_session`] once Zenoh ends a query's task with the query.
+const QUERIES_PER_SESSION: u32 = 1000;
 
 /// How [`connect`](super::connect) dials.
 #[derive(Clone, Debug)]
@@ -249,6 +259,7 @@ struct Ends {
     events: mpsc::UnboundedSender<Event>,
     request_id: u64,
     attempt: u32,
+    _lease: Option<Arc<SessionLease>>,
 }
 
 impl Drop for Ends {
@@ -269,6 +280,29 @@ fn deliver(events: &mpsc::UnboundedSender<Event>, call: Option<u64>, reply: &Rep
     }
 }
 
+/// The Zenoh session queries are asked through ([`QUERIES_PER_SESSION`]). Each query's callback
+/// holds the lease, so a session outlives every query asked through it; without one it is the
+/// transport's own.
+struct Asking {
+    session: zenoh::Session,
+    lease: Option<Arc<SessionLease>>,
+    queries: u32,
+}
+
+impl Asking {
+    fn new(transport: &Transport) -> Self {
+        let (session, lease) = match transport.another_session() {
+            Some((session, lease)) => (session, Some(Arc::new(lease))),
+            None => (transport.control().clone(), None),
+        };
+        Self {
+            session,
+            lease,
+            queries: 0,
+        }
+    }
+}
+
 /// A call's query: its id and the attempt.
 struct Asked {
     request_id: u64,
@@ -285,6 +319,7 @@ struct Inner {
     controls: mpsc::UnboundedSender<Vec<u8>>,
     /// Cancels every call query of the connection at once, when it ends.
     queries: Queries,
+    asking: Mutex<Asking>,
     wake: Arc<Notify>,
     /// Its link to the server, where it can be seen.
     probe: Mutex<Option<LinkProbe>>,
@@ -317,8 +352,25 @@ impl Inner {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn session(&self) -> &zenoh::Session {
-        self.transport.control()
+    fn asking(&self) -> MutexGuard<'_, Asking> {
+        self.asking.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The session to ask the next query through, and its lease. Its successor is opened on a
+    /// blocking thread, so no query waits for it: a few more go through this one meanwhile.
+    fn ask_through(self: &Arc<Self>) -> (zenoh::Session, Option<Arc<SessionLease>>) {
+        let mut asking = self.asking();
+        asking.queries = asking.queries.saturating_add(1);
+        if asking.queries == QUERIES_PER_SESSION && asking.lease.is_some() {
+            let inner = Arc::downgrade(self);
+            tokio::task::spawn_blocking(move || {
+                if let Some(inner) = inner.upgrade() {
+                    let next = Asking::new(&inner.transport);
+                    let _before = std::mem::replace(&mut *inner.asking(), next);
+                }
+            });
+        }
+        (asking.session.clone(), asking.lease.clone())
     }
 
     /// Sends `payload` (`len` bytes) as a query whose replies go to the receiver. A large one,
@@ -326,7 +378,7 @@ impl Inner {
     /// control the push waits on the link for most of a transfer, and a control message waits
     /// as long when the link holds the control queue's few batches.
     async fn ask(
-        &self,
+        self: &Arc<Self>,
         payload: ZBytes,
         len: usize,
         priority: Priority,
@@ -334,7 +386,7 @@ impl Inner {
         timeout: Duration,
     ) -> Result<(), Error> {
         let blocking = call.is_none() || len >= BULK_INLINE;
-        let session = self.session().clone();
+        let (session, lease) = self.ask_through();
         let key = self.query_key.clone();
         let queries = self.queries.clone();
         let events = self.events.clone();
@@ -356,13 +408,17 @@ impl Inner {
                         events,
                         request_id,
                         attempt,
+                        _lease: lease,
                     };
                     get.callback(move |reply| deliver(&ends.events, Some(request_id), &reply))
                         .cancellation_token(queries)
                         .wait()
                 }
                 None => get
-                    .callback(move |reply| deliver(&events, None, &reply))
+                    .callback(move |reply| {
+                        let _lease = &lease;
+                        deliver(&events, None, &reply);
+                    })
                     .wait(),
             }
         };
@@ -373,7 +429,7 @@ impl Inner {
         }
     }
 
-    async fn control(&self, message: Vec<u8>) {
+    async fn control(self: &Arc<Self>, message: Vec<u8>) {
         let len = message.len();
         if let Err(err) = self
             .ask(
@@ -702,7 +758,8 @@ impl Inner {
     /// Sends a close and waits up to [`CLOSE_WAIT`] for the server to end its query.
     async fn send_close(&self, message: Vec<u8>) {
         let replies: Result<FifoChannelHandler<Reply>, _> = self
-            .session()
+            .transport
+            .control()
             .get(&self.key)
             .payload(ZBytes::from(message))
             .priority(CONTROL_PRIORITY)
@@ -1191,6 +1248,7 @@ impl Connection {
             events,
             controls,
             queries: Queries::default(),
+            asking: Mutex::new(Asking::new(&transport)),
             wake: Arc::new(Notify::new()),
             probe: Mutex::new(probe),
             transport,

@@ -46,6 +46,7 @@ fn tuning_lands_in_the_zenoh_config() {
         block_wait: Some(Duration::from_secs(70)),
         guard: GuardLimits::default(),
         max_message_bytes: Some(1 << 20),
+        more_sessions: false,
     };
     let endpoints = Endpoints {
         listen: vec!["tcp/127.0.0.1:0".into()],
@@ -237,4 +238,52 @@ async fn reading_which_links_moved_by_how_many_links_a_listener_holds() {
         let held = listener.control().info().links().await.count();
         println!("| {n} ({held} held) | {each:.1} |");
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_session_shares_the_link_and_closes_with_its_lease_or_the_transport() {
+    let more = |config: TransportConfig| {
+        config.with_tuning(TransportTuning {
+            more_sessions: true,
+            client: true,
+            ..TransportTuning::default()
+        })
+    };
+    let (listener, base) = open_local_listener(IpAddr::from([127, 0, 0, 1]))
+        .await
+        .expect("listener");
+    assert!(
+        listener.another_session().is_none(),
+        "it was not opened for it"
+    );
+    let dial = more(TransportConfig::shared(&[], &[&format!("tcp/{base}")]));
+    let client = Transport::open(&dial).await.expect("client");
+    let (first, lease) = client.another_session().expect("a session");
+    let (second, _kept) = client.another_session().expect("a session");
+    assert_eq!(first.zid(), client.control().zid());
+    assert_eq!(listener.control().info().links().await.count(), 1);
+
+    drop(lease);
+    while !first.is_closed() {
+        tokio::task::yield_now().await;
+    }
+    assert!(!second.is_closed() && !client.control().is_closed());
+    assert_eq!(client.control().info().links().await.count(), 1);
+
+    // Given up on after its first poll, the close still goes on to its end.
+    tokio::select! {
+        biased;
+        _ = client.close() => {}
+        () = std::future::ready(()) => {}
+    }
+    while listener.control().info().links().await.count() > 0 {
+        tokio::task::yield_now().await;
+    }
+    client.close().await.expect("a second close");
+    assert!(second.is_closed() && client.control().is_closed());
+    assert!(client.another_session().is_none(), "none after the close");
+
+    let gone = free_local_base(IpAddr::from([127, 0, 0, 1])).expect("a port");
+    let refused = more(TransportConfig::shared(&[], &[&format!("tcp/{gone}")]));
+    assert!(Transport::open(&refused).await.is_err());
 }

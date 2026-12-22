@@ -30,7 +30,7 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use crate::wire::codec::Encoded;
@@ -38,6 +38,7 @@ use crate::wire::{ChannelPriority, ClockMode, StreamSpec};
 use bytes::Bytes;
 use tracing::{debug, warn};
 use zenoh::bytes::ZBytes;
+use zenoh::internal::runtime::{Runtime, RuntimeBuilder, ZRuntime};
 use zenoh::qos::{CongestionControl, Priority, Reliability};
 use zenoh::session::ZenohId;
 
@@ -237,6 +238,9 @@ pub struct TransportTuning {
     pub max_message_bytes: Option<usize>,
     /// When a listener's guard cuts a link it accepted.
     pub guard: GuardLimits,
+    /// Lets a [`Layout::Shared`] transport open more Zenoh sessions on its one link: a pair's
+    /// client asks through one after another.
+    pub more_sessions: bool,
 }
 
 /// The `usrpwd` gate of an embedded host's links: the password
@@ -275,6 +279,7 @@ impl Default for TransportTuning {
             block_wait: None,
             max_message_bytes: None,
             guard: GuardLimits::default(),
+            more_sessions: false,
         }
     }
 }
@@ -559,15 +564,21 @@ impl Transport {
     async fn open_here(config: &TransportConfig) -> Result<Self, SessionError> {
         match &config.layout {
             Layout::Shared(endpoints) => {
-                let session = zenoh::open(zenoh_config(endpoints, &config.tuning)?).await?;
-                debug!(zid = %session.zid(), "transport open (shared)");
-                let guard = guard(std::slice::from_ref(&session), config).await;
+                let zenoh = zenoh_config(endpoints, &config.tuning)?;
+                let sessions = if config.tuning.more_sessions {
+                    Sessions::open(zenoh).await?
+                } else {
+                    Sessions::shared(zenoh::open(zenoh).await?, None)
+                };
+                let opened = Self::from_sessions(sessions);
+                debug!(zid = %opened.control().zid(), "transport open (shared)");
+                let guard = guard(std::slice::from_ref(opened.control()), config).await;
                 Ok(Self {
                     client: config.tuning.client,
                     link: config.tuning.link.clone(),
                     guard,
                     dialed: first_dialed(endpoints),
-                    ..Self::from_session(session)
+                    ..opened
                 })
             }
             Layout::PerClass(classes) => {
@@ -587,7 +598,7 @@ impl Transport {
                     .try_into()
                     .map_err(|_| SessionError::Config("four class sessions".into()))?;
                 Ok(Self {
-                    sessions: Arc::new(Sessions(Some(sessions))),
+                    sessions: Arc::new(Sessions::of(sessions, None)),
                     shared: false,
                     client: tuning.client,
                     link: config.tuning.link.clone(),
@@ -601,13 +612,12 @@ impl Transport {
 
     /// Wraps one already-open session for every class.
     pub fn from_session(session: zenoh::Session) -> Self {
+        Self::from_sessions(Sessions::shared(session, None))
+    }
+
+    fn from_sessions(sessions: Sessions) -> Self {
         Self {
-            sessions: Arc::new(Sessions(Some([
-                session.clone(),
-                session.clone(),
-                session.clone(),
-                session,
-            ]))),
+            sessions: Arc::new(sessions),
             shared: true,
             client: false,
             link: None,
@@ -659,6 +669,22 @@ impl Transport {
     /// The control session.
     pub fn control(&self) -> &zenoh::Session {
         self.session(TrafficClass::Control)
+    }
+
+    /// Another session on this transport's one link, with its Zenoh id, open until its lease is
+    /// dropped or the transport closes. `None` once that happened, or when it was not opened for
+    /// it ([`TransportTuning::more_sessions`]).
+    pub(crate) fn another_session(&self) -> Option<(zenoh::Session, SessionLease)> {
+        let mut more = self.sessions.more();
+        let more = more.as_mut()?;
+        let session = zenoh::Wait::wait(zenoh::session::init(more.runtime.clone().into())).ok()?;
+        more.last += 1;
+        more.open.insert(more.last, session.clone());
+        let lease = SessionLease {
+            sessions: Arc::downgrade(&self.sessions),
+            id: more.last,
+        };
+        Some((session, lease))
     }
 
     /// The session a channel priority rides.
@@ -725,7 +751,16 @@ impl Transport {
         } else {
             self.sessions.all()
         };
+        let more = self.sessions.more().take();
         let Some(guard) = &self.guard else {
+            if more.is_some() {
+                let (done, closed) = tokio::sync::oneshot::channel();
+                let sessions = sessions.to_vec();
+                close_apart(move || {
+                    let _ = done.send(close_in_order(&sessions, more));
+                });
+                return closed.await.unwrap_or(Ok(())).map_err(SessionError::from);
+            }
             for session in sessions {
                 session.close().await?;
             }
@@ -736,8 +771,7 @@ impl Transport {
         std::thread::Builder::new()
             .name("rlmesh-close".into())
             .spawn(move || {
-                use zenoh::Wait;
-                let _ = done.send(sessions.iter().try_for_each(|s| s.close().wait()));
+                let _ = done.send(close_in_order(&sessions, more));
             })?;
         for force in [Some(Cut::Waiting), Some(Cut::All), None] {
             if let Ok(result) = tokio::time::timeout(CLOSE_STEP, &mut closed).await {
@@ -770,26 +804,129 @@ fn first_dialed(endpoints: &Endpoints) -> Option<String> {
     Some(address.to_string())
 }
 
-struct Sessions(Option<[zenoh::Session; 4]>);
+struct Sessions {
+    /// Taken only by drop.
+    classes: Option<[zenoh::Session; 4]>,
+    more: Mutex<Option<MoreSessions>>,
+}
+
+/// What [`Transport::another_session`] opens sessions on, and those that are open. Dropping it
+/// closes them and the runtime, which nothing else does: it blocks on Zenoh.
+struct MoreSessions {
+    runtime: Runtime,
+    open: HashMap<u64, zenoh::Session>,
+    last: u64,
+}
 
 impl Sessions {
+    fn of(classes: [zenoh::Session; 4], runtime: Option<Runtime>) -> Self {
+        Self {
+            classes: Some(classes),
+            more: Mutex::new(runtime.map(|runtime| MoreSessions {
+                runtime,
+                open: HashMap::new(),
+                last: 0,
+            })),
+        }
+    }
+
+    fn shared(session: zenoh::Session, runtime: Option<Runtime>) -> Self {
+        let class = || session.clone();
+        Self::of([class(), class(), class(), class()], runtime)
+    }
+
+    /// What [`zenoh::open`] does, keeping the runtime, which closing the session then leaves
+    /// open: dropping what this returns, or a failed start, closes both. It runs on Zenoh's own
+    /// threads, as there: the link belongs to the runtime it is opened on, and must stay up
+    /// while the caller's is blocked.
+    async fn open(config: zenoh::Config) -> Result<Self, SessionError> {
+        let opening = ZRuntime::Application.spawn(async move {
+            let mut runtime = RuntimeBuilder::new(config).build().await?;
+            let session = zenoh::session::init(runtime.clone().into()).await?;
+            let sessions = Self::shared(session, Some(runtime.clone()));
+            runtime.start().await?;
+            Ok(sessions)
+        });
+        opening
+            .await
+            .map_err(|err| SessionError::Zenoh(format!("opening a session failed: {err}").into()))?
+    }
+
     fn all(&self) -> &[zenoh::Session; 4] {
-        self.0
+        self.classes
             .as_ref()
             .unwrap_or_else(|| unreachable!("taken only by drop"))
     }
+
+    fn more(&self) -> MutexGuard<'_, Option<MoreSessions>> {
+        self.more.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Drop for MoreSessions {
+    fn drop(&mut self) {
+        use zenoh::Wait;
+        for session in self.open.values() {
+            let _ = session.close().wait();
+        }
+        let _ = self.runtime.close().wait();
+    }
+}
+
+/// Closes `sessions`, then the sessions and the runtime `more` holds, whatever fails before.
+fn close_in_order(
+    sessions: &[zenoh::Session],
+    more: Option<MoreSessions>,
+) -> Result<(), zenoh::Error> {
+    let closed = sessions
+        .iter()
+        .try_for_each(|session| zenoh::Wait::wait(session.close()));
+    drop(more);
+    closed
+}
+
+/// Runs `close`, which blocks on Zenoh, on a thread of its own rather than the runtime's blocking
+/// pool: a pool that is shutting down drops what it is handed in place, holding a lock Zenoh's
+/// close then takes.
+fn close_apart(close: impl FnOnce() + Send + 'static) {
+    let _ = std::thread::Builder::new()
+        .name("rlmesh-close".into())
+        .spawn(close);
 }
 
 impl Drop for Sessions {
     fn drop(&mut self) {
-        let Some(sessions) = self.0.take() else {
+        let (classes, more) = (self.classes.take(), self.more().take());
+        close_apart(move || {
+            drop(classes);
+            drop(more);
+        });
+    }
+}
+
+/// Keeps one of a transport's further sessions open ([`Transport::another_session`]).
+pub(crate) struct SessionLease {
+    sessions: Weak<Sessions>,
+    id: u64,
+}
+
+impl Drop for SessionLease {
+    /// It may run on a thread of Zenoh's, so it takes no lock there: another thread may hold it
+    /// while it opens a session.
+    fn drop(&mut self) {
+        let Some(sessions) = self.sessions.upgrade() else {
             return;
         };
-        // A thread of its own rather than the runtime's blocking pool: a pool that is shutting down
-        // drops what it is handed in place, holding a lock Zenoh's close then takes.
-        let _ = std::thread::Builder::new()
-            .name("rlmesh-close".into())
-            .spawn(move || drop(sessions));
+        let id = self.id;
+        close_apart(move || {
+            let ended = sessions
+                .more()
+                .as_mut()
+                .and_then(|more| more.open.remove(&id));
+            if let Some(session) = ended {
+                let _ = zenoh::Wait::wait(session.close());
+            }
+        });
     }
 }
 
