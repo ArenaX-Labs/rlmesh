@@ -1638,6 +1638,31 @@ async fn a_client_in_the_servers_process_rides_its_session() {
         .expect("a dropped riding client closes");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_is_dropped_outside_a_runtime_still_tells_the_server() {
+    let (serving, env) = env_server(options()).await;
+    let base = serving.address().unwrap().base;
+    let riding = DialOptions {
+        ride: true,
+        ..dial()
+    };
+    let client = connect(&format!("{base}/eval/cartpole"), ServerKind::Env, riding)
+        .await
+        .unwrap();
+    let waiting = client.request(render(99)).await.unwrap();
+    env.started.notified().await;
+    std::thread::spawn(move || drop(waiting)).join().unwrap();
+    until(Duration::from_secs(2), || {
+        env.stopped.load(Ordering::SeqCst)
+    })
+    .await
+    .expect("the handler saw the cancel");
+    std::thread::spawn(move || drop(client)).join().unwrap();
+    until(Duration::from_secs(2), || serving.live().is_empty())
+        .await
+        .expect("the server is free");
+}
+
 #[test]
 fn dropping_a_connection_takes_no_wakeup_of_another_future() {
     use std::future::Future;

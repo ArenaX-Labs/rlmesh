@@ -903,7 +903,7 @@ fn close_in_order(
 /// Runs `close`, which blocks on Zenoh, on a thread of its own rather than the runtime's blocking
 /// pool: a pool that is shutting down drops what it is handed in place, holding a lock Zenoh's
 /// close then takes.
-fn close_apart(close: impl FnOnce() + Send + 'static) {
+pub(crate) fn close_apart(close: impl FnOnce() + Send + 'static) {
     let _ = std::thread::Builder::new()
         .name("rlmesh-close".into())
         .spawn(close);

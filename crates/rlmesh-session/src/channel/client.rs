@@ -35,7 +35,7 @@ use crate::crypto::suite::{Suite, Suites};
 use crate::crypto::{Kind, Security, StaticKeypair};
 use crate::error::SessionError;
 use crate::host::OsRng;
-use crate::transport::{LinkProbe, SessionLease, Transport, segmented_payload};
+use crate::transport::{LinkProbe, SessionLease, Transport, close_apart, segmented_payload};
 use crate::wire::error::WireError;
 use crate::wire::keys::SessionKeys;
 use crate::wire::{
@@ -382,18 +382,17 @@ struct Inner {
     retries: u32,
 }
 
-/// Releases every call query of a connection that ended: Zenoh drops their callbacks. A
-/// request given up on alone is released by the server, which ends its query on the cancel,
-/// or by its query's timeout.
-fn release(queries: Queries) {
-    if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-        runtime.spawn(async move {
+impl Inner {
+    /// Releases every call query of a connection that ended: Zenoh drops their callbacks. A
+    /// request given up on alone is released by the server, which ends its query on the cancel,
+    /// or by its query's timeout.
+    fn release(&self) {
+        let queries = self.queries.clone();
+        self.runtime.spawn(async move {
             let _ = queries.cancel().await;
         });
     }
-}
 
-impl Inner {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -688,7 +687,7 @@ impl Inner {
             sends.extend(poll.keep_alive.map(|out| out.message));
         }
         if silent {
-            release(self.queries.clone());
+            self.release();
         }
         for message in sends {
             let _ = self.controls.send(message);
@@ -832,14 +831,13 @@ impl Inner {
         for (_, request) in state.requests.drain() {
             request.sink.fail(Error::Closed);
         }
-        release(self.queries.clone());
+        self.release();
         state.core.close(now).ok().map(|out| out.message)
     }
 
-    /// Sends a close and waits up to [`CLOSE_WAIT`] for the server to end its query.
-    async fn send_close(&self, message: Vec<u8>) {
-        let replies: Result<FifoChannelHandler<Reply>, _> = self
-            .transport
+    /// Sends a close, whose query the server ends, or Zenoh after [`CLOSE_WAIT`].
+    fn ask_close(&self, message: Vec<u8>) -> Option<FifoChannelHandler<Reply>> {
+        self.transport
             .control()
             .get(&self.key)
             .payload(ZBytes::from(message))
@@ -847,13 +845,8 @@ impl Inner {
             .express(true)
             .consolidation(ConsolidationMode::None)
             .timeout(CLOSE_WAIT)
-            .await;
-        if let Ok(replies) = replies {
-            let _ = tokio::time::timeout(CLOSE_WAIT, async {
-                while replies.recv_async().await.is_ok() {}
-            })
-            .await;
-        }
+            .wait()
+            .ok()
     }
 }
 
@@ -878,7 +871,7 @@ impl Drop for Unsent<'_> {
         if self.done {
             return;
         }
-        if self.sending && tokio::runtime::Handle::try_current().is_ok() {
+        if self.sending {
             self.inner
                 .give_up(self.request_id, Error::Cancelled(self.request_id));
             return;
@@ -1407,8 +1400,13 @@ impl Connection {
         if let Some(keeper) = self.keeper.take() {
             keeper.abort();
         }
-        if let Some(message) = self.inner.closing() {
-            self.inner.send_close(message).await;
+        if let Some(message) = self.inner.closing()
+            && let Some(replies) = self.inner.ask_close(message)
+        {
+            let _ = tokio::time::timeout(CLOSE_WAIT, async {
+                while replies.recv_async().await.is_ok() {}
+            })
+            .await;
         }
         if self.inner.owned {
             let _ = self.inner.transport.close().await;
@@ -1432,10 +1430,12 @@ impl Drop for Connection {
         let Some(message) = self.inner.closing() else {
             return;
         };
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            let inner = self.inner.clone();
-            runtime.spawn(async move { inner.send_close(message).await });
-        }
+        let inner = self.inner.clone();
+        close_apart(move || {
+            if let Some(replies) = inner.ask_close(message) {
+                while replies.recv().is_ok() {}
+            }
+        });
     }
 }
 
@@ -1511,17 +1511,7 @@ impl Drop for Replies {
             inner.recycle(&self.answers);
             return;
         }
-        let request_id = self.request_id;
-        if tokio::runtime::Handle::try_current().is_ok() {
-            let _ = inner.cancel(request_id);
-        } else {
-            let request = {
-                let mut state = inner.lock();
-                state.core.forget(request_id);
-                state.requests.remove(&request_id)
-            };
-            drop(request);
-        }
+        let _ = inner.cancel(self.request_id);
     }
 }
 
