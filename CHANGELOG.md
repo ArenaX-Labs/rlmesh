@@ -140,6 +140,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - `RemoteVectorEnv.render(env_index=i)` returns sub-environment `i`'s frame of a Python vector environment, such as Gymnasium's `SyncVectorEnv`. It returned `None` for every index. A single frame for all the sub-environments, such as a tiled view, is index 0's alone, so `render()` still returns it and a run that films its lanes keeps one video of the whole vector. It came back for every index, and any other index now raises `ValueError`. Have `render()` return one frame per sub-environment to render each. A `render()` that returns something other than an image raises `TypeError` naming what it returned, where it gave `None`.
 - Env tags and a model's output refuse an actuator whose per-axis `scale` or `offset` does not have one value for each of its `dim` axes. Three values for a `dim` of 2 were accepted, and failed only when a model was adapted to the environment.
 - A Rust, C, C++ or C# environment server whose session host is lost fails with the `ConnectionError` class, as a Python one does, and not with an internal error.
+- An observation that does not fit its declared space is a `ValueError` naming the environment and the space for a Rust, C, C++ or C# environment too. It reached the client as an internal error with no class.
 
 #### Other bindings (not published)
 

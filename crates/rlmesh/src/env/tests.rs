@@ -134,6 +134,18 @@ fn dial(address: &str) -> crate::Result<RemoteEnv> {
     RemoteEnv::new(RemoteEnvOptions::default().address(address))
 }
 
+/// The builtin class an env's failure reached the client with.
+fn raised(err: &Error) -> Option<&str> {
+    match err {
+        Error::Environment(err) => err.class.as_deref(),
+        _ => None,
+    }
+}
+
+fn dial_vector(address: &str) -> RemoteVectorEnv {
+    RemoteVectorEnv::new(RemoteEnvOptions::default().address(address)).unwrap()
+}
+
 struct Pair {
     num_envs: u64,
     seen: Arc<Mutex<Vec<Value>>>,

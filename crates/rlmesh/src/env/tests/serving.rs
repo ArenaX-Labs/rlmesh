@@ -505,3 +505,92 @@ fn autoreset_mode_follows_env_27() {
         }
     }
 }
+
+/// Two floats where its space declares three, alone or once per sub-environment.
+struct Misfit;
+
+fn floats(shape: &[i64]) -> Value {
+    let bytes = vec![0; 4 * shape.iter().product::<i64>() as usize];
+    let shape: Vec<usize> = shape.iter().map(|&dim| dim as usize).collect();
+    Value::Tensor(Tensor::from_vec(bytes, &shape, DType::Float32).unwrap())
+}
+
+fn three_floats() -> Space {
+    crate::spaces::Box::new(-1.0, 1.0, [3], BoxOptions::default())
+        .unwrap()
+        .into()
+}
+
+impl Env for Misfit {
+    fn observation_space(&self) -> Space {
+        three_floats()
+    }
+    fn action_space(&self) -> Space {
+        Discrete::new(2, DiscreteOptions::default()).unwrap().into()
+    }
+    fn reset(&mut self, _: Option<i64>, _: Option<&InfoDict>) -> Result<(Value, InfoDict)> {
+        Ok((floats(&[2]), InfoDict::new()))
+    }
+    fn step(&mut self, _: Option<Value>) -> Result<(Value, f64, bool, bool, InfoDict)> {
+        Ok((floats(&[2]), 0.0, false, false, InfoDict::new()))
+    }
+    fn id(&self) -> Option<String> {
+        Some("Misfit-v0".into())
+    }
+}
+
+impl VectorEnv for Misfit {
+    fn num_envs(&self) -> u64 {
+        2
+    }
+    fn single_observation_space(&self) -> Space {
+        three_floats()
+    }
+    fn single_action_space(&self) -> Space {
+        Discrete::new(2, DiscreteOptions::default()).unwrap().into()
+    }
+    fn reset(&mut self, _: Option<VectorSeed>, _: Option<&InfoDict>) -> Result<(Value, InfoDict)> {
+        Ok((floats(&[2, 2]), InfoDict::new()))
+    }
+    fn step(&mut self, _: Value) -> Result<(Value, Vec<f64>, Vec<bool>, Vec<bool>, InfoDict)> {
+        let flags = vec![false; 2];
+        Ok((
+            floats(&[2, 2]),
+            vec![0.0; 2],
+            flags.clone(),
+            flags,
+            InfoDict::new(),
+        ))
+    }
+    fn id(&self) -> Option<String> {
+        Some("Misfit-v0".into())
+    }
+}
+
+#[test]
+fn an_observation_that_does_not_fit_is_a_value_error_naming_the_env_and_its_space() {
+    let misfit = |err: Error| {
+        assert_eq!(raised(&err), Some("ValueError"), "{err}");
+        let text = err.to_string();
+        assert!(
+            text.contains(
+                "env \"Misfit-v0\" returned an observation that doesn't fit its declared \
+                 observation space Box(-1.0, 1.0, (3,), float32): "
+            ),
+            "{text}"
+        );
+    };
+    let server = EnvServer::new(Misfit, quick()).unwrap();
+    server.start().unwrap();
+    let mut remote = dial(server.address()).unwrap();
+    misfit(remote.reset(None, None).unwrap_err());
+    remote.close().unwrap();
+    server.shutdown().unwrap();
+
+    let server = EnvServer::vector(Misfit, quick()).unwrap();
+    server.start().unwrap();
+    let mut remote = dial_vector(server.address());
+    misfit(remote.reset(None, None).unwrap_err());
+    remote.close().unwrap();
+    server.shutdown().unwrap();
+}
