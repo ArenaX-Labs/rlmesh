@@ -226,6 +226,11 @@ test("a part is taken, driven and lost, and a page can render each", async () =>
     message: 'arm7/arm[0] is "fast", and takes a number',
   });
   assert.throws(() => arm.drive(undefined as any), /arm7\/arm is missing/);
+  // @ts-expect-error a part is released, not driven with nothing
+  assert.throws(() => arm.drive(null), {
+    name: "TypeError",
+    message: "arm7/arm takes no null: call release() to give the part back",
+  });
   assert.throws(() => arm.drive([1, 2], { hz: 5 }), RangeError);
   arm.drive([1, 2], { hz: 50 });
   const drive = workers.posted.control!.at(-1)!;

@@ -210,9 +210,8 @@ export function controlWorker(
     if (frame) socket.send(frame);
   }
 
-  function drive(path: string, values: Float64Array | null, hz: number) {
+  function drive(path: string, values: Float64Array, hz: number) {
     stopDriving(path);
-    if (!values) return;
     const periodMs = 1000 / hz;
     const command = guard(() => {
       if (isSilent()) return giveUp();

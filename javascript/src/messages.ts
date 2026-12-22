@@ -27,7 +27,7 @@ export type ToWorker =
   | { op: "subscribe" | "unsubscribe"; path: string }
   | { op: "lease" | "release"; id: number; path: string }
   | { op: "verb"; id: number; verb: string; arg: string }
-  | { op: "drive"; id: number; path: string; values: Float64Array | null; hz: number }
+  | { op: "drive"; id: number; path: string; values: Float64Array; hz: number }
   /** The answer to `are_you_there`. */
   | { op: "here" };
 export type FromWorker =

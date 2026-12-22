@@ -50,9 +50,8 @@ throws when the session fails or ends, also when it had before you asked.
 | `release()`            | Give it back                                                                     |
 | `lost`                 | Why it is no longer yours, when you did not release it: a `cause` and a `reason` |
 
-The robot makes the part safe when commands stop. `release()` is how to stop when you are done. `drive(null)` stops
-too, but the robot then takes your silence for a fault: you lose the part, and nobody can take it until
-`session.rearm(robot)`.
+The robot makes the part safe when commands stop. To stop, call `release()`, which gives the part
+back. To stand still and keep a part that is driven by velocity, drive zeros.
 
 **A frozen page drives nothing.** A Worker repeats the command, and asks the page's thread every 50 ms whether it is
 there. After 250 ms without an answer, as in a long calculation or while an `alert()` is open, the Worker gives the part

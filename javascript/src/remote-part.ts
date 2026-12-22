@@ -107,9 +107,9 @@ interface CommandedPart<P> {
   /**
    * Repeat this command `hz` times a second (default 100, at least 10) until the next one. The
    * robot makes the part safe when commands stop. A part that you drive is `lost` when this thread is busy
-   * for 250 ms. Null stops too, but the robot then waits for a `rearm`: call `release` instead.
+   * for 250 ms.
    */
-  drive(value: Loose<P extends Part ? CommandOf<P> : any> | null, options?: { hz?: number }): void;
+  drive(value: Loose<P extends Part ? CommandOf<P> : any>, options?: { hz?: number }): void;
 }
 /** A part of a robot in the session. */
 export type RemotePart<P = unknown> = unknown extends P
@@ -270,7 +270,7 @@ export class SessionPart implements AnyPart<any>, CameraPart, CommandedPart<any>
   drive(value: unknown, options: { hz?: number } = {}): void {
     const { hz = 100 } = options;
     if (!(hz >= 10 && hz <= 1000)) throw new RangeError(`hz is ${hz}: 10 to 1000`);
-    const values = value === null ? null : this.commandNumbers(value);
+    const values = this.commandNumbers(value);
     if (!this.yours)
       throw new RLMeshError(
         "NOT_YOURS",
@@ -281,7 +281,15 @@ export class SessionPart implements AnyPart<any>, CameraPart, CommandedPart<any>
 
   /** The numbers of a command, field after field. */
   private commandNumbers(value: unknown): Float64Array {
-    const fields = this.info.command?.fields ?? [];
+    const { mode = "", fields = [] } = this.info.command ?? {};
+    if (value === null) {
+      const orStay = ["velocity", "delta"].includes(mode)
+        ? ", or drive zeros to stand still and keep it"
+        : "";
+      throw new TypeError(
+        `${this.path} takes no null: call release() to give the part back${orStay}`,
+      );
+    }
     const length = fields.reduce((sum, field) => sum + field.length, 0);
     const lists: [what: string, given: unknown, length: number][] = isByField(value)
       ? fields.map(({ name, length }) => [`${this.path}.${name}`, value[name], length])
