@@ -125,9 +125,9 @@ impl RemoteEnv {
     /// end; through a robot's Gym view, `1` on every step the robot reports
     /// terminated or truncated).
     ///
-    /// It fails (the RuntimeError class) before this client's first `reset`, and after a step that
-    /// may have run unseen (it timed out, was cancelled, or its connection was lost) until the
-    /// next one.
+    /// It fails (the RuntimeError class) before this client's first `reset`, unless it drives a
+    /// robot, and after a step that may have run unseen (it timed out, was cancelled, or its
+    /// connection was lost) until the next one.
     #[allow(clippy::type_complexity)]
     pub fn step(&mut self, action: Value) -> Result<(Value, f64, bool, bool, InfoDict)> {
         refuse_in_async_context("RemoteEnv::step")?;

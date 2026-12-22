@@ -84,8 +84,8 @@ pub struct EnvClientCore {
     workflow_edition: String,
     request_timeout: Option<Duration>,
     closed: bool,
-    /// Whether the env may be somewhere this client does not know: before its first reset, and
-    /// from each step until that step's outcome is known.
+    /// Whether the env may be somewhere this client does not know: before its first reset, unless
+    /// it is a robot, and from each step until that step's outcome is known.
     unsettled: bool,
     warned_shadowed_info_key: bool,
     runtime_info: bool,
@@ -202,7 +202,8 @@ impl EnvClientCore {
         let (observation_space, action_space) = view.spaces();
         let robot = address.rsplit('/').next().unwrap_or_default().to_string();
         Self {
-            unsettled: true,
+            // A reset may move a robot, so attaching to a running one does not ask for it.
+            unsettled: false,
             inner: Link::View {
                 view: Arc::new(std::sync::Mutex::new(Some(Arc::new(view)))),
                 address,
@@ -443,8 +444,8 @@ impl EnvClientCore {
     /// Apply one action per lane and return the wire transition; `info`
     /// carries `episode_ids` and `completed_episodes`.
     ///
-    /// Before this client's first reset of every lane, and after a step whose outcome is unknown
-    /// (it timed out, was cancelled, or its connection was lost), it fails with
+    /// Before this client's first reset of every lane (a robot needs none), and after a step whose
+    /// outcome is unknown (it timed out, was cancelled, or its connection was lost), it fails with
     /// [`Error::Runtime`] until such a reset.
     pub async fn step(&mut self, req: VectorStepRequest) -> Result<VectorStepResult> {
         self.check_open()?;
