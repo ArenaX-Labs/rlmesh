@@ -89,27 +89,21 @@ class SingleLaneEnv:
 
 
 def _per_lane(rendered: Any) -> bool:
+    import numpy as np
+
     if isinstance(rendered, list | tuple):
         items = cast("Sequence[Any]", rendered)
         first = items[0] if items else None
         if first is None or hasattr(first, "shape"):
             return True
-    match _shape(rendered):
+    shape: tuple[int, ...] = np.asarray(cast("Any", rendered)).shape
+    match shape:
         case (_, _, _, _):
             return True
         case (1, _, channels):
             return channels not in (3, 4)
         case _:
             return False
-
-
-def _shape(value: Any) -> tuple[int, ...]:
-    if hasattr(value, "shape"):
-        return tuple(value.shape)
-    if isinstance(value, list | tuple):
-        items = cast("Sequence[Any]", value)
-        return (len(items), *(_shape(items[0]) if items else ()))
-    return ()
 
 
 def _lane0(space: Any, value: Any) -> Any:

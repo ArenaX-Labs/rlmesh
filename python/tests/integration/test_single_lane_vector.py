@@ -4,6 +4,7 @@ import gymnasium as gym
 import numpy as np
 import pytest
 import rlmesh
+from PIL import Image
 from rlmesh._single_lane import SingleLaneEnv, _info0
 from rlmesh.numpy import Model, RemoteEnv
 
@@ -92,12 +93,26 @@ FRAME = np.arange(4 * 6 * 3, dtype=np.uint8).reshape(4, 6, 3)
         FRAME,
         FRAME.tolist(),
         (FRAME,),
+        [FRAME],
+        Image.fromarray(FRAME),
+        [Image.fromarray(FRAME)],
         FRAME[None],
         FRAME[None].tolist(),
         FRAME[..., 0],
         FRAME[None, ..., 0],
     ],
-    ids=["frame", "nested", "tuple", "stack", "nested-stack", "grey", "grey-stack"],
+    ids=[
+        "frame",
+        "nested",
+        "tuple",
+        "list",
+        "pil",
+        "pil-list",
+        "stack",
+        "nested-stack",
+        "grey",
+        "grey-stack",
+    ],
 )
 def test_the_one_lane_renders_its_whole_frame(rendered):
     vector = _one_lane()
