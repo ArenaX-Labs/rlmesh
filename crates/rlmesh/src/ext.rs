@@ -235,8 +235,10 @@ pub fn model_spec_from_json(json: &str) -> Result<crate::adapters::ModelSpec> {
 }
 
 /// Partial reset: reset the listed lanes (an empty slice resets all of them; a per-lane
-/// seed list aligns with `env_indices`) and return the batched observation of every
-/// lane and the info with every lane's `episode_ids`.
+/// seed list aligns with `env_indices`) and return their batched observation, in that order,
+/// and the info with every lane's `episode_ids`. The other lanes go on where they were. Only an
+/// env served as lanes ([`EnvServer::lanes`](crate::EnvServer::lanes)) takes one; a vector env
+/// refuses it.
 pub fn reset_lanes(
     env: &mut crate::RemoteVectorEnv,
     env_indices: &[u64],

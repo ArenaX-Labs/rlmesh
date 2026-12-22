@@ -84,9 +84,9 @@ pub struct EnvClientCore {
     workflow_edition: String,
     request_timeout: Option<Duration>,
     closed: bool,
-    /// Whether the env may be somewhere this client does not know: before its first reset, unless
-    /// it is a robot, and from each step until that step's outcome is known.
-    unsettled: bool,
+    /// The lanes that may be somewhere this client does not know: before their first reset, unless
+    /// the env is a robot, and from each step until that step's outcome is known.
+    unsettled: Vec<bool>,
     warned_shadowed_info_key: bool,
     runtime_info: bool,
     name: &'static str,
@@ -182,7 +182,7 @@ impl EnvClientCore {
         };
         Ok(Self {
             inner,
-            unsettled: true,
+            unsettled: vec![true; num_envs],
             env_contract,
             observation_space: spaces.0,
             action_space: spaces.1,
@@ -203,7 +203,7 @@ impl EnvClientCore {
         let robot = address.rsplit('/').next().unwrap_or_default().to_string();
         Self {
             // A reset may move a robot, so attaching to a running one does not ask for it.
-            unsettled: false,
+            unsettled: vec![false],
             inner: Link::View {
                 view: Arc::new(std::sync::Mutex::new(Some(Arc::new(view)))),
                 address,
@@ -331,7 +331,7 @@ impl EnvClientCore {
 
     /// The last step's answer did not reach the caller, so the next step needs a reset first.
     pub fn lose_answer(&mut self) {
-        self.unsettled = true;
+        self.unsettled.fill(true);
     }
 
     fn insert_runtime_info(&mut self, info: &mut MetaMap, key: &'static str, value: MetaValue) {
@@ -371,7 +371,8 @@ impl EnvClientCore {
     }
 
     /// Reset lanes (`env_indices` empty: all of them) and return the wire
-    /// result; `info` carries `episode_ids`. A nonzero `timeout_ms` bounds
+    /// result: the observations of the lanes reset, in the order named; `info`
+    /// carries every lane's `episode_ids`. A nonzero `timeout_ms` bounds
     /// this call instead of the client's request timeout.
     pub async fn reset(&mut self, req: VectorResetRequest) -> Result<VectorResetResult> {
         self.check_open()?;
@@ -400,29 +401,30 @@ impl EnvClientCore {
         env_indices: Vec<u32>,
         timeout: Option<Duration>,
     ) -> Result<VectorResetResult> {
-        let pushed_ids: Vec<String> = if env_indices.is_empty() {
-            let ids: Vec<String> = (0..self.num_envs).map(|_| crate::mint_id()).collect();
-            self.episode_ids = ids.clone();
-            ids
-        } else {
-            let ids: Vec<String> = env_indices.iter().map(|_| crate::mint_id()).collect();
-            for (lane, id) in env_indices.iter().zip(&ids) {
-                if let Some(slot) = self.episode_ids.get_mut(*lane as usize) {
-                    *slot = id.clone();
-                }
-            }
-            ids
-        };
         let every_lane = env_indices.is_empty();
+        let width = if every_lane {
+            self.num_envs
+        } else {
+            env_indices.len()
+        };
+        let ids: Vec<String> = (0..width).map(|_| crate::mint_id()).collect();
         let inner = &mut self.inner;
         let (observations, info) = bounded(
             timeout,
-            inner.reset(env_indices, seeds, options, pushed_ids, timeout),
+            inner.reset(env_indices.clone(), seeds, options, ids.clone(), timeout),
         )
         .await?;
-        validate_count(&observations, self.num_envs, "observations")
+        validate_count(&observations, width, "observations")
             .map_err(|error| Error::Environment(EnvironmentError::from_wire(error)))?;
-        self.unsettled &= !every_lane;
+        if every_lane {
+            self.episode_ids = ids;
+            self.unsettled.fill(false);
+        } else {
+            for (lane, id) in env_indices.into_iter().zip(ids) {
+                self.episode_ids[lane as usize] = id;
+                self.unsettled[lane as usize] = false;
+            }
+        }
         let mut info = info.unwrap_or_default();
         let ids = self.episode_ids_value();
         self.insert_runtime_info(&mut info, "episode_ids", ids);
@@ -446,13 +448,13 @@ impl EnvClientCore {
     ///
     /// Before this client's first reset of every lane (a robot needs none), and after a step whose
     /// outcome is unknown (it timed out, was cancelled, or its connection was lost), it fails with
-    /// [`Error::Runtime`] until such a reset.
+    /// [`Error::Runtime`] until every lane was reset.
     pub async fn step(&mut self, req: VectorStepRequest) -> Result<VectorStepResult> {
         self.check_open()?;
         let timeout = self.call_timeout(req.timeout_ms);
         validate_action_count(&req.actions, self.num_envs)
             .map_err(|error| Error::Environment(EnvironmentError::from_wire(error)))?;
-        if self.unsettled {
+        if self.unsettled.contains(&true) {
             return Err(Error::Runtime(format!(
                 "{} needs a reset before it can step: it has not reset the env on this \
                  connection, or its last step may have run without its answer arriving",
@@ -462,13 +464,13 @@ impl EnvClientCore {
         let pushed_ids = self.episode_ids.clone();
         let inner = &mut self.inner;
         let mut known = false;
-        self.unsettled = true;
+        self.unsettled.fill(true);
         let stepped = bounded(
             timeout,
             inner.step(&req.actions, pushed_ids, timeout, &mut known),
         )
         .await;
-        self.unsettled = !known && stepped.is_err();
+        self.unsettled.fill(!known && stepped.is_err());
         let VectorStepResult {
             observations,
             rewards,
@@ -478,7 +480,7 @@ impl EnvClientCore {
             completed_episodes,
             ..
         } = stepped.map_err(|err| {
-            if self.unsettled {
+            if self.unsettled.contains(&true) {
                 may_have_run(err)
             } else {
                 err

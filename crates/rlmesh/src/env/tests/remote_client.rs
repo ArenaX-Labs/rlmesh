@@ -391,3 +391,55 @@ fn a_vector_clients_metadata_says_how_the_server_restarts_a_lane() {
         assert_eq!(remote.metadata(), &expected);
     }
 }
+
+#[test]
+fn a_reset_of_one_lane_answers_for_it_and_leaves_the_others_where_they_were() {
+    let counters = Arc::new(Counters::default());
+    let lanes = vec![Counter::new(&counters), Counter::new(&counters)];
+    let server = EnvServer::lanes(lanes, quick()).unwrap();
+    server.start().unwrap();
+    let mut remote = dial_vector(server.address());
+    let ids = |info: &InfoDict| match info.get("episode_ids") {
+        Some(Value::List(ids)) => ids.clone(),
+        other => panic!("{other:?}"),
+    };
+    let lane_values = |value: &Value| {
+        let bytes = value.as_tensor().unwrap().buffer();
+        let ints = bytes
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|b| i64::from_ne_bytes(*b));
+        ints.collect::<Vec<_>>()
+    };
+    let act = || Value::List(vec![Value::Int(1), Value::Int(1)]);
+    let one = Some(VectorSeed::One(0));
+    crate::ext::reset_lanes(&mut remote, &[1], one.clone(), None).unwrap();
+    let err = remote.step(act()).unwrap_err();
+    crate::ext::reset_lanes(&mut remote, &[0], one.clone(), None).unwrap();
+    remote.step(act()).unwrap();
+    assert_eq!(
+        err.class(),
+        ErrorClass::RuntimeError,
+        "one lane is not all: {err}"
+    );
+
+    let seeds = Some(VectorSeed::Each(vec![0, 1]));
+    let before = ids(&remote.reset(seeds, None).unwrap().1);
+    let (observation, ..) = remote.step(act()).unwrap();
+    assert_eq!(lane_values(&observation), [1, 2]);
+
+    let refused = crate::ext::reset_lanes(&mut remote, &[7], None, None).unwrap_err();
+    assert!(refused.to_string().contains('7'), "{refused}");
+    let (observation, info) = crate::ext::reset_lanes(&mut remote, &[1], one, None).unwrap();
+    assert_eq!(lane_values(&observation), [0]);
+    let after = ids(&info);
+    assert!(after[0] == before[0] && after[1] != before[1]);
+
+    let (observation, _, terminated, _, info) = remote.step(act()).unwrap();
+    assert_eq!(lane_values(&observation), [2, 1]);
+    assert_eq!(terminated, [false, false]);
+    assert_eq!(ids(&info), after);
+    drop(remote);
+    server.shutdown().unwrap();
+}
