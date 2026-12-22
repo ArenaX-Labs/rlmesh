@@ -184,6 +184,18 @@ async fn a_connect_failure_says_whether_retrying_can_succeed() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_run_whose_env_never_answers_ends_as_a_timeout() {
+    let (_, key) = rlmesh_session::address::launch_identity().unwrap();
+    let address = format!("127.0.0.1:{}#{key}/env", unbound_port());
+    let options = options(Duration::from_millis(200));
+    let err = rlmesh::binding::model::LockstepEnv::connect(&address, options)
+        .await
+        .err()
+        .expect("nobody listens");
+    assert_eq!(err.class(), rlmesh::ErrorClass::TimeoutError, "{err}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_env_declaring_an_edition_this_build_does_not_know_is_driven_by_what_it_publishes() {
     let binding = rlmesh::lockstep::bind_env(":0/catalog", false)
         .await

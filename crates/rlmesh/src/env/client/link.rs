@@ -51,9 +51,13 @@ pub(crate) fn env_held(error: &crate::lockstep::GymError) -> bool {
 
 pub(crate) fn lockstep_error(error: crate::lockstep::GymError) -> Error {
     use crate::lockstep::GymError;
+    use rlmesh_session::SessionError;
     match error {
         error if env_held(&error) => Error::Connection(ENV_HELD.into()),
         GymError::Timeout(timeout) => Error::Timeout(timeout, None),
+        GymError::Session(SessionError::Timeout(waited, waiting)) => {
+            Error::Timeout(waited, Some(waiting))
+        }
         GymError::Closed(why) | GymError::Unreachable(why) => Error::Connection(why),
         error @ GymError::Session(_) if !error.is_transient() => Error::Protocol(error.to_string()),
         GymError::Session(error) => Error::Connection(error.to_string()),

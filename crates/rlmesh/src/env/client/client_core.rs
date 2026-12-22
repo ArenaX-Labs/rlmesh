@@ -56,16 +56,6 @@ fn may_have_run(error: Error) -> Error {
     }
 }
 
-fn join_error(error: crate::lockstep::GymError) -> Error {
-    match error {
-        crate::lockstep::GymError::Session(rlmesh_session::SessionError::Timeout(
-            waited,
-            waiting,
-        )) => Error::Timeout(waited, Some(waiting)),
-        other => lockstep_error(other),
-    }
-}
-
 fn join_bound(connect_timeout: Duration) -> Duration {
     connect_timeout.saturating_sub((connect_timeout / 10).min(Duration::from_millis(250)))
 }
@@ -159,7 +149,7 @@ impl EnvClientCore {
                 }
                 let client = crate::lockstep::connect(&address, options)
                     .await
-                    .map_err(join_error)?;
+                    .map_err(lockstep_error)?;
                 let info = client.info();
                 let workflow_edition = info.workflow_edition.clone();
                 let env_contract = info.contract.clone();
