@@ -26,6 +26,8 @@ use rlmesh_session::{
     AuthorityEvent, ChunkDraft, HostConfig, MonotonicClock, Participant, ParticipantConfig,
     SessionError, SessionHost, SubscribeOptions, TrafficClass, Transport, TransportConfig,
 };
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::watch;
 use zenoh::query::ConsolidationMode;
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -891,6 +893,67 @@ async fn a_second_participant_under_a_live_id_is_refused_until_the_first_leaves(
     Participant::attach(world.transport().await, config())
         .await
         .expect("the id is free again");
+}
+
+/// A TCP proxy to `target`, whose way there stops while `held`.
+fn proxy(target: std::net::SocketAddr, held: watch::Receiver<bool>) -> std::net::SocketAddr {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let address = listener.local_addr().expect("address");
+    let listener = tokio::net::TcpListener::from_std(listener).expect("listener");
+    tokio::spawn(async move {
+        while let Ok((client, _)) = listener.accept().await {
+            let host = tokio::net::TcpStream::connect(target).await.expect("host");
+            let (mut from_client, mut to_client) = client.into_split();
+            let (mut from_host, mut to_host) = host.into_split();
+            tokio::spawn(async move { tokio::io::copy(&mut from_host, &mut to_client).await });
+            let mut held = held.clone();
+            tokio::spawn(async move {
+                let mut bytes = [0; 4096];
+                while let Ok(n @ 1..) = from_client.read(&mut bytes).await {
+                    if held.wait_for(|held| !held).await.is_err() {
+                        break;
+                    }
+                    if to_host.write_all(&bytes[..n]).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    address
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_participant_that_closed_has_freed_its_name_whatever_its_link_still_held() {
+    let world = World::start().await;
+    let (hold, held) = watch::channel(false);
+    let behind = proxy(world.base, held);
+    let config = || {
+        let mut config = world.config("robot", vec![Role::Embodiment], PriorityClass::Scripted, 0);
+        config.ctl_timeout = WAIT;
+        config
+    };
+    let transport = Transport::open(&TransportConfig::per_class_tcp(behind)).await;
+    let first = Participant::attach(transport.expect("transport"), config())
+        .await
+        .expect("robot");
+    let other = world
+        .join("other", vec![Role::Controller], PriorityClass::Model, 0)
+        .await;
+
+    hold.send_replace(true);
+    let closing = tokio::spawn(first.close());
+    for _ in 0..3 {
+        other.arm().await.expect("arm");
+        other.disarm().await.expect("disarm");
+    }
+    assert!(!closing.is_finished(), "its token is still on the link");
+    hold.send_replace(false);
+    closing.await.expect("closed");
+    Participant::attach(world.transport().await, config())
+        .await
+        .expect("the name is free at once");
 }
 
 const WINDOWED: &str = r#"{

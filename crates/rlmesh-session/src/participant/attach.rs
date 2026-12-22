@@ -202,20 +202,18 @@ pub(crate) async fn host_seen(
         {
             return;
         }
-        if live(control, key.clone()).await {
+        if live(control, key.clone(), LIVE_WAIT).await {
             present.send_replace(true);
             return;
         }
     }
 }
 
-async fn live(control: &zenoh::Session, key: String) -> bool {
-    match control
-        .liveliness()
-        .get(key)
-        .timeout(Duration::from_millis(500))
-        .await
-    {
+/// How long a presence query waits for an answer.
+const LIVE_WAIT: Duration = Duration::from_millis(500);
+
+async fn live(control: &zenoh::Session, key: String, wait: Duration) -> bool {
+    match control.liveliness().get(key).timeout(wait).await {
         Ok(replies) => {
             let mut any = false;
             while let Ok(reply) = replies.recv_async().await {
@@ -398,7 +396,9 @@ impl Participant {
             })
             .await?;
         let key = keys.participant(&config.id);
-        if linked(&transport, config.host_timeout).await && live(&control, key.clone()).await {
+        if linked(&transport, config.host_timeout).await
+            && live(&control, key.clone(), LIVE_WAIT).await
+        {
             return Err(SessionError::Config(format!(
                 "participant {} is already in this session: serve under another name, or stop \
                  the one there first",
@@ -495,13 +495,33 @@ impl Participant {
     /// after its host dropped it). It stops heartbeating too.
     pub fn withdraw(&self) {
         self.set_heartbeats_enabled(false);
-        let token = self
-            .liveliness
+        if let Some(token) = self.take_presence() {
+            let _ = zenoh::Wait::wait(token.undeclare());
+        }
+    }
+
+    fn take_presence(&self) -> Option<zenoh::liveliness::LivelinessToken> {
+        self.liveliness
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if let Some(token) = token {
-            let _ = zenoh::Wait::wait(token.undeclare());
+            .take()
+    }
+
+    /// Withdraws its presence and waits until the host's end of the link has: Zenoh keeps the
+    /// order on a link, so the answer to a query sent after the withdrawal comes after it.
+    async fn free_name(&self) {
+        let Some(token) = self.take_presence() else {
+            return;
+        };
+        let _ = token.undeclare().await;
+        if self.host_lost().is_none() {
+            let key = self.shared.keys.participant(&self.shared.id);
+            live(
+                self.shared.transport.control(),
+                key,
+                self.shared.ctl_timeout,
+            )
+            .await;
         }
     }
 
@@ -515,6 +535,7 @@ impl Participant {
 
     /// Stops heartbeats and withdraws presence without detaching: the host
     /// sees liveliness loss (leases lapse, channels stay for a reconnect).
+    /// When it returns, its name is free for the next process to join under.
     pub async fn close(mut self) {
         self.cancel.cancel();
         for task in self.tasks.drain(..) {
@@ -524,5 +545,6 @@ impl Participant {
                 warn!(participant = %self.shared.id, %err, "participant task failed");
             }
         }
+        self.free_name().await;
     }
 }
