@@ -562,7 +562,7 @@ async fn run_on(
     let asked = Arc::clone(&env.asked);
     let model = EchoModel {
         chunk: pace.every as usize,
-        surplus: 2,
+        surplus: 2 + pace.latency as usize,
         wants_history: pace.history,
         ..Default::default()
     };

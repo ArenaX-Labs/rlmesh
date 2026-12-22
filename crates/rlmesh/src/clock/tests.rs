@@ -71,7 +71,10 @@ fn the_schedule_rules_refuse_through_the_clock() {
         .unwrap_err()
         .to_string();
     assert!(refused.contains("latency=40 ticks exceeds replan_every=32 ticks"));
-    assert!(refused.contains("replan_every=32 ticks exceeds the model's chunk of 16 actions"));
+    assert!(refused.contains(
+        "replan_every=32 and latency=40 ticks need 72 actions per predict and the model's chunk \
+         is 16"
+    ));
 }
 
 #[test]
@@ -94,7 +97,8 @@ fn the_one_line_text_names_what_the_summary_does_but_the_transport() {
     assert_eq!(
         summary.one_line(),
         "stepped clock, 50 Hz ticks (env); replan every 8 ticks (160 ms); model chunk 16; env \
-         chunk 4; latency 2 ticks simulated (40 ms); late: never (the world waits)"
+         chunk 4; latency 2 ticks simulated (40 ms), elapsed actions dropped; late: never (the \
+         world waits)"
     );
     let noted = ClockSummary {
         note: Some("runs followed different clocks".into()),
@@ -136,7 +140,7 @@ fn the_summary_names_the_clock_rate_cadence_latency_and_lateness() {
         summary.to_string(),
         "clock     stepped, 50 Hz ticks (env)\n\
          replan    every 8 ticks (160 ms); model chunk 16; env chunk 1\n\
-         latency   2 ticks simulated (40 ms)\n\
+         latency   2 ticks simulated (40 ms), elapsed actions dropped\n\
          late      never (the world waits)"
     );
     let bare = ClockSummary {
@@ -387,7 +391,7 @@ fn a_model_with_no_chunked_predict_reports_the_cadence_it_ran_and_why() {
         summary.to_string(),
         "clock     stepped, 50 Hz ticks (env)\n\
          replan    every 1 tick (20 ms); model chunk not declared; env chunk 1\n\
-         latency   1 tick simulated (20 ms)\n\
+         latency   1 tick simulated (20 ms), elapsed actions dropped (a lone action plays late)\n\
          late      never (the world waits)\n\
          note      the model defines no predict_chunk(), so it replanned every tick: \
          replan_every=8 ran as 1 and latency=2 as 1"

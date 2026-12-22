@@ -187,7 +187,7 @@ where
                 continue;
             }
             let model_action = if groups[gid].per_lane.is_empty() {
-                self.plan_group(&mut groups[gid], telemetry);
+                self.plan_group(&mut groups[gid], telemetry)?;
                 let Some(model_action) = groups[gid].replay.pop_front() else {
                     continue;
                 };

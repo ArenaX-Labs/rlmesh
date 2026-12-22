@@ -143,12 +143,16 @@ fn a_latency_up_to_replan_every_is_accepted_and_one_past_it_is_refused() {
 fn a_latency_refusal_suggests_only_a_cadence_the_schedule_would_accept() {
     for (env_chunk, model_chunk) in [(1, Some(4)), (2, None)] {
         let refused = ChunkSchedule::new(4, 5, env_chunk, model_chunk).unwrap_err();
-        assert!(
-            refused
-                .to_string()
-                .ends_with("use a latency of at most 4 ticks"),
+        assert_eq!(
+            refused.problems[0],
+            ScheduleProblem::LatencyBeyondReplan {
+                latency: 5,
+                replan_every: 4,
+                replan_at_latency_fits: false,
+            },
             "{refused}"
         );
+        assert!(!refused.to_string().contains("or more"), "{refused}");
     }
     let refused = ChunkSchedule::new(1, MAX_REPLAN_EVERY + 1, 1, None).unwrap_err();
     assert!(!refused.to_string().contains("or more"), "{refused}");
@@ -179,6 +183,165 @@ fn the_model_chunk_must_cover_replan_every() {
         "replan_every=8 ticks exceeds the model's chunk of 4 actions: it cannot produce that \
          many actions per predict; replan every 4 ticks or fewer"
     );
+}
+
+#[test]
+fn a_late_chunk_must_last_until_the_next_replan_without_its_head() {
+    assert!(ChunkSchedule::new(47, 3, 1, Some(50)).is_ok());
+    let refused = |every, latency, env_chunk, chunk| {
+        ChunkSchedule::new(every, latency, env_chunk, Some(chunk))
+            .unwrap_err()
+            .to_string()
+    };
+    assert_eq!(
+        refused(50, 3, 1, 50),
+        "replan_every=50 and latency=3 ticks need 53 actions per predict and the model's chunk \
+         is 50: a late chunk starts with the action for the tick it starts on, which drops its \
+         first 3; use replan_every=47"
+    );
+    let table = [
+        ((16, 2, 8, 16), "use replan_every=8"),
+        ((8, 5, 1, 8), "use replan_every=5 with latency=3"),
+        (
+            (8, 4, 1, 8),
+            "use replan_every=4, or replan_every=5 with latency=3 for a model that reads \
+             observation history",
+        ),
+        ((8, 2, 8, 8), "use replan_every=8 without a latency"),
+        (
+            (16, 2, 16, 8),
+            "the env needs chunks of at least 16 actions",
+        ),
+    ];
+    for ((every, latency, env_chunk, chunk), advice) in table {
+        let refused = refused(every, latency, env_chunk, chunk);
+        assert!(refused.ends_with(&format!("; {advice}")), "{refused}");
+    }
+}
+
+/// The settings a refusal's advice names: for a model without history, then for one with it.
+fn advised(refused: &str) -> [Option<(u32, u32)>; 2] {
+    let advice = refused.rsplit("; ").next().unwrap();
+    let number = |text: &str, name: &str| {
+        let (_, rest) = text.split_once(name)?;
+        let end = rest
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(rest.len());
+        rest[..end].parse::<u32>().ok()
+    };
+    let read = |text: &str, latency: u32| {
+        let every = number(text, "replan_every=")?;
+        let latency = match text.contains("no latency") || text.contains("without a latency") {
+            true => 0,
+            false => number(text, "latency=").unwrap_or(latency),
+        };
+        Some((every, latency))
+    };
+    let asked = number(refused, "latency=").unwrap();
+    match advice.split_once(", or ") {
+        Some((plain, "no latency for a model that reads observation history")) => {
+            let plain = read(plain, asked);
+            [plain, plain.map(|(every, _)| (every, 0))]
+        }
+        Some((plain, history)) => [read(plain, asked), read(history, asked)],
+        None => [read(advice, asked); 2],
+    }
+}
+
+#[test]
+fn the_advice_in_a_refusal_works_when_followed() {
+    let limit = MAX_REPLAN_EVERY;
+    let small = (1..=24).flat_map(|chunk| (1..=24).map(move |every| (chunk, every)));
+    let mut checked = 0;
+    for (chunk, every) in small.chain([(1100, 900), (limit, limit), (3000, limit - 1)]) {
+        for (latency, env_chunk) in (1..=every.min(200)).flat_map(|l| [(l, 1), (l, 2), (l, 8)]) {
+            if every % env_chunk != 0 {
+                continue;
+            }
+            let Err(refused) = ChunkSchedule::new(every, latency, env_chunk, Some(chunk)) else {
+                continue;
+            };
+            let text = refused.to_string();
+            if text.contains("exceeds the model's chunk") || text.contains("the env needs chunks") {
+                continue;
+            }
+            for (reads_history, settings) in [false, true].into_iter().zip(advised(&text)) {
+                let (every, latency) = settings.unwrap_or_else(|| panic!("no advice: {text}"));
+                let fits = ChunkSchedule::new(every, latency, env_chunk, Some(chunk))
+                    .and_then(|schedule| schedule.for_route(reads_history));
+                assert!(fits.is_ok(), "{text} / history {reads_history}: {fits:?}");
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 5_000, "{checked}");
+}
+
+#[test]
+fn more_actions_than_a_run_takes_from_one_predict_are_refused_up_front() {
+    for chunk in [None, Some(1100)] {
+        assert_eq!(
+            ChunkSchedule::new(900, 200, 1, chunk)
+                .unwrap_err()
+                .to_string(),
+            "replan_every=900 and latency=200 ticks need 1100 actions per predict, and a run \
+             takes at most 1024; use replan_every=824"
+        );
+    }
+}
+
+#[test]
+fn a_late_chunk_starts_with_the_action_for_its_own_tick_and_a_lone_action_plays() {
+    assert_eq!(ChunkSchedule::first_action(0, 11), Some(0));
+    assert_eq!(ChunkSchedule::first_action(3, 11), Some(3));
+    assert_eq!(ChunkSchedule::first_action(3, 4), Some(3));
+    assert_eq!(ChunkSchedule::first_action(3, 3), None);
+    assert_eq!(ChunkSchedule::first_action(3, 1), Some(0));
+    let needed = |every, latency, chunk| {
+        ChunkSchedule::new(every, latency, 1, chunk)
+            .unwrap()
+            .actions_needed()
+    };
+    assert_eq!(needed(8, 3, None), 11);
+    assert_eq!(needed(8, 0, None), 8);
+    assert_eq!(needed(1, 1, Some(1)), 1);
+    let single = ChunkSchedule::new(1, 1, 1, Some(1)).unwrap();
+    assert_eq!(single.chunk(4).unwrap().head_dropped, 0);
+}
+
+#[test]
+fn a_late_chunk_plays_whole_env_chunks() {
+    let schedule = ChunkSchedule::new(8, 4, 4, None).unwrap();
+    assert_eq!(
+        [8, 7, 4, 3].map(|left| schedule.playable(left)),
+        [8, 4, 4, 3]
+    );
+    let prompt = ChunkSchedule::new(8, 0, 4, None).unwrap();
+    assert_eq!(prompt.playable(7), 7);
+}
+
+#[test]
+fn a_short_chunk_is_followed_early_and_a_spent_one_fails_only_the_tick_it_leaves_empty() {
+    let mut lane = LaneChunks::new(3);
+    lane.issue();
+    lane.receive(8);
+    (0..5).for_each(|_| lane.advance());
+    lane.issue();
+    lane.receive(5);
+    let early = ChunkPlan {
+        start: 13,
+        observed: 10,
+    };
+    assert_eq!(lane.next(), early, "requested 3 ticks before it runs out");
+    (0..5).for_each(|_| lane.advance());
+    lane.issue();
+    lane.receive_spent(3);
+    assert_eq!(lane.spent(), None, "tick 10 still has an action");
+    let mut ended = lane.clone();
+    ended.restart();
+    assert_eq!(ended, LaneChunks::new(3));
+    (0..3).for_each(|_| lane.advance());
+    assert_eq!(lane.spent(), Some(3));
 }
 
 #[test]
@@ -231,14 +394,13 @@ fn the_schedule_gives_each_chunk_its_request_observation_and_effect() {
                 chunk.requested,
                 chunk.observed,
                 chunk.effective,
-                chunk.head_lost,
+                chunk.head_dropped,
             )
         })
         .collect();
-    assert_eq!(timings, vec![(0, 0, 0, 0), (6, 6, 8, 0), (14, 14, 16, 0)]);
+    assert_eq!(timings, vec![(0, 0, 0, 0), (6, 6, 8, 2), (14, 14, 16, 2)]);
     assert_eq!(schedule.chunk(0).unwrap().latency(), 0);
     assert_eq!(schedule.chunk(5).unwrap().latency(), 2);
-    assert_eq!(schedule.head_lost(8, 11), 3);
 }
 
 #[test]
@@ -265,7 +427,7 @@ fn the_synchronous_schedule_predicts_every_tick_from_its_own_observation() {
 }
 
 #[test]
-fn a_chunk_beyond_the_last_tick_is_none_and_a_late_head_loses_at_most_the_chunk() {
+fn a_chunk_beyond_the_last_tick_is_none() {
     let schedule = ChunkSchedule::new(2, 1, 1, Some(4)).unwrap();
     assert_eq!(schedule.chunk(1_u64 << 63), None);
     let last = schedule.chunk((1_u64 << 63) - 1).unwrap();
@@ -273,11 +435,6 @@ fn a_chunk_beyond_the_last_tick_is_none_and_a_late_head_loses_at_most_the_chunk(
         (last.effective, last.observed),
         (u64::MAX - 1, u64::MAX - 2)
     );
-    assert_eq!(schedule.head_lost(8, 11), 3);
-    assert_eq!(schedule.head_lost(8, 18), 4);
-    assert_eq!(schedule.head_lost(8, u64::MAX), 4);
-    let undeclared = ChunkSchedule::new(3, 0, 1, None).unwrap();
-    assert_eq!(undeclared.head_lost(0, 10), 3);
 }
 
 #[test]
@@ -298,12 +455,15 @@ fn a_lanes_first_chunk_is_cut_to_join_the_groups_next_replan() {
         (4, 2, None, 7, false, 2, 8),
         (3, 2, None, 5, true, 3, 8),
         (4, 1, None, 6, true, 4, 8),
-        (16, 2, Some(16), 15, false, 64, 16),
-        (16, 2, Some(16), 14, false, 64, 16),
-        (16, 2, Some(16), 13, false, 64, 16),
+        (16, 2, Some(18), 15, false, 64, 32),
+        (16, 2, Some(18), 14, false, 64, 16),
+        (16, 2, Some(18), 13, false, 64, 16),
+        (16, 2, Some(18), 13, true, 64, 16),
+        (16, 2, Some(18), 14, true, 18, 32),
+        (16, 1, Some(17), 15, true, 17, 32),
         (16, 2, Some(32), 15, false, 64, 32),
         (16, 2, Some(32), 15, false, 16, 16),
-        (16, 16, Some(16), 3, false, 64, 16),
+        (16, 16, Some(32), 3, false, 64, 32),
     ];
     for &(every, latency, chunk, reset, history, frames, end) in table {
         assert_eq!(

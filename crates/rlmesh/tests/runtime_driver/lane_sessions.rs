@@ -4,7 +4,7 @@ use super::*;
 async fn an_abandoned_predict_at_route_end_sends_no_evict() {
     let (_open, gate) = oneshot::channel();
     let model = TestModel {
-        replay_frames: 1,
+        replay_frames: 3,
         gate: Some(gate.shared()),
         gate_at: 1,
         reset_adapter_hangs: true,

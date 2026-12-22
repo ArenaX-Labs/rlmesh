@@ -97,6 +97,10 @@ address of a served one.
 `replanEvery` and `latency` count steps. They also take a time, such as `"100ms"`, when the
 environment has a `tickHz`.
 
+A late chunk starts with the action meant for the step it starts on, because the chunk before it
+played the steps the model took. So a `chunk` needs `latency` more actions than `replanEvery`, and a
+shorter one is refused. A model without a `chunk` has no later action, so its one action plays late.
+
 | Hook                      | Gets                                                                                                                                           |
 | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
 | `onEpisodeStart(episode)` | `index`, `seed`, and the two functions below                                                                                                   |

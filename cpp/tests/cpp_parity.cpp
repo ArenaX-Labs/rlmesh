@@ -689,16 +689,16 @@ struct LongEnv {
     plans.push_back(std::move(chunk));
   }
 };
-struct FourActions {
-  static constexpr std::optional<uint32_t> native_chunk = 4;
+struct FiveActions {
+  static constexpr std::optional<uint32_t> native_chunk = 5;
   Value predict(const Value&) { return 0; }
-  Value predict_chunk(const Value&) { return Value::list({0, 1, 0, 1}); }
+  Value predict_chunk(const Value&) { return Value::list({0, 1, 0, 1, 0}); }
 };
 void a_clock_reaches_the_run_and_comes_back() {
   using namespace std::chrono_literals;
   auto env = std::make_shared<LongEnv>();
   Env target(env);
-  Model model(FourActions{});
+  Model model(FiveActions{});
   const auto clock = with<Clock>([&](auto& o) {
     o.replan_every = 3;
     o.latency = 100ms;
@@ -718,7 +718,7 @@ void a_clock_reaches_the_run_and_comes_back() {
   assert(result.clock && result.clock->kind == ClockKind::Stepped);
   assert(result.clock->replan_every == 3 && result.clock->latency == 2);
   assert(result.clock->tick_hz == 20.0 && result.clock->tick_hz_given);
-  assert(result.clock->model_chunk == 4u && result.clock->env_chunk == 1 && !result.clock->note);
+  assert(result.clock->model_chunk == 5u && result.clock->env_chunk == 1 && !result.clock->note);
   const auto transport = result.clock->transport.value();
   assert(transport.played_ticks + transport.stepped_ticks == 6);
   assert(to_string(*result.clock).find("clock     stepped") == 0);

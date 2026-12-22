@@ -35,7 +35,8 @@ pub struct ModelResolve {
     pub route: String,
     /// The env contract as JSON (spaces, metadata and tags).
     pub contract_json: String,
-    /// Actions of each chunk the driver executes before it asks for the next.
+    /// Actions of each chunk the driver needs: those it executes before it asks for the next, and
+    /// those a latency drops before them.
     pub replan_every: u32,
     /// Whether the driver sends the steps it replayed as history.
     pub delivers_history: bool,

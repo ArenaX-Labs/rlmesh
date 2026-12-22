@@ -457,11 +457,22 @@ pub fn apply_actions(
     step: i64,
 ) -> Result<SpaceValue, ApplyError> {
     let mut action = raw_action;
-    encodings.repack_action(&mut action)?;
-    let env_action = crate::apply::transform_action(adapter, &action)?;
-    let value = tensor_to_space_value(env_action, action_space)?;
+    let value = convert_action(adapter, &mut action, action_space, encodings)?;
     record_action(adapter, &action, buffers, episode_id, step)?;
     Ok(value)
+}
+
+/// The convert half of [`apply_actions`], which records nothing: for an action that will not run,
+/// as the head of a chunk that takes effect after its observation. `action` is left repacked.
+pub fn convert_action(
+    adapter: &ResolvedAdapter,
+    action: &mut Value,
+    action_space: &SpaceSpec,
+    encodings: &dyn EncodingTransform,
+) -> Result<SpaceValue, ApplyError> {
+    encodings.repack_action(action)?;
+    let env_action = crate::apply::transform_action(adapter, action)?;
+    tensor_to_space_value(env_action, action_space)
 }
 
 /// Record the raw model action executed at `step` for the episode's

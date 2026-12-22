@@ -116,7 +116,11 @@ export interface RunOptions<O = unknown, A = unknown> {
   clock?: {
     /** How many of the model's actions to play before asking it again, for one with a `chunk`. Default: 1. */
     replanEvery?: Span;
-    /** How late each answer is, as if the model took that long. The world waits for it either way. */
+    /**
+     * How late each answer is, as if the model took that long. The world waits for it either way.
+     * A late chunk starts with the action meant for the step it starts on, so a `chunk` needs
+     * `latency` more actions than `replanEvery`. A model without a `chunk` plays its action late.
+     */
     latency?: Span;
   };
   hooks?: RunHooks<O, A>;

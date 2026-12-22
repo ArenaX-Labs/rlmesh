@@ -425,11 +425,18 @@ class Clock:
         ``load()`` chose, else its spec's ``timing.execution``), else 1.
         ``latency`` charges each chunk after an episode's first that many
         ticks: it is computed from the observation that many ticks before it
-        takes effect, while the chunk before it plays. Unset, 0. It may not
-        exceed ``replan_every``, nor equal it for a model that reads
-        observation history. A run with a latency is not comparable to one
-        without. ``tick_hz`` is the env's step rate, in steps per second, for an
-        env that declares none: a run refuses one that contradicts the env's.
+        takes effect, while the chunk before it plays. Unset, 0. It starts
+        with the action meant for the tick it starts on, as on the wall
+        clock: its first ``latency`` actions are dropped, because the chunk
+        before it played those ticks. So a chunk needs ``latency +
+        replan_every`` actions. A declared ``native_chunk`` that is shorter
+        is refused; an undeclared one replans early. A model that
+        returns one action at a time has none for a later tick, so that
+        action plays late. A latency may not exceed ``replan_every``, nor
+        equal it for a model that reads observation history. A run with a
+        latency is not comparable to one without. ``tick_hz`` is the env's
+        step rate, in steps per second, for an env that declares none: a run
+        refuses one that contradicts the env's.
         """
     @staticmethod
     def wall(*, replan_every: int | str | datetime.timedelta | None = None, tick_hz: typing.Optional[builtins.float] = None) -> Clock:

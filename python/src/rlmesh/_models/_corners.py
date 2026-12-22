@@ -286,9 +286,8 @@ def _dechunk(
             if got is not None and got != declared:
                 raise ValueError(
                     f"the model declares native_chunk={declared} but its chunk corner "
-                    f"returned {got} actions at replan_every=1: return the whole chunk, "
-                    "of which the run plays the first replan_every actions, or drop the "
-                    "declaration"
+                    f"returned {got} actions where the run asked for 1: return the whole "
+                    "chunk, of which the run plays what it needs, or drop the declaration"
                 )
         if not batched:
             return _first_frame(chunk)

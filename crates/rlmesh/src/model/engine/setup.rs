@@ -29,7 +29,8 @@ fn check_horizon_doors(
              (predict_chunk / predict_chunk_batch); drop the declaration or add the corner"
         )));
     }
-    crate::run::check_horizon(execution_horizon.max(1), native_chunk)
+    // Only the run can check the chunk's length: this is its cadence and latency in one number.
+    crate::run::check_horizon(execution_horizon.max(1), None)
 }
 
 pub(super) struct AdaptedRouteSetup {
@@ -62,7 +63,7 @@ impl ModelRouteSetup for AdaptedRouteSetup {
             if horizon > 1 && !self.predict.has_chunk() {
                 tracing::warn!(
                     env_id = %env_id,
-                    "replan_every={horizon} was requested but the model defines no \
+                    "the run asks for {horizon} actions per predict but the model defines no \
                      predict_chunk(); running un-chunked",
                 );
             }
@@ -93,8 +94,8 @@ impl ModelRouteSetup for AdaptedRouteSetup {
         if config.execution_horizon > 1 && !self.predict.has_chunk() {
             tracing::warn!(
                 env_id = %env_id,
-                "replan_every={} was requested but the model defines no predict_chunk(); \
-                 running un-chunked",
+                "the run asks for {} actions per predict but the model defines no \
+                 predict_chunk(); running un-chunked",
                 config.execution_horizon,
             );
         }

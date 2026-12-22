@@ -6,6 +6,8 @@ use std::sync::{Arc, Mutex};
 use bytes::Bytes;
 use tokio::time::Instant;
 
+use rlmesh_protocol::chunk_schedule::{LaneChunks, ScheduleProblem};
+
 use super::telemetry::{SRC_TRANSFORM_OBS, lock_agg, record_history_rows, record_transform};
 use super::{
     EnvPhase, Group, HISTORY_BACKLOG_CAP, PredictState, RuntimeDriver, RuntimeEnv, RuntimeError,
@@ -104,14 +106,33 @@ where
 
     /// Asks for the group's next chunk when its schedule says the predict is due, computed from
     /// the newest observation.
-    pub(super) fn plan_group(&self, group: &mut Group<E>, telemetry: &Arc<Mutex<Aggregator>>) {
+    pub(super) fn plan_group(
+        &self,
+        group: &mut Group<E>,
+        telemetry: &Arc<Mutex<Aggregator>>,
+    ) -> Result<(), RuntimeError> {
         if !matches!(group.predict, PredictState::None) || !group.chunks.due() {
-            return;
+            return Ok(());
         }
+        self.check_spent(&group.chunks)?;
         if let Some(msg) = self.latest_request(group, telemetry) {
             group.chunks.issue();
             group.predict = PredictState::Wanted(msg);
         }
+        Ok(())
+    }
+
+    fn check_spent(&self, chunks: &LaneChunks) -> Result<(), RuntimeError> {
+        let Some(returned) = chunks.spent() else {
+            return Ok(());
+        };
+        let latency = self.schedule.latency();
+        let spent = ScheduleProblem::ChunkSpent { returned, latency };
+        let time = self.clock.as_ref().and_then(|clock| clock.latency_time());
+        Err(RuntimeError::InvalidSpec(match time {
+            Some(time) => format!("{spent} (latency={latency} ticks is {time})"),
+            None => spent.to_string(),
+        }))
     }
 
     /// Asks for the next chunk of every lane whose schedule says its predict is due, computed from
@@ -141,6 +162,7 @@ where
         };
         for &lane in &due {
             let lane = &mut group.per_lane[lane];
+            self.check_spent(&lane.chunks)?;
             if lane.history.last().map(|row| row.step) == msg.step {
                 lane.history.pop();
             }

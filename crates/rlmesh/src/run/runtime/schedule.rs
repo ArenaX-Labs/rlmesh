@@ -59,8 +59,13 @@ impl ModelClock {
         mut handler: Option<&mut (dyn ModelHandler + '_)>,
     ) -> Result<Self> {
         let replan = Replan::of_clock(&stepped);
+        // With a latency, what a chunk leaves room for depends on the env's chunk too: `for_env`.
+        let cadence = CadenceDecl {
+            native_chunk: declared.native_chunk.filter(|_| !stepped.has_latency()),
+            ..declared
+        };
         let decided =
-            replan_cadence(replan, declared, handler.as_deref_mut(), EnvChunk::Unknown).await?;
+            replan_cadence(replan, cadence, handler.as_deref_mut(), EnvChunk::Unknown).await?;
         let has_chunk = match handler {
             Some(handler) if has_chunk.is_none() => handler.reported_chunks().await?,
             _ => has_chunk,
@@ -109,11 +114,15 @@ pub struct EnvClock {
 }
 
 impl EnvClock {
-    /// The options to resolve the model's adapter with for the route: the cadence, with
-    /// observation history offered.
+    /// The options to resolve the model's adapter with for the route: the actions one predict
+    /// must return (the cadence, and the latency a late chunk drops), with observation history
+    /// offered.
     pub fn resolve_options(&self) -> ResolveOptions {
         ResolveOptions {
-            execution_horizon: self.schedule.replan_every(),
+            execution_horizon: match self.plan.has_chunk {
+                Some(false) => self.schedule.replan_every(),
+                _ => self.schedule.actions_needed(),
+            },
             delivers_history: true,
         }
     }
@@ -129,7 +138,7 @@ impl EnvClock {
     ///
     /// [`Error::InvalidArgument`] with `Model.run`'s wording for:
     ///
-    /// - a route chunk the cadence exceeds
+    /// - a route chunk shorter than the cadence and the latency together
     /// - a latency equal to the cadence for a route that reads observation history
     /// - an env that chunks and a model that does not compute chunks
     ///

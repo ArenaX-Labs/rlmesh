@@ -219,9 +219,10 @@ Normative in every language; the table illustrates them.
 - When `predict` could come from either corner, it comes from `predict_batch`.
 - `native_chunk = K` is a promise: it needs a chunk corner (TypeError class,
   for a static K and a loaded K alike, both refused at construction; Load),
-  must be `>= 1`, refuses an `execution_horizon > K` at resolve, and fails any
+  must be `>= 1`, makes a run refuse a `replan_every` that with its latency
+  needs more than K, and fails any
   chunk that is not exactly K frames. A K below 1 (static or loaded, including
-  C `has_native_chunk` with `native_chunk = 0`), a horizon above K, a chunk of
+  C `has_native_chunk` with `native_chunk = 0`), a run that needs more than K, a chunk of
   the wrong length and an empty chunk at a horizon above 1 all fail with the
   ValueError class (`Error::InvalidArgument`, `RLMESH_ERR_INVALID_ARGUMENT`,
   `rlmesh::ValueError`). The engine checks each chunk in `take_prefix`

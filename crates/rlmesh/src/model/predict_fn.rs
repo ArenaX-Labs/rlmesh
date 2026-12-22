@@ -96,9 +96,9 @@ pub trait PredictFn: Send + Sync {
     /// [`split_chunk`](rlmesh_adapters::v1::split_chunk)). `None` (the default) falls back to
     /// [`predict`](Self::predict).
     ///
-    /// `execution_horizon` is how many actions the runtime executes before re-planning; the
-    /// engine takes that prefix of the native chunk and discards the rest, so a fixed-size head
-    /// may ignore it. `episode` is as for [`predict`](Self::predict).
+    /// `execution_horizon` is how many actions the run needs: those it executes before
+    /// replanning, and those a latency drops before them. The engine takes that prefix of the
+    /// native chunk and discards the rest, so a fixed-size head may ignore it. `episode` is as for [`predict`](Self::predict).
     fn predict_chunk(
         &self,
         _model_input: Value,
@@ -190,8 +190,8 @@ pub trait PredictFn: Send + Sync {
 
     /// The model's NATIVE chunk length K: how many per-step actions ONE chunk corner call
     /// returns, when the model declares it. `None` (the default) is elastic: the engine takes
-    /// the `min(len, execution_horizon)` prefix. A declared K is enforced: resolve rejects
-    /// `execution_horizon > K`, and a chunk of any other length fails the predict.
+    /// the `min(len, execution_horizon)` prefix. A declared K is enforced: the run refuses
+    /// a cadence and latency that need more, and a chunk of any other length fails the predict.
     fn native_chunk(&self) -> Option<u32> {
         None
     }

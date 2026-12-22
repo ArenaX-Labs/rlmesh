@@ -309,6 +309,33 @@ def test_a_latency_alone_runs_at_the_env_chunk_when_the_model_declares_no_cadenc
     assert env.hand_stepped == 0
 
 
+@pytest.mark.filterwarnings("ignore:the model returned")
+@pytest.mark.parametrize(("length", "declared"), [(32, True), (23, False)])
+def test_a_late_chunk_hands_the_env_the_actions_meant_for_its_ticks(
+    length: int, declared: bool
+) -> None:
+    class Ticks(Model):
+        native_chunk = length if declared else None
+
+        def predict_chunk(self, observation: Any) -> Any:
+            ticks = np.asarray(observation)[1] + np.arange(length)
+            return (ticks / CAP).astype(np.float32).reshape(-1, 1)
+
+    class Handed(WorldModel):
+        def __init__(self) -> None:
+            super().__init__()
+            self.handed: list[int] = []
+
+        def plan(self, actions: list[Any]) -> None:
+            super().plan(actions)
+            self.handed += [round(float(action[0]) * CAP) for action in actions]
+
+    env = Handed()
+    clock = rlmesh.Clock.stepped(replan_every=16 if declared else 32, latency=2)
+    Ticks().run(env, max_episode_steps=48, clock=clock)
+    assert env.handed == list(range(48))
+
+
 class _CountsChunks(Model):
     native_chunk = 32
 

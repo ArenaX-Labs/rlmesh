@@ -294,12 +294,12 @@ pub(super) fn take_prefix(
     Ok(frames)
 }
 
-/// The warning about an undeclared chunk shorter than `replan_every`.
+/// The warning about an undeclared chunk shorter than the `horizon` actions the run asked for.
 pub fn short_chunk_text(frames: usize, horizon: impl std::fmt::Display) -> String {
     format!(
-        "the model returned {frames} actions for replan_every={horizon}; replaying what there \
-         is and replanning early. Declare the model's native_chunk so a run can check \
-         replan_every before it starts."
+        "the model returned {frames} actions where the run asked for {horizon}, so the run \
+         replans early. Declare the model's native_chunk so a run can check its clock before it \
+         starts."
     )
 }
 
@@ -307,8 +307,8 @@ pub fn short_chunk_text(frames: usize, horizon: impl std::fmt::Display) -> Strin
 pub fn chunk_length_text(native: u32, frames: usize, horizon: impl std::fmt::Display) -> String {
     format!(
         "the model declares native_chunk={native} but its chunk corner returned {frames} \
-         actions at replan_every={horizon}: return the whole chunk, of which the run plays the \
-         first replan_every actions, or drop the declaration"
+         actions where the run asked for {horizon}: return the whole chunk, of which the run \
+         plays what it needs, or drop the declaration"
     )
 }
 

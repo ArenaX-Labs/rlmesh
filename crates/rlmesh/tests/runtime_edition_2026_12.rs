@@ -467,7 +467,7 @@ async fn scenario_06_chunk_replay() {
     .expect("the chunked route completes");
 
     let stale_model = TestModel {
-        replay_frames: 2,
+        replay_frames: 4,
         predict_delay: Some(Duration::from_millis(20)),
         ..Default::default()
     };
@@ -529,8 +529,9 @@ async fn scenario_07_observation_history() {
     let mut leads = Vec::new();
     // The frozen record keys each run by `prefetch_lead`: a lead of n is an inference delay of n + 1.
     for lead in 0u32..3 {
+        let delay = if lead == 0 { 0 } else { lead + 1 };
         let model = TestModel {
-            replay_frames: 3,
+            replay_frames: 3 + delay as usize,
             wants_history: true,
             ..Default::default()
         };
@@ -543,15 +544,7 @@ async fn scenario_07_observation_history() {
             model.clone(),
             Arc::new(RecordingHooks::default()),
         )
-        .with_schedule(
-            rlmesh::binding::runtime::ChunkSchedule::new(
-                4,
-                if lead == 0 { 0 } else { lead + 1 },
-                1,
-                None,
-            )
-            .unwrap(),
-        )
+        .with_schedule(rlmesh::binding::runtime::ChunkSchedule::new(4, delay, 1, None).unwrap())
         .run()
         .await
         .expect("the history route completes");
@@ -566,7 +559,7 @@ async fn scenario_07_observation_history() {
     }
 
     let across_model = TestModel {
-        replay_frames: 2,
+        replay_frames: 4,
         wants_history: true,
         predict_delay: Some(Duration::from_millis(20)),
         ..Default::default()

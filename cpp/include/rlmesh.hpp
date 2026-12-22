@@ -4197,8 +4197,11 @@ struct Clock {
   /// model's own cadence, else the env's chunk, else 1.
   std::optional<ClockSpan> replan_every{};
   /// Charges each chunk after an episode's first: it is computed from the observation that
-  /// long before it takes effect, while the chunk before it plays. At most `replan_every`,
-  /// and below it for a model that reads observation history.
+  /// long before it takes effect, while the chunk before it plays, and starts with the action
+  /// meant for the tick it starts on. A chunk declared shorter than `latency` and `replan_every`
+  /// together is refused, and one of undeclared length replans early; a model that returns one
+  /// action at a time plays that action late. At most `replan_every`, and below it for a model that
+  /// reads observation history.
   std::optional<ClockSpan> latency{};
   /// The env's step rate, for an env that declares none. One that contradicts the env's is
   /// refused.

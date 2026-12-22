@@ -1154,14 +1154,7 @@ async fn resolve_bounds_the_horizon_and_answers_the_declared_chunk() {
             Err(bound.as_str()),
         ),
         ("at the bound", 4, None, 1, MAX_EXECUTION_HORIZON, Ok(None)),
-        (
-            "over the declared chunk",
-            6,
-            Some(6),
-            1,
-            8,
-            Err("replan_every=8 ticks exceeds the model's chunk of 6 actions"),
-        ),
+        ("over the declared chunk", 6, Some(6), 1, 8, Ok(Some(6))),
         ("at the declared chunk", 6, Some(6), 1, 6, Ok(Some(6))),
         ("undeclared", 6, None, 1, 4, Ok(None)),
         ("served lanes", 6, Some(6), 4, 4, Ok(Some(6))),
@@ -1183,7 +1176,7 @@ async fn the_horizon_doors_guard_the_spec_less_branch_too() {
         DeclaredChunkModel::new(4, Some(6)),
         Arc::new(SpecLessResolver),
         1,
-        8,
+        MAX_EXECUTION_HORIZON + 1,
     )
     .await
     .expect_err("a spec-less route is bound by the same doors");
@@ -1791,21 +1784,17 @@ async fn a_previous_action_part_reads_the_last_replayed_frame_at_the_replan() {
 
 #[tokio::test]
 async fn a_previous_action_part_under_an_inference_delay_reads_the_frame_that_executed() {
-    let (mut handler, recorder, _) = previous_handler("env-lead", PREVIOUS_MODEL_SPEC, true, 4)
+    let (mut handler, recorder, _) = previous_handler("env-lead", PREVIOUS_MODEL_SPEC, true, 5)
         .await
         .unwrap();
     handler
         .predict_chunked(g_predict("env-lead", "ep", Some(0), 1.0, &[]))
         .await
         .expect("first predict");
+    let mut delayed = g_predict("env-lead", "ep", Some(3), 4.0, &[(1, 2.0), (2, 3.0)]);
+    delayed.starts = vec![(0, 4)];
     handler
-        .predict_chunked(g_predict(
-            "env-lead",
-            "ep",
-            Some(3),
-            4.0,
-            &[(1, 2.0), (2, 3.0)],
-        ))
+        .predict_chunked(delayed)
         .await
         .expect("delayed re-plan");
     handler
@@ -1823,7 +1812,7 @@ async fn a_previous_action_part_under_an_inference_delay_reads_the_frame_that_ex
         vec![
             vec![1.0, 0.0, 0.0],
             vec![4.0, 12.0, 22.0],
-            vec![8.0, 112.0, 122.0]
+            vec![8.0, 113.0, 123.0]
         ]
     );
 }

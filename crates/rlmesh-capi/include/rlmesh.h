@@ -2203,9 +2203,12 @@ static inline RLMeshClockSpan rlmesh_clock_span_seconds(double seconds) {
  *
  * replan_every is how much of each predicted chunk plays before the model is asked again.
  * latency charges each chunk after an episode's first: it is computed from the observation
- * that long before it takes effect, while the chunk before it plays. It is at most
- * replan_every, and below it for a model that reads observation history. tick_hz is the
- * env's step rate, for an env that declares none; one that contradicts the env's is
+ * that long before it takes effect, while the chunk before it plays, and starts with the
+ * action meant for the tick it starts on. A chunk declared shorter than latency and
+ * replan_every together is refused, and one of undeclared length replans early; a model that
+ * returns one action at a time plays that action late. It is
+ * at most replan_every, and below it for a model that reads observation history. tick_hz is
+ * the env's step rate, for an env that declares none; one that contradicts the env's is
  * refused. */
 typedef struct RLMeshClock {
   size_t struct_size;

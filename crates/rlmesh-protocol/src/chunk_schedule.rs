@@ -13,8 +13,14 @@
 //! - An episode's first chunk is computed from the reset observation and takes effect on tick 0,
 //!   a latency of 0. Every later chunk gets `L`.
 //! - `L` may not exceed `R`: one chunk is in inference at a time.
-//! - The world waits for the model, so a chunk never arrives after it takes effect and its head
-//!   loses nothing ([`ChunkSchedule::head_lost`]).
+//! - Action `k` of a chunk is meant for the tick `k` after its observation, so a chunk that takes
+//!   effect `L` ticks after it starts with action `L`: the chunk before it already played those
+//!   ticks. A model that returns one action at a time has no later one, so that action plays
+//!   ([`ChunkSchedule::first_action`]).
+//! - A chunk with fewer than `R + L` actions, whose length the model did not declare, plays what is
+//!   left behind its head. The next one takes effect when it runs out, and is requested `L` ticks
+//!   before, or when this one takes effect if that is later. One with nothing left leaves a tick
+//!   without an action ([`LaneChunks::spent`]).
 //! - An episode that ends mid-chunk drops the lane's chunks, the one in inference included
 //!   ([`LaneChunks::restart`]).
 
@@ -49,8 +55,8 @@ pub struct ChunkTiming {
     pub observed: u64,
     /// The tick its first action takes effect on.
     pub effective: u64,
-    /// How many actions at its head are dropped because their ticks passed before it arrived.
-    pub head_lost: u32,
+    /// How many actions at its head are dropped: the chunk before it played their ticks.
+    pub head_dropped: u32,
 }
 
 impl ChunkTiming {
@@ -88,12 +94,33 @@ pub enum ScheduleProblem {
         /// The env's chunk, in ticks.
         env_chunk: u32,
     },
-    /// The model's chunk is shorter than `replan_every`.
+    /// The model's chunk is shorter than `replan_every` and the `latency` actions a late chunk
+    /// drops.
     ModelChunkShort {
-        /// The model's declared chunk length, in actions.
+        /// The model's chunk length, in actions.
         model_chunk: u32,
         /// The cadence, in ticks.
         replan_every: u32,
+        /// The latency, in ticks.
+        latency: u32,
+        /// The env's chunk, in ticks.
+        env_chunk: u32,
+    },
+    /// `replan_every` and `latency` together exceed the actions a run takes from one predict.
+    TooManyActions {
+        /// The cadence, in ticks.
+        replan_every: u32,
+        /// The latency, in ticks.
+        latency: u32,
+        /// The env's chunk, in ticks.
+        env_chunk: u32,
+    },
+    /// A late chunk of undeclared length was no longer than the ticks it came late.
+    ChunkSpent {
+        /// The actions the model returned.
+        returned: u64,
+        /// The latency, in ticks.
+        latency: u32,
     },
     /// The latency equals `replan_every` for a model that reads observation history.
     LatencyRereadsReset {
@@ -143,11 +170,45 @@ impl core::fmt::Display for ScheduleProblem {
             Self::ModelChunkShort {
                 model_chunk,
                 replan_every,
-            } => write!(
+                latency,
+                env_chunk,
+            } => {
+                if latency == 0 || model_chunk <= 1 {
+                    return write!(
+                        f,
+                        "replan_every={replan_every} ticks exceeds the model's chunk of \
+                         {model_chunk} actions: it cannot produce that many actions per predict; \
+                         replan every {model_chunk} ticks or fewer"
+                    );
+                }
+                write!(
+                    f,
+                    "replan_every={replan_every} and latency={latency} ticks need {} actions per \
+                     predict and the model's chunk is {model_chunk}: a late chunk starts with the \
+                     action for the tick it starts on, which drops its first {latency}; ",
+                    u64::from(replan_every) + u64::from(latency)
+                )?;
+                write_advice(f, model_chunk, latency, env_chunk)
+            }
+            Self::TooManyActions {
+                replan_every,
+                latency,
+                env_chunk,
+            } => {
+                write!(
+                    f,
+                    "replan_every={replan_every} and latency={latency} ticks need {} actions per \
+                     predict, and a run takes at most {MAX_REPLAN_EVERY}; ",
+                    u64::from(replan_every) + u64::from(latency)
+                )?;
+                write_advice(f, MAX_REPLAN_EVERY, latency, env_chunk)
+            }
+            Self::ChunkSpent { returned, latency } => write!(
                 f,
-                "replan_every={replan_every} ticks exceeds the model's chunk of {model_chunk} \
-                 actions: it cannot produce that many actions per predict; replan every \
-                 {model_chunk} ticks or fewer"
+                "the model returned {returned} actions, and at latency={latency} ticks a late \
+                 chunk drops its first {latency}, so the next tick has none to play; return more \
+                 than {latency} actions, or use latency={}",
+                returned.saturating_sub(1)
             ),
             Self::LatencyRereadsReset {
                 latency,
@@ -161,6 +222,52 @@ impl core::fmt::Display for ScheduleProblem {
             ),
         }
     }
+}
+
+fn longest_replan(model_chunk: u32, latency: u32, env_chunk: u32) -> u32 {
+    let env_chunk = env_chunk.max(1);
+    model_chunk.saturating_sub(latency).min(MAX_REPLAN_EVERY) / env_chunk * env_chunk
+}
+
+/// Each setting named must work as written, also for a model that reads history, whose latency
+/// stays below `replan_every`.
+fn write_advice(
+    f: &mut core::fmt::Formatter<'_>,
+    model_chunk: u32,
+    latency: u32,
+    env_chunk: u32,
+) -> core::fmt::Result {
+    let less = (1..latency.min(model_chunk)).rev().find_map(|less| {
+        let every = longest_replan(model_chunk, less, env_chunk);
+        (every > less).then_some((every, less))
+    });
+    let every = longest_replan(model_chunk, latency, env_chunk);
+    if every >= latency {
+        write!(f, "use replan_every={every}")?;
+        if every > latency {
+            return Ok(());
+        }
+        return match less {
+            Some((every, less)) => write!(
+                f,
+                ", or replan_every={every} with latency={less} for a model that reads \
+                 observation history"
+            ),
+            None => f.write_str(", or no latency for a model that reads observation history"),
+        };
+    }
+    match (less, longest_replan(model_chunk, 0, env_chunk)) {
+        (Some((every, less)), _) => write!(f, "use replan_every={every} with latency={less}"),
+        (None, 0) => write!(f, "the env needs chunks of at least {env_chunk} actions"),
+        (None, every) => write!(f, "use replan_every={every} without a latency"),
+    }
+}
+
+/// One action at a time is no chunk: it plays whatever its latency.
+fn lasts(model_chunk: u32, replan_every: u32, latency: u32) -> bool {
+    model_chunk >= replan_every
+        && (model_chunk == 1
+            || u64::from(model_chunk) >= u64::from(replan_every) + u64::from(latency))
 }
 
 /// A schedule the run cannot follow: every rule it breaks, each naming its numbers.
@@ -203,7 +310,8 @@ impl ChunkSchedule {
     ///
     /// [`ScheduleRefused`] naming every rule broken: `replan_every` from 1 to
     /// [`MAX_REPLAN_EVERY`] and a multiple of `env_chunk`, `latency` at most `replan_every`, and
-    /// `model_chunk`, when declared, at least `replan_every`.
+    /// `model_chunk`, when declared, at least `replan_every + latency` (or one action, which a
+    /// late predict still plays).
     pub fn new(
         replan_every: u32,
         latency: u32,
@@ -232,15 +340,28 @@ impl ChunkSchedule {
                 replan_at_latency_fits: latency <= MAX_REPLAN_EVERY
                     && env_chunk != 0
                     && latency.is_multiple_of(env_chunk)
-                    && model_chunk.is_none_or(|chunk| chunk >= latency),
+                    && model_chunk.is_none_or(|chunk| lasts(chunk, latency, latency)),
             });
         }
-        if let Some(model_chunk) = model_chunk
-            && model_chunk < replan_every
+        if latency > 0
+            && replan_every <= MAX_REPLAN_EVERY
+            && latency <= replan_every
+            && replan_every + latency > MAX_REPLAN_EVERY
+            && model_chunk.is_none_or(|chunk| chunk > MAX_REPLAN_EVERY)
+        {
+            problems.push(ScheduleProblem::TooManyActions {
+                replan_every,
+                latency,
+                env_chunk,
+            });
+        } else if let Some(model_chunk) = model_chunk
+            && !lasts(model_chunk, replan_every, latency)
         {
             problems.push(ScheduleProblem::ModelChunkShort {
                 model_chunk,
                 replan_every,
+                latency,
+                env_chunk,
             });
         }
         if problems.is_empty() {
@@ -313,20 +434,48 @@ impl ChunkSchedule {
             u64::from(self.latency)
         };
         let observed = effective - latency;
+        let head_dropped = match self.model_chunk {
+            Some(1) => 0,
+            _ if index == 0 => 0,
+            _ => self.latency,
+        };
         Some(ChunkTiming {
             requested: observed,
             observed,
             effective,
-            head_lost: self.head_lost(effective, observed),
+            head_dropped,
         })
     }
 
-    /// The actions at a chunk's head whose ticks passed before it arrived on tick `arrived`,
-    /// for a chunk that takes effect on tick `effective`: none when it arrived in time, and at
-    /// most the chunk's actions (the model's chunk, else `replan_every`) however late.
-    pub fn head_lost(&self, effective: u64, arrived: u64) -> u32 {
-        let late = u32::try_from(arrived.saturating_sub(effective)).unwrap_or(u32::MAX);
-        late.min(self.model_chunk.unwrap_or(self.replan_every))
+    /// The actions to ask of one predict: `replan_every`, and the `latency` a late chunk drops.
+    pub fn actions_needed(&self) -> u32 {
+        match self.model_chunk {
+            Some(1) => 1,
+            _ => self.replan_every + self.latency,
+        }
+    }
+
+    /// The index of the first action to play from a chunk of `returned` actions that takes effect
+    /// `delay` ticks after its observation ([`ChunkPlan::delay`]): the action meant for that tick,
+    /// `None` when the chunk ends before it. A lone action plays whatever its delay, as the model
+    /// has no other for that tick.
+    pub fn first_action(delay: u64, returned: u64) -> Option<u64> {
+        match returned {
+            1 => Some(0),
+            _ => (delay < returned).then_some(delay),
+        }
+    }
+
+    /// How many of the `left` actions behind a chunk's head play: whole env chunks under a latency,
+    /// so that a chunk of undeclared length never leaves the env a part of one. Fewer than one env
+    /// chunk are returned as they are, for the env's refusal to count.
+    pub fn playable(&self, left: u64) -> u64 {
+        let env_chunk = u64::from(self.env_chunk);
+        match self.latency {
+            0 => left,
+            _ if left < env_chunk => left,
+            _ => left - left % env_chunk,
+        }
     }
 
     /// The group tick a lane's first chunk ends on, for a lane of a group that steps every lane in
@@ -386,6 +535,7 @@ pub struct LaneChunks {
     step: u64,
     next: ChunkPlan,
     in_flight: Option<ChunkPlan>,
+    spent: Option<u64>,
 }
 
 impl LaneChunks {
@@ -400,6 +550,7 @@ impl LaneChunks {
                 observed: 0,
             },
             in_flight: None,
+            spent: None,
         }
     }
 
@@ -450,7 +601,8 @@ impl LaneChunks {
     /// the one after it. `None` when no chunk is in inference (a restart dropped it), so the
     /// arrival is discarded.
     ///
-    /// A chunk shorter than the latency moves the next one's observation up to its own start.
+    /// A chunk that plays fewer actions than the latency moves the next one's observation up to its
+    /// own start, so the next is charged fewer ticks and no tick is without an action.
     pub fn receive(&mut self, executed: u64) -> Option<ChunkPlan> {
         let plan = self.in_flight.take()?;
         let start = plan.start + executed;
@@ -459,6 +611,19 @@ impl LaneChunks {
             observed: start.saturating_sub(u64::from(self.delay)).max(plan.start),
         };
         Some(plan)
+    }
+
+    /// The chunk in inference arrived with `returned` actions, all of them for ticks that passed.
+    pub fn receive_spent(&mut self, returned: u64) {
+        if self.receive(0).is_some() {
+            self.spent = Some(returned);
+        }
+    }
+
+    /// The length of the chunk that left nothing to play on the lane's next tick, once that tick
+    /// is due: the lane cannot go on. An episode that ends before it never needs the action.
+    pub fn spent(&self) -> Option<u64> {
+        self.spent.filter(|_| self.due())
     }
 }
 

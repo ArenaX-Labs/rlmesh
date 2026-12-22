@@ -202,11 +202,11 @@ def test_run_latency_computes_each_chunk_from_an_older_observation() -> None:
         seen: list[int] = []
 
         class ChunkPolicy(Model):
-            native_chunk = 3
+            native_chunk = 3 + delay
 
             def predict_chunk(self, obs: Any) -> Any:
                 seen.append(int(obs[0]))
-                return np.zeros((3, 2), np.float32)
+                return np.zeros((3 + delay, 2), np.float32)
 
         result = ChunkPolicy().run(
             StepEnv(),

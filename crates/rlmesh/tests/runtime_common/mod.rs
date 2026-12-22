@@ -1119,8 +1119,13 @@ impl ModelHandler for EchoModel {
                     .keys()
                     .next_back()
                     .map_or(step, |last| step.max(last + 1));
-                for offset in 0..self.chunk + self.surplus {
-                    frames.insert(from + offset as i64, byte.wrapping_add(offset as u8));
+                let returned = self.chunk + self.surplus;
+                // Action `k` is meant for `k` ticks after the observation; a lone one plays late.
+                let first = if returned == 1 { from } else { step };
+                for (at, offset) in (first..).zip(0..returned) {
+                    if at >= from {
+                        frames.insert(at, byte.wrapping_add(offset as u8));
+                    }
                 }
             }
         }
@@ -1159,8 +1164,23 @@ pub async fn echo_run_delayed(
     subset_step: bool,
     delay: u32,
 ) -> rlmesh::binding::runtime::RuntimeReport {
-    let history = model.wants_history;
     let horizon = model.chunk as u32;
+    let model = EchoModel {
+        surplus: model.surplus.max(delay as usize),
+        ..model
+    };
+    echo_run_scheduled(env, model, max_episodes, subset_step, (horizon, delay)).await
+}
+
+/// Runs `model`, which returns `chunk + surplus` actions whatever the `(replan_every, latency)`.
+pub async fn echo_run_scheduled(
+    env: EchoVectorEnv,
+    model: EchoModel,
+    max_episodes: u64,
+    subset_step: bool,
+    (horizon, delay): (u32, u32),
+) -> rlmesh::binding::runtime::RuntimeReport {
+    let history = model.wants_history;
     let spec = RuntimeSessionSpec {
         subset_step,
         ..vector_spec(env.terminal_after.len(), max_episodes)

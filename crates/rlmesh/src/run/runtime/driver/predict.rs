@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::stream::FuturesUnordered;
+use rlmesh_protocol::chunk_schedule::{ChunkSchedule, LaneChunks};
 use tokio::time::Instant;
 
 use super::model_calls::predict_grouped;
@@ -197,14 +198,28 @@ where
                 sharing.leaves(gid, began.elapsed().as_secs_f64());
             }
             let mut frames = prediction.frames;
-            let returned = frames.len();
+            let returned = frames.len() as u64;
             let in_phase = self.in_phase(group);
-            if self.scheduled && !in_phase {
-                frames.truncate(self.schedule.replan_every() as usize);
-            }
-            let executed = frames.len() as u64;
+            let schedule = self.schedule;
+            let first_action = |chunks: &LaneChunks| {
+                let delay = chunks.in_flight().map_or(0, |plan| plan.delay());
+                ChunkSchedule::first_action(delay, returned)
+            };
+            let playable = |head: u64| {
+                let left = returned - head;
+                let cadence = u64::from(schedule.replan_every());
+                match self.scheduled && !in_phase {
+                    true => schedule.playable(left.min(cadence)),
+                    false => left,
+                }
+            };
             let mut delays = Vec::new();
             if group.per_lane.is_empty() {
+                let Some(head) = first_action(&group.chunks) else {
+                    group.chunks.receive_spent(returned);
+                    continue;
+                };
+                let executed = playable(head);
                 let latency = u64::from(self.schedule.latency());
                 let first = group.chunks.in_flight().is_some_and(|plan| plan.start == 0);
                 if first && self.deliver_history && latency > 0 && executed <= latency {
@@ -212,56 +227,62 @@ where
                 }
                 if let Some(plan) = group.chunks.receive(executed) {
                     delays.push(plan.delay());
-                    if frames.len() < returned {
+                    if head + executed < returned {
                         group.cut_start = group
                             .predict_step
                             .map(|step| step + (plan.delay() + executed) as i64);
                     }
-                    group.replay.extend(frames);
+                    group
+                        .replay
+                        .extend(frames.drain(head as usize..(head + executed) as usize));
                 }
             } else {
                 let lanes = std::mem::take(&mut group.predict_lanes);
                 let observed = group.predict_step;
                 let latency = u64::from(self.schedule.latency());
                 let mut short = None;
-                let live: Vec<(usize, usize, usize)> = lanes
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(row, &lane)| {
-                        let state = &mut group.per_lane[lane];
-                        let first = state.chunks.in_flight().is_some_and(|plan| plan.start == 0);
-                        let length = match state.chunks.in_flight() {
-                            Some(plan) if in_phase => {
-                                let end = self.schedule.lane_chunk_end(
-                                    state.reset_tick,
-                                    plan.start,
-                                    self.deliver_history,
-                                    executed,
-                                );
-                                end - (state.reset_tick + plan.start)
-                            }
-                            _ => executed,
+                let mut live: Vec<(usize, usize, std::ops::Range<usize>)> = Vec::new();
+                for (row, &lane) in lanes.iter().enumerate() {
+                    let state = &mut group.per_lane[lane];
+                    let Some(head) = first_action(&state.chunks) else {
+                        state.chunks.receive_spent(returned);
+                        continue;
+                    };
+                    let executed = playable(head);
+                    let first = state.chunks.in_flight().is_some_and(|plan| plan.start == 0);
+                    let length = match state.chunks.in_flight() {
+                        Some(plan) if in_phase => {
+                            let end = self.schedule.lane_chunk_end(
+                                state.reset_tick,
+                                plan.start,
+                                self.deliver_history,
+                                executed,
+                            );
+                            end - (state.reset_tick + plan.start)
                         }
-                        .min(executed);
-                        if first && self.deliver_history && latency > 0 && length <= latency {
-                            short = Some(length);
-                        }
-                        let plan = state.chunks.receive(length)?;
-                        delays.push(plan.delay());
-                        if length < executed {
-                            state.cut_start =
-                                observed.map(|step| step + (plan.delay() + length) as i64);
-                        }
-                        Some((row, lane, length as usize))
-                    })
-                    .collect();
+                        _ => executed,
+                    }
+                    .min(executed);
+                    if first && self.deliver_history && latency > 0 && length <= latency {
+                        short = Some(length);
+                    }
+                    let Some(plan) = state.chunks.receive(length) else {
+                        continue;
+                    };
+                    delays.push(plan.delay());
+                    if length < executed || (latency > 0 && head + length < returned) {
+                        state.cut_start =
+                            observed.map(|step| step + (plan.delay() + length) as i64);
+                    }
+                    live.push((row, lane, head as usize..(head + length) as usize));
+                }
                 if let Some(length) = short {
                     return Err(short_first_chunk(state, length, latency));
                 }
                 let frames: Vec<Arc<Vec<bytes::Bytes>>> =
                     frames.into_iter().map(Arc::new).collect();
-                for &(row, lane, length) in &live {
-                    for frame in frames.iter().take(length) {
+                for (row, lane, played) in live {
+                    for frame in &frames[played] {
                         group.per_lane[lane].replay.push_back(LaneAction {
                             frame: Arc::clone(frame),
                             rows: lanes.len(),

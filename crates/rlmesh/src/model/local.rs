@@ -766,7 +766,7 @@ fn run_error(error: RuntimeError) -> Error {
         },
         RuntimeError::OperationTimeout { timeout, .. } => Error::Timeout(timeout, None),
         RuntimeError::Protocol(_) => Error::Protocol(message),
-        RuntimeError::InvalidSpec(_) => Error::invalid_argument(message),
+        RuntimeError::InvalidSpec(why) => Error::invalid_argument(why),
         _ => Error::Internal(message),
     }
 }

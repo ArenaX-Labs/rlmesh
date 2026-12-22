@@ -200,7 +200,7 @@ class ModelBase(Generic[ObsT, ActT]):
     allow_fusion: bool = True
     #: This model's native chunk length K, read once after ``load()``. ``None`` leaves it
     #: undeclared; declaring it makes the runtime refuse a ``replan_every`` (or a declared
-    #: ``execution_horizon``) above K and fail a predict whose chunk is not exactly K long.
+    #: ``execution_horizon``) that with the clock's latency needs more than K, and fail a predict whose chunk is not exactly K long.
     native_chunk: int | None = None
     #: How many :meth:`predict` calls may run at once, for a model that waits on I/O (an
     #: LLM or a remote API) rather than computing. An ``async def predict`` overlaps up to
@@ -830,8 +830,9 @@ class ModelBase(Generic[ObsT, ActT]):
         An autoregressive decoder that can stop early may add an optional
         ``execution_horizon: int = 1`` parameter -- as a second positional parameter
         or keyword-only (keep the default, so it stays a compatible override of this
-        one-arg base); the runtime fills it with how many actions it will execute,
-        so the head can decode exactly that many instead of its full natural length.
+        one-arg base); the runtime fills it with how many actions it needs (those it
+        will execute, and under a clock's latency those it drops before them), so the
+        head can decode exactly that many instead of its full natural length.
         The default raises.
         """
         raise NotImplementedError(
@@ -1319,8 +1320,10 @@ class ModelBase(Generic[ObsT, ActT]):
         chunk before replanning (needs :meth:`predict_chunk`), and
         ``latency=2`` charges each chunk after an episode's first 2 ticks: it
         is computed from the observation 2 ticks before it takes effect,
-        predicted while the chunk before it still plays, so the result is not
-        comparable to a run without one. Either takes ticks or a time
+        predicted while the chunk before it still plays, and starts with its
+        third action, the one meant for that tick (a model that returns one
+        action at a time plays that action late). The result is not
+        comparable to a run without a latency. Either takes ticks or a time
         (``"100ms"``) when the env declares its tick rate. A lane whose episode
         ends mid-chunk drops its own buffered actions and the chunk in
         inference, and no other lane's. ``Clock.wall()`` is refused: a

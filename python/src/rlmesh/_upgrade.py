@@ -59,7 +59,8 @@ def removed_keyword(
 
 PREFETCH_LEAD = (
     "clock=rlmesh.Clock.stepped(latency=...), the simulated latency in ticks: "
-    "prefetch_lead=n is latency=n + 1"
+    "prefetch_lead=n is latency=n + 1, and a late chunk now drops the actions "
+    "whose ticks have passed"
 )
 
 

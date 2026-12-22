@@ -202,8 +202,12 @@ impl Stepped {
 
     /// Charge each chunk after an episode's first this many ticks, or this long: it is computed
     /// from the observation that many ticks before it takes effect, while the chunk before it
-    /// plays. At most `replan_every`, and below it for a model that reads observation history.
-    /// Unset, 0: every chunk is computed from the observation of the tick it takes effect on.
+    /// plays, and starts with the action meant for the tick it starts on, as on the wall clock:
+    /// the actions before it are dropped. A chunk shorter than the latency and `replan_every`
+    /// together is refused, or replans early when the model declares no length. A model that
+    /// returns one action at a time has none for a later tick, so that action plays late. At most
+    /// `replan_every`, and below it for a model that reads observation history. Unset, 0: every
+    /// chunk is computed from the observation of the tick it takes effect on.
     #[must_use]
     pub fn latency(mut self, latency: impl Into<Span>) -> Self {
         self.latency = Some(latency.into());
@@ -233,6 +237,10 @@ impl Stepped {
     /// The tick rate given, if any.
     pub fn tick_hz_given(&self) -> Option<f64> {
         self.tick_hz.map(|hz| hz.0)
+    }
+
+    pub(crate) fn has_latency(&self) -> bool {
+        !matches!(self.latency, None | Some(Span::Ticks(0)))
     }
 
     pub(crate) fn resolve(&self, inputs: &ClockInputs) -> Result<(ChunkSchedule, ClockSummary)> {
@@ -555,6 +563,11 @@ impl fmt::Display for EnvTransport {
 }
 
 impl ClockSummary {
+    pub(crate) fn latency_time(&self) -> Option<String> {
+        self.tick_hz
+            .map(|hz| format!("{} ms", number(f64::from(self.latency) * 1000.0 / hz)))
+    }
+
     fn cadence(&self) -> String {
         let rate = self
             .tick_hz
@@ -574,7 +587,7 @@ impl ClockSummary {
     /// `clock`, `replan`, `latency`, `late` and `note`, in that order.
     ///
     /// ```text
-    /// stepped clock, 50 Hz ticks (env); replan every 8 ticks (160 ms); model chunk 16; env chunk 4; latency 2 ticks simulated (40 ms); late: never (the world waits)
+    /// stepped clock, 50 Hz ticks (env); replan every 8 ticks (160 ms); model chunk 16; env chunk 4; latency 2 ticks simulated (40 ms), elapsed actions dropped; late: never (the world waits)
     /// ```
     pub fn one_line(&self) -> String {
         let lines = self.lines();
@@ -618,9 +631,14 @@ impl ClockSummary {
                 "latency none (the model is charged no ticks)".to_string()
             }
             ClockKind::Stepped => format!(
-                "latency {} simulated{}",
+                "latency {} simulated{}, {}",
                 ticks_text(self.latency),
-                millis(self.latency)
+                millis(self.latency),
+                match self.model_chunk {
+                    Some(1) => "a lone action plays late",
+                    Some(_) => "elapsed actions dropped",
+                    None => "elapsed actions dropped (a lone action plays late)",
+                }
             ),
             ClockKind::Wall => "latency real, measured per chunk".to_string(),
         };
@@ -876,7 +894,8 @@ impl ClockPlan {
             .resolve(&ClockInputs {
                 declared_hz: Ok(None),
                 env_chunk: 1,
-                model_chunk: self.model_chunk,
+                // What fits beside a latency depends on the env's chunk.
+                model_chunk: self.model_chunk.filter(|_| !self.stepped.has_latency()),
                 default_replan: self.default_replan.unwrap_or(replan_every),
             })
             .map(|_| ())

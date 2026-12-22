@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use rlmesh_adapters::v1::{
-    FrameBuffers, ObsPlan, Value, apply_actions, assemble_obs, observe_obs, space_value_to_obs_map,
+    FrameBuffers, ObsPlan, Value, apply_actions, assemble_obs, convert_action, observe_obs,
+    space_value_to_obs_map,
 };
 
 use super::route::{RouteEntry, admit_fresh_lanes};
@@ -242,11 +243,24 @@ fn finish_route_frames_inner(
         let episode_id = episodes
             .get(lane)
             .map_or("", |episode| episode.episode_id.as_str());
-        let step = buffers.chunk_start(episode_id);
+        let start = buffers.chunk_start(episode_id);
+        // Must agree with `ChunkSchedule::first_action`: the driver drops the actions before `start`.
+        let first = match raw_steps.len() {
+            1 => start,
+            _ => buffers.last_step(episode_id).unwrap_or(start),
+        };
         let mut applied = raw_steps
             .into_iter()
-            .enumerate()
-            .map(|(frame, raw_action)| {
+            .zip(first..)
+            .map(|(mut raw_action, step)| {
+                if step < start {
+                    return convert_action(
+                        &config.adapter,
+                        &mut raw_action,
+                        &config.action_space,
+                        encodings,
+                    );
+                }
                 apply_actions(
                     &config.adapter,
                     raw_action,
@@ -254,7 +268,7 @@ fn finish_route_frames_inner(
                     encodings,
                     buffers,
                     episode_id,
-                    step + frame as i64,
+                    step,
                 )
             })
             .collect::<std::result::Result<Vec<SpaceValue>, _>>()

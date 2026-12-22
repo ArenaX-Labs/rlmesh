@@ -487,9 +487,10 @@ where
                 return Err(RuntimeError::Protocol(format!(
                     "step {}: the model's chunk left {} actions for the env's chunk of {count} \
                      that starts here, which the env needs before the first is stepped: give \
-                     the model a predict_chunk() that returns at least {env_chunk} actions",
+                     the model a predict_chunk() that returns at least {} actions",
                     dispatched.step,
-                    actions.len()
+                    actions.len(),
+                    env_chunk + self.schedule.latency(),
                 )));
             }
             Some(actions)

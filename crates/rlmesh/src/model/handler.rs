@@ -43,9 +43,10 @@ pub trait ModelRouteSetup: Send + Sync {
 /// `ResolveAdapter`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ResolveOptions {
-    /// How many actions of each predicted chunk the runtime executes before re-planning (1
-    /// = no chunking). The model returns its native chunk and the runtime executes this
-    /// prefix of it. At most
+    /// How many actions of each predicted chunk the run needs (1 = no chunking): those it
+    /// executes before replanning, and the ones a latency drops before them. The model returns
+    /// its native chunk and the run takes this prefix of it, after checking its cadence and
+    /// latency against [`RouteNeeds::native_chunk`]. At most
     /// [`MAX_EXECUTION_HORIZON`](rlmesh_adapters::v1::MAX_EXECUTION_HORIZON).
     pub execution_horizon: u32,
     /// Whether the runtime will deliver observation-history frames on `Predict` (every env

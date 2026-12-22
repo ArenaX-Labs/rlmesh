@@ -422,8 +422,8 @@ fn a_hook_ending_an_episode_drops_the_delayed_chunk_in_flight() {
     assert_eq!(
         *played.lock().unwrap(),
         vec![
-            vec![0, 1, 2, 10, 11],
-            vec![0, 1, 2, 10, 11, 12, 40, 41, 42, 70],
+            vec![0, 1, 2, 12, 13],
+            vec![0, 1, 2, 12, 13, 14, 42, 43, 44, 72],
         ],
         "the chunk computed from step 4 never plays: the next episode plans on its own reset"
     );
@@ -463,6 +463,6 @@ fn a_hook_ending_one_lanes_episode_leaves_the_other_lanes_chunks_in_place() {
         .map(|e| (e.steps, e.end_reason.as_deref()))
         .collect();
     assert_eq!(ends, vec![(5, Some("unsafe")), (7, None)]);
-    assert_eq!(short.lock().unwrap()[0], vec![0, 1, 2, 10, 11]);
-    assert_eq!(long.lock().unwrap()[0], vec![0, 1, 2, 10, 11, 12, 40]);
+    assert_eq!(short.lock().unwrap()[0], vec![0, 1, 2, 12, 13]);
+    assert_eq!(long.lock().unwrap()[0], vec![0, 1, 2, 12, 13, 14, 42]);
 }

@@ -198,8 +198,8 @@ static RLMeshStatus script_chunk(void* ud, const RLMeshValue* obs, uint32_t hori
   (void)ctx;
   (void)horizon;
   ++((Script*)ud)->chunks;
-  const int64_t data[] = {0, 1, 0, 1};
-  const size_t shape[] = {4};
+  const int64_t data[] = {0, 1, 0, 1, 0};
+  const size_t shape[] = {5};
   RLMeshTensor* tensor = NULL;
   CHECK(rlmesh_tensor_new(data, sizeof(data), shape, 1, RLMESH_DTYPE_INT64, &tensor) == RLMESH_OK);
   RLMeshStatus status = rlmesh_value_tensor(tensor, out);
@@ -266,7 +266,7 @@ static RLMeshModel* script_model(Script* s) {
   vt.predict = script_predict;
   vt.predict_chunk = script_chunk;
   vt.has_native_chunk = true;
-  vt.native_chunk = 4;
+  vt.native_chunk = 5;
   RLMeshModel* model = NULL;
   CHECK(rlmesh_model_new(&vt, s, NULL, &model) == RLMESH_OK);
   return model;
@@ -359,7 +359,7 @@ static void a_clock_sets_the_cadence_and_the_result_says_so(void) {
   CHECK(rlmesh_run_result_clock(result, &has, &summary) == RLMESH_OK && has);
   CHECK(summary.kind == RLMESH_CLOCK_KIND_STEPPED && summary.replan_every == 3 &&
         summary.latency == 2 && summary.env_chunk == 1);
-  CHECK(summary.has_model_chunk && summary.model_chunk == 4 && !summary.note);
+  CHECK(summary.has_model_chunk && summary.model_chunk == 5 && !summary.note);
   CHECK(summary.has_tick_hz && summary.tick_hz == 20.0 && summary.tick_hz_given);
   CHECK(summary.transport && summary.transport->plays + summary.transport->stepped_ticks > 0);
   CHECK(summary.transport->played_ticks + summary.transport->stepped_ticks == 6);

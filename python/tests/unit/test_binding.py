@@ -512,9 +512,9 @@ class _ShortChunk:
         pytest.param(
             lambda: rlmesh.Model(_ShortChunk()),
             RuntimeWarning,
-            "the model returned 1 actions for replan_every=2; replaying what there "
-            "is and replanning early. Declare the model's native_chunk so a run can "
-            "check replan_every before it starts.",
+            "the model returned 1 actions where the run asked for 2, so the run replans "
+            "early. Declare the model's native_chunk so a run can check its clock before "
+            "it starts.",
             id="short-chunk",
         ),
     ],

@@ -455,7 +455,8 @@ message ModelResolve {
   string route = 1;
   // The env contract as JSON (spaces, metadata and tags).
   string contract_json = 2;
-  // Actions of each chunk the driver executes before it asks for the next.
+  // Actions of each chunk the driver needs: those it executes before it asks for the next, and
+  // those a latency drops before them.
   uint32 replan_every = 3;
   // Whether the driver sends the steps it replayed as history.
   bool delivers_history = 4;

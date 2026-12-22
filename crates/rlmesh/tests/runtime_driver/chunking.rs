@@ -30,7 +30,7 @@ async fn a_history_route_sees_every_env_step_exactly_once_in_order() {
             ..Default::default()
         };
         let model = TestModel {
-            replay_frames: 3,
+            replay_frames: 3 + delay as usize,
             wants_history: true,
             ..Default::default()
         };
@@ -80,7 +80,7 @@ async fn a_delayed_chunk_across_a_reset_delivers_the_reset_observation_once() {
         ..Default::default()
     };
     let model = TestModel {
-        replay_frames: 2,
+        replay_frames: 4,
         wants_history: true,
         predict_delay: Some(Duration::from_millis(20)),
         ..Default::default()
@@ -115,7 +115,7 @@ async fn a_delayed_chunk_across_a_reset_delivers_the_reset_observation_once() {
 async fn a_delayed_chunk_across_a_next_step_roll_delivers_the_terminal_step_once() {
     let env = VectorTestEnv::new(vec![3]);
     let model = TestModel {
-        replay_frames: 2,
+        replay_frames: 4,
         wants_history: true,
         predict_delay: Some(Duration::from_millis(20)),
         ..Default::default()
@@ -190,7 +190,7 @@ fn played_delayed_alone(lane: u8, length: usize, chunk: usize, delay: usize) -> 
             .wrapping_add((step as u8).wrapping_mul(7))
             .wrapping_add(last);
         for offset in 0..chunk.min(length - start) {
-            played.push(observed.wrapping_add(offset as u8));
+            played.push(observed.wrapping_add((start - step + offset) as u8));
         }
         start += chunk;
     }
@@ -212,6 +212,7 @@ fn played_in_phase(
         rlmesh::binding::runtime::ChunkSchedule::new(chunk as u32, delay as u32, 1, None)
             .expect("a valid schedule");
     let mut runs = (schedule.first_chunk_end(reset, history, frames as u64) - reset) as usize;
+    runs = runs.min(frames);
     let mut played: Vec<u8> = Vec::new();
     let (mut start, mut previous) = (0, 0);
     while start < length {
@@ -226,11 +227,12 @@ fn played_in_phase(
             .wrapping_add((step as u8).wrapping_mul(7))
             .wrapping_add(last);
         for offset in 0..runs.min(length - start) {
-            played.push(observed.wrapping_add(offset as u8));
+            played.push(observed.wrapping_add((start - step + offset) as u8));
         }
         previous = start;
         start += runs;
-        runs = chunk - (reset as usize + start) % chunk;
+        let head = start - start.saturating_sub(delay).max(previous);
+        runs = (chunk - (reset as usize + start) % chunk).min(frames - head);
     }
     played
 }
@@ -391,7 +393,7 @@ async fn a_delayed_lockstep_vectors_lanes_replan_together() {
             ..Default::default()
         };
         echo_run_delayed(env.clone(), model.clone(), 12, false, delay as u32).await;
-        assert_lanes_play_in_phase(&env, &lengths, (chunk, chunk), delay);
+        assert_lanes_play_in_phase(&env, &lengths, (chunk, chunk + delay), delay);
         let rows = model.rows.lock().unwrap().clone();
         assert!(
             rows.iter().filter(|&&rows| rows == lengths.len()).count() >= 4,
@@ -411,14 +413,14 @@ async fn a_delayed_history_lane_whose_first_chunk_cannot_reach_the_replan_joins_
         wants_history: true,
         ..Default::default()
     };
-    echo_run_delayed(env.clone(), model.clone(), 12, false, delay as u32).await;
-    assert_lanes_play_in_phase_reading(&env, &lengths, (chunk, chunk), delay, true);
-    let rows = model.rows.lock().unwrap().clone();
-    let together = rows.iter().filter(|&&rows| rows == lengths.len()).count();
+    let clock = (chunk as u32, delay as u32);
+    echo_run_scheduled(env.clone(), model.clone(), 12, false, clock).await;
+    let schedule = rlmesh::binding::runtime::ChunkSchedule::new(clock.0, clock.1, 1, None).unwrap();
     assert!(
-        together >= 4,
-        "the lanes replan together after every roll: {rows:?}"
+        (0..8).any(|reset| !schedule.first_chunk_end(reset, true, 4).is_multiple_of(4)),
+        "a chunk of 4 falls short of the replan after some reset"
     );
+    assert_lanes_play_in_phase_reading(&env, &lengths, (chunk, chunk), delay, true);
     let mut shown: std::collections::BTreeMap<String, Vec<i64>> = Default::default();
     for (episode, step, _) in model.shown.lock().unwrap().iter() {
         shown.entry(episode.clone()).or_default().push(*step);
@@ -498,7 +500,7 @@ async fn an_inference_delay_overlaps_predict_with_replay_and_keeps_the_ledger() 
         ..Default::default()
     };
     let model = TestModel {
-        replay_frames: 2,
+        replay_frames: 4,
         predict_delay: Some(Duration::from_millis(20)),
         ..Default::default()
     };
@@ -540,7 +542,7 @@ async fn an_inference_delay_discards_the_chunk_in_flight_across_episode_boundari
         ..Default::default()
     };
     let model = TestModel {
-        replay_frames: 2,
+        replay_frames: 4,
         predict_delay: Some(Duration::from_millis(20)),
         ..Default::default()
     };
@@ -671,7 +673,7 @@ async fn a_delay_equal_to_the_horizon_predicts_twice_from_the_reset_observation(
     for lanes in [1, 2] {
         let env = EchoVectorEnv::new(0, vec![7; lanes]);
         let model = CallModel {
-            chunk: 3,
+            chunk: 6,
             ..Default::default()
         };
         let spec = vector_spec(lanes, lanes as u64);
@@ -700,8 +702,9 @@ async fn a_delay_equal_to_the_horizon_predicts_twice_from_the_reset_observation(
         for lane in 0..lanes {
             assert_eq!(
                 env.lane_played(lane)[0],
-                vec![10, 11, 12, 20, 21, 22, 30],
-                "{lanes} lane(s), lane {lane}: the second call's chunk plays from step 3"
+                vec![10, 11, 12, 23, 24, 25, 33],
+                "{lanes} lane(s), lane {lane}: the second call's chunk plays from step 3, with \
+                 the action it computed for step 3"
             );
         }
     }
@@ -715,7 +718,7 @@ async fn drive_at_horizon_4(
     TestModel,
 ) {
     let model = TestModel {
-        replay_frames: 3,
+        replay_frames: 3 + delay as usize,
         wants_history,
         ..Default::default()
     };
@@ -860,7 +863,7 @@ async fn a_history_models_first_chunk_no_longer_than_the_latency_fails_naming_bo
     for (lengths, subset_step) in [(vec![5], false), (vec![5, 6], true), (vec![5, 6], false)] {
         let env = EchoVectorEnv::new(0, lengths.clone());
         let model = EchoModel {
-            chunk: 2,
+            chunk: 1,
             wants_history: true,
             ..Default::default()
         };
@@ -883,7 +886,7 @@ async fn a_history_models_first_chunk_no_longer_than_the_latency_fails_naming_bo
         .unwrap_err()
         .to_string();
         assert!(
-            failed.contains("returned 2 actions for an episode's first chunk at a latency of 2"),
+            failed.contains("returned 1 actions for an episode's first chunk at a latency of 2"),
             "lanes {lengths:?}, subset_step {subset_step}: {failed}"
         );
     }

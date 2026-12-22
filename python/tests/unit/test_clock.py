@@ -96,7 +96,7 @@ def test_a_run_reports_the_clock_it_followed() -> None:
     assert str(result.clock) == (
         "clock     stepped, 50 Hz ticks (env)\n"
         "replan    every 8 ticks (160 ms); model chunk 16; env chunk 1\n"
-        "latency   2 ticks simulated (40 ms)\n"
+        "latency   2 ticks simulated (40 ms), elapsed actions dropped\n"
         f"env       {result.clock.transport}\n"
         "late      never (the world waits)"
     )

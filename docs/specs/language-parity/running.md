@@ -210,7 +210,8 @@ Fields follow `rlmesh.run`'s keyword order, except that `episodes` precedes
 
 A clock's `replan_every` and `latency` are `u32` ticks (or a time), bounded
 by the schedule's rules in `rlmesh_protocol::chunk_schedule`: `replan_every`
-in 1..=1024, `latency` at most `replan_every` (RUN-38). `max_episode_steps` is a
+in 1..=1024, `latency` at most `replan_every`, and a chunk of at least both
+together, as a late one starts with the action for its own tick (RUN-38). `max_episode_steps` is a
 `u64` count (R-5) and fails with ValueError above `i64::MAX`, the runtime's
 `Option<i64>` bound (`crates/rlmesh/src/run/runtime/spec.rs`; RUN-5, RUN-P1),
 on both loops. `Model.run` has no `view` keyword in Python;
