@@ -1,8 +1,8 @@
 //! The client's network end: one link, the handshake and hello, then requests and their
 //! answers, the keep-alive and silence timer, deadlines, retries, cancel and close.
 //!
-//! Every reply goes to one receiver per connection in the order it came off the link, and is
-//! admitted in that order per kind; only the pass over a large body runs elsewhere.
+//! Every reply is opened and handed to its request on the thread Zenoh receives it on, in the
+//! order it came off the link; only the pass over a large body runs elsewhere.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -250,15 +250,16 @@ struct State {
     due_ns: u64,
 }
 
-/// What a query's callback hands the receiver, in the order Zenoh delivers it.
+/// What a query's callback hands on, in the order Zenoh delivers it: a reply, with the call
+/// whose query it came on, or the end of a call's query.
 enum Event {
-    Reply { call: Option<u64>, payload: ZBytes },
+    Reply { call: Option<u64> },
     Ended { request_id: u64, attempt: u32 },
 }
 
-/// Tells the receiver when Zenoh drops a call query's callback: its replies are over.
+/// Tells the connection when Zenoh drops a call query's callback: its replies are over.
 struct Ends {
-    events: mpsc::UnboundedSender<Event>,
+    inner: Weak<Inner>,
     request_id: u64,
     attempt: u32,
     _lease: Option<Arc<SessionLease>>,
@@ -266,19 +267,26 @@ struct Ends {
 
 impl Drop for Ends {
     fn drop(&mut self) {
-        let _ = self.events.send(Event::Ended {
+        let ended = Event::Ended {
             request_id: self.request_id,
             attempt: self.attempt,
+        };
+        with(&self.inner, |inner| {
+            inner
+                .order
+                .barrier(ended, |event, opened| inner.admit(event, opened));
         });
     }
 }
 
-fn deliver(events: &mpsc::UnboundedSender<Event>, call: Option<u64>, reply: &Reply) {
-    if let Ok(sample) = reply.result() {
-        let _ = events.send(Event::Reply {
-            call,
-            payload: sample.payload().clone(),
-        });
+/// Runs `f` on a connection that still lives, on the thread Zenoh receives on. If the handle
+/// turns out to be the last, it is dropped on the connection's runtime: dropping it closes the
+/// link, which waits for that thread.
+fn with(inner: &Weak<Inner>, f: impl FnOnce(&Arc<Inner>)) {
+    let Some(inner) = inner.upgrade() else { return };
+    f(&inner);
+    if let Some(last) = Arc::into_inner(inner) {
+        last.runtime.clone().spawn_blocking(move || drop(last));
     }
 }
 
@@ -305,6 +313,27 @@ impl Asking {
     }
 }
 
+/// Takes a reply off the link: a small one is opened and handed on here, a large one is opened
+/// on a blocking thread.
+fn deliver(inner: &Weak<Inner>, call: Option<u64>, reply: &Reply) {
+    let Ok(sample) = reply.result() else { return };
+    let payload = sample.payload().clone();
+    with(inner, |inner| {
+        let len = payload.len();
+        let inbound = inner
+            .lock()
+            .core
+            .inbound_received(Box::new(Payload(payload)));
+        let Some(kind) = inbound.kind() else { return };
+        let owner = Arc::downgrade(inner);
+        let admit = move |event, opened| with(&owner, |inner| inner.admit(event, opened));
+        let event = Event::Reply { call };
+        inner
+            .order
+            .push(kind, event, len, move || inbound.open(), admit);
+    });
+}
+
 /// A call's query: its id and the attempt.
 struct Asked {
     request_id: u64,
@@ -316,7 +345,10 @@ struct Inner {
     /// Held from a call's id being drawn until Zenoh has its query, so calls reach the wire
     /// in request-id order.
     calls: tokio::sync::Mutex<()>,
-    events: mpsc::UnboundedSender<Event>,
+    /// Admits replies in the order they came, per kind, and each call query's end after every
+    /// reply it carried.
+    order: Arc<Sequencer<Kind, Event, InboundReply>>,
+    runtime: tokio::runtime::Handle,
     /// Keep-alives, cancels and closes, sent in order by [`send_controls`].
     controls: mpsc::UnboundedSender<Vec<u8>>,
     /// Cancels every call query of the connection at once, when it ends.
@@ -375,7 +407,7 @@ impl Inner {
         (asking.session.clone(), asking.lease.clone())
     }
 
-    /// Sends `payload` (`len` bytes) as a query whose replies go to the receiver. A large one,
+    /// Sends `payload` (`len` bytes) as a query whose replies go to [`deliver`]. A large one,
     /// and every control message, is pushed from a blocking thread: with blocking congestion
     /// control the push waits on the link for most of a transfer, and a control message waits
     /// as long when the link holds the control queue's few batches.
@@ -391,7 +423,7 @@ impl Inner {
         let (session, lease) = self.ask_through();
         let key = self.query_key.clone();
         let queries = self.queries.clone();
-        let events = self.events.clone();
+        let inner = Arc::downgrade(self);
         let send = move || {
             let get = session
                 .get(&key)
@@ -407,19 +439,19 @@ impl Inner {
                     attempt,
                 }) => {
                     let ends = Ends {
-                        events,
+                        inner,
                         request_id,
                         attempt,
                         _lease: lease,
                     };
-                    get.callback(move |reply| deliver(&ends.events, Some(request_id), &reply))
+                    get.callback(move |reply| deliver(&ends.inner, Some(request_id), &reply))
                         .cancellation_token(queries)
                         .wait()
                 }
                 None => get
                     .callback(move |reply| {
                         let _lease = &lease;
-                        deliver(&events, None, &reply);
+                        deliver(&inner, None, &reply);
                     })
                     .wait(),
             }
@@ -467,6 +499,20 @@ impl Inner {
         }
         if let Some(cancel) = cancel {
             let _ = self.controls.send(cancel.message);
+        }
+    }
+
+    fn admit(self: &Arc<Self>, event: Event, opened: Option<InboundReply>) {
+        match (event, opened) {
+            (Event::Reply { call }, Some(inbound)) => self.take(call, inbound),
+            (Event::Reply { .. }, None) => {}
+            (
+                Event::Ended {
+                    request_id,
+                    attempt,
+                },
+                _,
+            ) => self.ended(request_id, attempt),
         }
     }
 
@@ -530,7 +576,7 @@ impl Inner {
                 },
             );
         } else {
-            tokio::spawn(retry(self.clone(), request_id, attempt));
+            self.runtime.spawn(retry(self.clone(), request_id, attempt));
         }
     }
 
@@ -877,54 +923,6 @@ async fn retry(inner: Arc<Inner>, request_id: u64, attempt: u32) {
     drop(order);
 }
 
-/// Admits replies in the order they came, per kind, opening large ones on blocking threads,
-/// and acts on each call query's end after every reply it carried.
-async fn receive(inner: Weak<Inner>, mut events: mpsc::UnboundedReceiver<Event>) {
-    let mut order: Sequencer<Kind, Event, InboundReply> = Sequencer::new();
-    let mut ready = Vec::new();
-    loop {
-        tokio::select! {
-            event = events.recv() => match event {
-                None => return,
-                Some(Event::Reply { call, payload }) => {
-                    let Some(inner) = inner.upgrade() else { return };
-                    let len = payload.len();
-                    let inbound = inner.lock().core.inbound_received(Box::new(Payload(payload)));
-                    let Some(kind) = inbound.kind() else { continue };
-                    order.push(
-                        kind,
-                        Event::Reply { call, payload: ZBytes::new() },
-                        len,
-                        move || inbound.open(),
-                    );
-                }
-                Some(ended @ Event::Ended { .. }) => order.barrier(ended),
-            },
-            () = order.passed() => {}
-        }
-        order.ready(&mut ready);
-        if ready.is_empty() {
-            continue;
-        }
-        let Some(inner) = inner.upgrade() else {
-            return;
-        };
-        for (event, opened) in ready.drain(..) {
-            match (event, opened) {
-                (Event::Reply { call, .. }, Some(inbound)) => inner.take(call, inbound),
-                (
-                    Event::Ended {
-                        request_id,
-                        attempt,
-                    },
-                    _,
-                ) => inner.ended(request_id, attempt),
-                (Event::Reply { .. }, None) => {}
-            }
-        }
-    }
-}
-
 /// Sends the keep-alive when it is due, fails calls past their deadline, and ends the
 /// connection when it falls silent.
 async fn keep(inner: Weak<Inner>) {
@@ -1240,7 +1238,7 @@ impl Connection {
             "pair connection opened"
         );
         let probe = server.and_then(|server| transport.link_probe(server));
-        let (events, arrivals) = mpsc::unbounded_channel();
+        let runtime = tokio::runtime::Handle::current();
         let (controls, messages) = mpsc::unbounded_channel();
         let query_key =
             KeyExpr::try_from(core.request_key().to_string()).map_err(SessionError::from)?;
@@ -1255,7 +1253,8 @@ impl Connection {
                 due_ns: 0,
             }),
             calls: tokio::sync::Mutex::new(()),
-            events,
+            order: Sequencer::new(runtime.clone()),
+            runtime,
             controls,
             queries: Queries::default(),
             asking: Mutex::new(Asking::new(&transport)),
@@ -1269,7 +1268,6 @@ impl Connection {
             max_len: limits.max_message_bytes as usize,
             retries: options.retries,
         });
-        tokio::spawn(receive(Arc::downgrade(&inner), arrivals));
         tokio::spawn(send_controls(Arc::downgrade(&inner), messages));
         let keeper = tokio::spawn(keep(Arc::downgrade(&inner)));
         Ok(Self {

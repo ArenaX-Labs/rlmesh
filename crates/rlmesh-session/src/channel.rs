@@ -51,6 +51,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use zenoh::qos::Priority;
@@ -296,90 +297,122 @@ struct Slot<C, T> {
 /// replay window would refuse a message overtaken by 64 others), after a pass over each that
 /// runs on a blocking thread when it is large, at most [`MAX_BULK_PASSES`] at once. A barrier
 /// leaves once everything that came before it, on any lane, has.
+///
+/// An arrival is admitted on the thread that brings it, or that ran the pass it waited for.
 pub(crate) struct Sequencer<L, C, T> {
+    order: Mutex<Order<L, C, T>>,
+    runtime: tokio::runtime::Handle,
+}
+
+struct Order<L, C, T> {
     next: u64,
     lanes: HashMap<L, VecDeque<Slot<C, T>>>,
     barriers: VecDeque<(u64, C)>,
-    passes: tokio::task::JoinSet<(L, u64, Option<T>)>,
+    running: usize,
     waiting: VecDeque<(L, u64, Pass<T>)>,
+    /// What leaves, kept so a steady flow allocates no list per arrival.
+    ready: Vec<(C, Option<T>)>,
 }
 
 impl<L, C, T> Sequencer<L, C, T>
 where
     L: Copy + Eq + Hash + Send + 'static,
+    C: Send + 'static,
     T: Send + 'static,
 {
-    pub(crate) fn new() -> Self {
-        Self {
-            next: 0,
-            lanes: HashMap::new(),
-            barriers: VecDeque::new(),
-            passes: tokio::task::JoinSet::new(),
-            waiting: VecDeque::new(),
-        }
+    /// An empty order whose large passes run on `runtime`'s blocking threads.
+    pub(crate) fn new(runtime: tokio::runtime::Handle) -> Arc<Self> {
+        Arc::new(Self {
+            order: Mutex::new(Order {
+                next: 0,
+                lanes: HashMap::new(),
+                barriers: VecDeque::new(),
+                running: 0,
+                waiting: VecDeque::new(),
+                ready: Vec::new(),
+            }),
+            runtime,
+        })
     }
 
-    fn start(&mut self, lane: L, at: u64, pass: Pass<T>) {
-        if self.passes.len() < MAX_BULK_PASSES {
-            self.passes
-                .spawn_blocking(move || (lane, at, guarded(pass)));
-        } else {
-            self.waiting.push_back((lane, at, pass));
-        }
-    }
-
-    /// Takes an arrival of `len` bytes on `lane`, and its pass.
+    /// Takes an arrival of `len` bytes on `lane` and its pass, and hands `admit` everything that
+    /// may leave, in order: each arrival with its pass's result (`None` if it panicked).
     pub(crate) fn push(
-        &mut self,
+        self: &Arc<Self>,
         lane: L,
         context: C,
         len: usize,
         pass: impl FnOnce() -> T + Send + 'static,
+        admit: impl Fn(C, Option<T>) + Send + 'static,
     ) {
-        let at = self.next;
-        self.next += 1;
-        let done = if len < BULK_INLINE {
-            Some(guarded(pass))
+        let mut order = self.lock();
+        let at = order.next;
+        order.next += 1;
+        let (done, bulk) = if len < BULK_INLINE {
+            (Some(guarded(pass)), None)
+        } else if order.running < MAX_BULK_PASSES {
+            order.running += 1;
+            (None, Some((lane, at, Box::new(pass) as Pass<T>)))
         } else {
-            self.start(lane, at, Box::new(pass));
-            None
+            order.waiting.push_back((lane, at, Box::new(pass)));
+            (None, None)
         };
-        self.lanes
-            .entry(lane)
-            .or_default()
-            .push_back(Slot { at, context, done });
-    }
-
-    /// Takes a barrier: it leaves, with no pass, after everything pushed before it.
-    pub(crate) fn barrier(&mut self, context: C) {
-        self.barriers.push_back((self.next, context));
-        self.next += 1;
-    }
-
-    /// Waits for one pass on a blocking thread to finish; pending while none runs.
-    pub(crate) async fn passed(&mut self) {
-        let joined = self.passes.join_next().await;
-        if let Some((lane, at, pass)) = self.waiting.pop_front() {
-            self.start(lane, at, pass);
+        let slot = Slot { at, context, done };
+        order.lanes.entry(lane).or_default().push_back(slot);
+        order.leave(&admit);
+        drop(order);
+        if let Some(bulk) = bulk {
+            let sequencer = self.clone();
+            self.runtime
+                .spawn_blocking(move || sequencer.run(bulk, &admit));
         }
-        match joined {
-            Some(Ok((lane, at, out))) => {
-                if let Some(slot) = self
-                    .lanes
-                    .get_mut(&lane)
-                    .and_then(|q| q.iter_mut().find(|s| s.at == at))
-                {
-                    slot.done = Some(out);
-                }
+    }
+
+    /// Takes a barrier: `admit` gets it, with `None`, after everything pushed before it.
+    pub(crate) fn barrier(&self, context: C, admit: impl Fn(C, Option<T>)) {
+        let mut order = self.lock();
+        let at = order.next;
+        order.next += 1;
+        order.barriers.push_back((at, context));
+        order.leave(&admit);
+    }
+
+    /// Runs a pass, then each that waited for a thread.
+    fn run(&self, bulk: (L, u64, Pass<T>), admit: &impl Fn(C, Option<T>)) {
+        let mut bulk = Some(bulk);
+        while let Some((lane, at, pass)) = bulk {
+            let out = guarded(pass);
+            let mut order = self.lock();
+            let lane = order.lanes.get_mut(&lane);
+            if let Some(slot) = lane.and_then(|q| q.iter_mut().find(|s| s.at == at)) {
+                slot.done = Some(out);
             }
-            Some(Err(_)) => {}
-            None => std::future::pending().await,
+            bulk = order.waiting.pop_front();
+            if bulk.is_none() {
+                order.running -= 1;
+            }
+            order.leave(admit);
         }
     }
 
-    /// What may leave now, in order, appended to `out`: each arrival with its pass's result
-    /// (`None` if it panicked), and each barrier with `None`.
-    pub(crate) fn ready(&mut self, out: &mut Vec<(C, Option<T>)>) {
+    fn lock(&self) -> MutexGuard<'_, Order<L, C, T>> {
+        self.order.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl<L: Copy + Eq + Hash, C, T> Order<L, C, T> {
+    /// Hands `admit` what may leave now, in order, under the order's lock, so two threads never
+    /// admit out of order.
+    fn leave(&mut self, admit: &impl Fn(C, Option<T>)) {
+        let mut ready = std::mem::take(&mut self.ready);
+        self.ready(&mut ready);
+        for (context, passed) in ready.drain(..) {
+            admit(context, passed);
+        }
+        self.ready = ready;
+    }
+
+    fn ready(&mut self, out: &mut Vec<(C, Option<T>)>) {
         loop {
             let oldest = self
                 .lanes
@@ -425,7 +458,8 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc::Receiver;
 
     use super::*;
     use crate::wire::CtlStatus;
@@ -453,42 +487,57 @@ mod tests {
         assert_eq!(u64::try_from(back.as_nanos()).expect("small"), now);
     }
 
-    fn ready(order: &mut Sequencer<u8, u32, u32>) -> Vec<(u32, Option<u32>)> {
-        let mut out = Vec::new();
-        order.ready(&mut out);
-        out
+    type Admitted = (u32, Option<u32>);
+
+    type Order = Arc<Sequencer<u8, u32, u32>>;
+
+    fn sequencer() -> (
+        Order,
+        impl Fn(u32, Option<u32>) + Clone + Send,
+        Receiver<Admitted>,
+    ) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let admit = move |context, passed| tx.send((context, passed)).unwrap();
+        (Sequencer::new(tokio::runtime::Handle::current()), admit, rx)
     }
+
+    const SOON: Duration = Duration::from_secs(30);
 
     #[tokio::test]
     async fn a_sequencer_runs_at_most_its_bound_of_large_passes_at_once_and_keeps_order() {
-        let mut order: Sequencer<u8, u32, u32> = Sequencer::new();
-        let gate = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        let (order, admit, admitted) = sequencer();
+        let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let running = Arc::new(AtomicUsize::new(0));
         let total = 3 * MAX_BULK_PASSES as u32;
         for n in 0..total {
-            let gate = gate.clone();
-            order.push((n % 2) as u8, n, BULK_INLINE, move || {
+            let (gate, running) = (gate.clone(), running.clone());
+            let pass = move || {
+                let at_once = running.fetch_add(1, Ordering::SeqCst) + 1;
+                assert!(at_once <= MAX_BULK_PASSES);
                 let (open, opened) = &*gate;
                 let mut open = open.lock().unwrap();
                 while !*open {
                     open = opened.wait(open).unwrap();
                 }
+                running.fetch_sub(1, Ordering::SeqCst);
                 n
-            });
+            };
+            order.push((n % 2) as u8, n, BULK_INLINE, pass, admit.clone());
         }
-        assert_eq!(order.passes.len(), MAX_BULK_PASSES);
-        assert_eq!(order.waiting.len(), total as usize - MAX_BULK_PASSES);
+        {
+            let order = order.lock();
+            assert_eq!(order.running, MAX_BULK_PASSES);
+            assert_eq!(order.waiting.len(), total as usize - MAX_BULK_PASSES);
+        }
+        assert!(admitted.try_recv().is_err());
         *gate.0.lock().unwrap() = true;
         gate.1.notify_all();
-        let mut out = Vec::new();
-        while out.len() < total as usize {
-            order.passed().await;
-            assert!(order.passes.len() <= MAX_BULK_PASSES);
-            order.ready(&mut out);
-        }
+        let out: Vec<Admitted> = (0..total)
+            .map(|_| admitted.recv_timeout(SOON).unwrap())
+            .collect();
         for lane in 0..2 {
-            let got: Vec<(u32, Option<u32>)> =
-                out.iter().copied().filter(|(n, _)| n % 2 == lane).collect();
-            let expected: Vec<(u32, Option<u32>)> = (0..total)
+            let got: Vec<Admitted> = out.iter().copied().filter(|(n, _)| n % 2 == lane).collect();
+            let expected: Vec<Admitted> = (0..total)
                 .filter(|n| n % 2 == lane)
                 .map(|n| (n, Some(n)))
                 .collect();
@@ -498,39 +547,39 @@ mod tests {
 
     #[tokio::test]
     async fn a_sequencer_releases_each_lane_in_arrival_order_and_barriers_after_all_before() {
-        let mut order: Sequencer<u8, u32, u32> = Sequencer::new();
-        let gate = Arc::new(std::sync::Barrier::new(2));
-        let held = gate.clone();
-        order.push(1, 10, BULK_INLINE, move || {
-            held.wait();
+        let (order, admit, admitted) = sequencer();
+        let (open, held) = std::sync::mpsc::channel::<()>();
+        let large = move || {
+            held.recv().unwrap();
             100
-        });
-        order.push(1, 11, 0, || 110);
-        order.push(2, 20, 0, || 200);
-        order.barrier(30);
-        order.push(2, 21, 0, || 210);
+        };
+        order.push(1, 10, BULK_INLINE, large, admit.clone());
+        order.push(1, 11, 0, || 110, admit.clone());
+        order.push(2, 20, 0, || 200, admit.clone());
+        order.barrier(30, &admit);
+        order.push(2, 21, 0, || 210, admit.clone());
         assert_eq!(
-            ready(&mut order),
+            admitted.try_iter().collect::<Vec<_>>(),
             vec![(20, Some(200)), (21, Some(210))],
             "lane 2 passes lane 1's large one; the barrier waits for what came before it"
         );
-        gate.wait();
-        order.passed().await;
-        assert_eq!(
-            ready(&mut order),
-            vec![(10, Some(100)), (11, Some(110)), (30, None)]
-        );
-        assert!(ready(&mut order).is_empty());
+        open.send(()).unwrap();
+        let rest: Vec<Admitted> = (0..3)
+            .map(|_| admitted.recv_timeout(SOON).unwrap())
+            .collect();
+        assert_eq!(rest, vec![(10, Some(100)), (11, Some(110)), (30, None)]);
+        assert!(admitted.try_recv().is_err());
     }
 
     #[tokio::test]
     async fn a_sequencer_hands_on_an_arrival_whose_pass_panicked_as_none() {
-        let mut order: Sequencer<u8, u32, u32> = Sequencer::new();
-        order.push(1, 1, 0, || panic!("small"));
-        order.push(1, 2, BULK_INLINE, || panic!("large"));
-        order.push(1, 3, 0, || 30);
-        assert_eq!(ready(&mut order), vec![(1, None)]);
-        order.passed().await;
-        assert_eq!(ready(&mut order), vec![(2, None), (3, Some(30))]);
+        let (order, admit, admitted) = sequencer();
+        order.push(1, 1, 0, || panic!("small"), admit.clone());
+        order.push(1, 2, BULK_INLINE, || panic!("large"), admit.clone());
+        order.push(1, 3, 0, || 30, admit.clone());
+        let out: Vec<Admitted> = (0..3)
+            .map(|_| admitted.recv_timeout(SOON).unwrap())
+            .collect();
+        assert_eq!(out, vec![(1, None), (2, None), (3, Some(30))]);
     }
 }

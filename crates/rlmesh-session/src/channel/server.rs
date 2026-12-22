@@ -400,7 +400,7 @@ impl Shared {
     /// nothing to pass over and is admitted at once, so it never waits on a blocking thread.
     fn arrive(
         self: &Arc<Self>,
-        order: &mut Sequencer<(u32, Kind), Arrival, Inbound>,
+        order: &Arc<Sequencer<(u32, Kind), Arrival, Inbound>>,
         query: Query,
         permit: Permit,
     ) {
@@ -424,6 +424,7 @@ impl Shared {
             return;
         };
         let call = lane.1 == Kind::ChannelRequest;
+        let shared = self.clone();
         order.push(
             lane,
             Arrival {
@@ -434,6 +435,7 @@ impl Shared {
             },
             len,
             move || inbound.open(),
+            move |arrival, inbound| shared.admit(arrival, inbound),
         );
     }
 
@@ -852,8 +854,7 @@ async fn serve(
     cancel: CancellationToken,
 ) {
     let mut rng = OsRng;
-    let mut order = Sequencer::new();
-    let mut ready = Vec::new();
+    let order = Sequencer::new(tokio::runtime::Handle::current());
     let mut rate = HandshakeRate::new(tokio::time::Instant::now());
     loop {
         let deadline = shared.deadline();
@@ -876,13 +877,8 @@ async fn serve(
                 }
             }
             Some((query, permit)) = queues.requests.recv() => {
-                shared.arrive(&mut order, query, permit);
+                shared.arrive(&order, query, permit);
             }
-            () = order.passed() => {}
-        }
-        order.ready(&mut ready);
-        for (arrival, inbound) in ready.drain(..) {
-            shared.admit(arrival, inbound);
         }
     }
     shared.stop();
