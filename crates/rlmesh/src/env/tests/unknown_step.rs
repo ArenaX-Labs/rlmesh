@@ -70,7 +70,8 @@ impl Holding {
             assert_eq!(
                 err.to_string(),
                 "RemoteEnv needs a reset before it can step: it has not reset the env on this \
-                 connection, or its last step may have run without its answer arriving"
+                 connection, its last reset did not succeed, or its last step may have run \
+                 without its answer arriving"
             );
         }
         assert_eq!(remote.render(None).unwrap(), None);

@@ -429,8 +429,22 @@ fn a_reset_of_one_lane_answers_for_it_and_leaves_the_others_where_they_were() {
     let (observation, ..) = remote.step(act()).unwrap();
     assert_eq!(lane_values(&observation), [1, 2]);
 
-    let refused = crate::ext::reset_lanes(&mut remote, &[7], None, None).unwrap_err();
-    assert!(refused.to_string().contains('7'), "{refused}");
+    for (lanes, seeds, why) in [
+        (
+            &[7][..],
+            None,
+            "partial reset: there is no lane 7, only 0 to 1",
+        ),
+        (
+            &[0, 1],
+            one.clone(),
+            "partial reset: 2 lanes need one seed each, or none, not 1",
+        ),
+    ] {
+        let refused = crate::ext::reset_lanes(&mut remote, lanes, seeds, None).unwrap_err();
+        assert_eq!(refused.class(), ErrorClass::ValueError);
+        assert_eq!(refused.to_string(), why);
+    }
     let (observation, info) = crate::ext::reset_lanes(&mut remote, &[1], one, None).unwrap();
     assert_eq!(lane_values(&observation), [0]);
     let after = ids(&info);
@@ -440,6 +454,54 @@ fn a_reset_of_one_lane_answers_for_it_and_leaves_the_others_where_they_were() {
     assert_eq!(lane_values(&observation), [2, 1]);
     assert_eq!(terminated, [false, false]);
     assert_eq!(ids(&info), after);
+    drop(remote);
+    server.shutdown().unwrap();
+}
+
+/// A counter whose resets fail while it is told so.
+struct Balks(Counter, Arc<std::sync::atomic::AtomicBool>);
+
+impl Env for Balks {
+    fn observation_space(&self) -> Space {
+        self.0.observation_space()
+    }
+    fn action_space(&self) -> Space {
+        self.0.action_space()
+    }
+    fn reset(&mut self, seed: Option<i64>, opts: Option<&InfoDict>) -> Result<(Value, InfoDict)> {
+        if self.1.load(Ordering::SeqCst) {
+            return Err(Error::Runtime("not now".into()));
+        }
+        self.0.reset(seed, opts)
+    }
+    fn step(&mut self, action: Option<Value>) -> Result<(Value, f64, bool, bool, InfoDict)> {
+        self.0.step(action)
+    }
+}
+
+#[test]
+fn a_reset_that_fails_halfway_is_not_followed_by_a_step() {
+    let counters = Arc::new(Counters::default());
+    let balks = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let lanes = [Arc::default(), Arc::clone(&balks)].map(|b| Balks(Counter::new(&counters), b));
+    let server = EnvServer::lanes(lanes.into(), quick()).unwrap();
+    server.start().unwrap();
+    let mut remote = dial_vector(server.address());
+    let act = || Value::List(vec![Value::Int(1), Value::Int(1)]);
+    remote.reset(None, None).unwrap();
+    for named in [&[][..], &[0, 1], &[1]] {
+        remote.step(act()).unwrap();
+        balks.store(true, Ordering::SeqCst);
+        crate::ext::reset_lanes(&mut remote, named, None, None).unwrap_err();
+        let err = remote.step(act()).unwrap_err();
+        assert!(
+            err.to_string().contains("its last reset did not succeed"),
+            "{err}"
+        );
+        balks.store(false, Ordering::SeqCst);
+        crate::ext::reset_lanes(&mut remote, named, None, None).unwrap();
+    }
+    remote.step(act()).unwrap();
     drop(remote);
     server.shutdown().unwrap();
 }

@@ -84,8 +84,9 @@ pub struct EnvClientCore {
     workflow_edition: String,
     request_timeout: Option<Duration>,
     closed: bool,
-    /// The lanes that may be somewhere this client does not know: before their first reset, unless
-    /// the env is a robot, and from each step until that step's outcome is known.
+    /// The lanes that may be somewhere this client does not know: until a reset of theirs
+    /// succeeds, unless the env is a robot no reset was tried on, and from each step until that
+    /// step's outcome is known.
     unsettled: Vec<bool>,
     warned_shadowed_info_key: bool,
     runtime_info: bool,
@@ -406,29 +407,38 @@ impl EnvClientCore {
         env_indices: Vec<u32>,
         timeout: Option<Duration>,
     ) -> Result<VectorResetResult> {
-        let every_lane = env_indices.is_empty();
-        let width = if every_lane {
-            self.num_envs
+        let lanes: Vec<usize> = if env_indices.is_empty() {
+            (0..self.num_envs).collect()
         } else {
-            env_indices.len()
+            env_indices.iter().map(|lane| *lane as usize).collect()
         };
-        let ids: Vec<String> = (0..width).map(|_| crate::mint_id()).collect();
+        if let Some(lane) = lanes.iter().find(|lane| **lane >= self.num_envs) {
+            return Err(Error::invalid_argument(format!(
+                "partial reset: there is no lane {lane}, only 0 to {}",
+                self.num_envs - 1
+            )));
+        }
+        if !env_indices.is_empty() && !seeds.is_empty() && seeds.len() != lanes.len() {
+            return Err(Error::invalid_argument(format!(
+                "partial reset: {} lanes need one seed each, or none, not {}",
+                lanes.len(),
+                seeds.len()
+            )));
+        }
+        let ids: Vec<String> = lanes.iter().map(|_| crate::mint_id()).collect();
+        // Some of the lanes may restart even when the call fails.
+        lanes.iter().for_each(|lane| self.unsettled[*lane] = true);
         let inner = &mut self.inner;
         let (observations, info) = bounded(
             timeout,
-            inner.reset(env_indices.clone(), seeds, options, ids.clone(), timeout),
+            inner.reset(env_indices, seeds, options, ids.clone(), timeout),
         )
         .await?;
-        validate_count(&observations, width, "observations")
+        validate_count(&observations, lanes.len(), "observations")
             .map_err(|error| Error::Environment(EnvironmentError::from_wire(error)))?;
-        if every_lane {
-            self.episode_ids = ids;
-            self.unsettled.fill(false);
-        } else {
-            for (lane, id) in env_indices.into_iter().zip(ids) {
-                self.episode_ids[lane as usize] = id;
-                self.unsettled[lane as usize] = false;
-            }
+        for (lane, id) in lanes.into_iter().zip(ids) {
+            self.episode_ids[lane] = id;
+            self.unsettled[lane] = false;
         }
         let mut info = info.unwrap_or_default();
         let ids = self.episode_ids_value();
@@ -451,9 +461,9 @@ impl EnvClientCore {
     /// Apply one action per lane and return the wire transition; `info`
     /// carries `episode_ids` and `completed_episodes`.
     ///
-    /// Before this client's first reset of every lane (a robot needs none), and after a step whose
-    /// outcome is unknown (it timed out, was cancelled, or its connection was lost), it fails with
-    /// [`Error::Runtime`] until every lane was reset.
+    /// Before this client's first reset of every lane (a robot needs none), after a reset that
+    /// failed, and after a step whose outcome is unknown (it timed out, was cancelled, or its
+    /// connection was lost), it fails with [`Error::Runtime`] until every lane concerned was reset.
     pub async fn step(&mut self, req: VectorStepRequest) -> Result<VectorStepResult> {
         self.check_open()?;
         let timeout = self.call_timeout(req.timeout_ms);
@@ -462,7 +472,8 @@ impl EnvClientCore {
         if self.unsettled.contains(&true) {
             return Err(Error::Runtime(format!(
                 "{} needs a reset before it can step: it has not reset the env on this \
-                 connection, or its last step may have run without its answer arriving",
+                 connection, its last reset did not succeed, or its last step may have run without \
+                 its answer arriving",
                 self.name
             )));
         }

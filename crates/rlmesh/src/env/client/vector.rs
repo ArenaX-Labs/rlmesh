@@ -151,9 +151,9 @@ impl RemoteVectorEnv {
     /// by a reset since the last step; a lane stepped after its episode
     /// ended, without a reset, does not count).
     ///
-    /// It fails (the RuntimeError class) before this client's first `reset`, and after a step that
-    /// may have run unseen (it timed out, was cancelled, or its connection was lost) until the
-    /// next one.
+    /// It fails (the RuntimeError class) before this client's first `reset`, after a `reset` that
+    /// failed, and after a step that may have run unseen (it timed out, was cancelled, or its
+    /// connection was lost), until the next `reset` that succeeds.
     #[allow(clippy::type_complexity)]
     pub fn step(
         &mut self,
