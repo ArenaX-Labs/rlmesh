@@ -2414,7 +2414,7 @@ async fn a_board_on_the_datagram_path_takes_chunks_and_its_samples_reach_a_contr
     );
     let stats = robot.datagram_stats().expect("offered");
     assert!(stats.active && stats.unopened == 0, "{stats:?}");
-    assert_eq!(robot.datagram_fallbacks(), 0);
+    assert_eq!(robot.path_time().fallbacks, 0);
     assert_eq!(board.command_subscriptions, 0);
     assert_eq!(
         seen.lock().expect("seen").sent,
@@ -2680,7 +2680,7 @@ async fn a_host_moves_a_board_whose_chunks_stop_arriving_to_tcp_and_back_once_th
         "not driven over TCP after the move: {:?}",
         robot.datagram_stats()
     );
-    assert_eq!(robot.datagram_fallbacks(), 1);
+    assert_eq!(robot.path_time().fallbacks, 1);
     let stats = robot.datagram_stats().expect("stats");
     assert!(
         !stats.active && stats.fallbacks == 0,
@@ -2748,7 +2748,7 @@ async fn a_controller_that_stops_sending_leaves_a_board_on_the_datagram_path() {
     };
     let stats = robot.datagram_stats().expect("stats");
     assert!(held && stats.active, "{stats:?}");
-    assert_eq!(robot.datagram_fallbacks(), 0);
+    assert_eq!(robot.path_time().fallbacks, 0);
     assert_eq!(board.command_subscriptions, 0);
     tokio::select! {
         row = wait_health(&world, "the path still in use", |r| {
@@ -2783,7 +2783,7 @@ async fn a_strict_host_keeps_a_board_on_the_datagram_path_whatever_it_loses() {
     };
     let stats = robot.datagram_stats().expect("stats");
     assert!(held && stats.active, "{stats:?}");
-    assert_eq!(robot.datagram_fallbacks(), 0);
+    assert_eq!(robot.path_time().fallbacks, 0);
     tokio::select! {
         row = wait_health(&world, "the path kept", |r| {
             r.data_path == DataPath::Datagram && r.path_time.is_some_and(|t| t.fallbacks == 0)
@@ -2814,7 +2814,7 @@ async fn a_host_that_hears_no_samples_over_the_path_moves_the_board_back_to_tcp(
         !stats.active && stats.fallbacks == 0,
         "the host's, not the board's: {stats:?}"
     );
-    assert_eq!(robot.datagram_fallbacks(), 1);
+    assert_eq!(robot.path_time().fallbacks, 1);
     let row = tokio::select! {
         row = wait_health(&world, "the host's fallback", |r| {
             r.data_path == DataPath::Session && r.datagram_host.is_some_and(|h| h.fallbacks == 1)
@@ -2868,7 +2868,7 @@ async fn a_board_on_the_datagram_path_rides_out_an_outage_of_every_link() {
     };
     let stats = robot.datagram_stats().expect("stats");
     assert!(held && stats.active, "{stats:?}");
-    assert_eq!(robot.datagram_fallbacks(), 0);
+    assert_eq!(robot.path_time().fallbacks, 0);
     assert_eq!(board.command_subscriptions, 0);
     tokio::select! {
         row = wait_health(&world, "the path still in use", |r| {
