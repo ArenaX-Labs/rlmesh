@@ -12,11 +12,8 @@ use crate::wire::ids::{ChannelId, LeaseToken, ParticipantId};
 /// What a key is for, and so which kinds it carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum KeyPurpose {
-    /// `k_cmd`: chunks and lockstep requests under one token to one robot,
-    /// for parts of one transport priority.
+    /// `k_cmd`: chunks under one token to one robot, for parts of one transport priority.
     Command,
-    /// `k_obs`: one robot's lockstep replies under one token.
-    LockstepReply,
     /// `k_stream`: one part's samples and `_applied` entries.
     Stream,
     /// `k_estop`: one participant generation's e-stop signals.
@@ -57,7 +54,7 @@ pub struct IssuedKey {
     pub purpose: KeyPurpose,
     /// The only participant that may send under it (`None`: the host).
     pub sender: Option<ParticipantId>,
-    /// The robot it concerns (commands, lockstep replies, streams).
+    /// The robot it concerns (commands, streams).
     pub robot: Option<ParticipantId>,
     /// The parts it covers: a command key's parts, a stream key's part and
     /// its applied stream.

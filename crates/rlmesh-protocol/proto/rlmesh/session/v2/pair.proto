@@ -153,8 +153,8 @@ enum CtlStatus {
   CTL_STATUS_BUSY = 20;
 }
 
-// The level of a key's configured kinds (chunks, samples, applied entries, lockstep):
-// integrity only, or encrypted.
+// The level of a key's configured kinds (chunks, samples, applied entries): integrity only, or
+// encrypted.
 enum Security {
   SECURITY_UNSPECIFIED = 0;
   SECURITY_MAC = 1;
@@ -312,8 +312,7 @@ message LockstepStep {
   repeated PartValues commands = 5;
 }
 
-// A lockstep request on `l/{robot}` (kind 11 under the lease's `k_cmd`): the operation
-// travels in the authenticated body.
+// One operation asked of an env, inside a pair's `ChannelRequest`.
 message LockstepRequest {
   uint64 request_id = 1;
   oneof op {
@@ -363,7 +362,7 @@ message LockstepDescription {
   reserved "participant";
 }
 
-// The env's answer (kind 12 under the `k_obs` of the request's token).
+// The env's answer, inside a pair's `ChannelReply`.
 message LockstepResponse {
   uint64 request_id = 1;
   oneof result {

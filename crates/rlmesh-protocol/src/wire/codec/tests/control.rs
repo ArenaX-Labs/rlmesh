@@ -979,7 +979,7 @@ fn key_deliveries_and_a_boards_view_reply_carry_every_key_order_and_route() {
     };
     let keys = vec![
         key(1, KeyPurpose::Command, Security::Mac, Some("policy")),
-        key(2, KeyPurpose::LockstepReply, Security::Seal, Some("ur10e")),
+        key(2, KeyPurpose::Stream, Security::Seal, Some("ur10e")),
         key(3, KeyPurpose::Stream, Security::Mac, None),
         key(4, KeyPurpose::Estop, Security::Seal, Some("op")),
     ];

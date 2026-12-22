@@ -127,7 +127,6 @@ fn rejects_a_configured_kind_at_the_wrong_security() {
         Kind::Sample,
         Kind::Applied,
         Kind::LockstepRequest,
-        Kind::LockstepReply,
     ] {
         let mut clear = sign.seal(kind, KEYEXPR, b"x").unwrap();
         assert_eq!(

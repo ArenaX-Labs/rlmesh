@@ -46,7 +46,6 @@ pub(super) fn decode_key(buf: &[u8]) -> Result<IssuedKey, WireError> {
 pub(super) fn key_to_pb(k: &IssuedKey) -> pb::Key {
     let purpose = match k.purpose {
         KeyPurpose::Command => pb::KeyPurpose::Command,
-        KeyPurpose::LockstepReply => pb::KeyPurpose::LockstepReply,
         KeyPurpose::Stream => pb::KeyPurpose::Stream,
         KeyPurpose::Estop => pb::KeyPurpose::Estop,
     };
@@ -80,7 +79,6 @@ pub(super) fn key_to_pb(k: &IssuedKey) -> pb::Key {
 pub(super) fn key_from_pb(k: pb::Key) -> Result<IssuedKey, WireError> {
     let purpose = match pb::KeyPurpose::try_from(k.purpose) {
         Ok(pb::KeyPurpose::Command) => KeyPurpose::Command,
-        Ok(pb::KeyPurpose::LockstepReply) => KeyPurpose::LockstepReply,
         Ok(pb::KeyPurpose::Stream) => KeyPurpose::Stream,
         Ok(pb::KeyPurpose::Estop) => KeyPurpose::Estop,
         _ => return Err(bad_enum("key purpose", k.purpose)),

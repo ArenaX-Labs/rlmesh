@@ -15,7 +15,7 @@
 //!
 //! **Keys**: the host draws every other key, delivers it on `p/{participant}/keys` sealed under
 //! the recipient's `k_down`, and retries until the recipient's `KeysAck`. A grant that mints a
-//! token is applied only once every robot acknowledged its `k_cmd` and `k_obs`; the holder gets
+//! token is applied only once every robot acknowledged its `k_cmd`; the holder gets
 //! its keys in the reply, and a retry of the pending request joins it.
 //!
 //! **Slow peers**: the host task never makes a send that could block on a link that stopped

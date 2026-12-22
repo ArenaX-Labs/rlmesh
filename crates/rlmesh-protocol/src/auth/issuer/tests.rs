@@ -296,7 +296,6 @@ fn grants_are_capped_per_device_and_robot_and_a_higher_class_evicts_the_newest_l
             priority: ChannelPriority::Realtime,
             security: Security::Mac,
         }],
-        reads_all: vec![pid("arm")],
     };
     let model = PriorityClass::Model;
     let a = issuer.prepare_grant(&mut rng, request("a", "d1", model, 1), 0);
@@ -388,7 +387,6 @@ fn a_detach_fails_the_pending_grants_that_needed_it_and_no_others() {
                 priority: ChannelPriority::Realtime,
                 security: Security::Mac,
             }],
-            reads_all: Vec::new(),
         };
         issuer
             .prepare_grant(&mut rng, request, 0)
@@ -435,7 +433,6 @@ fn a_reattach_that_cannot_draw_its_keys_still_returns_the_grants_it_failed() {
             priority: ChannelPriority::Realtime,
             security: Security::Mac,
         }],
-        reads_all: Vec::new(),
     };
     let id = issuer
         .prepare_grant(&mut rng, request, 0)
@@ -474,7 +471,7 @@ fn a_committed_grant_hands_its_holder_the_keys_until_its_token_ends() {
         join(&mut issuer, &mut rng, who, 1, robot);
         rings.insert(pid(who), Keyring::new(Some(pid(who)), 1));
     }
-    let request = |holder: &str, token, reads_all: Vec<ParticipantId>| GrantRequest {
+    let request = |holder: &str, token| GrantRequest {
         holder: pid(holder),
         holder_generation: 1,
         device: holder.into(),
@@ -491,11 +488,10 @@ fn a_committed_grant_hands_its_holder_the_keys_until_its_token_ends() {
             security: Security::Mac,
         })
         .to_vec(),
-        reads_all,
     };
     let access = Access::default();
     let id = issuer
-        .prepare_grant(&mut rng, request("controller", 7, vec![pid("arm")]), 0)
+        .prepare_grant(&mut rng, request("controller", 7), 0)
         .expect("prepared")
         .id;
     assert!(
@@ -532,7 +528,6 @@ fn a_committed_grant_hands_its_holder_the_keys_until_its_token_ends() {
         [
             (KeyPurpose::Command, true, Security::Mac),
             (KeyPurpose::Command, true, Security::Mac),
-            (KeyPurpose::LockstepReply, false, Security::Mac),
         ]
     );
     let mut parts: Vec<ChannelId> = committed.key_ids.iter().map(|(c, _)| *c).collect();
@@ -565,7 +560,7 @@ fn a_committed_grant_hands_its_holder_the_keys_until_its_token_ends() {
         ]
     );
     let pending = issuer
-        .prepare_grant(&mut rng, request("viewer", 8, Vec::new()), 5)
+        .prepare_grant(&mut rng, request("viewer", 8), 5)
         .expect("prepared");
     issuer.end_tokens(|_| false);
     let robot = issuer.get_keys(&pid("arm"), 1, &access);

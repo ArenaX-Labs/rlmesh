@@ -260,7 +260,7 @@ pub struct LockstepDescription {
     pub requires: Vec<String>,
 }
 
-/// The env's answer: kind 12 under the `k_obs` of the request's token.
+/// The env's answer, inside a pair's reply.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LockstepResponse {
     /// The request it answers.

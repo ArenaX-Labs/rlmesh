@@ -455,12 +455,11 @@ fn delivered(link: &Link, id: u32, purpose: KeyPurpose, sender: &str, send: bool
 }
 
 #[test]
-fn a_links_samples_chunks_and_lockstep_reach_the_other_side_under_delivered_keys() {
+fn a_links_samples_and_chunks_reach_the_other_side_under_delivered_keys() {
     let (mut robot, mut controller, _) = linked_pair();
     for (id, purpose, sender, sending) in [
         (20, KeyPurpose::Stream, "robot", true),
         (21, KeyPurpose::Command, "controller", false),
-        (22, KeyPurpose::LockstepReply, "robot", true),
     ] {
         let at_robot = delivered(&robot, id, purpose, sender, sending);
         let at_controller = delivered(&controller, id, purpose, sender, !sending);

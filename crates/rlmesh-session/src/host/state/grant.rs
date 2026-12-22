@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::wire::{ChannelId, CtlError, CtlStatus, IssuedKey, Lease, ParticipantId};
+use crate::wire::{ChannelId, CtlError, CtlStatus, IssuedKey, Lease};
 use rlmesh_protocol::auth::issuer::{GrantId, GrantPart, GrantRequest, Prepared};
 use rlmesh_protocol::crypto::Kind;
 use tracing::{info, warn};
@@ -49,23 +49,6 @@ impl HostState {
                 })
             })
             .collect();
-        let mut robots: Vec<&ParticipantId> = Vec::new();
-        for part in &parts {
-            if !robots.contains(&&part.robot) {
-                robots.push(&part.robot);
-            }
-        }
-        let access = &self.authority.config().access;
-        let reads_all = robots
-            .into_iter()
-            .filter(|robot| {
-                self.authority
-                    .parts()
-                    .filter(|p| &p.owner == *robot)
-                    .all(|p| access.may_read(&speaker.identity.device, robot, p.path.as_str()))
-            })
-            .cloned()
-            .collect();
         let grant = GrantRequest {
             holder: speaker.participant().clone(),
             holder_generation: speaker.identity.generation,
@@ -73,7 +56,6 @@ impl HostState {
             class: minted[0].priority,
             token,
             parts,
-            reads_all,
         };
         match self.auth.issuer().prepare_grant(&mut *self.rng, grant, now) {
             Ok(Prepared { id, evicted }) => {
