@@ -3603,7 +3603,6 @@
       "BindingRefused",
       "BindingTable",
       "BoardData",
-      "Clock",
       "Command",
       "Controller",
       "Host",
@@ -3686,20 +3685,6 @@
         },
         "stability": "Experimental"
       },
-      "Clock": {
-        "kind": "class",
-        "members": {
-          "LOCKSTEP": {
-            "kind": "attribute",
-            "signature": "LOCKSTEP"
-          },
-          "WALL": {
-            "kind": "attribute",
-            "signature": "WALL"
-          }
-        },
-        "stability": "Experimental"
-      },
       "Command": {
         "kind": "class",
         "members": {
@@ -3743,15 +3728,11 @@
           },
           "bind": {
             "kind": "function",
-            "signature": "bind(robot: str | SupportsResetStep | SupportsMake | None = None, *, under: str | None = None, at: Mapping[str, str] | None = None, names: Mapping[str, str] | None = None, allow: Sequence[Conversion] | None = None, timeout: float | None | Literal['controller'] = 'controller', **captures: str) -> Self"
+            "signature": "bind(robot: str | None = None, *, under: str | None = None, at: Mapping[str, str] | None = None, names: Mapping[str, str] | None = None, allow: Sequence[Conversion] | None = None, timeout: float | None | Literal['controller'] = 'controller', **captures: str) -> Self"
           },
           "binding": {
             "kind": "property",
             "signature": "property binding: BindingTable"
-          },
-          "clock": {
-            "kind": "property",
-            "signature": "property clock: Clock"
           },
           "close": {
             "kind": "function",
@@ -3795,7 +3776,7 @@
           },
           "run": {
             "kind": "function",
-            "signature": "run(predict: Predict, *, duration: float | None = None, mode: RunMode = RunMode.COMMAND, on_step: Callable[[Step[ArrayT]], object] | None = None, resume: Resume | None = None, episodes: int | None = None, seed: int | None = None) -> RunStats"
+            "signature": "run(predict: Predict, *, duration: float | None = None, mode: RunMode = RunMode.COMMAND, on_step: Callable[[Step[ArrayT]], object] | None = None, resume: Resume | None = None) -> RunStats"
           },
           "send": {
             "kind": "function",
@@ -3998,13 +3979,9 @@
           "report_safe": {
             "kind": "function",
             "signature": "report_safe(reason: str) -> None"
-          },
-          "serve": {
-            "kind": "function",
-            "signature": "serve(step: Callable[[], Any], reset: Callable[[int | None, dict[str, Any] | None], Any] | None = None, *, background: bool = False, timeout: float = 10.0) -> None"
           }
         },
-        "signature": "Robot(name: str, *, session: Host | str = '', timeout: float = 10.0, on_handover: Callable[[str, str, str], None] | None = None, clock: Clock | Literal['wall', 'lockstep'] = Clock.WALL) -> None",
+        "signature": "Robot(name: str, *, session: Host | str = '', timeout: float = 10.0, on_handover: Callable[[str, str, str], None] | None = None) -> None",
         "stability": "Experimental"
       },
       "RunMode": {
@@ -4125,7 +4102,7 @@
       },
       "drive": {
         "kind": "function",
-        "signature": "drive(spec: Mapping[str, Any], robot: str | None, predict: Predict, *, session: Host | str, name: str = 'controller', priority: str = 'model', under: str | None = None, at: Mapping[str, str] | None = None, names: Mapping[str, str] | None = None, allow: Sequence[Conversion] | None = None, duration: float | None = None, mode: RunMode = RunMode.COMMAND, on_step: Callable[[Step[Any]], object] | None = None, timeout: float | None = 10.0, publishes: Mapping[str, Any] | None = None, resume: Resume | None = None, episodes: int | None = None, seed: int | None = None, **captures: str) -> RunStats",
+        "signature": "drive(spec: Mapping[str, Any], robot: str | None, predict: Predict, *, session: Host | str, name: str = 'controller', priority: str = 'model', under: str | None = None, at: Mapping[str, str] | None = None, names: Mapping[str, str] | None = None, allow: Sequence[Conversion] | None = None, duration: float | None = None, mode: RunMode = RunMode.COMMAND, on_step: Callable[[Step[Any]], object] | None = None, timeout: float | None = 10.0, publishes: Mapping[str, Any] | None = None, resume: Resume | None = None, **captures: str) -> RunStats",
         "stability": "Experimental"
       },
       "inputs": {
@@ -4975,7 +4952,6 @@
       "BindingRefused",
       "BindingTable",
       "BoardData",
-      "Clock",
       "Command",
       "Controller",
       "Host",
@@ -5058,20 +5034,6 @@
         },
         "stability": "Experimental"
       },
-      "Clock": {
-        "kind": "class",
-        "members": {
-          "LOCKSTEP": {
-            "kind": "attribute",
-            "signature": "LOCKSTEP"
-          },
-          "WALL": {
-            "kind": "attribute",
-            "signature": "WALL"
-          }
-        },
-        "stability": "Experimental"
-      },
       "Command": {
         "kind": "class",
         "members": {
@@ -5115,15 +5077,11 @@
           },
           "bind": {
             "kind": "function",
-            "signature": "bind(robot: str | SupportsResetStep | SupportsMake | None = None, *, under: str | None = None, at: Mapping[str, str] | None = None, names: Mapping[str, str] | None = None, allow: Sequence[Conversion] | None = None, timeout: float | None | Literal['controller'] = 'controller', **captures: str) -> Self"
+            "signature": "bind(robot: str | None = None, *, under: str | None = None, at: Mapping[str, str] | None = None, names: Mapping[str, str] | None = None, allow: Sequence[Conversion] | None = None, timeout: float | None | Literal['controller'] = 'controller', **captures: str) -> Self"
           },
           "binding": {
             "kind": "property",
             "signature": "property binding: BindingTable"
-          },
-          "clock": {
-            "kind": "property",
-            "signature": "property clock: Clock"
           },
           "close": {
             "kind": "function",
@@ -5167,7 +5125,7 @@
           },
           "run": {
             "kind": "function",
-            "signature": "run(predict: Predict, *, duration: float | None = None, mode: RunMode = RunMode.COMMAND, on_step: Callable[[Step[ArrayT]], object] | None = None, resume: Resume | None = None, episodes: int | None = None, seed: int | None = None) -> RunStats"
+            "signature": "run(predict: Predict, *, duration: float | None = None, mode: RunMode = RunMode.COMMAND, on_step: Callable[[Step[ArrayT]], object] | None = None, resume: Resume | None = None) -> RunStats"
           },
           "send": {
             "kind": "function",
@@ -5370,13 +5328,9 @@
           "report_safe": {
             "kind": "function",
             "signature": "report_safe(reason: str) -> None"
-          },
-          "serve": {
-            "kind": "function",
-            "signature": "serve(step: Callable[[], Any], reset: Callable[[int | None, dict[str, Any] | None], Any] | None = None, *, background: bool = False, timeout: float = 10.0) -> None"
           }
         },
-        "signature": "Robot(name: str, *, session: Host | str = '', timeout: float = 10.0, on_handover: Callable[[str, str, str], None] | None = None, clock: Clock | Literal['wall', 'lockstep'] = Clock.WALL) -> None",
+        "signature": "Robot(name: str, *, session: Host | str = '', timeout: float = 10.0, on_handover: Callable[[str, str, str], None] | None = None) -> None",
         "stability": "Experimental"
       },
       "RunMode": {
@@ -5497,7 +5451,7 @@
       },
       "drive": {
         "kind": "function",
-        "signature": "drive(spec: Mapping[str, Any], robot: str | None, predict: Predict, *, session: Host | str, name: str = 'controller', priority: str = 'model', under: str | None = None, at: Mapping[str, str] | None = None, names: Mapping[str, str] | None = None, allow: Sequence[Conversion] | None = None, duration: float | None = None, mode: RunMode = RunMode.COMMAND, on_step: Callable[[Step[Any]], object] | None = None, timeout: float | None = 10.0, publishes: Mapping[str, Any] | None = None, resume: Resume | None = None, episodes: int | None = None, seed: int | None = None, **captures: str) -> RunStats",
+        "signature": "drive(spec: Mapping[str, Any], robot: str | None, predict: Predict, *, session: Host | str, name: str = 'controller', priority: str = 'model', under: str | None = None, at: Mapping[str, str] | None = None, names: Mapping[str, str] | None = None, allow: Sequence[Conversion] | None = None, duration: float | None = None, mode: RunMode = RunMode.COMMAND, on_step: Callable[[Step[Any]], object] | None = None, timeout: float | None = 10.0, publishes: Mapping[str, Any] | None = None, resume: Resume | None = None, **captures: str) -> RunStats",
         "stability": "Experimental"
       },
       "inputs": {
@@ -5630,7 +5584,6 @@
       "BindingRefused",
       "BindingTable",
       "BoardData",
-      "Clock",
       "Command",
       "Controller",
       "Host",
@@ -5713,20 +5666,6 @@
         },
         "stability": "Experimental"
       },
-      "Clock": {
-        "kind": "class",
-        "members": {
-          "LOCKSTEP": {
-            "kind": "attribute",
-            "signature": "LOCKSTEP"
-          },
-          "WALL": {
-            "kind": "attribute",
-            "signature": "WALL"
-          }
-        },
-        "stability": "Experimental"
-      },
       "Command": {
         "kind": "class",
         "members": {
@@ -5770,15 +5709,11 @@
           },
           "bind": {
             "kind": "function",
-            "signature": "bind(robot: str | SupportsResetStep | SupportsMake | None = None, *, under: str | None = None, at: Mapping[str, str] | None = None, names: Mapping[str, str] | None = None, allow: Sequence[Conversion] | None = None, timeout: float | None | Literal['controller'] = 'controller', **captures: str) -> Self"
+            "signature": "bind(robot: str | None = None, *, under: str | None = None, at: Mapping[str, str] | None = None, names: Mapping[str, str] | None = None, allow: Sequence[Conversion] | None = None, timeout: float | None | Literal['controller'] = 'controller', **captures: str) -> Self"
           },
           "binding": {
             "kind": "property",
             "signature": "property binding: BindingTable"
-          },
-          "clock": {
-            "kind": "property",
-            "signature": "property clock: Clock"
           },
           "close": {
             "kind": "function",
@@ -5822,7 +5757,7 @@
           },
           "run": {
             "kind": "function",
-            "signature": "run(predict: Predict, *, duration: float | None = None, mode: RunMode = RunMode.COMMAND, on_step: Callable[[Step[ArrayT]], object] | None = None, resume: Resume | None = None, episodes: int | None = None, seed: int | None = None) -> RunStats"
+            "signature": "run(predict: Predict, *, duration: float | None = None, mode: RunMode = RunMode.COMMAND, on_step: Callable[[Step[ArrayT]], object] | None = None, resume: Resume | None = None) -> RunStats"
           },
           "send": {
             "kind": "function",
@@ -6063,13 +5998,9 @@
           "report_safe": {
             "kind": "function",
             "signature": "report_safe(reason: str) -> None"
-          },
-          "serve": {
-            "kind": "function",
-            "signature": "serve(step: Callable[[], Any], reset: Callable[[int | None, dict[str, Any] | None], Any] | None = None, *, background: bool = False, timeout: float = 10.0) -> None"
           }
         },
-        "signature": "Robot(name: str, *, session: Host | str = '', timeout: float = 10.0, on_handover: Callable[[str, str, str], None] | None = None, clock: Clock | Literal['wall', 'lockstep'] = Clock.WALL)",
+        "signature": "Robot(name: str, *, session: Host | str = '', timeout: float = 10.0, on_handover: Callable[[str, str, str], None] | None = None)",
         "stability": "Experimental"
       },
       "RunMode": {
@@ -6258,7 +6189,7 @@
       },
       "drive": {
         "kind": "function",
-        "signature": "drive(spec: Mapping[str, Any], robot: str | None, predict: Predict, *, session: Host | str, name: str = 'controller', priority: str = 'model', under: str | None = None, at: Mapping[str, str] | None = None, names: Mapping[str, str] | None = None, allow: Sequence[Conversion] | None = None, duration: float | None = None, mode: RunMode = RunMode.COMMAND, on_step: Callable[[Step[Any]], object] | None = None, timeout: float | None = 10.0, publishes: Mapping[str, Any] | None = None, resume: Resume | None = None, episodes: int | None = None, seed: int | None = None, **captures: str) -> RunStats",
+        "signature": "drive(spec: Mapping[str, Any], robot: str | None, predict: Predict, *, session: Host | str, name: str = 'controller', priority: str = 'model', under: str | None = None, at: Mapping[str, str] | None = None, names: Mapping[str, str] | None = None, allow: Sequence[Conversion] | None = None, duration: float | None = None, mode: RunMode = RunMode.COMMAND, on_step: Callable[[Step[Any]], object] | None = None, timeout: float | None = 10.0, publishes: Mapping[str, Any] | None = None, resume: Resume | None = None, **captures: str) -> RunStats",
         "stability": "Experimental"
       },
       "inputs": {
@@ -7525,12 +7456,10 @@
     "exports": [
       "ChunkTiming",
       "ClockRefusal",
-      "ControllerStats",
       "DatagramEnd",
       "DatagramRelay",
       "EdgeClockRefusal",
       "EdgeStats",
-      "Episode",
       "Event",
       "HandBack",
       "Health",
@@ -7541,7 +7470,6 @@
       "InputStats",
       "Link",
       "LinkRun",
-      "LockstepStats",
       "NoticeEvent",
       "ParkEvent",
       "PathTime",
@@ -7599,80 +7527,6 @@
           "participant": {
             "kind": "attribute",
             "signature": "participant: str"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "ControllerStats": {
-        "kind": "class",
-        "members": {
-          "aligned_to": {
-            "kind": "attribute",
-            "signature": "aligned_to: str | None"
-          },
-          "chunks_sent": {
-            "kind": "attribute",
-            "signature": "chunks_sent: int"
-          },
-          "clock": {
-            "kind": "attribute",
-            "signature": "clock: Literal['wall']"
-          },
-          "clock_refused": {
-            "kind": "attribute",
-            "signature": "clock_refused: list[str]"
-          },
-          "completions": {
-            "kind": "attribute",
-            "signature": "completions: int"
-          },
-          "drifting": {
-            "kind": "attribute",
-            "signature": "drifting: bool"
-          },
-          "inputs": {
-            "kind": "attribute",
-            "signature": "inputs: list[InputStats]"
-          },
-          "latency_max_ms": {
-            "kind": "attribute",
-            "signature": "latency_max_ms: float | None"
-          },
-          "latency_p50_ms": {
-            "kind": "attribute",
-            "signature": "latency_p50_ms: float | None"
-          },
-          "latency_p99_ms": {
-            "kind": "attribute",
-            "signature": "latency_p99_ms: float | None"
-          },
-          "parked": {
-            "kind": "attribute",
-            "signature": "parked: list[str]"
-          },
-          "phase_offset_ms": {
-            "kind": "attribute",
-            "signature": "phase_offset_ms: float"
-          },
-          "send_errors": {
-            "kind": "attribute",
-            "signature": "send_errors: int"
-          },
-          "shadow_predictions": {
-            "kind": "attribute",
-            "signature": "shadow_predictions: int"
-          },
-          "skipped": {
-            "kind": "attribute",
-            "signature": "skipped: dict[str, int]"
-          },
-          "starts": {
-            "kind": "attribute",
-            "signature": "starts: int"
-          },
-          "waiting": {
-            "kind": "attribute",
-            "signature": "waiting: str | None"
           }
         },
         "stability": "Experimental"
@@ -7807,11 +7661,6 @@
             "signature": "safe_reports: int"
           }
         },
-        "stability": "Experimental"
-      },
-      "Episode": {
-        "kind": "type alias",
-        "signature": "Episode = TypedDict('Episode', {'return': float, 'steps': int, 'terminated': bool, 'truncated': bool})",
         "stability": "Experimental"
       },
       "Event": {
@@ -8101,34 +7950,12 @@
         },
         "stability": "Experimental"
       },
-      "LockstepStats": {
-        "kind": "class",
-        "members": {
-          "chunks_sent": {
-            "kind": "attribute",
-            "signature": "chunks_sent: int"
-          },
-          "clock": {
-            "kind": "attribute",
-            "signature": "clock: Literal['lockstep']"
-          },
-          "episodes": {
-            "kind": "attribute",
-            "signature": "episodes: list[Episode]"
-          },
-          "starts": {
-            "kind": "attribute",
-            "signature": "starts: int"
-          }
-        },
-        "stability": "Experimental"
-      },
       "NoticeEvent": {
         "kind": "class",
         "members": {
           "kind": {
             "kind": "attribute",
-            "signature": "kind: Literal['robot_held', 'clock_refused', 'waiting_to_arm', 'shadowing', 'commanding']"
+            "signature": "kind: Literal['robot_held', 'clock_refused', 'waiting_to_arm']"
           },
           "message": {
             "kind": "attribute",
@@ -8244,8 +8071,73 @@
         "stability": "Experimental"
       },
       "RunStats": {
-        "kind": "type alias",
-        "signature": "RunStats = ControllerStats | LockstepStats",
+        "kind": "class",
+        "members": {
+          "aligned_to": {
+            "kind": "attribute",
+            "signature": "aligned_to: str | None"
+          },
+          "chunks_sent": {
+            "kind": "attribute",
+            "signature": "chunks_sent: int"
+          },
+          "clock_refused": {
+            "kind": "attribute",
+            "signature": "clock_refused: list[str]"
+          },
+          "completions": {
+            "kind": "attribute",
+            "signature": "completions: int"
+          },
+          "drifting": {
+            "kind": "attribute",
+            "signature": "drifting: bool"
+          },
+          "inputs": {
+            "kind": "attribute",
+            "signature": "inputs: list[InputStats]"
+          },
+          "latency_max_ms": {
+            "kind": "attribute",
+            "signature": "latency_max_ms: float | None"
+          },
+          "latency_p50_ms": {
+            "kind": "attribute",
+            "signature": "latency_p50_ms: float | None"
+          },
+          "latency_p99_ms": {
+            "kind": "attribute",
+            "signature": "latency_p99_ms: float | None"
+          },
+          "parked": {
+            "kind": "attribute",
+            "signature": "parked: list[str]"
+          },
+          "phase_offset_ms": {
+            "kind": "attribute",
+            "signature": "phase_offset_ms: float"
+          },
+          "send_errors": {
+            "kind": "attribute",
+            "signature": "send_errors: int"
+          },
+          "shadow_predictions": {
+            "kind": "attribute",
+            "signature": "shadow_predictions: int"
+          },
+          "skipped": {
+            "kind": "attribute",
+            "signature": "skipped: dict[str, int]"
+          },
+          "starts": {
+            "kind": "attribute",
+            "signature": "starts: int"
+          },
+          "waiting": {
+            "kind": "attribute",
+            "signature": "waiting: str | None"
+          }
+        },
         "stability": "Experimental"
       }
     }
@@ -9721,7 +9613,6 @@
       "BindingRefused",
       "BindingTable",
       "BoardData",
-      "Clock",
       "Command",
       "Controller",
       "Host",
@@ -9804,20 +9695,6 @@
         },
         "stability": "Experimental"
       },
-      "Clock": {
-        "kind": "class",
-        "members": {
-          "LOCKSTEP": {
-            "kind": "attribute",
-            "signature": "LOCKSTEP"
-          },
-          "WALL": {
-            "kind": "attribute",
-            "signature": "WALL"
-          }
-        },
-        "stability": "Experimental"
-      },
       "Command": {
         "kind": "class",
         "members": {
@@ -9861,15 +9738,11 @@
           },
           "bind": {
             "kind": "function",
-            "signature": "bind(robot: str | SupportsResetStep | SupportsMake | None = None, *, under: str | None = None, at: Mapping[str, str] | None = None, names: Mapping[str, str] | None = None, allow: Sequence[Conversion] | None = None, timeout: float | None | Literal['controller'] = 'controller', **captures: str) -> Self"
+            "signature": "bind(robot: str | None = None, *, under: str | None = None, at: Mapping[str, str] | None = None, names: Mapping[str, str] | None = None, allow: Sequence[Conversion] | None = None, timeout: float | None | Literal['controller'] = 'controller', **captures: str) -> Self"
           },
           "binding": {
             "kind": "property",
             "signature": "property binding: BindingTable"
-          },
-          "clock": {
-            "kind": "property",
-            "signature": "property clock: Clock"
           },
           "close": {
             "kind": "function",
@@ -9913,7 +9786,7 @@
           },
           "run": {
             "kind": "function",
-            "signature": "run(predict: Predict, *, duration: float | None = None, mode: RunMode = RunMode.COMMAND, on_step: Callable[[Step[ArrayT]], object] | None = None, resume: Resume | None = None, episodes: int | None = None, seed: int | None = None) -> RunStats"
+            "signature": "run(predict: Predict, *, duration: float | None = None, mode: RunMode = RunMode.COMMAND, on_step: Callable[[Step[ArrayT]], object] | None = None, resume: Resume | None = None) -> RunStats"
           },
           "send": {
             "kind": "function",
@@ -10116,13 +9989,9 @@
           "report_safe": {
             "kind": "function",
             "signature": "report_safe(reason: str) -> None"
-          },
-          "serve": {
-            "kind": "function",
-            "signature": "serve(step: Callable[[], Any], reset: Callable[[int | None, dict[str, Any] | None], Any] | None = None, *, background: bool = False, timeout: float = 10.0) -> None"
           }
         },
-        "signature": "Robot(name: str, *, session: Host | str = '', timeout: float = 10.0, on_handover: Callable[[str, str, str], None] | None = None, clock: Clock | Literal['wall', 'lockstep'] = Clock.WALL) -> None",
+        "signature": "Robot(name: str, *, session: Host | str = '', timeout: float = 10.0, on_handover: Callable[[str, str, str], None] | None = None) -> None",
         "stability": "Experimental"
       },
       "RunMode": {
@@ -10243,7 +10112,7 @@
       },
       "drive": {
         "kind": "function",
-        "signature": "drive(spec: Mapping[str, Any], robot: str | None, predict: Predict, *, session: Host | str, name: str = 'controller', priority: str = 'model', under: str | None = None, at: Mapping[str, str] | None = None, names: Mapping[str, str] | None = None, allow: Sequence[Conversion] | None = None, duration: float | None = None, mode: RunMode = RunMode.COMMAND, on_step: Callable[[Step[Any]], object] | None = None, timeout: float | None = 10.0, publishes: Mapping[str, Any] | None = None, resume: Resume | None = None, episodes: int | None = None, seed: int | None = None, **captures: str) -> RunStats",
+        "signature": "drive(spec: Mapping[str, Any], robot: str | None, predict: Predict, *, session: Host | str, name: str = 'controller', priority: str = 'model', under: str | None = None, at: Mapping[str, str] | None = None, names: Mapping[str, str] | None = None, allow: Sequence[Conversion] | None = None, duration: float | None = None, mode: RunMode = RunMode.COMMAND, on_step: Callable[[Step[Any]], object] | None = None, timeout: float | None = 10.0, publishes: Mapping[str, Any] | None = None, resume: Resume | None = None, **captures: str) -> RunStats",
         "stability": "Experimental"
       },
       "inputs": {

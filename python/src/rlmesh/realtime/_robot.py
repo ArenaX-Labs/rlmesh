@@ -2,18 +2,16 @@
 
 from __future__ import annotations
 
-import json
 import warnings
 from collections.abc import Callable, Mapping
 from types import TracebackType
-from typing import TYPE_CHECKING, Any, ClassVar, Generic, Literal, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Generic, cast
 
 from .._client._endpoint import redact_address
 from .._control import Control
-from .._rlmesh import SessionException, V2Due, V2LockstepRobot, V2Robot
+from .._rlmesh import SessionException, V2Due, V2Robot
 from .._value_conversion import ValueBridge, identity_bridge
 from . import parts
-from ._clock import Clock
 from ._convert import (
     ArrayT,
     _Field,  # pyright: ignore[reportPrivateUsage]
@@ -125,9 +123,6 @@ class Robot(Generic[ArrayT]):
     joins the local session or hosts it, by the hosting rule (:class:`Host`),
     so a controller left without ``session=`` finds the robot.
 
-    ``clock`` is a :class:`Clock` (or its value, ``"wall"`` or
-    ``"lockstep"``). A lockstep robot is served with :meth:`serve`.
-
     When the host drops the robot (a network gap past its presence grace)
     it joins again on its own; meanwhile its edge holds, then goes safe.
     The first :meth:`Part.due` after it joined again asks for the safe
@@ -158,15 +153,7 @@ class Robot(Generic[ArrayT]):
         session: Host | str = "",
         timeout: float = 10.0,
         on_handover: Callable[[str, str, str], None] | None = None,
-        clock: Clock | Literal["wall", "lockstep"] = Clock.WALL,
     ) -> None:
-        try:
-            self._clock = Clock(clock)
-        except ValueError:
-            raise ValueError(
-                f"clock={clock!r}: rlmesh.realtime.Clock.WALL or "
-                "rlmesh.realtime.Clock.LOCKSTEP"
-            ) from None
         self._name = name
         self._address = _address(session)
         self._timeout = timeout
@@ -174,8 +161,6 @@ class Robot(Generic[ArrayT]):
         self._control: Control | None = None
         self._map: dict[str, dict[str, Any]] = {}
         self._native: V2Robot | None = None
-        self._lockstep: V2LockstepRobot | None = None
-        self._step: dict[str, Any] | None = None
         self._fields: dict[str, tuple[_Field, ...]] = {}
         self._kinds: dict[str, str] = {}
         self._commanded: set[str] = set()
@@ -185,9 +170,8 @@ class Robot(Generic[ArrayT]):
         """Declare the part at ``path`` and return its handle, before :meth:`connect`.
 
         ``part`` is a value from :mod:`~rlmesh.realtime.parts`, or a mapping
-        in the host's format (a map loaded from JSON). A commanded part on
-        a wall-clock robot names its ``safe`` behaviour. A lockstep robot
-        never runs one, and takes ``Safe.STOP`` when none is named.
+        in the host's format (a map loaded from JSON). A commanded part
+        names its ``safe`` behaviour.
         """
         if self._native is not None:
             raise SessionException(
@@ -204,12 +188,10 @@ class Robot(Generic[ArrayT]):
                 f"{path}: a part from rlmesh.realtime.parts or a mapping, not {part!r}"
             )
         if entry.get("command") is not None and entry.get("safe") is None:
-            if self._clock is not Clock.LOCKSTEP:
-                raise ValueError(
-                    f"{path} takes commands: name its safe behaviour "
-                    "(safe=Safe.STOP, Safe.HOLD or Safe.custom(...))"
-                )
-            entry["safe"] = "stop"
+            raise ValueError(
+                f"{path} takes commands: name its safe behaviour "
+                "(safe=Safe.STOP, Safe.HOLD or Safe.custom(...))"
+            )
         self._map[path] = entry
         self._kinds[path] = str(entry.get("kind", ""))
         if entry.get("command") is not None:
@@ -228,21 +210,15 @@ class Robot(Generic[ArrayT]):
                 "to stop it there, or loop with control(), which does",
                 stacklevel=2,
             )
-        if self._clock is Clock.LOCKSTEP:
-            self._lockstep = V2LockstepRobot(
-                self._address, self._name, _json(self._map)
-            )
-            self._native = cast("V2Robot", self._lockstep)
-        else:
-            self._native = V2Robot(
-                self._address, self._name, _json(self._map), self._timeout
-            )
+        self._native = V2Robot(
+            self._address, self._name, _json(self._map), self._timeout
+        )
         self._adopt()
         return self
 
     def _unattended_handovers(self) -> list[str]:
         """The parts of a shared command group that keep moving through a handover nobody handles."""
-        if self._on_handover is not None or self._clock is Clock.LOCKSTEP:
+        if self._on_handover is not None:
             return []
         groups = [part.get("group") for part in self._map.values()]
         return [
@@ -316,65 +292,6 @@ class Robot(Generic[ArrayT]):
         """Every robot held until re-armed by name: ``robot``, ``reason``, ``detail``, ``at_ns``, ``message``."""
         return cast("list[Held]", self._live.held)
 
-    def serve(
-        self,
-        step: Callable[[], Any],
-        reset: Callable[[int | None, dict[str, Any] | None], Any] | None = None,
-        *,
-        background: bool = False,
-        timeout: float = 10.0,
-    ) -> None:
-        """Serve a lockstep robot's steps: one ``step()`` per step.
-
-        Inside ``step`` each commanded part's :meth:`Part.due` is that
-        step's command, validated and clamped to the part's ``limits`` as a
-        wall-clock edge would (``None``: not commanded this step); a step
-        with an invalid command (a NaN) is refused before ``step`` runs.
-        Inside ``step`` and ``reset(seed, options)`` the robot publishes its
-        parts; each returns ``None`` or ``(reward, terminated, truncated[,
-        info])`` (``reset`` may return just ``info``). Declares and arms
-        first; with ``background``, returns once serving (stop with
-        :meth:`close`). Whoever drives it (a :class:`Controller`, or
-        ``RemoteEnv`` at :attr:`address`) owns its time.
-        """
-        if self._clock is not Clock.LOCKSTEP:
-            raise RuntimeError(
-                f"{self.name} runs on the wall clock: "
-                "rlmesh.realtime.Robot(..., clock=rlmesh.realtime.Clock.LOCKSTEP)"
-            )
-        lockstep = cast("V2LockstepRobot", self._live)
-
-        def outcome(result: Any) -> tuple[float, bool, bool, str]:
-            if result is None:
-                return (0.0, False, False, "")
-            if isinstance(result, Mapping):
-                return (0.0, False, False, _json(result))
-            reward, terminated, truncated, *rest = result
-            info = rest[0] if rest else None
-            return (
-                float(reward),
-                bool(terminated),
-                bool(truncated),
-                "" if info is None else _json(info),
-            )
-
-        decode = self._bridge.decode
-
-        def on_step(commands: dict[str, Any]) -> tuple[float, bool, bool, str]:
-            self._step = {path: decode(value) for path, value in commands.items()}
-            try:
-                return outcome(step())
-            finally:
-                self._step = None
-
-        def on_reset(
-            seed: int | None, options_json: str
-        ) -> tuple[float, bool, bool, str]:
-            options = json.loads(options_json) if options_json else None
-            return outcome(reset(seed, options) if reset is not None else None)
-
-        lockstep.serve(on_step, on_reset, background, timeout)
-
     def control(self, safe: Mapping[str, Callable[[], object]]) -> Control:
         """Run the robot's control loop, and leave no part on its last command.
 
@@ -425,8 +342,6 @@ class Robot(Generic[ArrayT]):
         power loss, while the process is frozen, or while a driver written in C
         hangs holding Python's lock. That takes a hardware watchdog.
         """
-        if self._clock is Clock.LOCKSTEP:
-            raise TypeError(f"robot {self.name} runs lockstep: serve() has its loop")
         return Control(
             self, safe, self._commanded, lambda due: Tick(due, self._bridge).value
         )
@@ -497,10 +412,6 @@ class Robot(Generic[ArrayT]):
 
         The same as :meth:`Controller.health`, read through this robot's link.
         """
-        if self._clock is Clock.LOCKSTEP:
-            raise SessionException(
-                f"robot {self.name} runs lockstep: its session has no live link health"
-            )
         return cast(
             "Health",
             self._live.health(wait, self._timeout if timeout is None else timeout),
@@ -543,8 +454,8 @@ class Part(Generic[ArrayT]):
         self._robot = robot
         #: The part's path in its robot's map.
         self.path: str = path
-        #: The last :meth:`due` call's tick, on a wall-clock robot (``None``:
-        #: nothing to do, or no call yet).
+        #: The last :meth:`due` call's tick (``None``: nothing to do, or no
+        #: call yet).
         self.tick: Tick[ArrayT] | None = None
 
     @property
@@ -564,7 +475,7 @@ class Part(Generic[ArrayT]):
         The session is disarmed or e-stopped, nothing has driven the part
         for too long, the host was lost, or the robot was closed. A part
         that was driven always asks for it before :meth:`due` answers with
-        nothing. Always false on a lockstep robot.
+        nothing.
         """
         return self.tick is not None and self.tick.safe is not None
 
@@ -576,8 +487,7 @@ class Part(Generic[ArrayT]):
         validation and clamping. Call it once per control tick, at the
         part's control rate: the call is the edge's tick, so its lateness is
         the robot's. With ``None``, :attr:`safe` says whether to run the safe
-        behaviour. :attr:`tick` has the mode and timing. Inside a lockstep
-        robot's ``step()`` it is that step's command.
+        behaviour. :attr:`tick` has the mode and timing.
 
         Parts in one command ``group`` share an edge: call it on one of them
         per control tick. A command for another member comes back as
@@ -587,13 +497,6 @@ class Part(Generic[ArrayT]):
         robot = self._robot
         native = robot._live  # pyright: ignore[reportPrivateUsage]
         self._commands("due")
-        if robot._lockstep is not None:  # pyright: ignore[reportPrivateUsage]
-            step = robot._step  # pyright: ignore[reportPrivateUsage]
-            if step is None:
-                raise SessionException(
-                    f"{self.path}: a lockstep robot reads due() inside its step()"
-                )
-            return cast("ArrayT | dict[str, ArrayT] | None", step.get(self.path))
         due = native.due(self.path)
         self.tick = None if due is None else Tick(due, robot._bridge)  # pyright: ignore[reportPrivateUsage]
         if self.tick is None:
@@ -625,7 +528,7 @@ class Part(Generic[ArrayT]):
         count.
         ``capture_ns`` is ``time.monotonic_ns()`` at capture (now by
         default). Returns the sample's seq, or ``None`` when it was
-        coalesced, handed to the image encoder, or published in lockstep.
+        coalesced or handed to the image encoder.
         """
         robot = self._robot
         native = robot._live  # pyright: ignore[reportPrivateUsage]
@@ -638,9 +541,6 @@ class Part(Generic[ArrayT]):
         )
         encode = robot._bridge.encode  # pyright: ignore[reportPrivateUsage]
         values = [encode(item) for item in values]
-        if robot._lockstep is not None:  # pyright: ignore[reportPrivateUsage]
-            robot._lockstep.publish(self.path, values)  # pyright: ignore[reportPrivateUsage]
-            return None
         return native.publish(self.path, values, capture_ns)
 
     def publish_jpeg(
@@ -656,8 +556,6 @@ class Part(Generic[ArrayT]):
         """
         robot = self._robot
         native = robot._live  # pyright: ignore[reportPrivateUsage]
-        if robot._lockstep is not None:  # pyright: ignore[reportPrivateUsage]
-            raise TypeError("publish_jpeg is for a wall-clock robot")
         if self.path not in robot._jpeg:  # pyright: ignore[reportPrivateUsage]
             raise TypeError(
                 f"{self.path} is not a camera declared encoding='jpeg': publish() its frames"
@@ -679,8 +577,6 @@ class Part(Generic[ArrayT]):
         """
         native = self._robot._live  # pyright: ignore[reportPrivateUsage]
         self._commands("edge_stats")
-        if self._robot._lockstep is not None:  # pyright: ignore[reportPrivateUsage]
-            raise TypeError(f"{self.path}: edge_stats() is for a wall-clock robot")
         return cast("EdgeStats", native.edge_stats(self.path))
 
     def _commands(self, call: str) -> None:

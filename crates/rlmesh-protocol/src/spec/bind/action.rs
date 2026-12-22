@@ -327,8 +327,7 @@ impl<'a> Binder<'a> {
         // A part that can't hold its target (a velocity, a torque) runs its safe behaviour whenever
         // no action is due, so each chunk must outlast the replan period.
         let period = Duration::from_secs_f64(1.0 / replan);
-        let lockstep = self.options.lockstep;
-        if !lockstep && !command.hold_last && !command.is_delta() && valid <= period {
+        if !command.hold_last && !command.is_delta() && valid <= period {
             let needed = period.as_nanos() / dt.as_nanos().max(1) + 2;
             self.incompatible(
                 slot,

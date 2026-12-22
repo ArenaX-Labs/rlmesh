@@ -27,10 +27,47 @@ use crate::lockstep::error::GymError;
 use crate::lockstep::meta_json;
 use crate::lockstep::part_roles::{self as roles, At};
 use crate::lockstep::part_space;
-use crate::lockstep::view::{GymView, dotted, observation_value};
 
 mod drives;
 pub use drives::{Drives, driven};
+
+/// A part path as an observation's key.
+pub fn dotted(path: &str) -> String {
+    path.replace('/', ".")
+}
+
+/// The parts' values by entry as a value of the contract's observation space.
+///
+/// # Errors
+/// A value is not of its part's fields.
+pub fn observation_value(observation: Vec<(String, Value)>) -> Result<SpaceValue, GymError> {
+    observation
+        .into_iter()
+        .map(|(name, value)| {
+            let value = match value {
+                Value::Tensor(tensor) => tensor_value(tensor)?,
+                Value::Text(text) => SpaceValue::Text(text),
+                Value::Dict(fields) => SpaceValue::Dict(
+                    fields
+                        .into_iter()
+                        .map(|(field, tensor)| Ok((field, tensor_value(tensor)?)))
+                        .collect::<Result<_, GymError>>()?,
+                ),
+            };
+            Ok((name, value))
+        })
+        .collect::<Result<_, _>>()
+        .map(SpaceValue::Dict)
+}
+
+fn tensor_value(tensor: Tensor) -> Result<SpaceValue, GymError> {
+    let dtype = rlmesh_spaces::DType::from_name(tensor.dtype.name())
+        .ok_or_else(|| GymError::Malformed(format!("dtype {}", tensor.dtype.name())))?;
+    let shape = tensor.shape.iter().map(|d| i64::from(*d)).collect();
+    rlmesh_spaces::Tensor::from_vec(tensor.data, shape, dtype)
+        .map(SpaceValue::Box)
+        .map_err(|e| GymError::Malformed(e.to_string()))
+}
 
 /// One command field's place in the flat action vector.
 #[derive(Clone, Debug, PartialEq)]
@@ -50,7 +87,7 @@ pub struct CommandField {
 /// One commanded part's slice of the flat action vector.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CommandSlice {
-    /// Its action entry in the view.
+    /// Its part's entry.
     pub entry: String,
     /// Its command fields, in payload order.
     pub fields: Vec<CommandField>,
@@ -65,12 +102,8 @@ pub struct RobotContract {
     pub contract: EnvContract,
     /// The commanded parts, in vector order.
     pub commands: Vec<CommandSlice>,
-    /// The vector's dtype: `float64` when any command field is, else
-    /// `float32`.
-    pub dtype: DType,
-    /// The observation entries a role reads as one vector of several fields,
-    /// and those fields in order.
-    pub fused: Vec<(String, Vec<String>)>,
+    /// The observation entries a role reads as one vector of several fields.
+    pub fused: Vec<String>,
     /// Each role a part gives or takes, observed ones first.
     pub roles: Vec<PartRole>,
 }
@@ -99,22 +132,14 @@ pub struct PartRole {
 }
 
 impl RobotContract {
-    /// The contract of `robot` as `view` (a view without a controller)
-    /// presents it.
-    ///
-    /// # Errors
-    /// As [`Self::new`].
-    pub fn of(robot: &str, view: &GymView) -> Result<Self, GymError> {
-        Self::new(robot, &view.observed_parts(), &view.commanded_parts())
-    }
-
     /// The contract of `robot` for a model of `spec` (`None`: a model without one, which drives
     /// every commandable part) and reads `reads`, the entries it reads
     /// (`None`: every part), its `parts` keyed by their dotted path. Roles are named as the
     /// whole robot tells its parts apart.
     ///
     /// # Errors
-    /// As [`driven`] and [`Self::new`].
+    /// As [`driven`], and the robot commands nothing, or a commanded part takes a command that
+    /// is not `float32` or `float64` (a model's action is one float vector).
     pub fn from_parts(
         robot: &str,
         parts: &[PartSpec],
@@ -125,7 +150,7 @@ impl RobotContract {
         let all: Vec<(&str, &PartSpec)> = entries.iter().map(String::as_str).zip(parts).collect();
         let commandable = commandable(&all);
         if commandable.is_empty() {
-            return Self::new(robot, &all, &[]);
+            return Self::build(robot, &all, &[], &all);
         }
         let commanded = driven(robot, &commandable, spec).map_err(GymError::Config)?;
         let mut observed = all.clone();
@@ -133,21 +158,8 @@ impl RobotContract {
         Self::build(robot, &observed, &commanded, &all)
     }
 
-    /// The contract of `robot` whose `observed` and `commanded` parts are
-    /// keyed by entry.
-    ///
-    /// # Errors
-    /// The robot commands nothing, or a commanded part takes a command that
-    /// is not `float32` or `float64` (a model's action is one float vector).
-    pub fn new(
-        robot: &str,
-        observed: &[(&str, &PartSpec)],
-        commanded: &[(&str, &PartSpec)],
-    ) -> Result<Self, GymError> {
-        Self::build(robot, observed, commanded, observed)
-    }
-
-    /// [`Self::new`], its roles named as `all`, the whole robot, tells its parts apart.
+    /// The contract of `robot` whose `observed` and `commanded` parts are keyed by entry, its
+    /// roles named as `all`, the whole robot, tells its parts apart.
     fn build(
         robot: &str,
         observed: &[(&str, &PartSpec)],
@@ -216,12 +228,11 @@ impl RobotContract {
             observed
                 .iter()
                 .map(|(entry, part)| {
-                    let space = fused_row(part)
-                        .and_then(|row| Some((row, part_space::concat_space(part, row.fields)?)));
+                    let space =
+                        fused_row(part).and_then(|row| part_space::concat_space(part, row.fields));
                     let space = match space {
-                        Some((row, space)) => {
-                            let fields = row.fields.iter().map(|f| (*f).to_string()).collect();
-                            fused.push(((*entry).to_string(), fields));
+                        Some(space) => {
+                            fused.push((*entry).to_string());
                             space
                         }
                         None => part_space::observed_space(part),
@@ -252,55 +263,9 @@ impl RobotContract {
                 metadata,
             },
             commands,
-            dtype,
             fused,
             roles,
         })
-    }
-
-    /// The parts' values by entry as a value of the contract's observation
-    /// space.
-    ///
-    /// # Errors
-    /// A value is not of its part's fields.
-    pub fn observation(&self, values: Vec<(String, Value)>) -> Result<SpaceValue, GymError> {
-        let values = values
-            .into_iter()
-            .map(|(entry, value)| {
-                let fields = self
-                    .fused
-                    .iter()
-                    .find_map(|(fused, fields)| (*fused == entry).then_some(fields));
-                let value =
-                    match (fields, value) {
-                        (Some(fields), Value::Dict(mut by_field)) => {
-                            let mut joined: Option<Tensor> = None;
-                            for name in fields {
-                                let at = by_field.iter().position(|(n, _)| n == name).ok_or_else(
-                                    || GymError::Value(format!("{entry}: no field {name}")),
-                                )?;
-                                let (_, tensor) = by_field.swap_remove(at);
-                                joined = Some(match joined {
-                                    None => tensor,
-                                    Some(mut head) => {
-                                        let len = head.shape.first().copied().unwrap_or(0)
-                                            + tensor.shape.first().copied().unwrap_or(0);
-                                        head.data.extend_from_slice(&tensor.data);
-                                        head.shape = vec![len];
-                                        head
-                                    }
-                                });
-                            }
-                            joined
-                                .map(Value::Tensor)
-                                .ok_or_else(|| GymError::Value(format!("{entry}: no fields")))?
-                        }
-                        (_, value) => value,
-                    };
-                Ok((entry, value))
-            })
-            .collect::<Result<Vec<_>, GymError>>()?;
-        observation_value(values)
     }
 
     /// A chunk of action vectors as each commanded part takes them, in the parts' order: one array
@@ -331,61 +296,6 @@ impl RobotContract {
         let parts = self.commands.iter();
         Ok(parts
             .map(|part| Value::Dict(part.fields.iter().map(field).collect()))
-            .collect())
-    }
-
-    /// One action vector (raw little-endian, [`Self::dtype`]) as the view's
-    /// actions by entry.
-    ///
-    /// # Errors
-    /// The vector is not the action space's length.
-    pub fn actions(&self, vector: &[u8]) -> Result<Vec<(String, Value)>, GymError> {
-        let size = self.dtype.size() as usize;
-        let total: usize = self
-            .commands
-            .iter()
-            .flat_map(|c| &c.fields)
-            .map(|f| f.len)
-            .sum();
-        if vector.len() != total * size {
-            return Err(GymError::Value(format!(
-                "an action of {} bytes, the robot takes {total} {}",
-                vector.len(),
-                self.dtype.name()
-            )));
-        }
-        let element = |i: usize| -> f64 {
-            let bytes = &vector[i * size..(i + 1) * size];
-            match self.dtype {
-                DType::F64 => f64::from_le_bytes(bytes.try_into().unwrap_or([0; 8])),
-                _ => f64::from(f32::from_le_bytes(bytes.try_into().unwrap_or([0; 4]))),
-            }
-        };
-        let tensor = |field: &CommandField| Tensor {
-            dtype: field.dtype,
-            shape: field.shape.clone(),
-            data: (field.offset..field.offset + field.len)
-                .flat_map(|i| match field.dtype {
-                    DType::F64 => element(i).to_le_bytes().to_vec(),
-                    _ => (element(i) as f32).to_le_bytes().to_vec(),
-                })
-                .collect(),
-        };
-        Ok(self
-            .commands
-            .iter()
-            .map(|command| {
-                let value = match command.fields.as_slice() {
-                    [field] => Value::Tensor(tensor(field)),
-                    fields => Value::Dict(
-                        fields
-                            .iter()
-                            .map(|field| (field.name.clone(), tensor(field)))
-                            .collect(),
-                    ),
-                };
-                (command.entry.clone(), value)
-            })
             .collect())
     }
 }
@@ -540,26 +450,17 @@ fn settle<T>(
         .collect()
 }
 
-/// The v1 tags of a robot whose `observed` and `commanded` parts are keyed
-/// by entry, `bounds` holding each action element's limits, by the rows of
-/// [`part_roles`](super::part_roles): `None` when they do not hold together.
-/// An action role only one part takes names no part, so a model that names
-/// none drives it; an observation keeps its body part, which a model that
-/// names none still binds.
-pub fn robot_tags(
-    observed: &[(&str, &PartSpec)],
-    commanded: &[(&str, &PartSpec)],
-    bounds: &[(f64, f64)],
-) -> Option<EnvTags> {
-    tags_among(observed, commanded, observed, bounds).0
-}
-
 fn commandable<'e, 'p>(parts: &[(&'e str, &'p PartSpec)]) -> Vec<(&'e str, &'p PartSpec)> {
     let mut parts = parts.to_vec();
     parts.retain(|(_, part)| part.command.is_some());
     parts
 }
 
+/// The v1 tags of a robot whose `observed` and `commanded` parts are keyed by entry, `bounds`
+/// holding each action element's limits, by the rows of [`part_roles`](super::part_roles):
+/// `None` when they do not hold together. An action role only one part takes names no part, so a
+/// model that names none drives it; an observation keeps its body part, which a model that names
+/// none still binds.
 fn tags_among(
     observed: &[(&str, &PartSpec)],
     commanded: &[(&str, &PartSpec)],
@@ -836,4 +737,4 @@ fn pose_components(part: &PartSpec, dims: &[usize], row: &roles::Commanded) -> O
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

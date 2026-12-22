@@ -2,7 +2,6 @@ use pyo3::create_exception;
 use pyo3::exceptions::{PyConnectionError, PyTimeoutError, PyValueError};
 use pyo3::prelude::*;
 use rlmesh::lockstep::GymError;
-use rlmesh::realtime;
 use rlmesh_session::record::RecordError;
 use rlmesh_session::sdk::{self, BindControllerError, ErrorKind};
 use rlmesh_session::spec::BindError;
@@ -94,7 +93,6 @@ fn controller_err(err: ControllerError) -> PyErr {
     match err {
         ControllerError::Bind(err) => bind_err(err),
         ControllerError::Session(err) => session_err(err),
-        err @ ControllerError::Lockstep(_) => BindingRefused::new_err(err.to_string()),
     }
 }
 
@@ -151,36 +149,8 @@ pub(super) fn observe_err(err: ObserveError) -> PyErr {
     }
 }
 
-fn lockstep_bind_err(err: GymError) -> PyErr {
-    match err {
-        GymError::Map(why) => Python::attach(|py| {
-            let err = BindingRefused::new_err(why);
-            match err
-                .value(py)
-                .setattr("problems", Vec::<(String, String, String)>::new())
-            {
-                Ok(()) => err,
-                Err(set) => set,
-            }
-        }),
-        other => lockstep_err(other),
-    }
-}
-
-pub(super) fn lockstep_err(err: GymError) -> PyErr {
-    match err {
-        GymError::Session(err) => session_err(err),
-        GymError::Malformed(why) | GymError::Value(why) => PyValueError::new_err(why),
-        GymError::Timeout(_) => PyTimeoutError::new_err(err.to_string()),
-        other => SessionException::new_err(other.to_string()),
-    }
-}
-
-pub(super) fn realtime_bind_err(err: realtime::BindError) -> PyErr {
-    match err {
-        realtime::BindError::Controller(err) => bind_controller_err(err),
-        realtime::BindError::Lockstep(err) => lockstep_bind_err(err),
-    }
+pub(crate) fn gym_err(err: GymError) -> PyErr {
+    SessionException::new_err(err.to_string())
 }
 
 pub(super) fn record_err(err: RecordError) -> PyErr {

@@ -6,7 +6,6 @@ import time
 from collections.abc import Iterator
 from typing import Any
 
-import gymnasium as gym
 import numpy as np
 import pytest
 from live_support import wait_until
@@ -545,7 +544,7 @@ def test_a_keyword_controller_drives_a_robot_through_its_part_handles() -> None:
                 ):
                     obs.age_ms("cam")
 
-                check(tracker.stats(), results.ControllerStats, "stats()")
+                check(tracker.stats(), results.RunStats, "stats()")
                 check(tracker.health(), results.Health, "Controller.health()")
                 check(robot.health(), results.Health, "Robot.health()")
                 check(servos.edge_stats(), results.EdgeStats, "Part.edge_stats()")
@@ -568,7 +567,7 @@ def test_a_keyword_controller_drives_a_robot_through_its_part_handles() -> None:
                 tracker.stop()
                 thread.join(WAIT)
                 [stats] = running
-                check(stats, results.ControllerStats, "run()")
+                check(stats, results.RunStats, "run()")
                 check(tracker.events(), list[results.Event], "events()")
         finally:
             stop.set()
@@ -705,83 +704,3 @@ def test_a_wait_without_a_timeout_stops_on_ctrl_c() -> None:
         finally:
             timer.cancel()
             controller.close()
-
-
-def test_a_lockstep_robot_reads_each_steps_command_from_its_part() -> None:
-    import rlmesh.numpy
-
-    with realtime.Host() as host:
-        robot = realtime.Robot("arm1", session=host, clock=realtime.Clock.LOCKSTEP)
-        servos = robot.add("servos", SERVOS)
-        robot.connect()
-        q = np.zeros(2, np.float32)
-
-        def step() -> Any:
-            nonlocal q
-            q = np.asarray(servos.due(), np.float32)
-            servos.publish(pos=q)
-            return 1.0, False, False
-
-        def reset(seed: int | None, options: Any) -> None:
-            servos.publish(pos=q)
-
-        with pytest.raises(realtime.SessionException, match="inside its step"):
-            servos.due()
-        with pytest.raises(
-            TypeError, match=r"edge_stats\(\) is for a wall-clock robot"
-        ):
-            servos.edge_stats()
-        robot.serve(step, reset, background=True)
-        env = rlmesh.numpy.RemoteEnv(f"{host.address}/arm1")
-        try:
-            assert isinstance(env, gym.Env)
-            env.reset(seed=0)
-            obs, reward, *_ = env.step({"servos": np.array([0.5, -0.5], np.float32)})
-            assert obs["servos"].tolist() == [0.5, -0.5] and reward == 1.0
-            assert servos.tick is None and not servos.safe
-        finally:
-            env.close()
-            robot.close()
-
-
-def test_a_lockstep_robot_declares_steps_and_delivers_event_parts() -> None:
-    import rlmesh.numpy
-
-    with realtime.Host() as host:
-        robot = realtime.Robot("scored", session=host, clock="lockstep")
-        servos = robot.add("servos", SERVOS)
-        score = robot.add("score", parts.Reward())
-        task = robot.add("task", parts.Text())
-        robot.connect()
-
-        def step() -> Any:
-            servos.publish(pos=np.asarray(servos.due(), np.float32))
-            score.publish(0.25)
-            task.publish("reach")
-            return 1.0, False, False
-
-        def reset(seed: int | None, options: Any) -> None:
-            servos.publish(pos=np.zeros(2, np.float32))
-            task.publish("start")
-
-        robot.serve(step, reset, background=True)
-        env = rlmesh.numpy.RemoteEnv(f"{host.address}/scored")
-        try:
-            obs, _ = env.reset(seed=0)
-            assert obs["task"] == "start"
-            obs, *_ = env.step({"servos": np.array([0.5, -0.5], np.float32)})
-            assert obs["task"] == "reach" and float(obs["score"]) == 0.25
-        finally:
-            env.close()
-            robot.close()
-
-
-def test_a_wall_clock_robot_is_not_served() -> None:
-    with (
-        realtime.Host() as host,
-        connect("wall", GIMBAL, session=host, clock="wall")[0] as robot,
-    ):
-        with pytest.raises(
-            RuntimeError, match=r"clock=rlmesh\.realtime\.Clock\.LOCKSTEP"
-        ):
-            robot.serve(lambda: None)

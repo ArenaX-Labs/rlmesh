@@ -37,7 +37,7 @@ pub(crate) fn serve_err(err: rlmesh::lockstep::GymError) -> PyErr {
         rlmesh::lockstep::GymError::Unreachable(why) => {
             PyErr::new::<pyo3::exceptions::PyConnectionError, _>(why)
         }
-        other => crate::lockstep::gym_err(other),
+        other => crate::session::gym_err(other),
     }
 }
 

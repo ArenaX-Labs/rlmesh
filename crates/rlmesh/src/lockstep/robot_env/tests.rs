@@ -1,12 +1,23 @@
 use super::*;
 use rlmesh_session::wire::ParticipantId;
 
-fn parts(robot_json: &str) -> Vec<PartSpec> {
-    let map = crate::lockstep::session::lockstep_robot_map(robot_json).unwrap();
+/// `robot_json`'s parts as a host declares them, one that names no `hz` at 1 kHz unless it is an
+/// event part, which has no rate.
+pub(crate) fn parts(robot_json: &str) -> Vec<PartSpec> {
+    use serde_json::value::RawValue;
+    type Decl = indexmap::IndexMap<String, Box<RawValue>>;
+    let mut parts: indexmap::IndexMap<String, Decl> = serde_json::from_str(robot_json).unwrap();
+    for decl in parts.values_mut() {
+        let event = ["\"text\"", "\"reward\"", "\"success\""].contains(&decl["kind"].get());
+        if !event && !decl.contains_key("hz") {
+            let hz = RawValue::from_string("1000".into()).unwrap();
+            decl.insert("hz".into(), hz);
+        }
+    }
     rlmesh_session::spec::normalise(
         &ParticipantId::new("sim").unwrap(),
         rlmesh_session::wire::version::SPEC_VERSION,
-        &map,
+        &serde_json::to_string(&parts).unwrap(),
     )
     .unwrap()
 }
@@ -53,7 +64,8 @@ fn a_float_command_with_no_role_takes_an_escape_role_by_kind() {
                            "command": "go", "safe": "stop"}}"#,
     )
     .unwrap();
-    assert_eq!(robot.dtype, DType::F64);
+    let action = robot.contract.action_space.as_ref().unwrap();
+    assert_eq!(action.dtype, rlmesh_spaces::DType::Float64);
     let tags = crate::lockstep::map::contract_tags(&robot.contract).unwrap();
     let roles: Vec<(Option<&str>, u32, Option<&str>)> = tags
         .action
@@ -72,7 +84,7 @@ fn a_float_command_with_no_role_takes_an_escape_role_by_kind() {
 }
 
 #[test]
-fn an_action_vector_splits_into_each_parts_typed_fields() {
+fn a_delta_pose_takes_the_two_delta_roles_in_order() {
     let robot = contract(
         r#"{"arm/tcp": {"kind": "pose", "frame": "robot_base", "child": "tool0",
                         "command": "delta", "safe": "stop"},
@@ -80,43 +92,6 @@ fn an_action_vector_splits_into_each_parts_typed_fields() {
                            "command": "go", "safe": "stop"}}"#,
     )
     .unwrap();
-    assert_eq!(robot.dtype, DType::F64);
-    let vector: Vec<u8> = (1..=8).flat_map(|i| f64::from(i).to_le_bytes()).collect();
-    let floats = |tensor: &Tensor| -> Vec<f64> {
-        match tensor.dtype {
-            DType::F64 => tensor
-                .data
-                .as_chunks::<8>()
-                .0
-                .iter()
-                .map(|b| f64::from_le_bytes(*b))
-                .collect(),
-            _ => tensor
-                .data
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|b| f64::from(f32::from_le_bytes(*b)))
-                .collect(),
-        }
-    };
-    let actions = robot.actions(&vector).unwrap();
-    let [(tcp, Value::Dict(pose)), (servo, Value::Tensor(v))] = actions.as_slice() else {
-        panic!("{actions:?}");
-    };
-    assert_eq!((tcp.as_str(), servo.as_str()), ("arm.tcp", "base.servo"));
-    let pose: Vec<(&str, DType, Vec<f64>)> = pose
-        .iter()
-        .map(|(name, t)| (name.as_str(), t.dtype, floats(t)))
-        .collect();
-    assert_eq!(
-        pose,
-        [
-            ("pos", DType::F32, vec![1.0, 2.0, 3.0]),
-            ("rot", DType::F32, vec![4.0, 5.0, 6.0]),
-        ]
-    );
-    assert_eq!((v.dtype, floats(v)), (DType::F64, vec![7.0, 8.0]));
     let tags = crate::lockstep::map::contract_tags(&robot.contract).unwrap();
     let components: Vec<_> = tags
         .action
@@ -159,7 +134,7 @@ fn tags_of(robot_json: &str) -> EnvTags {
     let parts = parts(robot_json);
     let entries: Vec<String> = parts.iter().map(|p| dotted(p.path.as_str())).collect();
     let observed: Vec<(&str, &PartSpec)> = entries.iter().map(String::as_str).zip(&parts).collect();
-    robot_tags(&observed, &[], &[]).expect("tags")
+    tags_among(&observed, &[], &observed, &[]).0.expect("tags")
 }
 
 fn leaf<'t>(tags: &'t EnvTags, entry: &str, field: Option<&str>) -> Option<&'t ObsLeaf> {
@@ -426,13 +401,7 @@ fn a_wrench_is_one_vector_of_force_then_torque() {
             "arm": {"kind": "joints", "count": 2, "command": "position", "safe": "hold"}}"#,
     )
     .unwrap();
-    assert_eq!(
-        robot.fused,
-        [(
-            "wrist.ft".to_string(),
-            vec!["force".into(), "torque".into()]
-        )]
-    );
+    assert_eq!(robot.fused, ["wrist.ft"]);
     let Some(SpaceKind::Dict(entries)) = &robot.contract.observation_space.as_ref().unwrap().spec
     else {
         panic!("a dict");
@@ -446,37 +415,6 @@ fn a_wrench_is_one_vector_of_force_then_torque() {
         panic!("{wrench:?}");
     };
     assert_eq!(bounds.low, [-50.0, -50.0, -50.0, -5.0, -5.0, -5.0]);
-    let tensor = |values: &[f32]| Tensor {
-        dtype: DType::F32,
-        shape: vec![values.len() as u32],
-        data: values.iter().flat_map(|v| v.to_le_bytes()).collect(),
-    };
-    let observation = robot
-        .observation(vec![
-            (
-                "wrist.ft".into(),
-                Value::Dict(vec![
-                    ("force".into(), tensor(&[1.0, 2.0, 3.0])),
-                    ("torque".into(), tensor(&[4.0, 5.0, 6.0])),
-                ]),
-            ),
-            (
-                "arm".into(),
-                Value::Dict(vec![("pos".into(), tensor(&[7.0, 8.0]))]),
-            ),
-        ])
-        .unwrap();
-    let SpaceValue::Dict(values) = observation else {
-        panic!("a dict");
-    };
-    let Some(SpaceValue::Box(wrench)) = values.get("wrist.ft") else {
-        panic!("{values:?}");
-    };
-    assert_eq!(wrench.shape(), [6]);
-    assert_eq!(
-        wrench.to_contiguous_bytes().as_ref(),
-        tensor(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]).data
-    );
     let tags = crate::lockstep::map::contract_tags(&robot.contract).unwrap();
     let leaf = leaf(&tags, "wrist.ft", None).map(identity);
     assert_eq!(

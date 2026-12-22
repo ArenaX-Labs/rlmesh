@@ -52,6 +52,7 @@ async fn host_child() {
 
 #[test]
 fn an_env_server_whose_session_host_is_lost_stops_with_a_connection_error() {
+    common::over_the_session();
     let mut child = Child(
         std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "host_child", "--nocapture"])

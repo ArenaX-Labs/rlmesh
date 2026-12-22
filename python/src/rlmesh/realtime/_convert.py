@@ -10,7 +10,6 @@ from .._metadata import _tensor_tolist  # pyright: ignore[reportPrivateUsage]
 from .._rlmesh import Tensor
 from . import parts
 from ._command import Command, Safe
-from ._entries import from_space
 
 if TYPE_CHECKING:
     from typing_extensions import TypeVar as _DefaultTypeVar
@@ -19,19 +18,6 @@ if TYPE_CHECKING:
     ArrayT = _DefaultTypeVar("ArrayT", default=Tensor)
 else:
     ArrayT = TypeVar("ArrayT")
-
-
-def _lowered(spec: Mapping[str, Any]) -> dict[str, Any]:  # pyright: ignore[reportUnusedFunction]
-    """``spec`` with each space among its entries as the entry it stands for."""
-    out = dict(spec)
-    for side in ("inputs", "actions"):
-        entries: object = spec.get(side)
-        if isinstance(entries, Mapping):
-            out[side] = {
-                name: from_space(f"{side}[{name!r}]", value, action=side == "actions")
-                for name, value in cast("Mapping[str, object]", entries).items()
-            }
-    return out
 
 
 class _Field(NamedTuple):

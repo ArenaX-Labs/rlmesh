@@ -5,7 +5,6 @@ mod clock;
 mod facade;
 mod launch;
 mod lifecycle;
-mod lockstep;
 mod model;
 mod nested;
 mod peer_info;

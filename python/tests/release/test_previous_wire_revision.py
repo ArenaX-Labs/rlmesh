@@ -164,12 +164,12 @@ def _session(
     over_session: bool = False,
     connect_timeout: float = 20,
 ) -> tuple[str, str]:
-    """The driver's outcome and the env server's log, the server served over the robot
-    session when `over_session` (a build without that setting ignores it)."""
+    """The driver's outcome and the env server's log, over the robot session when
+    `over_session` (a build without that setting ignores it)."""
     env = {**os.environ, "RLMESH_RUNTIME_DIR": str(runtime), "RLMESH_STALE_CHECK": "0"}
-    host_env = {**env, "RUST_LOG": "warn,zenoh=off"}
     if over_session:
-        host_env["RLMESH_ENV_OVER_SESSION"] = "1"
+        env["RLMESH_ENV_OVER_SESSION"] = "1"
+    host_env = {**env, "RUST_LOG": "warn,zenoh=off"}
     server = subprocess.Popen(
         [str(host), "-c", SERVE],
         stdin=subprocess.PIPE,

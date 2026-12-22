@@ -80,9 +80,7 @@ class Observation(Mapping[str, Any]):
     def age_ms(self, name: str) -> float | None:
         """How old input ``name`` was at the snapshot, in ms; ``None`` for a blank input.
 
-        The conservative age :attr:`Meta.ages_ns` holds, in milliseconds. On
-        a lockstep robot it is session time: the steps since the robot last
-        published it, one action period each.
+        The conservative age :attr:`Meta.ages_ns` holds, in milliseconds.
         Raises ``KeyError`` for a name the controller has no input for.
         """
         ages = self.meta.ages_ns

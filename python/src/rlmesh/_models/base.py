@@ -1420,10 +1420,6 @@ class ModelBase(Generic[ObsT, ActT]):
         for if it never predicted. Each clock refuses the other's settings by
         name.
 
-        On the stepped clock, a robot's address runs a
-        :class:`~rlmesh.realtime.Robot` that joined with
-        ``clock=Clock.LOCKSTEP``.
-
         ``episodes`` is the exact number of episodes the result holds: one by
         default, the length of ``seeds`` when only seeds are given (one reset
         seed per episode), and the two must agree when both are; ``0`` returns

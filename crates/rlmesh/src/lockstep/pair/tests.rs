@@ -88,8 +88,8 @@ async fn a_driver_waits_for_a_starting_envs_key_while_another_program_holds_its_
         ServeOptions::default(),
         shutdown.clone(),
     ));
-    let reached = driving.await.unwrap().expect("the driver reaches the env");
-    assert!(reached.is_some(), "over the pair");
+    let reached = driving.await.unwrap();
+    assert!(reached.is_ok(), "the driver reaches the env");
     shutdown.cancel();
 }
 
@@ -120,18 +120,6 @@ async fn only_the_exact_in_process_address_reaches_a_runs_env() {
     );
     keyed.close().await;
     binding.close().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_pair_env_server_of_this_process_is_known_by_its_address_while_it_listens() {
-    let binding = bind_env("127.0.0.1:0/listed", false).await.unwrap();
-    let invite = binding.address();
-    let session = invite.rsplit_once('/').unwrap().0.to_string();
-    assert!(listening_here(&session), "{session}");
-    assert!(env_here(&session, "listed"));
-    assert!(!listening_here("127.0.0.1:1/listed"));
-    binding.close().await;
-    assert!(!listening_here(&session), "it listens no more");
 }
 
 #[test]
@@ -587,8 +575,7 @@ mod queued {
     ) {
         let paired = reach(address, id, Duration::from_secs(10), false, None)
             .await
-            .unwrap()
-            .expect("a pair server");
+            .unwrap();
         (paired.link, paired.keep)
     }
 
@@ -675,7 +662,6 @@ mod queued {
         let served = serve("close-hung", None).await;
         let paired = reach(&served.address, None, Duration::from_secs(10), false, None)
             .await
-            .unwrap()
             .unwrap();
         let link = paired.link.clone();
         link.call(reset(), None).await.unwrap();
@@ -698,8 +684,7 @@ mod queued {
         assert!(matches!(ended, Err(GymError::Closed(_))), "{ended:?}");
         let _next = reach(&served.address, None, Duration::from_secs(10), false, None)
             .await
-            .unwrap()
-            .expect("the env is free for another driver");
+            .unwrap();
         assert!(matches!(
             link.call(reset(), None).await,
             Err(GymError::Closed(_))
@@ -724,15 +709,13 @@ mod queued {
 
         let first = reach(&address, None, Duration::from_secs(10), true, None)
             .await
-            .unwrap()
             .unwrap();
         let clone = first.link.clone();
         clone.call(reset(), None).await.unwrap();
         first.keep.unwrap().release().await;
         let second = reach(&address, None, Duration::from_secs(10), true, None)
             .await
-            .unwrap()
-            .expect("the env is free once the first driver closed");
+            .unwrap();
         assert!(
             matches!(clone.call(step(1), None).await, Err(GymError::Closed(_))),
             "a clone of a closed client is closed"
@@ -811,8 +794,7 @@ mod play {
         tokio::spawn(binding.serve(env, ServeOptions::default(), shutdown.clone()));
         let paired = reach(&address, None, Duration::from_secs(10), false, None)
             .await
-            .unwrap()
-            .expect("over the pair");
+            .unwrap();
         (paired, shutdown)
     }
 
@@ -914,7 +896,6 @@ mod play {
             reach(&address, None, Duration::from_secs(10), false, None)
                 .await
                 .unwrap()
-                .expect("over the pair")
         };
 
         let first = driver().await;
@@ -1577,7 +1558,6 @@ mod play {
         reach(&address, None, Duration::from_secs(10), false, None)
             .await
             .unwrap()
-            .expect("over the pair")
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

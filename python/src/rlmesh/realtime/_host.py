@@ -126,10 +126,3 @@ class Host:
 
 def _address(session: Host | str) -> str:  # pyright: ignore[reportUnusedFunction]
     return session.address if isinstance(session, Host) else session
-
-
-def _participant(session: str, name: str) -> str:  # pyright: ignore[reportUnusedFunction]
-    """The address of participant ``name`` in the session at ``session``."""
-    base, mark, key = session.partition("#")
-    base = base.rstrip("/")
-    return f"{base}/{name}{mark}{key}" if base else f"{name}{mark}{key}"

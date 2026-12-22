@@ -112,9 +112,7 @@ impl EnvClientCore {
     /// Dial `address` and handshake. A dial failure is the ConnectionError
     /// class and a refused handshake the ProtocolException class. A connect
     /// that runs out of time is the TimeoutError class, naming the address,
-    /// `connect_timeout` and what it was waiting for: the session host at the
-    /// address, the env or robot to declare its parts, or the session to arm
-    /// for its lease. It never takes longer than `connect_timeout`.
+    /// `connect_timeout` and what it was waiting for. It never takes longer than `connect_timeout`.
     pub async fn connect_with(address: &str, options: CoreConnect) -> Result<Self> {
         rlmesh_session::transport::refuse_forked_child()
             .map_err(|err| Error::Runtime(err.to_string()))?;
@@ -159,21 +157,15 @@ impl EnvClientCore {
                 if let Some(within) = join_within {
                     options.timeout = within;
                 }
-                let client = match crate::lockstep::connect_driver(&address, options)
+                let client = crate::lockstep::connect(&address, options)
                     .await
-                    .map_err(join_error)?
-                {
-                    crate::lockstep::Driven::Gym(client) => client,
-                    crate::lockstep::Driven::View(view) => {
-                        return Ok(Self::of_view(view, address));
-                    }
-                };
+                    .map_err(join_error)?;
                 let info = client.info();
                 let workflow_edition = info.workflow_edition.clone();
                 let env_contract = info.contract.clone();
                 let spaces = spaces_of(&env_contract)?;
                 let num_envs = (env_contract.num_envs as usize).max(1);
-                let link = Link::Lockstep {
+                let link = Link {
                     client,
                     address,
                     episodes: Episodes::new(num_envs),
@@ -197,37 +189,6 @@ impl EnvClientCore {
             runtime_info: true,
             name: "the env client",
         })
-    }
-
-    fn of_view(view: crate::lockstep::GymView, address: String) -> Self {
-        let (observation_space, action_space) = view.spaces();
-        let robot = address.rsplit('/').next().unwrap_or_default().to_string();
-        Self {
-            // A reset may move a robot, so attaching to a running one does not ask for it.
-            unsettled: vec![false],
-            inner: Link::View {
-                view: Arc::new(std::sync::Mutex::new(Some(Arc::new(view)))),
-                address,
-            },
-            env_contract: spaces::EnvContract {
-                id: robot,
-                observation_space: Some(observation_space.clone()),
-                action_space: Some(action_space.clone()),
-                num_envs: 1,
-                ..Default::default()
-            },
-            observation_space: Arc::new(observation_space),
-            action_space: Arc::new(action_space),
-            num_envs: 1,
-            env_id: crate::mint_id(),
-            episode_ids: vec![String::new()],
-            workflow_edition: crate::editions::Edition::undeclared().name().to_string(),
-            request_timeout: None,
-            closed: false,
-            warned_shadowed_info_key: false,
-            runtime_info: true,
-            name: "the env client",
-        }
     }
 
     /// Refuse an endpoint with more than one env (`RemoteEnv`'s arity).
@@ -255,20 +216,11 @@ impl EnvClientCore {
 
     /// The canonical connect string of the dialed endpoint.
     pub fn address(&self) -> &str {
-        self.inner.address()
+        &self.inner.address
     }
 
     fn shown_address(&self) -> String {
         rlmesh_session::address::redact(self.address())
-    }
-
-    /// Whether the endpoint is a v2-native robot driven through its Gym
-    /// view (not a served Gym env).
-    pub fn drives_view(&self) -> bool {
-        if let Link::View { .. } = self.inner {
-            return true;
-        }
-        false
     }
 
     /// This connection's container id (UUIDv7).
@@ -306,8 +258,7 @@ impl EnvClientCore {
         self.closed
     }
 
-    /// The workflow edition the env declares (a robot view declares none: the
-    /// oldest edition this build knows).
+    /// The workflow edition the env declares.
     pub fn workflow_edition(&self) -> &str {
         &self.workflow_edition
     }
@@ -516,9 +467,7 @@ impl EnvClientCore {
         let mut info = info.unwrap_or_default();
         let ids = self.episode_ids_value();
         self.insert_runtime_info(&mut info, "episode_ids", ids);
-        let completed = if self.drives_view() {
-            usize::from(terminated[0] || truncated[0])
-        } else if self.num_envs == 1 {
+        let completed = if self.num_envs == 1 {
             // An episode a reset cut off carries the id that reset replaced.
             completed_episodes
                 .iter()
@@ -575,17 +524,11 @@ impl EnvClientCore {
             return Ok(());
         }
         let bound = self.request_timeout.unwrap_or(CLOSE_GRACE);
-        match &self.inner {
-            Link::Lockstep { client, .. } => {
-                if tokio::time::timeout(bound, client.close()).await.is_err() {
-                    tracing::debug!("lockstep detach did not complete within {bound:?}");
-                }
-            }
-            Link::View { view, .. } => {
-                view.lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .take();
-            }
+        if tokio::time::timeout(bound, self.inner.client.close())
+            .await
+            .is_err()
+        {
+            tracing::debug!("lockstep detach did not complete within {bound:?}");
         }
         Ok(())
     }

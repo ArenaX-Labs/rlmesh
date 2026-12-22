@@ -13,12 +13,10 @@ from typing import Literal, TypedDict
 __all__ = [
     "ChunkTiming",
     "ClockRefusal",
-    "ControllerStats",
     "DatagramEnd",
     "DatagramRelay",
     "EdgeClockRefusal",
     "EdgeStats",
-    "Episode",
     "Event",
     "HandBack",
     "Health",
@@ -29,7 +27,6 @@ __all__ = [
     "InputStats",
     "Link",
     "LinkRun",
-    "LockstepStats",
     "NoticeEvent",
     "ParkEvent",
     "PathTime",
@@ -233,10 +230,9 @@ class InputStats(TypedDict):
     lost: int
 
 
-class ControllerStats(TypedDict):
-    """A wall-clock controller's run counters (:meth:`Controller.stats`, and what :meth:`Controller.run` returns)."""
+class RunStats(TypedDict):
+    """A controller's run counters (:meth:`Controller.stats`, and what :meth:`Controller.run` returns)."""
 
-    clock: Literal["wall"]
     #: The input whose publication the starts are phased just after, and how far.
     aligned_to: str | None
     phase_offset_ms: float
@@ -260,37 +256,6 @@ class ControllerStats(TypedDict):
     parked: list[str]
     #: Each input bound to a part, in controller order, since it was last bound.
     inputs: list[InputStats]
-
-
-#: One episode of a lockstep run. A ``TypedDict`` written as a call, since
-#: ``return`` is a keyword.
-Episode = TypedDict(
-    "Episode",
-    {
-        #: Its rewards, summed.
-        "return": float,
-        #: Lockstep steps taken.
-        "steps": int,
-        "terminated": bool,
-        "truncated": bool,
-    },
-)
-
-
-class LockstepStats(TypedDict):
-    """A lockstep run's counters (:meth:`Controller.run` on a lockstep robot)."""
-
-    clock: Literal["lockstep"]
-    #: Calls of ``predict``.
-    starts: int
-    #: Chunks played, one per start (a chunk of H actions is H steps).
-    chunks_sent: int
-    #: Every episode, in order; the last is unfinished when the run was stopped.
-    episodes: list[Episode]
-
-
-#: What :meth:`Controller.run` and :meth:`Controller.stats` return: told apart by ``clock``.
-RunStats = ControllerStats | LockstepStats
 
 
 class HandBack(TypedDict):
@@ -326,9 +291,7 @@ class InferencePendingEvent(TypedDict):
 class NoticeEvent(TypedDict):
     """A change the message says all of."""
 
-    kind: Literal[
-        "robot_held", "clock_refused", "waiting_to_arm", "shadowing", "commanding"
-    ]
+    kind: Literal["robot_held", "clock_refused", "waiting_to_arm"]
     message: str
 
 

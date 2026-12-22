@@ -395,13 +395,10 @@ def test_a_safe_and_a_command_are_accepted_in_a_plain_map() -> None:
     }
 
 
-def test_a_commanded_part_names_its_safe_behaviour_on_the_wall_clock_only() -> None:
+def test_a_commanded_part_names_its_safe_behaviour() -> None:
     servos = parts.Joints(names=["pan"], hz=50, command=Command.POSITION)
     with pytest.raises(ValueError, match=r"servos takes commands: name its safe"):
         realtime.Robot("r").add("servos", servos)
-    sim = realtime.Robot("sim", clock=realtime.Clock.LOCKSTEP)
-    sim.add("servos", servos)
-    assert declared(sim)["servos"]["safe"] == "stop"
 
 
 @pytest.mark.parametrize(

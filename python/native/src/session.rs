@@ -35,9 +35,7 @@ mod robot;
 mod stats;
 mod values;
 
-pub(crate) use array::sample_from_py;
-pub(crate) use errors::SessionException;
-pub(crate) use values::{part_dict, value_to_py};
+pub(crate) use errors::{SessionException, gym_err};
 
 /// Registers the exception types.
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -59,7 +57,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(is_v2_address, m)?)?;
     m.add_function(wrap_pyfunction!(env_address, m)?)?;
     m.add_function(wrap_pyfunction!(run_session, m)?)?;
-    crate::lockstep::register(m)?;
     Ok(())
 }
 

@@ -706,16 +706,6 @@ def test_a_controller_refuses_a_dict_and_keywords_together(
         build()
 
 
-def test_a_composite_space_is_refused_as_one_entry() -> None:
-    from rlmesh import spaces
-
-    with pytest.raises(
-        TypeError,
-        match=r"inputs\['x'\] is a Dict space: give one entry per leaf space",
-    ):
-        realtime.Controller(hz=10, inputs={"x": spaces.Dict({"a": spaces.Discrete(2)})})
-
-
 @pytest.mark.parametrize("robot", ["arm", None])
 def test_a_controller_without_a_session_binds_robots_in_the_local_one(
     monkeypatch: pytest.MonkeyPatch, robot: str | None
@@ -746,16 +736,6 @@ def test_a_custom_action_takes_a_command() -> None:
         kind="x/move", fields={"go": ["bool", []]}, command=Command.SET
     )
     assert move["command"] == "set"
-
-
-def test_the_clock_is_wall_or_lockstep_only() -> None:
-    assert [c.value for c in realtime.Clock] == ["wall", "lockstep"]
-    assert realtime.Clock("lockstep") is realtime.Clock.LOCKSTEP
-    with pytest.raises(
-        ValueError,
-        match=r"clock='virtual': rlmesh\.realtime\.Clock\.WALL or rlmesh\.realtime\.Clock\.LOCKSTEP",
-    ):
-        realtime.Robot("r", clock=cast("Any", "virtual"))
 
 
 def one(obs: object) -> object:

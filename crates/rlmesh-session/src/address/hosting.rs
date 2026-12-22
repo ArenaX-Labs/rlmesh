@@ -256,7 +256,7 @@ async fn probe(addr: SocketAddr) -> Option<Foreign> {
     (!head.is_empty()).then(|| foreign(&head))
 }
 
-pub(super) async fn or_not_session(base: SocketAddr, error: SessionError) -> SessionError {
+pub(crate) async fn or_not_session(base: SocketAddr, error: SessionError) -> SessionError {
     match foreign_at(base).await {
         Some(foreign) => not_session(base, foreign),
         None => error,

@@ -389,14 +389,23 @@ fn a_robot_s_parts_give_back_the_tags_its_gym_env_mapped_them_from() {
             .observation
             .parts
             .iter()
-            .map(|p| rlmesh::lockstep::view::dotted(p.spec.path.as_str()))
+            .map(|p| robot_env::dotted(p.spec.path.as_str()))
             .collect();
         let observed: Vec<(&str, &rlmesh_session::wire::PartSpec)> = entries
             .iter()
             .zip(&gym.observation.parts)
             .map(|(entry, part)| (entry.as_str(), &part.spec))
             .collect();
-        let derived = robot_env::robot_tags(&observed, &[], &[]).expect("derived tags");
+        let robot: Vec<_> = gym
+            .observation
+            .parts
+            .iter()
+            .chain(&gym.action.parts)
+            .map(|p| p.spec.clone())
+            .collect();
+        let derived =
+            robot_env::RobotContract::from_parts("robot", &robot, None, None).expect("a contract");
+        let derived = map::contract_tags(&derived.contract).expect("derived tags");
         let (ObsNode::Dict(original), ObsNode::Dict(derived)) =
             (&tags.observation, &derived.observation)
         else {

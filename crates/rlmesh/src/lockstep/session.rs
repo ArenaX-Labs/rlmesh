@@ -19,12 +19,11 @@ use std::time::Duration;
 
 use rlmesh_session::address::{Address, LEASE_GRACE, Placed, SessionAddress, place};
 use rlmesh_session::lease::LeaseGroup;
-use rlmesh_session::spec::{Kind, RunOptions};
 use rlmesh_session::transport::{Endpoints, TransportTuning, zenoh_config};
 use rlmesh_session::wire::version::CLOCK_LOCKSTEP;
 use rlmesh_session::wire::{
-    AuthoritySnapshot, ChannelId, ClockMode, CtlStatus, Epoch, Fingerprint, LeaseToken, Mode,
-    PartSpec, ParticipantId, PriorityClass, RobotClock, Role, SessionKeys,
+    AuthoritySnapshot, ChannelId, CtlStatus, Epoch, Fingerprint, LeaseToken, Mode, PartSpec,
+    ParticipantId, PriorityClass, Role, SessionKeys,
 };
 use rlmesh_session::{Participant, SessionError, Transport};
 use tokio_util::sync::CancellationToken;
@@ -34,50 +33,16 @@ use tracing::{info, warn};
 use crate::lockstep::client::{Keep, LockstepClient};
 use crate::lockstep::error::GymError;
 use crate::lockstep::exchange::{
-    DirectLink, Gate, Gated, Limited, LockstepHandler, LockstepLink, ZenohLink, serve_zenoh,
+    DirectLink, Gate, Gated, LockstepHandler, LockstepLink, ZenohLink, serve_zenoh,
 };
 use crate::lockstep::map::{self, GymEnvInfo, GymMap};
 use crate::lockstep::pair::{self, Paired};
 use crate::lockstep::record::Tee;
 use crate::lockstep::served::{GymEnv, Served};
-use crate::lockstep::view::{self, GymView};
 
 /// The notional rate of a Gym robot's parts: lockstep never paces, and
 /// `tick_ns` defaults to 1 ms.
 pub const GYM_HZ: f64 = 1000.0;
-
-/// A lockstep robot's map with what lockstep lets it leave out filled in: a
-/// part without `hz` runs once per step (at the notional [`GYM_HZ`]) unless
-/// it is an event part (`text`, `reward`, `success`), which has no rate, and a
-/// part without `kind` is a custom part of kind `local/{its last path segment}`,
-/// declared by its `fields`.
-pub fn lockstep_robot_map(robot_json: &str) -> Result<String, GymError> {
-    use serde_json::value::RawValue;
-    type Decl = indexmap::IndexMap<String, Box<RawValue>>;
-    let bad = |e: serde_json::Error| GymError::Config(format!("robot map: {e}"));
-    let parts: indexmap::IndexMap<String, Decl> = serde_json::from_str(robot_json).map_err(bad)?;
-    let mut out = indexmap::IndexMap::with_capacity(parts.len());
-    for (path, mut decl) in parts {
-        if !decl.contains_key("kind") {
-            let last = path.rsplit('/').next().unwrap_or(&path);
-            let kind = serde_json::to_string(&format!("local/{last}")).map_err(bad)?;
-            decl.insert("kind".into(), RawValue::from_string(kind).map_err(bad)?);
-        }
-        let event = decl
-            .get("kind")
-            .and_then(|kind| serde_json::from_str::<String>(kind.get()).ok())
-            .and_then(|kind| Kind::parse(&kind).ok())
-            .is_some_and(Kind::is_event);
-        if !event && !decl.contains_key("hz") {
-            decl.insert(
-                "hz".into(),
-                RawValue::from_string(GYM_HZ.to_string()).map_err(bad)?,
-            );
-        }
-        out.insert(path, decl);
-    }
-    serde_json::to_string(&out).map_err(bad)
-}
 
 fn participant_address(text: &str) -> Result<Address, GymError> {
     Address::participant(text).map_err(|e| match e {
@@ -470,7 +435,7 @@ impl LockstepBinding {
         let host = (options.announce.is_some() && !self.placed.hosts())
             .then(|| (self.participant.host_present(), self.address.session.base));
         serve_while_hosted(host, &shutdown, |stop| {
-            self.serve_map(&robot_json, options, stop, false, move |declared| {
+            self.serve_map(&robot_json, options, stop, move |declared| {
                 let mut map = map;
                 map.bind_channels(&declared.parts)?;
                 let lanes = map.info.contract.num_envs.max(1) as usize;
@@ -484,29 +449,11 @@ impl LockstepBinding {
         .await
     }
 
-    /// Attaches as the robot, declares `robot_json` (a v2 robot map),
-    /// arms, and serves the handler `build` makes from the declared parts
-    /// over the lockstep exchange until `shutdown` fires. Every step is checked
-    /// against the robot's authority view first, and its commands go through
-    /// the edge's validation and limits ([`Limited`]): the handler sees them
-    /// clamped.
-    pub async fn serve_robot(
-        self,
-        robot_json: &str,
-        options: ServeOptions,
-        shutdown: CancellationToken,
-        build: impl FnOnce(Declared) -> Result<Arc<dyn LockstepHandler>, GymError>,
-    ) -> Result<(), GymError> {
-        self.serve_map(robot_json, options, shutdown, true, build)
-            .await
-    }
-
     async fn serve_map(
         self,
         robot_json: &str,
         options: ServeOptions,
         shutdown: CancellationToken,
-        limited: bool,
         build: impl FnOnce(Declared) -> Result<Arc<dyn LockstepHandler>, GymError>,
     ) -> Result<(), GymError> {
         let LockstepBinding {
@@ -514,16 +461,7 @@ impl LockstepBinding {
             mut placed,
             participant,
         } = self;
-        let result = serve_robot(
-            &address,
-            participant,
-            robot_json,
-            options,
-            shutdown,
-            limited,
-            build,
-        )
-        .await;
+        let result = serve_robot(&address, participant, robot_json, options, shutdown, build).await;
         let _ = placed.close().await;
         result
     }
@@ -535,7 +473,6 @@ async fn serve_robot(
     robot_json: &str,
     options: ServeOptions,
     shutdown: CancellationToken,
-    limited: bool,
     build: impl FnOnce(Declared) -> Result<Arc<dyn LockstepHandler>, GymError>,
 ) -> Result<(), GymError> {
     let participant = Arc::new(participant);
@@ -610,12 +547,7 @@ async fn serve_robot(
             tee = Some(started.tee());
             recorder = Some(started);
         }
-        let checked = limited.then(|| parts.clone());
-        let mut handler = build(Declared { parts, tee })?;
-        if let Some(parts) = checked {
-            handler = Limited::wrap(&parts, handler);
-        }
-        let handler: Arc<dyn LockstepHandler> = Gated::new(gate, handler);
+        let handler: Arc<dyn LockstepHandler> = Gated::new(gate, build(Declared { parts, tee })?);
         local()
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -854,17 +786,14 @@ impl Attached {
     async fn lease(
         self,
         table: String,
-        fingerprint: Option<Fingerprint>,
         channels: Vec<ChannelId>,
         direct: bool,
         timeout: Duration,
     ) -> Result<(Arc<dyn LockstepLink>, Epoch, LeaseToken, Held), GymError> {
-        let fingerprint = fingerprint.unwrap_or_else(|| {
-            let hash = blake3::hash(table.as_bytes());
-            let mut bytes = [0_u8; 8];
-            bytes.copy_from_slice(&hash.as_bytes()[..8]);
-            Fingerprint(bytes)
-        });
+        let hash = blake3::hash(table.as_bytes());
+        let mut bytes = [0_u8; 8];
+        bytes.copy_from_slice(&hash.as_bytes()[..8]);
+        let fingerprint = Fingerprint(bytes);
         let participant = self.participant;
         let mut group = LeaseGroup::new(participant.id(), &channels, 0);
         // The robot may be re-arming after a stalled run: wait for an armed session and retry a verb that raced the new epoch.
@@ -959,15 +888,6 @@ impl Attached {
     }
 }
 
-/// What a driver drives: a Gym env's `LockstepClient`, or a v2-native
-/// robot's [`GymView`].
-pub enum Driven {
-    /// A Gym env (its robot declares `gym_env`).
-    Gym(LockstepClient),
-    /// Any other robot, keyed by part path.
-    View(GymView),
-}
-
 /// An env or robot a driver reached: a pair server or an in-process env (no session), or a
 /// robot session it attached to.
 enum Reached {
@@ -1003,9 +923,9 @@ impl Reached {
     }
 }
 
-/// Reaches the robot at `address`: the pair first (an in-process env, or a pair server's
-/// handshake), and the robot session when a session host answers there instead.
-async fn attach_robot(
+/// Reaches the env at `address` as a pair, or on the robot session with
+/// [`ENV_OVER_SESSION_VAR`](pair::ENV_OVER_SESSION_VAR) or a recording set in this process.
+async fn reach(
     address: &str,
     options: &ConnectOptions,
 ) -> Result<(Reached, ParticipantId), GymError> {
@@ -1015,40 +935,24 @@ async fn attach_robot(
             .unwrap_or_default(),
     )
     .map_err(|e| GymError::Config(e.to_string()))?;
-    let deadline = tokio::time::Instant::now() + options.timeout;
-    let policy = if pair::served_here(address) {
-        Ok(())
-    } else {
-        pair::pair_policy(Some(options))
-    };
-    if let Err(refused) = policy {
-        // Only a robot session's host answering is reason to go on: a pair server is never
-        // dialled under settings that refuse it, and the robot session ignores them.
-        return match attach_driver(address, options, deadline, |s| {
+    if (pair::env_over_session() || crate::env::server::recording()) && !pair::served_here(address)
+    {
+        let deadline = tokio::time::Instant::now() + options.timeout;
+        let attached = attach_driver(address, options, deadline, |s| {
             s.parts.iter().any(|p| p.owner == robot)
         })
-        .await
-        {
-            Ok(attached) => Ok((Reached::Session(Box::new(attached)), robot)),
-            Err(_) => Err(refused),
-        };
+        .await?;
+        return Ok((Reached::Session(Box::new(attached)), robot));
     }
-    if let Some(paired) = pair::reach(
+    let paired = pair::reach(
         address,
         options.id.as_deref(),
         options.timeout,
         options.direct,
         Some(options),
     )
-    .await?
-    {
-        return Ok((Reached::Pair(Box::new(paired)), robot));
-    }
-    let attached = attach_driver(address, options, deadline, |s| {
-        s.parts.iter().any(|p| p.owner == robot)
-    })
     .await?;
-    Ok((Reached::Session(Box::new(attached)), robot))
+    Ok((Reached::Pair(Box::new(paired)), robot))
 }
 
 pub(crate) fn is_gym_env(parts: &[PartSpec]) -> bool {
@@ -1058,89 +962,13 @@ pub(crate) fn is_gym_env(parts: &[PartSpec]) -> bool {
     })
 }
 
-/// Connects a driver to the robot at the participant address `address`: a
-/// Gym env, rebuilt from its declaration, as a `LockstepClient`, and any other
-/// robot as a [`GymView`] keyed by part path.
-pub async fn connect_driver(address: &str, options: ConnectOptions) -> Result<Driven, GymError> {
-    let address = address.to_string();
-    off_caller(async move {
-        let (reached, robot) = attach_robot(&address, &options).await?;
-        if is_gym_env(reached.parts()) {
-            return gym_client(reached, robot, options).await.map(Driven::Gym);
-        }
-        view_of(reached, &address, robot, None, options)
-            .await
-            .map(Driven::View)
-    })
-    .await?
-}
-
-/// What a model run drives ([`connect_model`]).
-pub enum ModelTarget {
-    /// A Gym env.
-    Gym(LockstepClient),
-    /// A lockstep robot's view, every part by path.
-    Robot {
-        /// The view.
-        view: Box<GymView>,
-        /// The robot.
-        robot: ParticipantId,
-    },
-}
-
-/// Connects a model run's driver to the participant at `address`: a Gym
-/// env, or any other robot that keeps lockstep time.
-///
-/// # Errors
-/// As [`connect_driver`], and a robot on the wall clock is refused: a
-/// controller drives that one.
-pub async fn connect_model(
-    address: &str,
-    options: ConnectOptions,
-) -> Result<ModelTarget, GymError> {
-    let address = address.to_string();
-    off_caller(async move {
-        let (reached, robot) = attach_robot(&address, &options).await?;
-        if is_gym_env(reached.parts()) {
-            return gym_client(reached, robot, options)
-                .await
-                .map(ModelTarget::Gym);
-        }
-        let wall = match &reached {
-            Reached::Pair(paired) => !paired.description.clocks.contains(&ClockMode::Stepped),
-            Reached::Session(attached) => {
-                attached.participant.authority().is_some_and(|snapshot| {
-                    snapshot
-                        .roster
-                        .iter()
-                        .any(|p| p.id == robot && p.clock() == RobotClock::Wall)
-                })
-            }
-        };
-        if wall {
-            reached.close().await;
-            return Err(GymError::Config(format!(
-                "robot {robot} keeps wall-clock time, and the stepped clock runs an env: run the \
-                 robot on the wall clock"
-            )));
-        }
-        let view = view_of(reached, &address, robot.clone(), None, options).await?;
-        Ok(ModelTarget::Robot {
-            view: Box::new(view),
-            robot,
-        })
-    })
-    .await?
-}
-
 /// Connects a driver to the lockstep Gym env at `address`: over the pair channel, or in this
 /// process by a direct call when a run serves it here, rebuilding the env's map from its
-/// description. An env served over the robot session is attached to, and its commandable parts
-/// leased, as a robot's are. `options.direct` lets a driver in the env's process skip the link.
+/// description. `options.direct` lets a driver in the env's process skip the link.
 pub async fn connect(address: &str, options: ConnectOptions) -> Result<LockstepClient, GymError> {
     let address = address.to_string();
     off_caller(async move {
-        let (reached, robot) = attach_robot(&address, &options).await?;
+        let (reached, robot) = reach(&address, &options).await?;
         gym_client(reached, robot, options).await
     })
     .await?
@@ -1235,7 +1063,7 @@ async fn gym_client(
     let channels: Vec<ChannelId> = map.action.parts.iter().map(|p| p.spec.channel).collect();
     let table = format!("{{\"lockstep\":{:?}}}", robot.to_string());
     let (link, epoch, token, held) = attached
-        .lease(table, None, channels, options.direct, options.timeout)
+        .lease(table, channels, options.direct, options.timeout)
         .await?;
     Ok(LockstepClient::with_keep(
         link,
@@ -1244,144 +1072,6 @@ async fn gym_client(
         token,
         Some(Box::new(held)),
     ))
-}
-
-/// Connects a Gym view to the lockstep robot at `address`, through `spec` (a v2 controller
-/// spec and its run's name). With `None` the view covers every part by path. A Gym env takes a
-/// view only through a controller.
-pub async fn connect_view(
-    address: &str,
-    spec: Option<(&rlmesh_session::spec::ControllerSpec, &str)>,
-    options: ConnectOptions,
-) -> Result<GymView, GymError> {
-    let (reached, robot) = attach_robot(address, &options).await?;
-    let spec = spec.map(|(spec, name)| (spec, view::run_options(name, &robot)));
-    view_of(reached, address, robot, spec, options).await
-}
-
-/// A lockstep robot's view through a controller, and how a run of it resets
-/// the robot as a run of its env would ([`connect_controller_view`]).
-pub struct ControllerView {
-    /// The view.
-    pub view: GymView,
-    /// The key its episodes' seeds derive from: a Gym env's contract id,
-    /// else the robot's name, as a run of the env takes it.
-    pub seed_key: String,
-    /// The reset option an episode's ordinal travels under, when the
-    /// robot is a Gym env that declared it (`trial_index`, under the key its
-    /// driver defaults name). `None` sends none.
-    pub trial_option: Option<String>,
-}
-
-/// [`connect_view`] through `spec` bound with `run` (its robot set to the
-/// one at `address`), with what its resets take ([`ControllerView`]).
-pub async fn connect_controller_view(
-    address: &str,
-    spec: &rlmesh_session::spec::ControllerSpec,
-    run: RunOptions,
-    options: ConnectOptions,
-) -> Result<ControllerView, GymError> {
-    let (reached, robot) = attach_robot(address, &options).await?;
-    let (seed_key, trial_option) = match gym_env_info(reached.parts()) {
-        Some(Ok(info)) => {
-            let trial_option = trial_option(&info);
-            (info.contract.id, trial_option)
-        }
-        Some(Err(err)) => {
-            reached.close().await;
-            return Err(err);
-        }
-        None => (robot.to_string(), None),
-    };
-    let run = RunOptions {
-        robot: Some(robot.clone()),
-        lockstep: true,
-        ..run
-    };
-    let view = view_of(reached, address, robot, Some((spec, run)), options).await?;
-    Ok(ControllerView {
-        view,
-        seed_key,
-        trial_option,
-    })
-}
-
-fn trial_option(info: &GymEnvInfo) -> Option<String> {
-    let key = info.driver_defaults().trial_index_option_key;
-    crate::run::runtime::declares_reset_option(&info.contract, &key).then_some(key)
-}
-
-fn gym_env_info(parts: &[PartSpec]) -> Option<Result<GymEnvInfo, GymError>> {
-    parts
-        .iter()
-        .find_map(|p| p.attrs.get(rlmesh_session::spec::normalise::attrs::GYM_ENV))
-        .map(|text| GymEnvInfo::from_attr(text))
-}
-
-async fn view_of(
-    reached: Reached,
-    address: &str,
-    robot: ParticipantId,
-    spec: Option<(&rlmesh_session::spec::ControllerSpec, RunOptions)>,
-    options: ConnectOptions,
-) -> Result<GymView, GymError> {
-    let parts = reached.parts().to_vec();
-    let bound = match &spec {
-        None if is_gym_env(&parts) => Err(GymError::Config(format!(
-            "robot {robot} serves a Gym env: drive it with RemoteEnv(\"{}\"), which keeps its \
-             original spaces, or give the view a controller",
-            rlmesh_session::address::redact(address)
-        ))),
-        Some((spec, run)) => rlmesh_session::spec::bind(spec, &parts, run)
-            .map_err(|e| GymError::Map(e.to_string()))
-            .and_then(|binding| {
-                crate::lockstep::view::one_action_rate(&binding)?;
-                Ok((
-                    binding.table_text(),
-                    Some(binding.fingerprint),
-                    binding.channels(),
-                ))
-            }),
-        None => Ok((
-            format!("{{\"lockstep_view\":{:?}}}", robot.to_string()),
-            None,
-            parts
-                .iter()
-                .filter(|p| p.command.is_some())
-                .map(|p| p.channel)
-                .collect(),
-        )),
-    };
-    let (table, fingerprint, channels) = match bound {
-        Ok(bound) => bound,
-        Err(err) => {
-            reached.close().await;
-            return Err(err);
-        }
-    };
-    let attached = match reached {
-        Reached::Pair(paired) => {
-            return GymView::new(
-                paired.link,
-                &parts,
-                spec,
-                Epoch(0),
-                LeaseToken(0),
-                paired.keep,
-            );
-        }
-        Reached::Session(attached) => *attached,
-    };
-    let (link, epoch, token, held) = attached
-        .lease(
-            table,
-            fingerprint,
-            channels,
-            options.direct,
-            options.timeout,
-        )
-        .await?;
-    GymView::new(link, &parts, spec, epoch, token, Some(Box::new(held)))
 }
 
 pub(crate) fn uuid_suffix() -> String {
@@ -1491,7 +1181,7 @@ mod tests {
                 placed: Placed::joined(host.address.clone()),
                 participant,
             };
-            let mut serving = Box::pin(binding.serve_robot(
+            let mut serving = Box::pin(binding.serve_map(
                 ROBOT,
                 ServeOptions::default(),
                 CancellationToken::new(),
@@ -1509,28 +1199,5 @@ mod tests {
             "a cancelled robot's lockstep session took a pending wakeup"
         );
         drop(host);
-    }
-
-    #[test]
-    fn a_lockstep_map_gives_no_rate_to_an_event_part() {
-        let map = lockstep_robot_map(
-            r#"{"q": {"kind": "joints", "count": 2, "fields": ["pos"]},
-                "reward": {"kind": "reward"}, "task": {"kind": "text"},
-                "done": {"kind": "success"}}"#,
-        )
-        .unwrap();
-        let parsed: serde_json::Value = serde_json::from_str(&map).unwrap();
-        assert_eq!(parsed["q"]["hz"], GYM_HZ);
-        for event in ["reward", "task", "done"] {
-            assert!(parsed[event].get("hz").is_none(), "{event}: {map}");
-        }
-        let robot = ParticipantId::new("robot").unwrap();
-        let parts = rlmesh_session::spec::normalise(
-            &robot,
-            rlmesh_session::wire::version::SPEC_VERSION,
-            &map,
-        )
-        .unwrap();
-        assert_eq!(parts.len(), 4);
     }
 }

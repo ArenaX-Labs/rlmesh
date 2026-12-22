@@ -86,7 +86,6 @@ __all__ = [
     "V2Controller",
     "V2Due",
     "V2Host",
-    "V2LockstepRobot",
     "V2Observation",
     "V2Rate",
     "V2Recorder",
@@ -960,19 +959,12 @@ class Tensor:
 @typing.final
 class V2Controller:
     r"""
-    A controller bound to a robot: inputs, leases, chunks and the run loop, on
-    the robot's clock.
+    A controller bound to a robot: inputs, leases, chunks and the run loop.
     """
     @property
     def name(self) -> builtins.str:
         r"""
         The controller's participant id.
-        """
-    @property
-    def clock(self) -> builtins.str:
-        r"""
-        The bound robot's clock: `wall`, or `lockstep` (one robot that
-        declared it).
         """
     @property
     def table(self) -> builtins.str:
@@ -1062,25 +1054,17 @@ class V2Controller:
         """
     def holds(self) -> builtins.bool:
         r"""
-        Whether this controller holds every lease its binding commands (a
-        lockstep robot's, always: it is taken at bind).
+        Whether this controller holds every lease its binding commands.
         """
-    def run(self, predict: collections.abc.Callable[[V2Observation], dict[builtins.str, typing.Any]], duration_s: typing.Optional[builtins.float] = None, mode: builtins.str = ..., on_step: collections.abc.Callable[[dict[builtins.str, typing.Any]], None] | None = None, resume: typing.Optional[builtins.str] = None, episodes: typing.Optional[builtins.int] = None, seed: typing.Optional[builtins.int] = None) -> None:
+    def run(self, predict: collections.abc.Callable[[V2Observation], dict[builtins.str, typing.Any]], duration_s: typing.Optional[builtins.float] = None, mode: builtins.str = ..., on_step: collections.abc.Callable[[dict[builtins.str, typing.Any]], None] | None = None, resume: typing.Optional[builtins.str] = None) -> None:
         r"""
-        Runs the controller on its robot's clock, on this thread.
-        
-        Wall clock: the loop until `stop()`, `duration_s` or a failure, calling
+        Runs the controller on this thread until `stop()`, `duration_s` or a failure, calling
         `predict(observation)` at the replan rate with one inference in flight.
         `mode` is `command`, or `shadow` to predict, taking no lease and sending
         nothing. `resume` is `manual` (the default): a part a
         higher class took stays parked until `resume()`; or `auto`: it is asked
         for again once free. If the robot or the host is lost, it raises
         `SessionLost`.
-        
-        Lockstep: `episodes` episodes (default 1), each from a reset seeded from
-        `seed` as a model run seeds it, one `predict` per chunk, until each ends
-        or `stop()`. `duration_s`, `mode="shadow"` and `resume` raise
-        `ValueError` here, as `episodes` and `seed` do on the wall clock.
         
         `on_step(step)` gets each completed start as a dict (`shadow`, `time_ns`,
         and per action entry its `actions` as the edge receives them, `parts`
@@ -1105,11 +1089,9 @@ class V2Controller:
         """
     def stats(self) -> builtins.dict[builtins.str, typing.Any]:
         r"""
-        The run's counters, with its `clock`. Wall: starts, skips and
-        completions, the input the starts are phased after (`aligned_to`,
-        `phase_offset_ms`), and per input bound to a part its samples
-        `received` and `lost` (`inputs`). Lockstep: starts, chunks and one
-        dict per episode (`return`, `steps`, `terminated`, `truncated`).
+        The run's counters: starts, skips and completions, the input the
+        starts are phased after (`aligned_to`, `phase_offset_ms`), and per
+        input bound to a part its samples `received` and `lost` (`inputs`).
         """
     def events(self) -> builtins.list[builtins.dict[builtins.str, typing.Any]]:
         r"""
@@ -1220,48 +1202,6 @@ class V2Host:
         `None`) and `datagram_relay` (how long the host took to relay its
         chunks, subscriber to socket: `ms`, counts in buckets `[0, 1)`,
         `[1, 2)`, ... `[64, inf)` ms, and `max_ms`; or `None`).
-        """
-
-@typing.final
-class V2LockstepRobot:
-    r"""
-    A v2 robot that serves the lockstep exchange: every step is one
-    call of its Python `step(commands)`, which publishes the robot's parts.
-    """
-    @property
-    def name(self) -> builtins.str:
-        r"""
-        The robot's participant id.
-        """
-    @property
-    def address(self) -> builtins.str:
-        r"""
-        The robot's participant address, `{ip}:{port}[/{session}]/{name}`.
-        """
-    def __new__(cls, address: builtins.str, name: builtins.str, robot_json: builtins.str) -> V2LockstepRobot:
-        r"""
-        Binds the robot `name` in the session at `address`
-        (`{ip}:{port}/{tenant}/{session}`) with the map `robot_json`; it
-        declares and arms when it starts serving.
-        """
-    def parts(self) -> builtins.list[builtins.dict[builtins.str, typing.Any]]:
-        r"""
-        The parts as normalised, in authored order.
-        """
-    def serve(self, step: typing.Any, reset: typing.Any, background: builtins.bool = ..., timeout_s: builtins.float = ...) -> None:
-        r"""
-        Declares, arms and serves: `step(commands)` and `reset(seed,
-        options_json)` each return `(reward, terminated, truncated,
-        info_json)`. With `background`, returns once serving.
-        """
-    def publish(self, path: builtins.str, fields: collections.abc.Sequence[typing.Any]) -> None:
-        r"""
-        Inside a callback: publishes `path`'s fields' values in declaration
-        order, as `V2Robot.publish` takes them, into this step's reply.
-        """
-    def close(self) -> None:
-        r"""
-        Stops serving and detaches.
         """
 
 @typing.final

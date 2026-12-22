@@ -8,7 +8,6 @@
 
 use std::collections::BTreeMap;
 
-use rlmesh_session::spec::apply::{Tensor, Value};
 use rlmesh_session::spec::normalise::attrs;
 use rlmesh_session::wire::{DType, FieldSpec, PartSpec};
 use rlmesh_spaces::{
@@ -45,45 +44,11 @@ pub fn entry_of(fields: &[FieldSpec]) -> Entry {
     }
 }
 
-/// A value of a part's `fields` that holds zeros (an empty text).
-pub fn zeros(fields: &[FieldSpec]) -> Value {
-    let tensor = |f: &FieldSpec| Tensor {
-        dtype: f.dtype,
-        shape: f.shape.clone(),
-        data: vec![0; f.byte_len().unwrap_or(0) as usize],
-    };
-    match fields {
-        [field] if field.dtype == DType::Utf8 => Value::Text(String::new()),
-        [field] => Value::Tensor(tensor(field)),
-        fields => Value::Dict(fields.iter().map(|f| (f.name.clone(), tensor(f))).collect()),
-    }
-}
-
 /// The observation space of a part's published fields.
 pub fn observed_space(part: &PartSpec) -> SpaceSpec {
     let ranges = ranges(part);
     let bounds = |field: &str| ranges.get(field).map(|r| vec![*r]);
     entry_space(&entry_of(&part.fields), &part.fields, bounds)
-}
-
-/// The action space of a part's command, `None` when it takes none.
-pub fn command_space(part: &PartSpec) -> Option<SpaceSpec> {
-    let command = part.command.as_ref()?;
-    let bounds = |name: &str| {
-        let limit = command.limit(name)?;
-        let field = command.fields.iter().find(|f| f.name == name)?;
-        let si = |bound: &f64| to_si(part, field, *bound);
-        let pairs = limit.low.iter().zip(&limit.high);
-        let pairs: Vec<(f64, f64)> = pairs
-            .map(|(low, high)| Some((si(low)?, si(high)?)))
-            .collect::<Option<_>>()?;
-        (!pairs.is_empty()).then_some(pairs)
-    };
-    Some(entry_space(
-        &entry_of(&command.fields),
-        &command.fields,
-        bounds,
-    ))
 }
 
 /// One float vector of a part's `fields`, in order, bounded by each field's

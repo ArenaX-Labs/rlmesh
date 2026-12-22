@@ -43,9 +43,6 @@ class _OkClient:
     def handshake(self) -> _Contract:
         return _Contract()
 
-    def drives_view(self) -> bool:
-        return False
-
     def env_id(self) -> str:
         return "env-id"
 
@@ -393,9 +390,6 @@ def test_attach_retries_in_short_attempts(
         def handshake(self) -> _Contract:
             return _Contract()
 
-        def drives_view(self) -> bool:
-            return False
-
         def env_id(self) -> str:
             return "env-id"
 
@@ -451,9 +445,6 @@ def test_sandbox_vector_env_default_mode_is_auto(
 
         def handshake(self) -> _VecContract:
             return _VecContract()
-
-        def drives_view(self) -> bool:
-            return False
 
         def env_id(self) -> str:
             return "env-id"

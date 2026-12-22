@@ -77,7 +77,6 @@ use crate::schedule::PhaseAlign;
 use crate::schedule::{RunEvent, StartSchedule};
 
 pub use self::bind::ControllerError;
-pub(crate) use self::bind::serves_lockstep;
 pub use self::config::{ControllerConfig, Resume, RunConfig, RunMode};
 pub use self::parking::{HandBack, Parked};
 pub use self::run::{Predictor, RunError, Step, StepAction, sleep_until};

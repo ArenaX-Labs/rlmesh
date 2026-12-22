@@ -49,6 +49,7 @@ class _Process:
             **os.environ,
             "PYTHONPATH": str(tmp),
             "RLMESH_STATE_DIR": str(tmp / "state"),
+            "RLMESH_ENV_OVER_SESSION": "1",
         }
         self.ready = ready
         self.process = subprocess.Popen(

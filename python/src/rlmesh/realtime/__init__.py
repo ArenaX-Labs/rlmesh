@@ -39,15 +39,6 @@ return the plain dict they stand for (``inputs.joints("gimbal-1:servos")``
 is ``{"kind": "joints", "at": "gimbal-1:servos"}``), and a dict written by
 hand is accepted wherever one is.
 
-A robot can also run in lockstep (``Robot(..., clock=Clock.LOCKSTEP)``):
-each step is one call of its ``step()``. The same :class:`Controller`
-and the same ``predict`` run it, by episodes
-(``controller.bind("sim").run(predict, episodes=20)``), and so they run a Gym
-env. ``controller.bind(env)`` serves one, and a controller binds one served
-with ``rlmesh.EnvServer`` by its name. ``RemoteEnv`` at a lockstep robot's participant
-address (``robot.address``) drives it as a Gymnasium env. Existing Gym envs
-and v1 models reach lockstep through their own servers and runs, unchanged.
-
 Every rule runs in Rust: normalisation, binding, conversions, leases, the
 edge and the run loop. This module needs no array library. Inputs and
 commands come out as read-only ``rlmesh.Tensor`` values over the runtime's
@@ -83,7 +74,7 @@ from . import actions as actions
 from . import inputs as inputs
 from . import parts as parts
 from . import results as results
-from ._clock import Clock, Rate
+from ._clock import Rate
 from ._command import Command, Safe
 from ._controller import BindingTable, Controller, Resume, RunMode, drive
 from ._controller import Predict as Predict
@@ -96,7 +87,6 @@ __all__ = [
     "BindingRefused",
     "BindingTable",
     "BoardData",
-    "Clock",
     "Command",
     "Controller",
     "Host",

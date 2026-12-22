@@ -108,8 +108,6 @@ fn a_slow_model_drifts_once_then_recovers_once() {
             RunEvent::RobotHeld { .. }
             | RunEvent::ClockRefused { .. }
             | RunEvent::WaitingToArm { .. }
-            | RunEvent::Shadowing { .. }
-            | RunEvent::Commanding { .. }
             | RunEvent::InputLost { .. }
             | RunEvent::Parked { .. }
             | RunEvent::HandedBack { .. }

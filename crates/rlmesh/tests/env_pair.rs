@@ -317,19 +317,18 @@ async fn a_second_driver_in_one_process_is_told_the_env_is_held() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_recorded_env_and_an_env_in_a_running_session_serve_over_the_session() {
+async fn a_recorded_env_serves_over_the_session_and_no_other_env_joins_one_running() {
     let recorded = rlmesh::lockstep::bind_env("127.0.0.1:0/rec", true)
         .await
         .unwrap();
     assert!(recorded.is_session());
-    let joined = rlmesh::lockstep::bind_env(&recorded.address().replace("/rec", "/beside"), false)
-        .await
-        .unwrap();
-    assert!(
-        joined.is_session(),
-        "an address of a running session joins it"
-    );
-    joined.close().await;
+    let invite = recorded.address();
+    let (host, _) = invite.split_once('#').unwrap();
+    for beside in [invite.replace("/rec", "/beside"), format!("{host}/beside")] {
+        let refused = rlmesh::lockstep::bind_env(&beside, false).await;
+        let refused = refused.unwrap_err().to_string();
+        assert!(refused.contains("a port of its own"), "{refused}");
+    }
     recorded.close().await;
 }
 

@@ -53,15 +53,14 @@ use rlmesh_session::controller::{
 };
 pub use rlmesh_session::controller::{Resume, RunMode};
 pub use rlmesh_session::wire::PriorityClass as Priority;
-use rlmesh_session::wire::{PartSpec, ParticipantId, ReasonCode, RobotClock, Role};
+use rlmesh_session::wire::{PartSpec, ParticipantId, ReasonCode, Role};
 use tokio_util::sync::CancellationToken;
 
 use crate::adapters::{Advisory, ModelSpec};
 use crate::clock::{ClockKind, ClockSummary, Wall};
 use crate::lockstep::GymError;
-use crate::lockstep::robot_env::{Drives, RobotContract};
+use crate::lockstep::robot_env::{Drives, RobotContract, dotted};
 use crate::lockstep::session::LockstepAddress;
-use crate::lockstep::view::dotted;
 use crate::model::handler::{ModelHandler, ModelRouteSetup, ResolveOptions, RouteNeeds};
 use crate::run::cadence::{CadenceDecl, EnvChunk, Replan, replan_cadence};
 use crate::run::hooks::LibraryContext;
@@ -176,11 +175,7 @@ async fn reach(address: &str, name: &str, priority: Priority) -> Result<Reached>
         .filter(|p| p.owner == robot)
         .cloned()
         .collect();
-    let lockstep = snapshot
-        .roster
-        .iter()
-        .any(|p| p.id == robot && p.clock() == RobotClock::Lockstep);
-    if lockstep || crate::lockstep::session::is_gym_env(&parts) {
+    if crate::lockstep::session::is_gym_env(&parts) {
         let _ = participant.detach().await;
         let _ = placed.close().await;
         return Err(env_refusal(address));

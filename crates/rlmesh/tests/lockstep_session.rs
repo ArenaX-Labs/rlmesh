@@ -38,6 +38,7 @@ fn refused(result: Result<impl std::fmt::Debug, GymError>, why: &str) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_in_process_driver_calls_the_env_directly_and_the_env_checks_epoch_and_estop() {
+    common::over_the_session();
     let binding = rlmesh::lockstep::bind(":0/catalog").await.unwrap();
     let address = binding.address();
     let cancel = tokio_util::sync::CancellationToken::new();
@@ -90,6 +91,7 @@ async fn an_in_process_driver_calls_the_env_directly_and_the_env_checks_epoch_an
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_driver_over_the_lockstep_session_steps_and_a_stale_token_is_refused() {
+    common::over_the_session();
     let binding = rlmesh::lockstep::bind(":0/catalog").await.unwrap();
     let address = binding.address();
     let cancel = tokio_util::sync::CancellationToken::new();
@@ -128,6 +130,7 @@ async fn a_driver_over_the_lockstep_session_steps_and_a_stale_token_is_refused()
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_recorded_lockstep_env_tees_every_step_per_lane() {
+    common::over_the_session();
     let path = std::env::temp_dir().join(format!("rlmesh-lockstep-{}.mcap", std::process::id()));
     let binding = rlmesh::lockstep::bind(":0/catalog").await.unwrap();
     let address = binding.address();

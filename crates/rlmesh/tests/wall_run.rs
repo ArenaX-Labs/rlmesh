@@ -450,7 +450,7 @@ fn each_clock_refuses_the_other_s_target_in_one_sentence() {
         .unwrap_err()
         .to_string();
     assert!(
-        refused.contains("keeps wall-clock time") && refused.contains("on the wall clock"),
+        refused.contains("is a robot session") && refused.contains("on the wall clock"),
         "{refused}"
     );
     assert!(!refused.contains("realtime"), "{refused}");

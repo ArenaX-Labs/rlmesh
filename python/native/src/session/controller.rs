@@ -7,24 +7,22 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 #[cfg(feature = "stub-gen")]
 use pyo3_stub_gen::derive::{gen_stub_pyclass, gen_stub_pymethods};
-use rlmesh::realtime::{self, BoundController, LockstepController, LockstepRunError, RunSettings};
 use rlmesh_session::address::LEASE_GRACE;
-use rlmesh_session::sdk::{self, BindControllerError, BindOptions, EmbeddedHost};
+use rlmesh_session::sdk::{self, BindOptions, EmbeddedHost};
 use rlmesh_session::spec::ControllerSpec;
 use rlmesh_session::spec::apply::Value;
-use rlmesh_session::wire::RobotClock;
 use rlmesh_session::{
-    Controller, ControllerError, Observation, Predictor, Resume, RunError, RunEvent, RunMode, Sent,
+    Controller, Observation, Predictor, Resume, RunConfig, RunError, RunEvent, RunMode, Sent,
     SkipReason, Step,
 };
 
 use super::array::sample_from_py;
 use super::errors::{
-    BindingRefused, SessionException, bind_controller_err, lockstep_err, lost_err, observe_err,
-    realtime_bind_err, send_err, session_err,
+    BindingRefused, SessionException, bind_controller_err, lost_err, observe_err, send_err,
+    session_err,
 };
 use super::observation::PyObservation;
-use super::stats::{health_dict, held_list, lockstep_stats};
+use super::stats::{health_dict, held_list};
 use super::values::{part_dict, value_to_py, values_from_py};
 use super::{block_on, limit, place, priority, timeout};
 use crate::client::check_signals;
@@ -79,26 +77,19 @@ impl Predictor for PyPredictor<'_> {
     }
 }
 
-#[derive(Clone)]
-enum Driving {
-    Wall(Arc<Controller>),
-    Lockstep(Arc<LockstepController>),
-}
-
-/// A controller bound to a robot: inputs, leases, chunks and the run loop, on
-/// the robot's clock.
+/// A controller bound to a robot: inputs, leases, chunks and the run loop.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyclass)]
 #[pyclass(module = "rlmesh._rlmesh", name = "V2Controller", frozen)]
 pub struct PyController {
     name: String,
-    controller: Mutex<Option<Driving>>,
+    controller: Mutex<Option<Arc<Controller>>>,
     /// The parts it publishes (annotations), when it declared any.
     published: Option<Arc<rlmesh_session::edge::Published>>,
-    session: Option<EmbeddedHost>,
+    session: EmbeddedHost,
 }
 
 impl PyController {
-    fn bound(&self) -> PyResult<Driving> {
+    fn controller(&self) -> PyResult<Arc<Controller>> {
         self.controller
             .lock()
             .ok()
@@ -106,23 +97,8 @@ impl PyController {
             .ok_or_else(|| SessionException::new_err(format!("controller {} is closed", self.name)))
     }
 
-    fn controller(&self) -> PyResult<Arc<Controller>> {
-        match self.bound()? {
-            Driving::Wall(controller) => Ok(controller),
-            Driving::Lockstep(controller) => Err(SessionException::new_err(format!(
-                "controller {} drives robot {}, which runs in lockstep: this call is for \
-                 wall-clock robots (run() steps a lockstep robot, its lease held for it)",
-                self.name,
-                controller.robot()
-            ))),
-        }
-    }
-
     fn binding(&self) -> PyResult<Arc<rlmesh_session::spec::bind::Binding>> {
-        Ok(match self.bound()? {
-            Driving::Wall(controller) => controller.binding(),
-            Driving::Lockstep(controller) => controller.binding(),
-        })
+        Ok(self.controller()?.binding())
     }
 }
 
@@ -161,20 +137,8 @@ impl PyController {
         wait_timeout_s: Option<f64>,
         publishes_json: Option<&str>,
     ) -> PyResult<Self> {
-        // An env of this process (served by `bind(env)`) is reached without a session host.
-        let (session, address) = match robot {
-            Some(robot) if rlmesh::lockstep::pair::env_here(address, robot) => {
-                let joined = rlmesh_session::address::Address::session(address)
-                    .and_then(|address| address.joining())
-                    .map_err(super::address_err)?;
-                (None, joined)
-            }
-            _ => {
-                let session = place(py, address, LEASE_GRACE, false)?;
-                let address = session.address().clone();
-                (Some(session), address)
-            }
-        };
+        let session = place(py, address, LEASE_GRACE, false)?;
+        let address = session.address().clone();
         let wait = limit(timeout_s)?;
         let later = limit(wait_timeout_s)?;
         let class = self::priority(priority)?;
@@ -191,47 +155,16 @@ impl PyController {
         .map_err(|why| BindingRefused::new_err(format!("binding refused: {why}")))?;
         let spec = ControllerSpec::parse(spec_json)
             .map_err(|why| BindingRefused::new_err(format!("binding refused: {name}: {why}")))?;
-        let (bound, published) = block_on(py, async move {
-            let Some(publishes) = publishes_json else {
-                let bound = realtime::bind(&address, name, &spec, &options, class, wait)
-                    .await
-                    .map_err(realtime_bind_err)?;
-                return Ok((bound, None));
-            };
-            match sdk::bind_built_controller(
-                &address,
-                name,
-                &spec,
-                Some(publishes),
-                &options,
-                class,
-                wait,
-            )
-            .await
-            {
-                Ok((controller, published)) => {
-                    Ok((BoundController::Wall(controller), published.map(Arc::new)))
-                }
-                Err(BindControllerError::Controller(ControllerError::Lockstep(robot))) => {
-                    Err(BindingRefused::new_err(format!(
-                        "binding refused: robot {robot} runs in lockstep, and a controller that \
-                         publishes (publishes=) runs on the wall clock only"
-                    )))
-                }
-                Err(err) => Err(bind_controller_err(err)),
-            }
+        let (mut controller, published) = block_on(py, async move {
+            sdk::bind_built_controller(&address, name, &spec, publishes_json, &options, class, wait)
+                .await
+                .map_err(bind_controller_err)
         })?;
-        let bound = match bound {
-            BoundController::Wall(mut controller) => {
-                controller.set_wait_timeout(later);
-                Driving::Wall(Arc::new(controller))
-            }
-            BoundController::Lockstep(controller) => Driving::Lockstep(Arc::new(controller)),
-        };
+        controller.set_wait_timeout(later);
         Ok(Self {
             name: name.to_string(),
-            controller: Mutex::new(Some(bound)),
-            published,
+            controller: Mutex::new(Some(Arc::new(controller))),
+            published: published.map(Arc::new),
             session,
         })
     }
@@ -285,16 +218,6 @@ impl PyController {
     #[getter]
     fn name(&self) -> &str {
         &self.name
-    }
-
-    /// The bound robot's clock: `wall`, or `lockstep` (one robot that
-    /// declared it).
-    #[getter]
-    fn clock(&self) -> PyResult<&'static str> {
-        Ok(match self.bound()? {
-            Driving::Wall(_) => "wall",
-            Driving::Lockstep(_) => "lockstep",
-        })
     }
 
     /// The binding table, for people to read.
@@ -443,26 +366,15 @@ impl PyController {
     #[getter]
     #[gen_stub(override_return_type(type_repr = "builtins.list[builtins.dict[builtins.str, typing.Any]]", imports = ("builtins", "typing")))]
     fn held<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
-        match self.bound()? {
-            Driving::Wall(controller) => {
-                held_list(py, controller.participant().authority().as_ref())
-            }
-            Driving::Lockstep(_) => Ok(PyList::empty(py)),
-        }
+        held_list(py, self.controller()?.participant().authority().as_ref())
     }
 
-    /// Whether this controller holds every lease its binding commands (a
-    /// lockstep robot's, always: it is taken at bind).
+    /// Whether this controller holds every lease its binding commands.
     fn holds(&self) -> PyResult<bool> {
-        Ok(match self.bound()? {
-            Driving::Wall(controller) => controller.holds(),
-            Driving::Lockstep(_) => true,
-        })
+        Ok(self.controller()?.holds())
     }
 
-    /// Runs the controller on its robot's clock, on this thread.
-    ///
-    /// Wall clock: the loop until `stop()`, `duration_s` or a failure, calling
+    /// Runs the controller on this thread until `stop()`, `duration_s` or a failure, calling
     /// `predict(observation)` at the replan rate with one inference in flight.
     /// `mode` is `command`, or `shadow` to predict, taking no lease and sending
     /// nothing. `resume` is `manual` (the default): a part a
@@ -470,20 +382,13 @@ impl PyController {
     /// for again once free. If the robot or the host is lost, it raises
     /// `SessionLost`.
     ///
-    /// Lockstep: `episodes` episodes (default 1), each from a reset seeded from
-    /// `seed` as a model run seeds it, one `predict` per chunk, until each ends
-    /// or `stop()`. `duration_s`, `mode="shadow"` and `resume` raise
-    /// `ValueError` here, as `episodes` and `seed` do on the wall clock.
-    ///
     /// `on_step(step)` gets each completed start as a dict (`shadow`, `time_ns`,
     /// and per action entry its `actions` as the edge receives them, `parts`
     /// and chunk `seqs`). If `predict` or `on_step` raises, the leases are
     /// released and the exception propagates.
     #[pyo3(signature = (
-        predict, duration_s=None, mode="command", on_step=None, resume=None, episodes=None,
-        seed=None
+        predict, duration_s=None, mode="command", on_step=None, resume=None
     ))]
-    #[allow(clippy::too_many_arguments)]
     fn run(
         &self,
         py: Python<'_>,
@@ -500,10 +405,8 @@ impl PyController {
         ))]
         on_step: Option<Py<PyAny>>,
         resume: Option<&str>,
-        episodes: Option<u64>,
-        seed: Option<i64>,
     ) -> PyResult<()> {
-        let bound = self.bound()?;
+        let controller = self.controller()?;
         let mode = RunMode::from_name(mode).ok_or_else(|| {
             PyValueError::new_err(format!("mode {mode:?}: \"command\" or \"shadow\""))
         })?;
@@ -513,35 +416,15 @@ impl PyController {
                     PyValueError::new_err(format!("resume {name:?}: \"manual\" or \"auto\""))
                 })
             })
-            .transpose()?;
-        let settings = RunSettings {
-            duration: duration_s.map(timeout).transpose()?,
-            mode,
-            resume,
-            episodes,
-            seed,
-        };
-        let clock = match &bound {
-            Driving::Wall(_) => RobotClock::Wall,
-            Driving::Lockstep(_) => RobotClock::Lockstep,
-        };
-        settings.check(clock).map_err(PyValueError::new_err)?;
+            .transpose()?
+            .unwrap_or(Resume::Manual);
+        let mut config = RunConfig::default().mode(mode).resume(resume);
+        config.duration = duration_s.map(timeout).transpose()?;
         let mut predictor = PyPredictor {
             predict: &predict,
             on_step: on_step.as_ref(),
         };
-        let controller = match bound {
-            Driving::Wall(controller) => controller,
-            Driving::Lockstep(controller) => {
-                return match py.detach(|| controller.run(&mut predictor, &settings)) {
-                    Ok(_) => Ok(()),
-                    Err(LockstepRunError::Predict(err)) => Err(err),
-                    Err(LockstepRunError::Settings(why)) => Err(PyValueError::new_err(why)),
-                    Err(LockstepRunError::Robot(err)) => Err(lockstep_err(err)),
-                };
-            }
-        };
-        let result = py.detach(|| controller.run(&mut predictor, settings.wall()));
+        let result = py.detach(|| controller.run(&mut predictor, config));
         match result {
             Ok(()) => Ok(()),
             Err(RunError::Predict(err)) => Err(err),
@@ -562,10 +445,7 @@ impl PyController {
 
     /// Asks a `run` in progress to return.
     fn stop(&self) -> PyResult<()> {
-        match self.bound()? {
-            Driving::Wall(controller) => controller.stop(),
-            Driving::Lockstep(controller) => controller.stop(),
-        }
+        self.controller()?.stop();
         Ok(())
     }
 
@@ -591,20 +471,14 @@ impl PyController {
         health_dict(py, controller.participant(), wait, timeout_s)
     }
 
-    /// The run's counters, with its `clock`. Wall: starts, skips and
-    /// completions, the input the starts are phased after (`aligned_to`,
-    /// `phase_offset_ms`), and per input bound to a part its samples
-    /// `received` and `lost` (`inputs`). Lockstep: starts, chunks and one
-    /// dict per episode (`return`, `steps`, `terminated`, `truncated`).
+    /// The run's counters: starts, skips and completions, the input the
+    /// starts are phased after (`aligned_to`, `phase_offset_ms`), and per
+    /// input bound to a part its samples `received` and `lost` (`inputs`).
     #[gen_stub(override_return_type(type_repr = "builtins.dict[builtins.str, typing.Any]", imports = ("builtins", "typing")))]
     fn stats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        let controller = match self.bound()? {
-            Driving::Wall(controller) => controller,
-            Driving::Lockstep(controller) => return lockstep_stats(py, &controller.stats()),
-        };
+        let controller = self.controller()?;
         let stats = controller.stats();
         let d = PyDict::new(py);
-        d.set_item("clock", "wall")?;
         d.set_item("aligned_to", controller.aligned_input())?;
         d.set_item(
             "phase_offset_ms",
@@ -651,10 +525,7 @@ impl PyController {
     /// oldest first, as dicts with a `kind` and a `message`.
     #[gen_stub(override_return_type(type_repr = "builtins.list[builtins.dict[builtins.str, typing.Any]]", imports = ("builtins", "typing")))]
     fn events<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
-        let events = match self.bound()? {
-            Driving::Wall(controller) => controller.drain_events(),
-            Driving::Lockstep(_) => Vec::new(),
-        };
+        let events = self.controller()?.drain_events();
         let list = PyList::empty(py);
         for event in events {
             let d = PyDict::new(py);
@@ -679,8 +550,6 @@ impl PyController {
                 RunEvent::RobotHeld { .. } => d.set_item("kind", "robot_held")?,
                 RunEvent::ClockRefused { .. } => d.set_item("kind", "clock_refused")?,
                 RunEvent::WaitingToArm { .. } => d.set_item("kind", "waiting_to_arm")?,
-                RunEvent::Shadowing { .. } => d.set_item("kind", "shadowing")?,
-                RunEvent::Commanding { .. } => d.set_item("kind", "commanding")?,
                 RunEvent::InputLost { part, .. } => {
                     d.set_item("kind", "input_lost")?;
                     d.set_item("part", part)?;
@@ -709,22 +578,12 @@ impl PyController {
     fn close(&self, py: Python<'_>) -> PyResult<()> {
         let taken = self.controller.lock().map(|mut c| c.take()).unwrap_or(None);
         block_on(py, async move {
-            match taken {
-                Some(Driving::Wall(controller)) => {
-                    sdk::close_controller(controller)
-                        .await
-                        .map_err(session_err)?;
-                }
-                Some(Driving::Lockstep(controller)) => {
-                    controller.stop();
-                    controller.close().await;
-                }
-                None => {}
+            if let Some(controller) = taken {
+                sdk::close_controller(controller)
+                    .await
+                    .map_err(session_err)?;
             }
-            match &self.session {
-                Some(session) => session.close().await.map_err(session_err),
-                None => Ok(()),
-            }
+            self.session.close().await.map_err(session_err)
         })
     }
 }

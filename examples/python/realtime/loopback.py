@@ -122,7 +122,6 @@ def main() -> None:
         edge = arm.edge_stats()
         robot.close()
 
-    assert stats["clock"] == "wall"
     print(
         f"controller: {stats['completions']} replans, {stats['chunks_sent']} chunks, skipped {stats['skipped']}"
     )

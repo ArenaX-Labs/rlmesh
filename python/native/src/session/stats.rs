@@ -1,6 +1,5 @@
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
-use rlmesh::realtime::LockstepStats;
 use rlmesh_session::sdk;
 
 use super::errors::session_err;
@@ -115,25 +114,4 @@ pub(super) fn held_list<'py>(
         list.append(d)?;
     }
     Ok(list)
-}
-
-pub(super) fn lockstep_stats<'py>(
-    py: Python<'py>,
-    stats: &LockstepStats,
-) -> PyResult<Bound<'py, PyDict>> {
-    let d = PyDict::new(py);
-    d.set_item("clock", "lockstep")?;
-    d.set_item("starts", stats.starts)?;
-    d.set_item("chunks_sent", stats.chunks_sent)?;
-    let episodes = PyList::empty(py);
-    for episode in &stats.episodes {
-        let e = PyDict::new(py);
-        e.set_item("return", episode.reward)?;
-        e.set_item("steps", episode.steps)?;
-        e.set_item("terminated", episode.terminated)?;
-        e.set_item("truncated", episode.truncated)?;
-        episodes.append(e)?;
-    }
-    d.set_item("episodes", episodes)?;
-    Ok(d)
 }

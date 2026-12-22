@@ -179,7 +179,6 @@ mod model;
 mod peer_info;
 pub mod prelude;
 mod ready;
-pub mod realtime;
 pub mod recorder;
 mod run;
 pub mod serve_options;

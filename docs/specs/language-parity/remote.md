@@ -6,7 +6,7 @@ with nothing sent between them but a keep-alive. A run's env in the same process
 is a direct call, with no listener. A served model is reached over the pair
 channel too, by many drivers at once, each on a connection of its own, and a
 driver process shares one connection to a model across its routes. Robots are
-realtime session participants, and the robot session is an opt-in preview. The reviewed
+realtime session participants. The reviewed
 member and parameter mappings live in [manifest.toml](manifest.toml).
 The following replaces the 0.1 transport design, including its authentication,
 endpoint helpers, shutdown RPC and wire deadlines.
@@ -17,8 +17,8 @@ endpoint helpers, shutdown RPC and wire deadlines.
 `:0/env`, `host:port/env`, or the address returned by a server. For an env
 (`RemoteEnv`, `RemoteVectorEnv`, a run's or binding's env address), a bare
 `host:port` is short for `host:port/env`; a `RemoteModel`'s address names its
-model. A driver dials the pair channel first and attaches to a robot session
-when a session host answers there instead, so one address form reaches both. A
+model. A robot session's host at the address is refused as `ValueError`, saying to
+drive a robot on the wall clock. A
 peer at the address that speaks neither (an RLMesh 0.1 gRPC server answers
 HTTP/2) fails the connect at once as `ProtocolException`, saying it doesn't
 speak the RLMesh session protocol. TCP, Unix and HTTPS v1 endpoint

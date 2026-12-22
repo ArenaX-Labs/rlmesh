@@ -16,17 +16,14 @@ from .._rlmesh import (
     SessionException,
     V2Controller,
     V2Observation,
-    run_session,
 )
 from .._value_conversion import ValueBridge, identity_bridge
-from ._clock import Clock
 from ._convert import (
     ArrayT,
     _actions,  # pyright: ignore[reportPrivateUsage]
     _Field,  # pyright: ignore[reportPrivateUsage]
     _fields,  # pyright: ignore[reportPrivateUsage]
     _json,  # pyright: ignore[reportPrivateUsage]
-    _lowered,  # pyright: ignore[reportPrivateUsage]
     _sample,  # pyright: ignore[reportPrivateUsage]
 )
 from ._entries import Conversion
@@ -34,7 +31,6 @@ from ._host import (
     Host,
     _address,  # pyright: ignore[reportPrivateUsage]
     _close_leaving,  # pyright: ignore[reportPrivateUsage]
-    _participant,  # pyright: ignore[reportPrivateUsage]
 )
 from ._observation import Observation, Step
 from .results import Event, HandBack, Health, Held, RunStats
@@ -42,8 +38,6 @@ from .results import Event, HandBack, Health, Held, RunStats
 if TYPE_CHECKING:
     from typing_extensions import Self
 
-    from .._server import EnvServer
-    from ..types import SupportsMake, SupportsResetStep
 
 #: A predict function: an observation in (and, when it takes a second
 #: argument, the :class:`Controller` running it), one ``[chunk, ...]`` array (or a
@@ -164,17 +158,9 @@ class Controller(Generic[ArrayT]):
     replan rate), ``inputs``, ``actions`` and ``allow`` (conversions every
     entry may use). Passing both raises ``TypeError``.
 
-    An entry may also be a leaf space, from :mod:`rlmesh.spaces` or
-    Gymnasium: ``Box``, ``Discrete``, ``MultiDiscrete``, ``MultiBinary`` or
-    ``Text``. It stands for the part a served environment declares for an
-    untagged leaf of that space, so it binds by kind. A ``Dict`` or ``Tuple`` space raises
-    ``TypeError``, so give one entry per leaf space.
-
     ``session`` is the session the controller joins: a :class:`Host` or its
     address. Left out, binding a robot by name joins the local session, or
     hosts it, by the hosting rule (:class:`Host`), as a :class:`Robot` does.
-    Binding an environment object without it serves the environment in a
-    session of its own, so it never meets a robot on this machine.
 
     ``priority`` is the lease class it attaches with: ``model`` (default),
     ``operator`` (preempts models: teleop), ``safety`` or ``scripted``.
@@ -190,24 +176,6 @@ class Controller(Generic[ArrayT]):
     parts.array("float32", 2)})}``. They appear under the controller's name
     (``tracker/target``): recorded, readable by other controllers
     (:func:`rlmesh.realtime.inputs.of`), and never bound to this one.
-    A controller that publishes runs on the wall clock only.
-
-    The robot it binds to decides the clock (:attr:`clock`), and
-    :meth:`run` follows it, so one ``predict`` runs either::
-
-        reach.bind("sim").run(predict, episodes=20)  # lockstep: evaluated, repeatable
-        reach.bind("ur10e").run(predict)  # wall clock: drives the real robot
-
-    It runs a Gym environment the same way. :meth:`bind` serves the
-    environment you give it, and leaving the ``with`` block stops it::
-
-        balance = realtime.Controller(
-            hz=50,
-            inputs={"x": spaces.Box(-np.inf, np.inf, (4,), np.float32)},
-            actions={"push": spaces.Discrete(2)},
-        )
-        with balance:
-            stats = balance.bind(gym.make("CartPole-v1")).run(lean, episodes=2, seed=0)
 
     ``predict`` receives read-only ``rlmesh.Tensor`` inputs. To get NumPy,
     Torch or JAX arrays instead, import ``realtime`` from ``rlmesh.numpy``,
@@ -246,7 +214,7 @@ class Controller(Generic[ArrayT]):
             if inputs is None and actions is None:
                 raise TypeError("Controller needs inputs=, actions= or both")
             spec = {key: value for key, value in keywords.items() if value is not None}
-        self._spec_json = _json(_lowered(spec))
+        self._spec_json = _json(spec)
         self._publishes_json = _json(publishes) if publishes else None
         self._address = None if session is None else _address(session)
         self._name = name
@@ -254,8 +222,6 @@ class Controller(Generic[ArrayT]):
         self._timeout = timeout
         self._native: V2Controller | None = None
         self._fields: dict[str, tuple[_Field, ...]] = {}
-        self._server: EnvServer | None = None
-        self._built_env: object = None
 
     @property
     def name(self) -> str:
@@ -268,7 +234,7 @@ class Controller(Generic[ArrayT]):
 
     def bind(
         self,
-        robot: str | SupportsResetStep | SupportsMake | None = None,
+        robot: str | None = None,
         *,
         under: str | None = None,
         at: Mapping[str, str] | None = None,
@@ -292,17 +258,7 @@ class Controller(Generic[ArrayT]):
         this bind alone (:meth:`acquire` and a hand-back keep the controller's),
         ``None`` waits for as long as it takes.
 
-        The robot's clock, as it declared it on joining, is the controller's
-        (:attr:`clock`): a lockstep robot is bound alone, and a binding that
-        names several robots, any of them lockstep, raises
-        :class:`BindingRefused`. :attr:`binding` is the table bound.
-
-        ``robot`` may also be an environment object: a Gymnasium environment,
-        another object with ``reset()``, ``step()`` and its spaces, or an
-        :class:`~rlmesh.EnvFactory`. The controller serves it in this process
-        as the robot ``env``, in the controller's session or, without one, in
-        a session of its own. :meth:`close` stops that server. Your
-        environment stays open, and one built from a factory is closed.
+        :attr:`binding` is the table bound.
         """
         if self._native is not None:
             raise SessionException(f"controller {self._name} is already bound")
@@ -318,17 +274,12 @@ class Controller(Generic[ArrayT]):
                     "joint name lists belong in the controller spec"
                 )
             positional.append(entry)
-        local = self._address is None and (robot is None or isinstance(robot, str))
-        if robot is None or isinstance(robot, str):
-            address, name = self._address or "", robot
-        else:
-            address, name = self._serve(robot), "env"
         try:
             self._native = V2Controller(
-                address,
+                self._address or "",
                 self._name,
                 self._spec_json,
-                name,
+                robot,
                 priority=self._priority,
                 under=under,
                 at=dict(at or {}),
@@ -339,14 +290,13 @@ class Controller(Generic[ArrayT]):
                 wait_timeout_s=self._timeout,
                 publishes_json=self._publishes_json,
             )
-        except BaseException as err:
-            self._release()
-            if local and isinstance(err, TimeoutError):
-                raise TimeoutError(
-                    f"{err}; the controller joined the local session, so give "
-                    "it session= when its robots are in another"
-                ) from err
-            raise
+        except TimeoutError as err:
+            if self._address is not None:
+                raise
+            raise TimeoutError(
+                f"{err}; the controller joined the local session, so give "
+                "it session= when its robots are in another"
+            ) from err
         self._fields = {
             cast("str", part["path"]): _fields(
                 cast("list[tuple[str, str, list[int]]]", part["fields"])
@@ -354,52 +304,6 @@ class Controller(Generic[ArrayT]):
             for part in self._native.published_parts()
         }
         return self
-
-    def _serve(self, target: object) -> str:
-        """Serve the environment ``target`` as robot ``env`` and return its session's address."""
-        from .._models._connect import (
-            classify_env_target,
-            factory_env,
-            local_edition,
-            serve_local,
-        )
-
-        refusal = TypeError(
-            "bind() takes a robot's name or an environment object, not "
-            f"{type(target).__name__}: for a served environment, give the "
-            "controller its session= and bind its name"
-        )
-        try:
-            kind, payload = classify_env_target(target)
-        except TypeError:
-            raise refusal from None
-        if kind not in ("env", "factory"):
-            raise refusal
-        session = run_session(None) if self._address is None else self._address
-        env = payload
-        if kind == "factory":
-            env = self._built_env = factory_env(payload)
-        try:
-            self._server = serve_local(
-                env, _participant(session, "env"), local_edition(payload)
-            )
-        except BaseException:
-            self._release()
-            raise
-        # Where the env actually serves: its session's address, or its own listener's.
-        return self._server.address.rsplit("/", 1)[0]
-
-    def _release(self) -> None:
-        from .._models._connect import shutdown_env
-
-        server, self._server = self._server, None
-        env, self._built_env = self._built_env, None
-        try:
-            if server is not None:
-                server.shutdown()
-        finally:
-            if env is not None:
-                shutdown_env(env)
 
     def publish(
         self,
@@ -436,11 +340,6 @@ class Controller(Generic[ArrayT]):
     def binding(self) -> BindingTable:
         """The binding table in force (after :meth:`bind`): after a ``rebound`` event, the new one."""
         return BindingTable(self._bound())
-
-    @property
-    def clock(self) -> Clock:
-        """The bound robot's clock (after :meth:`bind`), which :meth:`run` follows."""
-        return Clock(self._bound().clock)
 
     def observe(self) -> Observation:
         """A controller start now; raises :class:`StartSkipped` when one is skipped."""
@@ -518,10 +417,8 @@ class Controller(Generic[ArrayT]):
         mode: RunMode = RunMode.COMMAND,
         on_step: Callable[[Step[ArrayT]], object] | None = None,
         resume: Resume | None = None,
-        episodes: int | None = None,
-        seed: int | None = None,
     ) -> RunStats:
-        """Run the controller on this thread, on its robot's clock; returns the run's counters (:meth:`stats`).
+        """Run the controller on this thread; returns the run's counters (:meth:`stats`).
 
         ``predict(obs)`` gets each start's observation and returns one
         ``[chunk, ...]`` array (or a dict of arrays) per action entry. A
@@ -535,33 +432,12 @@ class Controller(Generic[ArrayT]):
         their chunk seqs; if it raises, the run ends as when ``predict``
         raises.
 
-        The two clocks take different settings, and each raises
-        ``ValueError`` at once for the other's: ``duration``, ``mode`` and
-        ``resume`` are the wall clock's, ``episodes`` and ``seed`` lockstep's.
-
-        **Lockstep** (:attr:`clock` is ``Clock.LOCKSTEP``): runs ``episodes``
-        episodes (default 1), each from the robot's reset, until it ends or
-        :meth:`stop`. ``seed`` is a base seed: each episode's reset seed is
-        derived from it, the robot and the episode's number exactly as
-        ``Model.run_routes(..., base_seed=)`` derives it, so the same seed
-        runs the same episodes through either. An env that declared the ``trial_index``
-        reset option gets each episode's 0-based ordinal in it, as
-        ``Model.run`` sends it. One ``predict`` per chunk: a chunk of H
-        actions is H steps, their rewards summed. The controller's action rate
-        sets the session time a step stands for, so ``obs.age_ms`` and
-        history windows keep their meaning; nothing waits on real time, and
-        no input is ever stale or missing. Arming and the lease are taken
-        care of; ``mode=RunMode.SHADOW`` and ``resume`` raise. The result
-        has ``clock`` ``"lockstep"``, ``starts``, ``chunks_sent`` and
-        ``episodes``: one ``{"return", "steps", "terminated", "truncated"}``
-        per episode.
-
-        **Wall clock**: ``predict`` is called at most at the replan rate, one
+        ``predict`` is called at most at the replan rate, one
         inference in flight; a start that falls while it runs is skipped,
         never queued. Leases are requested once the inputs are warm,
         re-requested after a lapse, a disarm or a re-arm, and released when
         the run returns. Stops after ``duration`` seconds or on
-        :meth:`stop`; ``episodes`` and ``seed`` raise.
+        :meth:`stop`.
 
         A part a higher class takes (an operator preempting the controller) is
         parked: the controller does not take it back when the operator releases
@@ -624,8 +500,6 @@ class Controller(Generic[ArrayT]):
             mode.value,
             None if on_step is None else step,
             None if resume is None else resume.value,
-            episodes,
-            seed,
         )
         return self.stats()
 
@@ -682,13 +556,10 @@ class Controller(Generic[ArrayT]):
         return self._bound().resume()
 
     def stats(self) -> RunStats:
-        """The latest run's counters, its ``clock`` saying which: see :meth:`run` for a lockstep run's.
-
-        On the wall clock: starts, completions, skips by reason, chunks sent
-        and latency.
+        """The latest run's counters: starts, completions, skips by reason, chunks sent and latency.
 
         ``aligned_to`` names the input whose publication the starts are
-        phased just after (wall clock), ``phase_offset_ms`` how far.
+        phased just after, ``phase_offset_ms`` how far.
         ``clock_refused`` says, per leased part whose edge refuses this
         controller's chunks for its clock, the measured error and the bound.
         ``waiting`` says what the controller waits for before it can command
@@ -713,12 +584,9 @@ class Controller(Generic[ArrayT]):
         return cast("list[Event]", self._bound().events())
 
     def close(self) -> None:
-        """Release the leases and detach, and stop the environment :meth:`bind` served."""
-        try:
-            if self._native is not None:
-                self._native.close()
-        finally:
-            self._release()
+        """Release the leases and detach."""
+        if self._native is not None:
+            self._native.close()
 
     def __enter__(self) -> Self:
         return self
@@ -754,16 +622,12 @@ def drive(
     timeout: float | None = 10.0,
     publishes: Mapping[str, Any] | None = None,
     resume: Resume | None = None,
-    episodes: int | None = None,
-    seed: int | None = None,
     **captures: str,
 ) -> RunStats:
-    """Bind a controller of ``spec`` to ``robot`` (``None``: every robot's view) and drive it with ``predict`` on its clock.
+    """Bind a controller of ``spec`` to ``robot`` (``None``: every robot's view) and drive it with ``predict``.
 
     Shorthand for :class:`Controller` + :meth:`Controller.bind` + :meth:`Controller.run`;
-    ``predict`` may take the controller as its second argument, and the run
-    takes ``duration`` on the wall clock or ``episodes`` and ``seed`` in
-    lockstep, as for :meth:`Controller.run`.
+    ``predict`` may take the controller as its second argument.
     It keeps no handle: a part a higher class took stays parked for the
     rest of the run unless ``resume=Resume.AUTO``; use :class:`Controller` to
     :meth:`Controller.resume` one.
@@ -791,8 +655,6 @@ def drive(
             mode=mode,
             on_step=on_step,
             resume=resume,
-            episodes=episodes,
-            seed=seed,
         )
 
 

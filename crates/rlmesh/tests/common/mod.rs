@@ -1,4 +1,4 @@
-#![allow(dead_code, clippy::unwrap_used)]
+#![allow(dead_code, clippy::unwrap_used, unsafe_code)]
 
 pub mod arm;
 pub mod golden;
@@ -17,6 +17,13 @@ use rlmesh_spaces::{
     MetaValue, MultiBinarySpec, MultiDiscreteSpec, SpaceKind, SpaceSpec, SpaceValue, Tensor,
     TextSpec, TupleSpec, UniformBounds,
 };
+
+/// Serves and drives this process's envs over the robot session.
+pub fn over_the_session() {
+    // SAFETY: nextest gives each test its process, and a test calls this before it starts a thread
+    // that reads the environment.
+    unsafe { std::env::set_var(rlmesh::lockstep::pair::ENV_OVER_SESSION_VAR, "1") };
+}
 
 pub fn boxed(dtype: DType, shape: &[i64]) -> SpaceSpec {
     bounded(dtype, shape, -1.0, 1.0)

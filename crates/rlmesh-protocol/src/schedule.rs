@@ -176,17 +176,6 @@ pub enum RunEvent {
         /// The session's mode, and what the run waits for.
         message: String,
     },
-    /// A shadow run cannot command: `predict` runs and its actions are
-    /// checked, and nothing is sent.
-    Shadowing {
-        /// Why it cannot command.
-        message: String,
-    },
-    /// A shadow run holds a lease: its actions are sent from this start.
-    Commanding {
-        /// What it holds.
-        message: String,
-    },
     /// A bound input's publisher went away: it left the session, or no
     /// longer declares the part.
     InputLost {
@@ -251,8 +240,6 @@ impl fmt::Display for RunEvent {
             Self::RobotHeld { message }
             | Self::ClockRefused { message }
             | Self::WaitingToArm { message }
-            | Self::Shadowing { message }
-            | Self::Commanding { message }
             | Self::InputLost { message, .. }
             | Self::Parked { message, .. }
             | Self::HandedBack { message, .. }

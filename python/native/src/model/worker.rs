@@ -242,7 +242,7 @@ impl PyModel {
             model_runtime().block_on(async move {
                 let binding = rlmesh::lockstep::ModelBinding::bind_with(&participant, &serve)
                     .await
-                    .map_err(crate::lockstep::gym_err)?;
+                    .map_err(crate::session::gym_err)?;
                 {
                     let mut serving = serving.lock().expect("serving lock poisoned");
                     if serving.stopped {

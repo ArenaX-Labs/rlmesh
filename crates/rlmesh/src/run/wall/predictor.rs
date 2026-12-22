@@ -11,7 +11,7 @@ use rlmesh_spaces::{SpaceSpec, SpaceValue};
 use tokio_util::sync::CancellationToken;
 
 use super::spec::Source;
-use crate::lockstep::robot_env::RobotContract;
+use crate::lockstep::robot_env::{RobotContract, observation_value};
 use crate::model::handler::ModelHandler;
 use crate::model::types::{EpisodeInfo, ModelObservation, ModelRouteContext};
 use crate::run::hooks::LibraryContext;
@@ -132,17 +132,14 @@ impl<'a, 'h> WallPredictor<'a, 'h> {
                 })?;
                 let value = values.swap_remove(at).1;
                 let fused = &self.route.contract.fused;
-                let value = match fused.iter().any(|(entry, _)| *entry == source.entry) {
+                let value = match fused.contains(&source.entry) {
                     true => value,
                     false => by_field(value, &source.fields)?,
                 };
                 Ok((source.entry.clone(), value))
             })
             .collect::<Result<Vec<_>>>()?;
-        self.route
-            .contract
-            .observation(parts)
-            .map_err(crate::env::client::lockstep_error)
+        observation_value(parts).map_err(crate::env::client::lockstep_error)
     }
 
     /// One action frame (a value of the action space) after the hooks' `transform_action`, as
@@ -409,7 +406,7 @@ mod tests {
     use super::super::spec::{self, Cadence};
     use super::super::tests::parts;
     use super::*;
-    use crate::lockstep::view::dotted;
+    use crate::lockstep::robot_env::dotted;
 
     const EVERY_KIND: &str = r#"{
         "arm": {"kind": "joints", "count": 3, "hz": 100, "fields": ["pos", "vel", "effort"],
@@ -477,7 +474,7 @@ mod tests {
             let row = binding.inputs.iter().find(|r| r.entry == *input).unwrap();
             let sample = sample(part, salt);
             let delivered = row.apply(&[&sample]).unwrap();
-            let value = by_field(delivered, &part.fields).unwrap();
+            let value = by_field(delivered.clone(), &part.fields).unwrap();
             let expected = |i: usize| {
                 let layout = rlmesh_session::wire::Layout::of(&part.fields).unwrap();
                 sample[layout.field(i).unwrap()].to_vec()
@@ -500,9 +497,10 @@ mod tests {
                 }
                 PartValue::Text(_) => panic!("{entry}: a text"),
             }
-            values.push(((*entry).to_string(), value));
+            let fused = contract.fused.iter().any(|fused| fused == entry);
+            values.push(((*entry).to_string(), if fused { delivered } else { value }));
         }
-        let observation = contract.observation(values).unwrap();
+        let observation = observation_value(values).unwrap();
         let space = contract.contract.observation_space.as_ref().unwrap();
         rlmesh_spaces::leaves::encode_leaf_slab(std::slice::from_ref(&observation), space).unwrap();
 

@@ -82,7 +82,6 @@ class RemoteClientBase(Generic[ValueT, ActionT]):
         self._address = self._client.address()
         self._env_contract: EnvContract = self._client.handshake()
         self._env_id: str = self._client.env_id()
-        self._drives_view: bool = self._client.drives_view()
 
     def _make_client(
         self,

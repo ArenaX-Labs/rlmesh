@@ -7,15 +7,10 @@ use super::*;
 use crate::clock::Clock;
 
 pub(super) fn parts(robot_json: &str) -> Vec<PartSpec> {
-    let map = crate::lockstep::session::lockstep_robot_map(robot_json).unwrap();
-    let mut parts = rlmesh_session::spec::normalise(
-        &ParticipantId::new("arm").unwrap(),
-        rlmesh_session::wire::version::SPEC_VERSION,
-        &map,
-    )
-    .unwrap();
+    let mut parts = crate::lockstep::robot_env::tests::parts(robot_json);
     let mut next = 0;
     for part in &mut parts {
+        part.owner = ParticipantId::new("arm").unwrap();
         next += 1;
         part.channel = rlmesh_session::wire::ChannelId(next);
         if part.command.is_some() {
@@ -37,10 +32,7 @@ const VLA_ROBOT: &str = r#"{
 }"#;
 
 fn dotted_parts(parts: &[PartSpec]) -> Vec<(String, &PartSpec)> {
-    parts
-        .iter()
-        .map(|p| (crate::lockstep::view::dotted(p.path.as_str()), p))
-        .collect()
+    parts.iter().map(|p| (dotted(p.path.as_str()), p)).collect()
 }
 
 #[test]
