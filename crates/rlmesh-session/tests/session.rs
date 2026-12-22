@@ -1519,7 +1519,7 @@ async fn every_sample_reaches_the_callback_and_an_old_one_goes_stale() {
                 on_sample: Some({
                     let delays = delays.clone();
                     Arc::new(move |r| {
-                        assert!(r.delay_ns() >= 0, "same clock domain: {}", r.delay_ns());
+                        assert!(r.receive_ns >= r.capture_local_ns, "same clock domain");
                         delays.fetch_add(1, Ordering::Relaxed);
                     })
                 }),
