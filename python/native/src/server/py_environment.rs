@@ -296,12 +296,12 @@ impl PyServerEnv {
                 // On this thread, where the envs were made, and each whatever the others did.
                 let mut closed = Ok(());
                 for lane in lanes {
-                    let lane = lane.close(CloseRequest::default()).await.map(|_| ());
+                    let lane = lane.close(CloseRequest).await.map(|_| ());
                     closed = closed.and(lane);
                 }
                 closed
             }
-            PyServerEnv::Vector(env) => env.close(CloseRequest::default()).await.map(|_| ()),
+            PyServerEnv::Vector(env) => env.close(CloseRequest).await.map(|_| ()),
         }
     }
 }
