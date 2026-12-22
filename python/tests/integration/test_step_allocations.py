@@ -18,10 +18,10 @@ WARMUP, STEPS, ATTEMPTS = 10, 60, 3
 # saves bytes; raising one is a decision. The cameras and vector budgets carry the pair channel's
 # fixed per-call cost: the request kept for a retry and the call's cancellation registration.
 BUDGETS = {
-    "small": (39_150, 62_568),
-    "image_640x480": (964_713, 2_797_170),
-    "cameras_2x256x256": (445_246, 1_252_237),
-    "vector_16x64": (130_843, 113_850),
+    "small": (16_407, 13_169),
+    "image_640x480": (941_492, 1_863_360),
+    "cameras_2x256x256": (422_129, 810_142),
+    "vector_16x64": (108_865, 56_504),
 }
 
 pytestmark = pytest.mark.skipif(
