@@ -52,7 +52,7 @@ pub mod view;
 pub use bind::{BindError, Binding, Refusal, Target, bind, bind_in};
 pub use controller::{ControllerSpec, ControllerSpecBuilder, RunOptions};
 pub use kinds::Kind;
-pub use normalise::normalise;
+pub use normalise::{normalise, normalise_within};
 pub use projection::Projection;
 pub use rotation::Rotation;
 pub use units::Quantity;

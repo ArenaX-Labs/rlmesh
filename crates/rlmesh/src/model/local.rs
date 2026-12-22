@@ -330,6 +330,13 @@ impl RuntimeEnv for DrivenEnv {
         }
     }
 
+    fn request_limit(&self) -> u64 {
+        match self {
+            Self::Lockstep(env) => env.request_limit(),
+            Self::Robot(env) => env.request_limit(),
+        }
+    }
+
     async fn play(
         &mut self,
         request: EnvPlayRequest,
@@ -494,6 +501,10 @@ impl RuntimeEnv for LockstepEnv {
 
     fn plans(&self) -> bool {
         self.client.plans()
+    }
+
+    fn request_limit(&self) -> u64 {
+        self.client.request_limit()
     }
 
     async fn play(

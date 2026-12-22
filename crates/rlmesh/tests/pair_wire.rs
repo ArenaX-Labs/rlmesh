@@ -8,6 +8,8 @@ mod common;
 use std::sync::Arc;
 
 use common::CatalogEnv;
+use rlmesh::lockstep::map::{GymEnvInfo, GymMap};
+use rlmesh::lockstep::session::GYM_HZ;
 use rlmesh::lockstep::{ConnectOptions, GymError, ServeOptions};
 use rlmesh_session::channel::{self, Call, DialOptions, ListenOptions, Serving, handler_fn};
 use rlmesh_session::wire::{Answer, ClockMode, LockstepDescription, Operation, ServerKind};
@@ -54,6 +56,18 @@ async fn describing(description: LockstepDescription) -> Serving {
 
 /// [`describing`], stating `supports` in its accept.
 async fn describing_with(description: LockstepDescription, supports: Vec<String>) -> Serving {
+    describing_as(
+        description,
+        ListenOptions {
+            supports,
+            ..ListenOptions::default()
+        },
+    )
+    .await
+}
+
+/// [`describing`], listening with `options`.
+async fn describing_as(description: LockstepDescription, options: ListenOptions) -> Serving {
     let description = Arc::new(description);
     channel::listen(
         "127.0.0.1:0/eval/odd",
@@ -72,13 +86,72 @@ async fn describing_with(description: LockstepDescription, supports: Vec<String>
                 }
             }
         }),
-        ListenOptions {
-            supports,
-            ..ListenOptions::default()
-        },
+        options,
     )
     .await
     .unwrap()
+}
+
+/// What an env of `lanes` lanes, each observing `bytes` bytes, describes.
+fn observing(bytes: i64, lanes: u32) -> LockstepDescription {
+    let mut contract = common::echo_contract();
+    contract.observation_space = Some(common::boxed(rlmesh_spaces::DType::Uint8, &[bytes]));
+    contract.num_envs = lanes;
+    let info = GymEnvInfo {
+        contract,
+        workflow_edition: "2026.12".into(),
+        capabilities: Vec::new(),
+        driver_defaults: None,
+    };
+    let robot = rlmesh_session::wire::ParticipantId::new("odd").unwrap();
+    let mut map = GymMap::new(info, GYM_HZ).unwrap();
+    rlmesh::lockstep::pair::describe(&robot, &mut map).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_driver_takes_the_request_limit_the_server_states() {
+    use rlmesh_session::channel::core::DEFAULT_LIMITS;
+    let mut limits = DEFAULT_LIMITS;
+    limits.max_message_bytes = 1 << 20;
+    let options = ListenOptions {
+        supports: rlmesh_session::wire::version::pair_server_features(ServerKind::Env),
+        limits: Some(limits),
+        ..ListenOptions::default()
+    };
+    let serving = describing_as(observing(4, 1), options).await;
+    let env = rlmesh::lockstep::connect(&serving.invite().unwrap(), over_the_wire())
+        .await
+        .unwrap();
+    assert_eq!(env.request_limit(), 1 << 20);
+    env.close().await;
+    serving.close().await;
+}
+
+/// The most memory this process has held, in MiB.
+#[cfg(target_os = "linux")]
+fn peak_mib() -> u64 {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let line = status.lines().find(|l| l.starts_with("VmHWM:")).unwrap();
+    line.split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse::<u64>()
+        .unwrap()
+        / 1024
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_driver_reserves_nothing_for_what_an_env_only_declares() {
+    let serving = describing(observing((1 << 30) - 64, 1 << 20)).await;
+    let before = peak_mib();
+    let env = rlmesh::lockstep::connect(&serving.invite().unwrap(), over_the_wire())
+        .await
+        .unwrap();
+    let held = peak_mib() - before;
+    assert!(held < 256, "{held} MiB for 1 PiB declared");
+    env.close().await;
+    serving.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

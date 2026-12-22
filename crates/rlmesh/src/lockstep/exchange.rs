@@ -383,6 +383,11 @@ pub trait LockstepLink: Send + Sync + 'static {
         false
     }
 
+    /// The most bytes one request may carry.
+    fn request_limit(&self) -> u64 {
+        rlmesh_session::channel::core::DEFAULT_MAX_MESSAGE_BYTES.into()
+    }
+
     /// Sends `play`, hands each reply but the last to `out` as it arrives, and returns the last.
     /// Dropping the future cancels the play on the env, which stops before its next tick; the
     /// env runs nothing sent later until the play has stopped.

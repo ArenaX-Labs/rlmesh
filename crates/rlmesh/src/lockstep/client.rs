@@ -340,6 +340,11 @@ impl LockstepClient {
         self.inner.link.plans() && self.fixed_actions()
     }
 
+    /// The most bytes one request to the env may carry, as its server stated.
+    pub fn request_limit(&self) -> u64 {
+        self.inner.link.request_limit()
+    }
+
     fn fixed_actions(&self) -> bool {
         self.inner
             .map

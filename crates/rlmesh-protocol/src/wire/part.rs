@@ -45,6 +45,39 @@ pub const MAX_BATCH: usize = 256;
 pub const MAX_CHUNK_ACTIONS: usize = 1024;
 /// The largest chunk payload.
 pub const MAX_CHUNK_BYTES: usize = 4 << 20;
+/// How many parts one embodiment declares and how large each may be.
+///
+/// No buffer here is sized by a declared shape, only by the bytes received, so a limit guards
+/// the work a declaration causes and what a caller builds from it, such as a Gymnasium space.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PartLimits {
+    /// The most parts.
+    pub parts: usize,
+    /// The most dimensions of a field.
+    pub dims: usize,
+    /// The most elements of a field.
+    pub elements: u64,
+    /// The most bytes of one raw value.
+    pub sample_bytes: usize,
+}
+
+impl PartLimits {
+    /// A robot's, whose samples share a live session.
+    pub const ROBOT: Self = Self {
+        parts: MAX_PARTS,
+        dims: MAX_DIMS,
+        elements: MAX_FIELD_ELEMENTS,
+        sample_bytes: MAX_SAMPLE_BYTES,
+    };
+    /// A served env's, whose values answer one request: up to the 1 GiB one message carries.
+    pub const ENV: Self = Self {
+        parts: 4096,
+        dims: 8,
+        elements: 1 << 30,
+        sample_bytes: 1 << 30,
+    };
+}
+
 /// Small state samples ride the realtime class and are sent every sample by
 /// default; larger ones ride bulk and are coalesced (custom kinds).
 pub const SMALL_SAMPLE_BYTES: usize = 4 << 10;
@@ -241,8 +274,13 @@ fn round8(n: usize) -> Option<usize> {
 }
 
 impl Layout {
-    /// The layout of `fields`, checking the caps.
+    /// The layout of a robot's `fields`, checking the caps.
     pub fn of(fields: &[FieldSpec]) -> Result<Self, String> {
+        Self::within(fields, &PartLimits::ROBOT)
+    }
+
+    /// The layout of `fields`, checking `limits`.
+    pub fn within(fields: &[FieldSpec], limits: &PartLimits) -> Result<Self, String> {
         if fields.is_empty() {
             return Err("no fields".into());
         }
@@ -255,20 +293,21 @@ impl Layout {
                 return Err(format!("field {:?} is declared twice", field.name));
             }
             seen.push(field.name.as_str());
-            if field.shape.len() > MAX_DIMS {
+            if field.shape.len() > limits.dims {
                 return Err(format!(
-                    "field {:?} has {} dims (at most {MAX_DIMS})",
+                    "field {:?} has {} dims (at most {})",
                     field.name,
-                    field.shape.len()
+                    field.shape.len(),
+                    limits.dims
                 ));
             }
             if field.shape.contains(&0) {
                 return Err(format!("field {:?} has a zero dimension", field.name));
             }
-            if field.elements().is_none_or(|n| n > MAX_FIELD_ELEMENTS) {
+            if field.elements().is_none_or(|n| n > limits.elements) {
                 return Err(format!(
-                    "field {:?} has more than 2^26 elements",
-                    field.name
+                    "field {:?} has more than {} elements",
+                    field.name, limits.elements
                 ));
             }
         }
@@ -293,9 +332,10 @@ impl Layout {
             end = offset.checked_add(len).ok_or("too large")?;
         }
         let stride = round8(end).ok_or("too large")?;
-        if stride > MAX_SAMPLE_BYTES {
+        if stride > limits.sample_bytes {
             return Err(format!(
-                "a value of {stride} bytes is over the {MAX_SAMPLE_BYTES}-byte cap"
+                "a value of {stride} bytes is over the {}-byte cap",
+                limits.sample_bytes
             ));
         }
         Ok(Self::Packed {

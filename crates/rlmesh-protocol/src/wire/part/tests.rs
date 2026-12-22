@@ -151,6 +151,24 @@ fn layouts_enforce_the_caps_and_the_utf8_rule() {
 }
 
 #[test]
+fn an_envs_values_may_be_larger_than_a_robots() {
+    for fields in [
+        [FieldSpec::new("x", DType::F32, &[1, 1, 1, 1, 1, 1, 1, 1])],
+        [FieldSpec::new("x", DType::U8, &[1 << 30])],
+    ] {
+        assert!(Layout::of(&fields).is_err());
+        assert!(Layout::within(&fields, &PartLimits::ENV).is_ok());
+    }
+    for fields in [
+        [FieldSpec::new("x", DType::F32, &[1; 9])],
+        [FieldSpec::new("x", DType::U8, &[(1 << 30) + 1])],
+        [FieldSpec::new("x", DType::F64, &[1 << 28])],
+    ] {
+        assert!(Layout::within(&fields, &PartLimits::ENV).is_err());
+    }
+}
+
+#[test]
 fn payloads_are_checked_against_the_stream() {
     let arm = arm();
     let stream = arm.stream().expect("stream");

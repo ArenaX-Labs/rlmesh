@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 
 use bytes::Bytes;
 use rlmesh_adapters::v1::{EnvTags, ObsLeaf, ObsNode, space_spec_from_json, space_spec_to_json};
-use rlmesh_session::wire::{ChannelId, DType, Layout, PartSpec, ParticipantId};
+use rlmesh_session::wire::{ChannelId, DType, Layout, PartLimits, PartSpec, ParticipantId};
 use rlmesh_spaces::{AutoresetMode, EnvContract, SpaceKind, SpaceSpec};
 use serde_json::{Value, json};
 
@@ -39,6 +39,11 @@ pub struct GymEnvInfo {
     /// env built before they were published.
     pub driver_defaults: Option<DriverDefaults>,
 }
+
+/// The most bytes one lane's observation and action take together: what one message carries.
+const MAX_LANE_BYTES: usize = 1 << 30;
+/// The most lanes a served env has.
+const MAX_LANES: u32 = 1 << 20;
 
 /// The handshake capability of an env whose lanes step and reset
 /// individually (v1's `subset_step`).
@@ -442,6 +447,12 @@ impl GymMap {
     /// The robot map of a Gym env with `info`'s contract, at a notional
     /// rate of `hz` (lockstep never paces).
     pub fn new(info: GymEnvInfo, hz: f64) -> Result<Self, GymError> {
+        if info.contract.num_envs > MAX_LANES {
+            return Err(bad(format!(
+                "the env has {} lanes (at most {MAX_LANES})",
+                info.contract.num_envs
+            )));
+        }
         let obs_space = info
             .contract
             .observation_space
@@ -569,10 +580,11 @@ impl GymMap {
         let robot_json = format!("{{{}}}", entries.join(","));
 
         let robot = ParticipantId::new("gym").map_err(|e| bad(e.to_string()))?;
-        let specs = rlmesh_session::spec::normalise(
+        let specs = rlmesh_session::spec::normalise_within(
             &robot,
             rlmesh_session::wire::version::SPEC_VERSION,
             &robot_json,
+            &PartLimits::ENV,
         )
         .map_err(|e| {
             bad(format!(
@@ -596,12 +608,19 @@ impl GymMap {
             };
             side.parts.push(part_map(draft, spec, &side.leaves)?);
         }
-        Ok(Self {
+        let map = Self {
             robot_json,
             observation,
             action,
             info,
-        })
+        };
+        let lane: usize = map.parts().filter_map(|p| p.layout.stride()).sum();
+        if lane > MAX_LANE_BYTES {
+            return Err(bad(format!(
+                "one lane's observation and action are {lane} bytes (at most {MAX_LANE_BYTES})"
+            )));
+        }
+        Ok(map)
     }
 
     fn push(
@@ -887,7 +906,8 @@ impl GymMap {
 }
 
 fn part_map(draft: Draft, spec: PartSpec, leaves: &[Leaf]) -> Result<PartMap, GymError> {
-    let layout = Layout::of(&spec.fields).map_err(|e| bad(format!("{}: {e}", spec.path)))?;
+    let layout = Layout::within(&spec.fields, &PartLimits::ENV)
+        .map_err(|e| bad(format!("{}: {e}", spec.path)))?;
     let mut sources = Vec::with_capacity(spec.fields.len());
     for (i, field) in spec.fields.iter().enumerate() {
         let (_, source) = draft
@@ -979,20 +999,23 @@ pub fn unpack(side: &Side, slabs: &[Bytes], lanes: usize) -> Result<Vec<Bytes>, 
             side.parts.len()
         )));
     }
+    // Every slab is as long as its part before any buffer is made for a leaf.
+    for (part, slab) in side.parts.iter().zip(slabs) {
+        if let Some(stride) = part.layout.stride()
+            && slab.len() != stride * lanes
+        {
+            return Err(GymError::Malformed(format!(
+                "part {} slab is {} bytes, {lanes} lanes of {stride} expected",
+                part.spec.path,
+                slab.len()
+            )));
+        }
+    }
     let mut out: Vec<Option<Bytes>> = vec![None; side.leaves.len()];
     let mut scratch: Vec<Option<Vec<u8>>> = vec![None; side.leaves.len()];
     for (part, slab) in side.parts.iter().zip(slabs) {
         match (&part.layout, part.zero_copy) {
             (Layout::Text, _) | (_, true) => {
-                if let Some(stride) = part.layout.stride()
-                    && slab.len() != stride * lanes
-                {
-                    return Err(GymError::Malformed(format!(
-                        "part {} slab is {} bytes, {lanes} lanes of {stride} expected",
-                        part.spec.path,
-                        slab.len()
-                    )));
-                }
                 out[part.sources[0].leaf] = Some(slab.clone());
             }
             (
@@ -1001,13 +1024,6 @@ pub fn unpack(side: &Side, slabs: &[Bytes], lanes: usize) -> Result<Vec<Bytes>, 
                 },
                 false,
             ) => {
-                if slab.len() != stride * lanes {
-                    return Err(GymError::Malformed(format!(
-                        "part {} slab is {} bytes, {lanes} lanes of {stride} expected",
-                        part.spec.path,
-                        slab.len()
-                    )));
-                }
                 for (source, offset) in part.sources.iter().zip(offsets) {
                     let lb = side.leaves[source.leaf].lane_bytes.unwrap_or(0);
                     let buf = scratch[source.leaf].get_or_insert_with(|| vec![0_u8; lb * lanes]);

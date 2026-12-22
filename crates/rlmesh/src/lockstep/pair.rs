@@ -23,8 +23,8 @@ use rlmesh_session::channel::{
 use rlmesh_session::wire::version::{self, SPEC_VERSION};
 use rlmesh_session::wire::{
     Answer, ChannelId, ClockMode, CtlError, CtlStatus, LockstepDescription, LockstepOp,
-    LockstepReply, LockstepRequest, LockstepResponse, LockstepResult, Operation, ParticipantId,
-    ServerKind,
+    LockstepReply, LockstepRequest, LockstepResponse, LockstepResult, Operation, PartLimits,
+    ParticipantId, ServerKind,
 };
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -590,8 +590,13 @@ async fn close_serving(serving: Arc<Serving>) {
 /// # Errors
 /// [`GymError::Map`] when the parts do not normalise or bind.
 pub fn describe(robot: &ParticipantId, map: &mut GymMap) -> Result<LockstepDescription, GymError> {
-    let mut parts = rlmesh_session::spec::normalise(robot, SPEC_VERSION, &map.robot_json)
-        .map_err(|err| GymError::Map(err.message))?;
+    let mut parts = rlmesh_session::spec::normalise_within(
+        robot,
+        SPEC_VERSION,
+        &map.robot_json,
+        &PartLimits::ENV,
+    )
+    .map_err(|err| GymError::Map(err.message))?;
     let mut last = 0_u32;
     let mut next = || {
         last += 1;
@@ -931,6 +936,7 @@ pub struct PairLink {
     robot: ParticipantId,
     plays: bool,
     plans: bool,
+    request_limit: u64,
 }
 
 fn gone(robot: &ParticipantId) -> GymError {
@@ -1169,6 +1175,10 @@ impl LockstepLink for PairLink {
         self.plans
     }
 
+    fn request_limit(&self) -> u64 {
+        self.request_limit
+    }
+
     async fn play(
         &self,
         play: rlmesh_session::wire::LockstepPlay,
@@ -1258,6 +1268,10 @@ impl LockstepLink for HeldLink {
 
     fn plans(&self) -> bool {
         self.link.plans()
+    }
+
+    fn request_limit(&self) -> u64 {
+        self.link.request_limit()
     }
 
     async fn play(
@@ -1462,12 +1476,14 @@ pub(crate) async fn reach(
         connection.close().await;
         return Err(GymError::Config(why));
     }
+    let request_limit = connection.limits().max_message_bytes.into();
     let link = Arc::new(PairLink {
         open: tokio::sync::RwLock::new(Some(connection)),
         closing: CancellationToken::new(),
         robot,
         plays: supports.iter().any(|f| f == version::PAIR_ENV_PLAY),
         plans: supports.iter().any(|f| f == version::PAIR_ENV_CHUNK),
+        request_limit,
     });
     Ok(Some(Paired {
         keep: Some(Box::new(PairKeep(Some(link.clone())))),

@@ -212,14 +212,13 @@ fn an_unknown_field_is_skipped_on_each_side() {
     assert_eq!(runs(&rig.send(&msg).0), vec![(1, 2)]);
 
     let out = client.request(step(2), rig.now).expect("request");
-    let mut plain =
-        crate::wire::codec::encode_channel_reply(&crate::wire::channel::ChannelReply {
-            request_id: out.request_id,
-            result: Ok(Some(crate::wire::channel::ChannelBody::Answer(frame(1)))),
-            index: 0,
-            last: true,
-            sent_ns: 0,
-        });
+    let mut plain = crate::wire::codec::encode_channel_reply(&crate::wire::channel::ChannelReply {
+        request_id: out.request_id,
+        result: Ok(Some(crate::wire::channel::ChannelBody::Answer(frame(1)))),
+        index: 0,
+        last: true,
+        sent_ns: 0,
+    });
     plain.extend_from_slice(&LATER_FIELD);
     let msg = rig.server.seal_bytes(1, Kind::ChannelReply, &plain);
     assert!(matches!(

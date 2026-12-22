@@ -40,7 +40,7 @@ use crate::prelude::*;
 use alloc::collections::BTreeMap;
 use core::time::Duration;
 
-use crate::wire::part::{Encoding, FieldSpec, MAX_PARTS, PartSpec};
+use crate::wire::part::{Encoding, FieldSpec, PartLimits, PartSpec};
 use crate::wire::version::SPEC_VERSION;
 use crate::wire::{CtlError, CtlStatus, Fingerprint, ParticipantId};
 use serde_json::{Value, json};
@@ -137,22 +137,32 @@ pub fn normalise(
     spec_version: u32,
     robot_json: &str,
 ) -> Result<Vec<PartSpec>, CtlError> {
+    normalise_within(robot, spec_version, robot_json, &PartLimits::ROBOT)
+}
+
+/// [`normalise()`] under `limits`.
+pub fn normalise_within(
+    robot: &ParticipantId,
+    spec_version: u32,
+    robot_json: &str,
+    limits: &PartLimits,
+) -> Result<Vec<PartSpec>, CtlError> {
     check_spec_version(spec_version, SPEC_VERSION)?;
     let mut de = serde_json::Deserializer::from_str(robot_json);
     let map: Ordered<PartDecl> = serde_path_to_error::deserialize(&mut de)
         .map_err(|err| CtlError::new(CtlStatus::InvalidRequest, format!("robot map: {err}")))?;
     de.end()
         .map_err(|err| CtlError::new(CtlStatus::InvalidRequest, format!("robot map: {err}")))?;
-    if map.0.len() > MAX_PARTS {
+    if map.0.len() > limits.parts {
         return Err(CtlError::new(
             CtlStatus::InvalidRequest,
-            format!("{} parts (at most {MAX_PARTS})", map.0.len()),
+            format!("{} parts (at most {})", map.0.len(), limits.parts),
         ));
     }
     let parts = map
         .0
         .into_iter()
-        .map(|(path, decl)| part(robot, &path, decl))
+        .map(|(path, decl)| part(robot, &path, decl, limits))
         .collect::<Result<Vec<_>, _>>()?;
     let mut groups: BTreeMap<&str, &PartSpec> = BTreeMap::new();
     for spec in &parts {

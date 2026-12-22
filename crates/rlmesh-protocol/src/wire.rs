@@ -91,7 +91,7 @@ pub use model::{
 pub use pair::{PAIR_KEY, PairInfo, PairNonce, PairReply, PairRequest, PairStep};
 pub use part::{
     ChannelPriority, CommandSpec, DType, Encoding, FieldLimit, FieldSpec, Layout, MergePolicy,
-    PartSpec, SendPolicy, StreamSpec,
+    PartLimits, PartSpec, SendPolicy, StreamSpec,
 };
 pub use path::PartPath;
 pub use report::{ParticipantReport, PublisherCounters, RunCounters};

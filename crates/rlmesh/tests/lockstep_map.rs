@@ -494,3 +494,47 @@ fn gym_env_carries_the_driver_defaults_its_env_publishes_and_refuses_broken_ones
         assert!(err.to_string().contains(field), "{err}");
     }
 }
+
+fn observing(observation_space: SpaceSpec, num_envs: u32) -> Result<GymMap, String> {
+    let contract = EnvContract {
+        id: "Large-v0".into(),
+        action_space: Some(boxed(DType::Float32, &[6])),
+        observation_space: Some(observation_space),
+        metadata: None,
+        render_mode: String::new(),
+        num_envs,
+        autoreset_mode: AutoresetMode::Disabled,
+    };
+    GymMap::new(info(contract), 1000.0).map_err(|err| err.to_string())
+}
+
+fn wide(leaves: usize, leaf: &SpaceSpec) -> SpaceSpec {
+    let names: Vec<String> = (0..leaves).map(|i| format!("k{i}")).collect();
+    dict(names.iter().map(|n| (n.as_str(), leaf.clone())).collect())
+}
+
+#[test]
+fn an_env_may_hold_what_a_robots_part_may_not() {
+    let scalar = boxed(DType::Float32, &[1]);
+    for (what, space) in [
+        ("stacked frames", boxed(DType::Uint8, &[4, 3, 224, 224, 3])),
+        ("99.5 MB", boxed(DType::Float32, &[4, 1080, 1920, 3])),
+        ("300 arrays", wide(300, &scalar)),
+    ] {
+        assert_eq!(observing(space, 1).err(), None, "{what}");
+    }
+    let quarter = boxed(DType::Uint8, &[1 << 28]);
+    for (space, lanes, why) in [
+        (boxed(DType::Uint8, &[1; 9]), 1, "9 dims (at most 8)"),
+        (wide(4096, &scalar), 1, "4097 parts (at most 4096)"),
+        (
+            wide(4, &quarter),
+            1,
+            "1073741848 bytes (at most 1073741824)",
+        ),
+        (scalar, (1 << 20) + 1, "1048577 lanes (at most 1048576)"),
+    ] {
+        let refused = observing(space, lanes).expect_err(why);
+        assert!(refused.contains(why), "{refused}");
+    }
+}

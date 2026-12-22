@@ -165,6 +165,11 @@ pub trait RuntimeEnv: Send {
         false
     }
 
+    /// The most bytes one request to the env may carry.
+    fn request_limit(&self) -> u64 {
+        rlmesh_protocol::channel::DEFAULT_MAX_MESSAGE_BYTES.into()
+    }
+
     /// Plays `request`, sending each tick to `ticks` in order as it arrives, and returns how the
     /// play ended once every tick it played has been sent. Dropping the future cancels the play
     /// between two ticks; the env runs nothing sent later until it has stopped.

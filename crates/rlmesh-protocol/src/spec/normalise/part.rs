@@ -10,8 +10,8 @@ use crate::prelude::*;
 use alloc::collections::BTreeMap;
 
 use crate::wire::part::{
-    ChannelPriority, CommandSpec, DType, Encoding, FieldSpec, Layout, MergePolicy, PartSpec,
-    SMALL_SAMPLE_BYTES, SendPolicy,
+    ChannelPriority, CommandSpec, DType, Encoding, FieldSpec, Layout, MergePolicy, PartLimits,
+    PartSpec, SMALL_SAMPLE_BYTES, SendPolicy,
 };
 use crate::wire::{ChannelId, CtlError, CtlStatus, PartPath, ParticipantId};
 use serde::Deserialize;
@@ -372,6 +372,7 @@ pub(super) fn part(
     robot: &ParticipantId,
     path: &str,
     mut decl: PartDecl,
+    sizes: &PartLimits,
 ) -> Result<PartSpec, CtlError> {
     let part_path = PartPath::new(path).map_err(|err| invalid(path, err.reason))?;
     let kind = Kind::parse(&decl.kind).map_err(|err| invalid(path, err))?;
@@ -463,7 +464,7 @@ pub(super) fn part(
         }
         apply_units(path, kind, &units.0, &mut targets, &quantity_of, width_m)?;
     }
-    let layout = Layout::of(&fields).map_err(|err| invalid(path, err))?;
+    let layout = Layout::within(&fields, sizes).map_err(|err| invalid(path, err))?;
 
     if let Some(range) = decl.range.take() {
         let ranges = match (kind, range) {
@@ -595,7 +596,7 @@ pub(super) fn part(
             if encoding != Encoding::Raw {
                 return Err(invalid(path, "encoded parts take no commands"));
             }
-            Layout::of(&command_fields).map_err(|err| invalid(path, err))?;
+            Layout::within(&command_fields, sizes).map_err(|err| invalid(path, err))?;
             let merge = match decl.merge.as_deref() {
                 None | Some("replace") => MergePolicy::Replace,
                 Some("blend" | "rtc_prefix") => {

@@ -15,8 +15,8 @@ use rlmesh_protocol::crypto::suite::{CLASSICAL_ID, Suite};
 use rlmesh_protocol::crypto::{Key, Rng, RngError, StaticKeypair};
 use rlmesh_protocol::datagram;
 use rlmesh_protocol::spec::normalise;
-use rlmesh_protocol::wire::version::SPEC_VERSION;
 use rlmesh_protocol::wire::version::PAIR_REVISION;
+use rlmesh_protocol::wire::version::SPEC_VERSION;
 use rlmesh_protocol::wire::{
     Answer, ChannelAccept, ChannelBody, ChannelHello, ChannelLimits, ChannelOp, ChannelReply,
     ChannelRequest, LockstepOp, LockstepRequest, LockstepResponse, LockstepResult, Operation,
