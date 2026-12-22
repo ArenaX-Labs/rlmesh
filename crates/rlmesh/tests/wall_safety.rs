@@ -137,7 +137,10 @@ fn units_of_joints_are_stated_or_the_run_is_refused_and_convert_when_allowed() {
     let (moved, _) = during(&model, &world.address(), at(wall(20.0, 1)), |_| {
         robot.until("arm", |_| true)
     });
-    assert!((moved[0] - 0.785_398).abs() < 1e-5, "{moved:?}");
+    assert!(
+        (moved[0] - std::f32::consts::FRAC_PI_4).abs() < 1e-5,
+        "{moved:?}"
+    );
 }
 
 /// Answers its count as the pose's step, a hundred actions long, and waits inside a predict when told.

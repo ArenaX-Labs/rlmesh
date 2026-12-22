@@ -114,7 +114,7 @@ pub(super) fn synthesize(model_spec: &Json) -> std::result::Result<SynthesizedEn
 
 enum SynthLeaf {
     Image(Image),
-    State(ConcatPart, State),
+    State(Box<ConcatPart>, State),
     Text(Text),
 }
 
@@ -141,7 +141,7 @@ fn collect_leaves(node: &InputNode, out: &mut Vec<SynthLeaf>, unsupported: &mut 
         InputNode::Leaf(ModelLeaf::Image(image)) => out.push(SynthLeaf::Image(image.clone())),
         InputNode::Leaf(ModelLeaf::State(state)) => {
             for part in state.components.iter().filter(|part| part.role.is_some()) {
-                out.push(SynthLeaf::State(part.clone(), state.clone()));
+                out.push(SynthLeaf::State(Box::new(part.clone()), state.clone()));
             }
         }
         InputNode::Leaf(ModelLeaf::Text(text)) => out.push(SynthLeaf::Text(text.clone())),
