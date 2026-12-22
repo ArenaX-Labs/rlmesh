@@ -381,11 +381,14 @@ impl PyRobot {
 
     /// Detaches: the edges and publishers go, the host drops the parts.
     fn close(&self, py: Python<'_>) -> PyResult<()> {
-        if let Some(keeper) = self.keeper.lock().ok().and_then(|mut k| k.take()) {
-            keeper.abort();
-        }
+        let keeper = self.keeper.lock().ok().and_then(|mut k| k.take());
         let taken = self.parting.close(&self.robot);
         block_on(py, async move {
+            if let Some(keeper) = keeper {
+                // Until it has ended it may still hold the robot, which then would not detach.
+                keeper.abort();
+                let _ = keeper.await;
+            }
             if let Some(robot) = taken {
                 sdk::close_robot(robot).await.map_err(session_err)?;
             }
