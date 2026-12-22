@@ -7,7 +7,12 @@ quiet=()
 case "$CXX" in *zig*) quiet=(-Wno-nullability-completeness -Wno-unused-command-line-argument) ;; esac
 
 mise run release:cpp:package
-tarball="$(echo target/capi-pkg/rlmesh-*-"$(rustc -vV | sed -n 's/host: //p')".tar.gz)"
+version="$(tr -d '\r' <Cargo.toml | sed -n 's/^version = "\(.*\)"/\1/p' | head -1)"
+tarball="target/capi-pkg/rlmesh-$version-$(rustc -vV | sed -n 's/host: //p').tar.gz"
+if [ ! -f "$tarball" ]; then
+  echo "test:cpp:package: release:cpp:package did not write $tarball" >&2
+  exit 1
+fi
 name="$(basename "$tarball" .tar.gz)"
 
 tmp="$(mktemp -d)"
