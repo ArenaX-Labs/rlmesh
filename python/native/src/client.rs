@@ -30,28 +30,50 @@ pub(crate) fn signal_poll() -> tokio::time::Interval {
     )
 }
 
-static DEFERRED_INTERRUPT: std::sync::Mutex<Option<PyErr>> = std::sync::Mutex::new(None);
+type Deferred = (std::thread::ThreadId, PyErr);
 
-/// Hand `interrupt`, a `KeyboardInterrupt` raised in a callback native code cannot fail,
-/// to the next [`check_signals`]; the SIGINT handler runs in whatever Python code runs next.
+static DEFERRED_INTERRUPT: std::sync::Mutex<Option<Deferred>> = std::sync::Mutex::new(None);
+
+/// Hand `interrupt`, raised in a callback native code cannot fail, to this thread's next
+/// [`check_signals`]; the SIGINT handler runs in whatever Python code runs next.
 pub(crate) fn defer_interrupt(interrupt: PyErr) {
+    let interrupt = (std::thread::current().id(), interrupt);
     let mut deferred = DEFERRED_INTERRUPT
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     deferred.get_or_insert(interrupt);
 }
 
-/// Poll for a pending Python signal from a thread blocked in native code, first raising a
-/// deferred interrupt (see [`defer_interrupt`]). Skipped once the interpreter has finalized.
-pub(crate) fn check_signals() -> PyResult<()> {
+fn take_deferred() -> PyResult<()> {
     let deferred = DEFERRED_INTERRUPT
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .take();
-    if let Some(interrupt) = deferred {
-        return Err(interrupt);
-    }
-    Python::try_attach(|py| py.check_signals()).unwrap_or(Ok(()))
+        .take_if(|(thread, _)| *thread == std::thread::current().id());
+    deferred.map_or(Ok(()), |(_, interrupt)| Err(interrupt))
+}
+
+pub(crate) fn interrupt_waits() -> bool {
+    let deferred = DEFERRED_INTERRUPT.lock();
+    deferred
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .is_some()
+}
+
+/// Poll for a pending Python signal, and for what another thread asked of the main one, from a
+/// thread blocked in native code, first raising a deferred interrupt (see [`defer_interrupt`]).
+/// Skipped once the interpreter has finalized.
+#[allow(unsafe_code)]
+pub(crate) fn check_signals() -> PyResult<()> {
+    take_deferred()?;
+    Python::try_attach(|py| {
+        // SAFETY: attached. It does nothing in any thread but the main one.
+        if unsafe { pyo3::ffi::Py_MakePendingCalls() } < 0 {
+            return Err(PyErr::fetch(py));
+        }
+        take_deferred()?;
+        py.check_signals()
+    })
+    .unwrap_or(Ok(()))
 }
 
 fn single_caller_error(class: &str) -> PyErr {

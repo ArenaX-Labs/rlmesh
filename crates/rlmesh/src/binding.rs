@@ -209,6 +209,27 @@ pub fn stop_serves(signal: &str) {
     crate::env::signals::stop_serves(signal);
 }
 
+/// The signal a robot loop has to end the program for, once: one that came while the loop holds
+/// the signals and that the program does not handle.
+pub fn taken_signal() -> Option<i32> {
+    crate::env::signals::taken()
+}
+
+/// Lets a robot loop take SIGINT too, when the program's main thread is over.
+pub fn take_interrupt() {
+    crate::env::signals::take_interrupt();
+}
+
+/// Ends the process by the default action of `signal`.
+pub fn end_by_signal(signal: i32) {
+    crate::env::signals::end_by(signal);
+}
+
+/// Interrupts the system call that the living thread `ident` (a `pthread_t`) waits in.
+pub fn wake_thread(ident: u64) {
+    crate::env::signals::wake(ident);
+}
+
 /// Ends the process as an unhandled SIGINT does: the Python binding's
 /// foreground model serve on a second Ctrl-C while its stop waits on a
 /// call that will not return.

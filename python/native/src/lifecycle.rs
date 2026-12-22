@@ -213,6 +213,73 @@ pub fn stop_serves(signal: &str) {
     rlmesh::binding::stop_serves(signal);
 }
 
+/// The signal that came since the last call while the signals are held and
+/// the program handles it not.
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
+#[pyfunction]
+pub fn taken_signal() -> Option<i32> {
+    rlmesh::binding::taken_signal()
+}
+
+/// Hold SIGINT too, for a program whose main thread is over.
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
+#[pyfunction]
+pub fn take_interrupt() {
+    rlmesh::binding::take_interrupt();
+}
+
+/// End the process by the default action of `signum`.
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
+#[pyfunction]
+#[pyo3(signature = (signum))]
+pub fn end_by_signal(signum: i32) {
+    rlmesh::binding::end_by_signal(signum);
+}
+
+/// Have the RLMesh call this thread is in raise `error` at its next poll,
+/// and not the program's code that the call runs.
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
+#[pyfunction]
+#[pyo3(signature = (error))]
+pub fn raise_at_poll(error: Bound<'_, PyAny>) {
+    crate::client::defer_interrupt(PyErr::from_value(error));
+}
+
+/// Whether what `raise_at_poll` was given still waits.
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
+#[pyfunction]
+pub fn waits_for_poll() -> bool {
+    crate::client::interrupt_waits()
+}
+
+/// Have the main thread, `ident`, call `ask` as soon as it runs Python code,
+/// and raise what that raises. With no `ask`, only interrupt the system call
+/// it waits in.
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
+#[pyfunction]
+#[pyo3(signature = (ident, ask=None))]
+#[allow(unsafe_code)]
+pub fn ask_thread(ident: u64, ask: Option<Py<PyAny>>) {
+    extern "C" fn call(ask: *mut std::ffi::c_void) -> std::ffi::c_int {
+        Python::attach(|py| {
+            // SAFETY: the reference `ask_thread` gave away, taken back once.
+            let ask = unsafe { Bound::<PyAny>::from_owned_ptr(py, ask.cast()) };
+            match ask.call0() {
+                Ok(_) => 0,
+                Err(err) => {
+                    err.restore(py);
+                    -1
+                }
+            }
+        })
+    }
+    if let Some(ask) = ask {
+        // SAFETY: `call` takes the reference back; a full queue takes nothing, and leaks it.
+        unsafe { pyo3::ffi::Py_AddPendingCall(Some(call), ask.into_ptr().cast()) };
+    }
+    rlmesh::binding::wake_thread(ident);
+}
+
 /// Call `hook` with `{kind, participant, address, port, pid}` as each env or
 /// model this process serves becomes able to answer (`None` clears it). The
 /// address is redacted; `python -m rlmesh.serve` prints its serving line here.
