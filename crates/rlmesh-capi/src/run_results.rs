@@ -291,19 +291,13 @@ pub unsafe extern "C" fn rlmesh_run_result_episodes_get(
     out: *mut RLMeshEpisodeResult,
 ) -> RLMeshStatus {
     guard(|| {
-        let caller = unsafe { sizing::read(out, "RLMeshEpisodeResult") }?
-            .ok_or_else(|| CapiError::invalid_arg("null out"))?;
         let h = unsafe { p.as_ref() }.ok_or_else(|| CapiError::invalid_arg("null run result"))?;
         let e =
             h.0.episodes
                 .get(i)
                 .ok_or_else(|| CapiError::invalid_arg("episode index out of range"))?;
-        let mut filled = RLMeshEpisodeResult::from_core(e, h.1.end_reasons[i].as_deref());
-        filled.struct_size = caller.struct_size;
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, filled)
-        }
+        let filled = RLMeshEpisodeResult::from_core(e, h.1.end_reasons[i].as_deref());
+        unsafe { crate::adapters::out_struct(out, filled, "RLMeshEpisodeResult") }
     })
 }
 #[unsafe(no_mangle)]

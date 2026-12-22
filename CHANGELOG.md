@@ -230,6 +230,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - A served model that declares an `execution_horizon` or `timing.execution` out of range is refused under that name. The message named `replan_every`, which the caller never gave.
 - Python: a `Box` of a dtype that rlmesh lacks, such as `longdouble`, is refused by the dtype's name when its server is made. The message was `dtype Unspecified has no v2 code`. `adapters.resolve` refuses a `Timing(execution=...)` out of range, as publishing the spec does.
 - Python: the terminal viewer shows the steps per second. It always showed `0.0sps`.
+- C: `rlmesh_run_result_episodes_get` fills a struct whose storage is not initialised, as the other getters do. Only its `struct_size` is read.
 
 ## [0.2.0-alpha.7] - 2026-12-17
 

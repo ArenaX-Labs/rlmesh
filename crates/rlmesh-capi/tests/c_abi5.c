@@ -94,11 +94,11 @@ int main(void) {
   CHECK(rlmesh_run_result_episodes_get(result, 0, &filled.episode) == RLMESH_OK);
   CHECK(filled.episode.struct_size == sizeof(filled) && filled.episode.steps == 4 &&
         filled.tail == 0);
-  filled.tail = 1;
+  memset(&filled, 0xff, sizeof(filled));
+  filled.episode.struct_size = sizeof(filled);
+  CHECK(rlmesh_run_result_episodes_get(result, 0, &filled.episode) == RLMESH_OK &&
+        filled.episode.steps == 4 && filled.tail == SIZE_MAX);
   filled.episode.steps = 77;
-  CHECK(rlmesh_run_result_episodes_get(result, 0, &filled.episode) == RLMESH_ERR_TYPE &&
-        filled.episode.steps == 77);
-  filled.tail = 0;
   filled.episode.struct_size = RLMESH_EPISODE_RESULT_MIN_SIZE - 1;
   CHECK(rlmesh_run_result_episodes_get(result, 0, &filled.episode) == RLMESH_ERR_INVALID_ARGUMENT &&
         filled.episode.steps == 77);
