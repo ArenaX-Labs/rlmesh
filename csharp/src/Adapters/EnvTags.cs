@@ -20,7 +20,7 @@ public sealed unsafe record EnvTags(ObservationTag Observation, params Actuator[
     internal RLMeshEnvTagsDesc Write(Pins pins) => new()
     {
         struct_size = pins.Size<RLMeshEnvTagsDesc>(), observation = Observation?.Write(pins) ?? default, clip = pins.Range(Clip),
-        action = new() { items = (RLMeshActuator**)pins.Add(Action.Select(actuator => pins.Struct(actuator.Write(pins))).ToArray()), len = (System.UIntPtr)Action.Length },
+        action = (RLMeshActuator**)pins.Structs(Action.Select(actuator => actuator.Write(pins))),
     };
 }
 
@@ -41,7 +41,9 @@ public sealed unsafe record DictTag(Dictionary<string, ObservationTag> Entries) 
 /// <summary>Tags for the entries of a <see cref="TupleSpace"/>, in order.</summary>
 public sealed unsafe record TupleTag(params ObservationTag[] Entries) : ObservationTag
 {
-    internal override RLMeshNode Write(Pins pins) => pins.Node(RLMeshNodeKind.RLMESH_NODE_TUPLE, Entries.Select(entry => new RLMeshNodeEntry { node = entry?.Write(pins) ?? default }));
+    // To the library, an entry without a tag ends the list.
+    internal override RLMeshNode Write(Pins pins) => pins.Node(RLMeshNodeKind.RLMESH_NODE_TUPLE,
+        Entries.Select((entry, i) => new RLMeshNodeEntry { node = (entry ?? throw new System.ArgumentException($"entry {i} of a TupleTag is null")).Write(pins) }));
 }
 
 /// <summary>A camera image.</summary>
@@ -113,7 +115,7 @@ public sealed unsafe record Split(params Field[] Fields) : ObservationTag
     internal override RLMeshNode Write(Pins pins) => pins.Node(RLMeshNodeKind.RLMESH_NODE_SPLIT, new RLMeshSplit
     {
         struct_size = pins.Size<RLMeshSplit>(), extra = pins.Text(Extra),
-        fields = new() { items = (RLMeshField**)pins.Add(Fields.Select(field => pins.Struct(field.Write(pins))).ToArray()), len = (System.UIntPtr)Fields.Length },
+        fields = (RLMeshField**)pins.Structs(Fields.Select(field => field.Write(pins))),
     });
 }
 

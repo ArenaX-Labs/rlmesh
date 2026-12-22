@@ -45,6 +45,7 @@ internal sealed unsafe class Pins : IDisposable
         return pins[^1].AddrOfPinnedObject();
     }
     internal IntPtr Struct<T>(T value) where T : unmanaged => Add(new[] { value });
+    internal IntPtr Structs<T>(IEnumerable<T> values) where T : unmanaged => Add(values.Select(Struct).Append(IntPtr.Zero).ToArray());
     internal UIntPtr Size<T>() where T : unmanaged => (UIntPtr)sizeof(T);
     internal byte Flag(bool value) => (byte)(value ? 1 : 0);
     internal sbyte* Text(string? text) => text == null ? null : (sbyte*)Add(Utf8.Encode(text)!);
@@ -54,10 +55,6 @@ internal sealed unsafe class Pins : IDisposable
     internal double* Range((double Low, double High)? range) => range is var (low, high) ? Numbers(new[] { low, high }) : null;
     internal UIntPtr Length<T>(IReadOnlyList<T>? items) => (UIntPtr)(items?.Count ?? 0);
     internal RLMeshNode Node<T>(RLMeshNodeKind kind, T value) where T : unmanaged => new() { kind = kind, value = (void*)Struct(value) };
-    internal RLMeshNode Node(RLMeshNodeKind kind, IEnumerable<RLMeshNodeEntry> entries)
-    {
-        var list = entries.ToArray();
-        return Node(kind, new RLMeshNodeList { entries = (RLMeshNodeEntry*)Add(list), len = (UIntPtr)list.Length });
-    }
+    internal RLMeshNode Node(RLMeshNodeKind kind, IEnumerable<RLMeshNodeEntry> entries) => new() { kind = kind, value = (void*)Add(entries.Append(default).ToArray()) };
     public void Dispose() { foreach (var pin in pins) pin.Free(); }
 }

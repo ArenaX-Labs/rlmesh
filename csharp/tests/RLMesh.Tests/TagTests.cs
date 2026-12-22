@@ -96,9 +96,10 @@ public sealed unsafe class TagTests
         Assert.Contains("state", Assert.Throws<ArgumentException>(() => new EnvServer(wrong)).Message);
         Assert.Equal(1, wrong.Closes);
         var arm = new Actuator(Roles.ActionJointPos, 1);
+        Assert.Contains("entry 1", Assert.Throws<ArgumentException>(() => new EnvServer(new Tagged(new(new TupleTag(new TextTag("t"), null!, new TextTag("t")), arm)))).Message);
         EnvTags[] refused =
         {
-            new(new StateTag(null!), arm), new(null!, arm), new(new TupleTag(null!, null!), arm), new(new TextTag("t"), arm with { Dim = -1 }),
+            new(new StateTag(null!), arm), new(null!, arm), new(new TextTag("t"), arm with { Dim = -1 }),
             new(new TextTag("t"), arm with { Scale = [] }), new(new TextTag("t"), arm with { Offset = [] }), new(new TextTag("t"), arm with { Unit = 0 }), new(new TextTag("t"), arm with { Labels = [] }),
         };
         for (int i = 0; i < refused.Length; i++)

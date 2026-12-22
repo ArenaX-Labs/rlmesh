@@ -106,7 +106,7 @@ internal sealed unsafe class ServerHandle : SafeHandle
         {
             struct_size = (UIntPtr)sizeof(RLMeshServeOptions), suites = pins.Texts(options.Suites), suites_len = pins.Length(options.Suites),
             has_close_timeout_seconds = (byte)(options.CloseTimeout.HasValue ? 1 : 0), close_timeout_seconds = (options.CloseTimeout == Timeout.InfiniteTimeSpan ? TimeSpan.FromDays(3650) : options.CloseTimeout.GetValueOrDefault()).TotalSeconds,
-            has_protection = (byte)(options.Protection.HasValue ? 1 : 0), protection = (RLMeshProtection)options.Protection.GetValueOrDefault(),
+            protection = (RLMeshProtection)options.Protection.GetValueOrDefault(),
             post_quantum_integrity = (byte)(options.PostQuantumIntegrity ? 1 : 0),
         };
         RLMeshEnvServer* output = null;
