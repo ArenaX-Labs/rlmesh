@@ -24,7 +24,7 @@ pub(crate) struct Route {
     /// The robot's contract.
     pub(crate) contract: Arc<RobotContract>,
     /// Each observed entry, and where its value comes from.
-    pub(crate) entries: Vec<(String, Source)>,
+    pub(crate) entries: Vec<Source>,
     /// Each controller action, and the commanded entry it carries.
     pub(crate) actions: Vec<(String, String)>,
     /// Actions in each chunk the run sends.
@@ -35,12 +35,12 @@ pub(crate) struct Route {
     pub(crate) session_id: String,
 }
 
-/// Where an observed entry's value comes from.
-pub(crate) enum Source {
-    /// The controller input of this name, which reads a part of these fields.
-    Input(String, Vec<rlmesh_session::wire::FieldSpec>),
-    /// Nowhere: the model reads none of it, so it is this value of zeros.
-    Zeros(PartValue),
+/// Where an observed entry's value comes from: a controller input, which reads a part of
+/// these fields.
+pub(crate) struct Source {
+    pub(crate) entry: String,
+    pub(crate) input: String,
+    pub(crate) fields: Vec<rlmesh_session::wire::FieldSpec>,
 }
 
 /// The last start, kept for the hooks that see it once it completes.
@@ -133,20 +133,13 @@ impl<'a, 'h> WallPredictor<'a, 'h> {
             .route
             .entries
             .iter()
-            .map(|(entry, source)| {
-                let value = match source {
-                    Source::Input(input, fields) => {
-                        let at = values
-                            .iter()
-                            .position(|(name, _)| name == input)
-                            .ok_or_else(|| {
-                                Error::Internal(format!("the start delivered no {input}"))
-                            })?;
-                        by_field(values.swap_remove(at).1, fields)?
-                    }
-                    Source::Zeros(zeros) => zeros.clone(),
-                };
-                Ok((entry.clone(), value))
+            .map(|source| {
+                let at = values.iter().position(|(name, _)| *name == source.input);
+                let at = at.ok_or_else(|| {
+                    Error::Internal(format!("the start delivered no {}", source.input))
+                })?;
+                let value = by_field(values.swap_remove(at).1, &source.fields)?;
+                Ok((source.entry.clone(), value))
             })
             .collect::<Result<Vec<_>>>()?;
         self.route
@@ -170,12 +163,7 @@ impl<'a, 'h> WallPredictor<'a, 'h> {
                 }
                 None => value,
             };
-            let flow = hooks.take_flow();
-            if flow != Flow::Continue {
-                self.withheld = true;
-                self.flow(flow);
-                return Err(Error::Cancelled);
-            }
+            self.asked()?;
             if first {
                 shown = Some(value);
             }
@@ -196,6 +184,38 @@ impl<'a, 'h> WallPredictor<'a, 'h> {
         Ok((bytes, shown))
     }
 
+    /// The observation after the hooks' `transform_observation`, and as they see it.
+    fn seen(&mut self, observation: SpaceValue) -> Result<(SpaceValue, Option<Value>)> {
+        let space = self.observation_space()?.clone();
+        let Some(hooks) = self.hooks.as_deref_mut() else {
+            return Ok((observation, None));
+        };
+        let value = space_codec::value_from_space(&space, observation.clone())?;
+        let seen = match hooks.transform_observation(0, self.starts, &value)? {
+            Some(changed) => (
+                space_codec::value_to_space(&space, &changed)?,
+                Some(changed),
+            ),
+            None => (observation, Some(value)),
+        };
+        self.asked()?;
+        Ok(seen)
+    }
+
+    /// Ends the start, sending nothing, when a transform asked to end the run.
+    fn asked(&mut self) -> Result<()> {
+        let flow = self
+            .hooks
+            .as_deref_mut()
+            .map_or(Flow::Continue, |h| h.take_flow());
+        if flow == Flow::Continue {
+            return Ok(());
+        }
+        self.withheld = true;
+        self.flow(flow);
+        Err(Error::Cancelled)
+    }
+
     /// Ends the run when a hook asked to end it, or its episode: the run is the only one.
     fn flow(&mut self, flow: Flow) {
         if flow == Flow::Continue {
@@ -208,7 +228,7 @@ impl<'a, 'h> WallPredictor<'a, 'h> {
     }
 
     fn start(&mut self, observation: Observation) -> Result<Vec<(String, PartValue)>> {
-        let observation = self.observe(observation)?;
+        let (observation, shown) = self.seen(self.observe(observation)?)?;
         let space = self.observation_space()?.clone();
         let slab =
             rlmesh_spaces::leaves::encode_leaf_slab(std::slice::from_ref(&observation), &space)
@@ -268,8 +288,7 @@ impl<'a, 'h> WallPredictor<'a, 'h> {
                 values.push(value);
             }
         }
-        if self.hooks.is_some() {
-            let observed = space_codec::value_from_space(&space, observation)?;
+        if let Some(observed) = shown {
             let context: Arc<dyn RunContext> = self.context.clone();
             self.started = Some(Started {
                 read: crate::run::read::read_fn(context, observed.clone()),
@@ -510,7 +529,7 @@ mod tests {
     fn every_kind_s_values_reach_the_model_and_its_commands_reach_the_part_unchanged() {
         const CHUNK: usize = 3;
         let parts = parts(EVERY_KIND);
-        let contract = RobotContract::from_parts("arm", &parts, None).unwrap();
+        let contract = RobotContract::from_parts("arm", &parts, None, None).unwrap();
         let entries = all(&parts);
         let read: Vec<(&str, &PartSpec)> = entries.iter().map(|(e, p)| (e.as_str(), *p)).collect();
         let commanded: Vec<(&str, &PartSpec)> = read

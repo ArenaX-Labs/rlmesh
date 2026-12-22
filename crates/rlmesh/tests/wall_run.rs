@@ -1026,3 +1026,203 @@ fn an_operator_run_cancelled_inside_its_predict_hands_the_robot_back() {
         model_run.join().unwrap().unwrap();
     });
 }
+
+/// Serves `Steady` from a server whose describe envelope is `envelope`, and runs it on the robot.
+fn run_served(world: &World, envelope: &str) -> rlmesh::Result<RunResult> {
+    use rlmesh::binding::model::model_handler;
+    use rlmesh::lockstep::{ModelBinding, ModelService};
+
+    let steady = model(&Steady::default());
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let (address, serving) = world.rt.block_on(async {
+        let binding = ModelBinding::bind(":0/vla").await.unwrap();
+        let address = binding.address();
+        let service = Arc::new(ModelService::new(model_handler(&steady), envelope.into()));
+        let serving = tokio::spawn(binding.serve(service, WAIT, cancel.clone()));
+        (address, serving)
+    });
+    let remote = rlmesh::RemoteModel::new(rlmesh::RemoteModelOptions {
+        address: Some(address),
+        ..Default::default()
+    })
+    .unwrap();
+    let (seen, _steps) = mpsc::channel();
+    let mut hooks = StopAfter {
+        limit: 2,
+        seen,
+        gate: None,
+    };
+    let result = rlmesh::run(&remote, world.address().as_str(), driving(&mut hooks));
+    cancel.cancel();
+    world.rt.block_on(serving).unwrap().unwrap();
+    result
+}
+
+#[test]
+fn a_served_model_that_does_not_say_what_it_drives_is_refused_before_any_lease() {
+    let world = World::start(VLA_ROBOT);
+    world.arm();
+    let _robot = world.publishing(&ALL);
+    for silent in ["", r#"{"kind": "model", "model_spec": null}"#] {
+        let refused = run_served(&world, silent).unwrap_err().to_string();
+        assert!(
+            refused.contains("does not say which parts of a robot it drives"),
+            "{refused}"
+        );
+    }
+    assert_eq!(world.accepted("tcp") + world.accepted("gripper"), 0);
+
+    let spec = format!(r#"{{"kind": "model", "model_spec": {VLA_SPEC}}}"#);
+    for stated in [spec.as_str(), r#"{"kind": "model", "spec_less": true}"#] {
+        let wall = run_served(&world, stated).unwrap().wall.unwrap();
+        assert_eq!(wall.starts, 2, "{stated}: {wall:?}");
+    }
+}
+
+/// [`Steady`] until told to break, then a failing predict.
+#[derive(Clone)]
+struct Breaks(Steady, Arc<AtomicBool>);
+
+impl Policy for Breaks {
+    const CORNERS: Corners = Corners::PREDICT.union(Corners::PREDICT_CHUNK);
+
+    fn predict(&mut self, observation: Value) -> rlmesh::Result<Value> {
+        self.predict_chunk(observation, 1)
+    }
+
+    fn predict_chunk(&mut self, observation: Value, horizon: u32) -> rlmesh::Result<Value> {
+        if self.1.load(Ordering::SeqCst) {
+            return Err(rlmesh::Error::model("the operator's device went away"));
+        }
+        self.0.predict_chunk(observation, horizon)
+    }
+}
+
+#[test]
+fn a_run_that_resumes_on_its_own_takes_the_robot_back_from_an_operator_that_failed() {
+    let world = World::start(VLA_ROBOT);
+    world.arm();
+    let _robot = world.publishing(&ALL);
+    let address = world.address();
+    let broken = Arc::new(AtomicBool::new(false));
+    let operator = model(&Breaks(Steady::default(), broken.clone()));
+    let driver = model(&Steady::default());
+    let gate = Arc::new(AtomicBool::new(false));
+    let holder = |s: &rlmesh_session::wire::AuthoritySnapshot| {
+        World::leased(s).first().map(|(_, holder)| holder.clone())
+    };
+    std::thread::scope(|scope| {
+        let (seen, steps) = mpsc::channel();
+        let mut hooks = gated(seen, &gate);
+        let (driver, operator, at) = (&driver, &operator, address.as_str());
+        let model_run = scope.spawn(move || {
+            run(
+                driver,
+                at,
+                RunOptions {
+                    resume: Some(rlmesh::Resume::Auto),
+                    ..driving(&mut hooks)
+                },
+            )
+        });
+        steps.recv_timeout(WAIT).expect("the model driving");
+        let mut first = None;
+        world.until("the model holding the robot", |s| {
+            first = holder(s);
+            first.is_some()
+        });
+        let operator_run = scope.spawn(move || {
+            run(
+                operator,
+                at,
+                RunOptions {
+                    clock: Clock::wall().tick_hz(20.0).replan_every(4).into(),
+                    priority: Some(Priority::Operator),
+                    ..Default::default()
+                },
+            )
+        });
+        world.until("the operator holding the robot", |s| {
+            holder(s).is_some_and(|h| Some(h) != first)
+        });
+        broken.store(true, Ordering::SeqCst);
+        let failed = operator_run.join().unwrap().unwrap_err().to_string();
+        assert!(failed.contains("device went away"), "{failed}");
+        world.until("the model holding the robot again", |s| holder(s) == first);
+        gate.store(true, Ordering::SeqCst);
+        model_run.join().unwrap().unwrap();
+    });
+}
+
+/// Raises the gripper reading, and notes what an observation holds.
+#[derive(Default)]
+struct Raises {
+    keys: Vec<String>,
+    after: Option<Value>,
+    refuses: bool,
+    asked: bool,
+}
+
+impl RunHooks for Raises {
+    fn transform_observation(
+        &mut self,
+        _: i64,
+        _: i64,
+        observation: &Value,
+    ) -> rlmesh::Result<Option<Value>> {
+        let Value::Dict(parts) = observation else {
+            panic!("{observation:?}");
+        };
+        let mut parts = parts.clone();
+        self.keys = parts.iter().map(|(key, _)| key.to_string()).collect();
+        self.asked = self.refuses;
+        let raised = Tensor::new(&9.0_f32.to_le_bytes(), &[1], DType::Float32)?;
+        parts.insert("gripper", Value::Tensor(raised));
+        Ok(Some(Value::Dict(parts)))
+    }
+
+    fn take_flow(&mut self) -> Flow {
+        match std::mem::take(&mut self.asked) {
+            true => Flow::Stop(Some("unsafe".into())),
+            false => Flow::Continue,
+        }
+    }
+
+    fn on_step(&mut self, event: &StepEvent) -> rlmesh::Result<Flow> {
+        self.after = Some(event.observation.clone());
+        Ok(Flow::Stop(None))
+    }
+}
+
+fn watched(hooks: &mut Raises) -> RunOptions<'_> {
+    RunOptions {
+        clock: Clock::wall().tick_hz(20.0).into(),
+        hooks: Some(hooks),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn an_observation_hook_sees_only_what_the_model_reads_and_can_change_or_refuse_it() {
+    let world = World::start(VLA_ROBOT);
+    world.arm();
+    let _robot = world.publishing(&ALL);
+    let model = spec_model(&Zeros(1), GRIPPER_SPEC);
+    let mut raises = Raises::default();
+    run(&model, &world.address(), watched(&mut raises)).unwrap();
+    assert_eq!(raises.keys, ["gripper"]);
+    let Some(Value::Dict(after)) = &raises.after else {
+        panic!("{:?}", raises.after);
+    };
+    let nine = Tensor::new(&9.0_f32.to_le_bytes(), &[1], DType::Float32).unwrap();
+    assert_eq!(after.get("gripper"), Some(&Value::Tensor(nine)));
+
+    let mut refuses = Raises {
+        refuses: true,
+        ..Raises::default()
+    };
+    let result = run(&model, &world.address(), watched(&mut refuses)).unwrap();
+    assert_eq!(result.stop_reason.as_deref(), Some("unsafe"));
+    assert_eq!(result.wall.unwrap().chunks_sent, 0);
+    assert!(refuses.after.is_none());
+}

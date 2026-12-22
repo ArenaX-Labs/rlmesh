@@ -20,6 +20,35 @@ pub struct ActionTargets {
     pub drops: bool,
 }
 
+/// What is known of the parts a model drives.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Drives {
+    /// Those its spec outputs.
+    Spec(ActionTargets),
+    /// Every commandable part: the model is known to have no spec.
+    NoSpec,
+    /// Its handler, or the server it runs in, does not say.
+    #[default]
+    Unknown,
+}
+
+impl Drives {
+    /// What a served model's describe envelope says: a server that states neither a spec nor
+    /// that the model has none has not said.
+    pub fn of_envelope(envelope: &Json) -> Self {
+        if let Some(targets) = envelope
+            .get("model_spec")
+            .and_then(ActionTargets::from_json)
+        {
+            return Self::Spec(targets);
+        }
+        match envelope.get("spec_less").and_then(Json::as_bool) {
+            Some(true) => Self::NoSpec,
+            _ => Self::Unknown,
+        }
+    }
+}
+
 const DROP_ACTION: &str = "drop_action";
 
 impl ActionTargets {

@@ -249,12 +249,14 @@ fn a_setting_is_found_by_its_own_name() {
 fn the_binding_lines_name_the_part_and_path_behind_each_role() {
     let parts = parts(VLA_ROBOT);
     let robot = ParticipantId::new("arm").unwrap();
-    let contract = RobotContract::from_parts("arm", &parts, None).unwrap();
+    let contract = RobotContract::from_parts("arm", &parts, None, None).unwrap();
     let reads = vec![
         vec!["scene.cam".to_string()],
         vec!["tcp".to_string(), "pos".to_string()],
     ];
-    let lines = binding_lines(&robot, &contract, &parts, Some(&reads));
+    let texts =
+        |lines: Vec<BoundRole>| -> Vec<String> { lines.into_iter().map(|l| l.text).collect() };
+    let lines = texts(binding_lines(&robot, &contract, &parts, Some(&reads)));
     assert_eq!(
         lines,
         [
@@ -265,7 +267,7 @@ fn the_binding_lines_name_the_part_and_path_behind_each_role() {
             "action/gripper commands arm:gripper (gripper, position)",
         ]
     );
-    let every = binding_lines(&robot, &contract, &parts, None);
+    let every = texts(binding_lines(&robot, &contract, &parts, None));
     assert!(
         every.contains(&"proprio/base_ang_vel is read from arm:base/imu (imu)".to_string()),
         "{every:#?}"
@@ -279,25 +281,107 @@ fn a_run_names_the_observed_parts_no_role_covers() {
                     "command": "delta", "safe": "stop"},
             "skin": {"kind": "tactile", "shape": [4], "hz": 50}}"#,
     );
-    let contract = RobotContract::from_parts("arm", &parts, None).unwrap();
+    let contract = RobotContract::from_parts("arm", &parts, None, None).unwrap();
     assert_eq!(uncovered(&contract, &parts), ["skin (tactile)"]);
 }
 
 #[test]
-fn zeros_of_every_part_encode_as_the_contract_s_observation() {
-    let parts = parts(VLA_ROBOT);
-    let contract = RobotContract::from_parts("arm", &parts, None).unwrap();
-    let values: Vec<(String, rlmesh_session::spec::apply::Value)> = parts
-        .iter()
-        .map(|p| {
-            (
-                crate::lockstep::view::dotted(p.path.as_str()),
-                crate::lockstep::part_space::zeros(&p.fields),
-            )
-        })
-        .collect();
-    let observation = contract.observation(values).unwrap();
-    let space = contract.contract.observation_space.clone().unwrap();
-    rlmesh_spaces::leaves::encode_leaf_slab(std::slice::from_ref(&observation), &space)
-        .unwrap_or_else(|e| panic!("{e}: {observation:?} against {space:?}"));
+fn a_pose_away_from_an_end_effector_s_path_is_doubted() {
+    let pose = r#"{"kind": "pose", "frame": "world", "child": "base", "hz": 50}"#;
+    let robot = format!(
+        r#"{{"base/odom": {pose}, "gripper": {{"kind": "gripper", "hz": 50,
+            "command": "position", "safe": "hold"}}}}"#
+    );
+    let doubted = |robot: &str| -> Vec<String> {
+        let parts = parts(robot);
+        let contract = RobotContract::from_parts("arm", &parts, None, None).unwrap();
+        let id = ParticipantId::new("arm").unwrap();
+        binding_lines(&id, &contract, &parts, None)
+            .into_iter()
+            .filter(|line| line.doubtful)
+            .map(|line| line.text)
+            .collect()
+    };
+    assert_eq!(
+        doubted(&robot),
+        [
+            "proprio/eef_pos is read from arm:base/odom (pose, field pos)",
+            "proprio/eef_rot is read from arm:base/odom (pose, field rot)",
+        ]
+    );
+    assert!(doubted(&robot.replace("base/odom", "left/arm/tcp")).is_empty());
+}
+
+/// The machine's clock, moved on by a test.
+struct Moved(std::sync::atomic::AtomicI64);
+
+impl rlmesh_session::Clock for Moved {
+    fn now_ns(&self) -> i64 {
+        rlmesh_session::SystemMonotonicClock.now_ns()
+            + self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// Moves the run's clock on by an hour at its second predict.
+struct AnHourLater(Arc<Moved>);
+
+impl RunHooks for AnHourLater {
+    fn on_step(&mut self, event: &crate::StepEvent) -> Result<crate::Flow> {
+        assert!(event.step < 2, "the run goes on past its duration");
+        if event.step == 1 {
+            let hour = i64::try_from(Duration::from_secs(3600).as_nanos()).unwrap();
+            self.0.0.store(hour, std::sync::atomic::Ordering::SeqCst);
+        }
+        Ok(crate::Flow::Continue)
+    }
+}
+
+#[test]
+fn a_run_ends_at_its_duration_on_the_session_s_clock() {
+    let rt = crate::drive::runtime();
+    let (host, robot) = rt.block_on(async {
+        let host = rlmesh_session::sdk::EmbeddedHost::start(
+            &rlmesh_session::address::Address::session(":0/clocked").unwrap(),
+            Duration::from_secs(60),
+        )
+        .await
+        .unwrap();
+        let gripper = r#"{"gripper": {"kind": "gripper", "hz": 50, "command": "position",
+                          "safe": "hold"}}"#;
+        let robot = rlmesh_session::sdk::connect_robot(host.address(), "arm", gripper, WAIT)
+            .await
+            .unwrap();
+        (host, robot)
+    });
+    let address = host.address().participant_invite("arm");
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let result = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                let now = robot.participant().clock().now_ns();
+                robot
+                    .publish("gripper", now, &[&0.5_f32.to_le_bytes()])
+                    .unwrap();
+                std::thread::yield_now();
+            }
+        });
+        let clock = Arc::new(Moved(std::sync::atomic::AtomicI64::new(0)));
+        crate::lockstep::session::test_clock::set(clock.clone());
+        let result = crate::run(
+            crate::RANDOM_SAMPLE,
+            address.as_str(),
+            crate::RunOptions {
+                clock: Clock::wall().tick_hz(20.0).into(),
+                duration: Some(Duration::from_secs(3600)),
+                mode: Some(RunMode::Shadow),
+                hooks: Some(&mut AnHourLater(clock)),
+                ..Default::default()
+            },
+        );
+        done.store(true, std::sync::atomic::Ordering::SeqCst);
+        result
+    });
+    assert_eq!(result.unwrap().wall.unwrap().starts, 2);
+    drop(robot);
+    rt.block_on(host.close()).unwrap();
 }

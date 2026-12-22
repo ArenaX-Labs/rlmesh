@@ -12,7 +12,7 @@ fn parts(robot_json: &str) -> Vec<PartSpec> {
 }
 
 fn contract(robot_json: &str) -> Result<RobotContract, GymError> {
-    RobotContract::from_parts("sim", &parts(robot_json), None)
+    RobotContract::from_parts("sim", &parts(robot_json), None, None)
 }
 
 #[test]
@@ -573,7 +573,7 @@ fn drives(robot_json: &str, roles: &[(&str, Option<&str>)]) -> Result<Vec<String
 }
 
 fn chosen(robot_json: &str, targets: Option<&ActionTargets>) -> Result<Vec<String>, String> {
-    RobotContract::from_parts("ur10e", &parts(robot_json), targets)
+    RobotContract::from_parts("ur10e", &parts(robot_json), targets, None)
         .map(|c| c.commands.into_iter().map(|c| c.entry).collect())
         .map_err(|e| e.to_string())
 }
@@ -663,7 +663,7 @@ fn a_role_two_parts_take_is_refused_until_the_output_names_one() {
     let spec = json!({"input": {}, "output": {"components": [
         {"role": role, "dim": 2, "part": "right_arm"}]}});
     let targets = ActionTargets::from_json(&spec).unwrap();
-    let robot = RobotContract::from_parts("ur10e", &parts(&robot), Some(&targets)).unwrap();
+    let robot = RobotContract::from_parts("ur10e", &parts(&robot), Some(&targets), None).unwrap();
     resolve(&robot, spec).unwrap();
 }
 

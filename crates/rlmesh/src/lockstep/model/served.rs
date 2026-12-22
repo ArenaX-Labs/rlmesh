@@ -553,17 +553,14 @@ impl ModelHandler for ServedModel {
         Ok(ServedModel::chunks(self).await?)
     }
 
-    async fn action_targets(
-        &mut self,
-    ) -> crate::Result<Option<crate::lockstep::robot_env::ActionTargets>> {
+    async fn drives(&mut self) -> crate::Result<crate::lockstep::robot_env::Drives> {
         let envelope = self.describe().await?;
         if envelope.trim().is_empty() {
-            return Ok(None);
+            return Ok(crate::lockstep::robot_env::Drives::Unknown);
         }
         let envelope: serde_json::Value = serde_json::from_str(&envelope)
             .map_err(|why| Error::Protocol(format!("model describe envelope: {why}")))?;
-        let spec = envelope.get("model_spec");
-        Ok(spec.and_then(crate::lockstep::robot_env::ActionTargets::from_json))
+        Ok(crate::lockstep::robot_env::Drives::of_envelope(&envelope))
     }
 
     async fn takes_chunk_starts(&mut self) -> crate::Result<bool> {

@@ -17,7 +17,7 @@ use super::predict_fn::{PredictFn, RouteResolver};
 use super::types::{EpisodeInfo, ModelObservation};
 use crate::Result;
 use crate::binding::spaces::SpaceValue;
-use crate::lockstep::robot_env::ActionTargets;
+use crate::lockstep::robot_env::Drives;
 
 mod adapt;
 mod corners;
@@ -218,8 +218,11 @@ impl ModelHandler for AdaptedModelHandler {
         })
     }
 
-    async fn action_targets(&mut self) -> Result<Option<ActionTargets>> {
-        Ok(self.resolver.as_ref().and_then(|r| r.action_targets()))
+    async fn drives(&mut self) -> Result<Drives> {
+        Ok(self
+            .resolver
+            .as_ref()
+            .map_or(Drives::NoSpec, |r| r.drives()))
     }
 
     fn route_setup(&self) -> Option<Arc<dyn ModelRouteSetup>> {

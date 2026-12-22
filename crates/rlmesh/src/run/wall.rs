@@ -6,8 +6,8 @@
 //!   [`part_roles`](crate::lockstep::part_roles).
 //! - The model's adapter resolves against that contract through the model's own route
 //!   setup, as on the stepped clock. The parts it reads become the controller's inputs, each
-//!   at its latest sample and no older than the clock's `max_age`; the parts it does not read
-//!   are zeros in its observation.
+//!   at its latest sample and no older than the clock's `max_age`, and the only parts in the
+//!   observation the model and the hooks see.
 //! - The run commands, and leases, only the parts the model's spec drives, picked by its
 //!   output roles; a model without a spec drives every commandable part. They share one grid
 //!   at the clock's tick rate, and a chunk of the model's native length. The other parts are
@@ -40,7 +40,8 @@ use tokio_util::sync::CancellationToken;
 use crate::adapters::Advisory;
 use crate::clock::{ClockKind, ClockSummary, Wall};
 use crate::lockstep::GymError;
-use crate::lockstep::robot_env::RobotContract;
+use crate::lockstep::part_roles as roles;
+use crate::lockstep::robot_env::{ActionTargets, Drives, RobotContract};
 use crate::lockstep::session::LockstepAddress;
 use crate::lockstep::view::dotted;
 use crate::model::handler::{ModelHandler, ModelRouteSetup, ResolveOptions, RouteNeeds};
@@ -211,6 +212,23 @@ fn entry_roles(
     }
 }
 
+/// One role a run bound to a part.
+struct BoundRole {
+    text: String,
+    /// An end-effector role from a pose that is not at an end effector's path: another pose,
+    /// such as a base's odometry, binds there too.
+    doubtful: bool,
+}
+
+fn bound_role(text: String, part: &PartSpec) -> BoundRole {
+    let path = part.path.as_str();
+    let at_tcp = path.rsplit('/').next() == Some(roles::TCP);
+    BoundRole {
+        text,
+        doubtful: part.kind == "pose" && !at_tcp,
+    }
+}
+
 /// Which observed part gave each role the model reads, and which part each action role
 /// commands: one line each. `reads` is `None` when the model reads every part.
 fn binding_lines(
@@ -218,11 +236,12 @@ fn binding_lines(
     contract: &RobotContract,
     parts: &[PartSpec],
     reads: Option<&[Vec<String>]>,
-) -> Vec<String> {
+) -> Vec<BoundRole> {
     let Some(tags) = crate::lockstep::map::contract_tags(&contract.contract) else {
-        return vec![format!(
-            "robot {robot}'s parts give no roles: the model reads them as they are"
-        )];
+        return vec![BoundRole {
+            text: format!("robot {robot}'s parts give no roles: the model reads them as they are"),
+            doubtful: false,
+        }];
     };
     let part_at = |entry: &str| parts.iter().find(|p| dotted(p.path.as_str()) == entry);
     let rlmesh_adapters::v1::ObsNode::Dict(entries) = &tags.observation else {
@@ -242,10 +261,11 @@ fn binding_lines(
         };
         for (field, role) in entry_roles(entries.get(entry), field.as_deref()) {
             let field = field.map(|f| format!(", field {f}")).unwrap_or_default();
-            lines.push(format!(
+            let text = format!(
                 "{role} is read from {robot}:{} ({}{field})",
                 part.path, part.kind
-            ));
+            );
+            lines.push(bound_role(text, part));
         }
     }
     let mut commands = contract.commands.iter().map(|c| {
@@ -259,12 +279,13 @@ fn binding_lines(
             break;
         };
         if let (Some(role), Some(part)) = (&component.role, part_at(entry)) {
-            lines.push(format!(
+            let text = format!(
                 "{role} commands {robot}:{} ({}, {})",
                 part.path,
                 part.kind,
                 part.command.as_ref().map_or("", |c| c.mode.as_str())
-            ));
+            );
+            lines.push(bound_role(text, part));
         }
         used += component.dim as usize;
         if used >= len {
@@ -439,8 +460,18 @@ fn bind<'c, 'h>(mut call: WallCall<'c, 'h>, reached: Reached, name: &str) -> Res
     let mut advisories = prepared.needs.advisories.clone();
     let reads = prepared.needs.reads.as_deref();
     for line in binding_lines(&robot, &prepared.contract, &parts, reads) {
-        tracing::info!(robot = %robot, "{line}");
-        advisories.push(Advisory::info(line));
+        if line.doubtful {
+            let text = format!(
+                "{}: its path does not end in {}, so check that it is the end effector's pose",
+                line.text,
+                roles::TCP
+            );
+            tracing::warn!(robot = %robot, "{text}");
+            advisories.push(Advisory::caution(text));
+        } else {
+            tracing::info!(robot = %robot, "{}", line.text);
+            advisories.push(Advisory::info(line.text));
+        }
     }
     if let Ok(facade) = crate::EnvContract::from_wire(&prepared.contract.contract) {
         call.context.connect(facade);
@@ -567,12 +598,12 @@ struct Prepared {
     setup: Option<Arc<dyn ModelRouteSetup>>,
 }
 
-/// The controller spec and bind options, each observed entry's source and each action's
-/// commanded entry.
+/// The controller spec and bind options, where each observed entry comes from, and each
+/// action's commanded entry.
 struct Controlled {
     spec: rlmesh_session::spec::ControllerSpec,
     options: rlmesh_session::spec::RunOptions,
-    entries: Vec<(String, Source)>,
+    entries: Vec<Source>,
     actions: Vec<(String, String)>,
 }
 
@@ -590,14 +621,25 @@ fn prepare(
         cancelled,
         ..
     } = call;
-    let targets = wait(cancelled, handler.action_targets())?;
-    let contract = RobotContract::from_parts(robot.as_str(), parts, targets.as_ref())
+    let targets = match wait(cancelled, handler.drives())? {
+        Drives::Spec(targets) => Some(targets),
+        Drives::NoSpec => None,
+        Drives::Unknown => {
+            return Err(Error::invalid_argument(format!(
+                "this model does not say which parts of a robot it drives, so the run commands \
+                 none of robot {robot}'s: a model served by an older release or a binding that \
+                 does not state its spec cannot tell. Serve it from this release, or run it in \
+                 this process"
+            )));
+        }
+    };
+    let whole = RobotContract::from_parts(robot.as_str(), parts, targets.as_ref(), None)
         .map_err(crate::env::client::lockstep_error)?;
     let entries: Vec<(String, &PartSpec)> =
         parts.iter().map(|p| (dotted(p.path.as_str()), p)).collect();
     let commanded: Vec<(&str, &PartSpec)> = entries
         .iter()
-        .filter(|(entry, _)| contract.commands.iter().any(|c| c.entry == *entry))
+        .filter(|(entry, _)| whole.commands.iter().any(|c| c.entry == *entry))
         .map(|(entry, p)| (entry.as_str(), *p))
         .collect();
     let commanded_parts: Vec<&PartSpec> = commanded.iter().map(|(_, p)| *p).collect();
@@ -621,7 +663,8 @@ fn prepare(
     let settled = settle(
         robot,
         parts,
-        &contract,
+        whole,
+        targets.as_ref(),
         setup.as_ref(),
         &env_id,
         replan_every,
@@ -629,7 +672,7 @@ fn prepare(
         *has_chunk,
         cancelled,
     )
-    .and_then(|(needs, replan_every, chunk)| {
+    .and_then(|(contract, needs, replan_every, chunk)| {
         let cadence = spec::Cadence {
             tick_hz,
             tick_hz_given,
@@ -646,10 +689,7 @@ fn prepare(
         }
         let read: Vec<(&str, &PartSpec)> = entries
             .iter()
-            .filter(|(entry, _)| match &needs.reads {
-                Some(reads) => reads.iter().any(|path| path.first() == Some(entry)),
-                None => true,
-            })
+            .filter(|(entry, _)| read_by(&needs, entry))
             .map(|(entry, p)| (entry.as_str(), *p))
             .collect();
         let controlled = spec::controlled(
@@ -660,23 +700,25 @@ fn prepare(
             &cadence,
             wall.max_age_given(),
         )?;
-        Ok((needs, cadence, controlled))
+        Ok((contract, needs, cadence, controlled))
     });
-    let (needs, cadence, controlled) = match settled {
+    let (contract, needs, cadence, controlled) = match settled {
         Ok(settled) => settled,
         Err(err) => {
             release(setup.as_ref(), &env_id);
             return Err(err);
         }
     };
-    let sources = entries
-        .iter()
-        .map(|(entry, part)| {
-            let source = match controlled.inputs.iter().find(|(_, read)| read == entry) {
-                Some((input, _)) => Source::Input(input.clone(), part.fields.clone()),
-                None => Source::Zeros(crate::lockstep::part_space::zeros(&part.fields)),
-            };
-            (entry.clone(), source)
+    let inputs = controlled
+        .inputs
+        .into_iter()
+        .filter_map(|(input, entry)| {
+            let (_, part) = entries.iter().find(|(e, _)| *e == entry)?;
+            Some(Source {
+                entry,
+                input,
+                fields: part.fields.clone(),
+            })
         })
         .collect();
     Ok(Prepared {
@@ -687,7 +729,7 @@ fn prepare(
         controlled: Controlled {
             spec: controlled.spec,
             options: controlled.options,
-            entries: sources,
+            entries: inputs,
             actions: controlled.actions,
         },
         env_id,
@@ -697,20 +739,22 @@ fn prepare(
 
 /// Resolves the model's adapter against `contract`: what the route needs, the ticks between
 /// starts and the actions in a chunk. The model is asked for its whole native chunk, so the
-/// robot still has actions to play while the next chunk is predicted.
+/// robot still has actions to play while the next chunk is predicted. The contract comes back
+/// with only the parts the adapter reads, so nothing sees a part whose sample is not there.
 #[allow(clippy::too_many_arguments)]
 fn settle(
     robot: &ParticipantId,
     parts: &[PartSpec],
-    contract: &RobotContract,
+    whole: RobotContract,
+    targets: Option<&ActionTargets>,
     setup: Option<&Arc<dyn ModelRouteSetup>>,
     env_id: &str,
     mut replan_every: u32,
     declared: CadenceDecl,
     has_chunk: Option<bool>,
     cancelled: &CancellationToken,
-) -> Result<(RouteNeeds, u32, u32)> {
-    let resolve = |chunk: u32| -> Result<RouteNeeds> {
+) -> Result<(RobotContract, RouteNeeds, u32, u32)> {
+    let resolve = |contract: &RobotContract, chunk: u32| -> Result<RouteNeeds> {
         let Some(setup) = setup else {
             return Ok(RouteNeeds::default());
         };
@@ -724,7 +768,8 @@ fn settle(
             Some(history) => Err(Error::invalid_argument(format!(
                 "the model's inputs {} keep a window of past steps (a stacked image or a \
                  previous action), and the wall clock delivers only each input's latest \
-                 sample: use a spec without them",
+                 sample: use a spec without them, or run the model on the stepped clock \
+                 against an env",
                 history.keys.join(", ")
             ))),
             None => Ok(needs),
@@ -735,20 +780,48 @@ fn settle(
         Some(false) => 1,
         _ => chunk_of(declared.native_chunk),
     };
-    let mut needs = resolve(chunk)?;
+    let asked = chunk;
+    let mut needs = resolve(&whole, chunk)?;
     if needs.chunks.or(has_chunk) == Some(false) {
         if replan_every > 1 {
             crate::clock::unchunked_warning(replan_every)?;
         }
         (replan_every, chunk) = (1, 1);
     } else {
-        let whole = chunk_of(needs.native_chunk.or(declared.native_chunk));
-        if whole != chunk {
-            chunk = whole;
-            needs = resolve(chunk)?;
-        }
+        chunk = chunk_of(needs.native_chunk.or(declared.native_chunk));
     }
-    Ok((needs, replan_every, chunk))
+    let reads: Vec<&str> = whole_entries(&whole)
+        .into_iter()
+        .filter(|entry| read_by(&needs, entry))
+        .collect();
+    let contract = RobotContract::from_parts(robot.as_str(), parts, targets, Some(&reads))
+        .map_err(crate::env::client::lockstep_error)?;
+    if chunk != asked || reads.len() < parts.len() {
+        needs = resolve(&contract, chunk)?;
+    }
+    Ok((contract, needs, replan_every, chunk))
+}
+
+/// Whether a route reads the observation entry `entry`.
+fn read_by(needs: &RouteNeeds, entry: &str) -> bool {
+    needs
+        .reads
+        .as_ref()
+        .is_none_or(|reads| reads.iter().any(|p| p.first().is_some_and(|e| e == entry)))
+}
+
+fn whole_entries(contract: &RobotContract) -> Vec<&str> {
+    match contract
+        .contract
+        .observation_space
+        .as_ref()
+        .map(|s| &s.spec)
+    {
+        Some(Some(rlmesh_spaces::SpaceKind::Dict(dict))) => {
+            dict.keys.iter().map(String::as_str).collect()
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// A refused resolve, with the robot's parts no role covers when it is a role that is missing.

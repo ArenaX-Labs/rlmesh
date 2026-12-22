@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-pub use crate::lockstep::robot_env::ActionTargets;
+pub use crate::lockstep::robot_env::{ActionTargets, Drives};
 pub use crate::model::bind::{Binding, BoundStep};
 pub use crate::model::engine::{AdaptedModelHandler, chunk_length_text, short_chunk_text};
 pub use crate::model::handler::{

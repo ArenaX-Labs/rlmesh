@@ -209,7 +209,35 @@ pub(crate) async fn join(
     priority: PriorityClass,
     timeout: Duration,
 ) -> Result<Participant, GymError> {
-    Ok(session.join(id.as_str(), roles, priority, timeout).await?)
+    let join = session.join_with(id.as_str(), roles, priority, timeout, |config| {
+        #[cfg(test)]
+        if let Some(clock) = test_clock::get() {
+            config.clock = clock;
+        }
+        let _ = config;
+    });
+    Ok(join.await?)
+}
+
+/// The clock a participant joined on this thread keeps, for a test that moves it.
+#[cfg(test)]
+pub(crate) mod test_clock {
+    use std::cell::RefCell;
+    use std::sync::Arc;
+
+    use rlmesh_session::Clock;
+
+    thread_local! {
+        static CLOCK: RefCell<Option<Arc<dyn Clock>>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn set(clock: Arc<dyn Clock>) {
+        CLOCK.with(|slot| *slot.borrow_mut() = Some(clock));
+    }
+
+    pub(super) fn get() -> Option<Arc<dyn Clock>> {
+        CLOCK.with(|slot| slot.borrow().clone())
+    }
 }
 
 fn listen_ip(base: SocketAddr) -> IpAddr {

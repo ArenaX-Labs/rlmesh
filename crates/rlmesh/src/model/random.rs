@@ -19,6 +19,10 @@ pub struct RandomSampleHandler {
 
 #[async_trait]
 impl ModelHandler for RandomSampleHandler {
+    async fn drives(&mut self) -> Result<crate::lockstep::robot_env::Drives> {
+        Ok(crate::lockstep::robot_env::Drives::NoSpec)
+    }
+
     async fn predict(&mut self, observation: ModelObservation) -> Result<Vec<SpaceValue>> {
         let space = observation
             .env_contract

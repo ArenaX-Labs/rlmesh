@@ -71,6 +71,8 @@ enum Target<'a> {
         decl: PolicyDecl,
         spec: Option<SpecArg>,
         execution_horizon: Option<u32>,
+        /// A model already built, whose `load()` can no longer set a spec.
+        built: bool,
     },
     Factory(Box<dyn FactoryForm + 'a>),
 }
@@ -92,6 +94,7 @@ impl Describable<'static> {
             decl,
             spec,
             execution_horizon: None,
+            built: false,
         }))
     }
 
@@ -103,6 +106,7 @@ impl Describable<'static> {
             decl,
             spec,
             execution_horizon: None,
+            built: false,
         })
     }
 }
@@ -139,6 +143,7 @@ impl Describable<'static> {
             },
             spec: decl.spec.clone(),
             execution_horizon: decl.execution_horizon,
+            built: true,
         })
     }
 }
@@ -549,10 +554,14 @@ pub(crate) fn envelope(
             decl,
             spec,
             execution_horizon,
+            built,
         } => {
             let mut pieces = model_pieces(decl, spec.as_ref(), host)?;
             if let Some(horizon) = execution_horizon {
                 pieces["execution_horizon"] = json!(horizon);
+            }
+            if matches!(spec, Some(SpecArg::NoAdapter)) || (*built && spec.is_none()) {
+                pieces["spec_less"] = json!(true);
             }
             pieces
         }
