@@ -334,12 +334,6 @@
         },
         "protection": {
           "conformance_exempt": "A getter of the value the constructor takes; python/tests/integration/test_pair_protection.py serves an env and a model at each level against a driver's minimum."
-        },
-        "suites": {
-          "conformance_exempt": "A getter of the value the constructor takes; python/tests/integration/test_pair_protection.py serves an env allowing classical, and the suite negotiation is proven in the Rust pair channel's own tests."
-        },
-        "post_quantum_integrity": {
-          "conformance_exempt": "A getter of the value the constructor takes; it matters only with a post-quantum suite, which no default build has, and the Rust pair channel's tests prove the refusal it overrides."
         }
       }
     },

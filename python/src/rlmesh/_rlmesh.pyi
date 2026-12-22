@@ -683,14 +683,14 @@ class PyEpisodeArtifacts:
 class PyModel:
     def __init__(self, predict_fn: collections.abc.Callable[[Value], Value], configure_fn: collections.abc.Callable[[EnvContract], object] | None = None, on_episode_end: collections.abc.Callable[[str], None] | None = None, on_close: collections.abc.Callable[[], None] | None = None, predict_chunk_fn: collections.abc.Callable[[Value, int], Value] | None = None, predict_batch_fn: collections.abc.Callable[[list[Value], list[dict[str, typing.Any]]], list[Value]] | None = None, predict_chunk_batch_fn: collections.abc.Callable[[list[Value], int, list[dict[str, typing.Any]]], list[Value]] | None = None, allow_fusion: bool = True, stacks_batches: bool = True, native_chunk: int | None = None, on_route_drop: collections.abc.Callable[[str], None] | None = None, reset_options_fn: collections.abc.Callable[[dict[str, typing.Any]], typing.Any] | None = None, name: str | None = None, preprocess_fn: collections.abc.Callable[[Value], typing.Any] | None = None, preprocess_chunk_fn: collections.abc.Callable[[Value], typing.Any] | None = None, preprocess_batch_fn: collections.abc.Callable[[list[Value]], typing.Any] | None = None, preprocess_chunk_batch_fn: collections.abc.Callable[[list[Value]], typing.Any] | None = None, execution_horizon: int | None = None, timing_execution: int | None = None) -> None: ...
     @staticmethod
-    def served(address: str, timeout_s: float = 30, timing_execution: int | None = None, suites: list[str] | None = None, post_quantum_integrity: bool | None = None) -> PyModel: ...
+    def served(address: str, timeout_s: float = 30, timing_execution: int | None = None) -> PyModel: ...
     def set_inner_models(self, inners: list[tuple[int, PyModel]]) -> None: ...
     @staticmethod
     def random_sample() -> PyModel: ...
     def bind(self, env_address: str, replan_every: int | None = None) -> PyBinding: ...
     def run_facade(self, target: object, relay: object, options: dict[str, typing.Any]) -> dict[str, typing.Any]: ...
     def run_routes_facade(self, routes: list[tuple[object, dict[str, typing.Any]]]) -> tuple[list[typing.Any], BaseException | None]: ...
-    def bind_facade(self, target: object, replan_every: int | None = None, close_env: bool = False, suites: list[str] | None = None, post_quantum_integrity: bool | None = None) -> PyBinding: ...
+    def bind_facade(self, target: object, replan_every: int | None = None, close_env: bool = False) -> PyBinding: ...
     def stop_serving(self) -> None: ...
     def run_local(self, env_address: str, replan_every: int | None = None, latency: int = 0) -> dict[str, typing.Any]: ...
     def run_local_for_episodes(self, env_address: str, episodes: int, replan_every: int | None = None, seeds: list[int] | None = None, max_episode_steps: int | None = None, max_episode_seconds: float | None = None, close_env: bool = False, trial_index_base: int | None = None, latency: int = 0, hooks: object | None = None) -> dict[str, typing.Any]: ...
@@ -816,35 +816,13 @@ class ServeOptions:
         r"""
         `"integrity"`, `"encrypted"`, or `None` for the default.
         """
-    @property
-    def suites(self) -> typing.Optional[builtins.list[builtins.str]]:
-        r"""
-        The allowed suites' names, or `None` for the default.
-        """
-    @property
-    def post_quantum_integrity(self) -> builtins.bool:
-        r"""
-        Whether it serves post-quantum suites with integrity-only payloads.
-        """
-    def __new__(cls, *, close_timeout_seconds: typing.Optional[builtins.float] = None, protection: typing.Optional[builtins.str] = None, suites: typing.Optional[typing.Sequence[builtins.str]] = None, post_quantum_integrity: typing.Optional[builtins.bool] = None) -> ServeOptions:
+    def __new__(cls, *, close_timeout_seconds: typing.Optional[builtins.float] = None, protection: typing.Optional[builtins.str] = None) -> ServeOptions:
         r"""
         `protection` is how a served env or model protects its drivers' requests and its
         answers: `"integrity"` (nobody can alter or forge them) or `"encrypted"` (nobody on the
         network can read observations and actions either, at about twice the cost on payloads
         of a megabyte and more). `None` follows `RLMESH_PAIR_PROTECTION`, else integrity when
         the server listens on loopback and encrypted on any other address.
-        
-        `suites` names the crypto suites its drivers' handshakes may run (`["classical"]`); a
-        driver is accepted only on the best suite both sides allow. `None` follows
-        `RLMESH_PAIR_SUITES`, else classical only. An experimental suite runs only when named.
-        The published wheel leaves out the experimental suite `x25519-mlkem768-hfs-experimental`,
-        so `classical` is the only suite Python can name, here and in every `suites=` and
-        `post_quantum_integrity=` argument; the experimental suite needs a build with the Rust
-        feature `x25519-mlkem768-experimental`.
-        
-        `post_quantum_integrity=True` lets it serve when every allowed suite has a post-quantum
-        key exchange yet payloads are integrity-only, which such a key exchange does not protect
-        (`None`: it refuses to start then, unless `RLMESH_PAIR_ALLOW_PQ_INTEGRITY=1`).
         """
 
 @typing.final
@@ -1602,11 +1580,12 @@ def normalize_connect_address(address: typing.Optional[builtins.str] = None) -> 
     has checked `port`'s type and range and `transport`'s spelling.
     """
 
-def pair_suites() -> builtins.list[builtins.str]:
+def pair_suites(names: typing.Optional[typing.Sequence[builtins.str]] = None) -> builtins.list[builtins.str]:
     r"""
-    The names of the crypto suites a server in this process allows when its options name none:
-    as `RLMESH_PAIR_SUITES` names, else `["classical"]`; empty when the variable names an unknown
-    suite.
+    The crypto suites a server allows: those `names` lists, refused with `ValueError` for an
+    unknown name or an empty or oversized list, or without `names` the ones a server in this
+    process allows (as `RLMESH_PAIR_SUITES` names, else `["classical"]`; empty when the variable
+    names an unknown suite).
     """
 
 def parse_address(text: str, session: bool = False) -> dict[str, typing.Any]: ...

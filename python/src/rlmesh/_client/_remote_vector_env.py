@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, cast
 
@@ -30,12 +30,6 @@ class RemoteVectorEnvBase(RemoteClientBase[ValueT, ActionT]):
         request_timeout_seconds: Optional per-request timeout in seconds. A step
             that times out may have run: a later ``step`` raises ``RuntimeError``
             until a ``reset`` succeeds, as it does before the first one.
-        suites: The crypto suites the handshake may run, such as ``["classical"]``;
-            ``None`` follows ``RLMESH_PAIR_SUITES``, else classical only. A server
-            sharing none is refused, naming both lists.
-        post_quantum_integrity: ``True`` dials even when every allowed suite has a
-            post-quantum key exchange while integrity-only payloads are accepted,
-            which such a key exchange does not protect.
     """
 
     _single_observation_space: Space[ValueT] | None = None
@@ -59,8 +53,6 @@ class RemoteVectorEnvBase(RemoteClientBase[ValueT, ActionT]):
         address: str,
         connect_timeout_seconds: float | None,
         request_timeout_seconds: float | None,
-        suites: Sequence[str] | None = None,
-        post_quantum_integrity: bool | None = None,
     ) -> Any:
         from .._load_native import load_native
 
@@ -69,12 +61,6 @@ class RemoteVectorEnvBase(RemoteClientBase[ValueT, ActionT]):
             connect_timeout_seconds=connect_timeout_seconds,
             request_timeout_seconds=request_timeout_seconds,
             **({"runtime_info": False} if self._gym_active else {}),
-            **({} if suites is None else {"suites": list(suites)}),
-            **(
-                {}
-                if post_quantum_integrity is None
-                else {"post_quantum_integrity": post_quantum_integrity}
-            ),
         )
 
     def _adapt_metadata(self, metadata: Mapping[str, object]) -> Metadata:

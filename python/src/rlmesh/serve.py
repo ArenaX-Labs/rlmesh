@@ -566,11 +566,11 @@ def _parse(argv: Sequence[str], environ: Mapping[str, str]) -> _ServePlan:
     if suites is None:
         suites = environ.get(_SUITES_VAR, "").strip() or None
     if suites is not None:
-        from ._rlmesh import ServeOptions
+        from ._rlmesh import pair_suites
 
         names = [name for name in suites.split(",") if name.strip()]
         try:
-            ServeOptions(suites=names)
+            pair_suites(names)
         except ValueError as exc:
             parser.error(f"{_SUITES_VAR}: {exc}")
     host_identity = bool(environ.get(_HOST_IDENTITY_VAR))

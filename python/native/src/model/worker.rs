@@ -12,11 +12,11 @@ impl PyModel {
         if self.random {
             return Box::<rlmesh::binding::model::RandomSampleHandler>::default();
         }
-        if let Some((address, timeout, (suites, post_quantum_integrity))) = &self.served {
-            return Box::new(
-                rlmesh::lockstep::ServedModel::new(address.clone(), *timeout)
-                    .with_suites(suites.clone(), *post_quantum_integrity),
-            );
+        if let Some((address, timeout)) = &self.served {
+            return Box::new(rlmesh::lockstep::ServedModel::new(
+                address.clone(),
+                *timeout,
+            ));
         }
         let nested = Python::attach(|py| {
             let inners = self.inners.lock().expect("inner models lock poisoned");
@@ -133,8 +133,6 @@ impl PyModel {
                 clock,
                 trial_index_base,
                 close_env: option!("close_env", bool).unwrap_or(false),
-                suites: crate::lifecycle::parse_suites(option!("suites", Vec<String>))?,
-                post_quantum_integrity: option!("post_quantum_integrity", bool).unwrap_or(false),
                 ..Default::default()
             },
             base_seed: option!("base_seed", i64),

@@ -36,8 +36,8 @@ server offering less than its minimum, naming both levels: `ConnectOptions::min_
 Rust, else `RLMESH_PAIR_MIN_PROTECTION`, else `integrity`.
 
 The handshake runs one crypto suite, chosen per connection. Each side has an allow-list: a server
-takes `ServeOptions(suites=[...])` (Rust `ServeOptions::suites`), `python -m rlmesh.serve
---suites`, or else `RLMESH_PAIR_SUITES`; a driver takes `ConnectOptions::suites` in Rust, or else
+takes `ServeOptions::suites` in Rust, `python -m rlmesh.serve --suites`, or else
+`RLMESH_PAIR_SUITES`; a driver takes `ConnectOptions::suites` in Rust, or else
 `RLMESH_PAIR_SUITES`. Unset, both allow `classical` (`Noise_IK_25519_ChaChaPoly_BLAKE2s`) only.
 The driver sends its choice and its whole list, and both are bound into the handshake, so a
 change on the network fails the handshake. The server accepts only the best suite, by a fixed
@@ -53,9 +53,12 @@ authenticates against a quantum attacker: every suite authenticates with X25519 
 connection's suite and level are in the `pair connection opened` log line on both sides, on the
 driver's connection and in the server's list of connections.
 The experimental suite `x25519-mlkem768-hfs-experimental` exists only in a build with the Rust
-feature `x25519-mlkem768-experimental`. The published Python wheel is built without it, so Python's
-`suites=` can name only `classical` today and `post_quantum_integrity=` has nothing to apply to;
-naming the experimental suite there fails with "is not in this build".
+feature `x25519-mlkem768-experimental`. The published Python wheel is built without it, so
+`classical` is the only suite it has, and naming the experimental one there fails with "is not in
+this build". Python has no argument for suites, so a wheel built with the feature takes them from
+the environment. To require the experimental suite, set
+`RLMESH_PAIR_SUITES=x25519-mlkem768-hfs-experimental` for both sides, `RLMESH_PAIR_PROTECTION=encrypted`
+for the server and `RLMESH_PAIR_MIN_PROTECTION=encrypted` for the driver.
 It serves one driver at a time. A driver dials under a fresh random name unless its caller gives
 an id, and another driver is refused as busy. A driver that gives the id of the live connection
 takes it over: the id is a name, not a credential, so any holder of the address that gives it can

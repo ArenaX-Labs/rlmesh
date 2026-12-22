@@ -63,6 +63,9 @@ def test_the_suites_flag_names_the_suites_and_the_variable_is_its_default(
     assert exited.value.code == 2
     err = capsys.readouterr().err
     assert "RLMESH_PAIR_SUITES" in err and "quantum" in err
+    with pytest.raises(SystemExit):
+        serve._parse(["pkg:Model", "--suites", "x25519-mlkem768-hfs-experimental"], {})
+    assert "is not in this build" in capsys.readouterr().err
 
 
 def test_serving_hands_the_suites_to_the_server(
