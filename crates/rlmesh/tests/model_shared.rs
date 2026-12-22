@@ -130,6 +130,26 @@ async fn a_lost_shared_connection_is_dropped_by_every_holder_and_its_routes_must
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_model_server_that_is_gone_is_not_dialled_to_forget_what_it_held() {
+    let (address, cancel, served) = serve_at("127.0.0.1:0/gone").await;
+    let mut model = ServedModel::new(address, Duration::from_secs(10));
+    resolved(&model, "a").await.unwrap();
+    cancel.cancel();
+    served.await.unwrap().unwrap();
+    let dials = model_dials();
+    let gone = model.predict(observation("a")).await;
+    assert!(
+        matches!(gone, Err(rlmesh::Error::Connection(_))),
+        "{gone:?}"
+    );
+    let routes = model.route_setup().unwrap();
+    routes.reset_adapter("a", &["e".into()]).await.unwrap();
+    routes.release_adapter("a").await.unwrap();
+    model.on_close().await.unwrap();
+    assert_eq!(model_dials(), dials);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_shared_connection_answers_while_the_runtime_that_first_dialled_it_sits_idle() {
     let (address, cancel) = serve("idle-first").await;
 
