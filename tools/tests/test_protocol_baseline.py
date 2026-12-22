@@ -101,6 +101,7 @@ def test_a_frozen_protocol_off_its_baseline_names_the_way_to_land_an_addition(
         (LINES, "0b\n", "0b\nHello#3 0c\n", ""),
         (LINES, "Hello#2 0b", "Hello#2 0c", LINES),
         (LINES, "Hello#2 0b\n", "", LINES),
+        (LINES, "Hello#1 0a\nHello#2 0b", "Hello#2 0b\nHello#1 0a", LINES),
         (CRYPTO_PIN, '"pair": {"k": "00"}', '"pair": {"k": "01"}', "/pair/k changed"),
         (CRYPTO_PIN, '"pair": {"k": "00"}, ', "", "/pair removed"),
         ("registry.toml", f'"{LINES}", ', "", f"pins {LINES}"),
@@ -140,6 +141,77 @@ def test_what_a_later_release_added_is_protected_from_then_on(frozen: Path) -> N
     errors = protocol_baseline.verify_protocols(frozen)
     assert len(errors) == 2 and all("since v0.3.0" in e for e in errors), errors
     assert protocol_baseline.breaking_protocols(frozen) != 0
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (NAME, "another"),
+        (f'[protocols."{NAME}"]', "[protocols]\n[other]"),
+    ],
+)
+def test_an_entry_the_release_froze_cannot_leave_the_registry(
+    frozen: Path, old: str, new: str
+) -> None:
+    edit(frozen, "registry.toml", old, new)
+    if new == "another":
+        edit(frozen, "registry.toml", 'frozen_in = "v0.2.0"\n', "")
+        edit(frozen, protocol_baseline.WIRE_VERSION, "= 4", "= 5")
+    edit(frozen, LINES, "Hello#2 0b", "Hello#2 0c")
+    edit(frozen, PAIR, "text = 1", "text = 2")
+    errors = [
+        e
+        for e in protocol_baseline.verify_protocols(frozen, against="HEAD")
+        if e.startswith(f"{NAME}: changed or removed since v0.2.0")
+    ]
+    assert len(errors) == 2, errors
+    assert "the entry itself" in errors[0] and LINES in errors[1], errors
+    assert protocol_baseline.breaking_protocols(frozen) != 0
+    (frozen / PAIR).unlink()
+    assert protocol_baseline.breaking_protocols(frozen) != 0
+
+
+@pytest.mark.parametrize("later", ["0.2.1", "0.2.0"])
+def test_the_highest_stable_release_counts_wherever_it_was_tagged(
+    frozen: Path, later: str
+) -> None:
+    """0.3.0 beside this branch, which then takes a 0.2.1 or no release at all."""
+    git(frozen, "checkout", "-qb", "beside")
+    edit(frozen, PAIR, "text = 1;", "text = 1; string more = 2;")
+    edit(frozen, LINES, "0b\n", "0b\nHello#3 0c\n")
+    release(frozen, "0.3.0")
+    git(frozen, "checkout", "-q", "-")
+    if later == "0.2.1":
+        release(frozen, later)
+    edit(frozen, PAIR, "text = 1;", "text = 1; int32 other = 2;")
+    assert protocol_baseline.regen_protocol(frozen, NAME) == 0
+    [error] = protocol_baseline.verify_protocols(frozen)
+    assert f"since v0.3.0: {LINES}" in error
+    assert protocol_baseline.breaking_protocols(frozen) != 0
+
+
+def test_the_highest_version_is_the_last_release() -> None:
+    tags = "v0.3.0-rc.1 v0.10.0-alpha.9 v0.2.10 v0.10.0-alpha.10 v0.2.9 device-v1 v1"
+    order = "v0.10.0-alpha.10 v0.10.0-alpha.9 v0.3.0-rc.1 v0.2.10 v0.2.9"
+    assert protocol_baseline._releases(lambda *_: tags) == order.split()
+
+
+def test_no_git_setting_hides_a_change(frozen: Path) -> None:
+    (frozen / ".gitattributes").write_text("* -diff\n")
+    for setting, value in (
+        ("diff.noprefix", "true"),
+        ("diff.mnemonicPrefix", "true"),
+        ("color.ui", "always"),
+        ("column.ui", "always"),
+    ):
+        git(frozen, "config", setting, value)
+        edit(frozen, LINES, "Hello#2 0b", "Hello#2 0c")
+        edit(frozen, ROBOT_LINES, "Attach#2 0b", "Attach#2 0c")
+        errors = protocol_baseline.verify_protocols(frozen)
+        assert len(errors) == 2, (setting, errors)
+        edit(frozen, LINES, "Hello#2 0c", "Hello#2 0b")
+        edit(frozen, ROBOT_LINES, "Attach#2 0c", "Attach#2 0b")
+        assert protocol_baseline.verify(frozen) == 0
 
 
 def test_a_renamed_pin_is_a_removed_one(frozen: Path) -> None:
@@ -194,105 +266,97 @@ def test_the_release_that_freezes_checks_before_its_tag_exists_and_no_later_one_
         protocol_baseline.verify(frozen)
 
 
-CHANGED = (
-    "diff --git a/v/model.txt b/v/model.txt\n--- a/v/model.txt\n"
-    "+++ b/v/model.txt\n@@ -1 +1 @@\n-Resolve#1 0a\n+Resolve#1 0b\n"
-)
+MODEL = f"{protocol_baseline.WIRE_VECTORS}/model.txt"
 CRYPTO = {"about": "how", "sealed": [{"key": "00", "message": "0a"}]}
+TAG = "v0.2.0-alpha.2"
 
 
-def fake_git(refs: dict[str, dict[str, Any]]) -> Callable[..., str]:
-    """A git reader over `refs`: each ref's revision, vector diff, proto changes and crypto.json."""
+def commit(
+    revision: int,
+    *,
+    crypto: Any = CRYPTO,
+    version_at: str = protocol_baseline.WIRE_VERSION,
+    **files: str,
+) -> dict[str, str]:
+    """The files of one commit: `proto`'s and `model`'s text beside the rest."""
+    return {
+        version_at: REVISION.format(revision),
+        CRYPTO_PIN: json.dumps(crypto),
+        "p/session.proto": files.get("proto", "message Robot {}\n"),
+        MODEL: files.get("model", "Resolve#1 0b\n"),
+    }
+
+
+def fake_git(refs: dict[str, dict[str, str]]) -> Callable[..., str]:
+    """A git reader over `refs`: each ref's files."""
 
     def git(*args: str) -> str:
-        if args[0] == "describe":
-            return "v0.2.0-alpha.2\n"
+        if args[0] == "for-each-ref":
+            return f"{TAG}\nv0.2.0-alpha.1\n"
         if args[0] == "merge-base":
             assert args[1:] == ("HEAD", "origin/main")
             return "base\n"
-        if args[0] == "show":
-            ref, path = args[1].split(":", 1)
-            if path.endswith("/src/wire/version.rs"):
-                if path != refs[ref].get("version_at", protocol_baseline.WIRE_VERSION):
-                    raise subprocess.CalledProcessError(128, ["git", *args])
-                return REVISION.format(refs[ref]["revision"])
-            assert path == protocol_baseline.CRYPTO_VECTORS
-            if "crypto" not in refs[ref]:
-                raise subprocess.CalledProcessError(128, ["git", *args])
-            return json.dumps(refs[ref]["crypto"])
-        assert args[0] == "diff"
-        if "--name-only" in args:
-            return "\n".join(refs[args[2]].get("proto", []))
-        return refs[args[2]].get("vectors", "")
+        if args[0] == "ls-tree":
+            ref, _, tree = args[-3:]
+            return "\0".join(name for name in refs[ref] if name.startswith(tree))
+        assert args[0] == "show"
+        ref, path = args[1].split(":", 1)
+        if path not in refs[ref]:
+            raise subprocess.CalledProcessError(128, ["git", *args])
+        return refs[ref][path]
 
     return git
 
 
 def tree(tmp_path: Path, revision: int, crypto: Any = CRYPTO) -> Path:
-    version = tmp_path / protocol_baseline.WIRE_VERSION
-    version.parent.mkdir(parents=True)
-    version.write_text(REVISION.format(revision))
-    vectors = tmp_path / protocol_baseline.CRYPTO_VECTORS
-    vectors.parent.mkdir(parents=True)
-    vectors.write_text(json.dumps(crypto))
-    return tmp_path
+    root = tmp_path / str(len(list(tmp_path.iterdir())))
+    for name, text in commit(revision, crypto=crypto).items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text)
+    return root
+
+
+EARLIER = {"proto": "message Robot { string text = 1; }\n"}
+CHANGED = {"model": "Resolve#1 0a\n"}
 
 
 def test_a_wire_change_without_a_revision_bump_is_refused(tmp_path: Path) -> None:
-    added = (
-        "diff --git a/v/control.txt b/v/control.txt\n--- a/v/control.txt\n"
-        "+++ b/v/control.txt\n@@ -3,0 +4 @@\n+Attach#2 0a01\n"
-        "diff --git a/v/new.txt b/v/new.txt\n--- /dev/null\n+++ b/v/new.txt\n"
-        "@@ -0,0 +1 @@\n+Ping#1 00\n"
-    )
-    assert protocol_baseline._wire_break([], added) == []
-    assert protocol_baseline._wire_break([], added + CHANGED) == ["v/model.txt"]
-    assert protocol_baseline._wire_break(["p/session.proto"], "") == ["p/session.proto"]
-
     root = tree(tmp_path, 3)
     entry = {"proto": "p"}
+    (root / MODEL).write_text("Resolve#0 00\nResolve#1 0b\nResolve#2 0c\n")
+    (root / MODEL).with_name("new.txt").write_text("Ping#1 00\n")
+    unchanged = fake_git({TAG: commit(3), "base": commit(3)})
+    assert protocol_baseline._unbumped_wire_change(root, entry, unchanged) == []
+
     for released, refused in [(3, True), (2, False)]:
-        git = fake_git(
-            {
-                "v0.2.0-alpha.2": {"revision": released, "proto": ["p/session.proto"]},
-                "base": {"revision": 2},
-            }
-        )
+        git = fake_git({TAG: commit(released, **EARLIER), "base": commit(2)})
         errors = protocol_baseline._unbumped_wire_change(root, entry, git)
         assert bool(errors) == refused, errors
         assert all("WIRE_REVISION is still 3" in e for e in errors), errors
+        assert all("(p/session.proto)" in e for e in errors), errors
 
 
 def test_a_second_wire_change_after_a_bump_needs_its_own(tmp_path: Path) -> None:
     entry = {"proto": "p"}
-    since_tag = {"revision": 2, "vectors": CHANGED}
     for current, base, refused in [
-        (3, {"revision": 3, "vectors": CHANGED}, True),
-        (4, {"revision": 3, "vectors": CHANGED}, False),
-        (3, {"revision": 3}, False),
-        (3, {"revision": 2, "vectors": CHANGED}, False),
+        (3, commit(3, **CHANGED), True),
+        (4, commit(3, **CHANGED), False),
+        (3, commit(3), False),
+        (3, commit(2, **CHANGED), False),
     ]:
-        root = tree(tmp_path / str(len(list(tmp_path.iterdir()))), current)
-        git = fake_git({"v0.2.0-alpha.2": since_tag, "main": base})
+        root = tree(tmp_path, current)
+        git = fake_git({TAG: commit(2, **CHANGED), "main": base})
         errors = protocol_baseline._unbumped_wire_change(root, entry, git, "main")
         assert bool(errors) == refused, (current, base, errors)
-        assert all("since the base main (v/model.txt)" in e for e in errors), errors
+        assert all(f"since the base main ({MODEL})" in e for e in errors), errors
 
 
 def test_a_reference_from_before_the_crate_rename_is_read_at_the_old_path(
     tmp_path: Path,
 ) -> None:
     old = "crates/rlmesh-session-core/src/wire/version.rs"
-    git = fake_git(
-        {
-            "v0.2.0-alpha.2": {
-                "revision": 3,
-                "version_at": old,
-                "proto": ["p/session.proto"],
-            },
-            "base": {"revision": 3, "version_at": old, "proto": ["p/session.proto"]},
-        }
-    )
+    before = commit(3, version_at=old, **EARLIER)
+    git = fake_git({TAG: before, "base": before})
     errors = protocol_baseline._unbumped_wire_change(
         tree(tmp_path, 3), {"proto": "p"}, git
     )
@@ -306,12 +370,7 @@ def test_a_reference_from_before_the_crate_rename_is_read_at_the_old_path(
 
 
 def test_the_base_defaults_to_the_merge_base_with_origin_main(tmp_path: Path) -> None:
-    git = fake_git(
-        {
-            "v0.2.0-alpha.2": {"revision": 2},
-            "base": {"revision": 3, "proto": ["p/session.proto"]},
-        }
-    )
+    git = fake_git({TAG: commit(2), "base": commit(3, **EARLIER)})
     [error] = protocol_baseline._unbumped_wire_change(
         tree(tmp_path, 3), {"proto": "p"}, git
     )
@@ -345,13 +404,8 @@ def test_crypto_vectors_may_grow_but_not_change(tmp_path: Path) -> None:
     retold = {**CRYPTO, "about": "said another way"}
     changed = {"about": "how", "sealed": [{"key": "00", "message": "0b"}]}
     for crypto, refused in [(CRYPTO, False), (retold, False), (changed, True)]:
-        root = tree(tmp_path / str(len(list(tmp_path.iterdir()))), 3, crypto)
-        git = fake_git(
-            {
-                "v0.2.0-alpha.2": {"revision": 3, "crypto": CRYPTO},
-                "base": {"revision": 3},
-            }
-        )
+        root = tree(tmp_path, 3, crypto)
+        git = fake_git({TAG: commit(3), "base": commit(3, crypto=crypto)})
         errors = protocol_baseline._unbumped_wire_change(root, entry, git)
         assert bool(errors) == refused, errors
     assert (
@@ -369,7 +423,7 @@ def test_the_wire_check_fails_loudly_without_a_release_tag_or_a_base(
     with pytest.raises(SystemExit, match="shallow clone"):
         protocol_baseline._unbumped_wire_change(root, {"proto": "p"}, no_git)
 
-    tagged = fake_git({"v0.2.0-alpha.2": {"revision": 2}})
+    tagged = fake_git({TAG: commit(2)})
 
     def no_base(*args: str) -> str:
         if args[0] == "merge-base":

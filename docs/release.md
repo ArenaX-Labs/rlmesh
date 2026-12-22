@@ -104,12 +104,12 @@ The entry's `pins` freeze with the file. They hold what the proto cannot show: t
 
 ## Change a frozen protocol
 
-One rule holds from the freeze on: **what the last stable release shipped may be added to, never changed or removed.** That release's own registry says what it froze, so an addition is protected from the first stable release that has it, and a line dropped from `pins` fails. An addition that only a prerelease had may still change.
+One rule holds from the freeze on: **what the last stable release shipped may be added to, never changed or removed.** The last one is the one with the highest version, wherever it was tagged, so a 0.2.1 made after 0.3.0 must hold what 0.3.0 added. That release's own registry says what it froze, so an addition is protected from the first stable release that has it, and a line dropped from `pins`, or the whole entry, fails. An addition that only a prerelease had may still change.
 
 Additive changes are allowed: new fields, new messages, new enum values where an older peer ignores them or safely refuses them (the compatibility table in `crates/rlmesh-protocol/src/wire/version.rs` names which), and new feature strings. Breaking changes are not; a breaking change is a new generation on new keys. `check:policy` runs two checks on a frozen protocol:
 
 - `protocol_baseline.py verify` fails on any difference between `pair.proto` and its stored baseline, so no edit to it lands unseen, additive or not. A change to `session.proto` alone passes; its vectors decide whether it needs a new `WIRE_REVISION`.
-- `verify` also compares each of the `pins`, and the entry itself, with the last stable release. A new line, or a new key of a JSON file, passes; a changed or removed one fails, so regenerating a vector cannot hide a changed encoding.
+- `verify` also compares each of the `pins`, and the entry itself, with the last stable release. A new line, or a new key of a JSON file, passes; a changed, moved or removed one fails, so regenerating a vector cannot hide a changed encoding.
 - `protocol_baseline.py breaking` runs `buf breaking` on `pair.proto` (its `FILE` rules) against the same release. It fails on a removed or renumbered field, a changed type or a renamed message.
 
 To land an addition, in one change:
