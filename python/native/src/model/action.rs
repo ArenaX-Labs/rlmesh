@@ -44,7 +44,7 @@ impl PyPredict {
         }
         let shape: Vec<i64> = action.getattr("shape").ok()?.extract().ok()?;
         let (&k, rest) = shape.split_first()?;
-        if rest != space.shape.as_slice() {
+        if k < 2 || rest != space.shape.as_slice() {
             return None;
         }
         let model = self.label();
