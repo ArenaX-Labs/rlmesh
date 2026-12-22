@@ -32,6 +32,7 @@ mise run build:javascript:native   # the addon, into javascript/dist
 mise run test:javascript           # wasm, size, type and unit checks
 mise run test:javascript:native    # what Node does, against Python too, and the examples (needs `mise run setup:python`)
 mise run test:javascript:e2e       # the page's client under Node, against a real gateway and Node robots
+mise run test:javascript:demo      # the demo's pages in Firefox, with a person's clicks and a frozen page. Fails without Firefox
 mise run demo:web                  # the pages, for a look
 ```
 

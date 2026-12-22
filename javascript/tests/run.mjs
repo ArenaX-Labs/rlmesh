@@ -1,13 +1,14 @@
 // Unit tests: bundle tests/*.test.ts with esbuild into .test-dist/, then `node --test`.
 // --e2e: tests/e2e/*.test.mjs, the browser client over dist/node.js against a real gateway.
 // --native: tests/native/*.test.mjs, everything Node does over dist/node.js and the native addon, and the examples.
+// --demo: tests/demo/*.test.mjs, the web demo's pages in Firefox.
 import * as esbuild from "esbuild";
 import { spawnSync } from "node:child_process";
 import { readdirSync, rmSync } from "node:fs";
 
 process.chdir(new URL("..", import.meta.url).pathname);
 let files;
-const suite = ["--e2e", "--native"].find((flag) => process.argv.includes(flag))?.slice(2);
+const suite = ["--e2e", "--native", "--demo"].find((flag) => process.argv.includes(flag))?.slice(2);
 if (suite) {
   files = readdirSync(`tests/${suite}`)
     .filter((f) => f.endsWith(".test.mjs"))

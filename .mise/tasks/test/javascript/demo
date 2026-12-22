@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+#MISE description="Drive the web demo's three pages in Firefox, against a real gateway and the simulated arm (local only, not CI; needs Firefox)"
+#MISE dir="{{ config_root }}"
+#MISE depends=["build:javascript"]
+
+set -euo pipefail
+mise run build:javascript:native
+cargo build --release -p rlmesh-session --features gateway --bin rlmesh-gateway
+node examples/javascript/web/build.mjs
+node javascript/tests/run.mjs --demo
