@@ -236,6 +236,21 @@ mod plan_state {
     }
 
     #[test]
+    fn an_absent_part_scales_its_fill_per_axis_and_then_adds_its_offset() {
+        let model = ConcatPart {
+            optional: true,
+            fill: 1.0,
+            offset: Some(0.5),
+            axis_scale: Some(vec![2.0, 3.0]),
+            dim: Some(2),
+            ..piece()
+        };
+        let state = plan_concat(vec![model], None, &[]).expect("filled");
+        let filled = state.apply(&mut |_| panic!("the env lacks it"), None);
+        assert_eq!(filled.expect("applies").to_f64(), [2.5, 3.5]);
+    }
+
+    #[test]
     fn encodings_customs_and_post_rotations_bind_per_rule() {
         let quat = Some(RotationEncoding::QuatXyzw);
         let custom = |from_base: bool, dim: Option<u32>, index: Option<u32>| ConcatPart {

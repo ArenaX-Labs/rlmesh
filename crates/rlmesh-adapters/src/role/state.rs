@@ -50,10 +50,6 @@ pub(super) fn part_suffix(part: Option<&str>) -> String {
     }
 }
 
-fn folded_fill(component: &ConcatPart) -> f64 {
-    component.fill * component.scale.unwrap_or(1.0) + component.offset.unwrap_or(0.0)
-}
-
 fn fill_piece(
     width: u32,
     fill: f64,
@@ -401,13 +397,20 @@ pub(super) fn plan_state(
                 ] {
                     check_axis_width(axis, name, Some(width), &locus)?;
                 }
-                pieces.push(fill_piece(
+                let scaled = component.fill * component.scale.unwrap_or(1.0);
+                let offset = component.offset.unwrap_or(0.0);
+                let per_axis = component.axis_scale.is_some() && offset != 0.0;
+                let mut piece = fill_piece(
                     width,
-                    folded_fill(component),
+                    if per_axis { scaled } else { scaled + offset },
                     Some(role.to_owned()),
                     component.part.clone(),
                     component,
-                ));
+                );
+                if per_axis {
+                    piece.axis_offset = Some(vec![offset; width as usize]);
+                }
+                pieces.push(piece);
                 continue;
             }
             return Err(err(
