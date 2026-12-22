@@ -750,3 +750,51 @@ fn a_bundle_keeps_the_reasons_a_hook_ended_episodes_and_stopped_the_run() {
     assert_eq!(ends, [(2, Some("unsafe")), (1, Some("enough"))]);
     assert_eq!(loaded.stop_reason.as_deref(), Some("enough"));
 }
+
+#[test]
+fn a_later_envs_camera_keeps_its_name_and_is_turned_upright() {
+    let scene = Scene {
+        episode: 0,
+        step: 0,
+    };
+    let camera = |later: fn(&mut Json)| {
+        let mut tags = json!({
+            "observation": {
+                "agentview": {"type": "image", "role": "image/primary", "upside_down": true},
+            },
+            "action": {"components": [{"role": "action/gripper", "dim": 1}]},
+        });
+        later(&mut tags);
+        let mut metadata = crate::Metadata::new();
+        metadata.insert(EnvTags::KEY, crate::specs::json_to_value(tags));
+        let contract = crate::specs::EnvContract::new(
+            "Later-v0".into(),
+            scene.observation_space().spec().clone(),
+            scene.action_space().spec().clone(),
+            None,
+            1,
+            Some(metadata),
+            rlmesh_spaces::AutoresetMode::Disabled,
+        );
+        let spec = VideoRecordSpec {
+            raw: vec!["primary".into()],
+            ..Default::default()
+        };
+        super::video::Video::resolve(&spec, Default::default(), &contract.to_wire().unwrap())
+            .unwrap()
+            .cameras
+            .into_iter()
+            .map(|(_, camera)| (camera.name, camera.upside_down))
+            .collect::<Vec<_>>()
+    };
+    let today = camera(|_| {});
+    assert_eq!(today, [("primary".to_string(), true)]);
+    for later in [
+        (|tags| tags["later"] = json!(1)) as fn(&mut Json),
+        |tags| tags["action"]["later"] = json!(1),
+        |tags| tags["observation"]["agentview"]["later"] = json!(1),
+        |tags| tags["observation"]["x-note"] = json!({"type": "pinhole"}),
+    ] {
+        assert_eq!(camera(later), today);
+    }
+}

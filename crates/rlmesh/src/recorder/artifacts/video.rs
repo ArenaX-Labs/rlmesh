@@ -72,7 +72,7 @@ pub(super) struct Video {
     pub(super) fps: u32,
     pub(super) encoding: Encoding,
     stride: u32,
-    cameras: Vec<(RecordStream, Camera)>,
+    pub(super) cameras: Vec<(RecordStream, Camera)>,
     pub(super) primary: Option<PrimaryLeaf>,
 }
 
@@ -93,8 +93,8 @@ impl Video {
         };
         let action_space = contract.action_space.clone().unwrap_or_default();
         let facade = crate::EnvContract::from_wire(contract)?;
-        let tagged = match crate::adapters::contract_tags(&facade) {
-            Ok(tags) => join(
+        let tagged = match crate::adapters::driver_tags(&facade) {
+            Ok(Some(tags)) => join(
                 &tags,
                 &SpaceView::from(&observation_space),
                 &SpaceView::from(&action_space),
@@ -124,7 +124,7 @@ impl Video {
                 _ => None,
             })
             .collect(),
-            Err(_) => Vec::new(),
+            _ => Vec::new(),
         };
         let mut leaves = Vec::new();
         collect_image_leaves(&observation_space, Vec::new(), &mut leaves);
