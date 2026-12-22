@@ -36,11 +36,11 @@ test('an integer field takes what it can hold, exactly, and refuses the rest', (
   assert.deepEqual([...published('level', [-128, 127])], [0x80, 0x7f]);
   assert.deepEqual([...published('on', [true, false])], [1, 0]);
   for (const [path, value, says] of [
-    ['level', [0, 300], '300 does not fit int8'],
-    ['level', [0, 1.5], '1.5 is not a whole number'],
-    ['total', [-1, 0], '-1 does not fit uint64'],
-    ['count', [Number.NaN, 0], 'NaN is not a whole number'],
+    ['level', [0, 300], '[1] is 300, which does not fit int8'],
+    ['level', [0, 1.5], '[1] is 1.5, not a whole number'],
+    ['total', [-1, 0], '[0] is -1, which does not fit uint64'],
+    ['count', [Number.NaN, 0], '[0] is NaN, not a whole number'],
   ]) {
-    assert.throws(() => published(path, value), (e) => e instanceof RangeError && e.message === `${path}.value: ${says}`);
+    assert.throws(() => published(path, value), (e) => e instanceof RangeError && e.message === `${path}.value${says}`);
   }
 });

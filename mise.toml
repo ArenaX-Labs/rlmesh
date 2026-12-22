@@ -141,10 +141,10 @@ description = "Check the built .wasm imports only wasm-bindgen glue (no env/WASI
 run = "node javascript/tools/check-wasm.mjs javascript/pkg/rlmesh_bg.wasm --max-gzip 114688"
 
 [tasks."typecheck:javascript"]
-description = "Typecheck javascript (and the browser example) with strict tsc --noEmit"
+description = "Typecheck javascript and its examples with strict tsc --noEmit"
 depends = ["setup:javascript"]
 dir = "{{ config_root }}/javascript"
-run = "npx tsc --noEmit -p ."
+run = "npm run typecheck"
 
 [tasks."generate:python"]
 description = "Generate native Python stubs"

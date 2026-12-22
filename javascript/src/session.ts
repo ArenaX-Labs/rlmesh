@@ -1,4 +1,4 @@
-import { SessionError, type SessionErrorCode } from './error.js';
+import { RLMeshError, type ErrorCode } from './error.js';
 import { Subscription } from './queue.js';
 import type { ConnectOptions, Mode, Priority, RemotePart, Sample, SubscribeOptions } from './types.js';
 import type { FromWorker, ToWorker } from './worker.js';
@@ -38,7 +38,7 @@ export class Lease implements Disposable {
     const hz = opts.hz ?? 100;
     if (!(hz >= 10 && hz <= 1000)) throw new RangeError(`hz ${hz}: 10 to 1000`);
     if (values && values.length !== this.length) throw new RangeError(`${this.path} takes ${this.length} numbers, not ${values.length}`);
-    if (!this.live) throw new SessionError('LEASE_ENDED', `the lease on ${this.path} has ended`);
+    if (!this.live) throw new RLMeshError('LEASE_ENDED', `the lease on ${this.path} has ended`);
     this.post({ op: 'drive', id: this.id, path: this.path, values: values && Float64Array.from(values), hz });
   }
 
@@ -72,7 +72,7 @@ export class Session implements Disposable {
   /** False while a lost connection is being made again. Leases do not survive it. */
   connected = false;
   /** Settles when the session is over: it ended, the token was refused, or `close()`. */
-  readonly closed: Promise<SessionError | undefined>;
+  readonly closed: Promise<RLMeshError | undefined>;
 
   private readonly workers = new Map<Class, ReturnType<Platform['worker']>>();
   private readonly listeners = new Set<() => void>();
@@ -83,7 +83,7 @@ export class Session implements Disposable {
   /** What the gateway last complained of. */
   private warning = '';
   private over = false;
-  private settle!: (e?: SessionError) => void;
+  private settle!: (e?: RLMeshError) => void;
   private ready!: () => void;
   private readonly readyP = new Promise<void>((resolve) => (this.ready = resolve));
 
@@ -96,12 +96,12 @@ export class Session implements Disposable {
     const session = new Session();
     const module = await platform.module();
     for (const cls of CLASSES) {
-      const worker = platform.worker(cls, (m) => session.on(cls, m), (reason) => session.finish(new SessionError('WORKER', `the ${cls} worker failed: ${reason}`)));
+      const worker = platform.worker(cls, (m) => session.on(cls, m), (reason) => session.finish(new RLMeshError('WORKER', `the ${cls} worker failed: ${reason}`)));
       session.workers.set(cls, worker);
       worker.post({ op: 'init', cls, module, url: `${url.replace(/\/$/, '')}/${cls}`, token: opts.token, priority: opts.priority ?? 'model' });
     }
     const ms = opts.timeoutMs ?? 5000;
-    const timer = setTimeout(() => session.finish(new SessionError('TIMEOUT', `no session at ${url} within ${ms} ms${session.warning}`)), ms);
+    const timer = setTimeout(() => session.finish(new RLMeshError('TIMEOUT', `no session at ${url} within ${ms} ms${session.warning}`)), ms);
     const failed = await Promise.race([session.readyP, session.closed]);
     clearTimeout(timer);
     if (failed) throw failed;
@@ -142,7 +142,7 @@ export class Session implements Disposable {
   async lease(path: string): Promise<Lease> {
     const fields = this.part(path).command?.fields;
     if (!fields) throw new RangeError(`${path} takes no commands`);
-    if (this.leases.has(path)) throw new SessionError('LEASE_HELD', `this connection holds ${path}, or is asking for it`);
+    if (this.leases.has(path)) throw new RLMeshError('LEASE_HELD', `this connection holds ${path}, or is asking for it`);
     const id = ++this.requests;
     const length = fields.reduce((n, f) => n + f.length, 0);
     const lease = new Lease(path, id, length, (m) => this.workers.get('control')?.post(m), () => this.leases.delete(path));
@@ -194,12 +194,12 @@ export class Session implements Disposable {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(new SessionError('TIMEOUT', 'the session host did not answer within 5 s'));
+        reject(new RLMeshError('TIMEOUT', 'the session host did not answer within 5 s'));
       }, 5000);
       const settle = <T extends unknown[]>(f: (...a: T) => void) => (...a: T) => (clearTimeout(timer), f(...a));
       this.pending.set(id, { resolve: settle(resolve), reject: settle(reject) });
       this.workers.get('control')?.post(m);
-      if (this.over) this.pending.get(id)!.reject(new SessionError('CLOSED', 'the session is closed'));
+      if (this.over) this.pending.get(id)!.reject(new RLMeshError('CLOSED', 'the session is closed'));
     });
   }
 
@@ -224,7 +224,7 @@ export class Session implements Disposable {
       case 'answer': {
         const pending = this.pending.get(m.id);
         this.pending.delete(m.id);
-        if (m.error) pending?.reject(new SessionError((m.code as SessionErrorCode) ?? 'SESSION', m.error));
+        if (m.error) pending?.reject(new RLMeshError((m.code as ErrorCode) ?? 'FAILED', m.error));
         else pending?.resolve();
         break;
       }
@@ -250,22 +250,22 @@ export class Session implements Disposable {
         for (const lease of [...this.leases.values()]) if (lease.id === m.id) lease._end({ cause: m.cause, reason: m.reason });
         break;
       case 'refused':
-        for (const reader of [...(this.readers.get(m.path) ?? [])]) reader.fail(new SessionError('SESSION', `${m.path}: ${m.reason}`));
+        for (const reader of [...(this.readers.get(m.path) ?? [])]) reader.fail(new RLMeshError('FAILED', `${m.path}: ${m.reason}`));
         break;
       case 'warning':
         this.warning = `: ${m.reason}`;
         break;
       case 'closed':
-        if (m.final) this.finish(new SessionError(m.code === 4401 ? 'TOKEN' : m.code === 4403 ? 'FORBIDDEN' : 'ENDED', m.reason || `closed with ${m.code}`));
+        if (m.final) this.finish(new RLMeshError(m.code === 4401 ? 'TOKEN' : m.code === 4403 ? 'FORBIDDEN' : 'ENDED', m.reason || `closed with ${m.code}`));
         else if (cls === 'control') {
           this.connected = false;
-          for (const p of this.pending.values()) p.reject(new SessionError('DISCONNECTED', 'the connection dropped'));
+          for (const p of this.pending.values()) p.reject(new RLMeshError('DISCONNECTED', 'the connection dropped'));
           this.pending.clear();
           this.changed();
         }
         break;
       case 'fatal':
-        this.finish(new SessionError('WORKER', `the ${cls} worker failed: ${m.reason}`));
+        this.finish(new RLMeshError('WORKER', `the ${cls} worker failed: ${m.reason}`));
     }
   }
 
@@ -277,13 +277,13 @@ export class Session implements Disposable {
     for (const path of [...this.leases.keys()]) if (!this.parts.has(path)) this.leases.get(path)!._end({ cause: 'taken', reason: `${path} left the session` });
   }
 
-  private finish(error?: SessionError) {
+  private finish(error?: RLMeshError) {
     if (this.over) return;
     for (const lease of [...this.leases.values()]) error ? lease._end({ cause: 'closed', reason: error.message }) : lease.release();
     this.over = true;
     this.connected = false;
     for (const readers of this.readers.values()) for (const reader of [...readers]) error ? reader.fail(error) : reader.close();
-    for (const p of this.pending.values()) p.reject(error ?? new SessionError('CLOSED', 'the session is closed'));
+    for (const p of this.pending.values()) p.reject(error ?? new RLMeshError('CLOSED', 'the session is closed'));
     for (const worker of this.workers.values()) worker.terminate();
     this.settle(error);
     this.changed();

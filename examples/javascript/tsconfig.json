@@ -1,0 +1,11 @@
+{
+  "extends": "../../javascript/tsconfig.json",
+  "compilerOptions": {
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "paths": { "rlmesh": ["../../javascript/src/node.ts"] },
+    "typeRoots": ["../../javascript/node_modules/@types"]
+  },
+  "include": ["cart", "node"],
+  "exclude": []
+}

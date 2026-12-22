@@ -1,7 +1,7 @@
 import { Session, type Platform } from './session.js';
 import type { ConnectOptions } from './types.js';
 
-export { SessionError } from './error.js';
+export { RLMeshError } from './error.js';
 export type { Subscription } from './queue.js';
 export type { Lease, LeaseEnd, Session } from './session.js';
 export type * from './types.js';

@@ -4099,11 +4099,16 @@ name = "rlmesh-node"
 version = "0.2.0-alpha.8"
 dependencies = [
  "bytes",
+ "half",
  "napi",
  "napi-build",
  "napi-derive",
+ "rlmesh",
+ "rlmesh-adapters 0.2.0-alpha.8",
  "rlmesh-session",
+ "serde_json",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]

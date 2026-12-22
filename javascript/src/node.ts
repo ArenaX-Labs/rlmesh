@@ -1,13 +1,20 @@
-// `rlmesh` in Node and Electron: hosts, robots and recorders in this process over the native
-// addon, and the browser's `connect` through a gateway.
+// `rlmesh` in Node and Electron: environments, models, robots and sessions over the native addon,
+// and the browser's `connect` through a gateway.
 
 import { readFile } from 'node:fs/promises';
 import { Worker } from 'node:worker_threads';
 import { Session, type Platform } from './session.js';
 import type { ConnectOptions } from './types.js';
 
-export { SessionError } from './error.js';
-export type { Numbers, TypedArray } from './arrays.js';
+export { RLMeshError, type ErrorCode } from './error.js';
+export type { DType, Numbers, TypedArray } from './arrays.js';
+export type { Maybe } from './call.js';
+export { defineEnv, type Copy, type Env, type Start } from './env.js';
+export type { ActionPart, ActionRole, BoxMeaning, ImageRole, Input, Output, Rotation, Spec, StatePart, StateRole, TextRole } from './meaning.js';
+export { defineModel, type Episode, type Model } from './model.js';
+export { run, type EpisodeResult, type RunHooks, type RunOptions, type RunResult, type Span, type Step } from './run.js';
+export { serve, type ServeOptions, type Server } from './serve.js';
+export { spaces, type Box, type Discrete, type Given, type Received, type Space, type Text } from './spaces.js';
 export { Host, SessionRecorder, type RecordStats } from './host.js';
 export type { Part, Parts, PartSample } from './parts.js';
 export { Robot, type ControlOptions, type EdgeStats, type Handler, type RobotOptions } from './robot.js';

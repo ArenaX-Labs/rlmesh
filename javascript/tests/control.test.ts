@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { SessionError } from '../src/error.js';
+import { RLMeshError } from '../src/error.js';
 import { Robot, type ControlOptions } from '../src/robot.js';
 
 type Due = { path: string; value?: { name: string; dtype: string; data: Uint8Array }[]; safe?: string; handover?: string[] } | Error | null;
@@ -101,13 +101,13 @@ test('a robot whose name was taken brakes, and then control says so', async () =
   state.log.length = 0;
   const robot = await Robot.connect('cart', { wheel: joints });
   const wheel = { command: () => state.log.push('go'), safe: (behaviour: string) => state.log.push(behaviour) };
-  await assert.rejects(robot.control({ wheel }), (e) => e instanceof SessionError && e.code === 'NAME_TAKEN' && e.message === 'another process joined as robot cart');
+  await assert.rejects(robot.control({ wheel }), (e) => e instanceof RLMeshError && e.code === 'NAME_TAKEN' && e.message === 'another process joined as robot cart');
   assert.deepEqual(state.log, ['go', 'brake']);
 });
 
 test('a refused clear says who holds the stop', async () => {
   const robot = await Robot.connect('cart', { wheel: joints });
-  await assert.rejects(robot.clearEstop(), { name: 'SessionError', code: 'FORBIDDEN', message: 'cart-2 latched this e-stop' });
+  await assert.rejects(robot.clearEstop(), { name: 'RLMeshError', code: 'FORBIDDEN', message: 'cart-2 latched this e-stop' });
 });
 
 test('close waits for a command in flight, and brakes after it', async () => {

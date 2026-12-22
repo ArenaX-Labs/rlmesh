@@ -18,5 +18,6 @@
     "outDir": "dist",
     "rootDir": ".."
   },
-  "include": ["src", "tests", "../examples/javascript/web"]
+  "include": ["src", "tests", "../examples/javascript/web"],
+  "exclude": ["tests/**/*.mjs"]
 }

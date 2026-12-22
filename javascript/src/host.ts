@@ -1,4 +1,5 @@
-import { addon, open, wait } from './addon.js';
+import { addon, wait } from './addon.js';
+import { open } from './open.js';
 
 /** The address of a session; none is the local one. */
 export const address = (session: Host | string = ''): string => (typeof session === 'string' ? session : session.address);

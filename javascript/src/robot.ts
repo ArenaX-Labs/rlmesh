@@ -1,8 +1,9 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { addon, call, open, wait, type NativeRobot } from './addon.js';
-import { SessionError } from './error.js';
+import { addon, call, wait, type NativeRobot } from './addon.js';
+import { RLMeshError } from './error.js';
 import { pack, view, type Numbers, type TypedArray } from './arrays.js';
 import { address, type Host } from './host.js';
+import { open } from './open.js';
 import type { CommandedPath, CommandOf, Known, Part, Parts, PartSample } from './parts.js';
 
 export type Mode = 'disarmed' | 'armed' | 'active' | 'safe' | 'estop';
@@ -169,10 +170,10 @@ export class Robot<const P extends Parts = Parts> implements AsyncDisposable {
       }
     } catch (error) {
       // Closing the robot under your code is how the loop was asked to end.
-      if (!(this.closing && error instanceof SessionError && error.code === 'CLOSED')) failed = { error };
+      if (!(this.closing && error instanceof RLMeshError && error.code === 'CLOSED')) failed = { error };
     }
     for (let tries = 0; tries < 2 && this.moving.size; tries++) await this.stop().catch((error: unknown) => (failed ??= { error }));
-    if (this.moving.size) throw new SessionError('UNSAFE', `${[...this.moving].join(', ')} may still be moving: safe failed (${failed!.error})`);
+    if (this.moving.size) throw new RLMeshError('UNSAFE', `${[...this.moving].join(', ')} may still be moving: safe failed (${failed!.error})`);
     if (failed) throw failed.error;
   }
 

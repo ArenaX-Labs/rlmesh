@@ -2,13 +2,13 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import type { SessionErrorCode } from '../src/error.js';
+import type { ErrorCode } from '../src/error.js';
 import { Robot } from '../src/robot.js';
 
 const HOST = {
   BUSY: 0, ESTOP_LATCHED: 0, EXPIRED: 0, FORBIDDEN: 0, GROUP_BUSY: 0, INCOMPATIBLE: 0, INVALID_REQUEST: 0, INVALID_TRANSITION: 0, LEASE_BUSY: 0, NOT_ATTACHED: 0,
   NOT_AUTHORIZED: 0, NOT_BOUND: 0, NOT_PRESENT: 0, NOT_READY: 0, STALE_EPOCH: 0, STALE_TOKEN: 0, UNAUTHENTICATED: 0, UNKNOWN_PATH: 0, UNSUPPORTED: 0,
-} satisfies Partial<Record<SessionErrorCode, 0>>;
+} satisfies Partial<Record<ErrorCode, 0>>;
 
 test("the error codes include every one of the host's refusals", () => {
   const proto = readFileSync('../crates/rlmesh-protocol/proto/rlmesh/session/v2/session.proto', 'utf8');

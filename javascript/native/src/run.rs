@@ -1,0 +1,316 @@
+//! `run`: a model against an environment, with the program's hooks.
+
+use std::time::Duration;
+
+use napi::Result;
+use napi::bindgen_prelude::Either;
+use napi_derive::napi;
+use rlmesh::clock::Stepped;
+use rlmesh::ext::CancelToken;
+use rlmesh::{
+    EnvTarget, EpisodeResult, Error, Flow, RunHooks, RunOptions, RunResult, StepEvent, Value,
+};
+use tokio_util::sync::CancellationToken;
+
+use crate::call::{Callback, ask, blocking};
+use crate::env::NativeEnv;
+use crate::errors::{core_err, invalid};
+use crate::model::NativeModel;
+use crate::value::Js;
+
+/// One step of a run. The values cross only when they are read.
+#[napi]
+pub struct NativeStep(StepEvent);
+
+#[napi]
+impl NativeStep {
+    #[napi(getter)]
+    pub fn episode(&self) -> i64 {
+        self.0.episode
+    }
+    #[napi(getter)]
+    pub fn seed(&self) -> Option<i64> {
+        self.0.seed
+    }
+    #[napi(getter)]
+    pub fn step(&self) -> i64 {
+        self.0.step
+    }
+    #[napi(getter)]
+    pub fn reward(&self) -> f64 {
+        self.0.reward
+    }
+    #[napi(getter)]
+    pub fn terminated(&self) -> bool {
+        self.0.terminated
+    }
+    #[napi(getter)]
+    pub fn truncated(&self) -> bool {
+        self.0.truncated
+    }
+    #[napi(getter)]
+    pub fn observation(&self) -> Js {
+        Js(self.0.observation.clone())
+    }
+    #[napi(getter)]
+    pub fn action(&self) -> Js {
+        Js(self.0.action.clone())
+    }
+    #[napi(getter)]
+    pub fn info(&self) -> Js {
+        Js(Value::Dict(self.0.info.clone()))
+    }
+
+    /// The observation's value under `role`, and its shape when it is an array.
+    #[napi]
+    pub fn read(&self, role: String) -> Result<Read> {
+        let value = (self.0.read)(&role.as_str().into()).map_err(|err| core_err(&err))?;
+        let shape = match &value {
+            Value::Tensor(tensor) => tensor.shape().iter().map(|n| *n as u32).collect(),
+            _ => Vec::new(),
+        };
+        Ok(Read {
+            value: Js(value),
+            shape,
+        })
+    }
+}
+
+#[napi(object, object_from_js = false)]
+pub struct Read {
+    pub value: Js,
+    pub shape: Vec<u32>,
+}
+
+/// What a hook asked for: `episode` or `run` to end.
+#[napi(object, object_to_js = false)]
+pub struct Ending {
+    pub end: Option<String>,
+    pub reason: Option<String>,
+}
+
+impl Ending {
+    fn flow(self) -> Flow {
+        match self.end.as_deref() {
+            Some("episode") => Flow::EndEpisode(self.reason),
+            Some(_) => Flow::Stop(self.reason),
+            None => Flow::Continue,
+        }
+    }
+}
+
+#[napi(object, object_from_js = false)]
+pub struct Started {
+    pub index: i64,
+    pub seed: Option<i64>,
+}
+
+#[napi(object, object_to_js = false)]
+pub struct NativeHooks {
+    pub episode_start: Option<Callback<Started, Ending>>,
+    pub step: Option<Callback<NativeStep, Ending>>,
+    pub episode_end: Option<Callback<Episode, ()>>,
+}
+
+struct Hooks {
+    hooks: NativeHooks,
+    stop: CancellationToken,
+}
+
+/// A hook's own error ends the run. The package rethrows it, so the text here is not seen.
+fn thrown(error: crate::call::Thrown) -> Error {
+    error.in_model()
+}
+
+impl RunHooks for Hooks {
+    fn on_episode_start(&mut self, episode: i64, seed: Option<i64>) -> rlmesh::Result<Flow> {
+        let Some(hook) = &self.hooks.episode_start else {
+            return Ok(Flow::Continue);
+        };
+        let started = Started {
+            index: episode,
+            seed,
+        };
+        let ending = ask(hook, started, &self.stop, Duration::ZERO)?.map_err(thrown)?;
+        Ok(ending.flow())
+    }
+
+    fn on_step(&mut self, event: &StepEvent) -> rlmesh::Result<Flow> {
+        let Some(hook) = &self.hooks.step else {
+            return Ok(Flow::Continue);
+        };
+        let step = NativeStep(event.clone());
+        let ending = ask(hook, step, &self.stop, Duration::ZERO)?.map_err(thrown)?;
+        Ok(ending.flow())
+    }
+
+    fn on_episode_end(&mut self, result: &EpisodeResult) -> rlmesh::Result<()> {
+        let Some(hook) = &self.hooks.episode_end else {
+            return Ok(());
+        };
+        ask(hook, result.into(), &self.stop, Duration::ZERO)?.map_err(thrown)
+    }
+}
+
+#[napi(object, object_from_js = false)]
+pub struct Episode {
+    pub index: i64,
+    pub seed: Option<i64>,
+    pub steps: i64,
+    pub reward: f64,
+    pub terminated: bool,
+    pub truncated: bool,
+    pub success: Option<bool>,
+    pub duration_ms: f64,
+    pub predict_ms: Option<f64>,
+    pub step_ms: Option<f64>,
+    pub end_reason: Option<String>,
+}
+
+impl From<&EpisodeResult> for Episode {
+    fn from(episode: &EpisodeResult) -> Self {
+        Self {
+            index: episode.index,
+            seed: episode.seed,
+            steps: episode.steps,
+            reward: episode.reward,
+            terminated: episode.terminated,
+            truncated: episode.truncated,
+            success: episode.success,
+            duration_ms: episode.duration_s * 1e3,
+            predict_ms: episode.predict_ms,
+            step_ms: episode.step_ms,
+            end_reason: episode.end_reason.clone(),
+        }
+    }
+}
+
+#[napi(object, object_from_js = false)]
+pub struct Results {
+    pub episodes: Vec<Episode>,
+    pub mean_reward: f64,
+    pub success_rate: Option<f64>,
+    pub total_steps: i64,
+    pub stop_reason: Option<String>,
+    pub clock: String,
+}
+
+impl From<&RunResult> for Results {
+    fn from(result: &RunResult) -> Self {
+        Self {
+            episodes: result.episodes.iter().map(Into::into).collect(),
+            mean_reward: result.mean_reward(),
+            success_rate: result.success_rate(),
+            total_steps: result.total_steps(),
+            stop_reason: result.stop_reason.clone(),
+            clock: result
+                .clock
+                .as_ref()
+                .map(|c| c.one_line())
+                .unwrap_or_default(),
+        }
+    }
+}
+
+#[napi(object, object_to_js = false)]
+pub struct Options {
+    pub episodes: Option<i64>,
+    pub seeds: Option<Vec<i64>>,
+    pub max_episode_steps: Option<i64>,
+    pub instruction: Option<String>,
+    /// Ticks (`"4"`) or a time (`"100ms"`).
+    pub replan_every: Option<String>,
+    pub latency: Option<String>,
+}
+
+impl Options {
+    fn clock(&self) -> rlmesh::Result<rlmesh::Clock> {
+        let mut clock = Stepped::default();
+        if let Some(every) = &self.replan_every {
+            clock = clock.replan_every(every.parse::<rlmesh::clock::Span>()?);
+        }
+        if let Some(latency) = &self.latency {
+            clock = clock.latency(latency.parse::<rlmesh::clock::Span>()?);
+        }
+        Ok(clock.into())
+    }
+}
+
+/// Stops a run or a server, from the JS thread.
+#[napi]
+#[derive(Clone, Default)]
+pub struct NativeStop {
+    pub(crate) calls: CancellationToken,
+    pub(crate) library: CancelToken,
+}
+
+#[napi]
+impl NativeStop {
+    #[napi(constructor)]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[napi]
+    pub fn stop(&self) {
+        self.calls.cancel();
+        self.library.cancel();
+    }
+}
+
+/// Runs `model`, one of this program or the address of a served one, against `env`, likewise.
+#[napi]
+pub async fn run_model(
+    model: Either<String, NativeModel>,
+    env: Either<String, NativeEnv>,
+    options: Options,
+    hooks: Option<NativeHooks>,
+    stop: &NativeStop,
+) -> Result<Results> {
+    let (calls, library) = (stop.calls.clone(), stop.library.clone());
+    let model = match model {
+        Either::A(address) => {
+            let served = rlmesh::binding::model::served_model(&address);
+            Ok(served.map_err(|err| core_err(&err))?)
+        }
+        Either::B(model) => Err(model.into_model(&calls)?),
+    };
+    let env = match env {
+        Either::A(address) => Ok(address),
+        Either::B(env) => Err(env
+            .into_copies(&calls)?
+            .pop()
+            .ok_or_else(|| invalid("no copy"))?),
+    };
+    let count = |n: Option<i64>, name: &str| {
+        n.map(|n| u64::try_from(n).map_err(|_| invalid(format!("{name} is {n}"))))
+            .transpose()
+    };
+    let run_options = RunOptions {
+        episodes: count(options.episodes, "episodes")?,
+        max_episode_steps: count(options.max_episode_steps, "maxEpisodeSteps")?,
+        clock: Some(options.clock().map_err(|err| core_err(&err))?),
+        seeds: options.seeds,
+        close_env: env.is_err(),
+        instruction: options.instruction,
+        cancel: Some(library),
+        ..RunOptions::default()
+    };
+    let ran = blocking(move || {
+        let mut hooks = hooks.map(|hooks| Hooks { hooks, stop: calls });
+        let options = RunOptions {
+            hooks: hooks.as_mut().map(|hooks| hooks as &mut dyn RunHooks),
+            ..run_options
+        };
+        let mut env = env;
+        let env = match &mut env {
+            Ok(address) => EnvTarget::from(address.as_str()),
+            Err(env) => EnvTarget::from(env),
+        };
+        match &model {
+            Ok(served) => rlmesh::run(served, env, options),
+            Err(model) => rlmesh::run(model, env, options),
+        }
+    });
+    Ok((&ran.await?).into())
+}

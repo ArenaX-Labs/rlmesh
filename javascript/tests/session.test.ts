@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { SessionError } from '../src/error.js';
+import type { RLMeshError } from '../src/error.js';
 import { Session, type Platform } from '../src/session.js';
 import type { ConnectOptions, RemotePart, Sample } from '../src/types.js';
 import type { FromWorker, ToWorker } from '../src/worker.js';
@@ -59,7 +59,7 @@ test('connect fails with a code when nothing answers, or the token is refused', 
   const opening = Session.open(silent, 'ws://gw', { timeoutMs: 20 });
   await new Promise((r) => setImmediate(r));
   silent.emit.control!({ op: 'warning', reason: 'attach refused' });
-  await assert.rejects(opening, (e: SessionError) => e.code === 'TIMEOUT' && /attach refused/.test(e.message));
+  await assert.rejects(opening, (e: RLMeshError) => e.code === 'TIMEOUT' && /attach refused/.test(e.message));
   assert.equal(silent.stopped.length, 3);
   const refused = new Workers((m, emit) => m.op === 'init' && emit({ op: 'closed', code: 4401, reason: '', final: true }));
   await assert.rejects(Session.open(refused, 'ws://gw', {}), { code: 'TOKEN' });
@@ -179,7 +179,7 @@ test('a crashed Worker and an ended session throw in every open loop', async () 
     workers.emit.control!(message);
     await assert.rejects(loop, { code });
     assert.deepEqual(seen, [1]);
-    assert.equal(((await session.closed) as SessionError).code, code);
+    assert.equal(((await session.closed) as RLMeshError).code, code);
     assert.equal((await lease.ended).cause, 'closed');
     await assert.rejects(session.arm(), { code: 'CLOSED' });
     assert.equal(workers.stopped.length, 3);

@@ -38,7 +38,7 @@
   "scripts": {
     "build": "node build.mjs",
     "build:demo": "node build.mjs --demo",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p ../examples/javascript",
     "test": "node tests/run.mjs",
     "test:e2e": "node tests/run.mjs --e2e"
   },

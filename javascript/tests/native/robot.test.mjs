@@ -39,7 +39,7 @@ async function until(what, done) {
 const PORT = await freePort();
 process.env.RLMESH_PORT = String(PORT);
 process.env.RLMESH_STATE_DIR = join(dir, 'state');
-const { Host, Robot, SessionError, SessionRecorder } = await import(DIST);
+const { Host, Robot, RLMeshError, SessionRecorder } = await import(DIST);
 const ARM = { kind: 'joints', count: 2, fields: ['pos', 'vel'], hz: 100, command: 'position', safe: 'hold', holdMaxMs: 200 };
 const PARTS = { arm: ARM, gripper: { kind: 'gripper', hz: 100, command: 'position', safe: 'hold' }, cam: { kind: 'camera', width: 16, height: 8, hz: 20, encoding: 'jpeg' }, task: { kind: 'text' } };
 
@@ -104,7 +104,7 @@ test('publish checks fields and sizes, and refuses what a session cannot take', 
   assert.throws(() => robot.publish('elbow', 1), /arm7 has no part 'elbow' \(its parts: .*arm/);
   assert.throws(() => robot.publish('arm', { pos: [0, 0] }), /arm needs vel/);
   assert.throws(() => robot.publish('arm', [0, 0]), /arm has fields pos, vel/);
-  assert.throws(() => robot.publish('gripper', [1, 2]), /2 elements, the part declares 1/);
+  assert.throws(() => robot.publish('gripper', [1, 2]), /gripper\..* has 2 numbers, not 1/);
   assert.throws(() => robot.publish('task', 3), /task\.text is utf8/);
   assert.throws(() => robot.publishJpeg('cam', Buffer.from('not one')), /not a JPEG/);
   await assert.rejects(Robot.connect('b', { arm: { ...ARM, safe: undefined } }, { session: host }), (e) => e instanceof RangeError && /safe behaviour/.test(e.message));
@@ -116,7 +116,7 @@ test('publish checks fields and sizes, and refuses what a session cannot take', 
 test('an e-stop latches at once, and a robot that stopped on its own waits for rearm', async () => {
   await using host = await Host.open();
   await using robot = await Robot.connect('arm7', PARTS, { session: host });
-  await assert.rejects(robot.rearm('nobody'), (e) => e instanceof SessionError && typeof e.code === 'string');
+  await assert.rejects(robot.rearm('nobody'), (e) => e instanceof RLMeshError && typeof e.code === 'string');
   await robot.arm();
   assert.equal(robot.mode, 'armed');
   robot.estop('button');

@@ -14,15 +14,15 @@
  * (your own lease), `WORKER` (a background Worker crashed), `ADDON` (no native addon for this machine)
  * and `SESSION` for the rest.
  */
-export type SessionErrorCode =
+export type ErrorCode =
   | 'ESTOP_LATCHED' | 'FORBIDDEN' | 'GROUP_BUSY' | 'INCOMPATIBLE' | 'INVALID_REQUEST' | 'INVALID_TRANSITION'
   | 'LEASE_BUSY' | 'NOT_ATTACHED' | 'NOT_BOUND' | 'NOT_READY' | 'STALE_EPOCH' | 'STALE_TOKEN'
   | 'BUSY' | 'EXPIRED' | 'NOT_AUTHORIZED' | 'NOT_PRESENT' | 'UNAUTHENTICATED' | 'UNKNOWN_PATH' | 'UNSUPPORTED'
-  | 'ADDON' | 'CLOSED' | 'DISCONNECTED' | 'ENDED' | 'LEASE_ENDED' | 'LEASE_HELD' | 'NAME_TAKEN' | 'SESSION' | 'TIMEOUT' | 'TOKEN' | 'UNSAFE' | 'WORKER';
+  | 'ADAPTER' | 'ADDON' | 'CLOSED' | 'DISCONNECTED' | 'ENDED' | 'ENVIRONMENT' | 'INTERRUPTED' | 'LEASE_ENDED' | 'LEASE_HELD' | 'MODEL' | 'NAME_TAKEN' | 'FAILED' | 'TIMEOUT' | 'TOKEN' | 'UNREACHABLE' | 'UNSAFE' | 'WORKER';
 
-export class SessionError extends Error {
-  override name = 'SessionError';
-  constructor(readonly code: SessionErrorCode, message: string) {
+export class RLMeshError extends Error {
+  override name = 'RLMeshError';
+  constructor(readonly code: ErrorCode, message: string) {
     super(message);
   }
 }

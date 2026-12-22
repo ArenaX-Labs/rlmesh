@@ -14,12 +14,20 @@ use rlmesh_session::sdk::EmbeddedHost;
 
 use crate::errors::{invalid, session_err};
 
+mod call;
+mod env;
 mod errors;
 mod host;
+mod model;
 mod robot;
+mod run;
+mod value;
 
+pub use env::*;
 pub use host::*;
+pub use model::*;
 pub use robot::*;
+pub use run::*;
 
 #[napi_derive::module_init]
 fn init() {
