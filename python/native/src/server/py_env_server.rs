@@ -733,10 +733,10 @@ fn cleanup_ready_resources(resources: ServerResources) -> Result<(), String> {
             .await
             .map_err(|timeout| format!("close timed out after {}ms", timeout.as_millis()))?
             .map_err(|err| match err {
-                rlmesh_spaces::errors::EnvRuntimeError::Runtime(message)
-                | rlmesh_spaces::errors::EnvRuntimeError::Recoverable(message)
-                | rlmesh_spaces::errors::EnvRuntimeError::InvalidValue(message)
-                | rlmesh_spaces::errors::EnvRuntimeError::InvalidSpace(message) => message,
+                rlmesh::binding::env::EnvRuntimeError::Runtime(message)
+                | rlmesh::binding::env::EnvRuntimeError::Recoverable(message)
+                | rlmesh::binding::env::EnvRuntimeError::InvalidValue(message)
+                | rlmesh::binding::env::EnvRuntimeError::InvalidSpace(message) => message,
                 other => other.to_string(),
             })
     })

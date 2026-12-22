@@ -1,13 +1,14 @@
 use crate::editions::Edition;
-use crate::env::error::{EnvError, EnvErrorCode};
+use crate::env::error::{EnvError, EnvErrorCode, EnvRuntimeError};
 
 use super::lanes::{LaneEnv, LaneReply, batch_infos, fold_phases};
+use super::request::{self, RenderResult};
 use super::traits::{Env, VectorEnv};
 use super::types::{
     CloseRequest, RenderRequest, ResetRequest as VectorResetRequest,
     ResetResult as VectorResetResult, StepRequest as VectorStepRequest,
 };
-use crate::binding::spaces::{self, RenderResult};
+use crate::binding::spaces;
 use crate::timing::{EndpointPhases, elapsed_ns};
 use futures::FutureExt as _;
 use rlmesh_spaces::spaces::{PolicyOutcome, ValidationPolicy};
@@ -390,7 +391,7 @@ pub struct WireLaneAdapter {
 impl WireLaneAdapter {
     /// Serve `envs` as the lanes of one endpoint. Errors if the lanes disagree
     /// on their env contract.
-    pub fn new<E: Env + 'static>(envs: Vec<E>) -> Result<Self, spaces::EnvRuntimeError> {
+    pub fn new<E: Env + 'static>(envs: Vec<E>) -> Result<Self, EnvRuntimeError> {
         Ok(Self {
             lanes: LaneEnv::new(envs)?,
             conformance: Conformance::from_env(),
@@ -423,7 +424,7 @@ impl WireLaneAdapter {
 
         let call_started = Instant::now();
         let results = all_or_fatal(lanes.iter().enumerate().map(|(pos, &lane)| {
-            let request = spaces::request::ResetRequest {
+            let request = request::ResetRequest {
                 seed: seeds.get(pos).copied(),
                 options: lane_options[pos].clone(),
                 timeout_ms,
@@ -483,7 +484,7 @@ impl WireLaneAdapter {
         let results = all_or_fatal(lanes.iter().zip(actions).map(|(&lane, action)| {
             self.lanes.step(
                 lane,
-                spaces::request::StepRequest {
+                request::StepRequest {
                     action: Some(action),
                     timeout_ms,
                 },
@@ -784,18 +785,17 @@ fn gather_lane_results<T>(
     ))
 }
 
-fn gym_error_to_env_error(error: spaces::EnvRuntimeError) -> EnvError {
+fn gym_error_to_env_error(error: EnvRuntimeError) -> EnvError {
     match error {
-        spaces::EnvRuntimeError::InvalidSpace(message)
-        | spaces::EnvRuntimeError::InvalidValue(message) => {
+        EnvRuntimeError::InvalidSpace(message) | EnvRuntimeError::InvalidValue(message) => {
             EnvError::new(EnvErrorCode::InvalidAction, message)
         }
-        spaces::EnvRuntimeError::Runtime(message) => EnvError::new(EnvErrorCode::Internal, message),
-        spaces::EnvRuntimeError::Recoverable(message) => EnvError {
+        EnvRuntimeError::Runtime(message) => EnvError::new(EnvErrorCode::Internal, message),
+        EnvRuntimeError::Recoverable(message) => EnvError {
             is_recoverable: true,
             ..EnvError::new(EnvErrorCode::Internal, message)
         },
-        spaces::EnvRuntimeError::Raised {
+        EnvRuntimeError::Raised {
             class,
             message,
             recoverable,
@@ -804,7 +804,6 @@ fn gym_error_to_env_error(error: spaces::EnvRuntimeError) -> EnvError {
             debug_info: Some(class),
             ..EnvError::new(EnvErrorCode::Internal, message)
         },
-        other => EnvError::new(EnvErrorCode::Internal, other.to_string()),
     }
 }
 

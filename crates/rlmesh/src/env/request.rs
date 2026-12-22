@@ -1,5 +1,7 @@
-use crate::MetaMap;
-use crate::spaces::SpaceValue;
+//! What one env is asked, and what it answers.
+#![allow(missing_docs)]
+
+use rlmesh_spaces::{MetaMap, SpaceValue};
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ResetRequest {
@@ -37,3 +39,19 @@ pub struct StepResult {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CloseResult;
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RenderFrame {
+    pub frame: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RenderRequest {
+    pub env_index: Option<usize>,
+    pub timeout_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct RenderResult {
+    pub frame: Option<RenderFrame>,
+}

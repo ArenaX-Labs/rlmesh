@@ -5,15 +5,17 @@
 
 use async_trait::async_trait;
 
+use super::error::EnvRuntimeError;
+use super::request::{
+    CloseRequest, CloseResult, RenderRequest, RenderResult, ResetRequest, ResetResult, StepRequest,
+    StepResult,
+};
 use super::types::{
     CloseResult as VectorCloseResult, ResetRequest as VectorResetRequest,
     ResetResult as VectorResetResult, StepRequest as VectorStepRequest,
     StepResult as VectorStepResult,
 };
-use crate::binding::spaces::{
-    self, CloseRequest, RenderRequest, RenderResult,
-    request::{CloseResult, ResetRequest, ResetResult, StepRequest, StepResult},
-};
+use crate::binding::spaces;
 use crate::timing::EndpointPhases;
 
 /// A single environment: one reset, one action and one transition per endpoint. Use
@@ -31,20 +33,17 @@ pub trait Env: Send {
     async fn reset(
         &mut self,
         req: ResetRequest,
-    ) -> std::result::Result<ResetResult, spaces::EnvRuntimeError>;
+    ) -> std::result::Result<ResetResult, EnvRuntimeError>;
 
     /// Apply one action and return the transition.
-    async fn step(
-        &mut self,
-        req: StepRequest,
-    ) -> std::result::Result<StepResult, spaces::EnvRuntimeError>;
+    async fn step(&mut self, req: StepRequest) -> std::result::Result<StepResult, EnvRuntimeError>;
 
     /// Take the next actions of the env's chunk before the first is stepped
     /// ([`crate::Env::plan`]); by default the env ignores them.
     async fn plan(
         &mut self,
         actions: Vec<spaces::SpaceValue>,
-    ) -> std::result::Result<(), spaces::EnvRuntimeError> {
+    ) -> std::result::Result<(), EnvRuntimeError> {
         let _ = actions;
         Ok(())
     }
@@ -53,13 +52,13 @@ pub trait Env: Send {
     async fn render(
         &mut self,
         req: RenderRequest,
-    ) -> std::result::Result<RenderResult, spaces::EnvRuntimeError>;
+    ) -> std::result::Result<RenderResult, EnvRuntimeError>;
 
     /// Release resources and return metadata for any final episodes.
     async fn close(
         &mut self,
         req: CloseRequest,
-    ) -> std::result::Result<CloseResult, spaces::EnvRuntimeError>;
+    ) -> std::result::Result<CloseResult, EnvRuntimeError>;
 
     /// The phase split of the op just completed, cleared by the read.
     ///
@@ -92,7 +91,7 @@ pub trait VectorEnv: Send + Sync {
     async fn reset(
         &mut self,
         req: VectorResetRequest,
-    ) -> std::result::Result<VectorResetResult, spaces::EnvRuntimeError>;
+    ) -> std::result::Result<VectorResetResult, EnvRuntimeError>;
 
     /// Reset only the sub-environments named in `req.env_indices` (a partial /
     /// per-lane reset), leaving the others running. An empty `env_indices`
@@ -100,11 +99,11 @@ pub trait VectorEnv: Send + Sync {
     async fn reset_subset(
         &mut self,
         req: VectorResetRequest,
-    ) -> std::result::Result<VectorResetResult, spaces::EnvRuntimeError> {
+    ) -> std::result::Result<VectorResetResult, EnvRuntimeError> {
         if req.env_indices.is_empty() {
             self.reset(req).await
         } else {
-            Err(spaces::EnvRuntimeError::Runtime(format!(
+            Err(EnvRuntimeError::Runtime(format!(
                 "partial reset of sub-envs {:?} is not supported by this environment. \
                  Per-lane reset is only available for an env that overrides \
                  `VectorEnv::reset_subset`. Use NEXT_STEP autoreset (the env resets done lanes \
@@ -122,19 +121,19 @@ pub trait VectorEnv: Send + Sync {
     async fn step(
         &mut self,
         req: VectorStepRequest,
-    ) -> std::result::Result<VectorStepResult, spaces::EnvRuntimeError>;
+    ) -> std::result::Result<VectorStepResult, EnvRuntimeError>;
 
     /// Produce a render frame for the current state.
     async fn render(
         &mut self,
         req: RenderRequest,
-    ) -> std::result::Result<RenderResult, spaces::EnvRuntimeError>;
+    ) -> std::result::Result<RenderResult, EnvRuntimeError>;
 
     /// Release resources and return metadata for any final episodes.
     async fn close(
         &mut self,
         req: CloseRequest,
-    ) -> std::result::Result<VectorCloseResult, spaces::EnvRuntimeError>;
+    ) -> std::result::Result<VectorCloseResult, EnvRuntimeError>;
 
     /// The phase split of the op just completed, cleared by the read.
     ///

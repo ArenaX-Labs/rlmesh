@@ -266,7 +266,7 @@ text of an author's env or model failure follows COR-27 (COR-P11).
   (`rs/error.rs`), which no Python exception reports (COR-4).
 - **Authoring.** Add `Error::environment` / `environment_recoverable` beside
   `model` / `model_recoverable` (`rs/error.rs`). Env authors return
-  `EnvRuntimeError` (`crates/rlmesh-spaces/src/errors.rs`), re-exported at
+  `EnvRuntimeError` (`rs/env/error.rs`), re-exported at
   `rs/spaces.rs` and `rs/prelude.rs`; it moves to `binding` (R-21, R-25).
 - **Plumbing impls** at `rs/error.rs` become `pub(crate)`
   functions (R-25).

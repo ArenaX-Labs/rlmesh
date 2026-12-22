@@ -1,14 +1,12 @@
 //! The wire space system ([`rlmesh_spaces`]): specs as public-field structs,
 //! payloads, builders, values and the core tensor.
 
-pub use rlmesh_spaces::{dtype, errors, meta, render, request, scalar, spaces, tensor, types};
+pub use rlmesh_spaces::{dtype, errors, meta, scalar, spaces, tensor, types};
 
-pub use rlmesh_spaces::errors::{EnvRuntimeError, SpaceError};
+pub use rlmesh_spaces::errors::SpaceError;
 
 pub use rlmesh_spaces::dtype::{DType, dtype_size};
 pub use rlmesh_spaces::meta::{MetaMap, MetaValue};
-pub use rlmesh_spaces::render::{RenderFrame, RenderRequest, RenderResult};
-pub use rlmesh_spaces::request::CloseRequest;
 pub use rlmesh_spaces::scalar::{
     Scalar, ScalarError, decode_scalars, encode_i64_scalars, encode_scalars,
 };

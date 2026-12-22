@@ -47,3 +47,45 @@ impl EnvError {
         }
     }
 }
+
+/// Why an env call failed.
+#[derive(Error, Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum EnvRuntimeError {
+    /// A space the env cannot serve.
+    #[error("invalid space: {0}")]
+    InvalidSpace(String),
+    /// A value that does not fit its space.
+    #[error("invalid value: {0}")]
+    InvalidValue(String),
+    /// A failure that ends the session.
+    #[error("runtime error: {0}")]
+    Runtime(String),
+    /// A failure the session survives.
+    #[error("recoverable runtime error: {0}")]
+    Recoverable(String),
+    /// A built-in Python exception, so a client can raise the same class.
+    #[error("{class}: {message}")]
+    Raised {
+        /// The exception class, such as `ValueError`.
+        class: String,
+        /// Its message.
+        message: String,
+        /// Whether the session survives it.
+        recoverable: bool,
+    },
+}
+
+impl EnvRuntimeError {
+    /// Whether the session stays usable after this error.
+    #[must_use]
+    pub fn is_recoverable(&self) -> bool {
+        match self {
+            Self::Raised { recoverable, .. } => *recoverable,
+            other => matches!(
+                other,
+                Self::InvalidSpace(_) | Self::InvalidValue(_) | Self::Recoverable(_)
+            ),
+        }
+    }
+}
