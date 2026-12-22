@@ -85,7 +85,7 @@ impl HostState {
             .ok()
     }
 
-    fn views_due(&mut self, snapshot: &AuthoritySnapshot) -> Vec<(DeviceView, Option<Vec<u8>>)> {
+    fn views_due(&mut self, snapshot: &AuthoritySnapshot) -> Vec<(DeviceView, bool)> {
         self.views.retain(|robot, _| asks_for_view(snapshot, robot));
         let refine = self.refine_ns();
         let mut due = Vec::new();
@@ -106,11 +106,8 @@ impl HostState {
             if wait {
                 continue;
             }
-            let sealed = asks_for_sealed_view(snapshot, robot)
-                .then(|| self.seal_view(&view))
-                .flatten();
             self.views.insert(robot.clone(), view.clone());
-            due.push((view, sealed));
+            due.push((view, asks_for_sealed_view(snapshot, robot)));
         }
         due
     }
@@ -187,38 +184,25 @@ impl HostState {
         self.send_views(views);
     }
 
-    fn send_views(&mut self, views: Vec<(DeviceView, Option<Vec<u8>>)>) {
-        for (view, sealed) in views {
-            match sealed {
-                Some(sealed) => self.publish_on(Topic::ParticipantView(view.robot), sealed),
-                None => self.publish_signed_view(&view),
+    fn send_views(&mut self, views: Vec<(DeviceView, bool)>) {
+        for (view, seal) in views {
+            let (topic, bytes) = if seal {
+                let sealed = self.seal_view(&view);
+                (Topic::ParticipantView(view.robot.clone()), sealed)
+            } else {
+                (Topic::HostView(view.robot.clone()), self.sign_view(&view))
+            };
+            match bytes {
+                Some(bytes) => self.publish_on(topic, bytes),
+                None => self.view_unsent(&view.robot),
             }
         }
     }
 
-    fn publish_signed_view(&mut self, view: &DeviceView) {
-        match self.sign_view(view) {
-            Some(signed) => self.publish_on(Topic::HostView(view.robot.clone()), signed),
-            None => {
-                self.views.remove(&view.robot);
-            }
-        }
-    }
-
-    /// The publish of `robot`'s view failed: a sealed one goes out signed instead, and after a
-    /// signed one the next publish sends it again.
-    pub(in crate::host) fn view_unsent(
-        &mut self,
-        robot: &ParticipantId,
-        sealed: bool,
-    ) -> Vec<Output> {
-        match self.views.get(robot).cloned() {
-            Some(view) if sealed => self.publish_signed_view(&view),
-            _ => {
-                self.views.remove(robot);
-            }
-        }
-        std::mem::take(&mut self.out)
+    /// `robot`'s view did not go out: the next publish sends it again, in the same form. A
+    /// robot that asks for sealed views reads no other.
+    pub(in crate::host) fn view_unsent(&mut self, robot: &ParticipantId) {
+        self.views.remove(robot);
     }
 }
 

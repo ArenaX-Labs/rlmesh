@@ -309,12 +309,13 @@ impl HostActor {
             }
             Topic::ParticipantView(robot) => {
                 warn!(%robot, %err, "sealed device view publish failed");
-                self.state.view_unsent(&robot, true)
+                self.state.view_unsent(&robot);
+                Vec::new()
             }
             Topic::HostView(robot) => {
-                let unsent = self.state.view_unsent(&robot, false);
                 warn!(%robot, %err, "device view publish failed");
-                unsent
+                self.state.view_unsent(&robot);
+                Vec::new()
             }
         }
     }

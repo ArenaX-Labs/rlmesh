@@ -188,24 +188,26 @@ fn a_view_is_sealed_when_both_sides_list_it_and_signed_otherwise() {
 }
 
 #[test]
-fn an_unsent_sealed_view_goes_out_signed_and_an_unsent_signed_one_goes_out_at_the_next_publish() {
+fn an_unsent_view_goes_out_in_the_same_form_at_the_next_publish() {
     let both = &[VIEW_DEVICE, VIEW_DEVICE_SEALED][..];
     let cases = [
-        ("sealed", both, true, vec!["publish view robot"], 0),
-        ("signed", &[VIEW_DEVICE][..], false, Vec::new(), 1),
-        ("delivered", &[VIEW_DEVICE][..], false, Vec::new(), 0),
+        ("sealed", both, false, [1, 0]),
+        ("signed", &[VIEW_DEVICE][..], false, [0, 1]),
+        ("delivered", both, true, [0, 0]),
     ];
-    for (case, supports, sealed, at_once, next) in cases {
+    for (case, supports, delivered, next) in cases {
         let (mut host, _) = Host::new();
         let robot = host.robot(T0, "robot", supports, ARM);
-        let outputs = if case == "delivered" {
-            Vec::new()
-        } else {
-            host.state.view_unsent(&robot.id, sealed)
-        };
-        assert_eq!(labels(&outputs), at_once, "{case}");
+        if !delivered {
+            host.state.view_unsent(&robot.id);
+        }
         let outputs = host.step(T0 + MS, Input::Republish);
-        assert_eq!(views(&outputs, &robot.id), next, "{case}");
+        let sent = [
+            Topic::ParticipantView(robot.id.clone()),
+            Topic::HostView(robot.id.clone()),
+        ]
+        .map(|topic| published(&outputs, &topic).len());
+        assert_eq!(sent, next, "{case}");
     }
 }
 

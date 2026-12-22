@@ -130,9 +130,9 @@ pub fn session_participant_at_pair(
 pub const VIEW_DEVICE: &str = "view.device";
 
 /// A robot's `Attach.supports` asks for its device view sealed under its own
-/// `k_down` on `p/{robot}/view` as well (kind 20): a board opens that at a
-/// symmetric cipher's cost instead of checking a signature on each view. A
-/// host listing it publishes both; the signed view stays for every other reader.
+/// `k_down` on `p/{robot}/view` (kind 20): a board opens that at a symmetric
+/// cipher's cost and checks no signature. A host listing it publishes this view
+/// to such a robot in place of the signed one.
 pub const VIEW_DEVICE_SEALED: &str = "view.device.sealed";
 
 /// A robot's `Attach.supports` asks for its device view without its parts
