@@ -20,6 +20,8 @@ if TYPE_CHECKING:
 
 #: Cap on the contract-branch table; every branch is constructed once at describe time.
 _MAX_TAG_BRANCHES = 8
+#: The longest chunk a run takes, the runtime's own limit.
+_MAX_CHUNK = 1024
 
 
 class EnvFactory(ABC):
@@ -69,7 +71,7 @@ class EnvFactory(ABC):
     #: turns a time (``replan_every="100ms"``) into ticks at it; ``None`` declares
     #: none, and the clock then takes ticks only.
     tick_hz: ClassVar[float | None] = None
-    #: The env's chunk: how many upcoming actions it wants handed over at once,
+    #: The env's chunk: how many upcoming actions, 1 to 1024, it wants handed over at once,
     #: stamped as ``metadata[rlmesh.ENV_CHUNK_KEY]``. A run hands each chunk to
     #: the env's ``plan(actions)`` before stepping its first action, and replans
     #: on a multiple of it; ``None`` declares none (one action at a time).
@@ -361,13 +363,18 @@ def _tag_branches(cls: type[EnvFactory]) -> list[dict[str, Any]]:
 
 
 def _check_chunk(cls: type[EnvFactory]) -> None:
-    """Reject a chunk that is not a positive integer."""
+    """Reject a chunk no run accepts."""
     chunk = cast("object", cls.chunk)
     if chunk is None:
         return
-    if isinstance(chunk, bool) or not isinstance(chunk, int) or chunk <= 0:
+    if (
+        isinstance(chunk, bool)
+        or not isinstance(chunk, int)
+        or not 1 <= chunk <= _MAX_CHUNK
+    ):
         raise TypeError(
-            f"{cls.__name__}.chunk must be a positive number of actions, got {chunk!r}"
+            f"{cls.__name__}.chunk must be a whole number of actions from 1 to "
+            f"{_MAX_CHUNK}, got {chunk!r}"
         )
 
 

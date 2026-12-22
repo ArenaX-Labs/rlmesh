@@ -809,6 +809,17 @@ class PyViewer:
 
 @typing.final
 class ServeOptions:
+    r"""
+    How an env or a model is served.
+    
+    `protection` is how a served env or model protects its drivers' requests and its
+    answers: `"integrity"` (nobody can alter or forge them) or `"encrypted"` (nobody on the
+    network can read observations and actions either, at about twice the cost on payloads
+    of a megabyte and more). `None` follows `RLMESH_PAIR_PROTECTION`, else integrity when
+    the server listens on loopback and encrypted on any other address.
+    
+    `close_timeout_seconds` bounds the close: `None` is 5 s for an env and 30 s for a model.
+    """
     @property
     def close_timeout_seconds(self) -> typing.Optional[builtins.float]: ...
     @property
@@ -816,14 +827,8 @@ class ServeOptions:
         r"""
         `"integrity"`, `"encrypted"`, or `None` for the default.
         """
-    def __new__(cls, *, close_timeout_seconds: typing.Optional[builtins.float] = None, protection: typing.Optional[builtins.str] = None) -> ServeOptions:
-        r"""
-        `protection` is how a served env or model protects its drivers' requests and its
-        answers: `"integrity"` (nobody can alter or forge them) or `"encrypted"` (nobody on the
-        network can read observations and actions either, at about twice the cost on payloads
-        of a megabyte and more). `None` follows `RLMESH_PAIR_PROTECTION`, else integrity when
-        the server listens on loopback and encrypted on any other address.
-        """
+    def __new__(cls, *, close_timeout_seconds: typing.Optional[builtins.float] = None, protection: typing.Optional[builtins.str] = None) -> ServeOptions: ...
+    def __repr__(self) -> builtins.str: ...
 
 @typing.final
 class Space:

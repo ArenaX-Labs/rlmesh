@@ -97,6 +97,17 @@ def test_a_served_envs_default_level_follows_the_address_it_listens_on(
         server.shutdown()
 
 
+def test_serve_options_print_what_they_set() -> None:
+    assert (
+        repr(rlmesh.ServeOptions())
+        == "ServeOptions(close_timeout_seconds=None, protection=None)"
+    )
+    options = rlmesh.ServeOptions(close_timeout_seconds=2, protection="encrypted")
+    assert repr(options) == (
+        'ServeOptions(close_timeout_seconds=2.0, protection="encrypted")'
+    )
+
+
 def test_a_server_and_a_driver_refuse_an_unknown_suite_in_the_environment(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

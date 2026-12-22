@@ -31,6 +31,14 @@ pub fn env_server_wait(
     server.wait_outcome(timeout)
 }
 
+/// Refuses a contract whose declared chunk is not a whole number of actions in range, as the
+/// ValueError class, before anything serves it.
+pub fn check_env_chunk(contract: &rlmesh_spaces::EnvContract) -> crate::Result<()> {
+    crate::clock::declared_env_chunk(contract)
+        .map(|_| ())
+        .map_err(crate::Error::invalid_argument)
+}
+
 /// Validate a required session participant address.
 pub fn normalize_connect_address(address: Option<&str>) -> crate::Result<String> {
     crate::env::client::normalize_connect_address(address)

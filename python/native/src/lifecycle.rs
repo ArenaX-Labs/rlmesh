@@ -6,6 +6,15 @@ use pyo3::prelude::*;
 use pyo3_stub_gen::derive::{gen_stub_pyclass, gen_stub_pyfunction, gen_stub_pymethods};
 use rlmesh::ServeOptions;
 
+/// How an env or a model is served.
+///
+/// `protection` is how a served env or model protects its drivers' requests and its
+/// answers: `"integrity"` (nobody can alter or forge them) or `"encrypted"` (nobody on the
+/// network can read observations and actions either, at about twice the cost on payloads
+/// of a megabyte and more). `None` follows `RLMESH_PAIR_PROTECTION`, else integrity when
+/// the server listens on loopback and encrypted on any other address.
+///
+/// `close_timeout_seconds` bounds the close: `None` is 5 s for an env and 30 s for a model.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyclass)]
 #[pyclass(
     module = "rlmesh._rlmesh",
@@ -21,11 +30,6 @@ pub struct PyServeOptions {
 #[cfg_attr(feature = "stub-gen", gen_stub_pymethods)]
 #[pymethods]
 impl PyServeOptions {
-    /// `protection` is how a served env or model protects its drivers' requests and its
-    /// answers: `"integrity"` (nobody can alter or forge them) or `"encrypted"` (nobody on the
-    /// network can read observations and actions either, at about twice the cost on payloads
-    /// of a megabyte and more). `None` follows `RLMESH_PAIR_PROTECTION`, else integrity when
-    /// the server listens on loopback and encrypted on any other address.
     #[new]
     #[pyo3(signature = (*, close_timeout_seconds=None, protection=None))]
     fn new(
@@ -54,6 +58,16 @@ impl PyServeOptions {
     #[getter]
     fn protection(&self) -> Option<&'static str> {
         self.options.protection.map(rlmesh::Protection::name)
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "ServeOptions(close_timeout_seconds={}, protection={})",
+            self.close_timeout_seconds()
+                .map_or_else(|| "None".to_string(), |seconds| format!("{seconds:?}")),
+            self.protection()
+                .map_or_else(|| "None".to_string(), |level| format!("{level:?}")),
+        )
     }
 }
 

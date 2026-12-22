@@ -440,6 +440,7 @@ pub fn derive_env_contract(env_ref: &Bound<'_, PyAny>) -> PyResult<(EnvContract,
         num_envs: num_envs as u32,
         autoreset_mode: derive_autoreset_mode(env_ref)?,
     };
+    rlmesh::binding::env::check_env_chunk(&env_contract).map_err(crate::types::to_py_err)?;
     Ok((env_contract, uses_vector_api))
 }
 

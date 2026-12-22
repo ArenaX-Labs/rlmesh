@@ -326,7 +326,6 @@
       "capability_reason": "A real-time robot's own control loop raises it; conformance covers environments, models and their values."
     },
     "rlmesh.ServeOptions": {
-      "description": "Server lifecycle options.",
       "capability": "env.serve.background",
       "members": {
         "close_timeout_seconds": {

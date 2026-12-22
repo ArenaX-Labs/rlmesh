@@ -933,6 +933,14 @@ pub(crate) struct ClockInputs {
     pub(crate) default_replan: u32,
 }
 
+/// `value` as its author wrote it: JSON, which has no infinity or NaN.
+fn as_declared(value: &rlmesh_spaces::MetaValue) -> String {
+    match value {
+        rlmesh_spaces::MetaValue::Float(float) if !float.is_finite() => float.to_string(),
+        value => crate::specs::meta_to_json(value).to_string(),
+    }
+}
+
 /// The tick rate `contract` declares under [`ENV_TICK_HZ_KEY`](crate::ENV_TICK_HZ_KEY):
 /// `Ok(None)` when it declares none, `Err` when the declaration is not a positive number.
 pub(crate) fn declared_tick_hz(
@@ -952,8 +960,9 @@ pub(crate) fn declared_tick_hz(
         Ok(Some(rate))
     } else {
         Err(format!(
-            "the env declares metadata[\"{key}\"]={declared:?}, which is not a positive \
-             number of steps per second"
+            "the env declares metadata[\"{key}\"]={}, which is not a positive number of steps \
+             per second",
+            as_declared(declared)
         ))
     }
 }
@@ -973,8 +982,9 @@ pub(crate) fn declared_env_chunk(
     match declared.lowered() {
         MetaValue::Int(chunk) if (1..=i64::from(max)).contains(&chunk) => Ok(chunk as u32),
         _ => Err(format!(
-            "the env declares metadata[\"{key}\"]={declared:?}, which is not a whole number of \
-             actions from 1 to {max}"
+            "the env declares metadata[\"{key}\"]={}, which is not a whole number of actions \
+             from 1 to {max}",
+            as_declared(declared)
         )),
     }
 }

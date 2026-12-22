@@ -243,15 +243,27 @@ def test_an_env_factory_declares_its_chunk() -> None:
             return gym.make("Pendulum-v1")
 
     assert Chunked().make().metadata[rlmesh.ENV_CHUNK_KEY] == 16
-    for bad in (0, 2.0, True):
+    for bad in (0, 2.0, True, 1025):
         with pytest.raises(
-            TypeError, match="chunk must be a positive number of actions"
+            TypeError, match="chunk must be a whole number of actions from 1 to 1024"
         ):
             type(
                 "_Bad",
                 (rlmesh.EnvFactory,),
                 {"chunk": bad, "make": lambda self: gym.make("Pendulum-v1")},
             )
+
+
+@pytest.mark.parametrize(("bad", "shown"), [(1025, "=1025,"), ("4", '="4",')])
+def test_a_run_refuses_an_env_whose_metadata_declares_no_usable_chunk(
+    bad: object, shown: str
+) -> None:
+    pendulum = gym.make("Pendulum-v1")
+    pendulum.metadata = {**pendulum.metadata, rlmesh.ENV_CHUNK_KEY: bad}
+    with pytest.raises(ValueError, match="from 1 to 1024") as refused:
+        rlmesh.Model(rlmesh.RANDOM_SAMPLE).run(pendulum, episodes=1)
+    assert shown in str(refused.value)
+    assert not str(refused.value).startswith("serve failed")
 
 
 def test_a_served_env_carries_its_step_rate_to_the_driver() -> None:

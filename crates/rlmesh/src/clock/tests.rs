@@ -203,15 +203,19 @@ fn the_tick_rate_is_the_declared_step_rate_and_never_render_fps() {
         let contract = contract_with(crate::ENV_TICK_HZ_KEY, value);
         assert_eq!(declared_tick_hz(&contract), Ok(expected));
     }
-    for bad in [
-        MetaValue::Int(0),
-        MetaValue::Float(-5.0),
-        MetaValue::String("20".into()),
+    for (bad, shown) in [
+        (MetaValue::Int(0), "0"),
+        (MetaValue::Float(-5.0), "-5.0"),
+        (MetaValue::Float(f64::INFINITY), "inf"),
+        (MetaValue::Float(f64::NAN), "NaN"),
+        (MetaValue::String("20".into()), "\"20\""),
     ] {
-        let why = declared_tick_hz(&contract_with(crate::ENV_TICK_HZ_KEY, bad)).unwrap_err();
-        assert!(
-            why.contains("not a positive number of steps per second"),
-            "{why}"
+        assert_eq!(
+            declared_tick_hz(&contract_with(crate::ENV_TICK_HZ_KEY, bad)).unwrap_err(),
+            format!(
+                "the env declares metadata[\"rlmesh.env.v1.tick_hz\"]={shown}, which is not a \
+                 positive number of steps per second"
+            )
         );
     }
 }
