@@ -9,6 +9,7 @@ use super::types::{
 };
 use crate::binding::spaces::{self, RenderResult};
 use crate::timing::{EndpointPhases, elapsed_ns};
+use futures::FutureExt as _;
 use rlmesh_spaces::spaces::{PolicyOutcome, ValidationPolicy};
 use std::collections::{BTreeMap, HashSet};
 use std::time::Instant;
@@ -421,20 +422,20 @@ impl WireLaneAdapter {
             .collect::<Result<Vec<_>, EnvError>>()?;
 
         let call_started = Instant::now();
-        let calls = lanes.iter().enumerate().map(|(pos, &lane)| {
+        let results = all_or_fatal(lanes.iter().enumerate().map(|(pos, &lane)| {
             let request = spaces::request::ResetRequest {
                 seed: seeds.get(pos).copied(),
                 options: lane_options[pos].clone(),
                 timeout_ms,
             };
             self.lanes.reset(lane, request)
-        });
-        let results = on_every_lane(calls, &lanes, "reset").await?;
+        }))
+        .await;
         let call_ns = elapsed_ns(call_started);
         let mut observations = Vec::with_capacity(lanes.len());
         let mut infos = Vec::with_capacity(lanes.len());
         let mut phases = Vec::with_capacity(lanes.len());
-        for (result, lane_phases) in results {
+        for (result, lane_phases) in gather_lane_results(results?, &lanes, "reset")? {
             observations.extend(result.observation);
             infos.push(result.info);
             phases.push(lane_phases);
@@ -479,7 +480,7 @@ impl WireLaneAdapter {
             &mut warnings,
         )?;
         let call_started = Instant::now();
-        let calls = lanes.iter().zip(actions).map(|(&lane, action)| {
+        let results = all_or_fatal(lanes.iter().zip(actions).map(|(&lane, action)| {
             self.lanes.step(
                 lane,
                 spaces::request::StepRequest {
@@ -487,14 +488,14 @@ impl WireLaneAdapter {
                     timeout_ms,
                 },
             )
-        });
-        let results = on_every_lane(calls, &lanes, "step").await?;
+        }))
+        .await;
         let call_ns = elapsed_ns(call_started);
         let mut result = super::types::StepResult::default();
         let mut infos = Vec::with_capacity(lanes.len());
         let mut done = Vec::with_capacity(lanes.len());
         let mut phases = Vec::with_capacity(lanes.len());
-        for (step, lane_phases) in results {
+        for (step, lane_phases) in gather_lane_results(results?, &lanes, "step")? {
             result.observations.extend(step.observation);
             result.rewards.push(step.reward);
             result.terminated.push(step.terminated);
@@ -538,11 +539,14 @@ impl WireLaneAdapter {
                 }
             }
         }
-        let calls = lanes
-            .iter()
-            .zip(per_lane)
-            .map(|(&lane, actions)| self.lanes.plan(lane, actions));
-        on_every_lane(calls, &lanes, "plan").await.map(|_| ())
+        let results = all_or_fatal(
+            lanes
+                .iter()
+                .zip(per_lane)
+                .map(|(&lane, actions)| self.lanes.plan(lane, actions)),
+        )
+        .await;
+        gather_lane_results(results?, &lanes, "plan").map(|_| ())
     }
 
     async fn render_native(
@@ -733,37 +737,39 @@ mod served {
     }
 }
 
-/// Runs one call on each lane. A lane that fails for good is the whole answer, at once: waiting for
-/// a slow lane could outlast a stopping server and lose the reason.
-async fn on_every_lane<T>(
+/// Every lane's result, or at once the first failure that is for good: waiting for a slow lane could
+/// outlast a stopping server and lose the reason.
+fn all_or_fatal<T>(
     calls: impl IntoIterator<Item = impl Future<Output = LaneReply<T>>>,
+) -> impl Future<Output = Result<Vec<LaneStep<T>>, EnvError>> {
+    futures::future::try_join_all(calls.into_iter().map(|call| {
+        call.map(|result| match result.map_err(gym_error_to_env_error) {
+            Err(error) if !error.is_recoverable => Err(error),
+            result => Ok(result),
+        })
+    }))
+}
+
+/// What one lane answered, its failure one the driver can recover from.
+type LaneStep<T> = Result<(T, EndpointPhases), EnvError>;
+
+fn gather_lane_results<T>(
+    results: Vec<LaneStep<T>>,
     lanes: &[usize],
     op: &str,
 ) -> Result<Vec<(T, EndpointPhases)>, EnvError> {
-    let results = futures::future::try_join_all(calls.into_iter().map(|call| async {
-        match call.await.map_err(gym_error_to_env_error) {
-            Err(error) if !error.is_recoverable => Err(error),
-            result => Ok(result),
-        }
-    }))
-    .await?;
-    let mut failed = None;
+    if results.iter().all(Result::is_ok) {
+        return Ok(results.into_iter().filter_map(Result::ok).collect());
+    }
+    let mut failed = Vec::new();
     let mut moved = Vec::new();
-    let mut done = Vec::with_capacity(lanes.len());
     for (result, &lane) in results.into_iter().zip(lanes) {
         match result {
-            Ok(result) => {
-                moved.push(lane);
-                done.push(result);
-            }
-            Err(error) => {
-                failed.get_or_insert((lane, error));
-            }
+            Ok(_) => moved.push(lane),
+            Err(error) => failed.push((lane, error)),
         }
     }
-    let Some((lane, first)) = failed else {
-        return Ok(done);
-    };
+    let (lane, first) = failed.swap_remove(0);
     if moved.is_empty() {
         return Err(first);
     }
