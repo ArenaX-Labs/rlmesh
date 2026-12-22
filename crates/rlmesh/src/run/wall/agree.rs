@@ -14,10 +14,6 @@ use crate::lockstep::part_roles::TCP;
 use crate::lockstep::robot_env::{FRAME_HELP, PartRole, RobotContract};
 use crate::{Error, Result};
 
-/// What a chunk of deltas is played as.
-const STEPS: &str = "each action of a chunk is one step, added to the one before it. If the model \
-     measures a chunk from the pose it began at, have it take the differences first";
-
 /// A leaf of the spec and the robot's part it reads or commands.
 pub(super) struct Bound<'a> {
     pub(super) leaf: Leaf,
@@ -69,10 +65,7 @@ impl Bound<'_> {
 
     /// How many of the model's own elements the leaf is.
     fn width(&self) -> usize {
-        match self.leaf.commands() {
-            true => self.sent,
-            false => self.order.len(),
-        }
+        self.leaf.width(&self.order, self.sent)
     }
 
     /// The name of the `i`th value on `side`: the robot's (`true`) or the model's own.
@@ -108,20 +101,17 @@ fn has_angles(encoding: &str) -> bool {
 /// The SI name of what `role`'s values measure, for a refusal.
 fn unit_name(at: &PartRole, part: &PartSpec) -> &'static str {
     use rlmesh_session::spec::{Kind, kinds};
-    let fields = fields_of(at, part);
     if at.role.ends_with("rot") {
         return "radians";
     }
-    let field = match (at.field, at.role.ends_with("pos")) {
-        (Some(name), _) => fields.iter().find(|f| f.name == name),
-        (None, true) => fields.iter().find(|f| f.name == "pos"),
-        (None, false) => fields.first(),
-    };
     let quantity = Kind::parse(&part.kind)
         .ok()
-        .zip(field)
+        .zip(field_of(at, part))
         .map(|(kind, field)| kinds::quantity(kind, &field.name, &field.unit));
-    match (quantity.map(|q| q.si()).unwrap_or_default(), fields.len()) {
+    match (
+        quantity.map(|q| q.si()).unwrap_or_default(),
+        fields_of(at, part).len(),
+    ) {
         ("rad", _) => "radians",
         ("m", _) => "metres",
         ("m/s", 2) => "m/s and rad/s",
@@ -199,13 +189,12 @@ impl Open<'_> {
         if self.bound.part.kind != "gripper" || self.bound.leaf.get("range").is_some() || split {
             return;
         }
-        let means = match self.bound.leaf.is("binary") {
-            true => {
-                "it is binary, and splits at the middle of its own range: 0 closed to 1 open on the robot"
-            }
-            false => "0 closed to 1 open on the robot",
+        let splits = match self.bound.leaf.is("binary") {
+            true => "it is binary, and splits at the middle of its own range: ",
+            false => "",
         };
-        self.unsaid.push(format!("range ({means})"));
+        let range = format!("range ({splits}0 closed to 1 open on the robot)");
+        self.unsaid.push(range);
     }
 
     fn frame(&mut self) {
@@ -249,9 +238,10 @@ impl Open<'_> {
         };
         match self.bound.leaf.text("reference") {
             None => {
+                let meaning::Gap { what, remedy } = meaning::STEPS;
                 let steps = match self.bound.at.role.ends_with("rot") {
                     true => String::new(),
-                    false => format!("; {STEPS}"),
+                    false => format!(". That means {what}: {remedy}"),
                 };
                 let means = format!("{robot:?} on the robot, added to {added}{steps}");
                 self.unsaid("reference", value, &means);
@@ -338,6 +328,12 @@ pub(super) fn fields<'p>(at: &'p PartRole, part: &'p PartSpec) -> Vec<&'p str> {
         Some(name) => vec![name],
         None => all.iter().map(|f| f.name.as_str()).collect(),
     }
+}
+
+/// The first field of `part` a role reads or commands.
+fn field_of<'p>(at: &PartRole, part: &'p PartSpec) -> Option<&'p FieldSpec> {
+    let first = *fields(at, part).first()?;
+    fields_of(at, part).iter().find(|field| field.name == first)
 }
 
 /// `parts` with the spec's joint names on those the robot does not name, so that a spec that
@@ -751,8 +747,7 @@ pub(super) fn unproven(
 /// a `unit` does not count it, so nothing proves it.
 fn own_sizes(place: &str, bound: &Bound<'_>) -> Option<String> {
     let (leaf, at, part) = (&bound.leaf, bound.at, bound.part);
-    let field = *fields(at, part).first()?;
-    let field = fields_of(at, part).iter().find(|f| f.name == field)?;
+    let field = field_of(at, part)?;
     if bound.robot("unit").is_none() || !leaf.sizes_differ(bound.width()) {
         return None;
     }

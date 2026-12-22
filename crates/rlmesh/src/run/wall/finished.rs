@@ -99,6 +99,11 @@ impl Leaf {
         matches!(self.at, At::Action(_))
     }
 
+    /// How many of the model's own elements it is, where `sent` are given and `order` arrive.
+    pub(super) fn width(&self, order: &[usize], sent: usize) -> usize {
+        if self.commands() { sent } else { order.len() }
+    }
+
     pub(super) fn get(&self, key: &str) -> Option<&Json> {
         self.json.get(key).filter(|value| !value.is_null())
     }
@@ -460,8 +465,7 @@ pub(super) fn measured(
     sent: usize,
 ) -> Option<Astray> {
     let commands = leaf.commands();
-    let width = if commands { sent } else { order.len() };
-    let means = leaf.measured(width);
+    let means = leaf.measured(leaf.width(order, sent));
     if let Some((from, to)) = built.converts() {
         if matches!(built, Built::Reading(_, piece) if piece.post_rotate.is_some()) {
             return None;
@@ -560,8 +564,7 @@ pub(super) fn gripper(built: &Built<'_>, leaf: &Leaf, width: usize) -> Option<As
 
 /// The leaf that maps a value with no unit as `built` does, without its range.
 pub(super) fn unranged(built: &Built<'_>, leaf: &Leaf, order: &[usize], sent: usize) -> Leaf {
-    let width = if leaf.commands() { sent } else { order.len() };
-    let mut line = leaf.own(width);
+    let mut line = leaf.own(leaf.width(order, sent));
     let zeros = built.put(&vec![0.0; sent]);
     for (i, from) in order.iter().enumerate() {
         let mut values = vec![0.0; sent];

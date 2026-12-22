@@ -134,11 +134,13 @@ const OWN: Rule = Said(Gap {
     remedy: "command a small value and measure what the part does",
 });
 
-const STEP: Rule = Said(Gap {
+/// Of a chunk of deltas.
+pub(super) const STEPS: Gap = Gap {
     what: "that each action of a chunk is one step, added to the one before it",
     remedy: "if the model measures a chunk from the pose it began at, have it take the differences \
              first, or the robot goes many times too far",
-});
+};
+const STEP: Rule = Said(STEPS);
 /// Of a scale list that gives each element a size of its own, whatever its unit's row says.
 pub(super) const SIZES: Gap = Gap {
     what: "the spec gives each element a scale of its own, and nothing checks those numbers",

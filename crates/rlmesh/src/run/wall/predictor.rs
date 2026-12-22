@@ -191,9 +191,10 @@ impl<'a, 'h> WallPredictor<'a, 'h> {
         let grippers = contract.commands.iter().filter(|c| gripper(&c.entry));
         for field in grippers.flat_map(|c| &c.fields) {
             for value in vector.iter_mut().skip(field.offset).take(field.len) {
-                let kept = value.clamp(0.0, 1.0);
-                self.clamped += u64::from(value.is_finite() && kept != *value);
-                *value = if value.is_finite() { kept } else { *value };
+                if value.is_finite() && !(0.0..=1.0).contains(value) {
+                    *value = value.clamp(0.0, 1.0);
+                    self.clamped += 1;
+                }
             }
         }
         vector
