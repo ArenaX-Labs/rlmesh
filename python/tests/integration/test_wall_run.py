@@ -5,6 +5,7 @@ Every wait is on an event or a condition; nothing asserts on how long anything t
 
 from __future__ import annotations
 
+import contextlib
 import signal
 import threading
 from collections.abc import Iterator, Sequence
@@ -17,6 +18,7 @@ import pytest
 import rlmesh
 import rlmesh.adapters as adapt
 import rlmesh.numpy
+from live_support import served_model
 from rlmesh.numpy import realtime
 from rlmesh.numpy.realtime import Command, Safe, parts
 
@@ -377,3 +379,60 @@ def test_a_role_no_part_gives_names_the_parts_a_custom_input_reads() -> None:
     assert "skin (tactile)" in message
     assert "custom input" in message
     assert hooks.calls == ["run_start", "run_end"]
+
+
+class Two(rlmesh.RunHooks):
+    """Stops the run at its second predict, and keeps what the model was given."""
+
+    def __init__(self) -> None:
+        self.observations: list[Any] = []
+
+    def on_step(self, event: rlmesh.StepEvent) -> None:
+        self.observations.append(event.observation)
+        if event.step == 1:
+            raise rlmesh.StopRun
+
+
+@pytest.mark.parametrize("served", [False, True])
+@pytest.mark.parametrize("spec", [SPEC, rlmesh.NO_ADAPTER], ids=["spec", "no_adapter"])
+def test_a_model_with_or_without_a_spec_runs_here_or_served(
+    arm: Arm, spec: Any, served: bool
+) -> None:
+    arm.robot.arm()
+    model = rlmesh.numpy.Model(lambda obs: np.zeros(7, np.float32), spec=spec)
+    with contextlib.ExitStack() as stack:
+        if served:
+            address = stack.enter_context(served_model(model))
+            model = rlmesh.numpy.Model(address)
+        stack.callback(model.close)
+        hooks = Two()
+        result = model.run(
+            arm.robot.address, clock=rlmesh.Clock.wall(tick_hz=20), hooks=hooks
+        )
+    assert result.wall is not None
+    assert result.wall.starts == 2
+    assert set(hooks.observations[0]) == {
+        "scene.cam",
+        "wrist.cam",
+        "tcp",
+        "gripper",
+        "task",
+    }
+    assert arm.commanded.wait(WAIT)
+
+
+def test_a_custom_input_reads_a_part_as_the_robot_sends_it(arm: Arm) -> None:
+    arm.robot.arm()
+    given: list[Any] = []
+
+    def predict(observation: Any) -> Any:
+        given.append(observation["height"])
+        return np.zeros(1, np.float32)
+
+    spec = adapt.ModelSpec(
+        input={"height": adapt.Custom(transform=lambda obs: obs["tcp"]["pos"][2:])},
+        output=adapt.Action(adapt.Actuator(adapt.ACTION_GRIPPER, dim=1)),
+    )
+    with closing(rlmesh.numpy.Model(predict, spec=spec)) as model:
+        model.run(arm.robot.address, clock=rlmesh.Clock.wall(tick_hz=20), hooks=Two())
+    np.testing.assert_allclose(given[0], [0.3], atol=1e-6)

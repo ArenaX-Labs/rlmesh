@@ -59,8 +59,11 @@ pub(super) struct PyRouteResolver {
 
 #[async_trait]
 impl RouteResolver for PyRouteResolver {
-    fn action_targets(&self) -> Option<rlmesh::binding::model::ActionTargets> {
-        self.drives.clone()
+    fn drives(&self) -> rlmesh::binding::model::Drives {
+        match &self.drives {
+            Some(targets) => rlmesh::binding::model::Drives::Spec(targets.clone()),
+            None => rlmesh::binding::model::Drives::NoSpec,
+        }
     }
 
     async fn resolve(

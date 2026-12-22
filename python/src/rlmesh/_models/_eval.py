@@ -576,9 +576,9 @@ class RunHooks:
     to raise one decides. Hooks run inline, so a slow hook slows the loop.
 
     A run on ``Clock.wall()`` has no episodes. It calls :meth:`on_run_start`,
-    :meth:`transform_action`, :meth:`on_step` and :meth:`on_run_end`, and never
-    :meth:`on_episode_start`, :meth:`on_episode_end` or
-    :meth:`transform_observation`. ``EndEpisode`` ends the run there, as
+    both transforms, :meth:`on_step` and :meth:`on_run_end`, and never
+    :meth:`on_episode_start` or :meth:`on_episode_end`. An observation holds only the
+    parts the model reads. ``EndEpisode`` ends the run there, as
     ``StopRun`` does.
     """
 
@@ -631,8 +631,10 @@ class RunHooks:
         end the episode, on ``run`` and on a :meth:`Model.bind
         <rlmesh.Model.bind>` alike; on a binding, ``reset`` and ``step`` return
         the replacement. An exception aborts the run, or ends a binding's
-        episode. :meth:`on_step` reports the observation the model saw. Never
-        called on ``Clock.wall()``.
+        episode. :meth:`on_step` reports the observation the model saw.
+
+        On ``Clock.wall()``, called for each predict, with its count as ``step``.
+        Raising :class:`StopRun` here ends the run before the model predicts.
 
         Args:
             observation: The lane's observation, decoded as the env's framework.
