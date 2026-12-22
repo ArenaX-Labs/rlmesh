@@ -62,15 +62,11 @@ def _tree(value: object, leaf: Any) -> object:
 
 
 def _clients() -> list[tuple[Any, Any]]:
+    import torch
     from rlmesh.numpy import RemoteVectorEnv as NumpyVectorEnv
+    from rlmesh.torch import RemoteVectorEnv as TorchVectorEnv
 
-    clients: list[tuple[Any, Any]] = [(NumpyVectorEnv, np.asarray)]
-    try:
-        import torch
-        from rlmesh.torch import RemoteVectorEnv as TorchVectorEnv
-    except ImportError:
-        return clients
-    return [*clients, (TorchVectorEnv, torch.as_tensor)]
+    return [(NumpyVectorEnv, np.asarray), (TorchVectorEnv, torch.as_tensor)]
 
 
 @pytest.mark.parametrize("name", SPACES)

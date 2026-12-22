@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import _thread
+import threading
 from collections.abc import Callable
 from typing import Any, cast
 
@@ -62,28 +64,35 @@ def test_a_binding_steps_the_env_by_hand() -> None:
 
 
 def test_ctrl_c_interrupts_a_step_the_env_is_stuck_in() -> None:
-    import _thread
-    import threading
-
-    release = threading.Event()
+    entered, release = threading.Event(), threading.Event()
 
     class _StuckEnv(_TinyEnv):
         def step(
             self, action: object
         ) -> tuple[int, float, bool, bool, dict[str, object]]:
-            release.wait(10)
+            entered.set()
+            while not release.wait(0.05):
+                pass
             return super().step(action)
+
+    def press() -> None:
+        entered.wait()
+        _thread.interrupt_main()
 
     with rlmesh.Model(lambda obs: 0).bind(_StuckEnv()) as binding:
         binding.reset()
-        timer = threading.Timer(0.2, _thread.interrupt_main)
-        timer.start()
+        ctrl_c = threading.Thread(target=press)
+        watchdog = threading.Timer(10, release.set)
+        ctrl_c.start()
+        watchdog.start()
         try:
             with pytest.raises(KeyboardInterrupt):
                 binding.step()
+            assert not release.is_set(), "the step ran to its end"
         finally:
+            watchdog.cancel()
             release.set()
-            timer.join()
+            ctrl_c.join()
 
 
 def test_a_predict_exception_keeps_its_own_type() -> None:
