@@ -120,8 +120,7 @@ description = "Check the reviewed Stable Python to Rust/C/C++ parity manifest"
 run = [
   "uv run pytest tools/rlmesh_api_surface/tests -q",
   "uv run python -m rlmesh_api_surface.parity",
-  "uv run pytest tests/parity/test_defaults_generator.py -q",
-  "uv run python tests/parity/generate_defaults.py --check",
+  "uv run python -m rlmesh_api_surface.rust_defaults --check",
 ]
 
 [tasks."check:capabilities"]

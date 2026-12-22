@@ -4,19 +4,19 @@ RLMesh is one Rust core with a binding per language. This page says where each p
 
 ## Directories
 
-| Path                             | Holds                                                                                              |
-| -------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `crates/`                        | The Rust crates. `rlmesh-capi` is the C API: `rlmesh.h` and the library every C-based binding uses |
-| `python/`                        | The Python package, the supported surface                                                          |
-| `javascript/`                    | The Node and browser package                                                                       |
-| `csharp/`                        | The C# package                                                                                     |
-| `cpp/`                           | The C++ wrapper `rlmesh.hpp`, its CMake package and its tests                                      |
-| `integrations/`                  | Hosts that embed a binding: Unity, Unreal and ESP32                                                |
-| `examples/<language>/`           | Example programs                                                                                   |
-| `conformance/`                   | The conformance catalogue, driver, Python program and binding files                                |
-| `tests/parity/`, `tests/system/` | Tests that span languages: the generated defaults check and the installed-wheel harness            |
-| `tools/`                         | Scripts that serve the whole repo: `dev/`, `release/`, `policy/` and `registry.py`                 |
-| `docs/`                          | Maintainer docs, specs and editions                                                                |
+| Path                   | Holds                                                                                              |
+| ---------------------- | -------------------------------------------------------------------------------------------------- |
+| `crates/`              | The Rust crates. `rlmesh-capi` is the C API: `rlmesh.h` and the library every C-based binding uses |
+| `python/`              | The Python package, the supported surface                                                          |
+| `javascript/`          | The Node and browser package                                                                       |
+| `csharp/`              | The C# package                                                                                     |
+| `cpp/`                 | The C++ wrapper `rlmesh.hpp`, its CMake package and its tests                                      |
+| `integrations/`        | Hosts that embed a binding: Unity, Unreal and ESP32                                                |
+| `examples/<language>/` | Example programs                                                                                   |
+| `conformance/`         | The conformance catalogue, driver, Python program and binding files                                |
+| `tests/system/`        | The installed-wheel harness                                                                        |
+| `tools/`               | Scripts that serve the whole repo: `dev/`, `release/`, `policy/` and `registry.py`                 |
+| `docs/`                | Maintainer docs, specs and editions                                                                |
 
 ## A language directory
 
