@@ -33,7 +33,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
-use crate::wire::codec::Encoded;
 use crate::wire::{ChannelPriority, ClockMode, StreamSpec};
 use bytes::Bytes;
 use tracing::{debug, warn};
@@ -1047,12 +1046,6 @@ pub async fn open_local_listener(ip: IpAddr) -> Result<(Transport, SocketAddr), 
         }
     }
     Err(last)
-}
-
-/// An encoded message as one `ZBytes`, gathering its segments without
-/// copying them.
-pub fn frame_zbytes(encoded: Encoded) -> ZBytes {
-    segmented_payload(encoded.segments)
 }
 
 struct ZOwner(ZBytes);
