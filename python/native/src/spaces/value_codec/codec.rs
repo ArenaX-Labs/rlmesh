@@ -360,52 +360,26 @@ pub(crate) fn decode_array_like_value_with_backend<'py>(
     space: &SpaceSpec,
     backend: ValueBackend,
 ) -> PyResult<Bound<'py, PyAny>> {
+    let dtype = dtype_name(space.dtype as i32);
     if backend.prefers_numpy(py)? {
-        return decode_with_numpy(py, bytes, space);
-    }
-
-    let base_shape = shape_to_usize(&space.shape)?;
-    let base_numel = element_count(&base_shape);
-    let dtype = resolve_dtype(space.dtype);
-    let item_size = dtype_size(dtype);
-    let item_count = bytes.len() / item_size;
-
-    if item_count == base_numel {
-        if base_shape.is_empty() {
-            let scalars = decode_scalars(bytes, dtype)?;
-            return scalar_to_bound(
-                py,
-                scalars.first().ok_or_else(|| {
-                    pyo3::exceptions::PyValueError::new_err("expected one decoded scalar")
-                })?,
-            );
+        let array = py
+            .import("numpy")?
+            .call_method1("frombuffer", (bytes, dtype))?;
+        if space.shape.is_empty() {
+            return array.call_method0("item");
         }
-        return make_tensor(
+        return array.call_method1("reshape", (space.shape.clone(),));
+    }
+    if space.shape.is_empty() {
+        let scalars = decode_scalars(bytes, resolve_dtype(space.dtype))?;
+        return scalar_to_bound(
             py,
-            bytes.to_vec(),
-            base_shape,
-            dtype_name(space.dtype as i32),
+            scalars.first().ok_or_else(|| {
+                pyo3::exceptions::PyValueError::new_err("expected one decoded scalar")
+            })?,
         );
     }
-
-    if base_numel > 0 && item_count.is_multiple_of(base_numel) {
-        let batch_size = item_count / base_numel;
-        let mut batch_shape = vec![batch_size];
-        batch_shape.extend(base_shape);
-        return make_tensor(
-            py,
-            bytes.to_vec(),
-            batch_shape,
-            dtype_name(space.dtype as i32),
-        );
-    }
-
-    make_tensor(
-        py,
-        bytes.to_vec(),
-        vec![item_count],
-        dtype_name(space.dtype as i32),
-    )
+    make_tensor(py, bytes.to_vec(), shape_to_usize(&space.shape)?, dtype)
 }
 
 pub(crate) fn encode_i64_sequence_bytes(values: &[i64], dtype: DType) -> PyResult<Vec<u8>> {
@@ -589,39 +563,6 @@ fn encode_scalars(
     Ok(fit.arrange(bytes.into(), dtype_size(dtype)).into_owned())
 }
 
-fn decode_with_numpy<'py>(
-    py: Python<'py>,
-    bytes: &[u8],
-    space: &SpaceSpec,
-) -> PyResult<Bound<'py, PyAny>> {
-    let numpy = py.import("numpy")?;
-    let raw_array = numpy.call_method1("frombuffer", (bytes, dtype_name(space.dtype as i32)))?;
-
-    let item_count: usize = raw_array.getattr("size")?.extract()?;
-    let base_shape: Vec<i64> = space.shape.clone();
-    let base_numel = if base_shape.is_empty() {
-        1
-    } else {
-        base_shape.iter().product::<i64>() as usize
-    };
-
-    if item_count == base_numel {
-        if base_shape.is_empty() {
-            return raw_array.call_method0("item");
-        }
-        return raw_array.call_method1("reshape", (base_shape,));
-    }
-
-    if base_numel > 0 && item_count.is_multiple_of(base_numel) {
-        let batch_size = item_count / base_numel;
-        let mut batch_shape = vec![batch_size as i64];
-        batch_shape.extend(base_shape);
-        return raw_array.call_method1("reshape", (batch_shape,));
-    }
-
-    Ok(raw_array)
-}
-
 #[derive(Default)]
 struct Nested {
     dims: Vec<usize>,
@@ -769,14 +710,6 @@ fn shape_to_usize(shape: &[i64]) -> PyResult<Vec<usize>> {
             })
         })
         .collect()
-}
-
-fn element_count(shape: &[usize]) -> usize {
-    if shape.is_empty() {
-        1
-    } else {
-        shape.iter().copied().product()
-    }
 }
 
 fn scalar_from_native_tensor<'py>(
