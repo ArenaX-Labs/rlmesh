@@ -2,15 +2,13 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Any, get_args, get_type_hints
+from typing import Any, get_type_hints
 
-import numpy  # noqa: F401
 import pytest
-from rlmesh.realtime import results
+from rlmesh import types as results
 
 SESSION = Path(__file__).resolve().parents[2] / "native" / "src" / "session"
 KEY = re.compile(r'\.set_item\(\s*"([a-z0-9_]+)"|\(\s*"([a-z0-9_]+)",\s*row\.\w+\s*\)')
-KIND = re.compile(r'\.set_item\("kind", "([a-z_]+)"\)')
 
 
 def body(signature: str) -> str:
@@ -60,8 +58,6 @@ def keys(*typed: Any) -> set[str]:
         ),
         ("fn edge_stats<'py>(", (results.EdgeStats, results.EdgeClockRefusal)),
         ("fn held_list<'py>(", (results.Held,)),
-        ("fn stats<'py>(", (results.RunStats, results.InputStats)),
-        ("fn release<'py>(", (results.HandBack,)),
     ],
 )
 def test_a_result_has_the_keys_its_dicts_are_built_with(
@@ -71,25 +67,3 @@ def test_a_result_has_the_keys_its_dicts_are_built_with(
     declared = keys(*typed)
     assert made - declared == set(), f"built, not typed: {sorted(made - declared)}"
     assert declared - made == set(), f"typed, not built: {sorted(declared - made)}"
-
-
-def test_each_event_kind_has_exactly_its_keys() -> None:
-    events = body("fn events<'py>(")
-    arms = events.split("RunEvent::")[1:]
-    assert arms, "no RunEvent arms in events()"
-    typed = {
-        kind: event
-        for event in get_args(results.Event)
-        for kind in get_args(get_type_hints(event)["kind"])
-    }
-    seen: set[str] = set()
-    for arm in arms:
-        [kind] = KIND.findall(arm)
-        assert kind in typed, f"event {kind!r} has no TypedDict in results.Event"
-        seen.add(kind)
-        made = built(arm) | {"message"}
-        declared = set(get_type_hints(typed[kind]))
-        assert made == declared, (
-            f"{kind}: built {sorted(made)}, typed {sorted(declared)}"
-        )
-    assert seen == set(typed), f"typed, never built: {sorted(set(typed) - seen)}"

@@ -3,12 +3,12 @@ from __future__ import annotations
 import socket
 
 import pytest
-from rlmesh import realtime
+import rlmesh
 
 POSSIBLE = "[possible values: tcp, udp, udp-only]"
 
 
-def _udp_taken(host: realtime.Host) -> bool:
+def _udp_taken(host: rlmesh.Host) -> bool:
     ip, port = host.address.split("/")[0].split("#")[0].rsplit(":", 1)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
         try:
@@ -24,22 +24,22 @@ def _no_board_data(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_the_default_listens_on_udp() -> None:
-    with realtime.Host() as host:
+    with rlmesh.Host() as host:
         assert _udp_taken(host)
 
 
 def test_the_variable_set_to_tcp_binds_no_udp(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("RLMESH_BOARD_DATA", "tcp")
-    with realtime.Host() as host:
+    with rlmesh.Host() as host:
         assert not _udp_taken(host)
 
 
-@pytest.mark.parametrize("board_data", ["tcp", realtime.BoardData.TCP])
+@pytest.mark.parametrize("board_data", ["tcp", rlmesh.BoardData.TCP])
 def test_host_board_data_tcp_binds_no_udp(
-    board_data: realtime.BoardData | str, monkeypatch: pytest.MonkeyPatch
+    board_data: rlmesh.BoardData | str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("RLMESH_BOARD_DATA", "udp")
-    with realtime.Host(board_data=board_data) as host:  # pyright: ignore[reportArgumentType]
+    with rlmesh.Host(board_data=board_data) as host:  # pyright: ignore[reportArgumentType]
         assert not _udp_taken(host)
 
 
@@ -47,8 +47,8 @@ def test_a_bad_variable_is_refused_as_the_cli_refuses_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("RLMESH_BOARD_DATA", "quic")
-    with pytest.raises(realtime.SessionException) as raised:
-        realtime.Host()
+    with pytest.raises(rlmesh.SessionException) as raised:
+        rlmesh.Host()
     message = str(raised.value)
     assert "invalid value 'quic' for 'RLMESH_BOARD_DATA'" in message, message
     assert POSSIBLE in message, message
@@ -58,5 +58,5 @@ def test_a_bad_argument_is_refused() -> None:
     with pytest.raises(
         ValueError, match="invalid value 'quic' for 'board_data'"
     ) as raised:
-        realtime.Host(board_data="quic")  # pyright: ignore[reportArgumentType]
+        rlmesh.Host(board_data="quic")  # pyright: ignore[reportArgumentType]
     assert POSSIBLE in str(raised.value)

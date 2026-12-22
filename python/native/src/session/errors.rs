@@ -2,10 +2,9 @@ use pyo3::create_exception;
 use pyo3::exceptions::{PyConnectionError, PyTimeoutError, PyValueError};
 use pyo3::prelude::*;
 use rlmesh::lockstep::GymError;
+use rlmesh_session::SessionError;
 use rlmesh_session::record::RecordError;
-use rlmesh_session::sdk::{self, BindControllerError, ErrorKind};
-use rlmesh_session::spec::BindError;
-use rlmesh_session::{ControllerError, ObserveError, RunError, SendError, SessionError};
+use rlmesh_session::sdk::ErrorKind;
 
 use crate::types::RLMeshException;
 
@@ -13,7 +12,7 @@ create_exception!(
     _rlmesh,
     SessionException,
     RLMeshException,
-    "A real-time session (protocol v2) failed."
+    "A robot session failed."
 );
 
 create_exception!(
@@ -21,30 +20,6 @@ create_exception!(
     SessionRefused,
     SessionException,
     "The session host refused a verb; `status` names why (`LEASE_BUSY`, `NOT_READY`, ...)."
-);
-
-create_exception!(
-    _rlmesh,
-    BindingRefused,
-    SessionException,
-    "The binder refused a controller: the message is the refuse-and-explain text; \
-     `problems` lists `(code, \"input\" | \"action\", entry)` per problem."
-);
-
-create_exception!(
-    _rlmesh,
-    SessionLost,
-    SessionException,
-    "The session is gone for a controller's run: its robot's heartbeats lapsed or the host is gone; \
-     `reason` names why (`robot_lost`, `host_lost`)."
-);
-
-create_exception!(
-    _rlmesh,
-    StartSkipped,
-    SessionException,
-    "A controller start was skipped: `reason` is `waiting_for`, `stale_input` or \
-     `window_gap`; `waiting`, `stale` and `gaps` name the entries."
 );
 
 pub(super) fn address_err(err: SessionError) -> PyErr {
@@ -75,78 +50,6 @@ pub(crate) fn session_err(err: SessionError) -> PyErr {
         ErrorKind::Timeout => PyTimeoutError::new_err(err.to_string()),
         ErrorKind::Value => PyValueError::new_err(err.to_string()),
         ErrorKind::Session => SessionException::new_err(err.to_string()),
-    }
-}
-
-pub(crate) fn bind_err(err: BindError) -> PyErr {
-    Python::attach(|py| {
-        let problems = sdk::bind_problems(&err);
-        let err_obj = BindingRefused::new_err(err.to_string());
-        if let Err(set) = err_obj.value(py).setattr("problems", problems) {
-            return set;
-        }
-        err_obj
-    })
-}
-
-fn controller_err(err: ControllerError) -> PyErr {
-    match err {
-        ControllerError::Bind(err) => bind_err(err),
-        ControllerError::Session(err) => session_err(err),
-        err @ ControllerError::Changed(_) => SessionException::new_err(err.to_string()),
-    }
-}
-
-pub(super) fn bind_controller_err(err: BindControllerError) -> PyErr {
-    match err {
-        BindControllerError::Spec(_) => BindingRefused::new_err(err.to_string()),
-        BindControllerError::Controller(err) => controller_err(err),
-    }
-}
-
-pub(super) fn lost_err<E>(err: &RunError<E>) -> PyErr {
-    let RunError::Lost(reason) = err else {
-        return SessionException::new_err(err.to_string());
-    };
-    Python::attach(|py| {
-        let lost = SessionLost::new_err(err.to_string());
-        if let Err(set) = lost
-            .value(py)
-            .setattr("reason", sdk::reason_name(reason.code))
-        {
-            return set;
-        }
-        lost
-    })
-}
-
-pub(super) fn send_err(err: SendError) -> PyErr {
-    match err {
-        SendError::Value(message) => PyValueError::new_err(message),
-        SendError::Session(err) => session_err(err),
-    }
-}
-
-pub(super) fn observe_err(err: ObserveError) -> PyErr {
-    match err {
-        ObserveError::Skipped(skip) => Python::attach(|py| {
-            let reason = skip.reason();
-            let err = StartSkipped::new_err(format!(
-                "start skipped ({reason}): waiting for {:?}, stale {:?}, window gaps {:?}",
-                skip.waiting, skip.stale, skip.gaps
-            ));
-            let value = err.value(py);
-            let set = value
-                .setattr("reason", reason.name())
-                .and_then(|()| value.setattr("waiting", skip.waiting.clone()))
-                .and_then(|()| value.setattr("stale", skip.stale.clone()))
-                .and_then(|()| value.setattr("gaps", skip.gaps.clone()));
-            match set {
-                Ok(()) => err,
-                Err(set) => set,
-            }
-        }),
-        other => SessionException::new_err(other.to_string()),
     }
 }
 

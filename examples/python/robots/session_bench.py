@@ -1,13 +1,13 @@
-"""Python in the loop: the bench2 T1/T2 shape through ``rlmesh.numpy.realtime``.
+"""Python in the loop: the bench2 T1/T2 shape through ``rlmesh.numpy``.
 
 Python on both sides: an embodiment process (the session host,
 a Python robot publishing force/torque at 1 kHz and an optional 640x480 raw
 camera at 20 Hz, ticking its edge every 1 ms) and a controller process (a
-Python controller replanning every 10 ms with chunks of 1 ms actions, through
-``Controller.run``). Every timestamp is ``CLOCK_MONOTONIC``, shared by both
+Python model replanning every 10 ms with chunks of 1 ms actions, through
+``Model.run`` on the wall clock). Every timestamp is ``CLOCK_MONOTONIC``, shared by both
 processes.
 
-    python examples/python/realtime/session_bench.py both --camera raw --duration-s 30
+    python examples/python/robots/session_bench.py both --camera raw --duration-s 30
 
 The result is one JSON object:
 
@@ -18,9 +18,9 @@ The result is one JSON object:
   ``snapshot_age_ms`` (that sample's age at the controller's snapshot: the
   contract's sampling) and ``transit_ms`` (snapshot to receipt: inference,
   packing and the link);
-- ``tick_work_us``: the robot's Python work per tick (publish + due);
+- ``tick_work_us``: the robot's Python work per tick (two publishes and due);
 - ``late_ticks_over_1ms``, ``missed_periods``: robot loop jitter;
-- ``controller``: the controller's run counters.
+- ``controller``: the run's counters.
 """
 
 from __future__ import annotations
@@ -37,8 +37,9 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from rlmesh.numpy import realtime
-from rlmesh.numpy.realtime import Safe, actions, inputs, parts
+import rlmesh
+import rlmesh.numpy
+from rlmesh import parts
 
 ROBOT = "ur10"
 RING = 1 << 16
@@ -46,13 +47,6 @@ RING = 1 << 16
 
 WRENCH = {"wrench": parts.array(np.float32, 6)}
 FT = {"wrench": parts.array(np.float32, 18)}
-
-
-def controller_inputs(args: argparse.Namespace) -> dict[str, Any]:
-    reads: dict[str, Any] = {"ft": inputs.custom("ft", kind="x/ft", fields=FT)}
-    if args.camera == "raw":
-        reads["camera"] = inputs.camera("camera")
-    return reads
 
 
 def percentiles(ns: list[int]) -> dict[str, float] | None:
@@ -73,8 +67,8 @@ def percentiles(ns: list[int]) -> dict[str, float] | None:
     }
 
 
-def embodiment(args: argparse.Namespace, host: realtime.Host | str) -> dict[str, Any]:
-    robot = realtime.Robot(ROBOT, session=host)
+def embodiment(args: argparse.Namespace, host: rlmesh.Host | str) -> dict[str, Any]:
+    robot = rlmesh.numpy.Robot(ROBOT, session=host)
     cmd = robot.add(
         "cmd",
         parts.Custom(
@@ -82,7 +76,7 @@ def embodiment(args: argparse.Namespace, host: realtime.Host | str) -> dict[str,
             hz=1000,
             fields=WRENCH,
             command="wrench",
-            safe=Safe.STOP,
+            safe=parts.Safe.STOP,
             priority="control",
             hold_max_ms=100,
         ),
@@ -109,9 +103,9 @@ def embodiment(args: argparse.Namespace, host: realtime.Host | str) -> dict[str,
     ft_capture = np.zeros(RING, dtype=np.int64)
     stop = threading.Event()
 
-    def cameras(part: realtime.Part) -> None:
+    def cameras(part: parts.Part[Any]) -> None:
         frames = [np.full((480, 640, 3), t * 16, dtype=np.uint8) for t in range(16)]
-        rate = realtime.Rate(args.camera_hz)
+        rate = rlmesh.Rate(args.camera_hz)
         i = 0
         while not stop.is_set():
             part.publish(frames[i % len(frames)])
@@ -134,7 +128,7 @@ def embodiment(args: argparse.Namespace, host: realtime.Host | str) -> dict[str,
     ] = {}  # (token, seq) -> capture, receipt, t0
     work: list[int] = []
     value = np.zeros(18, dtype=np.float32)
-    rate = realtime.Rate(1000)
+    rate = rlmesh.Rate(1000)
     start = time.monotonic_ns()
     end = start + int((args.warmup_s + args.duration_s) * 1e9) + 200_000_000
     late = rate.sleep()
@@ -146,6 +140,8 @@ def embodiment(args: argparse.Namespace, host: realtime.Host | str) -> dict[str,
         seq = ft_part.publish(value, capture_ns=capture)
         if seq is not None:
             ft_capture[seq % RING] = capture
+        # The model reads every part, so the commanded one says what it measures too.
+        cmd.publish(value[:6])
         cmd.due()
         due = cmd.tick
         work.append(time.monotonic_ns() - capture)
@@ -212,31 +208,34 @@ def embodiment(args: argparse.Namespace, host: realtime.Host | str) -> dict[str,
     }
 
 
+class Echo(rlmesh.numpy.Model):
+    """Answers every start with the first six forces it reads."""
+
+    spec = rlmesh.NO_ADAPTER
+
+    def __init__(self, chunk: int) -> None:
+        super().__init__()
+        self.native_chunk = self.chunk = chunk
+
+    def predict_chunk(self, observation: Any, horizon: int) -> Any:
+        return np.broadcast_to(observation["ft"][:6], (self.chunk, 6))
+
+
 def controller(args: argparse.Namespace) -> dict[str, Any]:
-    chunk = args.chunk
-
-    def predict(obs: realtime.Observation) -> dict[str, Any]:
-        return {"cmd": np.broadcast_to(obs["ft"][:6], (chunk, 6))}
-
-    with realtime.Controller(
-        hz=1000 / args.replan_ms,
-        inputs=controller_inputs(args),
-        actions={
-            "cmd": actions.custom(
-                "cmd",
-                kind="x/wrench_cmd",
-                command="wrench",
-                fields=WRENCH,
-                hz=1000,
-                chunk=chunk,
-            )
-        },
-        session=args.address,
-        name="controller",
-    ) as controller:
-        controller.bind(ROBOT)
-        stats = controller.run(predict, duration=args.warmup_s + args.duration_s + 2.0)
-        return {"run": stats, "events": controller.events()}
+    clock = rlmesh.Clock.wall(tick_hz=1000, replan_every=f"{args.replan_ms}ms")
+    address = f"{args.address}/{ROBOT}"
+    result = Echo(args.chunk).run(
+        address, clock=clock, duration=args.warmup_s + args.duration_s + 2.0
+    )
+    wall = result.wall
+    assert wall is not None
+    return {
+        "starts": wall.starts,
+        "chunks_sent": wall.chunks_sent,
+        "skipped": wall.skipped,
+        "latency_p50_ms": wall.latency_p50_ms,
+        "latency_p99_ms": wall.latency_p99_ms,
+    }
 
 
 def main() -> None:
@@ -261,7 +260,7 @@ def main() -> None:
     elif args.role == "embodiment" and args.address:
         result = embodiment(args, args.address)
     else:
-        with realtime.Host() as host:
+        with rlmesh.Host() as host:
             child = None
             out = Path(tempfile.mkdtemp()) / "controller.json"
             if args.role == "both":

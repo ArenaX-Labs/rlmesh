@@ -17,6 +17,7 @@ from .._client import RemoteEnvBase, RemoteVectorEnvBase
 from .._client._gym import GymEnv, GymVectorEnv
 from .._models.base import ModelBase
 from .._rlmesh import Tensor
+from .._robots._robot import Robot as _Robot
 from .._sandbox import (
     SandboxBuild,
     SandboxEnvBase,
@@ -377,6 +378,35 @@ class SandboxVectorEnv(SandboxVectorEnvBase[JaxValue, JaxValue]):
     _bridge: ClassVar[ValueBridge] = _jax_bridge
 
 
+def _robot_encode_leaf(value: object) -> object:
+    import jax
+
+    # `from_array` hands a 0-d array back as a Python number, which would lose its dtype.
+    if isinstance(value, jax.Array) and value.ndim == 0:
+        return cast("Tensor", from_array(cast("Any", value).reshape(1))).reshape([])
+    return _encode_leaf(value)
+
+
+_robot_bridge: ValueBridge = FrameworkBridge(
+    name="jax",
+    ensure_available=ensure_available,
+    decode_leaf=asarray,
+    encode_leaf=_robot_encode_leaf,
+    stack_leaf=_stack_leaf,
+    unstack_leaf=_unstack_leaf,
+)
+
+
+class Robot(_Robot[JaxArray]):
+    """A :class:`rlmesh.Robot` whose commands are JAX arrays.
+
+    JAX copies a buffer it cannot share, and its arrays are immutable.
+    ``publish`` takes JAX arrays on any device.
+    """
+
+    _bridge: ClassVar[ValueBridge] = _robot_bridge
+
+
 class EnvFactory(_EnvFactory, ABC):
     """JAX-backed :class:`~rlmesh.EnvFactory`: served envs speak JAX arrays.
 
@@ -397,6 +427,7 @@ __all__ = [
     "RemoteEnv",
     "RemoteModel",
     "RemoteVectorEnv",
+    "Robot",
     "SandboxBuild",
     "SandboxEnv",
     "SandboxInfo",

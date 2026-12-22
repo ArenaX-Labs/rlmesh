@@ -6,11 +6,12 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
-import numpy  # noqa: F401
+import numpy as np
 import pytest
-from rlmesh import realtime
-from rlmesh.realtime import Command, Safe, parts
-from rlmesh.realtime._convert import _json  # pyright: ignore[reportPrivateUsage]
+import rlmesh
+from rlmesh import parts
+from rlmesh._robots._values import _json  # pyright: ignore[reportPrivateUsage]
+from rlmesh.parts import Command, Safe
 
 FIXTURES = (
     Path(__file__).resolve().parents[3]
@@ -34,12 +35,12 @@ def fixture(name: str) -> dict[str, Any]:
     return data
 
 
-def declared(robot: realtime.Robot) -> dict[str, Any]:
+def declared(robot: rlmesh.Robot) -> dict[str, Any]:
     return json.loads(_json(robot._map))  # pyright: ignore[reportPrivateUsage]
 
 
 def declared_part(part: object) -> dict[str, Any]:
-    robot = realtime.Robot("r")
+    robot = rlmesh.Robot("r")
     robot.add("part", part)
     return declared(robot)["part"]
 
@@ -208,7 +209,7 @@ ROBOTS: dict[str, Callable[[], dict[str, Any]]] = {
 
 @pytest.mark.parametrize("name", ROBOTS)
 def test_typed_parts_are_the_robots_fixture(name: str) -> None:
-    robot = realtime.Robot(name)
+    robot = rlmesh.Robot(name)
     for path, part in ROBOTS[name]().items():
         robot.add(path, part)
     assert declared(robot) == fixture(name)
@@ -385,7 +386,7 @@ def test_a_safe_and_a_command_are_accepted_in_a_plain_map() -> None:
         "command": Command.POSITION,
         "safe": Safe.HOLD,
     }
-    robot = realtime.Robot("r")
+    robot = rlmesh.Robot("r")
     robot.add("arm", plain)
     assert declared(robot)["arm"] == {
         "kind": "joints",
@@ -398,7 +399,7 @@ def test_a_safe_and_a_command_are_accepted_in_a_plain_map() -> None:
 def test_a_commanded_part_names_its_safe_behaviour() -> None:
     servos = parts.Joints(names=["pan"], hz=50, command=Command.POSITION)
     with pytest.raises(ValueError, match=r"servos takes commands: name its safe"):
-        realtime.Robot("r").add("servos", servos)
+        rlmesh.Robot("r").add("servos", servos)
 
 
 @pytest.mark.parametrize(
@@ -459,7 +460,7 @@ def test_a_custom_part_takes_a_command_or_a_mode_of_its_own() -> None:
 
 
 def test_a_robot_adds_before_it_connects_and_hands_back_the_part() -> None:
-    robot = realtime.Robot("gimbal-1")
+    robot = rlmesh.Robot("gimbal-1")
     servos = robot.add(
         "servos",
         parts.Joints(names=["pan"], hz=50, command=Command.POSITION, safe=Safe.HOLD),
@@ -470,11 +471,11 @@ def test_a_robot_adds_before_it_connects_and_hands_back_the_part() -> None:
     assert robot.parts == {"servos": "joints", "camera": "camera"}
     with pytest.raises(ValueError, match="already has a part 'servos'"):
         robot.add("servos", parts.Text())
-    with pytest.raises(TypeError, match=r"a part from rlmesh\.realtime\.parts"):
+    with pytest.raises(TypeError, match=r"a part from rlmesh\.parts"):
         robot.add("x", cast("Any", 3))
-    with pytest.raises(realtime.SessionException, match="call connect"):
+    with pytest.raises(rlmesh.SessionException, match="call connect"):
         servos.due()
-    with pytest.raises(realtime.SessionException, match="call connect"):
+    with pytest.raises(rlmesh.SessionException, match="call connect"):
         camera.publish(b"")
 
 
@@ -488,3 +489,56 @@ def test_a_tensor_in_a_map_or_info_serialises_as_its_numbers() -> None:
         "half": [1.0, -2.0],
         "grid": [[0, 1, 2], [3, 4, 5]],
     }
+
+
+@pytest.mark.parametrize(
+    ("dtype", "shape", "expected"),
+    [
+        (np.float32, (17, 3), ["float32", [17, 3]]),
+        (np.dtype("uint8"), [2], ["uint8", [2]]),
+        (float, 4, ["float64", [4]]),
+        (bool, (), ["bool", []]),
+        ("int16", np.int64(3), ["int16", [3]]),
+        ("utf8", (), ["utf8", []]),
+    ],
+)
+def test_an_array_is_a_dtype_name_and_a_shape(
+    dtype: Any, shape: Any, expected: list[Any]
+) -> None:
+    assert parts.array(dtype, shape) == expected
+
+
+@pytest.mark.parametrize(
+    ("dtype", "shape", "error", "message"),
+    [
+        ("float", (), ValueError, "dtype='float'"),
+        (np.complex128, (), ValueError, "complex128"),
+        (object(), (), TypeError, "is not a dtype"),
+        ("float32", (2.5,), ValueError, "each dimension"),
+        ("float32", "2", TypeError, "shape must be a tuple"),
+    ],
+)
+def test_an_array_refuses_what_a_field_cannot_be(
+    dtype: Any, shape: Any, error: type[Exception], message: str
+) -> None:
+    with pytest.raises(error, match=message):
+        parts.array(dtype, shape)
+
+
+def test_an_array_takes_dtype_names_and_python_types_without_numpy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import builtins
+
+    real = builtins.__import__
+
+    def no_numpy(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name == "numpy" or name.startswith("numpy."):
+            raise ImportError(name)
+        return real(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", no_numpy)
+    assert parts.array("float32", 2) == ["float32", [2]]
+    assert parts.array(float, 2) == ["float64", [2]]
+    with pytest.raises(TypeError, match="install NumPy"):
+        parts.array(cast("Any", complex))

@@ -976,7 +976,8 @@ is dropped natively.
   Experimental `RunHooks` pair to the run, and `RunHooks::artifacts` with
   `RecorderCaptureOptions::record`, which carry Python's Experimental
   `Recorder.record` artifact tree; C and C++ have no counterpart in v0.2.
-  C and C++ have no counterpart of Python's Experimental `rlmesh.realtime`. Python's
+  C and C++ have no counterpart of Python's Experimental `Robot`, `Host` and
+  `rlmesh.parts`. Python's
   `BatchOptions` is Experimental too: Rust's `BatchOptions`
   (`ModelServeOptions::batching`) is recorded under `binding`, semver-exempt,
   and its `rlmesh:BatchOptions` rows stay only to pin the defaults the two

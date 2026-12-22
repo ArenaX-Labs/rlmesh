@@ -1,20 +1,20 @@
-"""Values at the native boundary: part fields, JSON and action chunks."""
+"""Values at the native boundary: part fields and JSON."""
 
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar, cast
 
 from .._metadata import _tensor_tolist  # pyright: ignore[reportPrivateUsage]
 from .._rlmesh import Tensor
-from . import parts
+from . import _parts
 from ._command import Command, Safe
 
 if TYPE_CHECKING:
     from typing_extensions import TypeVar as _DefaultTypeVar
 
-    #: The array type a robot or a controller hands values out as.
+    #: The array type a robot hands values out as.
     ArrayT = _DefaultTypeVar("ArrayT", default=Tensor)
 else:
     ArrayT = TypeVar("ArrayT")
@@ -34,7 +34,7 @@ def _fields(raw: Sequence[tuple[str, str, Sequence[int]]]) -> tuple[_Field, ...]
 
 def _plain(value: Any) -> Any:
     """An array, a part, a ``Command`` or a ``Safe`` as plain JSON data (``json.dumps``'s default)."""
-    if isinstance(value, parts._Part):  # pyright: ignore[reportPrivateUsage]
+    if isinstance(value, _parts._Part):  # pyright: ignore[reportPrivateUsage]
         return value._map()  # pyright: ignore[reportPrivateUsage]
     if isinstance(value, Command):
         return value.value
@@ -51,22 +51,6 @@ def _plain(value: Any) -> Any:
 def _json(value: Any) -> str:  # pyright: ignore[reportUnusedFunction]
     """A map, ``info`` or reset ``options`` as JSON; arrays become lists and numbers."""
     return json.dumps(value, default=_plain)
-
-
-def _actions(  # pyright: ignore[reportUnusedFunction]
-    actions: Mapping[str, Any], encode: Callable[[object], object]
-) -> dict[str, object]:
-    """``predict``'s actions as the native call takes them: each entry's array, or a dict of them."""
-    if not isinstance(actions, Mapping):  # pyright: ignore[reportUnnecessaryIsInstance]
-        raise TypeError("predict must return a dict keyed by action name")
-    packed: dict[str, object] = {}
-    for entry, value in actions.items():
-        if isinstance(value, Mapping):
-            fields = cast("Mapping[str, object]", value)
-            packed[entry] = {name: encode(array) for name, array in fields.items()}
-        else:
-            packed[entry] = encode(value)
-    return packed
 
 
 def _sample(  # pyright: ignore[reportUnusedFunction]

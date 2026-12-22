@@ -21,8 +21,8 @@ import rlmesh
 import rlmesh.adapters as adapt
 import rlmesh.numpy
 from live_support import served_model, wait_until
-from rlmesh.numpy import realtime
-from rlmesh.numpy.realtime import Command, Safe, parts
+from rlmesh import parts
+from rlmesh.parts import Command, Safe
 
 WAIT = 20.0
 CLOCK = rlmesh.Clock.wall(tick_hz=20, replan_every=4)
@@ -84,8 +84,8 @@ class Policy(rlmesh.numpy.Model):
 class Arm:
     """A robot with two cameras, a pose, a gripper and an instruction, and its control loop."""
 
-    def __init__(self, host: realtime.Host) -> None:
-        self.robot = realtime.Robot("arm", session=host)
+    def __init__(self, host: rlmesh.Host) -> None:
+        self.robot = rlmesh.numpy.Robot("arm", session=host)
         camera = parts.Camera(hz=30, width=8, height=6)
         self.cameras = [
             self.robot.add(path, camera) for path in ("scene/cam", "wrist/cam")
@@ -148,7 +148,7 @@ class Arm:
 
 @pytest.fixture
 def arm() -> Iterator[Arm]:
-    with realtime.Host() as host:
+    with rlmesh.Host() as host:
         arm = Arm(host)
         try:
             yield arm
@@ -401,7 +401,7 @@ def test_a_role_no_part_gives_names_the_parts_a_custom_input_reads() -> None:
         output=adapt.Action(GRIPPER),
     )
     hooks = Record()
-    with realtime.Host() as host, realtime.Robot("arm", session=host) as robot:
+    with rlmesh.Host() as host, rlmesh.numpy.Robot("arm", session=host) as robot:
         robot.add("skin", parts.Tactile(shape=(4,), hz=50))
         robot.add(
             "gripper", parts.Gripper(hz=50, command=Command.POSITION, safe=Safe.HOLD)
@@ -556,8 +556,8 @@ def test_the_lines_a_refusal_prints_build_the_spec_that_runs() -> None:
         unit=degree,
         scale=[degree, -degree],
     )
-    with realtime.Host() as host:
-        robot = realtime.Robot("arm", session=host)
+    with rlmesh.Host() as host:
+        robot = rlmesh.numpy.Robot("arm", session=host)
         arm = robot.add(
             "arm",
             parts.Joints(

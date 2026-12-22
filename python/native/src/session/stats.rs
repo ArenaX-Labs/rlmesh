@@ -3,15 +3,15 @@ use pyo3::types::{PyDict, PyList};
 use rlmesh_session::sdk;
 
 use super::errors::session_err;
-use super::{block_on, limit};
+use super::{block_on, timeout};
 
 pub(super) fn health_dict<'py>(
     py: Python<'py>,
     participant: &rlmesh_session::Participant,
     wait: bool,
-    timeout_s: Option<f64>,
+    timeout_s: f64,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let wait_for = limit(timeout_s)?;
+    let wait_for = timeout(timeout_s)?;
     let health = block_on(py, async {
         let health = if wait {
             participant.next_health(wait_for).await

@@ -7,7 +7,7 @@ from types import TracebackType
 from typing import TYPE_CHECKING, Any
 
 from .._rlmesh import V2Recorder
-from ._host import (
+from .._robots._host import (
     Host,
     _address,  # pyright: ignore[reportPrivateUsage]
     _close_leaving,  # pyright: ignore[reportPrivateUsage]
@@ -25,7 +25,7 @@ class SessionRecorder:
     (``/{robot}/{path}/_chunks``), the authority and binding changes
     (``/_session/authority``, ``/_session/bindings``) and the host's health
     (``/_session/health``: every link, edge refusal and observer report),
-    each envelope as it travelled. It declares no delivery contract: a stream a controller reads at
+    each envelope as it travelled. It declares no delivery contract: a stream a model reads at
     ``latest@R`` is recorded at the rate it is published. Use it as a
     context manager, or :meth:`close` to finish the file.
     """

@@ -18,6 +18,7 @@ from .._client import RemoteEnvBase, RemoteVectorEnvBase
 from .._client._gym import GymEnv, GymVectorEnv
 from .._models.base import ModelBase
 from .._rlmesh import Tensor
+from .._robots._robot import Robot as _Robot
 from .._sandbox import (
     SandboxBuild,
     SandboxEnvBase,
@@ -437,6 +438,37 @@ class SandboxVectorEnv(SandboxVectorEnvBase[TorchValue, TorchValue]):
     _bridge: ClassVar[ValueBridge] = _torch_bridge
 
 
+def _robot_encode_leaf(value: object) -> object:
+    import torch
+
+    # `from_tensor` hands a 0-d tensor back as a Python number, which would lose its dtype.
+    if isinstance(value, torch.Tensor) and value.ndim == 0:
+        return cast("Tensor", from_tensor(value.reshape(1))).reshape([])
+    return _encode_leaf(value)
+
+
+_robot_bridge: ValueBridge = FrameworkBridge(
+    name="torch",
+    ensure_available=ensure_available,
+    decode_leaf=as_tensor,
+    encode_leaf=_robot_encode_leaf,
+    stack_leaf=_stack_leaf,
+    unstack_leaf=_unstack_leaf,
+)
+
+
+class Robot(_Robot[TorchTensor]):
+    """A :class:`rlmesh.Robot` whose commands are Torch tensors on the CPU.
+
+    Each tensor shares the runtime's buffer, so nothing is copied. Torch
+    cannot mark a tensor read-only, and a write changes the value for every
+    reader: call ``clone()`` on a tensor before you write to it. ``publish``
+    takes Torch tensors on any device, with or without ``requires_grad``.
+    """
+
+    _bridge: ClassVar[ValueBridge] = _robot_bridge
+
+
 class EnvFactory(_EnvFactory, ABC):
     """Torch-backed :class:`~rlmesh.EnvFactory`: served envs speak torch.
 
@@ -458,6 +490,7 @@ __all__ = [
     "RemoteEnv",
     "RemoteModel",
     "RemoteVectorEnv",
+    "Robot",
     "SandboxBuild",
     "SandboxEnv",
     "SandboxInfo",

@@ -10,12 +10,12 @@ from typing import TYPE_CHECKING, Literal, cast
 
 from .._client._endpoint import redact_address
 from .._rlmesh import V2Host
-from .results import HostLink
+from ..types import HostLink
 
 if TYPE_CHECKING:
     from typing_extensions import Self
 
-_log = logging.getLogger("rlmesh.realtime")
+_log = logging.getLogger("rlmesh.robots")
 
 
 def _close_leaving(close: Callable[[], object], exc: BaseException | None) -> None:
@@ -48,7 +48,7 @@ class Host:
     ``":0"``, the default, hosts a session in this process on an OS-assigned
     port; an address without a host joins the local host on port 7447, or
     hosts the session here when nothing listens there. Participants
-    (robots, controllers, operators) connect to its ``address``, in this
+    (robots, models, operators) connect to its ``address``, in this
     process or another. Use it as a context manager, or ``close()``.
 
     It listens on loopback only: an address on another interface is refused

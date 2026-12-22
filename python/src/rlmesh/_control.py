@@ -19,7 +19,7 @@ from ._rlmesh import RLMeshException, SessionException, hold_signals, stop_serve
 if TYPE_CHECKING:
     from typing_extensions import Self
 
-    from .realtime._robot import Robot
+    from ._robots._robot import Robot
 
 _log = logging.getLogger("rlmesh")
 

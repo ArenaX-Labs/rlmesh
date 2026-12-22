@@ -11,7 +11,7 @@ _IDENTIFIER = re.compile(r"[a-z][a-z0-9_]{0,63}")
 
 
 class Command(enum.Enum):
-    """How a part is commanded: the mode a robot's part takes and a controller's action sends.
+    """The mode a part takes its commands in.
 
     Each kind takes its own modes:
 

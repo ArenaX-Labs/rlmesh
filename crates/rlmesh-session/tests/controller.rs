@@ -993,14 +993,21 @@ async fn an_sdk_robot_the_host_dropped_joins_again_on_its_own() {
     let ((one, keep_one), (two, keep_two)) = (join("eye-1").await, join("eye-2").await);
     let current = |slot: &sdk::RobotSlot| slot.lock().expect("slot").clone().expect("robot");
     current(&one).participant().arm().await.expect("arm");
-    let tracker = Arc::new(
-        sdk::bind_controller(
-            &address,
+    let joined = address
+        .join(
             "tracker",
-            EYES,
-            &RunOptions::named("tracker"),
+            vec![Role::Controller],
             PriorityClass::Model,
             WAIT,
+        )
+        .await
+        .expect("join");
+    let tracker = Arc::new(
+        Controller::bind(
+            Arc::new(joined),
+            &ControllerSpec::parse(EYES).expect("controller"),
+            &RunOptions::named("tracker"),
+            ControllerConfig::default(),
         )
         .await
         .expect("one binding over both eyes"),

@@ -1,7 +1,7 @@
 """Export recordings as a LeRobot dataset.
 
 :func:`export` takes a recording, an MCAP file
-(:class:`rlmesh.realtime.SessionRecorder`'s) or a directory of segments (what
+(:class:`rlmesh.recorder.SessionRecorder`'s) or a directory of segments (what
 ``rlmesh host`` records under ``rolling/{session}/``, or an incident it kept),
 and writes it as one episode of ``task``.
 
@@ -26,7 +26,7 @@ as they are read, one segment held at a time. The dataset is written through the
 ``lerobot`` package (``pip install lerobot``), in the format that package
 writes. The exporter needs NumPy (``pip install "rlmesh[numpy]"``)::
 
-    python -m rlmesh.realtime.lerobot RECORDING OUT --repo-id me/gimbal --task "track faces"
+    python -m rlmesh.recorder.lerobot RECORDING OUT --repo-id me/gimbal --task "track faces"
 """
 
 from __future__ import annotations
@@ -44,7 +44,7 @@ try:
     import numpy as np
 except ImportError as exc:  # pragma: no cover - import guard
     raise ImportError(
-        "rlmesh.realtime.lerobot requires numpy. Install rlmesh[numpy]."
+        "rlmesh.recorder.lerobot requires numpy. Install rlmesh[numpy]."
     ) from exc
 
 from .._rlmesh import V2Recorder
@@ -265,7 +265,7 @@ def export(
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="python -m rlmesh.realtime.lerobot",
+        prog="python -m rlmesh.recorder.lerobot",
         description="Export a recording as a LeRobot dataset.",
     )
     parser.add_argument("source", help="an MCAP file or a directory of segments")
@@ -291,7 +291,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         task=args.task,
         state=args.state,
     )
-    print(f"{count} episodes written to {args.out}")
+    noun = "episode" if count == 1 else "episodes"
+    print(f"{count} {noun} written to {args.out}")
     return 0
 
 

@@ -1,8 +1,7 @@
 //! What every language binding shares (Python's extension, the Node addon):
-//! the embedded host, joining as a robot, binding a controller, recording,
-//! closing them, a robot's published fields, a due command's fields, a
-//! controller's run-time options, the loop timer, link health and the names
-//! errors and statuses carry. A binding only converts values to and from its
+//! the embedded host, joining as a robot, recording, closing them, a robot's
+//! published fields, a due command's fields, the loop timer, link health and
+//! the names errors and statuses carry. A binding only converts values to and from its
 //! language.
 
 use std::sync::Arc;
@@ -12,15 +11,12 @@ use std::time::Duration;
 use bytes::Bytes;
 
 use crate::address::{Address, HostingOptions, Placed, SessionAddress, place_with};
-use crate::controller::{Controller, ControllerConfig, ControllerError};
+use crate::controller::Controller;
 use crate::edge::{Due, EdgeConfig, EdgeError, EdgeMode, Published, Rejection, Robot};
 use crate::error::SessionError;
 use crate::participant::{LIVE_WAIT, NameRefusals, OwnSeats};
 use crate::spec::apply::Tensor;
-use crate::spec::bind::Dir;
-use crate::spec::controller::Allow;
-use crate::spec::{BindError, ControllerSpec, RunOptions};
-use crate::wire::{CtlStatus, DType, PriorityClass, ReasonCode, Role};
+use crate::wire::{CtlStatus, PriorityClass, ReasonCode, Role};
 
 /// How a binding reports a [`SessionError`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -102,104 +98,6 @@ pub const EDGE_MODES: [EdgeMode; 5] = [
     EdgeMode::Safe,
     EdgeMode::Estop,
 ];
-
-/// A priority class by name.
-pub fn priority(name: &str) -> Result<PriorityClass, String> {
-    match name {
-        "safety" => Ok(PriorityClass::Safety),
-        "operator" => Ok(PriorityClass::Operator),
-        "model" => Ok(PriorityClass::Model),
-        "scripted" => Ok(PriorityClass::Scripted),
-        other => Err(format!(
-            "priority {other:?}: safety, operator, model or scripted"
-        )),
-    }
-}
-
-/// A refusal's problems as `(code, "input" | "action", entry)`.
-pub fn bind_problems(err: &BindError) -> Vec<(&'static str, &'static str, String)> {
-    match err {
-        BindError::Refused(refusal) => refusal
-            .problems
-            .iter()
-            .map(|p| {
-                let dir = match p.dir {
-                    Dir::In => "input",
-                    Dir::Out => "action",
-                };
-                (p.code.name(), dir, p.entry.clone())
-            })
-            .collect(),
-        BindError::Options(_) => Vec::new(),
-    }
-}
-
-/// One array from a binding: a numeric dtype by name, a shape and packed
-/// native-endian bytes that fill it.
-pub fn tensor(entry: &str, dtype: &str, shape: Vec<u32>, data: Vec<u8>) -> Result<Tensor, String> {
-    let dtype = DType::from_name(dtype)
-        .filter(|d| *d != DType::Utf8)
-        .ok_or_else(|| format!("{entry}: dtype {dtype} is not numeric"))?;
-    let elements: u64 = shape.iter().map(|d| u64::from(*d)).product();
-    if elements.checked_mul(dtype.size()) != u64::try_from(data.len()).ok() {
-        return Err(format!(
-            "{entry}: {} bytes for {} {shape:?}",
-            data.len(),
-            dtype.name()
-        ));
-    }
-    Ok(Tensor { dtype, shape, data })
-}
-
-/// A controller's run-time options. Maps are applied sorted, so errors
-/// come in a stable order.
-pub struct BindOptions<'a> {
-    /// The controller's participant id.
-    pub name: &'a str,
-    /// The robot to bind to; `None`: the session's view of every robot
-    /// (each under its name; actions name theirs, `gimbal-1:servos`).
-    pub robot: Option<&'a str>,
-    /// A subtree every `at` is under.
-    pub under: Option<&'a str>,
-    /// Explicit paths, by entry.
-    pub at: Vec<(String, String)>,
-    /// Entries matched by position.
-    pub positional: &'a [String],
-    /// Allowed conversions, by name.
-    pub allow: &'a [String],
-    /// Selector captures.
-    pub captures: Vec<(String, String)>,
-}
-
-impl BindOptions<'_> {
-    /// The options as the binder takes them.
-    pub fn run_options(mut self) -> Result<RunOptions, String> {
-        let mut options = RunOptions::named(self.name);
-        if let Some(robot) = self.robot {
-            options = options.robot(robot)?;
-        }
-        if let Some(under) = self.under {
-            options = options.under(under)?;
-        }
-        self.at.sort();
-        for (entry, path) in &self.at {
-            options = options.at(entry, path)?;
-        }
-        for entry in self.positional {
-            options = options.positional(entry);
-        }
-        for name in self.allow {
-            let conversion = Allow::from_name(name)
-                .ok_or_else(|| format!("allow: unknown conversion {name:?}"))?;
-            options = options.allow(conversion);
-        }
-        self.captures.sort();
-        for (capture, value) in &self.captures {
-            options = options.capture(capture, value)?;
-        }
-        Ok(options)
-    }
-}
 
 /// A session placed by the hosting rule (`address::place`): hosted in
 /// this process, on a local TCP port and this process's
@@ -570,144 +468,6 @@ pub async fn close_robot(robot: Arc<Robot>) -> Result<(), SessionError> {
     }
 }
 
-/// Why [`bind_controller`] failed.
-#[derive(Debug, thiserror::Error)]
-pub enum BindControllerError {
-    /// The controller spec does not parse.
-    #[error("binding refused: {0}")]
-    Spec(String),
-    /// Joining or binding failed.
-    #[error(transparent)]
-    Controller(#[from] ControllerError),
-}
-
-/// Joins as controller `name` at `priority`, waits for the robot's parts, binds
-/// `spec_json` with `options` and declares the binding. A refused
-/// controller leaves the session.
-pub async fn bind_controller(
-    address: &SessionAddress,
-    name: &str,
-    spec_json: &str,
-    options: &RunOptions,
-    priority: PriorityClass,
-    timeout: Duration,
-) -> Result<Controller, BindControllerError> {
-    bind_controller_with(address, name, spec_json, None, options, priority, timeout)
-        .await
-        .map(|(controller, _)| controller)
-}
-
-/// [`bind_controller`] for a controller that also publishes annotations: it joins as a
-/// controller and an embodiment, declares `publishes_json` (an authored map of
-/// parts, none commandable) under its own name, and returns their publishers.
-/// Its own parts are never bound to it; other controllers may read them.
-pub async fn bind_controller_publishing(
-    address: &SessionAddress,
-    name: &str,
-    spec_json: &str,
-    publishes_json: &str,
-    options: &RunOptions,
-    priority: PriorityClass,
-    timeout: Duration,
-) -> Result<(Controller, Published), BindControllerError> {
-    let (controller, published) = bind_controller_with(
-        address,
-        name,
-        spec_json,
-        Some(publishes_json),
-        options,
-        priority,
-        timeout,
-    )
-    .await?;
-    let published =
-        published.ok_or_else(|| BindControllerError::Spec(format!("{name}: no parts")))?;
-    Ok((controller, published))
-}
-
-async fn bind_controller_with(
-    address: &SessionAddress,
-    name: &str,
-    spec_json: &str,
-    publishes_json: Option<&str>,
-    options: &RunOptions,
-    priority: PriorityClass,
-    timeout: Duration,
-) -> Result<(Controller, Option<Published>), BindControllerError> {
-    let spec = ControllerSpec::parse(spec_json)
-        .map_err(|why| BindControllerError::Spec(format!("{name}: {why}")))?;
-    bind_built_controller(
-        address,
-        name,
-        &spec,
-        publishes_json,
-        options,
-        priority,
-        timeout,
-    )
-    .await
-}
-
-/// [`bind_controller`] (with `publishes_json`, [`bind_controller_publishing`]) for
-/// a controller already built.
-pub async fn bind_built_controller(
-    address: &SessionAddress,
-    name: &str,
-    spec: &ControllerSpec,
-    publishes_json: Option<&str>,
-    options: &RunOptions,
-    priority: PriorityClass,
-    timeout: Duration,
-) -> Result<(Controller, Option<Published>), BindControllerError> {
-    if let Some(json) = publishes_json {
-        let commandable = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(json)
-            .map_err(|why| BindControllerError::Spec(format!("{name}: publishes: {why}")))?
-            .into_iter()
-            .filter(|(_, part)| part.get("command").is_some())
-            .map(|(path, _)| path)
-            .collect::<Vec<_>>();
-        if !commandable.is_empty() {
-            return Err(BindControllerError::Spec(format!(
-                "{name}: a controller publishes, never takes commands: {} declare `command`",
-                commandable.join(", ")
-            )));
-        }
-    }
-    let roles = match publishes_json {
-        Some(_) => vec![Role::Controller, Role::Embodiment],
-        None => vec![Role::Controller],
-    };
-    let participant = address
-        .join(name, roles, priority, timeout)
-        .await
-        .map_err(ControllerError::from)?;
-    let published = match publishes_json {
-        Some(json) => match Published::declare(&participant, json).await {
-            Ok(published) => Some(published),
-            Err(err) => {
-                let _ = participant.detach().await;
-                return Err(ControllerError::from(err).into());
-            }
-        },
-        None => None,
-    };
-    let config = ControllerConfig {
-        bind_timeout: timeout,
-        ..ControllerConfig::default()
-    };
-    let participant = Arc::new(participant);
-    match Controller::bind(participant.clone(), spec, options, config).await {
-        Ok(controller) => Ok((controller, published)),
-        Err(err) => {
-            drop(published);
-            if let Ok(participant) = Arc::try_unwrap(participant) {
-                let _ = participant.detach().await;
-            }
-            Err(err.into())
-        }
-    }
-}
-
 /// Stops a controller's run, gives its leases back and detaches, once no other
 /// call holds it (a `run` returns within one idle slice; after half a
 /// second it is left to drop).
@@ -930,7 +690,6 @@ mod tests {
         assert_eq!(status_name(CtlStatus::LeaseBusy), "LEASE_BUSY");
         assert_eq!(rejection_name(Rejection::TooOld), "too_old");
         assert_eq!(mode_name(EdgeMode::Driving), "driving");
-        assert!(priority("pilot").is_err());
     }
 
     #[test]
@@ -940,58 +699,6 @@ mod tests {
         assert_eq!(rate.next(5_000_000), (10_000_000, 0));
         let (next, late) = rate.next(55_000_000);
         assert_eq!((next, late, rate.missed()), (50_000_000, 5_000_000, 3));
-    }
-
-    #[test]
-    fn bind_options_become_run_options_and_an_unknown_conversion_is_refused() {
-        let positional = ["q".to_string()];
-        let allow = ["resize".to_string()];
-        let options = |allow: &[String]| {
-            BindOptions {
-                name: "c",
-                robot: Some("arm"),
-                under: Some("left"),
-                at: vec![("q".into(), "j/pos".into())],
-                positional: &positional,
-                allow,
-                captures: vec![("side".into(), "left".into())],
-            }
-            .run_options()
-        };
-        let expected = RunOptions::named("c")
-            .robot("arm")
-            .and_then(|o| o.under("left"))
-            .and_then(|o| o.at("q", "j/pos"))
-            .map(|o| o.positional("q").allow(Allow::Resize))
-            .and_then(|o| o.capture("side", "left"));
-        assert_eq!(options(&allow), expected);
-        assert_eq!(
-            options(&["blur".to_string()]),
-            Err("allow: unknown conversion \"blur\"".to_string())
-        );
-    }
-
-    #[test]
-    fn a_refusal_lists_each_problem_by_direction_and_entry() {
-        let spec = ControllerSpec::parse(
-            r#"{"hz": 10, "inputs": {"q": {"kind": "joints", "at": "nowhere"}},
-                "actions": {"arm": {"kind": "joints", "at": "nowhere", "chunk": 1}}}"#,
-        )
-        .expect("spec");
-        let parts = crate::spec::normalise(
-            &crate::wire::ParticipantId::new("a").expect("id"),
-            crate::wire::version::SPEC_VERSION,
-            r#"{"arm": {"kind": "joints", "count": 2, "hz": 100, "command": "position", "safe": "stop"}}"#,
-        )
-        .expect("parts");
-        let options = RunOptions::named("c").robot("a").expect("robot");
-        let err = crate::spec::bind(&spec, &parts, &options).expect_err("refused");
-        let entries: Vec<(&str, String)> = bind_problems(&err)
-            .into_iter()
-            .map(|(_, dir, entry)| (dir, entry))
-            .collect();
-        assert_eq!(entries, [("input", "q".into()), ("action", "arm".into())]);
-        assert!(bind_problems(&BindError::Options("no".into())).is_empty());
     }
 }
 

@@ -6,4 +6,4 @@ Most server/client examples default to `127.0.0.1:5555`; start the server in one
 
 - [`quickstart/`](quickstart): the canonical loop — serve an env, connect an evaluator.
 - [`adapters/`](adapters): tag an env, then run a model against it through a resolved IO adapter.
-- [`realtime/`](realtime): real-time sessions: a Python robot and a Python controller on loopback (`loopback.py`) and the Python-in-the-loop latency bench (`session_bench.py`).
+- [`robots/`](robots): run a model on a robot, in shadow first (`shadow_first.py`), with the steps to take on a real one, and the latency bench of a robot and a model in Python (`session_bench.py`).

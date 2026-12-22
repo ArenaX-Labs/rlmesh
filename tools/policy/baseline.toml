@@ -2,7 +2,7 @@
 # (tools/policy/hygiene.py says what each one matches). Lower them with
 # `python tools/policy/check_rlmesh_policy.py --write-baseline`.
 rust-sleeps = 145
-python-sleeps = 31
+python-sleeps = 24
 rust-elapsed-assertions = 82
 python-elapsed-assertions = 12
 rust-port-helpers = 0

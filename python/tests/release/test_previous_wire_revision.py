@@ -85,19 +85,24 @@ print("PLAYED", steps, [(e.steps, float(e.reward)) for e in run.episodes], flush
 
 HOST = """
 import sys
-from rlmesh import realtime
+try:
+    from rlmesh.realtime import Host
+except ImportError:
+    from rlmesh import Host
 
-with realtime.Host() as host:
+with Host() as host:
     print("ADDRESS", host.address, flush=True)
     sys.stdin.read()
 """
 
 ATTACH = """
 import sys
-from rlmesh import realtime
-from rlmesh.realtime import parts
+try:
+    from rlmesh.realtime import Robot, parts
+except ImportError:
+    from rlmesh import Robot, parts
 
-robot = realtime.Robot("arm", session=sys.argv[1])
+robot = Robot("arm", session=sys.argv[1])
 robot.add("joints", parts.Joints(names=["pan"], hz=10))
 try:
     robot.connect()

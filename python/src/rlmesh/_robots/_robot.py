@@ -11,20 +11,20 @@ from .._client._endpoint import redact_address
 from .._control import Control
 from .._rlmesh import SessionException, V2Due, V2Robot
 from .._value_conversion import ValueBridge, identity_bridge
-from . import parts
-from ._convert import (
+from ..types import EdgeStats, Health, Held
+from . import _parts
+from ._host import (
+    Host,
+    _address,  # pyright: ignore[reportPrivateUsage]
+    _close_leaving,  # pyright: ignore[reportPrivateUsage]
+)
+from ._values import (
     ArrayT,
     _Field,  # pyright: ignore[reportPrivateUsage]
     _fields,  # pyright: ignore[reportPrivateUsage]
     _json,  # pyright: ignore[reportPrivateUsage]
     _sample,  # pyright: ignore[reportPrivateUsage]
 )
-from ._host import (
-    Host,
-    _address,  # pyright: ignore[reportPrivateUsage]
-    _close_leaving,  # pyright: ignore[reportPrivateUsage]
-)
-from .results import EdgeStats, Health, Held
 
 if TYPE_CHECKING:
     from typing_extensions import Self
@@ -91,17 +91,17 @@ class Robot(Generic[ArrayT]):
     """One robot: its parts declared, published and commanded.
 
     :meth:`add` declares each part, a value from
-    :mod:`~rlmesh.realtime.parts`, and returns its :class:`Part` handle.
+    :mod:`~rlmesh.parts`, and returns its :class:`Part` handle.
     :meth:`connect` joins the session::
 
-        robot = realtime.Robot("gimbal-1", session=host)
+        robot = rlmesh.Robot("gimbal-1", session=host)
         servos = robot.add(
             "servos",
             parts.Joints(
                 names=["pan", "tilt"],
                 hz=50,
-                command=Command.POSITION,
-                safe=Safe.HOLD,
+                command=parts.Command.POSITION,
+                safe=parts.Safe.HOLD,
             ),
         )
         with robot.connect(), robot.control({"servos": hold_servos}) as ticks:
@@ -121,7 +121,7 @@ class Robot(Generic[ArrayT]):
 
     ``session`` is a :class:`Host` or its address. The default, ``""``,
     joins the local session or hosts it, by the hosting rule (:class:`Host`),
-    so a controller left without ``session=`` finds the robot.
+    so a program that names the robot alone (``"gimbal-1"``) finds it.
 
     When the host drops the robot (a network gap past its presence grace)
     it joins again on its own; meanwhile its edge holds, then goes safe.
@@ -139,7 +139,7 @@ class Robot(Generic[ArrayT]):
     your own on :meth:`Part.due` stops nothing when it hangs or ends.
 
     Commands come out as read-only ``rlmesh.Tensor`` values. To get them as
-    NumPy, Torch or JAX arrays, import ``realtime`` from ``rlmesh.numpy``,
+    NumPy, Torch or JAX arrays, use the ``Robot`` of ``rlmesh.numpy``,
     ``rlmesh.torch`` or ``rlmesh.jax``. :meth:`Part.publish` takes any of
     these arrays, and lists of numbers.
     """
@@ -169,7 +169,7 @@ class Robot(Generic[ArrayT]):
     def add(self, path: str, part: Any) -> Part[ArrayT]:
         """Declare the part at ``path`` and return its handle, before :meth:`connect`.
 
-        ``part`` is a value from :mod:`~rlmesh.realtime.parts`, or a mapping
+        ``part`` is a value from :mod:`~rlmesh.parts`, or a mapping
         in the host's format (a map loaded from JSON). A commanded part
         names its ``safe`` behaviour.
         """
@@ -179,13 +179,13 @@ class Robot(Generic[ArrayT]):
             )
         if path in self._map:
             raise ValueError(f"{self._name} already has a part {path!r}")
-        if isinstance(part, parts._Part):  # pyright: ignore[reportPrivateUsage]
+        if isinstance(part, _parts._Part):  # pyright: ignore[reportPrivateUsage]
             entry = part._map()  # pyright: ignore[reportPrivateUsage]
         elif isinstance(part, Mapping):
             entry = dict(cast("Mapping[str, Any]", part))
         else:
             raise TypeError(
-                f"{path}: a part from rlmesh.realtime.parts or a mapping, not {part!r}"
+                f"{path}: a part from rlmesh.parts or a mapping, not {part!r}"
             )
         if entry.get("command") is not None and entry.get("safe") is None:
             raise ValueError(
@@ -408,10 +408,7 @@ class Robot(Generic[ArrayT]):
         return self._live.now_ns()
 
     def health(self, *, wait: bool = False, timeout: float | None = None) -> Health:
-        """The session's live link health, as the host last published it (once a second).
-
-        The same as :meth:`Controller.health`, read through this robot's link.
-        """
+        """The session's live link health, as the host last published it (once a second)."""
         return cast(
             "Health",
             self._live.health(wait, self._timeout if timeout is None else timeout),

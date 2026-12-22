@@ -12,7 +12,7 @@ import pytest
 import rlmesh
 import rlmesh.numpy
 from live_support import served_model
-from rlmesh.numpy import realtime as v2
+from rlmesh._rlmesh import parse_address
 
 
 def _digest(value: Any) -> str:
@@ -316,14 +316,14 @@ def test_same_step_is_served_on_lockstep_and_refused_by_name_by_run() -> None:
 
 
 def test_addresses_parse_as_written_and_old_forms_name_their_upgrade() -> None:
-    assert v2.parse_address("lab:7447/bench-3/cartpole") == {
+    assert parse_address("lab:7447/bench-3/cartpole") == {
         "host": "lab",
         "port": 7447,
         "session": "bench-3",
         "participant": "cartpole",
     }
-    assert v2.parse_address("robot-lab/ur10")["session"] == "robot-lab"
-    assert v2.parse_address("lab:7447", session=True)["participant"] is None
+    assert parse_address("robot-lab/ur10")["session"] == "robot-lab"
+    assert parse_address("lab:7447", session=True)["participant"] is None
     with pytest.raises(ValueError, match=re.escape('use "127.0.0.1:7447/gym"')):
         rlmesh.EnvServer(CatalogEnv(), "lockstep://127.0.0.1:7447/gym")
 

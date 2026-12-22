@@ -1,53 +1,4 @@
-"""A robot's parts, described as values (Experimental).
-
-One class per kind. :meth:`rlmesh.realtime.Robot.add` takes a part and
-returns its handle::
-
-    from rlmesh import realtime
-    from rlmesh.realtime import Command, Safe, parts
-
-    robot = realtime.Robot("gimbal-1", session=host)
-    servos = robot.add(
-        "servos",
-        parts.Joints(
-            names=["pan", "tilt"],
-            hz=50,
-            command=Command.POSITION,
-            safe=Safe.HOLD,
-            limits={"pan": (-0.6, 0.6), "tilt": (-0.4, 0.4)},
-        ),
-    )
-    camera = robot.add("camera", parts.Camera(width=640, height=480, hz=30))
-
-Every part takes keywords only. The common ones come first: ``names``,
-``hz``, ``command``, ``safe`` and ``limits``. ``hz`` is the rate the part
-publishes at. ``command`` is a :class:`~rlmesh.realtime.Command`, the mode
-the part takes commands in, and a part without one publishes only.
-``safe`` is a :class:`~rlmesh.realtime.Safe`, what a commanded part does
-when nothing drives it.
-
-A streaming part also takes ``send`` (the publication controller:
-``"every"``, ``"latest(hz=30)"``, ``"latest(max_mbps=20)"``),
-``priority``, ``doc`` and ``max_age_ms``. A commandable part also takes
-``control_hz``, ``hold_max_ms``, ``max_action_age_ms``,
-``max_clock_error_ms`` (the largest clock error the edge takes chunks
-under; by default a quarter of ``max_action_age_ms``, at least 5 ms),
-``merge`` and ``group`` (parts that drive the same actuators, one leased at a
-time: see ``on_handover`` on :class:`~rlmesh.realtime.Robot`). Units are SI
-unless ``units`` says otherwise.
-The host checks every rule when the robot connects.
-
-``latch=True`` keeps applying the last target while the lease is held. The
-lease outlives a hung program, so one that hangs keeps a latched part at its
-last target. A
-command that holds its target can latch: ``POSITION`` on :class:`Joints`,
-:class:`Hand` and :class:`Gripper`, ``ABSOLUTE`` on :class:`Pose`, and
-``SET``. :class:`Switch` and :class:`Value` latch by default. A latched
-velocity, torque, wrench or delta command would keep the robot moving. So
-``Joints`` and ``Hand`` refuse ``latch=True`` with ``VELOCITY`` or
-``TORQUE``, ``Pose`` refuses it with ``DELTA``, and :class:`Wrench`,
-:class:`Velocity` and :class:`Custom` take no ``latch``.
-"""
+"""The part classes: one per kind, each a value :meth:`Robot.add` takes."""
 
 from __future__ import annotations
 
@@ -57,8 +8,8 @@ from dataclasses import dataclass, fields
 from typing import Any, ClassVar, cast
 
 from ._command import Command, Safe, command_mode
-from ._entries import DType, dtype_name
-from ._entries import shape as field_shape
+from ._schema import DType, dtype_name
+from ._schema import shape as field_shape
 
 __all__ = [
     "Camera",
@@ -195,7 +146,7 @@ class Camera(_Part):
 
     ``encoding="jpeg"`` (at ``quality``, default 80) sends JPEG frames: the
     robot encodes what it publishes, or publishes frames already encoded
-    (:meth:`rlmesh.realtime.Part.publish_jpeg`).
+    (:meth:`rlmesh.parts.Part.publish_jpeg`).
     """
 
     _kind: ClassVar[str | None] = "camera"
@@ -288,7 +239,7 @@ class Joints(_Part):
 
 @dataclass(frozen=True, kw_only=True, repr=False)
 class Hand(_Part):
-    """A hand's joints by ``names``: :class:`Joints` under its own kind, so a hand controller never binds an arm."""
+    """A hand's joints by ``names``: :class:`Joints` under its own kind, so a model that drives a hand never binds an arm."""
 
     _kind: ClassVar[str | None] = "hand"
     _commands: ClassVar[tuple[Command, ...]] = _JOINT_COMMANDS
@@ -591,7 +542,7 @@ class Custom(_Part):
             },
         )
 
-    ``command`` is the kind's mode: a :class:`~rlmesh.realtime.Command`
+    ``command`` is the kind's mode: a :class:`~rlmesh.parts.Command`
     when one fits (``Command.POSITION``), else a name of your own
     (``"go"``). The part then takes commands in ``command_fields``, by
     default its ``fields``.

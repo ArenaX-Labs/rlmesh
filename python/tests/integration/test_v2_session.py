@@ -5,7 +5,6 @@ import contextlib
 import io
 import json
 import os
-import re
 import subprocess
 import sys
 import threading
@@ -18,16 +17,24 @@ from typing import Any, cast
 import numpy as np
 import PIL.Image
 import pytest
-from live_support import wait_until
-from rlmesh import _rlmesh
-from rlmesh.numpy import realtime as rlmesh
-from rlmesh.numpy.realtime import results
-from robots import connect
+import rlmesh
+import rlmesh.numpy
+from live_support import WAIT, wait_until
+from rlmesh import _rlmesh, parts, types
+from rlmesh.adapters import (
+    ACTION_DELTA_POS,
+    ACTION_DELTA_ROT,
+    ACTION_JOINT_POS,
+    ACTION_JOINT_VEL,
+    Actuator,
+)
+from rlmesh.recorder import SessionRecorder, lerobot, read_recording
+from robots import connect, driving
 from typed_results import check
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
-SPEC = REPO_ROOT / "crates" / "rlmesh-protocol" / "tests"
-WAIT = 10.0
+ROBOTS = (
+    Path(__file__).resolve().parents[3] / "crates/rlmesh-protocol/tests/fixtures/robots"
+)
 
 UR_JOINTS = [
     "shoulder_pan_joint",
@@ -38,70 +45,22 @@ UR_JOINTS = [
     "wrist_3_joint",
 ]
 HOME = np.array([0.0, -1.57, 1.57, -1.57, -1.57, 0.0], dtype=np.float32)
-
-SINE = {
-    "hz": 50,
-    "inputs": {
-        "q": {"kind": "joints", "at": "arm", "fields": ["pos"], "names": UR_JOINTS},
-        "ft": {"kind": "wrench", "at": "wrist/ft", "frame": "tool0"},
-        "wrist": {"kind": "camera", "at": "wrist/cam", "size": (96, 96)},
-        "prompt": {"kind": "text", "at": "/task"},
-    },
-    "actions": {
-        "arm": {
-            "kind": "joints",
-            "at": "arm",
-            "command": "position",
-            "names": UR_JOINTS,
-            "hz": 100,
-            "chunk": 10,
-        },
-        "gripper": {
-            "kind": "gripper",
-            "at": "gripper",
-            "command": "position",
-            "hz": 100,
-            "chunk": 10,
-        },
-    },
-    "allow": ["resize", "crop"],
-}
-
-HOLD = {
-    "hz": 50,
-    "inputs": {
-        "q": {"kind": "joints", "at": "arm", "fields": ["pos"], "names": UR_JOINTS}
-    },
-    "actions": {
-        "arm": {
-            "kind": "joints",
-            "at": "arm",
-            "command": "position",
-            "names": UR_JOINTS,
-            "hz": 100,
-            "chunk": 10,
-        }
-    },
-}
+JOINTS = Actuator(ACTION_JOINT_POS, dim=6, labels=UR_JOINTS, unit=1)
+GAZE = Actuator(ACTION_JOINT_POS, dim=2, labels=["pan", "tilt"], unit=1)
+SPIN = Actuator(ACTION_JOINT_VEL, dim=1, labels=["axle"], unit=1)
 
 
-def fixture(kind: str, name: str) -> dict[str, Any]:
-    data: dict[str, Any] = json.loads(
-        (SPEC / "fixtures" / kind / f"{name}.json").read_text()
-    )
+def ur10e() -> dict[str, Any]:
+    data: dict[str, Any] = json.loads((ROBOTS / "ur10e.json").read_text())
     return data
-
-
-def golden(name: str) -> str:
-    return (SPEC / "golden" / f"{name}.txt").read_text().rstrip("\n")
 
 
 class FakeUR10e:
     def __init__(self, host: rlmesh.Host, name: str = "ur10e") -> None:
-        self.robot, self.parts = connect(name, fixture("robots", "ur10e"), session=host)
+        self.robot, self.parts = connect(name, ur10e(), session=host)
         self.q = HOME.copy()
         self.gripper = 1.0
-        self.log: list[rlmesh.Tick] = []
+        self.log: list[parts.Tick[Any]] = []
         self.targets: list[object] = []
         self._stop = threading.Event()
         self._threads = [
@@ -152,7 +111,7 @@ class FakeUR10e:
             frame += 1
             rate.sleep()
 
-    def driven(self, predicate: Callable[[rlmesh.Tick], bool], n: int = 5) -> bool:
+    def driven(self, predicate: Callable[[parts.Tick[Any]], bool], n: int = 5) -> bool:
         recent = self.log[-n:]
         return len(recent) == n and all(
             d.mode == "driving" and predicate(d) for d in recent
@@ -165,26 +124,6 @@ def host() -> Iterator[rlmesh.Host]:
         yield host
 
 
-def in_thread(target: Callable[[], object]) -> tuple[threading.Thread, list[object]]:
-    out: list[object] = []
-
-    def run() -> None:
-        try:
-            out.append(target())
-        except BaseException as exc:
-            out.append(exc)
-
-    thread = threading.Thread(target=run, daemon=True)
-    thread.start()
-    return thread, out
-
-
-def raised(out: list[object]) -> bool:
-    if out and isinstance(out[0], BaseException):
-        raise out[0]
-    return False
-
-
 def test_the_sessions_key_is_in_the_address_never_in_a_repr(host: rlmesh.Host) -> None:
     key = host.address.partition("#")[2]
     assert len(key) > 52
@@ -194,391 +133,50 @@ def test_the_sessions_key_is_in_the_address_never_in_a_repr(host: rlmesh.Host) -
             assert key not in shown, shown
 
 
-def test_a_python_controller_drives_a_python_robot_on_loopback(
-    host: rlmesh.Host,
-) -> None:
-    seen: list[rlmesh.Observation] = []
-
-    def predict(obs: rlmesh.Observation) -> dict[str, np.ndarray[Any, Any]]:
-        seen.append(obs)
-        t = obs.meta.time_ns / 1e9 + np.arange(10) * 0.01
-        arm = HOME[None] + 0.1 * np.sin(2 * np.pi * t)[:, None]
-        return {"arm": arm, "gripper": np.full((10, 1), 0.5)}
-
-    with (
-        FakeUR10e(host) as ur,
-        rlmesh.Controller(SINE, session=host, name="sine") as controller,
-    ):
-        binding = controller.bind("ur10e").binding
-        assert re.search(
-            r"wrist +in +wrist/cam +bound +decode\(jpeg\) → crop\(640x480 → 96x96, bilinear\)",
-            str(binding),
-        )
-        assert binding.json["actions"][0]["chunk"] == 10
-        assert len(binding.fingerprint) == 16
-        thread, result = in_thread(lambda: controller.run(predict, duration=30.0))
-        wait_until(
-            "the arm driven by the sine",
-            lambda: (
-                raised(result)
-                or ur.driven(lambda d: abs(float(np.asarray(d.value)[0])) <= 0.1001)
-            ),
-            lambda: {"stats": controller.stats(), "holds": controller.holds},
-        )
-        wait_until("the gripper commanded", lambda: abs(ur.gripper - 0.5) < 1e-6)
-        controller.stop()
-        thread.join(WAIT)
-        stats = result[0]
-        assert isinstance(stats, dict), stats
-        assert stats["completions"] > 0 and stats["chunks_sent"] > 0
-        assert stats["send_errors"] == 0
-        inputs = {i["entry"]: i for i in stats["inputs"]}
-        assert inputs["q"]["part"] == "ur10e:arm"
-        assert inputs["q"]["received"] > 0
-        assert inputs["ft"]["lost"] >= 0, "counted, whatever the link dropped"
-        assert not controller.holds, "a stopped run releases its leases"
-
-        obs = seen[-1]
-        assert set(obs) == {"q", "ft", "wrist", "prompt"}
-        assert obs["q"].shape == (6,) and obs["q"].dtype == np.float32
-        assert obs["ft"].shape == (6,)
-        assert obs["wrist"].shape == (96, 96, 3) and obs["wrist"].dtype == np.uint8
-        assert not obs["wrist"].flags.writeable, "observation arrays are read-only"
-        assert obs["prompt"] == "wave the arm"
-        assert set(obs.meta.ages_ns) == {"q", "ft", "wrist", "prompt"}
-        assert not obs.meta.stale
-
-        driving = [d for d in ur.log if d.mode == "driving"]
-        assert driving and all(d.path == "arm" for d in driving)
-        assert any(path == "arm" for path, _, _ in driving[-1].based_on)
-        edge = ur.parts["arm"].edge_stats()
-        assert edge["accepted"] > 0 and edge["rejected"] == 0, edge["rejected_by"]
-        assert edge["clock_refused"] is None
-        assert edge["received"] == edge["accepted"]
-        assert len(edge["late_ms"]) == 8 and sum(edge["late_ms"]) == edge["accepted"]
-        assert edge["late_max_ms"] >= 0.0 and edge["gap_max_ms"] >= 0.0
-
-        def robot_row() -> dict[str, Any] | None:
-            rows = {row["participant"]: row for row in host.health()}
-            row = rows.get("ur10e")
-            return row if row and row["chunks_accepted"] > 0 else None
-
-        wait_until(
-            "the robot's chunk timing in the host's health",
-            lambda: robot_row() is not None,
-        )
-        row = robot_row()
-        assert row is not None and row["data_path"] == "tcp"
-        assert row["datagram_board"] is None and row["datagram_host"] is None
-        timing = row["chunk_timing"]["ur10e:arm"]
-        assert timing["accepted"] > 0 and len(timing["late_ms"]) == 8
-        assert edge["modes"]["safe"] == (0, 0), "a released lease never latches safe"
-
-
 def test_a_group_member_reads_only_its_own_command(host: rlmesh.Host) -> None:
-    spec = {
-        "hz": 50,
-        "actions": {
-            "tcp": rlmesh.actions.pose(
-                "arm/tcp",
-                command=rlmesh.Command.DELTA,
-                rotation="axis_angle",
-                hz=100,
-                chunk=10,
-            )
-        },
-    }
-
-    def predict(obs: rlmesh.Observation) -> dict[str, np.ndarray[Any, Any]]:
-        return {"tcp": np.zeros((10, 6))}
-
-    with (
-        FakeUR10e(host) as ur,
-        rlmesh.Controller(spec, session=host, name="tcp") as controller,
-    ):
-        controller.bind("ur10e")
-        thread, result = in_thread(lambda: controller.run(predict, duration=30.0))
+    delta = (
+        Actuator(
+            ACTION_DELTA_POS, dim=3, unit=1, frame="robot_base", reference="current"
+        ),
+        Actuator(
+            ACTION_DELTA_ROT,
+            dim=3,
+            encoding="axis_angle",
+            unit=1,
+            frame="robot_base",
+            reference="current",
+        ),
+    )
+    with FakeUR10e(host) as ur, driving(ur.robot.address, [0.0] * 6, *delta):
         wait_until(
             "the tool pose driven through the arm's group",
-            lambda: (
-                raised(result)
-                or ur.driven(
-                    lambda d: d.path == "arm/tcp"
-                    and set(cast("Any", d.value)) == {"pos", "rot"}
+            lambda: ur.driven(
+                lambda d: (
+                    d.path == "arm/tcp" and set(cast("Any", d.value)) == {"pos", "rot"}
                 )
             ),
-            lambda: {"stats": controller.stats(), "log": ur.log[-1:]},
+            lambda: ur.log[-1:],
         )
-        controller.stop()
-        thread.join(WAIT)
         for_tcp = [
             target
             for tick, target in zip(ur.log, ur.targets, strict=False)
             if tick.path == "arm/tcp"
         ]
-        assert for_tcp and all(target is None for target in for_tcp)
-
-
-def test_the_binding_table_and_refusals_match_the_conformance_goldens(
-    host: rlmesh.Host,
-) -> None:
-    robot, _ = connect("ur10e", fixture("robots", "ur10e"), session=host)
-    rtde, _ = connect("ur10e_rtde", fixture("robots", "ur10e_rtde"), session=host)
-    try:
-        with rlmesh.Controller(
-            fixture("controllers", "pi0_single"), session=host, name="pi0_single"
-        ) as pi0:
-            binding = pi0.bind("ur10e").binding
-            assert binding.table.rstrip("\n") == golden("pi0_single__ur10e")
-            assert binding.warnings and "gripper" in binding.warnings[0]
-
-        refused = rlmesh.Controller(
-            fixture("controllers", "force_controller"),
-            session=host,
-            name="force_controller",
-        )
-        with pytest.raises(rlmesh.BindingRefused) as caught:
-            refused.bind("ur10e_rtde")
-        assert str(caught.value).rstrip("\n") == golden(
-            "force_controller__ur10e_rtde__refused"
-        )
-        assert caught.value.problems == [("incompatible", "input", "ft")]
-        assert "wrist/ft" in str(refused.bind("ur10e").binding)
-        refused.close()
-
-        with pytest.raises(rlmesh.BindingRefused, match="unknown conversion"):
-            rlmesh.Controller(HOLD, session=host, name="typo").bind(
-                "ur10e", allow=["resise"]
-            )
-    finally:
-        rtde.close()
-        robot.close()
-
-
-def test_an_operator_preempts_the_model_which_stays_stopped_until_resumed(
-    host: rlmesh.Host,
-) -> None:
-    def hold(target: float) -> Callable[[rlmesh.Observation], dict[str, Any]]:
-        return lambda obs: {"arm": np.full((10, 6), target, dtype=np.float32)}
-
-    with (
-        FakeUR10e(host) as ur,
-        rlmesh.Controller(HOLD, session=host, name="model") as model,
-        rlmesh.Controller(
-            HOLD, session=host, name="teleop", priority="operator"
-        ) as operator,
-    ):
-        model.bind("ur10e")
-        operator.bind("ur10e")
-        thread, result = in_thread(lambda: model.run(hold(0.25), duration=30.0))
-        wait_until(
-            "the model driving",
-            lambda: (
-                raised(result)
-                or ur.driven(lambda d: float(np.asarray(d.value)[0]) == 0.25)
-            ),
-            lambda: {"stats": model.stats(), "holds": model.holds},
-        )
-        model_token = ur.log[-1].lease_token
-        assert model_token is not None
-
-        tokens = operator.acquire()
-        assert tokens["ur10e:arm"] > model_token
-        wait_until("the model's lease gone", lambda: not model.holds)
-        streaming = threading.Event()
-
-        def teleop() -> None:
-            while not streaming.is_set():
-                try:
-                    obs = operator.observe()
-                except rlmesh.StartSkipped:
-                    time.sleep(0.01)
-                    continue
-                sent = operator.send({"arm": np.full((10, 6), 0.75)}, obs)
-                if sent["arm"] is None:
-                    raise AssertionError(
-                        f"the operator lost its lease (holds={operator.holds})"
-                    )
-                time.sleep(0.01)
-
-        operator_thread, operator_result = in_thread(teleop)
-        wait_until(
-            "the operator driving",
-            lambda: (
-                raised(operator_result)
-                or ur.driven(lambda d: float(np.asarray(d.value)[0]) == 0.75)
-            ),
-            lambda: {
-                "teleop": operator_result,
-                "rejected_by": ur.parts["arm"].edge_stats()["rejected_by"],
-                "recent": [(d.mode, d.lease_token) for d in ur.log[-5:]],
-                "operator_holds": operator.holds,
-            },
-        )
-        assert ur.log[-1].lease_token == tokens["ur10e:arm"]
-        wait_until(
-            "the preempted model skipping a start",
-            lambda: raised(result) or model.stats()["skipped"]["parked"] > 0,
-            lambda: {"stats": model.stats(), "holds": model.holds},
-        )
-        assert model.stats()["parked"] == ["ur10e:arm"]
-
-        with pytest.raises(rlmesh.SessionRefused) as busy:
-            model.acquire()
-        assert busy.value.status == "LEASE_BUSY"
-
-        streaming.set()
-        operator_thread.join(WAIT)
-        assert operator_result == [None]
-        operator.release()
-        parked = model.stats()["skipped"]["parked"]
-        wait_until(
-            "the model parked and the arm safe",
-            lambda: (
-                raised(result)
-                or (
-                    model.stats()["skipped"]["parked"] >= parked + 25
-                    and ur.log[-1].mode == "safe"
-                )
-            ),
-            lambda: {"stats": model.stats(), "recent": ur.log[-1:]},
-        )
-        assert not model.holds
-        events = [e for e in model.events() if e["kind"] == "parked"]
-        assert [(e["part"], e["by"], e["message"]) for e in events] == [
-            (
-                "ur10e:arm",
-                "teleop",
-                "ur10e:arm was taken by teleop (operator): this controller commands none "
-                "of its parts until it is handed back or the controller resumed",
-            )
-        ]
-
-        assert model.resume() == ["ur10e:arm"]
-        assert model.stats()["parked"] == []
-        wait_until(
-            "the model driving again",
-            lambda: (
-                raised(result)
-                or ur.driven(lambda d: float(np.asarray(d.value)[0]) == 0.25)
-            ),
-            lambda: {"stats": model.stats(), "holds": model.holds},
-        )
-        resumed = ur.log[-1].lease_token
-        assert resumed is not None and resumed > tokens["ur10e:arm"]
-        model.stop()
-        thread.join(WAIT)
-        assert isinstance(result[0], dict)
-
-
-def test_a_model_set_to_resume_on_its_own_takes_the_arm_back_when_the_operator_lets_go(
-    host: rlmesh.Host,
-) -> None:
-    def hold(target: float) -> Callable[[rlmesh.Observation], dict[str, Any]]:
-        return lambda obs: {"arm": np.full((10, 6), target, dtype=np.float32)}
-
-    with (
-        FakeUR10e(host) as ur,
-        rlmesh.Controller(HOLD, session=host, name="model") as model,
-        rlmesh.Controller(
-            HOLD, session=host, name="teleop", priority="operator"
-        ) as operator,
-    ):
-        model.bind("ur10e")
-        operator.bind("ur10e")
-        with pytest.raises(TypeError, match="Resume"):
-            model.run(hold(0.25), resume="auto")  # type: ignore[arg-type]
-        thread, result = in_thread(
-            lambda: model.run(hold(0.25), duration=30.0, resume=rlmesh.Resume.AUTO)
-        )
-
-        def driving() -> bool:
-            return raised(result) or ur.driven(
-                lambda d: float(np.asarray(d.value)[0]) == 0.25
-            )
-
-        wait_until("the model driving", driving)
-        operator.acquire()
-        wait_until("the model's lease gone", lambda: not model.holds)
-        assert model.stats()["parked"] == []
-        wait_until("a start skipped", lambda: model.stats()["skipped"]["parked"] > 0)
-        operator.release()
-        wait_until("the model driving again, unresumed", driving)
-        assert not [e for e in model.events() if e["kind"] == "parked"]
-        model.stop()
-        thread.join(WAIT)
-        assert isinstance(result[0], dict)
-
-
-def test_an_operator_hands_the_arm_back_and_the_parked_model_resumes_it(
-    host: rlmesh.Host,
-) -> None:
-    def hold(target: float) -> Callable[[rlmesh.Observation], dict[str, Any]]:
-        return lambda obs: {"arm": np.full((10, 6), target, dtype=np.float32)}
-
-    with (
-        FakeUR10e(host) as ur,
-        rlmesh.Controller(HOLD, session=host, name="model") as model,
-        rlmesh.Controller(
-            HOLD, session=host, name="teleop", priority="operator"
-        ) as operator,
-    ):
-        model.bind("ur10e")
-        operator.bind("ur10e")
-        thread, result = in_thread(lambda: model.run(hold(0.25), duration=30.0))
-
-        def driving() -> bool:
-            return raised(result) or ur.driven(
-                lambda d: float(np.asarray(d.value)[0]) == 0.25
-            )
-
-        wait_until("the model driving", driving)
-        operator.acquire()
-        wait_until("the model parked", lambda: model.stats()["parked"] == ["ur10e:arm"])
-
-        handed = operator.release(to="model")
-        assert handed == [{"to": "model", "parts": ["ur10e:arm"], "taken": True}]
-        check(handed, list[results.HandBack], "release(to=)")
-        wait_until("the model driving again, handed back", driving)
-        assert model.stats()["parked"] == []
-        taken = model.events()
-        check(taken, list[results.Event], "events()")
-        events = [e for e in taken if e["kind"] == "handed_back"]
-        assert [(e["part"], e["by"]) for e in events] == [("ur10e:arm", "teleop")]
-        with pytest.raises(rlmesh.SessionRefused, match="holds no lease"):
-            operator.release(to="model")
-        with pytest.raises(ValueError, match="priority"):
-            operator.release(to="robot")
-        model.stop()
-        thread.join(WAIT)
-        assert isinstance(result[0], dict)
+    assert for_tcp and all(target is None for target in for_tcp)
 
 
 def test_a_recorder_writes_the_session_to_mcap_and_reads_it_back(
     host: rlmesh.Host, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     path = tmp_path / "session.mcap"
-    with rlmesh.SessionRecorder(path, session=host) as recorder:
-        with (
-            FakeUR10e(host) as ur,
-            rlmesh.Controller(HOLD, session=host, name="model") as model,
-        ):
-            model.bind("ur10e")
-            thread, result = in_thread(
-                lambda: model.run(
-                    lambda obs: {"arm": np.full((10, 6), 0.25, dtype=np.float32)},
-                    duration=30.0,
-                )
-            )
+    with SessionRecorder(path, session=host) as recorder:
+        with FakeUR10e(host) as ur, driving(ur.robot.address, [0.25] * 6, JOINTS):
             wait_until("the model driving", lambda: ur.driven(lambda d: True, n=50))
-            model.stop()
-            thread.join(WAIT)
-            assert isinstance(result[0], dict)
     stats = recorder.stats
     assert stats is not None and stats["messages"] > 0
     assert recorder.close() == stats, "closing twice keeps the stats"
 
-    summary = rlmesh.read_recording(path)
+    summary = read_recording(path)
     assert summary["messages"] == stats["messages"]
     topics = summary["topics"]
     for topic in (
@@ -596,9 +194,7 @@ def test_a_recorder_writes_the_session_to_mcap_and_reads_it_back(
     assert topics["/ur10e/arm/_chunks"]["schema"] == "rlmesh.session.v2.ActionChunk"
     assert "rlmesh.robot.ur10e" in summary["metadata"]
     arm = [lease for lease in summary["leases"] if lease["part"] == "ur10e/arm"]
-    assert arm[0]["holder"] == "model" and arm[0]["priority"] == "model"
-
-    from rlmesh.realtime import lerobot
+    assert arm[0]["priority"] == "model"
 
     frames = list(lerobot._frames(path, fps=30))
     assert len(frames) > 1
@@ -681,51 +277,6 @@ def fake_lerobot(monkeypatch: pytest.MonkeyPatch) -> list[FakeDataset]:
     return created
 
 
-def test_a_controller_publishes_annotations_under_its_name_and_never_binds_them(
-    host: rlmesh.Host, tmp_path: Path
-) -> None:
-    gaze = {
-        "hz": 25,
-        "actions": {
-            "gaze": {"kind": "joints", "at": "eyes", "command": "position", "hz": 50}
-        },
-    }
-    target = {
-        "target": {"kind": "x/target", "hz": 25, "fields": {"xy": ["float32", [2]]}}
-    }
-    path = tmp_path / "tracked.mcap"
-    eye, _ = connect("eye-1", EYE, session=host)
-    try:
-        eye.arm()
-        with (
-            rlmesh.SessionRecorder(path, session=host),
-            rlmesh.Controller(
-                gaze, session=host, name="tracker", publishes=target
-            ) as tracker,
-        ):
-            binding = tracker.bind().binding
-            assert "binding tracker on eye-1" in str(binding), str(binding)
-            with pytest.raises(ValueError, match="no part 'boxes'"):
-                tracker.publish("boxes", np.zeros(2, np.float32))
-            sent = []
-            for i in range(25):
-                sent.append(
-                    tracker.publish("target", np.array([0.01 * i, 0.5], np.float32))
-                )
-                time.sleep(0.02)
-            assert any(seq is not None for seq in sent)
-        with pytest.raises(ValueError, match="publishes nothing"):
-            plain = rlmesh.Controller(gaze, session=host, name="plain")
-            with plain:
-                plain.bind("eye-1")
-                plain.publish("target", np.zeros(2, np.float32))
-    finally:
-        eye.close()
-    topics = rlmesh.read_recording(path)["topics"]
-    assert topics["/tracker/target"]["messages"] >= 1
-    assert topics["/tracker/target"]["undecodable"] == 0
-
-
 def test_a_camera_publishes_frames_it_already_encoded(
     host: rlmesh.Host, tmp_path: Path
 ) -> None:
@@ -736,10 +287,8 @@ def test_a_camera_publishes_frames_it_already_encoded(
 
     path = tmp_path / "jpeg.mcap"
     webcam = rlmesh.Robot("webcam", session=host)
-    cam = webcam.add(
-        "cam", rlmesh.parts.Camera(hz=20, width=64, height=48, encoding="jpeg")
-    )
-    with webcam.connect(), rlmesh.SessionRecorder(path, session=host):
+    cam = webcam.add("cam", parts.Camera(hz=20, width=64, height=48, encoding="jpeg"))
+    with webcam.connect(), SessionRecorder(path, session=host):
         frame = jpeg(64, 48)
         for _ in range(10):
             cam.publish_jpeg(frame)
@@ -749,25 +298,30 @@ def test_a_camera_publishes_frames_it_already_encoded(
         with pytest.raises(ValueError, match="not a JPEG"):
             cam.publish_jpeg(b"not a jpeg")
     raw = rlmesh.Robot("raw", session=host)
-    raw_cam = raw.add("cam", rlmesh.parts.Camera(hz=20, width=64, height=48))
+    raw_cam = raw.add("cam", parts.Camera(hz=20, width=64, height=48))
     with raw.connect(), pytest.raises(TypeError, match="encoding='jpeg'"):
         raw_cam.publish_jpeg(frame)
-    topics = rlmesh.read_recording(path)["topics"]
+    topics = read_recording(path)["topics"]
     assert topics["/webcam/cam"]["messages"] >= 1
     assert topics["/webcam/cam"]["undecodable"] == 0
+
+
+EYE = {
+    "eyes": {
+        "kind": "joints",
+        "names": ["pan", "tilt"],
+        "fields": ["pos"],
+        "hz": 200,
+        "command": "position",
+        "safe": "hold",
+        "hold_max_ms": 200,
+    }
+}
 
 
 def test_eyes_with_no_state_export_and_an_idle_eye_keeps_its_last_action(
     host: rlmesh.Host, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from rlmesh.realtime import lerobot
-
-    gaze = {
-        "hz": 25,
-        "actions": {
-            "gaze": {"kind": "joints", "at": "eyes", "command": "position", "hz": 50}
-        },
-    }
     eye = {**EYE, "eyes": {**EYE["eyes"], "safe": "stop"}}
     path = tmp_path / "eyes.mcap"
     stop = threading.Event()
@@ -779,13 +333,15 @@ def test_eyes_with_no_state_export_and_an_idle_eye_keeps_its_last_action(
         session=host,
     )
 
+    driven = {"eye-1": 0, "eye-2": 0}
+
     def loop() -> None:
         rate = rlmesh.Rate(200)
         frame = np.zeros((48, 64, 3), dtype=np.uint8)
         tick = 0
         while not stop.is_set():
-            for _, added in joined:
-                added["eyes"].due()
+            for name, added in zip(driven, (a for _, a in joined), strict=True):
+                driven[name] += added["eyes"].due() is not None
             if tick % 10 == 0:
                 pi["cam"].publish(frame)
             tick += 1
@@ -793,35 +349,17 @@ def test_eyes_with_no_state_export_and_an_idle_eye_keeps_its_last_action(
 
     try:
         eyes[0].arm()
-        with rlmesh.SessionRecorder(path, session=host):
+        with SessionRecorder(path, session=host):
             ticker = threading.Thread(target=loop, daemon=True)
             ticker.start()
-            with (
-                rlmesh.Controller(gaze, session=host, name="one") as one,
-                rlmesh.Controller(gaze, session=host, name="two") as two,
-            ):
-                one.bind("eye-1")
-                two.bind("eye-2")
-                runs = [
-                    in_thread(
-                        lambda p=p, v=v: p.run(
-                            lambda obs, v=v: {"gaze": np.full((1, 2), v, np.float32)},
-                            duration=30.0,
-                        )
+            one, two = (robot.address for robot in eyes)
+            with driving(one, [0.25] * 2, GAZE):
+                with driving(two, [0.5] * 2, GAZE):
+                    wait_until(
+                        "both eyes driven",
+                        lambda: min(driven.values()) > 5,
                     )
-                    for p, v in ((one, 0.25), (two, 0.5))
-                ]
-                wait_until(
-                    "both controllers driving",
-                    lambda: min(c.stats()["chunks_sent"] for c in (one, two)) > 5,
-                )
-                two.stop()
-                runs[1][0].join(WAIT)
                 time.sleep(1.5)
-                one.stop()
-                runs[0][0].join(WAIT)
-                for _, out in runs:
-                    assert not raised(out)
             stop.set()
             ticker.join(WAIT)
     finally:
@@ -857,16 +395,9 @@ def test_eyes_with_no_state_export_and_an_idle_eye_keeps_its_last_action(
 def test_a_leader_arm_stays_out_of_the_followers_state_unless_asked_for(
     host: rlmesh.Host, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from rlmesh.realtime import lerobot
-
     joints = {"kind": "joints", "count": 2, "fields": ["pos"], "hz": 100}
     follower_map = {
         "arm": {**joints, "command": "position", "safe": "stop", "hold_max_ms": 500}
-    }
-    mirror = {
-        "hz": 25,
-        "inputs": {"q": {"kind": "joints", "at": "leader:arm", "fields": ["pos"]}},
-        "actions": {"arm": {"kind": "joints", "at": "arm", "command": "position"}},
     }
     path = tmp_path / "teleop.mcap"
     stop = threading.Event()
@@ -883,23 +414,15 @@ def test_a_leader_arm_stays_out_of_the_followers_state_unless_asked_for(
 
     try:
         follower.arm()
-        with rlmesh.SessionRecorder(path, session=host):
+        with SessionRecorder(path, session=host):
             ticker = threading.Thread(target=loop, daemon=True)
             ticker.start()
-            with rlmesh.Controller(mirror, session=host, name="mirror") as controller:
-                controller.bind("follower")
-                thread, out = in_thread(
-                    lambda: controller.run(
-                        lambda obs: {"arm": np.asarray(obs["q"])[None]}, duration=30.0
-                    )
-                )
+            action = Actuator(ACTION_JOINT_POS, dim=2, unit=1)
+            with driving(follower.address, [0.1, 0.2], action):
                 wait_until(
                     "the follower driven",
                     lambda: following["arm"].edge_stats()["accepted"] > 5,
                 )
-                controller.stop()
-                thread.join(WAIT)
-                assert not raised(out)
             stop.set()
             ticker.join(WAIT)
     finally:
@@ -929,30 +452,18 @@ def test_a_leader_arm_stays_out_of_the_followers_state_unless_asked_for(
     ]
 
 
-def test_a_raising_predict_releases_the_leases_and_propagates(
-    host: rlmesh.Host,
+@pytest.mark.parametrize(
+    ("count", "said"), [(1, "1 episode written to"), (0, "0 episodes written to")]
+)
+def test_the_lerobot_exporter_says_one_episode_in_the_singular(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    count: int,
+    said: str,
 ) -> None:
-    calls = 0
-
-    def predict(obs: rlmesh.Observation) -> dict[str, Any]:
-        nonlocal calls
-        calls += 1
-        if calls == 3:
-            raise RuntimeError("the model crashed")
-        return {"arm": np.repeat(obs["q"][None], 10, axis=0)}
-
-    with (
-        FakeUR10e(host),
-        rlmesh.Controller(HOLD, session=host, name="crashy") as controller,
-    ):
-        controller.bind("ur10e")
-        with pytest.raises(RuntimeError, match="the model crashed"):
-            controller.run(predict, duration=WAIT)
-        assert not controller.holds
-        with pytest.raises(ValueError, match=r"expected \[10, 6\]"):
-            controller.send({"arm": np.zeros(6)}, controller.observe())
-        with pytest.raises(ValueError, match="not an action"):
-            controller.send({"legs": np.zeros((10, 6))}, controller.observe())
+    monkeypatch.setattr(lerobot, "export", lambda *_, **__: count)
+    lerobot.main(["recording.mcap", "dataset", "--repo-id", "me/arm"])
+    assert capsys.readouterr().out.startswith(said)
 
 
 def test_a_local_estop_stops_the_robot_at_once_and_the_host_learns_why(
@@ -974,7 +485,7 @@ def test_a_local_estop_stops_the_robot_at_once_and_the_host_learns_why(
 
 
 def test_publish_checks_fields_dtypes_and_sizes(host: rlmesh.Host) -> None:
-    robot, added = connect("ur10e", fixture("robots", "ur10e"), session=host)
+    robot, added = connect("ur10e", ur10e(), session=host)
     with robot:
         assert robot.parts["wrist/cam"] == "camera"
         arm = added["arm"]
@@ -998,93 +509,6 @@ def test_publish_checks_fields_dtypes_and_sizes(host: rlmesh.Host) -> None:
             robot.add("elbow", {"kind": "text"})
 
 
-EYE = {
-    "eyes": {
-        "kind": "joints",
-        "names": ["pan", "tilt"],
-        "fields": ["pos"],
-        "hz": 200,
-        "command": "position",
-        "safe": "hold",
-        "hold_max_ms": 200,
-    }
-}
-
-EYES = {
-    "hz": 25,
-    "actions": {
-        "one": {"kind": "joints", "at": "eye-1:eyes", "command": "position", "hz": 50},
-        "two": {"kind": "joints", "at": "eye-2:eyes", "command": "position", "hz": 50},
-    },
-}
-
-
-def test_after_a_rebind_the_binding_is_the_one_in_force_and_inputs_pair_by_entry(
-    host: rlmesh.Host,
-) -> None:
-    reader = {
-        "hz": 25,
-        "inputs": {"gaze": {"kind": "joints", "at": "eye-1:eyes", "fields": ["pos"]}},
-    }
-
-    def streams(table: rlmesh.BindingTable) -> dict[str, int]:
-        return {row["entry"]: row["channel"] for row in table.json["inputs"]}
-
-    other, _ = connect("eye-2", EYE, session=host)
-    eye, _ = connect("eye-1", EYE, session=host)
-    try:
-        with rlmesh.Controller(reader, session=host, name="reader") as controller:
-            before = streams(controller.bind().binding)
-            eye.close()
-            eye, added = connect("eye-1", EYE, session=host)
-            events: list[dict[str, Any]] = []
-
-            def rebound() -> bool:
-                events.extend(controller.events())
-                return any(e["kind"] == "rebound" for e in events)
-
-            wait_until("the controller bound again", rebound, lambda: events)
-            after = streams(controller.binding)
-            assert after.keys() == before.keys()
-            assert after["gaze"] != before["gaze"], "the binding in force"
-
-            def observed() -> rlmesh.Observation | None:
-                added["eyes"].publish(pos=np.zeros(2, dtype=np.float32))
-                try:
-                    return controller.observe()
-                except rlmesh.StartSkipped:
-                    return None
-
-            seen: list[rlmesh.Observation] = []
-            wait_until(
-                "an observation after the rebind",
-                lambda: (obs := observed()) is not None and not seen.append(obs),
-            )
-            meta = seen[0].meta
-            assert set(meta.ages_ns) == set(meta.seqs) == {"gaze"}
-            first, last = meta.seqs["gaze"] or (0, 0)
-            assert 0 < first <= last
-            assert [s for s, _, _ in meta.based_on] == [after["gaze"]]
-    finally:
-        eye.close()
-        other.close()
-
-
-def test_acquire_names_each_part_by_its_robot(host: rlmesh.Host) -> None:
-    one, _ = connect("eye-1", EYE, session=host)
-    two, _ = connect("eye-2", EYE, session=host)
-    try:
-        one.arm()
-        with rlmesh.Controller(EYES, session=host, name="tracker") as controller:
-            controller.bind()
-            tokens = controller.acquire()
-            assert sorted(tokens) == ["eye-1:eyes", "eye-2:eyes"]
-            assert all(token > 0 for token in tokens.values())
-    finally:
-        one.close()
-        two.close()
-
-
 def test_a_robot_held_in_an_armed_session_needs_a_rearm_by_name(
     host: rlmesh.Host,
 ) -> None:
@@ -1100,30 +524,17 @@ def test_a_robot_held_in_an_armed_session_needs_a_rearm_by_name(
         assert unknown.value.status == "INVALID_REQUEST"
         first.rearm("eye-1")
         late, _ = connect("eye-2", EYE, session=host)
-        actions = {"two": EYES["actions"]["two"]}
-        with rlmesh.Controller(
-            {**EYES, "actions": actions}, session=host, name="tracker"
-        ) as controller:
-            controller.bind()
-            wait_until("the controller sees eye-2 held", lambda: bool(controller.held))
-            [entry] = controller.held
-            check(controller.held, list[results.Held], "Controller.held")
-            check(first.held, list[results.Held], "Robot.held")
-            assert (entry["robot"], entry["reason"]) == ("eye-2", "unspecified")
-            assert entry["detail"] == "declared commandable parts while armed"
-            assert entry["at_ns"] > 0
-            with pytest.raises(
-                rlmesh.SessionRefused, match=r'robot\.rearm\("eye-2"\)'
-            ) as held:
-                controller.acquire()
-            assert held.value.status == "NOT_READY"
-            assert str(held.value) == entry["message"]
-            first.arm()
-            with pytest.raises(rlmesh.SessionRefused, match="eye-2"):
-                controller.acquire()
-            first.rearm("eye-2")
-            wait_until("every lease", lambda: bool(controller.acquire()))
-            wait_until("the hold is gone", lambda: not first.held)
+        wait_until("eye-2 held", lambda: bool(first.held))
+        [entry] = first.held
+        check(first.held, list[types.Held], "Robot.held")
+        assert (entry["robot"], entry["reason"]) == ("eye-2", "unspecified")
+        assert entry["detail"] == "declared commandable parts while armed"
+        assert entry["at_ns"] > 0
+        assert 'robot.rearm("eye-2")' in entry["message"]
+        first.arm()
+        assert first.held, "arming an armed session clears no hold"
+        first.rearm("eye-2")
+        wait_until("the hold is gone", lambda: not first.held)
     finally:
         first.close()
         if late is not None:
@@ -1134,24 +545,19 @@ _STALLED_ROBOT = """
 import threading
 
 import numpy as np
-from rlmesh.numpy import realtime
-from rlmesh.numpy.realtime import Command, Safe, parts
+import rlmesh
+import rlmesh.numpy
+from rlmesh.adapters import ACTION_JOINT_POS, Action, Actuator, ModelSpec
+from rlmesh.parts import Command, Joints, Safe
 
-ARM = parts.Joints(
+ARM = Joints(
     names=["a", "b"], hz=200, command=Command.POSITION, safe=Safe.STOP,
     hold_max_ms=100, max_action_age_ms=1000,
 )
-CONTROLLER = {
-    "hz": 20,
-    "inputs": {"q": {"kind": "joints", "at": "arm", "fields": ["pos"], "names": ["a", "b"]}},
-    "actions": {
-        "arm": {"kind": "joints", "at": "arm", "command": "position",
-                "names": ["a", "b"], "hz": 100, "chunk": 10},
-    },
-}
+SPEC = ModelSpec({}, Action(Actuator(ACTION_JOINT_POS, dim=2, labels=["a", "b"], unit=1)))
 
-with realtime.Host() as host:
-    robot = realtime.Robot("arm", session=host)
+with rlmesh.Host() as host:
+    robot = rlmesh.numpy.Robot("arm", session=host)
     arm = robot.add("arm", ARM)
     robot.connect()
     robot.arm()
@@ -1160,7 +566,7 @@ with realtime.Host() as host:
 
     def loop():
         q = np.zeros(2)
-        rate = realtime.Rate(200)
+        rate = rlmesh.Rate(200)
         while not stop.is_set():
             arm.publish(pos=q)
             if isinstance(arm.due(), np.ndarray):
@@ -1174,12 +580,11 @@ with realtime.Host() as host:
         if driven.is_set() and not predict.said:
             predict.said = True
             print("DRIVING", flush=True)
-        return {"arm": np.repeat(obs["q"][None], 10, axis=0)}
+        return np.zeros(2, np.float32)
 
     predict.said = False
-    with realtime.Controller(CONTROLLER, session=host, name="hold") as controller:
-        controller.bind("arm")
-        controller.run(predict, duration=3.0)
+    model = rlmesh.numpy.Model(predict, spec=SPEC)
+    model.run(robot.address, clock=rlmesh.Clock.wall(tick_hz=100), duration=3)
     stop.set()
     thread.join()
     modes = arm.edge_stats()["modes"]
@@ -1227,35 +632,16 @@ WHEEL = {
         "safe": "brake",
     }
 }
-SPIN = {
-    "hz": 20,
-    "actions": {
-        "wheel": {
-            "kind": "joints",
-            "at": "wheel",
-            "command": "velocity",
-            "names": ["axle"],
-            "hz": 100,
-            "chunk": 20,
-        }
-    },
-}
 
 
-def spin(robot: rlmesh.Robot, wheel: rlmesh.Part, session: rlmesh.Host) -> None:
-    """Return at a tick that gave the wheel a velocity, with nobody ticking it after."""
+def spin(robot: rlmesh.numpy.Robot, wheel: parts.Part[Any]) -> None:
+    """Leave the wheel at a tick that gave it a velocity, with nobody ticking it after."""
     robot.arm()
-    with rlmesh.Controller(SPIN, session=session, name="driver") as controller:
-        controller.bind()
-        run, _ = in_thread(
-            lambda: controller.run(lambda _: {"wheel": np.full((20, 1), 3.0)})
-        )
+    with driving(robot.address, [3.0], SPIN):
         wait_until("the wheel driven", lambda: wheel.due() is not None)
-        controller.stop()
-        run.join(WAIT)
 
 
-def braked(wheel: rlmesh.Part) -> bool:
+def braked(wheel: parts.Part[Any]) -> bool:
     return (
         wheel.due() is None
         and wheel.safe
@@ -1274,7 +660,7 @@ def test_a_robot_that_rejoined_a_restarted_host_brakes_before_anything_else(
     robot, added = connect("cart", WHEEL, session=first)
     wheel = added["wheel"]
     try:
-        spin(robot, wheel, first)
+        spin(robot, wheel)
         assert wheel.edge_stats()["modes"]["driving"][1] > 0
         first.close()
         with rlmesh.Host(first.address.partition("#")[0]):
@@ -1296,7 +682,7 @@ def test_a_robot_closed_while_driven_brakes_once_and_is_then_closed(
     robot, added = connect("cart", WHEEL, session=host)
     wheel = added["wheel"]
     try:
-        spin(robot, wheel, host)
+        spin(robot, wheel)
     finally:
         robot.close()
     assert braked(wheel), wheel.tick
@@ -1329,3 +715,49 @@ def test_clearing_an_e_stop_with_no_host_says_the_host_did_not_answer() -> None:
     finally:
         with contextlib.suppress(rlmesh.SessionException):
             robot.close()
+
+
+def test_a_part_handle_says_what_it_is_and_its_calls_return_typed_results() -> None:
+    with rlmesh.Host() as host:
+        robot, added = connect("gimbal", {**EYE, "task": parts.Text()}, session=host)
+        eyes, task = added["eyes"], added["task"]
+        stop = threading.Event()
+
+        def loop() -> None:
+            rate = rlmesh.Rate(200)
+            while not stop.is_set():
+                eyes.publish(pos=np.zeros(2))
+                eyes.due()
+                rate.sleep()
+
+        with robot:
+            assert (eyes.path, eyes.kind, eyes.commanded) == ("eyes", "joints", True)
+            assert repr(eyes) == "Part(gimbal:eyes, joints)"
+            with pytest.raises(TypeError, match="task takes no commands: due"):
+                task.due()
+            assert eyes.due() is None and eyes.tick is None
+            robot.arm()
+            ticker = threading.Thread(target=loop, daemon=True)
+            ticker.start()
+            try:
+                with driving(robot.address, [0.3, 0.3], GAZE):
+
+                    def reported() -> bool:
+                        links = robot.health(wait=True)["links"]
+                        return any(link["run"] is not None for link in links.values())
+
+                    wait_until("the model's run in the host's health", reported)
+                    check(robot.health(), types.Health, "Robot.health()")
+                    wait_until(
+                        "the robot's chunks in the host's health",
+                        lambda: any(r["chunks_accepted"] > 0 for r in host.health()),
+                    )
+                    check(host.health(), list[types.HostLink], "Host.health()")
+                    check(eyes.edge_stats(), types.EdgeStats, "Part.edge_stats()")
+                    now = robot.health()["host_ns"]
+                    assert robot.health(wait=True)["host_ns"] > now
+                    with pytest.raises(TimeoutError, match="health"):
+                        robot.health(wait=True, timeout=0.001)
+            finally:
+                stop.set()
+                ticker.join(WAIT)
