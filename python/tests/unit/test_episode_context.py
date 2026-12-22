@@ -146,7 +146,8 @@ def test_zero_argument_on_episode_end_still_fires() -> None:
         def on_episode_end(self) -> None:
             calls.append(1)
 
-    Policy()._on_episode_end("ep-1")
+    policy = Policy()
+    policy._on_episode_end("ep-1")
 
     assert calls == [1]
 
@@ -161,7 +162,8 @@ def test_on_episode_end_taking_an_episode_id_receives_it() -> None:
         def on_episode_end(self, episode_id: str = "") -> None:
             ended.append(episode_id)
 
-    Policy()._on_episode_end("ep-1")
+    policy = Policy()
+    policy._on_episode_end("ep-1")
 
     assert ended == ["ep-1"]
 
