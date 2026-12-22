@@ -71,6 +71,9 @@ def _split(preprocess: Callable[[Any], Any], corner: Corner | None) -> Corner | 
     return None if corner is None else Split(preprocess, corner)
 
 
+#: Stands for a subclass that is its own policy, which it may not hold.
+_ITSELF = object()
+
 #: The four predict corners, ordered general -> specific.
 _CORNERS = ("predict", "predict_chunk", "predict_batch", "predict_chunk_batch")
 PREDICT_CORNERS = _CORNERS
@@ -240,9 +243,11 @@ class ModelBase(Generic[ObsT, ActT]):
             if self._explicit_concurrency is not None
             else check_limit(type(self).concurrency, owner=owner)
         )
-        self._batches = predict_batch is not None or predict_chunk_batch is not None
+        self._has_batch_corner = (
+            predict_batch is not None or predict_chunk_batch is not None
+        )
         #: Runs overlapping predicts; ``None`` for a model that predicts one at a time.
-        self._concurrency: Concurrency | None = None
+        self._predict_concurrency: Concurrency | None = None
         #: The authored predict, before episode state and the call gate.
         self._row_predict: Corner | None = predict
         if predict is None:
@@ -253,14 +258,14 @@ class ModelBase(Generic[ObsT, ActT]):
             self._check_overlap(owner, declared or 1, asynchronous=False)
             return _refusing_coroutines(predict, owner)
         self._check_overlap(owner, declared, asynchronous=True)
-        self._concurrency = self._running(
+        self._predict_concurrency = self._ending_with_model(
             Concurrency(
                 resolve_limit(declared, asynchronous=True, owner=owner),
                 asynchronous=True,
                 name=owner,
             )
         )
-        return self._concurrency.sync(
+        return self._predict_concurrency.sync(
             cast("Callable[..., Coroutine[Any, Any, Any]]", predict)
         )
 
@@ -295,7 +300,7 @@ class ModelBase(Generic[ObsT, ActT]):
                 "preprocess() for predict() or predict_chunk()"
             )
         self._preprocesses = preprocess is not None or preprocess_batch is not None
-        if self._preprocesses and self._concurrency is not None:
+        if self._preprocesses and self._predict_concurrency is not None:
             raise TypeError(
                 f"{owner}: an async predict overlaps predict() calls, and a model with "
                 "preprocess or preprocess_batch overlaps its preprocess with one forward "
@@ -305,9 +310,9 @@ class ModelBase(Generic[ObsT, ActT]):
     def _gated(self, corner: Corner | None) -> Corner | None:
         """``corner`` with its calls through the model's gate; a preprocess stage stays outside it."""
         if not isinstance(corner, Split):
-            return self._calls.gated(corner)
+            return self._call_gate.gated(corner)
         preprocess = corner.preprocess
-        calls = self._calls
+        calls = self._call_gate
         lock = self._preprocess_lock
 
         def gated_preprocess(observation: object) -> object:
@@ -323,7 +328,7 @@ class ModelBase(Generic[ObsT, ActT]):
     ) -> None:
         if not asynchronous and (limit is None or limit == 1):
             return
-        if self._batches:
+        if self._has_batch_corner:
             what = "an async predict" if asynchronous else "concurrency"
             raise TypeError(
                 f"{owner}: {what} overlaps predict() calls, and a model with "
@@ -335,13 +340,13 @@ class ModelBase(Generic[ObsT, ActT]):
         """The overlap a built model runs with, from every place it may be declared."""
         owner = type(self).__name__ if type(self) is not ModelBase else "Model"
         declared = self._explicit_concurrency
-        policy = getattr(self._policy, "concurrency", None)
+        policy = getattr(self._authored_policy, "concurrency", None)
         for source in (vars(self).get("concurrency"), policy):
             if declared is None:
                 declared = check_limit(source, owner=owner)
         if declared is None:
             declared = check_limit(type(self).concurrency, owner=owner)
-        concurrency = self._concurrency
+        concurrency = self._predict_concurrency
         asynchronous = concurrency is not None and concurrency.asynchronous
         limit = resolve_limit(declared, asynchronous=asynchronous, owner=owner)
         self._check_overlap(owner, limit, asynchronous=asynchronous)
@@ -359,20 +364,20 @@ class ModelBase(Generic[ObsT, ActT]):
         if concurrency is not None:
             concurrency.limit = limit
         elif limit > 1:
-            concurrency = self._running(
+            concurrency = self._ending_with_model(
                 Concurrency(limit, asynchronous=False, name=owner)
             )
-            self._concurrency = concurrency
+            self._predict_concurrency = concurrency
         if concurrency is not None:
-            self._calls.also_inside(concurrency.owns_current_thread)
+            self._call_gate.also_inside(concurrency.owns_current_thread)
         return concurrency
 
-    def _running(self, concurrency: Concurrency) -> Concurrency:
+    def _ending_with_model(self, concurrency: Concurrency) -> Concurrency:
         """``concurrency``, whose threads end with this model if nobody closes it."""
         weakref.finalize(self, concurrency.abandon).atexit = False
         return concurrency
 
-    def _served(self, address: str) -> Callable[[object], object]:
+    def _take_served_address(self, address: str) -> Callable[[object], object]:
         """Take ``address`` as a served model's; the predict stand-in it returns refuses."""
         from .._client._endpoint import redact_address
         from .._rlmesh import is_v2_address, parse_address
@@ -494,7 +499,7 @@ class ModelBase(Generic[ObsT, ActT]):
         """
         # One call gate: every corner and hook call on this model runs through
         # it one at a time.
-        self._calls = ModelCalls()
+        self._call_gate = ModelCalls()
         #: One preprocess at a time, whichever run, bind or serve calls it.
         self._preprocess_lock = threading.Lock()
         self._bridge.ensure_available()
@@ -508,14 +513,14 @@ class ModelBase(Generic[ObsT, ActT]):
         #: A served model's participant address (``Model("lab:7447/openpi")``).
         self._served_address: str | None = None
         #: The random baseline (``Model(RANDOM_SAMPLE)``): samples the env's action space.
-        self._random = False
+        self._samples_randomly = False
         from ._coerce import RANDOM_SAMPLE
 
         if source is RANDOM_SAMPLE:
-            self._random = True
+            self._samples_randomly = True
             source = _random_only
         if isinstance(source, str):
-            source = self._served(source)
+            source = self._take_served_address(source)
         elif suites is not None or post_quantum_integrity is not None:
             raise TypeError(
                 "suites and post_quantum_integrity choose how a model served elsewhere "
@@ -590,23 +595,23 @@ class ModelBase(Generic[ObsT, ActT]):
         raw_predict_chunk = _normalize_chunk(raw_predict_chunk)
         raw_predict_chunk_batch = _normalize_chunk(raw_predict_chunk_batch)
 
-        self._episodes = EpisodeStore(
+        self._episode_store = EpisodeStore(
             _episode_end_hook(
                 on_episode_end if on_episode_end is not None else coerced_on_episode_end
             ),
             bridge=self._bridge,
         )
         raw_predict = _with_episode_state(
-            self._episodes, raw_predict, arity=1, batched=False
+            self._episode_store, raw_predict, arity=1, batched=False
         )
         raw_predict_chunk = _with_episode_state(
-            self._episodes, raw_predict_chunk, arity=2, batched=False
+            self._episode_store, raw_predict_chunk, arity=2, batched=False
         )
         raw_predict_batch = _with_episode_state(
-            self._episodes, raw_predict_batch, arity=1, batched=True
+            self._episode_store, raw_predict_batch, arity=1, batched=True
         )
         raw_predict_chunk_batch = _with_episode_state(
-            self._episodes, raw_predict_chunk_batch, arity=2, batched=True
+            self._episode_store, raw_predict_chunk_batch, arity=2, batched=True
         )
 
         if raw_preprocess is not None:
@@ -649,16 +654,14 @@ class ModelBase(Generic[ObsT, ActT]):
         self._raw_predict_chunk_batch = self._gated(raw_predict_chunk_batch)
         self.spec = resolved_spec
         warn_unknown_words(resolved_spec, stacklevel=3)
-        #: The policy object this model wraps; ``None`` for a subclass, which is its own.
-        self._wrapped = None if policy is self else policy
-        self._authored = policy is self
+        self._wrapped_policy = _ITSELF if policy is self else policy
         #: A bare predict callable, whose own attribute is its edition declaration.
         self._edition_source: object = source if policy is None else None
         #: The close hook: ``on_close=``, else a wrapped policy's own ``close``.
         self._on_close = on_close if on_close is not None else coerced_on_close
         #: The episode-end edge: drop the store entry, then fire the model's own hook.
-        episodes = self._episodes
-        calls = self._calls
+        episodes = self._episode_store
+        calls = self._call_gate
 
         def end_episode(episode_id: str = "") -> None:
             calls.hook(episodes.end, episode_id)
@@ -669,9 +672,9 @@ class ModelBase(Generic[ObsT, ActT]):
         self._on_episode_end: LifecycleCallback = end_episode
         self._drop_env_entries: Callable[[str], None] = drop_env
         self._trust_entrypoints = trust_entrypoints
-        self._worker: PyModel | None = None
+        self._native_worker: PyModel | None = None
         #: Per-run state the cached native worker reads at call time.
-        self._instruction: str | None = None
+        self._run_instruction: str | None = None
         self._native_run: NativeRunContext | None = None
         self._loaded_native_chunk: int | None = None
         self._loaded_execution_horizon: int | None = None
@@ -687,9 +690,9 @@ class ModelBase(Generic[ObsT, ActT]):
                 self._finish_load()
 
     @property
-    def _policy(self) -> object | None:
+    def _authored_policy(self) -> object | None:
         """What was authored: this subclass, the wrapped policy, or ``None`` for a callable."""
-        return self if self._authored else self._wrapped
+        return self if self._wrapped_policy is _ITSELF else self._wrapped_policy
 
     def _finish_load(self) -> None:
         """Read the policy's declarations once, after ``load()``, and cache them.
@@ -700,7 +703,7 @@ class ModelBase(Generic[ObsT, ActT]):
         A wrapping ``Model(policy)`` reads the policy's and reports them as its
         own attributes; a wrapped bare callable keeps the defaults.
         """
-        policy = self._policy
+        policy = self._authored_policy
         native_chunk = (
             getattr(policy, "native_chunk", None) if policy is not None else None
         )
@@ -746,7 +749,7 @@ class ModelBase(Generic[ObsT, ActT]):
         """The native chunk K, read once after ``load()`` (see :meth:`_finish_load`)."""
         return self._loaded_native_chunk
 
-    def _to_device(self, value: object) -> object:
+    def _payload_to_device(self, value: object) -> object:
         """Move every framework tensor leaf of an input onto :attr:`device`.
 
         A no-op when ``device`` is None or this model's framework has no device
@@ -951,7 +954,7 @@ class ModelBase(Generic[ObsT, ActT]):
                 self.__dict__["_constructing"] = True
                 try:
                     authored_init(self, *args, **kwargs)
-                    if "_calls" not in self.__dict__:
+                    if "_call_gate" not in self.__dict__:
                         super(cls, self).__init__()
                 finally:
                     if outermost:
@@ -976,7 +979,7 @@ class ModelBase(Generic[ObsT, ActT]):
 
             @functools.wraps(authored_close)
             def close(self: ModelBase[Any, Any], *args: Any, **kwargs: Any) -> None:
-                if self._calls.closing_here():
+                if self._call_gate.closing_here():
                     authored_close(self, *args, **kwargs)
                     return
                 self._close_with(
@@ -1005,10 +1008,11 @@ class ModelBase(Generic[ObsT, ActT]):
         """Release this model's resources: the explicit end of its life.
 
         Never called by ``run()`` or a session close -- a model instance is
-        borrowed there and stays usable -- nor when a model is dropped unclosed: its
-        memory goes with the last reference to it, and its close hook does not run. Override it to unload weights; on a
-        wrapped policy the base fires the ``on_close`` callback (or the
-        policy's own ``close``). Serving calls it when the server stops.
+        borrowed there and stays usable -- nor when a model is dropped unclosed:
+        its memory goes with the last reference to it, and its close hook does
+        not run. Override it to unload weights; on a wrapped policy the base
+        fires the ``on_close`` callback (or the policy's own ``close``). Serving
+        calls it when the server stops.
 
         Terminal and idempotent: it stops a ``serve`` still running on the model
         (requests it already received finish, and that ``serve`` returns),
@@ -1018,7 +1022,7 @@ class ModelBase(Generic[ObsT, ActT]):
         ``RuntimeError``; a session closed afterwards fires no
         ``on_episode_end``.
         """
-        if self._calls.closing_here():
+        if self._call_gate.closing_here():
             return
         self._close_with(None)
 
@@ -1034,14 +1038,14 @@ class ModelBase(Generic[ObsT, ActT]):
         return overlapping_predicts(
             cast("Corner", self._row_predict),
             self._bridge,
-            self._episodes,
+            self._episode_store,
             concurrency,
             observe,
         )
 
     def _close_with(self, authored: Callable[[], object] | None) -> None:
         """The one terminal close; ``authored`` is a subclass's own close body."""
-        calls = self._calls
+        calls = self._call_gate
         if not calls.begin_close():
             return
         try:
@@ -1050,9 +1054,9 @@ class ModelBase(Generic[ObsT, ActT]):
                 calls.run_close_hook(hook)
         finally:
             calls.finish_close()
-            if self._concurrency is not None:
-                self._concurrency.close()
-            self._worker = None
+            if self._predict_concurrency is not None:
+                self._predict_concurrency.close()
+            self._native_worker = None
 
     def _install_worker(self) -> PyModel:
         """Build (once) and return the native model worker (the serve path).
@@ -1065,8 +1069,8 @@ class ModelBase(Generic[ObsT, ActT]):
         Built lazily on the first serve, run or bind, not in ``__init__``: a
         model only called directly (``predict``) never needs the native worker.
         """
-        if self._worker is not None:
-            return self._worker
+        if self._native_worker is not None:
+            return self._native_worker
         from .._load_native import load_native
         from ._eval import resolve_adapter
 
@@ -1077,11 +1081,11 @@ class ModelBase(Generic[ObsT, ActT]):
                 suites=self._served_suites,
                 post_quantum_integrity=self._served_post_quantum_integrity,
             )
-            self._worker = served
+            self._native_worker = served
             return served
-        if self._random:
+        if self._samples_randomly:
             random: PyModel = load_native("PyModel").random_sample()
-            self._worker = random
+            self._native_worker = random
             return random
 
         # The callbacks below may not keep the model alive, as the model keeps them.
@@ -1119,8 +1123,8 @@ class ModelBase(Generic[ObsT, ActT]):
             in the leaf's declared shape (the Session loop does the same).
             """
             this = model()
-            payload = this._to_device(bridge.decode(observation))
-            instruction = this._instruction
+            payload = this._payload_to_device(bridge.decode(observation))
+            instruction = this._run_instruction
             if instruction is not None:
                 for placement in placements:
                     value: Any = [instruction] if placement.as_list else instruction
@@ -1241,7 +1245,7 @@ class ModelBase(Generic[ObsT, ActT]):
         concurrency = self._resolve_concurrency(inner_models=bool(parts))
         overlaps = concurrency is not None and concurrency.limit > 1
         if overlaps:
-            predict_batch_neutral = self._calls.gated(
+            predict_batch_neutral = self._call_gate.gated(
                 self._overlapping_predicts(cast("Concurrency", concurrency), observe)
             )
 
@@ -1276,7 +1280,7 @@ class ModelBase(Generic[ObsT, ActT]):
         defines = next(c for c in type(self).__mro__ if "reset_options" in c.__dict__)
         reset_options = cast(
             "Callable[[Mapping[str, Any]], object] | None",
-            self._calls.gated(weakly(self, self.reset_options))
+            self._call_gate.gated(weakly(self, self.reset_options))
             if defines is not ModelBase
             else None,
         )
@@ -1301,7 +1305,7 @@ class ModelBase(Generic[ObsT, ActT]):
         inners = [(id(part), part._install_worker()) for part in parts]
         if inners:
             worker.set_inner_models(inners)
-        self._worker = worker
+        self._native_worker = worker
         return worker
 
     @removed_keyword("prefetch_lead", PREFETCH_LEAD)
@@ -1436,7 +1440,7 @@ class ModelBase(Generic[ObsT, ActT]):
         from ._facade import EnvTarget, FacadeHookRelay, result_from_native
         from ._view import ViewerDriver, resolve_view
 
-        self._calls.check_open("run()")
+        self._call_gate.check_open("run()")
         self._require_device_support()
         context = NativeRunContext(
             trust=bool(
@@ -1589,7 +1593,7 @@ class ModelBase(Generic[ObsT, ActT]):
         from ._eval import NativeRunContext
         from ._facade import EnvTarget, result_from_native
 
-        self._calls.check_open("run_routes()")
+        self._call_gate.check_open("run_routes()")
         self._require_device_support()
         self._workflow_edition()
         native_routes: list[tuple[object, dict[str, Any]]] = [
@@ -1605,11 +1609,11 @@ class ModelBase(Generic[ObsT, ActT]):
         ]
         # Each route's target swaps the model's run state on its own thread;
         # the state from before the call stays.
-        previous = self._trust_entrypoints, self._instruction, self._native_run
+        previous = self._trust_entrypoints, self._run_instruction, self._native_run
         try:
             reports, interrupt = self._install_worker().run_routes_facade(native_routes)
         finally:
-            self._trust_entrypoints, self._instruction, self._native_run = previous
+            self._trust_entrypoints, self._run_instruction, self._native_run = previous
         return [
             report
             if isinstance(report, BaseException)
@@ -1632,7 +1636,7 @@ class ModelBase(Generic[ObsT, ActT]):
         if (
             not hasattr(env_obj, "single_observation_space")
             and self._served_address is None
-            and not self._random
+            and not self._samples_randomly
         ):
             from ._connect import local_contract
             from ._resolve import resolve_adapter
@@ -1682,7 +1686,7 @@ class ModelBase(Generic[ObsT, ActT]):
         from ._facade import EnvTarget
         from ._view import resolve_view
 
-        self._calls.check_open("bind()")
+        self._call_gate.check_open("bind()")
         self._require_device_support()
         view = resolve_view(view)
         self._workflow_edition()
@@ -1745,7 +1749,7 @@ class ModelBase(Generic[ObsT, ActT]):
         The model's workflow edition (:attr:`edition`, else the oldest edition
         this build knows) reaches drivers in its describe answer.
         """
-        self._calls.check_open("serve()")
+        self._call_gate.check_open("serve()")
         self._require_device_support()
         self._workflow_edition()
         if not name:
@@ -1761,7 +1765,7 @@ class ModelBase(Generic[ObsT, ActT]):
         worker = self._install_worker()
         # close() stops this serve; the serve then returns and its own close
         # below is that one.
-        token = self._calls.register_serve(worker.stop_serving)
+        token = self._call_gate.register_serve(worker.stop_serving)
         _serving_models[id(self)] = self
         try:
             from ..serve import (
@@ -1783,11 +1787,11 @@ class ModelBase(Generic[ObsT, ActT]):
                 workflow_edition=self._class_workflow_edition(),
             )
         except BaseException:
-            self._calls.deregister_serve(token)
+            self._call_gate.deregister_serve(token)
             with contextlib.suppress(Exception):
                 self.close()
             raise
-        self._calls.deregister_serve(token)
+        self._call_gate.deregister_serve(token)
         self.close()
 
     def _run_local(
@@ -1859,10 +1863,10 @@ class ModelBase(Generic[ObsT, ActT]):
         policy type (``describe`` reads the same one); for a bare callable,
         the callable.
         """
-        if self._policy is self:
+        if self._authored_policy is self:
             return type(self)
-        if self._policy is not None:
-            return type(self._policy)
+        if self._authored_policy is not None:
+            return type(self._authored_policy)
         return self._edition_source
 
     def _error_name(self) -> str:

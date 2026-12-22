@@ -179,9 +179,9 @@ def test_episode_end_drops_the_store_entry_for_that_episode() -> None:
 
     model = Policy()
     cast("Any", model._raw_predict)(np.zeros(2), raw("ep-1"))
-    assert len(model._episodes) == 1
+    assert len(model._episode_store) == 1
     model._on_episode_end("ep-1")
-    assert len(model._episodes) == 0
+    assert len(model._episode_store) == 0
 
 
 def test_chunk_batch_corner_receives_a_context_per_row() -> None:
@@ -234,7 +234,7 @@ def test_a_corner_that_never_asked_for_a_context_is_left_alone() -> None:
     model = Policy()
     model._raw_predict(np.zeros(3))
 
-    assert len(model._episodes) == 0
+    assert len(model._episode_store) == 0
 
 
 def test_chunk_corner_without_a_horizon_keeps_its_context() -> None:
@@ -309,4 +309,4 @@ def test_an_adapterless_model_reads_its_envs_spaces_from_the_context(
         assert tuple(observation_space.shape) == (3,)
     assert len({id(action) for _, action in seen}) == 1
     model = Sampler()
-    assert model._episodes.context(raw())["action_space"] is None  # pyright: ignore[reportPrivateUsage]
+    assert model._episode_store.context(raw())["action_space"] is None  # pyright: ignore[reportPrivateUsage]

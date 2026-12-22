@@ -239,10 +239,14 @@ class EnvTarget:
         from ._connect import factory_env, local_edition
 
         model = self.model
-        self._previous = model._trust_entrypoints, model._instruction, model._native_run
+        self._previous = (
+            model._trust_entrypoints,
+            model._run_instruction,
+            model._native_run,
+        )
         if self.trust is not None:
             model._trust_entrypoints = self.trust
-        model._instruction = self.instruction
+        model._run_instruction = self.instruction
         model._native_run = self.context
         kind, payload = self.kind, self.payload
         self.env = None if self.owned else payload
@@ -307,7 +311,7 @@ class EnvTarget:
                 if self._previous is not None:
                     (
                         self.model._trust_entrypoints,
-                        self.model._instruction,
+                        self.model._run_instruction,
                         self.model._native_run,
                     ) = self._previous
                     self._previous = None

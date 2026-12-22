@@ -151,7 +151,7 @@ def _declaring_object(obj: object) -> object:
     if not _is_model_instance(obj, ModelBase):
         return obj
     model = cast("Any", obj)
-    policy: object = model._policy
+    policy: object = model._authored_policy
     if policy is obj:
         return obj
     if policy is not None:

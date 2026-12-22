@@ -178,6 +178,6 @@ def test_concurrency_set_on_the_instance_or_a_wrapped_policy_overlaps() -> None:
 
     for model, limit in ((OnInstance(), 3), (rlmesh.Model(Policy()), 5)):
         assert model.run(Counter(), seeds=[0]).episodes[0].steps == 3
-        concurrency = model._concurrency  # pyright: ignore[reportPrivateUsage]
+        concurrency = model._predict_concurrency  # pyright: ignore[reportPrivateUsage]
         assert concurrency is not None and concurrency.limit == limit
         model.close()

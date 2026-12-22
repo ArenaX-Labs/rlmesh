@@ -255,7 +255,9 @@ def test_to_device_places_torch_obs_leaves_and_passes_non_tensors() -> None:
 
     m = M()
     m.device = "cpu"
-    placed = cast("dict[str, Any]", m._to_device({"img": torch.zeros(2), "n": 5}))
+    placed = cast(
+        "dict[str, Any]", m._payload_to_device({"img": torch.zeros(2), "n": 5})
+    )
     assert placed["img"].device.type == "cpu"
     assert placed["n"] == 5
 
@@ -275,7 +277,7 @@ def test_to_device_reads_device_dynamically(monkeypatch: pytest.MonkeyPatch) -> 
         type(m)._bridge, "to_device", lambda value, device: seen.append(device) or value
     )
     m.device = "cuda:7"
-    m._to_device({"x": 1})
+    m._payload_to_device({"x": 1})
     assert seen == ["cuda:7"]
 
 
@@ -303,7 +305,7 @@ def test_device_is_noop_and_guard_rejects_for_numpy_model() -> None:
     m = M()
     m.device = "cpu"
     arr = np.zeros(3)
-    assert cast("dict[str, Any]", m._to_device({"x": arr}))["x"] is arr
+    assert cast("dict[str, Any]", m._payload_to_device({"x": arr}))["x"] is arr
     refused = r"device=\.\.\. requires a torch/jax model"
     with pytest.raises(ValueError, match=refused):
         m.run(Env())
@@ -329,9 +331,9 @@ def test_model_construction_builds_no_native_worker() -> None:
     import rlmesh
 
     model = rlmesh.Model(lambda obs: 0)
-    assert model._worker is None
-    assert model._install_worker() is model._worker
-    assert model._install_worker() is model._worker
+    assert model._native_worker is None
+    assert model._install_worker() is model._native_worker
+    assert model._install_worker() is model._native_worker
 
 
 def test_allow_fusion_reaches_the_native_worker(

@@ -663,7 +663,7 @@ def test_a_hook_exception_aborts_the_native_run_with_its_own_type(hook: str) -> 
     assert run_ends[0][1] == len(recorder.episode_results)
     assert run_ends[0][1] <= 1, "the run stopped at the raising episode"
     assert recorder.late == []
-    assert model._instruction is None  # pyright: ignore[reportPrivateUsage]
+    assert model._run_instruction is None  # pyright: ignore[reportPrivateUsage]
     assert model._native_run is None  # pyright: ignore[reportPrivateUsage]
 
 
