@@ -574,8 +574,8 @@ int main(int argc, char** argv) {
       static uint64_t next_trace;
       if (getenv("SOAK_TRACE") != NULL && now >= next_trace) {
         next_trace = now + 500000;
-        rlmesh_zenoh_view_stats_t v;
-        rlmesh_zenoh_view_stats(&z, &v);
+        rlmesh_zenoh_stats_t v;
+        rlmesh_zenoh_stats(&z, &v);
         printf(
             "  t %5.1f echoes %llu accepted %llu superseded %u failed %u unsent %u live %zu "
             "relayed %ld\n",
@@ -659,13 +659,13 @@ int main(int argc, char** argv) {
       }
       rlmesh_device_datagram_stats_t dgram = {0};
       rlmesh_device_robot_datagram_stats(robot, &dgram);
-      rlmesh_zenoh_view_stats_t views;
-      rlmesh_zenoh_view_stats(&z, &views);
+      rlmesh_zenoh_stats_t stats;
+      rlmesh_zenoh_stats(&z, &stats);
       printf(
           "held loop: %ld ms a second; %llu chunks over the datagram path, %llu taken 64 ms "
           "or more late, %llu refused expired, %u replaced by a newer one waiting\n",
           hold_loop_ms, (unsigned long long)dgram.received, (unsigned long long)late,
-          (unsigned long long)expired, views.dgram_superseded);
+          (unsigned long long)expired, stats.dgram_superseded);
       ok_load = ok_load && dgram.active && dgram.received > (uint64_t)cycles * 20u && late == 0 &&
                 expired == 0;
     }
@@ -718,14 +718,14 @@ int main(int argc, char** argv) {
       if (live < least) least = live;
       if (now >= settle_until) {
         held[cycle] = least;
-        rlmesh_zenoh_view_stats_t views;
-        rlmesh_zenoh_view_stats(&z, &views);
+        rlmesh_zenoh_stats_t stats;
+        rlmesh_zenoh_stats(&z, &stats);
         uint32_t tasks = port_tasks_held();
         printf(
             "cycle %3d  %6.1f s  attaches %3u  heap held %8zu  (%+6ld)  transport failures %u  "
             "tasks %u\n",
             cycle, (double)(now - start) / 1e6, rlmesh_device_robot_attaches(robot), least,
-            cycle > 0 ? (long)least - (long)held[cycle - 1] : 0L, views.failed, tasks);
+            cycle > 0 ? (long)least - (long)held[cycle - 1] : 0L, stats.failed, tasks);
         if (tasks > MAX_TASKS) ok = 0;
         fflush(stdout);
         settle_until = 0;

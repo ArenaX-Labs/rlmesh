@@ -1,13 +1,12 @@
 use alloc::string::ToString;
 
+use rlmesh_protocol::auth::LinkError;
 use rlmesh_protocol::auth::keyring::KeyError;
-use rlmesh_protocol::auth::{Link, LinkError};
-use rlmesh_protocol::crypto::{Checked, OpenError, SignedChecker, SignedError};
+use rlmesh_protocol::crypto::OpenError;
 use rlmesh_protocol::wire::{Command, DeviceView, Reason, ReasonCode, Unread};
 
 use super::{
-    MAX_RECEIVED, Robot, SUB_COMMANDS, SUB_ECHO, SUB_ESTOP, SUB_KEYS, SUB_VIEW, SUB_VIEW_SEALED,
-    copied, ns,
+    MAX_RECEIVED, Robot, SUB_COMMANDS, SUB_ECHO, SUB_ESTOP, SUB_KEYS, SUB_VIEW, copied, ns,
 };
 
 /// What a robot received and dropped ([`Robot::dropped`]).
@@ -56,8 +55,7 @@ impl Dropped {
         let wire = match err {
             LinkError::Wire(wire) | LinkError::Key(KeyError::Wire(wire)) => wire,
             LinkError::Open(OpenError::Replayed(_))
-            | LinkError::Key(KeyError::Open(OpenError::Replayed(_)))
-            | LinkError::Signed(SignedError::Stale(_)) => return Self::Replayed,
+            | LinkError::Key(KeyError::Open(OpenError::Replayed(_))) => return Self::Replayed,
             LinkError::Key(KeyError::Scope(_)) => return Self::Malformed,
             LinkError::Open(_) | LinkError::Signed(_) | LinkError::Key(_) => {
                 return Self::Unopened;
@@ -73,7 +71,7 @@ impl Dropped {
 }
 
 impl Robot {
-    /// Signed device views received, over every attach.
+    /// Device views received, over every attach.
     pub fn views(&self) -> u64 {
         self.views
     }
@@ -102,7 +100,6 @@ impl Robot {
         }
         match sub {
             SUB_VIEW => self.sample_view(payload, now_us),
-            SUB_VIEW_SEALED => self.sample_sealed_view(payload, now_us),
             SUB_ECHO => self.sample_echo(payload, now_us),
             SUB_ESTOP => self.sample_estop(key, payload, now),
             SUB_KEYS => self.sample_keys(payload, now),
@@ -121,7 +118,7 @@ impl Robot {
     /// that could not even copy it (no memory) says so here.
     pub fn drop_received(&mut self, sub: u8, why: Dropped) {
         let what = match sub {
-            SUB_VIEW | SUB_VIEW_SEALED => Received::View,
+            SUB_VIEW => Received::View,
             SUB_ECHO | SUB_KEYS | SUB_ESTOP => Received::Other,
             _ => Received::Chunk,
         };
@@ -154,96 +151,31 @@ impl Robot {
 
     #[inline(never)]
     fn sample_view(&mut self, payload: &mut [u8], now_us: u64) {
-        if self.sealed_seen {
-            return;
-        }
         let mut view = self.spare();
         let Some(link) = self.link.as_mut() else {
             self.spare = Some(view);
             return;
         };
-        let opened = link.open_view_into(&self.routes.view, payload, &mut view);
-        if self.took_view(opened, view, now_us) {
-            self.signed_views += 1;
-        }
+        let opened = link.open_sealed_view_into(&self.routes.view, payload, &mut view);
+        self.took_view(opened, view, now_us);
     }
 
-    #[inline(never)]
-    fn sample_sealed_view(&mut self, payload: &mut [u8], now_us: u64) {
-        let mut view = self.spare();
-        let Some(link) = self.link.as_mut() else {
-            self.spare = Some(view);
-            return;
-        };
-        let opened = link.open_sealed_view_into(&self.routes.sealed_view, payload, &mut view);
-        if self.took_view(opened, view, now_us) {
-            self.sealed_seen = true;
-            self.sealed_views += 1;
-        }
-    }
-
-    /// Whether a transport should still check signed views for this robot: not once this link
-    /// has taken a sealed one, which saves a signature check per view.
-    pub fn wants_signed_views(&self) -> bool {
-        !self.sealed_seen
-    }
-
-    /// Sealed views taken, signed views taken, and views dropped (for any [`Dropped`]
-    /// reason), over every attach.
-    pub fn view_counts(&self) -> (u64, u64, u64) {
-        (
-            self.sealed_views,
-            self.signed_views,
-            self.dropped[0].iter().sum(),
-        )
-    }
-
-    fn took_view(&mut self, opened: Result<(), LinkError>, view: DeviceView, now_us: u64) -> bool {
+    fn took_view(&mut self, opened: Result<(), LinkError>, view: DeviceView, now_us: u64) {
         if let Err(err) = opened {
             self.spare = Some(view);
             self.drop(Received::View, Dropped::of(&err));
-            return false;
+            return;
         }
         let now = ns(now_us);
         if !self.observe(view, now) {
             self.drop(Received::View, Dropped::Stale);
-            return false;
+            return;
         }
         if let (Some(link), Some(view)) = (self.link.as_mut(), self.view.as_ref()) {
             link.observe(view, now);
         }
         self.views += 1;
         self.last_heard = now_us;
-        true
-    }
-
-    /// A verifier for this link's signed broadcasts, once per link: a transport with another
-    /// task to spare checks them there, off the control loop, and hands them to
-    /// [`Self::sample_checked`].
-    pub fn take_checker(&mut self) -> Option<SignedChecker> {
-        if !core::mem::take(&mut self.checker_due) {
-            return None;
-        }
-        self.link.as_ref().map(Link::checker)
-    }
-
-    /// A signed view on [`SUB_VIEW`] that a [`Self::take_checker`] checker verified.
-    pub fn sample_checked(&mut self, sub: u8, checked: &Checked, now_us: u64) {
-        if sub != SUB_VIEW || self.sealed_seen {
-            return;
-        }
-        if !crate::heap::room() {
-            return self.drop(Received::View, Dropped::NoMemory);
-        }
-        let mut view = self.spare();
-        let Some(link) = self.link.as_mut() else {
-            self.spare = Some(view);
-            return;
-        };
-        let opened = link.take_view_into(&self.routes.view, checked, &mut view);
-        if self.took_view(opened, view, now_us) {
-            self.signed_views += 1;
-        }
     }
 
     #[inline(never)]

@@ -4,72 +4,24 @@ const STATE: &str = "rlmesh/v2/acme/s/demo/host/state";
 const HEALTH: &str = "rlmesh/v2/acme/s/demo/host/health";
 
 #[test]
-fn a_checker_verifies_and_the_receiver_takes_what_it_checked() {
+fn a_receiver_refuses_a_forgery_another_expression_and_a_replay() {
     let mut tx = host();
     let mut rx = SignedReceiver::new(&tx.verifying_key(), 77).unwrap();
-    let mut checker = rx.checker();
-    let msg = tx
-        .sign(SignedKind::AuthorityState, STATE, b"state")
-        .unwrap();
-    let checked = checker.check(STATE, msg).unwrap();
-    let taken = rx.take(STATE, &checked).unwrap();
-    assert_eq!(taken.body, b"state");
-    assert_eq!(rx.last(SignedKind::AuthorityState), Some(1));
-}
-
-#[test]
-fn a_checker_refuses_what_verify_refuses() {
-    let mut tx = host();
-    let rx = SignedReceiver::new(&tx.verifying_key(), 77).unwrap();
-    let mut checker = rx.checker();
     let mut forged = tx
         .sign(SignedKind::AuthorityState, STATE, b"state")
         .unwrap();
     forged[HEADER_LEN] ^= 1;
-    assert_eq!(checker.check(STATE, forged), Err(SignedError::BadSignature));
+    assert_eq!(rx.verify(STATE, &forged), Err(SignedError::BadSignature));
     let msg = tx
         .sign(SignedKind::AuthorityState, STATE, b"state")
         .unwrap();
     assert_eq!(
-        checker.check(HEALTH, msg.clone()),
+        rx.verify(HEALTH, &msg),
         Err(SignedError::BadSignature),
         "signed for another key expression"
     );
-    checker.check(STATE, msg.clone()).unwrap();
-    assert!(matches!(
-        checker.check(STATE, msg),
-        Err(SignedError::Stale(_))
-    ));
-}
-
-#[test]
-fn a_receiver_holds_a_checked_broadcast_to_its_key_instance_expression_and_floor() {
-    let mut tx = host();
-    let mut rx = SignedReceiver::new(&tx.verifying_key(), 77).unwrap();
-    let mut checker = rx.checker();
-    let msg = tx
-        .sign(SignedKind::AuthorityState, STATE, b"state")
-        .unwrap();
-    let checked = checker.check(STATE, msg).unwrap();
-
-    assert_eq!(rx.take(HEALTH, &checked), Err(SignedError::BadSignature));
-    let other = SignedSender::new(&[9; 32], 7);
-    let mut stranger = SignedReceiver::new(&other.verifying_key(), 7).unwrap();
-    assert_eq!(
-        stranger.take(STATE, &checked),
-        Err(SignedError::BadSignature)
-    );
-    let mut restarted = SignedReceiver::new(&tx.verifying_key(), 99).unwrap();
-    assert!(matches!(
-        restarted.take(STATE, &checked),
-        Err(SignedError::WrongInstance(_))
-    ));
-
-    rx.take(STATE, &checked).unwrap();
-    assert!(matches!(
-        rx.take(STATE, &checked),
-        Err(SignedError::Stale(_))
-    ));
+    rx.verify(STATE, &msg).unwrap();
+    assert!(matches!(rx.verify(STATE, &msg), Err(SignedError::Stale(_))));
 }
 
 fn host() -> SignedSender {

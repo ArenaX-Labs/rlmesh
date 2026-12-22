@@ -149,8 +149,7 @@ is still e-stopped, clear it again. An e-stop from the PC latches the board in t
 ### Stack and network
 
 The library runs on Arduino's loop task and sets that task's stack to 12 KB
-in place of the default 8 KB, because checking one host signature alone needs
-8.6 KB. A sketch needs no setting for this. `SET_LOOP_TASK_STACK_SIZE` in a
+in place of the default 8 KB, to leave room for the handshake. A sketch needs no setting for this. `SET_LOOP_TASK_STACK_SIZE` in a
 sketch replaces the library's value, so keep it at 12 KB or more, and add what
 the sketch's own `loop()` needs below `robot.poll()`. Call `robot.begin()` and
 `robot.poll()` from the loop task, or from a task with a stack at least as big.
@@ -190,7 +189,7 @@ while Bluetooth runs beside Wi-Fi, and anything else that calls
 `esp_wifi_set_ps` turns it back on. The library changes no radio setting.
 
 **Choose the network tasks' core, if you need to.** The transport's tasks
-(signature checks, sends, the datagram socket's reads) and zenoh-pico's run
+(sends, and the datagram socket's reads) and zenoh-pico's run
 on whichever core the scheduler picks. That is the default, `-1`. Build the
 library with `RLMESH_TASK_CORE=0 mise run build:esp32` (or `1`) to pin them
 all to one core instead; any other value is refused. Core 0 is where Wi-Fi

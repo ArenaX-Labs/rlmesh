@@ -6,8 +6,7 @@ use super::window::REQUEST_WINDOW;
 use super::{KeyError, Keyring};
 use crate::crypto::sealed::{HEADER_LEN, Header, TAG_LEN};
 use crate::crypto::{
-    Checked, Kind, OpenError, SealError, SealReceiver, SealSender, SignedChecker, SignedError,
-    SignedKind, SignedReceiver,
+    Kind, OpenError, SealError, SealReceiver, SealSender, SignedError, SignedKind, SignedReceiver,
 };
 use crate::prelude::*;
 use crate::wire::codec;
@@ -120,15 +119,6 @@ pub fn open_health(
 #[inline(never)]
 fn unauthenticated_refusal(msg: &[u8]) -> Option<CtlError> {
     codec::decode_unauthenticated(msg)
-}
-
-#[inline(never)]
-fn decode_view_into_of(keyexpr: &str, body: &[u8], into: &mut DeviceView) -> Result<(), LinkError> {
-    codec::decode_view_into(body, into, false)?;
-    if keyexpr.rsplit('/').next() != Some(into.robot.as_str()) {
-        return Err(WireError::unread("device view", Unread::Malformed("another robot's")).into());
-    }
-    Ok(())
 }
 
 /// A participant generation's link to the host: `k_up` for its verbs and heartbeats,
@@ -726,46 +716,5 @@ impl Link {
             .into());
         }
         Ok(())
-    }
-
-    /// A verifier of this link's broadcasts for another task ([`SignedChecker`]): a board
-    /// checks them off its control loop.
-    pub fn checker(&self) -> SignedChecker {
-        self.host.checker()
-    }
-
-    /// [`Self::open_view_into`] for a view a [`Self::checker`] verified.
-    ///
-    /// # Errors
-    /// [`LinkError`]; `into` is then unspecified.
-    pub fn take_view_into(
-        &mut self,
-        keyexpr: &str,
-        checked: &Checked,
-        into: &mut DeviceView,
-    ) -> Result<(), LinkError> {
-        let verified = self.host.take(keyexpr, checked)?;
-        if verified.header.kind != SignedKind::DeviceView {
-            return Err(SignedError::UnknownKind(verified.header.kind.as_u8()).into());
-        }
-        decode_view_into_of(keyexpr, verified.body, into)
-    }
-
-    /// [`Self::open_view`] into `into`, its parts skipped, as [`Self::open_sealed_view_into`]
-    /// does.
-    ///
-    /// # Errors
-    /// [`LinkError`]; `into` is then unspecified.
-    pub fn open_view_into(
-        &mut self,
-        keyexpr: &str,
-        msg: &[u8],
-        into: &mut DeviceView,
-    ) -> Result<(), LinkError> {
-        let verified = self.host.verify(keyexpr, msg)?;
-        if verified.header.kind != SignedKind::DeviceView {
-            return Err(SignedError::UnknownKind(verified.header.kind.as_u8()).into());
-        }
-        decode_view_into_of(keyexpr, verified.body, into)
     }
 }

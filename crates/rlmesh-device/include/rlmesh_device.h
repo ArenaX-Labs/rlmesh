@@ -30,8 +30,6 @@ typedef struct rlmesh_device_timing_t {
   uint32_t handshake_start_us;
   /* Reading msg 2 and splitting the keys: two key exchanges. */
   uint32_t handshake_finish_us;
-  /* Verifying a signed 1 KiB authority state. */
-  uint32_t state_verify_us;
   /* Opening a signed 256-byte chunk, from a host run with --no-seal. */
   uint32_t chunk_open_sign_us;
   /* Opening an encrypted chunk, what `rlmesh host` sends a board by default. */
@@ -215,19 +213,11 @@ int rlmesh_device_robot_sample(rlmesh_device_robot_t* robot, uint8_t sub, const 
  * input (a heartbeat, a retry, a query's deadline, a part's next control tick):
  * 0 when that is now, UINT64_MAX when nothing is scheduled. */
 uint64_t rlmesh_device_robot_next_due(const rlmesh_device_robot_t* robot, uint64_t now_us);
-/* A verifier of a robot's signed broadcasts, and a broadcast it verified: a
- * signature check takes longer than a control period on a board, so a transport
- * can run it on another task. */
+/* This robot's view of the session is this subscription. */
 #define RLMESH_DEVICE_SUB_VIEW 0
-/* This robot's view sealed under its own link key, from a host that seals it: a
- * sample for rlmesh_device_robot_sample. */
-#define RLMESH_DEVICE_SUB_VIEW_SEALED 255
 /* Part i's commands (action chunks) are subscription RLMESH_DEVICE_SUB_COMMANDS
  * + i. */
 #define RLMESH_DEVICE_SUB_COMMANDS 5
-/* Whether the transport should still check signed views (1) or drop them
- * unchecked (0). */
-int rlmesh_device_robot_wants_signed_views(const rlmesh_device_robot_t* robot);
 /* Drop reasons, 1 to RLMESH_DEVICE_DROPPED: what a robot received and dropped,
  * counted, keeping what it held (its last good view). */
 #define RLMESH_DEVICE_DROPPED 6
@@ -238,21 +228,6 @@ const char* rlmesh_device_dropped_name(uint8_t code);
  * views, 1 for replies, 2 for chunks that did not open, 3 for anything else. */
 uint64_t rlmesh_device_robot_dropped(const rlmesh_device_robot_t* robot, uint8_t what,
                                      uint8_t code);
-typedef struct rlmesh_device_checker_t rlmesh_device_checker_t;
-typedef struct rlmesh_device_checked_t rlmesh_device_checked_t;
-/* The verifier for the robot's current link, once per link (free it with
- * _checker_free); NULL when there is no new one. */
-rlmesh_device_checker_t* rlmesh_device_robot_take_checker(rlmesh_device_robot_t* robot);
-void rlmesh_device_checker_free(rlmesh_device_checker_t* checker);
-/* Verifies a signed broadcast received on key (key_len bytes): the verified
- * message, or NULL when it isn't the host's. */
-rlmesh_device_checked_t* rlmesh_device_checker_check(rlmesh_device_checker_t* checker,
-                                                     const char* key, size_t key_len,
-                                                     const uint8_t* data, size_t len);
-void rlmesh_device_checked_free(rlmesh_device_checked_t* checked);
-/* A sample on subscription sub that a checker verified, consumed here. */
-int rlmesh_device_robot_sample_checked(rlmesh_device_robot_t* robot, uint8_t sub,
-                                       rlmesh_device_checked_t* checked, uint64_t now_us);
 /* Latches this robot's e-stop for its own stop (an e-stop pin; reason may be
  * NULL): every commanded part's next tick is its safe behaviour, with or without
  * a host, on a board that has never joined one too, and the host is told. */

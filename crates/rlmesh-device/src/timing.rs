@@ -2,22 +2,17 @@ use alloc::vec::Vec;
 
 use rlmesh_protocol::crypto::handshake::{self, IkInitiator, IkResponder};
 use rlmesh_protocol::crypto::{
-    Key, Kind, KindSet, Rng, SealReceiver, SealSender, Security, SignedKind, SignedReceiver,
-    SignedSender, StaticKeypair,
+    Key, Kind, KindSet, Rng, SealReceiver, SealSender, Security, StaticKeypair,
 };
 
-/// An authority state's body: a few parts, leases and roster entries.
-pub const STATE_LEN: usize = 1024;
 /// A chunk's body: a few parts over a few actions.
 pub const CHUNK_LEN: usize = 256;
 /// A sample's body: one part's state or `_applied` entry.
 pub const SAMPLE_LEN: usize = 64;
 
 const HANDSHAKES: u32 = 4;
-const STATES: u32 = 8;
 const MESSAGES: u32 = 100;
 
-const STATE_KEY: &str = "rlmesh/v2/default/eyes/host/state";
 const CHUNK_KEY: &str = "rlmesh/v2/default/eyes/robot/eye1/chunk";
 const SAMPLE_KEY: &str = "rlmesh/v2/default/eyes/robot/eye1/sample/eye";
 
@@ -28,8 +23,6 @@ pub struct Timing {
     pub handshake_start_us: u32,
     /// Reading msg 2 and splitting the keys: two key exchanges.
     pub handshake_finish_us: u32,
-    /// Verifying a signed authority state ([`STATE_LEN`]).
-    pub state_verify_us: u32,
     /// Opening a signed chunk ([`CHUNK_LEN`]), the default.
     pub chunk_open_sign_us: u32,
     /// Opening an encrypted chunk, for a part declared `seal`.
@@ -52,7 +45,6 @@ pub enum TimingError {
 pub fn run(now_us: &mut dyn FnMut() -> u64, rng: &mut dyn Rng) -> Result<Timing, TimingError> {
     let mut out = Timing::default();
     handshakes(now_us, rng, &mut out)?;
-    states(now_us, rng, &mut out)?;
     out.chunk_open_sign_us = open_chunks(now_us, rng, Security::Mac)?;
     out.chunk_open_seal_us = open_chunks(now_us, rng, Security::Seal)?;
     out.sample_seal_sign_us = seal_samples(now_us, rng)?;
@@ -89,33 +81,6 @@ fn handshakes(
     }
     out.handshake_start_us = mean(start, HANDSHAKES);
     out.handshake_finish_us = mean(finish, HANDSHAKES);
-    Ok(())
-}
-
-#[inline(never)]
-fn states(
-    now_us: &mut dyn FnMut() -> u64,
-    rng: &mut dyn Rng,
-    out: &mut Timing,
-) -> Result<(), TimingError> {
-    let mut secret = [0u8; 32];
-    rng.fill_bytes(&mut secret).map_err(|_| TimingError::Rng)?;
-    let mut host = SignedSender::new(&secret, 1);
-    let mut robot =
-        SignedReceiver::new(&host.verifying_key(), 1).map_err(|_| TimingError::Crypto)?;
-    let body = body(rng, STATE_LEN)?;
-    let mut total = 0;
-    for _ in 0..STATES {
-        let msg = host
-            .sign(SignedKind::AuthorityState, STATE_KEY, &body)
-            .map_err(|_| TimingError::Crypto)?;
-        let t = now_us();
-        robot
-            .verify(STATE_KEY, &msg)
-            .map_err(|_| TimingError::Crypto)?;
-        total += now_us() - t;
-    }
-    out.state_verify_us = mean(total, STATES);
     Ok(())
 }
 
@@ -232,7 +197,6 @@ mod tests {
             Timing {
                 handshake_start_us: 10,
                 handshake_finish_us: 10,
-                state_verify_us: 10,
                 chunk_open_sign_us: 10,
                 chunk_open_seal_us: 10,
                 sample_seal_sign_us: 10,

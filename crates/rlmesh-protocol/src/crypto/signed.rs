@@ -288,50 +288,6 @@ impl SignedReceiver {
         self.last[verified.header.kind.index()] = Some(verified.header.seq);
         Ok(verified)
     }
-
-    /// A verifier of this receiver's broadcasts for another task, which keeps its own floor:
-    /// the signature check is a function of the bytes and the key, and on a board it takes
-    /// longer than a control period.
-    pub fn checker(&self) -> SignedChecker {
-        SignedChecker {
-            key: self.key,
-            host_instance: self.host_instance,
-            last: self.last,
-        }
-    }
-
-    /// Takes a broadcast [`SignedChecker::check`] verified, as [`Self::verify`] would: it must
-    /// come from this receiver's key and host instance and have been received on `keyexpr`, and
-    /// it is held to this receiver's floor.
-    ///
-    /// # Errors
-    /// [`SignedError`]; nothing is recorded then.
-    pub fn take<'m>(
-        &mut self,
-        keyexpr: &str,
-        checked: &'m Checked,
-    ) -> Result<Verified<'m>, SignedError> {
-        if checked.key != self.key.to_bytes() {
-            return Err(SignedError::BadSignature);
-        }
-        if checked.keyexpr != keyexpr {
-            return Err(SignedError::BadSignature);
-        }
-        let verified = peek(&checked.msg)?;
-        let SignedHeader {
-            kind,
-            host_instance,
-            seq,
-        } = verified.header;
-        if host_instance != self.host_instance {
-            return Err(SignedError::WrongInstance(host_instance));
-        }
-        if self.last[kind.index()].is_some_and(|last| seq <= last) {
-            return Err(SignedError::Stale(seq));
-        }
-        self.last[kind.index()] = Some(seq);
-        Ok(verified)
-    }
 }
 
 fn verify_signature<'m>(
@@ -374,43 +330,6 @@ fn verify_signature<'m>(
         },
         body,
     })
-}
-
-/// [`SignedReceiver`]'s signature check, apart from the receiver: a task that holds this
-/// verifies broadcasts while the receiver's own task does something else, and hands over
-/// each as a [`Checked`].
-#[derive(Debug, Clone)]
-pub struct SignedChecker {
-    key: VerifyingKey,
-    host_instance: u64,
-    last: [Option<u64>; KINDS],
-}
-
-impl SignedChecker {
-    /// Verifies `msg`, received on `keyexpr`, as [`SignedReceiver::verify`] does.
-    ///
-    /// # Errors
-    /// [`SignedError`]; nothing is recorded then.
-    pub fn check(&mut self, keyexpr: &str, msg: Vec<u8>) -> Result<Checked, SignedError> {
-        let header =
-            verify_signature(&self.key, self.host_instance, &self.last, keyexpr, &msg)?.header;
-        self.last[header.kind.index()] = Some(header.seq);
-        Ok(Checked {
-            key: self.key.to_bytes(),
-            keyexpr: String::from(keyexpr),
-            msg,
-        })
-    }
-}
-
-/// A broadcast whose signature a [`SignedChecker`] verified, and the only way to give
-/// [`SignedReceiver::take`] one: its fields are private, so nothing unverified can be
-/// presented as verified.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Checked {
-    key: [u8; 32],
-    keyexpr: String,
-    msg: Vec<u8>,
 }
 
 #[cfg(test)]

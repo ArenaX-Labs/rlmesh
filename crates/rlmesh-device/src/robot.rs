@@ -52,8 +52,10 @@ pub const MAX_RECEIVED: usize = 4096;
 /// The control class: the first of a robot's class sessions.
 pub const CLASS_CONTROL: u8 = 0;
 
-/// Subscription ids, for [`Robot::sample`]: `host/view/{id}`, this robot's signed device
-/// view.
+/// Subscription ids, for [`Robot::sample`]: `p/{id}/view`, this robot's device view sealed
+/// under its `k_down`. A host that lacks it
+/// ([`VIEW_DEVICE_SEALED`](rlmesh_protocol::wire::version::VIEW_DEVICE_SEALED)) refuses the
+/// attach.
 pub const SUB_VIEW: u8 = 0;
 /// `p/{id}/hb/echo`.
 pub const SUB_ECHO: u8 = 2;
@@ -63,10 +65,6 @@ pub const SUB_KEYS: u8 = 3;
 pub const SUB_ESTOP: u8 = 4;
 /// The commands of part `i` (in the map's order) are `SUB_COMMANDS + i`.
 pub const SUB_COMMANDS: u8 = 5;
-/// `p/{id}/view`: this robot's device view sealed under its `k_down`, from a host that seals
-/// it ([`VIEW_DEVICE_SEALED`](rlmesh_protocol::wire::version::VIEW_DEVICE_SEALED)).
-pub const SUB_VIEW_SEALED: u8 = 255;
-
 /// What a robot needs to join.
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -186,7 +184,6 @@ fn copied(payload: &[u8]) -> Option<Vec<u8>> {
 
 struct Routes {
     view: String,
-    sealed_view: String,
     echo: String,
     heartbeat: String,
 }
@@ -194,8 +191,7 @@ struct Routes {
 impl Routes {
     fn new(keys: &SessionKeys, me: &ParticipantId) -> Self {
         Self {
-            view: keys.host_view(me),
-            sealed_view: keys.participant_view(me),
+            view: keys.participant_view(me),
             echo: keys.heartbeat_echo(me),
             heartbeat: keys.heartbeat(me),
         }
@@ -217,10 +213,6 @@ pub struct Robot {
     waiting: Option<Asked>,
     initiator: Option<IkInitiator>,
     link: Option<Link>,
-    checker_due: bool,
-    sealed_seen: bool,
-    sealed_views: u64,
-    signed_views: u64,
     dropped: [[u64; Dropped::ALL.len()]; 4],
     pending: Option<Pending>,
     queue: VecDeque<Command>,
@@ -334,10 +326,6 @@ impl Robot {
                 waiting: None,
                 initiator: None,
                 link: None,
-                checker_due: false,
-                sealed_seen: false,
-                sealed_views: 0,
-                signed_views: 0,
                 dropped: [[0; Dropped::ALL.len()]; 4],
                 pending: None,
                 queue: VecDeque::new(),

@@ -6,16 +6,17 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use rlmesh_device::robot::{
-    Action, Config, Fault, Phase, Robot, SUB_COMMANDS, SUB_KEYS, SUB_VIEW, SUB_VIEW_SEALED,
+    Action, Config, Dropped, Fault, Phase, Received, Robot, SUB_COMMANDS, SUB_KEYS, SUB_VIEW,
 };
 use rlmesh_session::address::AddressKey;
 use rlmesh_session::auth::{Credential, Device, HostIdentity};
-use rlmesh_session::authority::DeviceAccess;
+use rlmesh_session::authority::{DeviceAccess, SealPolicy};
 use rlmesh_session::crypto::StaticKeypair;
-use rlmesh_session::crypto::{Rng, RngError, SignedChecker};
+use rlmesh_session::crypto::{Rng, RngError};
 use rlmesh_session::edge::Rejection;
 use rlmesh_session::host::DatagramRelay;
 use rlmesh_session::transport::{TrafficClass, Transport, TransportConfig, open_local_listener};
+use rlmesh_session::wire::version::VIEW_DEVICE_SEALED;
 use rlmesh_session::wire::{
     ChannelId, CtlStatus, EdgeMode, Fingerprint, InputRange, Mode, ParticipantId, Plan,
     PriorityClass, Role, SessionId, TenantId,
@@ -114,8 +115,7 @@ struct Taken {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Took {
-    SealedView,
-    SignedView,
+    View,
     Reply,
 }
 
@@ -179,15 +179,6 @@ impl World {
 
     async fn start_with(devices: Vec<Device>) -> Self {
         Self::start_configured(|config| config.devices = devices).await
-    }
-
-    async fn start_unsealed() -> Self {
-        Self::start_configured(|config| {
-            config
-                .supports
-                .retain(|f| f != rlmesh_session::wire::version::VIEW_DEVICE_SEALED);
-        })
-        .await
     }
 
     async fn start_configured(configure: impl FnOnce(&mut HostConfig)) -> Self {
@@ -339,16 +330,8 @@ struct Board {
     lose: Box<dyn FnMut(&str) -> bool + Send>,
     pico: bool,
     oversized: Arc<std::sync::atomic::AtomicU32>,
-    check_views: bool,
-    checker: Option<SignedChecker>,
-    checkers: u32,
-    views_refused: u32,
-    forge_next_view: bool,
-    checks: u32,
-    checks_after_sealed: u32,
-    signed_after_sealed: u32,
-    first_sealed: Option<(String, Vec<u8>)>,
-    last_sealed: Option<(String, Vec<u8>)>,
+    first_view: Option<(String, Vec<u8>)>,
+    last_view: Option<(String, Vec<u8>)>,
     taken: Arc<Mutex<Vec<Taken>>>,
     fades: Arc<Mutex<Option<(Duration, Duration)>>>,
     chunks: Arc<Mutex<Vec<(Instant, u32, bool)>>>,
@@ -386,16 +369,8 @@ impl Board {
             lose: Box::new(|_| false),
             pico: false,
             oversized: Arc::default(),
-            check_views: false,
-            checker: None,
-            checkers: 0,
-            views_refused: 0,
-            forge_next_view: false,
-            checks: 0,
-            checks_after_sealed: 0,
-            signed_after_sealed: 0,
-            first_sealed: None,
-            last_sealed: None,
+            first_view: None,
+            last_view: None,
             taken: Arc::default(),
             fades: Arc::default(),
             chunks: Arc::default(),
@@ -502,21 +477,12 @@ impl Board {
                     Event::Sample(SUB_KEYS, ..)
                         if self.drop_keys.load(std::sync::atomic::Ordering::Relaxed) => {}
                     Event::Sample(sub, key, mut bytes) => {
-                        if sub == SUB_VIEW && self.first_sealed.is_some() {
-                            self.signed_after_sealed += 1;
-                        }
-                        if sub == SUB_VIEW_SEALED {
-                            if self.first_sealed.is_none() {
-                                self.first_sealed = Some((key.clone(), bytes.clone()));
+                        if sub == SUB_VIEW {
+                            if self.first_view.is_none() {
+                                self.first_view = Some((key.clone(), bytes.clone()));
                             }
-                            self.last_sealed = Some((key.clone(), bytes.clone()));
-                            self.take(Took::SealedView, || {
-                                robot.sample(sub, &key, &mut bytes, now_us());
-                            });
-                        } else if self.check_views && sub == SUB_VIEW {
-                            self.check_view(robot, &key, bytes, now_us());
-                        } else if sub == SUB_VIEW {
-                            self.take(Took::SignedView, || {
+                            self.last_view = Some((key.clone(), bytes.clone()));
+                            self.take(Took::View, || {
                                 robot.sample(sub, &key, &mut bytes, now_us());
                             });
                         } else if sub >= SUB_COMMANDS {
@@ -566,30 +532,6 @@ impl Board {
         }
     }
 
-    fn check_view(&mut self, robot: &mut Robot, key: &str, mut bytes: Vec<u8>, now_us: u64) {
-        if let Some(checker) = robot.take_checker() {
-            self.checker = Some(checker);
-            self.checkers += 1;
-        }
-        let Some(checker) = self.checker.as_mut() else {
-            return;
-        };
-        if !robot.wants_signed_views() {
-            return;
-        }
-        self.checks += 1;
-        if robot.view_counts().0 > 0 {
-            self.checks_after_sealed += 1;
-        }
-        if std::mem::take(&mut self.forge_next_view) {
-            bytes[20] ^= 1;
-        }
-        match checker.check(key, bytes) {
-            Ok(checked) => robot.sample_checked(SUB_VIEW, &checked, now_us),
-            Err(_) => self.views_refused += 1,
-        }
-    }
-
     async fn carry_out(&mut self, action: Action, seen: &Arc<Mutex<Seen>>) {
         let class = |c: u8| TrafficClass::ALL[usize::from(c)];
         match action {
@@ -608,7 +550,7 @@ impl Board {
                 let Some(transport) = &self.transport else {
                     return;
                 };
-                if sub >= SUB_COMMANDS && sub != SUB_VIEW_SEALED {
+                if sub >= SUB_COMMANDS {
                     self.command_subscriptions += 1;
                 }
                 let tx = self.tx.clone();
@@ -626,7 +568,7 @@ impl Board {
             }
             Action::Unsubscribe { sub } => {
                 self.subscribers.retain(|(s, _)| *s != sub);
-                if sub >= SUB_COMMANDS && sub != SUB_VIEW_SEALED {
+                if sub >= SUB_COMMANDS {
                     self.command_unsubscriptions += 1;
                 }
             }
@@ -825,35 +767,6 @@ async fn a_board_joins_declares_its_parts_and_heartbeats() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_board_takes_views_checked_on_another_task_and_never_a_forged_one() {
-    let world = World::start_unsealed().await;
-    let mut robot = world.robot(AddressKey::of(&world.identity));
-    let mut board = Board::open(&world).await;
-    board.check_views = true;
-    let seen = Arc::default();
-    board
-        .run(&mut robot, Duration::from_secs(10), &seen, |r| {
-            r.phase() == Phase::Running && r.views() >= 2
-        })
-        .await;
-    assert_eq!(robot.phase(), Phase::Running, "fault: {:?}", robot.fault());
-    assert!(robot.views() >= 2, "{} views", robot.views());
-    assert_eq!(board.checkers, 1, "one checker per link");
-    assert!(robot.take_checker().is_none(), "already taken");
-    let before = robot.view().expect("a view").host_ns;
-
-    board.forge_next_view = true;
-    let views = robot.views();
-    board
-        .run(&mut robot, Duration::from_secs(10), &seen, |r| {
-            r.views() > views
-        })
-        .await;
-    assert_eq!(board.views_refused, 1, "the forged view was refused");
-    assert!(robot.view().expect("a view").host_ns > before);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_running_board_is_next_due_by_its_heartbeat_and_its_control_tick() {
     let world = World::start().await;
     let mut robot = world.robot(AddressKey::of(&world.identity));
@@ -885,57 +798,55 @@ async fn a_running_board_is_next_due_by_its_heartbeat_and_its_control_tick() {
     );
 }
 
+/// `rlmesh host --no-seal` and `rlmesh host` beyond loopback: what they encrypt of a part is the
+/// host's choice, and a board's view is sealed under both.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_board_takes_sealed_views_and_checks_no_signature_after_the_first() {
-    let world = World::start().await;
-    let mut robot = world.robot(AddressKey::of(&world.identity));
-    let mut board = Board::open(&world).await;
-    board.check_views = true;
-    let seen = Arc::default();
-    board
-        .run(&mut robot, Duration::from_secs(15), &seen, |r| {
-            r.phase() == Phase::Running && r.view_counts().0 >= 4
-        })
-        .await;
-    assert_eq!(robot.phase(), Phase::Running, "fault: {:?}", robot.fault());
-    let (sealed, _, refused) = robot.view_counts();
-    assert!(sealed >= 4, "{sealed} sealed views");
-    assert_eq!(refused, 0);
-    assert!(!robot.wants_signed_views());
-    assert_eq!(
-        board.checks_after_sealed, 0,
-        "no signature check after the first sealed view ({} before)",
-        board.checks
-    );
-    assert_eq!(
-        board.signed_after_sealed, 0,
-        "no signed view sent once it takes sealed ones"
-    );
+async fn a_board_takes_its_sealed_view_from_a_host_run_with_or_without_no_seal() {
+    for seal in [SealPolicy::None, SealPolicy::All] {
+        let world = World::start_configured(|config| config.seal = seal.clone()).await;
+        let mut robot = world.robot(AddressKey::of(&world.identity));
+        let mut board = Board::open(&world).await;
+        board
+            .run(&mut robot, WAIT, &Arc::default(), |r| {
+                r.phase() == Phase::Running && r.views() >= 4
+            })
+            .await;
+        assert_eq!(
+            robot.phase(),
+            Phase::Running,
+            "{seal:?}: {:?}",
+            robot.fault()
+        );
+        let (key, mut first) = board.first_view.clone().expect("a view");
+        let sealed = rlmesh_session::crypto::sealed::Header::parse(&first).expect("sealed");
+        assert_eq!(sealed.kind, rlmesh_session::crypto::Kind::DeviceView);
 
-    let (key, mut first) = board.first_sealed.clone().expect("a sealed view");
-    let held = robot.view().expect("a view").revision;
-    robot.sample(SUB_VIEW_SEALED, &key, &mut first, 0);
-    assert_eq!(robot.view_counts().2, 1, "the replay is refused");
-    assert_eq!(robot.view().expect("a view").revision, held);
+        let revision = robot.view().expect("a view").revision;
+        let replays = |r: &Robot| r.dropped(Received::View, Dropped::Replayed);
+        assert_eq!(replays(&robot), 0);
+        robot.sample(SUB_VIEW, &key, &mut first, 0);
+        assert_eq!(replays(&robot), 1);
+        assert_eq!(robot.view().expect("a view").revision, revision);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_board_falls_back_to_signed_views_from_a_host_that_doesnt_seal() {
-    let world = World::start_unsealed().await;
-    let mut robot = world.robot(AddressKey::of(&world.identity));
-    let mut board = Board::open(&world).await;
-    board.check_views = true;
-    let seen = Arc::default();
-    board
-        .run(&mut robot, Duration::from_secs(15), &seen, |r| {
-            r.phase() == Phase::Running && r.view_counts().1 >= 2
-        })
-        .await;
-    assert_eq!(robot.phase(), Phase::Running, "fault: {:?}", robot.fault());
-    let (sealed, signed, _) = robot.view_counts();
-    assert_eq!(sealed, 0);
-    assert!(signed >= 2, "{signed} signed views");
-    assert!(robot.wants_signed_views());
+async fn a_board_is_refused_by_name_by_a_host_that_seals_no_view() {
+    let world = World::start_configured(|config| {
+        config.supports.retain(|f| f != VIEW_DEVICE_SEALED);
+    })
+    .await;
+    let robot = world.robot(AddressKey::of(&world.identity));
+    let robot = drive(&world, robot, WAIT, Arc::default(), |r| r.fault().is_some()).await;
+    let fault = robot.fault().expect("a refusal");
+    assert!(
+        matches!(fault, Fault::Refused(CtlStatus::Incompatible, _)),
+        "{fault:?}"
+    );
+    assert!(
+        fault.to_string().contains("\"view.device.sealed\""),
+        "{fault}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1986,10 +1897,7 @@ fn rates(taken: &[Taken]) -> (f64, f64, Allocs, Duration) {
         return (0.0, 0.0, Allocs::default(), Duration::ZERO);
     };
     let span = last.at.duration_since(first.at).as_secs_f64().max(1e-3);
-    let views: Vec<&Taken> = taken
-        .iter()
-        .filter(|t| t.what == Took::SealedView)
-        .collect();
+    let views: Vec<&Taken> = taken.iter().filter(|t| t.what == Took::View).collect();
     let replies = taken.iter().filter(|t| t.what == Took::Reply).count();
     let worst = views.iter().fold(Allocs::default(), |w, t| Allocs {
         count: w.count.max(t.allocs.count),
@@ -2120,7 +2028,7 @@ async fn a_boards_view_in_the_demo_session() {
         .lock()
         .expect("taken")
         .iter()
-        .filter(|t| t.what == Took::SealedView)
+        .filter(|t| t.what == Took::View)
         .count()
         < 100
     {
@@ -2162,11 +2070,11 @@ async fn a_boards_view_in_the_demo_session() {
     drop(viewer);
     let (one_robot, one_board) = one.task.await.expect("eye-1");
     let _ = two.task.await.expect("eye-2");
-    let sealed = one_board.last_sealed.clone().expect("a sealed view").1;
+    let sealed = one_board.last_view.clone().expect("a sealed view").1;
     let views = |taken: &[Taken]| -> Vec<Taken> {
         taken
             .iter()
-            .filter(|t| t.what == Took::SealedView)
+            .filter(|t| t.what == Took::View)
             .copied()
             .collect()
     };
@@ -2224,7 +2132,9 @@ async fn a_boards_view_in_the_demo_session() {
         steady_rate < 20.0 && beside_rate < 20.0,
         "{steady_rate} and {beside_rate} views/s"
     );
-    assert_eq!(one_robot.view_counts().2, 0, "eye-1 dropped no view");
+    for why in Dropped::ALL {
+        assert_eq!(one_robot.dropped(Received::View, why), 0, "{why:?}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

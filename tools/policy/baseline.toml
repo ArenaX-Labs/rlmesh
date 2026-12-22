@@ -3,7 +3,7 @@
 # `python tools/policy/check_rlmesh_policy.py --write-baseline`.
 rust-sleeps = 154
 python-sleeps = 32
-rust-elapsed-assertions = 85
+rust-elapsed-assertions = 84
 python-elapsed-assertions = 13
 rust-port-helpers = 0
 python-port-helpers = 3

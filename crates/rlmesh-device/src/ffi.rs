@@ -47,7 +47,6 @@ pub extern "C" fn rlmesh_device_version() -> u32 {
 pub struct RlmeshDeviceTiming {
     pub handshake_start_us: u32,
     pub handshake_finish_us: u32,
-    pub state_verify_us: u32,
     pub chunk_open_sign_us: u32,
     pub chunk_open_seal_us: u32,
     pub sample_seal_sign_us: u32,
@@ -90,7 +89,6 @@ pub unsafe extern "C" fn rlmesh_device_timing(
                 out.write(RlmeshDeviceTiming {
                     handshake_start_us: t.handshake_start_us,
                     handshake_finish_us: t.handshake_finish_us,
-                    state_verify_us: t.state_verify_us,
                     chunk_open_sign_us: t.chunk_open_sign_us,
                     chunk_open_seal_us: t.chunk_open_seal_us,
                     sample_seal_sign_us: t.sample_seal_sign_us,

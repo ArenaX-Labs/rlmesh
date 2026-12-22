@@ -14,7 +14,7 @@ use rlmesh_protocol::wire::{Command, CtlStatus, PriorityClass, Role};
 use super::datagram::DatagramLink;
 use super::{
     Action, CLASS_CONTROL, Fault, HOST_LOST_MS, LINK_LOST_MS, MAX_BACKOFF_MS, Phase, QUERY_MS,
-    RETRY_MS, Robot, SUB_ECHO, SUB_ESTOP, SUB_KEYS, SUB_VIEW, SUB_VIEW_SEALED,
+    RETRY_MS, Robot, SUB_ECHO, SUB_ESTOP, SUB_KEYS, SUB_VIEW,
 };
 
 impl Robot {
@@ -83,12 +83,7 @@ impl Robot {
                 Action::Subscribe {
                     class: CLASS_CONTROL,
                     sub: SUB_VIEW,
-                    key: self.keys.host_view(me),
-                },
-                Action::Subscribe {
-                    class: CLASS_CONTROL,
-                    sub: SUB_VIEW_SEALED,
-                    key: self.routes.sealed_view.clone(),
+                    key: self.routes.view.clone(),
                 },
                 Action::Subscribe {
                     class: CLASS_CONTROL,
@@ -164,8 +159,6 @@ impl Robot {
                 DatagramLink::offered(offer.port, self.keys.datagram_probe(&self.config.name))
             });
         self.link = Some(Link::new(self.config.name.clone(), attached));
-        self.checker_due = true;
-        self.sealed_seen = false;
         self.phase = Phase::Attach;
         self.queue
             .retain(|c| !matches!(c, Command::Estop { .. } | Command::Clear));
@@ -184,7 +177,7 @@ impl Robot {
             .flatten()
             .map(String::from)
             .collect(),
-            requires: Vec::new(),
+            requires: alloc::vec![VIEW_DEVICE_SEALED.to_string()],
             workflow_edition: String::new(),
             estop: self.estop.clone(),
         });
@@ -249,7 +242,6 @@ impl Robot {
             self.out.push(Action::DatagramClose);
         }
         self.path_time.at = None;
-        self.sealed_seen = false;
         self.waiting = None;
         self.initiator = None;
         self.link = None;
