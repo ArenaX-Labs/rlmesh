@@ -23,7 +23,9 @@ pub fn extract_dtype<'py>(obj: &Bound<'py, PyAny>) -> PyResult<DType> {
         obj.str()?.to_string()
     };
     let norm = name.to_lowercase();
-    Ok(DType::from_name(&norm).unwrap_or(DType::Unspecified))
+    DType::from_name(&norm).ok_or_else(|| {
+        pyo3::exceptions::PyValueError::new_err(format!("a Box of dtype {name} is not supported"))
+    })
 }
 
 pub fn dtype_to_py<'py, T>(py: Python<'py>, dt: T) -> PyResult<Bound<'py, PyAny>>

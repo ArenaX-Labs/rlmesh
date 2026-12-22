@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, cast
 
+import gymnasium
 import numpy as np
 import pytest
 
@@ -387,3 +388,26 @@ def test_a_multi_binary_space_holds_only_zeros_and_ones() -> None:
     assert space.contains([1, 0, 1, 1])
     assert not space.contains([1, 0, 2, 1])
     assert not space.contains([1, 0, -1, 1])
+
+
+def test_a_box_of_a_dtype_rlmesh_lacks_is_refused_by_name() -> None:
+    import rlmesh
+
+    class LongDouble:
+        observation_space = gymnasium.spaces.Box(-1, 1, (1,), np.longdouble)
+        action_space = gymnasium.spaces.Discrete(2)
+
+        def reset(self, **_: object) -> tuple[Any, dict[str, object]]:
+            raise AssertionError("never reset")
+
+        def step(self, action: object) -> Any:
+            raise AssertionError("never stepped")
+
+        def close(self) -> None:
+            pass
+
+    name = np.dtype(np.longdouble).name
+    if name == "float64":
+        pytest.skip("this platform's longdouble is float64, which rlmesh supports")
+    with pytest.raises(ValueError, match=name):
+        rlmesh.EnvServer(LongDouble(), ":0/env")

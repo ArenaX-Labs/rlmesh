@@ -1792,6 +1792,16 @@ def test_unknown_encoding_string_rejected_at_resolve():
         resolve(env, spec)
 
 
+def test_a_timing_out_of_range_is_refused_at_resolve():
+    spec = adapt.ModelSpec(
+        input={"rot": adapt.State(adapt.EEF_ROT)},
+        output=_gripper_action(),
+        timing=adapt.Timing(execution=5000),
+    )
+    with pytest.raises(ValueError, match=r"timing\.execution must be in"):
+        resolve(_rot_obs_env(), spec)
+
+
 def test_obs_custom_encoding_without_from_base_is_rejected():
     action_only = adapt.CustomEncoding(base="rot6d", to_base=lambda v: v)
     env = _rot_obs_env()

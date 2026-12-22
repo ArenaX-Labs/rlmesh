@@ -653,6 +653,7 @@ pub fn adapters_resolve(
 ) -> PyResult<PyAdapterPlan> {
     let tags: EnvTags = de_spec("env tags", env_tags_json)?;
     let model_spec: ModelSpec = de_spec("model spec", model_spec_json)?;
+    model_spec.timing.check().map_err(PyValueError::new_err)?;
     let obs_view = SpaceView::from(&crate::spaces::parse_space(observation_space)?);
     let action_view = SpaceView::from(&crate::spaces::parse_space(action_space)?);
     let adapter = resolve(&tags, &obs_view, &action_view, &model_spec, true)
