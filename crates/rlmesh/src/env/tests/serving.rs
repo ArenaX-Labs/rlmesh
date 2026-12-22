@@ -587,6 +587,13 @@ fn an_observation_that_does_not_fit_is_a_value_error_naming_the_env_and_its_spac
     remote.close().unwrap();
     server.shutdown().unwrap();
 
+    let server = EnvServer::vector(Misfit(1), quick()).unwrap();
+    server.start().unwrap();
+    let mut remote = dial(server.address()).unwrap();
+    misfit(remote.reset(None, None).unwrap_err());
+    remote.close().unwrap();
+    server.shutdown().unwrap();
+
     let server = EnvServer::vector(Misfit(2), quick()).unwrap();
     server.start().unwrap();
     let mut remote = dial_vector(server.address());
@@ -711,6 +718,21 @@ fn one_frame_of_a_whole_vector_env_is_lane_0s_and_no_image_is_an_error() {
     server.start().unwrap();
     let mut remote = dial(server.address()).unwrap();
     assert_eq!(remote.render(None).unwrap(), Some(whole));
+    remote.close().unwrap();
+    server.shutdown().unwrap();
+
+    let empty = Renders(
+        Pair {
+            num_envs: 1,
+            seen: Arc::default(),
+        },
+        Some(Value::List(Vec::new())),
+    );
+    let server = EnvServer::vector(empty, quick()).unwrap();
+    server.start().unwrap();
+    let mut remote = dial(server.address()).unwrap();
+    let err = remote.render(None).unwrap_err();
+    assert_eq!(raised(&err), Some("ValueError"), "{err}");
     remote.close().unwrap();
     server.shutdown().unwrap();
 
