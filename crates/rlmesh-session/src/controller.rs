@@ -28,11 +28,9 @@
 //!   sending and releases its leases; the edge holds, then goes safe. If its robot or the host
 //!   is lost, the run stops with [`RunError::Lost`]. A run on a session that is not armed waits
 //!   for it ([`RunEvent::WaitingToArm`], [`Controller::waiting`]).
-//! - **Shadow runs** ([`RunMode::Shadow`]). A start that cannot command (no lease held) still
-//!   runs `predict` and packs its actions, so a failing model or a refused action ends the run as
-//!   it would while commanding; nothing is sent. The run commands from the first start whose
-//!   inputs were read with a lease held ([`RunEvent::Shadowing`], [`RunEvent::Commanding`]), and
-//!   [`Predictor::step`] sees every start's actions, marked shadow or sent.
+//! - **Shadow runs** ([`RunMode::Shadow`]) never ask for a lease and never send, whatever the
+//!   robot's state. `predict` runs and its actions are packed, so a failing model or a refused
+//!   action ends the run as it would while commanding, and [`Predictor::step`] sees them.
 //! - **Rebinding.** When a robot the binding uses comes back, restarts, redeclares its parts or
 //!   appears, the controller binds the controller again against the current parts and reopens the
 //!   inputs. A gone publisher reports [`RunEvent::InputLost`] once and its skipped starts count

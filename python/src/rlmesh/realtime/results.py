@@ -245,7 +245,7 @@ class ControllerStats(TypedDict):
     #: Skipped starts, by reason (every reason, zero or not).
     skipped: dict[str, int]
     chunks_sent: int
-    #: Starts a shadow run predicted without a lease.
+    #: Starts a shadow run predicted.
     shadow_predictions: int
     send_errors: int
     latency_p50_ms: float | None

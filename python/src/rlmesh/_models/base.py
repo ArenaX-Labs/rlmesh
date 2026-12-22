@@ -1401,8 +1401,8 @@ class ModelBase(Generic[ObsT, ActT]):
           it runs until a hook raises :class:`~rlmesh.StopRun` or it is
           interrupted.
         - ``mode`` is ``"command"`` (the default) or ``"shadow"``, which
-          predicts and checks the actions while the run cannot command, and
-          sends none of them.
+          predicts and checks the actions, and never takes the robot or sends
+          it a command, armed or not.
         - ``priority`` is the class the run holds the robot at: ``"scripted"``,
           ``"model"`` (the default), ``"operator"`` or ``"safety"``. A run at a
           higher class takes the robot from a lower one, and gives it back when

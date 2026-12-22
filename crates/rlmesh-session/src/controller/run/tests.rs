@@ -17,7 +17,6 @@ struct World {
     offset: Cell<i64>,
     commands: Cell<bool>,
     holds: Cell<bool>,
-    granted_while_reading: Cell<bool>,
     parked: RefCell<Vec<String>>,
     gone: RefCell<Vec<String>>,
     skip: RefCell<Option<Skip>>,
@@ -37,7 +36,6 @@ impl World {
             offset: Cell::new(0),
             commands: Cell::new(false),
             holds: Cell::new(false),
-            granted_while_reading: Cell::new(false),
             parked: RefCell::new(Vec::new()),
             gone: RefCell::new(Vec::new()),
             skip: RefCell::new(None),
@@ -84,9 +82,6 @@ impl RunIo for World {
     }
 
     fn observe(&self) -> Result<(Observation, i64), ObserveError> {
-        if self.granted_while_reading.get() {
-            self.holds.set(true);
-        }
         if self.undecodable.get() {
             return Err(ObserveError::Decode {
                 entry: "arm".into(),
@@ -125,8 +120,6 @@ impl RunIo for World {
     fn report_parked(&self, reported: &mut Vec<String>) {
         reported.clone_from(&self.parked.borrow());
     }
-
-    fn report_state(&self, _shadow: bool, _reported: &mut Option<Option<String>>) {}
 
     fn pack(
         &self,
@@ -438,18 +431,18 @@ fn a_start_that_commands_nothing_needs_no_lease() {
 }
 
 #[test]
-fn a_shadow_run_commands_from_the_first_start_read_with_a_lease_held() {
+fn a_shadow_run_wants_no_lease_and_publishes_nothing_even_with_one_held() {
     let world = World::new(10.0);
     world.commands.set(true);
     let mut model = Model::new(&world);
     let mut state = RunLoop::new(1, None, true, None);
-    assert_eq!(next_start(&mut state, &world, &mut model).0, "started");
-    world.granted_while_reading.set(true);
-    assert_eq!(next_start(&mut state, &world, &mut model).0, "started");
-    assert_eq!(next_start(&mut state, &world, &mut model).0, "started");
-    assert_eq!(model.shadow, [true, true, false]);
-    assert_eq!(world.stats().shadow_predictions, 2);
-    assert_eq!(world.published.get(), 1);
+    for held in [false, true, true] {
+        world.holds.set(held);
+        assert_eq!(next_start(&mut state, &world, &mut model).0, "started");
+    }
+    assert_eq!(model.shadow, [true; 3]);
+    assert_eq!(world.stats().shadow_predictions, 3);
+    assert_eq!((world.wanted.get(), world.published.get()), (0, 0));
 }
 
 #[test]

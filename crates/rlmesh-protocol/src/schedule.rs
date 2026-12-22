@@ -8,7 +8,7 @@
 //!   queued or replayed: the next start is the first slot still ahead.
 //! - **Skipped starts** keep their reason: `waiting_for` (an input never received in this
 //!   epoch), `stale_input`, `window_gap`, `decode`, `no_lease` (a standby or preempted
-//!   controller; a shadow run predicts instead, counted apart), `parked` (a higher class
+//!   controller), `parked` (a higher class
 //!   took its parts) and `publisher_gone` (an input's publisher left or withdrew the part).
 //! - **`rate_drift`** (scope `controller`): the completion rate over a window of
 //!   `max(1 s, 4 / R)` outside `[0.8, 1.25] × R`, with hysteresis (one event per
@@ -245,8 +245,8 @@ pub struct RunStats {
     pub skipped: [u64; SkipReason::ALL.len()],
     /// Chunks sent.
     pub chunks_sent: u64,
-    /// Starts a shadow run predicted without a lease: `predict` completed
-    /// and its actions were checked, and nothing was sent.
+    /// Starts a shadow run predicted: `predict` completed and its actions were checked, and
+    /// nothing was sent.
     pub shadow_predictions: u64,
     /// Chunks that could not be packed or sent.
     pub send_errors: u64,
@@ -431,7 +431,7 @@ impl StartSchedule {
         }
     }
 
-    /// Counts a start predicted in shadow.
+    /// Counts a start a shadow run predicted.
     pub fn shadowed(&mut self) {
         self.stats.shadow_predictions += 1;
     }

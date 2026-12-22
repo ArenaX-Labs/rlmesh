@@ -126,7 +126,7 @@ class Rig:
         return total
 
 
-def test_one_program_shadows_on_a_disarmed_session_and_commands_once_armed(
+def test_a_shadow_run_on_an_armed_session_feeds_its_viewer_and_drives_nothing(
     host: rlmesh.Host,
 ) -> None:
     aims: list[np.ndarray[Any, Any]] = []
@@ -138,6 +138,7 @@ def test_one_program_shadows_on_a_disarmed_session_and_commands_once_armed(
         ) as tracker,
         rlmesh.Controller(VIEWER, session=host, name="viewer") as viewer,
     ):
+        rig.eyes[0].arm()
         tracker.bind()
 
         def track(obs: rlmesh.Observation) -> dict[str, Any]:
@@ -156,7 +157,7 @@ def test_one_program_shadows_on_a_disarmed_session_and_commands_once_armed(
             lambda: viewer.run(lambda obs: aims.append(obs["aim"]) or {}, duration=60.0)
         )
         wait_until(
-            "the viewer reads the tracker's aim while disarmed",
+            "the viewer reads the shadow tracker's aim",
             lambda: raised(out) or raised(viewed) or len(aims) >= 10,
         )
         wait_until(
@@ -165,8 +166,8 @@ def test_one_program_shadows_on_a_disarmed_session_and_commands_once_armed(
         stats = tracker.stats()
         assert stats["chunks_sent"] == 0, stats
         assert stats["skipped"]["no_lease"] == 0, stats
-        assert stats["waiting"] is not None
         assert rig.chunks_received() == 0
+        assert rig.driven == [[], []]
         assert not tracker.holds
         shadow = steps[0]
         assert shadow.shadow
@@ -175,24 +176,6 @@ def test_one_program_shadows_on_a_disarmed_session_and_commands_once_armed(
         pos = shadow.actions["one"]
         assert pos is not None
         np.testing.assert_allclose(pos["pos"], [[0.25, 0.0]])
-        events = tracker.events()
-        shadowing = [e for e in events if e["kind"] == "shadowing"]
-        assert len(shadowing) == 1, events
-        assert shadowing[0]["message"].startswith("shadowing: the session is DISARMED")
-
-        rig.eyes[0].arm()
-        wait_until(
-            "both eyes driven by the same run",
-            lambda: raised(out) or all(len(d) >= 5 for d in rig.driven),
-        )
-        assert thread.is_alive()
-        assert all(abs(v - 0.25) < 1e-6 for d in rig.driven for v in d)
-        assert any(e["kind"] == "commanding" for e in tracker.events())
-        sent = [s for s in steps if not s.shadow]
-        assert sent and all(isinstance(s.seqs["one"], int) for s in sent)
-        assert tracker.stats()["chunks_sent"] > 0
-        n = len(aims)
-        wait_until("the aim still flows", lambda: len(aims) > n)
 
         tracker.stop()
         viewer.stop()

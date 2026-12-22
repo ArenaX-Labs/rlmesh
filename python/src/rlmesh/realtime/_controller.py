@@ -57,19 +57,15 @@ _P = ParamSpec("_P")
 
 
 class RunMode(enum.Enum):
-    """What :meth:`Controller.run` does with a start it cannot command.
+    """Whether :meth:`Controller.run` commands its robot."""
 
-    A start cannot command while the controller holds none of its leases: the
-    session is not armed, a higher class preempted it, or its robot is held.
-    """
-
-    #: The start is skipped (``no_lease``): ``predict`` runs only while the
-    #: controller can command. The default.
+    #: It does, once it holds a lease. A start without one (the session not
+    #: armed, a higher class preempted it, its robot held) is skipped
+    #: (``no_lease``). The default.
     COMMAND = "command"
-    #: ``predict`` runs on the same rate and inputs, and its actions are
-    #: converted and checked as for sending, then dropped: nothing reaches a
-    #: robot. The run commands from the first start whose inputs were read
-    #: with a lease held, without a restart.
+    #: It never takes a lease and never sends a command, whatever the robot's
+    #: state: ``predict`` runs on the same rate and inputs, and its actions are
+    #: converted and checked as for sending, then dropped.
     SHADOW = "shadow"
 
 
@@ -590,13 +586,11 @@ class Controller(Generic[ArrayT]):
         that comes back as something the controller cannot read raises
         :class:`BindingRefused`, naming it and what changed.
 
-        With ``mode=RunMode.SHADOW`` a start that cannot command (the session
-        not armed, preempted, its robot held) still calls ``predict``, so its
-        own published parts keep flowing and a failing model surfaces at
-        once; its actions are converted and checked, and nothing is sent.
-        The run commands from the first start whose inputs were read with a
-        lease held, and says so on each change (``shadowing`` and
-        ``commanding`` events). :meth:`stats` counts ``shadow_predictions``.
+        With ``mode=RunMode.SHADOW`` the run takes no lease and sends nothing,
+        whatever the robot's state: ``predict`` runs, so its own published
+        parts keep flowing and a failing model surfaces at once, and its
+        actions are converted and checked. :meth:`stats` counts
+        ``shadow_predictions``.
         """
         native = self._bound()
         if not isinstance(mode, RunMode):  # pyright: ignore[reportUnnecessaryIsInstance]
@@ -699,8 +693,7 @@ class Controller(Generic[ArrayT]):
         controller's chunks for its clock, the measured error and the bound.
         ``waiting`` says what the controller waits for before it can command
         (the session not armed), or is ``None``. ``shadow_predictions``
-        counts the starts a shadow run predicted without a lease; they are
-        not ``no_lease`` skips. ``parked`` lists the parts a higher class
+        counts the starts a shadow run predicted. ``parked`` lists the parts a higher class
         took, ``robot:path``, kept from the controller until :meth:`resume` or a
         hand-back. ``inputs`` has one row per input bound to a part:
         ``entry``, ``part``, and the samples ``received`` and ``lost`` (seq
@@ -716,7 +709,7 @@ class Controller(Generic[ArrayT]):
         return cast("list[Held]", self._bound().held)
 
     def events(self) -> list[Event]:
-        """Take the events reported so far: ``rate_drift``, ``inference_pending``, ``robot_held``, ``clock_refused``, ``waiting_to_arm``, ``shadowing``, ``commanding``, ``input_lost`` (with ``part``), ``rebound`` (with ``parts``), ``parked`` and ``handed_back`` (with ``part`` and ``by``)."""
+        """Take the events reported so far: ``rate_drift``, ``inference_pending``, ``robot_held``, ``clock_refused``, ``waiting_to_arm``, ``input_lost`` (with ``part``), ``rebound`` (with ``parts``), ``parked`` and ``handed_back`` (with ``part`` and ``by``)."""
         return cast("list[Event]", self._bound().events())
 
     def close(self) -> None:

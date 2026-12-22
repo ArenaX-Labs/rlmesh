@@ -377,9 +377,9 @@ fn a_catalog_vla_spec_binds_a_robot_s_cameras_pose_and_gripper_and_commands_it()
 }
 
 #[test]
-fn a_shadow_run_predicts_and_commands_nothing() {
+fn a_shadow_run_on_an_armed_free_robot_takes_no_part_and_commands_nothing() {
     let world = World::start(VLA_ROBOT);
-    world.disarm();
+    world.arm();
     let _robot = world.publishing(&ALL);
     let steady = Steady::default();
     let model = model(&steady);

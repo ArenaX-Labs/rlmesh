@@ -15,7 +15,6 @@ use crate::schedule::{PhaseAlign, RunEvent, RunStats, SkipReason, StartSchedule}
 
 use super::Controller;
 use super::config::{Resume, RunConfig, RunMode};
-use super::parking::Parked;
 use super::send::{Packed, SendError, Sent};
 use super::status::push_event;
 
@@ -33,7 +32,7 @@ pub struct StepAction {
     pub t0_ns: i64,
     /// The chunk's action period.
     pub dt_ns: u64,
-    /// The chunk's seq; `None` when it was not sent (a shadow start, no
+    /// The chunk's seq; `None` when it was not sent (a shadow run, no
     /// lease on the part, a dropped entry).
     pub seq: Option<u64>,
     /// The actions, packed back to back at the command's stride.
@@ -74,7 +73,7 @@ impl StepAction {
 /// A completed start, as [`Predictor::step`] sees it.
 #[derive(Clone, Debug)]
 pub struct Step {
-    /// A shadow start: its actions were checked and not sent.
+    /// A shadow run's start: its actions were checked and not sent.
     pub shadow: bool,
     /// Session time of the start's snapshot.
     pub snapshot_ns: i64,
@@ -134,7 +133,7 @@ pub trait Predictor {
     }
 
     /// Called after each completed start with its packed actions, sent or
-    /// (in a shadow start) only checked. An error ends the run like a failed
+    /// (in a shadow run) only checked. An error ends the run like a failed
     /// `predict`.
     fn step(&mut self, step: &Step) -> Result<(), Self::Error> {
         let _ = step;
@@ -202,7 +201,6 @@ pub(super) trait RunIo {
     fn want_leases(&self);
     fn report_held(&self, reported: &mut Vec<ParticipantId>);
     fn report_parked(&self, reported: &mut Vec<String>);
-    fn report_state(&self, shadow: bool, reported: &mut Option<Option<String>>);
     fn pack(
         &self,
         values: &[(String, Value)],
@@ -223,7 +221,6 @@ pub(super) struct RunLoop {
     held: Vec<ParticipantId>,
     parked: Vec<String>,
     waiting: Option<String>,
-    state: Option<Option<String>>,
 }
 
 impl RunLoop {
@@ -238,7 +235,6 @@ impl RunLoop {
             held: Vec::new(),
             parked: Vec::new(),
             waiting: None,
-            state: None,
         }
     }
 
@@ -275,7 +271,9 @@ impl RunLoop {
             Some(Halt::Rebind(why)) => return Next::Done(Err(RunError::Rebind(why))),
             None => {}
         }
-        io.report_waiting(&mut self.waiting);
+        if !self.shadow {
+            io.report_waiting(&mut self.waiting);
+        }
         // The schedule runs on `local − offset`: a phase offset delays the
         // whole grid without touching the schedule.
         let off = self.phase.as_ref().map_or(0, |p| p.offset_ns);
@@ -289,10 +287,6 @@ impl RunLoop {
             let wake = next.min(t + IDLE_SLICE_NS);
             return Next::Sleep(self.end.map_or(wake, |end| wake.min(end)));
         }
-        let commands = io.commands();
-        // A shadow run commands a start only with a lease held before its
-        // inputs are read, so no chunk comes from a shadow snapshot.
-        let held_before = self.shadow && commands && io.holds_any();
         let (observation, snapshot_ns) = match io.observe() {
             Ok(observed) => observed,
             Err(ObserveError::Skipped(skip)) => {
@@ -315,13 +309,11 @@ impl RunLoop {
         if let Some(phase) = self.phase.as_mut() {
             phase.sample(&observation.meta, snapshot_ns);
         }
-        io.want_leases();
-        io.report_held(&mut self.held);
-        io.report_parked(&mut self.parked);
-        let shadow = if self.shadow {
-            !held_before
-        } else {
-            if commands && !io.holds_any() {
+        if !self.shadow {
+            io.want_leases();
+            io.report_held(&mut self.held);
+            io.report_parked(&mut self.parked);
+            if io.commands() && !io.holds_any() {
                 let reason = if self.parked.is_empty() {
                     SkipReason::NoLease
                 } else {
@@ -333,10 +325,6 @@ impl RunLoop {
                 }
                 return Next::Skipped;
             }
-            false
-        };
-        if self.shadow && commands {
-            io.report_state(shadow, &mut self.state);
         }
         io.schedule().start(now() - off);
         let based_on = observation.meta.based_on.clone();
@@ -353,7 +341,7 @@ impl RunLoop {
             Err(err) => return Next::Done(failed(predictor, err)),
         };
         let sent = match io.pack(&values, &based_on, snapshot_ns) {
-            Ok(packed) if shadow => {
+            Ok(packed) if self.shadow => {
                 io.schedule().shadowed();
                 Ok((packed, Vec::new()))
             }
@@ -367,7 +355,7 @@ impl RunLoop {
                 return Next::Done(Err(RunError::Send(err)));
             }
         };
-        if !shadow {
+        if !self.shadow {
             io.report_clock_refusals(&mut self.clock_refused);
             let mut schedule = io.schedule();
             for outcome in &sent {
@@ -377,7 +365,7 @@ impl RunLoop {
             }
         }
         let step = Step {
-            shadow,
+            shadow: self.shadow,
             snapshot_ns,
             actions: packed
                 .into_iter()
@@ -503,10 +491,6 @@ impl RunIo for Controller {
         Controller::report_parked(self, reported);
     }
 
-    fn report_state(&self, shadow: bool, reported: &mut Option<Option<String>>) {
-        Controller::report_state(self, shadow, reported);
-    }
-
     fn pack(
         &self,
         values: &[(String, Value)],
@@ -555,114 +539,23 @@ impl Controller {
         } else {
             None
         };
-        let mut state = RunLoop::new(run, end, config.mode == RunMode::Shadow, phase);
+        let shadow = config.mode == RunMode::Shadow;
+        if shadow {
+            self.give_back();
+        }
+        let mut state = RunLoop::new(run, end, shadow, phase);
         let result = state.drive(self, predictor, &now, |wake| sleep_until(now, wake));
         self.leases.want.store(false, Ordering::Relaxed);
         self.leases.auto_resume.store(false, Ordering::Relaxed);
-        let handed = config.hand_back && result.is_ok() && self.hand_back_taken();
-        if !handed
-            && let Err(err) = self
-                .runtime
-                .block_on(self.leases.release(&self.participant))
-        {
-            warn!(%err, "releasing the leases after the run failed");
+        if !(config.hand_back && result.is_ok() && self.hand_back_taken()) {
+            self.give_back();
         }
         result
     }
 
-    fn shadow_reason(&self) -> (String, String) {
-        if let Some(waiting) = self.waiting() {
-            return (waiting.clone(), waiting);
-        }
-        let held = self.held_refusals();
-        if !held.is_empty() {
-            let robots: Vec<String> = held.iter().map(|(robot, _)| robot.to_string()).collect();
-            let messages: Vec<String> = held.into_iter().map(|(_, message)| message).collect();
-            return (format!("held {}", robots.join(",")), messages.join("; "));
-        }
-        let parked = self.parked();
-        if !parked.is_empty() {
-            let parts: Vec<&str> = parked.iter().map(|p| p.part.as_str()).collect();
-            let messages: Vec<String> = parked.iter().map(Parked::message).collect();
-            return (
-                format!("parked {}", parts.join(",")),
-                format!("parked: {}", messages.join("; ")),
-            );
-        }
-        let me = self.participant.id();
-        let channels = self.binding().channels();
-        let leased: Vec<String> = self.participant.authority_view().with(|view| {
-            view.map(|view| {
-                view.leases
-                    .iter()
-                    .filter(|l| &l.holder != me && channels.contains(&l.channel))
-                    .map(|l| format!("{} is leased to {}", view.part_name(l.channel), l.holder))
-                    .collect()
-            })
-            .unwrap_or_default()
-        });
-        if !leased.is_empty() {
-            let message = format!(
-                "no lease ({}): {}; it commands once it holds a lease again",
-                SkipReason::NoLease,
-                leased.join(", ")
-            );
-            return (message.clone(), message);
-        }
-        (
-            "pending".into(),
-            format!(
-                "no lease ({}): its leases are not granted yet",
-                SkipReason::NoLease
-            ),
-        )
-    }
-
-    fn report_state(&self, shadow: bool, reported: &mut Option<Option<String>>) {
-        if !shadow {
-            if *reported != Some(None) {
-                let leases = self.leases();
-                let parts: Vec<String> = self.participant.authority_view().with(|view| {
-                    leases
-                        .iter()
-                        .map(|l| {
-                            view.map_or_else(|| l.channel.to_string(), |v| v.part_name(l.channel))
-                        })
-                        .collect()
-                });
-                push_event(
-                    &self.events,
-                    RunEvent::Commanding {
-                        message: format!(
-                            "commanding: it holds {}; its actions are sent from this start",
-                            if parts.is_empty() {
-                                "its leases".to_string()
-                            } else {
-                                parts.join(", ")
-                            }
-                        ),
-                    },
-                );
-                *reported = Some(None);
-            }
-            return;
-        }
-        let (key, message) = self.shadow_reason();
-        let said = match reported {
-            Some(Some(said)) => said == &key || key == "pending",
-            _ => false,
-        };
-        if !said {
-            push_event(
-                &self.events,
-                RunEvent::Shadowing {
-                    message: format!(
-                        "shadowing: {message}; meanwhile predict runs and its actions are \
-                         checked, never sent"
-                    ),
-                },
-            );
-            *reported = Some(Some(key));
+    fn give_back(&self) {
+        if let Err(err) = self.runtime.block_on(self.release()) {
+            warn!(%err, "releasing the run's leases failed");
         }
     }
 

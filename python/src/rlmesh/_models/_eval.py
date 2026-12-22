@@ -175,7 +175,7 @@ class WallRun:
     skipped: Mapping[str, int]
     #: Chunks sent to the robot.
     chunks_sent: int
-    #: Starts a shadow run predicted without a lease, sending nothing.
+    #: Starts a shadow run predicted, sending nothing.
     shadow_predictions: int
     #: Chunks that could not be packed or sent.
     send_errors: int

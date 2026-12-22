@@ -7,15 +7,15 @@ use std::time::Duration;
 use crate::clock::Clock;
 use crate::{Error, Result};
 
-/// What a wall-clock run does with a start it cannot command: one with no lease held (the
-/// robot not armed, a higher class holding its parts).
+/// Whether a wall-clock run commands its robot.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum RunMode {
-    /// The start is skipped (`no_lease`): the model predicts only while it can command.
+    /// It does. A start with no lease held (the robot not armed, a higher class holding its
+    /// parts) is skipped: the model predicts only while it can command.
     #[default]
     Command,
-    /// The model predicts and its actions are checked as for sending, then dropped: nothing
-    /// reaches the robot. The run commands from the first start read with a lease held.
+    /// It never takes the robot and never sends a command, whatever the robot's state: the
+    /// model predicts, and its actions are checked as for sending, then dropped.
     Shadow,
 }
 
@@ -126,7 +126,7 @@ pub struct WallRun {
     pub skipped: BTreeMap<String, u64>,
     /// Chunks sent to the robot.
     pub chunks_sent: u64,
-    /// Starts a shadow run predicted without a lease, sending nothing.
+    /// Starts a shadow run predicted, sending nothing.
     pub shadow_predictions: u64,
     /// Chunks that could not be packed or sent.
     pub send_errors: u64,

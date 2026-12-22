@@ -33,17 +33,16 @@ impl Default for ControllerConfig {
     }
 }
 
-/// What [`Controller::run`] does with a start it cannot command: one with
-/// no lease held (the session not armed, preempted, its robot held).
+/// Whether [`Controller::run`] commands its robot.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum RunMode {
-    /// The start is skipped (`no_lease`): `predict` runs only while the
+    /// It takes the leases and sends its actions. A start with no lease held (the session not
+    /// armed, preempted, its robot held) is skipped (`no_lease`): `predict` runs only while the
     /// controller can command.
     #[default]
     Command,
-    /// `predict` runs, and its actions are packed and checked as for
-    /// sending, then dropped: nothing reaches a robot. The run commands from
-    /// the first start whose inputs were read with a lease held.
+    /// It never asks for a lease and never sends a command, whatever the robot's state:
+    /// `predict` runs, and its actions are packed and checked as for sending, then dropped.
     Shadow,
 }
 
@@ -113,7 +112,7 @@ impl std::fmt::Display for Resume {
 pub struct RunConfig {
     /// How long it runs (`None`: until [`Controller::stop`] or a failure).
     pub duration: Option<Duration>,
-    /// What a start that cannot command does.
+    /// Whether it commands the robot.
     pub mode: RunMode,
     /// What a part a higher class took does once it is free.
     pub resume: Resume,

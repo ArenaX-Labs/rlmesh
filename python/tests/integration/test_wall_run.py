@@ -224,7 +224,8 @@ def test_a_vla_spec_drives_a_robot_by_the_roles_its_parts_give(arm: Arm) -> None
     assert hooks.results == [result]
 
 
-def test_a_shadow_run_predicts_and_sends_nothing(arm: Arm) -> None:
+def test_a_shadow_run_on_an_armed_free_robot_moves_nothing(arm: Arm) -> None:
+    arm.robot.arm()
     with closing(Policy()) as model:
         result = model.run(
             arm.robot.address, clock=CLOCK, mode="shadow", hooks=Record()
@@ -233,7 +234,7 @@ def test_a_shadow_run_predicts_and_sends_nothing(arm: Arm) -> None:
     assert result.wall is not None
     assert result.wall.shadow_predictions == 3
     assert result.wall.chunks_sent == 0
-    assert arm.received() == 0
+    assert (arm.received(), arm.commands) == (0, [])
 
 
 def test_a_guard_that_stops_the_run_on_an_action_keeps_it_from_the_robot(

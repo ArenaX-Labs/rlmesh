@@ -1070,8 +1070,8 @@ class V2Controller:
         
         Wall clock: the loop until `stop()`, `duration_s` or a failure, calling
         `predict(observation)` at the replan rate with one inference in flight.
-        `mode` is `command`, or `shadow` to predict without a lease and send
-        nothing until it holds one. `resume` is `manual` (the default): a part a
+        `mode` is `command`, or `shadow` to predict, taking no lease and sending
+        nothing. `resume` is `manual` (the default): a part a
         higher class took stays parked until `resume()`; or `auto`: it is asked
         for again once free. If the robot or the host is lost, it raises
         `SessionLost`.
