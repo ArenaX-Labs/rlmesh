@@ -117,6 +117,56 @@ async fn a_driver_refuses_an_env_without_the_stepped_clock_naming_both() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_driver_refuses_by_name_what_a_later_env_needs() {
+    let env = LockstepDescription {
+        spec_version: 1,
+        clocks: vec![ClockMode::Stepped],
+        lanes: 1,
+        ..LockstepDescription::default()
+    };
+    let mut part = rlmesh_session::spec::normalise(
+        &rlmesh_session::wire::ParticipantId::new("odd").unwrap(),
+        1,
+        r#"{"wrist/cam": {"kind": "camera", "height": 4, "width": 4, "hz": 10}}"#,
+    )
+    .unwrap()
+    .remove(0);
+    part.requires = vec!["replies.several".into(), "frames.zstd".into()];
+    for (description, named) in [
+        (
+            LockstepDescription {
+                spec_version: 2,
+                ..env.clone()
+            },
+            "by spec version 2, newer than this driver's 1",
+        ),
+        (
+            LockstepDescription {
+                requires: vec!["frames.zstd".into()],
+                ..env.clone()
+            },
+            "requires frames.zstd, which",
+        ),
+        (
+            LockstepDescription {
+                parts: vec![part],
+                ..env
+            },
+            "requires frames.zstd for part wrist/cam, which",
+        ),
+    ] {
+        let serving = describing(description).await;
+        let err = rlmesh::lockstep::connect(&serving.invite().unwrap(), over_the_wire())
+            .await
+            .err()
+            .expect("refused");
+        assert!(matches!(err, GymError::Config(_)), "{err:?}");
+        assert!(err.to_string().contains(named), "{err}");
+        serving.close().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_driver_refuses_an_env_whose_chunk_its_server_cannot_hand_over() {
     let earlier_build = ["env.describe", "replies.several"]
         .map(String::from)

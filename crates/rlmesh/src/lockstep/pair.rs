@@ -20,11 +20,11 @@ use rlmesh_session::address::{Address, Placement};
 use rlmesh_session::channel::{
     self, Answers, Call, Connection, DialOptions, ListenOptions, Serving,
 };
-use rlmesh_session::wire::version::{self, CLOCK_LOCKSTEP, PROTOCOL_MINOR, SPEC_VERSION};
+use rlmesh_session::wire::version::{self, SPEC_VERSION};
 use rlmesh_session::wire::{
     Answer, ChannelId, ClockMode, CtlError, CtlStatus, LockstepDescription, LockstepOp,
     LockstepReply, LockstepRequest, LockstepResponse, LockstepResult, Operation, ParticipantId,
-    ParticipantInfo, PriorityClass, Role, ServerKind,
+    ServerKind,
 };
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -612,21 +612,7 @@ pub(crate) fn describe(
             .flatten()
             .unwrap_or(0.0),
         lanes: map.info.contract.num_envs.max(1),
-        participant: Some(ParticipantInfo {
-            id: robot.clone(),
-            name: robot.to_string(),
-            roles: vec![Role::Embodiment],
-            priority: PriorityClass::Scripted,
-            attached_ns: 0,
-            protocol_minor: PROTOCOL_MINOR,
-            supports: vec![CLOCK_LOCKSTEP.to_string()],
-            requires: Vec::new(),
-            workflow_edition: map.info.workflow_edition.clone(),
-            present: true,
-            left: None,
-            device: String::new(),
-            generation: 0,
-        }),
+        requires: Vec::new(),
     })
 }
 
@@ -1518,13 +1504,35 @@ pub(crate) fn least(
         .unwrap_or(channel::core::DEFAULT_SECURITY))
 }
 
-/// Why a driver of this build cannot run the env `description` describes: it steps an env one
-/// tick per request, so the env must list the stepped clock and advance one tick per step.
+/// Why a driver of this build cannot run the env `description` describes: its parts follow a
+/// newer table, it or a part requires a feature this driver lacks, or it cannot be stepped one
+/// tick per request.
 fn runnable(
     description: &LockstepDescription,
     robot: &ParticipantId,
     supports: &[String],
 ) -> Result<(), String> {
+    if description.spec_version > SPEC_VERSION {
+        return Err(format!(
+            "env {robot:?} describes its parts by spec version {}, newer than this driver's \
+             {SPEC_VERSION}: upgrade the driver",
+            description.spec_version
+        ));
+    }
+    let own = version::pair_client_features();
+    let parts = description.parts.iter();
+    for (what, requires) in std::iter::once((String::new(), &description.requires))
+        .chain(parts.map(|part| (format!(" for part {}", part.path), &part.requires)))
+    {
+        let missing = version::missing_features(requires, &own);
+        if !missing.is_empty() {
+            return Err(format!(
+                "env {robot:?} requires {}{what}, which this driver does not implement: upgrade \
+                 the driver",
+                missing.join(", ")
+            ));
+        }
+    }
     if !description.clocks.contains(&ClockMode::Stepped) {
         let listed: Vec<&str> = description.clocks.iter().map(|c| clock_name(*c)).collect();
         return Err(format!(

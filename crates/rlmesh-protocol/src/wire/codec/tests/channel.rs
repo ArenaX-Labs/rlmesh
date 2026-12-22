@@ -335,7 +335,7 @@ fn an_env_describe_and_its_description_round_trip_on_a_pair_only() {
         chunk_ticks: 8,
         tick_hz: 50.0,
         lanes: 4,
-        participant: Some(snapshot().roster[0].clone()),
+        requires: vec!["frames.zstd".into()],
     };
     let reply = ChannelReply {
         request_id: 2,

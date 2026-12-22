@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Manage baselines for the governed realtime protocols in ``registry.toml``.
 
-Provisional protocols are linted and checked for forbidden reserved fields.
-A freeze covers the one file an entry's ``freezes`` names; the rest of its
-``proto`` tree may still change. At freeze, ``regen NAME`` snapshots that file.
+A freeze covers the one file an entry's ``freezes`` names. The rest of its
+``proto`` tree may still change, and holds no ``reserved``: a break there is a
+clean one, under a new wire revision. At freeze, ``regen NAME`` snapshots that file.
 After it additive changes are allowed and breaking ones are not: ``verify``
 keeps the live file identical to the baseline, so no edit lands unseen, and
 ``breaking`` runs ``buf breaking`` against the release tag that froze it, which
@@ -68,16 +68,16 @@ def _frozen_paths(root: Path, entry: dict) -> tuple[Path, Path]:
     return root / entry["proto"] / frozen, root / entry["baseline"] / frozen
 
 
-def _reserved(root: Path, live: Path) -> list[str]:
+def _reserved(root: Path, live: Path, frozen: Path) -> list[str]:
     errors = []
-    for proto in sorted(live.rglob("*.proto")):
+    for proto in sorted(set(live.rglob("*.proto")) - {frozen}):
         for lineno, line in enumerate(
             proto.read_text(encoding="utf-8").splitlines(), 1
         ):
             if RESERVED_RE.search(line):
                 errors.append(
                     f"`reserved` keyword at {proto.relative_to(root)}:{lineno} "
-                    "(clean-break policy forbids `reserved` anywhere)"
+                    "(clean-break policy: only the file that freezes reserves)"
                 )
     return errors
 
@@ -103,7 +103,7 @@ def verify_protocols(
         if not live.is_file():
             errors.append(f"{name}: live proto file missing: {live}")
             continue
-        errors.extend(f"{name}: {e}" for e in _reserved(root, root / entry["proto"]))
+        errors.extend(f"{name}: {e}" for e in _reserved(root, root / entry["proto"], live))
         if "frozen_in" not in entry:
             errors.extend(
                 f"{name}: {e}" for e in _unbumped_wire_change(root, entry, git, against)
@@ -301,7 +301,7 @@ def main(argv: list[str] | None = None) -> int:
     regen_parser = sub.add_parser("regen", help="re-snapshot the baseline (idempotent)")
     regen_parser.add_argument("protocol", help="a [protocols.NAME] entry")
     verify_parser = sub.add_parser(
-        "verify", help="verify baseline == live, no `reserved`, and wire revision bumps"
+        "verify", help="verify baseline == live, no stray `reserved`, and wire revision bumps"
     )
     verify_parser.add_argument(
         "--base",

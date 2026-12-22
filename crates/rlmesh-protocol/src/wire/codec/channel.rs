@@ -11,7 +11,6 @@ use super::model::{
 };
 use super::part::{part_from_pb, part_to_pb};
 use super::pb;
-use super::state::{participant_from_pb, participant_to_pb};
 use crate::prelude::*;
 
 use bytes::{Buf, Bytes};
@@ -101,7 +100,7 @@ fn description_to_pb(d: &LockstepDescription) -> pb::LockstepDescription {
         chunk_ticks: d.chunk_ticks,
         tick_hz: d.tick_hz,
         lanes: d.lanes,
-        participant: d.participant.as_ref().map(participant_to_pb),
+        requires: d.requires.clone(),
     }
 }
 
@@ -124,7 +123,7 @@ pub(super) fn description_from_pb(
         chunk_ticks: d.chunk_ticks,
         tick_hz: d.tick_hz,
         lanes: d.lanes,
-        participant: d.participant.map(participant_from_pb).transpose()?,
+        requires: d.requires,
     })
 }
 

@@ -12,7 +12,7 @@ use crate::prelude::*;
 
 use bytes::Bytes;
 
-use crate::wire::authority::{ClockMode, ParticipantInfo};
+use crate::wire::authority::ClockMode;
 use crate::wire::ids::{ChannelId, Epoch, LeaseToken};
 use crate::wire::part::PartSpec;
 use crate::wire::timing::EndpointTiming;
@@ -246,7 +246,7 @@ pub enum LockstepResult {
 pub struct LockstepDescription {
     /// Its parts, normalised, with their channel ids.
     pub parts: Vec<PartSpec>,
-    /// The kind table version the parts follow.
+    /// The version of the table its parts follow.
     pub spec_version: u32,
     /// The clocks it runs under; a decoded description omits values this build does not know.
     pub clocks: Vec<ClockMode>,
@@ -256,8 +256,8 @@ pub struct LockstepDescription {
     pub tick_hz: f64,
     /// Its lane count.
     pub lanes: u32,
-    /// What a roster says about a participant: its versions, features, edition and build.
-    pub participant: Option<ParticipantInfo>,
+    /// Features a driver must implement to run it.
+    pub requires: Vec<String>,
 }
 
 /// The env's answer: kind 12 under the `k_obs` of the request's token.
