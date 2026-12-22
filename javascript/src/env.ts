@@ -94,11 +94,6 @@ export interface OpenEnv {
   close(): Promise<unknown>;
 }
 
-function checkCopy(copy: EnvInstance<any, any>): void {
-  checkType("the reset of a copy", copy?.reset, "function");
-  checkType("the step of a copy", copy.step, "function");
-}
-
 /** Closes a copy. What goes wrong then is shown, and takes no result with it. */
 async function closeCopy(copy: EnvInstance<any, any>): Promise<void> {
   const late = new Error(`an environment's close has not returned after ${CLOSE_MS / 1000} s`);
@@ -113,23 +108,27 @@ export async function openEnv(
   onError: (error: unknown) => void,
 ): Promise<OpenEnv> {
   const { action, json } = describeEnv(env);
-  const made = new Set<number>();
-  const making = Array.from({ length: copies }, async (_, i) => {
-    const copy = await env.make();
-    made.add(i);
-    return copy;
+  const instances: EnvInstance<any, any>[] = [];
+  const making = Array.from({ length: copies }, async (_, copy) => {
+    instances[copy] = await env.make();
   });
   const closing: Promise<void>[] = [];
-  const closeOne = (copy: number) => (closing[copy] ??= making[copy]!.then(closeCopy, () => {}));
+  const closeOne = (copy: number) =>
+    (closing[copy] ??= making[copy]!.then(
+      () => closeCopy(instances[copy]!),
+      () => {},
+    ));
   const close = () => Promise.all(making.map((_, copy) => closeOne(copy)));
-  let instances: EnvInstance<any, any>[];
   try {
-    instances = await unless(stop, Promise.all(making));
-    instances.forEach(checkCopy);
+    await unless(stop, Promise.all(making));
+    for (const copy of instances) {
+      checkType("the reset of a copy", copy?.reset, "function");
+      checkType("the step of a copy", copy.step, "function");
+    }
   } catch (error) {
     // Those that are still being made close once they are.
     void close();
-    await Promise.all([...made].map(closeOne));
+    await Promise.all(instances.map((_, copy) => closeOne(copy)));
     throw error;
   }
 

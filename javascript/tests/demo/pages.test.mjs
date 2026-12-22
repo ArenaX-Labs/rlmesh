@@ -101,6 +101,8 @@ for (const name of ["Drive", "React"])
     await page.until(`Math.abs(${slider(0)}.valueAsNumber + 0.4) < 0.02`);
   });
 
+// These two do not guard the Worker's own check of a frozen page: they pass without it, since Firefox freezes a
+// page's Workers too. The gateway suite's program in Node guards it.
 test("a frozen page loses the arm, which is safe before the page is back", LIMIT, async (t) => {
   await page.go(links.Drive);
   await page.until(ARM_IS_DRAWN);

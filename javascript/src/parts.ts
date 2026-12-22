@@ -124,13 +124,11 @@ function checkPart(path: string, part: Part): void {
 }
 
 function checkLimits(what: string, limits: object): void {
-  for (const [field, limit] of Object.entries(limits) as [string, Limit][]) {
-    const ranges = !Array.isArray(limit) ? [] : Array.isArray(limit[0]) ? limit : [limit];
-    for (const [low, high] of ranges as Range[])
-      if (!(low <= high))
-        throw new RangeError(
-          `${what}.${field} goes from ${low} to ${high}: the lowest comes first`,
-        );
+  for (const [field, limit] of Object.entries(limits)) {
+    // One range, or a list of them: lows and highs by turns.
+    const bounds: number[] = Array.isArray(limit) ? limit.flat() : [];
+    if (bounds.some((high, i) => i % 2 === 1 && !(bounds[i - 1]! <= high)))
+      throw new RangeError(`${what}.${field} is ${JSON.stringify(limit)}: the lowest comes first`);
   }
 }
 
