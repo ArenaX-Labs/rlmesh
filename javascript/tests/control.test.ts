@@ -33,6 +33,7 @@ writeFileSync(
 const field = { name: 'pos', dtype: 'float32', elements: 1 };
 module.exports = {
   version: () => 'test',
+  onAdvice: () => {},
   NativeRate: class { sleep() { return new Promise((r) => setImmediate(r)); } },
   connectRobot: async (address, name, parts) => ({
     fields: Object.fromEntries(Object.keys(JSON.parse(parts)).map((path) => [path, [field]])),

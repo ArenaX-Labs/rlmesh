@@ -14,6 +14,7 @@ use rlmesh_session::sdk::EmbeddedHost;
 
 use crate::errors::{invalid, session_err};
 
+mod advice;
 mod call;
 mod env;
 mod errors;
@@ -24,6 +25,7 @@ mod robot;
 mod run;
 mod value;
 
+pub use advice::*;
 pub use env::*;
 pub use host::*;
 pub use model::*;

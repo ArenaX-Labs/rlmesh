@@ -193,6 +193,14 @@ impl From<&EpisodeResult> for Episode {
     }
 }
 
+/// What the run had to put up with between the model and the environment.
+#[napi(object, object_from_js = false)]
+pub struct Advisory {
+    /// `info` or `caution`.
+    pub severity: String,
+    pub message: String,
+}
+
 #[napi(object, object_from_js = false)]
 pub struct Results {
     pub episodes: Vec<Episode>,
@@ -201,6 +209,7 @@ pub struct Results {
     pub total_steps: i64,
     pub stop_reason: Option<String>,
     pub clock: String,
+    pub advisories: Vec<Advisory>,
 }
 
 impl From<&RunResult> for Results {
@@ -216,6 +225,14 @@ impl From<&RunResult> for Results {
                 .as_ref()
                 .map(|c| c.one_line())
                 .unwrap_or_default(),
+            advisories: result
+                .advisories
+                .iter()
+                .map(|note| Advisory {
+                    severity: note.severity.as_str().to_string(),
+                    message: note.message.clone(),
+                })
+                .collect(),
         }
     }
 }

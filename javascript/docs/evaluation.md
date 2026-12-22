@@ -112,6 +112,11 @@ that does not read an image costs nothing for it.
 | `meanReward`, `successRate`         | Over all episodes. `successRate` is missing when no episode reported a `success`                           |
 | `totalSteps`, `stopReason`, `clock` | All steps, why a hook stopped the run, and the clock in words                                              |
 
+A run goes on when a model and an environment fit badly, such as when a gripper would always be open. The result's
+`advisories` say so, each with its `severity` (`info` or `caution`) and `message`. Each is also printed once, as a
+Node warning of the type `RLMeshWarning`, when the model is fitted to the environment. A served model prints its own
+where it is served. `process.on("warning", …)` hears them, and `node --disable-warning=RLMeshWarning` hides them.
+
 Episodes come in the order of their `index`, which is also the place of their seed. `onEpisodeEnd` hears of them as
 they finish, and with several copies that can be in any order.
 

@@ -57,6 +57,7 @@ export type {
 } from "./roles.js";
 export {
   run,
+  type Advisory,
   type EpisodeResult,
   type EpisodeStart,
   type RunHooks,

@@ -17,6 +17,8 @@ process.env.RLMESH_STATE_DIR = dir;
 const { defineEnv, defineModel, defineRobot, RLMeshError, run, serve, spaces } = await import(DIST);
 
 const FREE = "127.0.0.1:0/it";
+/** A program that does not end fails its test, and does not hang it. */
+const LIMIT = { timeout: 60_000 };
 const never = new Promise(() => {});
 const POINT = {
   observationSpace: { at: spaces.box(-1e6, 1e6, [2], { role: "proprio/joint_pos" }) },
@@ -615,6 +617,80 @@ test("endEpisode after its hook has returned says that it does nothing", async (
   assert.throws(() => late("too late"), /endEpisode was called after its hook had returned/);
 });
 
+test(
+  "a gripper that is always open is warned of once, in a run and where its model is served",
+  LIMIT,
+  async (t) => {
+    const grippers = (
+      threshold,
+    ) => `import { defineEnv, defineModel, run, serve, spaces } from ${JSON.stringify(DIST)};
+    const o = { observation: [0] };
+    const env = defineEnv({
+      observationSpace: spaces.box(0, 1, [1], { role: "proprio/gripper" }),
+      actionSpace: spaces.box(0, 1, [1], { role: "action/gripper", range: [0, 1] }),
+      make: () => ({ reset: () => o, step: () => ({ ...o, truncated: true }) }),
+    });
+    const model = defineModel({
+      spec: {
+        input: { role: "proprio/gripper", dim: 1 },
+        output: { role: "action/gripper", dim: 1, range: [-1, 1], binary: true, threshold: ${threshold} },
+      },
+      predict: () => [1],
+    });`;
+    /** What a program prints on its two streams. */
+    const printed = async (program, env = {}) => {
+      const child = spawn(process.execPath, ["--input-type=module", "-e", program], {
+        env: { ...process.env, ...env },
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      t.after(() => child.kill("SIGKILL"));
+      let [out, errors] = ["", ""];
+      child.stdout.on("data", (text) => (out += text));
+      child.stderr.on("data", (text) => (errors += text));
+      await once(child, "close");
+      return { out, warnings: errors.match(/RLMeshWarning: .*/g) ?? [] };
+    };
+    const twice = `for (const seeds of [[1], [2]]) {
+      const { advisories } = await run(TARGET, env, { seeds });
+      console.log(JSON.stringify(advisories));
+    }`;
+    const stuck =
+      /its binary split is at 0, at the edge of its range \(0, 1\), so the command is always open; set the model's threshold to 0.5/;
+
+    const here = await printed(grippers(0) + twice.replace("TARGET", "model"));
+    const advisories = here.out
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    assert.deepEqual(advisories[0], advisories[1]);
+    assert.equal(advisories[0].length, 1);
+    assert.equal(advisories[0][0].severity, "caution");
+    assert.match(advisories[0][0].message, stuck);
+    assert.deepEqual(here.warnings, [`RLMeshWarning: ${advisories[0][0].message}`]);
+
+    // The server ends with its last run, so that what it printed is whole.
+    const server = `${grippers(0)}
+    const server = await serve(model, ${JSON.stringify(FREE)});
+    console.log(server.address);
+    process.stdin.once("data", () => server.close().then(() => process.exit()));`;
+    const child = spawn(process.execPath, ["--input-type=module", "-e", server]);
+    t.after(() => child.kill("SIGKILL"));
+    let errors = "";
+    child.stderr.on("data", (text) => (errors += text));
+    const address = String((await once(child.stdout, "data"))[0]).trim();
+    const there = await printed(grippers(0) + twice.replace("TARGET", "process.env.MODEL"), {
+      MODEL: address,
+    });
+    child.stdin.write("\n");
+    await once(child, "close");
+    assert.deepEqual(there, here, "a run hears of a model served elsewhere");
+    assert.deepEqual(errors.match(/RLMeshWarning: .*/g), here.warnings, "and so does the server");
+
+    const fine = await printed(grippers(0.5) + twice.replace("TARGET", "model"));
+    assert.deepEqual(fine, { out: "[]\n[]\n", warnings: [] });
+  },
+);
+
 test("reading a role that is not there has a code", async () => {
   const bare = { observationSpace: spaces.box(0, 1, [1]), actionSpace: spaces.box(0, 1, [1]) };
   const o = { observation: [0] };
@@ -656,9 +732,6 @@ test("a served model's address has the key that another machine needs", async ()
   assert.match(server.address, /^127\.0\.0\.1:\d+#[a-z2-7.]{52,}\/it$/);
   assert.equal((await run(server.address, still(), { maxEpisodeSteps: 2 })).totalSteps, 2);
 });
-
-/** A program that does not end fails its test, and does not hang it. */
-const LIMIT = { timeout: 60_000 };
 
 /** A program that prints `up` and then waits, sent Ctrl-C: how it ended, and what it printed. */
 async function interrupted(t, body) {

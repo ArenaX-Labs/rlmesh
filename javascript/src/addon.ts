@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import { advise } from "./advice.js";
 import type { CallbackResult } from "./callbacks.js";
 import { RLMeshError, errorCode } from "./error.js";
 
@@ -120,6 +121,8 @@ interface NativeStop {
 /** Everything the addon gives. `javascript/native` is the other side of each. */
 export interface Addon {
   version(): string;
+  /** Has `listener` called with what the library warns of while it fits a model to an environment. */
+  onAdvice(listener: (advice: string) => void): void;
   serveEnv(env: NativeEnv, address?: string): Promise<NativeServer>;
   serveModel(model: NativeModel, address: string): Promise<NativeServer>;
   runModel(
@@ -170,6 +173,7 @@ export function addon(): Addon {
       `the native addon (${file}) is version ${found.version()}, but this rlmesh is ${RLMESH_VERSION}: rebuild or reinstall it`,
     );
   }
+  found.onAdvice(advise);
   return (loaded = found);
 }
 

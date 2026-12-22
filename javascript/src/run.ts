@@ -6,6 +6,7 @@ import {
   type NativeRunOptions,
   type NativeStep,
 } from "./addon.js";
+import { advise } from "./advice.js";
 import { type MaybePromise, toNativeCallback } from "./callbacks.js";
 import { checkNames, checkType, checkWhole, refusal } from "./check.js";
 import { type Env, openEnv, randomSeed } from "./env.js";
@@ -87,6 +88,14 @@ export interface RunResult {
   readonly stopReason?: string;
   /** What the run's clock came to, in words. */
   readonly clock: string;
+  /** What to know about how the model fits the environment. Each is also printed, once. */
+  readonly advisories: readonly Advisory[];
+}
+
+/** Something that a run went on with and that you may not want, such as a gripper that is always open. */
+export interface Advisory {
+  readonly severity: "info" | "caution";
+  readonly message: string;
 }
 
 /** Called as the run goes. The run waits for each one, and an error in one ends it. */
@@ -146,6 +155,8 @@ export async function run<O, A>(
           native,
         ),
       );
+      // A model served elsewhere says these only here.
+      for (const { message } of result.advisories) advise(message);
       // Copies finish in any order.
       result.episodes.sort((a, b) => a.index - b.index);
       if (!thrown) return result;
