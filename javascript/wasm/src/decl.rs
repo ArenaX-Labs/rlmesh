@@ -39,7 +39,6 @@ pub fn split_path(path: &str) -> Option<(ParticipantId, &str, bool)> {
 }
 
 fn fields(specs: &[FieldSpec]) -> Array {
-    let mut offset = 0;
     let field = |f: &FieldSpec| {
         let length = f.elements().unwrap_or(0) as f64;
         let o = Object::new();
@@ -51,9 +50,7 @@ fn fields(specs: &[FieldSpec]) -> Array {
             f.shape.iter().map(|d| JsValue::from(*d)).collect::<Array>(),
         );
         set(&o, "unit", f.unit.as_str());
-        set(&o, "offset", f64::from(offset));
         set(&o, "length", length);
-        offset += length as u32;
         o
     };
     specs.iter().map(field).collect()

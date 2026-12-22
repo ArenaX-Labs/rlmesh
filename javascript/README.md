@@ -3,8 +3,7 @@
 RLMesh runs any model against any environment, across processes, languages and machines. In
 JavaScript you can:
 
-- **In Node 22 and later:** serve an environment, run a model against one, and put a robot on a
-  session.
+- **In Node 22 and later:** serve an environment, run a model against one, and connect a robot.
 - **In a page:** show a robot, and let a person drive it.
 
 > Experimental. The API may change in any 0.x release, and the `rlmesh` npm package is not published.
@@ -80,12 +79,13 @@ export const cart = defineEnv({
 import { serve } from "rlmesh";
 import { cart } from "./cart.ts";
 
-const server = await serve(cart, "127.0.0.1:5555/cart");
-console.log(`serving the cart at ${server.address}`);
+await serve(cart, "127.0.0.1:5555/cart");
+console.log("serving the cart at 127.0.0.1:5555/cart");
 ```
 
 The spaces decide the types. `action` is an array with one number, so `action[0]` is a number, and an
-observation without its `flag` does not compile.
+observation without its `flag` does not compile. The bounds describe the numbers. RLMesh does not check
+them.
 
 | Space                              | Value                                                                                      |
 | ---------------------------------- | ------------------------------------------------------------------------------------------ |
@@ -104,16 +104,28 @@ observation without its `flag` does not compile.
 `reset` returns an `observation`, and may return an `info`. It receives the episode's `seed`, and
 `random()`, which gives the numbers that this seed decides. Every function may be `async`.
 
-A `role` says what a value means, so that a model can find it. A space without one works too. To serve
-several copies at one address, pass how many:
+A `role` says what a value means, so that a model can find it. An action of several parts is an object of
+boxes, and `step` receives it by the same names:
+
+```ts
+actionSpace: {
+  move: spaces.box(-1, 1, [2], { role: "action/joint_vel" }),
+  grip: spaces.box(0, 1, [1], { role: "action/gripper" }),
+},
+```
+
+Roles are optional. If any value of an environment has one, each part of its action needs one too, and has
+to be a box.
+
+To serve several copies at one address, pass how many:
 
 ```ts
 // Serves 8 carts at one address, until Ctrl-C.
 import { serve } from "rlmesh";
 import { cart } from "./cart.ts";
 
-const server = await serve(cart, "127.0.0.1:5555/cart", { numEnvs: 8 });
-console.log(`serving 8 carts at ${server.address}`);
+await serve(cart, "127.0.0.1:5555/cart", { numEnvs: 8 });
+console.log("serving 8 carts at 127.0.0.1:5555/cart");
 ```
 
 The copies take turns on JavaScript's one thread. They make a run faster when `step` waits for
@@ -127,7 +139,7 @@ A model is a function from an observation to an action. This one says which spac
 // Runs a model on the cart for three seeded episodes, and prints how each one went.
 import { defineModel, run, spaces } from "rlmesh";
 
-const steer = defineModel({
+const steerCart = defineModel({
   observationSpace: { position: spaces.box(-3, 3, [1]), flag: spaces.box(-3, 3, [1]) },
   actionSpace: spaces.box(-1, 1, [1]),
 
@@ -136,7 +148,7 @@ const steer = defineModel({
   },
 });
 
-const result = await run(steer, "127.0.0.1:5555/cart", { seeds: [1, 2, 3] });
+const result = await run(steerCart, "127.0.0.1:5555/cart", { seeds: [1, 2, 3] });
 
 console.table(result.episodes, ["seed", "steps", "reward", "success"]);
 console.log(`${result.meanReward.toFixed(1)} reward an episode`);
@@ -149,7 +161,7 @@ A model with a `spec` names roles instead. It runs on any environment whose valu
 RLMesh converts images, rotations and ranges between the two:
 
 ```ts
-// The same model for any environment that tags a joint and a target. It answers eight actions at a time.
+// The same model by role: it reads a joint and a target, wherever they are, and answers eight actions at a time.
 import { defineModel } from "rlmesh";
 
 export const steer = defineModel({
@@ -166,7 +178,7 @@ export const steer = defineModel({
     let distance = target[0] - joint[0];
     return Array.from({ length: 8 }, () => {
       const push = Math.max(-1, Math.min(1, distance));
-      distance -= push * 0.15; // how far one step at full speed goes
+      distance -= push * 0.15; // How far the cart goes in one step at full speed.
       return [push];
     });
   },
@@ -187,13 +199,15 @@ console.table(result.episodes, ["seed", "steps", "reward", "success"]);
 console.log(`${result.meanReward.toFixed(1)} reward an episode, on ${result.clock}`);
 ```
 
-`chunk: 8` says that each answer is a list of 8 actions. `replanEvery: 4` plays 4 of them, and then
+An `output` of several parts is an object too, such as `{ move: { … }, grip: { … } }`, and `predict` answers
+one. `chunk: 8` says that each answer is a list of 8 actions. `replanEvery: 4` plays 4 of them, and then
 asks the model again.
 
 `predict` may be `async`. With several copies of an environment, the observations that are waiting are
 asked for at once, which pays when your model answers over HTTP.
 
-In place of an address, `run` takes an environment of your own program: `run(steer, cart)`. And
+The result holds the episodes in the order of their seeds. In place of an address, `run` takes an
+environment of your own program: `run(steer, cart)`. And
 `serve(steer, "127.0.0.1:5556/steer")` serves the model, so that a run elsewhere can use it.
 
 ## Watch a run
@@ -225,10 +239,13 @@ path.end();
 console.log(`${result.totalSteps} positions in path.csv`);
 ```
 
-`read` finds a value by its role. The [evaluation page](docs/evaluation.md) lists the roles, the
+`read` finds a value by its role. `step` counts from 0. The [evaluation page](docs/evaluation.md) lists the roles, the
 other hooks and all the options.
 
-## Put a robot on a session
+## Connect a robot
+
+Robots, the models that drive them and the pages that show them meet in a session. A session has one host,
+which decides who may command what. The others join it by its address.
 
 Describe the robot in a file of its own, because its page uses the same description:
 
@@ -264,7 +281,7 @@ const hardware = new SimulatedArm();
 
 await using robot = await connectRobot(deskArm, { session: process.env.DESK_ARM_SESSION });
 await robot.arm(); // Nothing real moves. With a real arm, leave this to the person who watches it.
-console.log(`the arm is at ${robot.address}`);
+console.log("the arm is up");
 
 await robot.control({
   camera: { read: () => hardware.photograph() },
@@ -281,8 +298,12 @@ await robot.control({
 });
 ```
 
-Each part is read and published at its own `hz`. `command` gets what a model or a person sends, within
-the limits. `safe` is called when commands stop. [Robots in Node](docs/node.md) has every kind of part.
+Each part is read and published at its own `hz`. A camera's `read` returns RGB, also when its `encoding` is
+`jpeg`. `command` gets what a model or a person sends, within the limits. `safe` is called when commands
+stop.
+
+With no `session`, the robot joins the local one, and hosts it when nobody else does. To host one yourself,
+call `hostSession()`. [Robots in Node](docs/node.md) has every kind of part.
 
 ## Show it in a page
 
@@ -309,38 +330,77 @@ session.onChange(() => {
 });
 ```
 
-```html
-<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width" />
-    <title>Watch the desk arm</title>
-    <link rel="stylesheet" href="../style.css" />
-    <script type="module" src="main.js"></script>
-  </head>
-  <body>
-    <header>
-      <h1>Desk arm</h1>
-      <output id="status">Connecting</output>
-    </header>
-    <canvas id="camera" width="480" height="360"></canvas>
-    <section id="joints">
-      <label>Base <meter min="-1.5" max="1.5"></meter></label>
-      <label>Shoulder <meter min="-1.5" max="1.5"></meter></label>
-      <label>Elbow <meter min="-1.5" max="1.5"></meter></label>
-      <label>Wrist <meter min="-1.5" max="1.5"></meter></label>
-    </section>
-  </body>
-</html>
+[`index.html`](../examples/javascript/web/watch/index.html) has the canvas and the gauges, and
+[`find.ts`](../examples/javascript/web/find.ts) looks an element up and checks its type.
+
+To drive a part, take it. It is `yours` until you release it, or somebody of a higher class takes it. This page
+has a slider for each joint:
+
+```ts
+// Lets a person take a robot's arm: a slider for each joint, and an emergency stop.
+import { connect } from "rlmesh";
+import { deskArm } from "../../desk-arm/desk-arm.ts";
+import { find } from "../find.ts";
+
+const status = find("#status", HTMLOutputElement);
+const problem = find("#problem", HTMLParagraphElement);
+const panel = find("#joints", HTMLFieldSetElement);
+const sliders = panel.querySelectorAll("input");
+const takeButton = find("#take", HTMLButtonElement);
+const stopButton = find("#stop", HTMLButtonElement);
+
+const session = await connect({ priority: "operator" });
+const { camera, joints } = await session.robot(deskArm);
+
+camera.show(find("#camera", HTMLCanvasElement));
+joints.watch(followArm);
+session.onChange(render);
+
+panel.oninput = drive;
+takeButton.onclick = () => takeOrGiveBack().catch(report);
+stopButton.onclick = () => session.estop("from the page").catch(report);
+
+function render() {
+  const holder = joints.yours ? "you" : (joints.holder ?? "nobody");
+  status.value =
+    session.ended?.message ??
+    (session.connected ? `${session.mode}, held by ${holder}` : "Reconnecting");
+  takeButton.textContent = joints.yours ? "Give it back" : "Take the arm";
+  panel.disabled = !joints.yours;
+}
+
+async function takeOrGiveBack() {
+  problem.textContent = "";
+  if (joints.yours) return joints.release();
+  await joints.take();
+  drive();
+}
+
+function drive() {
+  joints.drive(Array.from(sliders, (slider) => slider.valueAsNumber));
+}
+
+/** The sliders show where the arm is, until they are what moves it. */
+function followArm({ pos }: { pos: Float64Array }) {
+  if (joints.yours) return;
+  for (const [joint, angle] of pos.entries()) sliders.item(joint).valueAsNumber = angle;
+}
+
+function report(error: Error) {
+  problem.textContent = error.message;
+}
 ```
 
-[`find.ts`](../examples/javascript/web/find.ts) looks an element up and checks its type. A page reaches
-a robot through `rlmesh-gateway`. It cannot reach an environment, because a browser has no raw TCP.
+`drive` repeats its command until the next one, so one call keeps the arm where the sliders are.
 
-`mise run demo:web` starts the robot, the gateway and three pages: this one, one that
-[drives the arm](../examples/javascript/web/teleop/main.ts), and the same
-[in React](../examples/javascript/web/react/main.tsx). [Robots in a page](docs/browser.md) has the rest.
+A page cannot open the connection that a session needs. It goes through `rlmesh-gateway`, a program that you
+start beside the robot, and that serves the page too. [`start.ts`](../examples/javascript/web/start.ts) starts
+one, and prints a link that holds the page's token. [`build.mjs`](../examples/javascript/web/build.mjs) bundles
+a page: `worker.js` and `rlmesh_bg.wasm` go beside the file that holds `rlmesh`.
+[Robots in a page](docs/browser.md) has the rest.
+
+`mise run demo:web` starts the robot, the gateway, these two pages and the second one
+[in React](../examples/javascript/web/react/main.tsx). A page cannot reach an environment, only robots.
 
 ## When something goes wrong
 
@@ -348,12 +408,12 @@ What your own functions throw comes back from `run` as it was. A wrong value is 
 `RangeError` that names it, such as `observation.flag has 2 numbers, not 1`. Everything else is an
 `RLMeshError`, and its `code` says what happened:
 
-| Code                   | Meaning                                                                |
-| ---------------------- | ---------------------------------------------------------------------- |
-| `UNREACHABLE`          | Nothing answers at that address                                        |
-| `ENVIRONMENT`, `MODEL` | The code at the other address threw. The message has its error         |
-| `ADAPTER`              | The environment has no value with a role that the model's `spec` needs |
-| `INTERRUPTED`          | You pressed Ctrl-C                                                     |
+| Code                   | Meaning                                                                               |
+| ---------------------- | ------------------------------------------------------------------------------------- |
+| `UNREACHABLE`          | Nothing answers at that address. `run` waits 10 seconds for a server that is starting |
+| `ENVIRONMENT`, `MODEL` | The code at the other address threw. The message has its error                        |
+| `ADAPTER`              | The environment has no value with a role that the model's `spec` needs                |
+| `INTERRUPTED`          | You pressed Ctrl-C                                                                    |
 
 Ctrl-C closes what is open, makes every moving part safe, and ends the process. A program that listens
 for `SIGINT` keeps that for itself.
@@ -370,5 +430,9 @@ npm install                        # links the package as `rlmesh`
 node cart/serve.ts                 # and in another terminal: node cart/run.ts
 ```
 
-Node 24 runs TypeScript and `await using` as they are. On Node 22, compile first, and call `close()`
-yourself.
+Node 24 runs TypeScript and `await using` as they are. On Node 22, compile first, and call `close()` yourself.
+
+TypeScript needs `"module": "NodeNext"` for a program in Node, and `"lib"` with `"ESNext.Disposable"`. A page
+needs `"moduleResolution": "Bundler"` and `"customConditions": ["browser"]`. The examples'
+[`tsconfig.json`](../examples/javascript/tsconfig.json) and [the pages' own](../examples/javascript/web/tsconfig.json)
+are complete.

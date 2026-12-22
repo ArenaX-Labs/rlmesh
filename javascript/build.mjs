@@ -10,30 +10,76 @@
 //
 // Needs pkg/ (wasm-bindgen + wasm-opt output): `mise run build:javascript` builds it first. --node-only
 // bundles dist/node.js alone (the native addon's tests), with no wasm toolchain.
-import * as esbuild from 'esbuild';
-import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import * as esbuild from "esbuild";
+import { execFileSync } from "node:child_process";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 
-process.chdir(new URL('.', import.meta.url).pathname);
-const nodeOnly = process.argv.includes('--node-only');
-if (!nodeOnly && !existsSync('pkg/rlmesh_bg.wasm')) {
-  console.error('pkg/rlmesh_bg.wasm missing: run `mise run build:javascript`');
+process.chdir(new URL(".", import.meta.url).pathname);
+const nodeOnly = process.argv.includes("--node-only");
+if (!nodeOnly && !existsSync("pkg/rlmesh_bg.wasm")) {
+  console.error("pkg/rlmesh_bg.wasm missing: run `mise run build:javascript`");
   process.exit(1);
 }
-const common = { bundle: true, format: 'esm', target: 'es2022', sourcemap: true, logLevel: 'warning' };
-// The loader checks the addon's version against this one (native.ts).
-const { version } = JSON.parse(readFileSync('package.json', 'utf8'));
-const node = { ...common, platform: 'node', define: { RLMESH_VERSION: JSON.stringify(version) } };
-const worker = { ...common, entryPoints: ['src/worker.ts'], platform: 'neutral', external: ['node:*'], mainFields: ['module', 'main'] };
+const common = {
+  bundle: true,
+  format: "esm",
+  target: "es2022",
+  sourcemap: true,
+  logLevel: "warning",
+};
+// The loader checks the addon's version against this one (src/addon.ts).
+const { version } = JSON.parse(readFileSync("package.json", "utf8"));
+const node = { ...common, platform: "node", define: { RLMESH_VERSION: JSON.stringify(version) } };
+const worker = {
+  ...common,
+  entryPoints: ["src/worker.ts"],
+  platform: "neutral",
+  external: ["node:*"],
+  mainFields: ["module", "main"],
+};
 
-mkdirSync('dist', { recursive: true });
-for (const f of readdirSync('dist')) if (!f.endsWith('.node')) rmSync(`dist/${f}`, { recursive: true, force: true });
-await esbuild.build({ ...node, entryPoints: ['src/node.ts'], outfile: 'dist/node.js' });
-await esbuild.build({ ...common, entryPoints: ['src/managed/index.ts'], outfile: 'dist/managed.js', platform: 'neutral' });
-await esbuild.build({ ...common, entryPoints: ['src/managed/node.ts'], outfile: 'dist/managed.node.js', platform: 'node' });
+mkdirSync("dist", { recursive: true });
+for (const f of readdirSync("dist"))
+  if (!f.endsWith(".node")) rmSync(`dist/${f}`, { recursive: true, force: true });
+await esbuild.build({ ...node, entryPoints: ["src/node.ts"], outfile: "dist/node.js" });
+await esbuild.build({
+  ...common,
+  entryPoints: ["src/managed/index.ts"],
+  outfile: "dist/managed.js",
+  platform: "neutral",
+});
+await esbuild.build({
+  ...common,
+  entryPoints: ["src/managed/node.ts"],
+  outfile: "dist/managed.node.js",
+  platform: "node",
+});
 if (nodeOnly) process.exit(0);
-await esbuild.build({ ...common, entryPoints: ['src/browser.ts'], outfile: 'dist/browser.js', platform: 'browser' });
-await esbuild.build({ ...worker, outfile: 'dist/worker.js' });
-cpSync('pkg/rlmesh_bg.wasm', 'dist/rlmesh_bg.wasm');
-execFileSync('npx', ['tsc', '-p', 'tsconfig.build.json'], { stdio: 'inherit' });
-for (const f of ['browser.js', 'node.js', 'worker.js', 'managed.js', 'managed.node.js', 'rlmesh_bg.wasm', 'browser.d.ts', 'node.d.ts']) console.log(`dist/${f}`, statSync(`dist/${f}`).size);
+await esbuild.build({
+  ...common,
+  entryPoints: ["src/browser.ts"],
+  outfile: "dist/browser.js",
+  platform: "browser",
+});
+await esbuild.build({ ...worker, outfile: "dist/worker.js" });
+cpSync("pkg/rlmesh_bg.wasm", "dist/rlmesh_bg.wasm");
+execFileSync("npx", ["tsc", "-p", "tsconfig.build.json"], { stdio: "inherit" });
+for (const f of [
+  "browser.js",
+  "node.js",
+  "worker.js",
+  "managed.js",
+  "managed.node.js",
+  "rlmesh_bg.wasm",
+  "browser.d.ts",
+  "node.d.ts",
+])
+  console.log(`dist/${f}`, statSync(`dist/${f}`).size);

@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use napi::Result;
 use napi_derive::napi;
+use rlmesh::adapters::TagOptions;
 use rlmesh::binding::space_spec_from_wire;
 use rlmesh::ext::env_tags_from_json;
 use rlmesh::spaces::Space;
@@ -17,9 +18,9 @@ use crate::errors::{core_err, invalid};
 use crate::value::{Js, shaped};
 
 /// How long a call in progress may go on once its server stops.
-const FINISH: Duration = Duration::from_secs(1);
+const CALL_GRACE: Duration = Duration::from_secs(1);
 /// How long an environment's own `close` may take.
-const CLOSE: Duration = Duration::from_secs(5);
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[napi(object, object_from_js = false)]
 pub struct ResetCall {
@@ -65,7 +66,7 @@ pub fn space(json: &str) -> Result<Space> {
 }
 
 /// One copy, called from a thread of the library.
-pub struct JsEnv {
+struct JsEnv {
     env: Arc<NativeEnv>,
     copy: u32,
     observation_space: Space,
@@ -74,18 +75,30 @@ pub struct JsEnv {
 }
 
 impl NativeEnv {
-    pub fn into_copies(self, stop: &CancellationToken) -> Result<Vec<JsEnv>> {
+    /// Its copies, with its tags in their contract.
+    pub fn into_copies(self, stop: &CancellationToken) -> Result<Vec<Box<dyn rlmesh::Env + Send>>> {
         let (observation_space, action_space) =
             (space(&self.observation_space)?, space(&self.action_space)?);
+        let tags = self.tags.as_deref().map(env_tags_from_json).transpose();
+        let tags = tags.map_err(|err| core_err(&err))?;
         let env = Arc::new(self);
-        let copy = |copy| JsEnv {
-            env: env.clone(),
-            copy,
-            observation_space: observation_space.clone(),
-            action_space: action_space.clone(),
-            stop: stop.clone(),
+        let copy = |copy| -> Result<Box<dyn rlmesh::Env + Send>> {
+            let copy = JsEnv {
+                env: env.clone(),
+                copy,
+                observation_space: observation_space.clone(),
+                action_space: action_space.clone(),
+                stop: stop.clone(),
+            };
+            let Some(tags) = &tags else {
+                return Ok(Box::new(copy));
+            };
+            match rlmesh::adapters::tag(copy, tags, TagOptions::default()) {
+                Ok(tagged) => Ok(Box::new(tagged)),
+                Err(err) => Err(core_err(err.error())),
+            }
         };
-        Ok((0..env.copies).map(copy).collect())
+        (0..env.copies).map(copy).collect()
     }
 }
 
@@ -127,7 +140,7 @@ impl rlmesh::Env for JsEnv {
             seed,
             options: Js(Value::Dict(options.cloned().unwrap_or_default())),
         };
-        let next = ask(&self.env.reset, call, &self.stop, FINISH)?;
+        let next = ask(&self.env.reset, call, &self.stop, CALL_GRACE)?;
         Ok(self.observed(next.map_err(|thrown| thrown.in_environment())?))
     }
 
@@ -139,7 +152,7 @@ impl rlmesh::Env for JsEnv {
             copy: self.copy,
             action: Js(action.unwrap_or(Value::None)),
         };
-        let next = ask(&self.env.step, call, &self.stop, FINISH)?
+        let next = ask(&self.env.step, call, &self.stop, CALL_GRACE)?
             .map_err(|thrown| thrown.in_environment())?;
         let (reward, terminated, truncated) = (
             next.reward.unwrap_or(0.0),
@@ -151,9 +164,11 @@ impl rlmesh::Env for JsEnv {
     }
 
     fn close(&mut self) -> rlmesh::Result<()> {
-        let closing = CancellationToken::new();
-        closing.cancel();
-        ask(&self.env.close, self.copy, &closing, CLOSE)?.map_err(|thrown| thrown.in_environment())
+        // Already cancelled, so that the grace is all the time it has.
+        let stopped = CancellationToken::new();
+        stopped.cancel();
+        ask(&self.env.close, self.copy, &stopped, CLOSE_TIMEOUT)?
+            .map_err(|thrown| thrown.in_environment())
     }
 }
 
@@ -168,10 +183,8 @@ pub struct NativeEnvServer {
 #[napi]
 pub async fn serve_env(env: NativeEnv, address: Option<String>) -> Result<NativeEnvServer> {
     let stop = CancellationToken::new();
-    let tags = env.tags.as_deref().map(env_tags_from_json).transpose();
     let options = EnvServerOptions {
         address,
-        tags: tags.map_err(|err| core_err(&err))?,
         ..EnvServerOptions::default()
     };
     let copies = env.into_copies(&stop)?;

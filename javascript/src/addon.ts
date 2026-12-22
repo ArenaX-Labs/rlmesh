@@ -1,17 +1,29 @@
-import { existsSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
-import type { Reply } from './call.js';
-import { RLMeshError, type ErrorCode } from './error.js';
+import { existsSync } from "node:fs";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+import type { CallbackResult } from "./callbacks.js";
+import { RLMeshError, type ErrorCode } from "./error.js";
 
-export interface NativeField { name: string; dtype: string; elements: number }
+export interface NativeField {
+  name: string;
+  dtype: string;
+  elements: number;
+}
+/** What a control loop has to do next for a part: play a value, be safe, or hand over to another part. */
+export interface NativeDue {
+  path: string;
+  value?: { name: string; dtype: string; data: Uint8Array }[];
+  safe?: string;
+  /** The part that has to stop before the next one moves. */
+  handoverFrom?: string;
+}
 export interface NativeRobot {
   readonly address: string;
   readonly fields: Record<string, NativeField[]>;
-  readonly mode: [string, string];
+  readonly mode: [mode: string, reason: string];
   publish(path: string, fields: (string | Uint8Array)[], captureNs?: bigint): void;
   publishJpeg(path: string, jpeg: Uint8Array, captureNs?: bigint): void;
-  due(path: string): { path: string; value?: { name: string; dtype: string; data: Uint8Array }[]; safe?: string; handover?: string[] } | null;
+  due(path: string): NativeDue | null;
   handoverDone(path: string): void;
   ask(verb: string, arg: string): Promise<void>;
   estop(reason: string): void;
@@ -20,18 +32,37 @@ export interface NativeRobot {
   edgeStats(path: string): unknown;
   close(): Promise<void>;
 }
-type Told<R> = Promise<Reply<R>>;
-interface NativeTransition { observation: unknown; info: Record<string, unknown>; reward?: number; terminated?: boolean; truncated?: boolean }
-/** An environment as the addon calls it. Spaces and tags are JSON. */
+
+/** What `reset` or `step` answered. */
+interface NativeTransition {
+  observation: unknown;
+  info: Record<string, unknown>;
+  reward?: number;
+  terminated?: boolean;
+  truncated?: boolean;
+}
+/** An environment as the addon calls it. Its spaces and tags are JSON. */
 export interface NativeEnv {
   copies: number;
   observationSpace: string;
   actionSpace: string;
   tags?: string;
   tickHz?: number;
-  reset(call: { copy: number; seed?: number; options: Record<string, unknown> }): Told<NativeTransition>;
-  step(call: { copy: number; action: any }): Told<NativeTransition>;
-  close(copy: number): Told<void>;
+  reset(call: {
+    copy: number;
+    seed?: number;
+    options: Record<string, unknown>;
+  }): Promise<CallbackResult<NativeTransition>>;
+  step(call: { copy: number; action: any }): Promise<CallbackResult<NativeTransition>>;
+  close(copy: number): Promise<CallbackResult<void>>;
+}
+
+export interface NativeObservation {
+  observation: any;
+  episode: string;
+  seed?: number;
+  /** How many times the model answered in this episode before. */
+  asked: number;
 }
 /** A model as the addon calls it, once for all the copies that wait for an answer. */
 export interface NativeModel {
@@ -39,9 +70,10 @@ export interface NativeModel {
   observationSpace?: string;
   actionSpace?: string;
   chunk?: number;
-  predict(rows: { observation: any; episode: string; seed?: number; asked: number }[]): Told<unknown[]>;
-  episodeEnd?: (episode: string) => Told<void>;
+  predict(observations: NativeObservation[]): Promise<CallbackResult<unknown[]>>;
+  episodeEnd?: (episode: string) => Promise<CallbackResult<void>>;
 }
+
 export interface NativeStep {
   readonly episode: number;
   readonly seed?: number;
@@ -54,25 +86,65 @@ export interface NativeStep {
   readonly info: Record<string, unknown>;
   read(role: string): { value: any; shape: number[] };
 }
-export interface NativeHooks {
-  episodeStart?: (started: { index: number; seed?: number }) => Told<object>;
-  step?: (step: NativeStep) => Told<object>;
-  episodeEnd?: (episode: any) => Told<void>;
+interface NativeEnding {
+  end?: "episode" | "run";
+  reason?: string;
 }
-interface NativeServer { readonly address: string; wait(): Promise<void>; close(): Promise<void> }
-interface NativeStop { stop(): void }
+export interface NativeHooks {
+  episodeStart?: (started: {
+    index: number;
+    seed?: number;
+  }) => Promise<CallbackResult<NativeEnding>>;
+  step?: (step: NativeStep) => Promise<CallbackResult<NativeEnding>>;
+  episodeEnd?: (episode: any) => Promise<CallbackResult<void>>;
+}
+export interface NativeRunOptions {
+  episodes?: number;
+  seeds?: number[];
+  maxEpisodeSteps?: number;
+  instruction?: string;
+  /** Ticks, or a time with its unit. */
+  replanEvery?: string;
+  latency?: string;
+}
 
+interface NativeServer {
+  readonly address: string;
+  wait(): Promise<void>;
+  close(): Promise<void>;
+}
+interface NativeStop {
+  stop(): void;
+}
+
+/** Everything the addon gives. `javascript/native` is the other side of each. */
 export interface Addon {
+  version(): string;
   serveEnv(env: NativeEnv, address?: string): Promise<NativeServer>;
   serveModel(model: NativeModel, address: string): Promise<NativeServer>;
-  runModel(model: NativeModel | string, env: NativeEnv | string, options: object, hooks: NativeHooks | undefined, stop: NativeStop): Promise<any>;
+  runModel(
+    model: NativeModel | string,
+    env: NativeEnv | string,
+    options: NativeRunOptions,
+    hooks: NativeHooks | undefined,
+    stop: NativeStop,
+  ): Promise<any>;
   NativeStop: new () => NativeStop;
-  version(): string;
-  float16Bytes(values: Float64Array): Uint8Array;
+  connectRobot(
+    address: string,
+    name: string,
+    parts: string,
+    timeoutS: number,
+  ): Promise<NativeRobot>;
+  NativeRate: new (hz: number) => { sleep(): Promise<void> };
   openHost(address: string): Promise<{ readonly address: string; close(): Promise<void> }>;
-  connectRobot(address: string, name: string, parts: string, timeout: number): Promise<NativeRobot>;
-  startRecorder(address: string, path: string, name: string, timeout: number): Promise<{ close(): Promise<{ messages: number; bytes: number }> }>;
-  NativeRate: new (hz: number) => { sleep(): Promise<number> };
+  startRecorder(
+    address: string,
+    path: string,
+    name: string,
+    timeoutS: number,
+  ): Promise<{ close(): Promise<{ messages: number; bytes: number }> }>;
+  float16Bytes(values: Float64Array): Uint8Array;
 }
 
 declare const RLMESH_VERSION: string;
@@ -88,29 +160,37 @@ export function addon(): Addon {
   try {
     found = createRequire(import.meta.url)(file) as Addon;
   } catch (e) {
-    throw new RLMeshError('ADDON', `rlmesh has no native addon for ${target} (${file}): ${(e as Error).message}`);
+    throw new RLMeshError(
+      "ADDON",
+      `rlmesh has no native addon for ${target} (${file}): ${(e as Error).message}`,
+    );
   }
   if (found.version() !== RLMESH_VERSION) {
-    throw new RLMeshError('ADDON', `the native addon (${file}) is version ${found.version()}, but this rlmesh is ${RLMESH_VERSION}: rebuild or reinstall it`);
+    throw new RLMeshError(
+      "ADDON",
+      `the native addon (${file}) is version ${found.version()}, but this rlmesh is ${RLMESH_VERSION}: rebuild or reinstall it`,
+    );
   }
   return (loaded = found);
 }
 
-/** A native error as this package's: its first line is the code. */
-function rethrow(e: unknown): never {
-  const [, code, message] = /^([A-Za-z_]+)\n([^]*)$/.exec((e as Error).message) ?? [];
-  if (!code) throw e;
-  if (code === 'RANGE') throw new RangeError(message);
-  if (code === 'TYPE') throw new TypeError(message);
+/** Throws a native error as this package's. The first line of its message is the code. */
+function rethrow(error: unknown): never {
+  const [, code, message] = /^([A-Z_]+)\n([^]*)$/.exec((error as Error).message) ?? [];
+  if (!code) throw error;
+  if (code === "RANGE") throw new RangeError(message);
+  if (code === "TYPE") throw new TypeError(message);
   throw new RLMeshError(code as ErrorCode, message!);
 }
 
-export function call<T>(f: () => T): T {
+/** Runs `f`, which calls the addon, and throws its errors as this package's. */
+export function callNative<T>(f: () => T): T {
   try {
     return f();
-  } catch (e) {
-    return rethrow(e);
+  } catch (error) {
+    return rethrow(error);
   }
 }
 
-export const wait = <T>(f: () => Promise<T>): Promise<T> => call(f).catch(rethrow);
+/** `callNative`, for a call whose answer is a promise. */
+export const callNativeAsync = <T>(f: () => Promise<T>): Promise<T> => callNative(f).catch(rethrow);

@@ -5,12 +5,12 @@ Serve an environment, run a model against one, and choose how the run goes. The
 
 ## Spaces
 
-| Space                                   | Options                                               | Received as                                           |
-| --------------------------------------- | ----------------------------------------------------- | ----------------------------------------------------- |
-| `spaces.box(low, high, shape, options)` | `dtype`, and what it [means](#say-what-a-value-means) | A typed array, flat, with the last axis first to vary |
-| `spaces.discrete(n, options)`           | `role`                                                | A number                                              |
-| `spaces.text(maxLength, options)`       | `role`                                                | A string                                              |
-| An object of spaces, or a list of them  |                                                       | An object, or an array                                |
+| Space                                   | Options                                               | Received as                             |
+| --------------------------------------- | ----------------------------------------------------- | --------------------------------------- |
+| `spaces.box(low, high, shape, options)` | `dtype`, and what it [means](#say-what-a-value-means) | A typed array, flat, in row-major order |
+| `spaces.discrete(n, options)`           | `role`                                                | A number                                |
+| `spaces.text(maxLength, options)`       | `role`                                                | A string                                |
+| An object of spaces, or a list of them  |                                                       | An object, or an array                  |
 
 A box takes an array of numbers or a typed array of its `dtype`. A number that an integer `dtype`
 cannot hold is a `RangeError`. It is never rounded or wrapped. `int64` and `uint64` take and give
@@ -40,8 +40,10 @@ An `encoding` is `quat_xyzw`, `quat_wxyz`, `axis_angle`, `rot6d`, `rot6d_rowmajo
 `gravity_xyz`. `part` is a body part, such as `left_arm`, for a robot that has two of something. The
 [tags reference](../../docs/specs/env_tags.v1.md) explains every option.
 
-When one array holds several values, list them in order. A `dim` is needed only where the role does
-not fix it:
+An `x/` role on a box with three axes is an image. On any other box it is a state.
+
+An action with several parts is an object of boxes, each with its role. When an environment already has one array for
+all of them, list its `parts` in order. A `dim` is needed only where the role does not fix it:
 
 ```ts
 const actionSpace = spaces.box(-1, 1, [7], {
@@ -54,6 +56,9 @@ const actionSpace = spaces.box(-1, 1, [7], {
 });
 ```
 
+Either way, a model in another language sees one array with the parts in this order. An observation's box can have
+`parts` too.
+
 ## What a model reads and writes
 
 `spec.input` is one input, or an object of them. `predict` receives the same shape.
@@ -65,9 +70,12 @@ const actionSpace = spaces.box(-1, 1, [7], {
 | `[{ role: "proprio/eef_pos" }, { role: "proprio/gripper", dim: 1 }]` | One `Float32Array` that joins them, in order |
 | `{ role: "text/instruction" }`                                       | A string                                     |
 
-An image can also have `normalize`, `fit`, `allowUpscale`, `resample` and `stack`. `spec.output` is an
-action like the action space's: one `role`, or `parts`. For what these forms cannot say, an input takes
-the full form that specs have in every language, with its `type`.
+An image can also have `normalize`, `fit`, `allowUpscale`, `resample` and `stack`. `spec.output` is one
+action, an object of them, or `parts` that share an array. `predict` answers in the same shape.
+
+An image or a text with an `x/` role needs its `type`, such as `{ type: "image", role: "x/goal" }`. For what
+the short forms cannot say, an input takes the full form that specs have in every language, with `type: "state"`
+or `type: "custom"`.
 
 `predict(observation, episode)` gets the episode's `id` and `seed`, and how often it was `asked` in it
 before. A model that remembers something for an episode keys it by `id`, and forgets it in `onEpisodeEnd`.
@@ -105,7 +113,8 @@ that does not read an image costs nothing for it.
 | `meanReward`, `successRate`         | Over all episodes. `successRate` is missing when no episode reported a `success`                           |
 | `totalSteps`, `stopReason`, `clock` | All steps, why a hook stopped the run, and the clock in words                                              |
 
-With several copies, episodes finish in any order. Their `index` says which is which.
+Episodes come in the order of their `index`, which is also the place of their seed. `onEpisodeEnd` hears of them as
+they finish, and with several copies that can be in any order.
 
 ## Serve
 
@@ -113,7 +122,7 @@ With several copies, episodes finish in any order. Their `index` says which is w
 Ctrl-C. Without an address it takes a free port of this machine, and `server.address` says which.
 
 `server.address` may hold a key, so treat it as a password. Programs of the same user on the same
-machine can leave it out, as the examples do. `server.closed` settles when the server has stopped.
+machine can leave out what follows the `#`, as the examples do. `server.closed` settles when the server has stopped.
 
 When your code throws, the other side gets the error's name and message. This side prints it with
 its stack.

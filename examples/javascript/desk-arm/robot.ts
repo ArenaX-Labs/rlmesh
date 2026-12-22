@@ -7,7 +7,7 @@ const hardware = new SimulatedArm();
 
 await using robot = await connectRobot(deskArm, { session: process.env.DESK_ARM_SESSION });
 await robot.arm(); // Nothing real moves. With a real arm, leave this to the person who watches it.
-console.log(`the arm is at ${robot.address}`);
+console.log("the arm is up");
 
 await robot.control({
   camera: { read: () => hardware.photograph() },

@@ -1,11 +1,12 @@
-import { addon, wait } from './addon.js';
-import { open } from './open.js';
+import { addon, callNativeAsync } from "./addon.js";
+import { openHandles } from "./open-handles.js";
 
 /** A session: its address, or the one that `hostSession` gave. */
 export type SessionAddress = string | { readonly address: string };
 
-/** What the addon calls it. None is the local session. */
-export const address = (session: SessionAddress = ''): string => (typeof session === 'string' ? session : session.address);
+/** The address that the addon takes. None is the local session. */
+export const addressOf = (session: SessionAddress = ""): string =>
+  typeof session === "string" ? session : session.address;
 
 /** A session hosted in this process, until it is closed. */
 export interface HostedSession extends AsyncDisposable {
@@ -15,15 +16,17 @@ export interface HostedSession extends AsyncDisposable {
 }
 
 /** Host a session, on a port that the system picks unless `address` names one. */
-export async function hostSession(address = ':0'): Promise<HostedSession> {
-  const native = await wait(() => addon().openHost(address));
+export async function hostSession(address = ":0"): Promise<HostedSession> {
+  const native = await callNativeAsync(() => addon().openHost(address));
   const session: HostedSession = {
     // A getter, so that printing the session does not print its key.
-    get address() { return native.address; },
-    close: () => wait(() => native.close()).finally(() => open.delete(session)),
+    get address() {
+      return native.address;
+    },
+    close: () => callNativeAsync(() => native.close()).finally(() => openHandles.delete(session)),
     [Symbol.asyncDispose]: () => session.close(),
   };
-  open.add(session);
+  openHandles.add(session);
   return session;
 }
 
@@ -34,14 +37,22 @@ export interface Recording extends AsyncDisposable {
 }
 
 /** Record a whole session to `path`, as an MCAP file that any MCAP reader opens. */
-export async function recordSession(path: string, options: { session?: SessionAddress; name?: string; timeoutMs?: number } = {}): Promise<Recording> {
-  const { session, name = 'recorder', timeoutMs = 10_000 } = options;
-  const native = await wait(() => addon().startRecorder(address(session), path, name, timeoutMs / 1000));
-  let closed: ReturnType<Recording['close']> | undefined;
+export async function recordSession(
+  path: string,
+  options: { session?: SessionAddress; name?: string; timeoutMs?: number } = {},
+): Promise<Recording> {
+  const { session, name = "recorder", timeoutMs = 10_000 } = options;
+  const native = await callNativeAsync(() =>
+    addon().startRecorder(addressOf(session), path, name, timeoutMs / 1000),
+  );
+  let closed: ReturnType<Recording["close"]> | undefined;
   const recording: Recording = {
-    close: () => (closed ??= wait(() => native.close()).finally(() => open.delete(recording))),
+    close: () =>
+      (closed ??= callNativeAsync(() => native.close()).finally(() =>
+        openHandles.delete(recording),
+      )),
     [Symbol.asyncDispose]: async () => void (await recording.close()),
   };
-  open.add(recording);
+  openHandles.add(recording);
   return recording;
 }

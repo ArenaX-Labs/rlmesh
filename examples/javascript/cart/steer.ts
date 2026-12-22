@@ -1,4 +1,4 @@
-// The same model for any environment that tags a joint and a target. It answers eight actions at a time.
+// The same model by role: it reads a joint and a target, wherever they are, and answers eight actions at a time.
 import { defineModel } from "rlmesh";
 
 export const steer = defineModel({
@@ -15,7 +15,7 @@ export const steer = defineModel({
     let distance = target[0] - joint[0];
     return Array.from({ length: 8 }, () => {
       const push = Math.max(-1, Math.min(1, distance));
-      distance -= push * 0.15; // how far one step at full speed goes
+      distance -= push * 0.15; // How far the cart goes in one step at full speed.
       return [push];
     });
   },

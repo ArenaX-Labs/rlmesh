@@ -1,28 +1,33 @@
-import { RLMeshError, type ErrorCode } from './error.js';
-import type { Parts, Robot } from './parts.js';
-import { LivePart, mismatch, type Link, type RemotePart } from './remote-part.js';
-import type { ConnectOptions, Mode } from './types.js';
-import type { FromWorker, ToWorker } from './worker.js';
+import { RLMeshError, type ErrorCode } from "./error.js";
+import { differenceFrom } from "./description.js";
+import { CHANNELS, type Channel, type FromWorker, type ToWorker } from "./messages.js";
+import type { Parts, Robot } from "./parts.js";
+import { type RemotePart, type SessionLink, SessionPart } from "./remote-part.js";
+import { FINAL_CLOSES } from "./socket.js";
+import type { ConnectOptions, Mode } from "./types.js";
 
-type Class = 'control' | 'state' | 'bulk';
-const CLASSES: readonly Class[] = ['control', 'state', 'bulk'];
+/** How long the session's host may take to answer a request. */
 const ANSWER_MS = 5000;
-/** How the gateway closes a socket that it will not have again. */
-const FINAL: Record<number, ErrorCode> = { 4401: 'TOKEN', 4403: 'FORBIDDEN' };
 
-/** Workers and wasm, as a page or Node has them. */
+/** Workers and wasm, as a page or Node has them. @internal */
 export interface Platform {
-  worker(name: string, onMessage: (m: FromWorker) => void, onError: (reason: string) => void): { post(m: ToWorker, transfer?: Transferable[]): void; terminate(): void };
+  /** Starts a worker. `onError` is told of a crash. */
+  worker(
+    name: Channel,
+    onMessage: (message: FromWorker) => void,
+    onError: (reason: string) => void,
+  ): { post(message: ToWorker): void; terminate(): void };
   module(): Promise<WebAssembly.Module>;
 }
 
 /** A session, joined through its gateway. `connect` gives one. */
 export class Session implements Disposable {
   /** This connection's name in the session. It changes when the connection does. */
-  id = '';
-  mode: Mode = 'disarmed';
+  id = "";
+  /** What the session lets its robots do. */
+  mode: Mode = "disarmed";
   /** Why the session is in that mode. */
-  modeReason = '';
+  modeReason = "";
   /** False while a lost connection is being made again. No part is yours after that. */
   connected = false;
   /** Every part of every robot in the session, by `{robot}/{part}`, for a page that does not know its robot. */
@@ -35,34 +40,56 @@ export class Session implements Disposable {
   readonly closed: Promise<RLMeshError | undefined>;
 
   /** Every part that ever was in the session. A robot that comes back finds its own. */
-  private readonly known = new Map<string, LivePart>();
-  private readonly workers = new Map<Class, ReturnType<Platform['worker']>>();
+  private readonly known = new Map<string, SessionPart>();
+  private readonly workers = new Map<Channel, ReturnType<Platform["worker"]>>();
   private readonly listeners = new Set<() => void>();
-  private readonly pending = new Map<number, { resolve(): void; reject(e: Error): void }>();
+  /** Settles each request that the host has not answered, by its number. */
+  private readonly pending = new Map<number, (error?: RLMeshError) => void>();
   private requests = 0;
   /** What the gateway last complained of. */
-  private warning = '';
+  private warning = "";
   private over = false;
-  private settle!: (e?: RLMeshError) => void;
+  private settleClosed!: (error?: RLMeshError) => void;
   private ready!: () => void;
-  private readonly readyP = new Promise<void>((resolve) => (this.ready = resolve));
+  private readonly whenReady = new Promise<void>((resolve) => (this.ready = resolve));
 
   private constructor(private readonly timeoutMs: number) {
-    this.closed = new Promise((resolve) => (this.settle = resolve));
+    this.closed = new Promise((resolve) => (this.settleClosed = resolve));
   }
 
   /** @internal */
   static async open(platform: Platform, url: string, options: ConnectOptions): Promise<Session> {
-    const { timeoutMs = 5000, token, priority = 'model' } = options;
+    const { timeoutMs = 5000, token, priority = "model" } = options;
     const session = new Session(timeoutMs);
     const module = await platform.module();
-    for (const cls of CLASSES) {
-      const worker = platform.worker(cls, (m) => session.on(cls, m), (reason) => session.finish(new RLMeshError('WORKER', `the ${cls} worker failed: ${reason}`)));
-      session.workers.set(cls, worker);
-      worker.post({ op: 'init', cls, module, url: `${url.replace(/\/$/, '')}/${cls}`, token, priority });
+    for (const channel of CHANNELS) {
+      const worker = platform.worker(
+        channel,
+        (message) => session.onMessage(channel, message),
+        (reason) =>
+          session.finish(new RLMeshError("WORKER", `the ${channel} worker failed: ${reason}`)),
+      );
+      session.workers.set(channel, worker);
+      worker.post({
+        op: "init",
+        channel,
+        module,
+        url: `${url.replace(/\/$/, "")}/${channel}`,
+        token,
+        priority,
+      });
     }
-    const timer = setTimeout(() => session.finish(new RLMeshError('TIMEOUT', `no session at ${url} within ${timeoutMs} ms${session.warning}`)), timeoutMs);
-    const failed = await Promise.race([session.readyP, session.closed]);
+    const timer = setTimeout(
+      () =>
+        session.finish(
+          new RLMeshError(
+            "TIMEOUT",
+            `no session at ${url} within ${timeoutMs} ms${session.warning}`,
+          ),
+        ),
+      timeoutMs,
+    );
+    const failed = await Promise.race([session.whenReady, session.closed]);
     clearTimeout(timer);
     if (failed) throw failed;
     return session;
@@ -79,11 +106,17 @@ export class Session implements Disposable {
    * The parts of `robot`, by the names its description gives them. Waits for the robot to join. Rejects
    * when the robot in the session is not as described, and says where they differ.
    */
-  async robot<P extends Parts>(robot: Robot<P>): Promise<{ readonly [K in keyof P]: RemotePart<P[K]> }> {
+  async robot<P extends Parts>(
+    robot: Robot<P>,
+  ): Promise<{ readonly [K in keyof P]: RemotePart<P[K]> }> {
     const paths = Object.keys(robot.parts).map((name) => [name, `${robot.name}/${name}`] as const);
-    await this.until(() => paths.every(([, path]) => this.parts.has(path)), () => `${robot.name} is not in the session: ${paths.find(([, path]) => !this.parts.has(path))?.[1]} is missing`);
+    await this.until(
+      () => paths.every(([, path]) => this.parts.has(path)),
+      () =>
+        `${robot.name} is not in the session: ${paths.find(([, path]) => !this.parts.has(path))?.[1]} is missing`,
+    );
     for (const [name, path] of paths) {
-      const differs = mismatch(this.known.get(path)!.info, robot.parts[name]!);
+      const differs = differenceFrom(robot.parts[name]!, this.known.get(path)!.info);
       if (differs) throw new RangeError(differs);
     }
     return Object.fromEntries(paths.map(([name, path]) => [name, this.known.get(path)])) as never;
@@ -91,18 +124,18 @@ export class Session implements Disposable {
 
   /** Let the session's robots be commanded. */
   arm(): Promise<void> {
-    return this.verb('arm');
+    return this.verb("arm");
   }
   disarm(): Promise<void> {
-    return this.verb('disarm');
+    return this.verb("disarm");
   }
   /** Let a robot that stopped on its own be commanded again. */
   rearm(robot: string): Promise<void> {
-    return this.verb('rearm', robot);
+    return this.verb("rearm", robot);
   }
-  /** Stop every robot in the session. Only a robot itself can clear it. */
-  estop(reason = 'estop'): Promise<void> {
-    return this.verb('estop', reason);
+  /** Stop every robot in the session. A robot on the machine that hosts the session can clear it. */
+  estop(reason = "estop"): Promise<void> {
+    return this.verb("estop", reason);
   }
 
   close(): void {
@@ -112,40 +145,61 @@ export class Session implements Disposable {
     this.close();
   }
 
-  /** Waits for `done`, which is looked at again at each change. */
-  private until(done: () => boolean, missing: () => string): Promise<void> {
+  /** Waits until `isDone`, looking again at each change. */
+  private until(isDone: () => boolean, missing: () => string): Promise<void> {
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => finish(() => reject(new RLMeshError('TIMEOUT', missing()))), this.timeoutMs);
-      const look = () => {
-        if (done()) finish(resolve);
-        else if (this.over) finish(() => reject(new RLMeshError('CLOSED', 'the session is closed')));
+      const stopLooking = () => {
+        clearTimeout(timer);
+        this.listeners.delete(look);
       };
-      const finish = (settle: () => void) => (clearTimeout(timer), this.listeners.delete(look), settle());
+      const timer = setTimeout(() => {
+        stopLooking();
+        reject(new RLMeshError("TIMEOUT", missing()));
+      }, this.timeoutMs);
+      const look = () => {
+        if (!isDone() && !this.over) return;
+        stopLooking();
+        if (isDone()) resolve();
+        else reject(new RLMeshError("CLOSED", "the session is closed"));
+      };
       this.listeners.add(look);
       look();
     });
   }
 
-  private async verb(verb: string, arg = ''): Promise<void> {
-    await this.ask((id) => ({ op: 'verb', id, verb, arg }));
+  private async verb(verb: string, arg = ""): Promise<void> {
+    await this.ask((id) => ({ op: "verb", id, verb, arg }));
   }
 
   /** Sends a request with a number of its own, and resolves with that number once the host agreed. */
   private ask(message: (id: number) => ToWorker): Promise<number> {
-    const id = ++this.requests;
+    this.requests++;
+    const id = this.requests;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
+      const settle = (error?: RLMeshError) => {
+        clearTimeout(timer);
         this.pending.delete(id);
-        reject(new RLMeshError('TIMEOUT', `the session host did not answer within ${ANSWER_MS / 1000} s`));
-      }, ANSWER_MS);
-      this.pending.set(id, { resolve: () => (clearTimeout(timer), resolve(id)), reject: (e) => (clearTimeout(timer), reject(e)) });
-      this.workers.get('control')?.post(message(id));
-      if (this.over) this.pending.get(id)!.reject(new RLMeshError('CLOSED', 'the session is closed'));
+        if (error) reject(error);
+        else resolve(id);
+      };
+      const timer = setTimeout(
+        () =>
+          settle(
+            new RLMeshError(
+              "TIMEOUT",
+              `the session host did not answer within ${ANSWER_MS / 1000} s`,
+            ),
+          ),
+        ANSWER_MS,
+      );
+      this.pending.set(id, settle);
+      this.workers.get("control")?.post(message(id));
+      if (this.over) settle(new RLMeshError("CLOSED", "the session is closed"));
     });
   }
 
-  private readonly link: Link = {
-    post: (to, message) => this.workers.get(to)?.post(message),
+  private readonly link: SessionLink = {
+    post: (channel, message) => this.workers.get(channel)?.post(message),
     ask: (message) => this.ask(message),
     changed: () => this.changed(),
   };
@@ -155,65 +209,86 @@ export class Session implements Disposable {
     for (const listener of [...this.listeners]) listener();
   }
 
-  private on(cls: Class, m: FromWorker) {
+  private onMessage(channel: Channel, message: FromWorker) {
     if (this.over) return;
-    switch (m.op) {
-      case 'sample':
-        return this.stream(m.path, (part, played) => part.receive(m.sample, played));
-      case 'refused':
-        return this.stream(m.path, (part) => part.fail(new RLMeshError('FAILED', `${m.path}: ${m.reason}`)));
-      case 'answer': {
-        const pending = this.pending.get(m.id);
-        this.pending.delete(m.id);
-        if (m.error) pending?.reject(new RLMeshError((m.code as ErrorCode) ?? 'FAILED', m.error));
-        else pending?.resolve();
-        return;
-      }
-      case 'state': {
-        this.mode = m.mode;
-        this.modeReason = m.modeReason;
-        const now = new Map(m.parts.map((info) => [info.path, info]));
-        for (const [path, info] of now) if (!this.known.has(path)) this.known.set(path, new LivePart(info, this.link));
-        for (const [path, part] of this.known) part.update(now.get(path));
-        this.parts = new Map([...now.keys()].map((path) => [path, this.known.get(path)! as RemotePart]));
-        return this.changed();
-      }
-      case 'ready':
+    switch (message.op) {
+      case "sample":
+        return this.withStream(message.path, (part, played) =>
+          part.receive(message.sample, played),
+        );
+      case "refused":
+        return this.withStream(message.path, (part) =>
+          part.refuseStream(new RLMeshError("FAILED", `${message.path}: ${message.reason}`)),
+        );
+      case "answer":
+        return this.pending.get(message.id)?.(
+          message.error
+            ? new RLMeshError((message.code as ErrorCode) ?? "FAILED", message.error)
+            : undefined,
+        );
+      case "state":
+        return this.onState(message);
+      case "ready":
         return this.ready();
-      case 'share':
-        for (const other of ['state', 'bulk'] as const) this.workers.get(other)?.post(m);
+      case "share":
+        for (const other of CHANNELS)
+          if (other !== "control") this.workers.get(other)?.post(message);
         return;
-      case 'attached':
-        this.id = m.id;
+      case "attached":
+        this.id = message.id;
         this.connected = true;
         return this.changed();
-      case 'lease_ended':
-        if (m.cause !== 'released') for (const part of this.known.values()) part.lose(m.id, { cause: m.cause, reason: m.reason });
+      case "lease_ended": {
+        const { id, cause, reason } = message;
+        if (cause !== "released")
+          for (const part of this.known.values()) part.loseLease(id, { cause, reason });
         return;
-      case 'warning':
-        this.warning = `: ${m.reason}`;
+      }
+      case "warning":
+        this.warning = `: ${message.reason}`;
         return;
-      case 'closed':
-        if (m.final) return this.finish(new RLMeshError(FINAL[m.code] ?? 'ENDED', m.reason || `closed with ${m.code}`));
-        if (cls !== 'control') return;
-        this.connected = false;
-        this.refusePending(new RLMeshError('DISCONNECTED', 'the connection dropped'));
-        return this.changed();
-      case 'fatal':
-        return this.finish(new RLMeshError('WORKER', `the ${cls} worker failed: ${m.reason}`));
+      case "closed":
+        return this.onClosed(channel, message);
+      case "fatal":
+        return this.finish(
+          new RLMeshError("WORKER", `the ${channel} worker failed: ${message.reason}`),
+        );
     }
   }
 
+  private onState({ mode, modeReason, parts }: FromWorker & { op: "state" }) {
+    this.mode = mode;
+    this.modeReason = modeReason;
+    const declared = new Map(parts.map((info) => [info.path, info]));
+    for (const [path, info] of declared)
+      if (!this.known.has(path)) this.known.set(path, new SessionPart(info, this.link));
+    for (const [path, part] of this.known) part.update(declared.get(path));
+    this.parts = new Map(
+      [...declared.keys()].map((path) => [path, this.known.get(path)! as RemotePart]),
+    );
+    this.changed();
+  }
+
+  private onClosed(channel: Channel, { code, reason, final }: FromWorker & { op: "closed" }) {
+    if (final)
+      return this.finish(
+        new RLMeshError(FINAL_CLOSES[code] ?? "ENDED", reason || `closed with ${code}`),
+      );
+    if (channel !== "control") return;
+    this.connected = false;
+    this.refusePending(new RLMeshError("DISCONNECTED", "the connection dropped"));
+    this.changed();
+  }
+
   /** The part that `path` is a stream of: its own, or the commands it plays. */
-  private stream(path: string, f: (part: LivePart, played: boolean) => void) {
-    const own = path.replace(/\/_applied$/, '');
+  private withStream(path: string, f: (part: SessionPart, played: boolean) => void) {
+    const own = path.replace(/\/_applied$/, "");
     const part = this.known.get(own);
     if (part) f(part, own !== path);
   }
 
   private refusePending(error: RLMeshError) {
-    for (const p of this.pending.values()) p.reject(error);
-    this.pending.clear();
+    for (const settle of [...this.pending.values()]) settle(error);
   }
 
   private finish(error?: RLMeshError) {
@@ -221,10 +296,10 @@ export class Session implements Disposable {
     this.over = true;
     this.ended = error;
     this.connected = false;
-    for (const part of this.known.values()) part.fail(error);
-    this.refusePending(error ?? new RLMeshError('CLOSED', 'the session is closed'));
+    for (const part of this.known.values()) part.endWith(error);
+    this.refusePending(error ?? new RLMeshError("CLOSED", "the session is closed"));
     for (const worker of this.workers.values()) worker.terminate();
-    this.settle(error);
+    this.settleClosed(error);
     this.changed();
   }
 }

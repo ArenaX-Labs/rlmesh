@@ -5,7 +5,9 @@ use std::time::Duration;
 use napi::Result;
 use napi::bindgen_prelude::Either;
 use napi_derive::napi;
-use rlmesh::clock::Stepped;
+use rlmesh::adapters::Image;
+use rlmesh::binding::model::served_model;
+use rlmesh::clock::{Span, Stepped};
 use rlmesh::ext::CancelToken;
 use rlmesh::{
     EnvTarget, EpisodeResult, Error, Flow, RunHooks, RunOptions, RunResult, StepEvent, Value,
@@ -64,7 +66,13 @@ impl NativeStep {
     /// The observation's value under `role`, and its shape when it is an array.
     #[napi]
     pub fn read(&self, role: String) -> Result<Read> {
-        let value = (self.0.read)(&role.as_str().into()).map_err(|err| core_err(&err))?;
+        let item = if role.starts_with("image/") {
+            // Whatever the environment's layout, `[height, width, channels]`.
+            Image::new(role.as_str()).into()
+        } else {
+            role.as_str().into()
+        };
+        let value = (self.0.read)(&item).map_err(|err| core_err(&err))?;
         let shape = match &value {
             Value::Tensor(tensor) => tensor.shape().iter().map(|n| *n as u32).collect(),
             _ => Vec::new(),
@@ -227,10 +235,10 @@ impl Options {
     fn clock(&self) -> rlmesh::Result<rlmesh::Clock> {
         let mut clock = Stepped::default();
         if let Some(every) = &self.replan_every {
-            clock = clock.replan_every(every.parse::<rlmesh::clock::Span>()?);
+            clock = clock.replan_every(every.parse::<Span>()?);
         }
         if let Some(latency) = &self.latency {
-            clock = clock.latency(latency.parse::<rlmesh::clock::Span>()?);
+            clock = clock.latency(latency.parse::<Span>()?);
         }
         Ok(clock.into())
     }
@@ -258,6 +266,12 @@ impl NativeStop {
     }
 }
 
+/// One side of a run: at an address, or of this program.
+enum Side<S, L> {
+    Served(S),
+    Local(L),
+}
+
 /// Runs `model`, one of this program or the address of a served one, against `env`, likewise.
 #[napi]
 pub async fn run_model(
@@ -269,18 +283,17 @@ pub async fn run_model(
 ) -> Result<Results> {
     let (calls, library) = (stop.calls.clone(), stop.library.clone());
     let model = match model {
-        Either::A(address) => {
-            let served = rlmesh::binding::model::served_model(&address);
-            Ok(served.map_err(|err| core_err(&err))?)
-        }
-        Either::B(model) => Err(model.into_model(&calls)?),
+        Either::A(address) => served_model(&address)
+            .map(Side::Served)
+            .map_err(|err| core_err(&err))?,
+        Either::B(model) => Side::Local(model.into_model(&calls)?),
     };
-    let env = match env {
-        Either::A(address) => Ok(address),
-        Either::B(env) => Err(env
-            .into_copies(&calls)?
-            .pop()
-            .ok_or_else(|| invalid("no copy"))?),
+    let mut env = match env {
+        Either::A(address) => Side::Served(address),
+        Either::B(env) => {
+            let one = env.into_copies(&calls)?.pop();
+            Side::Local(one.ok_or_else(|| invalid("an environment with no copies"))?)
+        }
     };
     let count = |n: Option<i64>, name: &str| {
         n.map(|n| u64::try_from(n).map_err(|_| invalid(format!("{name} is {n}"))))
@@ -291,7 +304,8 @@ pub async fn run_model(
         max_episode_steps: count(options.max_episode_steps, "maxEpisodeSteps")?,
         clock: Some(options.clock().map_err(|err| core_err(&err))?),
         seeds: options.seeds,
-        close_env: env.is_err(),
+        // The copy was made for this run.
+        close_env: matches!(env, Side::Local(_)),
         instruction: options.instruction,
         cancel: Some(library),
         ..RunOptions::default()
@@ -302,14 +316,13 @@ pub async fn run_model(
             hooks: hooks.as_mut().map(|hooks| hooks as &mut dyn RunHooks),
             ..run_options
         };
-        let mut env = env;
         let env = match &mut env {
-            Ok(address) => EnvTarget::from(address.as_str()),
-            Err(env) => EnvTarget::from(env),
+            Side::Served(address) => EnvTarget::from(address.as_str()),
+            Side::Local(env) => EnvTarget::from(env),
         };
         match &model {
-            Ok(served) => rlmesh::run(served, env, options),
-            Err(model) => rlmesh::run(model, env, options),
+            Side::Served(model) => rlmesh::run(model, env, options),
+            Side::Local(model) => rlmesh::run(model, env, options),
         }
     });
     Ok((&ran.await?).into())

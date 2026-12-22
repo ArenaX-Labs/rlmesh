@@ -9,10 +9,10 @@ use napi::{Result, Status, sys, tokio};
 use rlmesh::Error;
 use tokio_util::sync::CancellationToken;
 
-use crate::errors::{core_err, session};
+use crate::errors::{core_err, failed};
 
-/// A function of the program. The package wraps each one, so that it never throws and answers with
-/// a [`Reply`]. A callback keeps no process alive.
+/// A function of the program. The package wraps each one (`toNativeCallback`), so that it never throws
+/// and answers with a [`Reply`]. A callback keeps no process alive.
 pub type Callback<A, R> = Arc<ThreadsafeFunction<A, Promise<Reply<R>>, A, Status, false, true>>;
 
 /// `{ value }`, or `{ error }`, `{ name, message }` of what the function threw.
@@ -68,7 +68,7 @@ pub async fn blocking<T: Send + 'static>(
     std::thread::spawn(move || done.send(work()));
     match finished.await {
         Ok(result) => result.map_err(|err| core_err(&err)),
-        Err(_) => Err(session("the library's thread stopped")),
+        Err(_) => Err(failed("the library's thread stopped")),
     }
 }
 

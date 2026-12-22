@@ -1,150 +1,169 @@
-import { RLMeshError } from './error.js';
-import type { Sized } from './arrays.js';
-import type { CommandOf, Fields, JointsOf, Part } from './parts.js';
-import { Subscription, type Reader } from './queue.js';
-import type { PartInfo, RawSample } from './types.js';
-import type { ToWorker } from './worker.js';
+import type { Sized } from "./arrays.js";
+import { RLMeshError } from "./error.js";
+import type { Channel, ToWorker } from "./messages.js";
+import { type CommandOf, type Fields, type JointsOf, type Part, isByField } from "./parts.js";
+import { type Reader, Subscription, Watcher } from "./readers.js";
+import type { LeaseEnd, PartInfo, RawSample } from "./types.js";
 
-/** A camera's image. In a page `bitmap` is ready to draw. It is yours until the next one comes. */
+/** The browser's `ImageBitmap`, where the program is compiled for one. */
+type Bitmap = typeof globalThis extends { ImageBitmap: { prototype: infer B } }
+  ? B
+  : { readonly width: number; readonly height: number };
+/** A canvas, without which a program for Node does not have to know one. */
+interface Canvas {
+  width: number;
+  height: number;
+  getContext(kind: "2d"): { drawImage(image: any, x: number, y: number): void } | null;
+}
+
+/** A camera's image. It is yours until the next one comes. */
 export interface Image {
-  readonly bitmap?: ImageBitmap;
+  /** The image, ready to draw. Only in a page. */
+  readonly bitmap?: Bitmap;
   /** The image as the robot sent it: a JPEG, or RGB. */
   readonly bytes: Uint8Array;
 }
-/** A part's value, as a page sees it. */
-export type Seen<P> =
-  P extends { kind: 'camera' } ? Image
-  : P extends { kind: 'joints' | 'hand' } ? { readonly [F in Fields<P>]: Sized<Float64Array, JointsOf<P>> }
-  : P extends { kind: 'gripper' | 'value' } ? number
-  : P extends { kind: 'switch' } ? boolean
-  : P extends { kind: 'text' } ? string
-  : Readonly<Record<string, Float64Array>>;
-type Loose<V> = V extends ArrayLike<number> ? ArrayLike<number> : V extends object ? { readonly [K in keyof V]: ArrayLike<number> } : V;
 
+/** The value of a part, as a page sees it. */
+export type PartValue<P> = P extends { kind: "camera" }
+  ? Image
+  : P extends { kind: "joints" | "hand" }
+    ? { readonly [F in Fields<P>]: Sized<Float64Array, JointsOf<P>> }
+    : P extends { kind: "gripper" | "value" }
+      ? number
+      : P extends { kind: "switch" }
+        ? boolean
+        : P extends { kind: "text" }
+          ? string
+          : Readonly<Record<string, Float64Array>>;
+
+/** A command as a page gives it: any list of numbers will do for an array. */
+type Loose<V> =
+  V extends ArrayLike<number>
+    ? ArrayLike<number>
+    : V extends object
+      ? { readonly [K in keyof V]: ArrayLike<number> }
+      : V;
+
+/** One sample of a part. */
 export interface Sample<V = any> {
   readonly value: V;
   readonly seq: number;
-  /** When the robot took it, and how old it was on arrival, in ms on this machine's clock. */
+  /** When the robot took it, in ms since 1970 on this machine's clock. */
   readonly capturedAt: number;
+  /** How old it was on arrival. */
   readonly ageMs: number;
   /** With `played`: what the robot does with its commands. */
-  readonly mode?: 'idle' | 'driving' | 'hold' | 'safe' | 'estop';
+  readonly mode?: "idle" | "driving" | "hold" | "safe" | "estop";
 }
+
 export interface ReadOptions {
   /** Read the commands that the robot plays, in place of what the part publishes. */
   played?: boolean;
 }
 export interface SamplesOptions extends ReadOptions {
-  /** Samples kept for a slow reader. The oldest go first. Default 1 for a camera, else 1024. */
+  /** Samples kept for a slow loop. The oldest go first. Default 1 for a camera, else 1024. */
   maxQueue?: number;
   signal?: AbortSignal;
 }
 
-/** Why a part is no longer yours, when you did not release it. */
-export interface Loss {
-  readonly cause: 'taken' | 'disconnected' | 'closed';
+/** Why you lost a part that you did not release. */
+export interface LostPart {
+  /**
+   * Somebody took it, it lapsed because this page fell silent, the connection dropped, its robot left, or
+   * the session closed.
+   */
+  readonly cause: Exclude<LeaseEnd, "released">;
   readonly reason: string;
 }
 
-/** What a page can do with every part. */
-interface Watchable<P> {
+interface AnyPart<P> {
   /** `{robot}/{part}`. */
   readonly path: string;
+  /** What the robot declares of it. */
   readonly info: PartInfo;
-  /** Whether its robot is in the session. When the robot comes back, everything here goes on. */
+  /** Whether its robot is in the session. When the robot comes back, whatever watches this goes on. */
   readonly present: boolean;
   /** Calls `show` with the newest value, at most once for each frame that the screen shows. Returns how to stop. */
-  readonly watch: (show: (value: Seen<P>, sample: Sample<Seen<P>>) => void, options?: ReadOptions) => () => void;
+  readonly watch: (
+    show: (value: PartValue<P>, sample: Sample<PartValue<P>>) => void,
+    options?: ReadOptions,
+  ) => () => void;
   /** Every sample, in order. The loop throws when the session fails or ends. */
-  samples(options?: SamplesOptions): Subscription<Sample<Seen<P>>>;
+  samples(options?: SamplesOptions): Subscription<Sample<PartValue<P>>>;
 }
-interface Camera {
-  /** Keeps the newest image on `canvas`, at the camera's size. Returns how to stop. */
-  readonly show: (canvas: HTMLCanvasElement) => () => void;
+interface CameraPart {
+  /** Keeps the newest image on `canvas`, at the camera's size. Returns how to stop. It fits React's `ref` as it is. */
+  readonly show: (canvas: Canvas | null) => () => void;
 }
-interface Drivable<P> {
-  /** Who commands it now. */
+interface CommandedPart<P> {
+  /** The name of the connection that commands the part now. */
   readonly holder: string | undefined;
-  /** Whether you do. */
+  /** Whether this connection commands the part. */
   readonly yours: boolean;
-  /** Why it is not, when it was. */
-  readonly lost: Loss | undefined;
-  /** Take command of it, from anyone of a lower class. It is yours until you release it, or lose it. */
+  /** Why this connection lost the part. None if it never had it, released it, or has it again. */
+  readonly lost: LostPart | undefined;
+  /** Take command of the part, from anyone of a lower class. It is yours until you release it, or lose it. */
   take(): Promise<void>;
+  /** Give the part back. The robot makes it safe. */
   release(): void;
-  /** Repeat this command `hz` times a second (default 100, at least 10), until the next one. Null stops. The robot makes the part safe when commands stop. */
+  /**
+   * Repeat this command `hz` times a second (default 100, at least 10) until the next one. Null stops. The
+   * robot makes the part safe when commands stop.
+   */
   drive(value: Loose<P extends Part ? CommandOf<P> : any> | null, options?: { hz?: number }): void;
 }
 /** A part of a robot in the session. */
-export type RemotePart<P = unknown> =
-  unknown extends P ? Watchable<any> & Camera & Drivable<any>
-  : Watchable<P> & (P extends { kind: 'camera' } ? Camera : {}) & (P extends { command: string } ? Drivable<P> : {});
+export type RemotePart<P = unknown> = unknown extends P
+  ? AnyPart<any> & CameraPart & CommandedPart<any>
+  : AnyPart<P> &
+      (P extends { kind: "camera" } ? CameraPart : {}) &
+      (P extends { command: string } ? CommandedPart<P> : {});
 
-/** What a part needs of its session. */
-export interface Link {
-  post(to: 'control' | 'state' | 'bulk', message: ToWorker): void;
+/** What a part needs of its session. @internal */
+export interface SessionLink {
+  post(channel: Channel, message: ToWorker): void;
+  /** Sends a request with a number of its own, and resolves with that number once the host agreed. */
   ask(message: (id: number) => ToWorker): Promise<number>;
+  /** Something that a page can read has changed. */
   changed(): void;
 }
 
-const nextFrame = (f: () => void): void => void (globalThis.requestAnimationFrame?.(f) ?? setTimeout(f, 16));
-
-/** One image, closed once every reader is done with it. */
+/** One image for all its readers, closed once every one has let go of it. @internal */
 class SharedImage implements Image {
   private readers = 0;
-  constructor(readonly bytes: Uint8Array, readonly bitmap?: ImageBitmap) {}
-  keep() {
-    this.readers++;
+  constructor(
+    readonly bytes: Uint8Array,
+    readonly bitmap?: ImageBitmap,
+  ) {}
+
+  addReaders(count: number): void {
+    this.readers += count;
   }
-  drop() {
-    if (--this.readers === 0) this.bitmap?.close();
+  letGo(): void {
+    this.readers--;
+    if (this.readers === 0) this.bitmap?.close();
   }
 }
+const letGo = ({ value }: Sample): void => {
+  if (value instanceof SharedImage) value.letGo();
+};
 
-/** Hands `show` the newest sample once a frame. */
-class Watcher implements Reader<Sample> {
-  private newest?: Sample;
-  private over = false;
-  constructor(private readonly show: (sample: Sample) => void, private readonly drop: (sample: Sample) => void) {}
-
-  push(sample: Sample) {
-    if (this.newest) this.drop(this.newest);
-    else nextFrame(() => this.flush());
-    this.newest = sample;
-  }
-  private flush() {
-    const sample = this.newest!;
-    this.newest = undefined;
-    try {
-      if (!this.over) this.show(sample);
-    } finally {
-      this.drop(sample);
-    }
-  }
-  close() {
-    this.over = true;
-  }
-  fail(error: Error) {
-    // The session says why it ended. Only a refusal of this one stream would go unseen.
-    if (!this.over && (error as RLMeshError).code === 'FAILED') console.error(error);
-    this.over = true;
-  }
-}
-
-const keep = ({ value }: Sample) => value instanceof SharedImage && value.keep();
-const drop = ({ value }: Sample) => value instanceof SharedImage && value.drop();
-
-/** One part, for as long as the session lasts. @internal */
-export class LivePart implements Watchable<any>, Camera, Drivable<any> {
+/** The one object for a part, for as long as the session lasts. A page sees it as a `RemotePart`. @internal */
+export class SessionPart implements AnyPart<any>, CameraPart, CommandedPart<any> {
   present = true;
   yours = false;
-  lost: Loss | undefined;
+  lost: LostPart | undefined;
   /** This page's number for the lease it has, or asks for. */
   private lease?: number;
+  /** `take`, while it waits for the host. */
   private taking?: Promise<void>;
   private readonly readers = { own: new Set<Reader<Sample>>(), played: new Set<Reader<Sample>>() };
 
-  constructor(public info: PartInfo, private readonly link: Link) {}
+  constructor(
+    public info: PartInfo,
+    private readonly session: SessionLink,
+  ) {}
 
   get path() {
     return this.info.path;
@@ -153,151 +172,182 @@ export class LivePart implements Watchable<any>, Camera, Drivable<any> {
     return this.info.holder;
   }
 
-  readonly watch = (show: (value: any, sample: Sample) => void, options: ReadOptions = {}): (() => void) => {
-    return this.read(new Watcher((sample) => show(sample.value, sample), drop), options);
+  // Reading ---------------------------------------------------------------------------------------
+
+  // `watch` and `show` are properties, so that they can be passed on as they are.
+  readonly watch = (
+    show: (value: any, sample: Sample) => void,
+    options: ReadOptions = {},
+  ): (() => void) =>
+    this.addReader(new Watcher<Sample>((sample) => show(sample.value, sample), letGo), options);
+
+  readonly show = (canvas: Canvas | null): (() => void) => {
+    if (!canvas) throw new TypeError(`there is no canvas to show ${this.path} on`);
+    return this.watch(({ bitmap }: Image) => {
+      if (!bitmap) return;
+      // Setting a canvas's size clears it.
+      if (canvas.width !== bitmap.width) canvas.width = bitmap.width;
+      if (canvas.height !== bitmap.height) canvas.height = bitmap.height;
+      canvas.getContext("2d")?.drawImage(bitmap, 0, 0);
+    });
   };
 
-  readonly show = (canvas: HTMLCanvasElement): (() => void) =>
-    this.watch(({ bitmap }: Image) => {
-      if (!bitmap) return;
-      if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) Object.assign(canvas, { width: bitmap.width, height: bitmap.height });
-      canvas.getContext('2d')?.drawImage(bitmap, 0, 0);
-    });
-
   samples(options: SamplesOptions = {}): Subscription<Sample> {
-    const { signal } = options;
-    const samples: Subscription<Sample> = new Subscription(options.maxQueue ?? (this.info.bulk && !options.played ? 1 : 1024), () => {
-      signal?.removeEventListener('abort', close);
-      stop();
-    }, drop);
+    const { signal, played, maxQueue = this.info.bulk && !played ? 1 : 1024 } = options;
+    const onClose = () => {
+      signal?.removeEventListener("abort", close);
+      removeReader();
+    };
+    const samples = new Subscription<Sample>(maxQueue, onClose, letGo);
     const close = () => samples.close();
-    const stop = this.read(samples, options);
-    signal?.addEventListener('abort', close);
+    const removeReader = this.addReader(samples, options);
+    signal?.addEventListener("abort", close);
     if (signal?.aborted) close();
     return samples;
   }
 
-  /** Adds a reader, and gives how to remove it. The worker is asked for the stream while there is one. */
-  private read(reader: Reader<Sample>, { played = false }: ReadOptions): () => void {
+  /** Adds a reader, and returns how to remove it. The part's stream comes only while it has one. */
+  private addReader(reader: Reader<Sample>, { played = false }: ReadOptions): () => void {
     if (played && !this.info.command) throw new RangeError(`${this.path} takes no commands`);
     const readers = played ? this.readers.played : this.readers.own;
     const path = played ? `${this.path}/_applied` : this.path;
-    const to = this.info.bulk && !played ? 'bulk' : 'state';
+    const channel = this.info.bulk && !played ? "bulk" : "state";
     readers.add(reader);
-    if (readers.size === 1) this.link.post(to, { op: 'subscribe', path });
+    if (readers.size === 1) this.session.post(channel, { op: "subscribe", path });
     return () => {
       reader.close();
-      if (readers.delete(reader) && !readers.size) this.link.post(to, { op: 'unsubscribe', path });
+      if (readers.delete(reader) && readers.size === 0)
+        this.session.post(channel, { op: "unsubscribe", path });
     };
   }
+
+  // Commanding --------------------------------------------------------------------------------------
 
   take(): Promise<void> {
     if (!this.info.command) return Promise.reject(new RangeError(`${this.path} takes no commands`));
     if (this.yours) return Promise.resolve();
-    return (this.taking ??= this.link
-      .ask((id) => ({ op: 'lease', id: (this.lease = id), path: this.path }))
-      .then((id) => {
-        if (this.lease !== id) throw new RLMeshError('NOT_YOURS', `${this.path} was released while it was asked for`);
-        [this.yours, this.lost] = [true, undefined];
-        this.link.changed();
-      }, (error) => {
-        this.release();
-        throw error;
-      })
-      .finally(() => (this.taking = undefined)));
+    this.taking ??= this.askForLease().finally(() => (this.taking = undefined));
+    return this.taking;
+  }
+
+  private async askForLease(): Promise<void> {
+    let granted: number;
+    try {
+      granted = await this.session.ask((id) => {
+        this.lease = id;
+        return { op: "lease", id, path: this.path };
+      });
+    } catch (error) {
+      this.release();
+      throw error;
+    }
+    if (this.lease !== granted)
+      throw new RLMeshError("NOT_YOURS", `${this.path} was released while it was asked for`);
+    this.yours = true;
+    this.lost = undefined;
+    this.session.changed();
   }
 
   release(): void {
     if (this.lease === undefined) return;
-    this.link.post('control', { op: 'release', id: this.lease, path: this.path });
-    this.end();
+    this.session.post("control", { op: "release", id: this.lease, path: this.path });
+    this.endLease();
   }
-  private end() {
-    [this.yours, this.lease] = [false, undefined];
-    this.link.changed();
+
+  private endLease(): void {
+    this.yours = false;
+    this.lease = undefined;
+    this.session.changed();
   }
 
   drive(value: unknown, options: { hz?: number } = {}): void {
     const { hz = 100 } = options;
-    if (!(hz >= 10 && hz <= 1000)) throw new RangeError(`hz ${hz}: 10 to 1000`);
-    const values = value === null ? null : this.flat(value);
-    if (!this.yours) throw new RLMeshError('NOT_YOURS', `${this.path} is not yours: ${this.lost?.reason ?? 'take it first'}`);
-    this.link.post('control', { op: 'drive', id: this.lease!, path: this.path, values, hz });
+    if (!(hz >= 10 && hz <= 1000)) throw new RangeError(`hz is ${hz}: 10 to 1000`);
+    const values = value === null ? null : this.commandNumbers(value);
+    if (!this.yours)
+      throw new RLMeshError(
+        "NOT_YOURS",
+        `${this.path} is not yours: ${this.lost?.reason ?? "take it first"}`,
+      );
+    this.session.post("control", { op: "drive", id: this.lease!, path: this.path, values, hz });
   }
 
-  /** A command's numbers, field after field. */
-  private flat(value: unknown): Float64Array {
+  /** The numbers of a command, field after field. */
+  private commandNumbers(value: unknown): Float64Array {
     const fields = this.info.command?.fields ?? [];
-    const named = typeof value === 'object' && !ArrayBuffer.isView(value) && !Array.isArray(value);
-    const lists = named ? fields.map((f) => (value as Record<string, ArrayLike<number>>)[f.name]) : [typeof value === 'object' ? (value as ArrayLike<number>) : [Number(value)]];
-    const missing = lists.indexOf(undefined);
-    if (missing >= 0) throw new TypeError(`${this.path} needs ${fields[missing]!.name}`);
-    const numbers = lists.flatMap((list) => Array.from(list!));
+    let numbers: number[];
+    if (isByField(value)) {
+      const missing = fields.find((field) => value[field.name] === undefined);
+      if (missing) throw new TypeError(`${this.path} needs ${missing.name}`);
+      numbers = fields.flatMap((field) => Array.from(value[field.name] as ArrayLike<number>));
+    } else {
+      numbers =
+        typeof value === "object" ? Array.from(value as ArrayLike<number>) : [Number(value)];
+    }
     const length = fields.reduce((sum, field) => sum + field.length, 0);
-    if (numbers.length !== length) throw new RangeError(`${this.path} takes ${length} numbers, not ${numbers.length}`);
+    if (numbers.length !== length)
+      throw new RangeError(`${this.path} takes ${length} numbers, not ${numbers.length}`);
     return Float64Array.from(numbers);
   }
 
-  /** The value of a sample, as its kind has it. */
-  private seen(raw: RawSample): any {
-    if (raw.text !== undefined) return raw.text;
-    if (this.info.bulk && raw.data instanceof Uint8Array) return new SharedImage(raw.data, raw.image);
-    const { kind, fields } = this.info;
-    if (kind === 'switch') return raw.data[0] === 1;
-    if (kind === 'gripper' || kind === 'value') return raw.data[0];
-    return Object.fromEntries(fields.map((f) => [f.name, raw.data.slice(f.offset, f.offset + f.length)]));
-  }
-
-  // What the session tells it ---------------------------------------------------------------------
+  // What the session tells it -----------------------------------------------------------------------
 
   /** A sample came in. */
-  receive(raw: RawSample, played: boolean) {
+  receive(raw: RawSample, played: boolean): void {
     const readers = played ? this.readers.played : this.readers.own;
-    if (!readers.size) return raw.image?.close();
+    if (readers.size === 0) return raw.image?.close();
     const { seq, capturedAt, ageMs, mode } = raw;
-    const sample: Sample = { value: this.seen(raw), seq, capturedAt, ageMs, mode };
-    for (let i = 0; i < readers.size; i++) keep(sample);
-    for (const reader of [...readers]) reader.push(sample);
+    const value = this.valueOf(raw);
+    if (value instanceof SharedImage) value.addReaders(readers.size);
+    for (const reader of [...readers]) reader.push({ value, seq, capturedAt, ageMs, mode });
+  }
+
+  /** What a sample means, by the kind of the part. */
+  private valueOf({ text, data, image }: RawSample): unknown {
+    if (text !== undefined) return text;
+    const { kind, fields, bulk } = this.info;
+    if (bulk && data instanceof Uint8Array) return new SharedImage(data, image);
+    if (kind === "switch") return data[0] === 1;
+    if (kind === "gripper" || kind === "value") return data[0];
+    let start = 0;
+    return Object.fromEntries(
+      fields.map((field) => [field.name, data.slice(start, (start += field.length))]),
+    );
   }
 
   /** The session has it as `info`, or no longer. */
-  update(info?: PartInfo) {
+  update(info: PartInfo | undefined): void {
     this.present = info !== undefined;
     if (info) this.info = info;
-    else if (this.lease !== undefined) this.lose(this.lease, { cause: 'taken', reason: `${this.path} left the session` });
+    else
+      this.loseLease(this.lease, { cause: "left", reason: `${this.info.robot} left the session` });
   }
 
-  /** The lease `id` ended without being released. */
-  lose(id: number, loss: Loss) {
-    if (this.lease !== id) return;
-    this.lost = loss;
-    this.end();
+  /** The lease `id` ended without being released. An older one than the part has now is no news. */
+  loseLease(id: number | undefined, lost: LostPart): void {
+    if (id === undefined || this.lease !== id) return;
+    this.lost = lost;
+    this.endLease();
   }
 
-  /** The gateway refused the subscription, or the session is over. */
-  fail(error?: Error) {
-    for (const readers of [this.readers.own, this.readers.played]) {
-      for (const reader of [...readers]) error ? reader.fail(error) : reader.close();
+  /** The gateway refused to send the part's stream. */
+  refuseStream(error: Error): void {
+    this.endReaders((reader) => reader.fail(error));
+  }
+
+  /** The session is over, because of `error` or because the page closed it. */
+  endWith(error: Error | undefined): void {
+    this.endReaders((reader) => (error ? reader.fail(error) : reader.close()));
+    this.loseLease(this.lease, {
+      cause: "closed",
+      reason: error?.message ?? "the session is closed",
+    });
+  }
+
+  private endReaders(end: (reader: Reader<Sample>) => void): void {
+    for (const readers of Object.values(this.readers)) {
+      [...readers].forEach(end);
       readers.clear();
     }
-    if (this.lease !== undefined) this.lose(this.lease, { cause: 'closed', reason: error?.message ?? 'the session is closed' });
   }
-}
-
-/** How `info` differs from its description, as one sentence. */
-export function mismatch(info: PartInfo, part: Part): string | undefined {
-  const compare = (what: string, found: unknown, described: unknown) =>
-    described === undefined || JSON.stringify(found) === JSON.stringify(described) ? undefined : `${info.path} has the ${what} ${JSON.stringify(found)}, and ${JSON.stringify(described)} in its description`;
-  const [height, width] = info.fields[0]?.shape ?? [];
-  const joints = part.kind === 'joints' || part.kind === 'hand';
-  const fields = 'fields' in part && part.fields ? (Array.isArray(part.fields) ? [...part.fields] : Object.keys(part.fields)) : joints ? ['pos', 'vel'] : undefined;
-  return (
-    compare('kind', info.kind, part.kind) ??
-    compare('fields', info.fields.map((f) => f.name), fields) ??
-    ('names' in part ? compare('joints', info.names, part.names) : undefined) ??
-    ('count' in part ? compare('number of joints', info.fields[0]?.length, part.count) : undefined) ??
-    ('width' in part ? compare('image size', [width, height], [part.width, part.height]) : undefined) ??
-    ('hz' in part ? compare('rate', info.hz, part.hz) : undefined) ??
-    ('command' in part || info.command ? compare('command', info.command?.mode ?? null, ('command' in part && part.command) || null) : undefined)
-  );
 }

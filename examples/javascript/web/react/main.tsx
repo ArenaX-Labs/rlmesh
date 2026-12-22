@@ -22,7 +22,10 @@ function Teleop() {
     if (joints.yours) joints.release();
     else joints.take().catch(report);
   };
-  const status = session.ended?.message ?? (session.connected ? session.mode : "Reconnecting");
+  const holder = joints.yours ? "you" : (joints.holder ?? "nobody");
+  const status =
+    session.ended?.message ??
+    (session.connected ? `${session.mode}, held by ${holder}` : "Reconnecting");
   const stop = () => session.estop("from the page").catch(report);
 
   return (

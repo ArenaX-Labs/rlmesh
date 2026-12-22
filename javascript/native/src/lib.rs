@@ -1,5 +1,5 @@
-//! Node-API bindings for real-time sessions: a session host, a robot and a recorder.
-//! The `rlmesh` npm package wraps them (`src/addon.ts`).
+//! The Node addon of the `rlmesh` npm package (`src/addon.ts` is its other side): environments and
+//! models over the `rlmesh` crate, and session hosts, robots and recorders over `rlmesh-session`.
 //!
 //! Nothing here blocks the JS thread on the network. An error's message starts with a line naming
 //! its code, which the wrapper sets on the error it throws.
@@ -19,6 +19,7 @@ mod env;
 mod errors;
 mod host;
 mod model;
+mod rate;
 mod robot;
 mod run;
 mod value;
@@ -26,6 +27,7 @@ mod value;
 pub use env::*;
 pub use host::*;
 pub use model::*;
+pub use rate::*;
 pub use robot::*;
 pub use run::*;
 
@@ -39,8 +41,8 @@ fn init() {
     create_custom_tokio_runtime(runtime);
 }
 
-/// The session `text` names: joined, or hosted in this process when no host answers.
-async fn place(text: &str) -> Result<EmbeddedHost> {
+/// The session at `text`: joined, or hosted in this process when no host answers.
+async fn join_or_host(text: &str) -> Result<EmbeddedHost> {
     let address = Address::session(text).map_err(invalid)?;
     EmbeddedHost::start(&address, LEASE_GRACE)
         .await

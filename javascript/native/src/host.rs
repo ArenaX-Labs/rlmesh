@@ -1,12 +1,10 @@
 use napi::{Result, tokio};
 use napi_derive::napi;
-use rlmesh_session::controller::sleep_until;
 use rlmesh_session::record::RecordError;
 use rlmesh_session::sdk::{self, EmbeddedHost};
-use rlmesh_session::{Clock, SystemMonotonicClock};
 
-use crate::errors::{invalid, session, session_err};
-use crate::{place, seconds};
+use crate::errors::{failed, session_err};
+use crate::{join_or_host, seconds};
 
 /// A session host in this process.
 #[napi]
@@ -14,7 +12,7 @@ pub struct NativeHost(EmbeddedHost);
 
 #[napi]
 pub async fn open_host(address: String) -> Result<NativeHost> {
-    Ok(NativeHost(place(&address).await?))
+    Ok(NativeHost(join_or_host(&address).await?))
 }
 
 #[napi]
@@ -33,7 +31,7 @@ impl NativeHost {
 fn record_err(err: RecordError) -> napi::Error {
     match err {
         RecordError::Session(err) => session_err(err),
-        other => session(other),
+        other => failed(other),
     }
 }
 
@@ -57,7 +55,7 @@ pub async fn start_recorder(
     name: String,
     timeout: f64,
 ) -> Result<NativeRecorder> {
-    let session = place(&address).await?;
+    let session = join_or_host(&address).await?;
     let recorder = sdk::start_recorder(session.address(), &path, &name, seconds(timeout)?)
         .await
         .map_err(record_err)?;
@@ -70,42 +68,16 @@ pub async fn start_recorder(
 #[napi]
 impl NativeRecorder {
     #[napi]
-    pub async fn close(&self) -> Result<Option<RecordStats>> {
-        let Some(recorder) = self.recorder.lock().await.take() else {
-            return Ok(None);
-        };
+    pub async fn close(&self) -> Result<RecordStats> {
+        let recorder = self.recorder.lock().await.take();
+        let recorder = recorder.ok_or_else(|| failed("the recording is closed"))?;
         let finished = sdk::finish_recorder(recorder).await.map_err(record_err);
         // A session hosted here stops even when finishing the file failed.
         let stopped = self.session.close().await.map_err(session_err);
         let stats = finished?;
-        stopped.map(|()| {
-            Some(RecordStats {
-                messages: stats.messages as i64,
-                bytes: stats.bytes as i64,
-            })
+        stopped.map(|()| RecordStats {
+            messages: stats.messages as i64,
+            bytes: stats.bytes as i64,
         })
-    }
-}
-
-/// A fixed-rate timer that waits off the JS thread: a coarse sleep, then a short spin.
-#[napi]
-pub struct NativeRate(sdk::Rate);
-
-#[napi]
-impl NativeRate {
-    #[napi(constructor)]
-    pub fn new(hz: f64) -> Result<Self> {
-        sdk::Rate::new(hz).map(Self).map_err(invalid)
-    }
-
-    /// Waits for the next period; how late this call was, in ms.
-    #[napi]
-    pub async fn sleep(&self) -> Result<f64> {
-        let clock = SystemMonotonicClock;
-        let (next, late) = self.0.next(clock.now_ns());
-        tokio::task::spawn_blocking(move || sleep_until(|| clock.now_ns(), next))
-            .await
-            .map_err(session)?;
-        Ok(late as f64 * 1e-6)
     }
 }

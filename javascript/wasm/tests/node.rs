@@ -416,7 +416,7 @@ fn a_part_says_how_it_is_read_and_commanded() {
     assert_eq!(bulk, [Some(false), Some(false), Some(true)]);
     let vel = &list(&parts[0], "fields")[1];
     assert_eq!(text(vel, "name"), "vel");
-    assert_eq!(get(vel, "offset").as_f64(), Some(7.0));
+    assert_eq!(get(vel, "length").as_f64(), Some(7.0));
     assert_eq!(text(&get(&parts[0], "command"), "mode"), "position");
     assert!(get(&parts[2], "command").is_undefined());
 }

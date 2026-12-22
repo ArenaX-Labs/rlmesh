@@ -22,14 +22,48 @@
  * The others are refusals of a session's host, by its own names.
  */
 export type ErrorCode =
-  | 'ESTOP_LATCHED' | 'FORBIDDEN' | 'GROUP_BUSY' | 'INCOMPATIBLE' | 'INVALID_REQUEST' | 'INVALID_TRANSITION'
-  | 'LEASE_BUSY' | 'NOT_ATTACHED' | 'NOT_BOUND' | 'NOT_READY' | 'STALE_EPOCH' | 'STALE_TOKEN'
-  | 'BUSY' | 'EXPIRED' | 'NOT_AUTHORIZED' | 'NOT_PRESENT' | 'UNAUTHENTICATED' | 'UNKNOWN_PATH' | 'UNSUPPORTED'
-  | 'ADAPTER' | 'ADDON' | 'CLOSED' | 'DISCONNECTED' | 'ENDED' | 'ENVIRONMENT' | 'INTERRUPTED' | 'MODEL' | 'NAME_TAKEN' | 'NOT_YOURS' | 'FAILED' | 'TIMEOUT' | 'TOKEN' | 'UNREACHABLE' | 'UNSAFE' | 'WORKER';
+  | "ESTOP_LATCHED"
+  | "FORBIDDEN"
+  | "GROUP_BUSY"
+  | "INCOMPATIBLE"
+  | "INVALID_REQUEST"
+  | "INVALID_TRANSITION"
+  | "LEASE_BUSY"
+  | "NOT_ATTACHED"
+  | "NOT_BOUND"
+  | "NOT_READY"
+  | "STALE_EPOCH"
+  | "STALE_TOKEN"
+  | "BUSY"
+  | "EXPIRED"
+  | "NOT_AUTHORIZED"
+  | "NOT_PRESENT"
+  | "UNAUTHENTICATED"
+  | "UNKNOWN_PATH"
+  | "UNSUPPORTED"
+  | "ADAPTER"
+  | "ADDON"
+  | "CLOSED"
+  | "DISCONNECTED"
+  | "ENDED"
+  | "ENVIRONMENT"
+  | "INTERRUPTED"
+  | "MODEL"
+  | "NAME_TAKEN"
+  | "NOT_YOURS"
+  | "FAILED"
+  | "TIMEOUT"
+  | "TOKEN"
+  | "UNREACHABLE"
+  | "UNSAFE"
+  | "WORKER";
 
 export class RLMeshError extends Error {
-  override name = 'RLMeshError';
-  constructor(readonly code: ErrorCode, message: string) {
+  override name = "RLMeshError";
+  constructor(
+    readonly code: ErrorCode,
+    message: string,
+  ) {
     super(message);
   }
 }

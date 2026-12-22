@@ -8,7 +8,8 @@ pub(super) fn error(code: &str, message: impl std::fmt::Display) -> Error {
     Error::new(Status::GenericFailure, format!("{code}\n{message}"))
 }
 
-pub(super) fn session(message: impl std::fmt::Display) -> Error {
+/// A failure with no code of its own.
+pub(super) fn failed(message: impl std::fmt::Display) -> Error {
     error("FAILED", message)
 }
 
@@ -31,7 +32,7 @@ pub(super) fn session_err(err: SessionError) -> Error {
         (_, err @ SessionError::TakenOver(_)) => error("NAME_TAKEN", err),
         (ErrorKind::Timeout, err) => error("TIMEOUT", err),
         (ErrorKind::Value, err) => invalid(err),
-        (ErrorKind::Session, err) => session(err),
+        (ErrorKind::Session, err) => failed(err),
     }
 }
 

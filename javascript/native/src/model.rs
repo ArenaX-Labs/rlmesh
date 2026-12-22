@@ -21,7 +21,7 @@ use crate::value::{Js, difference, shaped};
 
 /// One observation, and whose it is.
 #[napi(object, object_from_js = false)]
-pub struct Row {
+pub struct Observation {
     pub observation: Js,
     pub episode: String,
     pub seed: Option<i64>,
@@ -37,19 +37,20 @@ pub struct NativeModel {
     pub action_space: Option<String>,
     /// How many actions each answer holds, when it is a list.
     pub chunk: Option<u32>,
-    pub predict: Callback<Vec<Row>, Vec<Js>>,
+    pub predict: Callback<Vec<Observation>, Vec<Js>>,
     pub episode_end: Option<Callback<String, ()>>,
 }
 
-struct Asked {
-    predict: Callback<Vec<Row>, Vec<Js>>,
+/// The program's `predict`, as the library asks it.
+struct JsModel {
+    predict: Callback<Vec<Observation>, Vec<Js>>,
     episode_end: Option<Callback<String, ()>>,
     /// The observation space and the action space it was written for.
     spaces: Option<(Space, Space)>,
     stop: CancellationToken,
 }
 
-impl Asked {
+impl JsModel {
     fn check(&self, context: &BatchPredictContext<'_>) -> rlmesh::Result<()> {
         let (Some((observation, action)), Some(row)) = (&self.spaces, context.first()) else {
             return Ok(());
@@ -72,7 +73,7 @@ impl Asked {
             self.check(context)?;
         }
         let rows = observations.into_iter().zip(context);
-        let rows = rows.map(|(observation, row)| Row {
+        let rows = rows.map(|(observation, row)| Observation {
             observation: Js(observation),
             episode: row.episode_id.to_string(),
             seed: row.episode_seed,
@@ -108,11 +109,12 @@ impl Asked {
     }
 }
 
-/// The corner an [`Asked`] is given to the library as.
-struct Actions(Asked);
-struct Chunks(Asked, u32);
+/// A model that answers one action, and one that answers a list of this many. The library knows which
+/// from the type.
+struct ActionPolicy(JsModel);
+struct ChunkPolicy(JsModel, u32);
 
-impl Policy for Actions {
+impl Policy for ActionPolicy {
     const CORNERS: Corners = Corners::PREDICT_BATCH;
     const CONTEXT: Corners = Corners::PREDICT_BATCH;
 
@@ -129,7 +131,7 @@ impl Policy for Actions {
     }
 }
 
-impl Policy for Chunks {
+impl Policy for ChunkPolicy {
     const CORNERS: Corners = Corners::PREDICT_CHUNK_BATCH;
     const CONTEXT: Corners = Corners::PREDICT_CHUNK_BATCH;
 
@@ -165,15 +167,15 @@ impl NativeModel {
             ),
             ..ModelOptions::default()
         };
-        let asked = Asked {
+        let model = JsModel {
             predict: self.predict,
             episode_end: self.episode_end,
             spaces,
             stop: stop.clone(),
         };
         let model = match self.chunk {
-            Some(chunk) => Model::new(Chunks(asked, chunk), options),
-            None => Model::new(Actions(asked), options),
+            Some(chunk) => Model::new(ChunkPolicy(model, chunk), options),
+            None => Model::new(ActionPolicy(model), options),
         };
         model.map_err(|err| core_err(&err))
     }

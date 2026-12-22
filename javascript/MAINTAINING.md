@@ -10,9 +10,19 @@
 | `src/managed/`       | `rlmesh/managed`. `mise run generate:javascript` writes `gen/` from the platform's public API                               |
 | `docs/`, `README.md` | For users. Every program in them is a file in `examples/javascript`, and a test compares the two                            |
 
-`src/addon.ts` holds the types of everything the addon gives. The addon calls the program's functions
-through `answering` in `src/call.ts`, which never throws: it answers with a value, or with an error's name and
-message, and keeps the error itself to throw again.
+`src/addon.ts` holds the types of everything the addon gives. The addon calls the program's functions through
+`toNativeCallback` in `src/callbacks.ts`. That never throws: it gives the addon a value, or an error's name and
+message, and `run` keeps the error itself to throw it again.
+
+A page has three background workers, one for each connection to the gateway. `src/messages.ts` is what they and the
+page say to each other, `src/control-worker.ts` holds the leases and sends the commands, and `src/stream-worker.ts`
+reads the parts.
+
+`mise run generate:javascript` regenerates `src/managed/gen` from
+`https://api.rlmesh.dev/openapi.yaml` (or a contract file given as its
+argument), keeping only the public paths and fields and the first sentence of
+each description. It fails, changing nothing, when wording about how the
+platform runs evaluations would reach the generated code.
 
 ## Build and test
 

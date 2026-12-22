@@ -12,8 +12,8 @@ use rlmesh_session::sdk::{self, EmbeddedHost};
 use rlmesh_session::spec::apply::Tensor;
 use rlmesh_session::wire::{Encoding, FieldSpec, PartSpec, ParticipantId, ReasonCode};
 
-use crate::errors::{error, invalid, session, session_err};
-use crate::{place, seconds};
+use crate::errors::{error, failed, invalid, session_err};
+use crate::{join_or_host, seconds};
 
 /// How long the host has to answer a cleared e-stop.
 const CLEAR_WAIT: Duration = Duration::from_secs(2);
@@ -29,18 +29,19 @@ pub struct Field {
 }
 
 #[napi(object)]
-pub struct Value {
+pub struct FieldValue {
     pub name: String,
     pub dtype: String,
     pub data: Uint8Array,
 }
 
 #[napi(object)]
-pub struct Tick {
+pub struct Due {
     pub path: String,
-    pub value: Option<Vec<Value>>,
+    pub value: Option<Vec<FieldValue>>,
     pub safe: Option<String>,
-    pub handover: Option<Vec<String>>,
+    /// The part that has to stop before the next one moves.
+    pub handover_from: Option<String>,
 }
 
 #[napi(object)]
@@ -59,7 +60,8 @@ pub struct NativeRobot {
     robot: sdk::RobotSlot,
     /// The safe behaviours its closing left for a loop still asking.
     parting: sdk::Parting,
-    keeper: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Joins the session again when the host drops the robot.
+    rejoin_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     encoder: Mutex<Option<Encoder>>,
     session: EmbeddedHost,
 }
@@ -104,21 +106,21 @@ pub async fn connect_robot(
     timeout: f64,
 ) -> Result<NativeRobot> {
     let wait = seconds(timeout)?;
-    let hosted = place(&address).await?;
+    let hosted = join_or_host(&address).await?;
     let address = hosted.address().clone();
     let robot = sdk::connect_robot(&address, &name, &robot_json, wait)
         .await
         .map_err(|err| match err {
             rlmesh_session::edge::EdgeError::Session(err) => session_err(err),
-            other => session(other),
+            other => failed(other),
         })?;
     let slot: sdk::RobotSlot = Arc::new(Mutex::new(Some(Arc::new(robot))));
-    let keeper = sdk::keep_joined(slot.clone(), address, name.clone(), robot_json);
+    let rejoin_task = sdk::keep_joined(slot.clone(), address, name.clone(), robot_json);
     Ok(NativeRobot {
         name,
         robot: slot,
         parting: sdk::Parting::default(),
-        keeper: Mutex::new(Some(keeper)),
+        rejoin_task: Mutex::new(Some(rejoin_task)),
         encoder: Mutex::new(None),
         session: hosted,
     })
@@ -133,28 +135,16 @@ impl NativeRobot {
             .ok_or_else(|| error("CLOSED", format!("robot {} is closed", self.name)))
     }
 
-    /// A raw frame of a JPEG part goes to the encoder thread; anything else is `Err`, handed back.
-    fn encode(
-        &self,
-        robot: &Robot,
-        path: &str,
-        capture: i64,
-        mut fields: Vec<Vec<u8>>,
-    ) -> Result<std::result::Result<(), Vec<Vec<u8>>>> {
-        let jpeg = |p: &PartSpec| matches!(p.encoding, Encoding::Jpeg { .. });
-        if fields.len() != 1 || !robot.part(path).is_some_and(jpeg) {
-            return Ok(Err(fields));
-        }
-        let mut encoder = self.encoder.lock().map_err(session)?;
-        if encoder.is_none() {
-            *encoder = Some(Encoder::start(self.robot.clone()).map_err(session)?);
-        }
-        if let Some(encoder) = encoder.as_ref() {
-            let _ = encoder
-                .frames
-                .try_send((path.into(), capture, fields.remove(0)));
-        }
-        Ok(Ok(()))
+    /// Gives a raw frame to the encoder thread, which publishes it. A frame that comes while its queue
+    /// is full is dropped.
+    fn encode(&self, path: String, capture: i64, frame: Vec<u8>) -> Result<()> {
+        let mut encoder = self.encoder.lock().map_err(failed)?;
+        let encoder = match &mut *encoder {
+            Some(encoder) => encoder,
+            none => none.insert(Encoder::start(self.robot.clone()).map_err(failed)?),
+        };
+        let _ = encoder.frames.try_send((path, capture, frame));
+        Ok(())
     }
 }
 
@@ -199,17 +189,20 @@ impl NativeRobot {
     ) -> Result<()> {
         let robot = self.robot()?;
         let at = capture(&robot, capture_ns)?;
-        let fields = fields
+        let mut fields: Vec<Vec<u8>> = fields
             .into_iter()
             .map(|field| match field {
                 Either::A(text) => text.into_bytes(),
                 Either::B(bytes) => bytes.to_vec(),
             })
             .collect();
-        if let Err(fields) = self.encode(&robot, &path, at, fields)? {
-            sdk::publish(robot.published(), &path, at, fields).map_err(session_err)?;
+        let is_jpeg = |part: &PartSpec| matches!(part.encoding, Encoding::Jpeg { .. });
+        if fields.len() == 1 && robot.part(&path).is_some_and(is_jpeg) {
+            return self.encode(path, at, fields.remove(0));
         }
-        Ok(())
+        sdk::publish(robot.published(), &path, at, fields)
+            .map(drop)
+            .map_err(session_err)
     }
 
     /// Publishes a frame that is already a JPEG of the part's declared size.
@@ -232,7 +225,7 @@ impl NativeRobot {
     /// One control tick of the edge serving `path` and its command group. A group a command drove
     /// answers with its safe behaviour first after the robot joined again, and once after `close`.
     #[napi]
-    pub fn due(&self, path: String) -> Result<Option<Tick>> {
+    pub fn due(&self, path: String) -> Result<Option<Due>> {
         let robot = self.robot();
         let due = match &robot {
             Ok(robot) => robot.due(&path).map_err(session_err)?,
@@ -241,20 +234,20 @@ impl NativeRobot {
         let Some(due) = due else {
             return robot.map(|_| None);
         };
-        let value = |(name, t): (String, Tensor)| Value {
+        let value = |(name, t): (String, Tensor)| FieldValue {
             name,
             dtype: t.dtype.name().to_string(),
             data: t.data.into(),
         };
         let fields = match &robot {
-            Ok(robot) => sdk::due_fields(robot, &due).map_err(session)?,
+            Ok(robot) => sdk::due_fields(robot, &due).map_err(failed)?,
             Err(_) => None,
         };
-        Ok(Some(Tick {
+        Ok(Some(Due {
             path: due.path,
             value: fields.map(|fields| fields.into_iter().map(value).collect()),
             safe: due.safe.map(|s| s.to_string()),
-            handover: due.handover.map(|h| vec![h.group, h.from, h.to]),
+            handover_from: due.handover.map(|h| h.from),
         }))
     }
 
@@ -366,10 +359,10 @@ impl NativeRobot {
     /// a session hosted here stops.
     #[napi]
     pub async fn close(&self) -> Result<()> {
-        if let Some(keeper) = self.keeper.lock().ok().and_then(|mut k| k.take()) {
+        if let Some(task) = self.rejoin_task.lock().ok().and_then(|mut t| t.take()) {
             // Until it has ended it may still hold the robot, which then would not detach.
-            keeper.abort();
-            let _ = keeper.await;
+            task.abort();
+            let _ = task.await;
         }
         // The encoder finishes its queued frames and lets go of the robot.
         let encoder = self.encoder.lock().map(|mut e| e.take()).unwrap_or(None);

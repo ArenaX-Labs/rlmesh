@@ -1,131 +1,347 @@
 // Environments and models in JavaScript, over the real addon, alone and against Python's
 // (`mise run test:javascript:native`).
-import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { after, test } from 'node:test';
-import { inspect } from 'node:util';
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, test } from "node:test";
+import { inspect } from "node:util";
 
-const REPO = new URL('../../../', import.meta.url).pathname;
-const DIST = new URL('../../dist/node.js', import.meta.url).href;
-const dir = mkdtempSync(join(tmpdir(), 'rlmesh-evaluation-'));
+const REPO = new URL("../../../", import.meta.url).pathname;
+const DIST = new URL("../../dist/node.js", import.meta.url).href;
+const dir = mkdtempSync(join(tmpdir(), "rlmesh-evaluation-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
 process.env.RLMESH_STATE_DIR = dir;
 const { defineEnv, defineModel, RLMeshError, run, serve, spaces } = await import(DIST);
 
-const FREE = '127.0.0.1:0/it';
+const FREE = "127.0.0.1:0/it";
 const never = new Promise(() => {});
-const POINT = { observationSpace: { at: spaces.box(-1e6, 1e6, [2], { role: 'proprio/joint_pos' }) }, actionSpace: spaces.box(-1, 1, [2], { role: 'action/joint_vel' }) };
+const POINT = {
+  observationSpace: { at: spaces.box(-1e6, 1e6, [2], { role: "proprio/joint_pos" }) },
+  actionSpace: spaces.box(-1, 1, [2], { role: "action/joint_vel" }),
+};
 const here = { observation: { at: [0, 0] } };
 /** An environment that stands still, with a step of your own. */
-const still = (step = () => here, more = {}) => defineEnv({ ...POINT, make: () => ({ reset: () => here, step, ...more }) });
+const still = (step = () => here, more = {}) =>
+  defineEnv({ ...POINT, make: () => ({ reset: () => here, step, ...more }) });
 const model = (predict = () => [0, 0]) => defineModel({ ...POINT, predict });
 
 /** `evaluate.py` with `args`: its process, and the first line it prints. */
 function python(t, ...args) {
-  const child = spawn('uv', ['run', '--no-sync', 'python', join(REPO, 'javascript/tests/native/evaluate.py'), ...args], { cwd: REPO, stdio: ['ignore', 'pipe', 'inherit'] });
+  const child = spawn(
+    "uv",
+    ["run", "--no-sync", "python", join(REPO, "javascript/tests/native/evaluate.py"), ...args],
+    { cwd: REPO, stdio: ["ignore", "pipe", "inherit"] },
+  );
   t.after(() => child.kill());
-  let text = '';
+  let text = "";
   const line = new Promise((resolve) => {
-    child.stdout.on('data', (data) => { text += data; if (text.includes('\n')) resolve(text.trim()); });
-    child.once('close', () => resolve(text.trim()));
+    child.stdout.on("data", (data) => {
+      text += data;
+      if (text.includes("\n")) resolve(text.trim());
+    });
+    child.once("close", () => resolve(text.trim()));
   });
   return { child, line };
 }
 const outcome = ({ episodes }) => episodes.map((e) => [e.seed, e.steps, e.reward, e.success]);
 const towards = (at) => at.map((x) => Math.max(-1, Math.min(1, -x / 2)));
 
-test('Python steps an environment of every kind of space, and gets its error', async (t) => {
-  t.mock.method(console, 'error', () => {});
-  const dtypes = ['uint8', 'int8', 'uint16', 'int16', 'uint32', 'int32', 'uint64', 'int64', 'float32', 'float64'];
-  const numbers = (n) => Object.fromEntries(dtypes.map((d) => [d, d === 'int64' ? BigInt64Array.of(BigInt(n), 7n) : d === 'uint64' ? BigUint64Array.of(BigInt(n), 7n) : [n, 7]]));
+test("Python steps an environment of every kind of space, and gets its error", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const dtypes = [
+    "uint8",
+    "int8",
+    "uint16",
+    "int16",
+    "uint32",
+    "int32",
+    "uint64",
+    "int64",
+    "float32",
+    "float64",
+  ];
+  const numbers = (n) =>
+    Object.fromEntries(
+      dtypes.map((d) => [
+        d,
+        d === "int64"
+          ? BigInt64Array.of(BigInt(n), 7n)
+          : d === "uint64"
+            ? BigUint64Array.of(BigInt(n), 7n)
+            : [n, 7],
+      ]),
+    );
   const got = [];
   const env = defineEnv({
-    observationSpace: { ...Object.fromEntries(dtypes.map((dtype) => [dtype, spaces.box(0, 100, [1, 2], { dtype })])), name: spaces.text(9), pick: spaces.discrete(4), pair: [spaces.discrete(2), spaces.box(0, 9, [1])] },
-    actionSpace: spaces.box(-1, 1, [2, 1], { dtype: 'float64' }),
+    observationSpace: {
+      ...Object.fromEntries(dtypes.map((dtype) => [dtype, spaces.box(0, 100, [1, 2], { dtype })])),
+      name: spaces.text(9),
+      pick: spaces.discrete(4),
+      pair: [spaces.discrete(2), spaces.box(0, 9, [1])],
+    },
+    actionSpace: spaces.box(-1, 1, [2, 1], { dtype: "float64" }),
     make: () => ({
-      reset: ({ seed }) => ({ observation: { ...numbers(seed), name: 'élan', pick: 3, pair: [1, [5]] } }),
+      reset: ({ seed }) => ({
+        observation: { ...numbers(seed), name: "élan", pick: 3, pair: [1, [5]] },
+      }),
       async step(action) {
         got.push(action);
-        if (action[0] < 0) throw new RangeError('no way back');
-        return { observation: { ...numbers(5), name: '', pick: 0, pair: [0, [6]] }, reward: 0.5, truncated: true, info: { success: false, note: 'x', list: [1, 2.5] } };
+        if (action[0] < 0) throw new RangeError("no way back");
+        return {
+          observation: { ...numbers(5), name: "", pick: 0, pair: [0, [6]] },
+          reward: 0.5,
+          truncated: true,
+          info: { success: false, note: "x", list: [1, 2.5] },
+        };
       },
     }),
   });
   await using server = await serve(env, FREE);
-  const [first, second, reward, terminated, truncated, info, failure] = JSON.parse(await python(t, 'step', server.address).line);
-  for (const dtype of dtypes) assert.deepEqual([first[dtype], second[dtype]], [[dtype, [1, 2], [[4, 7]]], [dtype, [1, 2], [[5, 7]]]]);
-  assert.deepEqual([first.name, first.pick, first.pair], ['élan', 3, [1, ['float32', [1], [5]]]]);
-  assert.deepEqual([reward, terminated, truncated, info], [0.5, false, true, { success: false, note: 'x', list: [1, 2.5] }]);
+  const [first, second, reward, terminated, truncated, info, failure] = JSON.parse(
+    await python(t, "step", server.address).line,
+  );
+  for (const dtype of dtypes)
+    assert.deepEqual(
+      [first[dtype], second[dtype]],
+      [
+        [dtype, [1, 2], [[4, 7]]],
+        [dtype, [1, 2], [[5, 7]]],
+      ],
+    );
+  assert.deepEqual([first.name, first.pick, first.pair], ["élan", 3, [1, ["float32", [1], [5]]]]);
+  assert.deepEqual(
+    [reward, terminated, truncated, info],
+    [0.5, false, true, { success: false, note: "x", list: [1, 2.5] }],
+  );
   assert.deepEqual(got, [Float64Array.of(1, 1), Float64Array.of(-1, -1)]);
-  assert.equal(failure[0], 'ValueError');
+  assert.equal(failure[0], "ValueError");
   assert.match(failure[1], /no way back/);
 });
 
-test('a model in JavaScript does on a Python environment what the same one in Python does', async (t) => {
-  const there = python(t, 'serve', FREE);
+test("a model in JavaScript does on a Python environment what the same one in Python does", async (t) => {
+  const there = python(t, "serve", FREE);
   const address = await there.line;
-  const spaced = defineModel({ observationSpace: { at: spaces.box(-100, 100, [2]) }, actionSpace: spaces.box(-1, 1, [2]), predict: ({ at }) => towards(at) });
-  const meant = defineModel({ spec: { input: { role: 'proprio/joint_pos', dim: 2 }, output: { role: 'action/joint_vel', dim: 2 } }, predict: async (at) => towards(at) });
+  const spaced = defineModel({
+    observationSpace: { at: spaces.box(-100, 100, [2]) },
+    actionSpace: spaces.box(-1, 1, [2]),
+    predict: ({ at }) => towards(at),
+  });
+  const meant = defineModel({
+    spec: {
+      input: { role: "proprio/joint_pos", dim: 2 },
+      output: { role: "action/joint_vel", dim: 2 },
+    },
+    predict: async (at) => towards(at),
+  });
   const seeds = [3, 5, 8];
-  const theirs = JSON.parse(await python(t, 'run', address).line);
+  const theirs = JSON.parse(await python(t, "run", address).line);
   assert.equal(theirs.length, 3);
   const images = [];
-  const onStep = ({ step, read }) => void images.push([step, read('image/primary')]);
+  const onStep = ({ step, read }) => void images.push([step, read("image/primary")]);
   assert.deepEqual(outcome(await run(spaced, address, { seeds, hooks: { onStep } })), theirs);
   assert.deepEqual(outcome(await run(meant, address, { seeds })), theirs);
-  for (const [step, image] of images) assert.deepEqual(image, { height: 2, width: 3, data: Uint8Array.from({ length: 18 }, (_, i) => i + step) });
+  for (const [step, image] of images)
+    assert.deepEqual(image, {
+      height: 2,
+      width: 3,
+      data: Uint8Array.from({ length: 18 }, (_, i) => i + step),
+    });
   await using server = await serve(meant, FREE);
-  assert.deepEqual(JSON.parse(await python(t, 'ask', server.address).line), theirs, 'and served to a run in Python');
+  assert.deepEqual(
+    JSON.parse(await python(t, "ask", server.address).line),
+    theirs,
+    "and served to a run in Python",
+  );
 });
 
-test('what your code throws comes back as it was, from a step, a predict or a hook', async () => {
-  const slip = new (class Slip extends Error {})('the wheel slipped');
-  const thrower = () => { throw slip; };
-  for (const [mind, env, hooks] of [[model(), still(thrower)], [model(thrower), still()], [model(), still(), { onStep: thrower }]]) await assert.rejects(run(mind, env, { hooks }), (e) => e === slip);
+test("what your code throws comes back as it was, from a step, a predict or a hook", async () => {
+  const slip = new (class Slip extends Error {})("the wheel slipped");
+  const thrower = () => {
+    throw slip;
+  };
+  for (const [mind, env, hooks] of [
+    [model(), still(thrower)],
+    [model(thrower), still()],
+    [model(), still(), { onStep: thrower }],
+  ])
+    await assert.rejects(run(mind, env, { hooks }), (e) => e === slip);
 });
 
-test('an error across an address says whose it is', async (t) => {
-  const shown = t.mock.method(console, 'error', () => {});
-  const slip = () => { throw new Error('the wheel slipped'); };
+test("an error across an address says whose it is", async (t) => {
+  const shown = t.mock.method(console, "error", () => {});
+  const slip = () => {
+    throw new Error("the wheel slipped");
+  };
   await using env = await serve(still(slip), FREE);
-  await assert.rejects(run(model(), env.address), (e) => e instanceof RLMeshError && e.code === 'ENVIRONMENT' && /the wheel slipped/.test(e.message));
+  await assert.rejects(
+    run(model(), env.address),
+    (e) =>
+      e instanceof RLMeshError && e.code === "ENVIRONMENT" && /the wheel slipped/.test(e.message),
+  );
   await using mind = await serve(model(slip), FREE);
-  await assert.rejects(run(mind.address, still()), { code: 'MODEL', message: /the wheel slipped/ });
-  assert.equal(shown.mock.callCount(), 2, 'and the side that threw shows where');
+  await assert.rejects(run(mind.address, still()), { code: "MODEL", message: /the wheel slipped/ });
+  assert.equal(shown.mock.callCount(), 2, "and the side that threw shows where");
 });
 
-test('a value that does not fit is refused by name', async () => {
-  const answers = { 'observation.at has 1 numbers, not 2': { at: [1] }, 'observation.at is missing, and its space takes numbers': {}, 'observation.up is not in the space, which has at': { at: [0, 0], up: 1 }, 'observation.at[1] is undefined, not a number': { at: [0, undefined] } };
-  for (const [message, observation] of Object.entries(answers)) await assert.rejects(run(model(), still(() => ({ observation }))), { message });
-  await assert.rejects(run(model(() => 'left'), still()), { name: 'TypeError', message: 'the action is a string, and its space takes numbers' });
-  const other = (space, name = 'at') => defineModel({ observationSpace: { [name]: space }, actionSpace: POINT.actionSpace, predict: () => [0, 0] });
-  await assert.rejects(run(other(spaces.box(0, 1, [3])), still()), { name: 'RangeError', message: /^observationSpace\.at is Box\(.*\(2,\).* in the environment, and Box\(.*\(3,\).* in the model$/ });
-  await assert.rejects(run(other(spaces.box(0, 1, [2]), 'up'), still()), { message: 'observationSpace.up is not in the environment' });
-  assert.throws(() => defineModel({ predict: () => 0 }), /a spec, or an observationSpace and an actionSpace/);
-  await assert.rejects(run(model(), still(), { seeds: [1], episodes: 2 }), /episodes is 2, and there are 1 seeds/);
-  await assert.rejects(run(defineModel({ ...POINT, chunk: 3, predict: () => [[0, 0]] }), still()), /a list of 3 actions/);
+test("a value that does not fit is refused by name", async () => {
+  const answers = {
+    "observation.at has 1 numbers, not 2": { at: [1] },
+    "observation.at is missing, and takes numbers": {},
+    "observation.up is not in the space, which has at": { at: [0, 0], up: 1 },
+    "observation.at[1] is undefined, not a number": { at: [0, undefined] },
+  };
+  for (const [message, observation] of Object.entries(answers))
+    await assert.rejects(
+      run(
+        model(),
+        still(() => ({ observation })),
+      ),
+      { message },
+    );
+  await assert.rejects(
+    run(
+      model(() => "left"),
+      still(),
+    ),
+    { name: "TypeError", message: "action is a string, and takes numbers" },
+  );
+  const other = (space, name = "at") =>
+    defineModel({
+      observationSpace: { [name]: space },
+      actionSpace: POINT.actionSpace,
+      predict: () => [0, 0],
+    });
+  await assert.rejects(run(other(spaces.box(0, 1, [3])), still()), {
+    name: "RangeError",
+    message:
+      /^observationSpace\.at is Box\(.*\(2,\).* in the environment, and Box\(.*\(3,\).* in the model$/,
+  });
+  await assert.rejects(run(other(spaces.box(0, 1, [2]), "up"), still()), {
+    message: "observationSpace.up is not in the environment",
+  });
+  assert.throws(
+    () => defineModel({ predict: () => 0 }),
+    /a spec, or an observationSpace and an actionSpace/,
+  );
+  await assert.rejects(
+    run(model(), still(), { seeds: [1], episodes: 2 }),
+    /episodes is 2, and there are 1 seeds/,
+  );
+  await assert.rejects(
+    run(model(), still(), { clock: { replanEvery: 2 } }),
+    /replanEvery is for a model that answers several actions/,
+  );
+  await assert.rejects(
+    run(defineModel({ ...POINT, chunk: 3, predict: () => [[0, 0]] }), still()),
+    /a list of 3 actions/,
+  );
 });
 
-test('an aborted run rejects with the reason, whatever it was waiting for', async () => {
-  for (const [mind, env] of [[model(), still()], [model(() => never), still()], [model(), still(() => never)]]) {
-    const stop = new AbortController();
-      const ran = run(mind, env, { signal: stop.signal });
-    setImmediate(() => stop.abort('enough'));
-    await assert.rejects(ran, (reason) => reason === 'enough');
+test("an action of several named parts reaches a model by role, and comes back by name", async () => {
+  const got = [];
+  const actionSpace = {
+    move: spaces.box(-1, 1, [2], { role: "action/joint_vel" }),
+    hand: { grip: spaces.box(0, 1, [1], { role: "action/gripper" }) },
+  };
+  const env = defineEnv({
+    observationSpace: POINT.observationSpace,
+    actionSpace,
+    make: () => ({
+      reset: () => here,
+      step: (action) => (got.push(action), { ...here, truncated: true }),
+    }),
+  });
+  const byRole = defineModel({
+    spec: {
+      input: { role: "proprio/joint_pos", dim: 2 },
+      output: {
+        grip: { role: "action/gripper", dim: 1, range: [-1, 1] },
+        move: { role: "action/joint_vel", dim: 2 },
+      },
+    },
+    predict: () => ({ grip: [1], move: [0.5, -0.5] }),
+  });
+  const bySpaces = defineModel({
+    observationSpace: POINT.observationSpace,
+    actionSpace,
+    predict: () => ({ move: [0.25, 0], hand: { grip: [0.5] } }),
+  });
+  const seen = [];
+  const hooks = { onStep: ({ action }) => void seen.push(action) };
+  await using server = await serve(env, FREE);
+  for (const target of [env, server.address]) {
+    await run(byRole, target);
+    await run(bySpaces, target, { hooks });
   }
-  await assert.rejects(run(model(), still(), { signal: AbortSignal.abort('before') }), (reason) => reason === 'before');
+  const once = [
+    { move: Float32Array.of(0.5, -0.5), hand: { grip: Float32Array.of(1) } },
+    { move: Float32Array.of(0.25, 0), hand: { grip: Float32Array.of(0.5) } },
+  ];
+  assert.deepEqual(got, [...once, ...once]);
+  assert.deepEqual(seen, [once[1], once[1]]);
+  const half = { ...actionSpace, hand: { grip: spaces.box(0, 1, [1]) } };
+  await assert.rejects(
+    serve({ ...env, actionSpace: half }),
+    /every part of it needs one, and has to be a box/,
+  );
+  await assert.rejects(
+    serve({ ...env, actionSpace: spaces.discrete(2) }),
+    /the action needs them too/,
+  );
 });
 
-test('a server whose step never settles still closes, and closes its environment once', async () => {
+test("episodes come back in the order of their seeds, whichever copy was first", async () => {
+  const space = { observationSpace: spaces.box(0, 100, [1]), actionSpace: spaces.discrete(2) };
+  const env = defineEnv({
+    ...space,
+    make() {
+      let left = 0;
+      return {
+        reset: ({ seed }) => ((left = seed), { observation: [0] }),
+        step: () => ({ observation: [0], truncated: --left === 0 }),
+      };
+    },
+  });
+  await using server = await serve(env, FREE, { numEnvs: 4 });
+  const seeds = [9, 3, 7, 1, 8, 2];
+  const { episodes } = await run(defineModel({ ...space, predict: () => 0 }), server.address, {
+    seeds,
+  });
+  assert.deepEqual(
+    episodes.map((e) => [e.index, e.seed, e.steps]),
+    seeds.map((seed, i) => [i, seed, seed]),
+  );
+});
+
+test("an aborted run rejects with the reason, whatever it was waiting for", async () => {
+  for (const [mind, env] of [
+    [model(), still()],
+    [model(() => never), still()],
+    [model(), still(() => never)],
+  ]) {
+    const stop = new AbortController();
+    const ran = run(mind, env, { signal: stop.signal });
+    setImmediate(() => stop.abort("enough"));
+    await assert.rejects(ran, (reason) => reason === "enough");
+  }
+  await assert.rejects(
+    run(model(), still(), { signal: AbortSignal.abort("before") }),
+    (reason) => reason === "before",
+  );
+});
+
+test("a server whose step never settles still closes, and closes its environment once", async () => {
   let closed = 0;
   let stepping;
   const reached = new Promise((resolve) => (stepping = resolve));
-  const server = await serve(still(() => (stepping(), never), { close: () => void closed++ }), FREE);
-  const ran = assert.rejects(run(model(), server.address), { code: 'ENVIRONMENT' });
+  const server = await serve(
+    still(() => (stepping(), never), { close: () => void closed++ }),
+    FREE,
+  );
+  const ran = assert.rejects(run(model(), server.address), { code: "ENVIRONMENT" });
   await reached;
   await server.close();
   await ran;
@@ -135,61 +351,98 @@ test('a server whose step never settles still closes, and closes its environment
 
 test("a served environment's key is in its address, never in what inspecting shows", async () => {
   await using server = await serve(still(), FREE);
-  const key = server.address.split('#')[1].split('/')[0];
+  const key = server.address.split("#")[1].split("/")[0];
   assert.ok(key.length > 52 && !inspect(server).includes(key));
 });
 
-test('8 copies have their own state, and an async model is asked for several at once', async () => {
+test("8 copies have their own state, and an async model is asked for several at once", async () => {
   const space = { observationSpace: spaces.box(0, 100, [1]), actionSpace: spaces.discrete(9) };
   let copies = 0;
-  const env = defineEnv({ ...space, make() {
-    const copy = copies++;
-    let steps = 0;
-    return { reset: () => ((steps = 0), { observation: [copy] }), step: (action) => ({ observation: [copy], reward: action, truncated: ++steps === 5 }) };
-  } });
+  const env = defineEnv({
+    ...space,
+    make() {
+      const copy = copies++;
+      let steps = 0;
+      return {
+        reset: () => ((steps = 0), { observation: [copy] }),
+        step: (action) => ({ observation: [copy], reward: action, truncated: ++steps === 5 }),
+      };
+    },
+  });
   let [asked, most] = [0, 0];
   const ended = new Set();
-  const mind = defineModel({ ...space, onEpisodeEnd: ({ id }) => void ended.add(id), async predict([copy]) {
-    most = Math.max(most, ++asked);
-    await new Promise((resolve) => setImmediate(resolve));
-    asked--;
-    return copy;
-  } });
+  const mind = defineModel({
+    ...space,
+    onEpisodeEnd: ({ id }) => void ended.add(id),
+    async predict([copy]) {
+      most = Math.max(most, ++asked);
+      await new Promise((resolve) => setImmediate(resolve));
+      asked--;
+      return copy;
+    },
+  });
   await using server = await serve(env, FREE, { numEnvs: 8 });
   const { episodes, totalSteps } = await run(mind, server.address, { episodes: 8 });
-  assert.deepEqual(episodes.map((e) => e.reward).sort((a, b) => a - b), [0, 5, 10, 15, 20, 25, 30, 35]);
+  assert.deepEqual(
+    episodes.map((e) => e.reward).sort((a, b) => a - b),
+    [0, 5, 10, 15, 20, 25, 30, 35],
+  );
   assert.equal(totalSteps, 40);
   assert.equal(ended.size, 8);
   assert.ok(most > 1, `${most} at once`);
 });
 
-test('a chunk is played as far as the clock says, and hooks end an episode and a run', async () => {
+test("a chunk is played as far as the clock says, and hooks end an episode and a run", async () => {
   let asked = 0;
-  const mind = defineModel({ ...POINT, chunk: 4, predict: (_, episode) => (assert.equal(episode.asked, asked++), Array(4).fill([0, 0])) });
+  const mind = defineModel({
+    ...POINT,
+    chunk: 4,
+    predict: (_, episode) => (assert.equal(episode.asked, asked++), Array(4).fill([0, 0])),
+  });
   const { clock } = await run(mind, still(), { maxEpisodeSteps: 8, clock: { replanEvery: 4 } });
   assert.equal(asked, 2);
   assert.match(clock, /replan every 4 ticks; model chunk 4/);
   const seen = [];
-  const result = await run(model(), still(), { episodes: 9, maxEpisodeSteps: 3, hooks: {
-    onEpisodeStart: ({ index, endEpisode }) => index === 1 && endEpisode('skipped'),
-    onStep: ({ episode, step, stopRun }) => episode === 2 && step === 1 && stopRun(),
-    onEpisodeEnd: (episode) => void seen.push(episode),
-  } });
-  assert.deepEqual(result.episodes.map((e) => [e.steps, e.truncated, e.endReason]), [[3, true, undefined], [0, true, 'skipped'], [2, true, 'stopped by a run hook']]);
+  const result = await run(model(), still(), {
+    episodes: 9,
+    maxEpisodeSteps: 3,
+    hooks: {
+      onEpisodeStart: ({ index, endEpisode }) => index === 1 && endEpisode("skipped"),
+      onStep: ({ episode, step, stopRun }) => episode === 2 && step === 1 && stopRun(),
+      onEpisodeEnd: (episode) => void seen.push(episode),
+    },
+  });
+  assert.deepEqual(
+    result.episodes.map((e) => [e.steps, e.truncated, e.endReason]),
+    [
+      [3, true, undefined],
+      [0, true, "skipped"],
+      [2, true, "stopped by a run hook"],
+    ],
+  );
   assert.deepEqual(seen, result.episodes);
-  assert.equal(result.stopReason, 'stopped by a run hook');
+  assert.equal(result.stopReason, "stopped by a run hook");
 });
 
-test('images cross 10,000 times without being kept', async () => {
-  const space = { observationSpace: spaces.box(0, 255, [128, 128, 3], { dtype: 'uint8' }), actionSpace: spaces.discrete(2) };
+test("images cross 10,000 times without being kept", async () => {
+  const space = {
+    observationSpace: spaces.box(0, 255, [128, 128, 3], { dtype: "uint8" }),
+    actionSpace: spaces.discrete(2),
+  };
   const image = new Uint8Array(128 * 128 * 3);
-  const env = defineEnv({ ...space, make: () => ({ reset: () => ({ observation: image }), step: () => ({ observation: image }) }) });
+  const env = defineEnv({
+    ...space,
+    make: () => ({ reset: () => ({ observation: image }), step: () => ({ observation: image }) }),
+  });
   const mind = defineModel({ ...space, predict: (seen) => seen[0] });
   await run(mind, env, { maxEpisodeSteps: 2000 });
   const before = process.memoryUsage().rss;
   await run(mind, env, { maxEpisodeSteps: 10_000 });
   const grown = (process.memoryUsage().rss - before) / 1e6;
-  assert.ok(grown < 100, `the process grew by ${grown.toFixed()} MB; the images were ${(10_000 * image.length) / 1e6} MB`);
+  assert.ok(
+    grown < 100,
+    `the process grew by ${grown.toFixed()} MB; the images were ${(10_000 * image.length) / 1e6} MB`,
+  );
 });
 
 /** A program that prints `up` and then waits, sent Ctrl-C: how it ended, and what it printed. */
@@ -202,26 +455,64 @@ async function interrupted(t, body) {
     const env = (step) => defineEnv({ ...S, make: () => ({ reset: () => o, step: () => (up(), step()), close: () => console.log('env closed') }) });
     const model = (predict) => defineModel({ ...S, predict });
     ${body}`;
-  const child = spawn(process.execPath, ['--input-type=module', '-e', program], { stdio: ['ignore', 'pipe', 'pipe'] });
-  t.after(() => child.kill('SIGKILL'));
-  let text = '';
-  let errors = '';
-  child.stderr.on('data', (data) => (errors += data));
-  await new Promise((resolve) => child.stdout.on('data', (data) => { text += data; if (text.includes('up')) resolve(); }));
-  child.kill('SIGINT');
-  const [code, signal] = await once(child, 'close');
-  return { ended: signal === 'SIGINT' ? 130 : code, lines: text.trim().split('\n').slice(1), errors };
+  const child = spawn(process.execPath, ["--input-type=module", "-e", program], {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  t.after(() => child.kill("SIGKILL"));
+  let text = "";
+  let errors = "";
+  child.stderr.on("data", (data) => (errors += data));
+  await new Promise((resolve) =>
+    child.stdout.on("data", (data) => {
+      text += data;
+      if (text.includes("up")) resolve();
+    }),
+  );
+  child.kill("SIGINT");
+  const [code, signal] = await once(child, "close");
+  return {
+    ended: signal === "SIGINT" ? 130 : code,
+    lines: text.trim().split("\n").slice(1),
+    errors,
+  };
 }
 
-test('Ctrl-C closes what is open and ends the program, wherever it was', async (t) => {
-  const stopped = (lines) => ({ ended: 130, lines, errors: '' });
-  assert.deepEqual(await interrupted(t, `await serve(env(() => o), '${FREE}'); up();`), stopped(['env closed']));
-  assert.deepEqual(await interrupted(t, 'await run(model(() => [0]), env(() => o)); console.log("went on")'), stopped(['env closed']));
-  assert.deepEqual(await interrupted(t, 'await run(model(() => [0]), env(() => never)); console.log("went on")'), stopped(['env closed']));
-  assert.deepEqual(await interrupted(t, 'await run(model(() => (up(), never)), env(() => o)); console.log("went on")'), stopped(['env closed']));
-  assert.deepEqual(await interrupted(t, 'try { await run(model(() => [0]), env(() => o)); } finally { console.log("finally"); }'), stopped(['env closed', 'finally']));
+test("Ctrl-C closes what is open and ends the program, wherever it was", async (t) => {
+  const stopped = (lines) => ({ ended: 130, lines, errors: "" });
+  assert.deepEqual(
+    await interrupted(t, `await serve(env(() => o), '${FREE}'); up();`),
+    stopped(["env closed"]),
+  );
+  assert.deepEqual(
+    await interrupted(t, 'await run(model(() => [0]), env(() => o)); console.log("went on")'),
+    stopped(["env closed"]),
+  );
+  assert.deepEqual(
+    await interrupted(t, 'await run(model(() => [0]), env(() => never)); console.log("went on")'),
+    stopped(["env closed"]),
+  );
+  assert.deepEqual(
+    await interrupted(
+      t,
+      'await run(model(() => (up(), never)), env(() => o)); console.log("went on")',
+    ),
+    stopped(["env closed"]),
+  );
+  assert.deepEqual(
+    await interrupted(
+      t,
+      'try { await run(model(() => [0]), env(() => o)); } finally { console.log("finally"); }',
+    ),
+    stopped(["env closed", "finally"]),
+  );
 });
 
-test('a program with a Ctrl-C of its own keeps it', async (t) => {
-  assert.deepEqual(await interrupted(t, `process.on('SIGINT', () => { console.log('mine'); process.exit(7); }); await serve(env(() => o), '${FREE}'); up();`), { ended: 7, lines: ['mine'], errors: '' });
+test("a program with a Ctrl-C of its own keeps it", async (t) => {
+  assert.deepEqual(
+    await interrupted(
+      t,
+      `process.on('SIGINT', () => { console.log('mine'); process.exit(7); }); await serve(env(() => o), '${FREE}'); up();`,
+    ),
+    { ended: 7, lines: ["mine"], errors: "" },
+  );
 });
