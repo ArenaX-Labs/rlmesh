@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import atexit
 import contextlib
 import os
 import shutil
@@ -10,6 +11,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Mapping
+from typing import Any
 
 from .._rlmesh import (
     sandbox_host_identity,
@@ -22,6 +24,15 @@ from .._rlmesh import (
 #: HTTP/2 preface plus an empty SETTINGS frame; a v1 (gRPC) server answers with SETTINGS.
 _H2_PREFACE = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" + bytes([0, 0, 0, 4, 0, 0, 0, 0, 0])
 _H2_SETTINGS = 0x04
+
+#: Keeps the terminal's Ctrl-C from a command: the Windows way, then the POSIX one.
+_OUT_OF_REACH: dict[str, Any] = {
+    "creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+    "start_new_session": True,
+}
+
+#: How long a program that ends without a shell waits for Docker, to remove a container it gave up.
+_LAST_WAIT_SECONDS = 10.0
 
 #: Whether there is a shell to guard a start; Windows has none.
 _HAS_SHELL = os.name == "posix" and shutil.which("sh") is not None
@@ -73,8 +84,8 @@ class Docker:
         the container is removed as soon as ``docker run`` has ended. That runs
         in a session of its own, so the terminal's Ctrl-C does not reach it.
 
-        Without a shell, a thread of this process removes
-        the container, so the process ends only once Docker has answered.
+        Without a shell, a thread of this process removes the container, and
+        the process waits up to 10 seconds for it at its end.
         """
         if not _HAS_SHELL:
             return self._start_unguarded(cmd, name=name, timeout=timeout, env=env)
@@ -88,7 +99,7 @@ class Docker:
                     stderr=subprocess.PIPE,
                     text=True,
                     env={**os.environ, **env},
-                    start_new_session=True,
+                    **_OUT_OF_REACH,
                 )
             finally:
                 os.close(held)
@@ -121,11 +132,7 @@ class Docker:
                         text=True,
                         check=False,
                         env={**os.environ, **env},
-                        # The Windows way out of the terminal's reach, then the POSIX one.
-                        creationflags=getattr(
-                            subprocess, "CREATE_NEW_PROCESS_GROUP", 0
-                        ),
-                        start_new_session=True,
+                        **_OUT_OF_REACH,
                     )
                 )
             except Exception as exc:
@@ -133,11 +140,19 @@ class Docker:
             answered.set()
             decided.wait()
             if not kept:
-                subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+                self.discard(name).wait()
 
+        # The whole run is on the thread, since a Ctrl-C interrupts only this one.
+        runner = threading.Thread(target=run, name="rlmesh-docker-run", daemon=True)
+
+        def last_wait() -> None:
+            decided.set()
+            if runner.is_alive():
+                runner.join(_LAST_WAIT_SECONDS)
+
+        atexit.register(last_wait)
         try:
-            # The whole run is on the thread, since a Ctrl-C interrupts only this one.
-            threading.Thread(target=run, name="rlmesh-docker-run").start()
+            runner.start()
             deadline = time.monotonic() + timeout
             # In short waits: on Windows a Ctrl-C does not interrupt one.
             while not answered.wait(0.1):
@@ -147,9 +162,24 @@ class Docker:
             if isinstance(result, Exception):
                 raise result
             kept = result.returncode == 0
+            atexit.unregister(last_wait)
             return result
         finally:
-            decided.set()
+            try:
+                decided.set()
+            finally:
+                # Again, since a Ctrl-C can end the first before it took effect.
+                decided.set()
+
+    def discard(self, name: str) -> subprocess.Popen[Any]:
+        """Start removing container ``name``, out of the reach of a second Ctrl-C."""
+        return subprocess.Popen(
+            ["docker", "rm", "-f", name],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            **_OUT_OF_REACH,
+        )
 
     def accepts(self, base: tuple[str, int]) -> bool:
         """Whether something listens at ``base``."""

@@ -134,7 +134,7 @@ pub async fn run_container_async(
     })
 }
 
-/// Keeps the terminal's Ctrl-C from ending `command` before it says what became of its container.
+/// Keeps the terminal's Ctrl-C from ending `command`, which starts or removes a container.
 fn out_of_ctrl_c_reach(command: &mut Command) -> &mut Command {
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(command, 0);
@@ -206,7 +206,7 @@ fn stop_running_container(container_id: &str) -> Result<()> {
 
 /// Kills and removes a container at once (`docker rm -f`).
 pub fn discard_container(container_id: &str) -> Result<()> {
-    let output = Command::new("docker")
+    let output = out_of_ctrl_c_reach(&mut Command::new("docker"))
         .args(["rm", "-f", container_id])
         .output()
         .context("failed to remove docker container")?;

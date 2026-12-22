@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import atexit
 import os
 import select
 import signal
@@ -51,6 +52,15 @@ class StandIn:
         assert ready, f"docker never reported {event!r}"
         return os.read(self._fds[event], 4096).decode().strip()
 
+    def removed(self) -> str:
+        """The first container removed once it existed; a removal may also come before that."""
+        while True:
+            for report in self.next("removed").splitlines():
+                command, _, exist = report.partition(":")
+                name = command.removeprefix("rm -f ")
+                if name in exist.split():
+                    return name
+
     def close(self) -> None:
         for fd in self._fds.values():
             os.close(fd)
@@ -93,10 +103,7 @@ def test_a_container_that_starts_after_the_limit_is_removed(
         _start()
 
     docker.answer()
-    removed = docker.next("removed")
-    name = removed.rpartition(" ")[2]
-    assert name.startswith("rlmesh-sandbox-env-")
-    assert removed == f"rm -f {name}: {name}"
+    assert docker.removed().startswith("rlmesh-sandbox-env-")
 
 
 @pytest.mark.parametrize(
@@ -123,9 +130,7 @@ def test_a_container_that_starts_after_its_program_was_stopped_is_removed(
     if has_shell:
         program.wait(30)
     docker.answer()
-    removed = docker.next("removed")
-    name = removed.rpartition(" ")[2]
-    assert removed == f"rm -f {name}: {name}"
+    assert docker.removed()
     _, stderr = program.communicate(timeout=30)
     assert program.returncode == -ending, stderr
 
@@ -139,9 +144,59 @@ def test_a_started_container_stays_and_a_failed_one_is_removed(docker: StandIn) 
     with pytest.raises(RuntimeError, match=r"failed to start prebuilt container \(125"):
         _start()
 
-    command, _, exist = docker.next("removed").partition(": ")
-    assert exist.split()[0] == kept
-    assert command == f"rm -f {exist.split()[1]}"
+    assert docker.removed() != kept
+
+
+def test_a_ctrl_c_just_after_the_start_was_confirmed_removes_the_container(
+    docker: StandIn, has_shell: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module, name = (os, "write") if has_shell else (atexit, "unregister")
+    confirm = getattr(module, name)
+
+    def interrupted(*args: object) -> None:
+        confirm(*args)
+        signal.raise_signal(signal.SIGINT)
+
+    docker.answer()
+    with monkeypatch.context() as patched, pytest.raises(KeyboardInterrupt):
+        patched.setattr(module, name, interrupted)
+        _start()
+
+    assert docker.removed()
+
+
+def test_without_a_shell_a_docker_that_never_answers_does_not_hold_the_program(
+    docker: StandIn,
+) -> None:
+    start = (
+        "import rlmesh; from rlmesh._sandbox import _docker, _sources; "
+        "_docker._HAS_SHELL = False; _docker._LAST_WAIT_SECONDS = 0; "
+        "_sources.DOCKER_RUN_TIMEOUT_SECONDS = 0; "
+        "rlmesh.SandboxEnv('docker://sim:1')"
+    )
+    ended = subprocess.run(
+        [sys.executable, "-c", start], capture_output=True, text=True, timeout=30
+    )
+
+    assert "waited 0s for Docker" in ended.stderr
+    docker.answer()
+
+
+def test_a_removal_is_out_of_the_terminals_reach(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    program, group = tmp_path / "docker", tmp_path / "group"
+    program.write_text(f"#!/bin/sh\nps -o pgid= -p $$ > {group}\n")
+    program.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    ours = _docker.Docker()
+
+    ours.discard("c1").wait()
+    assert int(group.read_text()) != os.getpgrp()
+
+    group.unlink()
+    ours.stop(container_id="c1", kill=True)
+    assert int(group.read_text()) != os.getpgrp()
 
 
 def test_a_built_container_that_fails_to_start_is_removed(docker: StandIn) -> None:
@@ -149,6 +204,4 @@ def test_a_built_container_that_fails_to_start_is_removed(docker: StandIn) -> No
     with pytest.raises(RuntimeError, match="docker run failed"):
         rlmesh.SandboxEnv("gym://CartPole-v1")
 
-    removed = docker.next("removed")
-    name = removed.rpartition(" ")[2]
-    assert removed == f"rm -f {name}: {name}"
+    assert docker.removed()

@@ -607,28 +607,43 @@ def start_prebuilt_container(
             pass_env=[HOST_IDENTITY_VAR],
         )
         timeout = _sources.DOCKER_RUN_TIMEOUT_SECONDS
-        try:
-            proc = docker.start(
-                cmd, name=container, timeout=timeout, env={HOST_IDENTITY_VAR: identity}
+        with _discarded_on_ctrl_c(container):
+            try:
+                proc = docker.start(
+                    cmd,
+                    name=container,
+                    timeout=timeout,
+                    env={HOST_IDENTITY_VAR: identity},
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise RuntimeError(
+                    f"waited {timeout:.0f}s for Docker to start a container of "
+                    f"{image!r}, and it has not answered: its daemon is busy or stuck; "
+                    "the container is removed if it still starts; see whether 'docker "
+                    "ps' answers, then try again"
+                ) from exc
+            if proc.returncode != 0:
+                raise RuntimeError(
+                    f"failed to start prebuilt container ({proc.returncode}):\n"
+                    f"{proc.stderr}"
+                )
+            return SandboxInfo(
+                requested_source=requested_source,
+                resolved_source=f"docker://{image}",
+                address=f"127.0.0.1:{host_port}#{key}/{name}",
+                container_id=proc.stdout.strip(),
             )
-        except subprocess.TimeoutExpired as exc:
-            raise RuntimeError(
-                f"waited {timeout:.0f}s for Docker to start a container of {image!r}, "
-                "and it has not answered: its daemon is busy or stuck; the container is "
-                "removed if it still starts; see whether 'docker ps' answers, then try "
-                "again"
-            ) from exc
-    if proc.returncode != 0:
-        raise RuntimeError(
-            f"failed to start prebuilt container ({proc.returncode}):\n{proc.stderr}"
-        )
-    container_id = proc.stdout.strip()
-    return SandboxInfo(
-        requested_source=requested_source,
-        resolved_source=f"docker://{image}",
-        address=f"127.0.0.1:{host_port}#{key}/{name}",
-        container_id=container_id,
-    )
+
+
+@contextlib.contextmanager
+def _discarded_on_ctrl_c(container: str) -> Iterator[None]:
+    """Removes ``container`` when a Ctrl-C comes once its start was confirmed, too late for that."""
+    try:
+        yield
+    except KeyboardInterrupt:
+        removal = _docker.DOCKER.discard(container)
+        threading.Thread(target=removal.wait, daemon=True).start()
+        raise
 
 
 def prebuilt_run_cmd(
