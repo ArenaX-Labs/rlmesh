@@ -15,16 +15,6 @@ static const RLMeshValue* get(const RLMeshValue* v, const char* k) {
   CHECK(rlmesh_value_dict_get(v, rlmesh_str(k), &out) == RLMESH_OK && out);
   return out;
 }
-static const RLMeshValue* item(const RLMeshValue* v, size_t i) {
-  const RLMeshValue* out = NULL;
-  CHECK(rlmesh_value_get(v, i, &out) == RLMESH_OK && out);
-  return out;
-}
-static bool text_eq(const RLMeshValue* v, const char* expected) {
-  RLMeshStr text = {NULL, 0};
-  return rlmesh_value_as_text(v, &text) == RLMESH_OK && text.len == strlen(expected) &&
-         memcmp(text.data, expected, text.len) == 0;
-}
 static bool has(const RLMeshBytes* bytes, const char* needle) {
   char* text = (char*)malloc(bytes->len + 1);
   CHECK(text != NULL);
@@ -94,28 +84,16 @@ static void models(void) {
   RLMeshLoadKey keys[] = {{"weights", true, {0}}, {"device", false, {0}}};
   v.load_keys = keys;
   v.load_keys_len = 2;
-  RLMeshDescribeOptions o = RLMESH_DESCRIBE_OPTIONS_INIT;
-  o.has_kind = true;
-  o.kind = RLMESH_DESCRIBE_KIND_MODEL;
-  o.generated_at = "2026-10-15T12:00:00Z";
-  RLMeshValue* desc = NULL;
-  CHECK(rlmesh_model_vtable_describe(&v, &o, &desc) == RLMESH_OK);
-  CHECK(loads == 0 && loaded_reads == 0 && predicts == 0 && model_closes == 0 && model_frees == 0);
-  CHECK(text_eq(get(desc, "kind"), "model"));
-  CHECK(text_eq(get(get(desc, "target"), "qualname"), "native:model"));
-  CHECK(text_eq(get(get(desc, "runtime"), "component"), "rlmesh-capi"));
-  CHECK(text_eq(get(get(desc, "runtime"), "language"), "c"));
-  CHECK(text_eq(get(desc, "generated_at"), o.generated_at));
-  const RLMeshValue* tier = get(get(desc, "params"), "signature_tier");
-  CHECK(text_eq(get(item(tier, 0), "name"), "weights"));
-  CHECK(text_eq(get(item(tier, 1), "name"), "device"));
-  bool required = false;
-  CHECK(rlmesh_value_as_bool(get(item(tier, 0), "required"), &required) == RLMESH_OK && required);
-  rlmesh_value_free(desc);
   RLMeshDescribeJsonOptions jo = RLMESH_DESCRIBE_JSON_OPTIONS_INIT;
+  jo.has_kind = true;
+  jo.kind = RLMESH_DESCRIBE_KIND_MODEL;
+  jo.generated_at = "2026-10-15T12:00:00Z";
   RLMeshBytes json = {NULL, 0, 0};
-  CHECK(rlmesh_model_vtable_describe_json(&v, &jo, &json) == RLMESH_OK &&
-        has(&json, "\"native_chunk\":3"));
+  CHECK(rlmesh_model_vtable_describe_json(&v, &jo, &json) == RLMESH_OK);
+  CHECK(loads == 0 && loaded_reads == 0 && predicts == 0 && model_closes == 0 && model_frees == 0);
+  CHECK(has(&json, "\"kind\":\"model\"") && has(&json, "\"native_chunk\":3"));
+  CHECK(has(&json, "native:model") && has(&json, "rlmesh-capi") && has(&json, jo.generated_at));
+  CHECK(has(&json, "\"language\":\"c\"") && has(&json, "\"weights\"") && has(&json, "\"device\""));
   rlmesh_bytes_free(json);
   RLMeshDescribeJsonOptions json_zero = {0};
   CHECK(rlmesh_model_vtable_describe_json(&v, &json_zero, &json) == RLMESH_ERR_INVALID_ARGUMENT &&
@@ -130,43 +108,30 @@ static void models(void) {
   jt.extra = 0;
   CHECK(rlmesh_model_vtable_describe_json(&v, &jt.o, &json) == RLMESH_OK);
   rlmesh_bytes_free(json);
-  o.kind = RLMESH_DESCRIBE_KIND_ENV;
-  CHECK(rlmesh_model_vtable_describe(&v, &o, &desc) == RLMESH_ERR_INVALID_ARGUMENT && desc == NULL);
-  o.kind = RLMESH_DESCRIBE_KIND_INVALID;
-  CHECK(rlmesh_model_vtable_describe(&v, &o, &desc) == RLMESH_ERR_INVALID_ARGUMENT);
-  o.has_kind = false;
-  o.generated_at = "yesterday";
-  CHECK(rlmesh_model_vtable_describe(&v, &o, &desc) == RLMESH_ERR_INVALID_ARGUMENT);
-  o.generated_at = NULL;
-  RLMeshDescribeOptions zero = {0};
-  CHECK(rlmesh_model_vtable_describe(&v, &zero, &desc) == RLMESH_ERR_INVALID_ARGUMENT);
-  struct Extra {
-    RLMeshDescribeOptions o;
-    size_t tail;
-  } ext = {RLMESH_DESCRIBE_OPTIONS_INIT, 1};
-  ext.o.struct_size = sizeof(ext);
-  CHECK(rlmesh_model_vtable_describe(&v, &ext.o, &desc) == RLMESH_ERR_TYPE &&
-        strstr(rlmesh_last_error_message(), "RLMeshDescribeOptions") != NULL);
-  ext.tail = 0;
-  CHECK(rlmesh_model_vtable_describe(&v, &ext.o, &desc) == RLMESH_OK);
-  rlmesh_value_free(desc);
+  jo.kind = RLMESH_DESCRIBE_KIND_ENV;
+  CHECK(rlmesh_model_vtable_describe_json(&v, &jo, &json) == RLMESH_ERR_INVALID_ARGUMENT);
+  jo.kind = RLMESH_DESCRIBE_KIND_INVALID;
+  CHECK(rlmesh_model_vtable_describe_json(&v, &jo, &json) == RLMESH_ERR_INVALID_ARGUMENT);
+  jo.has_kind = false;
+  jo.generated_at = "yesterday";
+  CHECK(rlmesh_model_vtable_describe_json(&v, &jo, &json) == RLMESH_ERR_INVALID_ARGUMENT);
+  jo.generated_at = NULL;
   RLMeshModel* model = NULL;
   uint32_t saved = v.context_corners;
   v.context_corners = RLMESH_CORNER_PREDICT_BATCH;
-  CHECK(rlmesh_model_vtable_describe(&v, NULL, &desc) == RLMESH_ERR_TYPE);
+  CHECK(rlmesh_model_vtable_describe_json(&v, NULL, &json) == RLMESH_ERR_TYPE);
   CHECK(rlmesh_model_new(&v, NULL, NULL, &model) == RLMESH_ERR_TYPE);
   v.context_corners = saved;
   v.predict_chunk = NULL;
-  CHECK(rlmesh_model_vtable_describe(&v, NULL, &desc) == RLMESH_ERR_TYPE);
+  CHECK(rlmesh_model_vtable_describe_json(&v, NULL, &json) == RLMESH_ERR_TYPE);
   CHECK(rlmesh_model_new(&v, NULL, NULL, &model) == RLMESH_ERR_TYPE);
   v.predict_chunk = chunk;
   v.native_chunk = 0;
-  CHECK(rlmesh_model_vtable_describe(&v, NULL, &desc) == RLMESH_ERR_INVALID_ARGUMENT);
+  CHECK(rlmesh_model_vtable_describe_json(&v, NULL, &json) == RLMESH_ERR_INVALID_ARGUMENT);
   CHECK(rlmesh_model_new(&v, NULL, NULL, &model) == RLMESH_ERR_INVALID_ARGUMENT);
   v.native_chunk = 3;
   CHECK(loads == 0 && loaded_reads == 0 && model_frees == 0 && model_closes == 0);
   v.workflow_edition = "2099.01";
-  CHECK(rlmesh_model_vtable_describe(&v, NULL, &desc) == RLMESH_ERR_INVALID_ARGUMENT && !desc);
   CHECK(rlmesh_model_vtable_describe_json(&v, &jo, &json) == RLMESH_ERR_INVALID_ARGUMENT);
   v.workflow_edition = rlmesh_current_workflow_edition();
   CHECK(rlmesh_model_vtable_describe_json(&v, &jo, &json) == RLMESH_OK &&
@@ -175,17 +140,15 @@ static void models(void) {
   RLMeshValue *weights = NULL, *config = NULL;
   CHECK(rlmesh_value_text(rlmesh_str("checkpoint"), &weights) == RLMESH_OK);
   RLMeshStr name = rlmesh_str("weights");
-  const RLMeshValue* values[] = {weights};
+  RLMeshValue* values[] = {weights};
   CHECK(rlmesh_value_dict(&name, values, 1, &config) == RLMESH_OK);
   CHECK(rlmesh_model_from_config(&v, NULL, config, &model) == RLMESH_OK);
   rlmesh_value_free(config);
   rlmesh_value_free(weights);
   CHECK(loads == 1 && loaded_reads == 1);
-  CHECK(rlmesh_model_describe(model, NULL, &desc) == RLMESH_OK);
-  int64_t n = 0;
-  CHECK(rlmesh_value_as_int(get(desc, "native_chunk"), &n) == RLMESH_OK && n == 3);
-  CHECK(rlmesh_value_as_int(get(desc, "execution_horizon"), &n) == RLMESH_OK && n == 2);
-  rlmesh_value_free(desc);
+  CHECK(rlmesh_model_describe_json(model, NULL, &json) == RLMESH_OK);
+  CHECK(has(&json, "\"native_chunk\":3") && has(&json, "\"execution_horizon\":2"));
+  rlmesh_bytes_free(json);
   CHECK(loads == 1 && loaded_reads == 1 && predicts == 0 && horizon_reads == 1);
   CHECK(rlmesh_model_close(model) == RLMESH_OK);
   CHECK(rlmesh_model_describe_json(model, NULL, &json) == RLMESH_OK && has(&json, "native:model"));
@@ -258,9 +221,8 @@ static RLMeshStatus make(void* u, const RLMeshValue* kwargs, RLMeshEnv** out,
   int64_t n = 0;
   CHECK(rlmesh_value_as_int(get(kwargs, "size"), &n) == RLMESH_OK);
   if (f->handle) {
-    RLMeshValue* nested = NULL;
-    CHECK(rlmesh_env_factory_describe(f->handle, NULL, &nested) == RLMESH_ERR_RUNTIME &&
-          nested == NULL);
+    RLMeshBytes nested = {NULL, 0, 0};
+    CHECK(rlmesh_env_factory_describe_json(f->handle, NULL, &nested) == RLMESH_ERR_RUNTIME);
   }
   return env(f, n, "DescribeFactory-v1", out);
 }
@@ -269,7 +231,7 @@ static void factories(void) {
   RLMeshValue *one = NULL, *two = NULL, *choices = NULL;
   CHECK(rlmesh_value_int(1, &one) == RLMESH_OK);
   CHECK(rlmesh_value_int(2, &two) == RLMESH_OK);
-  const RLMeshValue* values[] = {one, two};
+  RLMeshValue* values[] = {one, two};
   CHECK(rlmesh_value_list(values, 2, &choices) == RLMESH_OK);
   RLMeshTagParam p = RLMESH_TAG_PARAM_INIT;
   p.name = "size";
@@ -287,22 +249,17 @@ static void factories(void) {
   rlmesh_value_free(choices);
   rlmesh_value_free(one);
   rlmesh_value_free(two);
-  RLMeshValue* desc = NULL;
-  CHECK(rlmesh_env_factory_describe(f.handle, NULL, &desc) == RLMESH_OK);
+  RLMeshBytes json = {NULL, 0, 0};
+  CHECK(rlmesh_env_factory_describe_json(f.handle, NULL, &json) == RLMESH_OK);
   CHECK(f.prepares == 2 && f.makes == 2 && f.closes == 2 && f.frees == 2);
-  CHECK(text_eq(get(get(desc, "target"), "qualname"), "native:DescribeFactory-v1"));
-  size_t len = 0;
-  CHECK(rlmesh_value_len(get(get(desc, "env_contracts"), "branches"), &len) == RLMESH_OK &&
-        len == 2);
-  CHECK(text_eq(get(item(get(get(desc, "params"), "signature_tier"), 0), "name"), "size"));
-  rlmesh_value_free(desc);
+  CHECK(has(&json, "native:DescribeFactory-v1") && has(&json, "\"size\""));
+  rlmesh_bytes_free(json);
   RLMeshEnv* existing = NULL;
   CHECK(env(&f, 7, "Existing-v1", &existing) == RLMESH_OK);
   const RLMeshEnv* lanes[] = {existing};
   RLMeshDescribeJsonOptions o = RLMESH_DESCRIBE_JSON_OPTIONS_INIT;
   o.served_env = lanes;
   o.served_env_len = 1;
-  RLMeshBytes json = {NULL, 0, 0};
   int made = f.makes, closed = f.closes;
   CHECK(rlmesh_env_factory_describe_json(f.handle, &o, &json) == RLMESH_OK &&
         has(&json, "native:Existing-v1") && has(&json, "\"n\":7"));
@@ -372,10 +329,9 @@ static void factories(void) {
   CHECK(f.closes == f.frees);
   rlmesh_env_free(existing);
   f.fail = true;
-  CHECK(rlmesh_env_factory_describe(f.handle, NULL, &desc) == RLMESH_OK);
-  CHECK(text_eq(get(get(desc, "target"), "qualname"), "native:UnknownEnv-v1"));
-  CHECK(text_eq(get(get(desc, "env_spec"), "error_type"), "TypeError"));
-  rlmesh_value_free(desc);
+  CHECK(rlmesh_env_factory_describe_json(f.handle, NULL, &json) == RLMESH_OK);
+  CHECK(has(&json, "native:UnknownEnv-v1") && has(&json, "\"error_type\":\"TypeError\""));
+  rlmesh_bytes_free(json);
   rlmesh_env_factory_free(f.handle);
 }
 RLMeshStatus vector_reset(void* u, const int64_t* s, size_t n, const RLMeshValue* o,

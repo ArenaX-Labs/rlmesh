@@ -16,7 +16,7 @@ typedef struct State {
   bool abort_step;
   RLMeshRunHooks* hooks;
   RLMeshRunContext* context;
-  RLMeshRunResult* retained;
+  size_t recorded;
 } State;
 static RLMeshStatus reset(void* ud, const int64_t* seed, const RLMeshValue* options,
                           RLMeshValue** obs, RLMeshValue** info) {
@@ -27,11 +27,10 @@ static RLMeshStatus reset(void* ud, const int64_t* seed, const RLMeshValue* opti
   bool has = false;
   int64_t trial = 0;
   CHECK(rlmesh_trial_index(options, NULL, &has, &trial) == RLMESH_OK && has);
-  CHECK(rlmesh_value_dict_contains_key(options, rlmesh_str("level"), &has) == RLMESH_OK);
-  if (has) {
-    const RLMeshValue* level = NULL;
+  const RLMeshValue* level = NULL;
+  CHECK(rlmesh_value_dict_get(options, rlmesh_str("level"), &level) == RLMESH_OK);
+  if (level) {
     int64_t value = 0;
-    CHECK(rlmesh_value_dict_get(options, rlmesh_str("level"), &level) == RLMESH_OK);
     CHECK(rlmesh_value_as_int(level, &value) == RLMESH_OK && value == 9);
     ++s->levels;
   }
@@ -46,7 +45,7 @@ static RLMeshStatus step(void* ud, const RLMeshValue* action, RLMeshValue** obs,
   *truncated = false;
   RLMeshValue* success = NULL;
   CHECK(rlmesh_value_bool(true, &success) == RLMESH_OK);
-  const RLMeshValue* vals[] = {success};
+  RLMeshValue* vals[] = {success};
   RLMeshStr key = rlmesh_str("success");
   CHECK(rlmesh_value_dict(&key, vals, 1, info) == RLMESH_OK);
   rlmesh_value_free(success);
@@ -54,13 +53,12 @@ static RLMeshStatus step(void* ud, const RLMeshValue* action, RLMeshValue** obs,
 }
 static RLMeshStatus add_level(void* ud, const RLMeshValue* episode, RLMeshValue** out) {
   (void)ud;
-  bool has = false;
-  CHECK(rlmesh_value_dict_contains_key(episode, rlmesh_str("episode_id"), &has) == RLMESH_OK &&
-        has);
+  const RLMeshValue* id = NULL;
+  CHECK(rlmesh_value_dict_get(episode, rlmesh_str("episode_id"), &id) == RLMESH_OK && id);
   RLMeshValue* nine = NULL;
   CHECK(rlmesh_value_int(9, &nine) == RLMESH_OK);
   RLMeshStr key = rlmesh_str("level");
-  const RLMeshValue* vals[] = {nine};
+  RLMeshValue* vals[] = {nine};
   CHECK(rlmesh_value_dict(&key, vals, 1, out) == RLMESH_OK);
   rlmesh_value_free(nine);
   return RLMESH_OK;
@@ -132,8 +130,7 @@ static RLMeshStatus episode_end(void* ud, const RLMeshEpisodeResult* e, RLMeshFl
 static RLMeshStatus end(void* ud, const RLMeshRunResult* r) {
   State* s = (State*)ud;
   ++s->ends;
-  rlmesh_run_result_free(s->retained);
-  s->retained = rlmesh_run_result_clone(r);
+  s->recorded = rlmesh_run_result_episodes_len(r);
   if (s->abort_step) {
     rlmesh_callback_set_error_class(RLMESH_ERROR_CLASS_RUNTIME_ERROR, "end error loses");
     return RLMESH_ERR_RUNTIME;
@@ -217,7 +214,6 @@ static RLMeshStatus script_predict(void* ud, const RLMeshValue* obs,
   return rlmesh_value_int(0, out);
 }
 static RLMeshStatus ask(Ask what, const char* reason, RLMeshFlow* flow) {
-  CHECK(rlmesh_flow_kind(flow) == RLMESH_FLOW_KIND_CONTINUE);
   if (what == ASK_END) return rlmesh_flow_end_episode(flow, reason);
   if (what == ASK_STOP) return rlmesh_flow_stop(flow, reason);
   return RLMESH_OK;
@@ -250,7 +246,7 @@ static RLMeshEnv* script_env(Script* s, const char* key, double number) {
     CHECK((number == (double)(int64_t)number ? rlmesh_value_int((int64_t)number, &value)
                                              : rlmesh_value_float(number, &value)) == RLMESH_OK);
     RLMeshStr name = rlmesh_str(key);
-    const RLMeshValue* values[] = {value};
+    RLMeshValue* values[] = {value};
     CHECK(rlmesh_value_dict(&name, values, 1, &metadata) == RLMESH_OK);
     attrs.metadata = metadata;
   }
@@ -312,7 +308,7 @@ static void hooks_end_episodes_and_stop_runs(void) {
     o.hooks = hooks;
     RLMeshRunResult* result = NULL;
     CHECK(rlmesh_run(RLMESH_RANDOM_SAMPLE, rlmesh_env_target(env), &o, &result) == RLMESH_OK);
-    CHECK(rlmesh_run_result_num_episodes(result) == cases[i].episodes);
+    CHECK(rlmesh_run_result_episodes_len(result) == cases[i].episodes);
     stop_reason_is(result, cases[i].stop_reason);
     for (size_t e = 0; e < cases[i].episodes; ++e) {
       RLMeshEpisodeResult episode = RLMESH_EPISODE_RESULT_INIT;
@@ -341,26 +337,6 @@ static void hooks_end_episodes_and_stop_runs(void) {
     rlmesh_run_hooks_free(hooks);
     rlmesh_env_free(env);
   }
-  Script s = {.at_episode = ASK_END, .reason = "by hand"};
-  RLMeshRunHooks* hooks = NULL;
-  CHECK(rlmesh_run_hooks_new(&hv, &s, &hooks) == RLMESH_OK);
-  RLMeshFlow* flow = NULL;
-  CHECK(rlmesh_flow_new(&flow) == RLMESH_OK && rlmesh_flow_kind(flow) == RLMESH_FLOW_KIND_CONTINUE);
-  CHECK(rlmesh_run_hooks_on_episode_start(hooks, 0, NULL, flow) == RLMESH_OK);
-  CHECK(rlmesh_flow_kind(flow) == RLMESH_FLOW_KIND_END_EPISODE);
-  bool has = false;
-  RLMeshBytes text = {NULL, 0, 0};
-  CHECK(rlmesh_flow_reason(flow, &has, &text) == RLMESH_OK && has && text.len == 7);
-  rlmesh_bytes_free(text);
-  s.at_episode = ASK_NOTHING;
-  CHECK(rlmesh_run_hooks_on_episode_start(hooks, 0, NULL, flow) == RLMESH_OK);
-  CHECK(rlmesh_flow_kind(flow) == RLMESH_FLOW_KIND_CONTINUE);
-  s.at_end = ASK_STOP;
-  RLMeshEpisodeResult episode = RLMESH_EPISODE_RESULT_INIT;
-  CHECK(rlmesh_run_hooks_on_episode_end(hooks, &episode, flow) == RLMESH_OK);
-  CHECK(rlmesh_flow_kind(flow) == RLMESH_FLOW_KIND_STOP);
-  rlmesh_flow_free(flow);
-  rlmesh_run_hooks_free(hooks);
 }
 static void a_clock_sets_the_cadence_and_the_result_says_so(void) {
   Script s = {0};
@@ -372,12 +348,12 @@ static void a_clock_sets_the_cadence_and_the_result_says_so(void) {
   RLMeshRunOptions o = RLMESH_RUN_OPTIONS_INIT;
   o.clock = &clock;
   RLMeshRunResult* result = NULL;
-  CHECK(rlmesh_model_run(model, rlmesh_env_target(env), &o, &result) ==
+  CHECK(rlmesh_run(rlmesh_model_target(model), rlmesh_env_target(env), &o, &result) ==
         RLMESH_ERR_INVALID_ARGUMENT);
   CHECK(strstr(rlmesh_last_error_message(), "declares no tick rate") != NULL && s.resets == 0);
   clock.has_tick_hz = true;
   clock.tick_hz = 20.0;
-  CHECK(rlmesh_model_run(model, rlmesh_env_target(env), &o, &result) == RLMESH_OK);
+  CHECK(rlmesh_run(rlmesh_model_target(model), rlmesh_env_target(env), &o, &result) == RLMESH_OK);
   bool has = false;
   RLMeshClockSummary summary = RLMESH_CLOCK_SUMMARY_INIT;
   CHECK(rlmesh_run_result_clock(result, &has, &summary) == RLMESH_OK && has);
@@ -421,7 +397,7 @@ static void a_clock_sets_the_cadence_and_the_result_says_so(void) {
   RLMeshRunHooks* hooks = NULL;
   CHECK(rlmesh_run_hooks_new(&hv, &quiet, &hooks) == RLMESH_OK);
   o.hooks = hooks;
-  CHECK(rlmesh_model_run(model, rlmesh_env_target(env), &o, &result) == RLMESH_OK);
+  CHECK(rlmesh_run(rlmesh_model_target(model), rlmesh_env_target(env), &o, &result) == RLMESH_OK);
   CHECK(rlmesh_run_result_clock(result, &has, &summary) == RLMESH_OK && has);
   CHECK(summary.transport->kind == RLMESH_TRANSPORT_KIND_PER_TICK &&
         summary.transport->has_reason &&
@@ -446,7 +422,7 @@ static void an_env_that_declares_a_chunk_takes_plans(void) {
   RLMeshModel* model = script_model(&s);
   RLMeshEnv* env = script_env(&s, RLMESH_ENV_CHUNK_KEY, 2);
   RLMeshRunResult* result = NULL;
-  CHECK(rlmesh_model_run(model, rlmesh_env_target(env), NULL, &result) == RLMESH_OK);
+  CHECK(rlmesh_run(rlmesh_model_target(model), rlmesh_env_target(env), NULL, &result) == RLMESH_OK);
   CHECK(s.plans == 3 && s.planned == 2);
   rlmesh_run_result_free(result);
   RLMeshBindOptions bo = RLMESH_BIND_OPTIONS_INIT;
@@ -456,11 +432,12 @@ static void an_env_that_declares_a_chunk_takes_plans(void) {
   const char* unknown[] = {"no-such-suite"};
   bo.suites = unknown;
   bo.suites_len = 1;
-  CHECK(rlmesh_model_bind(model, rlmesh_env_target(env), &bo, &binding) ==
+  CHECK(rlmesh_bind(rlmesh_model_target(model), rlmesh_env_target(env), &bo, &binding) ==
         RLMESH_ERR_INVALID_ARGUMENT);
   bo.suites = NULL;
   bo.suites_len = 0;
-  CHECK(rlmesh_model_bind(model, rlmesh_env_target(env), &bo, &binding) == RLMESH_OK);
+  CHECK(rlmesh_bind(rlmesh_model_target(model), rlmesh_env_target(env), &bo, &binding) ==
+        RLMESH_OK);
   s.chunks = 0;
   RLMeshValue *obs = NULL, *info = NULL;
   CHECK(rlmesh_binding_reset(binding, NULL, NULL, &obs, &info) == RLMESH_OK);
@@ -479,7 +456,7 @@ static void an_env_that_declares_a_chunk_takes_plans(void) {
   RLMeshRunOptions o = RLMESH_RUN_OPTIONS_INIT;
   o.suites = unknown;
   o.suites_len = 1;
-  CHECK(rlmesh_model_run(model, rlmesh_env_target(env), &o, &result) ==
+  CHECK(rlmesh_run(rlmesh_model_target(model), rlmesh_env_target(env), &o, &result) ==
         RLMESH_ERR_INVALID_ARGUMENT);
   rlmesh_env_free(env);
   env = script_env(&s, RLMESH_ENV_TICK_HZ_KEY, 12.5);
@@ -487,7 +464,7 @@ static void an_env_that_declares_a_chunk_takes_plans(void) {
   clock.replan_every = rlmesh_clock_span_seconds(0.16);
   o = (RLMeshRunOptions)RLMESH_RUN_OPTIONS_INIT;
   o.clock = &clock;
-  CHECK(rlmesh_model_run(model, rlmesh_env_target(env), &o, &result) == RLMESH_OK);
+  CHECK(rlmesh_run(rlmesh_model_target(model), rlmesh_env_target(env), &o, &result) == RLMESH_OK);
   bool has = false;
   RLMeshClockSummary summary = RLMESH_CLOCK_SUMMARY_INIT;
   CHECK(rlmesh_run_result_clock(result, &has, &summary) == RLMESH_OK && has);
@@ -515,7 +492,7 @@ int main(void) {
   RLMeshValue* metadata = NULL;
   CHECK(rlmesh_value_text(rlmesh_str("trial_index"), &reset_option) == RLMESH_OK);
   RLMeshStr reset_key = rlmesh_str(RLMESH_ENV_RESET_OPTIONS_KEY);
-  const RLMeshValue* reset_vals[] = {reset_option};
+  RLMeshValue* reset_vals[] = {reset_option};
   CHECK(rlmesh_value_dict(&reset_key, reset_vals, 1, &metadata) == RLMESH_OK);
   attrs.metadata = metadata;
   RLMeshEnv* env = NULL;
@@ -543,10 +520,10 @@ int main(void) {
   o.hooks = s.hooks;
   o.trial_index_base = 19;
   RLMeshRunResult* result = NULL;
-  CHECK(rlmesh_model_run(model, rlmesh_env_target(env), &o, &result) == RLMESH_OK);
+  CHECK(rlmesh_run(rlmesh_model_target(model), rlmesh_env_target(env), &o, &result) == RLMESH_OK);
   CHECK(s.starts == 1 && s.ends == 1 && s.episode_ends == 2 && s.hook_steps == 2 && s.closes == 0);
   CHECK(s.levels == 2);
-  CHECK(rlmesh_run_result_num_episodes(result) == 2 && rlmesh_run_result_total_steps(result) == 2 &&
+  CHECK(rlmesh_run_result_episodes_len(result) == 2 && rlmesh_run_result_total_steps(result) == 2 &&
         rlmesh_run_result_mean_reward(result) == 3.0);
   double rate = 0.0;
   CHECK(rlmesh_run_result_success_rate(result, &rate) && rate == 1.0);
@@ -562,26 +539,26 @@ int main(void) {
   CHECK(rlmesh_run_result_episodes_get(result, 0, &e) == RLMESH_ERR_INVALID_ARGUMENT);
   e.struct_size = sizeof(e);
   CHECK(rlmesh_run_result_episodes_get(result, 2, &e) == RLMESH_ERR_INVALID_ARGUMENT);
-  CHECK(rlmesh_run_result_equals(result, s.retained));
+  CHECK(s.recorded == 2);
   rlmesh_run_result_free(result);
   o.hooks = NULL;
   CHECK(rlmesh_run(RLMESH_RANDOM_SAMPLE, rlmesh_env_target(env), &o, &result) == RLMESH_OK);
-  CHECK(rlmesh_run_result_num_episodes(result) == 2);
+  CHECK(rlmesh_run_result_episodes_len(result) == 2);
   rlmesh_run_result_free(result);
   o.has_episodes = true;
   o.episodes = 1;
-  CHECK(rlmesh_model_run(model, rlmesh_env_target(env), &o, &result) ==
+  CHECK(rlmesh_run(rlmesh_model_target(model), rlmesh_env_target(env), &o, &result) ==
             RLMESH_ERR_INVALID_ARGUMENT &&
         result == NULL);
   o.seeds = NULL;
   o.seeds_len = 0;
   o.has_max_episode_seconds = true;
   o.max_episode_seconds = NAN;
-  CHECK(rlmesh_model_run(model, rlmesh_env_target(env), &o, &result) ==
+  CHECK(rlmesh_run(rlmesh_model_target(model), rlmesh_env_target(env), &o, &result) ==
             RLMESH_ERR_INVALID_ARGUMENT &&
         result == NULL);
   o.max_episode_seconds = INFINITY;
-  CHECK(rlmesh_model_run(model, rlmesh_env_target(env), &o, &result) == RLMESH_OK);
+  CHECK(rlmesh_run(rlmesh_model_target(model), rlmesh_env_target(env), &o, &result) == RLMESH_OK);
   rlmesh_run_result_free(result);
   struct Extended {
     RLMeshRunOptions options;
@@ -595,7 +572,7 @@ int main(void) {
   ex.options.episodes = 0;
   CHECK(rlmesh_run(RLMESH_RANDOM_SAMPLE, rlmesh_env_target(env), &ex.options, &result) ==
             RLMESH_OK &&
-        rlmesh_run_result_num_episodes(result) == 0);
+        rlmesh_run_result_episodes_len(result) == 0);
   rlmesh_run_result_free(result);
   RLMeshRunOptions zero = {0};
   CHECK(rlmesh_run(RLMESH_RANDOM_SAMPLE, rlmesh_env_target(env), &zero, &result) ==
@@ -604,7 +581,8 @@ int main(void) {
   CHECK(rlmesh_run(RLMESH_RANDOM_SAMPLE, invalid, NULL, &result) == RLMESH_ERR_INVALID_ARGUMENT);
   o.hooks = s.hooks;
   s.abort_step = true;
-  CHECK(rlmesh_model_run(model, rlmesh_env_target(env), &o, &result) == RLMESH_ERR_TYPE &&
+  CHECK(rlmesh_run(rlmesh_model_target(model), rlmesh_env_target(env), &o, &result) ==
+            RLMESH_ERR_TYPE &&
         result == NULL);
   CHECK(strcmp(rlmesh_last_error_message(), "hook abort") == 0 && s.ends == 2);
   s.abort_step = false;
@@ -612,14 +590,16 @@ int main(void) {
   bo.hooks = s.hooks;
   int starts = s.starts, ends = s.ends, episode_ends = s.episode_ends, hook_steps = s.hook_steps;
   RLMeshBinding* binding = NULL;
-  CHECK(rlmesh_model_bind(model, rlmesh_env_target(env), &bo, &binding) == RLMESH_OK);
+  CHECK(rlmesh_bind(rlmesh_model_target(model), rlmesh_env_target(env), &bo, &binding) ==
+        RLMESH_OK);
   CHECK(s.starts == starts + 1 && s.ends == ends);
-  CHECK(rlmesh_model_run(model, rlmesh_env_target(env), &o, &result) == RLMESH_ERR_RUNTIME);
+  CHECK(rlmesh_run(rlmesh_model_target(model), rlmesh_env_target(env), &o, &result) ==
+        RLMESH_ERR_RUNTIME);
   int64_t seed = 2;
   RLMeshValue *obs = NULL, *info = NULL, *seven = NULL, *options = NULL;
   CHECK(rlmesh_value_int(7, &seven) == RLMESH_OK);
   RLMeshStr trial_key = rlmesh_str("trial_index");
-  const RLMeshValue* trial_values[] = {seven};
+  RLMeshValue* trial_values[] = {seven};
   CHECK(rlmesh_value_dict(&trial_key, trial_values, 1, &options) == RLMESH_OK);
   bool done = false;
   CHECK(rlmesh_binding_done(binding, &done) == RLMESH_OK && done);
@@ -640,7 +620,7 @@ int main(void) {
   CHECK(rlmesh_binding_close(binding) == RLMESH_OK && s.closes == 0);
   CHECK(rlmesh_binding_close(binding) == RLMESH_OK);
   CHECK(s.hook_steps == hook_steps + 1 && s.episode_ends == episode_ends + 1 &&
-        s.ends == ends + 1 && rlmesh_run_result_num_episodes(s.retained) == 1);
+        s.ends == ends + 1 && s.recorded == 1);
   CHECK(rlmesh_binding_reset(binding, NULL, options, &obs, &info) == RLMESH_ERR_RUNTIME);
   rlmesh_binding_free(binding);
   rlmesh_value_free(options);
@@ -661,10 +641,8 @@ int main(void) {
   CHECK(rlmesh_run(RLMESH_RANDOM_SAMPLE, rlmesh_env_target(env), &o, &result) == RLMESH_OK &&
         s.closes == 1);
   rlmesh_run_result_free(result);
-  RLMeshTelemetryRow* row = NULL;
-  CHECK(rlmesh_telemetry_row_new("env.step", "env", "rpc.total", "ms", 2, 1, 1, 1, 1, &row) ==
-        RLMESH_OK);
-  const RLMeshTelemetryRow* rows[] = {row};
+  RLMeshTelemetryRow row = {sizeof row, "env.step", "env", "rpc.total", "ms", 2, 1, 1, 1, 1};
+  const RLMeshTelemetryRow* rows[] = {&row};
   const RLMeshEpisodeResult* episodes[] = {&e};
   RLMeshRunResultOptions ro = RLMESH_RUN_RESULT_OPTIONS_INIT;
   ro.episodes = episodes;
@@ -672,16 +650,13 @@ int main(void) {
   ro.telemetry = rows;
   ro.telemetry_len = 1;
   CHECK(rlmesh_run_result_new(&ro, &result) == RLMESH_OK);
-  rlmesh_telemetry_row_free(row);
-  row = NULL;
-  CHECK(rlmesh_run_result_telemetry_get(result, 0, &row) == RLMESH_OK &&
-        rlmesh_telemetry_row_count(row) == 2);
-  rlmesh_telemetry_row_free(row);
+  row = (RLMeshTelemetryRow)RLMESH_TELEMETRY_ROW_INIT;
+  CHECK(rlmesh_run_result_telemetry_get(result, 0, &row) == RLMESH_OK && row.count == 2 &&
+        strcmp(row.op, "env.step") == 0);
   RLMeshBytes text = {NULL, 0, 0};
   CHECK(rlmesh_run_result_format_telemetry(result, &text) == RLMESH_OK && text.len > 0);
   rlmesh_bytes_free(text);
   rlmesh_run_result_free(result);
-  rlmesh_run_result_free(s.retained);
   rlmesh_run_context_free(s.context);
   rlmesh_run_hooks_free(s.hooks);
   CHECK(s.frees == 1);

@@ -7,8 +7,6 @@ use crate::abi::{
 };
 use crate::codec::RLMeshBytes;
 use crate::ffi;
-use crate::space_handle::RLMeshStr;
-use crate::spaces::slice_arg;
 use crate::value::handle::{RLMeshValue, into_handle, value_ref, write_out};
 use rlmesh::adapters::SpecMetadata;
 use rlmesh::{Value, adapters as a};
@@ -63,21 +61,6 @@ pub(crate) unsafe fn required(p: *const c_char, name: &str) -> Result<String, Ca
 }
 unsafe fn sized<T: sizing::SizedInput>(p: *const T, name: &str) -> Result<T, CapiError> {
     unsafe { sizing::read(p, name) }?.ok_or_else(|| CapiError::invalid_arg(format!("null {name}")))
-}
-pub(crate) unsafe fn strings(
-    p: *const *const c_char,
-    n: usize,
-) -> Result<Option<Vec<String>>, CapiError> {
-    let values = unsafe { slice_arg(p, n, "strings") }?;
-    if p.is_null() {
-        return Ok(None);
-    }
-    Ok(Some(
-        values
-            .iter()
-            .map(|&p| unsafe { required(p, "string") })
-            .collect::<Result<_, _>>()?,
-    ))
 }
 fn enum_advisory_severity(v: i32) -> Result<a::AdvisorySeverity, CapiError> {
     match v {
@@ -153,7 +136,7 @@ impl Arena {
     }
 }
 macro_rules! value_api {
-    ($ty:ident,$native:ident,$clone:ident,$free:ident,$eq:ident,$dict:ident,$json:ident,$meta:ident,$fromdict:ident,$fromjson:ident,$frommeta:ident) => {
+    ($ty:ident,$native:ident,$clone:ident,$free:ident,$eq:ident,$dict:ident,$json:ident,$fromdict:ident,$fromjson:ident) => {
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn $clone(p: *const $ty) -> *mut $ty {
             guard_ptr(|| {
@@ -199,23 +182,6 @@ macro_rules! value_api {
             })
         }
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn $meta(p: *const $ty, out: *mut *mut RLMeshValue) -> RLMeshStatus {
-            guard(|| {
-                unsafe {
-                    // SAFETY: the FFI contract supplies live handles and writable output storage.
-                    write_out(out, std::ptr::null_mut())
-                }?;
-                let value = unsafe { p.as_ref() }
-                    .ok_or_else(|| CapiError::invalid_arg("null handle"))?
-                    .0
-                    .to_metadata()?;
-                unsafe {
-                    // SAFETY: the FFI contract supplies live handles and writable output storage.
-                    write_out(out, into_handle(Value::Dict(value)))
-                }
-            })
-        }
-        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn $json(p: *const $ty, out: *mut RLMeshBytes) -> RLMeshStatus {
             guard(|| {
                 ffi::bytes(
@@ -251,31 +217,6 @@ macro_rules! value_api {
             })
         }
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn $frommeta(
-            p: *const RLMeshValue,
-            out: *mut *mut $ty,
-        ) -> RLMeshStatus {
-            guard(|| {
-                unsafe {
-                    // SAFETY: the FFI contract supplies live handles and writable output storage.
-                    write_out(out, std::ptr::null_mut())
-                }?;
-                if let Some(value) = a::$native::from_metadata(
-                    unsafe {
-                        // SAFETY: the FFI contract supplies live handles and writable output storage.
-                        value_ref(p)
-                    }?
-                    .as_dict()?,
-                )? {
-                    unsafe {
-                        // SAFETY: the FFI contract supplies live handles and writable output storage.
-                        write_out(out, Box::into_raw(Box::new($ty::new(value))))
-                    }?;
-                }
-                Ok(())
-            })
-        }
-        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn $fromjson(p: *const c_char, out: *mut *mut $ty) -> RLMeshStatus {
             guard(|| {
                 unsafe {
@@ -299,10 +240,8 @@ value_api!(
     rlmesh_model_spec_equals,
     rlmesh_model_spec_to_dict,
     rlmesh_model_spec_to_json,
-    rlmesh_model_spec_to_metadata,
     rlmesh_model_spec_from_dict,
-    rlmesh_model_spec_from_json,
-    rlmesh_model_spec_from_metadata
+    rlmesh_model_spec_from_json
 );
 value_api!(
     RLMeshEnvTags,
@@ -312,10 +251,8 @@ value_api!(
     rlmesh_env_tags_equals,
     rlmesh_env_tags_to_dict,
     rlmesh_env_tags_to_json,
-    rlmesh_env_tags_to_metadata,
     rlmesh_env_tags_from_dict,
-    rlmesh_env_tags_from_json,
-    rlmesh_env_tags_from_metadata
+    rlmesh_env_tags_from_json
 );
 pub(crate) unsafe fn out_struct<T: Copy>(
     out: *mut T,
@@ -338,19 +275,6 @@ pub(crate) unsafe fn out_struct<T: Copy>(
         out.write_unaligned(value)
     }
     Ok(())
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_advisory_equals(
-    p: *const RLMeshAdvisory,
-    q: *const RLMeshAdvisory,
-    out: *mut bool,
-) -> RLMeshStatus {
-    guard(|| {
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, { parse_advisory(p) }? == { parse_advisory(q) }?)
-        }
-    })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_advisory_repr(

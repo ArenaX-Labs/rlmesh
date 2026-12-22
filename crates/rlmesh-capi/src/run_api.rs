@@ -120,17 +120,22 @@ pub(crate) unsafe fn options(
     }
     Ok(r)
 }
-pub(crate) unsafe fn model<'a>(t: RLMeshModelTarget) -> Result<rlmesh::ModelTarget<'a>, CapiError> {
+/// The model a target names, held for as long as the run or binding lives; `None` is random.
+pub(crate) unsafe fn model(t: RLMeshModelTarget) -> Result<Option<Box<RLMeshModel>>, CapiError> {
     match t.kind {
-        1 => Ok(unsafe {
-            // SAFETY: the FFI contract supplies live handles and writable output storage.
-            require(t.handle.cast())
-        }?
-        .target()),
-        3 => Ok(rlmesh::RANDOM_SAMPLE.into()),
+        1 => Ok(Some(Box::new(unsafe { require(t.handle.cast()) }?.clone()))),
+        3 => Ok(None),
         _ => Err(CapiError::invalid_arg(
             "invalid or unsupported model target",
         )),
+    }
+}
+/// # Safety
+/// `model` outlives the target.
+pub(crate) unsafe fn target<'a>(model: &Option<Box<RLMeshModel>>) -> rlmesh::ModelTarget<'a> {
+    match model {
+        Some(model) => unsafe { &*std::ptr::from_ref(&**model) }.target(),
+        None => rlmesh::RANDOM_SAMPLE.into(),
     }
 }
 pub(crate) unsafe fn with_env<R>(
@@ -141,9 +146,8 @@ pub(crate) unsafe fn with_env<R>(
         1 => f(unsafe { ffi::text(t.address) }?
             .ok_or_else(|| CapiError::invalid_arg("null address"))?
             .into()),
-        2 => f(unsafe { t.handle.cast::<RLMeshEnvServer>().as_ref() }
-            .ok_or_else(|| CapiError::invalid_arg("null server"))?
-            .facade()
+        2 => f(unsafe { crate::env_server::require(t.handle.cast()) }?
+            .server()
             .into()),
         5 => {
             let h = unsafe { t.handle.cast::<RLMeshEnv>().as_ref() }
@@ -191,32 +195,23 @@ pub unsafe extern "C" fn rlmesh_run(
             /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
             write_out(out, std::ptr::null_mut())
         }?;
+        let held = unsafe { model(model_target) }?;
         let opts = unsafe { options(p) }?;
         let raw = unsafe { sizing::read(p, "RLMeshRunOptions") }?;
-        let mut hooks =
-            unsafe { run_hooks::borrow(raw.map_or(std::ptr::null_mut(), |o| o.hooks)) }?;
+        let hooks = raw.and_then(|o| unsafe { run_hooks::hold(o.hooks) });
+        let mut hooks = hooks.as_deref().map(run_hooks::lock).transpose()?;
         let options = rlmesh::RunOptions {
             hooks: hooks.as_deref_mut().map(|h| h as &mut dyn rlmesh::RunHooks),
             ..opts
         };
-        let m = unsafe { model(model_target) }?;
         let token = options.cancel.clone().unwrap_or_default();
         let options = rlmesh::RunOptions {
             cancel: Some(token.clone()),
             ..options
         };
         let result = rlmesh::binding::interruptible(&token, || unsafe {
-            with_env(env, |e| Ok(rlmesh::run(m, e, options)?))
+            with_env(env, |e| Ok(rlmesh::run(target(&held), e, options)?))
         })?;
         run_results::output(out, result)
     })
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_model_run(
-    model: *mut RLMeshModel,
-    env: RLMeshEnvTarget,
-    p: *const RLMeshRunOptions,
-    out: *mut *mut RLMeshRunResult,
-) -> RLMeshStatus {
-    unsafe { rlmesh_run(rlmesh_model_target(model), env, p, out) }
 }

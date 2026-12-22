@@ -55,20 +55,10 @@ def test_c_prototype_and_callback_parameters_are_named() -> None:
         "out",
     ]
     assert functions["rlmesh_run"] == ["model", "env", "options", "out"]
-    assert functions["rlmesh_model_run"] == [
-        "model",
-        "env_or_address",
-        "options",
-        "out",
-    ]
+    assert functions["rlmesh_bind"] == ["model", "target", "options", "out"]
     assert functions["rlmesh_tensor_new"][3] == "shape_len"
     assert functions["rlmesh_tensor_reshape"] == ["tensor", "shape", "shape_len", "out"]
     assert "capacity" in functions["rlmesh_remote_vector_env_step"]
-    assert functions["rlmesh_adapter_history_windows_get"][-3:] == [
-        "out_placement",
-        "out_span",
-        "out_frame_bytes",
-    ]
     for name in (
         "rlmesh_tensor_shape",
         "rlmesh_tensor_strides",
@@ -84,7 +74,6 @@ def test_c_prototype_and_callback_parameters_are_named() -> None:
         "out_max_length",
         "out_charset",
     ]
-    assert functions["rlmesh_reader_call"] == ["reader", "observation", "out"]
 
     parameters = [
         cursor
@@ -103,9 +92,9 @@ def test_c_prototype_and_callback_parameters_are_named() -> None:
     assert functions["rlmesh_remote_env_step"][0] == "remote_env"
     assert functions["rlmesh_remote_vector_env_step"][0] == "remote_vector_env"
     assert functions["rlmesh_model_new"][0] == "vtable"
-    assert functions["rlmesh_model_vtable_describe"][0] == "vtable"
-    assert functions["rlmesh_model_describe"][0] == "model"
-    assert functions["rlmesh_env_factory_describe"][0] == "env_factory"
+    assert functions["rlmesh_model_vtable_describe_json"][0] == "vtable"
+    assert functions["rlmesh_model_describe_json"][0] == "model"
+    assert functions["rlmesh_env_factory_describe_json"][0] == "env_factory"
     declarations = [
         cursor
         for cursor in tu.cursor.walk_preorder()
@@ -162,10 +151,7 @@ def test_c_field_keeps_its_own_trailing_comment() -> None:
     _, exports = _header("rlmesh.h", "c", "c11", None)
     fields = {member.name: member for member in exports["RLMeshRunOptions"].members}
     assert fields["instruction"].documentation == "NULL = None; copied."
-    assert (
-        fields["view"].documentation
-        == "NULL = None; copied and validated by the facade."
-    )
+    assert fields["clock"].documentation == "NULL = RLMESH_CLOCK_INIT; copied."
 
 
 @pytest.mark.parametrize("standard", ["c++17", "c++20"])
@@ -184,18 +170,6 @@ def test_cpp_signatures_read_past_a_truncated_extent(standard: str) -> None:
         "template <class P, std::enable_if_t<Policy<P>, int> = 0> "
         "explicit Model(std::shared_ptr<P> source, ModelOptions options = {})"
     ) in constructors
-
-
-@pytest.mark.parametrize("standard", ["c++17", "c++20"])
-def test_cpp_partial_specialization_documents_its_members(standard: str) -> None:
-    _, exports = _header("rlmesh.hpp", "c++", standard, "rlmesh")
-    function = exports["SharedFunction<R (A...), EmptyError>"]
-    assert function.qualified_name == "rlmesh::SharedFunction<R (A...), EmptyError>"
-    assert "SharedFunction() = default" in [m.signature for m in function.members]
-    assert (
-        function.signature == "template <class R, class EmptyError, class... A> "
-        "class SharedFunction<R(A...), EmptyError>"
-    )
 
 
 def test_rust_tuple_struct_shows_its_fields() -> None:
@@ -293,7 +267,7 @@ def test_c_header_sections_and_declarations() -> None:
         == "const char* rlmesh_last_error_message(void)"
     )
     assert exports["rlmesh_last_error_is_recoverable"].documentation.startswith(
-        "Most recent failing call"
+        "The message of the last call that failed"
     )
     tensor = exports["RLMeshTensor"]
     assert tensor.kind == "opaque type"
@@ -341,14 +315,17 @@ def test_cpp_header_classes_and_members(standard: str) -> None:
         exports["RuntimeError"].signature
         == "class RuntimeError : public std::runtime_error"
     )
-    assert exports["ext::CancelledError"].signature == "class CancelledError"
+    assert (
+        exports["ext::CancelledError"].signature
+        == "class CancelledError : public std::exception"
+    )
     assert exports["spaces::Box"].qualified_name == "rlmesh::spaces::Box"
     assert exports["specs::EnvContract"].qualified_name == "rlmesh::specs::EnvContract"
     assert (
         exports["adapters::ModelSpec"].qualified_name == "rlmesh::adapters::ModelSpec"
     )
-    assert exports["recorder::SCHEMA"].kind == "constant"
-    assert exports["adapters::PARTS"].kind == "function"
+    assert exports["adapters::LEFT_ARM"].kind == "constant"
+    assert exports["trial_index"].kind == "function"
     assert "Result" not in exports
     assert "Error" not in exports
     assert not any(

@@ -64,7 +64,7 @@ static RLMeshStatus payload_load(void* ud, const RLMeshValue* config) {
   if (s->typed)
     rlmesh_ext_callback_set_tagged_error_payload(s, free_payload, &payload_tag);
   else
-    rlmesh_ext_callback_set_error_payload(s, free_payload);
+    rlmesh_ext_callback_set_tagged_error_payload(s, free_payload, NULL);
   return RLMESH_ERR_INVALID_ARGUMENT;
 }
 static void payload_ownership(void) {
@@ -209,7 +209,7 @@ static void a_preprocess_stage_feeds_the_forward(void) {
   RLMeshValue *next_step = NULL, *metadata = NULL;
   CHECK(rlmesh_value_text(rlmesh_str("NextStep"), &next_step) == RLMESH_OK);
   const RLMeshStr key = rlmesh_str("autoreset_mode");
-  const RLMeshValue* values[] = {next_step};
+  RLMeshValue* values[] = {next_step};
   CHECK(rlmesh_value_dict(&key, values, 1, &metadata) == RLMESH_OK);
   va.metadata = metadata;
   RLMeshVectorEnv* vector = NULL;
@@ -233,19 +233,21 @@ static void a_preprocess_stage_feeds_the_forward(void) {
     RLMeshModel* model = NULL;
     CHECK(rlmesh_model_new(&vt, &stage, NULL, &model) == RLMESH_OK);
     RLMeshRunResult* result = NULL;
-    CHECK(rlmesh_model_run(model, batch ? rlmesh_vector_env_target(vector) : rlmesh_env_target(env),
-                           &options, &result) == RLMESH_OK);
+    CHECK(rlmesh_run(rlmesh_model_target(model),
+                     batch ? rlmesh_vector_env_target(vector) : rlmesh_env_target(env), &options,
+                     &result) == RLMESH_OK);
     rlmesh_run_result_free(result);
     CHECK(stage.rows == (batch ? 0 : 1) && (stage.batches > 0) == (batch == 1) &&
           stage.spaces == 1 - batch);
     if (!batch) {
       stage.fail = true;
-      CHECK(rlmesh_model_run(model, rlmesh_env_target(env), NULL, &result) ==
+      CHECK(rlmesh_run(rlmesh_model_target(model), rlmesh_env_target(env), NULL, &result) ==
             RLMESH_ERR_INVALID_ARGUMENT);
       CHECK(strcmp(rlmesh_last_error_message(), "bad pixels") == 0);
       stage.fail = false;
       stage.empty = true;
-      CHECK(rlmesh_model_run(model, rlmesh_env_target(env), NULL, &result) == RLMESH_ERR_TYPE);
+      CHECK(rlmesh_run(rlmesh_model_target(model), rlmesh_env_target(env), NULL, &result) ==
+            RLMESH_ERR_TYPE);
     }
     rlmesh_model_free(model);
   }
@@ -276,32 +278,18 @@ int main(void) {
   vt.native_chunk = 0;
   CHECK(rlmesh_model_new(&vt, &state, NULL, &model) == RLMESH_OK && model);
   CHECK(state.loads == 1 && state.loaded_reads == 1 && state.frees == 0);
-  CHECK(rlmesh_model_allow_fusion(model));
-  bool has = true;
-  uint32_t chunk = 99;
-  rlmesh_model_native_chunk(model, &has, &chunk);
-  CHECK(!has);
-  RLMeshSpecArg spec = {RLMESH_SPEC_KIND_INVALID, NULL};
-  CHECK(rlmesh_model_spec(model, &spec) == RLMESH_OK && spec.kind == RLMESH_SPEC_KIND_NONE);
-  RLMeshBytes edition = {NULL, 0, 0};
-  CHECK(rlmesh_model_workflow_edition(model, &has, &edition) == RLMESH_OK && has);
-  rlmesh_bytes_free(edition);
-  RLMeshModel* clone = NULL;
-  CHECK(rlmesh_model_clone(model, &clone) == RLMESH_OK);
-  rlmesh_model_free(model);
-  CHECK(state.closes == 0 && state.frees == 0);
   RLMeshExtCancelToken* cancel = NULL;
   CHECK(rlmesh_ext_cancel_token_new(&cancel) == RLMESH_OK);
   CHECK(rlmesh_ext_cancel_token_cancel(cancel) == RLMESH_OK);
   RLMeshModelServeOptions so = RLMESH_MODEL_SERVE_OPTIONS_INIT;
   so.cancel = cancel;
-  CHECK(rlmesh_model_serve(clone, ":0/env", &so) == RLMESH_ERR_CANCELLED && state.closes == 0);
+  CHECK(rlmesh_model_serve(model, ":0/env", &so) == RLMESH_ERR_CANCELLED && state.closes == 0);
   rlmesh_ext_cancel_token_free(cancel);
-  CHECK(rlmesh_model_close(clone) == RLMESH_OK && state.closes == 1);
-  CHECK(rlmesh_model_close(clone) == RLMESH_OK && state.closes == 1);
-  CHECK(rlmesh_model_serve(clone, ":0/env", NULL) == RLMESH_ERR_RUNTIME);
+  CHECK(rlmesh_model_close(model) == RLMESH_OK && state.closes == 1);
+  CHECK(rlmesh_model_close(model) == RLMESH_OK && state.closes == 1);
+  CHECK(rlmesh_model_serve(model, ":0/env", NULL) == RLMESH_ERR_RUNTIME);
   CHECK(state.frees == 0);
-  rlmesh_model_free(clone);
+  rlmesh_model_free(model);
   CHECK(state.frees == 1);
 
   State failure = {0};
@@ -319,7 +307,7 @@ int main(void) {
   RLMeshValue* value = NULL;
   CHECK(rlmesh_value_int(1, &value) == RLMESH_OK);
   RLMeshStr key = rlmesh_str("weights");
-  const RLMeshValue* values[] = {value};
+  RLMeshValue* values[] = {value};
   CHECK(rlmesh_value_dict(&key, values, 1, &config) == RLMESH_OK);
   rlmesh_value_free(value);
   RLMeshLoadKey load_key = {"weights", true, {0}};

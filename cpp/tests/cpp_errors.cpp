@@ -26,7 +26,31 @@ struct RecoverableEnv {
   }
 };
 
+// Destroyed after main returns: neither a failing call there nor a running server ends the process.
+struct FailsAtExit {
+  ~FailsAtExit() {
+    try {
+      rlmesh::Value("late").as_int();
+      std::abort();
+    } catch (const rlmesh::TypeError&) {
+    }
+  }
+} fails_at_exit;
+std::optional<rlmesh::EnvServer> served_at_exit;
+
 int main() {
+  served_at_exit.emplace(RecoverableEnv{}, rlmesh::EnvServerOptions{":0/env"});
+  served_at_exit->start();
+  {
+    rlmesh::EnvServer first(RecoverableEnv{}, rlmesh::EnvServerOptions{":0/env"});
+    const rlmesh::EnvServer second(std::move(first));
+    try {
+      first.start();
+      assert(false);
+    } catch (const rlmesh::ValueError&) {
+    }
+    assert(!second.address().empty());
+  }
   try {
     rlmesh::Value("text").as_int();
     assert(false);

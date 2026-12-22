@@ -204,24 +204,24 @@ static void assigned_fields(void) {
   RLMeshStateTag gripper = {.struct_size = sizeof gripper};
   gripper.role = RLMESH_ADAPTERS_GRIPPER_POS;
   gripper.range = range;
-  RLMeshNodeEntry entries[1];
+  RLMeshNodeEntry entries[2] = {{0}}; /* the zeroed last one ends the list */
   entries[0].key = "gripper";
   entries[0].node.kind = RLMESH_NODE_STATE_TAG;
   entries[0].node.value = &gripper;
-  RLMeshNodeList dict = {entries, 1};
   RLMeshEnvTagsDesc desc = {.struct_size = sizeof desc};
   desc.observation.kind = RLMESH_NODE_DICT;
-  desc.observation.value = &dict;
+  desc.observation.value = entries;
   check_tags(&desc,
              "{\"observation\":{\"gripper\":{\"type\":\"state\",\"role\":\"proprio/gripper\","
              "\"range\":[0,0.04]}},\"action\":{\"components\":[]}}");
 }
 
 static void refusals(void) {
-  const RLMeshNodeList empty = {NULL, 0};
+  const RLMeshNodeEntry empty = {0};
   refuses_tags((RLMeshNode){0}, "observation: nothing is described here");
   refuses_tags((RLMeshNode){RLMESH_NODE_DICT, &empty}, "observation: the dict or tuple is empty");
-  refuses_tags((RLMeshNode){RLMESH_NODE_DICT, NULL}, "observation: null RLMeshNodeList");
+  refuses_tags((RLMeshNode){RLMESH_NODE_DICT, NULL},
+               "observation: the dict or tuple has no entries");
   refuses_tags((RLMeshNode){RLMESH_NODE_STATE_TAG, NULL}, "observation: null RLMeshStateTag");
   refuses_tags(
       (RLMeshNode)RLMESH_DICT({"arm", RLMESH_DICT({"pos", RLMESH_STATE_TAG(.part = "a")})}),
@@ -253,16 +253,14 @@ static void refusals(void) {
   refuses_tags(
       (RLMeshNode)RLMESH_STATE_TAG(.role = "proprio/eef_pos", .extra = "{\"role\": \"a\"}"),
       "observation: extra: \"role\" is set twice");
-  refuses_tags(
-      (RLMeshNode)RLMESH_STATE_TAG(.role = "proprio/eef_pos", .extra = "{\"new\": 1}"),
-      "feature \"<root>\" declares unrecognized field \"new\"; upgrade the runtime or drop "
-      "the field (or prefix it `x-` to mark it ignorable)");
+  refuses_tags((RLMeshNode)RLMESH_STATE_TAG(.role = "proprio/eef_pos", .extra = "{\"new\": 1}"),
+               "observation declares unrecognized field \"new\"; upgrade the runtime or drop "
+               "the field (or prefix it `x-` to mark it ignorable)");
 
-  RLMeshNodeEntry loop = {"k", {RLMESH_NODE_DICT, NULL}};
-  const RLMeshNodeList ring = {&loop, 1};
-  loop.node.value = &ring;
+  RLMeshNodeEntry ring[2] = {{"k", {RLMESH_NODE_DICT, NULL}}};
+  ring[0].node.value = ring;
   RLMeshEnvTags* tags = NULL;
-  const RLMeshEnvTagsDesc cyclic = {.struct_size = sizeof cyclic, .observation = loop.node};
+  const RLMeshEnvTagsDesc cyclic = {.struct_size = sizeof cyclic, .observation = ring[0].node};
   CHECK(rlmesh_env_tags_new(&cyclic, &tags) == RLMESH_ERR_INVALID_ARGUMENT);
   CHECK(strstr(rlmesh_last_error_message(), "k: the tree is more than 100 levels deep"));
   const RLMeshEnvTagsDesc no_size = {0};
@@ -290,6 +288,22 @@ static void arrays(void) {
         RLMESH_ERR_INVALID_ARGUMENT);
 }
 
+static void values_print(void) {
+  /* The array of owned values serves both the constructor and the cleanup. */
+  RLMeshValue *items[2] = {NULL}, *observation = NULL;
+  const RLMeshStr keys[] = {rlmesh_str("pos"), rlmesh_str("goal")};
+  CHECK(rlmesh_value_float(0.5, &items[0]) == RLMESH_OK);
+  CHECK(rlmesh_value_text(rlmesh_str("up"), &items[1]) == RLMESH_OK);
+  CHECK(rlmesh_value_dict(keys, items, 2, &observation) == RLMESH_OK);
+  for (int i = 0; i < 2; ++i) rlmesh_value_free(items[i]);
+  RLMeshBytes text = {0};
+  const char expected[] = "{\"pos\": 0.5, \"goal\": \"up\"}";
+  CHECK(rlmesh_value_repr(observation, &text) == RLMESH_OK);
+  CHECK(text.len == sizeof expected - 1 && memcmp(text.data, expected, text.len) == 0);
+  rlmesh_bytes_free(text);
+  rlmesh_value_free(observation);
+}
+
 int main(void) {
   CHECK(rlmesh_set_warning_handler(on_warning, NULL, NULL) == RLMESH_OK);
   check_tags(&TAGS, TAGS_JSON);
@@ -307,6 +321,7 @@ int main(void) {
   assigned_fields();
   refusals();
   arrays();
+  values_print();
   CHECK(warnings == 0);
   puts("c_authored OK");
   return 0;

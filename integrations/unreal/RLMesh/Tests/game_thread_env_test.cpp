@@ -111,10 +111,10 @@ try
 	{
 		rlmesh::RemoteEnv remote(rlmesh::RemoteEnvOptions{address});
 		EXPECT(remote.env_contract().id() == "Counter-v0");
-		EXPECT(remote.render_mode() == std::optional<std::string>("rgb_array"));
+		EXPECT(remote.env_contract().render_mode() == std::optional<std::string>("rgb_array"));
 		EXPECT(remote.metadata().contains_key(rlmesh::ENV_RESET_OPTIONS_KEY));
-		const auto tags = rlmesh::adapters::EnvTags::from_metadata(remote.metadata());
-		EXPECT(tags && *tags == counter_tags());
+		const rlmesh::Value published = remote.metadata().at(rlmesh::adapters::ENV_METADATA_KEY);
+		EXPECT(rlmesh::adapters::EnvTags::from_dict(published.as_dict()) == counter_tags());
 
 		pumped(server,
 			   [&]
@@ -146,7 +146,7 @@ try
 		silent.Render = frame;
 		auto plain = std::make_unique<FRLMeshGameThreadServer>(std::move(silent), ":0/env");
 		rlmesh::RemoteEnv remote(rlmesh::RemoteEnvOptions{plain->Address()});
-		EXPECT(!remote.render_mode());
+		EXPECT(!remote.env_contract().render_mode());
 		EXPECT(remote.metadata().empty());
 		EXPECT(!pumped(*plain,
 					   [&]

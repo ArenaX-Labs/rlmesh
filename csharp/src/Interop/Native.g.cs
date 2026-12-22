@@ -373,7 +373,7 @@ namespace RLMesh.Interop
     {
         public RLMeshBoundType type_;
 
-        [NativeTypeName("__AnonymousRecord_rlmesh_L869_C3")]
+        [NativeTypeName("__AnonymousRecord_rlmesh_L868_C3")]
         public _value_e__Union value;
 
         [StructLayout(LayoutKind.Explicit)]
@@ -446,10 +446,6 @@ namespace RLMesh.Interop
     }
 
     internal partial struct RLMeshAdapter
-    {
-    }
-
-    internal partial struct RLMeshWrappedPredict
     {
     }
 
@@ -754,21 +750,13 @@ namespace RLMesh.Interop
         public sbyte* extra;
     }
 
-    internal unsafe partial struct RLMeshFields
-    {
-        [NativeTypeName("const RLMeshField *const *")]
-        public RLMeshField** items;
-
-        [NativeTypeName("size_t")]
-        public UIntPtr len;
-    }
-
     internal unsafe partial struct RLMeshSplit
     {
         [NativeTypeName("size_t")]
         public UIntPtr struct_size;
 
-        public RLMeshFields fields;
+        [NativeTypeName("const RLMeshField *const *")]
+        public RLMeshField** fields;
 
         [NativeTypeName("const char *")]
         public sbyte* extra;
@@ -994,21 +982,13 @@ namespace RLMesh.Interop
         }
     }
 
-    internal unsafe partial struct RLMeshStateParts
-    {
-        [NativeTypeName("const RLMeshStatePart *const *")]
-        public RLMeshStatePart** items;
-
-        [NativeTypeName("size_t")]
-        public UIntPtr len;
-    }
-
     internal unsafe partial struct RLMeshState
     {
         [NativeTypeName("size_t")]
         public UIntPtr struct_size;
 
-        public RLMeshStateParts components;
+        [NativeTypeName("const RLMeshStatePart *const *")]
+        public RLMeshStatePart** components;
 
         [NativeTypeName("uint32_t")]
         public uint pad_to;
@@ -1134,15 +1114,6 @@ namespace RLMesh.Interop
         public sbyte* extra;
     }
 
-    internal unsafe partial struct RLMeshActuators
-    {
-        [NativeTypeName("const RLMeshActuator *const *")]
-        public RLMeshActuator** items;
-
-        [NativeTypeName("size_t")]
-        public UIntPtr len;
-    }
-
     [NativeTypeName("unsigned int")]
     internal enum RLMeshNodeKind : uint
     {
@@ -1175,15 +1146,6 @@ namespace RLMesh.Interop
         public RLMeshNode node;
     }
 
-    internal unsafe partial struct RLMeshNodeList
-    {
-        [NativeTypeName("const RLMeshNodeEntry *")]
-        public RLMeshNodeEntry* entries;
-
-        [NativeTypeName("size_t")]
-        public UIntPtr len;
-    }
-
     internal unsafe partial struct RLMeshEnvTagsDesc
     {
         [NativeTypeName("size_t")]
@@ -1191,20 +1153,22 @@ namespace RLMesh.Interop
 
         public RLMeshNode observation;
 
-        public RLMeshActuators action;
+        [NativeTypeName("const RLMeshActuator *const *")]
+        public RLMeshActuator** action;
 
         [NativeTypeName("const double *")]
         public double* clip;
     }
 
-    internal partial struct RLMeshModelSpecDesc
+    internal unsafe partial struct RLMeshModelSpecDesc
     {
         [NativeTypeName("size_t")]
         public UIntPtr struct_size;
 
         public RLMeshNode input;
 
-        public RLMeshActuators output;
+        [NativeTypeName("const RLMeshActuator *const *")]
+        public RLMeshActuator** output;
 
         [NativeTypeName("RLMeshProjection[8]")]
         public _allow_e__FixedBuffer allow;
@@ -1238,33 +1202,6 @@ namespace RLMesh.Interop
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     internal unsafe delegate RLMeshStatus RLMeshObsTransformFn(void* user_data, [NativeTypeName("const RLMeshValue *")] RLMeshValue* value, RLMeshValue** @out);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    internal unsafe delegate RLMeshStatus RLMeshPredictFn(void* user_data, [NativeTypeName("const RLMeshValue *")] RLMeshValue* value, RLMeshValue** @out);
-
-    internal partial struct RLMeshAdapterVtable
-    {
-        [NativeTypeName("size_t")]
-        public UIntPtr struct_size;
-
-        [NativeTypeName("RLMeshStatus (*)(void *, const RLMeshValue *, RLMeshValue **)")]
-        public IntPtr transform_obs;
-
-        [NativeTypeName("RLMeshStatus (*)(void *, const RLMeshValue *, RLMeshValue **)")]
-        public IntPtr transform_action;
-
-        [NativeTypeName("RLMeshStatus (*)(void *)")]
-        public IntPtr reset;
-
-        [NativeTypeName("RLMeshStatus (*)(void *, const RLMeshValue *)")]
-        public IntPtr observe;
-
-        [NativeTypeName("RLMeshStatus (*)(void *, const char **)")]
-        public IntPtr explain;
-
-        [NativeTypeName("void (*)(void *)")]
-        public IntPtr free_user_data;
-    }
 
     internal partial struct RLMeshEnvServer
     {
@@ -1439,19 +1376,7 @@ namespace RLMesh.Interop
     {
     }
 
-    internal partial struct RLMeshVariant
-    {
-    }
-
     internal partial struct RLMeshVariantSink
-    {
-    }
-
-    internal partial struct RLMeshVariantList
-    {
-    }
-
-    internal partial struct RLMeshTagParamList
     {
     }
 
@@ -1549,15 +1474,6 @@ namespace RLMesh.Interop
 
         [NativeTypeName("void (*)(void *)")]
         public IntPtr free_user_data;
-    }
-
-    internal unsafe partial struct RLMeshVariantOptions
-    {
-        [NativeTypeName("size_t")]
-        public UIntPtr struct_size;
-
-        [NativeTypeName("const RLMeshValue *")]
-        public RLMeshValue* metadata;
     }
 
     internal partial struct RLMeshModel
@@ -1789,23 +1705,6 @@ namespace RLMesh.Interop
         RLMESH_DESCRIBE_KIND_MODEL = 2,
     }
 
-    internal unsafe partial struct RLMeshDescribeOptions
-    {
-        [NativeTypeName("size_t")]
-        public UIntPtr struct_size;
-
-        [NativeTypeName("const char *")]
-        public sbyte* generated_at;
-
-        public RLMeshDescribeKind kind;
-
-        [NativeTypeName("_Bool")]
-        public byte has_kind;
-
-        [NativeTypeName("uint8_t[3]")]
-        public fixed byte _reserved[3];
-    }
-
     internal unsafe partial struct RLMeshDescribeJsonOptions
     {
         [NativeTypeName("size_t")]
@@ -1971,10 +1870,6 @@ namespace RLMesh.Interop
     {
     }
 
-    internal partial struct RLMeshTelemetryRow
-    {
-    }
-
     internal partial struct RLMeshRunHooks
     {
     }
@@ -2074,6 +1969,35 @@ namespace RLMesh.Interop
         public sbyte* end_reason;
     }
 
+    internal unsafe partial struct RLMeshTelemetryRow
+    {
+        [NativeTypeName("size_t")]
+        public UIntPtr struct_size;
+
+        [NativeTypeName("const char *")]
+        public sbyte* op;
+
+        [NativeTypeName("const char *")]
+        public sbyte* component;
+
+        [NativeTypeName("const char *")]
+        public sbyte* metric;
+
+        [NativeTypeName("const char *")]
+        public sbyte* unit;
+
+        [NativeTypeName("int64_t")]
+        public long count;
+
+        public double avg;
+
+        public double p50;
+
+        public double p95;
+
+        public double p99;
+    }
+
     internal unsafe partial struct RLMeshRunResultOptions
     {
         [NativeTypeName("size_t")]
@@ -2119,37 +2043,8 @@ namespace RLMesh.Interop
         public RLMeshValue* config;
     }
 
-    internal partial struct RLMeshReadItem
-    {
-    }
-
-    internal partial struct RLMeshReader
-    {
-    }
-
     internal partial struct RLMeshFrameSources
     {
-    }
-
-    internal partial struct RLMeshRunContextVtable
-    {
-        [NativeTypeName("size_t")]
-        public UIntPtr struct_size;
-
-        [NativeTypeName("RLMeshStatus (*)(void *, RLMeshEnvContract **)")]
-        public IntPtr contract;
-
-        [NativeTypeName("RLMeshStatus (*)(void *, uint64_t *)")]
-        public IntPtr num_envs;
-
-        [NativeTypeName("RLMeshStatus (*)(void *, const RLMeshValue *, const RLMeshReadItem *, RLMeshValue **)")]
-        public IntPtr read;
-
-        [NativeTypeName("RLMeshStatus (*)(void *, RLMeshFrameSources **)")]
-        public IntPtr frame_sources;
-
-        [NativeTypeName("void (*)(void *)")]
-        public IntPtr free_user_data;
     }
 
     internal unsafe partial struct RLMeshStepEvent
@@ -2195,15 +2090,6 @@ namespace RLMesh.Interop
 
         [NativeTypeName("const RLMeshValue *")]
         public RLMeshValue* final_observation;
-    }
-
-    [NativeTypeName("unsigned int")]
-    internal enum RLMeshFlowKind : uint
-    {
-        RLMESH_FLOW_KIND_INVALID = 0,
-        RLMESH_FLOW_KIND_CONTINUE = 1,
-        RLMESH_FLOW_KIND_END_EPISODE = 2,
-        RLMESH_FLOW_KIND_STOP = 3,
     }
 
     internal partial struct RLMeshFlow
@@ -2370,22 +2256,7 @@ namespace RLMesh.Interop
         public fixed byte _reserved[7];
     }
 
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    internal unsafe delegate RLMeshStatus RLMeshRenderFn(void* user_data, RLMeshValue** @out);
-
     internal partial struct RLMeshRecorder
-    {
-    }
-
-    internal partial struct RLMeshMediaRef
-    {
-    }
-
-    internal partial struct RLMeshEpisodeRecord
-    {
-    }
-
-    internal partial struct RLMeshWorkloadRecord
     {
     }
 
@@ -2442,9 +2313,6 @@ namespace RLMesh.Interop
         [NativeTypeName("size_t")]
         public UIntPtr cameras_len;
 
-        [NativeTypeName("const RLMeshRunContext *")]
-        public RLMeshRunContext* binding;
-
         [NativeTypeName("const char *const *")]
         public sbyte** video_info_keys;
 
@@ -2483,79 +2351,6 @@ namespace RLMesh.Interop
 
         [NativeTypeName("uint8_t[6]")]
         public fixed byte _reserved[6];
-    }
-
-    internal partial struct RLMeshMediaRefOptions
-    {
-        [NativeTypeName("size_t")]
-        public UIntPtr struct_size;
-
-        [NativeTypeName("_Bool")]
-        public byte has_frame_count;
-
-        [NativeTypeName("int64_t")]
-        public long frame_count;
-
-        [NativeTypeName("_Bool")]
-        public byte has_width;
-
-        [NativeTypeName("int64_t")]
-        public long width;
-
-        [NativeTypeName("_Bool")]
-        public byte has_height;
-
-        [NativeTypeName("int64_t")]
-        public long height;
-
-        [NativeTypeName("_Bool")]
-        public byte has_fps;
-
-        public double fps;
-    }
-
-    internal unsafe partial struct RLMeshEpisodeRecordOptions
-    {
-        [NativeTypeName("size_t")]
-        public UIntPtr struct_size;
-
-        [NativeTypeName("_Bool")]
-        public byte has_success;
-
-        [NativeTypeName("_Bool")]
-        public byte success;
-
-        public double duration_s;
-
-        [NativeTypeName("_Bool")]
-        public byte included_in_metrics;
-
-        [NativeTypeName("const RLMeshMediaRef *const *")]
-        public RLMeshMediaRef** media;
-
-        [NativeTypeName("size_t")]
-        public UIntPtr media_len;
-
-        [NativeTypeName("const char *")]
-        public sbyte* end_reason;
-    }
-
-    internal unsafe partial struct RLMeshWorkloadRecordOptions
-    {
-        [NativeTypeName("size_t")]
-        public UIntPtr struct_size;
-
-        [NativeTypeName("const RLMeshValue *")]
-        public RLMeshValue* config;
-
-        [NativeTypeName("const RLMeshEpisodeRecord *const *")]
-        public RLMeshEpisodeRecord** episodes;
-
-        [NativeTypeName("size_t")]
-        public UIntPtr episodes_len;
-
-        [NativeTypeName("const char *")]
-        public sbyte* stop_reason;
     }
 
     internal static unsafe partial class Native
@@ -2605,9 +2400,6 @@ namespace RLMesh.Interop
         public static extern RLMeshStatus rlmesh_build_info(RLMeshBuildInfo* @out);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_build_info_repr([NativeTypeName("struct RLMeshBytes *")] RLMeshBytes* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         [return: NativeTypeName("const char *")]
         public static extern sbyte* rlmesh_current_workflow_edition();
 
@@ -2625,10 +2417,6 @@ namespace RLMesh.Interop
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         [return: NativeTypeName("const char *")]
         public static extern sbyte* rlmesh_dtype_str(RLMeshDType dtype);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        [return: NativeTypeName("size_t")]
-        public static extern UIntPtr rlmesh_ext_dtype_size(RLMeshDType dtype);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         [return: NativeTypeName("const char *")]
@@ -2727,13 +2515,13 @@ namespace RLMesh.Interop
         public static extern RLMeshStatus rlmesh_value_tensor([NativeTypeName("const RLMeshTensor *")] RLMeshTensor* tensor, RLMeshValue** @out);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_value_list([NativeTypeName("const RLMeshValue *const *")] RLMeshValue** items, [NativeTypeName("size_t")] UIntPtr n, RLMeshValue** @out);
+        public static extern RLMeshStatus rlmesh_value_list([NativeTypeName("RLMeshValue *const *")] RLMeshValue** items, [NativeTypeName("size_t")] UIntPtr n, RLMeshValue** @out);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_value_tuple([NativeTypeName("const RLMeshValue *const *")] RLMeshValue** items, [NativeTypeName("size_t")] UIntPtr n, RLMeshValue** @out);
+        public static extern RLMeshStatus rlmesh_value_tuple([NativeTypeName("RLMeshValue *const *")] RLMeshValue** items, [NativeTypeName("size_t")] UIntPtr n, RLMeshValue** @out);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_value_dict([NativeTypeName("const RLMeshStr *")] RLMeshStr* keys, [NativeTypeName("const RLMeshValue *const *")] RLMeshValue** values, [NativeTypeName("size_t")] UIntPtr n, RLMeshValue** @out);
+        public static extern RLMeshStatus rlmesh_value_dict([NativeTypeName("const RLMeshStr *")] RLMeshStr* keys, [NativeTypeName("RLMeshValue *const *")] RLMeshValue** values, [NativeTypeName("size_t")] UIntPtr n, RLMeshValue** @out);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshStatus rlmesh_value_as_bool([NativeTypeName("const RLMeshValue *")] RLMeshValue* value, [NativeTypeName("_Bool *")] bool* @out);
@@ -2769,7 +2557,7 @@ namespace RLMesh.Interop
         public static extern RLMeshStatus rlmesh_value_dict_get([NativeTypeName("const RLMeshValue *")] RLMeshValue* value, RLMeshStr key, [NativeTypeName("const RLMeshValue **")] RLMeshValue** @out);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_value_dict_contains_key([NativeTypeName("const RLMeshValue *")] RLMeshValue* value, RLMeshStr key, [NativeTypeName("_Bool *")] bool* @out);
+        public static extern RLMeshStatus rlmesh_value_repr([NativeTypeName("const RLMeshValue *")] RLMeshValue* value, [NativeTypeName("struct RLMeshBytes *")] RLMeshBytes* @out);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshStatus rlmesh_value_array([NativeTypeName("const void *")] void* data, RLMeshDType dtype, [NativeTypeName("const int64_t *")] long* shape, [NativeTypeName("size_t")] UIntPtr shape_len, RLMeshValue** @out);
@@ -2808,12 +2596,6 @@ namespace RLMesh.Interop
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshEnvContract* rlmesh_env_contract_clone([NativeTypeName("const RLMeshEnvContract *")] RLMeshEnvContract* contract);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshEnvContract* rlmesh_env_contract_env([NativeTypeName("const RLMeshEnvContract *")] RLMeshEnvContract* contract);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshEnvContract* rlmesh_env_contract_spec([NativeTypeName("const RLMeshEnvContract *")] RLMeshEnvContract* contract);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern void rlmesh_env_contract_free(RLMeshEnvContract* contract);
@@ -2860,9 +2642,6 @@ namespace RLMesh.Interop
         public static extern RLMeshStatus rlmesh_space_spec_repr([NativeTypeName("const RLMeshSpaceSpec *")] RLMeshSpaceSpec* spec, RLMeshBytes* @out);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_spaces_space_from_spec([NativeTypeName("const RLMeshSpaceSpec *")] RLMeshSpaceSpec* spec, RLMeshSpace** @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshStatus rlmesh_space_new([NativeTypeName("const RLMeshSpaceSpec *")] RLMeshSpaceSpec* spec, RLMeshSpace** @out);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
@@ -2877,9 +2656,6 @@ namespace RLMesh.Interop
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshSpaceKind rlmesh_space_kind([NativeTypeName("const RLMeshSpace *")] RLMeshSpace* space);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshDType rlmesh_space_dtype([NativeTypeName("const RLMeshSpace *")] RLMeshSpace* space);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshStatus rlmesh_space_shape([NativeTypeName("const RLMeshSpace *")] RLMeshSpace* space, [NativeTypeName("int64_t *")] long* @out, [NativeTypeName("size_t")] UIntPtr capacity, [NativeTypeName("size_t *")] UIntPtr* out_len);
@@ -2905,9 +2681,6 @@ namespace RLMesh.Interop
         public static extern RLMeshStatus rlmesh_box_new(RLMeshBound low, RLMeshBound high, [NativeTypeName("const int64_t *")] long* shape, [NativeTypeName("size_t")] UIntPtr shape_len, [NativeTypeName("const RLMeshBoxOptions *")] RLMeshBoxOptions* options, [NativeTypeName("RLMeshBox **")] RLMeshSpace** @out);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_box_from_spec([NativeTypeName("const RLMeshSpaceSpec *")] RLMeshSpaceSpec* spec, [NativeTypeName("RLMeshBox **")] RLMeshSpace** @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshStatus rlmesh_box_low([NativeTypeName("const RLMeshBox *")] RLMeshSpace* box, RLMeshBound* @out, [NativeTypeName("size_t")] UIntPtr capacity, [NativeTypeName("size_t *")] UIntPtr* out_len);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
@@ -2923,9 +2696,6 @@ namespace RLMesh.Interop
         public static extern RLMeshStatus rlmesh_discrete_new([NativeTypeName("int64_t")] long n, [NativeTypeName("const RLMeshDiscreteOptions *")] RLMeshDiscreteOptions* options, [NativeTypeName("RLMeshDiscrete **")] RLMeshSpace** @out);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_discrete_from_spec([NativeTypeName("const RLMeshSpaceSpec *")] RLMeshSpaceSpec* spec, [NativeTypeName("RLMeshDiscrete **")] RLMeshSpace** @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshStatus rlmesh_discrete_n([NativeTypeName("const RLMeshDiscrete *")] RLMeshSpace* space, [NativeTypeName("int64_t *")] long* @out);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
@@ -2933,9 +2703,6 @@ namespace RLMesh.Interop
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshStatus rlmesh_dict_new([NativeTypeName("const RLMeshStr *")] RLMeshStr* spaces_keys, [NativeTypeName("const RLMeshSpaceSpec *const *")] RLMeshSpaceSpec** spaces, [NativeTypeName("size_t")] UIntPtr spaces_len, [NativeTypeName("RLMeshDict **")] RLMeshSpace** @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_dict_from_spec([NativeTypeName("const RLMeshSpaceSpec *")] RLMeshSpaceSpec* spec, [NativeTypeName("RLMeshDict **")] RLMeshSpace** @out);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshStatus rlmesh_dict_len([NativeTypeName("const RLMeshDict *")] RLMeshSpace* dict, [NativeTypeName("size_t *")] UIntPtr* @out);
@@ -2948,9 +2715,6 @@ namespace RLMesh.Interop
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshStatus rlmesh_dict_get([NativeTypeName("const RLMeshDict *")] RLMeshSpace* dict, RLMeshStr key, [NativeTypeName("const RLMeshSpace **")] RLMeshSpace** @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_dict_contains_key([NativeTypeName("const RLMeshDict *")] RLMeshSpace* dict, RLMeshStr key, [NativeTypeName("_Bool *")] bool* @out);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshStatus rlmesh_multi_binary_new([NativeTypeName("const int64_t *")] long* shape, [NativeTypeName("size_t")] UIntPtr shape_len, RLMeshSpace** @out);
@@ -2997,13 +2761,7 @@ namespace RLMesh.Interop
         public static extern RLMeshStatus rlmesh_model_spec_to_dict([NativeTypeName("const RLMeshModelSpec *")] RLMeshModelSpec* value, RLMeshValue** @out);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_model_spec_to_metadata([NativeTypeName("const RLMeshModelSpec *")] RLMeshModelSpec* value, RLMeshValue** @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshStatus rlmesh_model_spec_from_dict([NativeTypeName("const RLMeshValue *")] RLMeshValue* data, RLMeshModelSpec** @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_model_spec_from_metadata([NativeTypeName("const RLMeshValue *")] RLMeshValue* metadata, RLMeshModelSpec** @out);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshStatus rlmesh_model_spec_from_json([NativeTypeName("const char *")] sbyte* payload, RLMeshModelSpec** @out);
@@ -3025,13 +2783,7 @@ namespace RLMesh.Interop
         public static extern RLMeshStatus rlmesh_env_tags_to_dict([NativeTypeName("const RLMeshEnvTags *")] RLMeshEnvTags* value, RLMeshValue** @out);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_env_tags_to_metadata([NativeTypeName("const RLMeshEnvTags *")] RLMeshEnvTags* value, RLMeshValue** @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshStatus rlmesh_env_tags_from_dict([NativeTypeName("const RLMeshValue *")] RLMeshValue* data, RLMeshEnvTags** @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_env_tags_from_metadata([NativeTypeName("const RLMeshValue *")] RLMeshValue* metadata, RLMeshEnvTags** @out);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshStatus rlmesh_env_tags_from_json([NativeTypeName("const char *")] sbyte* payload, RLMeshEnvTags** @out);
@@ -3046,26 +2798,10 @@ namespace RLMesh.Interop
         public static extern RLMeshStatus rlmesh_obs_transform_new([NativeTypeName("RLMeshObsTransformFn")] IntPtr fn, void* user_data, [NativeTypeName("void (*)(void *)")] IntPtr free_user_data, RLMeshObsTransform** @out);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshObsTransform* rlmesh_obs_transform_clone([NativeTypeName("const RLMeshObsTransform *")] RLMeshObsTransform* transform);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern void rlmesh_obs_transform_free(RLMeshObsTransform* transform);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        [return: NativeTypeName("_Bool")]
-        public static extern byte rlmesh_obs_transform_equals([NativeTypeName("const RLMeshObsTransform *")] RLMeshObsTransform* a, [NativeTypeName("const RLMeshObsTransform *")] RLMeshObsTransform* b);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_advisory_equals([NativeTypeName("const RLMeshAdvisory *")] RLMeshAdvisory* a, [NativeTypeName("const RLMeshAdvisory *")] RLMeshAdvisory* b, [NativeTypeName("_Bool *")] bool* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshStatus rlmesh_advisory_repr([NativeTypeName("const RLMeshAdvisory *")] RLMeshAdvisory* value, RLMeshBytes* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_adapter_new([NativeTypeName("const RLMeshAdapterVtable *")] RLMeshAdapterVtable* vtable, void* user_data, RLMeshAdapter** @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshAdapter* rlmesh_adapter_clone([NativeTypeName("const RLMeshAdapter *")] RLMeshAdapter* adapter);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern void rlmesh_adapter_free(RLMeshAdapter* adapter);
@@ -3092,31 +2828,11 @@ namespace RLMesh.Interop
         public static extern RLMeshStatus rlmesh_adapter_explain([NativeTypeName("const RLMeshAdapter *")] RLMeshAdapter* adapter, RLMeshBytes* @out);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_adapter_advisories_len([NativeTypeName("const RLMeshAdapter *")] RLMeshAdapter* adapter, [NativeTypeName("size_t *")] UIntPtr* @out);
+        [return: NativeTypeName("size_t")]
+        public static extern UIntPtr rlmesh_adapter_advisories_len([NativeTypeName("const RLMeshAdapter *")] RLMeshAdapter* adapter);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshStatus rlmesh_adapter_advisories_get([NativeTypeName("const RLMeshAdapter *")] RLMeshAdapter* adapter, [NativeTypeName("size_t")] UIntPtr i, RLMeshAdvisory* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_adapter_history_keys_len([NativeTypeName("const RLMeshAdapter *")] RLMeshAdapter* adapter, [NativeTypeName("size_t *")] UIntPtr* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_adapter_history_keys_get([NativeTypeName("const RLMeshAdapter *")] RLMeshAdapter* adapter, [NativeTypeName("size_t")] UIntPtr i, RLMeshStr* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_adapter_history_windows_len([NativeTypeName("const RLMeshAdapter *")] RLMeshAdapter* adapter, [NativeTypeName("size_t *")] UIntPtr* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_adapter_history_windows_get([NativeTypeName("const RLMeshAdapter *")] RLMeshAdapter* adapter, [NativeTypeName("size_t")] UIntPtr i, RLMeshStr* out_placement, [NativeTypeName("uint64_t *")] ulong* out_span, [NativeTypeName("uint64_t *")] ulong* out_frame_bytes);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_adapter_wrap_predict(RLMeshAdapter* adapter, [NativeTypeName("RLMeshPredictFn")] IntPtr predict_fn, void* user_data, [NativeTypeName("void (*)(void *)")] IntPtr free_user_data, RLMeshWrappedPredict** @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_wrapped_predict_call(RLMeshWrappedPredict* predict, [NativeTypeName("const RLMeshValue *")] RLMeshValue* raw_obs, RLMeshValue** out_action);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern void rlmesh_wrapped_predict_free(RLMeshWrappedPredict* predict);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshStatus rlmesh_adapters_tag(RLMeshEnv* env, [NativeTypeName("const RLMeshEnvTags *")] RLMeshEnvTags* tags, [NativeTypeName("const RLMeshTagOptions *")] RLMeshTagOptions* options);
@@ -3202,16 +2918,7 @@ namespace RLMesh.Interop
         public static extern void rlmesh_env_factory_free(RLMeshEnvFactory* factory);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_env_factory_prepare(RLMeshEnvFactory* factory);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshStatus rlmesh_env_factory_make(RLMeshEnvFactory* factory, [NativeTypeName("const RLMeshValue *")] RLMeshValue* kwargs, RLMeshEnv** out_env, RLMeshVectorEnv** out_vector_env);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_env_factory_enumerate_variants(RLMeshEnvFactory* factory, RLMeshVariantList** @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_env_factory_close(RLMeshEnvFactory* factory);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshStatus rlmesh_env_factory_serve(RLMeshEnvFactory* factory, [NativeTypeName("const char *")] sbyte* address, [NativeTypeName("const RLMeshEnvFactoryServeOptions *")] RLMeshEnvFactoryServeOptions* options);
@@ -3220,68 +2927,7 @@ namespace RLMesh.Interop
         public static extern RLMeshStatus rlmesh_ext_env_factory_start(RLMeshEnvFactory* factory, [NativeTypeName("const char *")] sbyte* address, [NativeTypeName("const RLMeshEnvFactoryServeOptions *")] RLMeshEnvFactoryServeOptions* options, RLMeshEnvServer** @out);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_env_factory_reset_options([NativeTypeName("const RLMeshEnvFactory *")] RLMeshEnvFactory* env_factory, RLMeshValue** @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_env_factory_tag_params([NativeTypeName("const RLMeshEnvFactory *")] RLMeshEnvFactory* env_factory, RLMeshTagParamList** @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        [return: NativeTypeName("size_t")]
-        public static extern UIntPtr rlmesh_variant_list_len([NativeTypeName("const RLMeshVariantList *")] RLMeshVariantList* variant_list);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        [return: NativeTypeName("const RLMeshVariant *")]
-        public static extern RLMeshVariant* rlmesh_variant_list_get([NativeTypeName("const RLMeshVariantList *")] RLMeshVariantList* variant_list, [NativeTypeName("size_t")] UIntPtr index);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern void rlmesh_variant_list_free(RLMeshVariantList* variant_list);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        [return: NativeTypeName("size_t")]
-        public static extern UIntPtr rlmesh_tag_param_list_len([NativeTypeName("const RLMeshTagParamList *")] RLMeshTagParamList* tag_param_list);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        [return: NativeTypeName("const RLMeshTagParam *")]
-        public static extern RLMeshTagParam* rlmesh_tag_param_list_get([NativeTypeName("const RLMeshTagParamList *")] RLMeshTagParamList* tag_param_list, [NativeTypeName("size_t")] UIntPtr index);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern void rlmesh_tag_param_list_free(RLMeshTagParamList* tag_param_list);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_variant_new([NativeTypeName("const char *")] sbyte* id, [NativeTypeName("const RLMeshValue *")] RLMeshValue* @params, [NativeTypeName("const RLMeshVariantOptions *")] RLMeshVariantOptions* options, RLMeshVariant** @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern void rlmesh_variant_free(RLMeshVariant* variant);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_variant_id([NativeTypeName("const RLMeshVariant *")] RLMeshVariant* variant, RLMeshBytes* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        [return: NativeTypeName("const RLMeshValue *")]
-        public static extern RLMeshValue* rlmesh_variant_params([NativeTypeName("const RLMeshVariant *")] RLMeshVariant* variant);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        [return: NativeTypeName("const RLMeshValue *")]
-        public static extern RLMeshValue* rlmesh_variant_metadata([NativeTypeName("const RLMeshVariant *")] RLMeshVariant* variant);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_variant_repr([NativeTypeName("const RLMeshVariant *")] RLMeshVariant* variant, RLMeshBytes* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        [return: NativeTypeName("_Bool")]
-        public static extern byte rlmesh_variant_equals([NativeTypeName("const RLMeshVariant *")] RLMeshVariant* a, [NativeTypeName("const RLMeshVariant *")] RLMeshVariant* b);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_variant_set_id(RLMeshVariant* variant, [NativeTypeName("const char *")] sbyte* id);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_variant_set_params(RLMeshVariant* variant, [NativeTypeName("const RLMeshValue *")] RLMeshValue* @params);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_variant_set_metadata(RLMeshVariant* variant, [NativeTypeName("const RLMeshValue *")] RLMeshValue* metadata);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_variant_sink_push(RLMeshVariantSink* sink, RLMeshVariant* variant);
+        public static extern RLMeshStatus rlmesh_variant_sink_push(RLMeshVariantSink* sink, [NativeTypeName("const char *")] sbyte* id, [NativeTypeName("const RLMeshValue *")] RLMeshValue* @params, [NativeTypeName("const RLMeshValue *")] RLMeshValue* metadata);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         [return: NativeTypeName("_Bool")]
@@ -3311,48 +2957,20 @@ namespace RLMesh.Interop
         public static extern RLMeshStatus rlmesh_model_from_address([NativeTypeName("const char *")] sbyte* address, [NativeTypeName("const RLMeshRemoteModelOptions *")] RLMeshRemoteModelOptions* options, RLMeshModel** @out);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_model_clone([NativeTypeName("const RLMeshModel *")] RLMeshModel* model, RLMeshModel** @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshStatus rlmesh_model_close(RLMeshModel* model);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern void rlmesh_model_free(RLMeshModel* model);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_model_spec([NativeTypeName("const RLMeshModel *")] RLMeshModel* model, RLMeshSpecArg* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        [return: NativeTypeName("_Bool")]
-        public static extern byte rlmesh_model_allow_fusion([NativeTypeName("const RLMeshModel *")] RLMeshModel* model);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern void rlmesh_model_native_chunk([NativeTypeName("const RLMeshModel *")] RLMeshModel* model, [NativeTypeName("_Bool *")] bool* out_has, [NativeTypeName("uint32_t *")] uint* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern void rlmesh_model_execution_horizon([NativeTypeName("const RLMeshModel *")] RLMeshModel* model, [NativeTypeName("_Bool *")] bool* out_has, [NativeTypeName("uint32_t *")] uint* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_model_workflow_edition([NativeTypeName("const RLMeshModel *")] RLMeshModel* model, [NativeTypeName("_Bool *")] bool* out_has, RLMeshBytes* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         [return: NativeTypeName("int64_t")]
         public static extern long rlmesh_predict_seed([NativeTypeName("int64_t")] long episode_seed, [NativeTypeName("uint64_t")] ulong predict_index);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_model_vtable_describe([NativeTypeName("const RLMeshModelVtable *")] RLMeshModelVtable* vtable, [NativeTypeName("const RLMeshDescribeOptions *")] RLMeshDescribeOptions* options, RLMeshValue** @out);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshStatus rlmesh_model_vtable_describe_json([NativeTypeName("const RLMeshModelVtable *")] RLMeshModelVtable* vtable, [NativeTypeName("const RLMeshDescribeJsonOptions *")] RLMeshDescribeJsonOptions* options, RLMeshBytes* @out);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_model_describe([NativeTypeName("const RLMeshModel *")] RLMeshModel* model, [NativeTypeName("const RLMeshDescribeOptions *")] RLMeshDescribeOptions* options, RLMeshValue** @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshStatus rlmesh_model_describe_json([NativeTypeName("const RLMeshModel *")] RLMeshModel* model, [NativeTypeName("const RLMeshDescribeJsonOptions *")] RLMeshDescribeJsonOptions* options, RLMeshBytes* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_env_factory_describe(RLMeshEnvFactory* env_factory, [NativeTypeName("const RLMeshDescribeOptions *")] RLMeshDescribeOptions* options, RLMeshValue** @out);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshStatus rlmesh_env_factory_describe_json(RLMeshEnvFactory* env_factory, [NativeTypeName("const RLMeshDescribeJsonOptions *")] RLMeshDescribeJsonOptions* options, RLMeshBytes* @out);
@@ -3406,18 +3024,11 @@ namespace RLMesh.Interop
         public static extern RLMeshStatus rlmesh_run_result_new([NativeTypeName("const RLMeshRunResultOptions *")] RLMeshRunResultOptions* options, RLMeshRunResult** @out);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshRunResult* rlmesh_run_result_clone([NativeTypeName("const RLMeshRunResult *")] RLMeshRunResult* run_result);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern void rlmesh_run_result_free(RLMeshRunResult* run_result);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         [return: NativeTypeName("size_t")]
         public static extern UIntPtr rlmesh_run_result_episodes_len([NativeTypeName("const RLMeshRunResult *")] RLMeshRunResult* run_result);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        [return: NativeTypeName("size_t")]
-        public static extern UIntPtr rlmesh_run_result_num_episodes([NativeTypeName("const RLMeshRunResult *")] RLMeshRunResult* run_result);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         [return: NativeTypeName("int64_t")]
@@ -3444,7 +3055,7 @@ namespace RLMesh.Interop
         public static extern UIntPtr rlmesh_run_result_telemetry_len([NativeTypeName("const RLMeshRunResult *")] RLMeshRunResult* run_result);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_run_result_telemetry_get([NativeTypeName("const RLMeshRunResult *")] RLMeshRunResult* run_result, [NativeTypeName("size_t")] UIntPtr i, RLMeshTelemetryRow** @out);
+        public static extern RLMeshStatus rlmesh_run_result_telemetry_get([NativeTypeName("const RLMeshRunResult *")] RLMeshRunResult* run_result, [NativeTypeName("size_t")] UIntPtr i, RLMeshTelemetryRow* @out);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshStatus rlmesh_run_result_format_telemetry([NativeTypeName("const RLMeshRunResult *")] RLMeshRunResult* run_result, RLMeshBytes* @out);
@@ -3453,54 +3064,10 @@ namespace RLMesh.Interop
         public static extern RLMeshStatus rlmesh_run_result_repr([NativeTypeName("const RLMeshRunResult *")] RLMeshRunResult* run_result, RLMeshBytes* @out);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        [return: NativeTypeName("_Bool")]
-        public static extern byte rlmesh_run_result_equals([NativeTypeName("const RLMeshRunResult *")] RLMeshRunResult* a, [NativeTypeName("const RLMeshRunResult *")] RLMeshRunResult* b);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshStatus rlmesh_run_result_save([NativeTypeName("const RLMeshRunResult *")] RLMeshRunResult* run_result, [NativeTypeName("const char *")] sbyte* path, [NativeTypeName("const RLMeshRunResultSaveOptions *")] RLMeshRunResultSaveOptions* options, RLMeshBytes* @out);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshStatus rlmesh_run_result_load([NativeTypeName("const char *")] sbyte* path, RLMeshRunResult** @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_telemetry_row_new([NativeTypeName("const char *")] sbyte* op, [NativeTypeName("const char *")] sbyte* component, [NativeTypeName("const char *")] sbyte* metric, [NativeTypeName("const char *")] sbyte* unit, [NativeTypeName("int64_t")] long count, double avg, double p50, double p95, double p99, RLMeshTelemetryRow** @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_telemetry_row_op([NativeTypeName("const RLMeshTelemetryRow *")] RLMeshTelemetryRow* telemetry_row, RLMeshBytes* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_telemetry_row_component([NativeTypeName("const RLMeshTelemetryRow *")] RLMeshTelemetryRow* telemetry_row, RLMeshBytes* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_telemetry_row_metric([NativeTypeName("const RLMeshTelemetryRow *")] RLMeshTelemetryRow* telemetry_row, RLMeshBytes* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_telemetry_row_unit([NativeTypeName("const RLMeshTelemetryRow *")] RLMeshTelemetryRow* telemetry_row, RLMeshBytes* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        [return: NativeTypeName("int64_t")]
-        public static extern long rlmesh_telemetry_row_count([NativeTypeName("const RLMeshTelemetryRow *")] RLMeshTelemetryRow* telemetry_row);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern double rlmesh_telemetry_row_avg([NativeTypeName("const RLMeshTelemetryRow *")] RLMeshTelemetryRow* telemetry_row);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern double rlmesh_telemetry_row_p50([NativeTypeName("const RLMeshTelemetryRow *")] RLMeshTelemetryRow* telemetry_row);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern double rlmesh_telemetry_row_p95([NativeTypeName("const RLMeshTelemetryRow *")] RLMeshTelemetryRow* telemetry_row);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern double rlmesh_telemetry_row_p99([NativeTypeName("const RLMeshTelemetryRow *")] RLMeshTelemetryRow* telemetry_row);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_telemetry_row_repr([NativeTypeName("const RLMeshTelemetryRow *")] RLMeshTelemetryRow* telemetry_row, RLMeshBytes* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern void rlmesh_telemetry_row_free(RLMeshTelemetryRow* telemetry_row);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_run_context_new([NativeTypeName("const RLMeshRunContextVtable *")] RLMeshRunContextVtable* run_context_vtable, void* user_data, RLMeshRunContext** @out);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshRunContext* rlmesh_run_context_clone([NativeTypeName("const RLMeshRunContext *")] RLMeshRunContext* run_context);
@@ -3515,28 +3082,10 @@ namespace RLMesh.Interop
         public static extern RLMeshStatus rlmesh_run_context_num_envs([NativeTypeName("const RLMeshRunContext *")] RLMeshRunContext* run_context, [NativeTypeName("uint64_t *")] ulong* @out);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_step_event_equals([NativeTypeName("const RLMeshStepEvent *")] RLMeshStepEvent* a, [NativeTypeName("const RLMeshStepEvent *")] RLMeshStepEvent* b, [NativeTypeName("_Bool *")] bool* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_step_event_repr([NativeTypeName("const RLMeshStepEvent *")] RLMeshStepEvent* step_event, RLMeshBytes* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_flow_new(RLMeshFlow** @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern void rlmesh_flow_free(RLMeshFlow* flow);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshStatus rlmesh_flow_end_episode(RLMeshFlow* flow, [NativeTypeName("const char *")] sbyte* reason);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshStatus rlmesh_flow_stop(RLMeshFlow* flow, [NativeTypeName("const char *")] sbyte* reason);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshFlowKind rlmesh_flow_kind([NativeTypeName("const RLMeshFlow *")] RLMeshFlow* flow);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_flow_reason([NativeTypeName("const RLMeshFlow *")] RLMeshFlow* flow, [NativeTypeName("_Bool *")] bool* out_has, RLMeshBytes* @out);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshStatus rlmesh_run_hooks_new([NativeTypeName("const RLMeshRunHooksVtable *")] RLMeshRunHooksVtable* run_hooks_vtable, void* user_data, RLMeshRunHooks** @out);
@@ -3563,13 +3112,7 @@ namespace RLMesh.Interop
         public static extern RLMeshStatus rlmesh_run(RLMeshModelTarget model, RLMeshEnvTarget env, [NativeTypeName("const RLMeshRunOptions *")] RLMeshRunOptions* options, RLMeshRunResult** @out);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_model_run(RLMeshModel* model, RLMeshEnvTarget env_or_address, [NativeTypeName("const RLMeshRunOptions *")] RLMeshRunOptions* options, RLMeshRunResult** @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshStatus rlmesh_bind(RLMeshModelTarget model, RLMeshEnvTarget target, [NativeTypeName("const RLMeshBindOptions *")] RLMeshBindOptions* options, RLMeshBinding** @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_model_bind(RLMeshModel* model, RLMeshEnvTarget target, [NativeTypeName("const RLMeshBindOptions *")] RLMeshBindOptions* options, RLMeshBinding** @out);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshStatus rlmesh_binding_reset(RLMeshBinding* binding, [NativeTypeName("const int64_t *")] long* seed, [NativeTypeName("const RLMeshValue *")] RLMeshValue* options, RLMeshValue** out_observation, RLMeshValue** out_info);
@@ -3599,18 +3142,6 @@ namespace RLMesh.Interop
         public static extern void rlmesh_binding_free(RLMeshBinding* binding);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_ext_remote_env_reset(RLMeshRemoteEnv* remote_env, [NativeTypeName("const int64_t *")] long* seed, [NativeTypeName("const RLMeshValue *")] RLMeshValue* options, [NativeTypeName("const RLMeshExtCancelToken *")] RLMeshExtCancelToken* cancel, RLMeshValue** out_observation, RLMeshValue** out_info);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_ext_remote_env_step(RLMeshRemoteEnv* remote_env, [NativeTypeName("const RLMeshValue *")] RLMeshValue* action, [NativeTypeName("const RLMeshExtCancelToken *")] RLMeshExtCancelToken* cancel, RLMeshValue** out_observation, double* out_reward, [NativeTypeName("_Bool *")] bool* out_terminated, [NativeTypeName("_Bool *")] bool* out_truncated, RLMeshValue** out_info);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_ext_remote_vector_env_reset(RLMeshRemoteVectorEnv* remote_vector_env, [NativeTypeName("const int64_t *")] long* seed, [NativeTypeName("size_t")] UIntPtr seed_len, [NativeTypeName("const RLMeshValue *")] RLMeshValue* options, [NativeTypeName("const RLMeshExtCancelToken *")] RLMeshExtCancelToken* cancel, RLMeshValue** out_observation, RLMeshValue** out_info);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_ext_remote_vector_env_step(RLMeshRemoteVectorEnv* remote_vector_env, [NativeTypeName("const RLMeshValue *")] RLMeshValue* actions, [NativeTypeName("const RLMeshExtCancelToken *")] RLMeshExtCancelToken* cancel, RLMeshValue** out_observation, double* out_rewards, [NativeTypeName("_Bool *")] bool* out_terminated, [NativeTypeName("_Bool *")] bool* out_truncated, [NativeTypeName("size_t")] UIntPtr capacity, [NativeTypeName("size_t *")] UIntPtr* out_len, RLMeshValue** out_info);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshStatus rlmesh_remote_env_new([NativeTypeName("const RLMeshRemoteEnvOptions *")] RLMeshRemoteEnvOptions* options, RLMeshRemoteEnv** @out);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
@@ -3618,9 +3149,6 @@ namespace RLMesh.Interop
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshStatus rlmesh_remote_env_address([NativeTypeName("const RLMeshRemoteEnv *")] RLMeshRemoteEnv* remote_env, RLMeshBytes* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_remote_env_env_id([NativeTypeName("const RLMeshRemoteEnv *")] RLMeshRemoteEnv* remote_env, RLMeshBytes* @out);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         [return: NativeTypeName("const RLMeshEnvContract *")]
@@ -3639,17 +3167,6 @@ namespace RLMesh.Interop
         public static extern RLMeshSpace* rlmesh_remote_env_action_space([NativeTypeName("const RLMeshRemoteEnv *")] RLMeshRemoteEnv* remote_env);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        [return: NativeTypeName("const RLMeshSpaceSpec *")]
-        public static extern RLMeshSpaceSpec* rlmesh_remote_env_observation_space_spec([NativeTypeName("const RLMeshRemoteEnv *")] RLMeshRemoteEnv* remote_env);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        [return: NativeTypeName("const RLMeshSpaceSpec *")]
-        public static extern RLMeshSpaceSpec* rlmesh_remote_env_action_space_spec([NativeTypeName("const RLMeshRemoteEnv *")] RLMeshRemoteEnv* remote_env);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_remote_env_render_mode([NativeTypeName("const RLMeshRemoteEnv *")] RLMeshRemoteEnv* remote_env, [NativeTypeName("_Bool *")] bool* out_has, RLMeshBytes* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshStatus rlmesh_remote_env_cancel_handle([NativeTypeName("const RLMeshRemoteEnv *")] RLMeshRemoteEnv* remote_env, RLMeshExtCancelToken** @out);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
@@ -3663,9 +3180,6 @@ namespace RLMesh.Interop
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshStatus rlmesh_remote_vector_env_address([NativeTypeName("const RLMeshRemoteVectorEnv *")] RLMeshRemoteVectorEnv* remote_vector_env, RLMeshBytes* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_remote_vector_env_env_id([NativeTypeName("const RLMeshRemoteVectorEnv *")] RLMeshRemoteVectorEnv* remote_vector_env, RLMeshBytes* @out);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         [return: NativeTypeName("const RLMeshEnvContract *")]
@@ -3682,17 +3196,6 @@ namespace RLMesh.Interop
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         [return: NativeTypeName("const RLMeshSpace *")]
         public static extern RLMeshSpace* rlmesh_remote_vector_env_action_space([NativeTypeName("const RLMeshRemoteVectorEnv *")] RLMeshRemoteVectorEnv* remote_vector_env);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        [return: NativeTypeName("const RLMeshSpaceSpec *")]
-        public static extern RLMeshSpaceSpec* rlmesh_remote_vector_env_observation_space_spec([NativeTypeName("const RLMeshRemoteVectorEnv *")] RLMeshRemoteVectorEnv* remote_vector_env);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        [return: NativeTypeName("const RLMeshSpaceSpec *")]
-        public static extern RLMeshSpaceSpec* rlmesh_remote_vector_env_action_space_spec([NativeTypeName("const RLMeshRemoteVectorEnv *")] RLMeshRemoteVectorEnv* remote_vector_env);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_remote_vector_env_render_mode([NativeTypeName("const RLMeshRemoteVectorEnv *")] RLMeshRemoteVectorEnv* remote_vector_env, [NativeTypeName("_Bool *")] bool* out_has, RLMeshBytes* @out);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshStatus rlmesh_remote_vector_env_cancel_handle([NativeTypeName("const RLMeshRemoteVectorEnv *")] RLMeshRemoteVectorEnv* remote_vector_env, RLMeshExtCancelToken** @out);
@@ -3723,38 +3226,10 @@ namespace RLMesh.Interop
         public static extern RLMeshStatus rlmesh_remote_vector_env_step(RLMeshRemoteVectorEnv* remote_vector_env, [NativeTypeName("const RLMeshValue *")] RLMeshValue* actions, RLMeshValue** out_observation, double* out_rewards, [NativeTypeName("_Bool *")] bool* out_terminated, [NativeTypeName("_Bool *")] bool* out_truncated, [NativeTypeName("size_t")] UIntPtr capacity, [NativeTypeName("size_t *")] UIntPtr* out_len, RLMeshValue** out_info);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_read_item_role([NativeTypeName("const char *")] sbyte* role, RLMeshReadItem** @out);
+        public static extern RLMeshStatus rlmesh_binding_read(RLMeshBinding* binding, [NativeTypeName("const RLMeshValue *")] RLMeshValue* observation, [NativeTypeName("const char *")] sbyte* role, RLMeshValue** @out);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern void rlmesh_read_item_free(RLMeshReadItem* read_item);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_reader_new([NativeTypeName("const RLMeshAdapter *")] RLMeshAdapter* adapter, [NativeTypeName("const char *const *")] sbyte** roles, [NativeTypeName("size_t")] UIntPtr roles_len, RLMeshReader** @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern void rlmesh_reader_free(RLMeshReader* reader);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        [return: NativeTypeName("size_t")]
-        public static extern UIntPtr rlmesh_reader_roles_len([NativeTypeName("const RLMeshReader *")] RLMeshReader* reader);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_reader_roles_get([NativeTypeName("const RLMeshReader *")] RLMeshReader* reader, [NativeTypeName("size_t")] UIntPtr i, RLMeshBytes* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_reader_call([NativeTypeName("const RLMeshReader *")] RLMeshReader* reader, [NativeTypeName("const RLMeshValue *")] RLMeshValue* observation, RLMeshValue** @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_binding_read(RLMeshBinding* binding, [NativeTypeName("const RLMeshValue *")] RLMeshValue* observation, [NativeTypeName("const RLMeshReadItem *")] RLMeshReadItem* item, RLMeshValue** @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_run_context_read([NativeTypeName("const RLMeshRunContext *")] RLMeshRunContext* context, [NativeTypeName("const RLMeshValue *")] RLMeshValue* observation, [NativeTypeName("const RLMeshReadItem *")] RLMeshReadItem* item, RLMeshValue** @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_step_event_read([NativeTypeName("const RLMeshStepEvent *")] RLMeshStepEvent* step_event, [NativeTypeName("const RLMeshReadItem *")] RLMeshReadItem* read_item, RLMeshValue** @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_frame_sources_new([NativeTypeName("const char *const *")] sbyte** roles, [NativeTypeName("size_t")] UIntPtr roles_len, [NativeTypeName("const char *")] sbyte* render_label, [NativeTypeName("RLMeshRenderFn")] IntPtr render, void* user_data, [NativeTypeName("void (*)(void *)")] IntPtr free_user_data, RLMeshFrameSources** @out);
+        public static extern RLMeshStatus rlmesh_run_context_read([NativeTypeName("const RLMeshRunContext *")] RLMeshRunContext* context, [NativeTypeName("const RLMeshValue *")] RLMeshValue* observation, [NativeTypeName("const char *")] sbyte* role, RLMeshValue** @out);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshStatus rlmesh_binding_frame_sources(RLMeshBinding* binding, RLMeshFrameSources** @out);
@@ -3776,21 +3251,7 @@ namespace RLMesh.Interop
         public static extern RLMeshStatus rlmesh_frame_sources_render([NativeTypeName("const RLMeshFrameSources *")] RLMeshFrameSources* frame_sources, RLMeshValue** @out, [NativeTypeName("_Bool *")] bool* out_has);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_frame_sources_default_label([NativeTypeName("const RLMeshFrameSources *")] RLMeshFrameSources* frame_sources, RLMeshBytes* @out, [NativeTypeName("_Bool *")] bool* out_has);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        [return: NativeTypeName("_Bool")]
-        public static extern byte rlmesh_frame_sources_equals([NativeTypeName("const RLMeshFrameSources *")] RLMeshFrameSources* a, [NativeTypeName("const RLMeshFrameSources *")] RLMeshFrameSources* b);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_frame_sources_repr([NativeTypeName("const RLMeshFrameSources *")] RLMeshFrameSources* frame_sources, RLMeshBytes* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern void rlmesh_frame_sources_free(RLMeshFrameSources* frame_sources);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        [return: NativeTypeName("_Bool")]
-        public static extern byte rlmesh_ext_frame_sources_has_render([NativeTypeName("const RLMeshFrameSources *")] RLMeshFrameSources* frame_sources);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         [return: NativeTypeName("size_t")]
@@ -3806,9 +3267,6 @@ namespace RLMesh.Interop
         public static extern void rlmesh_callback_set_error_class(RLMeshErrorClass error_class, [NativeTypeName("const char *")] sbyte* message);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern void rlmesh_ext_callback_set_error_payload(void* payload, [NativeTypeName("void (*)(void *)")] IntPtr free_payload);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern void rlmesh_ext_callback_set_tagged_error_payload(void* payload, [NativeTypeName("void (*)(void *)")] IntPtr free_payload, [NativeTypeName("const void *")] void* tag);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
@@ -3818,7 +3276,7 @@ namespace RLMesh.Interop
         public static extern RLMeshStatus rlmesh_recorder_new([NativeTypeName("const RLMeshRecorderOptions *")] RLMeshRecorderOptions* options, RLMeshRecorder** @out);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_recorder_add(RLMeshRecorder* recorder, [NativeTypeName("const RLMeshRunResult *")] RLMeshRunResult* result, [NativeTypeName("const char *")] sbyte* model, [NativeTypeName("const char *")] sbyte* env, [NativeTypeName("const RLMeshRecorderAddOptions *")] RLMeshRecorderAddOptions* options, RLMeshWorkloadRecord** @out);
+        public static extern RLMeshStatus rlmesh_recorder_add(RLMeshRecorder* recorder, [NativeTypeName("const RLMeshRunResult *")] RLMeshRunResult* result, [NativeTypeName("const char *")] sbyte* model, [NativeTypeName("const char *")] sbyte* env, [NativeTypeName("const RLMeshRecorderAddOptions *")] RLMeshRecorderAddOptions* options);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshStatus rlmesh_recorder_capture(RLMeshRecorder* recorder, [NativeTypeName("const char *")] sbyte* model, [NativeTypeName("const char *")] sbyte* env, [NativeTypeName("const RLMeshRecorderCaptureOptions *")] RLMeshRecorderCaptureOptions* options, RLMeshRunHooks** @out);
@@ -3830,173 +3288,10 @@ namespace RLMesh.Interop
         public static extern RLMeshStatus rlmesh_recorder_export([NativeTypeName("const RLMeshRecorder *")] RLMeshRecorder* recorder, [NativeTypeName("const char *")] sbyte* path, [NativeTypeName("const RLMeshRecorderExportOptions *")] RLMeshRecorderExportOptions* options, RLMeshBytes* out_path);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_recorder_result_set_id([NativeTypeName("const RLMeshRecorder *")] RLMeshRecorder* recorder, RLMeshBytes* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        [return: NativeTypeName("size_t")]
-        public static extern UIntPtr rlmesh_recorder_workloads_len([NativeTypeName("const RLMeshRecorder *")] RLMeshRecorder* recorder);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_recorder_workloads_get([NativeTypeName("const RLMeshRecorder *")] RLMeshRecorder* recorder, [NativeTypeName("size_t")] UIntPtr i, RLMeshWorkloadRecord** @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern RLMeshStatus rlmesh_recorder_close(RLMeshRecorder* recorder);
 
         [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern void rlmesh_recorder_free(RLMeshRecorder* recorder);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_media_ref_new([NativeTypeName("const char *")] sbyte* camera, [NativeTypeName("const char *")] sbyte* kind, [NativeTypeName("const char *")] sbyte* path, [NativeTypeName("const char *")] sbyte* format, [NativeTypeName("const RLMeshMediaRefOptions *")] RLMeshMediaRefOptions* options, RLMeshMediaRef** @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_media_ref_camera([NativeTypeName("const RLMeshMediaRef *")] RLMeshMediaRef* media_ref, RLMeshBytes* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_media_ref_kind([NativeTypeName("const RLMeshMediaRef *")] RLMeshMediaRef* media_ref, RLMeshBytes* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_media_ref_path([NativeTypeName("const RLMeshMediaRef *")] RLMeshMediaRef* media_ref, RLMeshBytes* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_media_ref_format([NativeTypeName("const RLMeshMediaRef *")] RLMeshMediaRef* media_ref, RLMeshBytes* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        [return: NativeTypeName("_Bool")]
-        public static extern byte rlmesh_media_ref_frame_count([NativeTypeName("const RLMeshMediaRef *")] RLMeshMediaRef* media_ref, [NativeTypeName("int64_t *")] long* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        [return: NativeTypeName("_Bool")]
-        public static extern byte rlmesh_media_ref_width([NativeTypeName("const RLMeshMediaRef *")] RLMeshMediaRef* media_ref, [NativeTypeName("int64_t *")] long* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        [return: NativeTypeName("_Bool")]
-        public static extern byte rlmesh_media_ref_height([NativeTypeName("const RLMeshMediaRef *")] RLMeshMediaRef* media_ref, [NativeTypeName("int64_t *")] long* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        [return: NativeTypeName("_Bool")]
-        public static extern byte rlmesh_media_ref_fps([NativeTypeName("const RLMeshMediaRef *")] RLMeshMediaRef* media_ref, double* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_media_ref_to_dict([NativeTypeName("const RLMeshMediaRef *")] RLMeshMediaRef* media_ref, RLMeshValue** @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        [return: NativeTypeName("_Bool")]
-        public static extern byte rlmesh_media_ref_equals([NativeTypeName("const RLMeshMediaRef *")] RLMeshMediaRef* a, [NativeTypeName("const RLMeshMediaRef *")] RLMeshMediaRef* b);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_media_ref_repr([NativeTypeName("const RLMeshMediaRef *")] RLMeshMediaRef* media_ref, RLMeshBytes* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern void rlmesh_media_ref_free(RLMeshMediaRef* media_ref);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_episode_record_new([NativeTypeName("int64_t")] long index, [NativeTypeName("const int64_t *")] long* seed, [NativeTypeName("int64_t")] long steps, double reward, [NativeTypeName("_Bool")] byte terminated, [NativeTypeName("_Bool")] byte truncated, [NativeTypeName("const RLMeshEpisodeRecordOptions *")] RLMeshEpisodeRecordOptions* options, RLMeshEpisodeRecord** @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        [return: NativeTypeName("int64_t")]
-        public static extern long rlmesh_episode_record_index([NativeTypeName("const RLMeshEpisodeRecord *")] RLMeshEpisodeRecord* episode_record);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        [return: NativeTypeName("_Bool")]
-        public static extern byte rlmesh_episode_record_seed([NativeTypeName("const RLMeshEpisodeRecord *")] RLMeshEpisodeRecord* episode_record, [NativeTypeName("int64_t *")] long* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        [return: NativeTypeName("int64_t")]
-        public static extern long rlmesh_episode_record_steps([NativeTypeName("const RLMeshEpisodeRecord *")] RLMeshEpisodeRecord* episode_record);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern double rlmesh_episode_record_reward([NativeTypeName("const RLMeshEpisodeRecord *")] RLMeshEpisodeRecord* episode_record);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        [return: NativeTypeName("_Bool")]
-        public static extern byte rlmesh_episode_record_terminated([NativeTypeName("const RLMeshEpisodeRecord *")] RLMeshEpisodeRecord* episode_record);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        [return: NativeTypeName("_Bool")]
-        public static extern byte rlmesh_episode_record_truncated([NativeTypeName("const RLMeshEpisodeRecord *")] RLMeshEpisodeRecord* episode_record);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        [return: NativeTypeName("_Bool")]
-        public static extern byte rlmesh_episode_record_success([NativeTypeName("const RLMeshEpisodeRecord *")] RLMeshEpisodeRecord* episode_record, [NativeTypeName("_Bool *")] bool* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern double rlmesh_episode_record_duration_s([NativeTypeName("const RLMeshEpisodeRecord *")] RLMeshEpisodeRecord* episode_record);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        [return: NativeTypeName("_Bool")]
-        public static extern byte rlmesh_episode_record_included_in_metrics([NativeTypeName("const RLMeshEpisodeRecord *")] RLMeshEpisodeRecord* episode_record);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_episode_record_end_reason([NativeTypeName("const RLMeshEpisodeRecord *")] RLMeshEpisodeRecord* episode_record, [NativeTypeName("_Bool *")] bool* out_has, RLMeshBytes* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        [return: NativeTypeName("size_t")]
-        public static extern UIntPtr rlmesh_episode_record_media_len([NativeTypeName("const RLMeshEpisodeRecord *")] RLMeshEpisodeRecord* episode_record);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_episode_record_media_get([NativeTypeName("const RLMeshEpisodeRecord *")] RLMeshEpisodeRecord* episode_record, [NativeTypeName("size_t")] UIntPtr i, RLMeshMediaRef** @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_episode_record_to_dict([NativeTypeName("const RLMeshEpisodeRecord *")] RLMeshEpisodeRecord* episode_record, RLMeshValue** @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        [return: NativeTypeName("_Bool")]
-        public static extern byte rlmesh_episode_record_equals([NativeTypeName("const RLMeshEpisodeRecord *")] RLMeshEpisodeRecord* a, [NativeTypeName("const RLMeshEpisodeRecord *")] RLMeshEpisodeRecord* b);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_episode_record_repr([NativeTypeName("const RLMeshEpisodeRecord *")] RLMeshEpisodeRecord* episode_record, RLMeshBytes* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern void rlmesh_episode_record_free(RLMeshEpisodeRecord* episode_record);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_workload_record_new([NativeTypeName("const char *")] sbyte* model, [NativeTypeName("const char *")] sbyte* env, [NativeTypeName("const char *")] sbyte* task, [NativeTypeName("const RLMeshWorkloadRecordOptions *")] RLMeshWorkloadRecordOptions* options, RLMeshWorkloadRecord** @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_workload_record_model([NativeTypeName("const RLMeshWorkloadRecord *")] RLMeshWorkloadRecord* workload_record, RLMeshBytes* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_workload_record_env([NativeTypeName("const RLMeshWorkloadRecord *")] RLMeshWorkloadRecord* workload_record, RLMeshBytes* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_workload_record_task([NativeTypeName("const RLMeshWorkloadRecord *")] RLMeshWorkloadRecord* workload_record, RLMeshBytes* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_workload_record_config([NativeTypeName("const RLMeshWorkloadRecord *")] RLMeshWorkloadRecord* workload_record, RLMeshValue** @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_workload_record_stop_reason([NativeTypeName("const RLMeshWorkloadRecord *")] RLMeshWorkloadRecord* workload_record, [NativeTypeName("_Bool *")] bool* out_has, RLMeshBytes* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        [return: NativeTypeName("size_t")]
-        public static extern UIntPtr rlmesh_workload_record_episodes_len([NativeTypeName("const RLMeshWorkloadRecord *")] RLMeshWorkloadRecord* workload_record);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_workload_record_episodes_get([NativeTypeName("const RLMeshWorkloadRecord *")] RLMeshWorkloadRecord* workload_record, [NativeTypeName("size_t")] UIntPtr i, RLMeshEpisodeRecord** @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern double rlmesh_workload_record_mean_reward([NativeTypeName("const RLMeshWorkloadRecord *")] RLMeshWorkloadRecord* workload_record);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        [return: NativeTypeName("_Bool")]
-        public static extern byte rlmesh_workload_record_success_rate([NativeTypeName("const RLMeshWorkloadRecord *")] RLMeshWorkloadRecord* workload_record, double* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        [return: NativeTypeName("int64_t")]
-        public static extern long rlmesh_workload_record_total_steps([NativeTypeName("const RLMeshWorkloadRecord *")] RLMeshWorkloadRecord* workload_record);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_workload_record_to_dict([NativeTypeName("const RLMeshWorkloadRecord *")] RLMeshWorkloadRecord* workload_record, RLMeshValue** @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        [return: NativeTypeName("_Bool")]
-        public static extern byte rlmesh_workload_record_equals([NativeTypeName("const RLMeshWorkloadRecord *")] RLMeshWorkloadRecord* a, [NativeTypeName("const RLMeshWorkloadRecord *")] RLMeshWorkloadRecord* b);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern RLMeshStatus rlmesh_workload_record_repr([NativeTypeName("const RLMeshWorkloadRecord *")] RLMeshWorkloadRecord* workload_record, RLMeshBytes* @out);
-
-        [DllImport("rlmesh_capi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        public static extern void rlmesh_workload_record_free(RLMeshWorkloadRecord* workload_record);
     }
 
     /// <summary>Defines the type of a member as it was used in the native signature.</summary>

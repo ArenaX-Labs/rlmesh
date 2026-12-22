@@ -74,6 +74,14 @@ spaces::Dict({{"position", spaces::Box(-1, 1, {3})}, {"holding", spaces::Discret
 Value::dict({{"position", Tensor(position_)}, {"holding", 1}});
 ```
 
+Read one back with `observation["position"]`, and print one with `std::cout << observation`.
+
+To serve several copies at one address, each stepped on its own thread, pass a function that makes one and how many you want:
+
+```cpp
+EnvServer server([] { return PointReach{}; }, 8, {.address = "localhost:7447/env"});
+```
+
 Two things an environment can tell RLMesh about itself:
 
 | What                 | How                                                                                                           |
@@ -111,7 +119,7 @@ int main(int argc, char** argv) try {
 }
 ```
 
-A class with a `predict` method works too. Give it `predict_chunk(const Value&, uint32_t horizon)` as well to return several actions at once, as a list or as a tensor with one row for each action. A run can replan less often than every step only for a model that has it. Either method can take a `const PredictContext&` last, with the episode's id and seed.
+A class with a `predict` method works too. Give it `predict_chunk(const Value&, uint32_t horizon)`, alone or beside `predict`, to return several actions at once, as a list or as a tensor with one row for each action. A run can replan less often than every step only for a model that has it. Either method can take a `const PredictContext&` last, with the episode's id and seed.
 
 `model.serve("localhost:7448/reach")` serves the model instead, and `Model::from_address("localhost:7448/reach")` runs it from another program.
 
@@ -131,6 +139,26 @@ auto result = model.run(address, options);
 ```
 
 Times take `std::chrono` durations, such as `.max_episode = std::chrono::seconds(30)`.
+
+## Watch a run
+
+Override what you need of `RunHooks`. A hook ends an episode by throwing `EndEpisode`, and the whole run by throwing `StopRun`:
+
+```cpp
+struct Watch : rlmesh::RunHooks {
+  void on_step(const rlmesh::StepEvent& event) override {
+    if (event.reward < -10) throw rlmesh::EndEpisode("too far away");
+  }
+  void on_episode_end(const rlmesh::EpisodeResult& episode) override {
+    std::cout << episode << "\n";
+  }
+};
+
+Watch watch;
+auto result = model.run(address, {.episodes = 10, .hooks = &watch});
+```
+
+An episode ended this way counts as truncated, and its `end_reason` holds the text.
 
 ## Step an environment yourself
 
@@ -168,14 +196,14 @@ A mistake throws `ValueError` and names the field, such as ``observation.eef_pos
 
 ## Errors
 
-| Exception                         | When it is thrown                                                          |
-| --------------------------------- | -------------------------------------------------------------------------- |
-| `ValueError`                      | A value is wrong, such as an option out of range.                          |
-| `TypeError`                       | A value has the wrong type, such as an `int32` action read as `float`.     |
-| `ConnectionError`, `TimeoutError` | The other side cannot be reached, or does not answer in time.              |
-| `EnvironmentException`            | The environment's own code failed.                                         |
-| `ModelException`                  | The model's own code failed.                                               |
-| `ext::CancelledError`             | You pressed Ctrl-C during a run. It does not derive from `std::exception`. |
+| Exception                         | When it is thrown                                                                            |
+| --------------------------------- | -------------------------------------------------------------------------------------------- |
+| `ValueError`                      | A value is wrong, such as an option out of range.                                            |
+| `TypeError`                       | A value has the wrong type, such as an `int32` action read as `float`.                       |
+| `ConnectionError`, `TimeoutError` | The other side cannot be reached, or does not answer in time.                                |
+| `EnvironmentException`            | The environment's own code failed.                                                           |
+| `ModelException`                  | The model's own code failed.                                                                 |
+| `ext::CancelledError`             | You pressed Ctrl-C during a run. A program with its own `SIGINT` handler keeps that instead. |
 
 An exception from your environment reaches the program that steps it, with its message. Throw `RecoverableEnvironmentException` to fail one request and keep the environment usable. `serve()` returns when you press Ctrl-C.
 

@@ -278,14 +278,6 @@ pub(crate) fn attach_callback_payload(error: rlmesh::Error) -> rlmesh::Error {
         None => error,
     }
 }
-/// Record an owned opaque payload for the current callback failure.
-#[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_ext_callback_set_error_payload(
-    pointer: *mut c_void,
-    free: Option<unsafe extern "C" fn(*mut c_void)>,
-) {
-    rlmesh_ext_callback_set_tagged_error_payload(pointer, free, std::ptr::null());
-}
 /// Attach an opaque type/domain tag; the library never dereferences it.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_ext_callback_set_tagged_error_payload(

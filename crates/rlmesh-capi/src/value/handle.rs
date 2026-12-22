@@ -1,4 +1,5 @@
 #![allow(unsafe_code)]
+use std::fmt::Write as _;
 
 use std::sync::{Arc, OnceLock};
 
@@ -6,6 +7,7 @@ use rlmesh::{Metadata, Value};
 
 use super::tensor::{RLMeshTensor, tensor_ref};
 use crate::abi::status::{CapiError, RLMeshStatus, guard, guard_ptr, guard_value};
+use crate::codec::RLMeshBytes;
 use crate::space_handle::RLMeshStr;
 
 #[derive(Clone)]
@@ -289,12 +291,12 @@ fn composite(
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_value_list(
-    items_: *const *const RLMeshValue,
+    items_: *const *mut RLMeshValue,
     n: usize,
     out: *mut *mut RLMeshValue,
 ) -> RLMeshStatus {
     guard(|| {
-        let children = unsafe { items(items_, n) }?;
+        let children = unsafe { items(items_.cast(), n) }?;
         composite(
             out,
             Value::List(children.iter().map(|v| v.value().clone()).collect()),
@@ -304,12 +306,12 @@ pub unsafe extern "C" fn rlmesh_value_list(
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_value_tuple(
-    items_: *const *const RLMeshValue,
+    items_: *const *mut RLMeshValue,
     n: usize,
     out: *mut *mut RLMeshValue,
 ) -> RLMeshStatus {
     guard(|| {
-        let children = unsafe { items(items_, n) }?;
+        let children = unsafe { items(items_.cast(), n) }?;
         composite(
             out,
             Value::Tuple(children.iter().map(|v| v.value().clone()).collect()),
@@ -320,13 +322,13 @@ pub unsafe extern "C" fn rlmesh_value_tuple(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_value_dict(
     keys: *const RLMeshStr,
-    values: *const *const RLMeshValue,
+    values: *const *mut RLMeshValue,
     n: usize,
     out: *mut *mut RLMeshValue,
 ) -> RLMeshStatus {
     guard(|| {
         let keys = unsafe { crate::spaces::slice_arg(keys, n, "keys") }?;
-        let children = unsafe { items(values, n) }?;
+        let children = unsafe { items(values.cast(), n) }?;
         let mut map = Metadata::new();
         let mut handles = Vec::<(String, RLMeshValue)>::new();
         for (key, child) in keys.iter().zip(children) {
@@ -343,6 +345,54 @@ pub unsafe extern "C" fn rlmesh_value_dict(
             Value::Dict(map),
             handles.into_iter().map(|(_, v)| v).collect(),
         )
+    })
+}
+fn show(value: &Value, out: &mut String) -> std::fmt::Result {
+    fn all<'a>(
+        [open, close]: [char; 2],
+        items: impl Iterator<Item = (Option<&'a str>, &'a Value)>,
+        out: &mut String,
+    ) -> std::fmt::Result {
+        out.push(open);
+        for (index, (key, item)) in items.enumerate() {
+            if index > 0 {
+                out.push_str(", ");
+            }
+            if let Some(key) = key {
+                write!(out, "{key:?}: ")?;
+            }
+            show(item, out)?;
+        }
+        out.push(close);
+        Ok(())
+    }
+    match value {
+        Value::None => out.write_str("null"),
+        Value::Bool(v) => write!(out, "{v}"),
+        Value::Int(v) => write!(out, "{v}"),
+        Value::Float(v) => write!(out, "{v:?}"),
+        Value::Text(v) => write!(out, "{v:?}"),
+        Value::Bytes(v) => write!(out, "<{} bytes>", v.len()),
+        Value::Tensor(v) => write!(out, "{v}"),
+        Value::List(v) => all(['[', ']'], v.iter().map(|v| (None, v)), out),
+        Value::Tuple(v) => all(['(', ')'], v.iter().map(|v| (None, v)), out),
+        Value::Dict(v) => all(['{', '}'], v.iter().map(|(k, v)| (Some(k), v)), out),
+        _ => write!(out, "<{:?}>", value.kind()),
+    }
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn rlmesh_value_repr(
+    value: *const RLMeshValue,
+    out: *mut RLMeshBytes,
+) -> RLMeshStatus {
+    guard(|| {
+        let mut text = String::new();
+        let value = unsafe {
+            /* SAFETY: the FFI caller supplies a live input handle for this call. */
+            value_ref(value)
+        }?;
+        show(value, &mut text).map_err(|error| CapiError::invalid_arg(error.to_string()))?;
+        crate::ffi::bytes(out, text)
     })
 }
 #[unsafe(no_mangle)]
@@ -461,24 +511,6 @@ pub unsafe extern "C" fn rlmesh_value_dict_get(
         unsafe {
             /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
             write_out(out, child.map_or(std::ptr::null(), std::ptr::from_ref))
-        }
-    })
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_value_dict_contains_key(
-    value: *const RLMeshValue,
-    key: RLMeshStr,
-    out: *mut bool,
-) -> RLMeshStatus {
-    guard(|| {
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(
-                out,
-                value_ref(value)?
-                    .as_dict()?
-                    .contains_key({ key.read("dict key") }?),
-            )
         }
     })
 }

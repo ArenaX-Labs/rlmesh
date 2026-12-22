@@ -953,8 +953,8 @@ enum class ValueKind { None = 1, Bool, Int, Float, Text, Bytes, Tensor, List, Tu
 class Value {
   std::shared_ptr<RLMeshValue> handle_{};
   static Value sequence(std::vector<Value> items, bool tuple) {
-    std::vector<const RLMeshValue*> children;
-    for (const auto& v : items) children.push_back(v.raw());
+    std::vector<RLMeshValue*> children;
+    for (const auto& v : items) children.push_back(v.handle_.get());
     RLMeshValue* p = nullptr;
     detail::check_status(
         (tuple ? rlmesh_value_tuple : rlmesh_value_list)(children.data(), children.size(), &p));
@@ -1075,6 +1075,15 @@ class Value {
     if (!p) throw std::out_of_range("Value index");
     return copy_of(p);
   }
+  /// A dict's value at `key`; throws `std::out_of_range` when it has none.
+  Value operator[](std::string_view key) const {
+    const RLMeshValue* p = nullptr;
+    detail::check_status(rlmesh_value_dict_get(raw(), detail::str(key), &p));
+    if (!p) throw std::out_of_range("no Value key " + std::string(key));
+    return copy_of(p);
+  }
+  Value at(size_t i) const { return (*this)[i]; }
+  Value at(std::string_view key) const { return (*this)[key]; }
   std::vector<Value> as_list() const {
     if (kind() != ValueKind::List) throw TypeError("Value is not a list");
     std::vector<Value> v;
@@ -1088,6 +1097,7 @@ class Value {
     return v;
   }
   Metadata as_dict() const;
+  std::string to_string() const { return detail::text(rlmesh_value_repr, raw()); }
 
  private:
   Value(RLMeshValue* p, int) : handle_(p, rlmesh_value_free) {}
@@ -1151,10 +1161,10 @@ using InfoDict = Metadata;
 using Kwargs = Metadata;
 inline Value::Value(const Metadata& v) {
   std::vector<RLMeshStr> keys{};
-  std::vector<const RLMeshValue*> values{};
+  std::vector<RLMeshValue*> values{};
   for (const auto& [k, x] : v) {
     keys.push_back(detail::str(k));
-    values.push_back(x.raw());
+    values.push_back(x.handle_.get());
   }
   RLMeshValue* p = nullptr;
   detail::check_status(rlmesh_value_dict(keys.data(), values.data(), keys.size(), &p));
@@ -1448,14 +1458,6 @@ inline Space SpaceSpec::to_space() const {
   return Space::adopt(out);
 }
 
-/// Build a space from a spec; refuses a spec with no payload.
-inline Space space_from_spec(const SpaceSpec& spec) {
-  RLMeshSpace* out = nullptr;
-  RLMeshStatus status = rlmesh_spaces_space_from_spec(spec.raw(), &out);
-  if (status != RLMESH_OK) detail::last(status);
-  return Space::adopt(out);
-}
-
 namespace detail {
 inline std::optional<BoxBound> read_bounds(const RLMeshSpace* box, bool high) {
   bool has = false;
@@ -1494,11 +1496,6 @@ class Box : public Space {
           const auto c = detail::box_options(options);
           return rlmesh_box_new(low.raw(), high.raw(), shape.data(), shape.size(), &c, out);
         })) {}
-  /// Throws `ValueError` for a spec of another kind.
-  explicit Box(const SpaceSpec& spec)
-      : Space(detail::make(
-            [&](RLMeshSpace** out) { return rlmesh_box_from_spec(spec.raw(), out); })) {}
-
   std::optional<BoxBound> low() const { return detail::read_bounds(ptr_, false); }
   std::optional<BoxBound> high() const { return detail::read_bounds(ptr_, true); }
   std::optional<BoundsKind> bounds_kind() const {
@@ -1524,9 +1521,6 @@ class Discrete : public Space {
           c.dtype = static_cast<RLMeshDType>(options.dtype);
           return rlmesh_discrete_new(n, &c, out);
         })) {}
-  explicit Discrete(const SpaceSpec& spec)
-      : Space(detail::make(
-            [&](RLMeshSpace** out) { return rlmesh_discrete_from_spec(spec.raw(), out); })) {}
 
   int64_t n() const {
     int64_t out = 0;
@@ -1557,9 +1551,6 @@ class Dict : public Space {
           }
           return rlmesh_dict_new(keys.data(), specs.data(), spaces.size(), out);
         })) {}
-  explicit Dict(const SpaceSpec& spec)
-      : Space(detail::make(
-            [&](RLMeshSpace** out) { return rlmesh_dict_from_spec(spec.raw(), out); })) {}
 
   size_t size() const {
     size_t out = 0;
@@ -1609,11 +1600,7 @@ class Dict : public Space {
     if (!child.has_value()) throw std::out_of_range("no Dict key " + std::string(key));
     return std::move(*child);
   }
-  bool contains_key(std::string_view key) const {
-    bool out = false;
-    rlmesh::detail::check_status(rlmesh_dict_contains_key(ptr_, detail::str(key), &out));
-    return out;
-  }
+  bool contains_key(std::string_view key) const { return get(key).has_value(); }
 
   class key_iterator {
     const RLMeshDict* dict_ = nullptr;
@@ -1813,8 +1800,7 @@ inline spaces::Box box_elementwise(const std::vector<spaces::Bound>& low,
   RLMeshStatus status = rlmesh_ext_box_elementwise_new(
       raw_low.data(), raw_high.data(), raw_low.size(), shape.data(), shape.size(), &raw, &out);
   if (status != RLMESH_OK) spaces::detail::last(status);
-  auto owned = detail::own<RLMeshSpace, rlmesh_space_free>(out);
-  return spaces::Box(spaces::SpaceSpec::copy_of(rlmesh_space_spec(owned.get())));
+  return *spaces::Space::adopt(out).as_box();
 }
 
 }  // namespace ext
@@ -1860,8 +1846,6 @@ class EnvContract {
     detail::check_status(rlmesh_env_contract_render_mode(raw(), &has, &b.value));
     return has ? std::optional(b.text()) : std::nullopt;
   }
-  EnvContract env() const { return EnvContract(rlmesh_env_contract_env(raw())); }
-  EnvContract spec() const { return EnvContract(rlmesh_env_contract_spec(raw())); }
   Metadata to_dict() const {
     RLMeshValue* p = nullptr;
     detail::check_status(rlmesh_env_contract_to_dict(raw(), &p));
@@ -1904,12 +1888,13 @@ class Arena {
     for (const auto& value : values) pointers.push_back(value.c_str());
     return values.empty() ? nullptr : keep(std::move(pointers))->data();
   }
-  template <class List, class T>
-  List leaves(const std::vector<T>& values) {
+  template <class T>
+  auto leaves(const std::vector<T>& values) {
     using C = decltype(values[0].raw(*this));
     std::vector<const C*> pointers;
     for (const auto& value : values) pointers.push_back(keep(value.raw(*this)));
-    return {keep(std::move(pointers))->data(), values.size()};
+    pointers.push_back(nullptr);
+    return keep(std::move(pointers))->data();
   }
 };
 inline const char* given(const std::string& text) { return text.empty() ? nullptr : text.c_str(); }
@@ -1957,13 +1942,6 @@ class ObsTransform {
     handle_ = {p, rlmesh_obs_transform_free};
   }
   const RLMeshObsTransform* raw() const { return handle_.get(); }
-
-  friend bool operator==(const ObsTransform& self, const ObsTransform& v) {
-    return rlmesh_obs_transform_equals(self.raw(), v.raw());
-  }
-  friend bool operator!=(const ObsTransform& self, const ObsTransform& other) {
-    return !(self == other);
-  }
 };
 struct Advisory {
   AdvisorySeverity severity = AdvisorySeverity::Info;
@@ -2134,7 +2112,7 @@ struct Split {
 
   RLMeshSplit raw(detail::Arena& arena) const {
     RLMeshSplit c = arena.sized<RLMeshSplit>();
-    c.fields = arena.leaves<decltype(c.fields)>(fields);
+    c.fields = arena.leaves(fields);
     c.extra = detail::ptr(extra);
     return c;
   }
@@ -2274,7 +2252,7 @@ struct State {
 
   RLMeshState raw(detail::Arena& arena) const {
     RLMeshState c = arena.sized<RLMeshState>();
-    c.components = arena.leaves<decltype(c.components)>(components);
+    c.components = arena.leaves(components);
     c.pad_to = pad_to;
     c.dtype = detail::word<decltype(c.dtype)>(dtype);
     c.reshape = detail::data(reshape);
@@ -2391,8 +2369,8 @@ class Node {
 
   static RLMeshNode list(detail::Arena& arena, RLMeshNodeKind kind,
                          std::vector<RLMeshNodeEntry> entries) {
-    const auto* kept = arena.keep(std::move(entries));
-    return {kind, arena.keep(RLMeshNodeList{kept->data(), kept->size()})};
+    entries.push_back({nullptr, {RLMESH_NODE_INVALID, nullptr}});
+    return {kind, arena.keep(std::move(entries))->data()};
   }
   static RLMeshNode write(detail::Arena& arena, const Dict& dict) {
     std::vector<RLMeshNodeEntry> entries;
@@ -2435,7 +2413,7 @@ class ModelSpec {
     detail::Arena arena;
     auto c = arena.sized<RLMeshModelSpecDesc>();
     c.input = input.raw(arena);
-    c.output = arena.leaves<RLMeshActuators>(output.components);
+    c.output = arena.leaves(output.components);
     detail::words("allow", allow, c.allow);
     c.execution = execution;
     RLMeshModelSpec* p = nullptr;
@@ -2452,18 +2430,6 @@ class ModelSpec {
     Value value(data);
     RLMeshModelSpec* p = nullptr;
     detail::check_status(rlmesh_model_spec_from_dict(value.raw(), &p));
-    return ModelSpec(p);
-  }
-  Metadata to_metadata() const {
-    RLMeshValue* p = nullptr;
-    detail::check_status(rlmesh_model_spec_to_metadata(raw(), &p));
-    return Value::adopt(p).as_dict();
-  }
-  static std::optional<ModelSpec> from_metadata(const Metadata& metadata) {
-    Value value(metadata);
-    RLMeshModelSpec* p = nullptr;
-    detail::check_status(rlmesh_model_spec_from_metadata(value.raw(), &p));
-    if (!p) return {};
     return ModelSpec(p);
   }
   std::string to_json() const { return detail::text(rlmesh_model_spec_to_json, raw()); }
@@ -2489,7 +2455,7 @@ class EnvTags {
     detail::Arena arena;
     auto c = arena.sized<RLMeshEnvTagsDesc>();
     c.observation = observation.raw(arena);
-    c.action = arena.leaves<RLMeshActuators>(action.components);
+    c.action = arena.leaves(action.components);
     c.clip = arena.range(action.clip);
     RLMeshEnvTags* p = nullptr;
     detail::check_status(rlmesh_env_tags_new(&c, &p));
@@ -2505,18 +2471,6 @@ class EnvTags {
     Value value(data);
     RLMeshEnvTags* p = nullptr;
     detail::check_status(rlmesh_env_tags_from_dict(value.raw(), &p));
-    return EnvTags(p);
-  }
-  Metadata to_metadata() const {
-    RLMeshValue* p = nullptr;
-    detail::check_status(rlmesh_env_tags_to_metadata(raw(), &p));
-    return Value::adopt(p).as_dict();
-  }
-  static std::optional<EnvTags> from_metadata(const Metadata& metadata) {
-    Value value(metadata);
-    RLMeshEnvTags* p = nullptr;
-    detail::check_status(rlmesh_env_tags_from_metadata(value.raw(), &p));
-    if (!p) return {};
     return EnvTags(p);
   }
   std::string to_json() const { return detail::text(rlmesh_env_tags_to_json, raw()); }
@@ -2563,142 +2517,36 @@ inline constexpr const char* RIGHT_LEG = "right_leg";
 inline constexpr const char* ENV_METADATA_KEY = "rlmesh.adapters.v1.env_tags";
 inline constexpr const char* MODEL_METADATA_KEY = "rlmesh.adapters.v1.model_spec";
 inline constexpr const char* ENV_BRANCH_METADATA_KEY = "rlmesh.adapters.v1.env_branch";
-class AdapterBase : public std::enable_shared_from_this<AdapterBase> {
- public:
-  virtual ~AdapterBase() = default;
-  virtual Value transform_obs([[maybe_unused]] const Value& raw_obs) = 0;
-  virtual Value transform_action([[maybe_unused]] const Value& raw_action) = 0;
-  virtual void reset() {}
-  virtual void observe([[maybe_unused]] const Value& raw_obs) {}
-  virtual std::string explain() const { return "AdapterBase (custom adapter)"; }
-  virtual std::function<Value(const Value&)> wrap_predict(
-      std::function<Value(const Value&)> predict_fn) {
-    std::shared_ptr<AdapterBase> self;
-    try {
-      self = shared_from_this();
-    } catch (const std::bad_weak_ptr&) {
-      throw RuntimeError("wrap_predict requires shared ownership");
-    }
-    return [self = std::move(self), predict_fn = std::move(predict_fn)](const Value& v) {
-      self->observe(v);
-      return self->transform_action(predict_fn(self->transform_obs(v)));
-    };
-  }
-};
-class Adapter : public AdapterBase {
+/// Turns an env's observations into a model's, and the model's actions back.
+class Adapter {
   std::shared_ptr<RLMeshAdapter> handle_{};
 
  public:
   explicit Adapter(RLMeshAdapter* p) : handle_(p, rlmesh_adapter_free) {}
-  explicit Adapter(std::shared_ptr<AdapterBase> p) {
-    struct AdapterState {
-      std::shared_ptr<AdapterBase> value;
-      std::string explanation;
-    };
-    auto state = std::make_unique<AdapterState>();
-    state->value = std::move(p);
-    if (!state->value) throw TypeError("adapter must not be null");
-    RLMeshAdapterVtable c = RLMESH_ADAPTER_VTABLE_INIT;
-    c.transform_obs = [](void* u, const RLMeshValue* v, RLMeshValue** o) noexcept {
-      return detail::callback([&] {
-        *o = static_cast<AdapterState*>(u)->value->transform_obs(Value::copy_of(v)).clone_raw();
-      });
-    };
-    c.transform_action = [](void* u, const RLMeshValue* v, RLMeshValue** o) noexcept {
-      return detail::callback([&] {
-        *o = static_cast<AdapterState*>(u)->value->transform_action(Value::copy_of(v)).clone_raw();
-      });
-    };
-    c.reset = [](void* u) noexcept {
-      return detail::callback([&] { static_cast<AdapterState*>(u)->value->reset(); });
-    };
-    c.observe = [](void* u, const RLMeshValue* v) noexcept {
-      return detail::callback(
-          [&] { static_cast<AdapterState*>(u)->value->observe(Value::copy_of(v)); });
-    };
-    c.explain = [](void* u, const char** o) noexcept {
-      return detail::callback([&] {
-        auto& s = *static_cast<AdapterState*>(u);
-        s.explanation = s.value->explain();
-        *o = s.explanation.c_str();
-      });
-    };
-    c.free_user_data = detail::delete_state<AdapterState>;
-    RLMeshAdapter* h = nullptr;
-    detail::check_status(rlmesh_adapter_new(&c, state.get(), &h));
-    state.release();
-    handle_ = {h, rlmesh_adapter_free};
-  }
   RLMeshAdapter* raw() const { return handle_.get(); }
-  Value transform_obs(const Value& raw_obs) override {
+  Value transform_obs(const Value& raw_obs) {
     RLMeshValue* p = nullptr;
     detail::check_status(rlmesh_adapter_transform_obs(raw(), raw_obs.raw(), &p));
     return Value::adopt(p);
   }
-  Value transform_action(const Value& raw_action) override {
+  Value transform_action(const Value& raw_action) {
     RLMeshValue* p = nullptr;
     detail::check_status(rlmesh_adapter_transform_action(raw(), raw_action.raw(), &p));
     return Value::adopt(p);
   }
-  void observe(const Value& raw_obs) override {
+  void observe(const Value& raw_obs) {
     detail::check_status(rlmesh_adapter_observe(raw(), raw_obs.raw()));
   }
-  void reset() override { detail::check_status(rlmesh_adapter_reset(raw())); }
-  std::string explain() const override { return detail::text(rlmesh_adapter_explain, raw()); }
+  void reset() { detail::check_status(rlmesh_adapter_reset(raw())); }
+  std::string explain() const { return detail::text(rlmesh_adapter_explain, raw()); }
   std::vector<Advisory> advisories() const {
-    size_t n = 0;
-    detail::check_status(rlmesh_adapter_advisories_len(raw(), &n));
     std::vector<Advisory> v;
-    for (size_t i = 0; i < n; ++i) {
+    for (size_t i = 0; i < rlmesh_adapter_advisories_len(raw()); ++i) {
       RLMeshAdvisory c = RLMESH_ADVISORY_INIT;
       detail::check_status(rlmesh_adapter_advisories_get(raw(), i, &c));
       v.push_back({static_cast<AdvisorySeverity>(c.severity), std::string(detail::sv(c.message))});
     }
     return v;
-  }
-  std::vector<std::string> history_keys() const {
-    size_t n = 0;
-    detail::check_status(rlmesh_adapter_history_keys_len(raw(), &n));
-    std::vector<std::string> v;
-    for (size_t i = 0; i < n; ++i) {
-      RLMeshStr s{};
-      detail::check_status(rlmesh_adapter_history_keys_get(raw(), i, &s));
-      v.emplace_back(s.data, s.len);
-    }
-    return v;
-  }
-  std::vector<std::tuple<std::string, uint64_t, uint64_t>> history_windows() const {
-    size_t n = 0;
-    detail::check_status(rlmesh_adapter_history_windows_len(raw(), &n));
-    std::vector<std::tuple<std::string, uint64_t, uint64_t>> v;
-    for (size_t i = 0; i < n; ++i) {
-      RLMeshStr s{};
-      uint64_t span = 0, bytes = 0;
-      detail::check_status(rlmesh_adapter_history_windows_get(raw(), i, &s, &span, &bytes));
-      v.emplace_back(std::string(s.data, s.len), span, bytes);
-    }
-    return v;
-  }
-  std::function<Value(const Value&)> wrap_predict(
-      std::function<Value(const Value&)> predict_fn) final {
-    auto state = std::make_unique<std::function<Value(const Value&)>>(std::move(predict_fn));
-    RLMeshWrappedPredict* p = nullptr;
-    detail::check_status(rlmesh_adapter_wrap_predict(
-        raw(),
-        [](void* u, const RLMeshValue* v, RLMeshValue** o) noexcept {
-          return detail::callback([&] {
-            *o = (*static_cast<std::function<Value(const Value&)>*>(u))(Value::copy_of(v))
-                     .clone_raw();
-          });
-        },
-        state.get(), detail::delete_state<std::function<Value(const Value&)>>, &p));
-    state.release();
-    auto owned = std::shared_ptr<RLMeshWrappedPredict>(p, rlmesh_wrapped_predict_free);
-    return [owned](const Value& v) {
-      RLMeshValue* o = nullptr;
-      detail::check_status(rlmesh_wrapped_predict_call(owned.get(), v.raw(), &o));
-      return Value::adopt(o);
-    };
   }
 };
 struct ResolveOptions {
@@ -2725,11 +2573,6 @@ inline Adapter resolve_from_contract(const specs::EnvContract& contract,
   detail::check_status(
       rlmesh_adapters_resolve_from_contract(contract.raw(), model_spec.raw(), &c, &p));
   return Adapter(p);
-}
-inline const std::vector<const char*>& PARTS() {
-  static const std::vector<const char*> values{LEFT_ARM, RIGHT_ARM, HEAD,     TORSO,
-                                               BASE,     LEFT_LEG,  RIGHT_LEG};
-  return values;
 }
 using AdapterResolutionError = rlmesh::AdapterResolutionError;
 }  // namespace adapters
@@ -3241,6 +3084,12 @@ class EnvServer {
     state_->contract = specs::EnvContract::copy_of(rlmesh_env_server_env_contract(p));
   }
 
+  template <class F>
+  static std::vector<Env> copies(F& make, size_t num_envs) {
+    std::vector<Env> envs;
+    for (size_t i = 0; i < num_envs; ++i) envs.push_back(Env(make()));
+    return envs;
+  }
   explicit EnvServer(detail::Owned<RLMeshEnvServer, rlmesh_env_server_free> server,
                      detail::FromLibrary)
       : state_(std::make_shared<State>(Env(static_cast<RLMeshEnv*>(nullptr)))) {
@@ -3257,6 +3106,12 @@ class EnvServer {
       : state_(std::make_shared<State>(std::move(env))) {
     init(options);
   }
+  /// Serves `num_envs` copies of an env at one address, each stepped on its own thread. `make`
+  /// returns a new one every time.
+  template <class F, std::enable_if_t<
+                         detail::AnyEnv<detail::remove_cvref_t<std::invoke_result_t<F&>>>, int> = 0>
+  EnvServer(F make, size_t num_envs, EnvServerOptions options = {})
+      : EnvServer(copies(make, num_envs), std::move(options)) {}
   explicit EnvServer(std::vector<Env> lanes, EnvServerOptions options = {})
       : state_(std::make_shared<State>(Env(static_cast<RLMeshEnv*>(nullptr)), std::move(lanes))) {
     if (state_->lanes.empty()) throw ValueError("env lanes must not be empty");
@@ -3323,28 +3178,11 @@ struct Variant {
   Kwargs params{};
   Kwargs metadata = {};
 
-  RLMeshVariant* raw() const {
-    Value p(params), m(metadata);
-    RLMeshVariantOptions c = RLMESH_VARIANT_OPTIONS_INIT;
-    c.metadata = m.raw();
-    RLMeshVariant* v = nullptr;
-    detail::check_status(rlmesh_variant_new(id.c_str(), p.raw(), &c, &v));
-    return v;
-  }
-  static Variant from_raw(const RLMeshVariant* v) {
-    return {detail::text(rlmesh_variant_id, v), detail::info(rlmesh_variant_params(v)),
-            detail::info(rlmesh_variant_metadata(v))};
-  }
-
   friend bool operator==(const Variant& self, const Variant& other) {
     return self.id == other.id && self.params == other.params && self.metadata == other.metadata;
   }
   friend bool operator!=(const Variant& self, const Variant& other) { return !(self == other); }
 };
-inline std::string to_string(const Variant& v) {
-  auto p = detail::own<RLMeshVariant, rlmesh_variant_free>(v.raw());
-  return detail::text(rlmesh_variant_repr, p.get());
-}
 struct TagParam {
   std::string name{};
   Value default_{};
@@ -3453,9 +3291,9 @@ class EnvFactory : public EnvFactoryBase {
           auto variants = F::enumerate_variants();
           if (variants)
             for (auto& v : *variants) {
-              auto p = detail::own<RLMeshVariant, rlmesh_variant_free>(v.raw());
-              detail::check_status(rlmesh_variant_sink_push(sink, p.get()));
-              p.release();
+              const Value params(v.params), metadata(v.metadata);
+              detail::check_status(
+                  rlmesh_variant_sink_push(sink, v.id.c_str(), params.raw(), metadata.raw()));
             }
         });
       };
@@ -3513,7 +3351,6 @@ class EnvFactory : public EnvFactoryBase {
     return F::tags();
   }
   static std::optional<std::vector<Variant>> enumerate_variants() { return {}; }
-  static Metadata describe();
   void prepare() {}
   void close() {}
 };
@@ -3989,18 +3826,9 @@ struct RunResult;
 class Model {
   friend class ModelTarget;
   std::shared_ptr<RLMeshModel> handle_{};
-  std::optional<SpecArg> spec_{};
-  void read_spec() {
-    RLMeshSpecArg c{};
-    detail::check_status(rlmesh_model_spec(raw(), &c));
-    if (c.kind == RLMESH_SPEC_KIND_MODEL_SPEC)
-      spec_ = adapters::ModelSpec(rlmesh_model_spec_clone(c.spec));
-    else if (c.kind == RLMESH_SPEC_KIND_NO_ADAPTER)
-      spec_ = NO_ADAPTER;
-  }
 
  public:
-  explicit Model(RLMeshModel* source) : handle_(source, rlmesh_model_free) { read_spec(); }
+  explicit Model(RLMeshModel* source) : handle_(source, rlmesh_model_free) {}
   template <class P, std::enable_if_t<!std::is_base_of_v<Model, detail::remove_cvref_t<P>> &&
                                           Policy<detail::remove_cvref_t<P>>,
                                       int> = 0>
@@ -4051,7 +3879,6 @@ class Model {
     state.release();
     hooks.release();
     handle_ = {h, rlmesh_model_free};
-    read_spec();
   }
   /// A model served elsewhere, reached by its address ("lab:7448/openpi"). Nothing dials
   /// until it runs or binds.
@@ -4073,34 +3900,7 @@ class Model {
     state.release();
     return Model(h);
   }
-  template <class P>
-  static Metadata describe() {
-    detail::PolicyTable<P> vt;
-    RLMeshValue* v = nullptr;
-    detail::check_status(rlmesh_model_vtable_describe(&vt.table, nullptr, &v));
-    return Value::adopt(v).as_dict();
-  }
   RLMeshModel* raw() const { return handle_.get(); }
-  const std::optional<SpecArg>& spec() const { return spec_; }
-  bool allow_fusion() const { return rlmesh_model_allow_fusion(raw()); }
-  std::optional<uint32_t> native_chunk() const {
-    bool has = false;
-    uint32_t n = 0;
-    rlmesh_model_native_chunk(raw(), &has, &n);
-    return has ? std::optional(n) : std::nullopt;
-  }
-  std::optional<uint32_t> execution_horizon() const {
-    bool has = false;
-    uint32_t n = 0;
-    rlmesh_model_execution_horizon(raw(), &has, &n);
-    return has ? std::optional(n) : std::nullopt;
-  }
-  std::optional<std::string> workflow_edition() const {
-    bool has = false;
-    detail::Bytes b;
-    detail::check_status(rlmesh_model_workflow_edition(raw(), &has, &b.value));
-    return has ? std::optional(b.text()) : std::nullopt;
-  }
   void close() { detail::check_status(rlmesh_model_close(raw())); }
   /// Serves on this thread until the cancel token, SIGTERM or Ctrl-C.
   void serve(std::string_view address, const ModelServeOptions& options = {}) {
@@ -4204,7 +4004,6 @@ class RemoteEnv {
   detail::Owned<RLMeshRemoteEnv, rlmesh_remote_env_free> handle_{nullptr, rlmesh_remote_env_free};
   std::optional<specs::EnvContract> contract_{};
   std::optional<spaces::Space> observation_{}, action_{};
-  std::optional<spaces::SpaceSpec> observation_spec_{}, action_spec_{};
   Metadata metadata_{};
 
  public:
@@ -4217,27 +4016,16 @@ class RemoteEnv {
     contract_ = specs::EnvContract::copy_of(rlmesh_remote_env_env_contract(p));
     observation_ = spaces::Space::adopt(rlmesh_space_clone(rlmesh_remote_env_observation_space(p)));
     action_ = spaces::Space::adopt(rlmesh_space_clone(rlmesh_remote_env_action_space(p)));
-    observation_spec_ = spaces::SpaceSpec::copy_of(rlmesh_remote_env_observation_space_spec(p));
-    action_spec_ = spaces::SpaceSpec::copy_of(rlmesh_remote_env_action_space_spec(p));
     metadata_ = detail::info(rlmesh_remote_env_metadata(p));
   }
   RemoteEnv(RemoteEnv&&) = default;
   RemoteEnv& operator=(RemoteEnv&&) = default;
   RLMeshRemoteEnv* raw() const { return handle_.get(); }
   std::string address() const { return detail::text(rlmesh_remote_env_address, raw()); }
-  std::string env_id() const { return detail::text(rlmesh_remote_env_env_id, raw()); }
   const specs::EnvContract& env_contract() const { return *contract_; }
   const spaces::Space& observation_space() const { return *observation_; }
   const spaces::Space& action_space() const { return *action_; }
-  const spaces::SpaceSpec& observation_space_spec() const { return *observation_spec_; }
-  const spaces::SpaceSpec& action_space_spec() const { return *action_spec_; }
   const Metadata& metadata() const { return metadata_; }
-  std::optional<std::string> render_mode() const {
-    bool has = false;
-    detail::Bytes b;
-    detail::check_status(rlmesh_remote_env_render_mode(raw(), &has, &b.value));
-    return has ? std::optional(b.text()) : std::nullopt;
-  }
   ext::CancelToken cancel_handle() const {
     RLMeshExtCancelToken* p = nullptr;
     detail::check_status(rlmesh_remote_env_cancel_handle(raw(), &p));
@@ -4266,7 +4054,6 @@ class RemoteVectorEnv {
       nullptr, rlmesh_remote_vector_env_free};
   std::optional<specs::EnvContract> contract_{};
   std::optional<spaces::Space> observation_{}, action_{};
-  std::optional<spaces::SpaceSpec> observation_spec_{}, action_spec_{};
   Metadata metadata_{};
 
  public:
@@ -4280,28 +4067,16 @@ class RemoteVectorEnv {
     observation_ =
         spaces::Space::adopt(rlmesh_space_clone(rlmesh_remote_vector_env_observation_space(p)));
     action_ = spaces::Space::adopt(rlmesh_space_clone(rlmesh_remote_vector_env_action_space(p)));
-    observation_spec_ =
-        spaces::SpaceSpec::copy_of(rlmesh_remote_vector_env_observation_space_spec(p));
-    action_spec_ = spaces::SpaceSpec::copy_of(rlmesh_remote_vector_env_action_space_spec(p));
     metadata_ = detail::info(rlmesh_remote_vector_env_metadata(p));
   }
   RemoteVectorEnv(RemoteVectorEnv&&) = default;
   RemoteVectorEnv& operator=(RemoteVectorEnv&&) = default;
   RLMeshRemoteVectorEnv* raw() const { return handle_.get(); }
   std::string address() const { return detail::text(rlmesh_remote_vector_env_address, raw()); }
-  std::string env_id() const { return detail::text(rlmesh_remote_vector_env_env_id, raw()); }
   const specs::EnvContract& env_contract() const { return *contract_; }
   const spaces::Space& observation_space() const { return *observation_; }
   const spaces::Space& action_space() const { return *action_; }
-  const spaces::SpaceSpec& observation_space_spec() const { return *observation_spec_; }
-  const spaces::SpaceSpec& action_space_spec() const { return *action_spec_; }
   const Metadata& metadata() const { return metadata_; }
-  std::optional<std::string> render_mode() const {
-    bool has = false;
-    detail::Bytes b;
-    detail::check_status(rlmesh_remote_vector_env_render_mode(raw(), &has, &b.value));
-    return has ? std::optional(b.text()) : std::nullopt;
-  }
   ext::CancelToken cancel_handle() const {
     RLMeshExtCancelToken* p = nullptr;
     detail::check_status(rlmesh_remote_vector_env_cancel_handle(raw(), &p));
@@ -4340,7 +4115,6 @@ struct RandomSample {
 inline constexpr RandomSample RANDOM_SAMPLE{};
 inline std::string to_string(RandomSample) { return "RANDOM_SAMPLE"; }
 class ModelTarget {
-  friend class Binding;
   RLMeshModelTarget target_{};
   std::shared_ptr<void> keepalive_{};
 
@@ -4350,7 +4124,6 @@ class ModelTarget {
   RLMeshModelTarget raw() const { return target_; }
 };
 class EnvTarget {
-  friend class Binding;
   RLMeshEnvTarget target_{};
   std::shared_ptr<void> keepalive_{};
   std::string address_{};
@@ -4652,22 +4425,21 @@ struct TelemetryRow {
   int64_t count = 0;
   double avg = 0, p50 = 0, p95 = 0, p99 = 0;
 
-  RLMeshTelemetryRow* raw() const {
-    RLMeshTelemetryRow* p = nullptr;
-    detail::check_status(rlmesh_telemetry_row_new(op.c_str(), component.c_str(), metric.c_str(),
-                                                  unit.c_str(), count, avg, p50, p95, p99, &p));
-    return p;
+  /// The result borrows its texts from this object.
+  RLMeshTelemetryRow raw() const {
+    return {sizeof(RLMeshTelemetryRow),
+            op.c_str(),
+            component.c_str(),
+            metric.c_str(),
+            unit.c_str(),
+            count,
+            avg,
+            p50,
+            p95,
+            p99};
   }
-  static TelemetryRow from_raw(const RLMeshTelemetryRow* c) {
-    return {detail::text(rlmesh_telemetry_row_op, c),
-            detail::text(rlmesh_telemetry_row_component, c),
-            detail::text(rlmesh_telemetry_row_metric, c),
-            detail::text(rlmesh_telemetry_row_unit, c),
-            rlmesh_telemetry_row_count(c),
-            rlmesh_telemetry_row_avg(c),
-            rlmesh_telemetry_row_p50(c),
-            rlmesh_telemetry_row_p95(c),
-            rlmesh_telemetry_row_p99(c)};
+  static TelemetryRow from_raw(const RLMeshTelemetryRow& c) {
+    return {c.op, c.component, c.metric, c.unit, c.count, c.avg, c.p50, c.p95, c.p99};
   }
 
   friend bool operator==(const TelemetryRow& self, const TelemetryRow& other) {
@@ -4680,10 +4452,6 @@ struct TelemetryRow {
     return !(self == other);
   }
 };
-inline std::string to_string(const TelemetryRow& v) {
-  auto p = detail::own<RLMeshTelemetryRow, rlmesh_telemetry_row_free>(v.raw());
-  return detail::text(rlmesh_telemetry_row_repr, p.get());
-}
 // The labels of the one workload RunResult::save writes.
 struct RunResultSaveOptions {
   std::string model = "model";
@@ -4715,12 +4483,10 @@ struct RunResult {
     std::vector<const RLMeshEpisodeResult*> eps;
     for (auto& e : episodes) ep.push_back(e.raw());
     for (auto& e : ep) eps.push_back(&e);
-    std::vector<detail::Owned<RLMeshTelemetryRow, rlmesh_telemetry_row_free>> ts;
+    std::vector<RLMeshTelemetryRow> ts;
     std::vector<const RLMeshTelemetryRow*> tp;
-    for (auto& t : telemetry) {
-      ts.push_back(detail::own<RLMeshTelemetryRow, rlmesh_telemetry_row_free>(t.raw()));
-      tp.push_back(ts.back().get());
-    }
+    for (auto& t : telemetry) ts.push_back(t.raw());
+    for (auto& t : ts) tp.push_back(&t);
     std::vector<RLMeshAdvisory> as;
     std::vector<const RLMeshAdvisory*> ap;
     for (auto& a : advisories) as.push_back(a.raw());
@@ -4751,9 +4517,8 @@ struct RunResult {
       v.episodes.push_back(EpisodeResult::from_raw(c));
     }
     for (size_t i = 0; i < rlmesh_run_result_telemetry_len(p); ++i) {
-      RLMeshTelemetryRow* c = nullptr;
+      RLMeshTelemetryRow c = RLMESH_TELEMETRY_ROW_INIT;
       detail::check_status(rlmesh_run_result_telemetry_get(p, i, &c));
-      auto owned = detail::own<RLMeshTelemetryRow, rlmesh_telemetry_row_free>(c);
       v.telemetry.push_back(TelemetryRow::from_raw(c));
     }
     for (size_t i = 0; i < rlmesh_run_result_advisories_len(p); ++i) {
@@ -4818,165 +4583,60 @@ inline std::string to_string(const RunResult& v) {
   auto p = detail::own<RLMeshRunResult, rlmesh_run_result_free>(v.raw());
   return detail::text(rlmesh_run_result_repr, p.get());
 }
-class ReadItem {
-  std::shared_ptr<RLMeshReadItem> handle_{};
-
- public:
-  explicit ReadItem(RLMeshReadItem* p) : handle_(p, rlmesh_read_item_free) {}
-  ReadItem(RLMeshReadItem* p, bool) : handle_(p, [](RLMeshReadItem*) {}) {}
-  ReadItem(const char* role) : ReadItem(std::string_view(role)) {}
-  ReadItem(const std::string& role) : ReadItem(std::string_view(role)) {}
-  ReadItem(std::string_view role) {
-    RLMeshReadItem* p = nullptr;
-    detail::check_status(rlmesh_read_item_role(std::string(role).c_str(), &p));
-    handle_ = {p, rlmesh_read_item_free};
-  }
-  const RLMeshReadItem* raw() const { return handle_.get(); }
-};
-class Reader {
-  std::shared_ptr<RLMeshReader> handle_{};
-  std::vector<std::string> roles_{};
-
- public:
-  explicit Reader(RLMeshReader* p) : handle_(p, rlmesh_reader_free) {
-    for (size_t i = 0; i < rlmesh_reader_roles_len(p); ++i)
-      roles_.push_back(detail::text(rlmesh_reader_roles_get, p, i));
-  }
-  Reader(adapters::Adapter adapter, std::vector<std::string> roles) : roles_(std::move(roles)) {
-    std::vector<const char*> ptrs;
-    for (auto& r : roles_) ptrs.push_back(r.c_str());
-    RLMeshReader* p = nullptr;
-    detail::check_status(rlmesh_reader_new(adapter.raw(), ptrs.data(), ptrs.size(), &p));
-    handle_ = {p, rlmesh_reader_free};
-  }
-  const std::vector<std::string>& roles() const { return roles_; }
-  Metadata operator()(const Value& v) const {
-    RLMeshValue* p = nullptr;
-    detail::check_status(rlmesh_reader_call(handle_.get(), v.raw(), &p));
-    return Value::adopt(p).as_dict();
-  }
-};
-template <class Signature, class EmptyError = ValueError>
-class SharedFunction;
-template <class R, class EmptyError, class... A>
-class SharedFunction<R(A...), EmptyError> {
-  std::shared_ptr<std::function<R(A...)>> function_{};
-
- public:
-  SharedFunction() = default;
-  template <class F, std::enable_if_t<!std::is_same_v<detail::remove_cvref_t<F>, SharedFunction> &&
-                                          std::is_invocable_r_v<R, F&, A...>,
-                                      int> = 0>
-  SharedFunction(F f) : function_(std::make_shared<std::function<R(A...)>>(std::move(f))) {}
-  explicit operator bool() const { return bool(function_); }
-  R operator()(A... args) const {
-    if (!function_) throw EmptyError("callable is empty");
-    return (*function_)(std::forward<A>(args)...);
-  }
-
-  const void* identity() const { return function_.get(); }
-
-  friend constexpr bool operator==(const SharedFunction& self, const SharedFunction& other) {
-    return self.function_ == other.function_;
-  }
-  friend constexpr bool operator!=(const SharedFunction& self, const SharedFunction& other) {
-    return !(self == other);
-  }
-};
-using ReadFn = SharedFunction<Value(const ReadItem&)>;
-using RenderFn = SharedFunction<Value()>;
+/// The cameras a run can record: the image roles of an observation, and the env's own render.
 struct FrameSources {
   std::vector<std::string> roles{};
   std::optional<std::string> render_label{};
-  RenderFn render{};
 
-  std::vector<std::string> labels() const {
-    std::vector<std::string> v;
-    if (render_label) v.push_back(*render_label);
-    v.insert(v.end(), roles.begin(), roles.end());
-    return v;
-  }
-  std::optional<std::string> default_label() const {
-    if (!roles.empty()) return roles.front();
-    return render_label;
-  }
-  RLMeshFrameSources* raw() const {
-    std::vector<const char*> ptrs;
-    for (auto& r : roles) ptrs.push_back(r.c_str());
-    auto state = std::make_unique<RenderFn>(render);
-    RLMeshFrameSources* p = nullptr;
-    detail::check_status(rlmesh_frame_sources_new(ptrs.data(),ptrs.size(),detail::ptr(render_label),render?+[](void* u,RLMeshValue** o) noexcept { return detail::callback([&] { *o=(*static_cast<RenderFn*>(u))().clone_raw(); }); }:nullptr,state.get(),detail::delete_state<RenderFn>,&p));
-    state.release();
-    return p;
-  }
-  static FrameSources take(RLMeshFrameSources* p, std::shared_ptr<void> owner = {}) {
-    auto handle = std::shared_ptr<RLMeshFrameSources>(p, rlmesh_frame_sources_free);
-    FrameSources v;
+  explicit FrameSources(RLMeshFrameSources* p) : handle_(p, rlmesh_frame_sources_free) {
     for (size_t i = 0; i < rlmesh_frame_sources_roles_len(p); ++i)
-      v.roles.push_back(detail::text(rlmesh_frame_sources_roles_get, p, i));
+      roles.push_back(detail::text(rlmesh_frame_sources_roles_get, p, i));
     bool has = false;
     detail::Bytes b;
     detail::check_status(rlmesh_frame_sources_render_label(p, &b.value, &has));
-    if (has) v.render_label = b.text();
-    if (rlmesh_ext_frame_sources_has_render(p))
-      v.render = [handle, owner] {
-        (void)owner;
-        RLMeshValue* frame = nullptr;
-        bool has_frame = false;
-        detail::check_status(rlmesh_frame_sources_render(handle.get(), &frame, &has_frame));
-        if (!has_frame) return Value{};
-        return Value::adopt(frame);
-      };
-    return v;
+    if (has) render_label = b.text();
+  }
+  /// The env's rendered frame, unset for an env that renders nothing.
+  std::optional<Value> render() const {
+    RLMeshValue* frame = nullptr;
+    bool has = false;
+    detail::check_status(rlmesh_frame_sources_render(handle_.get(), &frame, &has));
+    return has ? std::optional(Value::adopt(frame)) : std::nullopt;
   }
 
-  friend bool operator==(const FrameSources& self, const FrameSources& other) {
-    return self.roles == other.roles && self.render_label == other.render_label &&
-           self.render == other.render;
-  }
-  friend bool operator!=(const FrameSources& self, const FrameSources& other) {
-    return !(self == other);
-  }
+ private:
+  std::shared_ptr<RLMeshFrameSources> handle_;
 };
+/// What a hook can read of its run.
 class RunContext {
- public:
-  virtual ~RunContext() = default;
-  virtual std::optional<specs::EnvContract> contract() const = 0;
-  virtual uint64_t num_envs() const = 0;
-  virtual Value read([[maybe_unused]] const Value& observation,
-                     [[maybe_unused]] const ReadItem& item) const = 0;
-  virtual FrameSources frame_sources() const = 0;
-};
-namespace detail {
-class NativeRunContext final : public RunContext {
   std::shared_ptr<RLMeshRunContext> handle_{};
 
  public:
-  explicit NativeRunContext(RLMeshRunContext* p) : handle_(p, rlmesh_run_context_free) {}
+  explicit RunContext(RLMeshRunContext* p) : handle_(p, rlmesh_run_context_free) {}
   const RLMeshRunContext* raw() const { return handle_.get(); }
-  std::optional<specs::EnvContract> contract() const override {
+  std::optional<specs::EnvContract> contract() const {
     RLMeshEnvContract* p = nullptr;
-    check_status(rlmesh_run_context_contract(raw(), &p));
+    detail::check_status(rlmesh_run_context_contract(raw(), &p));
     if (!p) return {};
     return specs::EnvContract(p);
   }
-  uint64_t num_envs() const override {
+  uint64_t num_envs() const {
     uint64_t n = 0;
-    check_status(rlmesh_run_context_num_envs(raw(), &n));
+    detail::check_status(rlmesh_run_context_num_envs(raw(), &n));
     return n;
   }
-  Value read(const Value& v, const ReadItem& item) const override {
+  /// Reads one role ("text/instruction") of an observation the env returned, by the env's tags.
+  Value read(const Value& observation, const std::string& role) const {
     RLMeshValue* p = nullptr;
-    check_status(rlmesh_run_context_read(raw(), v.raw(), item.raw(), &p));
+    detail::check_status(rlmesh_run_context_read(raw(), observation.raw(), role.c_str(), &p));
     return Value::adopt(p);
   }
-  FrameSources frame_sources() const override {
+  FrameSources frame_sources() const {
     RLMeshFrameSources* p = nullptr;
-    check_status(rlmesh_run_context_frame_sources(raw(), &p));
-    return FrameSources::take(p, handle_);
+    detail::check_status(rlmesh_run_context_frame_sources(raw(), &p));
+    return FrameSources(p);
   }
 };
-}  // namespace detail
 struct StepEvent {
   int64_t episode = 0;
   std::optional<int64_t> seed{};
@@ -4987,20 +4647,16 @@ struct StepEvent {
   bool terminated = false, truncated = false;
   InfoDict info{};
   double predict_ms = 0, step_ms = 0;
-  ReadFn read{};
   /// The observation the step returned when it ended the episode (terminated or truncated):
   /// the episode's final observation, which no action follows. Empty on every other step.
   std::optional<Value> final_observation{};
+  std::shared_ptr<RunContext> context{};
 
-  friend bool operator==(const StepEvent& self, const StepEvent& other) {
-    return self.episode == other.episode && self.seed == other.seed && self.step == other.step &&
-           self.observation == other.observation && self.action == other.action &&
-           self.reward == other.reward && self.terminated == other.terminated &&
-           self.truncated == other.truncated && self.info == other.info &&
-           self.predict_ms == other.predict_ms && self.step_ms == other.step_ms &&
-           self.read == other.read && self.final_observation == other.final_observation;
+  /// Reads one role of `observation`.
+  Value read(const std::string& role) const {
+    if (!context) throw RuntimeError("the event has no run context");
+    return context->read(observation, role);
   }
-  friend bool operator!=(const StepEvent& self, const StepEvent& other) { return !(self == other); }
 };
 /// Observes a run. A hook that throws fails the run with what it threw, except `EndEpisode`
 /// and `StopRun`, which end an episode or the run.
@@ -5035,7 +4691,7 @@ inline Owned<RLMeshRunHooks, rlmesh_run_hooks_free> hooks(RunHooks* user_hooks) 
   c.on_run_start = [](void* u, const RLMeshRunContext* p, RLMeshFlow* flow) noexcept {
     return hook(flow, false, [&] {
       static_cast<RunHooks*>(u)->on_run_start(
-          std::make_shared<NativeRunContext>(rlmesh_run_context_clone(p)));
+          std::make_shared<RunContext>(rlmesh_run_context_clone(p)));
     });
   };
   c.on_episode_start = [](void* u, int64_t e, const int64_t* seed, RLMeshFlow* flow) noexcept {
@@ -5045,13 +4701,13 @@ inline Owned<RLMeshRunHooks, rlmesh_run_hooks_free> hooks(RunHooks* user_hooks) 
   };
   c.on_step = [](void* u, const RLMeshStepEvent* e, RLMeshFlow* flow) noexcept {
     return hook(flow, true, [&] {
-      auto context = std::make_shared<NativeRunContext>(rlmesh_run_context_clone(e->context));
-      auto observation = Value::copy_of(e->observation);
+      auto context =
+          e->context ? std::make_shared<RunContext>(rlmesh_run_context_clone(e->context)) : nullptr;
       StepEvent v{
           e->episode,
           e->has_seed ? std::optional(e->seed) : std::nullopt,
           e->step,
-          observation,
+          Value::copy_of(e->observation),
           Value::copy_of(e->action),
           e->reward,
           e->terminated,
@@ -5059,10 +4715,10 @@ inline Owned<RLMeshRunHooks, rlmesh_run_hooks_free> hooks(RunHooks* user_hooks) 
           info(e->info),
           e->predict_ms,
           e->step_ms,
-          [context, observation](const ReadItem& item) { return context->read(observation, item); },
           e->struct_size > offsetof(RLMeshStepEvent, final_observation) && e->final_observation
               ? std::optional(Value::copy_of(e->final_observation))
-              : std::nullopt};
+              : std::nullopt,
+          std::move(context)};
       static_cast<RunHooks*>(u)->on_step(v);
     });
   };
@@ -5136,33 +4792,10 @@ void run_options(C& c, const O& o) {
 }  // namespace detail
 /// A model bound to one env and stepped by hand.
 class Binding {
-  // Release the C binding before the targets and hooks whose pointers it borrows.
-  std::shared_ptr<void> model_keepalive_{}, env_keepalive_{}, hooks_keepalive_{};
   detail::Owned<RLMeshBinding, rlmesh_binding_free> handle_;
 
  public:
   explicit Binding(RLMeshBinding* p) : handle_(p, rlmesh_binding_free) {}
-  Binding(RLMeshBinding* p, const ModelTarget& model, const EnvTarget& env) noexcept
-      : model_keepalive_(model.keepalive_),
-        env_keepalive_(env.keepalive_),
-        handle_(p, rlmesh_binding_free) {}
-  Binding(RLMeshBinding* p, const ModelTarget& model, const EnvTarget& env,
-          std::shared_ptr<void> hooks) noexcept
-      : model_keepalive_(model.keepalive_),
-        env_keepalive_(env.keepalive_),
-        hooks_keepalive_(std::move(hooks)),
-        handle_(p, rlmesh_binding_free) {}
-  Binding(Binding&&) noexcept = default;
-  Binding& operator=(Binding&& other) noexcept {
-    if (this != &other) {
-      Binding incoming(std::move(other));
-      model_keepalive_.swap(incoming.model_keepalive_);
-      env_keepalive_.swap(incoming.env_keepalive_);
-      hooks_keepalive_.swap(incoming.hooks_keepalive_);
-      handle_.swap(incoming.handle_);
-    }
-    return *this;
-  }
   RLMeshBinding* raw() const { return handle_.get(); }
   /// The env sees empty `options` as none.
   ResetResult reset(std::optional<int64_t> seed = {}, const InfoDict& options = {}) {
@@ -5200,11 +4833,12 @@ class Binding {
   FrameSources frame_sources() {
     RLMeshFrameSources* p = nullptr;
     detail::check_status(rlmesh_binding_frame_sources(raw(), &p));
-    return FrameSources::take(p);
+    return FrameSources(p);
   }
-  Value read(const Value& observation, const ReadItem& item) {
+  /// Reads one role ("text/instruction") of an observation the env returned, by the env's tags.
+  Value read(const Value& observation, const std::string& role) {
     RLMeshValue* p = nullptr;
-    detail::check_status(rlmesh_binding_read(raw(), observation.raw(), item.raw(), &p));
+    detail::check_status(rlmesh_binding_read(raw(), observation.raw(), role.c_str(), &p));
     return Value::adopt(p);
   }
   void close() { detail::check_status(rlmesh_binding_close(raw())); }
@@ -5236,225 +4870,16 @@ inline Binding bind(ModelTarget model, EnvTarget target, const BindOptions& opti
   c.close_env = options.close_env;
   c.has_replan_every = options.replan_every.has_value();
   c.replan_every = options.replan_every.value_or(0);
-  std::shared_ptr<RLMeshRunHooks> hooks(detail::hooks(options.hooks).release(),
-                                        rlmesh_run_hooks_free);
+  const auto hooks = detail::hooks(options.hooks);
   c.hooks = hooks.get();
   RLMeshBinding* p = nullptr;
   detail::check_status(rlmesh_bind(model.raw(), target.raw(), &c, &p));
-  return Binding(p, model, target, std::move(hooks));
+  return Binding(p);
 }
 inline Binding Model::bind(EnvTarget target, const BindOptions& options) {
   return rlmesh::bind(*this, std::move(target), options);
 }
 inline Binding Model::bind(EnvTarget target) { return bind(std::move(target), {}); }
-namespace recorder {
-using rlmesh::operator<<;
-using rlmesh::to_string;
-inline constexpr std::string_view SCHEMA = RLMESH_RECORDER_SCHEMA;
-}  // namespace recorder
-struct MediaRef {
-  std::string camera{}, kind{}, path{}, format{};
-  std::optional<int64_t> frame_count{}, width{}, height{};
-  std::optional<double> fps{};
-
-  RLMeshMediaRef* raw() const {
-    RLMeshMediaRefOptions c = RLMESH_MEDIA_REF_OPTIONS_INIT;
-    c.has_frame_count = frame_count.has_value();
-    if (frame_count) c.frame_count = *frame_count;
-    c.has_width = width.has_value();
-    if (width) c.width = *width;
-    c.has_height = height.has_value();
-    if (height) c.height = *height;
-    c.has_fps = fps.has_value();
-    if (fps) c.fps = *fps;
-    RLMeshMediaRef* p = nullptr;
-    detail::check_status(
-        rlmesh_media_ref_new(camera.c_str(), kind.c_str(), path.c_str(), format.c_str(), &c, &p));
-    return p;
-  }
-  static MediaRef from_raw(const RLMeshMediaRef* p) {
-    MediaRef v{detail::text(rlmesh_media_ref_camera, p),
-               detail::text(rlmesh_media_ref_kind, p),
-               detail::text(rlmesh_media_ref_path, p),
-               detail::text(rlmesh_media_ref_format, p),
-               {},
-               {},
-               {},
-               {}};
-    int64_t n = 0;
-    double f = 0;
-    if (rlmesh_media_ref_frame_count(p, &n)) v.frame_count = n;
-    if (rlmesh_media_ref_width(p, &n)) v.width = n;
-    if (rlmesh_media_ref_height(p, &n)) v.height = n;
-    if (rlmesh_media_ref_fps(p, &f)) v.fps = f;
-    return v;
-  }
-  Metadata to_dict() const {
-    auto p = detail::own<RLMeshMediaRef, rlmesh_media_ref_free>(raw());
-    RLMeshValue* v = nullptr;
-    detail::check_status(rlmesh_media_ref_to_dict(p.get(), &v));
-    return Value::adopt(v).as_dict();
-  }
-
-  friend bool operator==(const MediaRef& self, const MediaRef& other) {
-    return self.camera == other.camera && self.kind == other.kind && self.path == other.path &&
-           self.format == other.format && self.frame_count == other.frame_count &&
-           self.width == other.width && self.height == other.height && self.fps == other.fps;
-  }
-  friend bool operator!=(const MediaRef& self, const MediaRef& other) { return !(self == other); }
-};
-struct EpisodeRecord {
-  int64_t index = 0;
-  std::optional<int64_t> seed{};
-  int64_t steps = 0;
-  double reward = 0;
-  bool terminated = false, truncated = false;
-  std::optional<bool> success{};
-  double duration_s = 0;
-  bool included_in_metrics = true;
-  std::vector<MediaRef> media{};
-  /// Why a run hook ended the episode.
-  std::optional<std::string> end_reason{};
-
-  RLMeshEpisodeRecord* raw() const {
-    RLMeshEpisodeRecordOptions c = RLMESH_EPISODE_RECORD_OPTIONS_INIT;
-    c.has_success = success.has_value();
-    if (success) c.success = *success;
-    c.duration_s = duration_s;
-    c.included_in_metrics = included_in_metrics;
-    std::vector<detail::Owned<RLMeshMediaRef, rlmesh_media_ref_free>> owned;
-    std::vector<const RLMeshMediaRef*> ptrs;
-    for (auto& m : media) {
-      owned.push_back(detail::own<RLMeshMediaRef, rlmesh_media_ref_free>(m.raw()));
-      ptrs.push_back(owned.back().get());
-    }
-    c.media = ptrs.data();
-    c.media_len = ptrs.size();
-    c.end_reason = detail::ptr(end_reason);
-    RLMeshEpisodeRecord* p = nullptr;
-    detail::check_status(rlmesh_episode_record_new(index, detail::ptr(seed), steps, reward,
-                                                   terminated, truncated, &c, &p));
-    return p;
-  }
-  static EpisodeRecord from_raw(const RLMeshEpisodeRecord* p) {
-    EpisodeRecord v;
-    v.index = rlmesh_episode_record_index(p);
-    int64_t n = 0;
-    if (rlmesh_episode_record_seed(p, &n)) v.seed = n;
-    v.steps = rlmesh_episode_record_steps(p);
-    v.reward = rlmesh_episode_record_reward(p);
-    v.terminated = rlmesh_episode_record_terminated(p);
-    v.truncated = rlmesh_episode_record_truncated(p);
-    bool b = false;
-    if (rlmesh_episode_record_success(p, &b)) v.success = b;
-    v.duration_s = rlmesh_episode_record_duration_s(p);
-    v.included_in_metrics = rlmesh_episode_record_included_in_metrics(p);
-    for (size_t i = 0; i < rlmesh_episode_record_media_len(p); ++i) {
-      RLMeshMediaRef* m = nullptr;
-      detail::check_status(rlmesh_episode_record_media_get(p, i, &m));
-      auto owned = detail::own<RLMeshMediaRef, rlmesh_media_ref_free>(m);
-      v.media.push_back(MediaRef::from_raw(m));
-    }
-    bool has = false;
-    detail::Bytes reason;
-    detail::check_status(rlmesh_episode_record_end_reason(p, &has, &reason.value));
-    if (has) v.end_reason = reason.text();
-    return v;
-  }
-  Metadata to_dict() const {
-    auto p = detail::own<RLMeshEpisodeRecord, rlmesh_episode_record_free>(raw());
-    RLMeshValue* v = nullptr;
-    detail::check_status(rlmesh_episode_record_to_dict(p.get(), &v));
-    return Value::adopt(v).as_dict();
-  }
-
-  friend bool operator==(const EpisodeRecord& self, const EpisodeRecord& other) {
-    return self.index == other.index && self.seed == other.seed && self.steps == other.steps &&
-           self.reward == other.reward && self.terminated == other.terminated &&
-           self.truncated == other.truncated && self.success == other.success &&
-           self.duration_s == other.duration_s &&
-           self.included_in_metrics == other.included_in_metrics && self.media == other.media &&
-           self.end_reason == other.end_reason;
-  }
-  friend bool operator!=(const EpisodeRecord& self, const EpisodeRecord& other) {
-    return !(self == other);
-  }
-};
-struct WorkloadRecord {
-  std::string model{}, env{}, task{};
-  Metadata config{};
-  std::vector<EpisodeRecord> episodes{};
-  /// Why a run hook stopped a run recorded here.
-  std::optional<std::string> stop_reason{};
-
-  RLMeshWorkloadRecord* raw() const {
-    RLMeshWorkloadRecordOptions c = RLMESH_WORKLOAD_RECORD_OPTIONS_INIT;
-    Value cfg(config);
-    c.config = cfg.raw();
-    std::vector<detail::Owned<RLMeshEpisodeRecord, rlmesh_episode_record_free>> owned;
-    std::vector<const RLMeshEpisodeRecord*> ptrs;
-    for (auto& e : episodes) {
-      owned.push_back(detail::own<RLMeshEpisodeRecord, rlmesh_episode_record_free>(e.raw()));
-      ptrs.push_back(owned.back().get());
-    }
-    c.episodes = ptrs.data();
-    c.episodes_len = ptrs.size();
-    c.stop_reason = detail::ptr(stop_reason);
-    RLMeshWorkloadRecord* p = nullptr;
-    detail::check_status(
-        rlmesh_workload_record_new(model.c_str(), env.c_str(), task.c_str(), &c, &p));
-    return p;
-  }
-  static WorkloadRecord from_raw(const RLMeshWorkloadRecord* p) {
-    WorkloadRecord v;
-    v.model = detail::text(rlmesh_workload_record_model, p);
-    v.env = detail::text(rlmesh_workload_record_env, p);
-    v.task = detail::text(rlmesh_workload_record_task, p);
-    RLMeshValue* cfg = nullptr;
-    detail::check_status(rlmesh_workload_record_config(p, &cfg));
-    v.config = Value::adopt(cfg).as_dict();
-    for (size_t i = 0; i < rlmesh_workload_record_episodes_len(p); ++i) {
-      RLMeshEpisodeRecord* e = nullptr;
-      detail::check_status(rlmesh_workload_record_episodes_get(p, i, &e));
-      auto owned = detail::own<RLMeshEpisodeRecord, rlmesh_episode_record_free>(e);
-      v.episodes.push_back(EpisodeRecord::from_raw(e));
-    }
-    bool has = false;
-    detail::Bytes reason;
-    detail::check_status(rlmesh_workload_record_stop_reason(p, &has, &reason.value));
-    if (has) v.stop_reason = reason.text();
-    return v;
-  }
-  Metadata to_dict() const {
-    auto p = detail::own<RLMeshWorkloadRecord, rlmesh_workload_record_free>(raw());
-    RLMeshValue* v = nullptr;
-    detail::check_status(rlmesh_workload_record_to_dict(p.get(), &v));
-    return Value::adopt(v).as_dict();
-  }
-  double mean_reward() const {
-    auto p = detail::own<RLMeshWorkloadRecord, rlmesh_workload_record_free>(raw());
-    return rlmesh_workload_record_mean_reward(p.get());
-  }
-  std::optional<double> success_rate() const {
-    auto p = detail::own<RLMeshWorkloadRecord, rlmesh_workload_record_free>(raw());
-    double v = 0;
-    if (rlmesh_workload_record_success_rate(p.get(), &v)) return v;
-    return {};
-  }
-  int64_t total_steps() const {
-    auto p = detail::own<RLMeshWorkloadRecord, rlmesh_workload_record_free>(raw());
-    return rlmesh_workload_record_total_steps(p.get());
-  }
-
-  friend bool operator==(const WorkloadRecord& self, const WorkloadRecord& other) {
-    return self.model == other.model && self.env == other.env && self.task == other.task &&
-           self.config == other.config && self.episodes == other.episodes &&
-           self.stop_reason == other.stop_reason;
-  }
-  friend bool operator!=(const WorkloadRecord& self, const WorkloadRecord& other) {
-    return !(self == other);
-  }
-};
 struct RecorderOptions {
   std::optional<std::string> result_set_id{};
   uint64_t fps = 30;
@@ -5469,7 +4894,6 @@ struct RecorderCaptureOptions {
   std::optional<std::string> task{};
   std::optional<Metadata> config{};
   OptionalList<std::string> cameras{};
-  std::shared_ptr<RunContext> binding{};
   std::vector<std::string> video_info_keys = {"video_artifact_path", "video_url"};
   bool included_in_metrics = true;
 };
@@ -5484,109 +4908,42 @@ namespace detail {
 class NativeRunHooks final : public RunHooks {
   Owned<RLMeshRunHooks, rlmesh_run_hooks_free> handle_;
 
-  // Calls one C hook and throws the signal for what it asks.
-  template <class F>
-  void call(F&& f) {
-    RLMeshFlow* p = nullptr;
-    check_status(rlmesh_flow_new(&p));
-    auto flow = own<RLMeshFlow, rlmesh_flow_free>(p);
-    check_status(std::forward<F>(f)(flow.get()));
-    const auto kind = rlmesh_flow_kind(flow.get());
-    if (kind != RLMESH_FLOW_KIND_END_EPISODE && kind != RLMESH_FLOW_KIND_STOP) return;
-    bool has = false;
-    Bytes text;
-    check_status(rlmesh_flow_reason(flow.get(), &has, &text.value));
-    auto reason = has ? std::optional(text.text()) : std::nullopt;
-    if (kind == RLMESH_FLOW_KIND_STOP) throw StopRun(std::move(reason));
-    throw EndEpisode(std::move(reason));
-  }
-
  public:
   explicit NativeRunHooks(RLMeshRunHooks* p) : handle_(p, rlmesh_run_hooks_free) {}
-  void on_run_start(std::shared_ptr<RunContext> c) override;
-  void on_episode_start(int64_t e, std::optional<int64_t> s) override {
-    call([&](RLMeshFlow* flow) {
-      return rlmesh_run_hooks_on_episode_start(handle_.get(), e, ptr(s), flow);
-    });
+  void on_run_start(std::shared_ptr<RunContext> c) override {
+    check_status(rlmesh_run_hooks_on_run_start(handle_.get(), c->raw(), nullptr));
   }
-  void on_step(const StepEvent& e) override;
+  void on_episode_start(int64_t e, std::optional<int64_t> s) override {
+    check_status(rlmesh_run_hooks_on_episode_start(handle_.get(), e, ptr(s), nullptr));
+  }
+  void on_step(const StepEvent& e) override {
+    const Value info(e.info);
+    RLMeshStepEvent c = RLMESH_STEP_EVENT_INIT;
+    c.episode = e.episode;
+    c.has_seed = e.seed.has_value();
+    if (e.seed) c.seed = *e.seed;
+    c.step = e.step;
+    c.observation = e.observation.raw();
+    c.action = e.action.raw();
+    c.reward = e.reward;
+    c.terminated = e.terminated;
+    c.truncated = e.truncated;
+    c.info = info.raw();
+    c.predict_ms = e.predict_ms;
+    c.step_ms = e.step_ms;
+    if (e.context) c.context = e.context->raw();
+    if (e.final_observation) c.final_observation = e.final_observation->raw();
+    check_status(rlmesh_run_hooks_on_step(handle_.get(), &c, nullptr));
+  }
   void on_episode_end(const EpisodeResult& e) override {
     auto c = e.raw();
-    call(
-        [&](RLMeshFlow* flow) { return rlmesh_run_hooks_on_episode_end(handle_.get(), &c, flow); });
+    check_status(rlmesh_run_hooks_on_episode_end(handle_.get(), &c, nullptr));
   }
   void on_run_end(const RunResult& r) override {
     auto p = own<RLMeshRunResult, rlmesh_run_result_free>(r.raw());
     check_status(rlmesh_run_hooks_on_run_end(handle_.get(), p.get()));
   }
 };
-inline Owned<RLMeshRunContext, rlmesh_run_context_free> context(std::shared_ptr<RunContext> ctx) {
-  auto state = std::make_unique<std::shared_ptr<RunContext>>(std::move(ctx));
-  RLMeshRunContextVtable c = RLMESH_RUN_CONTEXT_VTABLE_INIT;
-  c.contract = [](void* u, RLMeshEnvContract** o) noexcept {
-    return callback([&] {
-      auto v = (*static_cast<std::shared_ptr<RunContext>*>(u))->contract();
-      if (v) *o = rlmesh_env_contract_clone(v->raw());
-    });
-  };
-  c.num_envs = [](void* u, uint64_t* o) noexcept {
-    return callback([&] { *o = (*static_cast<std::shared_ptr<RunContext>*>(u))->num_envs(); });
-  };
-  // ReadItem is immutable; retain it by borrowing for this synchronous call.
-  c.read = [](void* u, const RLMeshValue* v, const RLMeshReadItem* i, RLMeshValue** o) noexcept {
-    return callback([&] {
-      ReadItem item(const_cast<RLMeshReadItem*>(i), false);
-      *o = (*static_cast<std::shared_ptr<RunContext>*>(u))
-               ->read(Value::copy_of(v), item)
-               .clone_raw();
-    });
-  };
-  c.frame_sources = [](void* u, RLMeshFrameSources** o) noexcept {
-    return callback(
-        [&] { *o = (*static_cast<std::shared_ptr<RunContext>*>(u))->frame_sources().raw(); });
-  };
-  c.free_user_data = delete_state<std::shared_ptr<RunContext>>;
-  RLMeshRunContext* p = nullptr;
-  check_status(rlmesh_run_context_new(&c, state.get(), &p));
-  state.release();
-  return own<RLMeshRunContext, rlmesh_run_context_free>(p);
-}
-inline void NativeRunHooks::on_run_start(std::shared_ptr<RunContext> c) {
-  auto p = context(std::move(c));
-  call([&](RLMeshFlow* flow) {
-    return rlmesh_run_hooks_on_run_start(handle_.get(), p.get(), flow);
-  });
-}
-inline void NativeRunHooks::on_step(const StepEvent& e) {
-  class EventContext final : public RunContext {
-    ReadFn read_;
-
-   public:
-    explicit EventContext(ReadFn r) : read_(std::move(r)) {}
-    std::optional<specs::EnvContract> contract() const override { return {}; }
-    uint64_t num_envs() const override { return 1; }
-    Value read(const Value&, const ReadItem& i) const override { return read_(i); }
-    FrameSources frame_sources() const override { return {}; }
-  };
-  auto ctx = context(std::make_shared<EventContext>(e.read));
-  Value info_value(e.info);
-  RLMeshStepEvent c = RLMESH_STEP_EVENT_INIT;
-  c.episode = e.episode;
-  c.has_seed = e.seed.has_value();
-  if (e.seed) c.seed = *e.seed;
-  c.step = e.step;
-  c.observation = e.observation.raw();
-  c.action = e.action.raw();
-  c.reward = e.reward;
-  c.terminated = e.terminated;
-  c.truncated = e.truncated;
-  c.info = info_value.raw();
-  c.predict_ms = e.predict_ms;
-  c.step_ms = e.step_ms;
-  c.context = ctx.get();
-  c.final_observation = e.final_observation ? e.final_observation->raw() : nullptr;
-  call([&](RLMeshFlow* flow) { return rlmesh_run_hooks_on_step(handle_.get(), &c, flow); });
-}
 }  // namespace detail
 class Recorder {
   detail::Owned<RLMeshRecorder, rlmesh_recorder_free> handle_{nullptr, rlmesh_recorder_free};
@@ -5603,19 +4960,16 @@ class Recorder {
   }
   Recorder(Recorder&&) = default;
   Recorder& operator=(Recorder&&) = default;
-  WorkloadRecord add(const RunResult& result, std::string_view model, std::string_view env,
-                     const RecorderAddOptions& options = {}) {
+  void add(const RunResult& result, std::string_view model, std::string_view env,
+           const RecorderAddOptions& options = {}) {
     auto r = detail::own<RLMeshRunResult, rlmesh_run_result_free>(result.raw());
     Value cfg(options.config.value_or(Metadata{}));
     RLMeshRecorderAddOptions c = RLMESH_RECORDER_ADD_OPTIONS_INIT;
     c.task = detail::ptr(options.task);
     c.config = options.config ? cfg.raw() : nullptr;
     c.included_in_metrics = options.included_in_metrics;
-    RLMeshWorkloadRecord* p = nullptr;
     detail::check_status(rlmesh_recorder_add(handle_.get(), r.get(), std::string(model).c_str(),
-                                             std::string(env).c_str(), &c, &p));
-    auto owned = detail::own<RLMeshWorkloadRecord, rlmesh_workload_record_free>(p);
-    return WorkloadRecord::from_raw(p);
+                                             std::string(env).c_str(), &c));
   }
   std::unique_ptr<RunHooks> capture(std::string_view model, std::string_view env,
                                     const RecorderCaptureOptions& options = {}) {
@@ -5634,16 +4988,12 @@ class Recorder {
     for (auto& s : options.video_info_keys) keys.push_back(s.c_str());
     c.video_info_keys = keys.empty() ? &empty : keys.data();
     c.video_info_keys_len = keys.size();
-    auto ctx = detail::own<RLMeshRunContext, rlmesh_run_context_free>(nullptr);
-    if (options.binding) {
-      ctx = detail::context(options.binding);
-      c.binding = ctx.get();
-    }
     RLMeshRunHooks* p = nullptr;
     detail::check_status(rlmesh_recorder_capture(handle_.get(), std::string(model).c_str(),
                                                  std::string(env).c_str(), &c, &p));
     return std::make_unique<detail::NativeRunHooks>(p);
   }
+  /// Every workload recorded so far, as an `rlmesh.result.v1` document.
   Metadata to_dict(const RecorderToDictOptions& options = {}) const {
     RLMeshRecorderToDictOptions c = RLMESH_RECORDER_TO_DICT_OPTIONS_INIT;
     c.recorded_at = detail::ptr(options.recorded_at);
@@ -5659,45 +5009,9 @@ class Recorder {
     if (options.archive) c.archive = *options.archive;
     return detail::text(rlmesh_recorder_export, handle_.get(), path.string().c_str(), &c);
   }
-  std::string result_set_id() const {
-    return detail::text(rlmesh_recorder_result_set_id, handle_.get());
-  }
-  std::vector<WorkloadRecord> workloads() const {
-    std::vector<WorkloadRecord> v;
-    for (size_t i = 0; i < rlmesh_recorder_workloads_len(handle_.get()); ++i) {
-      RLMeshWorkloadRecord* p = nullptr;
-      detail::check_status(rlmesh_recorder_workloads_get(handle_.get(), i, &p));
-      auto owned = detail::own<RLMeshWorkloadRecord, rlmesh_workload_record_free>(p);
-      v.push_back(WorkloadRecord::from_raw(p));
-    }
-    return v;
-  }
   void close() { detail::check_status(rlmesh_recorder_close(handle_.get())); }
 };
-inline std::string to_string(const MediaRef& v) {
-  auto p = detail::own<RLMeshMediaRef, rlmesh_media_ref_free>(v.raw());
-  return detail::text(rlmesh_media_ref_repr, p.get());
-}
-inline std::string to_string(const EpisodeRecord& v) {
-  auto p = detail::own<RLMeshEpisodeRecord, rlmesh_episode_record_free>(v.raw());
-  return detail::text(rlmesh_episode_record_repr, p.get());
-}
-inline std::string to_string(const WorkloadRecord& v) {
-  auto p = detail::own<RLMeshWorkloadRecord, rlmesh_workload_record_free>(v.raw());
-  return detail::text(rlmesh_workload_record_repr, p.get());
-}
 enum class DescribeKind { Env = 1, Model = 2 };
-struct DescribeOptions {
-  std::optional<DescribeKind> kind{};
-  std::optional<std::string> generated_at{};
-  RLMeshDescribeOptions raw() const {
-    RLMeshDescribeOptions c = RLMESH_DESCRIBE_OPTIONS_INIT;
-    c.has_kind = kind.has_value();
-    if (kind) c.kind = static_cast<RLMeshDescribeKind>(*kind);
-    c.generated_at = detail::ptr(generated_at);
-    return c;
-  }
-};
 struct DescribeJsonOptions {
   std::optional<DescribeKind> kind{};
   std::optional<std::string> generated_at{};
@@ -5715,18 +5029,6 @@ struct DescribeJsonOptions {
     return c;
   }
 };
-inline Metadata describe(Model& obj, const DescribeOptions& options = {}) {
-  auto c = options.raw();
-  RLMeshValue* p = nullptr;
-  detail::check_status(rlmesh_model_describe(obj.raw(), &c, &p));
-  return Value::adopt(p).as_dict();
-}
-inline Metadata describe(EnvFactoryBase& obj, const DescribeOptions& options = {}) {
-  auto c = options.raw();
-  RLMeshValue* p = nullptr;
-  detail::check_status(rlmesh_env_factory_describe(obj.handle(), &c, &p));
-  return Value::adopt(p).as_dict();
-}
 inline std::string describe_json(Model& obj, const DescribeJsonOptions& options = {}) {
   auto c = options.raw();
   return detail::text(rlmesh_model_describe_json, obj.raw(), &c);
@@ -5734,20 +5036,6 @@ inline std::string describe_json(Model& obj, const DescribeJsonOptions& options 
 inline std::string describe_json(EnvFactoryBase& obj, const DescribeJsonOptions& options = {}) {
   auto c = options.raw();
   return detail::text(rlmesh_env_factory_describe_json, obj.handle(), &c);
-}
-template <class T>
-Metadata describe(const DescribeOptions& options = {}) {
-  if constexpr (std::is_base_of_v<EnvFactoryBase, T> &&
-                std::is_convertible_v<const T*, const EnvFactoryBase*>) {
-    T f;
-    return describe(f, options);
-  } else {
-    detail::PolicyTable<T> vt;
-    auto c = options.raw();
-    RLMeshValue* p = nullptr;
-    detail::check_status(rlmesh_model_vtable_describe(&vt.table, &c, &p));
-    return Value::adopt(p).as_dict();
-  }
 }
 template <class T>
 std::string describe_json(const DescribeJsonOptions& options = {}) {
@@ -5762,74 +5050,12 @@ std::string describe_json(const DescribeJsonOptions& options = {}) {
   }
 }
 template <class P, std::enable_if_t<Policy<P> && (!std::is_same_v<P, Model>), int> = 0>
-Metadata describe([[maybe_unused]] P& obj, const DescribeOptions& options = {}) {
-  detail::PolicyTable<P> vt;
-  auto c = options.raw();
-  RLMeshValue* p = nullptr;
-  detail::check_status(rlmesh_model_vtable_describe(&vt.table, &c, &p));
-  return Value::adopt(p).as_dict();
-}
-template <class P, std::enable_if_t<Policy<P> && (!std::is_same_v<P, Model>), int> = 0>
 std::string describe_json([[maybe_unused]] P& obj, const DescribeJsonOptions& options = {}) {
   detail::PolicyTable<P> vt;
   auto c = options.raw();
   return detail::text(rlmesh_model_vtable_describe_json, &vt.table, &c);
 }
 inline std::string to_string(NoAdapter) { return "NO_ADAPTER"; }
-inline std::string to_string(const StepEvent& e) {
-  Value info(e.info);
-  RLMeshStepEvent c = RLMESH_STEP_EVENT_INIT;
-  c.episode = e.episode;
-  c.has_seed = e.seed.has_value();
-  if (e.seed) c.seed = *e.seed;
-  c.step = e.step;
-  c.observation = e.observation.raw();
-  c.action = e.action.raw();
-  c.reward = e.reward;
-  c.terminated = e.terminated;
-  c.truncated = e.truncated;
-  c.info = info.raw();
-  c.predict_ms = e.predict_ms;
-  c.step_ms = e.step_ms;
-  c.final_observation = e.final_observation ? e.final_observation->raw() : nullptr;
-  return detail::text(rlmesh_step_event_repr, &c);
-}
-template <class F>
-Metadata EnvFactory<F>::describe() {
-  return rlmesh::describe<F>();
-}
-
-namespace ext {
-inline ResetResult reset(RemoteEnv& handle, const CancelToken& cancel,
-                         std::optional<int64_t> seed = {}, const InfoDict& options = {}) {
-  return detail::reset_with(
-      options, [&](const RLMeshValue* o, RLMeshValue** observation, RLMeshValue** info) {
-        return rlmesh_ext_remote_env_reset(handle.raw(), detail::ptr(seed), o, cancel.raw(),
-                                           observation, info);
-      });
-}
-inline StepResult step(RemoteEnv& handle, const CancelToken& cancel, const Value& action) {
-  return detail::step_with([&](auto... out) {
-    return rlmesh_ext_remote_env_step(handle.raw(), action.raw(), cancel.raw(), out...);
-  });
-}
-inline ResetResult reset(RemoteVectorEnv& handle, const CancelToken& cancel,
-                         const std::optional<VectorSeed>& seed = {}, const InfoDict& options = {}) {
-  return detail::vector_reset_with(seed, options,
-                                   [&](const int64_t* seeds, size_t len, const RLMeshValue* o,
-                                       RLMeshValue** observation, RLMeshValue** info) {
-                                     return rlmesh_ext_remote_vector_env_reset(handle.raw(), seeds,
-                                                                               len, o, cancel.raw(),
-                                                                               observation, info);
-                                   });
-}
-inline VectorStepResult step(RemoteVectorEnv& handle, const CancelToken& cancel,
-                             const Value& actions) {
-  return detail::vector_step_with(static_cast<size_t>(handle.num_envs()), [&](auto... out) {
-    return rlmesh_ext_remote_vector_env_step(handle.raw(), actions.raw(), cancel.raw(), out...);
-  });
-}
-}  // namespace ext
 namespace ext {
 inline std::string env_server_describe_json(const EnvServer& server) {
   return detail::text(rlmesh_ext_env_server_describe_json, server.raw());
@@ -5851,32 +5077,7 @@ inline void register_entrypoint(std::string_view entrypoint,
       rlmesh_ext_register_entrypoint(std::string(entrypoint).c_str(), transform.raw()));
 }
 }  // namespace ext
-inline std::string to_string(const FrameSources& v) {
-  auto p = detail::own<RLMeshFrameSources, rlmesh_frame_sources_free>(v.raw());
-  return detail::text(rlmesh_frame_sources_repr, p.get());
-}
 }  // namespace rlmesh
-namespace std {
-template <>
-struct hash<rlmesh::adapters::Advisory> {
-  size_t operator()(const rlmesh::adapters::Advisory& v) const {
-    return hash<string>{}(v.message) ^ (static_cast<size_t>(v.severity) << 1);
-  }
-};
-template <>
-struct hash<rlmesh::RenderFn> {
-  size_t operator()(const rlmesh::RenderFn& v) const { return hash<const void*>{}(v.identity()); }
-};
-template <>
-struct hash<rlmesh::FrameSources> {
-  size_t operator()(const rlmesh::FrameSources& v) const {
-    size_t h = hash<const void*>{}(v.render.identity());
-    for (auto& s : v.roles) h = h * 31 + hash<string>{}(s);
-    if (v.render_label) h = h * 31 + hash<string>{}(*v.render_label);
-    return h;
-  }
-};
-}  // namespace std
 #pragma pop_macro("DELETE")
 #pragma pop_macro("OUT")
 #pragma pop_macro("IN")

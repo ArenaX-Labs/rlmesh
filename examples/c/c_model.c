@@ -5,6 +5,7 @@
 
 static RLMeshStatus predict(void* self, const RLMeshValue* position,
                             const RLMeshPredictContext* context, RLMeshValue** action) {
+  (void)self, (void)context;
   const int64_t shape[] = {3};
   float move[3];
   RLMeshStatus status = rlmesh_value_read_array(position, RLMESH_DTYPE_FLOAT32, move, 3);
@@ -26,7 +27,9 @@ int main(int argc, char** argv) {
   options.seeds_len = 3;
 
   RLMeshStatus status = rlmesh_model_new(&callbacks, NULL, NULL, &model);
-  if (!status) status = rlmesh_model_run(model, rlmesh_address_target(address), &options, &result);
+  if (!status)
+    status =
+        rlmesh_run(rlmesh_model_target(model), rlmesh_address_target(address), &options, &result);
   if (status) fprintf(stderr, "%s\n", rlmesh_last_error_message());
 
   for (size_t i = 0; i < rlmesh_run_result_episodes_len(result); ++i) {

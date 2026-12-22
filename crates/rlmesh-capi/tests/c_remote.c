@@ -166,13 +166,7 @@ int main(void) {
   const RLMeshSpace* cached = rlmesh_remote_env_observation_space(remote);
   CHECK(cached == rlmesh_remote_env_observation_space(remote));
   CHECK(rlmesh_env_contract_num_envs(rlmesh_remote_env_env_contract(remote)) == 1);
-  bool has = true;
-  RLMeshBytes untouched = {NULL, 43, 0};
-  CHECK(rlmesh_remote_env_render_mode(remote, &has, &untouched) == RLMESH_OK && !has &&
-        untouched.len == 43);
   RLMeshExtCancelToken* token = NULL;
-  CHECK(rlmesh_remote_env_cancel_handle(remote, &token) == RLMESH_OK);
-  rlmesh_ext_cancel_token_free(token);
   RLMeshValue *obs = NULL, *info = NULL, *action = NULL;
   CHECK(rlmesh_remote_env_reset(remote, NULL, NULL, &obs, &info) == RLMESH_OK);
   const RLMeshValue* ids = NULL;
@@ -187,21 +181,10 @@ int main(void) {
         reward == 2 && terminated && !truncated);
   rlmesh_value_free(obs);
   rlmesh_value_free(info);
-  CHECK(rlmesh_ext_cancel_token_new(&token) == RLMESH_OK);
-  CHECK(rlmesh_ext_remote_env_reset(remote, NULL, NULL, token, &obs, &info) == RLMESH_OK);
-  rlmesh_value_free(obs);
-  rlmesh_value_free(info);
+  CHECK(rlmesh_remote_env_cancel_handle(remote, &token) == RLMESH_OK);
   CHECK(rlmesh_ext_cancel_token_cancel(token) == RLMESH_OK);
-  CHECK(rlmesh_ext_remote_env_step(remote, action, NULL, &obs, &reward, &terminated, &truncated,
-                                   &info) == RLMESH_OK);
-  rlmesh_value_free(obs);
-  rlmesh_value_free(info);
-  CHECK(rlmesh_ext_remote_env_step(remote, action, token, &obs, &reward, &terminated, &truncated,
-                                   &info) == RLMESH_ERR_CANCELLED);
-  CHECK(rlmesh_ext_remote_env_step(remote, action, token, &obs, &reward, &terminated, &truncated,
-                                   &info) == RLMESH_OK);
-  rlmesh_value_free(obs);
-  rlmesh_value_free(info);
+  CHECK(rlmesh_remote_env_step(remote, action, &obs, &reward, &terminated, &truncated, &info) ==
+        RLMESH_ERR_CANCELLED);
   rlmesh_ext_cancel_token_free(token);
   CHECK(rlmesh_remote_env_render(remote, UINT64_MAX, &obs) == RLMESH_ERR_INVALID_ARGUMENT &&
         obs == NULL);
@@ -251,20 +234,18 @@ int main(void) {
   const char* classical[] = {"classical"};
   mo.suites = classical;
   CHECK(rlmesh_model_from_address(served_at, &mo, &served) == RLMESH_OK);
-  RLMeshModel* clone = NULL;
-  CHECK(rlmesh_model_clone(served, &clone) == RLMESH_OK);
-  rlmesh_model_free(served);
-  served = clone;
   CHECK(rlmesh_model_serve(served, ":0/again", NULL) == RLMESH_ERR_TYPE);
   RLMeshEnv* local = NULL;
   CHECK(rlmesh_env_new(&ev, &state, &attrs, &local) == RLMESH_OK);
   RLMeshRunResult* result = NULL;
-  CHECK(rlmesh_model_run(served, rlmesh_env_target(local), NULL, &result) == RLMESH_OK);
-  CHECK(rlmesh_run_result_num_episodes(result) == 1 && rlmesh_run_result_total_steps(result) == 1);
+  CHECK(rlmesh_run(rlmesh_model_target(served), rlmesh_env_target(local), NULL, &result) ==
+        RLMESH_OK);
+  CHECK(rlmesh_run_result_episodes_len(result) == 1 && rlmesh_run_result_total_steps(result) == 1);
   rlmesh_run_result_free(result);
   result = NULL;
   RLMeshBinding* binding = NULL;
-  CHECK(rlmesh_model_bind(served, rlmesh_env_target(local), NULL, &binding) == RLMESH_OK);
+  CHECK(rlmesh_bind(rlmesh_model_target(served), rlmesh_env_target(local), NULL, &binding) ==
+        RLMESH_OK);
   CHECK(rlmesh_binding_reset(binding, NULL, NULL, &obs, &info) == RLMESH_OK);
   rlmesh_value_free(obs);
   rlmesh_value_free(info);
@@ -323,23 +304,6 @@ int main(void) {
         len == 2 && rewards[0] == 2 && rewards[1] == 2 && terms[0] && terms[1]);
   rlmesh_value_free(obs);
   rlmesh_value_free(info);
-  CHECK(rlmesh_ext_cancel_token_new(&token) == RLMESH_OK);
-  CHECK(rlmesh_ext_remote_vector_env_reset(vector, NULL, 0, NULL, token, &obs, &info) == RLMESH_OK);
-  rlmesh_value_free(obs);
-  rlmesh_value_free(info);
-  CHECK(rlmesh_ext_cancel_token_cancel(token) == RLMESH_OK);
-  obs = action;
-  info = action;
-  len = 77;
-  CHECK(rlmesh_ext_remote_vector_env_step(vector, actions, token, &obs, rewards, terms, truncs, 1,
-                                          &len, &info) == RLMESH_ERR_INVALID_ARGUMENT);
-  CHECK(obs == action && info == action && len == 77);
-  CHECK(rlmesh_ext_remote_vector_env_step(vector, actions, token, &obs, rewards, terms, truncs, 2,
-                                          &len, &info) == RLMESH_ERR_CANCELLED);
-  CHECK(rlmesh_ext_remote_vector_env_step(vector, actions, token, &obs, rewards, terms, truncs, 2,
-                                          &len, &info) == RLMESH_OK);
-  rlmesh_value_free(obs);
-  rlmesh_value_free(info);
   RLMeshTensor* malformed_tensor = NULL;
   RLMeshValue* malformed = NULL;
   const size_t wrong_shape[] = {1};
@@ -350,20 +314,9 @@ int main(void) {
   RLMeshValue* wrong_width = malformed;
   RLMeshValue* fractional = NULL;
   CHECK(rlmesh_value_float(0.5, &fractional) == RLMESH_OK);
-  const RLMeshValue* fractional_lanes[] = {fractional, fractional};
+  RLMeshValue* fractional_lanes[] = {fractional, fractional};
   CHECK(rlmesh_value_list(fractional_lanes, 2, &malformed) == RLMESH_OK);
   rlmesh_value_free(fractional);
-  CHECK(rlmesh_ext_cancel_token_cancel(token) == RLMESH_OK);
-  CHECK(rlmesh_ext_remote_vector_env_step(vector, wrong_width, token, &obs, rewards, terms, truncs,
-                                          2, &len, &info) == RLMESH_ERR_TYPE);
-  CHECK(rlmesh_ext_remote_vector_env_step(vector, malformed, token, &obs, rewards, terms, truncs, 2,
-                                          &len, &info) == RLMESH_ERR_INVALID_ARGUMENT);
-  CHECK(rlmesh_ext_remote_vector_env_step(vector, actions, token, &obs, rewards, terms, truncs, 2,
-                                          &len, &info) == RLMESH_ERR_CANCELLED);
-  CHECK(rlmesh_ext_remote_vector_env_step(vector, actions, token, &obs, rewards, terms, truncs, 2,
-                                          &len, &info) == RLMESH_OK);
-  rlmesh_value_free(obs);
-  rlmesh_value_free(info);
   RLMeshExtCancelToken* handle_token = NULL;
   CHECK(rlmesh_remote_vector_env_cancel_handle(vector, &handle_token) == RLMESH_OK);
   CHECK(rlmesh_ext_cancel_token_cancel(handle_token) == RLMESH_OK);
@@ -380,7 +333,6 @@ int main(void) {
   rlmesh_ext_cancel_token_free(handle_token);
   rlmesh_value_free(malformed);
   rlmesh_value_free(wrong_width);
-  rlmesh_ext_cancel_token_free(token);
   rlmesh_value_free(actions);
   rlmesh_value_free(action);
   CHECK(rlmesh_remote_vector_env_close(vector) == RLMESH_OK);

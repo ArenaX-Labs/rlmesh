@@ -18,6 +18,8 @@ typedef struct World {
   RLMeshVectorEnv* vector_env;
   RLMeshEnvServer* server;
   RLMeshBinding* binding;
+  RLMeshModel* model;
+  RLMeshRunHooks* hooks;
   bool free_in_step, read_wrong_type;
   int closes, frees;
 } World;
@@ -135,6 +137,72 @@ static void a_binding_freed_by_its_step(void) {
   CHECK(world.frees == 1);
 }
 
+static RLMeshStatus predict(void* self, const RLMeshValue* observation,
+                            const RLMeshPredictContext* context, RLMeshValue** action) {
+  World* world = self;
+  (void)observation, (void)context;
+  rlmesh_model_free(world->model);
+  world->model = NULL;
+  return rlmesh_value_int(0, action);
+}
+static RLMeshStatus on_step(void* self, const RLMeshStepEvent* event, RLMeshFlow* flow) {
+  World* world = self;
+  (void)event, (void)flow;
+  rlmesh_run_hooks_free(world->hooks);
+  world->hooks = NULL;
+  rlmesh_env_free(world->env);
+  world->env = NULL;
+  rlmesh_env_server_free(world->server);
+  world->server = NULL;
+  return RLMESH_OK;
+}
+
+/* A run and a binding go on with a model, hooks and an env that their callbacks free. */
+static void everything_freed_by_its_callbacks(void) {
+  for (int how = 0; how < 4; ++how) {
+    static World worlds[4];
+    World* world = &worlds[how];
+    RLMeshModelVtable policy = RLMESH_MODEL_VTABLE_INIT;
+    policy.predict = predict;
+    policy.free_user_data = count_free;
+    CHECK(rlmesh_model_new(&policy, world, NULL, &world->model) == RLMESH_OK);
+    RLMeshRunHooksVtable watch = RLMESH_RUN_HOOKS_VTABLE_INIT;
+    watch.on_step = on_step;
+    watch.free_user_data = count_free;
+    CHECK(rlmesh_run_hooks_new(&watch, world, &world->hooks) == RLMESH_OK);
+    world->env = make_env(world, false);
+    if (how / 2) world->server = serve(world->env);
+    const RLMeshEnvTarget env =
+        how / 2 ? rlmesh_env_server_target(world->server) : rlmesh_env_target(world->env);
+    if (how % 2) {
+      RLMeshRunOptions options = RLMESH_RUN_OPTIONS_INIT;
+      options.hooks = world->hooks;
+      RLMeshRunResult* result = NULL;
+      CHECK(rlmesh_run(rlmesh_model_target(world->model), env, &options, &result) == RLMESH_OK);
+      CHECK(rlmesh_run_result_total_steps(result) == 1);
+      rlmesh_run_result_free(result);
+    } else {
+      RLMeshBindOptions options = RLMESH_BIND_OPTIONS_INIT;
+      options.hooks = world->hooks;
+      RLMeshBinding* binding = NULL;
+      CHECK(rlmesh_bind(rlmesh_model_target(world->model), env, &options, &binding) == RLMESH_OK);
+      RLMeshValue *observation = NULL, *info = NULL;
+      CHECK(rlmesh_binding_reset(binding, NULL, NULL, &observation, &info) == RLMESH_OK);
+      rlmesh_value_free(observation);
+      rlmesh_value_free(info);
+      double reward;
+      bool terminated, truncated;
+      CHECK(rlmesh_binding_step(binding, NULL, &observation, &reward, &terminated, &truncated,
+                                &info) == RLMESH_OK);
+      rlmesh_value_free(observation);
+      rlmesh_value_free(info);
+      rlmesh_binding_free(binding);
+    }
+    CHECK(!world->model && !world->hooks && !world->env && !world->server);
+    CHECK(world->frees == 3);
+  }
+}
+
 static void a_server_freed_by_its_step(void) {
   static World world; /* the release may still be under way when this returns */
   RLMeshEnv* env = make_env(&world, false);
@@ -197,6 +265,7 @@ static void release_at_exit(void) {
 int main(void) {
   envs_freed_by_their_close();
   a_binding_freed_by_its_step();
+  everything_freed_by_its_callbacks();
   a_server_freed_by_its_step();
   a_failed_calls_message_survives_cleanup();
   CHECK(atexit(release_at_exit) == 0);

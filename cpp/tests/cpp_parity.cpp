@@ -129,7 +129,6 @@ void tensors_from_braces_keep_their_type() {
 }
 void a_chunk_may_be_a_list_of_actions() {
   struct Listed {
-    Value predict(const Value&) { return 0; }
     std::vector<Value> predict_chunk(const Value&, uint32_t horizon) {
       return std::vector<Value>(horizon, 0);
     }
@@ -139,6 +138,7 @@ void a_chunk_may_be_a_list_of_actions() {
   rlmesh::RunOptions options;
   options.clock.replan_every = 2;
   assert(model.run(env, options).clock->replan_every == 2);
+  assert(model.run(env).clock->replan_every == 1);
 }
 void declarations() {
   using namespace rlmesh::adapters;
@@ -188,6 +188,19 @@ void values_spaces() {
   assert(Value(m).as_dict() == m);
   assert(Value::tuple({1, 2}).as_tuple().size() == 2);
   assert(Value::list({1, 2})[1].as_int() == 2);
+  const Value observation({{"pos", Value::list({1.5, true})}, {"name", "a\"b"}});
+  assert(observation["pos"][0] == Value(1.5) && observation.at("name").as_text() == "a\"b");
+  assert(to_string(observation) == R"({"pos": [1.5, true], "name": "a\"b"})");
+  try {
+    observation["missing"];
+    assert(false);
+  } catch (const std::out_of_range&) {
+  }
+  try {
+    zero["pos"];
+    assert(false);
+  } catch (const TypeError&) {
+  }
   std::array<std::byte, 2> bytes{std::byte{0}, std::byte{255}};
   assert(Value::bytes(bytes).as_bytes()[1] == std::byte{255});
   float data[] = {1, 2};
@@ -612,7 +625,7 @@ void foreign_error_payloads() {
       if (kind == 1)
         rlmesh_ext_callback_set_tagged_error_payload(p, release, &foreign_tag);
       else
-        rlmesh_ext_callback_set_error_payload(p, release);
+        rlmesh_ext_callback_set_tagged_error_payload(p, release, nullptr);
     }
     return RLMESH_ERR_INVALID_ARGUMENT;
   };
@@ -878,25 +891,36 @@ void result_counts_follow_the_library() {
   result.episodes[1].steps = 5;
   assert(result.success_rate() == 0.5 && result.mean_reward() == 1.5 && result.total_steps() == 5);
 }
-void records_keep_their_reasons() {
-  EpisodeRecord episode;
-  episode.end_reason = "gave up";
-  WorkloadRecord workload;
-  workload.model = "m";
-  workload.episodes = {episode};
-  workload.stop_reason = "enough";
-  auto raw = rlmesh::detail::own<RLMeshWorkloadRecord, rlmesh_workload_record_free>(workload.raw());
-  assert(WorkloadRecord::from_raw(raw.get()) == workload);
-  WorkloadRecord other = workload;
-  other.episodes[0].end_reason.reset();
-  assert(!(other == workload));
+void a_recorder_holds_a_result() {
   RunResult result;
   result.episodes.resize(1);
   result.episodes[0].end_reason = "hook";
   result.stop_reason = "hook stop";
-  Recorder recorder;
-  const auto added = recorder.add(result, "m", "e");
-  assert(added.episodes[0].end_reason == "hook" && added.stop_reason == "hook stop");
+  result.telemetry = {{"predict", "model", "latency", "ms", 3, 1.5, 1, 2, 2}};
+  assert(RunResult::take(result.raw()) == result);
+  Recorder recorder(rlmesh::RecorderOptions{"fixed"});
+  recorder.add(result, "m", "e", with<rlmesh::RecorderAddOptions>([&](auto& o) { o.task = "t"; }));
+  const Value document(recorder.to_dict());
+  assert(document["resultSetId"] == Value("fixed"));
+  const Value workload = document["workloads"][0];
+  assert(workload["model"] == Value("m") && workload["task"] == Value("t"));
+  assert(workload["stopReason"] == Value("hook stop"));
+  assert(workload["episodes"][0]["endReason"] == Value("hook"));
+}
+void lanes_from_a_factory() {
+  int built = 0;
+  EnvServer server(
+      [&] {
+        ++built;
+        return Counter{};
+      },
+      3);
+  assert(built == 3 && server.env_contract().num_envs() == 3);
+  try {
+    EnvServer([] { return Counter{}; }, 0);
+    assert(false);
+  } catch (const ValueError&) {
+  }
 }
 void vector_lane_count_is_fixed() {
   struct ChangingBatch : BatchCounter {
@@ -1028,7 +1052,6 @@ void factories_remote_describe() {
       return 0;
     }
   } policy;
-  assert(!describe(policy).empty());
   assert(policy.loads == 0 && policy.closes == 0 && policy.predictions == 0);
   Env description_env(Counter{});
   ServedEnv borrowed(description_env);
@@ -1056,24 +1079,12 @@ void factories_remote_describe() {
   second_server.shutdown();
   Model model(Greedy{});
   assert(model.run(factory).num_episodes() == 1);
-  auto description = describe<Greedy>();
-  assert(!description.empty());
-  assert(!describe(factory).empty());
   assert(!describe_json<Greedy>().empty());
   assert(!describe_json(factory).empty());
-  auto v = [&] {
-    Variant value{};
-    value.id = "x";
-    value.params = {{"n", 2}};
-    value.metadata = {{"label", "variant"}};
-    return value;
-  }();
-  assert(to_string(v).find("Variant") != std::string::npos);
   EnvServer server(Counter{}, rlmesh::EnvServerOptions{":0/env"});
   server.start();
   {
     RemoteEnv remote(rlmesh::RemoteEnvOptions{server.address()});
-    assert(!remote.env_id().empty());
     assert(remote.env_contract().id() == "CppCounter-v0");
     auto [o, i] = remote.reset(0);
     (void)i;
@@ -1095,10 +1106,6 @@ void factories_remote_describe() {
   } catch (const ValueError&) {
   }
 }
-struct Identity : adapters::AdapterBase {
-  Value transform_obs(const Value& v) override { return v; }
-  Value transform_action(const Value& v) override { return v; }
-};
 struct RetiredFactory : EnvFactory<RetiredFactory> {
   int builds = 0;
   static std::optional<std::string> workflow_edition() { return "2026.06"; }
@@ -1125,11 +1132,6 @@ void local_runs_refuse_a_retired_edition() {
   }
   assert(factory.builds == 0);
 }
-void adapter_callable_identity() {
-  using namespace adapters;
-  ObsTransform observation([](const Value& value) { return value; });
-  assert(!(ObsTransform([](const Value& value) { return value; }) == observation));
-}
 Value vector(float f) { return Tensor(&f, sizeof(f), {1}, DType::Float32); }
 struct Tagged {
   std::optional<std::string> render_mode() const { return "rgb_array"; }
@@ -1149,8 +1151,6 @@ void adapters_readers_recorder() {
     "input": {"type": "state", "components": [{"role": "proprio/joint_pos", "dim": 1}]},
     "output": {"components": [{"role": "action/joint_pos", "dim": 1}]}
   })");
-  assert(std::hash<Advisory>{}({AdvisorySeverity::Info, "hello"}) ==
-         std::hash<Advisory>{}({AdvisorySeverity::Info, "hello"}));
   assert(ModelSpec::from_dict(spec.to_dict()) == spec);
   auto timed = ModelSpec::from_json(R"({
     "input": {"type": "state", "components": [{"role": "proprio/joint_pos", "dim": 1}]},
@@ -1170,7 +1170,6 @@ void adapters_readers_recorder() {
     refused_timing = true;
   }
   assert(refused_timing);
-  assert(ModelSpec::from_metadata(spec.to_metadata()) == spec);
   assert(EnvTags::from_json(tags.to_json()) == tags);
   Box space(-10, 10, {1});
   auto missing = ModelSpec::from_json(R"({
@@ -1241,15 +1240,7 @@ void adapters_readers_recorder() {
     }
   }
   auto adapter = resolve(tags, space.spec(), space.spec(), spec);
-  auto wrapped = adapter.wrap_predict([](const Value& v) { return v; });
-  assert(wrapped(vector(2)).as_tensor().size() == 1);
-  auto identity = std::make_shared<Identity>();
-  auto f = identity->wrap_predict([](const Value& v) { return v; });
-  identity.reset();
-  assert(f(3).as_int() == 3);
-  Adapter custom(std::make_shared<Identity>());
-  auto kept = static_cast<AdapterBase&>(custom).wrap_predict([](const Value& v) { return v; });
-  assert(kept(4).as_int() == 4);
+  assert(adapter.transform_action(adapter.transform_obs(vector(2))).as_tensor().size() == 1);
   Env env(Tagged{});
   tag(env, tags);
   Model model([](const Value&) { return vector(0); }, rlmesh::ModelOptions{spec});
@@ -1259,20 +1250,30 @@ void adapters_readers_recorder() {
     (void)i;
     assert(b.read(o, JOINT_POS).as_tensor().size() == 1);
     auto sources = b.frame_sources();
-    assert(sources.render && sources.render().as_int() == 1);
+    assert(sources.render() == Value(1) && sources.render_label);
     assert(b.render().as_int() == 1 && b.render_mode() == "rgb_array");
   }
-  Recorder recorder(rlmesh::RecorderOptions{"cpp-parity"});
-  auto capture = recorder.capture("policy", "env");
-  auto result = model.run(env, with<rlmesh::RunOptions>([&](auto& o) { o.hooks = capture.get(); }));
+  struct Passing : RunHooks {
+    std::unique_ptr<RunHooks> to;
+    void on_run_start(std::shared_ptr<RunContext> context) override {
+      assert(context->num_envs() == 1);
+      to->on_run_start(std::move(context));
+    }
+    void on_episode_start(int64_t episode, std::optional<int64_t> seed) override {
+      to->on_episode_start(episode, seed);
+    }
+    void on_step(const StepEvent& event) override {
+      assert(event.read(JOINT_POS) == vector(2) && event.context->contract());
+      to->on_step(event);
+    }
+    void on_episode_end(const EpisodeResult& result) override { to->on_episode_end(result); }
+    void on_run_end(const RunResult& result) override { to->on_run_end(result); }
+  } passing;
+  Recorder recorder;
+  passing.to = recorder.capture("policy", "env");
+  auto result = model.run(env, with<rlmesh::RunOptions>([&](auto& o) { o.hooks = &passing; }));
   assert(result.num_episodes() == 1);
-  assert(recorder.workloads().size() == 1);
-  auto record = recorder.add(result, "policy", "env");
-  assert(record.total_steps() == 1);
-  assert(record.to_dict().contains_key("episodes"));
-  assert(recorder.result_set_id() == "cpp-parity");
-  assert(recorder.to_dict(rlmesh::RecorderToDictOptions{"2026-01-01T00:00:00Z"})
-             .contains_key("workloads"));
+  assert(Value(recorder.to_dict())["workloads"][0]["numEpisodes"] == Value(1));
   recorder.close();
   {
     auto dir = std::filesystem::temp_directory_path() /
@@ -1316,14 +1317,14 @@ int main() try {
   foreign_error_payloads();
   factories_remote_describe();
   local_runs_refuse_a_retired_edition();
-  adapter_callable_identity();
   adapters_readers_recorder();
   a_clock_reaches_the_run_and_comes_back();
   hooks_end_episodes_and_stop_runs();
   a_preprocess_stage_feeds_the_forward();
   suites_and_protection_reach_the_library();
   result_counts_follow_the_library();
-  records_keep_their_reasons();
+  a_recorder_holds_a_result();
+  lanes_from_a_factory();
   std::cout << "cpp_parity OK\n";
 } catch (const std::exception& e) {
   std::cerr << e.what() << "\n";

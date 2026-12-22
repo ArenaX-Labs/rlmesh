@@ -140,6 +140,11 @@ impl RLMeshEnvServer {
         &self.0.server
     }
 }
+impl Served {
+    pub(crate) fn server(&self) -> &EnvServer {
+        &self.server
+    }
+}
 impl Drop for Served {
     fn drop(&mut self) {
         let _ = self.server.shutdown();
@@ -153,7 +158,7 @@ impl Drop for Served {
         rlmesh::binding::env_server_join_abandoned(&self.server);
     }
 }
-unsafe fn require(ptr: *const RLMeshEnvServer) -> Result<Arc<Served>, CapiError> {
+pub(crate) unsafe fn require(ptr: *const RLMeshEnvServer) -> Result<Arc<Served>, CapiError> {
     unsafe { ptr.as_ref() }
         .map(|server| Arc::clone(&server.0))
         .ok_or_else(|| CapiError::invalid_arg("null server"))

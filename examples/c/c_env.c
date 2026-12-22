@@ -14,6 +14,7 @@ typedef struct PointReach {
 static RLMeshStatus reset(void* self, const int64_t* seed, const RLMeshValue* options,
                           RLMeshValue** observation, RLMeshValue** info) {
   PointReach* env = self;
+  (void)options, (void)info;
   if (seed) srand((unsigned)*seed);
   for (int i = 0; i < 3; ++i) env->position[i] = 2 * (rand() / (double)RAND_MAX) - 1;
   env->steps = 0;
@@ -23,6 +24,7 @@ static RLMeshStatus reset(void* self, const int64_t* seed, const RLMeshValue* op
 static RLMeshStatus step(void* self, const RLMeshValue* action, RLMeshValue** observation,
                          double* reward, bool* terminated, bool* truncated, RLMeshValue** info) {
   PointReach* env = self;
+  (void)info;
   float move[3];
   RLMeshStatus status = rlmesh_value_read_array(action, RLMESH_DTYPE_FLOAT32, move, 3);
   if (status) return status;

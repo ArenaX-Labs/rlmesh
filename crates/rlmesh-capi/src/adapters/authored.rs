@@ -398,21 +398,23 @@ leaves! {
     }
 }
 
-/// A list of pointers to leaves.
-#[repr(C)]
+/// Pointers to leaves, up to a NULL.
+#[repr(transparent)]
 #[derive(Clone, Copy)]
-pub struct Leaves<T> {
-    items: *const *const T,
-    len: usize,
-}
+pub struct Leaves<T>(*const *const T);
 
 impl<T: Leaf> Member for Leaves<T> {
     unsafe fn json(&self) -> Result<Option<Json>> {
-        let items = unsafe { slice_arg(self.items, self.len, "list") }?;
-        let items = items.iter().enumerate().map(|(index, &item)| {
-            unsafe { T::read(item) }.map_err(|error| at(&format!("[{index}]"), error))
-        });
-        Ok(Some(items.collect::<Result<Vec<_>>>()?.into()))
+        let mut out = Vec::new();
+        if !self.0.is_null() {
+            while let leaf = unsafe { *self.0.add(out.len()) }
+                && !leaf.is_null()
+            {
+                let json = unsafe { T::read(leaf) };
+                out.push(json.map_err(|error| at(&format!("[{}]", out.len()), error))?);
+            }
+        }
+        Ok(Some(out.into()))
     }
 }
 
@@ -428,13 +430,6 @@ pub struct RLMeshNodeEntry {
     key: *const c_char,
     node: RLMeshNode,
 }
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct RLMeshNodeList {
-    entries: *const RLMeshNodeEntry,
-    len: usize,
-}
-
 /// The levels a tree may have: room for the leaves below what the JSON parser takes.
 const MAX_DEPTH: usize = 100;
 
@@ -483,14 +478,16 @@ impl RLMeshNode {
                 "the tree is more than {MAX_DEPTH} levels deep"
             )));
         }
-        let list = unsafe { self.value.cast::<RLMeshNodeList>().as_ref() }
-            .ok_or_else(|| CapiError::invalid_arg("null RLMeshNodeList"))?;
-        let entries = unsafe { slice_arg(list.entries, list.len, "entries") }?;
-        if entries.is_empty() {
-            return Err(CapiError::invalid_arg("the dict or tuple is empty"));
+        let entries = self.value.cast::<RLMeshNodeEntry>();
+        if entries.is_null() {
+            return Err(CapiError::invalid_arg("the dict or tuple has no entries"));
         }
         let (mut dict, mut tuple) = (Map::new(), Vec::new());
-        for (index, entry) in entries.iter().enumerate() {
+        for index in 0.. {
+            let entry = unsafe { &*entries.add(index) };
+            if entry.key.is_null() && entry.node.kind == 0 {
+                break;
+            }
             let key = unsafe { crate::ffi::text(entry.key) }?;
             let step = match (self.kind, &key) {
                 (1, Some(key)) if plain(key) => format!(".{key}"),
@@ -521,6 +518,9 @@ impl RLMeshNode {
             } else {
                 tuple.push(child);
             }
+        }
+        if dict.is_empty() && tuple.is_empty() {
+            return Err(CapiError::invalid_arg("the dict or tuple is empty"));
         }
         Ok(if self.kind == 1 {
             dict.into()

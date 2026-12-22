@@ -215,11 +215,11 @@ fn nested_callbacks_restore_pending_class_text_and_payload() {
     let count = Arc::new(AtomicUsize::new(0));
     let frame = CallbackFrame::enter();
     store_last_error_class("outer", RLMeshErrorClass::TypeError as i32);
-    rlmesh_ext_callback_set_error_payload(payload(&count), Some(free));
+    rlmesh_ext_callback_set_tagged_error_payload(payload(&count), Some(free), std::ptr::null());
     {
         let _inner = CallbackFrame::enter();
         store_last_error_class("inner", RLMeshErrorClass::ValueError as i32);
-        rlmesh_ext_callback_set_error_payload(payload(&count), Some(free));
+        rlmesh_ext_callback_set_tagged_error_payload(payload(&count), Some(free), std::ptr::null());
         let error = crate::ffi::callback_error("context", 1);
         assert_eq!(error.class(), ErrorClass::ValueError);
         drop(error);
@@ -243,14 +243,14 @@ fn payloads_free_once_on_replacement_success_and_error_overwrite() {
     let count = Arc::new(AtomicUsize::new(0));
     {
         let _frame = CallbackFrame::enter();
-        rlmesh_ext_callback_set_error_payload(payload(&count), Some(free));
-        rlmesh_ext_callback_set_error_payload(payload(&count), Some(free));
+        rlmesh_ext_callback_set_tagged_error_payload(payload(&count), Some(free), std::ptr::null());
+        rlmesh_ext_callback_set_tagged_error_payload(payload(&count), Some(free), std::ptr::null());
         assert_eq!(count.load(Ordering::SeqCst), 1);
     }
     assert_eq!(count.load(Ordering::SeqCst), 2);
     let error = {
         let _frame = CallbackFrame::enter();
-        rlmesh_ext_callback_set_error_payload(payload(&count), Some(free));
+        rlmesh_ext_callback_set_tagged_error_payload(payload(&count), Some(free), std::ptr::null());
         store_last_error_class("bad", RLMeshErrorClass::TypeError as i32);
         crate::ffi::callback_error("context", 1)
     };

@@ -89,18 +89,6 @@ pub extern "C" fn rlmesh_env_contract_clone(
     })
 }
 #[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_env_contract_env(
-    contract: *const RLMeshEnvContract,
-) -> *mut RLMeshEnvContract {
-    rlmesh_env_contract_clone(contract)
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_env_contract_spec(
-    contract: *const RLMeshEnvContract,
-) -> *mut RLMeshEnvContract {
-    rlmesh_env_contract_clone(contract)
-}
-#[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_env_contract_free(contract: *mut RLMeshEnvContract) {
     guard_value((), || {
         if !contract.is_null() {
@@ -320,12 +308,8 @@ mod tests {
             unsafe { std::mem::replace(&mut out, RLMeshBytes::from_vec(vec![])).into_vec() }
                 .starts_with(b"EnvContract(")
         );
-        let env = rlmesh_env_contract_env(cloned);
-        let spec = rlmesh_env_contract_spec(cloned);
         unsafe {
-            for c in [cloned, env, spec] {
-                rlmesh_env_contract_free(c);
-            }
+            rlmesh_env_contract_free(cloned);
             rlmesh_value_free(dict);
         }
         assert_eq!(rlmesh_env_contract_num_envs(null()), 0);

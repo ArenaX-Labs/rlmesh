@@ -9,17 +9,8 @@ use crate::env_factory::{RLMeshEnvFactory, borrow_factory};
 use crate::env_server::RLMeshEnvServer;
 use crate::ffi;
 use crate::model_api::{self, RLMeshModel, RLMeshModelVtable};
-use crate::value::handle::{RLMeshValue, into_handle, write_out};
+use crate::value::handle::write_out;
 use std::ffi::c_char;
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct RLMeshDescribeOptions {
-    pub struct_size: usize,
-    pub generated_at: *const c_char,
-    pub kind: i32,
-    pub has_kind: bool,
-    pub _reserved: [u8; 3],
-}
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct RLMeshDescribeJsonOptions {
@@ -41,20 +32,6 @@ fn kind(has: bool, k: i32) -> Result<Option<rlmesh::DescribeKind>, CapiError> {
         2 => Ok(Some(rlmesh::DescribeKind::Model)),
         _ => Err(CapiError::invalid_arg("invalid DescribeKind")),
     }
-}
-unsafe fn options(o: *const RLMeshDescribeOptions) -> Result<rlmesh::DescribeOptions, CapiError> {
-    let Some(o) = unsafe { sizing::read(o, "RLMeshDescribeOptions") }? else {
-        return Ok(Default::default());
-    };
-    if o._reserved != [0; 3] {
-        return Err(CapiError::type_error(
-            "RLMeshDescribeOptions reserved bytes must be zero",
-        ));
-    }
-    Ok(rlmesh::DescribeOptions {
-        kind: kind(o.has_kind, o.kind)?,
-        generated_at: unsafe { ffi::text(o.generated_at) }?,
-    })
 }
 // A served view reads attributes only and never invokes reset/step/close. The
 // lease and try-lock refuse concurrent/reentrant use instead of deadlocking.
@@ -101,21 +78,6 @@ unsafe fn with_served<R>(
     }
     f(None)
 }
-unsafe fn metadata(
-    obj: rlmesh::Describable<'_>,
-    o: *const RLMeshDescribeOptions,
-    out: *mut *mut RLMeshValue,
-) -> Result<(), CapiError> {
-    unsafe {
-        /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-        write_out(out, std::ptr::null_mut())
-    }?;
-    let result = rlmesh::binding::describe_native(obj, unsafe { options(o) }?)?;
-    unsafe {
-        /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-        write_out(out, into_handle(rlmesh::Value::Dict(result)))
-    }
-}
 unsafe fn json(
     obj: rlmesh::Describable<'_>,
     o: *const RLMeshDescribeJsonOptions,
@@ -156,20 +118,6 @@ unsafe fn declaration(
     }?)?)
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_model_vtable_describe(
-    v: *const RLMeshModelVtable,
-    o: *const RLMeshDescribeOptions,
-    out: *mut *mut RLMeshValue,
-) -> RLMeshStatus {
-    guard(|| {
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, std::ptr::null_mut())
-        }?;
-        unsafe { metadata(declaration(v)?, o, out) }
-    })
-}
-#[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_model_vtable_describe_json(
     v: *const RLMeshModelVtable,
     o: *const RLMeshDescribeJsonOptions,
@@ -184,20 +132,6 @@ pub unsafe extern "C" fn rlmesh_model_vtable_describe_json(
     })
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_model_describe(
-    v: *const RLMeshModel,
-    o: *const RLMeshDescribeOptions,
-    out: *mut *mut RLMeshValue,
-) -> RLMeshStatus {
-    guard(|| {
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, std::ptr::null_mut())
-        }?;
-        unsafe { metadata(model_api::require(v)?.local("describe")?.into(), o, out) }
-    })
-}
-#[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_model_describe_json(
     v: *const RLMeshModel,
     o: *const RLMeshDescribeJsonOptions,
@@ -209,22 +143,6 @@ pub unsafe extern "C" fn rlmesh_model_describe_json(
             write_out(out, RLMeshBytes::from_vec(Vec::new()))
         }?;
         unsafe { json(model_api::require(v)?.local("describe")?.into(), o, out) }
-    })
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_env_factory_describe(
-    v: *mut RLMeshEnvFactory,
-    o: *const RLMeshDescribeOptions,
-    out: *mut *mut RLMeshValue,
-) -> RLMeshStatus {
-    guard(|| {
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, std::ptr::null_mut())
-        }?;
-        let mut f = borrow_factory(v)?;
-        let _scope = f.scope();
-        unsafe { metadata(f.describable(), o, out) }
     })
 }
 #[unsafe(no_mangle)]

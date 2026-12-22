@@ -349,23 +349,6 @@ pub extern "C" fn rlmesh_space_spec_repr(
     })
 }
 
-/// Python's `space_from_spec`: refuses a spec with no payload.
-#[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_spaces_space_from_spec(
-    spec: *const RLMeshSpaceSpec,
-    out: *mut *mut RLMeshSpace,
-) -> RLMeshStatus {
-    guard(|| {
-        write_space(
-            out,
-            rlmesh::spaces::space_from_spec(unsafe {
-                /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-                require_spec(spec)
-            }?)?,
-        )
-    })
-}
-
 /// `Space(spec)`: never fails for a valid spec.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_space_new(
@@ -424,14 +407,6 @@ pub extern "C" fn rlmesh_space_spec(space: *const RLMeshSpace) -> *const RLMeshS
 pub extern "C" fn rlmesh_space_kind(space: *const RLMeshSpace) -> i32 {
     guard_value(0, || {
         space_ref(space).map_or(0, |space| kind_to_c(space.kind()))
-    })
-}
-
-/// The facade space's dtype; INVALID for NULL.
-#[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_space_dtype(space: *const RLMeshSpace) -> i32 {
-    guard_value(0, || {
-        space_ref(space).map_or(0, |space| dtype_to_c(space.dtype()))
     })
 }
 
@@ -612,24 +587,6 @@ pub unsafe extern "C" fn rlmesh_ext_box_elementwise_new(
     })
 }
 
-/// `Box(spec)`: another kind is `RLMESH_ERR_INVALID_ARGUMENT`.
-#[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_box_from_spec(
-    spec: *const RLMeshSpaceSpec,
-    out: *mut *mut RLMeshSpace,
-) -> RLMeshStatus {
-    guard(|| {
-        write_space(
-            out,
-            SpaceBox::from_spec(unsafe {
-                // SAFETY: the FFI contract supplies live handles and writable output storage.
-                require_spec(spec)
-            }?)?
-            .into(),
-        )
-    })
-}
-
 fn box_bound_entries(bound: Option<BoxBound>) -> Vec<RLMeshBound> {
     match bound {
         None => Vec::new(),
@@ -713,24 +670,6 @@ pub unsafe extern "C" fn rlmesh_discrete_new(
     })
 }
 
-/// `Discrete(spec)`: another kind is `RLMESH_ERR_INVALID_ARGUMENT`.
-#[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_discrete_from_spec(
-    spec: *const RLMeshSpaceSpec,
-    out: *mut *mut RLMeshSpace,
-) -> RLMeshStatus {
-    guard(|| {
-        write_space(
-            out,
-            Discrete::from_spec(unsafe {
-                // SAFETY: the FFI contract supplies live handles and writable output storage.
-                require_spec(spec)
-            }?)?
-            .into(),
-        )
-    })
-}
-
 /// `n`.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_discrete_n(space: *const RLMeshSpace, out: *mut i64) -> RLMeshStatus {
@@ -773,24 +712,6 @@ pub unsafe extern "C" fn rlmesh_dict_new(
             }?));
         }
         write_space(out, Dict::new(entries)?.into())
-    })
-}
-
-/// `Dict(spec)`: another kind is `RLMESH_ERR_INVALID_ARGUMENT`.
-#[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_dict_from_spec(
-    spec: *const RLMeshSpaceSpec,
-    out: *mut *mut RLMeshSpace,
-) -> RLMeshStatus {
-    guard(|| {
-        write_space(
-            out,
-            Dict::from_spec(unsafe {
-                // SAFETY: the FFI contract supplies live handles and writable output storage.
-                require_spec(spec)
-            }?)?
-            .into(),
-        )
     })
 }
 
@@ -871,27 +792,6 @@ pub unsafe extern "C" fn rlmesh_dict_get(
     })
 }
 
-/// `key in d` into `*out`: `RLMESH_ERR_TYPE` on another kind,
-/// `RLMESH_ERR_INVALID_ARGUMENT` on a malformed key.
-///
-/// # Safety
-/// `key` holds `key.len` readable bytes.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_dict_contains_key(
-    space: *const RLMeshSpace,
-    key: RLMeshStr,
-    out: *mut bool,
-) -> RLMeshStatus {
-    guard(|| {
-        let dict = typed(space, Space::as_dict, "dict")?;
-        let key = unsafe { key.read("dict key") }?;
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, dict.contains_key(key))
-        }
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -922,7 +822,10 @@ mod tests {
             })),
         });
         let mut space = std::ptr::null_mut();
-        assert_eq!(rlmesh_dict_from_spec(&spec, &mut space), RLMeshStatus::Ok);
+        assert_eq!(
+            rlmesh_space_spec_to_space(&spec, &mut space),
+            RLMeshStatus::Ok
+        );
         let mut sampled = std::ptr::null_mut();
         assert_eq!(rlmesh_space_sample(space, &mut sampled), RLMeshStatus::Ok);
         assert!(rlmesh_space_contains(space, sampled));

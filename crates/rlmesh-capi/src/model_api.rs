@@ -4,7 +4,6 @@ use crate::abi::{
     status::{CapiError, RLMeshStatus, guard, guard_value},
 };
 use crate::cancel::RLMeshExtCancelToken;
-use crate::codec::RLMeshBytes;
 use crate::env_server::RLMeshServeOptions;
 use crate::ffi;
 use crate::spaces::RLMeshSpaceSpec;
@@ -594,7 +593,6 @@ impl DynPolicy for CPolicy {
 }
 struct Info {
     _policy_owner: Arc<Owner>,
-    spec: Option<RLMeshModelSpec>,
     _hook_owner: Option<Arc<Owner>>,
 }
 /// A model this process runs (a vtable's), or one served elsewhere and
@@ -608,12 +606,29 @@ enum Held {
     Local { model: Model, info: Arc<Info> },
     Served(rlmesh::RemoteModel),
 }
+impl Drop for RLMeshModel {
+    fn drop(&mut self) {
+        if let Held::Local { model, info } = &self.held
+            && Arc::strong_count(info) == 1
+        {
+            let closed = model.close().is_ok() || model.close().is_ok();
+            // The worker can retain an inert policy briefly after close's reply: release C state
+            // synchronously here so its later Arc drop is a no-op.
+            if closed {
+                info._policy_owner.release();
+                if let Some(owner) = &info._hook_owner {
+                    owner.release();
+                }
+            }
+        }
+    }
+}
 impl RLMeshModel {
     pub(crate) fn local(&self, what: &str) -> Result<&Model, CapiError> {
         match &self.held {
             Held::Local { model, .. } => Ok(model),
             Held::Served(served) => Err(CapiError::type_error(format!(
-                "Model('{}') is served elsewhere: {what} needs a model this process runs",
+                "the model at {} is served elsewhere: {what} needs a model this process runs",
                 served.address()
             ))),
         }
@@ -713,17 +728,12 @@ unsafe fn construct(
         execution_horizon: None,
     };
     let model = new_model(Box::new(policy), decl, opts, config)?;
-    let spec = match model.spec() {
-        Some(rlmesh::types::SpecArg::ModelSpec(s)) => Some(RLMeshModelSpec::new(s.clone())),
-        _ => None,
-    };
     owner.owned.store(true, Ordering::Release);
     if let Some(h) = &hook_owner {
         h.owned.store(true, Ordering::Release);
     }
     let info = Arc::new(Info {
         _policy_owner: owner,
-        spec,
         _hook_owner: hook_owner,
     });
     let handle = RLMeshModel {
@@ -809,21 +819,6 @@ pub unsafe extern "C" fn rlmesh_model_from_address(
     })
 }
 #[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_model_clone(
-    model: *const RLMeshModel,
-    out: *mut *mut RLMeshModel,
-) -> RLMeshStatus {
-    guard(|| {
-        if out.is_null() {
-            return Err(CapiError::invalid_arg("null out"));
-        }
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, Box::into_raw(Box::new(require(model)?.clone())))
-        }
-    })
-}
-#[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_model_close(model: *mut RLMeshModel) -> RLMeshStatus {
     guard(|| {
         if let Held::Local { model, .. } = &unsafe {
@@ -841,156 +836,9 @@ pub extern "C" fn rlmesh_model_close(model: *mut RLMeshModel) -> RLMeshStatus {
 pub unsafe extern "C" fn rlmesh_model_free(model: *mut RLMeshModel) {
     guard_value((), || {
         if !model.is_null() {
-            let model = unsafe { Box::from_raw(model) };
-            if let Held::Local { model, info } = &model.held
-                && Arc::strong_count(info) == 1
-            {
-                let closed = model.close().is_ok() || model.close().is_ok();
-                // The worker can retain an inert policy briefly after close's reply: release C state
-                // synchronously here so its later Arc drop is a no-op.
-                if closed {
-                    info._policy_owner.release();
-                    if let Some(owner) = &info._hook_owner {
-                        owner.release();
-                    }
-                }
-            }
-            drop(model);
+            drop(unsafe { Box::from_raw(model) });
         }
     });
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_model_allow_fusion(model: *const RLMeshModel) -> bool {
-    guard_value(false, || {
-        unsafe {
-            // SAFETY: the FFI contract supplies live handles and writable output storage.
-            require(model)
-        }
-        .is_ok_and(|m| m.local("allow_fusion").is_ok_and(Model::allow_fusion))
-    })
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_model_native_chunk(
-    model: *const RLMeshModel,
-    out_has: *mut bool,
-    out: *mut u32,
-) {
-    let _ = guard(|| {
-        let k = unsafe {
-            // SAFETY: the FFI contract supplies live handles and writable output storage.
-            require(model)
-        }?
-        .local("native_chunk")
-        .map_or(None, Model::native_chunk);
-        if out.is_null() || out_has.is_null() {
-            return Err(CapiError::invalid_arg("null out"));
-        }
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out_has, k.is_some())
-        }?;
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, k.unwrap_or_default())
-        }
-    });
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_model_execution_horizon(
-    model: *const RLMeshModel,
-    out_has: *mut bool,
-    out: *mut u32,
-) {
-    let _ = guard(|| {
-        let k = unsafe {
-            // SAFETY: the FFI contract supplies live handles and writable output storage.
-            require(model)
-        }?
-        .local("execution_horizon")
-        .map_or(None, Model::execution_horizon);
-        if out.is_null() || out_has.is_null() {
-            return Err(CapiError::invalid_arg("null out"));
-        }
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out_has, k.is_some())
-        }?;
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, k.unwrap_or_default())
-        }
-    });
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_model_workflow_edition(
-    model: *const RLMeshModel,
-    out_has: *mut bool,
-    out: *mut RLMeshBytes,
-) -> RLMeshStatus {
-    guard(|| {
-        if out.is_null() || out_has.is_null() {
-            return Err(CapiError::invalid_arg("null out"));
-        }
-        let edition = unsafe {
-            // SAFETY: the FFI contract supplies live handles and writable output storage.
-            require(model)
-        }?
-        .local("workflow_edition")
-        .map_or(None, Model::workflow_edition);
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out_has, edition.is_some())
-        }?;
-        if let Some(e) = edition {
-            ffi::bytes(out, e.to_string())?;
-        }
-        Ok(())
-    })
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_model_spec(
-    model: *const RLMeshModel,
-    out: *mut RLMeshSpecArg,
-) -> RLMeshStatus {
-    guard(|| {
-        let m = unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            require(model)
-        }?;
-        let (Ok(local), Held::Local { info, .. }) = (m.local("spec"), &m.held) else {
-            return unsafe {
-                /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-                write_out(
-                    out,
-                    RLMeshSpecArg {
-                        kind: 1,
-                        spec: std::ptr::null(),
-                    },
-                )
-            };
-        };
-        let spec = match local.spec() {
-            None => RLMeshSpecArg {
-                kind: 1,
-                spec: std::ptr::null(),
-            },
-            Some(rlmesh::types::SpecArg::NoAdapter) => RLMeshSpecArg {
-                kind: 3,
-                spec: std::ptr::null(),
-            },
-            Some(rlmesh::types::SpecArg::ModelSpec(_)) => RLMeshSpecArg {
-                kind: 2,
-                spec: info
-                    .spec
-                    .as_ref()
-                    .map_or(std::ptr::null(), std::ptr::from_ref),
-            },
-        };
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, spec)
-        }
-    })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_model_serve(

@@ -3,7 +3,6 @@ use crate::abi::{
     sizing,
     status::{CapiError, RLMeshStatus, guard, guard_ptr, guard_value},
 };
-use crate::codec::RLMeshBytes;
 use crate::contract::RLMeshEnvContract;
 use crate::ffi;
 use crate::run_results::{RLMeshEpisodeResult, RLMeshRunResult};
@@ -13,162 +12,6 @@ use std::ffi::{c_char, c_void};
 use std::sync::{Arc, Mutex, MutexGuard};
 #[derive(Clone)]
 pub struct RLMeshRunContext(pub(crate) Arc<dyn RunContext>);
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct RLMeshRunContextVtable {
-    pub struct_size: usize,
-    pub contract: Option<unsafe extern "C" fn(*mut c_void, *mut *mut RLMeshEnvContract) -> i32>,
-    pub num_envs: Option<unsafe extern "C" fn(*mut c_void, *mut u64) -> i32>,
-    pub read: Option<
-        unsafe extern "C" fn(
-            *mut c_void,
-            *const RLMeshValue,
-            *const crate::run_read::RLMeshReadItem,
-            *mut *mut RLMeshValue,
-        ) -> i32,
-    >,
-    pub frame_sources: Option<
-        unsafe extern "C" fn(*mut c_void, *mut *mut crate::run_read::RLMeshFrameSources) -> i32,
-    >,
-    pub free_user_data: Option<unsafe extern "C" fn(*mut c_void)>,
-}
-struct Context {
-    v: RLMeshRunContextVtable,
-    user: usize,
-    busy: Mutex<()>,
-}
-impl Drop for Context {
-    fn drop(&mut self) {
-        if let Some(f) = self.v.free_user_data {
-            unsafe { f(self.user as *mut c_void) }
-        }
-    }
-}
-impl RunContext for Context {
-    fn read(&self, observation: &Value, item: &rlmesh::ReadItem) -> rlmesh::Result<Value> {
-        let _lock = self
-            .busy
-            .try_lock()
-            .map_err(|_| rlmesh::Error::Runtime("context callback is already active".into()))?;
-        let observation = RLMeshValue::new(observation.clone());
-        let item = crate::run_read::RLMeshReadItem(item.clone());
-        let mut out = std::ptr::null_mut();
-        let _callback_frame = crate::abi::status::CallbackFrame::enter();
-        let status = unsafe {
-            self.v.read.expect("validated read slot")(
-                self.user as *mut c_void,
-                &observation,
-                &item,
-                &mut out,
-            )
-        };
-        let value = unsafe { ffi::take(out) };
-        if status != 0 {
-            return Err(ffi::callback_error("context", status));
-        }
-        value.ok_or_else(|| rlmesh::Error::Type("read callback returned no Value".into()))
-    }
-    fn frame_sources(&self) -> rlmesh::Result<rlmesh::FrameSources<'_>> {
-        let _lock = self
-            .busy
-            .try_lock()
-            .map_err(|_| rlmesh::Error::Runtime("context callback is already active".into()))?;
-        let mut out = std::ptr::null_mut();
-        let _callback_frame = crate::abi::status::CallbackFrame::enter();
-        let status = unsafe {
-            self.v.frame_sources.expect("validated frame_sources slot")(
-                self.user as *mut c_void,
-                &mut out,
-            )
-        };
-        let value = if out.is_null() {
-            None
-        } else {
-            Some(unsafe { Box::from_raw(out) })
-        };
-        if status != 0 {
-            return Err(ffi::callback_error("context", status));
-        }
-        Ok(value
-            .ok_or_else(|| rlmesh::Error::Type("frame_sources callback returned no handle".into()))?
-            .into_facade())
-    }
-    fn contract(&self) -> rlmesh::Result<Option<rlmesh::EnvContract>> {
-        let _lock = self
-            .busy
-            .try_lock()
-            .map_err(|_| rlmesh::Error::Runtime("context callback is already active".into()))?;
-        let mut out = std::ptr::null_mut();
-        let _callback_frame = crate::abi::status::CallbackFrame::enter();
-        let status = unsafe {
-            self.v.contract.expect("validated context callback")(self.user as *mut c_void, &mut out)
-        };
-        let out = if out.is_null() {
-            None
-        } else {
-            Some(unsafe { Box::from_raw(out) })
-        };
-        if status != 0 {
-            return Err(ffi::callback_error("context", status));
-        }
-        out.map(|p| {
-            rlmesh::binding::env_contract_from_wire(
-                unsafe { RLMeshEnvContract::as_ref(&*p) }.expect("owned nonnull contract"),
-            )
-        })
-        .transpose()
-    }
-    fn num_envs(&self) -> rlmesh::Result<u64> {
-        let _lock = self
-            .busy
-            .try_lock()
-            .map_err(|_| rlmesh::Error::Runtime("context callback is already active".into()))?;
-        let mut n = 0;
-        let _callback_frame = crate::abi::status::CallbackFrame::enter();
-        let status = unsafe {
-            self.v.num_envs.expect("validated context callback")(self.user as *mut c_void, &mut n)
-        };
-        if status != 0 {
-            return Err(ffi::callback_error("context", status));
-        }
-        Ok(n)
-    }
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_run_context_new(
-    v: *const RLMeshRunContextVtable,
-    user: *mut c_void,
-    out: *mut *mut RLMeshRunContext,
-) -> RLMeshStatus {
-    guard(|| {
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, std::ptr::null_mut())
-        }?;
-        let v = unsafe { sizing::read(v, "RLMeshRunContextVtable") }?
-            .ok_or_else(|| CapiError::invalid_arg("null vtable"))?;
-        if v.contract.is_none()
-            || v.num_envs.is_none()
-            || v.read.is_none()
-            || v.frame_sources.is_none()
-        {
-            return Err(CapiError::invalid_arg(
-                "context requires contract, num_envs, read and frame_sources callbacks",
-            ));
-        }
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(
-                out,
-                Box::into_raw(Box::new(RLMeshRunContext(Arc::new(Context {
-                    v,
-                    user: user as usize,
-                    busy: Mutex::new(()),
-                })))),
-            )
-        }
-    })
-}
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_run_context_clone(
     p: *const RLMeshRunContext,
@@ -309,53 +152,8 @@ unsafe fn event(p: *const RLMeshStepEvent) -> Result<StepEvent, CapiError> {
         },
     })
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_step_event_repr(
-    p: *const RLMeshStepEvent,
-    out: *mut RLMeshBytes,
-) -> RLMeshStatus {
-    guard(|| ffi::bytes(out, unsafe { event(p) }?.to_string()))
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_step_event_equals(
-    a: *const RLMeshStepEvent,
-    b: *const RLMeshStepEvent,
-    out: *mut bool,
-) -> RLMeshStatus {
-    guard(|| {
-        let left = unsafe { event(a) }?;
-        let mut right = unsafe { event(b) }?;
-        if unsafe { (*a).context == (*b).context && (*a).observation == (*b).observation } {
-            right.read = Arc::clone(&left.read);
-        }
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, left == right)
-        }
-    })
-}
 /// What a hook asks of its run.
 pub struct RLMeshFlow(Flow);
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_flow_new(out: *mut *mut RLMeshFlow) -> RLMeshStatus {
-    guard(|| {
-        if out.is_null() {
-            return Err(CapiError::invalid_arg("null out"));
-        }
-        unsafe {
-            /* SAFETY: checked non-null; the FFI caller supplies writable output storage for this call. */
-            write_out(out, Box::into_raw(Box::new(RLMeshFlow(Flow::Continue))))
-        }
-    })
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_flow_free(flow: *mut RLMeshFlow) {
-    guard_value((), || {
-        if !flow.is_null() {
-            drop(unsafe { Box::from_raw(flow) });
-        }
-    });
-}
 macro_rules! ask {
     ($name:ident, $flow:ident) => {
         #[unsafe(no_mangle)]
@@ -374,26 +172,6 @@ macro_rules! ask {
 }
 ask!(rlmesh_flow_end_episode, EndEpisode);
 ask!(rlmesh_flow_stop, Stop);
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_flow_kind(flow: *const RLMeshFlow) -> i32 {
-    guard_value(0, || match unsafe { flow.as_ref() }.map(|flow| &flow.0) {
-        None => 0,
-        Some(Flow::EndEpisode(_)) => 2,
-        Some(Flow::Stop(_)) => 3,
-        Some(_) => 1,
-    })
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_flow_reason(
-    flow: *const RLMeshFlow,
-    out_has: *mut bool,
-    out: *mut RLMeshBytes,
-) -> RLMeshStatus {
-    guard(|| {
-        let flow = unsafe { flow.as_ref() }.ok_or_else(|| CapiError::invalid_arg("null flow"))?;
-        ffi::optional_bytes(out_has, out, flow.0.reason())
-    })
-}
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct RLMeshRunHooksVtable {
@@ -410,7 +188,8 @@ pub struct RLMeshRunHooksVtable {
     pub on_run_end: Option<unsafe extern "C" fn(*mut c_void, *const RLMeshRunResult) -> i32>,
     pub free_user_data: Option<unsafe extern "C" fn(*mut c_void)>,
 }
-pub struct RLMeshRunHooks(Mutex<Hooks>);
+/// A run, a binding and each call hold the hooks, so freeing the handle in one of them is safe.
+pub struct RLMeshRunHooks(Arc<Mutex<Hooks>>);
 pub(crate) struct Hooks {
     v: RLMeshRunHooksVtable,
     user: usize,
@@ -537,21 +316,10 @@ impl RunHooks for Hooks {
         }
     }
 }
-pub(crate) struct BoundHooks(*mut RLMeshRunHooks);
-// SAFETY: every use goes through the handle's mutex.
-unsafe impl Send for BoundHooks {}
+pub(crate) struct BoundHooks(pub(crate) Arc<Mutex<Hooks>>);
 impl BoundHooks {
-    pub(crate) unsafe fn new(p: *mut RLMeshRunHooks) -> Self {
-        Self(p)
-    }
     fn call<R>(&mut self, f: impl FnOnce(&mut Hooks) -> rlmesh::Result<R>) -> rlmesh::Result<R> {
-        // SAFETY: the caller keeps the handle alive while the binding lives.
-        let hooks = unsafe { &*self.0 };
-        let mut hooks = hooks
-            .0
-            .try_lock()
-            .map_err(|_| rlmesh::Error::Runtime("run hooks are already active".into()))?;
-        f(&mut hooks)
+        f(&mut *lock(&self.0)?)
     }
 }
 impl RunHooks for BoundHooks {
@@ -574,18 +342,13 @@ impl RunHooks for BoundHooks {
         self.call(|h| Ok(h.take_flow())).unwrap_or_default()
     }
 }
-pub(crate) unsafe fn borrow<'a>(
-    p: *mut RLMeshRunHooks,
-) -> Result<Option<MutexGuard<'a, Hooks>>, CapiError> {
-    unsafe { p.as_ref() }
-        .map(|h| {
-            h.0.try_lock().map_err(|_| {
-                CapiError::from(rlmesh::Error::Runtime(
-                    "run hooks are already active".into(),
-                ))
-            })
-        })
-        .transpose()
+pub(crate) unsafe fn hold(p: *const RLMeshRunHooks) -> Option<Arc<Mutex<Hooks>>> {
+    unsafe { p.as_ref() }.map(|h| Arc::clone(&h.0))
+}
+pub(crate) fn lock(hooks: &Mutex<Hooks>) -> rlmesh::Result<MutexGuard<'_, Hooks>> {
+    hooks
+        .try_lock()
+        .map_err(|_| rlmesh::Error::Runtime("run hooks are already active".into()))
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_run_hooks_new(
@@ -604,19 +367,19 @@ pub unsafe extern "C" fn rlmesh_run_hooks_new(
             /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
             write_out(
                 out,
-                Box::into_raw(Box::new(RLMeshRunHooks(Mutex::new(Hooks {
+                Box::into_raw(Box::new(RLMeshRunHooks(Arc::new(Mutex::new(Hooks {
                     v,
                     user: user as usize,
                     context: None,
                     native: None,
                     asked: Flow::Continue,
-                })))),
+                }))))),
             )
         }
     })
 }
 pub(crate) fn native(hooks: Box<dyn RunHooks>) -> RLMeshRunHooks {
-    RLMeshRunHooks(Mutex::new(Hooks {
+    RLMeshRunHooks(Arc::new(Mutex::new(Hooks {
         v: RLMeshRunHooksVtable {
             struct_size: std::mem::size_of::<RLMeshRunHooksVtable>(),
             on_run_start: None,
@@ -630,7 +393,7 @@ pub(crate) fn native(hooks: Box<dyn RunHooks>) -> RLMeshRunHooks {
         context: None,
         native: Some(hooks),
         asked: Flow::Continue,
-    }))
+    })))
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_run_hooks_free(p: *mut RLMeshRunHooks) {
@@ -640,8 +403,8 @@ pub unsafe extern "C" fn rlmesh_run_hooks_free(p: *mut RLMeshRunHooks) {
         }
     });
 }
-fn hooks<'a>(p: *mut RLMeshRunHooks) -> Result<MutexGuard<'a, Hooks>, CapiError> {
-    unsafe { borrow(p) }?.ok_or_else(|| CapiError::invalid_arg("null hooks"))
+fn require(p: *const RLMeshRunHooks) -> Result<Arc<Mutex<Hooks>>, CapiError> {
+    unsafe { hold(p) }.ok_or_else(|| CapiError::invalid_arg("null hooks"))
 }
 /// Runs one hook for a caller that drives them itself, leaving what it asks in `out`.
 unsafe fn drive(
@@ -650,7 +413,8 @@ unsafe fn drive(
     call: impl FnOnce(&mut Hooks) -> Result<Flow, CapiError>,
 ) -> RLMeshStatus {
     guard(|| {
-        let asked = call(&mut *hooks(p)?)?;
+        let hooks = require(p)?;
+        let asked = call(&mut *lock(&hooks)?)?;
         if let Some(out) = unsafe { out.as_mut() } {
             out.0 = asked;
         }
@@ -719,7 +483,8 @@ pub unsafe extern "C" fn rlmesh_run_hooks_on_run_end(
     r: *const RLMeshRunResult,
 ) -> RLMeshStatus {
     guard(|| {
-        hooks(p)?
+        let hooks = require(p)?;
+        lock(&hooks)?
             .on_run_end(unsafe {
                 // SAFETY: the FFI contract supplies live handles and writable output storage.
                 crate::run_results::require(r)

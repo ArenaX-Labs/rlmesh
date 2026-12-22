@@ -143,7 +143,7 @@ static RLMeshEnvFactory* factory(State* s) {
   vt.free_user_data = factory_free;
   RLMeshValue *one = NULL, *choices = NULL;
   CHECK(rlmesh_value_int(1, &one) == RLMESH_OK);
-  const RLMeshValue* values[] = {one};
+  RLMeshValue* values[] = {one};
   CHECK(rlmesh_value_list(values, 1, &choices) == RLMESH_OK);
   RLMeshTagParam param = RLMESH_TAG_PARAM_INIT;
   param.name = "task";
@@ -175,7 +175,7 @@ static void drive(RLMeshEnvServer* server) {
   RLMeshRunResult* result = NULL;
   CHECK(rlmesh_run(RLMESH_RANDOM_SAMPLE, rlmesh_env_server_target(server), NULL, &result) ==
         RLMESH_OK);
-  CHECK(rlmesh_run_result_num_episodes(result) == 1 && rlmesh_run_result_total_steps(result) == 1);
+  CHECK(rlmesh_run_result_episodes_len(result) == 1 && rlmesh_run_result_total_steps(result) == 1);
   rlmesh_run_result_free(result);
 }
 static void stop(RLMeshEnvServer* server) {
@@ -375,7 +375,7 @@ static void start_tests(State* s) {
   RLMeshValue *bad = NULL, *bad_kwargs = NULL;
   CHECK(rlmesh_value_int(99, &bad) == RLMESH_OK);
   RLMeshStr key = rlmesh_str("task");
-  const RLMeshValue* values[] = {bad};
+  RLMeshValue* values[] = {bad};
   CHECK(rlmesh_value_dict(&key, values, 1, &bad_kwargs) == RLMESH_OK);
   o.make_kwargs = bad_kwargs;
   CHECK(rlmesh_ext_env_factory_start(f, ":0/env", &o, &a) == RLMESH_ERR_INVALID_ARGUMENT && !a);
@@ -405,7 +405,6 @@ static void start_tests(State* s) {
     CHECK(s->env_closes == s->env_frees);
     s->fail_make = s->fail_stamp = s->cancel_make = s->fail_after_make = s->fail_close = 0;
     o.num_envs = 1;
-    CHECK(rlmesh_env_factory_prepare(f) == RLMESH_OK);
     CHECK(rlmesh_ext_env_factory_start(f, ":0/env", &o, &a) == RLMESH_OK);
     drive(a);
     stop(a);
@@ -439,7 +438,6 @@ static void start_tests(State* s) {
   wait_cancelled(a);
   stop(a);
   CHECK(s->env_closes == closed_before + 4 && s->env_closes == s->env_frees);
-  CHECK(rlmesh_env_factory_prepare(f) == RLMESH_OK);
   CHECK(rlmesh_ext_env_factory_start(f, ":0/env", &o, &a) == RLMESH_OK);
   CHECK(rlmesh_ext_env_factory_start(f, ":0/env", &o, &b) == RLMESH_OK);
   CHECK(rlmesh_ext_cancel_token_cancel(s->cancel) == RLMESH_OK);
@@ -500,7 +498,7 @@ static void wait_served(State* s) {
   RLMeshRunOptions o = RLMESH_RUN_OPTIONS_INIT;
   o.close_env = true;
   RLMeshRunResult* result = NULL;
-  CHECK(rlmesh_model_run(served, rlmesh_env_target(env), &o, &result) == RLMESH_OK);
+  CHECK(rlmesh_run(rlmesh_model_target(served), rlmesh_env_target(env), &o, &result) == RLMESH_OK);
   rlmesh_run_result_free(result);
   rlmesh_env_free(env);
   rlmesh_model_free(served);

@@ -45,10 +45,6 @@ int main(void) {
   invalid_bool_inputs();
   RLMeshValue* scalar;
   CHECK(rlmesh_value_int(42, &scalar) == RLMESH_OK);
-  RLMeshBytes repr;
-  CHECK(rlmesh_build_info_repr(&repr) == RLMESH_OK);
-  CHECK(repr.len > 0);
-  rlmesh_bytes_free(repr);
   int64_t number;
   CHECK(rlmesh_value_as_int(scalar, &number) == RLMESH_OK && number == 42);
   rlmesh_value_free(scalar);
@@ -69,15 +65,15 @@ int main(void) {
   CHECK(rlmesh_model_new(&vt.vt, NULL, NULL, &model) == RLMESH_OK);
   RLMeshRunResult* report = NULL;
   RLMeshRunOptions run = {0};
-  CHECK(rlmesh_model_run(model, rlmesh_address_target("tcp://127.0.0.1:1"), &run, &report) ==
-        RLMESH_ERR_INVALID_ARGUMENT);
+  CHECK(rlmesh_run(rlmesh_model_target(model), rlmesh_address_target("tcp://127.0.0.1:1"), &run,
+                   &report) == RLMESH_ERR_INVALID_ARGUMENT);
   struct RunTail {
     RLMeshRunOptions options;
     size_t tail;
   } rt = {RLMESH_RUN_OPTIONS_INIT, 1};
   rt.options.struct_size = sizeof(rt);
-  CHECK(rlmesh_model_run(model, rlmesh_address_target("tcp://127.0.0.1:1"), &rt.options, &report) ==
-        RLMESH_ERR_TYPE);
+  CHECK(rlmesh_run(rlmesh_model_target(model), rlmesh_address_target("tcp://127.0.0.1:1"),
+                   &rt.options, &report) == RLMESH_ERR_TYPE);
   RLMeshModelServeOptions serve = {0};
   CHECK(rlmesh_model_serve(model, ":0/env", &serve) == RLMESH_ERR_INVALID_ARGUMENT);
   rlmesh_model_free(model);

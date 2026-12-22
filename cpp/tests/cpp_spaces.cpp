@@ -69,11 +69,7 @@ int main() {
     threw_value = true;
   }
   CHECK(threw_value);
-  try {
-    Discrete bad(pos->spec());
-    CHECK(false);
-  } catch (const rlmesh::ValueError&) {
-  }
+  CHECK(!pos->as_discrete());
 
   Discrete d(1000);
   Discrete copy = d;

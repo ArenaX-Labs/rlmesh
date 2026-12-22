@@ -106,7 +106,7 @@ ERROR_BASES = {
     "OSError": "std::runtime_error",
     "ConnectionError": "OSError",
     "TimeoutError": "OSError",
-    "KeyboardInterrupt": "",
+    "KeyboardInterrupt": "std::exception",
 }
 TOLERANT = {
     "RLMeshResample",

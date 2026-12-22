@@ -33,9 +33,7 @@ input!(
     check_inverse
 );
 input!(crate::adapters::RLMeshTagOptions, validate);
-input!(crate::adapters::runtime::RLMeshAdapterVtable);
 input!(crate::describe_api::RLMeshDescribeJsonOptions, has_kind);
-input!(crate::describe_api::RLMeshDescribeOptions, has_kind);
 input!(crate::env_api::RLMeshEnvAttributes);
 input!(crate::env_api::RLMeshEnvVtable);
 input!(crate::env_api::RLMeshVectorEnvAttributes);
@@ -95,20 +93,6 @@ input!(
 input!(crate::recorder::RLMeshRecorderOptions);
 input!(crate::recorder::RLMeshRecorderToDictOptions);
 input!(
-    crate::recorder::records::RLMeshEpisodeRecordOptions,
-    has_success,
-    success,
-    included_in_metrics
-);
-input!(
-    crate::recorder::records::RLMeshMediaRefOptions,
-    has_frame_count,
-    has_width,
-    has_height,
-    has_fps
-);
-input!(crate::recorder::records::RLMeshWorkloadRecordOptions);
-input!(
     crate::remote_api::RLMeshRemoteEnvOptions,
     has_connect_timeout_seconds,
     has_request_timeout_seconds,
@@ -124,7 +108,6 @@ input!(
     trust_entrypoints,
     post_quantum_integrity
 );
-input!(crate::run_hooks::RLMeshRunContextVtable);
 input!(crate::run_hooks::RLMeshRunHooksVtable);
 input!(
     crate::run_hooks::RLMeshStepEvent;
@@ -144,6 +127,7 @@ input!(
     has_trial
 );
 input!(crate::run_results::RLMeshRunResultOptions);
+input!(crate::run_results::RLMeshTelemetryRow);
 input!(
     crate::binding_api::RLMeshBindOptions,
     has_replan_every,
@@ -169,7 +153,6 @@ input!(
     copy,
     has_dl_device
 );
-input!(crate::variant::RLMeshVariantOptions);
 
 pub(crate) const fn field_size<T, F>(_get: fn(&T) -> &F) -> usize {
     std::mem::size_of::<F>()

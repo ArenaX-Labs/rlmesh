@@ -85,46 +85,26 @@ void remote_calls() {
   EnvServer server(Env(script), EnvServerOptions{":0/env"});
   server.start();
   RemoteEnv remote(RemoteEnvOptions{server.address()});
-  ext::CancelToken token, refused;
-  ext::reset(remote, token, 1, InfoDict{});
-  auto call = std::async(std::launch::async,
-                         [&] { cancelled([&] { ext::step(remote, token, Value(0)); }); });
+  auto handle = remote.cancel_handle();
+  remote.reset(1);
+  auto call = std::async(std::launch::async, [&] { cancelled([&] { remote.step(0); }); });
   gate.wait();
-  Value action(0);
-  RLMeshValue *out = nullptr, *info = nullptr;
-  double reward = 0;
-  bool t = false, tr = false;
-  refused.cancel();
-  CHECK(rlmesh_ext_remote_env_step(remote.raw(), action.raw(), refused.raw(), &out, &reward, &t,
-                                   &tr, &info) == RLMESH_ERR_RUNTIME);
-  token.cancel();
+  handle.cancel();
   CHECK(call.wait_for(2s) == std::future_status::ready);
   call.get();
   gate.release();
-  cancelled([&] { ext::step(remote, refused, action); });
-  ext::step(remote, refused, action);
-  token.cancel();
   remote.reset();
-  cancelled([&] { ext::reset(remote, token); });
-  ext::reset(remote, token);
-  remote.cancel_handle().cancel();
-  cancelled([&] { ext::step(remote, token, action); });
-  ext::step(remote, token, action);
+  remote.step(0);
+  handle.cancel();
+  cancelled([&] { remote.step(0); });
+  remote.step(0);
   remote.close();
-  token.cancel();
   try {
-    ext::reset(remote, token);
+    remote.reset();
     CHECK(false);
   } catch (const RuntimeError&) {
   }
   server.shutdown();
-  EnvServer next(Env(Script{}), EnvServerOptions{":0/env"});
-  next.start();
-  RemoteEnv fresh(RemoteEnvOptions{next.address()});
-  cancelled([&] { ext::reset(fresh, token); });
-  ext::reset(fresh, token);
-  fresh.close();
-  next.shutdown();
 }
 struct VectorScript {
   Gate* gate = nullptr;
@@ -148,99 +128,64 @@ void vector_calls() {
   EnvServer server(VectorEnv(VectorScript{&gate}), EnvServerOptions{":0/env"});
   server.start();
   RemoteVectorEnv remote(RemoteEnvOptions{server.address()});
-  ext::CancelToken token;
-  auto actions =
-      ext::reset(remote, token, VectorSeed(std::vector<int64_t>{1, 2}), InfoDict{}).observation;
-  token.cancel();
-  RLMeshValue *out = const_cast<RLMeshValue*>(actions.raw()), *info = out;
+  auto handle = remote.cancel_handle();
+  const auto actions = remote.reset(VectorSeed(std::vector<int64_t>{1, 2})).observation;
+  auto* out = const_cast<RLMeshValue*>(actions.raw());
+  auto* info = out;
   double reward = 42;
   bool t = true, tr = true;
   size_t len = 99;
-  CHECK(rlmesh_ext_remote_vector_env_step(remote.raw(), actions.raw(), token.raw(), &out, &reward,
-                                          &t, &tr, 1, &len, &info) == RLMESH_ERR_INVALID_ARGUMENT);
+  CHECK(rlmesh_remote_vector_env_step(remote.raw(), actions.raw(), &out, &reward, &t, &tr, 1, &len,
+                                      &info) == RLMESH_ERR_INVALID_ARGUMENT);
   CHECK(out == actions.raw() && info == actions.raw() && reward == 42 && t && tr && len == 99);
-  cancelled([&] { ext::step(remote, token, actions); });
-  auto call = std::async(std::launch::async,
-                         [&] { cancelled([&] { ext::step(remote, token, actions); }); });
+  auto call = std::async(std::launch::async, [&] { cancelled([&] { remote.step(actions); }); });
   gate.wait();
-  token.cancel();
+  handle.cancel();
   CHECK(call.wait_for(2s) == std::future_status::ready);
   call.get();
   gate.release();
-  ext::reset(remote, token);
-  auto result = ext::step(remote, token, actions);
-  CHECK(result.reward.size() == 2);
-  token.cancel();
   remote.reset();
-  cancelled([&] { ext::reset(remote, token); });
-  ext::reset(remote, token);
+  CHECK(remote.step(actions).reward.size() == 2);
+  handle.cancel();
+  cancelled([&] { remote.reset(); });
+  remote.reset();
   remote.close();
   server.shutdown();
 }
-void immediate_completion() {
-  for (bool handle_token : {false, true}) {
-    ext::CancelToken per_call;
-    auto remote_script = std::make_shared<Script>();
-    EnvServer server(Env(remote_script), EnvServerOptions{":0/env"});
-    server.start();
-    RemoteEnv remote(RemoteEnvOptions{server.address()});
-    remote.reset();
-    auto remote_token = handle_token ? remote.cancel_handle() : per_call;
-    remote_script->fire = &remote_token;
-    cancelled([&] {
-      if (handle_token)
-        remote.step(Value(0));
-      else
-        ext::step(remote, remote_token, Value(0));
-    });
-    remote_script->fire = nullptr;
-    remote.step(Value(0));
-    remote.close();
-    server.shutdown();
+void a_cancel_beats_the_answer() {
+  auto script = std::make_shared<Script>();
+  EnvServer server(Env(script), EnvServerOptions{":0/env"});
+  server.start();
+  RemoteEnv remote(RemoteEnvOptions{server.address()});
+  auto handle = remote.cancel_handle();
+  remote.reset();
+  script->fire = &handle;
+  cancelled([&] { remote.step(0); });
+  script->fire = nullptr;
+  remote.step(0);
+  remote.close();
+  server.shutdown();
 
-    auto vector_script = std::make_shared<VectorScript>();
-    EnvServer vector_server(VectorEnv(vector_script), EnvServerOptions{":0/env"});
-    vector_server.start();
-    RemoteVectorEnv vector(RemoteEnvOptions{vector_server.address()});
-    auto actions = vector.reset().observation;
-    auto vector_token = handle_token ? vector.cancel_handle() : per_call;
-    vector_script->fire = &vector_token;
-    cancelled([&] {
-      if (handle_token)
-        vector.step(actions);
-      else
-        ext::step(vector, vector_token, actions);
-    });
-    vector_script->fire = nullptr;
-    vector.step(actions);
-    vector.close();
-    vector_server.shutdown();
-  }
+  auto lanes = std::make_shared<VectorScript>();
+  EnvServer vector_server(VectorEnv(lanes), EnvServerOptions{":0/env"});
+  vector_server.start();
+  RemoteVectorEnv vector(RemoteEnvOptions{vector_server.address()});
+  auto vector_handle = vector.cancel_handle();
+  const auto actions = vector.reset().observation;
+  lanes->fire = &vector_handle;
+  cancelled([&] { vector.step(actions); });
+  lanes->fire = nullptr;
+  vector.step(actions);
+  vector.close();
+  vector_server.shutdown();
 }
-void shared_server_token() {
+void a_factory_server_stops_with_its_token() {
   ext::CancelToken token;
   Factory factory;
   auto server = ext::start(factory, ":0/env",
                            with<EnvFactoryServeOptions>([&](auto& o) { o.cancel = token; }));
-  Gate gate;
-  auto script = std::make_shared<Script>();
-  script->gate = &gate;
-  EnvServer gated(Env(script), EnvServerOptions{":0/env"});
-  gated.start();
-  RemoteEnv remote(RemoteEnvOptions{gated.address()});
-  remote.reset();
-  auto call = std::async(std::launch::async,
-                         [&] { cancelled([&] { ext::step(remote, token, Value(0)); }); });
-  gate.wait();
   token.cancel();
-  gate.release();
-  call.get();
   cancelled([&] { server.wait(2s); });
-  token.cancel();
-  cancelled([&] { ext::reset(remote, token); });
-  ext::reset(remote, token);
-  remote.close();
-  gated.shutdown();
 }
 #ifndef _WIN32
 volatile std::sig_atomic_t handled = 0;
@@ -272,6 +217,6 @@ int main() {
 #endif
   remote_calls();
   vector_calls();
-  immediate_completion();
-  shared_server_token();
+  a_cancel_beats_the_answer();
+  a_factory_server_stops_with_its_token();
 }

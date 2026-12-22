@@ -279,7 +279,7 @@ for compiler in "${compilers[@]}"; do
     bg $compiler "${flags[@]}" -Wshadow -Wconversion -Wsign-conversion "${lifetime_flags[@]}" \
       -c cpp/tests/cpp_review.cpp -o "$tmp/cpp_review.o"
     bg $compiler "${flags[@]}" -c cpp/tests/cpp_surface.cpp -o "$tmp/cpp_surface.o"
-    examples=(cpp_core cpp_errors cpp_cancel cpp_runtime cpp_spaces cpp_parity cpp_box_cleanup cpp_output_cleanup cpp_constants cpp_span cpp_review)
+    examples=(cpp_core cpp_errors cpp_cancel cpp_runtime cpp_spaces cpp_parity cpp_box_cleanup cpp_output_cleanup cpp_span cpp_review)
     for example in "${examples[@]}"; do
       bg $compiler "${flags[@]}" "cpp/tests/$example.cpp" "${link[@]}" -o "$tmp/$example"
     done

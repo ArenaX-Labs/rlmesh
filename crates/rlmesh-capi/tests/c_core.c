@@ -36,7 +36,7 @@ static void check_values(void) {
   CHECK(rlmesh_value_bool(true, &flag) == RLMESH_OK);
   int64_t number = 42;
   CHECK(rlmesh_value_as_int(flag, &number) == RLMESH_ERR_TYPE && number == 42);
-  const RLMeshValue* values[] = {one, flag, flag};
+  RLMeshValue* values[] = {one, flag, flag};
   RLMeshStr keys[] = {rlmesh_str("z"), rlmesh_str(""), rlmesh_str("z")};
   CHECK(rlmesh_value_dict(keys, values, 3, &dict) == RLMESH_OK);
   rlmesh_value_free(one);
@@ -61,7 +61,7 @@ static void check_values(void) {
   RLMeshValue* options = NULL;
   CHECK(rlmesh_value_int(-3, &ordinal) == RLMESH_OK);
   RLMeshStr trial_key = rlmesh_str("trial_index");
-  const RLMeshValue* trial_values[] = {ordinal};
+  RLMeshValue* trial_values[] = {ordinal};
   CHECK(rlmesh_value_dict(&trial_key, trial_values, 1, &options) == RLMESH_OK);
   rlmesh_value_free(ordinal);
   bool has_trial = false;
@@ -107,11 +107,6 @@ int main(void) {
   CHECK((bi.git != NULL) == (bi.build_source == RLMESH_BUILD_SOURCE_GIT));
   CHECK(bi.session_wire_revision >= 1);
   printf("%s %s\n", bi.version, rlmesh_current_workflow_edition());
-
-  RLMeshBytes repr = {NULL, 0, 0};
-  CHECK(rlmesh_build_info_repr(&repr) == RLMESH_OK);
-  CHECK(repr.len > 10 && memcmp(repr.data, "BuildInfo(", 10) == 0);
-  rlmesh_bytes_free(repr);
 
   RLMeshBuildInfo small = RLMESH_BUILD_INFO_INIT;
   small.struct_size = RLMESH_BUILD_INFO_MIN_SIZE - 1;

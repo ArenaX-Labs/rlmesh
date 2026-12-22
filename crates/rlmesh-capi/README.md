@@ -42,6 +42,7 @@ typedef struct PointReach {
 static RLMeshStatus reset(void* self, const int64_t* seed, const RLMeshValue* options,
                           RLMeshValue** observation, RLMeshValue** info) {
   PointReach* env = self;
+  (void)options, (void)info;
   if (seed) srand((unsigned)*seed);
   for (int i = 0; i < 3; ++i) env->position[i] = 2 * (rand() / (double)RAND_MAX) - 1;
   env->steps = 0;
@@ -51,6 +52,7 @@ static RLMeshStatus reset(void* self, const int64_t* seed, const RLMeshValue* op
 static RLMeshStatus step(void* self, const RLMeshValue* action, RLMeshValue** observation,
                          double* reward, bool* terminated, bool* truncated, RLMeshValue** info) {
   PointReach* env = self;
+  (void)info;
   float move[3];
   RLMeshStatus status = rlmesh_value_read_array(action, RLMESH_DTYPE_FLOAT32, move, 3);
   if (status) return status;
@@ -99,6 +101,20 @@ int main(int argc, char** argv) {
 }
 ```
 
+An observation of several parts is a dict space and a dict value. The dict copies its parts, so free them:
+
+```c
+static RLMeshStatus observe(const Robot* robot, RLMeshValue** observation) {
+  const RLMeshStr keys[] = {rlmesh_str("position"), rlmesh_str("holding")};
+  RLMeshValue* parts[2] = {NULL};
+  RLMeshStatus status = rlmesh_value_array(robot->position, RLMESH_DTYPE_FLOAT32, SHAPE, 1, &parts[0]);
+  if (!status) status = rlmesh_value_int(robot->holding, &parts[1]);
+  if (!status) status = rlmesh_value_dict(keys, parts, 2, observation);
+  for (int i = 0; i < 2; ++i) rlmesh_value_free(parts[i]);
+  return status;
+}
+```
+
 ## Run a model
 
 A model is a `predict` callback. [`c_model.c`](../../examples/c/c_model.c) runs one for three seeded episodes:
@@ -111,6 +127,7 @@ A model is a `predict` callback. [`c_model.c`](../../examples/c/c_model.c) runs 
 
 static RLMeshStatus predict(void* self, const RLMeshValue* position,
                             const RLMeshPredictContext* context, RLMeshValue** action) {
+  (void)self, (void)context;
   const int64_t shape[] = {3};
   float move[3];
   RLMeshStatus status = rlmesh_value_read_array(position, RLMESH_DTYPE_FLOAT32, move, 3);
@@ -132,7 +149,9 @@ int main(int argc, char** argv) {
   options.seeds_len = 3;
 
   RLMeshStatus status = rlmesh_model_new(&callbacks, NULL, NULL, &model);
-  if (!status) status = rlmesh_model_run(model, rlmesh_address_target(address), &options, &result);
+  if (!status)
+    status =
+        rlmesh_run(rlmesh_model_target(model), rlmesh_address_target(address), &options, &result);
   if (status) fprintf(stderr, "%s\n", rlmesh_last_error_message());
 
   for (size_t i = 0; i < rlmesh_run_result_episodes_len(result); ++i) {
@@ -149,11 +168,11 @@ int main(int argc, char** argv) {
 
 ## Say more about an environment
 
-| What                    | How                                                                                                                                                                       |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| An episode succeeded    | Write a dict to `info` with a bool under `"success"`. `rlmesh_run_result_success_rate` counts them.                                                                       |
-| Its step rate           | Set `attributes.metadata` to a dict with `RLMESH_ENV_TICK_HZ_KEY`. A run's clock then turns seconds into steps.                                                           |
-| Several actions at once | Set the model's `predict_chunk`, and write a list of actions or a tensor with one row for each. A run can replan less often than every step only for a model that has it. |
+| What                    | How                                                                                                                                                                                                  |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| An episode succeeded    | Write a dict to `info` with a bool under `"success"`. `rlmesh_run_result_success_rate` counts them.                                                                                                  |
+| Its step rate           | Set `attributes.metadata` to a dict with `RLMESH_ENV_TICK_HZ_KEY`. A run's clock then turns seconds into steps.                                                                                      |
+| Several actions at once | Set the model's `predict_chunk`, alone or beside `predict`, and write a list of actions or a tensor with one row for each. A run can replan less often than every step only for a model that has it. |
 
 ## Rules
 

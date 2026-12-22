@@ -8,7 +8,6 @@ use crate::contract::RLMeshEnvContract;
 use crate::env_api::{BorrowedEnv, BorrowedVectorEnv, Claim, RLMeshEnv, RLMeshVectorEnv};
 use crate::env_factory::{FactoryBorrow, Scope, borrow_factory};
 use crate::ffi;
-use crate::model_api::RLMeshModel;
 use crate::run_api::{RLMeshEnvTarget, RLMeshModelTarget};
 use crate::value::handle::{RLMeshValue, into_handle, value_ref, write_out};
 use std::sync::{
@@ -34,6 +33,7 @@ pub struct RLMeshBindOptions {
 // detached callbacks before the state is released.
 enum Backing {
     None,
+    Server(Arc<crate::env_server::Served>),
     Env {
         ptr: *mut BorrowedEnv,
         _claim: Claim,
@@ -73,6 +73,7 @@ impl Backing {
                     _claim: claim,
                 }
             }
+            2 => Self::Server(unsafe { crate::env_server::require(t.handle.cast()) }?),
             7 => Self::Factory(Box::into_raw(Box::new(borrow_factory(t.handle.cast())?))),
             _ => Self::None,
         })
@@ -89,18 +90,12 @@ impl Backing {
             Self::Env { ptr: p, .. } => Ok(unsafe { &mut **p }.into()),
             Self::Vector { ptr: p, .. } => Ok(rlmesh::EnvTarget::vector(unsafe { &mut **p })),
             Self::Factory(p) => Ok(unsafe { FactoryBorrow::target_static(*p) }),
+            // SAFETY: the binding drops before this backing, which holds the server.
+            Self::Server(s) => Ok(unsafe { &*Arc::as_ptr(s) }.server().into()),
             Self::None => match t.kind {
                 1 => Ok(unsafe { ffi::text(t.address) }?
                     .ok_or_else(|| CapiError::invalid_arg("null address"))?
                     .into()),
-                2 => Ok(unsafe {
-                    t.handle
-                        .cast::<crate::env_server::RLMeshEnvServer>()
-                        .as_ref()
-                }
-                .ok_or_else(|| CapiError::invalid_arg("null server"))?
-                .facade()
-                .into()),
                 _ => Err(CapiError::invalid_arg("invalid or unsupported env target")),
             },
         }
@@ -109,7 +104,7 @@ impl Backing {
 impl Drop for Backing {
     fn drop(&mut self) {
         match self {
-            Self::None => {}
+            Self::None | Self::Server(_) => {}
             Self::Env { ptr: p, .. } => {
                 let e = unsafe { Box::from_raw(*p) };
                 e.stopped.store(true, Ordering::Release);
@@ -136,6 +131,7 @@ struct State {
     binding: Option<rlmesh::Binding<'static>>,
     backing: Backing,
     _hooks: Option<HooksBox>,
+    _model: Option<Box<crate::model_api::RLMeshModel>>,
 }
 impl Drop for State {
     fn drop(&mut self) {
@@ -224,15 +220,6 @@ pub(crate) fn frame_sources(
     })
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_model_bind(
-    m: *mut RLMeshModel,
-    e: RLMeshEnvTarget,
-    o: *const RLMeshBindOptions,
-    out: *mut *mut RLMeshBinding,
-) -> RLMeshStatus {
-    unsafe { rlmesh_bind(crate::run_api::rlmesh_model_target(m), e, o, out) }
-}
-#[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_bind(
     m: RLMeshModelTarget,
     e: RLMeshEnvTarget,
@@ -254,25 +241,26 @@ pub unsafe extern "C" fn rlmesh_bind(
             options.replan_every = ffi::given(o.has_replan_every, o.replan_every);
             options.suites = unsafe { ffi::suites(o.suites, o.suites_len) }?;
             options.post_quantum_integrity = o.post_quantum_integrity;
-            if !o.hooks.is_null() {
-                let bound = HooksBox(Box::into_raw(Box::new(unsafe {
-                    crate::run_hooks::BoundHooks::new(o.hooks)
-                })));
+            if let Some(held) = unsafe { crate::run_hooks::hold(o.hooks) } {
+                let bound = HooksBox(Box::into_raw(Box::new(crate::run_hooks::BoundHooks(held))));
                 // SAFETY: the box outlives the binding (State drops it after).
                 options.hooks = Some(unsafe { &mut *bound.0 });
                 hooks = Some(bound);
             }
         }
         let model = unsafe { crate::run_api::model(m) }?;
+        // SAFETY: the box does not move, and State drops it after the binding.
+        let target = unsafe { crate::run_api::target(&model) };
         let backing = unsafe { Backing::new(e) }?;
         let _scope = backing.scope();
-        let binding = rlmesh::bind(model, unsafe { backing.target(e) }?, options)?;
+        let binding = rlmesh::bind(target, unsafe { backing.target(e) }?, options)?;
         let bound = Bound {
             done: AtomicBool::new(binding.done()),
             state: Arc::new(Mutex::new(State {
                 binding: Some(binding),
                 backing,
                 _hooks: hooks,
+                _model: model,
             })),
         };
         let handle = Box::new(RLMeshBinding(Arc::new(bound)));

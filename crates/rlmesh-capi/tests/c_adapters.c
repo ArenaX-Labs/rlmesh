@@ -39,12 +39,6 @@ static void reentrant_free(void* user) {
   CHECK(rlmesh_ext_unregister_entrypoint("abi5:reentrant:nested", NULL, &removed) == RLMESH_OK &&
         removed);
 }
-static RLMeshStatus fail_transform(void* user, const RLMeshValue* value, RLMeshValue** out) {
-  (void)user;
-  *out = rlmesh_value_clone(value);
-  rlmesh_callback_set_error_class(RLMESH_ERROR_CLASS_OS_ERROR, "transform failed");
-  return RLMESH_ERR_OS;
-}
 static RLMeshStatus reset(void* user, const int64_t* seed, const RLMeshValue* options,
                           RLMeshValue** obs, RLMeshValue** info) {
   (void)user;
@@ -82,7 +76,6 @@ static RLMeshModelSpec* custom_spec(const char* entrypoint) {
 static void layouts(void);
 int main(void) {
   layouts();
-  bool equal = false;
   RLMeshModelSpec* spec = NULL;
   CHECK(rlmesh_model_spec_from_json(
             "{\"input\":{\"type\":\"state\",\"components\":[{\"role\":\"proprio/joint_pos\","
@@ -104,33 +97,13 @@ int main(void) {
   CHECK(rlmesh_model_spec_from_json(text, &parsed) == RLMESH_OK &&
         rlmesh_model_spec_equals(spec, parsed));
   rlmesh_model_spec_free(parsed);
-  RLMeshValue* metadata = NULL;
-  CHECK(rlmesh_model_spec_to_metadata(spec, &metadata) == RLMESH_OK);
-  CHECK(rlmesh_model_spec_from_metadata(metadata, &parsed) == RLMESH_OK &&
-        rlmesh_model_spec_equals(spec, parsed));
-  rlmesh_model_spec_free(parsed);
-  rlmesh_value_free(metadata);
-  CHECK(rlmesh_value_dict(NULL, NULL, 0, &metadata) == RLMESH_OK);
-  parsed = (RLMeshModelSpec*)1;
-  CHECK(rlmesh_model_spec_from_metadata(metadata, &parsed) == RLMESH_OK && !parsed);
-  rlmesh_value_free(metadata);
   RLMeshAdvisory advisory = RLMESH_ADVISORY_INIT;
   advisory.severity = RLMESH_ADVISORY_SEVERITY_CAUTION;
   advisory.message = "note";
-  CHECK(rlmesh_advisory_equals(&advisory, &advisory, &equal) == RLMESH_OK && equal);
   CHECK(rlmesh_advisory_repr(&advisory, &json) == RLMESH_OK);
   rlmesh_bytes_free(json);
   advisory.message = NULL;
-  CHECK(rlmesh_advisory_equals(&advisory, &advisory, &equal) == RLMESH_ERR_TYPE);
-  RLMeshValue* malformed = NULL;
-  CHECK(rlmesh_value_int(1, &malformed) == RLMESH_OK);
-  RLMeshStr metadata_key = rlmesh_str(RLMESH_ADAPTERS_MODEL_METADATA_KEY);
-  const RLMeshValue* malformed_values[] = {malformed};
-  CHECK(rlmesh_value_dict(&metadata_key, malformed_values, 1, &metadata) == RLMESH_OK);
-  CHECK(rlmesh_model_spec_from_metadata(metadata, &parsed) == RLMESH_ERR_INVALID_ARGUMENT &&
-        !parsed && rlmesh_last_error_class() == RLMESH_ERROR_CLASS_ADAPTER_RESOLUTION_ERROR);
-  rlmesh_value_free(malformed);
-  rlmesh_value_free(metadata);
+  CHECK(rlmesh_advisory_repr(&advisory, &json) == RLMESH_ERR_TYPE);
   RLMeshEnvTags* tags = NULL;
   CHECK(rlmesh_env_tags_from_json(
             "{\"observation\":{\"type\":\"state\",\"role\":\"proprio/joint_pos\"},"
@@ -155,48 +128,12 @@ int main(void) {
         rlmesh_adapter_reset(adapter) == RLMESH_OK);
   CHECK(rlmesh_adapter_transform_action(adapter, raw, &converted) == RLMESH_OK);
   rlmesh_value_free(converted);
-  size_t count = 99;
-  CHECK(rlmesh_adapter_history_keys_len(adapter, &count) == RLMESH_OK && count == 0);
-  CHECK(rlmesh_adapter_history_windows_len(adapter, &count) == RLMESH_OK && count == 0);
   CHECK(rlmesh_adapter_explain(adapter, &json) == RLMESH_OK);
   rlmesh_bytes_free(json);
-  int calls = 0;
-  RLMeshWrappedPredict* wrapped = NULL;
-  CHECK(rlmesh_adapter_wrap_predict(adapter, identity, &calls, counted_free, &wrapped) ==
-        RLMESH_OK);
-  rlmesh_adapter_free(adapter);
-  CHECK(rlmesh_wrapped_predict_call(wrapped, raw, &converted) == RLMESH_OK);
-  rlmesh_value_free(converted);
-  CHECK(rlmesh_wrapped_predict_call(wrapped, raw, &converted) == RLMESH_OK);
-  rlmesh_value_free(converted);
-  CHECK(calls == 2);
-  rlmesh_wrapped_predict_free(wrapped);
-  CHECK(calls == 3);
-  RLMeshAdapterVtable vt = RLMESH_ADAPTER_VTABLE_INIT;
-  int frees = 0;
-  vt.free_user_data = counted_free;
-  CHECK(rlmesh_adapter_new(&vt, &frees, &adapter) == RLMESH_ERR_TYPE && frees == 0);
-  vt.transform_obs = identity;
-  vt.transform_action = identity;
-  CHECK(rlmesh_adapter_new(&vt, &frees, &adapter) == RLMESH_OK);
-  CHECK(rlmesh_adapter_advisories_len(adapter, &count) == RLMESH_ERR_TYPE);
-  CHECK(rlmesh_adapter_explain(adapter, &json) == RLMESH_OK && json.len == 28);
-  rlmesh_bytes_free(json);
-  RLMeshAdapter* alias = rlmesh_adapter_clone(adapter);
-  rlmesh_adapter_free(adapter);
-  CHECK(frees == 0);
-  CHECK(rlmesh_adapter_transform_obs(alias, raw, &converted) == RLMESH_OK);
-  rlmesh_value_free(converted);
-  rlmesh_adapter_free(alias);
-  CHECK(frees == 2);
-  vt.transform_obs = fail_transform;
-  vt.free_user_data = NULL;
-  CHECK(rlmesh_adapter_new(&vt, NULL, &adapter) == RLMESH_OK);
-  CHECK(rlmesh_adapter_transform_obs(adapter, raw, &converted) == RLMESH_ERR_OS && !converted &&
-        rlmesh_last_error_class() == RLMESH_ERROR_CLASS_OS_ERROR);
   rlmesh_adapter_free(adapter);
   int transform_frees = 0;
   RLMeshObsTransform* transform = NULL;
+  RLMeshAdapter* alias = NULL;
   CHECK(rlmesh_obs_transform_new(NULL, &transform_frees, counted_free, &transform) ==
             RLMESH_ERR_TYPE &&
         transform_frees == 0);
@@ -245,10 +182,8 @@ int main(void) {
   CHECK(rlmesh_ext_unregister_entrypoint("abi5:identity", wrong, &removed) == RLMESH_OK &&
         !removed);
   rlmesh_obs_transform_free(wrong);
-  RLMeshObsTransform* expected = rlmesh_obs_transform_clone(replacement);
-  CHECK(rlmesh_ext_unregister_entrypoint("abi5:identity", expected, &removed) == RLMESH_OK &&
+  CHECK(rlmesh_ext_unregister_entrypoint("abi5:identity", replacement, &removed) == RLMESH_OK &&
         removed);
-  rlmesh_obs_transform_free(expected);
   CHECK(rlmesh_ext_unregister_entrypoint("abi5:identity", replacement, &removed) == RLMESH_OK &&
         !removed);
   rlmesh_obs_transform_free(replacement);
@@ -306,25 +241,21 @@ int main(void) {
   mo.spec = (RLMeshSpecArg){RLMESH_SPEC_KIND_MODEL_SPEC, spec};
   RLMeshModel* model = NULL;
   CHECK(rlmesh_model_new(&policy, NULL, &mo, &model) == RLMESH_OK);
-  RLMeshSpecArg attached = {RLMESH_SPEC_KIND_INVALID, NULL};
-  CHECK(rlmesh_model_spec(model, &attached) == RLMESH_OK &&
-        attached.kind == RLMESH_SPEC_KIND_MODEL_SPEC &&
-        rlmesh_model_spec_equals(spec, attached.spec));
   RLMeshRunResult* result = NULL;
   RLMeshRunOptions run = RLMESH_RUN_OPTIONS_INIT;
   run.close_env = false;
-  CHECK(rlmesh_model_run(model, rlmesh_env_target(env), &run, &result) == RLMESH_OK);
+  CHECK(rlmesh_run(rlmesh_model_target(model), rlmesh_env_target(env), &run, &result) == RLMESH_OK);
   rlmesh_run_result_free(result);
   rlmesh_model_free(model);
   mo.spec = (RLMeshSpecArg){RLMESH_SPEC_KIND_NONE, NULL};
   CHECK(rlmesh_model_new(&policy, NULL, &mo, &model) == RLMESH_OK);
-  CHECK(rlmesh_model_run(model, rlmesh_env_target(env), &run, &result) ==
+  CHECK(rlmesh_run(rlmesh_model_target(model), rlmesh_env_target(env), &run, &result) ==
             RLMESH_ERR_INVALID_ARGUMENT &&
         rlmesh_last_error_class() == RLMESH_ERROR_CLASS_ADAPTER_RESOLUTION_ERROR);
   rlmesh_model_free(model);
   mo.spec = (RLMeshSpecArg){RLMESH_SPEC_KIND_NO_ADAPTER, NULL};
   CHECK(rlmesh_model_new(&policy, NULL, &mo, &model) == RLMESH_OK);
-  CHECK(rlmesh_model_run(model, rlmesh_env_target(env), &run, &result) == RLMESH_OK);
+  CHECK(rlmesh_run(rlmesh_model_target(model), rlmesh_env_target(env), &run, &result) == RLMESH_OK);
   rlmesh_run_result_free(result);
   rlmesh_model_free(model);
   rlmesh_env_free(env);

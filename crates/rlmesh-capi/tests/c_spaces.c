@@ -52,7 +52,7 @@ static void check_contains_acceptance(void) {
   RLMeshValue *member = NULL, *extra = NULL;
   CHECK(rlmesh_value_int(3, &member) == RLMESH_OK);
   CHECK(rlmesh_value_text(rlmesh_str("ignored extra value"), &extra) == RLMESH_OK);
-  const RLMeshValue* values[] = {member, extra};
+  RLMeshValue* values[] = {member, extra};
   CHECK(rlmesh_value_dict(keys, values, 2, &value) == RLMESH_OK);
   CHECK(rlmesh_space_contains(dict, value));
   rlmesh_value_free(value);
@@ -96,7 +96,7 @@ static void check_dict_key_bytes(void) {
   RLMeshValue *first = NULL, *second = NULL, *value = NULL;
   CHECK(rlmesh_value_int(1, &first) == RLMESH_OK);
   CHECK(rlmesh_value_int(2, &second) == RLMESH_OK);
-  const RLMeshValue* values[] = {first, second};
+  RLMeshValue* values[] = {first, second};
   CHECK(rlmesh_value_dict(keys, values, 2, &value) == RLMESH_OK);
   rlmesh_value_free(first);
   rlmesh_value_free(second);
@@ -109,8 +109,6 @@ static void check_dict_key_bytes(void) {
   CHECK(rlmesh_value_dict_get(value, keys[1], &borrowed) == RLMESH_OK && borrowed != NULL);
   CHECK(rlmesh_value_as_int(borrowed, &number) == RLMESH_OK && number == 2);
   CHECK(rlmesh_value_dict_get(value, missing, &borrowed) == RLMESH_OK && borrowed == NULL);
-  bool present = false;
-  CHECK(rlmesh_value_dict_contains_key(value, keys[0], &present) == RLMESH_OK && present);
   rlmesh_value_free(value);
   rlmesh_space_free(dict);
   rlmesh_space_free(leaf);
@@ -145,8 +143,8 @@ int main(void) {
   const int64_t shape[] = {3};
   CHECK(rlmesh_box_new(rlmesh_bound_float(-1.0), rlmesh_bound_float(1.0), shape, 1, NULL, &pos) ==
         RLMESH_OK);
-  CHECK(rlmesh_space_dtype(pos) == RLMESH_DTYPE_FLOAT32);
-  CHECK(rlmesh_space_dtype(NULL) == RLMESH_DTYPE_INVALID);
+  CHECK(rlmesh_space_spec_dtype(rlmesh_space_spec(pos)) == RLMESH_DTYPE_FLOAT32);
+  CHECK(rlmesh_space_spec_dtype(NULL) == RLMESH_DTYPE_INVALID);
   RLMeshDiscreteOptions dopt = RLMESH_DISCRETE_OPTIONS_INIT;
   dopt.start = 1;
   RLMeshDiscrete* id = NULL;
@@ -189,10 +187,7 @@ int main(void) {
   CHECK(rlmesh_dict_get(obs, rlmesh_str("missing"), &child) == RLMESH_OK && child == NULL);
   CHECK(rlmesh_dict_get(obs, rlmesh_str("pos"), &child) == RLMESH_OK && child != NULL);
   CHECK(rlmesh_space_equals(child, pos));
-  bool present = false;
-  CHECK(rlmesh_dict_contains_key(obs, rlmesh_str("id"), &present) == RLMESH_OK && present);
-  CHECK(rlmesh_dict_contains_key(obs, rlmesh_str("nope"), &present) == RLMESH_OK && !present);
-  CHECK(rlmesh_dict_contains_key(pos, rlmesh_str("id"), &present) == RLMESH_ERR_TYPE);
+  CHECK(rlmesh_dict_get(pos, rlmesh_str("id"), &child) == RLMESH_ERR_TYPE);
   CHECK(rlmesh_dict_key_at(obs, 2, &key) == RLMESH_OK && key.data == NULL && key.len == 0);
   CHECK(rlmesh_dict_value_at(obs, 2, &child) == RLMESH_OK && child == NULL);
 
@@ -214,7 +209,6 @@ int main(void) {
   CHECK(rlmesh_space_spec_dtype(rlmesh_space_spec(u)) == RLMESH_DTYPE_UINT64);
   CHECK(strcmp(rlmesh_dtype_str(RLMESH_DTYPE_UINT64), "uint64") == 0);
   CHECK(rlmesh_dtype_str(RLMESH_DTYPE_OTHER) == NULL);
-  CHECK(rlmesh_ext_dtype_size(RLMESH_DTYPE_FLOAT64) == 8);
   int64_t dims[2];
   CHECK(rlmesh_space_shape(u, dims, 0, &n) == RLMESH_ERR_INVALID_ARGUMENT && n == 1);
   CHECK(rlmesh_space_shape(u, dims, 2, &n) == RLMESH_OK && dims[0] == 3);
@@ -227,8 +221,6 @@ int main(void) {
   bopt.dtype = RLMESH_DTYPE_OTHER;
   CHECK(rlmesh_box_new(rlmesh_bound_float(0.0), rlmesh_bound_float(1.0), shape, 1, &bopt, &bad) ==
         RLMESH_ERR_INVALID_ARGUMENT);
-  RLMeshDiscrete* wrong = NULL;
-  CHECK(rlmesh_discrete_from_spec(rlmesh_space_spec(pos), &wrong) == RLMESH_ERR_INVALID_ARGUMENT);
   int64_t value = 0;
   CHECK(rlmesh_discrete_n(pos, &value) == RLMESH_ERR_TYPE);
   CHECK(rlmesh_discrete_start(id, &value) == RLMESH_OK && value == 1);
