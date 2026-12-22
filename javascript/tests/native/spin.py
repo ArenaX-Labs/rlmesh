@@ -3,19 +3,20 @@
 import sys
 
 import numpy as np
-from rlmesh.numpy import realtime
+import rlmesh
+import rlmesh.numpy
 
-WHEEL = {
-    "kind": "joints",
-    "at": "wheel",
-    "command": "velocity",
-    "names": ["axle"],
-    "hz": 100,
-    "chunk": 20,
-}
 
-with realtime.Controller(
-    {"hz": 20, "actions": {"wheel": WHEEL}}, session=sys.argv[1]
-) as driver:
-    driver.bind("cart")
-    driver.run(lambda _: {"wheel": np.full((20, 1), 3.0, np.float32)}, duration=60)
+class Spin(rlmesh.numpy.Model):
+    spec = rlmesh.NO_ADAPTER
+    native_chunk = 20
+
+    def predict_chunk(self, observation, horizon):
+        return np.full((20, 1), 3.0, np.float32)
+
+
+Spin().run(
+    f"{sys.argv[1]}/cart",
+    clock=rlmesh.Clock.wall(tick_hz=100, replan_every=5),
+    duration=60,
+)
