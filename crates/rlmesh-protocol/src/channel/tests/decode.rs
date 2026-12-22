@@ -190,3 +190,96 @@ fn a_working_notice_after_the_last_reply_is_stray() {
         }
     );
 }
+
+/// Field 900 set to 1, which no message here defines.
+const LATER_FIELD: [u8; 3] = [0xa0, 0x38, 1];
+
+/// The live connection still runs a call.
+fn still_serves(rig: &mut Rig, client: &mut ChannelClient) {
+    let out = client.request(step(9), rig.now).expect("request");
+    let (events, _) = rig.send(&out.message);
+    assert_eq!(runs(&events), vec![(1, out.request_id)]);
+}
+
+#[test]
+fn an_unknown_field_is_skipped_on_each_side() {
+    let mut rig = Rig::new(ServerKind::Env);
+    let mut client = rig.join(2, "driver");
+    let call = ChannelRequest::new(2, rig.now, ChannelOp::Call(step(1)));
+    let mut plain = crate::wire::codec::encode_channel_request(&call);
+    plain.extend_from_slice(&LATER_FIELD);
+    let msg = client.seal_bytes(Kind::ChannelRequest, &plain);
+    assert_eq!(runs(&rig.send(&msg).0), vec![(1, 2)]);
+
+    let out = client.request(step(2), rig.now).expect("request");
+    let mut plain =
+        crate::wire::codec::encode_channel_reply(&crate::wire::channel::ChannelReply {
+            request_id: out.request_id,
+            result: Ok(Some(crate::wire::channel::ChannelBody::Answer(frame(1)))),
+            index: 0,
+            last: true,
+            sent_ns: 0,
+        });
+    plain.extend_from_slice(&LATER_FIELD);
+    let msg = rig.server.seal_bytes(1, Kind::ChannelReply, &plain);
+    assert!(matches!(
+        client.open(msg, rig.now),
+        Ok(Incoming::Reply { last: true, .. })
+    ));
+}
+
+#[test]
+fn an_unknown_operation_is_refused_unrun_and_the_connection_kept() {
+    // Field 9 of an env and of a model request, and control arm 14.
+    let env = [0x08, 2, 0xa2, 0x01, 2, 0x4a, 0];
+    let model = [0x08, 2, 0xaa, 0x01, 2, 0x4a, 0];
+    let control = [0x08, 2, 0x72, 0];
+    for (server, kind, body) in [
+        (ServerKind::Env, Kind::ChannelRequest, &env[..]),
+        (ServerKind::Model, Kind::ChannelRequest, &model[..]),
+        (ServerKind::Env, Kind::ChannelControl, &control[..]),
+    ] {
+        let mut rig = Rig::new(server);
+        let mut client = rig.join(2, "driver");
+        let msg = client.seal_bytes(kind, body);
+        let (events, got) = rig.send(&msg);
+        assert!(runs(&events).is_empty());
+        let reply = client.open_raw(got.messages[0].clone());
+        assert_eq!(
+            (reply.request_id, reply.result.expect_err("refused").status),
+            (2, CtlStatus::Unsupported)
+        );
+        assert_eq!(rig.server.live(), vec![1]);
+    }
+}
+
+#[test]
+fn an_unknown_answer_fails_its_call_and_no_other() {
+    let mut rig = Rig::new(ServerKind::Env);
+    let mut client = rig.join(2, "driver");
+    let out = client.request(step(1), rig.now).expect("request");
+    rig.send(&out.message);
+    let id = u8::try_from(out.request_id).expect("small");
+    // Status OK, last, and body arm 22.
+    let answer = [0x08, id, 0x10, 1, 0x28, 1, 0xb2, 0x01, 0];
+    let msg = rig.server.seal_bytes(1, Kind::ChannelReply, &answer);
+    assert!(matches!(
+        client.open(msg, rig.now),
+        Err(ChannelError::Wire(_))
+    ));
+    still_serves(&mut rig, &mut client);
+}
+
+#[test]
+fn an_unknown_envelope_kind_or_version_gets_no_reply() {
+    let mut rig = Rig::new(ServerKind::Env);
+    let mut client = rig.join(2, "driver");
+    for (at, later) in [(0, 2), (2, 28)] {
+        let call = ChannelRequest::new(2, rig.now, ChannelOp::Call(step(1)));
+        let mut msg = client.seal_raw(&call);
+        msg[at] = later;
+        let (events, got) = rig.send(&msg);
+        assert!(runs(&events).is_empty() && got.messages.is_empty());
+    }
+    still_serves(&mut rig, &mut client);
+}

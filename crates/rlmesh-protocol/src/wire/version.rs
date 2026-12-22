@@ -3,7 +3,9 @@
 //! | Layer | Identifier | Rule |
 //! |---|---|---|
 //! | Generation | [`GENERATION`]: the key prefix `rlmesh/v2` and the protobuf package `rlmesh.session.v2` | A breaking change is a new generation on new keys, so generations never see each other's traffic. |
-//! | Schema | protobuf | Additive only (after the freeze, see `docs/release.md`, "Change a frozen protocol"). Unknown fields are ignored; unknown enum values are refused where safety depends on them (`Mode`, `PriorityClass`, `EdgeMode`, dtypes) and ignored elsewhere. |
+//! | Schema | protobuf | Additive only (`pair.proto`, after the freeze: see `docs/release.md`, "Change a frozen protocol"). Unknown fields are ignored; unknown enum values are refused where safety depends on them (`Mode`, `PriorityClass`, `EdgeMode`, dtypes) and ignored elsewhere. |
+//! | New meaning | a feature string | A new field that changes how an old field is read is sent only to a peer that lists its feature: an older one skips the field in silence and misreads the old one. |
+//! | Unknown on a pair | [`crate::channel`] | An older peer skips a field and runs the call; refuses a request arm, or an operation inside an env or model request, `UNSUPPORTED`, unrun, and keeps the connection; fails the one call an unknown answer arm answers; reads an unknown status as `INVALID_REQUEST`, its message kept; and never answers an unknown envelope kind or version, so a new one needs a feature. |
 //! | Protocol minor | [`PROTOCOL_MINOR`], announced in `Attach` and `AuthorityState` | Monotonic. Any minor talks to any other; new behaviour is a feature string. |
 //! | Features | `Attach.supports/requires`, `AuthorityState.supports`, `PartSpec.requires` | Attach fails with `CtlStatus::Incompatible` if the host lacks a feature the participant requires. |
 //! | Kind table | [`SPEC_VERSION`], in `DeclareParts` | Additive. A host accepts a robot on any table from 1 up to its own and refuses a newer one. |

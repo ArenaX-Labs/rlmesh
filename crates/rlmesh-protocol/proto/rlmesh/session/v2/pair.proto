@@ -383,15 +383,15 @@ message LockstepReply {
   uint64 step = 2;
   // Every published part that changed this step.
   repeated PartValues observations = 3;
-  // f32 [N].
+  // f64 [N], as an env sends it. A reader also takes f32 [N], told apart by its length.
   bytes reward = 4;
   // bool [N].
   bytes terminated = 5;
   // bool [N].
   bytes truncated = 6;
-  // Per lane, after autoreset.
+  // A reset's own `episode_ids`, back; empty on a step.
   repeated uint64 episode_ids = 7;
-  // Only when record_info is on.
+  // The env's info, as JSON; "" when it returned none.
   string info_json = 8;
   EndpointTiming timing = 9;
 }
@@ -574,14 +574,15 @@ message ModelReply {
 }
 
 // A pair request on `l/{name}` or `m/{name}`: client to server, sealed under the connection's up
-// key. Arms 10 to 19 are control and travel as kind 26 (always encrypted); arms 20 and above are
-// calls and travel as kind 24 (at the accept's level). A request under the other kind is dropped.
+// key. Each arm's kind is fixed when it is defined: the control arms (hello, keep_alive, close,
+// cancel) travel as kind 26 (always encrypted) and the call arms (env, model) as kind 24 (at the
+// accept's level). A request under the other kind is dropped.
 message ChannelRequest {
   // Starts at 1 and rises per connection; every request uses one, keep-alives and cancels too.
   // A retry reuses the id under a new sealed sequence number and gets the first outcome, or
   // EXPIRED once it is no longer kept; it never runs twice. On an env, calls run in id order: a
-  // call below the highest call seen is EXPIRED, unrun. On a model, a call may arrive up to 64
-  // ids below the highest; further below is EXPIRED, unrun. Control requests do not move the
+  // call below the highest call seen is EXPIRED, unrun. On a model, a call may arrive at least
+  // 64 ids below the highest; one further below than its server allows is EXPIRED, unrun. Control requests do not move the
   // call order. The server keeps the outcome of its last `reply_window` calls and of its last
   // few keep-alives and cancels.
   uint64 request_id = 1;
@@ -608,9 +609,10 @@ message ChannelRequest {
   }
 }
 
-// One reply to a pair request: server to client, sealed under the connection's down key. Arms 20
-// and above (answers) travel as kind 25 (at the accept's level); arms 10 to 19, an empty OK and
-// every refusal travel as kind 27 (always encrypted).
+// One reply to a pair request: server to client, sealed under the connection's down key. Each
+// arm's kind is fixed when it is defined: the answer arms (env, model) travel as kind 25 (at the
+// accept's level); the control arms (welcome, working), an empty OK and every refusal travel as
+// kind 27 (always encrypted).
 message ChannelReply {
   uint64 request_id = 1;
   // OK when a body is set.

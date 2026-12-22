@@ -859,14 +859,24 @@ impl ChannelServer {
         kind: crate::crypto::Kind,
         reply: &ChannelReply,
     ) -> Vec<u8> {
+        self.seal_bytes(generation, kind, &codec::encode_channel_reply(reply))
+    }
+
+    /// Seals `body` under `kind` as it is.
+    #[cfg(test)]
+    pub(super) fn seal_bytes(
+        &mut self,
+        generation: u32,
+        kind: crate::crypto::Kind,
+        body: &[u8],
+    ) -> Vec<u8> {
         let key = &self.request_key;
         let connection = self
             .live
             .iter_mut()
             .find(|c| c.generation == generation)
             .expect("live");
-        let plain = codec::encode_channel_reply(reply);
-        connection.down.seal(kind, key, &plain).expect("seal")
+        connection.down.seal(kind, key, body).expect("seal")
     }
 
     #[cfg(test)]
