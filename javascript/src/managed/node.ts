@@ -1,12 +1,16 @@
 // `rlmesh/managed` for Node: index.ts plus credentials from RLMESH_API_KEY, then the signed-in CLI
 // (`rlmesh token --json`); `baseUrl` from RLMESH_PLATFORM_URL, then the CLI profile.
 
-import { execFile } from 'node:child_process';
-import { configure, type ClientConfig } from './client.js';
-import { createClient as createFetchClient, createConfig, type Client } from './gen/client/index.js';
-import { client } from './gen/client.gen.js';
+import { execFile } from "node:child_process";
+import { configure, type ClientConfig } from "./client.js";
+import {
+  createClient as createFetchClient,
+  createConfig,
+  type Client,
+} from "./gen/client/index.js";
+import { client } from "./gen/client.gen.js";
 
-export * from './index.js';
+export * from "./index.js";
 
 export interface NodeClientConfig extends ClientConfig {
   /** The CLI profile to take credentials from (`rlmesh token --profile`); its default profile otherwise. */
@@ -20,7 +24,8 @@ export function createClient(config: NodeClientConfig = {}): Client {
 
 function configureNode(target: Client, config: NodeClientConfig): Client {
   const env = process.env;
-  const apiKey = config.apiKey ?? (config.getAccessToken ? undefined : env.RLMESH_API_KEY || undefined);
+  const apiKey =
+    config.apiKey ?? (config.getAccessToken ? undefined : env.RLMESH_API_KEY || undefined);
   const baseUrl = config.baseUrl ?? (env.RLMESH_PLATFORM_URL || undefined);
   const fallback = apiKey || config.getAccessToken ? undefined : signedIn(config.profile);
   return configure(target, { ...config, apiKey, baseUrl }, fallback);
@@ -54,17 +59,24 @@ function signedIn(profile: string | undefined) {
 }
 
 function cliToken(profile: string | undefined): Promise<CliToken> {
-  const args = ['token', '--json', ...(profile ? ['--profile', profile] : [])];
+  const args = ["token", "--json", ...(profile ? ["--profile", profile] : [])];
   return new Promise((resolve, reject) => {
-    execFile('rlmesh', args, { timeout: 60_000 }, (error, stdout, stderr) => {
-      if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
-        return reject(new Error('no credentials: pass apiKey, set RLMESH_API_KEY, or install the rlmesh CLI and run `rlmesh login`'));
+    execFile("rlmesh", args, { timeout: 60_000 }, (error, stdout, stderr) => {
+      if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") {
+        return reject(
+          new Error(
+            "no credentials: pass apiKey, set RLMESH_API_KEY, or install the rlmesh CLI and run `rlmesh login`",
+          ),
+        );
       }
-      if (error) return reject(new Error(String(stderr).trim() || 'rlmesh token failed; run `rlmesh login`'));
+      if (error)
+        return reject(
+          new Error(String(stderr).trim() || "rlmesh token failed; run `rlmesh login`"),
+        );
       try {
         resolve(JSON.parse(stdout) as CliToken);
       } catch {
-        reject(new Error('rlmesh token --json printed no JSON; update the rlmesh CLI'));
+        reject(new Error("rlmesh token --json printed no JSON; update the rlmesh CLI"));
       }
     });
   });
