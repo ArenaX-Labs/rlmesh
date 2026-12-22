@@ -400,7 +400,7 @@ pub(crate) fn encode_frame(frame: &Value) -> Result<Option<Vec<u8>>> {
     let mut encoded = Vec::new();
     PngEncoder::new(&mut encoded)
         .write_image(&data, width, height, color)
-        .map_err(|err| Error::Internal(format!("encode render frame: {err}")))?;
+        .map_err(|err| Error::Runtime(format!("encode render frame: {err}")))?;
     Ok(Some(encoded))
 }
 
@@ -593,6 +593,9 @@ mod tests {
         let refused = encode_frame(&Value::Tensor(odd)).unwrap_err();
         assert_eq!(refused.class(), crate::ErrorClass::TypeError, "{refused}");
         assert_eq!(encode_frame(&Value::None).unwrap(), None);
+        let empty = Tensor::from_vec(Vec::new(), &[4, 0, 3], DType::Uint8).unwrap();
+        let failed = encode_frame(&Value::Tensor(empty)).unwrap_err();
+        assert_eq!(failed.class(), crate::ErrorClass::RuntimeError, "{failed}");
         let nested = Value::List(vec![Value::List(vec![Value::Int(1), Value::Int(300)])]);
         assert!(encode_frame(&nested).unwrap().is_some());
     }

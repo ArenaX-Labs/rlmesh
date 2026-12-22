@@ -507,7 +507,7 @@ fn autoreset_mode_follows_env_27() {
 }
 
 /// Two floats where its space declares three, alone or once per sub-environment.
-struct Misfit;
+struct Misfit(u64);
 
 fn floats(shape: &[i64]) -> Value {
     let bytes = vec![0; 4 * shape.iter().product::<i64>() as usize];
@@ -541,7 +541,7 @@ impl Env for Misfit {
 
 impl VectorEnv for Misfit {
     fn num_envs(&self) -> u64 {
-        2
+        self.0
     }
     fn single_observation_space(&self) -> Space {
         three_floats()
@@ -550,13 +550,13 @@ impl VectorEnv for Misfit {
         Discrete::new(2, DiscreteOptions::default()).unwrap().into()
     }
     fn reset(&mut self, _: Option<VectorSeed>, _: Option<&InfoDict>) -> Result<(Value, InfoDict)> {
-        Ok((floats(&[2, 2]), InfoDict::new()))
+        Ok((floats(&[self.0 as i64, 2]), InfoDict::new()))
     }
     fn step(&mut self, _: Value) -> Result<(Value, Vec<f64>, Vec<bool>, Vec<bool>, InfoDict)> {
-        let flags = vec![false; 2];
+        let flags = vec![false; self.0 as usize];
         Ok((
-            floats(&[2, 2]),
-            vec![0.0; 2],
+            floats(&[self.0 as i64, 2]),
+            vec![0.0; self.0 as usize],
             flags.clone(),
             flags,
             InfoDict::new(),
@@ -574,20 +574,20 @@ fn an_observation_that_does_not_fit_is_a_value_error_naming_the_env_and_its_spac
         let text = err.to_string();
         assert!(
             text.contains(
-                "env \"Misfit-v0\" returned an observation that doesn't fit its declared \
+                "reset failed: env \"Misfit-v0\" returned an observation that doesn't fit its declared \
                  observation space Box(-1.0, 1.0, (3,), float32): "
             ),
             "{text}"
         );
     };
-    let server = EnvServer::new(Misfit, quick()).unwrap();
+    let server = EnvServer::new(Misfit(1), quick()).unwrap();
     server.start().unwrap();
     let mut remote = dial(server.address()).unwrap();
     misfit(remote.reset(None, None).unwrap_err());
     remote.close().unwrap();
     server.shutdown().unwrap();
 
-    let server = EnvServer::vector(Misfit, quick()).unwrap();
+    let server = EnvServer::vector(Misfit(2), quick()).unwrap();
     server.start().unwrap();
     let mut remote = dial_vector(server.address());
     misfit(remote.reset(None, None).unwrap_err());
@@ -684,7 +684,7 @@ fn a_vector_env_renders_each_lanes_own_frame() {
     assert_eq!(raised(err), Some("ValueError"), "{err}");
     assert!(
         err.to_string()
-            .contains("no frame for lane 2: the env rendered 2"),
+            .contains("render failed: no frame for lane 2: the env rendered 2"),
         "{err}"
     );
 }
@@ -718,6 +718,11 @@ fn one_frame_of_a_whole_vector_env_is_lane_0s_and_no_image_is_an_error() {
         let shown = rendered(3, Some(frames));
         let err = shown[0].as_ref().unwrap_err();
         assert_eq!(raised(err), Some("TypeError"), "{err}");
-        assert!(err.to_string().contains("which is no image"), "{err}");
+        assert!(
+            err.to_string()
+                .contains("render failed: render() returned a ")
+                && err.to_string().contains("which is no image"),
+            "{err}"
+        );
     }
 }

@@ -128,20 +128,11 @@ fn encode_failure(op: &str, err: Error) -> EnvRuntimeError {
     ))
 }
 
-/// `err`, an authored value the server cannot use, as its own class with its own text.
-fn refused(err: &Error) -> EnvRuntimeError {
-    EnvRuntimeError::Raised {
-        class: err.class().name().to_string(),
-        message: err.to_string(),
-        recoverable: false,
-    }
-}
-
-fn observation_misfit(env: &str, space: &spaces::SpaceSpec, err: &Error) -> EnvRuntimeError {
-    refused(&Error::invalid_argument(format!(
+pub(super) fn observation_misfit(env: &str, space: &spaces::SpaceSpec, err: &Error) -> Error {
+    Error::invalid_argument(format!(
         "env {env:?} returned an observation that doesn't fit its declared observation space \
          {space}: {err}"
-    )))
+    ))
 }
 
 type Job<T> = Box<dyn FnOnce(&mut T) + Send>;
@@ -278,7 +269,7 @@ fn info_to_wire(
 
 fn frame_result(frame: Option<Value>) -> std::result::Result<RenderResult, EnvRuntimeError> {
     let frame = match frame {
-        Some(frame) => encode_frame(&frame).map_err(|err| refused(&err))?,
+        Some(frame) => encode_frame(&frame).map_err(|err| authored_failure("render", &err))?,
         None => None,
     };
     Ok(RenderResult {
@@ -312,10 +303,9 @@ impl traits::Env for SyncLane {
                 .reset(req.seed, options.as_ref())
                 .map_err(|err| authored_failure("reset", &err))?;
             Ok(ResetResult {
-                observation: Some(
-                    space_codec::value_to_space(&space, &observation)
-                        .map_err(|err| observation_misfit(&id, &space, &err))?,
-                ),
+                observation: Some(space_codec::value_to_space(&space, &observation).map_err(
+                    |err| authored_failure("reset", &observation_misfit(&id, &space, &err)),
+                )?),
                 info: info_to_wire("reset", &info)?,
                 episode_id: None,
             })
@@ -355,8 +345,14 @@ impl traits::Env for SyncLane {
                 .map_err(|err| authored_failure("step", &err))?;
             Ok(StepResult {
                 observation: Some(
-                    space_codec::value_to_space(&observation_space, &observation)
-                        .map_err(|err| observation_misfit(&id, &observation_space, &err))?,
+                    space_codec::value_to_space(&observation_space, &observation).map_err(
+                        |err| {
+                            authored_failure(
+                                "step",
+                                &observation_misfit(&id, &observation_space, &err),
+                            )
+                        },
+                    )?,
                 ),
                 reward,
                 terminated,
@@ -417,6 +413,7 @@ impl SyncVector {
 }
 
 fn vector_observations(
+    op: &str,
     env: &str,
     space: &spaces::SpaceSpec,
     batch: Value,
@@ -429,7 +426,7 @@ fn vector_observations(
                 .map(|lane| space_codec::value_to_space(space, lane))
                 .collect::<Result<Vec<_>>>()
         })
-        .map_err(|err| observation_misfit(env, space, &err))
+        .map_err(|err| authored_failure(op, &observation_misfit(env, space, &err)))
 }
 
 fn vector_seed(seeds: Vec<i64>) -> Option<VectorSeed> {
@@ -476,7 +473,7 @@ impl traits::VectorEnv for SyncVector {
                     .reset(vector_seed(req.seeds), options.as_ref())
                     .map_err(|err| authored_failure("reset", &err))?;
                 Ok(VectorResetResult {
-                    observations: vector_observations(&id, &space, observation, num_envs)?,
+                    observations: vector_observations("reset", &id, &space, observation, num_envs)?,
                     info: info_to_wire("reset", &info)?,
                     episode_ids: Vec::new(),
                 })
@@ -507,6 +504,7 @@ impl traits::VectorEnv for SyncVector {
                     .map_err(|err| authored_failure("step", &err))?;
                 Ok(VectorStepResult {
                     observations: vector_observations(
+                        "step",
                         &id,
                         &observation_space,
                         observation,
@@ -536,7 +534,7 @@ impl traits::VectorEnv for SyncVector {
                 let frame = frames
                     .map(|frames| lane_frame(frames, lane, lanes))
                     .transpose()
-                    .map_err(|err| refused(&err))?;
+                    .map_err(|err| authored_failure("render", &err))?;
                 frame_result(frame)
             })
             .await
