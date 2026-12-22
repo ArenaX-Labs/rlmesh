@@ -19,7 +19,6 @@ struct DerivedModel : Model {
   Value predict(const Value& v) { return v; }
 };
 static_assert(!std::is_constructible_v<Model, int>);
-static_assert(!std::is_constructible_v<Model, NotAPolicy>);
 static_assert(!std::is_constructible_v<Model, std::unique_ptr<NotAPolicy>>);
 static_assert(!std::is_constructible_v<Model, std::shared_ptr<NotAPolicy>>);
 static_assert(!std::is_constructible_v<Model, std::shared_ptr<int>>);

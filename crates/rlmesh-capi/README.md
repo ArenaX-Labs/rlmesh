@@ -147,15 +147,23 @@ int main(int argc, char** argv) {
 }
 ```
 
+## Say more about an environment
+
+| What                    | How                                                                                                                                                                       |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| An episode succeeded    | Write a dict to `info` with a bool under `"success"`. `rlmesh_run_result_success_rate` counts them.                                                                       |
+| Its step rate           | Set `attributes.metadata` to a dict with `RLMESH_ENV_TICK_HZ_KEY`. A run's clock then turns seconds into steps.                                                           |
+| Several actions at once | Set the model's `predict_chunk`, and write a list of actions or a tensor with one row for each. A run can replan less often than every step only for a model that has it. |
+
 ## Rules
 
-| Rule      | What to do                                                                                                                                                                                                      |
-| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Structs   | Start every options struct and vtable from its `_INIT` macro, then set fields. Pass `NULL` for options you do not need.                                                                                         |
-| Handles   | Free what a function writes to an `out` pointer. Every `_free` accepts `NULL`.                                                                                                                                  |
-| Callbacks | Write an owned value to each `out` pointer. RLMesh frees it. The values passed in are borrowed for the call.                                                                                                    |
-| Errors    | A function that returns nonzero left a message in `rlmesh_last_error_message()`. In a callback, return the status of the call that failed, or call `rlmesh_callback_set_error` and return a status of your own. |
-| Threads   | Callbacks run on library threads, except in `rlmesh_env_server_serve`, which runs a single environment on your thread.                                                                                          |
+| Rule      | What to do                                                                                                                                                                                                                                                                                  |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Structs   | Start every options struct and vtable from its `_INIT` macro, then set fields. A number other than 0 needs no `has_` flag. Pass `NULL` for options you do not need.                                                                                                                         |
+| Handles   | Free what a function writes to an `out` pointer. Every `_free` accepts `NULL`.                                                                                                                                                                                                              |
+| Callbacks | Write an owned value to each `out` pointer. RLMesh frees it. The values passed in are borrowed for the call.                                                                                                                                                                                |
+| Errors    | A function that returns nonzero left a message in `rlmesh_last_error_message()`. In a callback, return the status of the call that failed and its message goes along. For an error of your own, call `rlmesh_callback_set_error` and return `RLMESH_ERR_ENVIRONMENT` or `RLMESH_ERR_MODEL`. |
+| Threads   | Callbacks run on library threads, except in `rlmesh_env_server_serve`, which runs a single environment on your thread.                                                                                                                                                                      |
 
 ## Connect any model to any environment
 
@@ -175,7 +183,8 @@ static const RLMeshEnvTagsDesc TAGS = {
 static const RLMeshModelSpecDesc SPEC = {
     .struct_size = sizeof(RLMeshModelSpecDesc),
     .input = RLMESH_DICT(
-        {"image", RLMESH_IMAGE(.role = RLMESH_ADAPTERS_IMAGE_PRIMARY, .height = 224, .width = 224)},
+        {"image", RLMESH_IMAGE(.role = RLMESH_ADAPTERS_IMAGE_PRIMARY, .height = 224, .width = 224,
+                               .fit = {RLMESH_FIT_PAD})},
         {"state", RLMESH_STATE(.components = RLMESH_STATE_PARTS(
                                    RLMESH_STATE_PART(.role = RLMESH_ADAPTERS_EEF_POS)),
                                .pad_to = 8)},

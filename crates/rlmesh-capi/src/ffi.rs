@@ -93,10 +93,15 @@ pub(crate) fn duration(value: f64, name: &str) -> Result<Duration, CapiError> {
         ))
     })
 }
+/// An optional number of an options struct: any but 0 is given, and `has` gives a 0.
+pub(crate) fn given<T: Default + PartialEq>(has: bool, value: T) -> Option<T> {
+    (has || value != T::default()).then_some(value)
+}
 pub(crate) fn callback_error(kind: &str, status: i32) -> Error {
     let message = callback_message();
     let message = if message.is_empty() {
-        format!("callback failed with status {status}")
+        crate::abi::status::failed_call_text(status)
+            .unwrap_or_else(|| format!("callback failed with status {status}"))
     } else {
         message
     };

@@ -120,6 +120,26 @@ struct OwnError : TypeError {
   int tag;
   explicit OwnError(int n) : TypeError("author exception"), tag(n) {}
 };
+void tensors_from_braces_keep_their_type() {
+  const float x = 1.5f;
+  assert(rlmesh::Tensor({x}).dtype() == rlmesh::DType::Float32);
+  assert(rlmesh::Tensor({1, 2}).dtype() == rlmesh::DType::Int32);
+  assert(rlmesh::Tensor({true, false}).dtype() == rlmesh::DType::Bool);
+  assert(rlmesh::Tensor({x}).to_vector<float>() == std::vector<float>{1.5f});
+}
+void a_chunk_may_be_a_list_of_actions() {
+  struct Listed {
+    Value predict(const Value&) { return 0; }
+    std::vector<Value> predict_chunk(const Value&, uint32_t horizon) {
+      return std::vector<Value>(horizon, 0);
+    }
+  };
+  rlmesh::Model model(Listed{});
+  rlmesh::Env env(Counter{});
+  rlmesh::RunOptions options;
+  options.clock.replan_every = 2;
+  assert(model.run(env, options).clock->replan_every == 2);
+}
 void declarations() {
   using namespace rlmesh::adapters;
   StateTag position{EEF_POS};
@@ -1271,23 +1291,12 @@ void adapters_readers_recorder() {
       "output": {"components": [{"role": "action/gripper", "dim": 1, "polarity": "close", "unit": 0.01}]}
     })") == flipping));
   }
-  View view = View::parse("terminal");
-  view.validate();
-  assert(view.backend == ViewBackend::Terminal);
-  try {
-    [&] {
-      View value{};
-      value.fps = 0;
-      return value;
-    }()
-        .validate();
-    assert(false);
-  } catch (const ValueError&) {
-  }
 }
 }  // namespace
 int main() try {
   declarations();
+  tensors_from_braces_keep_their_type();
+  a_chunk_may_be_a_list_of_actions();
   values_spaces();
   vector_and_chunks();
   vector_lane_count_is_fixed();

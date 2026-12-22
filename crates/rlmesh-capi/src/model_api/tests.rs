@@ -211,7 +211,7 @@ fn facade_runs_c_policy_contexts_and_owns_episode_state() {
     assert_eq!(p.frees.load(Ordering::Relaxed), 1);
 }
 #[test]
-fn callback_error_class_and_context_opt_out_use_facade_behavior() {
+fn a_callback_error_keeps_its_class_and_a_slot_gets_a_context_by_default() {
     let p = Probe::default();
     let mut m = null_mut();
     assert_eq!(
@@ -226,13 +226,17 @@ fn callback_error_class_and_context_opt_out_use_facade_behavior() {
         RLMeshStatus::Ok
     );
     let mut env = Tiny::new();
+    let seeded = || rlmesh::RunOptions {
+        seeds: Some(vec![3]),
+        ..Default::default()
+    };
     let Ok(model) = unsafe { &*m }.local("run") else {
         panic!("a local model")
     };
-    model.run(&mut env, Default::default()).unwrap();
-    assert!(p.seeds.lock().unwrap().is_empty());
+    model.run(&mut env, seeded()).unwrap();
+    assert!(!p.seeds.lock().unwrap().is_empty());
     p.fail.store(true, Ordering::Relaxed);
-    let error = model.run(&mut env, Default::default()).unwrap_err();
+    let error = model.run(&mut env, seeded()).unwrap_err();
     assert_eq!(error.class(), rlmesh::ErrorClass::TypeError);
     assert!(error.to_string().contains("bad observation"));
     unsafe {

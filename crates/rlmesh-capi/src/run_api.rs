@@ -97,7 +97,7 @@ pub(crate) unsafe fn options(
                 "reserved run option bytes must be zero",
             ));
         }
-        r.episodes = o.has_episodes.then_some(o.episodes);
+        r.episodes = ffi::given(o.has_episodes, o.episodes);
         r.seeds = if o.seeds.is_null() {
             if o.seeds_len != 0 {
                 return Err(CapiError::invalid_arg("null seeds with nonzero length"));
@@ -106,13 +106,12 @@ pub(crate) unsafe fn options(
         } else {
             Some(unsafe { crate::spaces::slice_arg(o.seeds, o.seeds_len, "seeds") }?.to_vec())
         };
-        r.max_episode_steps = o.has_max_episode_steps.then_some(o.max_episode_steps);
-        r.max_episode = o
-            .has_max_episode_seconds
-            .then(|| rlmesh::binding::max_episode_from_secs(o.max_episode_seconds))
+        r.max_episode_steps = ffi::given(o.has_max_episode_steps, o.max_episode_steps);
+        r.max_episode = ffi::given(o.has_max_episode_seconds, o.max_episode_seconds)
+            .map(rlmesh::binding::max_episode_from_secs)
             .transpose()?;
         r.close_env = o.close_env;
-        r.trust_entrypoints = o.has_trust_entrypoints.then_some(o.trust_entrypoints);
+        r.trust_entrypoints = ffi::given(o.has_trust_entrypoints, o.trust_entrypoints);
         r.clock = unsafe { crate::clock::read(o.clock) }?.map(Into::into);
         r.suites = unsafe { ffi::suites(o.suites, o.suites_len) }?;
         r.post_quantum_integrity = o.post_quantum_integrity;

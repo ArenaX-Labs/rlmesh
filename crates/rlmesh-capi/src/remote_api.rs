@@ -39,13 +39,11 @@ unsafe fn env_options(p: *const RLMeshRemoteEnvOptions) -> Result<RemoteEnvOptio
     Ok(RemoteEnvOptions {
         address: unsafe { ffi::text(o.address) }?,
         connect_timeout: rlmesh::binding::env::client_timeout_from_secs(
-            o.has_connect_timeout_seconds
-                .then_some(o.connect_timeout_seconds),
+            ffi::given(o.has_connect_timeout_seconds, o.connect_timeout_seconds),
             "connect_timeout_seconds",
         )?,
         request_timeout: rlmesh::binding::env::client_timeout_from_secs(
-            o.has_request_timeout_seconds
-                .then_some(o.request_timeout_seconds),
+            ffi::given(o.has_request_timeout_seconds, o.request_timeout_seconds),
             "request_timeout_seconds",
         )?,
         suites: unsafe { ffi::suites(o.suites, o.suites_len) }?,

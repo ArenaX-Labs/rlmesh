@@ -843,6 +843,9 @@ class Tensor {
       : Tensor(data.data(), data.size() * sizeof(T), std::move(shape), ext::dtype_of<T>()) {}
   template <class C, class = decltype(std::declval<const C&>().data())>
   explicit Tensor(const C& data) : Tensor(data, {data.size()}) {}
+  template <class T, std::enable_if_t<std::is_arithmetic_v<T>, int> = 0>
+  explicit Tensor(std::initializer_list<T> data)
+      : Tensor(data.begin(), data.size() * sizeof(T), {data.size()}, ext::dtype_of<T>()) {}
   explicit Tensor(const std::vector<bool>& data) : Tensor(data, {data.size()}) {}
   Tensor(const std::vector<bool>& data, std::vector<size_t> shape)
       : Tensor(std::vector<uint8_t>(data.begin(), data.end()).data(), data.size(), std::move(shape),
@@ -1231,6 +1234,12 @@ inline std::string_view to_string(BoundsKind kind) {
 
 namespace detail {
 struct Adopt {};
+template <class Call>
+RLMeshSpace* make(Call call) {
+  RLMeshSpace* out = nullptr;
+  rlmesh::detail::check_status(call(&out));
+  return out;
+}
 
 [[noreturn]] inline void type_error(const char* what) { throw rlmesh::TypeError(what); }
 
@@ -1473,27 +1482,15 @@ inline RLMeshBoxOptions box_options(const BoxOptions& options) {
 /// A box of numbers in `[low, high]`.
 class Box : public Space {
  public:
-  /// `Box(low, high, shape, dtype)`.
-  static Box create(Bound low, Bound high, const std::vector<int64_t>& shape,
-                    BoxOptions options = {}) {
-    RLMeshBoxOptions raw = detail::box_options(options);
-    RLMeshSpace* out = nullptr;
-    RLMeshStatus status =
-        rlmesh_box_new(low.raw(), high.raw(), shape.data(), shape.size(), &raw, &out);
-    if (status != RLMESH_OK) detail::last(status);
-    return Box(out, detail::Adopt{});
-  }
-  /// `Box(spec)`: another kind is a ValueError.
-  static Box from_spec(const SpaceSpec& spec) {
-    RLMeshSpace* out = nullptr;
-    RLMeshStatus status = rlmesh_box_from_spec(spec.raw(), &out);
-    if (status != RLMESH_OK) detail::last(status);
-    return Box(out, detail::Adopt{});
-  }
-  /// Throwing forms of `create` / `from_spec`.
   Box(Bound low, Bound high, const std::vector<int64_t>& shape, BoxOptions options = {})
-      : Box(create(low, high, shape, options)) {}
-  explicit Box(const SpaceSpec& spec) : Box(from_spec(spec)) {}
+      : Space(detail::make([&](RLMeshSpace** out) {
+          const auto c = detail::box_options(options);
+          return rlmesh_box_new(low.raw(), high.raw(), shape.data(), shape.size(), &c, out);
+        })) {}
+  /// Throws `ValueError` for a spec of another kind.
+  explicit Box(const SpaceSpec& spec)
+      : Space(detail::make(
+            [&](RLMeshSpace** out) { return rlmesh_box_from_spec(spec.raw(), out); })) {}
 
   std::optional<BoxBound> low() const { return detail::read_bounds(ptr_, false); }
   std::optional<BoxBound> high() const { return detail::read_bounds(ptr_, true); }
@@ -1513,23 +1510,16 @@ class Box : public Space {
 /// The integers `start .. start + n`.
 class Discrete : public Space {
  public:
-  static Discrete create(int64_t n, DiscreteOptions options = {}) {
-    RLMeshDiscreteOptions raw = RLMESH_DISCRETE_OPTIONS_INIT;
-    raw.start = options.start;
-    raw.dtype = static_cast<RLMeshDType>(options.dtype);
-    RLMeshSpace* out = nullptr;
-    RLMeshStatus status = rlmesh_discrete_new(n, &raw, &out);
-    if (status != RLMESH_OK) detail::last(status);
-    return Discrete(out, detail::Adopt{});
-  }
-  static Discrete from_spec(const SpaceSpec& spec) {
-    RLMeshSpace* out = nullptr;
-    RLMeshStatus status = rlmesh_discrete_from_spec(spec.raw(), &out);
-    if (status != RLMESH_OK) detail::last(status);
-    return Discrete(out, detail::Adopt{});
-  }
-  explicit Discrete(int64_t n, DiscreteOptions options = {}) : Discrete(create(n, options)) {}
-  explicit Discrete(const SpaceSpec& spec) : Discrete(from_spec(spec)) {}
+  explicit Discrete(int64_t n, DiscreteOptions options = {})
+      : Space(detail::make([&](RLMeshSpace** out) {
+          RLMeshDiscreteOptions c = RLMESH_DISCRETE_OPTIONS_INIT;
+          c.start = options.start;
+          c.dtype = static_cast<RLMeshDType>(options.dtype);
+          return rlmesh_discrete_new(n, &c, out);
+        })) {}
+  explicit Discrete(const SpaceSpec& spec)
+      : Space(detail::make(
+            [&](RLMeshSpace** out) { return rlmesh_discrete_from_spec(spec.raw(), out); })) {}
 
   int64_t n() const {
     int64_t out = 0;
@@ -1547,33 +1537,22 @@ class Discrete : public Space {
   explicit Discrete(RLMeshSpace* ptr, detail::Adopt) : Space(ptr) {}
 };
 
-/// Named child spaces, read in declaration order.
+/// Named child spaces, read in key order.
 class Dict : public Space {
  public:
-  /// `Dict(spaces)`: each spec is copied into a fresh child; keys sort.
-  static Dict create(const std::vector<std::pair<std::string, SpaceSpec>>& spaces) {
-    std::vector<RLMeshStr> keys;
-    std::vector<const RLMeshSpaceSpec*> specs;
-    keys.reserve(spaces.size());
-    specs.reserve(spaces.size());
-    for (const auto& entry : spaces) {
-      keys.push_back(detail::str(entry.first));
-      specs.push_back(entry.second.raw());
-    }
-    RLMeshSpace* out = nullptr;
-    RLMeshStatus status = rlmesh_dict_new(keys.data(), specs.data(), spaces.size(), &out);
-    if (status != RLMESH_OK) detail::last(status);
-    return Dict(out, detail::Adopt{});
-  }
-  static Dict from_spec(const SpaceSpec& spec) {
-    RLMeshSpace* out = nullptr;
-    RLMeshStatus status = rlmesh_dict_from_spec(spec.raw(), &out);
-    if (status != RLMESH_OK) detail::last(status);
-    return Dict(out, detail::Adopt{});
-  }
   explicit Dict(const std::vector<std::pair<std::string, SpaceSpec>>& spaces)
-      : Dict(create(spaces)) {}
-  explicit Dict(const SpaceSpec& spec) : Dict(from_spec(spec)) {}
+      : Space(detail::make([&](RLMeshSpace** out) {
+          std::vector<RLMeshStr> keys;
+          std::vector<const RLMeshSpaceSpec*> specs;
+          for (const auto& [key, spec] : spaces) {
+            keys.push_back(detail::str(key));
+            specs.push_back(spec.raw());
+          }
+          return rlmesh_dict_new(keys.data(), specs.data(), spaces.size(), out);
+        })) {}
+  explicit Dict(const SpaceSpec& spec)
+      : Space(detail::make(
+            [&](RLMeshSpace** out) { return rlmesh_dict_from_spec(spec.raw(), out); })) {}
 
   size_t size() const {
     size_t out = 0;
@@ -1607,7 +1586,7 @@ class Dict : public Space {
     }
     return out;
   }
-  /// The children in declaration order, sharing the Dict's child samplers.
+  /// The children in key order, sharing the Dict's child samplers.
   std::vector<std::pair<std::string, Space>> spaces() const { return items(); }
   std::optional<Space> get(std::string_view key) const {
     const RLMeshSpace* child = nullptr;
@@ -1828,7 +1807,7 @@ inline spaces::Box box_elementwise(const std::vector<spaces::Bound>& low,
       raw_low.data(), raw_high.data(), raw_low.size(), shape.data(), shape.size(), &raw, &out);
   if (status != RLMESH_OK) spaces::detail::last(status);
   auto owned = detail::own<RLMeshSpace, rlmesh_space_free>(out);
-  return spaces::Box::from_spec(spaces::SpaceSpec::copy_of(rlmesh_space_spec(owned.get())));
+  return spaces::Box(spaces::SpaceSpec::copy_of(rlmesh_space_spec(owned.get())));
 }
 
 }  // namespace ext
@@ -2165,7 +2144,7 @@ struct Image {
   std::string role{};
   std::optional<std::string> part{};
   uint32_t height = 0, width = 0;       ///< the env's
-  std::vector<FitMode> fit{};           ///< `{Stretch}`
+  std::vector<FitMode> fit{};           ///< needed when the aspect ratio changes
   std::optional<ImageLayout> layout{};  ///< `Hwc`
   std::optional<DType> dtype{};         ///< `Uint8`
   std::optional<Range> normalize{};     ///< map 0..255 to it
@@ -2839,25 +2818,59 @@ using loaded_execution_horizon_expression =
 template <class T>
 using policy_reset_options_expression =
     decltype((void)std::declval<T&>().reset_options(std::declval<const InfoDict&>()));
+template <class T>
+void accept(T);
 template <class E>
-using scalar_env_expression =
-    decltype(spaces::Space(std::declval<E&>().observation_space()),
-             spaces::Space(std::declval<E&>().action_space()),
-             ResetResult(std::declval<E&>().reset(std::optional<int64_t>(),
-                                                  std::declval<const InfoDict&>())),
-             StepResult(std::declval<E&>().step(std::declval<const Value&>())));
+using observation_space_expression =
+    decltype(accept<spaces::Space>(std::declval<E&>().observation_space()));
 template <class E>
-inline constexpr bool ScalarEnv = is_detected<scalar_env_expression, E>;
+using action_space_expression = decltype(accept<spaces::Space>(std::declval<E&>().action_space()));
+template <class E>
+using env_reset_expression = decltype(accept<ResetResult>(
+    std::declval<E&>().reset(std::optional<int64_t>(), std::declval<const InfoDict&>())));
+template <class E>
+using env_step_expression =
+    decltype(accept<StepResult>(std::declval<E&>().step(std::declval<const Value&>())));
+template <class E>
+inline constexpr bool ScalarEnv =
+    is_detected<observation_space_expression, E> && is_detected<action_space_expression, E> &&
+    is_detected<env_reset_expression, E> && is_detected<env_step_expression, E>;
+template <class E>
+using num_envs_expression = decltype(accept<uint64_t>(std::declval<E&>().num_envs()));
 template <class E>
 using batched_env_expression =
-    decltype(spaces::Space(std::declval<E&>().single_observation_space()),
-             spaces::Space(std::declval<E&>().single_action_space()),
-             static_cast<uint64_t>(std::declval<E&>().num_envs()),
-             ResetResult(std::declval<E&>().reset(std::optional<VectorSeed>(),
-                                                  std::declval<const InfoDict&>())),
-             VectorStepResult(std::declval<E&>().step(std::declval<const Value&>())));
+    decltype(accept<spaces::Space>(std::declval<E&>().single_observation_space()),
+             accept<spaces::Space>(std::declval<E&>().single_action_space()),
+             accept<ResetResult>(std::declval<E&>().reset(std::optional<VectorSeed>(),
+                                                          std::declval<const InfoDict&>())),
+             accept<VectorStepResult>(std::declval<E&>().step(std::declval<const Value&>())));
 template <class E>
-inline constexpr bool BatchedEnv = is_detected<batched_env_expression, E>;
+inline constexpr bool BatchedEnv =
+    is_detected<num_envs_expression, E> && is_detected<batched_env_expression, E>;
+/// Says which member keeps `E` from being an env.
+template <class E>
+constexpr void require_env() {
+  if constexpr (is_detected<num_envs_expression, E>) {
+    static_assert(BatchedEnv<E>,
+                  "a vector env needs Space single_observation_space(), Space "
+                  "single_action_space(), ResetResult reset(std::optional<VectorSeed> seed, const "
+                  "InfoDict& options) and VectorStepResult step(const Value& actions)");
+  } else {
+    static_assert(is_detected<observation_space_expression, E>,
+                  "an env needs spaces::Space observation_space()");
+    static_assert(is_detected<action_space_expression, E>,
+                  "an env needs spaces::Space action_space()");
+    static_assert(is_detected<env_reset_expression, E>,
+                  "an env needs ResetResult reset(std::optional<int64_t> seed, const InfoDict& "
+                  "options)");
+    static_assert(is_detected<env_step_expression, E>,
+                  "an env needs StepResult step(const Value& action)");
+  }
+  static_assert(!is_detected<tags_expression, E>,
+                "an env's tags are an option of its server: EnvServerOptions::tags");
+}
+template <class E>
+inline constexpr bool AnyEnv = ScalarEnv<E> || BatchedEnv<E>;
 template <class N>
 uint64_t checked_num_envs(N count) {
   if constexpr (std::is_signed_v<N>)
@@ -2894,9 +2907,7 @@ class Env {
   explicit Env(E&& e) : Env(std::make_shared<detail::remove_cvref_t<E>>(std::forward<E>(e))) {}
   template <class E, std::enable_if_t<detail::ScalarEnv<E>, int> = 0>
   explicit Env(std::shared_ptr<E> source) {
-    static_assert(detail::ScalarEnv<E>,
-                  "rlmesh::Env: incompatible observation/action spaces or "
-                  "reset/step signatures");
+    detail::require_env<E>();
     if (!source) throw TypeError("env must not be null");
     auto state = std::make_unique<std::shared_ptr<E>>(std::move(source));
     auto& object = **state;
@@ -2996,9 +3007,7 @@ class VectorEnv {
       : VectorEnv(std::make_shared<detail::remove_cvref_t<E>>(std::forward<E>(e))) {}
   template <class E, std::enable_if_t<detail::BatchedEnv<E>, int> = 0>
   explicit VectorEnv(std::shared_ptr<E> source) {
-    static_assert(detail::BatchedEnv<E>,
-                  "rlmesh::VectorEnv: incompatible observation/action spaces "
-                  "or reset/step signatures");
+    detail::require_env<E>();
     if (!source) throw TypeError("env must not be null");
     struct State {
       std::shared_ptr<E> object;
@@ -3243,6 +3252,16 @@ class EnvServer {
   template <class E, std::enable_if_t<detail::BatchedEnv<detail::remove_cvref_t<E>>, int> = 0>
   explicit EnvServer(E&& env, EnvServerOptions options = {})
       : EnvServer(VectorEnv(std::forward<E>(env)), std::move(options)) {}
+  template <class E, std::enable_if_t<std::is_class_v<detail::remove_cvref_t<E>> &&
+                                          !detail::AnyEnv<detail::remove_cvref_t<E>> &&
+                                          !std::is_constructible_v<Env, E> &&
+                                          !std::is_constructible_v<VectorEnv, E> &&
+                                          !std::is_convertible_v<E, std::vector<Env>> &&
+                                          !std::is_same_v<detail::remove_cvref_t<E>, EnvServer>,
+                                      int> = 0>
+  explicit EnvServer(E&&, EnvServerOptions = {}) {
+    detail::require_env<detail::remove_cvref_t<E>>();
+  }
   EnvServer(const EnvServer&) = delete;
   EnvServer& operator=(const EnvServer&) = delete;
   EnvServer(EnvServer&&) = default;
@@ -3655,15 +3674,25 @@ struct Corner {
   using Observation = std::conditional_t<Batch, Span<const Value>, const Value&>;
   using Context = std::conditional_t<Batch, BatchPredictContext, const PredictContext&>;
   using Result = std::conditional_t<Batch, std::vector<Value>, Value>;
+  // A chunk may be a list of actions, or one value with an action per row.
+  using List = std::conditional_t<!Batch && Horizon, std::vector<Value>, Result>;
   template <class... A>
   static constexpr bool takes() {
-    return std::is_invocable_r_v<Result, Call, P&, Observation, A...>;
+    return std::is_invocable_r_v<Result, Call, P&, Observation, A...> ||
+           std::is_invocable_r_v<List, Call, P&, Observation, A...>;
   }
   static constexpr bool both = Horizon && takes<uint32_t, Context>();
   static constexpr bool context = both || takes<Context>();
   static constexpr bool horizon = both || (!context && Horizon && takes<uint32_t>());
   static constexpr bool exists = context || horizon || takes<>();
 
+  template <class R>
+  static Result result(R&& returned) {
+    if constexpr (std::is_convertible_v<R, Result>)
+      return std::forward<R>(returned);
+    else
+      return Value::list(std::forward<R>(returned));
+  }
   static Result run(P& p, Observation observation, uint32_t steps,
                     const RLMeshPredictContext* const* contexts, size_t n) {
     if constexpr (context) {
@@ -3675,13 +3704,13 @@ struct Corner {
           return read.contexts[0];
       };
       if constexpr (both)
-        return Call{}(p, observation, steps, last());
+        return result(Call{}(p, observation, steps, last()));
       else
-        return Call{}(p, observation, last());
+        return result(Call{}(p, observation, last()));
     } else if constexpr (horizon) {
-      return Call{}(p, observation, steps);
+      return result(Call{}(p, observation, steps));
     } else {
-      return Call{}(p, observation);
+      return result(Call{}(p, observation));
     }
   }
   static RLMeshStatus one(void* u, const RLMeshValue* observation, uint32_t steps,
@@ -3723,6 +3752,14 @@ using Preprocess = Corner<P, CallPreprocess, false, false>;
 template <class P>
 using PreprocessBatch = Corner<P, CallPreprocessBatch, true, false>;
 template <class P>
+using predict_member_expression = decltype(&P::predict);
+template <class P>
+using predict_chunk_member_expression = decltype(&P::predict_chunk);
+template <class P>
+using predict_batch_member_expression = decltype(&P::predict_batch);
+template <class P>
+using predict_chunk_batch_member_expression = decltype(&P::predict_chunk_batch);
+template <class P>
 using preprocess_member_expression = decltype(&P::preprocess);
 template <class P>
 using preprocess_batch_member_expression = decltype(&P::preprocess_batch);
@@ -3739,10 +3776,27 @@ struct PolicyTable {
                       !(detail::is_detected<detail::reset_expression, P>) &&
                       !(detail::is_detected<detail::reset_id_expression, P>),
                   "Policy.reset is unsupported; use on_episode_end");
-    static_assert(Predict<P>::exists || PredictBatch<P>::exists || PredictChunk<P>::exists ||
+    static_assert(!is_detected<predict_member_expression, P> || Predict<P>::exists,
+                  "predict must take (const Value& observation), then an optional const "
+                  "PredictContext&, and return a Value");
+    static_assert(!is_detected<predict_chunk_member_expression, P> || PredictChunk<P>::exists,
+                  "predict_chunk must take (const Value& observation), then an optional uint32_t "
+                  "horizon and an optional const PredictContext&, and return a list of actions");
+    static_assert(!is_detected<predict_batch_member_expression, P> || PredictBatch<P>::exists,
+                  "predict_batch must take (Span<const Value> observations), then an optional "
+                  "BatchPredictContext, and return std::vector<Value>");
+    static_assert(
+        !is_detected<predict_chunk_batch_member_expression, P> || PredictChunkBatch<P>::exists,
+        "predict_chunk_batch must take (Span<const Value> observations), then an optional uint32_t "
+        "horizon and an optional BatchPredictContext, and return std::vector<Value>");
+    static_assert(is_detected<predict_member_expression, P> ||
+                      is_detected<predict_chunk_member_expression, P> ||
+                      is_detected<predict_batch_member_expression, P> ||
+                      is_detected<predict_chunk_batch_member_expression, P> || Predict<P>::exists ||
+                      PredictBatch<P>::exists || PredictChunk<P>::exists ||
                       PredictChunkBatch<P>::exists,
-                  "rlmesh::Model: the policy type has none of "
-                  "predict/predict_batch/predict_chunk/predict_chunk_batch");
+                  "a model needs predict, predict_chunk, predict_batch or predict_chunk_batch, or "
+                  "to be a callable from an observation to an action");
     if constexpr (detail::is_detected<detail::native_chunk_expression, P>)
       static_assert(!P::native_chunk || PredictChunk<P>::exists || PredictChunkBatch<P>::exists,
                     "native_chunk requires a chunk corner");
@@ -3883,7 +3937,11 @@ struct PolicyTable {
   }
 };
 }  // namespace detail
-/// What a type needs to be a model: at least one predict member. `preprocess(const Value&)`
+/// What a type needs to be a model: at least one predict member, or a call operator.
+/// `predict(const Value& observation)` returns an action. `predict_chunk(const Value&, uint32_t
+/// horizon)` returns the next actions, as a list or as a tensor with one row each. A run can
+/// replan less often than every step only with a chunk. Either may take a `const
+/// PredictContext&` last. `preprocess(const Value&)`
 /// and `preprocess_batch(Span<const Value>)` are optional: the CPU half of a predict, whose
 /// result the predict members then receive. They run on another thread while the predict
 /// before them runs, so they must be safe beside it and must not touch per-episode state.
@@ -3923,9 +3981,7 @@ class Model {
   explicit Model(P&& source, ModelOptions options = {})
       : Model(std::make_shared<detail::remove_cvref_t<P>>(std::forward<P>(source)),
               std::move(options)) {}
-  // Invalid policy objects get a deleted-constructor diagnostic without
-  // participating as constructible handles or intercepting null pointer
-  // constants.
+  // Not a policy: the table says why.
   template <class P,
             std::enable_if_t<std::is_class_v<detail::remove_cvref_t<P>> &&
                                  !std::is_base_of_v<Model, detail::remove_cvref_t<P>> &&
@@ -3933,7 +3989,9 @@ class Model {
                                  !detail::IsPolicyPointer<detail::remove_cvref_t<P>>::value &&
                                  !std::is_convertible_v<detail::remove_cvref_t<P>, RLMeshModel*>,
                              int> = 0>
-  explicit Model(P&&, ModelOptions = {}) = delete;
+  explicit Model(P&&, ModelOptions = {}) {
+    detail::PolicyTable<detail::remove_cvref_t<P>> explain;
+  }
   template <class P, std::enable_if_t<Policy<P>, int> = 0>
   explicit Model(std::unique_ptr<P> source, ModelOptions options = {})
       : Model(std::shared_ptr<P>(std::move(source)), std::move(options)) {}
@@ -4871,9 +4929,9 @@ struct StepEvent {
   int64_t episode = 0;
   std::optional<int64_t> seed{};
   int64_t step = 0;
-  Value observation{};
+  Value observation{};  ///< what the action was predicted from
   Value action{};
-  double reward = 0;
+  double reward = 0;  ///< this and what follows are the step's result
   bool terminated = false, truncated = false;
   InfoDict info{};
   double predict_ms = 0, step_ms = 0;
@@ -4967,69 +5025,6 @@ inline Owned<RLMeshRunHooks, rlmesh_run_hooks_free> hooks(RunHooks* user_hooks) 
   return own<RLMeshRunHooks, rlmesh_run_hooks_free>(h);
 }
 }  // namespace detail
-enum class ViewBackend { Terminal = 1, Http = 2, Both = 3 };
-enum class ViewFormat { Jpeg = 1, Png = 2 };
-struct View {
-  ViewBackend backend = ViewBackend::Terminal;
-  uint16_t port = 8008;
-  uint64_t fps = 30;
-  std::optional<std::string> source{};
-  ViewFormat format = ViewFormat::Jpeg;
-  uint8_t quality = 75;
-  std::variant<bool, Duration> hold = false;
-  std::optional<double> step_hz{};
-
-  RLMeshView raw() const {
-    RLMeshView c = RLMESH_VIEW_INIT;
-    c.backend = static_cast<RLMeshViewBackend>(backend);
-    c.port = port;
-    c.fps = fps;
-    c.source = detail::ptr(source);
-    c.format = static_cast<RLMeshViewFormat>(format);
-    c.quality = quality;
-    if (auto b = std::get_if<bool>(&hold))
-      c.hold = *b ? RLMESH_VIEW_HOLD_UNTIL_QUIT : RLMESH_VIEW_HOLD_OFF;
-    else {
-      c.hold = RLMESH_VIEW_HOLD_SECONDS;
-      c.hold_seconds = std::get<Duration>(hold).count();
-    }
-    c.has_step_hz = step_hz.has_value();
-    if (step_hz) c.step_hz = *step_hz;
-    return c;
-  }
-  void validate() const {
-    auto c = raw();
-    detail::check_status(rlmesh_view_validate(&c));
-  }
-  static View parse(std::string_view text) {
-    RLMeshView c = RLMESH_VIEW_INIT;
-    detail::check_status(rlmesh_view_parse(std::string(text).c_str(), &c));
-    View v;
-    v.backend = static_cast<ViewBackend>(c.backend);
-    v.port = c.port;
-    v.fps = c.fps;
-    if (c.source) v.source = c.source;
-    v.format = static_cast<ViewFormat>(c.format);
-    v.quality = c.quality;
-    if (c.hold == RLMESH_VIEW_HOLD_SECONDS)
-      v.hold = Duration(c.hold_seconds);
-    else
-      v.hold = c.hold == RLMESH_VIEW_HOLD_UNTIL_QUIT;
-    if (c.has_step_hz) v.step_hz = c.step_hz;
-    return v;
-  }
-
-  friend bool operator==(const View& self, const View& other) {
-    return self.backend == other.backend && self.port == other.port && self.fps == other.fps &&
-           self.source == other.source && self.format == other.format &&
-           self.quality == other.quality && self.hold == other.hold &&
-           self.step_hz == other.step_hz;
-  }
-};
-inline std::string to_string(const View& v) {
-  auto c = v.raw();
-  return detail::text(rlmesh_view_repr, &c);
-}
 struct RunOptions {
   std::optional<uint64_t> episodes{};
   OptionalList<int64_t> seeds{};
@@ -5044,12 +5039,10 @@ struct RunOptions {
   /// reached by address.
   OptionalList<std::string> suites{};
   bool post_quantum_integrity = false;
-  std::optional<View> view{};
   uint64_t trial_index_base = 0;
   std::optional<ext::CancelToken> cancel{};
 };
 struct BindOptions {
-  std::optional<View> view{};
   bool close_env = false;
   // How many actions of each predicted chunk play before the model is asked again.
   // Unset: the model's own cadence, else the env's chunk, else 1.
@@ -5169,11 +5162,6 @@ inline RunResult run(ModelTarget model, EnvTarget env, const RunOptions& options
   detail::run_options(c, options);
   auto hooks = detail::hooks(options.hooks);
   c.hooks = hooks.get();
-  std::optional<RLMeshView> view{};
-  if (options.view) {
-    view = options.view->raw();
-    c.view = &*view;
-  }
   std::vector<const char*> suites;
   detail::pair_suites(c, options.suites, options.post_quantum_integrity, suites);
   const RLMeshClock clock = options.clock.raw();
@@ -5191,11 +5179,6 @@ inline Binding bind(ModelTarget model, EnvTarget target, const BindOptions& opti
   RLMeshBindOptions c = RLMESH_BIND_OPTIONS_INIT;
   std::vector<const char*> suites;
   detail::pair_suites(c, options.suites, options.post_quantum_integrity, suites);
-  std::optional<RLMeshView> view{};
-  if (options.view) {
-    view = options.view->raw();
-    c.view = &*view;
-  }
   c.close_env = options.close_env;
   c.has_replan_every = options.replan_every.has_value();
   c.replan_every = options.replan_every.value_or(0);
@@ -5753,26 +5736,6 @@ inline std::string to_string(const StepEvent& e) {
 template <class F>
 Metadata EnvFactory<F>::describe() {
   return rlmesh::describe<F>();
-}
-inline std::string_view to_string(ViewBackend v) {
-  switch (v) {
-    case ViewBackend::Terminal:
-      return "terminal";
-    case ViewBackend::Http:
-      return "http";
-    case ViewBackend::Both:
-      return "both";
-  }
-  return {};
-}
-inline std::string_view to_string(ViewFormat v) {
-  switch (v) {
-    case ViewFormat::Jpeg:
-      return "jpeg";
-    case ViewFormat::Png:
-      return "png";
-  }
-  return {};
 }
 
 namespace ext {

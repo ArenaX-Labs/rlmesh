@@ -90,8 +90,8 @@ pub(crate) unsafe fn read(ptr: *const RLMeshClock) -> Result<Option<Stepped>, Ca
     if let Some(latency) = c.latency.read("latency")? {
         clock = clock.latency(latency);
     }
-    if c.has_tick_hz {
-        clock = clock.tick_hz(c.tick_hz);
+    if let Some(tick_hz) = crate::ffi::given(c.has_tick_hz, c.tick_hz) {
+        clock = clock.tick_hz(tick_hz);
     }
     Ok(Some(clock))
 }

@@ -51,8 +51,7 @@ int main() {
   CHECK(obs["pos"] == *pos);
   CHECK(!obs.as_box().has_value());
 
-  Box wide =
-      Box::create(uint64_t{0}, std::numeric_limits<uint64_t>::max(), {2}, {rlmesh::DType::Uint64});
+  Box wide = Box(uint64_t{0}, std::numeric_limits<uint64_t>::max(), {2}, {rlmesh::DType::Uint64});
   CHECK(std::get<Bound>(*wide.high()).as_uint() == std::numeric_limits<uint64_t>::max());
   CHECK(wide.bounds_kind() == BoundsKind::TypedUniform);
   bool threw_type = false;

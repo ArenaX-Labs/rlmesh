@@ -67,6 +67,20 @@ int main(int argc, char** argv) try {
 
 `reset` and `step` run one at a time. An environment can also define `id()`, `metadata()`, `render_mode()`, `render()` and `close()`. RLMesh finds them by name, so there is no base class.
 
+An observation of several parts is a dict space and a dict value:
+
+```cpp
+spaces::Dict({{"position", spaces::Box(-1, 1, {3})}, {"holding", spaces::Discrete(2)}});
+Value::dict({{"position", Tensor(position_)}, {"holding", 1}});
+```
+
+Two things an environment can tell RLMesh about itself:
+
+| What                 | How                                                                                                           |
+| -------------------- | ------------------------------------------------------------------------------------------------------------- |
+| An episode succeeded | Put a bool under `"success"` in the info of its last step. `RunResult::success_rate()` counts them.           |
+| Its step rate        | Return `{{ENV_TICK_HZ_KEY, 20}}` from `metadata()`. A run's clock then turns times such as 100 ms into steps. |
+
 ## Run a model
 
 A model is a callable from an observation to an action. [`cpp_model.cpp`](../examples/cpp/cpp_model.cpp) runs one for three seeded episodes:
@@ -97,7 +111,9 @@ int main(int argc, char** argv) try {
 }
 ```
 
-A class with a `predict` method works too. `model.serve("localhost:7448/reach")` serves the model instead, and an environment or a run on another machine reaches it by that address.
+A class with a `predict` method works too. Give it `predict_chunk(const Value&, uint32_t horizon)` as well to return several actions at once, as a list or as a tensor with one row for each action. A run can replan less often than every step only for a model that has it. Either method can take a `const PredictContext&` last, with the episode's id and seed.
+
+`model.serve("localhost:7448/reach")` serves the model instead, and `Model::from_address("localhost:7448/reach")` runs it from another program.
 
 ## Set options
 
@@ -140,7 +156,7 @@ const EnvTags tags({{"camera", ImageTag{.role = IMAGE_PRIMARY}},
                                    {.role = ACTION_GRIPPER, .dim = 1, .range = Range{-1, 1}}}});
 rlmesh::EnvServer server(MyEnv{}, {.address = "localhost:7447/env", .tags = tags});
 
-const ModelSpec spec({{"image", Image{.role = IMAGE_PRIMARY, .height = 224, .width = 224}},
+const ModelSpec spec({{"image", Image{.role = IMAGE_PRIMARY, .height = 224, .width = 224, .fit = {FitMode::Pad}}},
                       {"state", State{.components = {{.role = EEF_POS}}, .pad_to = 8}},
                       {"prompt", Text{.role = INSTRUCTION}}},
                      {.components = {{.role = ACTION_DELTA_POS, .dim = 3},

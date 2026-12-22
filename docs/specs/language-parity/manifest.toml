@@ -3847,7 +3847,8 @@ also_rules = { "rlmesh_bind" = [
 ["rlmesh:Model.bind".cpp]
 status = "present"
 path = "rlmesh::Model::bind"
-params = { "target" = "rlmesh::Model::bind#target", "close_env" = "rlmesh::BindOptions#close_env", "hooks" = "rlmesh::BindOptions#hooks", "view" = "rlmesh::BindOptions#view", "suites" = "rlmesh::BindOptions#suites", "post_quantum_integrity" = "rlmesh::BindOptions#post_quantum_integrity", "replan_every" = "rlmesh::BindOptions#replan_every" }
+gaps = { "view" = "G-40" }
+params = { "target" = "rlmesh::Model::bind#target", "close_env" = "rlmesh::BindOptions#close_env", "hooks" = "rlmesh::BindOptions#hooks", "suites" = "rlmesh::BindOptions#suites", "post_quantum_integrity" = "rlmesh::BindOptions#post_quantum_integrity", "replan_every" = "rlmesh::BindOptions#replan_every" }
 default_skip = { "post_quantum_integrity" = "Python's None is false here: the override is off unless set." }
 also = [
   "rlmesh::BindOptions",
@@ -4288,7 +4289,8 @@ rule = ["R-3"]
 ["rlmesh:Model.run".cpp]
 status = "present"
 path = "rlmesh::Model::run"
-params = { "env_or_address" = "rlmesh::Model::run#env_or_address", "seeds" = "rlmesh::RunOptions#seeds", "episodes" = "rlmesh::RunOptions#episodes", "max_episode_steps" = "rlmesh::RunOptions#max_episode_steps", "max_episode_seconds" = "rlmesh::RunOptions#max_episode", "hooks" = "rlmesh::RunOptions#hooks", "instruction" = "rlmesh::RunOptions#instruction", "close_env" = "rlmesh::RunOptions#close_env", "trust_entrypoints" = "rlmesh::RunOptions#trust_entrypoints", "trial_index_base" = "rlmesh::RunOptions#trial_index_base", "view" = "rlmesh::RunOptions#view", "suites" = "rlmesh::RunOptions#suites", "post_quantum_integrity" = "rlmesh::RunOptions#post_quantum_integrity", "clock" = "rlmesh::RunOptions#clock" }
+gaps = { "view" = "G-40" }
+params = { "env_or_address" = "rlmesh::Model::run#env_or_address", "seeds" = "rlmesh::RunOptions#seeds", "episodes" = "rlmesh::RunOptions#episodes", "max_episode_steps" = "rlmesh::RunOptions#max_episode_steps", "max_episode_seconds" = "rlmesh::RunOptions#max_episode", "hooks" = "rlmesh::RunOptions#hooks", "instruction" = "rlmesh::RunOptions#instruction", "close_env" = "rlmesh::RunOptions#close_env", "trust_entrypoints" = "rlmesh::RunOptions#trust_entrypoints", "trial_index_base" = "rlmesh::RunOptions#trial_index_base", "suites" = "rlmesh::RunOptions#suites", "post_quantum_integrity" = "rlmesh::RunOptions#post_quantum_integrity", "clock" = "rlmesh::RunOptions#clock" }
 default_skip = { "post_quantum_integrity" = "Python's None is false here: the override is off unless set." }
 also = ["rlmesh::RunOptions"]
 rule = ["R-3"]
@@ -8326,19 +8328,8 @@ also_rules = { "RLMeshView::hold_seconds" = [
 ] }
 
 ["rlmesh:View".cpp]
-status = "present"
-path = "rlmesh::View"
-params = { "backend" = "rlmesh::View#backend", "port" = "rlmesh::View#port", "fps" = "rlmesh::View#fps", "source" = "rlmesh::View#source", "format" = "rlmesh::View#format", "quality" = "rlmesh::View#quality", "hold" = "rlmesh::View#hold", "step_hz" = "rlmesh::View#step_hz" }
-also = ["rlmesh::View::parse", "rlmesh::View::raw", "rlmesh::View::validate"]
-rule = ["R-3"]
-
-also_rules = { "rlmesh::View::parse" = [
-  "R-3",
-], "rlmesh::View::raw" = [
-  "R-11",
-], "rlmesh::View::validate" = [
-  "R-3",
-] }
+status = "missing"
+gap = "G-40"
 
 ["rlmesh:View.backend"]
 area = "running"
@@ -8382,16 +8373,8 @@ also = [
 rule = ["R-3"]
 
 ["rlmesh:View.backend".cpp]
-status = "present"
-path = "rlmesh::View::backend"
-params = {}
-also = [
-  "rlmesh::ViewBackend",
-  "rlmesh::ViewBackend::Both",
-  "rlmesh::ViewBackend::Http",
-  "rlmesh::ViewBackend::Terminal",
-]
-rule = ["R-3"]
+status = "missing"
+gap = "G-40"
 
 ["rlmesh:View.format"]
 area = "running"
@@ -8433,11 +8416,8 @@ also = [
 rule = ["R-3"]
 
 ["rlmesh:View.format".cpp]
-status = "present"
-path = "rlmesh::View::format"
-params = {}
-also = ["rlmesh::ViewFormat", "rlmesh::ViewFormat::Jpeg", "rlmesh::ViewFormat::Png"]
-rule = ["R-3"]
+status = "missing"
+gap = "G-40"
 
 ["rlmesh:View.fps"]
 area = "running"
@@ -8455,9 +8435,8 @@ path = "RLMeshView::fps"
 params = {}
 
 ["rlmesh:View.fps".cpp]
-status = "present"
-path = "rlmesh::View::fps"
-params = {}
+status = "missing"
+gap = "G-40"
 
 ["rlmesh:View.hold"]
 area = "running"
@@ -8501,9 +8480,8 @@ also = [
 rule = ["R-3"]
 
 ["rlmesh:View.hold".cpp]
-status = "present"
-path = "rlmesh::View::hold"
-params = {}
+status = "missing"
+gap = "G-40"
 
 ["rlmesh:View.port"]
 area = "running"
@@ -8521,9 +8499,8 @@ path = "RLMeshView::port"
 params = {}
 
 ["rlmesh:View.port".cpp]
-status = "present"
-path = "rlmesh::View::port"
-params = {}
+status = "missing"
+gap = "G-40"
 
 ["rlmesh:View.quality"]
 area = "running"
@@ -8541,9 +8518,8 @@ path = "RLMeshView::quality"
 params = {}
 
 ["rlmesh:View.quality".cpp]
-status = "present"
-path = "rlmesh::View::quality"
-params = {}
+status = "missing"
+gap = "G-40"
 
 ["rlmesh:View.source"]
 area = "running"
@@ -8561,9 +8537,8 @@ path = "RLMeshView::source"
 params = {}
 
 ["rlmesh:View.source".cpp]
-status = "present"
-path = "rlmesh::View::source"
-params = {}
+status = "missing"
+gap = "G-40"
 
 ["rlmesh:View.step_hz"]
 area = "running"
@@ -8581,9 +8556,8 @@ path = "RLMeshView::step_hz"
 params = {}
 
 ["rlmesh:View.step_hz".cpp]
-status = "present"
-path = "rlmesh::View::step_hz"
-params = {}
+status = "missing"
+gap = "G-40"
 
 ["rlmesh:WorkflowEditionWarning"]
 area = "core"
@@ -9556,7 +9530,8 @@ also_rules = { "RLMeshEnvTarget::address" = [
 ["rlmesh:run".cpp]
 status = "present"
 path = "rlmesh::run"
-params = { "model" = "rlmesh::run#model", "env" = "rlmesh::run#env", "seeds" = "rlmesh::RunOptions#seeds", "episodes" = "rlmesh::RunOptions#episodes", "max_episode_steps" = "rlmesh::RunOptions#max_episode_steps", "max_episode_seconds" = "rlmesh::RunOptions#max_episode", "hooks" = "rlmesh::RunOptions#hooks", "instruction" = "rlmesh::RunOptions#instruction", "close_env" = "rlmesh::RunOptions#close_env", "trust_entrypoints" = "rlmesh::RunOptions#trust_entrypoints", "view" = "rlmesh::RunOptions#view", "trial_index_base" = "rlmesh::RunOptions#trial_index_base", "suites" = "rlmesh::RunOptions#suites", "post_quantum_integrity" = "rlmesh::RunOptions#post_quantum_integrity", "clock" = "rlmesh::RunOptions#clock" }
+gaps = { "view" = "G-40" }
+params = { "model" = "rlmesh::run#model", "env" = "rlmesh::run#env", "seeds" = "rlmesh::RunOptions#seeds", "episodes" = "rlmesh::RunOptions#episodes", "max_episode_steps" = "rlmesh::RunOptions#max_episode_steps", "max_episode_seconds" = "rlmesh::RunOptions#max_episode", "hooks" = "rlmesh::RunOptions#hooks", "instruction" = "rlmesh::RunOptions#instruction", "close_env" = "rlmesh::RunOptions#close_env", "trust_entrypoints" = "rlmesh::RunOptions#trust_entrypoints", "trial_index_base" = "rlmesh::RunOptions#trial_index_base", "suites" = "rlmesh::RunOptions#suites", "post_quantum_integrity" = "rlmesh::RunOptions#post_quantum_integrity", "clock" = "rlmesh::RunOptions#clock" }
 default_skip = { "post_quantum_integrity" = "Python's None is false here: the override is off unless set." }
 also = [
   "rlmesh::EnvTarget",
@@ -9580,7 +9555,6 @@ also = [
   "rlmesh::RunOptions::seeds",
   "rlmesh::RunOptions::trial_index_base",
   "rlmesh::RunOptions::trust_entrypoints",
-  "rlmesh::RunOptions::view",
   "rlmesh::RunOptions::clock",
   "rlmesh::RunOptions::suites",
   "rlmesh::RunOptions::post_quantum_integrity",
@@ -17938,20 +17912,12 @@ path = "rlmesh::spaces::Box"
 params = { "low" = "rlmesh::spaces::Box::Box#low", "high" = "rlmesh::spaces::Box::Box#high", "shape" = "rlmesh::spaces::Box::Box#shape", "dtype" = "rlmesh::spaces::BoxOptions#dtype" }
 also = [
   "rlmesh::spaces::Box::Box",
-  "rlmesh::spaces::Box::create",
-  "rlmesh::spaces::Box::from_spec",
   "rlmesh::spaces::BoxOptions",
   "rlmesh::spaces::BoxOptions::dtype",
 ]
 rule = ["R-3"]
 
-also_rules = { "rlmesh::spaces::Box::Box" = [
-  "R-3",
-], "rlmesh::spaces::Box::create" = [
-  "R-3",
-], "rlmesh::spaces::Box::from_spec" = [
-  "R-3",
-] }
+also_rules = { "rlmesh::spaces::Box::Box" = ["R-3"] }
 
 ["rlmesh.spaces:Box.bounds_kind"]
 area = "spaces"
@@ -18387,9 +18353,7 @@ also = [
   "rlmesh::spaces::Dict::Dict",
   "rlmesh::spaces::Dict::begin",
   "rlmesh::spaces::Dict::contains_key",
-  "rlmesh::spaces::Dict::create",
   "rlmesh::spaces::Dict::end",
-  "rlmesh::spaces::Dict::from_spec",
   "rlmesh::spaces::Dict::get",
   "rlmesh::spaces::Dict::key_at",
   "rlmesh::spaces::Dict::key_iterator",
@@ -18404,11 +18368,7 @@ also_rules = { "rlmesh::spaces::Dict::Dict" = [
   "R-3",
 ], "rlmesh::spaces::Dict::contains_key" = [
   "R-3",
-], "rlmesh::spaces::Dict::create" = [
-  "R-3",
 ], "rlmesh::spaces::Dict::end" = [
-  "R-3",
-], "rlmesh::spaces::Dict::from_spec" = [
   "R-3",
 ], "rlmesh::spaces::Dict::get" = [
   "R-3",
@@ -18791,21 +18751,13 @@ path = "rlmesh::spaces::Discrete"
 params = { "n" = "rlmesh::spaces::Discrete::Discrete#n", "start" = "rlmesh::spaces::DiscreteOptions#start", "dtype" = "rlmesh::spaces::DiscreteOptions#dtype" }
 also = [
   "rlmesh::spaces::Discrete::Discrete",
-  "rlmesh::spaces::Discrete::create",
-  "rlmesh::spaces::Discrete::from_spec",
   "rlmesh::spaces::DiscreteOptions",
   "rlmesh::spaces::DiscreteOptions::dtype",
   "rlmesh::spaces::DiscreteOptions::start",
 ]
 rule = ["R-3"]
 
-also_rules = { "rlmesh::spaces::Discrete::Discrete" = [
-  "R-3",
-], "rlmesh::spaces::Discrete::create" = [
-  "R-3",
-], "rlmesh::spaces::Discrete::from_spec" = [
-  "R-3",
-] }
+also_rules = { "rlmesh::spaces::Discrete::Discrete" = ["R-3"] }
 
 ["rlmesh.spaces:Discrete.contains"]
 area = "spaces"

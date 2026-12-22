@@ -640,6 +640,8 @@ typedef enum RLMeshSpaceKind {
   RLMESH_SPACE_KIND_TUPLE = 11
 } RLMeshSpaceKind;
 
+/* UTF-8 text with its length. Inputs may hold NUL; `data` may be NULL only when
+ * `len` is 0. Outputs are borrowed from their parent and NOT NUL-terminated. */
 typedef struct RLMeshStr {
   const char* data;
   size_t len;
@@ -845,8 +847,6 @@ RLMESH_API void rlmesh_bytes_free(RLMeshBytes bytes);
 
 /* ---- spaces ------------------------------------------------------------ */
 
-/* UTF-8 text with its length. Inputs may hold NUL; `data` may be NULL only when
- * `len` is 0. Outputs are borrowed from their parent and NOT NUL-terminated. */
 /* How a Box stores its bounds. */
 typedef enum RLMeshBoundsKind {
   RLMESH_BOUNDS_KIND_INVALID = 0,
@@ -1023,7 +1023,7 @@ RLMESH_API RLMeshStatus rlmesh_dict_new(const RLMeshStr* spaces_keys,
                                         RLMeshDict** out);
 RLMESH_API RLMeshStatus rlmesh_dict_from_spec(const RLMeshSpaceSpec* spec, RLMeshDict** out);
 RLMESH_API RLMeshStatus rlmesh_dict_len(const RLMeshDict* dict, size_t* out);
-/* Declaration order; both borrowed while any handle sharing the Dict lives. A
+/* In key order; both borrowed while any handle sharing the Dict lives. A
  * child is the same space (and sampler) on every read. An index past the end
  * reads as absent: RLMESH_OK with *out = {NULL, 0} / NULL (a present key's
  * `data` is never NULL). */
@@ -1338,7 +1338,7 @@ typedef struct RLMeshImage {
   const char* part;
   uint32_t height; /* the env's */
   uint32_t width;
-  RLMeshFitMode fit[4];             /* a list; {STRETCH} */
+  RLMeshFitMode fit[4];             /* a list; needed when the aspect ratio changes */
   RLMeshImageLayout layout;         /* HWC */
   RLMeshDType dtype;                /* UINT8 */
   const double* normalize;          /* map 0..255 to low, high */
@@ -2604,7 +2604,8 @@ RLMESH_API size_t rlmesh_run_result_episodes_len(const RLMeshRunResult* run_resu
 RLMESH_API size_t rlmesh_run_result_num_episodes(const RLMeshRunResult* run_result);
 RLMESH_API int64_t rlmesh_run_result_total_steps(const RLMeshRunResult* run_result);
 RLMESH_API double rlmesh_run_result_mean_reward(const RLMeshRunResult* run_result);
-/* Episodes that report no success count as failures; false when no episode reports one. */
+/* An env reports success as a bool in its info, under "success" or "is_success". An episode that
+ * reports none counts as a failure; false when no episode reports one. */
 RLMESH_API bool rlmesh_run_result_success_rate(const RLMeshRunResult* run_result, double* out);
 /* Why a run hook stopped the run; *out_has is false when none did. */
 RLMESH_API RLMeshStatus rlmesh_run_result_stop_reason(const RLMeshRunResult* run_result,
@@ -2694,9 +2695,9 @@ typedef struct RLMeshStepEvent {
   bool has_seed;
   int64_t seed;
   int64_t step;
-  const RLMeshValue* observation;
+  const RLMeshValue* observation; /* what the action was predicted from */
   const RLMeshValue* action;
-  double reward;
+  double reward; /* this and what follows are the step's result */
   bool terminated;
   bool truncated;
   const RLMeshValue* info;
@@ -2833,8 +2834,9 @@ RLMESH_API RLMeshStatus rlmesh_view_parse(const char* text, RLMeshView* out);
 RLMESH_API RLMeshStatus rlmesh_view_equals(const RLMeshView* a, const RLMeshView* b, bool* out);
 RLMESH_API RLMeshStatus rlmesh_view_repr(const RLMeshView* view, RLMeshBytes* out);
 
-/* suites and post_quantum_integrity are as in RLMeshServeOptions, for the connection to an
- * env reached by address. max_episode_seconds may be infinite: no limit. */
+/* A number other than 0 needs no has_ flag, in this and every options struct. suites and
+ * post_quantum_integrity are as in RLMeshServeOptions, for the connection to an env reached by
+ * address. max_episode_seconds may be infinite: no limit. */
 typedef struct RLMeshRunOptions {
   size_t struct_size;
   const int64_t* seeds;
@@ -2902,7 +2904,7 @@ RLMESH_API RLMeshStatus rlmesh_model_run(RLMeshModel* model, RLMeshEnvTarget env
 typedef struct RLMeshBinding RLMeshBinding;
 typedef struct RLMeshBindOptions {
   size_t struct_size;
-  /* With has_replan_every: how many actions of each predicted chunk play before the model
+  /* How many actions of each predicted chunk play before the model
    * is asked again. Unset: the model's own cadence, else the env's chunk, else 1. */
   uint32_t replan_every;
   bool has_replan_every;
@@ -3135,8 +3137,9 @@ RLMESH_API size_t rlmesh_run_result_advisories_len(const RLMeshRunResult* run_re
 RLMESH_API RLMeshStatus rlmesh_run_result_advisories_get(const RLMeshRunResult* run_result,
                                                          size_t i, RLMeshAdvisory* out);
 
-/* Set this call's error message + recoverability before returning nonzero (any
- * callback: a model's predict or an env's reset / step / render). */
+/* The message of the error a callback returns, and whether the env or model can go on. A
+ * callback that returns the status of an rlmesh call that failed in it needs none: that call's
+ * message is the error's. */
 RLMESH_API void rlmesh_callback_set_error(const char* message, bool recoverable);
 
 /* Set this call's error as an exact class, such as ValueError or TypeError: in process

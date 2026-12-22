@@ -210,6 +210,23 @@ fn a_callback_failing_without_an_error_names_its_status() {
 }
 
 #[test]
+fn a_callback_that_returns_a_failed_calls_status_keeps_that_calls_text() {
+    let _frame = CallbackFrame::enter();
+    let status = guard(|| Err(CapiError::type_error("expected 3 float32 elements"))) as i32;
+    let rlmesh::Error::Model(model) = crate::ffi::callback_error("model", status) else {
+        panic!("a predict failure is the Model class");
+    };
+    assert_eq!(model.message, "expected 3 float32 elements");
+    let rlmesh::Error::Model(other) = crate::ffi::callback_error("model", status + 1) else {
+        panic!("a predict failure is the Model class");
+    };
+    assert_eq!(
+        other.message,
+        format!("callback failed with status {}", status + 1)
+    );
+}
+
+#[test]
 fn adapter_resolution_is_a_value_error_with_its_own_class() {
     let status = guard(|| Err(rlmesh::Error::adapter_resolution("no bridge").into()));
     assert_eq!(status, RLMeshStatus::InvalidArgument);

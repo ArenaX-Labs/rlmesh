@@ -74,9 +74,8 @@ pub(crate) unsafe fn serve_options(
         return Err(CapiError::type_error("reserved serve bytes must be zero"));
     }
     Ok(Some(ServeOptions {
-        close_timeout: o
-            .has_close_timeout_seconds
-            .then(|| ffi::duration(o.close_timeout_seconds, "close_timeout_seconds"))
+        close_timeout: ffi::given(o.has_close_timeout_seconds, o.close_timeout_seconds)
+            .map(|seconds| ffi::duration(seconds, "close_timeout_seconds"))
             .transpose()?,
         protection: o
             .has_protection

@@ -245,7 +245,7 @@ pub unsafe extern "C" fn rlmesh_bind(
             }
             options.view = unsafe { crate::view::read(o.view) }?;
             options.close_env = o.close_env;
-            options.replan_every = o.has_replan_every.then_some(o.replan_every);
+            options.replan_every = ffi::given(o.has_replan_every, o.replan_every);
             options.suites = unsafe { ffi::suites(o.suites, o.suites_len) }?;
             options.post_quantum_integrity = o.post_quantum_integrity;
             if !o.hooks.is_null() {

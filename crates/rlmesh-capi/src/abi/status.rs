@@ -264,6 +264,15 @@ thread_local! {
 pub(crate) fn callback_message() -> String {
     CALLBACK_MESSAGE.with(|s| s.borrow().as_ref().map(|v| v.0.clone()).unwrap_or_default())
 }
+/// The text of the library call that failed with `status` in this callback, if it is the one the
+/// callback returns.
+pub(crate) fn failed_call_text(status: i32) -> Option<String> {
+    LAST_ERROR.with(|slot| {
+        let slot = slot.borrow();
+        let last = slot.as_ref().filter(|last| last.status as i32 == status)?;
+        Some(last.text.to_string_lossy().into_owned())
+    })
+}
 pub(crate) fn callback_recoverable() -> bool {
     CALLBACK_MESSAGE.with(|s| s.borrow().as_ref().is_some_and(|v| v.1))
 }

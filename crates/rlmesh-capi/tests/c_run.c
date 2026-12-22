@@ -310,8 +310,7 @@ static void hooks_end_episodes_and_stop_runs(void) {
     RLMeshRunHooks* hooks = NULL;
     CHECK(rlmesh_run_hooks_new(&hv, &s, &hooks) == RLMESH_OK);
     RLMeshRunOptions o = RLMESH_RUN_OPTIONS_INIT;
-    o.has_episodes = true;
-    o.episodes = 2;
+    o.episodes = 2; /* a number other than 0 needs no flag */
     o.hooks = hooks;
     RLMeshRunResult* result = NULL;
     CHECK(rlmesh_run(RLMESH_RANDOM_SAMPLE, rlmesh_env_target(env), &o, &result) == RLMESH_OK);
