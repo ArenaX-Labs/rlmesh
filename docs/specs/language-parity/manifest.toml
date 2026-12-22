@@ -69,12 +69,14 @@ path = "rlmesh::adapters::Field::unit"
 params = {}
 
 ["rlmesh.adapters:Field.unit".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshField::unit"
+params = {}
 
 ["rlmesh.adapters:Field.unit".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::Field::unit"
+params = {}
 
 ["rlmesh.adapters:ModelSpec.allow"]
 area = "adapters"
@@ -123,8 +125,9 @@ status = "missing"
 gap = "G-33"
 
 ["rlmesh.adapters:State.unit".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshStatePart::unit"
+params = {}
 
 ["rlmesh.adapters:State.unit".cpp]
 status = "missing"
@@ -161,12 +164,14 @@ path = "rlmesh::adapters::StateTag::unit"
 params = {}
 
 ["rlmesh.adapters:StateTag.unit".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshStateTag::unit"
+params = {}
 
 ["rlmesh.adapters:StateTag.unit".cpp]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "rlmesh::adapters::StateTag::unit"
+params = {}
 
 ["rlmesh.numpy:Model.preprocess"]
 area = "model"
@@ -11666,6 +11671,7 @@ also = [
   "RLMeshPolarity::RLMESH_POLARITY_OPEN",
   "RLMeshPolarity::RLMESH_POLARITY_UNSET",
   "RLMeshProjection",
+  "RLMeshProjection::RLMESH_ALLOW_CHANGE_RATE",
   "RLMeshProjection::RLMESH_ALLOW_CONVERT_UNITS",
   "RLMeshProjection::RLMESH_ALLOW_DROP_ACTION",
   "RLMeshProjection::RLMESH_ALLOW_FLIP_GRIPPER",
@@ -11914,6 +11920,8 @@ also_rules = { "RLMESH_ACTUATOR" = [
   "R-15",
 ], "RLMeshProjection" = [
   "R-15",
+], "RLMeshProjection::RLMESH_ALLOW_CHANGE_RATE" = [
+  "R-15",
 ], "RLMeshProjection::RLMESH_ALLOW_CONVERT_UNITS" = [
   "R-15",
 ], "RLMeshProjection::RLMESH_ALLOW_DROP_ACTION" = [
@@ -12158,6 +12166,7 @@ also = [
   "rlmesh::adapters::Polarity::Close",
   "rlmesh::adapters::Polarity::Open",
   "rlmesh::adapters::Projection",
+  "rlmesh::adapters::Projection::ChangeRate",
   "rlmesh::adapters::Projection::ConvertUnits",
   "rlmesh::adapters::Projection::DropAction",
   "rlmesh::adapters::Projection::FlipGripper",
@@ -12211,6 +12220,7 @@ also = [
   "rlmesh::adapters::StatePart::optional",
   "rlmesh::adapters::StatePart::part",
   "rlmesh::adapters::StatePart::polarity",
+  "rlmesh::adapters::StatePart::unit",
   "rlmesh::adapters::StatePart::post_rotate",
   "rlmesh::adapters::StatePart::provenance",
   "rlmesh::adapters::StatePart::range",
@@ -12400,6 +12410,8 @@ also_rules = { "rlmesh::adapters::Action" = [
   "R-15",
 ], "rlmesh::adapters::Projection" = [
   "R-15",
+], "rlmesh::adapters::Projection::ChangeRate" = [
+  "R-15",
 ], "rlmesh::adapters::Projection::ConvertUnits" = [
   "R-15",
 ], "rlmesh::adapters::Projection::DropAction" = [
@@ -12503,6 +12515,8 @@ also_rules = { "rlmesh::adapters::Action" = [
 ], "rlmesh::adapters::StatePart::optional" = [
   "R-15",
 ], "rlmesh::adapters::StatePart::part" = [
+  "R-15",
+], "rlmesh::adapters::StatePart::unit" = [
   "R-15",
 ], "rlmesh::adapters::StatePart::polarity" = [
   "R-15",
@@ -21051,8 +21065,9 @@ status = "present"
 path = "rlmesh::adapters::Timing::tick_hz"
 params = {}
 ["rlmesh.adapters:Timing.tick_hz".c]
-status = "missing"
-gap = "G-33"
+status = "present"
+path = "RLMeshModelSpecDesc::tick_hz"
+params = {}
 
 ["rlmesh.adapters:Timing.tick_hz".cpp]
 status = "missing"
