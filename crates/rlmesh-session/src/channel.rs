@@ -62,7 +62,7 @@ use crate::wire::CtlError;
 pub use rlmesh_protocol::channel as core;
 
 mod client;
-mod limits;
+pub(crate) mod limits;
 mod listen;
 mod protection;
 mod server;

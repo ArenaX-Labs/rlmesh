@@ -54,7 +54,8 @@ const LINK_SAMPLE: Duration = Duration::from_millis(250);
 /// does not end it, only the close of its session does. A call's timeout is ten minutes by
 /// default and a play's seven days, so a driver would keep about 650 bytes of every call that
 /// long. Another session on the same link therefore takes over every so many queries, and the
-/// one before closes once the last call asked through it is over. Remove [`Asking`] and
+/// one before closes once the last call asked through it is over. About 1.3 KiB of each
+/// session stays until the connection closes. Remove [`Asking`] and
 /// [`Transport::another_session`] once Zenoh ends a query's task with the query.
 const QUERIES_PER_SESSION: u32 = 1000;
 

@@ -48,8 +48,6 @@ mod links;
 
 pub use links::GuardLimits;
 pub(crate) use links::LinkProbe;
-#[cfg(test)]
-pub(crate) use links::SCAN as GUARD_SCAN;
 use links::{Cut, LinkGuard};
 
 const CLOSE_STEP: Duration = Duration::from_secs(1);
@@ -752,7 +750,8 @@ impl Transport {
 
     /// Closes every session (once each, in the shared layout).
     ///
-    /// A listening transport's close returns within 3 s whatever its peers do:
+    /// The close of a transport with further sessions returns within a second and leaves the
+    /// rest to Zenoh. A listening transport's close returns within 3 s whatever its peers do:
     /// the sessions close on a thread of their own, a link still holding bytes
     /// after a second is cut at the socket, every remaining link after another,
     /// and after a third the close returns and leaves Zenoh to finish.
@@ -770,7 +769,11 @@ impl Transport {
                 close_apart(move || {
                     let _ = done.send(close_in_order(&sessions, more));
                 });
-                return closed.await.unwrap_or(Ok(())).map_err(SessionError::from);
+                // A send that waits on a dead link holds Zenoh's close, which goes on by itself.
+                let closed = tokio::time::timeout(CLOSE_STEP, closed).await;
+                return closed
+                    .map_or(Ok(()), |closed| closed.unwrap_or(Ok(())))
+                    .map_err(SessionError::from);
             }
             for session in sessions {
                 session.close().await?;

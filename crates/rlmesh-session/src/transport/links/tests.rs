@@ -131,42 +131,34 @@ fn a_link_stalls_only_when_its_peer_takes_almost_nothing_for_the_whole_window() 
 
 /// A pair's limits, as its server gives them to its guard.
 fn pair() -> GuardLimits {
-    GuardLimits {
-        silence: Some(Duration::from_secs(10)),
-        stall: Duration::from_secs(10),
-        unacknowledged: Duration::from_secs(30),
-    }
+    crate::channel::limits::tuning(0).guard
 }
 
 /// Scans a link every [`SCAN`] for `secs` seconds, its counters (waiting, taken, received) at
-/// each millisecond as `at` says: when the guard cuts it, and why.
+/// each millisecond as `at` says: each time the guard calls it dead, and why.
 fn scan(
     limits: &GuardLimits,
     secs: u64,
     at: impl Fn(u64) -> (u64, u64, u64),
-) -> Option<(u64, Dead)> {
+) -> Vec<(u64, &'static str)> {
     let start = Instant::now();
     let mut watched = Watched::default();
     let every = usize::try_from(SCAN.as_millis()).expect("ms");
-    (0..=secs * 1000).step_by(every).find_map(|ms| {
+    let judged = (0..=secs * 1000).step_by(every).filter_map(|ms| {
         let (waiting, taken, received) = at(ms);
         let link = Link {
             fd: 0,
             key: sys::Key::default(),
             local: None,
-            peer: None,
+            peer: Some(([127, 0, 0, 1], 1).into()),
             waiting,
             taken,
             received,
         };
-        judge(
-            &mut watched,
-            limits,
-            &link,
-            start + Duration::from_millis(ms),
-        )
-        .map(|dead| (ms, dead))
-    })
+        let now = start + Duration::from_millis(ms);
+        judge(&mut watched, limits, &link, now).map(|(why, _)| (ms, why))
+    });
+    judged.collect()
 }
 
 const KEEP_ALIVE_MS: u64 = 3000;
@@ -181,10 +173,10 @@ fn keep_alives(ms: u64) -> u64 {
 #[test]
 fn a_pair_keeps_a_peer_that_uploads_slowly_and_acknowledges_nothing_meanwhile() {
     let upload = |ms: u64| (33, 100, ms * MIB / 1000);
-    assert_eq!(scan(&pair(), 120, upload), None);
+    assert_eq!(scan(&pair(), 120, upload), []);
     let cut = scan(&GuardLimits::default(), 120, upload);
     assert!(
-        matches!(cut, Some((_, Dead::Stalled(_)))),
+        matches!(cut[..], [(_, STALLED)]),
         "a robot session's guard counts only what its peer takes: {cut:?}"
     );
 }
@@ -192,12 +184,12 @@ fn a_pair_keeps_a_peer_that_uploads_slowly_and_acknowledges_nothing_meanwhile() 
 #[test]
 fn a_pair_keeps_a_peer_that_downloads_slowly_and_sends_only_keep_alives() {
     let download = |ms: u64| (4 * MIB, ms * 200, keep_alives(ms));
-    assert_eq!(scan(&pair(), 120, download), None);
+    assert_eq!(scan(&pair(), 120, download), []);
 }
 
 #[test]
 fn a_pair_keeps_an_idle_peer_that_sends_only_keep_alives() {
-    assert_eq!(scan(&pair(), 120, |ms| (0, 100, keep_alives(ms))), None);
+    assert_eq!(scan(&pair(), 120, |ms| (0, 100, keep_alives(ms))), []);
 }
 
 #[test]
@@ -210,13 +202,13 @@ fn a_pair_cuts_a_peer_ten_seconds_after_its_last_byte_whatever_waits_for_it() {
         };
         assert_eq!(
             scan(&pair(), 120, frozen),
-            Some((last + 10_000, Dead::Silent(Duration::from_secs(10)))),
+            [(last + 10_000, SILENT)],
             "{waiting} bytes waiting, {taking} taken a millisecond"
         );
     }
     assert_eq!(
         scan(&GuardLimits::default(), 120, |_| (0, 100, 100)),
-        None,
+        [],
         "a robot session's guard cuts no link for its silence"
     );
 }
@@ -228,7 +220,7 @@ fn a_pair_keeps_a_peer_across_a_gap_shorter_than_its_limit() {
         let heard = if gap.contains(&ms) { gap.start } else { ms };
         (200, heard, keep_alives(heard))
     };
-    assert_eq!(scan(&pair(), 120, across), None);
+    assert_eq!(scan(&pair(), 120, across), []);
 }
 
 #[test]
@@ -236,8 +228,9 @@ fn a_pair_cuts_a_peer_that_sends_keep_alives_and_stops_reading() {
     let stops = 30_000;
     let unread = |ms: u64| (4 * MIB, ms.min(stops) * 200, keep_alives(ms));
     let cut = scan(&pair(), 120, unread);
+    let window = stops + 10_000..stops + 10_500;
     assert!(
-        matches!(cut, Some((at, Dead::Stalled(_))) if (stops + 10_000..stops + 10_500).contains(&at)),
+        matches!(cut[..], [(at, STALLED)] if window.contains(&at)),
         "{cut:?}"
     );
 }

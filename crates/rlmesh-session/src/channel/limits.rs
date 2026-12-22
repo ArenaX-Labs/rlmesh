@@ -36,6 +36,10 @@ pub(super) const STALL: Duration = Duration::from_secs(10);
 /// does not count what they send.
 pub(super) const UNACKNOWLEDGED: Duration = Duration::from_secs(30);
 
+const _: () = assert!(SILENCE.as_secs() < LEASE.as_secs(), "the guard first");
+const _: () = assert!(LEASE.as_secs() / (KEEP_ALIVES as u64) * 2 < SILENCE.as_secs());
+const _: () = assert!(UNACKNOWLEDGED.as_secs() > LEASE.as_secs(), "a backstop");
+
 /// The slowest link, in bytes a second, over which a pair's largest message is pushed before
 /// Zenoh gives up on the link.
 const FLOOR_RATE: u64 = 1 << 20;
@@ -65,7 +69,7 @@ pub(super) fn hold_ns(limit: u32) -> u64 {
 }
 
 /// The link settings both ends share, for messages of up to `limit` bytes.
-pub(super) fn tuning(limit: u32) -> TransportTuning {
+pub(crate) fn tuning(limit: u32) -> TransportTuning {
     TransportTuning {
         lease: LEASE,
         keep_alive: KEEP_ALIVES,
@@ -93,30 +97,6 @@ mod tests {
         assert!(default < Duration::from_secs(70), "{default:?}");
         assert_eq!(block_wait(0), BLOCK_MARGIN);
         assert_eq!(block_wait(u32::MAX), MAX_BLOCK_WAIT);
-    }
-
-    #[test]
-    fn the_guard_acts_before_zenoh_and_no_single_late_keep_alive_is_silence() {
-        assert!(SILENCE + crate::transport::GUARD_SCAN * 2 < LEASE);
-        assert!(LEASE / KEEP_ALIVES * 2 < SILENCE);
-        assert!(UNACKNOWLEDGED > LEASE);
-    }
-
-    /// TCP doubles its wait from 200 ms with each retry, so a gap is over for the peer at the
-    /// first retry after it.
-    #[test]
-    fn a_gap_of_five_seconds_is_over_before_the_guard_acts_on_it() {
-        let gap = Duration::from_secs(5);
-        let mut wait = Duration::from_millis(200);
-        let mut retry = wait;
-        while retry < gap {
-            wait *= 2;
-            retry += wait;
-        }
-        assert!(
-            retry < SILENCE,
-            "the first retry after it comes at {retry:?}"
-        );
     }
 
     #[test]

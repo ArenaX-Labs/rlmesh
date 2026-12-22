@@ -256,19 +256,36 @@ struct Watched {
     /// The bytes its peer had sent, and since when it has sent no more.
     heard: Option<(u64, Instant)>,
     stall: Option<Stall>,
+    dead: bool,
 }
 
-/// Why a guard cuts a link, and how long it has been so.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Dead {
-    /// Its peer sent nothing.
-    Silent(Duration),
-    /// Its peer took almost nothing of what waits.
-    Stalled(Duration),
+const GONE: &str = "a peer is gone, but a send to it still waits: until that ends, this process may \
+     answer nobody";
+const SILENT: &str = "a peer sent nothing, not even a keep-alive: its link is cut";
+const STALLED: &str = "a peer took almost nothing sent to it: its link is cut";
+
+/// Whether `link`, as scanned at `now`, is dead by `limits`: why, and for how long it has been
+/// so. It says so once for each link.
+fn judge(
+    watched: &mut Watched,
+    limits: &GuardLimits,
+    link: &Link,
+    now: Instant,
+) -> Option<(&'static str, Duration)> {
+    if watched.dead {
+        return None;
+    }
+    let dead = find_dead(watched, limits, link, now);
+    watched.dead = dead.is_some();
+    dead
 }
 
-/// Whether `link`, as scanned at `now`, is dead by `limits`.
-fn judge(watched: &mut Watched, limits: &GuardLimits, link: &Link, now: Instant) -> Option<Dead> {
+fn find_dead(
+    watched: &mut Watched,
+    limits: &GuardLimits,
+    link: &Link,
+    now: Instant,
+) -> Option<(&'static str, Duration)> {
     let mut progress = link.taken;
     if let Some(silence) = limits.silence {
         let since = match watched.heard {
@@ -278,7 +295,9 @@ fn judge(watched: &mut Watched, limits: &GuardLimits, link: &Link, now: Instant)
         watched.heard = Some((link.received, since));
         let silent = now.duration_since(since);
         if silent >= silence {
-            return Some(Dead::Silent(silent));
+            // A socket its peer closed has no peer address, and only a waiting send keeps it.
+            let why = if link.peer.is_none() { GONE } else { SILENT };
+            return Some((why, silent));
         }
         progress = progress.saturating_add(link.received);
     }
@@ -290,7 +309,7 @@ fn judge(watched: &mut Watched, limits: &GuardLimits, link: &Link, now: Instant)
         progress,
         now,
     )
-    .then(|| Dead::Stalled(now.duration_since(since)))
+    .then(|| (STALLED, now.duration_since(since)))
 }
 
 fn stalled(
@@ -361,7 +380,7 @@ fn watch(
         let mut seen = HashMap::with_capacity(watched.len());
         for link in links {
             let mut state = watched.get(&link.key).copied().unwrap_or_default();
-            if let Some(dead) = judge(&mut state, &limits, &link, now) {
+            if let Some((why, lasted)) = judge(&mut state, &limits, &link, now) {
                 let peer = link.peer.map(|p| p.ip().to_string()).unwrap_or_default();
                 if sys::cut(&link)
                     && let Some(held_back) = quiet.admit(
@@ -370,23 +389,9 @@ fn watch(
                         crate::clock::Clock::now_ns(&crate::clock::SystemMonotonicClock),
                     )
                 {
-                    match dead {
-                        Dead::Silent(silent_for) => warn!(
-                            peer = ?link.peer,
-                            ?silent_for,
-                            held_back,
-                            "a peer sent nothing, not even a keep-alive: its link is cut"
-                        ),
-                        Dead::Stalled(unread_for) => warn!(
-                            peer = ?link.peer,
-                            waiting = link.waiting,
-                            ?unread_for,
-                            held_back,
-                            "a peer took almost nothing sent to it: its link is cut"
-                        ),
-                    }
+                    let waiting = link.waiting;
+                    warn!(peer = ?link.peer, waiting, ?lasted, held_back, "{why}");
                 }
-                state = Watched::default();
             }
             seen.insert(link.key, state);
         }
