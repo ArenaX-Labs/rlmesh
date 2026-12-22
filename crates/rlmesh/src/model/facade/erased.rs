@@ -70,12 +70,10 @@ impl PolicyDecl {
                 extra.names().join(", ")
             )));
         }
-        if !self.corners.contains(Corners::PREDICT)
-            && !self.corners.contains(Corners::PREDICT_BATCH)
-        {
+        if self.corners == Corners::NONE {
             return Err(Error::Type(
-                "could not derive predict(): define predict(), or a corner it can be derived \
-                 from (a chunk-only model on the raw Value bridge needs an explicit predict())."
+                "the model defines no predict corner: define predict(), predict_chunk(), or \
+                 the batch form of either"
                     .to_string(),
             ));
         }

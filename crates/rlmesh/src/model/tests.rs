@@ -192,9 +192,9 @@ fn options_hooks_replace_the_policy_hooks() {
     drop(server);
 }
 
-struct ChunkOnly;
-impl Policy for ChunkOnly {
-    const CORNERS: Corners = Corners::PREDICT_CHUNK;
+struct NoCorner;
+impl Policy for NoCorner {
+    const CORNERS: Corners = Corners::NONE;
 }
 
 struct ContextNotListed;
@@ -230,7 +230,7 @@ impl Policy for LoadedChunk {
 fn invalid_declarations_are_refused_at_construction() {
     let class = |result: Result<Model>| result.unwrap_err().class();
     assert_eq!(
-        class(Model::new(ChunkOnly, ModelOptions::default())),
+        class(Model::new(NoCorner, ModelOptions::default())),
         ErrorClass::TypeError
     );
     assert_eq!(
@@ -260,6 +260,27 @@ fn invalid_declarations_are_refused_at_construction() {
         0,
         "a failed constructor runs no hook"
     );
+}
+
+struct ChunkOnly(Arc<Mutex<Vec<u32>>>);
+impl Policy for ChunkOnly {
+    const CORNERS: Corners = Corners::PREDICT_CHUNK;
+
+    fn predict_chunk(&mut self, _observation: Value, execution_horizon: u32) -> Result<Value> {
+        self.0.lock().unwrap().push(execution_horizon);
+        Ok(Value::List(vec![Value::Int(0), Value::Int(1)]))
+    }
+}
+
+#[test]
+fn a_model_with_only_a_chunk_corner_steps_with_each_chunks_first_action() {
+    let horizons = Arc::new(Mutex::new(Vec::new()));
+    let model = Model::new(ChunkOnly(Arc::clone(&horizons)), ModelOptions::default()).unwrap();
+    let mut env = crate::run::tests::Steps::new();
+    let result = model.run(&mut env, crate::RunOptions::default()).unwrap();
+    let steps = result.total_steps() as usize;
+    assert!(steps > 0);
+    assert_eq!(*horizons.lock().unwrap(), vec![1; steps]);
 }
 
 #[derive(Default)]

@@ -121,6 +121,13 @@ impl Core {
 
     pub(crate) fn predict(&mut self, observation: Value, row: &Row) -> Result<Value> {
         if !self.corners.contains(Corners::PREDICT) {
+            if !self.corners.contains(Corners::PREDICT_BATCH) {
+                let chunk = self.predict_chunk(observation, 1, row)?;
+                return crate::model::bridge::split_frames(chunk)?
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| Error::model("predict_chunk returned an empty chunk"));
+            }
             let mut actions = self.predict_batch(vec![observation], std::slice::from_ref(row))?;
             if actions.len() != 1 {
                 return Err(batch_len_error("predict_batch", actions.len(), 1));

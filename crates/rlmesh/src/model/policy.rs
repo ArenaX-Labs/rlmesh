@@ -153,7 +153,8 @@ fn unwritten(method: &str, list: &str, entry: &str) -> Error {
 /// Write the corners the model has and list them in
 /// [`CORNERS`](Policy::CORNERS); a corner that reads the per-episode context is
 /// also listed in [`CONTEXT`](Policy::CONTEXT) and written as its
-/// `<corner>_with_context` twin. The consts are the declaration: a corner
+/// `<corner>_with_context` twin. One corner is enough: a model with only a chunk corner
+/// answers a single step with the first action of a chunk. The consts are the declaration: a corner
 /// listed but not written fails its first call with the `RuntimeError` class,
 /// and a corner written but not listed is never called. Build the model with
 /// [`Model::new`](crate::Model::new) or
