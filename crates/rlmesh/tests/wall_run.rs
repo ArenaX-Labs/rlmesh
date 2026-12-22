@@ -196,6 +196,32 @@ fn a_chunk_s_actions_reach_the_robot_in_the_model_s_order() {
 }
 
 #[test]
+fn a_chunk_longer_than_a_part_plays_of_it_is_said() {
+    let short = VLA_ROBOT.replacen(
+        "\"max_action_age_ms\": 5000",
+        "\"max_action_age_ms\": 200",
+        1,
+    );
+    let world = World::start(&short);
+    world.arm();
+    let _robot = world.publishing(&ALL);
+    let options = RunOptions {
+        clock: Some(Clock::wall().tick_hz(20.0).into()),
+        ..Default::default()
+    };
+    let model = model(&Eight::default());
+    let ((), result) = during(&model, &world.address(), options, |run| run.step(1));
+    let advisories = result.unwrap().advisories;
+    let said: Vec<_> = advisories
+        .iter()
+        .filter(|a| a.message.contains("a chunk covers 400 ms"))
+        .map(|a| a.message.as_str())
+        .collect();
+    let [tcp] = said[..] else { panic!("{said:?}") };
+    assert!(tcp.contains("arm:tcp's edge plays at most 200 ms"), "{tcp}");
+}
+
+#[test]
 fn a_model_with_a_longer_native_chunk_sends_all_of_it() {
     let world = World::start(VLA_ROBOT);
     world.arm();

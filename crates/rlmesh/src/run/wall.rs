@@ -501,7 +501,11 @@ fn bind<'c, 'h>(mut call: WallCall<'c, 'h>, reached: Reached, name: &str) -> Res
         tracing::info!(robot = %robot, "{line}");
         advisories.push(Advisory::info(line));
     }
-    for line in &prepared.unchecked {
+    for line in prepared
+        .unchecked
+        .iter()
+        .chain(&controller.binding().warnings)
+    {
         tracing::warn!(robot = %robot, "{line}");
         advisories.push(Advisory::caution(line.clone()));
     }
