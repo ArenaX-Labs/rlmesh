@@ -175,11 +175,6 @@ pub(crate) const CONTROL_CONGESTION: CongestionControl = CongestionControl::Bloc
 pub(crate) const RESENT_CONGESTION: CongestionControl = CongestionControl::Drop;
 pub(crate) const CONTROL_PRIORITY: Priority = Priority::RealTime;
 
-/// The Zenoh priority a stream's class maps to.
-pub fn zenoh_priority(priority: ChannelPriority) -> Priority {
-    TrafficClass::of(priority).qos().priority
-}
-
 /// Where one session listens and what it dials.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Endpoints {
