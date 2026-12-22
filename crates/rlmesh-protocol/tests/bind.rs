@@ -311,9 +311,9 @@ fn force_controller_refuses_a_base_frame_wrench_and_robots_without_one() {
 #[test]
 fn a_haptic_operator_and_a_20_hz_controller_share_the_sim() {
     let operator = bound(
-        "haply_operator",
+        "haptic_operator",
         "ur10e_sim",
-        RunOptions::named("haply_operator"),
+        RunOptions::named("haptic_operator"),
     );
     for c in &operator.contracts {
         assert_eq!(c.mode, ContractMode::Every, "{c:?}");
@@ -323,7 +323,7 @@ fn a_haptic_operator_and_a_20_hz_controller_share_the_sim() {
         Some(Duration::from_millis(3))
     );
     assert_eq!(plan(&operator, "cam"), "decode(jpeg)");
-    golden("haply_operator__ur10e_sim", &operator.table());
+    golden("haptic_operator__ur10e_sim", &operator.table());
 
     let controller = bound(
         "force_controller_20hz",

@@ -18,7 +18,7 @@ pub fn robot_json(name: &str) -> &'static str {
 
 pub fn controller_json(name: &str) -> &'static str {
     by_name!("controllers": "dex_grasp", "eyeball_tracker", "force_controller",
-        "force_controller_20hz", "haply_operator", "lamp_keeper", "loco_go2",
+        "force_controller_20hz", "haptic_operator", "lamp_keeper", "loco_go2",
         "loco_go2_no_rotation", "my_vla", "pi05_libero", "pi0_aloha", "pi0_single", "planner_2hz",
         "vla_20hz")(name)
 }

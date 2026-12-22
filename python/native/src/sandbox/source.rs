@@ -327,6 +327,6 @@ mod tests {
 
     #[test]
     fn slug_sanitizes_input() {
-        assert_eq!(sanitize_slug("sai_mujoco:Franka"), "sai-mujoco-franka");
+        assert_eq!(sanitize_slug("my_envs:Franka"), "my-envs-franka");
     }
 }

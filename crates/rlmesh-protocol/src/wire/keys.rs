@@ -233,11 +233,11 @@ mod tests {
         let tenant = TenantId::new("acme").expect("tenant");
         let session = SessionId::named("keys");
         let keys = SessionKeys::new(&tenant, session);
-        let me = ParticipantId::new("haply-emu").expect("id");
+        let me = ParticipantId::new("haptic-emu").expect("id");
         let ur = ParticipantId::new("ur10e").expect("id");
         assert_eq!(
             keys.heartbeat(&me),
-            format!("rlmesh/v2/acme/s/{session}/p/haply-emu/hb")
+            format!("rlmesh/v2/acme/s/{session}/p/haptic-emu/hb")
         );
         assert_eq!(
             keys.participant_of(&keys.heartbeat_echo(&me)),
@@ -296,7 +296,7 @@ mod tests {
             (keys.reports(), format!("{p}/p/*/report")),
             (keys.histories(), format!("{p}/h/**")),
             (keys.model(&ur), format!("{p}/m/ur10e")),
-            (keys.estop(&me), format!("{p}/estop/haply-emu")),
+            (keys.estop(&me), format!("{p}/estop/haptic-emu")),
             (keys.estops(), format!("{p}/estop/*")),
         ] {
             assert_eq!(key, want);

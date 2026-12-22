@@ -184,7 +184,7 @@ def thresholds_for(name: str) -> tuple[float, float, float | None]:
         return 0.20, 0.25, 0.15
     if name.startswith("remote.image"):
         return 0.20, 0.25, 0.15
-    if name.startswith(("remote.mujoco", "remote.sai-mujoco")):
+    if name.startswith("remote.mujoco"):
         return 0.25, 1.0, None
     if name.startswith("remote.small"):
         return 0.20, 0.25, None
