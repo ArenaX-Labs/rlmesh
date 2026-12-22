@@ -421,20 +421,20 @@ impl WireLaneAdapter {
             .collect::<Result<Vec<_>, EnvError>>()?;
 
         let call_started = Instant::now();
-        let results = futures::future::join_all(lanes.iter().enumerate().map(|(pos, &lane)| {
+        let calls = lanes.iter().enumerate().map(|(pos, &lane)| {
             let request = spaces::request::ResetRequest {
                 seed: seeds.get(pos).copied(),
                 options: lane_options[pos].clone(),
                 timeout_ms,
             };
             self.lanes.reset(lane, request)
-        }))
-        .await;
+        });
+        let results = on_every_lane(calls, &lanes, "reset").await?;
         let call_ns = elapsed_ns(call_started);
         let mut observations = Vec::with_capacity(lanes.len());
         let mut infos = Vec::with_capacity(lanes.len());
         let mut phases = Vec::with_capacity(lanes.len());
-        for (result, lane_phases) in gather_lane_results(results, &lanes, "reset")? {
+        for (result, lane_phases) in results {
             observations.extend(result.observation);
             infos.push(result.info);
             phases.push(lane_phases);
@@ -479,23 +479,22 @@ impl WireLaneAdapter {
             &mut warnings,
         )?;
         let call_started = Instant::now();
-        let results =
-            futures::future::join_all(lanes.iter().zip(actions).map(|(&lane, action)| {
-                self.lanes.step(
-                    lane,
-                    spaces::request::StepRequest {
-                        action: Some(action),
-                        timeout_ms,
-                    },
-                )
-            }))
-            .await;
+        let calls = lanes.iter().zip(actions).map(|(&lane, action)| {
+            self.lanes.step(
+                lane,
+                spaces::request::StepRequest {
+                    action: Some(action),
+                    timeout_ms,
+                },
+            )
+        });
+        let results = on_every_lane(calls, &lanes, "step").await?;
         let call_ns = elapsed_ns(call_started);
         let mut result = super::types::StepResult::default();
         let mut infos = Vec::with_capacity(lanes.len());
         let mut done = Vec::with_capacity(lanes.len());
         let mut phases = Vec::with_capacity(lanes.len());
-        for (step, lane_phases) in gather_lane_results(results, &lanes, "step")? {
+        for (step, lane_phases) in results {
             result.observations.extend(step.observation);
             result.rewards.push(step.reward);
             result.terminated.push(step.terminated);
@@ -539,14 +538,11 @@ impl WireLaneAdapter {
                 }
             }
         }
-        let results = futures::future::join_all(
-            lanes
-                .iter()
-                .zip(per_lane)
-                .map(|(&lane, actions)| self.lanes.plan(lane, actions)),
-        )
-        .await;
-        gather_lane_results(results, &lanes, "plan").map(|_| ())
+        let calls = lanes
+            .iter()
+            .zip(per_lane)
+            .map(|(&lane, actions)| self.lanes.plan(lane, actions));
+        on_every_lane(calls, &lanes, "plan").await.map(|_| ())
     }
 
     async fn render_native(
@@ -737,26 +733,37 @@ mod served {
     }
 }
 
-fn gather_lane_results<T>(
-    results: Vec<LaneReply<T>>,
+/// Runs one call on each lane. A lane that fails for good is the whole answer, at once: waiting for
+/// a slow lane could outlast a stopping server and lose the reason.
+async fn on_every_lane<T>(
+    calls: impl IntoIterator<Item = impl Future<Output = LaneReply<T>>>,
     lanes: &[usize],
     op: &str,
 ) -> Result<Vec<(T, EndpointPhases)>, EnvError> {
-    if results.iter().all(Result::is_ok) {
-        return Ok(results.into_iter().filter_map(Result::ok).collect());
-    }
-    let mut failed = Vec::new();
+    let results = futures::future::try_join_all(calls.into_iter().map(|call| async {
+        match call.await.map_err(gym_error_to_env_error) {
+            Err(error) if !error.is_recoverable => Err(error),
+            result => Ok(result),
+        }
+    }))
+    .await?;
+    let mut failed = None;
     let mut moved = Vec::new();
+    let mut done = Vec::with_capacity(lanes.len());
     for (result, &lane) in results.into_iter().zip(lanes) {
         match result {
-            Ok(_) => moved.push(lane),
-            Err(error) => failed.push((lane, gym_error_to_env_error(error))),
+            Ok(result) => {
+                moved.push(lane);
+                done.push(result);
+            }
+            Err(error) => {
+                failed.get_or_insert((lane, error));
+            }
         }
     }
-    if let Some(index) = failed.iter().position(|(_, error)| !error.is_recoverable) {
-        return Err(failed.swap_remove(index).1);
-    }
-    let (lane, first) = failed.swap_remove(0);
+    let Some((lane, first)) = failed else {
+        return Ok(done);
+    };
     if moved.is_empty() {
         return Err(first);
     }

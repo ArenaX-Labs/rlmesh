@@ -318,6 +318,31 @@ fn a_vector_client_counts_each_lane_episode_once() {
 }
 
 #[test]
+fn a_lane_that_fails_for_good_answers_while_another_still_steps() {
+    let counters = Arc::new(Counters::default());
+    let (release, gate) = std::sync::mpsc::channel();
+    let mut slow = Counter::new(&counters);
+    slow.gate = Some(gate);
+    let mut dead = Counter::new(&counters);
+    dead.fail_step = Some(Error::environment("its process was killed"));
+    let server = EnvServer::lanes(vec![slow, dead], quick()).unwrap();
+    server.start().unwrap();
+    let mut remote = dial_vector(server.address());
+    remote.reset(None, None).unwrap();
+    let err = remote
+        .step(Value::List(vec![Value::Int(1), Value::Int(1)]))
+        .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "[INTERNAL] step failed: its process was killed"
+    );
+    release.send(()).unwrap();
+    drop(remote);
+    server.shutdown().unwrap();
+    assert_eq!(counters.closes.load(Ordering::SeqCst), 2);
+}
+
+#[test]
 fn v1_bind_addresses_are_refused() {
     let counters = Arc::new(Counters::default());
     for address in [
