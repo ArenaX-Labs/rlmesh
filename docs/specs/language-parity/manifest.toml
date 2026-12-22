@@ -4398,7 +4398,7 @@ gap = "G-41"
 ["rlmesh:Model.run".cpp]
 status = "present"
 path = "rlmesh::Model::run"
-gaps = { "view" = "G-40" }
+gaps = { "view" = "G-40", "duration" = "G-35", "mode" = "G-35", "priority" = "G-35", "resume" = "G-35" }
 params = { "env_or_address" = "rlmesh::Model::run#env_or_address", "seeds" = "rlmesh::RunOptions#seeds", "episodes" = "rlmesh::RunOptions#episodes", "max_episode_steps" = "rlmesh::RunOptions#max_episode_steps", "max_episode_seconds" = "rlmesh::RunOptions#max_episode", "hooks" = "rlmesh::RunOptions#hooks", "instruction" = "rlmesh::RunOptions#instruction", "close_env" = "rlmesh::RunOptions#close_env", "trust_entrypoints" = "rlmesh::RunOptions#trust_entrypoints", "trial_index_base" = "rlmesh::RunOptions#trial_index_base", "suites" = "rlmesh::RunOptions#suites", "post_quantum_integrity" = "rlmesh::RunOptions#post_quantum_integrity", "clock" = "rlmesh::RunOptions#clock" }
 default_skip = { "post_quantum_integrity" = "Python's None is false here: the override is off unless set." }
 also = ["rlmesh::RunOptions"]
@@ -6426,6 +6426,7 @@ rule = ["R-3"]
 status = "present"
 path = "RLMeshRunResult"
 params = { "episodes" = "RLMeshRunResultOptions#episodes", "telemetry" = "RLMeshRunResultOptions#telemetry", "advisories" = "RLMeshRunResultOptions#advisories", "stop_reason" = "RLMeshRunResultOptions#stop_reason", "clock" = "RLMeshRunResultOptions#clock" }
+gaps = { "wall" = "G-35" }
 also = [
   "RLMESH_RUN_RESULT_OPTIONS_INIT",
   "RLMESH_RUN_RESULT_OPTIONS_MIN_SIZE",
@@ -6469,6 +6470,7 @@ also_rules = { "rlmesh_run_result_advisories_len" = [
 status = "present"
 path = "rlmesh::RunResult"
 params = { "episodes" = "rlmesh::RunResult#episodes", "telemetry" = "rlmesh::RunResult#telemetry", "advisories" = "rlmesh::RunResult#advisories", "stop_reason" = "rlmesh::RunResult#stop_reason", "clock" = "rlmesh::RunResult#clock" }
+gaps = { "wall" = "G-35" }
 also = [
   "rlmesh::RunResult::from_raw",
   "rlmesh::RunResult::raw",
@@ -9352,7 +9354,7 @@ also_rules = { "rlmesh::EnvTarget::factory" = [
 ["rlmesh:run".c]
 status = "present"
 path = "rlmesh_run"
-gaps = { "view" = "G-40" }
+gaps = { "view" = "G-40", "duration" = "G-35", "mode" = "G-35", "priority" = "G-35", "resume" = "G-35" }
 params = { "model" = "rlmesh_run#model", "env" = "rlmesh_run#env", "seeds" = "RLMeshRunOptions#seeds", "episodes" = "RLMeshRunOptions#episodes", "max_episode_steps" = "RLMeshRunOptions#max_episode_steps", "max_episode_seconds" = "RLMeshRunOptions#max_episode_seconds", "hooks" = "RLMeshRunOptions#hooks", "instruction" = "RLMeshRunOptions#instruction", "close_env" = "RLMeshRunOptions#close_env", "trust_entrypoints" = "RLMeshRunOptions#trust_entrypoints", "trial_index_base" = "RLMeshRunOptions#trial_index_base", "suites" = "RLMeshRunOptions#suites", "post_quantum_integrity" = "RLMeshRunOptions#post_quantum_integrity", "clock" = "RLMeshRunOptions#clock" }
 default_skip = { "post_quantum_integrity" = "Python's None is false here: the override is off unless set." }
 also = [
@@ -9490,7 +9492,7 @@ also_rules = { "RLMeshEnvTarget::address" = [
 ["rlmesh:run".cpp]
 status = "present"
 path = "rlmesh::run"
-gaps = { "view" = "G-40" }
+gaps = { "view" = "G-40", "duration" = "G-35", "mode" = "G-35", "priority" = "G-35", "resume" = "G-35" }
 params = { "model" = "rlmesh::run#model", "env" = "rlmesh::run#env", "seeds" = "rlmesh::RunOptions#seeds", "episodes" = "rlmesh::RunOptions#episodes", "max_episode_steps" = "rlmesh::RunOptions#max_episode_steps", "max_episode_seconds" = "rlmesh::RunOptions#max_episode", "hooks" = "rlmesh::RunOptions#hooks", "instruction" = "rlmesh::RunOptions#instruction", "close_env" = "rlmesh::RunOptions#close_env", "trust_entrypoints" = "rlmesh::RunOptions#trust_entrypoints", "trial_index_base" = "rlmesh::RunOptions#trial_index_base", "suites" = "rlmesh::RunOptions#suites", "post_quantum_integrity" = "rlmesh::RunOptions#post_quantum_integrity", "clock" = "rlmesh::RunOptions#clock" }
 default_skip = { "post_quantum_integrity" = "Python's None is false here: the override is off unless set." }
 also = [

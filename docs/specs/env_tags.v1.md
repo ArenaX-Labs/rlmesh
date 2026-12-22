@@ -69,6 +69,7 @@ A numeric vector read whole. The space leaf must be numeric (`Box`, `Discrete`, 
 | `part`       | no       |              | The body part this vector belongs to.                                                                                                                                     |
 | `labels`     | no       |              | One distinct name per element, in the order the env emits them. A model that names labels is permuted onto these.                                                         |
 | `polarity`   | no       |              | What a larger gripper value does, `open` or `close`. A model that declares the other one reads it reversed when its spec allows `flip_gripper`, and is refused otherwise. |
+| `unit`       | no       |              | The SI size of one unit: `1.0` for radians or metres, `0.0174533` for degrees. A model that declares another unit is refused unless it allows `convert_units`.            |
 
 ### `split`
 
@@ -91,6 +92,7 @@ One flat numeric leaf whose fixed index ranges mean different things (for exampl
 | `part`       | no       |              | As on `state`.                                                                                                                                                            |
 | `labels`     | no       |              | As on `state`, exactly `dim` of them.                                                                                                                                     |
 | `polarity`   | no       |              | What a larger gripper value does, `open` or `close`. A model that declares the other one reads it reversed when its spec allows `flip_gripper`, and is refused otherwise. |
+| `unit`       | no       |              | As on `state`.                                                                                                                                                            |
 
 A skip carries only `dim`. Within one `split`, a `(role, part, provenance)` triple may appear once: one role may repeat across parts or provenances, never within the same one.
 
