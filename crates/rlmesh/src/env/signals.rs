@@ -1,7 +1,8 @@
 //! Signal handling for a foreground `serve()` and for a run.
 //!
 //! A serve takes SIGINT and SIGTERM from any handler while it runs. A run takes SIGINT only
-//! where the program has no handler of its own. Concurrent serves and runs share one
+//! where the program has no handler of its own, and a handler that a serve took goes back when
+//! the last serve ends, also while a run goes on. Concurrent serves and runs share one
 //! reference-counted installation per signal: the first to enter installs, and the last to
 //! return restores what was there, unless the program has installed a handler since.
 //!
@@ -127,7 +128,15 @@ mod unix {
     }
 
     impl Taken {
+        /// Whether it goes back to a handler of the program's.
+        fn is_programs(&self) -> bool {
+            self.saved.is_some_and(|s| s.sa_sigaction != libc::SIG_DFL)
+        }
+
         fn take(&mut self, from_any: bool) -> bool {
+            if !from_any && self.is_programs() {
+                return false;
+            }
             if self.saved.is_none() {
                 self.seen.store(0, Ordering::SeqCst);
             }
@@ -303,7 +312,13 @@ mod unix {
             return;
         };
         registry.servers.remove(&id);
-        if !registry.servers.values().any(|server| server.sigint) {
+        let mut left = registry.servers.values().filter(|server| server.sigint);
+        let needed = if registry.int.is_programs() {
+            left.any(|server| matches!(server.stop, Stop::Serve(_)))
+        } else {
+            left.next().is_some()
+        };
+        if !needed {
             registry.int.give_back();
         }
         if !registry.servers.values().any(|server| server.sigterm) {

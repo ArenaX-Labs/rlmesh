@@ -58,6 +58,31 @@ fn a_programs_handler_from_during_a_run_outlives_it() {
 }
 
 #[test]
+fn a_programs_handler_a_serve_took_goes_back_with_the_serve_and_keeps_runs_out() {
+    let enter_serve = || super::super::enter(crate::lifecycle::ShutdownTrigger::new());
+    let before = enter_run(CancelToken::new());
+    install_programs();
+    let serves = [enter_serve(), enter_serve()];
+    assert!(enter_run(CancelToken::new()).is_none(), "a run beside it");
+    for serve in serves {
+        assert_eq!(current(), ours());
+        drop(serve);
+    }
+    assert_eq!(current(), programs());
+    drop(before);
+    assert_eq!(current(), programs());
+}
+
+#[test]
+fn a_run_keeps_the_signal_after_a_serve_beside_it_ends() {
+    let run = enter_run(CancelToken::new());
+    drop(super::super::enter(crate::lifecycle::ShutdownTrigger::new()));
+    assert_eq!(current(), ours());
+    drop(run);
+    assert_eq!(current(), libc::SIG_DFL);
+}
+
+#[test]
 fn a_handler_installed_between_the_look_and_the_exchange_goes_back() {
     for (before, new) in [(libc::SIG_DFL, ours()), (ours(), libc::SIG_DFL)] {
         sigaction(libc::SIGINT, &action(before));

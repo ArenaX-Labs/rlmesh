@@ -169,7 +169,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - C: a callback that returns the status of an rlmesh call that failed in it passes on that call's message. It was `callback failed with status 10`.
 - C: a number set in an options struct counts without its `has_` flag. `options.episodes = 3` alone ran one episode. A model callback receives its context unless `context_corners` leaves it out.
 - C and C++: an object may be freed in its own callback or at exit. A `close` that frees its env, a `step` that frees its server or binding, a server held in a global variable, and a failing call in a static destructor each ended the process or hung it. A callback may now free any object the program made.
-- C and C++: Ctrl-C ends a run with `RLMESH_ERR_CANCELLED` (`ext::CancelledError`, now a `std::exception`), unless the program has a `SIGINT` handler of its own. It ended the process.
+- C and C++: Ctrl-C ends a run with `RLMESH_ERR_CANCELLED` (`ext::CancelledError`, now a `std::exception`), unless the program has a `SIGINT` handler of its own. It ended the process. A handler that a foreground serve took goes back when the serve ends, also while a run goes on.
 - A `SIGINT` or `SIGTERM` handler that a program installs while a server's `serve()` runs stays when it returns. It was replaced by the one from before.
 - C: `rlmesh_last_error_message()` keeps the last failure through later calls that succeed, so cleanup no longer loses it. `native_chunk` counts without its `has_` flag. A description that contains itself, or is more than 100 levels deep, is an error.
 - Rust, C and C++: a model may define only `predict_chunk` (or `predict_chunk_batch`). A step then plays the first action of each chunk. It was refused.
