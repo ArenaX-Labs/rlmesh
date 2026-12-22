@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import os
 import weakref
 from typing import TYPE_CHECKING, Any
 
@@ -32,3 +33,6 @@ def _close_serving_models() -> None:
 
 
 _ = atexit.register(_close_serving_models)
+if hasattr(os, "register_at_fork"):
+    # They serve on the parent's threads, which a forked child does not have.
+    os.register_at_fork(after_in_child=_serving_models.clear)

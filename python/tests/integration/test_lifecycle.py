@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 import pytest
-from live_support import wait_until
+from live_support import free_base, wait_until
 
 if TYPE_CHECKING:
     from rlmesh import EnvServer, ServeOptions
@@ -715,6 +715,14 @@ if child == 0:
     signal.alarm(20)
     if sys.argv[2] == "shuts down":
         server.shutdown()
+    if sys.argv[2] == "serves":
+        for call in (server.start, server.serve, server.wait):
+            try:
+                call()
+                os._exit(3)
+            except RuntimeError as refused:
+                if "this EnvServer belongs to the process" not in str(refused):
+                    os._exit(4)
     sys.exit(0)
 print("child ended with", os.waitpid(child, 0)[1], flush=True)
 if sys.argv[1] != "started":
@@ -728,7 +736,7 @@ server.shutdown()
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork (POSIX)")
-@pytest.mark.parametrize("child", ["exits", "shuts down"])
+@pytest.mark.parametrize("child", ["exits", "shuts down", "serves"])
 @pytest.mark.parametrize("server", ["started", "bound"])
 def test_a_forked_child_exits_and_leaves_its_parents_server_running(
     server: str, child: str
@@ -779,6 +787,82 @@ def test_an_interrupt_ends_a_run_that_waits_for_a_server_that_never_answers(
                     rlmesh.numpy.Model(address).run(server.address, episodes=1)
         finally:
             server.shutdown()
+
+
+_FORKS_WITH_A_MODEL = """
+import os, signal, sys, threading, time, rlmesh.numpy
+
+class One(rlmesh.numpy.Model):
+    def predict(self, observation):
+        return 0
+
+env, base, held = sys.argv[1:]
+model = One()
+if held == "serving":
+    serve = threading.Thread(target=model.serve, args=(base,), kwargs={"name": "one"})
+    serve.start()
+    rlmesh.numpy.Model(f"{base}/one").run(env, episodes=1)
+else:
+    binding = model.bind(env)
+    binding.reset()
+child = os.fork()
+if child == 0:
+    signal.alarm(20)
+    if held == "closes":
+        binding.close()
+    sys.exit(0)
+print("child ended with", os.waitpid(child, 0)[1], flush=True)
+if held == "serving":
+    rlmesh.numpy.Model(f"{base}/one").run(env, episodes=1)
+    model.close()
+    serve.join()
+else:
+    binding.step()
+    binding.close()
+print("parent went on", flush=True)
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork (POSIX)")
+@pytest.mark.parametrize("held", ["serving", "bound", "closes"])
+def test_a_forked_child_exits_while_its_parent_serves_or_binds_a_model(
+    held: str,
+) -> None:
+    import subprocess
+    import sys
+
+    server = env_server(TinyEnv())
+    server.start()
+    try:
+        ran = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                _FORKS_WITH_A_MODEL,
+                server.address,
+                free_base(),
+                held,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    finally:
+        server.shutdown()
+    assert ran.stdout.splitlines() == ["child ended with 0", "parent went on"], ran
+
+
+def test_a_server_that_never_started_closes_every_copy_whatever_one_does() -> None:
+    class Balks(TinyEnv):
+        def close(self) -> None:
+            super().close()
+            raise RuntimeError("no")
+
+    copies = [Balks(), TinyEnv(), TinyEnv()]
+    server = env_server(copies)
+    with pytest.raises(Exception, match="no"):
+        server.shutdown()
+    assert [copy.close_calls for copy in copies] == [1, 1, 1]
 
 
 def test_client_rejects_invalid_timeout() -> None:

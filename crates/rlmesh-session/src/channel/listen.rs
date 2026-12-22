@@ -22,7 +22,7 @@ use super::protection::{PROTECTION_VAR, default_protection, protection_from_env}
 use super::server::{Handler, Serving};
 use crate::address::{
     Address, AddressKey, HOST_IDENTITY_VAR, KeyFile, Placement, SessionAddress, TENANT, joinable,
-    launched_identity, open_listener_tuned, open_one_link, well_known_port,
+    launched_identity, open_listener_tuned, open_one_link, taken, well_known_port,
 };
 use crate::auth::HostIdentity;
 use crate::crypto::Security;
@@ -276,7 +276,15 @@ pub async fn listen<H: Handler>(
         .limits
         .map_or(DEFAULT_MAX_MESSAGE_BYTES, |limits| limits.max_message_bytes);
     let (transport, base) =
-        open_listener_tuned(base, password.as_ref(), server_tuning(limit)).await?;
+        match open_listener_tuned(base, password.as_ref(), server_tuning(limit)).await {
+            Ok(opened) => opened,
+            Err(err) => {
+                return Err(taken(base, parsed.session_name())
+                    .await
+                    .unwrap_or(err)
+                    .into());
+            }
+        };
     let key = AddressKey::of(&identity);
     let session = SessionAddress {
         key: Some(key.clone()),

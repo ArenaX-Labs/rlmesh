@@ -1804,3 +1804,26 @@ fn a_servers_failure_can_be_awaited_from_a_spawned_task() {
         serving.close().await;
     });
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_server_of_either_kind_on_a_port_hears_what_is_served_there() {
+    let (serving, _) = env_server(options()).await;
+    let base = serving.address().unwrap().base;
+    let silent = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let other = silent.local_addr().unwrap();
+    for (at, whom) in [
+        (base, "cartpole (an env) is served here"),
+        (other, "another program listens there"),
+    ] {
+        for kind in [ServerKind::Model, ServerKind::Env] {
+            let name = format!("{at}/eval/second");
+            let second = listen(&name, kind, EnvHandler::default(), options()).await;
+            let Err(why) = second else {
+                panic!("the port is taken");
+            };
+            let why = why.to_string();
+            assert!(why.starts_with(&format!("{at} is taken: {whom}")), "{why}");
+            assert!(why.ends_with("(\":0\" picks a free one)"), "{why}");
+        }
+    }
+}

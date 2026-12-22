@@ -13,6 +13,8 @@ use std::sync::{Arc, Mutex};
 #[pyclass(module = "rlmesh._rlmesh")]
 pub struct PyBinding {
     inner: Mutex<Option<rlmesh::Binding<'static>>>,
+    /// The process it was made in.
+    process: u32,
     contract: Py<PyAny>,
     action_space: rlmesh_spaces::SpaceSpec,
     last_error: LastPyError,
@@ -59,6 +61,7 @@ impl PyBinding {
             contract: env_contract_to_py(py, &contract)?,
             action_space,
             inner: Mutex::new(Some(binding)),
+            process: std::process::id(),
             last_error,
         })
     }
@@ -67,6 +70,9 @@ impl PyBinding {
         py: Python<'_>,
         call: impl FnOnce(&mut rlmesh::Binding<'static>) -> rlmesh::Result<R> + Send,
     ) -> PyResult<R> {
+        if self.process != std::process::id() {
+            return Err(crate::types::inherited("Binding"));
+        }
         self.last_error
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -166,6 +172,9 @@ impl PyBinding {
         }
     }
     fn close(&self, py: Python<'_>) -> PyResult<()> {
+        if self.process != std::process::id() {
+            return Ok(());
+        }
         self.with(py, |b| b.close())
     }
 }
@@ -181,7 +190,10 @@ impl Drop for PyBinding {
             return;
         }
         // A pyclass finalizer must release the GIL while the facade drains callbacks on close.
-        if Python::try_attach(|py| py.detach(|| drop(binding.take()))).is_none() {
+        // A forked child's copy is its parent's to close.
+        if self.process != std::process::id()
+            || Python::try_attach(|py| py.detach(|| drop(binding.take()))).is_none()
+        {
             std::mem::forget(binding);
         }
     }

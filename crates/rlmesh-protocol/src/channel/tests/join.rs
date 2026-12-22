@@ -454,7 +454,11 @@ fn a_server_refuses_another_profile_or_pair_revision_naming_both() {
     };
     let err = refused_at_handshake(&mut rig, &session);
     assert_eq!(err.status, CtlStatus::Incompatible);
-    assert!(err.message.contains("Session"), "{}", err.message);
+    assert!(
+        err.message.contains("(an env) is served here"),
+        "{}",
+        err.message
+    );
     let later = ChannelHandshake {
         pair_revision: PAIR_REVISION + 1,
         ..request

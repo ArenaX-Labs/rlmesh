@@ -185,10 +185,14 @@ impl LaneEnv {
                 await_reply(rx, lane).await.map(drop)
             }
         });
-        futures::future::join_all(closing)
-            .await
-            .into_iter()
-            .collect()
+        let mut first = Ok(());
+        for closed in futures::future::join_all(closing).await {
+            if let (Err(_), Err(also)) = (&first, &closed) {
+                tracing::warn!("another copy failed to close: {also}");
+            }
+            first = first.and(closed);
+        }
+        first
     }
 }
 

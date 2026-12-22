@@ -45,7 +45,9 @@ def _is_vector_env(env: object) -> bool:
 _FINALIZE_JOIN_SECONDS = 15.0
 
 
-def _stop_server(server: PyEnvServer | PyVectorEnvServer) -> None:
+def _stop_server(server: PyEnvServer | PyVectorEnvServer, process: int) -> None:
+    if os.getpid() != process:  # A forked child's copy: the parent serves on.
+        return
     server.shutdown()
     server.wait(_FINALIZE_JOIN_SECONDS)
 
@@ -254,7 +256,9 @@ class EnvServer:
         )
         # A server still running at CPython finalization is fatal (its threads call into a tearing-down
         # interpreter); stop it from a finalizer.
-        self._finalizer = weakref.finalize(self, _stop_server, self._server)
+        self._finalizer = weakref.finalize(
+            self, _stop_server, self._server, os.getpid()
+        )
 
     @property
     def address(self) -> str:

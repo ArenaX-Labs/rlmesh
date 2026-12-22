@@ -251,10 +251,13 @@ impl PyServerEnv {
     pub async fn close(&mut self) -> Result<(), EnvRuntimeError> {
         match self {
             PyServerEnv::Lanes(lanes) => {
+                // On this thread, where the envs were made, and each whatever the others did.
+                let mut closed = Ok(());
                 for lane in lanes {
-                    lane.close(CloseRequest::default()).await?;
+                    let lane = lane.close(CloseRequest::default()).await.map(|_| ());
+                    closed = closed.and(lane);
                 }
-                Ok(())
+                closed
             }
             PyServerEnv::Vector(env) => env.close(CloseRequest::default()).await.map(|_| ()),
         }

@@ -273,6 +273,7 @@ impl PyEnvServer {
     /// The env stays on this thread: every reset/step/render/close runs here,
     /// so an env built on the main thread is driven from it.
     fn serve(&self, py: Python<'_>) -> PyResult<()> {
+        self.refuse_inherited()?;
         let resources = take_resources(&self.state, "serve", ServerState::RunningForeground)?;
         let address = self.address.clone();
         let shutdown = self.shutdown.clone();
@@ -288,6 +289,7 @@ impl PyEnvServer {
 
     /// Start serving on a background thread.
     fn start(&self, py: Python<'_>) -> PyResult<()> {
+        self.refuse_inherited()?;
         let resources = take_resources(&self.state, "start", ServerState::StartingBackground)?;
         let address = self.address.clone();
         let shutdown = self.shutdown.clone();
@@ -328,9 +330,7 @@ impl PyEnvServer {
     #[pyo3(signature = (timeout=None))]
     fn wait(&self, py: Python<'_>, timeout: Option<f64>) -> PyResult<bool> {
         let timeout = parse_wait_timeout(timeout)?;
-        if self.inherited() {
-            return Ok(true);
-        }
+        self.refuse_inherited()?;
         py.detach(|| wait_background_server(&self.state, timeout))
     }
 
@@ -396,6 +396,13 @@ impl PyEnvServer {
     /// parent's, and nothing here could wait for them.
     fn inherited(&self) -> bool {
         self.process != std::process::id()
+    }
+
+    fn refuse_inherited(&self) -> PyResult<()> {
+        if self.inherited() {
+            return Err(crate::types::inherited("EnvServer"));
+        }
+        Ok(())
     }
 }
 

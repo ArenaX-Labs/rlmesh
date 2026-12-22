@@ -47,7 +47,7 @@ mod host_keys;
 mod hosting;
 
 pub(crate) use host_keys::KeyFile;
-pub(crate) use hosting::{open_listener_tuned, open_one_link};
+pub(crate) use hosting::{open_listener_tuned, open_one_link, taken};
 
 pub use credentials::{LOCAL_KEY, STATE_DIR_VAR, credential, daemon_dir, link_auth, write_private};
 pub use hosting::{
@@ -920,10 +920,7 @@ impl SessionAddress {
                     codec::decode_handshake_reply(&sample.payload().to_bytes())
                     && refusal.status == CtlStatus::Incompatible
                 {
-                    return SessionError::NotSession(format!(
-                        "{} is taken: {}. To serve something else, use another port (\":0\" picks a free one)",
-                        self.base, refusal.message
-                    ));
+                    return hosting::taken_by(self.base, &refusal.message);
                 }
             }
         }

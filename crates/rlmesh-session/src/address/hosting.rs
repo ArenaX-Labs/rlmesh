@@ -596,6 +596,41 @@ pub(crate) async fn open_listener_tuned(
     opened
 }
 
+/// Why a server cannot listen at `base` for session `name`, when something listens there already.
+pub(crate) async fn taken(base: SocketAddr, name: &str) -> Option<SessionError> {
+    if base.port() == 0 || !listening(base).await {
+        return None;
+    }
+    let within = PROBE_AFTER * 3;
+    let deadline = tokio::time::Instant::now() + within;
+    let address = SessionAddress {
+        key: hosted_key(joinable(base)),
+        ..SessionAddress::new(joinable(base), name).ok()?
+    };
+    let asked = async {
+        let transport = address.link(deadline, within).await.ok()?;
+        let asking = crate::wire::ParticipantId::new("server").ok()?;
+        Some(
+            address
+                .pair_server_refusal(transport.control(), asking)
+                .await,
+        )
+    };
+    let refused = tokio::time::timeout_at(deadline, asked).await;
+    Some(
+        refused
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| taken_by(base, "another program listens there")),
+    )
+}
+
+pub(super) fn taken_by(base: SocketAddr, whom: &str) -> SessionError {
+    SessionError::NotSession(format!(
+        "{base} is taken: {whom}. To serve something else, use another port (\":0\" picks a free one)"
+    ))
+}
+
 pub(crate) const RUNTIME_DIR_VAR: &str = "RLMESH_RUNTIME_DIR";
 
 const PRIVATE_DIR_PREFIX: &str = ".rlmesh-link-";
