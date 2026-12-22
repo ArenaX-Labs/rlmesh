@@ -1,167 +1,173 @@
-// `Robot.control` over a scripted addon: what the hardware is told, whatever ends the loop.
+// `control` over a scripted addon: what the hardware is told, whatever ends it.
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { RLMeshError } from '../src/error.js';
-import { Robot, type ControlOptions } from '../src/robot.js';
+import { defineRobot } from '../src/parts.js';
+import { connectRobot, type ConnectedRobot } from '../src/robot.js';
 
 type Due = { path: string; value?: { name: string; dtype: string; data: Uint8Array }[]; safe?: string; handover?: string[] } | Error | null;
-const state: { dues: Due[]; log: string[] } = ((globalThis as any).scripted = { dues: [], log: [] });
+/** What `due` answers next for each part, what happened, and what to do when a part has no more answers. */
+interface Script { dues: Record<string, Due[]>; log: string[]; done(path: string): void }
+const script: Script = ((globalThis as any).script = { dues: {}, log: [], done: () => {} });
 const dir = mkdtempSync(join(tmpdir(), 'rlmesh-control-'));
 after(() => rmSync(dir, { recursive: true, force: true }));
 process.env.RLMESH_NATIVE = join(dir, 'addon.cjs');
 writeFileSync(
   process.env.RLMESH_NATIVE,
-  `const { dues, log } = globalThis.scripted;
+  `const { script } = globalThis;
+const field = { name: 'pos', dtype: 'float32', elements: 1 };
 module.exports = {
   version: () => 'test',
   NativeRate: class { sleep() { return new Promise((r) => setImmediate(r)); } },
-  connectRobot: async () => ({
-    fields: {}, due: (path) => {
-      globalThis.scripted.asked?.push(path);
-      const due = dues.shift() ?? null;
+  connectRobot: async (address, name, parts) => ({
+    fields: Object.fromEntries(Object.keys(JSON.parse(parts)).map((path) => [path, [field]])),
+    publish: (path, [bytes]) => script.log.push(path + ' reads ' + new Float32Array(bytes.slice().buffer)[0]),
+    due: (path) => {
+      const due = script.dues[path]?.shift();
+      if (due === undefined) script.done(path);
       if (due instanceof Error) throw due;
-      return due;
+      return due ?? null;
     },
-    clearEstop: async () => { throw new Error('FORBIDDEN\\ncart-2 latched this e-stop'); }, handoverDone: () => log.push('handover done'), close: async () => log.push('left'),
+    clearEstop: async () => { throw new Error('FORBIDDEN\\ncart-2 latched this e-stop'); },
+    handoverDone: () => script.log.push('handover done'),
+    close: async () => script.log.push('left'),
   }),
 };`,
 );
 
 const command = (path: string, x: number): Due => ({ path, value: [{ name: 'pos', dtype: 'float32', data: new Uint8Array(Float32Array.of(x).buffer) }] });
-const joints = { kind: 'joints', count: 1, hz: 100, command: 'velocity', safe: 'brake' } as const;
+const wheel = { kind: 'joints', count: 1, fields: ['pos'], hz: 100, command: 'velocity', safe: 'brake' } as const;
+const cart = defineRobot({ name: 'cart', parts: { wheel } });
+const never = new Promise<never>(() => {});
+const boom = () => { throw new Error('bus'); };
 
-/** Runs a wheel's loop on `dues`, and `then` once they are played. */
-async function play(dues: Due[], then: (stop: AbortController, robot: Robot<any>) => unknown, more: { tick?: () => void; command?: () => void; safe?: () => void } = {}) {
-  state.dues.splice(0, Infinity, ...dues);
-  state.log.length = 0;
-  const stop = new AbortController();
-  const robot = await Robot.connect('cart', { wheel: joints });
-  const opts: ControlOptions = {
-    signal: stop.signal,
-    tick: () => {
-      more.tick?.();
-      if (!state.dues.length) return then(stop, robot);
-    },
-  };
-  const handler = {
-    command: (v: Float32Array) => (state.log.push(`go ${v[0]}`), more.command?.()),
-    safe: (behaviour: string) => (state.log.push(behaviour), more.safe?.()),
-  };
-  const ended = await robot.control({ wheel: handler }, opts).then(() => 'resolved', (e: Error) => e.message);
-  return { ended, log: [...state.log] };
+function play(dues: Record<string, Due[]>, done: (path: string) => void = () => {}) {
+  Object.assign(script, { dues, done });
+  script.log.length = 0;
 }
+/** Plays `dues` on a cart, and `then` once they are done. How `control` ended, and what happened. */
+async function drive(dues: Due[], then: (stop: AbortController, robot: ConnectedRobot<any>) => void, more: { read?: () => any; command?: () => void; safe?: () => void } = {}) {
+  const stop = new AbortController();
+  const robot = await connectRobot(cart);
+  play({ wheel: dues }, () => then(stop, robot));
+  const ended = await robot.control({
+    wheel: {
+      ...(more.read && { read: more.read }),
+      command: (v) => (script.log.push(`go ${v[0]}`), more.command?.()),
+      safe: (behaviour) => (script.log.push(behaviour), more.safe?.()),
+    },
+  }, { signal: stop.signal }).then(() => 'resolved', (e: Error) => e.message);
+  return { ended, log: [...script.log] };
+}
+const abort = (stop: AbortController) => stop.abort();
 
-test('a moving part is braked once before the loop ends, whatever ends it', async () => {
-  const abort = (stop: AbortController) => stop.abort();
-  assert.deepEqual(await play([command('wheel', 3)], abort), { ended: 'resolved', log: ['go 3', 'brake'] });
-  assert.deepEqual(await play([command('wheel', 3)], (_, robot) => robot.close()), { ended: 'resolved', log: ['go 3', 'brake', 'left'] });
-  let reads = 0;
-  const sensor = () => {
-    if (++reads > 1) throw new Error('sensor');
-  };
-  assert.deepEqual(await play([command('wheel', 3)], abort, { tick: sensor }), { ended: 'sensor', log: ['go 3', 'brake'] });
-  const bus = () => {
-    throw new Error('bus');
-  };
-  assert.deepEqual(await play([command('wheel', 3)], abort, { command: bus }), { ended: 'bus', log: ['go 3', 'brake'] });
+test('a moving part is braked once before control ends, whatever ends it', async () => {
+  assert.deepEqual(await drive([command('wheel', 3)], abort), { ended: 'resolved', log: ['go 3', 'brake'] });
+  assert.deepEqual(await drive([command('wheel', 3)], (_, robot) => void robot.close()), { ended: 'resolved', log: ['go 3', 'brake', 'left'] });
+  assert.deepEqual(await drive([command('wheel', 3)], abort, { command: boom }), { ended: 'bus', log: ['go 3', 'brake'] });
+  const readsOnce = () => (script.log.includes('wheel reads 0') ? boom() : [0]);
+  assert.deepEqual(await drive([command('wheel', 3)], () => {}, { read: readsOnce }), { ended: 'bus', log: ['go 3', 'wheel reads 0', 'brake'] });
 });
 
-test('an e-stop, which names no part, brakes at once and the loop goes on', async () => {
-  const seen = await play([command('wheel', 3), { path: '', safe: 'brake' }, { path: '', safe: 'brake' }, command('wheel', 1)], (stop) => stop.abort());
+test('an e-stop, which names no part, brakes at once and control goes on', async () => {
+  const seen = await drive([command('wheel', 3), { path: '', safe: 'brake' }, { path: '', safe: 'brake' }, command('wheel', 1)], abort);
   assert.deepEqual(seen.log, ['go 3', 'brake', 'go 1', 'brake']);
 });
 
-test('a brake that fails is tried again, and its error is the one reported', async () => {
+test('a brake that fails is tried again, its error is reported, and one that keeps failing says the part may move', async () => {
   let failures = 1;
-  const safe = () => {
-    if (failures--) throw new Error('bus');
-  };
-  assert.deepEqual(await play([command('wheel', 3), { path: 'wheel', safe: 'brake' }], (stop) => stop.abort(), { safe }), { ended: 'bus', log: ['go 3', 'brake', 'brake'] });
-});
-
-test('a brake that fails once the loop is over is tried again, and one that keeps failing is reported', async () => {
-  let failures = 1;
-  const once = () => {
-    if (failures--) throw new Error('bus');
-  };
-  const abort = (stop: AbortController) => stop.abort();
-  assert.deepEqual(await play([command('wheel', 3)], abort, { safe: once }), { ended: 'bus', log: ['go 3', 'brake', 'brake'] });
-  const never = () => {
-    throw new Error('bus');
-  };
-  assert.match((await play([command('wheel', 3)], abort, { safe: never })).ended, /^wheel may still be moving: safe failed \(Error: bus\)$/);
+  const once = () => (failures-- > 0 ? boom() : undefined);
+  assert.deepEqual(await drive([command('wheel', 3), { path: 'wheel', safe: 'brake' }], () => {}, { safe: once }), { ended: 'bus', log: ['go 3', 'brake', 'brake'] });
+  failures = 1;
+  assert.deepEqual(await drive([command('wheel', 3)], abort, { safe: once }), { ended: 'bus', log: ['go 3', 'brake', 'brake'] });
+  assert.match((await drive([command('wheel', 3)], abort, { safe: boom })).ended, /^wheel may still be moving: safe failed \(Error: bus\)$/);
 });
 
 test('a robot whose name was taken brakes, and then control says so', async () => {
-  const taken = new Error('NAME_TAKEN\nanother process joined as robot cart');
-  state.dues.splice(0, Infinity, command('wheel', 3), { path: 'wheel', safe: 'brake' }, taken);
-  state.log.length = 0;
-  const robot = await Robot.connect('cart', { wheel: joints });
-  const wheel = { command: () => state.log.push('go'), safe: (behaviour: string) => state.log.push(behaviour) };
-  await assert.rejects(robot.control({ wheel }), (e) => e instanceof RLMeshError && e.code === 'NAME_TAKEN' && e.message === 'another process joined as robot cart');
-  assert.deepEqual(state.log, ['go', 'brake']);
+  const robot = await connectRobot(cart);
+  play({ wheel: [command('wheel', 3), { path: 'wheel', safe: 'brake' }, new Error('NAME_TAKEN\nanother process joined as robot cart')] });
+  const handler = { command: () => script.log.push('go'), safe: (behaviour: string) => script.log.push(behaviour) };
+  await assert.rejects(robot.control({ wheel: handler }), (e) => e instanceof RLMeshError && e.code === 'NAME_TAKEN' && e.message === 'another process joined as robot cart');
+  assert.deepEqual(script.log, ['go', 'brake']);
 });
 
 test('a refused clear says who holds the stop', async () => {
-  const robot = await Robot.connect('cart', { wheel: joints });
+  const robot = await connectRobot(cart);
   await assert.rejects(robot.clearEstop(), { name: 'RLMeshError', code: 'FORBIDDEN', message: 'cart-2 latched this e-stop' });
 });
 
-test('close waits for a command in flight, and brakes after it', async () => {
-  state.dues.splice(0, Infinity, command('wheel', 3));
-  state.log.length = 0;
-  const robot = await Robot.connect('cart', { wheel: joints });
+test('close brakes at once, waits for a command in flight, and brakes after it', async () => {
+  const robot = await connectRobot(cart);
+  play({ wheel: [command('wheel', 3)] });
   let written = () => {};
   const writing = new Promise<void>((started) => {
-    void robot.control({
-      wheel: { command: () => (started(), new Promise<void>((r) => (written = () => (state.log.push('written'), r())))), safe: () => state.log.push('brake') },
-    });
+    void robot.control({ wheel: { command: () => (started(), new Promise<void>((r) => (written = () => (script.log.push('written'), r())))), safe: () => script.log.push('brake') } });
   });
   await writing;
   await assert.rejects(robot.control({ wheel: { command: () => {}, safe: () => {} } }), /already has a control loop/);
-  const closed = robot.close().then(() => state.log.push('closed'));
+  const closed = robot.close().then(() => script.log.push('closed'));
   await new Promise((r) => setImmediate(r));
   written();
   await closed;
-  assert.deepEqual(state.log, ['brake', 'left', 'written', 'brake', 'closed']);
+  assert.deepEqual(script.log, ['brake', 'left', 'written', 'brake', 'closed']);
+});
+
+test('a slow part holds up no other, and one that never settles holds up no brake', async (t) => {
+  const robot = await connectRobot(defineRobot({ name: 'two', parts: { cam: { kind: 'value', hz: 10 }, arm: wheel, tool: wheel } }));
+  const stop = new AbortController();
+  play({ arm: [], tool: [command('tool', 1), command('tool', 2), command('tool', 3)] }, (path) => path === 'tool' && stop.abort());
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const controlled = robot.control({
+    cam: { read: () => never },
+    arm: { read: () => never, command: () => {}, safe: () => {} },
+    tool: { command: (v) => script.log.push(`tool ${v[0]}`), safe: () => script.log.push('tool safe') },
+  }, { signal: stop.signal });
+  await controlled;
+  assert.deepEqual(script.log, ['tool 1', 'tool 2', 'tool 3', 'tool safe']);
+
+  const stuck = new AbortController();
+  play({ arm: [command('arm', 1)], tool: [command('tool', 1), null] }, (path) => path === 'tool' && stuck.abort());
+  const ended = assert.rejects(robot.control({
+    arm: { command: () => never, safe: () => script.log.push('arm safe') },
+    tool: { command: () => {}, safe: () => script.log.push('tool safe') },
+  }, { signal: stuck.signal }), { code: 'UNSAFE', message: /has not returned/ });
+  while (script.log.length < 2) await new Promise((r) => setImmediate(r));
+  assert.deepEqual(script.log.sort(), ['arm safe', 'tool safe'], 'both at once, with a command still out');
+  t.mock.timers.tick(5000);
+  await ended;
 });
 
 test('a part named like a group is asked for itself', async () => {
-  const asked: string[] = [];
-  (globalThis as any).scripted.asked = asked;
-  const robot = await Robot.connect('two', { base: joints, tool: { ...joints, group: 'base' } });
+  const asked = new Set<string>();
+  const robot = await connectRobot(defineRobot({ name: 'two', parts: { base: wheel, tool: { ...wheel, group: 'base' } } }));
   const stop = new AbortController();
+  play({}, (path) => void (asked.add(path).size === 2 && stop.abort()));
   const handler = { command: () => {}, safe: () => {} };
-  await robot.control({ base: handler, tool: handler }, { signal: stop.signal, tick: () => void (asked.length >= 2 && stop.abort()) });
-  assert.deepEqual(asked, ['base', 'tool']);
+  await robot.control({ base: handler, tool: handler }, { signal: stop.signal });
+  assert.deepEqual([...asked], ['base', 'tool']);
 });
 
-test('a part nobody commanded is not told to be safe', async () => {
-  assert.deepEqual(await play([{ path: 'wheel', safe: 'brake' }], (stop) => stop.abort()), { ended: 'resolved', log: [] });
+test('a part nobody commanded is not told to be safe, and no command follows an abort', async () => {
+  assert.deepEqual(await drive([{ path: 'wheel', safe: 'brake' }], abort), { ended: 'resolved', log: [] });
+  const seen = await drive([null], (stop) => (script.dues.wheel!.push(command('wheel', 9)), stop.abort()));
+  assert.deepEqual(seen, { ended: 'resolved', log: [] });
 });
 
-test('no command follows an abort inside a tick', async () => {
-  const seen = await play([null], (stop) => {
-    state.dues.push(command('wheel', 9));
-    stop.abort();
-  });
-  assert.deepEqual(seen.log, []);
-});
-
-test('a group is asked once a tick, and its old part is safe before the new one moves', async () => {
-  state.dues.splice(0, Infinity, command('arm', 1), { path: 'tool', handover: ['g', 'arm', 'tool'] }, command('tool', 2));
-  state.log.length = 0;
-  const robot = await Robot.connect('two', { arm: { ...joints, group: 'g', safe: 'hold' }, tool: { ...joints, group: 'g', safe: 'hold' } });
-  const part = (name: string) => ({ command: (v: Float32Array) => state.log.push(`${name} ${v[0]}`), safe: () => state.log.push(`${name} safe`) });
+test("a group's old part is safe before the new one moves", async () => {
+  const joint = { ...wheel, group: 'g', safe: 'hold' } as const;
+  const robot = await connectRobot(defineRobot({ name: 'two', parts: { arm: joint, tool: joint } }));
   const stop = new AbortController();
-  await robot.control({ arm: part('arm'), tool: part('tool') }, { signal: stop.signal, tick: () => void (state.dues.length || stop.abort()) });
-  assert.deepEqual(state.log, ['arm 1', 'arm safe', 'handover done', 'tool 2', 'tool safe']);
+  play({ arm: [command('arm', 1), { path: 'tool', handover: ['g', 'arm', 'tool'] }, command('tool', 2)] }, () => stop.abort());
+  const part = (name: string) => ({ command: (v: Float32Array) => script.log.push(`${name} ${v[0]}`), safe: () => script.log.push(`${name} safe`) });
+  await robot.control({ arm: part('arm'), tool: part('tool') }, { signal: stop.signal });
+  assert.deepEqual(script.log, ['arm 1', 'arm safe', 'handover done', 'tool 2', 'tool safe']);
 });
 
-test('a handler missing at run time is refused before anything moves', async () => {
-  const robot = await Robot.connect('cart', { wheel: joints });
+test('a handler that is missing, or for no part, is refused before anything moves', async () => {
+  const robot = await connectRobot(cart);
   await assert.rejects(robot.control({ wheel: { command: () => {} } } as any), /needs a command and a safe handler for wheel/);
+  await assert.rejects(robot.control({ wheel: { command: () => {}, safe: () => {} }, whel: { read: () => 1 } } as any), /cart has no part 'whel'/);
 });

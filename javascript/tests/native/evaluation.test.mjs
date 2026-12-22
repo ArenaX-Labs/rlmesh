@@ -7,6 +7,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
+import { inspect } from 'node:util';
 
 const REPO = new URL('../../../', import.meta.url).pathname;
 const DIST = new URL('../../dist/node.js', import.meta.url).href;
@@ -130,6 +131,12 @@ test('a server whose step never settles still closes, and closes its environment
   await ran;
   await server.closed;
   assert.equal(closed, 1);
+});
+
+test("a served environment's key is in its address, never in what inspecting shows", async () => {
+  await using server = await serve(still(), FREE);
+  const key = server.address.split('#')[1].split('/')[0];
+  assert.ok(key.length > 52 && !inspect(server).includes(key));
 });
 
 test('8 copies have their own state, and an async model is asked for several at once', async () => {

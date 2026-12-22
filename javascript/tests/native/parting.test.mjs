@@ -14,13 +14,13 @@ import { setTimeout as sleep } from 'node:timers/promises';
 const state = mkdtempSync(join(tmpdir(), 'rlmesh-parting-'));
 after(() => rmSync(state, { recursive: true, force: true }));
 process.env.RLMESH_STATE_DIR = state;
-const { Host, Robot } = await import('../../dist/node.js');
+const { connectRobot, hostSession } = await import('../../dist/node.js');
 const REPO = new URL('../../../', import.meta.url).pathname;
 const WHEEL = { wheel: { kind: 'joints', names: ['axle'], fields: ['pos'], hz: 100, command: 'velocity', safe: 'brake' } };
 
 /** A cart whose last answer was a command, with nobody asking after it. */
 async function turning(t, host) {
-  const cart = await Robot.connect('cart', WHEEL, { session: host });
+  const cart = await connectRobot({ name: 'cart', parts: WHEEL }, { session: host });
   await cart.arm();
   const driver = spawn('uv', ['run', '--no-sync', 'python', join(REPO, 'javascript/tests/native/spin.py'), host.address], { cwd: REPO, stdio: ['ignore', 'ignore', 'inherit'] });
   t.after(() => driver.kill());
@@ -35,7 +35,7 @@ async function turning(t, host) {
 const braked = (due) => assert.deepEqual([due?.safe, due?.value], ['brake', undefined]);
 
 test('a robot closed after a command answers its safe behaviour once, and is then closed', async (t) => {
-  await using host = await Host.open();
+  await using host = await hostSession();
   const cart = await turning(t, host);
   await cart.native.close();
   braked(cart.native.due('wheel'));
@@ -47,12 +47,12 @@ test('a robot closed after a command answers its safe behaviour once, and is the
 test('a robot that joined a restarted host brakes before anything else', async (t) => {
   process.env.RLMESH_HOST_IDENTITY = identity();
   t.after(() => delete process.env.RLMESH_HOST_IDENTITY);
-  const first = await Host.open();
+  const first = await hostSession();
   const cart = await turning(t, first);
   assert.ok(cart.edgeStats('wheel').accepted > 0);
   const address = first.address.split('#')[0];
   await first.close();
-  await using _again = await Host.open({ address });
+  await using _again = await hostSession(address);
   while (cart.edgeStats('wheel').accepted > 0) await sleep(10);
   braked(cart.native.due('wheel'));
   assert.equal(cart.native.due('wheel'), null);
@@ -62,8 +62,8 @@ test('a robot that joined a restarted host brakes before anything else', async (
 test('a robot closed while it rejoins lets go of its name', async (t) => {
   process.env.RLMESH_HOST_IDENTITY = identity();
   t.after(() => delete process.env.RLMESH_HOST_IDENTITY);
-  const first = await Host.open();
-  const cart = await Robot.connect('cart', WHEEL, { session: first });
+  const first = await hostSession();
+  const cart = await connectRobot({ name: 'cart', parts: WHEEL }, { session: first });
   const address = first.address.split('#')[0];
   await first.close();
   // Something that never answers has the host's port, so the robot stays in the middle of joining.
@@ -75,8 +75,8 @@ test('a robot closed while it rejoins lets go of its name', async (t) => {
   for (const socket of sockets) socket.destroy();
   mute.close();
   await once(mute, 'close');
-  await using again = await Host.open({ address });
-  await using next = await Robot.connect('cart', WHEEL, { session: again });
+  await using again = await hostSession(address);
+  await using next = await connectRobot({ name: 'cart', parts: WHEEL }, { session: again });
   await next.arm();
   assert.equal(next.mode, 'armed');
 });

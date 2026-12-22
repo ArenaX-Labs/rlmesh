@@ -6,6 +6,6 @@
     "paths": { "rlmesh": ["../../javascript/src/node.ts"] },
     "typeRoots": ["../../javascript/node_modules/@types"]
   },
-  "include": ["cart", "node"],
+  "include": ["cart", "desk-arm"],
   "exclude": []
 }

@@ -32,7 +32,8 @@ export async function serve(what: Env<any, any> | Model, address?: string, optio
     : await wait(() => addon().serveModel(nativeModel(what, failure), address ?? '127.0.0.1:0/model'));
 
   const server: Server = {
-    address: native.address,
+    // A getter, so that printing the server does not print its key.
+    get address() { return native.address; },
     closed: wait(() => native.wait()).finally(() => {
       open.delete(server);
       signal?.removeEventListener('abort', server.close);

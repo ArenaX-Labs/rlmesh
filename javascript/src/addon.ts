@@ -71,7 +71,7 @@ export interface Addon {
   float16Bytes(values: Float64Array): Uint8Array;
   openHost(address: string): Promise<{ readonly address: string; close(): Promise<void> }>;
   connectRobot(address: string, name: string, parts: string, timeout: number): Promise<NativeRobot>;
-  startRecorder(address: string, path: string, name: string, timeout: number): Promise<{ close(): Promise<unknown> }>;
+  startRecorder(address: string, path: string, name: string, timeout: number): Promise<{ close(): Promise<{ messages: number; bytes: number }> }>;
   NativeRate: new (hz: number) => { sleep(): Promise<number> };
 }
 

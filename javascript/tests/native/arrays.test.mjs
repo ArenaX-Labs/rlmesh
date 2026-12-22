@@ -18,8 +18,8 @@ writeFileSync(
 module.exports = { ...require(${JSON.stringify(addon)}), connectRobot: async () => ({ fields, publish: (path, [bytes]) => globalThis.seen.push(Buffer.from(bytes)) }) };`,
 );
 delete globalThis.Float16Array;
-const { Robot } = await import('../../dist/node.js');
-const robot = await Robot.connect('r', {});
+const { connectRobot } = await import('../../dist/node.js');
+const robot = await connectRobot({ name: 'r', parts: {} });
 const published = (path, value) => (robot.publish(path, value), seen.pop());
 const u16 = (bytes) => [bytes.readUInt16LE(0), bytes.readUInt16LE(2)];
 

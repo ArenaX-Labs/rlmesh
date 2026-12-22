@@ -1,56 +1,47 @@
 import { addon, wait } from './addon.js';
 import { open } from './open.js';
 
-/** The address of a session; none is the local one. */
-export const address = (session: Host | string = ''): string => (typeof session === 'string' ? session : session.address);
+/** A session: its address, or the one that `hostSession` gave. */
+export type SessionAddress = string | { readonly address: string };
 
-/** A session host in this process. */
-export class Host implements AsyncDisposable {
-  private constructor(private readonly native: { readonly address: string; close(): Promise<void> }) {
-    open.add(this);
-  }
+/** What the addon calls it. None is the local session. */
+export const address = (session: SessionAddress = ''): string => (typeof session === 'string' ? session : session.address);
 
-  /** Host a session, on a port the system picks unless `address` names one. */
-  static async open(opts: { address?: string } = {}): Promise<Host> {
-    return new Host(await wait(() => addon().openHost(opts.address ?? ':0')));
-  }
-
+/** A session hosted in this process, until it is closed. */
+export interface HostedSession extends AsyncDisposable {
   /** What others connect to. It holds the session's key: treat it as a password. */
-  get address(): string {
-    return this.native.address;
-  }
-
-  close(): Promise<void> {
-    open.delete(this);
-    return wait(() => this.native.close());
-  }
-  [Symbol.asyncDispose](): Promise<void> {
-    return this.close();
-  }
+  readonly address: string;
+  close(): Promise<void>;
 }
 
-export interface RecordStats {
-  messages: number;
-  bytes: number;
+/** Host a session, on a port that the system picks unless `address` names one. */
+export async function hostSession(address = ':0'): Promise<HostedSession> {
+  const native = await wait(() => addon().openHost(address));
+  const session: HostedSession = {
+    // A getter, so that printing the session does not print its key.
+    get address() { return native.address; },
+    close: () => wait(() => native.close()).finally(() => open.delete(session)),
+    [Symbol.asyncDispose]: () => session.close(),
+  };
+  open.add(session);
+  return session;
 }
 
-/** A recording of a whole session, as an MCAP file any MCAP reader opens. */
-export class SessionRecorder implements AsyncDisposable {
-  private stats?: Promise<RecordStats>;
-  private constructor(private readonly native: { close(): Promise<unknown> }) {
-    open.add(this);
-  }
+/** A recording of a whole session, until it is closed. */
+export interface Recording extends AsyncDisposable {
+  /** Finish the file, and say what it holds. */
+  close(): Promise<{ messages: number; bytes: number }>;
+}
 
-  static async start(path: string, opts: { session?: Host | string; name?: string; timeoutMs?: number } = {}): Promise<SessionRecorder> {
-    return new SessionRecorder(await wait(() => addon().startRecorder(address(opts.session), path, opts.name ?? 'recorder', (opts.timeoutMs ?? 10_000) / 1000)));
-  }
-
-  /** Finish the file. */
-  close(): Promise<RecordStats> {
-    open.delete(this);
-    return (this.stats ??= wait(() => this.native.close()) as Promise<RecordStats>);
-  }
-  async [Symbol.asyncDispose](): Promise<void> {
-    await this.close();
-  }
+/** Record a whole session to `path`, as an MCAP file that any MCAP reader opens. */
+export async function recordSession(path: string, options: { session?: SessionAddress; name?: string; timeoutMs?: number } = {}): Promise<Recording> {
+  const { session, name = 'recorder', timeoutMs = 10_000 } = options;
+  const native = await wait(() => addon().startRecorder(address(session), path, name, timeoutMs / 1000));
+  let closed: ReturnType<Recording['close']> | undefined;
+  const recording: Recording = {
+    close: () => (closed ??= wait(() => native.close()).finally(() => open.delete(recording))),
+    [Symbol.asyncDispose]: async () => void (await recording.close()),
+  };
+  open.add(recording);
+  return recording;
 }

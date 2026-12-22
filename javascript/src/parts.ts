@@ -1,4 +1,4 @@
-import type { Numbers, TypedArray } from './arrays.js';
+import type { Numbers, Sized, TypedArray } from './arrays.js';
 
 interface Published {
   hz: number;
@@ -50,9 +50,23 @@ export type Part =
 /** A robot's parts, by path. */
 export type Parts = Readonly<Record<string, Part>>;
 
+/** A robot: its name in a session, and its parts. */
+export interface Robot<P extends Parts = Parts> {
+  readonly name: string;
+  readonly parts: P;
+}
 type Keys<T> = T extends unknown ? keyof T : never;
 /** Refuses an option no part has, such as a misspelt one. */
-export type Known<P> = { [K in keyof P]: { [O in Exclude<keyof P[K], Keys<Part>>]: never } };
+type Known<P> = { [K in keyof P]: { [O in Exclude<keyof P[K], Keys<Part>>]: never } };
+
+/** Describe a robot once, for the program that is the robot and for the pages that show it. */
+export function defineRobot<const P extends Parts>(robot: { name: string; parts: P & Known<P> }): Robot<P> {
+  return robot;
+}
+
+/** The parts as a session reads them: `holdMaxMs` is `hold_max_ms`. Paths and field names stay as they are. */
+export const partsJson = (parts: Parts) =>
+  JSON.stringify(Object.fromEntries(Object.entries(parts).map(([path, part]) => [path, Object.fromEntries(Object.entries(part).map(([k, v]) => [k.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`), v]))])));
 
 type Fields<P extends Part> =
   P extends { kind: 'joints' | 'hand' } ? (P extends { fields: readonly (infer F extends string)[] } ? F : 'pos' | 'vel')
@@ -72,10 +86,11 @@ export type PartSample<P extends Part> =
   : IsUnion<Fields<P>> extends true ? Record<Fields<P>, Numbers>
   : Numbers | Record<Fields<P>, Numbers>;
 
-/** A command as the robot receives it: what `publish` takes, as arrays. */
+type JointsOf<P> = P extends { names: infer Names extends readonly string[] } ? Names['length'] : P extends { count: infer Count } ? Count : number;
+/** A command as the robot receives it: what `read` gives, as arrays. */
 export type CommandOf<P extends Part> =
   P extends { kind: 'pose' | 'velocity' | 'wrench' } ? Record<Fields<P>, Float32Array<ArrayBuffer>>
-  : P extends { kind: 'joints' | 'hand' } ? Float32Array<ArrayBuffer>
+  : P extends { kind: 'joints' | 'hand' } ? Sized<Float32Array<ArrayBuffer>, JointsOf<P>>
   : P extends { kind: 'gripper' | 'value' } ? number
   : P extends { kind: 'switch' } ? boolean
   : TypedArray | Record<string, TypedArray>;
