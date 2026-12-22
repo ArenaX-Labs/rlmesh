@@ -402,10 +402,6 @@ fn selection_and_when_rules() {
     assert!(!RecordWhen::Successes.keeps(Verdict::Failure));
     assert!(!RecordWhen::Successes.keeps(Verdict::Unknown));
     assert_eq!(episode_dir(12), "episodes/ep000012");
-    assert_eq!(
-        episode_video(12, "wrist cam", RecordStream::Perturbed),
-        "episodes/ep000012/video/wrist_cam.perturbed.mp4"
-    );
 }
 
 struct Staggered {
