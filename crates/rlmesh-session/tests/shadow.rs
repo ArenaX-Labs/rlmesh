@@ -316,20 +316,15 @@ async fn operator_hand_back(resume: Resume) {
     })
     .await;
     let manual = resume == Resume::Manual;
-    let (preempted, parked) = if manual {
-        (SkipReason::Parked, SkipReason::Parked)
-    } else {
-        (SkipReason::NoLease, SkipReason::NoLease)
-    };
 
     let operator = world.controller("operator", PriorityClass::Operator).await;
     operator.acquire().await.expect("operator preempts");
     wait_until("the model preempted", || !model.holds()).await;
-    stopped(&model, &counter, preempted).await;
+    stopped(&model, &counter, SkipReason::Parked).await;
     let released = Instant::now();
     operator.release().await.expect("release");
     if manual {
-        stopped(&model, &counter, parked).await;
+        stopped(&model, &counter, SkipReason::Parked).await;
         assert!(world.host.snapshot().leases.is_empty());
         assert_eq!(model.resume(), vec!["ur10e:arm".to_string()]);
     }
@@ -352,7 +347,7 @@ async fn operator_hand_back(resume: Resume) {
             world.host.snapshot().leases.is_empty()
         })
         .await;
-        stopped(&model, &counter, parked).await;
+        stopped(&model, &counter, SkipReason::Parked).await;
         assert_eq!(model.resume(), vec!["ur10e:arm".to_string()]);
     }
     wait_until("the model back after the operator died", || model.holds()).await;
@@ -401,8 +396,8 @@ async fn operator_hand_back(resume: Resume) {
         assert_eq!(parked_events.len(), 2, "{:#?}", events.0);
         assert_eq!(
             parked_events[0],
-            "ur10e:arm was taken by operator at Operator; this controller stays stopped until \
-             controller.resume()"
+            "ur10e:arm was taken by operator (operator): this controller commands none of its \
+             parts until it is handed back or the controller resumed"
         );
     } else {
         assert!(parked_events.is_empty(), "{parked_events:?}");

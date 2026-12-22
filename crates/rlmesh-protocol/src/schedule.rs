@@ -6,6 +6,8 @@
 //! - **One inference in flight.** Starts fall on a fixed grid of slots, one per replan
 //!   period. A slot that falls while `predict` is busy is skipped (`busy_skip`), never
 //!   queued or replayed: the next start is the first slot still ahead.
+//! - **The first start** waits for no slot: until it, a skipped start is tried again after
+//!   [`WARMUP_RETRY`], counted once per replan period, and the grid begins where it starts.
 //! - **Skipped starts** keep their reason: `waiting_for` (an input never received in this
 //!   epoch), `stale_input`, `window_gap`, `decode`, `no_lease` (a standby or preempted
 //!   controller), `parked` (a higher class
@@ -34,6 +36,9 @@ use crate::wire::ContractMode;
 
 const LATENCIES: usize = 1024;
 
+/// How soon a start skipped before the first one is tried again.
+pub const WARMUP_RETRY: Duration = Duration::from_millis(10);
+
 /// Why a slot passed without a start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SkipReason {
@@ -52,8 +57,7 @@ pub enum SkipReason {
     /// A required input's publisher is gone: it left the session, or no
     /// longer declares the part (`publisher_gone`).
     PublisherGone,
-    /// A higher class took the controller's parts, and it holds none: it
-    /// waits to be resumed (`parked`).
+    /// A higher class took one of the controller's parts, so it commands none (`parked`).
     Parked,
 }
 
@@ -258,6 +262,9 @@ pub struct RunStats {
     pub latency_max: Option<Duration>,
     /// Whether the completion rate is drifting now.
     pub drifting: bool,
+    /// How long the run commanded nothing because a higher class took one of its parts: from
+    /// the first part taken until it held them all again.
+    pub parked: Duration,
     /// Each input bound to a part, in controller order: the samples its subscription
     /// received and the seqs it found missing.
     pub inputs: Vec<InputStats>,
@@ -294,6 +301,8 @@ pub struct StartSchedule {
     /// The first slot; the grid is `anchor + k × period`.
     anchor_ns: Option<i64>,
     next_ns: Option<i64>,
+    /// Before the first start: the end of the replan period its last skip counted in.
+    warming_ns: Option<i64>,
     /// The slot and the start time of the inference in flight.
     running: Option<(i64, i64)>,
     /// When drift detection starts counting (one window after the first
@@ -323,6 +332,7 @@ impl StartSchedule {
             expected_hz: hz,
             anchor_ns: None,
             next_ns: None,
+            warming_ns: None,
             running: None,
             armed_ns: None,
             completions: VecDeque::new(),
@@ -366,10 +376,24 @@ impl StartSchedule {
         self.slot_after(now_ns) - self.period_ns
     }
 
+    /// Whether a start happened yet.
+    pub fn started(&self) -> bool {
+        self.stats.starts > 0
+    }
+
     /// The slot due at `now_ns` passed without a start, for `reason`.
     pub fn skip(&mut self, now_ns: i64, reason: SkipReason) -> Option<RunEvent> {
-        self.count_skip(now_ns, reason, 1);
-        self.next_ns = Some(self.slot_after(now_ns));
+        let slot_after = self.slot_after(now_ns);
+        if self.started() {
+            self.count_skip(now_ns, reason, 1);
+            self.next_ns = Some(slot_after);
+        } else {
+            if self.warming_ns.replace(slot_after) != Some(slot_after) {
+                self.count_skip(now_ns, reason, 1);
+            }
+            let retry = i64::try_from(WARMUP_RETRY.as_nanos()).unwrap_or(i64::MAX);
+            self.next_ns = Some(now_ns + retry.min(self.period_ns));
+        }
         self.check_drift(now_ns)
     }
 
@@ -384,6 +408,10 @@ impl StartSchedule {
     /// `predict` starts now, on the slot due. Slots that fell between the
     /// due slot and now (the loop woke late) count as busy skips.
     pub fn start(&mut self, now_ns: i64) {
+        if !self.started() {
+            self.anchor_ns = Some(now_ns);
+            self.next_ns = Some(now_ns);
+        }
         let due = self.next_ns.unwrap_or(now_ns);
         let slot = if now_ns >= due {
             self.slot_of(now_ns)

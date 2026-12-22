@@ -46,7 +46,8 @@ fn drift_is_judged_from_one_window_after_the_first_start() {
 #[test]
 fn skipped_slots_keep_their_reason_and_a_late_start_counts_busy() {
     let mut s = StartSchedule::new(100.0);
-    s.next_start(0);
+    s.start(0);
+    s.finish(0);
     s.skip(MS, SkipReason::Waiting);
     assert_eq!(s.next_start(MS), 10 * MS);
     s.skip(10 * MS, SkipReason::NoLease);
@@ -57,6 +58,23 @@ fn skipped_slots_keep_their_reason_and_a_late_start_counts_busy() {
     assert_eq!(stats.skipped(SkipReason::NoLease), 1);
     assert_eq!(stats.skipped(SkipReason::Busy), 2);
     assert_eq!(s.next_start(46 * MS), 50 * MS);
+}
+
+#[test]
+fn the_first_start_waits_for_no_slot_and_begins_the_grid() {
+    let mut s = StartSchedule::new(1.0);
+    assert_eq!(s.next_start(0), 0);
+    let mut now = 0;
+    while now < 1_230 * MS {
+        s.skip(now, SkipReason::Waiting);
+        now = s.next_start(now);
+    }
+    assert_eq!(now, 1_230 * MS, "tried again every 10 ms");
+    assert_eq!(s.stats().skipped(SkipReason::Waiting), 2, "once per period");
+    s.start(now);
+    s.finish(now + MS);
+    assert_eq!(s.next_start(now + MS), 2_230 * MS);
+    assert_eq!(s.stats().skipped(SkipReason::Busy), 0);
 }
 
 #[test]

@@ -370,8 +370,8 @@ async fn an_operator_preempts_the_model_which_stays_stopped_until_resumed() {
         vec![(
             "ur10e:arm".to_string(),
             "operator".to_string(),
-            "ur10e:arm was taken by operator at Operator; this controller stays stopped until \
-             controller.resume()"
+            "ur10e:arm was taken by operator (operator): this controller commands none of its \
+             parts until it is handed back or the controller resumed"
                 .to_string()
         )]
     );
@@ -862,7 +862,7 @@ const EYE_ONE: &str = r#"{
 }"#;
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_operator_taking_one_eye_parks_only_that_eye() {
+async fn an_operator_taking_one_eye_stops_the_tracker_on_both_until_it_is_resumed() {
     let world = World::start_with(|config| config.rearm_robots = true).await;
     let eye = |name: &'static str| {
         let world = &world;
@@ -920,30 +920,21 @@ async fn an_operator_taking_one_eye_parks_only_that_eye() {
 
     operator.acquire().await.expect("the operator takes eye 1");
     operator.release().await.expect("and lets go");
-    let released = Instant::now();
-    wait_until("eye 1 safe, eye 2 driven", || {
-        edge_mode(&log_one) == Some(EdgeMode::Safe) && driven_since(&log_two, 0.25, released)
+    wait_until("both eyes safe", || {
+        edge_mode(&log_one) == Some(EdgeMode::Safe) && edge_mode(&log_two) == Some(EdgeMode::Safe)
     })
     .await;
     let parked: Vec<String> = tracker.parked().into_iter().map(|p| p.part).collect();
     assert_eq!(parked, ["eye-1:eyes"]);
-    let sent = tracker.stats().chunks_sent;
-    wait_until("eye 2 still commanded", || {
-        tracker.stats().chunks_sent >= sent + 10
+    let before = tracker.stats();
+    wait_until("starts parked", || {
+        tracker.stats().skipped(SkipReason::Parked) >= before.skipped(SkipReason::Parked) + 10
     })
     .await;
-    assert_eq!(tracker.stats().skipped(SkipReason::Parked), 0);
-    assert_eq!(edge_mode(&log_one), Some(EdgeMode::Safe));
-    assert!(
-        world
-            .host
-            .snapshot()
-            .leases
-            .iter()
-            .all(|l| l.holder.as_str() == "tracker"),
-        "only eye 2 is leased, to the tracker"
-    );
-    assert_eq!(tracker.leases().len(), 1);
+    let stats = tracker.stats();
+    assert_eq!(stats.chunks_sent, before.chunks_sent);
+    assert!(stats.parked > before.parked);
+    assert!(world.host.snapshot().leases.is_empty());
 
     assert_eq!(tracker.resume(), vec!["eye-1:eyes".to_string()]);
     let resumed = Instant::now();
@@ -951,6 +942,11 @@ async fn an_operator_taking_one_eye_parks_only_that_eye() {
         driven_since(&log_one, 0.25, resumed) && driven_since(&log_two, 0.25, resumed)
     })
     .await;
+
+    let parked = tracker.stats().parked;
+    let sent = tracker.stats().chunks_sent;
+    wait_until("more chunks", || tracker.stats().chunks_sent > sent).await;
+    assert_eq!(tracker.stats().parked, parked, "the count ended with it");
 
     tracker.stop();
     run.join().expect("run thread").expect("a clean stop");
@@ -1571,7 +1567,7 @@ fn stream(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_operator_hands_back_the_eye_it_took_and_only_that_eye_resumes() {
+async fn an_operator_hands_back_the_eye_it_took_and_the_tracker_drives_both_again() {
     let world = World::start_with(|config| {
         config.rearm_robots = true;
         config.lease_grace = NO_LAPSE;
@@ -1609,8 +1605,7 @@ async fn an_operator_hands_back_the_eye_it_took_and_only_that_eye_resumes() {
         }
     };
     let tracker = bind("tracker", EYES, PriorityClass::Model).await;
-    let first = bind("operator-1", EYE_ONE, PriorityClass::Operator).await;
-    let second = bind("operator-2", EYE_TWO, PriorityClass::Operator).await;
+    let operator = bind("operator", EYE_ONE, PriorityClass::Operator).await;
     let stop = Arc::new(AtomicBool::new(false));
     let (log_one, log_two): (Log, Log) = (Arc::default(), Arc::default());
     let loops = [
@@ -1632,20 +1627,22 @@ async fn an_operator_hands_back_the_eye_it_took_and_only_that_eye_resumes() {
     })
     .await;
 
-    first.acquire().await.expect("operator 1 takes eye 1");
-    second.acquire().await.expect("operator 2 takes eye 2");
-    let (streaming, streamer) = stream(&first, "one", 0.75);
+    operator.acquire().await.expect("the operator takes eye 1");
+    let (streaming, streamer) = stream(&operator, "one", 0.75);
     let taken = Instant::now();
-    wait_until("operator 1 driving eye 1", || {
+    wait_until("the operator driving eye 1", || {
         driven_since(&log_one, 0.75, taken)
     })
     .await;
-    wait_until("both eyes parked", || tracker.parked().len() == 2).await;
+    wait_until("the other eye given back", || {
+        tracker.leases().is_empty() && edge_mode(&log_two) == Some(EdgeMode::Safe)
+    })
+    .await;
 
     streaming.store(false, Ordering::Relaxed);
-    streamer.join().expect("operator 1 thread");
+    streamer.join().expect("the operator thread");
     let released = Instant::now();
-    let backs = first
+    let backs = operator
         .release_to(PriorityClass::Model)
         .await
         .expect("handed back");
@@ -1657,8 +1654,8 @@ async fn an_operator_hands_back_the_eye_it_took_and_only_that_eye_resumes() {
             taken: true,
         }]
     );
-    wait_until("the tracker driving eye 1 again", || {
-        driven_since(&log_one, 0.25, released)
+    wait_until("the tracker driving both eyes again", || {
+        driven_since(&log_one, 0.25, released) && driven_since(&log_two, 0.25, released)
     })
     .await;
     let since: Vec<_> = log_one
@@ -1693,12 +1690,8 @@ async fn an_operator_hands_back_the_eye_it_took_and_only_that_eye_resumes() {
         .expect("the tracker holds eye 1");
     assert_eq!(since[first_action].3, Some(tracker_lease.token));
 
-    let parked: Vec<(String, String)> = tracker
-        .parked()
-        .into_iter()
-        .map(|p| (p.part, p.by.to_string()))
-        .collect();
-    assert_eq!(parked, [("eye-2:eyes".into(), "operator-2".into())]);
+    assert!(tracker.parked().is_empty());
+    assert_eq!(tracker.leases().len(), 2);
     let handed: Vec<(String, String)> = tracker
         .drain_events()
         .into_iter()
@@ -1707,18 +1700,7 @@ async fn an_operator_hands_back_the_eye_it_took_and_only_that_eye_resumes() {
             _ => None,
         })
         .collect();
-    assert_eq!(handed, [("eye-1:eyes".into(), "operator-1".into())]);
-
-    second.release().await.expect("plain release");
-    wait_until("eye 2 safe", || edge_mode(&log_two) == Some(EdgeMode::Safe)).await;
-    let sent = tracker.stats().chunks_sent;
-    wait_until("eye 1 still commanded", || {
-        tracker.stats().chunks_sent >= sent + 10
-    })
-    .await;
-    assert_eq!(tracker.parked().len(), 1, "eye 2 stays parked");
-    assert_eq!(edge_mode(&log_two), Some(EdgeMode::Safe));
-    assert_eq!(tracker.leases().len(), 1, "only eye 1 is the tracker's");
+    assert_eq!(handed, [("eye-1:eyes".into(), "operator".into())]);
 
     tracker.stop();
     run.join().expect("run thread").expect("a clean stop");

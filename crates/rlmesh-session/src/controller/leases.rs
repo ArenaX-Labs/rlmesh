@@ -17,7 +17,7 @@ use crate::participant::Participant;
 use crate::schedule::RunEvent;
 
 use super::Controller;
-use super::parking::{Parked, Taken};
+use super::parking::{Over, Parked, Taken};
 
 const REQUEST_GAP: Duration = Duration::from_millis(50);
 
@@ -31,6 +31,7 @@ pub(super) struct Leases {
     pub(super) auto_resume: AtomicBool,
     parked: Mutex<Vec<Parked>>,
     taken: Mutex<BTreeMap<ChannelId, Taken>>,
+    over: Mutex<Over>,
     pub(super) ends_seen: AtomicU64,
     pub(super) events: Arc<Mutex<VecDeque<RunEvent>>>,
     settle: Mutex<()>,
@@ -53,6 +54,7 @@ impl Leases {
             auto_resume: AtomicBool::new(false),
             parked: Mutex::new(Vec::new()),
             taken: Mutex::new(BTreeMap::new()),
+            over: Mutex::default(),
             ends_seen: AtomicU64::new(0),
             events,
             settle: Mutex::new(()),
@@ -85,6 +87,12 @@ impl Leases {
 
     pub(super) fn taken(&self) -> MutexGuard<'_, BTreeMap<ChannelId, Taken>> {
         self.taken
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(super) fn over(&self) -> MutexGuard<'_, Over> {
+        self.over
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -168,16 +176,21 @@ impl Leases {
         info!(participant = %me, %part, %reason, "lease lost");
         self.taken().remove(&channel);
         let by = self.group().preempted_by(channel).cloned();
-        if let Some(by) = by
-            && !self.auto_resume.load(Ordering::Relaxed)
-        {
-            self.park(snapshot, channel, &by);
+        if let Some(by) = by {
+            self.over().since_ns.get_or_insert(now);
+            if !self.auto_resume.load(Ordering::Relaxed) {
+                self.park(snapshot, channel, &by);
+            }
         }
         #[cfg(test)]
         tests::before_lost_takes_senders();
         // The held lease is read under the senders' lock: a rebind or grant sets the group
         // before it adds the next lease's sender, so a sender added meanwhile is seen as held.
         let mut publishers = self.publishers();
+        if self.taken_over() {
+            publishers.clear();
+            return;
+        }
         let held = self.group().lease(channel, now).map(|l| l.token);
         if publishers
             .get(&channel)
@@ -244,22 +257,10 @@ impl Leases {
     }
 
     fn wanted(&self, participant: &Participant) -> Vec<ChannelId> {
-        let unheld = self.group().unheld(participant.clock().now_ns());
-        if self.parked().is_empty() {
-            return unheld;
+        if !self.parked().is_empty() {
+            return Vec::new();
         }
-        let names: Vec<String> = participant.authority_view().with(|view| {
-            unheld
-                .iter()
-                .map(|c| view.map_or_else(|| c.to_string(), |v| v.part_name(*c)))
-                .collect()
-        });
-        unheld
-            .into_iter()
-            .zip(names)
-            .filter(|(_, part)| !self.is_parked(part))
-            .map(|(channel, _)| channel)
-            .collect()
+        self.group().unheld(participant.clock().now_ns())
     }
 
     fn clocks_mapped(&self, participant: &Participant) -> bool {
@@ -355,6 +356,8 @@ impl Leases {
         } else {
             self.group().unheld(participant.clock().now_ns())
         };
+        // A request is all or none, so after a takeover every robot's parts go in one.
+        let together = self.taken_over();
         let mut robots: Vec<(ParticipantId, Vec<ChannelId>)> = Vec::new();
         participant.authority_view().with(|view| {
             let Some(view) = view else {
@@ -367,12 +370,19 @@ impl Leases {
                 if !view.participant(&part.owner).is_some_and(|p| p.present) {
                     continue;
                 }
-                match robots.iter_mut().find(|(r, _)| *r == part.owner) {
+                match robots
+                    .iter_mut()
+                    .find(|(r, _)| together || *r == part.owner)
+                {
                     Some((_, channels)) => channels.push(*channel),
                     None => robots.push((part.owner.clone(), vec![*channel])),
                 }
             }
         });
+        let asked: usize = robots.iter().map(|(_, channels)| channels.len()).sum();
+        if together && asked < unheld.len() {
+            return Ok(Vec::new());
+        }
         let mut granted = Vec::new();
         let mut refused = None;
         for (_, channels) in robots {
@@ -405,6 +415,10 @@ impl Leases {
         {
             return Err(err);
         }
+        self.stand_down(participant).await?;
+        if self.taken_over() {
+            return Ok(Vec::new());
+        }
         for lease in &granted {
             let current = self
                 .publishers()
@@ -425,6 +439,11 @@ impl Leases {
 
     pub(super) async fn release(&self, participant: &Participant) -> Result<(), SessionError> {
         let _request = self.request.lock().await;
+        self.give_back(participant).await
+    }
+
+    /// [`Self::release`], the request lock held.
+    pub(super) async fn give_back(&self, participant: &Participant) -> Result<(), SessionError> {
         let commands = self.group().release();
         self.publishers().clear();
         for command in commands {
@@ -486,6 +505,12 @@ pub(super) async fn keep_leases(
     let mut view = participant.watch();
     loop {
         leases.sync(&participant);
+        if leases.taken_over() {
+            let _request = leases.request.lock().await;
+            if let Err(err) = leases.stand_down(&participant).await {
+                debug!(participant = %participant.id(), %err, "giving the other parts back failed");
+            }
+        }
         let wanted = leases.want.load(Ordering::Relaxed);
         let mode = participant.authority().map(|v| v.mode);
         if wanted

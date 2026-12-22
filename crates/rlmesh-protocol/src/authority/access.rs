@@ -93,16 +93,6 @@ fn role_name(role: Role) -> &'static str {
     }
 }
 
-fn class_name(class: Option<PriorityClass>) -> &'static str {
-    match class {
-        None => "observer",
-        Some(PriorityClass::Scripted) => "scripted",
-        Some(PriorityClass::Model) => "model",
-        Some(PriorityClass::Operator) => "operator",
-        Some(PriorityClass::Safety) => "safety",
-    }
-}
-
 impl Access {
     /// Sets `device`'s entry (`local` has none: it may do everything).
     pub fn set(&mut self, device: impl Into<String>, access: DeviceAccess) {
@@ -149,13 +139,13 @@ impl Access {
         } else {
             format!(
                 "; on the robot: rlmesh devices allow {device} --max {}",
-                class_name(Some(class))
+                class
             )
         };
         Err(refused(format!(
             "{device} may {what} at {} at most (asked {}){hint}",
-            class_name(cap),
-            class_name(Some(class))
+            cap.map_or("observer", PriorityClass::name),
+            class
         )))
     }
 

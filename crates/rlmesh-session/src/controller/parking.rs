@@ -15,8 +15,8 @@ use super::Controller;
 use super::leases::Leases;
 use super::status::push_event;
 
-/// A part a higher class took from a controller, kept from it until
-/// [`Controller::resume`].
+/// A part a higher class took from a controller. The controller commands none of its parts until
+/// the part is handed back or [`Controller::resume`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Parked {
     /// The part, `robot:path`.
@@ -31,7 +31,8 @@ impl Parked {
     /// What happened, and the call that resumes it.
     pub fn message(&self) -> String {
         format!(
-            "{} was taken by {} at {:?}; this controller stays stopped until controller.resume()",
+            "{} was taken by {} ({}): this controller commands none of its parts until it is \
+             handed back or the controller resumed",
             self.part, self.by, self.priority
         )
     }
@@ -56,7 +57,63 @@ pub(super) struct Taken {
     priority: PriorityClass,
 }
 
+/// How long a higher class kept the binding's parts from a run.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Over {
+    /// Since when: a higher class took one of the parts, and they are not all held again yet.
+    pub(super) since_ns: Option<i64>,
+    total_ns: i64,
+}
+
+impl Over {
+    pub(super) fn total_ns(&self, now_ns: i64) -> i64 {
+        self.total_ns + self.since_ns.map_or(0, |since| (now_ns - since).max(0))
+    }
+
+    fn end(&mut self, now_ns: i64) {
+        *self = Self {
+            since_ns: None,
+            total_ns: self.total_ns(now_ns),
+        };
+    }
+}
+
 impl Leases {
+    /// Starts counting a run's parked time, from now when it begins parked.
+    pub(super) fn begin_run(&self, now_ns: i64) {
+        let parked = !self.parked().is_empty();
+        *self.over() = Over {
+            since_ns: parked.then_some(now_ns),
+            total_ns: 0,
+        };
+    }
+
+    pub(super) fn end_run(&self, now_ns: i64) {
+        self.over().end(now_ns);
+    }
+
+    /// Whether a higher class took one of the parts, so that the controller commands none.
+    pub(super) fn taken_over(&self) -> bool {
+        self.over().since_ns.is_some()
+    }
+
+    /// While taken over, gives back whatever is still held: the parts come back all together or
+    /// not at all. Ends the takeover once they are all held. The request lock is held.
+    pub(super) async fn stand_down(&self, participant: &Participant) -> Result<(), SessionError> {
+        if !self.taken_over() {
+            return Ok(());
+        }
+        let now = participant.clock().now_ns();
+        if self.group().holds_all(now) {
+            self.over().end(now);
+            return Ok(());
+        }
+        if self.group().held(now).is_empty() {
+            return Ok(());
+        }
+        self.give_back(participant).await
+    }
+
     /// The classes the held leases took their parts from, each once.
     fn taken_from(&self, now_ns: i64) -> Vec<PriorityClass> {
         let taken = self.taken();
@@ -69,10 +126,6 @@ impl Leases {
             }
         }
         classes
-    }
-
-    pub(super) fn is_parked(&self, part: &str) -> bool {
-        self.parked().iter().any(|p| p.part == part)
     }
 
     pub(super) fn park(&self, snapshot: &AuthoritySnapshot, channel: ChannelId, by: &Lease) {
@@ -184,7 +237,7 @@ impl Leases {
         let refuse =
             |status, message: String| Err(SessionError::Rejected(CtlError::new(status, message)));
         let view = participant.authority().ok_or(SessionError::Closed)?;
-        let class = class_name(to);
+        let class = to.name();
         if !view.supports.iter().any(|f| f == LEASE_HANDBACK) {
             return refuse(
                 CtlStatus::Incompatible,
@@ -215,8 +268,7 @@ impl Leases {
                             format!(
                                 "cannot hand {part} back to a {class} controller: this controller took it \
                                  from {}, a {} controller",
-                                t.holder,
-                                class_name(t.priority)
+                                t.holder, t.priority
                             ),
                         );
                     }
@@ -285,15 +337,6 @@ impl Leases {
     }
 }
 
-fn class_name(class: PriorityClass) -> &'static str {
-    match class {
-        PriorityClass::Safety => "safety",
-        PriorityClass::Operator => "operator",
-        PriorityClass::Model => "model",
-        PriorityClass::Scripted => "scripted",
-    }
-}
-
 impl Controller {
     /// Hands the held leases back to the one class they took their parts from: whether it
     /// did, so a run that ends does not release them plainly after.
@@ -301,7 +344,8 @@ impl Controller {
         let [class] = self.leases.taken_from(self.participant.clock().now_ns())[..] else {
             return false;
         };
-        match self.runtime.block_on(self.release_to(class)) {
+        let handed = self.leases.hand_back(&self.participant, class);
+        match self.runtime.block_on(handed) {
             Ok(_) => true,
             Err(err) => {
                 tracing::warn!(%err, "handing the parts back after the run failed; releasing them");

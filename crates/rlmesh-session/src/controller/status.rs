@@ -1,12 +1,14 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
-use crate::wire::{ChannelId, Mode, ParticipantId, Reason};
+use crate::wire::{ChannelId, Mode, PartSpec, ParticipantId, Reason};
 use tracing::warn;
 
+use crate::cache::Skip;
 use crate::schedule::RunEvent;
 
 use super::Controller;
+use super::parking::Parked;
 
 const EVENTS: usize = 256;
 
@@ -60,6 +62,65 @@ impl Controller {
                     .into(),
             ),
         }
+    }
+
+    /// What a run that is not predicting waits for: the inputs `skip` names, and unless it runs
+    /// in shadow, what keeps the leases from it. `None` when nothing does.
+    pub(super) fn waits_for(&self, skip: Option<&Skip>, shadow: bool) -> Option<String> {
+        let binding = self.binding();
+        let mut waits = Vec::new();
+        if let Some(skip) = skip {
+            let gone = self.rebinder.sources();
+            let mut each = |entries: &[String], what: &str| {
+                for entry in entries {
+                    let part = binding.inputs.iter().find(|r| r.entry == *entry);
+                    let part = part.and_then(|r| r.part.as_ref());
+                    let part = part.map_or_else(|| entry.clone(), PartSpec::qualified);
+                    let left = gone.gone.iter().any(|g| g.entry == *entry);
+                    waits.push(match left {
+                        true => format!("the publisher of {part} left the session"),
+                        false => format!("{part} {what}"),
+                    });
+                }
+            };
+            each(&skip.waiting, "has sent no sample yet");
+            each(&skip.stale, "has sent no sample recent enough");
+            each(&skip.gaps, "lost samples of its window");
+        }
+        if !shadow {
+            waits.extend(self.unleased(&binding.channels()));
+        }
+        (!waits.is_empty()).then(|| waits.join("; "))
+    }
+
+    /// Why this controller does not hold its leases on `channels`.
+    fn unleased(&self, channels: &[ChannelId]) -> Vec<String> {
+        if channels.is_empty() || self.holds() {
+            return Vec::new();
+        }
+        let mut why: Vec<String> = self.waiting().into_iter().collect();
+        why.extend(self.held_refusals().into_iter().map(|(_, message)| message));
+        let parked = self.parked();
+        why.extend(parked.iter().map(Parked::message));
+        let me = self.participant.id();
+        self.participant.authority_view().with(|view| {
+            for lease in view.iter().flat_map(|view| &view.leases) {
+                let part = view.map(|v| v.part_name(lease.channel)).unwrap_or_default();
+                if &lease.holder != me
+                    && channels.contains(&lease.channel)
+                    && !parked.iter().any(|p| p.part == part)
+                {
+                    why.push(format!(
+                        "{part} is held by {} ({})",
+                        lease.holder, lease.priority
+                    ));
+                }
+            }
+        });
+        if why.is_empty() {
+            why.push("its leases are not granted yet".into());
+        }
+        why
     }
 
     pub(super) fn report_waiting(&self, reported: &mut Option<String>) {

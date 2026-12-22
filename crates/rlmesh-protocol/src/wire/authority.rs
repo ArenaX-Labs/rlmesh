@@ -62,16 +62,43 @@ impl fmt::Display for Mode {
 
 /// Lease arbitration class, lowest first: a higher class preempts a lower
 /// one (`safety > operator > model > scripted`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PriorityClass {
     /// Scripted controllers.
     Scripted,
     /// Model replicas.
+    #[default]
     Model,
     /// Human operators (jump-in teleop).
     Operator,
     /// Safety supervisors.
     Safety,
+}
+
+impl PriorityClass {
+    /// Every class, lowest first.
+    pub const ALL: [Self; 4] = [Self::Scripted, Self::Model, Self::Operator, Self::Safety];
+
+    /// The class's name: `scripted`, `model`, `operator` or `safety`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Scripted => "scripted",
+            Self::Model => "model",
+            Self::Operator => "operator",
+            Self::Safety => "safety",
+        }
+    }
+
+    /// The class called `name`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|class| class.name() == name)
+    }
+}
+
+impl core::fmt::Display for PriorityClass {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.name())
+    }
 }
 
 /// How session time advances.

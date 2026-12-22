@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crate::spec::apply::{Value, unpack_actions};
@@ -20,6 +20,8 @@ use super::status::push_event;
 
 const IDLE_SLICE_NS: i64 = 20_000_000;
 const RECOVER_GAP_NS: i64 = 100_000_000;
+/// How long a run goes without a start before it says what it waits for.
+const QUIET_NS: i64 = 3_000_000_000;
 
 /// One action entry of a completed start, packed by the binding.
 #[derive(Clone, Debug)]
@@ -195,6 +197,8 @@ pub(super) trait RunIo {
     fn push_event(&self, event: RunEvent);
     fn commands(&self) -> bool;
     fn holds_any(&self) -> bool;
+    fn taken_over(&self) -> bool;
+    fn waits_for(&self, skip: Option<&Skip>, shadow: bool) -> Option<String>;
     fn observe(&self) -> Result<(Observation, i64), ObserveError>;
     fn gone(&self) -> Vec<String>;
     fn recover(&self);
@@ -221,6 +225,12 @@ pub(super) struct RunLoop {
     held: Vec<ParticipantId>,
     parked: Vec<String>,
     waiting: Option<String>,
+    /// The inputs were all read once, so the leases are wanted.
+    warm: bool,
+    /// Since when no start came, and whether the run said what it waits for.
+    quiet: Option<(i64, bool)>,
+    /// The inputs the last skipped start missed.
+    missed: Option<Skip>,
 }
 
 impl RunLoop {
@@ -235,6 +245,9 @@ impl RunLoop {
             held: Vec::new(),
             parked: Vec::new(),
             waiting: None,
+            warm: false,
+            quiet: None,
+            missed: None,
         }
     }
 
@@ -287,45 +300,41 @@ impl RunLoop {
             let wake = next.min(t + IDLE_SLICE_NS);
             return Next::Sleep(self.end.map_or(wake, |end| wake.min(end)));
         }
+        let started = io.schedule().started();
+        if self.warm && !started && self.unleased(io) {
+            return self.skip(io, t, off, None);
+        }
         let (observation, snapshot_ns) = match io.observe() {
             Ok(observed) => observed,
             Err(ObserveError::Skipped(skip)) => {
                 let reason = skip_reason(io, &skip);
-                skip_start(io, t - off, reason);
+                self.missed = Some(skip);
                 if reason == SkipReason::WindowGap
                     && self.recovered_at.is_none_or(|at| t - at >= RECOVER_GAP_NS)
                 {
                     self.recovered_at = Some(t);
                     io.recover();
                 }
-                return Next::Skipped;
+                return self.skip(io, t, off, Some(reason));
             }
             Err(err) => {
                 warn!(%err, "start skipped");
-                skip_start(io, t - off, SkipReason::Decode);
-                return Next::Skipped;
+                return self.skip(io, t, off, Some(SkipReason::Decode));
             }
         };
-        if let Some(phase) = self.phase.as_mut() {
+        self.missed = None;
+        // Aligned from the first start on: before it, a start waits for no slot.
+        if started && let Some(phase) = self.phase.as_mut() {
             phase.sample(&observation.meta, snapshot_ns);
         }
-        if !self.shadow {
-            io.want_leases();
-            io.report_held(&mut self.held);
-            io.report_parked(&mut self.parked);
-            if io.commands() && !io.holds_any() {
-                let reason = if self.parked.is_empty() {
-                    SkipReason::NoLease
-                } else {
-                    SkipReason::Parked
-                };
-                skip_start(io, t - off, reason);
-                if let Some(phase) = self.phase.as_mut() {
-                    phase.update();
-                }
-                return Next::Skipped;
+        self.warm = true;
+        if self.unleased(io) {
+            if let Some(phase) = self.phase.as_mut() {
+                phase.update();
             }
+            return self.skip(io, t, off, None);
         }
+        self.quiet = None;
         io.schedule().start(now() - off);
         let based_on = observation.meta.based_on.clone();
         let output = predictor.predict(observation, snapshot_ns);
@@ -391,6 +400,57 @@ impl RunLoop {
     }
 }
 
+impl RunLoop {
+    /// Whether the start commands and holds no lease to command with. Asks for the leases.
+    fn unleased(&mut self, io: &impl RunIo) -> bool {
+        if self.shadow {
+            return false;
+        }
+        io.want_leases();
+        io.report_held(&mut self.held);
+        io.report_parked(&mut self.parked);
+        io.commands() && !io.holds_any()
+    }
+
+    /// Skips the start due at `t` for `reason` (`None`: it holds no lease), and says once what
+    /// the run waits for when none came for a while.
+    fn skip<E>(
+        &mut self,
+        io: &impl RunIo,
+        t: i64,
+        off: i64,
+        reason: Option<SkipReason>,
+    ) -> Next<E> {
+        let reason = reason.unwrap_or_else(|| match io.taken_over() {
+            true => SkipReason::Parked,
+            false => SkipReason::NoLease,
+        });
+        let event = io.schedule().skip(t - off, reason);
+        if let Some(event) = event {
+            io.push_event(event);
+        }
+        let (since, said) = *self.quiet.get_or_insert((t, false));
+        if !said && t - since >= QUIET_NS {
+            self.quiet = Some((since, true));
+            if let Some(why) = io.waits_for(self.missed.as_ref(), self.shadow) {
+                warn!(
+                    "the model has not predicted for {} s: {why}",
+                    (t - since) / 1_000_000_000
+                );
+            }
+        }
+        Next::Skipped
+    }
+
+    /// What the run waited for as it ended, when it never predicted or had stopped to.
+    fn waited(&self, io: &impl RunIo) -> Option<String> {
+        let waits = !io.schedule().started() || self.quiet.is_some_and(|(_, said)| said);
+        waits
+            .then(|| io.waits_for(self.missed.as_ref(), self.shadow))
+            .flatten()
+    }
+}
+
 fn failed<P: Predictor>(predictor: &P, error: P::Error) -> Result<(), RunError<P::Error>> {
     if predictor.ended(&error) {
         Ok(())
@@ -414,13 +474,6 @@ fn skip_reason(io: &impl RunIo, skip: &Skip) -> SkipReason {
         SkipReason::PublisherGone
     } else {
         reason
-    }
-}
-
-fn skip_start(io: &impl RunIo, now_ns: i64, reason: SkipReason) {
-    let event = io.schedule().skip(now_ns, reason);
-    if let Some(event) = event {
-        io.push_event(event);
     }
 }
 
@@ -456,7 +509,15 @@ impl RunIo for Controller {
     }
 
     fn holds_any(&self) -> bool {
-        Controller::holds_any(self)
+        Controller::holds_any(self) && !self.leases.taken_over()
+    }
+
+    fn taken_over(&self) -> bool {
+        self.leases.taken_over()
+    }
+
+    fn waits_for(&self, skip: Option<&Skip>, shadow: bool) -> Option<String> {
+        Controller::waits_for(self, skip, shadow)
     }
 
     fn observe(&self) -> Result<(Observation, i64), ObserveError> {
@@ -544,7 +605,10 @@ impl Controller {
             self.give_back();
         }
         let mut state = RunLoop::new(run, end, shadow, phase);
+        self.leases.begin_run(now());
         let result = state.drive(self, predictor, &now, |wake| sleep_until(now, wake));
+        self.leases.end_run(now());
+        *self.waited.lock().unwrap_or_else(PoisonError::into_inner) = state.waited(self);
         self.leases.want.store(false, Ordering::Relaxed);
         self.leases.auto_resume.store(false, Ordering::Relaxed);
         if !(config.hand_back && result.is_ok() && self.hand_back_taken()) {
@@ -588,7 +652,19 @@ impl Controller {
     pub fn stats(&self) -> RunStats {
         let mut stats = self.schedule().stats();
         stats.inputs = self.rebinder.bound().inputs.stats();
+        let parked = self
+            .leases
+            .over()
+            .total_ns(self.participant.clock().now_ns());
+        stats.parked = Duration::from_nanos(parked.unsigned_abs());
         stats
+    }
+
+    /// What the last run waited for as it ended, when it never predicted or had stopped to: an
+    /// input, whoever holds the robot, a robot not armed.
+    pub fn waited_for(&self) -> Option<String> {
+        let waited = self.waited.lock().unwrap_or_else(PoisonError::into_inner);
+        waited.clone()
     }
 }
 

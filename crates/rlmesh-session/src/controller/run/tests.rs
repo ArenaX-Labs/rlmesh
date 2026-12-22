@@ -17,7 +17,8 @@ struct World {
     offset: Cell<i64>,
     commands: Cell<bool>,
     holds: Cell<bool>,
-    parked: RefCell<Vec<String>>,
+    taken_over: Cell<bool>,
+    asked_why: Cell<u32>,
     gone: RefCell<Vec<String>>,
     skip: RefCell<Option<Skip>>,
     undecodable: Cell<bool>,
@@ -36,7 +37,8 @@ impl World {
             offset: Cell::new(0),
             commands: Cell::new(false),
             holds: Cell::new(false),
-            parked: RefCell::new(Vec::new()),
+            taken_over: Cell::new(false),
+            asked_why: Cell::new(0),
             gone: RefCell::new(Vec::new()),
             skip: RefCell::new(None),
             undecodable: Cell::new(false),
@@ -81,6 +83,15 @@ impl RunIo for World {
         self.holds.get()
     }
 
+    fn taken_over(&self) -> bool {
+        self.taken_over.get()
+    }
+
+    fn waits_for(&self, skip: Option<&Skip>, shadow: bool) -> Option<String> {
+        self.asked_why.set(self.asked_why.get() + 1);
+        Some(format!("{:?} {shadow}", skip.map(|s| &s.waiting)))
+    }
+
     fn observe(&self) -> Result<(Observation, i64), ObserveError> {
         if self.undecodable.get() {
             return Err(ObserveError::Decode {
@@ -117,9 +128,7 @@ impl RunIo for World {
 
     fn report_held(&self, _reported: &mut Vec<ParticipantId>) {}
 
-    fn report_parked(&self, reported: &mut Vec<String>) {
-        reported.clone_from(&self.parked.borrow());
-    }
+    fn report_parked(&self, _reported: &mut Vec<String>) {}
 
     fn pack(
         &self,
@@ -291,31 +300,78 @@ fn starts_are_skipped_while_a_publisher_is_gone_and_resume_on_the_grid() {
     let world = World::new(10.0);
     let mut model = Model::new(&world);
     let mut state = run_loop();
+    assert_eq!(
+        next_start(&mut state, &world, &mut model),
+        ("started".into(), 0)
+    );
     *world.skip.borrow_mut() = Some(Skip {
         waiting: vec!["arm".into()],
         ..Skip::default()
     });
     *world.gone.borrow_mut() = vec!["arm".into()];
-    assert_eq!(
-        next_start(&mut state, &world, &mut model),
-        ("skipped".into(), 0)
-    );
-    assert_eq!(
-        next_start(&mut state, &world, &mut model),
-        ("skipped".into(), 100)
-    );
+    for at in [100, 200] {
+        assert_eq!(
+            next_start(&mut state, &world, &mut model),
+            ("skipped".into(), at)
+        );
+    }
     assert_eq!(world.skipped(SkipReason::PublisherGone), 2);
     *world.skip.borrow_mut() = None;
     world.gone.borrow_mut().clear();
     assert_eq!(
         next_start(&mut state, &world, &mut model),
-        ("started".into(), 200)
-    );
-    assert_eq!(
-        next_start(&mut state, &world, &mut model),
         ("started".into(), 300)
     );
-    assert_eq!(world.wanted.get(), 2, "leases wanted only once inputs read");
+}
+
+#[test]
+fn the_first_start_comes_as_soon_as_the_inputs_are_warm_and_the_lease_held() {
+    let world = World::new(1.0);
+    world.commands.set(true);
+    *world.skip.borrow_mut() = Some(Skip {
+        waiting: vec!["arm".into()],
+        ..Skip::default()
+    });
+    let mut model = Model::new(&world);
+    let mut state = run_loop();
+    while world.now.get() < T0 + 70 * MS {
+        next_start(&mut state, &world, &mut model);
+    }
+    assert_eq!(world.wanted.get(), 0, "no lease wanted before the inputs");
+    *world.skip.borrow_mut() = None;
+    assert_eq!(next_start(&mut state, &world, &mut model).0, "skipped");
+    assert!(world.wanted.get() > 0);
+    world.holds.set(true);
+    assert_eq!(
+        next_start(&mut state, &world, &mut model),
+        ("started".into(), 90)
+    );
+    assert_eq!(next_start(&mut state, &world, &mut model).1, 1090);
+    assert_eq!(world.skipped(SkipReason::Waiting), 1);
+}
+
+#[test]
+fn a_run_with_no_start_says_once_what_it_waits_for_and_again_as_it_ends() {
+    let world = World::new(10.0);
+    *world.skip.borrow_mut() = Some(Skip {
+        waiting: vec!["arm".into()],
+        ..Skip::default()
+    });
+    let mut model = Model::new(&world);
+    let mut state = run_loop();
+    while world.now.get() < T0 + 2_900 * MS {
+        next_start(&mut state, &world, &mut model);
+    }
+    assert_eq!(world.asked_why.get(), 0);
+    while world.now.get() < T0 + 9_000 * MS {
+        next_start(&mut state, &world, &mut model);
+    }
+    assert_eq!(world.asked_why.get(), 1);
+    let waited = Some(r#"Some(["arm"]) false"#);
+    assert_eq!(state.waited(&world).as_deref(), waited);
+    *world.skip.borrow_mut() = None;
+    assert_eq!(next_start(&mut state, &world, &mut model).0, "started");
+    assert_eq!(state.waited(&world), None);
 }
 
 #[test]
@@ -377,10 +433,10 @@ fn a_window_gap_asks_history_at_most_every_100ms() {
         gaps: vec!["arm".into()],
         ..Skip::default()
     });
-    let at: Vec<i64> = (0..7)
+    let at: Vec<i64> = (0..13)
         .map(|_| next_start(&mut state, &world, &mut model).1)
         .collect();
-    assert_eq!(at, [0, 20, 40, 60, 80, 100, 120]);
+    assert_eq!(at[..4], [0, 10, 20, 30]);
     assert_eq!(ms(&world.recovered.borrow()), [0, 100]);
 }
 
@@ -400,23 +456,24 @@ fn a_commanding_start_without_a_lease_is_skipped_as_parked_or_unleased() {
     world.commands.set(true);
     let mut model = Model::new(&world);
     let mut state = run_loop();
-    *world.parked.borrow_mut() = vec!["robot:arm".into()];
+    world.holds.set(true);
     assert_eq!(
         next_start(&mut state, &world, &mut model),
-        ("skipped".into(), 0)
+        ("started".into(), 0)
     );
-    assert_eq!(world.skipped(SkipReason::Parked), 1);
-    world.parked.borrow_mut().clear();
+    world.holds.set(false);
+    world.taken_over.set(true);
     assert_eq!(
         next_start(&mut state, &world, &mut model),
         ("skipped".into(), 100)
     );
-    assert_eq!(world.skipped(SkipReason::NoLease), 1);
-    world.holds.set(true);
+    assert_eq!(world.skipped(SkipReason::Parked), 1);
+    world.taken_over.set(false);
     assert_eq!(
         next_start(&mut state, &world, &mut model),
-        ("started".into(), 200)
+        ("skipped".into(), 200)
     );
+    assert_eq!(world.skipped(SkipReason::NoLease), 1);
     assert_eq!(world.published.get(), 1);
     assert_eq!(world.stats().chunks_sent, 1);
     assert_eq!(model.shadow, [false]);

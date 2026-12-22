@@ -70,16 +70,16 @@ impl std::fmt::Display for RunMode {
     }
 }
 
-/// What [`Controller::run`] does once a higher class took a part from it
-/// and let go.
+/// What [`Controller::run`] does once a higher class took a part from it, which stops it
+/// commanding every part, and let go.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Resume {
-    /// The part stays parked: never asked for again until
+    /// It stays parked: it asks for no part again until the part is handed back or
     /// [`Controller::resume`].
     #[default]
     Manual,
-    /// The part is asked for again as soon as it is free, as after any other
-    /// loss (an unattended demo).
+    /// It asks for its parts again as soon as they are all free, as after any other loss (an
+    /// unattended demo).
     Auto,
 }
 
@@ -119,8 +119,8 @@ pub struct RunConfig {
     /// When the run ends (its duration, a stop, or an error its
     /// [`Predictor::ended`](super::Predictor::ended) says ended it), the parts its leases took
     /// from a lower class go back to that class's controller, as by
-    /// [`Controller::release_to`]. A run that fails releases them plainly, so that controller stays parked: a robot never moves again because the run
-    /// that held it broke.
+    /// [`Controller::release_to`]. A run that fails releases them plainly, so that controller
+    /// stays parked: a robot never moves again because the run that held it broke.
     pub hand_back: bool,
 }
 

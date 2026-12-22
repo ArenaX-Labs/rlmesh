@@ -301,6 +301,7 @@ impl Controller {
             runtime: tokio::runtime::Handle::current(),
             wait_timeout: config.bind_timeout,
             stop: AtomicBool::new(false),
+            waited: Mutex::default(),
             phase_offset_ns: AtomicI64::new(0),
             runs: AtomicU64::new(0),
             cancel,
