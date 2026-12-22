@@ -23,11 +23,11 @@ pub struct Timing {
     pub handshake_start_us: u32,
     /// Reading msg 2 and splitting the keys: two key exchanges.
     pub handshake_finish_us: u32,
-    /// Opening a signed chunk ([`CHUNK_LEN`]), the default.
+    /// Opening a signed chunk ([`CHUNK_LEN`]), as a host run with `--no-seal` sends.
     pub chunk_open_sign_us: u32,
-    /// Opening an encrypted chunk, for a part declared `seal`.
+    /// Opening an encrypted chunk.
     pub chunk_open_seal_us: u32,
-    /// Sealing a signed sample ([`SAMPLE_LEN`]), the default.
+    /// Signing a sample ([`SAMPLE_LEN`]), as for a host run with `--no-seal`.
     pub sample_seal_sign_us: u32,
 }
 

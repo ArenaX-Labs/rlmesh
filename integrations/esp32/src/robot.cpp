@@ -66,7 +66,7 @@ bool Robot::start(const char* address, const char* name, const char* robotJson,
   rlmesh_device_robot_free(robot_);
   robot_ = next;
   name_ = name;
-  if (storedLatch()) {
+  if (persisted_ == 1 || storedLatch()) {
     rlmesh_device_robot_estop(robot_, "latched before it started", esp32::nowUs());
     persisted_ = 1;
     say("still e-stopped from before it started");

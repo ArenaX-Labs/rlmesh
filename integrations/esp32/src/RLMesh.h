@@ -119,7 +119,8 @@ class Robot {
   // Runs the robot: call it every loop().
   void poll();
   // Leaves the session, which takes a moment: write a stop before it, and keep
-  // writing what due() gives after it.
+  // writing what due() gives after it. If the loop watchdog is on, call
+  // disableLoopWDT() first. A second begin() does the same.
   void end();
   // Whether it is in the session now.
   bool joined() const { return status().phase == 4; }
