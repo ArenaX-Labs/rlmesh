@@ -31,7 +31,6 @@ rlmesh-session = { workspace = true, features = ["record"] }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
 tokio-util = { workspace = true }
-tracing = { workspace = true }
 
 [build-dependencies]
 napi-build = "2"

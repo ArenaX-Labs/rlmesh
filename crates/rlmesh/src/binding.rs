@@ -37,6 +37,12 @@ pub use crate::ready::{Announce, READY_FILE_ENV, Ready, ready_file_from_env, set
 
 use crate::{Error, Metadata, Result, Tensor, Value};
 
+/// Takes the message of an advisory.
+pub type AdvisoryHook = Box<dyn Fn(&str) + Send + Sync>;
+/// Called with each advisory as a model in this process is fitted to an env, for a run or a serve: a
+/// binding sets it, once, to show them before the first step.
+pub static ADVISORY_HOOK: std::sync::OnceLock<AdvisoryHook> = std::sync::OnceLock::new();
+
 /// The shared [`crate::spaces::SpaceSpec`] for a wire spec.
 pub fn space_spec_from_wire(spec: rlmesh_spaces::SpaceSpec) -> crate::spaces::SpaceSpec {
     crate::spaces::SpaceSpec::from_wire(spec)

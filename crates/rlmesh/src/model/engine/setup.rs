@@ -99,6 +99,9 @@ impl ModelRouteSetup for AdaptedRouteSetup {
                 severity = note.severity.as_str(),
                 "adapter advisory: {note}"
             );
+            if let Some(hook) = crate::binding::ADVISORY_HOOK.get() {
+                hook(&note.message);
+            }
         }
         needs.advisories = advisories;
         config.execution_horizon = execution_horizon.max(1);

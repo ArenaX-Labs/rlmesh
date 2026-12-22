@@ -648,7 +648,7 @@ test(
       child.stdout.on("data", (text) => (out += text));
       child.stderr.on("data", (text) => (errors += text));
       await once(child, "close");
-      return { out, warnings: errors.match(/RLMeshWarning: .*/g) ?? [] };
+      return { out, errors, warnings: errors.match(/RLMeshWarning: .*/g) ?? [] };
     };
     const twice = `for (const seeds of [[1], [2]]) {
       const { advisories } = await run(TARGET, env, { seeds });
@@ -683,11 +683,20 @@ test(
     });
     child.stdin.write("\n");
     await once(child, "close");
-    assert.deepEqual(there, here, "a run hears of a model served elsewhere");
+    assert.deepEqual(
+      [there.out, there.warnings],
+      [here.out, here.warnings],
+      "a run hears of a model served elsewhere",
+    );
     assert.deepEqual(errors.match(/RLMeshWarning: .*/g), here.warnings, "and so does the server");
 
     const fine = await printed(grippers(0.5) + twice.replace("TARGET", "model"));
-    assert.deepEqual(fine, { out: "[]\n[]\n", warnings: [] });
+    assert.deepEqual([fine.out, fine.errors], ["[]\n[]\n", ""]);
+
+    const typo = `{ ...env, observationSpace: spaces.box(0, 1, [1], { role: "proprio/jointpos" }) }`;
+    const odd = await printed(`${grippers(0.5)} await (await serve(${typo})).close();`);
+    assert.match(odd.warnings[0], /role "proprio\/jointpos" is not in the role registry/);
+    assert.ok(odd.warnings.length === 1 && !odd.errors.includes("UserWarning"), odd.errors);
   },
 );
 
