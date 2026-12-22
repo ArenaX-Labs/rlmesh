@@ -83,6 +83,8 @@ It rewrites every manifest and install snippet, runs `cargo update` and `uv lock
 
 **A push that breaks the session wire bumps `WIRE_REVISION`.** 0.2.0 freezes the pair channel only, so this holds for the robot session after it too. A change that stops a build from talking to the previous one, such as an encoding, a key or the transport, bumps `WIRE_REVISION` in `crates/rlmesh-protocol/src/wire/version.rs` in the same push. Add a line to its `REVISIONS` naming what changed. Two builds that cannot talk then refuse each other by name instead of timing out.
 
+`check:policy` holds the rule. Until a release freezes the pair (`frozen_in` is set and its tag exists), it asks for a bump on any change to the protos or their vectors, so an alpha may break anything under a new revision. After that, it compares the vectors that are not pinned with the last release and asks for a bump when one changed or is gone. A new vector needs none. It sees only what a vector holds: a change to a key, the transport or a field no vector sets is yours to notice.
+
 The prerelease number (`mise run bump 0.2.0-alpha.N+1`) goes up when the release is cut, together with any wire revision change since the last release, so two releases never share a number across a wire break. A change that keeps the wire compatible needs neither.
 
 ## Freeze a wire protocol
@@ -103,7 +105,7 @@ The entry's `pins` freeze with the file. They hold what the proto cannot show: t
 
 After the freeze, additive changes are allowed: new fields, new messages, new enum values where an older peer ignores them or safely refuses them (the compatibility table in `crates/rlmesh-protocol/src/wire/version.rs` names which), and new feature strings. Breaking changes are not; a breaking change is a new generation on new keys. `check:policy` runs two checks on a frozen protocol:
 
-- `protocol_baseline.py verify` fails on any difference between `pair.proto` and its stored baseline, so no edit to it lands unseen, additive or not. A change to `session.proto` alone passes.
+- `protocol_baseline.py verify` fails on any difference between `pair.proto` and its stored baseline, so no edit to it lands unseen, additive or not. A change to `session.proto` alone passes; its vectors decide whether it needs a new `WIRE_REVISION`.
 - `verify` also compares each of the entry's `pins` with the release tag that froze it (`frozen_in`). A new line, or a new key of a JSON file, passes; a changed or removed one fails, so regenerating a vector cannot hide a changed encoding.
 - `protocol_baseline.py breaking` runs `buf breaking` on `pair.proto` (its `FILE` rules) against the same tag. It fails on a removed or renumbered field, a changed type or a renamed message.
 

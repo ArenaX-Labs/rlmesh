@@ -8,8 +8,10 @@ After it additive changes are allowed and breaking ones are not: ``verify``
 keeps the live file identical to the baseline, so no edit lands unseen, and
 compares the entry's ``pins`` (byte vectors and fixtures, for what the proto
 cannot show) with the release tag that froze it. ``breaking`` runs ``buf
-breaking`` against that tag. An addition retakes the baseline with ``regen NAME`` in the same
-change as the proto edit (docs/release.md, "Change a frozen protocol").
+breaking`` against that tag. An addition retakes the baseline with ``regen
+NAME`` in the same change as the proto edit (docs/release.md, "Change a frozen
+protocol"). What did not freeze may still break under a new WIRE_REVISION, so
+``verify`` compares its vectors with the last release's.
 """
 
 from __future__ import annotations
@@ -139,6 +141,9 @@ def verify_protocols(
                 "addition may only add to it"
                 for broken in _pin_breaks(root, git, tag, entry["pins"])
             )
+            errors.extend(
+                f"{name}: {e}" for e in _unbumped_robot_break(root, git, entry["pins"])
+            )
     return errors
 
 
@@ -231,19 +236,23 @@ def _crypto_break(root: Path, git: Git, ref: str) -> list[str]:
 
 
 def _json_file_break(
-    root: Path, git: Git, ref: str, name: str, key: str | None = None
+    root: Path,
+    git: Git,
+    ref: str,
+    name: str,
+    picks: Callable[[str], bool] = lambda key: True,
 ) -> list[str]:
+    """What the JSON file `name` changed or lost since `ref` under the top-level keys `picks` takes."""
     try:
         old = json.loads(git("show", f"{ref}:{name}"))
     except subprocess.CalledProcessError:
         return []
     path = root / name
     new = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-    if key is not None:
-        old, new = ({key: v[key]} if key in v else {} for v in (old, new))
-    for vectors in (old, new):
-        if isinstance(vectors, dict):
-            vectors.pop("about", None)
+    old, new = (
+        {key: value for key, value in vectors.items() if key != "about" and picks(key)}
+        for vectors in (old, new)
+    )
     where = _json_break(old, new)
     return [f"{name} ({', '.join(where[:3])})"] if where else []
 
@@ -256,8 +265,33 @@ def _pin_breaks(root: Path, git: Git, tag: str, pins: list[str]) -> list[str]:
     for pin in pins:
         name, _, key = pin.partition("#")
         if key:
-            broken += _json_file_break(root, git, tag, name, key)
+            broken += _json_file_break(root, git, tag, name, key.__eq__)
     return broken
+
+
+def _unbumped_robot_break(root: Path, git: Git, pins: list[str]) -> list[str]:
+    """The robot session's vectors, every one that is not pinned, against the last release's."""
+    tag = _last_release_tag(git)
+    revision = _wire_revision((root / WIRE_VERSION).read_text(encoding="utf-8"))
+    if revision != _revision_at(git, tag):
+        return []
+    others = [f":(exclude){pin}" for pin in pins if "#" not in pin]
+    diff = git("diff", "-U0", tag, "--no-renames", "--", WIRE_VECTORS, *others)
+    broken = _wire_break([], diff) + _json_file_break(
+        root,
+        git,
+        tag,
+        CRYPTO_VECTORS,
+        lambda key: f"{CRYPTO_VECTORS}#{key}" not in pins,
+    )
+    if not broken:
+        return []
+    return [
+        f"the robot session's wire changed since {tag} ({', '.join(broken)}) but "
+        f"WIRE_REVISION is still {revision}, so a build of each would not refuse the "
+        f"other by name: bump it in {WIRE_VERSION}, with a REVISIONS line naming the "
+        "change, or restore those lines and add new ones beside them"
+    ]
 
 
 def _being_cut(root: Path, git: Git, tag: str) -> bool:

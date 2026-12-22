@@ -14,8 +14,10 @@ from tools.policy import protocol_baseline
 NAME = "rlmesh-realtime-v1"
 PAIR = "proto/rlmesh/pair.proto"
 ROBOT = "proto/rlmesh/robot.proto"
-LINES = "vectors/pair.txt"
-CRYPTO_PIN = "vectors/crypto.json"
+LINES = f"{protocol_baseline.WIRE_VECTORS}/pair.txt"
+ROBOT_LINES = f"{protocol_baseline.WIRE_VECTORS}/robot.txt"
+CRYPTO_PIN = protocol_baseline.CRYPTO_VECTORS
+REVISION = "pub const WIRE_REVISION: u32 = {};\n"
 
 
 def git(root: Path, *args: str) -> None:
@@ -45,6 +47,8 @@ def frozen(tmp_path: Path) -> Path:
         PAIR: 'syntax = "proto3"; package test; message Pair { string text = 1; }\n',
         ROBOT: 'syntax = "proto3"; package test; message Robot { string text = 1; }\n',
         LINES: "Hello#1 0a\nHello#2 0b\n",
+        ROBOT_LINES: "Attach#1 0a\nAttach#2 0b\n",
+        protocol_baseline.WIRE_VERSION: REVISION.format(4),
         CRYPTO_PIN: '{"pair": {"k": "00"}, "robot": {"k": "00"}}',
     }
     for name, text in files.items():
@@ -54,7 +58,7 @@ def frozen(tmp_path: Path) -> Path:
     git(tmp_path, "init", "-q")
     git(tmp_path, "add", "-A")
     git(tmp_path, "commit", "-qm", "release")
-    git(tmp_path, "tag", "v0.2.0")
+    git(tmp_path, "tag", "-am", "release", "v0.2.0")
     return tmp_path
 
 
@@ -89,7 +93,6 @@ def test_a_frozen_protocol_off_its_baseline_names_the_way_to_land_an_addition(
         (LINES, "0b\n", "0b\nHello#3 0c\n", ""),
         (LINES, "Hello#2 0b", "Hello#2 0c", LINES),
         (LINES, "Hello#2 0b\n", "", LINES),
-        (CRYPTO_PIN, '"robot": {"k": "00"}', '"robot": {"k": "01"}', ""),
         (CRYPTO_PIN, '"pair": {"k": "00"}', '"pair": {"k": "01"}', "/pair/k changed"),
         (CRYPTO_PIN, '"pair": {"k": "00"}, ', "", "/pair removed"),
     ],
@@ -104,9 +107,37 @@ def test_a_pin_may_grow_after_the_freeze_but_not_change(
 
 
 def test_a_renamed_pin_is_a_removed_one(frozen: Path) -> None:
-    git(frozen, "mv", LINES, "vectors/other.txt")
+    git(frozen, "mv", LINES, "other.txt")
     [error] = protocol_baseline.verify_protocols(frozen)
     assert LINES in error
+
+
+@pytest.mark.parametrize(
+    ("name", "old", "new", "broken"),
+    [
+        (ROBOT_LINES, "0b\n", "0b\nAttach#3 0c\n", ""),
+        (ROBOT_LINES, "Attach#2 0b", "Attach#2 0c", ROBOT_LINES),
+        (ROBOT_LINES, "Attach#2 0b\n", "", ROBOT_LINES),
+        (CRYPTO_PIN, '"robot": {', '"laptop": {}, "robot": {', ""),
+        (
+            CRYPTO_PIN,
+            '"robot": {"k": "00"}',
+            '"robot": {"k": "01"}',
+            "/robot/k changed",
+        ),
+    ],
+)
+def test_the_robot_session_may_break_after_the_freeze_under_a_new_revision(
+    frozen: Path, name: str, old: str, new: str, broken: str
+) -> None:
+    edit(frozen, name, old, new)
+    errors = protocol_baseline.verify_protocols(frozen)
+    assert len(errors) == bool(broken), errors
+    for error in errors:
+        assert broken in error and "since v0.2.0" in error, error
+        assert "WIRE_REVISION is still 4" in error and "bump it in" in error, error
+    edit(frozen, protocol_baseline.WIRE_VERSION, "= 4", "= 5")
+    assert protocol_baseline.verify_protocols(frozen) == []
 
 
 def test_the_release_that_freezes_checks_before_its_tag_exists_and_no_later_one_does(
@@ -121,7 +152,6 @@ def test_the_release_that_freezes_checks_before_its_tag_exists_and_no_later_one_
             check(frozen)
 
 
-VERSION = "pub const WIRE_REVISION: u32 = {};\n"
 CHANGED = (
     "diff --git a/v/model.txt b/v/model.txt\n--- a/v/model.txt\n"
     "+++ b/v/model.txt\n@@ -1 +1 @@\n-Resolve#1 0a\n+Resolve#1 0b\n"
@@ -143,7 +173,7 @@ def fake_git(refs: dict[str, dict[str, Any]]) -> Callable[..., str]:
             if path.endswith("/src/wire/version.rs"):
                 if path != refs[ref].get("version_at", protocol_baseline.WIRE_VERSION):
                     raise subprocess.CalledProcessError(128, ["git", *args])
-                return VERSION.format(refs[ref]["revision"])
+                return REVISION.format(refs[ref]["revision"])
             assert path == protocol_baseline.CRYPTO_VECTORS
             if "crypto" not in refs[ref]:
                 raise subprocess.CalledProcessError(128, ["git", *args])
@@ -159,7 +189,7 @@ def fake_git(refs: dict[str, dict[str, Any]]) -> Callable[..., str]:
 def tree(tmp_path: Path, revision: int, crypto: Any = CRYPTO) -> Path:
     version = tmp_path / protocol_baseline.WIRE_VERSION
     version.parent.mkdir(parents=True)
-    version.write_text(VERSION.format(revision))
+    version.write_text(REVISION.format(revision))
     vectors = tmp_path / protocol_baseline.CRYPTO_VECTORS
     vectors.parent.mkdir(parents=True)
     vectors.write_text(json.dumps(crypto))

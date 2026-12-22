@@ -46,7 +46,10 @@ use crate::wire::ids::SessionId;
 
 use crate::wire::part::tests::{arm, camera, pid};
 
-use crate::wire::version::{PROTOCOL_MINOR, WIRE_REVISION};
+use crate::wire::version::WIRE_REVISION;
+
+/// A literal: a new minor breaks no wire, so it must change no vector.
+const MINOR: u32 = 0;
 
 struct Goldens {
     test: &'static str,
@@ -100,7 +103,7 @@ fn snapshot() -> AuthoritySnapshot {
             roles: vec![Role::Controller, Role::Observer],
             priority: PriorityClass::Operator,
             attached_ns: 12,
-            protocol_minor: PROTOCOL_MINOR,
+            protocol_minor: MINOR,
             supports: vec!["frame.fixed".into()],
             requires: vec!["merge.blend".into()],
             workflow_edition: "2026.10".into(),
@@ -136,7 +139,7 @@ fn snapshot() -> AuthoritySnapshot {
         }],
         host_ns: 99,
         parts: vec![camera(), arm()],
-        protocol_minor: PROTOCOL_MINOR,
+        protocol_minor: MINOR,
         supports: Vec::new(),
         clock_mode: ClockMode::Virtual,
         tick_ns: 1_000_000,
