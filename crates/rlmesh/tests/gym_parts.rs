@@ -21,7 +21,7 @@ use rlmesh_session::wire::{
 use rlmesh_spaces::{
     AutoresetMode, BoxBounds, BoxSpec, DType, DictSpec, DiscreteSpec, ElementwiseBounds,
     EnvContract, MetaMap, MetaValue, MultiBinarySpec, MultiDiscreteSpec, SpaceKind, SpaceSpec,
-    TextSpec, TupleSpec, TypedElementwiseBounds, TypedUniformBounds, UniformBounds,
+    Tensor, TextSpec, TupleSpec, TypedElementwiseBounds, TypedUniformBounds, UniformBounds,
 };
 use serde_json::json;
 
@@ -420,6 +420,504 @@ fn corner_cases() -> Vec<(&'static str, EnvContract)> {
     ]
 }
 
+fn each(dtype: DType, shape: &[i64], low: Vec<f64>, high: Vec<f64>) -> SpaceSpec {
+    let elementwise = ElementwiseBounds { low, high };
+    bounds(dtype, shape, BoxBounds::Elementwise(elementwise))
+}
+
+/// Bounds by the axis they vary along, and one space as each language declares it.
+fn bounded_cases() -> Vec<(&'static str, EnvContract)> {
+    let along = |shape: &[i64], axis: usize| -> Vec<f64> {
+        let step: i64 = shape[axis + 1..].iter().product();
+        let count: i64 = shape.iter().product();
+        (0..count)
+            .map(|i| (i / step % shape[axis]) as f64 - 2.0)
+            .collect()
+    };
+    let varying = |shape: &[i64], axis: usize| {
+        let count = shape.iter().product::<i64>() as usize;
+        each(DType::Float32, shape, along(shape, axis), vec![9.0; count])
+    };
+    let int64 = |values: [i64; 6]| rlmesh_spaces::encode_i64_scalars(&values, DType::Int64);
+    let ints = |low, high| {
+        let typed = TypedElementwiseBounds {
+            low: int64(low).expect("integers"),
+            high: int64(high).expect("integers"),
+        };
+        bounds(DType::Int64, &[2, 3], BoxBounds::TypedElementwise(typed))
+    };
+    let same = |dtype, declared: Vec<BoxBounds>| {
+        let spaces = declared.into_iter().map(|b| bounds(dtype, &[2], b));
+        SpaceSpec {
+            spec: Some(SpaceKind::Tuple(TupleSpec {
+                spaces: spaces.collect(),
+            })),
+            ..dict(Vec::new())
+        }
+    };
+    let uniform = |low, high| BoxBounds::Uniform(UniformBounds { low, high });
+    let elementwise = |low: [f64; 2], high: [f64; 2]| {
+        BoxBounds::Elementwise(ElementwiseBounds {
+            low: low.into(),
+            high: high.into(),
+        })
+    };
+    let typed = |low: u8, high: u8| {
+        BoxBounds::TypedUniform(TypedUniformBounds {
+            low: vec![low],
+            high: vec![high],
+        })
+    };
+    let typed_each = |low: u8, high: u8| {
+        BoxBounds::TypedElementwise(TypedElementwiseBounds {
+            low: vec![low; 2],
+            high: vec![high; 2],
+        })
+    };
+    let (inf, tenth) = (f64::INFINITY, f64::from(0.1_f32));
+    vec![
+        (
+            "bounds that differ along one axis, or along each",
+            untagged(
+                "Varying-v0",
+                dict(vec![
+                    ("last", varying(&[2, 2, 3], 2)),
+                    ("first", varying(&[3, 2, 2], 0)),
+                    ("middle", varying(&[2, 3, 2], 1)),
+                    (
+                        "whole",
+                        ints([1, 2, 3, 4, 5, i64::MIN], [9, 9, 9, 9, 9, i64::MAX]),
+                    ),
+                    ("rows", ints([1, 1, 1, 2, 2, 2], [9; 6])),
+                    (
+                        "half_open",
+                        each(DType::Float64, &[2], vec![0.0, -inf], vec![inf, 0.0]),
+                    ),
+                ]),
+                varying(&[4], 0),
+            ),
+        ),
+        (
+            "equal bounds, however they were declared",
+            untagged(
+                "Equal-v0",
+                dict(vec![
+                    (
+                        "unbounded",
+                        same(
+                            DType::Float32,
+                            vec![
+                                BoxBounds::Unbounded(true),
+                                uniform(-inf, inf),
+                                elementwise([-inf; 2], [inf; 2]),
+                            ],
+                        ),
+                    ),
+                    (
+                        "rounded",
+                        same(
+                            DType::Float32,
+                            vec![
+                                uniform(0.0, 0.1),
+                                uniform(0.0, tenth),
+                                elementwise([0.0; 2], [tenth, 0.1]),
+                            ],
+                        ),
+                    ),
+                    (
+                        "bytes",
+                        same(
+                            DType::Uint8,
+                            vec![
+                                BoxBounds::Unbounded(true),
+                                uniform(0.0, 255.0),
+                                elementwise([0.0; 2], [255.0; 2]),
+                                typed(0, 255),
+                                typed_each(0, 255),
+                            ],
+                        ),
+                    ),
+                    (
+                        "bools",
+                        same(
+                            DType::Bool,
+                            vec![
+                                BoxBounds::Unbounded(true),
+                                uniform(0.0, 1.0),
+                                typed(0, 1),
+                                typed_each(0, 1),
+                            ],
+                        ),
+                    ),
+                    (
+                        "signed",
+                        same(
+                            DType::Int8,
+                            vec![
+                                BoxBounds::Unbounded(true),
+                                uniform(-128.0, 127.0),
+                                typed(0x80, 0x7f),
+                            ],
+                        ),
+                    ),
+                    (
+                        "beyond",
+                        same(DType::Uint64, vec![BoxBounds::Unbounded(true)]),
+                    ),
+                ]),
+                floats(DType::Float32, 1),
+            ),
+        ),
+    ]
+}
+
+/// A state tag with `role`, and the fields of `more`.
+fn state(role: &str, more: serde_json::Value) -> serde_json::Value {
+    let mut tag = json!({"type": "state", "role": role});
+    let object = tag.as_object_mut().expect("an object");
+    object.extend(more.as_object().cloned().unwrap_or_default());
+    tag
+}
+
+/// An env of `entries`: each observation's key, space and tag.
+fn tagged(
+    id: &str,
+    entries: Vec<(&str, SpaceSpec, serde_json::Value)>,
+    num_envs: u32,
+) -> EnvContract {
+    let tags: serde_json::Map<String, serde_json::Value> = entries
+        .iter()
+        .filter(|(_, _, tag)| !tag.is_null())
+        .map(|(key, _, tag)| ((*key).to_string(), tag.clone()))
+        .collect();
+    let spaces = entries.into_iter().map(|(key, space, _)| (key, space));
+    contract(
+        id,
+        dict(spaces.collect()),
+        floats(DType::Float32, 1),
+        Some(json!({
+            "observation": tags,
+            "action": {"components": [{"role": "action/gripper", "dim": 1}]},
+        })),
+        num_envs,
+    )
+}
+
+/// Each way a tag makes a part, or does not.
+fn tagged_cases() -> Vec<(&'static str, EnvContract)> {
+    let f32s = |n| floats(DType::Float32, n);
+    let f64s = |n| floats(DType::Float64, n);
+    let camera = |role: &str| json!({"type": "image", "role": role});
+    let sim = |part: &str| json!({"part": part, "provenance": "privileged", "frame": "tool"});
+    let gripper = "proprio/gripper";
+    let wrench = "proprio/eef_wrench";
+    let (pos, vel) = ("proprio/joint_pos", "proprio/joint_vel");
+    let int32 = |space: SpaceSpec| SpaceSpec {
+        dtype: DType::Int32,
+        ..space
+    };
+    let words = SpaceSpec {
+        spec: Some(SpaceKind::Text(TextSpec {
+            min_length: 2,
+            max_length: 9,
+            charset: "abé".into(),
+        })),
+        ..text()
+    };
+    let whole = |id, space, tag| {
+        let action = json!({"components": [{"role": "action/gripper", "dim": 1}]});
+        let tags = json!({"observation": tag, "action": action});
+        contract(id, space, f32s(1), Some(tags), 1)
+    };
+    vec![
+        (
+            "one tagged image, and nothing else",
+            whole("Camera-v0", image(), camera("image/primary")),
+        ),
+        (
+            "one tagged joint reading, and nothing else",
+            whole("Joint-v0", f32s(2), state(pos, json!({}))),
+        ),
+        (
+            "integer spaces of 32 bits, and of a shape that is not their count",
+            untagged(
+                "Int32-v0",
+                dict(vec![
+                    ("one", int32(discrete(3))),
+                    ("many", int32(grid(&[2], vec![3, 4], Vec::new()))),
+                    ("shapeless", grid(&[], vec![3, 4, 5], vec![0, 0, 0])),
+                    (
+                        "bits",
+                        SpaceSpec {
+                            shape: vec![3],
+                            dtype: DType::Uint8,
+                            spec: Some(SpaceKind::MultiBinary(MultiBinarySpec)),
+                        },
+                    ),
+                    ("words", words),
+                ]),
+                int32(grid(&[2], vec![3, 4], vec![1, 0])),
+            ),
+        ),
+        (
+            "grippers and wrenches of 64 bits, sensed and read in simulation",
+            tagged(
+                "Doubles-v0",
+                vec![
+                    ("grip", f64s(1), state(gripper, json!({"part": "left"}))),
+                    ("grip_sim", f64s(1), state(gripper, sim("left"))),
+                    ("fingers", f64s(2), state(gripper, json!({"part": "right"}))),
+                    ("fingers_sim", f32s(2), state(gripper, sim("right"))),
+                    (
+                        "ft",
+                        f64s(6),
+                        state(
+                            wrench,
+                            json!({"part": "left", "frame": "world", "provenance": "sensed"}),
+                        ),
+                    ),
+                    ("ft_sim", f32s(6), state(wrench, sim("left"))),
+                    ("ft_short", f32s(3), state(wrench, sim("right"))),
+                ],
+                2,
+            ),
+        ),
+        (
+            "joint readings in another order, one of them with labels",
+            tagged(
+                "Joints-v0",
+                vec![
+                    ("tau", f32s(3), state("x/joint_torque", json!({}))),
+                    ("dq", f32s(3), state(vel, json!({}))),
+                    ("q", f32s(3), state(pos, json!({"labels": ["a", "b", "c"]}))),
+                ],
+                2,
+            ),
+        ),
+        (
+            "joint readings no part joins",
+            tagged(
+                "Apart-v0",
+                vec![
+                    ("q", f32s(2), state(pos, json!({}))),
+                    ("dq", f64s(2), state(vel, json!({}))),
+                    ("q_flat", boxed(DType::Float32, &[1, 2], 0.0, 1.0), {
+                        state(pos, json!({"part": "flat"}))
+                    }),
+                    ("q_int", boxed(DType::Int32, &[2], 0.0, 1.0), {
+                        state(pos, json!({"part": "int"}))
+                    }),
+                    (
+                        "q_sim",
+                        f32s(2),
+                        state(pos, json!({"provenance": "privileged"})),
+                    ),
+                ],
+                1,
+            ),
+        ),
+        (
+            "body parts named in every way",
+            tagged(
+                "Bodies-v0",
+                vec![
+                    ("a", f32s(1), state(gripper, json!({"part": "a__b"}))),
+                    (
+                        "b",
+                        f32s(2),
+                        state(gripper, json!({"part": "_Left-Hand_2_"})),
+                    ),
+                    ("c", f32s(1), state(gripper, json!({"part": ""}))),
+                    ("d", image(), {
+                        json!({"type": "image", "role": "image/wrist", "part": "left_arm"})
+                    }),
+                ],
+                1,
+            ),
+        ),
+        (
+            "tags of a role or a kind that makes no part of its own",
+            tagged(
+                "Others-v0",
+                vec![
+                    ("note", text(), json!({"type": "text", "role": "x/note"})),
+                    ("order", f32s(2), {
+                        json!({"type": "text", "role": "text/instruction"})
+                    }),
+                    ("said", text(), {
+                        json!({"type": "text", "role": "text/instruction", "x-lang": "en"})
+                    }),
+                    ("said_again", text(), {
+                        json!({"type": "text", "role": "text/instruction"})
+                    }),
+                    ("chw", image(), {
+                        json!({"type": "image", "role": "image/primary", "layout": "chw"})
+                    }),
+                    (
+                        "floats",
+                        boxed(DType::Float32, &[4, 6, 3], 0.0, 1.0),
+                        camera("image/secondary"),
+                    ),
+                    (
+                        "rgba",
+                        boxed(DType::Uint8, &[4, 6, 4], 0.0, 255.0),
+                        camera("image/secondary"),
+                    ),
+                    (
+                        "bits",
+                        SpaceSpec {
+                            shape: vec![4, 6, 3],
+                            dtype: DType::Uint8,
+                            spec: Some(SpaceKind::MultiBinary(MultiBinarySpec)),
+                        },
+                        camera("image/wrist"),
+                    ),
+                    (
+                        "all",
+                        f32s(4),
+                        state(
+                            "proprio/eef_rot",
+                            json!({"encoding": ["quat_xyzw", "quat_wxyz"], "range": [-1, 1],
+                                   "frame": "world", "provenance": "estimated", "part": "left",
+                                   "labels": ["x", "y", "z", "w"], "ext.a": [1, 2.5, null]}),
+                        ),
+                    ),
+                    ("open", f32s(3), state(gripper, json!({"polarity": "open"}))),
+                    (
+                        "split",
+                        f32s(5),
+                        json!({"type": "split", "x-a": 1, "later": 2, "fields": [
+                            {"role": "proprio/eef_rot", "dim": 3, "encoding": "axis_angle",
+                             "range": [-4, 4], "frame": "world", "provenance": "sensed",
+                             "part": "left", "labels": ["x", "y", "z"], "x-b": 1},
+                            {"role": gripper, "dim": 1, "polarity": "close", "later": 3},
+                            {"dim": 1}]}),
+                    ),
+                ],
+                1,
+            ),
+        ),
+        (
+            "untagged keys at the paths of tagged ones, before them and after",
+            tagged(
+                "Taken-v0",
+                vec![
+                    ("arm", f32s(1), serde_json::Value::Null),
+                    ("q", f32s(2), state(pos, json!({}))),
+                    ("grip", f32s(1), state(gripper, json!({}))),
+                    ("gripper", f32s(1), serde_json::Value::Null),
+                    (
+                        "scene",
+                        dict(vec![("cam", f32s(1)), ("cam_side", f32s(1))]),
+                        serde_json::Value::Null,
+                    ),
+                    ("top", image(), camera("image/primary")),
+                ],
+                1,
+            ),
+        ),
+        ("tags under a tuple, with keys a reader skips", {
+            let tuple = |spaces| SpaceSpec {
+                spec: Some(SpaceKind::Tuple(TupleSpec { spaces })),
+                ..dict(Vec::new())
+            };
+            let named = vec![
+                ("x-grip", f32s(1)),
+                ("x-pair", tuple(vec![f32s(2)])),
+                ("rest", f32s(1)),
+            ];
+            let pair = tuple(vec![image(), dict(named)]);
+            let nodes = json!([
+                camera("image/primary"),
+                {"x-grip": state(gripper, json!({})), "x-pair": [state(pos, json!({}))],
+                 "x-note": {"a": 1}, "x-typed": {"type": 3}, "ext.note": 2},
+            ]);
+            let mut env = whole("Nested-v0", pair, nodes.clone());
+            let encoding = json!({"base": "axis_angle", "to_base": "m:f", "later": 1, "x-c": 1});
+            let tags = json!({
+                "x-note": "ignored",
+                "observation": nodes,
+                "action": {"x-note": 1, "clip": [-1, 1], "components": [
+                    {"role": "action/delta_eef_rot", "dim": 3, "encoding": encoding},
+                ]},
+            });
+            env.action_space = Some(f32s(3));
+            env.metadata = Some(MetaMap::from_iter([(
+                rlmesh::lockstep::adapters::ENV_METADATA_KEY.to_string(),
+                native(&tags),
+            )]));
+            env
+        }),
+        (
+            "arrays of 4096 bytes, the last that count as small, and of one more",
+            untagged(
+                "Large-v0",
+                dict(vec![
+                    ("small", boxed(DType::Uint8, &[4096], 0.0, 1.0)),
+                    ("large", boxed(DType::Uint8, &[4097], 0.0, 1.0)),
+                ]),
+                f32s(1),
+            ),
+        ),
+        (
+            "long keys, cut for their prefix or because they meet, and a letter that is not ASCII",
+            untagged(
+                "Long-v0",
+                dict(vec![
+                    ("0_key_of_exactly_32_characters__", f32s(1)),
+                    ("a_long_observation_key_of_30_c", f32s(1)),
+                    ("A_long_observation_key_of_30_c", f32s(1)),
+                    // The kelvin sign, whose lowercase is an ASCII `k`.
+                    ("\u{212a}elvin", f32s(1)),
+                    ("arm", dict(vec![("Pos", f32s(1)), ("pos", f32s(1))])),
+                ]),
+                f32s(1),
+            ),
+        ),
+    ]
+}
+
+/// What an env publishes beside its spaces and tags.
+fn published() -> GymEnvInfo {
+    let mut env = contract("Told-v1", floats(DType::Float32, 1), discrete(2), None, 4);
+    env.render_mode = "rgb_array".into();
+    env.autoreset_mode = AutoresetMode::SameStep;
+    let small = Tensor::from_slice(&[1, 0, 2, 0], &[2], DType::Int16).expect("a tensor");
+    env.metadata = Some(MetaMap::from_iter([
+        (rlmesh::ENV_CHUNK_KEY.into(), MetaValue::Int(4)),
+        (rlmesh::ENV_TICK_HZ_KEY.into(), MetaValue::Float(12.5)),
+        ("null".into(), MetaValue::Null),
+        ("bool".into(), MetaValue::Bool(true)),
+        ("whole".into(), MetaValue::Float(2.0)),
+        ("inf".into(), MetaValue::Float(f64::INFINITY)),
+        ("down".into(), MetaValue::Float(f64::NEG_INFINITY)),
+        ("nan".into(), MetaValue::Float(f64::NAN)),
+        ("$dollar".into(), MetaValue::Bool(false)),
+        ("bytes".into(), MetaValue::Bytes(vec![0, 255])),
+        ("tensor".into(), MetaValue::Tensor(small)),
+        (
+            "array".into(),
+            MetaValue::Array {
+                shape: vec![1],
+                items: vec![MetaValue::String("a".into())],
+            },
+        ),
+        (
+            "nested".into(),
+            MetaValue::List(vec![MetaValue::Map(MetaMap::from_iter([(
+                "é \"key\"".into(),
+                MetaValue::Int(i64::MIN),
+            )]))]),
+        ),
+    ]));
+    GymEnvInfo {
+        contract: env,
+        workflow_edition: "2026.06".into(),
+        capabilities: vec!["subset_step".into(), "later".into()],
+        driver_defaults: None,
+    }
+}
+
 fn cases() -> Vec<(&'static str, EnvContract)> {
     vec![
         (
@@ -611,9 +1109,9 @@ fn part_line(part: &PartSpec, layout: &Layout, zero_copy: bool) -> String {
     out
 }
 
-fn describe(name: &str, contract: EnvContract) -> String {
-    let lanes = contract.num_envs.max(1) as usize;
-    let Ok(mut map) = GymMap::new(info(contract), GYM_HZ) else {
+fn describe(name: &str, info: GymEnvInfo) -> String {
+    let lanes = info.contract.num_envs.max(1) as usize;
+    let Ok(mut map) = GymMap::new(info, GYM_HZ) else {
         return format!("# {name}\nrefused\n");
     };
     let description =
@@ -657,9 +1155,19 @@ fn a_gym_env_describes_the_parts_and_slabs_it_always_has() {
         "# What a Gym env describes as parts on the pair, and its step's part slabs (lanes as \
          its num_envs). A change here is a wire change: it needs a negotiated feature.\n",
     );
-    for (name, contract) in cases().into_iter().chain(corner_cases()) {
+    let contracts = [cases(), corner_cases(), bounded_cases(), tagged_cases()];
+    let told = (
+        "all an env publishes beside its spaces and tags",
+        published(),
+    );
+    for (name, info) in contracts
+        .into_iter()
+        .flatten()
+        .map(|(name, contract)| (name, info(contract)))
+        .chain([told])
+    {
         text.push('\n');
-        text.push_str(&describe(name, contract));
+        text.push_str(&describe(name, info));
     }
     common::golden::assert_golden(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE),
