@@ -92,27 +92,33 @@ pub(in crate::role) struct StuckSplit {
     pub(in crate::role) threshold: Option<f64>,
 }
 
+/// `segment` with `threshold` on the side that declares one (the env's when both do).
+pub(in crate::role) fn with_threshold(
+    segment: &crate::role::plan::ActionSegment,
+    threshold: f64,
+) -> crate::role::plan::ActionSegment {
+    let mut segment = segment.clone();
+    match segment.threshold {
+        Some(_) => segment.threshold = Some(threshold),
+        None => segment.model_threshold = Some(threshold),
+    }
+    segment
+}
+
 /// The elements of a thresholded binary command whose decision is the same at both ends of the
 /// working range, and so throughout it.
 pub(in crate::role) fn stuck_splits(segment: &crate::role::plan::ActionSegment) -> Vec<StuckSplit> {
-    let thresholded = segment.threshold.is_some() || segment.model_threshold.is_some();
-    let Some((low, high)) = segment.working_range else {
+    let (Some((low, high)), Some(declared), true) = (
+        segment.working_range,
+        segment.threshold.or(segment.model_threshold),
+        segment.binarize,
+    ) else {
         return Vec::new();
     };
-    if !segment.binarize || !thresholded {
-        return Vec::new();
-    }
     let width = (segment.stop - segment.start) as usize;
     let decision = |segment: &_, x: f64| corrected(segment, &vec![x as f32; width], 0.0, true);
     let middle = (low + high) / 2.0;
-    let mut raised = segment.clone();
-    let declared = match (&mut raised.threshold, &mut raised.model_threshold) {
-        (Some(threshold), _) | (None, Some(threshold)) => {
-            *threshold += 1.0;
-            *threshold - 1.0
-        }
-        (None, None) => return Vec::new(),
-    };
+    let raised = with_threshold(segment, declared + 1.0);
     let ends = decision(segment, low)
         .into_iter()
         .zip(decision(segment, high));

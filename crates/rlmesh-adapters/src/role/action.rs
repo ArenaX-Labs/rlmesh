@@ -506,8 +506,11 @@ fn stuck_binary_advisory(role: &str, segment: &ActionSegment, advisories: &mut V
     let Some((low, high)) = segment.working_range else {
         return;
     };
+    use crate::role::apply::{stuck_splits, with_threshold};
     let width = segment.stop - segment.start;
-    for stuck in crate::role::apply::stuck_splits(segment) {
+    // One threshold serves every element, so one that frees only some of them is no advice.
+    let frees_all = |threshold: &f64| stuck_splits(&with_threshold(segment, *threshold)).is_empty();
+    for stuck in stuck_splits(segment) {
         let element = if width > 1 {
             format!(" element {}", stuck.element)
         } else {
@@ -516,17 +519,20 @@ fn stuck_binary_advisory(role: &str, segment: &ActionSegment, advisories: &mut V
         let at = stuck
             .split
             .map_or("nowhere".to_owned(), |split| format!("{}", split as f32));
-        let fix = stuck.threshold.map_or(String::new(), |threshold| {
-            format!(
-                "; set the {}'s threshold to {} to split that range in the middle",
-                if segment.threshold.is_some() {
-                    "env"
-                } else {
-                    "model"
-                },
-                threshold as f32
-            )
-        });
+        let fix = stuck
+            .threshold
+            .filter(frees_all)
+            .map_or(String::new(), |threshold| {
+                format!(
+                    "; set the {}'s threshold to {} to split that range in the middle",
+                    if segment.threshold.is_some() {
+                        "env"
+                    } else {
+                        "model"
+                    },
+                    threshold as f32
+                )
+            });
         advisories.push(Advisory::caution(format!(
             "action role {}{element}: its binary split is at {at}, {} its range ({low}, {high}), \
              so the command is always {}{fix}",

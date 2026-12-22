@@ -15,7 +15,7 @@ mod state;
 use rlmesh_protocol::spec::apply::{ApplyError, Tensor, encode};
 use rlmesh_protocol::wire::part::DType;
 
-pub(in crate::role) use action::stuck_splits;
+pub(in crate::role) use action::{stuck_splits, with_threshold};
 pub use image::Codec;
 
 /// A dense little-endian, C-contiguous array the host reads out of its

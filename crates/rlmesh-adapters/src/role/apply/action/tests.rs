@@ -638,3 +638,29 @@ fn a_split_on_the_edge_every_value_opens_at_is_advised_with_a_threshold_that_wor
         }
     }
 }
+
+#[test]
+fn a_threshold_is_advised_only_when_it_splits_the_range_of_every_element() {
+    for (scales, advised) in [([1.0, 1.0], [true, true]), ([1.0, 10.0], [true, false])] {
+        let mut model = gripper(Some((0.0, 1.0)));
+        model.dim = 2;
+        let mut env = model.clone();
+        env.binary = true;
+        env.threshold = Some(0.0);
+        env.axis_scale = Some(scales.to_vec());
+        let mut advisories = Vec::new();
+        resolve(model, env, &mut advisories);
+        let stuck: Vec<_> = advisories
+            .iter()
+            .filter(|advisory| advisory.message.contains("always open"))
+            .map(|advisory| advisory.message.as_str())
+            .collect();
+        let says = |text: &str| -> Vec<bool> { stuck.iter().map(|m| m.contains(text)).collect() };
+        assert_eq!(
+            says("set the env's threshold to 0.5 "),
+            advised,
+            "{stuck:?}"
+        );
+        assert_eq!(says("set the"), advised, "{stuck:?}");
+    }
+}
