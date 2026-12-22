@@ -168,6 +168,7 @@ fn a_view_is_sealed_when_both_sides_list_it_and_signed_otherwise() {
             c.supports.retain(|f| host_seals || f != VIEW_DEVICE_SEALED);
         });
         let (mut host, mut robot, mut controller, _, _) = armed_on(host, supports, ARM);
+        let armed = DeviceView::of(&host.state.authority.snapshot(Vec::new(), 0), &robot.id);
         let (_, outputs) = host.call_with(T0 + MS, &mut controller, 4, Command::Disarm);
         let topic = if sealed {
             Topic::ParticipantView(robot.id.clone())
@@ -178,7 +179,9 @@ fn a_view_is_sealed_when_both_sides_list_it_and_signed_otherwise() {
         assert_eq!(sent.len(), 1, "{case}: {:?}", labels(&outputs));
         let view = if sealed {
             let key = host.state.keys.participant_view(&robot.id);
-            robot.link.open_sealed_view(&key, &mut sent[0].to_vec())
+            let (mut view, mut msg) = (armed, sent[0].to_vec());
+            let opened = robot.link.open_sealed_view_into(&key, &mut msg, &mut view);
+            opened.map(|()| view)
         } else {
             let key = host.state.keys.host_view(&robot.id);
             robot.link.open_view(&key, sent[0])
