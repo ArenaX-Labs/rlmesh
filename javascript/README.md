@@ -84,8 +84,12 @@ console.log("serving the cart at 127.0.0.1:5555/cart");
 ```
 
 The spaces decide the types. `action` is an array with one number, so `action[0]` is a number, and an
-observation without its `flag` does not compile. The bounds describe the numbers. RLMesh does not check
-them.
+observation without its `flag` does not compile.
+
+A number outside a box's bounds, or a text that is too long, still goes through. The first time, the
+step's `info` says so under `rlmesh.conformance.warning`. Set `RLMESH_VALIDATION_POLICY=strict` to
+refuse such values, or `off` to say nothing. `NaN` and a choice that a space does not have are always
+refused.
 
 | Space                              | Value                                                                                      |
 | ---------------------------------- | ------------------------------------------------------------------------------------------ |

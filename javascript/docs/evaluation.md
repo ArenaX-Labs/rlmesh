@@ -13,7 +13,8 @@ Serve an environment, run a model against one, and choose how the run goes. The
 | An object of spaces, or a list of them  |                                                       | An object, or an array                  |
 
 A box takes an array of numbers or a typed array of its `dtype`. A number that an integer `dtype`
-cannot hold is a `RangeError`. It is never rounded or wrapped. `int64` and `uint64` take and give
+cannot hold is a `RangeError`. It is never rounded or wrapped. The README says what happens to
+[a value outside its space](../README.md#serve-an-environment). `int64` and `uint64` take and give
 `BigInt64Array` and `BigUint64Array`.
 
 The compiler knows the length of a box with one axis, up to 16. It cannot know the length of an array

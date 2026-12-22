@@ -192,6 +192,7 @@ test("a value that does not fit is refused by name", async () => {
     "observation.at is missing, and takes numbers": {},
     "observation.up is not in the space, which has at": { at: [0, 0], up: 1 },
     "observation.at[1] is undefined, not a number": { at: [0, undefined] },
+    "observation.at[1] is NaN": { at: [0, NaN] },
   };
   for (const [message, observation] of Object.entries(answers))
     await assert.rejects(
@@ -238,6 +239,40 @@ test("a value that does not fit is refused by name", async () => {
     run(defineModel({ ...POINT, chunk: 3, predict: () => [[0, 0]] }), still()),
     /a list of 3 actions/,
   );
+});
+
+test("a number outside its bounds goes through with a warning, unless the policy is strict", async (t) => {
+  const far = still(() => ({ observation: { at: [2e6, 0] } }));
+  const infos = [];
+  const hooks = { onStep: ({ info }) => void infos.push(info["rlmesh.conformance.warning"]) };
+  await run(
+    model(() => [5, 0]),
+    far,
+    { maxEpisodeSteps: 2, hooks },
+  );
+  assert.deepEqual(
+    infos.map((warnings) => warnings?.map(({ kind, path }) => [kind, path])),
+    [
+      [
+        ["action", "$"],
+        ["observation", "$.at"],
+      ],
+      undefined,
+    ],
+  );
+  process.env.RLMESH_VALIDATION_POLICY = "strict";
+  t.after(() => delete process.env.RLMESH_VALIDATION_POLICY);
+  await assert.rejects(
+    run(
+      model(() => [5, 0]),
+      still(),
+    ),
+    { code: "ENVIRONMENT", message: /INVALID_ACTION.*out of bounds/ },
+  );
+  await assert.rejects(run(model(), far), {
+    code: "ENVIRONMENT",
+    message: /\$\.at: .*out of bounds/,
+  });
 });
 
 test("an action of several named parts reaches a model by role, and comes back by name", async () => {

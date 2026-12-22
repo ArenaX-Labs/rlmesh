@@ -1,5 +1,5 @@
 import type { Arrays, DType, Lengths, Sized } from "./arrays.js";
-import { toArray } from "./arrays.js";
+import { refuseNaN, toArray } from "./arrays.js";
 import {
   type ActionPart,
   type ImageOptions,
@@ -102,11 +102,14 @@ const isParts = (output: Output): output is { parts: readonly ActionPart[]; clip
 /** Checks an action of `output`, and joins it into the one array that a spec's action is. */
 export function joinOutput(output: Output, action: unknown, path: string): Float32Array {
   const flat = (value: unknown, parts: readonly ActionPart[], at: string) =>
-    toArray(
+    refuseNaN(
       at,
-      value,
-      "float32",
-      parts.reduce((size, part) => size + sizeOf(part), 0),
+      toArray(
+        at,
+        value,
+        "float32",
+        parts.reduce((size, part) => size + sizeOf(part), 0),
+      ),
     ) as Float32Array;
   if (isOnePart(output)) return flat(action, [output], path);
   if (isParts(output)) return flat(action, output.parts, path);

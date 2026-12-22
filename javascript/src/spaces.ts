@@ -1,4 +1,4 @@
-import { type Arrays, type DType, type Sized, toArray } from "./arrays.js";
+import { type Arrays, type DType, type Sized, refuseNaN, toArray } from "./arrays.js";
 import type { BoxMeaning, StateRole, TextRole } from "./roles.js";
 
 export interface Box<D extends DType = DType, S extends readonly number[] = readonly number[]> {
@@ -106,7 +106,8 @@ const describe = (value: unknown) =>
 /** Checks what a program gave for `space`, and arranges it for the addon. `path` names it in an error. */
 export function arrange(space: Space, value: unknown, path: string): unknown {
   if (!isLeaf(space)) return arrangeGroup(space, value, path);
-  if (space.type === "box") return toArray(path, value, space.dtype, elementsOf(space.shape));
+  if (space.type === "box")
+    return refuseNaN(path, toArray(path, value, space.dtype, elementsOf(space.shape)));
   if (space.type === "text") {
     if (typeof value !== "string")
       throw new TypeError(`${path} is ${describe(value)}, and its space takes a string`);

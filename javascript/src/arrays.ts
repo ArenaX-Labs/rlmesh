@@ -130,3 +130,13 @@ export function toBytes(
   const out = toArray(what, given, dtype, elements);
   return new Uint8Array(out.buffer, out.byteOffset, out.byteLength);
 }
+
+/** Refuses a list with a `NaN` in it, which no space holds. */
+export function refuseNaN(what: string, numbers: TypedArray): TypedArray {
+  const at =
+    numbers instanceof Float32Array || numbers instanceof Float64Array
+      ? numbers.findIndex(Number.isNaN)
+      : -1;
+  if (at >= 0) throw new RangeError(`${what}[${at}] is NaN`);
+  return numbers;
+}
