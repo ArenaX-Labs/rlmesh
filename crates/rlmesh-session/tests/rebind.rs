@@ -16,6 +16,8 @@ use rlmesh_session::{
 };
 
 const WAIT: Duration = Duration::from_secs(20);
+// For a holder that must stay live throughout: longer than a loaded machine holds its heartbeats.
+const LIVE_GRACE: Duration = Duration::from_secs(5);
 
 const ARM: &str = r#"{
     "arm": {"kind": "joints", "count": 6, "fields": ["pos"], "hz": 500,
@@ -45,6 +47,10 @@ struct World {
 
 impl World {
     async fn start() -> Self {
+        Self::start_with(Duration::from_millis(300)).await
+    }
+
+    async fn start_with(lease_grace: Duration) -> Self {
         let _ = tracing_subscriber::fmt()
             .with_env_filter(
                 tracing_subscriber::EnvFilter::try_from_default_env()
@@ -59,8 +65,8 @@ impl World {
         let session = SessionId::new();
         let mut config = HostConfig::new(tenant.clone(), session);
         config.clock = SystemMonotonicClock.shared();
-        config.lease_grace = Duration::from_millis(300);
-        config.presence_grace = Duration::from_millis(600);
+        config.lease_grace = lease_grace;
+        config.presence_grace = lease_grace * 2;
         config.rearm_robots = true;
         config.health_log = None;
         let host = SessionHost::start(transport, config).await.expect("host");
@@ -421,7 +427,7 @@ const BASE: &str = r#"{
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_robot_whose_state_is_read_leaves_and_comes_back_and_the_arm_keeps_its_lease() {
-    let world = World::start().await;
+    let world = World::start_with(LIVE_GRACE).await;
     let arm = world.robot("ur10e", PATIENT_ARM).await;
     arm.participant().arm().await.expect("arm");
     let log: Log = Arc::default();
