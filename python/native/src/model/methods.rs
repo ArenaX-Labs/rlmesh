@@ -401,6 +401,35 @@ impl PyModel {
         *self.inners.lock().expect("inner models lock poisoned") = inners;
     }
 
+    /// Shows the garbage collector the callbacks, so that a policy which keeps a model of its own
+    /// method is collected with it. No `__clear__`: every such cycle passes through a Python object.
+    fn __traverse__(&self, visit: pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
+        visit.call(&self.predict_fn)?;
+        let callbacks = [
+            &self.predict_chunk_fn,
+            &self.predict_batch_fn,
+            &self.predict_chunk_batch_fn,
+            &self.configure_fn,
+            &self.on_episode_end,
+            &self.on_close,
+            &self.on_route_drop,
+            &self.reset_options_fn,
+            &self.preprocess_fns.predict,
+            &self.preprocess_fns.chunk,
+            &self.preprocess_fns.batch,
+            &self.preprocess_fns.chunk_batch,
+        ];
+        for callback in callbacks.into_iter().flatten() {
+            visit.call(callback)?;
+        }
+        if let Ok(inners) = self.inners.try_lock() {
+            for (_, inner) in inners.iter() {
+                visit.call(inner)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Stop every serve running on this worker (drain, then return), and any
     /// serve that starts later: the model is closing.
     fn stop_serving(&self) {

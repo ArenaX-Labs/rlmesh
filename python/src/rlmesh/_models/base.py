@@ -8,6 +8,7 @@ import functools
 import inspect
 import os
 import threading
+import weakref
 from collections.abc import Callable, Coroutine, Mapping, Sequence
 from typing import (
     TYPE_CHECKING,
@@ -49,6 +50,7 @@ from ._instruction import text_placements, tree_set
 from ._serving import (
     _serving_models,  # pyright: ignore[reportPrivateUsage]
 )
+from ._weak import weak_self, weakly
 
 if TYPE_CHECKING:
     from rlmesh._rlmesh import Clock, PyModel, ServeOptions
@@ -207,7 +209,7 @@ class ModelBase(Generic[ObsT, ActT]):
     #: ``predict_batch`` or ``predict_chunk_batch`` batches instead and cannot set it, nor
     #: can one that calls inner models. The instance (in ``__init__`` or ``load()``) or a
     #: wrapped policy may set it too. An async model keeps its event-loop thread, and the
-    #: clients bound to that loop, until :meth:`close`.
+    #: clients bound to that loop, until :meth:`close` or until the model itself is gone.
     concurrency: int | None = None
 
     #: A checkpoint may set this in load(); Rust selects and validates it.
@@ -251,10 +253,12 @@ class ModelBase(Generic[ObsT, ActT]):
             self._check_overlap(owner, declared or 1, asynchronous=False)
             return _refusing_coroutines(predict, owner)
         self._check_overlap(owner, declared, asynchronous=True)
-        self._concurrency = Concurrency(
-            resolve_limit(declared, asynchronous=True, owner=owner),
-            asynchronous=True,
-            name=owner,
+        self._concurrency = self._running(
+            Concurrency(
+                resolve_limit(declared, asynchronous=True, owner=owner),
+                asynchronous=True,
+                name=owner,
+            )
         )
         return self._concurrency.sync(
             cast("Callable[..., Coroutine[Any, Any, Any]]", predict)
@@ -355,10 +359,17 @@ class ModelBase(Generic[ObsT, ActT]):
         if concurrency is not None:
             concurrency.limit = limit
         elif limit > 1:
-            concurrency = Concurrency(limit, asynchronous=False, name=owner)
+            concurrency = self._running(
+                Concurrency(limit, asynchronous=False, name=owner)
+            )
             self._concurrency = concurrency
         if concurrency is not None:
             self._calls.also_inside(concurrency.owns_current_thread)
+        return concurrency
+
+    def _running(self, concurrency: Concurrency) -> Concurrency:
+        """``concurrency``, whose threads end with this model if nobody closes it."""
+        weakref.finalize(self, concurrency.abandon).atexit = False
         return concurrency
 
     def _served(self, address: str) -> Callable[[object], object]:
@@ -491,7 +502,7 @@ class ModelBase(Generic[ObsT, ActT]):
         def _overridden(method_name: str) -> Corner | None:
             if getattr(type(self), method_name) is getattr(ModelBase, method_name):
                 return None
-            return cast("Corner", getattr(self, method_name))
+            return cast("Corner", weakly(self, getattr(self, method_name)))
 
         corners = {name: _overridden(name) for name in _CORNERS}
         #: A served model's participant address (``Model("lab:7447/openpi")``).
@@ -519,7 +530,9 @@ class ModelBase(Generic[ObsT, ActT]):
         if source is None and any(fn is not None for fn in corners.values()):
             autoload = not _suppress_autoload.get()
             resolved_spec = spec if spec is not None else type(self).spec
-            coerced_on_episode_end: LifecycleCallback | None = self.on_episode_end
+            coerced_on_episode_end: LifecycleCallback | None = weakly(
+                self, self.on_episode_end
+            )
             # An authored close() is the public close itself; wiring it as
             # a hook would fire it twice via super().close().
             coerced_on_close: LifecycleCallback | None = None
@@ -612,7 +625,7 @@ class ModelBase(Generic[ObsT, ActT]):
                 raw_predict_chunk,
                 raw_predict_batch,
                 raw_predict_chunk_batch,
-                self._native_chunk,
+                weakly(self, self._native_chunk),
             )
         )
         if raw_predict is None:
@@ -636,7 +649,9 @@ class ModelBase(Generic[ObsT, ActT]):
         self._raw_predict_chunk_batch = self._gated(raw_predict_chunk_batch)
         self.spec = resolved_spec
         warn_unknown_words(resolved_spec, stacklevel=3)
-        self._policy = policy
+        #: The policy object this model wraps; ``None`` for a subclass, which is its own.
+        self._wrapped = None if policy is self else policy
+        self._authored = policy is self
         #: A bare predict callable, whose own attribute is its edition declaration.
         self._edition_source: object = source if policy is None else None
         #: The close hook: ``on_close=``, else a wrapped policy's own ``close``.
@@ -670,6 +685,11 @@ class ModelBase(Generic[ObsT, ActT]):
                 self.load()
             if autoload or policy is not self:
                 self._finish_load()
+
+    @property
+    def _policy(self) -> object | None:
+        """What was authored: this subclass, the wrapped policy, or ``None`` for a callable."""
+        return self if self._authored else self._wrapped
 
     def _finish_load(self) -> None:
         """Read the policy's declarations once, after ``load()``, and cache them.
@@ -985,7 +1005,8 @@ class ModelBase(Generic[ObsT, ActT]):
         """Release this model's resources: the explicit end of its life.
 
         Never called by ``run()`` or a session close -- a model instance is
-        borrowed there and stays usable. Override it to unload weights; on a
+        borrowed there and stays usable -- nor when a model is dropped unclosed: its
+        memory goes with the last reference to it, and its close hook does not run. Override it to unload weights; on a
         wrapped policy the base fires the ``on_close`` callback (or the
         policy's own ``close``). Serving calls it when the server stops.
 
@@ -1031,8 +1052,6 @@ class ModelBase(Generic[ObsT, ActT]):
             calls.finish_close()
             if self._concurrency is not None:
                 self._concurrency.close()
-            # The native worker's callbacks close over self through a
-            # class the cycle collector cannot traverse.
             self._worker = None
 
     def _install_worker(self) -> PyModel:
@@ -1044,9 +1063,7 @@ class ModelBase(Generic[ObsT, ActT]):
         raw predict. A spec-less / ``NO_ADAPTER`` model serves its own predict.
 
         Built lazily on the first serve, run or bind, not in ``__init__``: a
-        model only called directly (``predict``) never needs the native worker, and the worker's callbacks close over
-        ``self`` -- a reference cycle through a native class the Python cycle
-        collector cannot free -- so an unserved model should not pay for one.
+        model only called directly (``predict``) never needs the native worker.
         """
         if self._worker is not None:
             return self._worker
@@ -1067,6 +1084,8 @@ class ModelBase(Generic[ObsT, ActT]):
             self._worker = random
             return random
 
+        # The callbacks below may not keep the model alive, as the model keeps them.
+        model = weak_self(self)
         spec = self.spec
         bridge = self._bridge
         raw_predict = self._raw_predict
@@ -1081,13 +1100,14 @@ class ModelBase(Generic[ObsT, ActT]):
             ``trust_entrypoints`` override stays scoped to that run even
             though the worker itself is cached.
             """
+            this = model()
             adapter = resolve_adapter(
                 spec,
                 cast("Any", env_contract),
-                trust_entrypoints=self._trust_entrypoints,
+                trust_entrypoints=this._trust_entrypoints,
             )
-            if self._native_run is not None:
-                self._native_run.contract = env_contract
+            if this._native_run is not None:
+                this._native_run.contract = env_contract
             return adapter.serve_route(bridge) if adapter is not None else None
 
         placements = text_placements(spec)
@@ -1098,8 +1118,9 @@ class ModelBase(Generic[ObsT, ActT]):
             A run's ``instruction=`` lands in every text leaf here, per lane,
             in the leaf's declared shape (the Session loop does the same).
             """
-            payload = self._to_device(bridge.decode(observation))
-            instruction = self._instruction
+            this = model()
+            payload = this._to_device(bridge.decode(observation))
+            instruction = this._instruction
             if instruction is not None:
                 for placement in placements:
                     value: Any = [instruction] if placement.as_list else instruction
@@ -1255,7 +1276,9 @@ class ModelBase(Generic[ObsT, ActT]):
         defines = next(c for c in type(self).__mro__ if "reset_options" in c.__dict__)
         reset_options = cast(
             "Callable[[Mapping[str, Any]], object] | None",
-            self._calls.gated(self.reset_options) if defines is not ModelBase else None,
+            self._calls.gated(weakly(self, self.reset_options))
+            if defines is not ModelBase
+            else None,
         )
         worker: PyModel = load_native("PyModel")(
             predict_fn=predict_neutral,

@@ -121,7 +121,10 @@ class Concurrency:
 
                 def run() -> None:
                     self._own()
-                    loop.run_forever()
+                    try:
+                        loop.run_forever()
+                    finally:
+                        loop.close()
 
                 thread = threading.Thread(
                     target=run, name=f"{self._name}-predict", daemon=True
@@ -153,6 +156,18 @@ class Concurrency:
                 loop.call_soon_threadsafe(loop.stop)
                 thread.join()
             loop.close()
+
+    def abandon(self) -> None:
+        """:meth:`close` for a model that is gone: its threads end on their own, unwaited for."""
+        with self._lock:
+            loop, thread, pool = self._loop, self._thread, self._pool
+            self._loop = self._thread = self._pool = None
+        if pool is not None:
+            pool.shutdown(wait=False)
+        if loop is not None and thread is not None and thread.is_alive():
+            asyncio.run_coroutine_threadsafe(_drain(), loop).add_done_callback(
+                lambda _: loop.call_soon_threadsafe(loop.stop)
+            )
 
 
 async def _drain() -> None:
