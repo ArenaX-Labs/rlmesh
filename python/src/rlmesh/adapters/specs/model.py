@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any, cast
 
 from ..constants import MODEL_METADATA_KEY
-from ._codec import hashable_node, normalize_spec
+from ._codec import hashable_node, normalize_spec, spec_json
 from .action import Action
 from .action_serialization import action_from_dict, action_to_dict
 from .model_inputs import InputNode
@@ -82,6 +82,9 @@ class ModelSpec:
             ValueError: If an input is a :class:`~rlmesh.adapters.Custom`, which
                 cannot be published.
         """
+        return normalize_spec("model", self._raw(), allow_custom=False)
+
+    def _raw(self) -> dict[str, Any]:
         raw: dict[str, Any] = {
             "input": model_input_to_dict(self.input),
             "output": action_to_dict(self.output),
@@ -91,15 +94,11 @@ class ModelSpec:
         timing = timing_to_dict(self.timing)
         if timing:
             raw["timing"] = timing
-        return normalize_spec("model", raw, allow_custom=False)
+        return raw
 
     def to_json(self) -> str:
         """Return this spec serialized as a JSON string."""
-        from ..._rlmesh import adapters_spec_normalize
-
-        return adapters_spec_normalize(
-            "model", json.dumps(self.to_dict(), allow_nan=False), False
-        )
+        return spec_json("model", self._raw(), allow_custom=False)
 
     def to_metadata(self) -> dict[str, Any]:
         """Return a metadata fragment to merge into the model contract.
@@ -118,7 +117,7 @@ class ModelSpec:
         A :class:`~rlmesh.adapters.Concat` with one parameterized part reads back as the
         equivalent :class:`~rlmesh.adapters.State`.
         """
-        canonical = normalize_spec("model", data, allow_custom=True)
+        canonical = normalize_spec("model", data)
         return cls(
             input=model_input_from_dict(canonical["input"]),
             output=action_from_dict(canonical["output"]),

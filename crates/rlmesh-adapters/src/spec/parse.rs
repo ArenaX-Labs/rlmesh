@@ -27,13 +27,13 @@ fn located(error: serde_path_to_error::Error<serde_json::Error>) -> String {
     let message = error.rsplit_once(" at line ").map_or(&*error, |(m, _)| m);
     match path.as_str() {
         "." => message.trim_start_matches('.').to_owned(),
-        _ => under(path, message),
+        _ => at_step(path, message),
     }
 }
 
 /// A message that begins with `.` or `[` already carries the rest of the path: a tree reads its
 /// nodes from buffers, and each level adds its own.
-pub(super) fn under(step: impl Display, message: impl Display) -> String {
+pub(super) fn at_step(step: impl Display, message: impl Display) -> String {
     let message = message.to_string();
     let joint = if message.starts_with(['.', '[']) {
         ""
@@ -50,7 +50,7 @@ pub(super) fn payload<T: DeserializeOwned>(mut leaf: serde_json::Value) -> Resul
     }
     serde_path_to_error::deserialize(leaf).map_err(|error| match error.path().to_string() {
         path if path == "." => error.into_inner().to_string(),
-        path => under(format!(".{path}"), error.into_inner()),
+        path => at_step(format!(".{path}"), error.into_inner()),
     })
 }
 

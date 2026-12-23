@@ -49,28 +49,8 @@ fn action_layout(components: Vec<Actuator>) -> Action {
 
 fn component(role: &str, dim: u32, encoding: Option<RotationEncoding>) -> Actuator {
     Actuator {
-        role: Some(role.to_owned()),
-        dim,
         encoding: encoding.map(crate::spec::ActionEncoding::Native),
-        range: None,
-        scale: None,
-        offset: None,
-        axis_scale: None,
-        axis_offset: None,
-        invert: false,
-        threshold: None,
-        binary: false,
-        clip: false,
-        fill: 0.0,
-        optional: false,
-        unknown: Default::default(),
-        frame: None,
-        part: None,
-        labels: None,
-        reference: None,
-        polarity: None,
-        unit: None,
-        drops_nonfinite: false,
+        ..Actuator::new(role, dim)
     }
 }
 
@@ -110,35 +90,15 @@ fn joins_image_state_text_and_action() {
     let mut observation = BTreeMap::new();
     observation.insert(
         "camera".to_owned(),
-        ObsNode::Leaf(ObsLeaf::Image(ImageTag {
-            role: "image/primary".to_owned(),
-            layout: Default::default(),
-            upside_down: false,
-            part: None,
-            unknown: Default::default(),
-        })),
+        ObsNode::Leaf(ObsLeaf::Image(ImageTag::new("image/primary"))),
     );
     observation.insert(
         "eef_pos".to_owned(),
-        ObsNode::Leaf(ObsLeaf::State(StateTag {
-            role: "proprio/eef_pos".to_owned(),
-            encoding: None,
-            range: None,
-            unknown: Default::default(),
-            frame: None,
-            provenance: None,
-            part: None,
-            labels: None,
-            polarity: None,
-            unit: None,
-        })),
+        ObsNode::Leaf(ObsLeaf::State(StateTag::new("proprio/eef_pos"))),
     );
     observation.insert(
         "instruction".to_owned(),
-        ObsNode::Leaf(ObsLeaf::Text(TextTag {
-            role: "instruction".to_owned(),
-            unknown: Default::default(),
-        })),
+        ObsNode::Leaf(ObsLeaf::Text(TextTag::new("instruction"))),
     );
     let tags = EnvTags {
         observation: ObsNode::Dict(observation),
@@ -187,10 +147,7 @@ fn join_nudges_ad_hoc_roles_but_not_registered_or_escape() {
     let mut observation = BTreeMap::new();
     observation.insert(
         "instruction".to_owned(),
-        ObsNode::Leaf(ObsLeaf::Text(TextTag {
-            role: "text/instruction".to_owned(),
-            unknown: Default::default(),
-        })),
+        ObsNode::Leaf(ObsLeaf::Text(TextTag::new("text/instruction"))),
     );
     let tags = EnvTags {
         observation: ObsNode::Dict(observation),
@@ -218,20 +175,7 @@ fn join_nudges_ad_hoc_roles_but_not_registered_or_escape() {
 
 #[test]
 fn join_nudges_an_ad_hoc_observation_role_but_not_an_escape() {
-    let state = |role: &str| {
-        ObsNode::Leaf(ObsLeaf::State(StateTag {
-            role: role.to_owned(),
-            encoding: None,
-            range: None,
-            unknown: Default::default(),
-            frame: None,
-            provenance: None,
-            part: None,
-            labels: None,
-            polarity: None,
-            unit: None,
-        }))
-    };
+    let state = |role: &str| ObsNode::Leaf(ObsLeaf::State(StateTag::new(role)));
     let obs = dict_view(vec![
         ("thing", box_view(vec![3], None, None)),
         ("escaped", box_view(vec![3], None, None)),
@@ -265,10 +209,7 @@ fn join_nudges_a_kindless_role_toward_a_kind_prefix() {
     let mut observation = BTreeMap::new();
     observation.insert(
         "instruction".to_owned(),
-        ObsNode::Leaf(ObsLeaf::Text(TextTag {
-            role: "text/instruction".to_owned(),
-            unknown: Default::default(),
-        })),
+        ObsNode::Leaf(ObsLeaf::Text(TextTag::new("text/instruction"))),
     );
     let tags = EnvTags {
         observation: ObsNode::Dict(observation),
@@ -298,18 +239,7 @@ fn joins_a_nested_dict_observation() {
     let mut robot = BTreeMap::new();
     robot.insert(
         "eef_pos".to_owned(),
-        ObsNode::Leaf(ObsLeaf::State(StateTag {
-            role: "proprio/eef_pos".to_owned(),
-            encoding: None,
-            range: None,
-            unknown: Default::default(),
-            frame: None,
-            provenance: None,
-            part: None,
-            labels: None,
-            polarity: None,
-            unit: None,
-        })),
+        ObsNode::Leaf(ObsLeaf::State(StateTag::new("proprio/eef_pos"))),
     );
     let mut root = BTreeMap::new();
     root.insert("robot".to_owned(), ObsNode::Dict(robot));
@@ -341,22 +271,8 @@ fn joins_a_tuple_observation_positionally() {
     let action = box_view(vec![0], None, None);
     let tags = EnvTags {
         observation: ObsNode::Tuple(vec![
-            ObsNode::Leaf(ObsLeaf::State(StateTag {
-                role: "proprio/eef_pos".to_owned(),
-                encoding: None,
-                range: None,
-                unknown: Default::default(),
-                frame: None,
-                provenance: None,
-                part: None,
-                labels: None,
-                polarity: None,
-                unit: None,
-            })),
-            ObsNode::Leaf(ObsLeaf::Text(TextTag {
-                role: "instruction".to_owned(),
-                unknown: Default::default(),
-            })),
+            ObsNode::Leaf(ObsLeaf::State(StateTag::new("proprio/eef_pos"))),
+            ObsNode::Leaf(ObsLeaf::Text(TextTag::new("instruction"))),
         ]),
         action: action_layout(vec![]),
     };
@@ -382,30 +298,8 @@ fn rejects_tuple_arity_mismatch() {
     let action = box_view(vec![0], None, None);
     let tags = EnvTags {
         observation: ObsNode::Tuple(vec![
-            ObsNode::Leaf(ObsLeaf::State(StateTag {
-                role: "a".to_owned(),
-                encoding: None,
-                range: None,
-                unknown: Default::default(),
-                frame: None,
-                provenance: None,
-                part: None,
-                labels: None,
-                polarity: None,
-                unit: None,
-            })),
-            ObsNode::Leaf(ObsLeaf::State(StateTag {
-                role: "b".to_owned(),
-                encoding: None,
-                range: None,
-                unknown: Default::default(),
-                frame: None,
-                provenance: None,
-                part: None,
-                labels: None,
-                polarity: None,
-                unit: None,
-            })),
+            ObsNode::Leaf(ObsLeaf::State(StateTag::new("a"))),
+            ObsNode::Leaf(ObsLeaf::State(StateTag::new("b"))),
         ]),
         action: action_layout(vec![]),
     };
@@ -424,21 +318,7 @@ fn rejects_dict_node_against_non_dict_space() {
     let obs = box_view(vec![3], None, None);
     let action = box_view(vec![0], None, None);
     let tags = EnvTags {
-        observation: leaf_at(
-            "eef_pos",
-            ObsLeaf::State(StateTag {
-                role: "a".to_owned(),
-                encoding: None,
-                range: None,
-                unknown: Default::default(),
-                frame: None,
-                provenance: None,
-                part: None,
-                labels: None,
-                polarity: None,
-                unit: None,
-            }),
-        ),
+        observation: leaf_at("eef_pos", ObsLeaf::State(StateTag::new("a"))),
         action: action_layout(vec![]),
     };
     assert!(matches!(
@@ -455,18 +335,7 @@ fn joins_a_bare_single_leaf_at_root() {
     let obs = box_view(vec![3], Some(vec![-1.0]), Some(vec![1.0]));
     let action = box_view(vec![0], None, None);
     let tags = EnvTags {
-        observation: ObsNode::Leaf(ObsLeaf::State(StateTag {
-            role: "proprio/eef_pos".to_owned(),
-            encoding: None,
-            range: None,
-            unknown: Default::default(),
-            frame: None,
-            provenance: None,
-            part: None,
-            labels: None,
-            polarity: None,
-            unit: None,
-        })),
+        observation: ObsNode::Leaf(ObsLeaf::State(StateTag::new("proprio/eef_pos"))),
         action: action_layout(vec![]),
     };
     let features = join(&tags, &obs, &action).expect("join");
@@ -481,13 +350,7 @@ fn joins_a_bare_single_leaf_at_root() {
 fn rejects_key_not_in_space() {
     let obs = dict_view(vec![("camera", box_view(vec![8, 8, 3], None, None))]);
     let tags = EnvTags {
-        observation: leaf_at(
-            "missing",
-            ObsLeaf::Text(TextTag {
-                role: "instruction".to_owned(),
-                unknown: Default::default(),
-            }),
-        ),
+        observation: leaf_at("missing", ObsLeaf::Text(TextTag::new("instruction"))),
         action: action_layout(vec![]),
     };
     let action = box_view(vec![0], None, None);
@@ -520,34 +383,7 @@ fn rejects_state_layout_dim_sum_overflow() {
         "state",
         box_view(vec![3], None, None),
         ObsLeaf::Split(SplitLayout {
-            fields: vec![
-                Field {
-                    role: Some("a".to_owned()),
-                    dim: u32::MAX,
-                    encoding: None,
-                    range: None,
-                    unknown: Default::default(),
-                    frame: None,
-                    provenance: None,
-                    part: None,
-                    labels: None,
-                    polarity: None,
-                    unit: None,
-                },
-                Field {
-                    role: Some("b".to_owned()),
-                    dim: 2,
-                    encoding: None,
-                    range: None,
-                    unknown: Default::default(),
-                    frame: None,
-                    provenance: None,
-                    part: None,
-                    labels: None,
-                    polarity: None,
-                    unit: None,
-                },
-            ],
+            fields: vec![Field::new("a", u32::MAX), Field::new("b", 2)],
         }),
     );
     assert!(matches!(
@@ -561,13 +397,7 @@ fn rejects_image_on_non_3d_box() {
     let result = join_obs(
         "camera",
         box_view(vec![64, 64], None, None),
-        ObsLeaf::Image(ImageTag {
-            role: "image/primary".to_owned(),
-            layout: Default::default(),
-            upside_down: false,
-            part: None,
-            unknown: Default::default(),
-        }),
+        ObsLeaf::Image(ImageTag::new("image/primary")),
     );
     assert!(matches!(
         result,
@@ -577,11 +407,8 @@ fn rejects_image_on_non_3d_box() {
 
 fn image_leaf(layout: ImageLayout) -> ObsLeaf {
     ObsLeaf::Image(ImageTag {
-        role: "image/primary".to_owned(),
         layout,
-        upside_down: false,
-        part: None,
-        unknown: Default::default(),
+        ..ImageTag::new("image/primary")
     })
 }
 
@@ -654,16 +481,8 @@ fn enforces_rotation_width_law_unconditionally() {
         "rot",
         box_view(vec![3], None, None),
         ObsLeaf::State(StateTag {
-            role: "proprio/eef_rot".to_owned(),
             encoding: Some(AcceptSet::single(RotationEncoding::QuatXyzw)),
-            range: None,
-            unknown: Default::default(),
-            frame: None,
-            provenance: None,
-            part: None,
-            labels: None,
-            polarity: None,
-            unit: None,
+            ..StateTag::new("proprio/eef_rot")
         }),
     );
     assert!(matches!(
@@ -680,16 +499,8 @@ fn enforces_rotation_width_law_unconditionally() {
 fn labels_must_name_every_element_of_the_leaf() {
     let joints = |labels: &[&str]| {
         ObsLeaf::State(StateTag {
-            role: "proprio/joint_pos".to_owned(),
-            encoding: None,
-            range: None,
-            unknown: Default::default(),
-            frame: None,
-            provenance: None,
-            part: None,
             labels: Some(labels.iter().map(|label| (*label).to_owned()).collect()),
-            polarity: None,
-            unit: None,
+            ..StateTag::new("proprio/joint_pos")
         })
     };
     assert!(matches!(
@@ -715,16 +526,8 @@ fn labels_must_name_every_element_of_the_leaf() {
 fn rejects_finite_range_disagreement_but_allows_unbounded_override() {
     let gripper = || {
         ObsLeaf::State(StateTag {
-            role: "proprio/gripper".to_owned(),
-            encoding: None,
             range: Some((0.0, 2.0)),
-            unknown: Default::default(),
-            frame: None,
-            provenance: None,
-            part: None,
-            labels: None,
-            polarity: None,
-            unit: None,
+            ..StateTag::new("proprio/gripper")
         })
     };
     assert!(matches!(
@@ -752,16 +555,8 @@ fn finite_bounds_agree_with_tag_up_to_float32_rounding() {
             "g",
             box_view(vec![1], Some(vec![0.0]), Some(vec![f32_high])),
             ObsLeaf::State(StateTag {
-                role: "proprio/gripper".to_owned(),
-                encoding: None,
                 range: Some((0.0, high)),
-                unknown: Default::default(),
-                frame: None,
-                provenance: None,
-                part: None,
-                labels: None,
-                polarity: None,
-                unit: None,
+                ..StateTag::new("proprio/gripper")
             }),
         )
         .expect("join");

@@ -1,7 +1,7 @@
+use crate::binder;
 use crate::error::{AdapterResolutionError, ErrorCode};
 use crate::join::{JoinError, join};
 use crate::plans::Binding as ResolvedAdapter;
-use crate::role;
 use crate::space_view::SpaceView;
 use crate::spec::{EnvTags, ModelSpec};
 
@@ -35,7 +35,7 @@ pub fn resolve(
             ),
         )
     })?;
-    let model = role::declare(model_spec)?;
+    let model = binder::declare(model_spec)?;
     let features = join(env_tags, observation_space, action_space).map_err(|error| {
         let code = match error {
             JoinError::ActionRoleOnObservation { .. } => ErrorCode::ActionRoleOnObservation,
@@ -43,7 +43,7 @@ pub fn resolve(
         };
         err(code, error.to_string())
     })?;
-    role::bind(&model, &features, trust_entrypoints)
+    binder::bind(&model, &features, trust_entrypoints)
 }
 
 #[cfg(test)]

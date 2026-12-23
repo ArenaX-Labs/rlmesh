@@ -177,7 +177,7 @@ fn bridge_dict_selects_referenced_top_level_keys() {
 #[test]
 fn an_env_action_tensor_converts_to_its_space_kind() {
     let action =
-        |values: &[f32]| crate::apply::value::tensor_from_f32(vec![values.len() as i64], values);
+        |values: &[f32]| crate::host::value::tensor_from_f32(vec![values.len() as i64], values);
     let space = |shape: Vec<i64>, kind: SpaceKind| SpaceSpec {
         shape,
         dtype: DType::Int64,
@@ -369,7 +369,7 @@ fn cam_stack(payload: &Value) -> (Vec<i64>, Vec<u8>) {
 
 #[test]
 fn a_dotted_key_and_the_nested_path_it_renders_like_keep_separate_windows() {
-    use crate::apply::NoCustoms;
+    use crate::host::NoCustoms;
     use crate::path::NodePath;
 
     let dotted = NodePath::root().push_key("camera.rgb");
@@ -407,7 +407,7 @@ fn a_dotted_key_and_the_nested_path_it_renders_like_keep_separate_windows() {
     }
     let mut bytes = |path: &NodePath| {
         let Value::Tensor(tensor) =
-            crate::apply::lookup::resolve_source_mut(&mut payload, path).unwrap()
+            crate::host::lookup::resolve_source_mut(&mut payload, path).unwrap()
         else {
             panic!("stacked input is not a tensor")
         };
@@ -419,7 +419,7 @@ fn a_dotted_key_and_the_nested_path_it_renders_like_keep_separate_windows() {
 
 #[test]
 fn contiguous_stack_bytes_are_frozen() {
-    use crate::apply::NoCustoms;
+    use crate::host::NoCustoms;
 
     let adapter = stacked_adapter(3);
     let mut buffers = FrameBuffers::new();
@@ -462,7 +462,7 @@ fn contiguous_stack_bytes_are_frozen() {
 
 #[test]
 fn a_strided_window_gathers_the_rldx_frame_table() {
-    use crate::apply::NoCustoms;
+    use crate::host::NoCustoms;
 
     let adapter = strided_adapter(4, Some(vec![-6, -4, -2, 0]), StackPad::First, None);
     let mut buffers = FrameBuffers::new();
@@ -501,7 +501,7 @@ fn a_strided_window_gathers_the_rldx_frame_table() {
 
 #[test]
 fn a_black_pad_lands_on_the_plan_s_normalized_floor() {
-    use crate::apply::NoCustoms;
+    use crate::host::NoCustoms;
 
     let adapter = strided_adapter(
         6,
@@ -527,7 +527,7 @@ fn a_black_pad_lands_on_the_plan_s_normalized_floor() {
         panic!("cam not a tensor");
     };
     assert_eq!(stacked.shape(), &[6, 1, 1, 3]);
-    let values = crate::apply::value::to_f64_vec(stacked);
+    let values = crate::host::value::to_f64_vec(stacked);
     assert_eq!(&values[..15], &[-1.0f64; 15]);
     assert_eq!(&values[15..], &[1.0f64; 3]);
     assert_eq!(buffers.state_bytes(), 26 * 3 * 4);
@@ -535,7 +535,7 @@ fn a_black_pad_lands_on_the_plan_s_normalized_floor() {
 
 #[test]
 fn observing_a_step_advances_the_window_exactly_like_assembling_one() {
-    use crate::apply::NoCustoms;
+    use crate::host::NoCustoms;
 
     let adapter = strided_adapter(3, Some(vec![-4, -2, 0]), StackPad::First, None);
     let assembled = |buffers: &mut FrameBuffers, tag: u8| {
@@ -596,19 +596,19 @@ fn previous_adapter() -> ResolvedAdapter {
 }
 
 fn vector(values: &[f32]) -> Value {
-    Value::Tensor(crate::apply::value::tensor_from_f32(
+    Value::Tensor(crate::host::value::tensor_from_f32(
         vec![values.len() as i64],
         values,
     ))
 }
 
 fn assembled(adapter: &ResolvedAdapter, buffers: &mut FrameBuffers, step: i64) -> Vec<f32> {
-    use crate::apply::NoCustoms;
+    use crate::host::NoCustoms;
     let raw = [("g".to_owned(), vector(&[9.0]))].into_iter().collect();
     match assemble_obs(adapter, &raw, "ep", step, buffers, &NoCustoms, &NoEncodings)
         .expect("assemble")
     {
-        Value::Tensor(tensor) => crate::apply::value::to_f64_vec(&tensor)
+        Value::Tensor(tensor) => crate::host::value::to_f64_vec(&tensor)
             .into_iter()
             .map(|v| v as f32)
             .collect(),
@@ -666,7 +666,7 @@ fn a_missed_action_tick_is_loud() {
         "ep",
         1,
         &mut buffers,
-        &crate::apply::NoCustoms,
+        &crate::host::NoCustoms,
         &NoEncodings,
     )
     .expect_err("no action was recorded for step 0")
@@ -720,7 +720,7 @@ fn a_route_without_an_action_source_part_records_nothing() {
 
 #[test]
 fn assemble_obs_stacks_each_episode_independently_across_autoreset() {
-    use crate::apply::NoCustoms;
+    use crate::host::NoCustoms;
 
     let adapter = stacked_adapter(2);
     let stack = |adapter: &ResolvedAdapter, tag: u8, episode: &str, buffers: &mut FrameBuffers| {

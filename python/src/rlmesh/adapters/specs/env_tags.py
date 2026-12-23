@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from typing import Any, TypeAlias, cast
 
 from ..constants import ENV_METADATA_KEY
@@ -13,10 +13,12 @@ from ._codec import (
     check_labels,
     check_polarity,
     check_unit,
+    fields_from_wire,
+    fields_to_wire,
     hashable_node,
     normalize_spec,
     one_or_many,
-    to_pair,
+    spec_json,
 )
 from .action import Action
 from .action_serialization import action_from_dict, action_to_dict
@@ -187,80 +189,17 @@ ObsLeaf: TypeAlias = ImageTag | StateTag | TextTag | Split
 ObsNode: TypeAlias = "ObsLeaf | Mapping[str, ObsNode] | tuple[ObsNode, ...]"
 
 
-def _field_to_dict(field: Field) -> dict[str, Any]:
-    out: dict[str, Any] = {
-        "role": field.role,
-        "dim": field.dim,
-        "encoding": field.encoding,
-        "range": list(field.range) if field.range else None,
-    }
-    if field.frame is not None:
-        out["frame"] = field.frame
-    if field.provenance is not None:
-        out["provenance"] = field.provenance
-    if field.part is not None:
-        out["part"] = field.part
-    if field.labels is not None:
-        out["labels"] = list(field.labels)
-    if field.polarity is not None:
-        out["polarity"] = field.polarity
-    if field.unit is not None:
-        out["unit"] = field.unit
-    return out
-
-
-def _field_from_dict(item: Mapping[str, Any]) -> Field:
-    return Field(
-        role=item.get("role"),
-        dim=int(item["dim"]),
-        encoding=one_or_many(item.get("encoding")),
-        range=to_pair(item.get("range")),
-        frame=item.get("frame"),
-        provenance=item.get("provenance"),
-        part=item.get("part"),
-        labels=item.get("labels"),
-        polarity=item.get("polarity"),
-        unit=item.get("unit"),
-    )
+_TYPES: dict[type, str] = {ImageTag: "image", StateTag: "state", TextTag: "text"}
 
 
 def _leaf_to_dict(tag: ObsLeaf) -> dict[str, Any]:
-    if isinstance(tag, ImageTag):
-        image: dict[str, Any] = {
-            "type": "image",
-            "role": tag.role,
-            "layout": tag.layout,
-            "upside_down": tag.upside_down,
-        }
-        if tag.part is not None:
-            image["part"] = tag.part
-        return image
-    if isinstance(tag, StateTag):
-        state: dict[str, Any] = {
-            "type": "state",
-            "role": tag.role,
-            "encoding": tag.encoding,
-            "range": list(tag.range) if tag.range else None,
-        }
-        if tag.frame is not None:
-            state["frame"] = tag.frame
-        if tag.provenance is not None:
-            state["provenance"] = tag.provenance
-        if tag.part is not None:
-            state["part"] = tag.part
-        if tag.labels is not None:
-            state["labels"] = list(tag.labels)
-        if tag.polarity is not None:
-            state["polarity"] = tag.polarity
-        if tag.unit is not None:
-            state["unit"] = tag.unit
-        return state
     if isinstance(tag, Split):
         return {
             "type": "split",
-            "fields": [_field_to_dict(field) for field in tag.fields],
+            "fields": [fields_to_wire(field) for field in tag.fields],
         }
-    return {"type": "text", "role": tag.role}
+    kind = next(name for leaf, name in _TYPES.items() if isinstance(tag, leaf))
+    return {"type": kind, **fields_to_wire(tag)}
 
 
 def _is_obs_leaf(node: object) -> bool:
@@ -277,30 +216,15 @@ _OBS_LEAF_TYPES = COMMON_LEAF_TYPES | {"split"}
 
 def _leaf_from_dict(item: Mapping[str, Any]) -> ObsLeaf:
     kind = item["type"]
-    if kind == "image":
-        return ImageTag(
-            role=item["role"],
-            layout=item.get("layout", "hwc"),
-            upside_down=bool(item.get("upside_down", False)),
-            part=item.get("part"),
-        )
-    if kind == "state":
-        return StateTag(
-            role=item["role"],
-            encoding=one_or_many(item.get("encoding")),
-            range=to_pair(item.get("range")),
-            frame=item.get("frame"),
-            provenance=item.get("provenance"),
-            part=item.get("part"),
-            labels=item.get("labels"),
-            polarity=item.get("polarity"),
-            unit=item.get("unit"),
-        )
     if kind == "split":
-        return Split(*(_field_from_dict(field) for field in item["fields"]))
-    if kind == "text":
-        return TextTag(role=item["role"])
-    raise ValueError(f"unknown observation leaf type {kind!r}")
+        return Split(
+            *(
+                Field(**fields_from_wire(field, fields(Field)))
+                for field in item["fields"]
+            )
+        )
+    leaf = next(leaf for leaf, name in _TYPES.items() if name == kind)
+    return leaf(**fields_from_wire(item, fields(leaf)))
 
 
 def obs_node_from_dict(node: object) -> ObsNode:
@@ -410,19 +334,17 @@ class EnvTags:
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-compatible dict form of these tags."""
-        raw = {
+        return normalize_spec("env", self._raw())
+
+    def _raw(self) -> dict[str, Any]:
+        return {
             "observation": obs_node_to_dict(self.observation),
             "action": action_to_dict(self.action),
         }
-        return normalize_spec("env", raw, allow_custom=True)
 
     def to_json(self) -> str:
         """Return these tags serialized as a JSON string."""
-        from ..._rlmesh import adapters_spec_normalize
-
-        return adapters_spec_normalize(
-            "env", json.dumps(self.to_dict(), allow_nan=False), False
-        )
+        return spec_json("env", self._raw())
 
     def to_metadata(self) -> dict[str, Any]:
         """Return a metadata fragment to merge into the env contract."""
@@ -431,7 +353,7 @@ class EnvTags:
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> EnvTags:
         """Build tags from :meth:`to_dict` output."""
-        canonical = normalize_spec("env", data, allow_custom=True)
+        canonical = normalize_spec("env", data)
         return cls(
             observation=obs_node_from_dict(canonical["observation"]),
             action=action_from_dict(canonical["action"]),

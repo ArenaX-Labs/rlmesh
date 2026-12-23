@@ -4,7 +4,7 @@
 
 Tags carry only _meaning_. All _structure_ (shapes, dtypes, bounds) stays in the spaces, and the tags are checked against them.
 
-This page is the grammar for authors who write the JSON by hand: C and C++ envs (`rlmesh_env_tags_from_json`, `rlmesh::adapters::EnvTags::from_json`) and anything else that emits it directly. Python authors normally build it with `rlmesh.adapters.tag(...)`, which produces the same document. The source of truth is the Rust codec in `rlmesh-adapters` (`spec/env_tags.rs`, `spec/action.rs`, `spec/strict.rs`, `join.rs`) and its role registry (`role/roles/registry.rs`); where this page and the code disagree, the code wins.
+This page is the grammar for authors who write the JSON by hand: C and C++ envs (`rlmesh_env_tags_from_json`, `rlmesh::adapters::EnvTags::from_json`) and anything else that emits it directly. Python authors normally build it with `rlmesh.adapters.tag(...)`, which produces the same document. The source of truth is the Rust codec in `rlmesh-adapters` (`spec/env_tags.rs`, `spec/action.rs`, `spec/strict.rs`, `join.rs`) and its role registry (`roles/registry.rs`); where this page and the code disagree, the code wins.
 
 On the wire the tags travel in the env contract metadata under the key `rlmesh.adapters.v1.env_tags`. The v1 format grows only additively; a breaking change ships under a new key.
 
@@ -151,7 +151,7 @@ A `binary` component's value is decided, then snapped. The _working range_ is th
 3. With no `threshold`, the split is the working range's middle. The command opens when `d` is at least what the same signs and scales make of that middle. That is zero on a range symmetric about zero, so the command opens when `d >= 0` there too.
 4. An open command is `1.0`, or the high end of the env's `range` when that range is not symmetric about zero. A closed one is `-1.0`, or the low end.
 
-With no `threshold`, a value exactly on the split passes through unsnapped. On a range symmetric about zero, or with no finite range, every step is the same as `invert` negating the value.
+A value exactly on the split opens, with a `threshold` or without one. On a range symmetric about zero, or with no finite range, every step is the same as `invert` negating the value.
 
 A `threshold` can put the split outside the working range, so that every value in it lands on one side. The resolver keeps the rule and reports it: a `caution` advisory names the actuator, the split and the range, and `explain()` marks the action line `(always closed: split at -0.5 is outside (0.0, 1.0))`. For example, a model with `invert` against an env with `range=(0, 1), binary, threshold=0.5` is always closed.
 

@@ -513,24 +513,5 @@ fn conformance_vectors() {
         }
         ran += 1;
     }
-    assert!(ran >= 118, "expected at least 118 vectors, ran {ran}");
-}
-
-#[test]
-fn existing_pad_and_zero_fill_text_is_unchanged() {
-    let path = cases_dir().join("resolve_rot6d_with_optional_zero_fill.json");
-    let case: Json = serde_json::from_str(&fs::read_to_string(&path).expect("readable case"))
-        .expect("case parses as JSON");
-    assert_eq!(
-        case["expect"]["describe"].as_str().expect("describe text"),
-        "observation:\n  \"instruction\" <- text \"instruction\"\n  \"state\" <- \
-         concat(eef_pos[:3], eef_quat (quat_xyzw->rot6d), gripper[:1], zeros(3)#right_arm), pad to 16\
-         \naction:\n  \"action/delta_eef_pos\" <- model[0:3]\n  \"action/delta_eef_rot\" <- \
-         model[3:9] (rot6d->axis_angle)\n  \"action/gripper\" <- model[9:10]\n  clip to \
-         (-1.0, 1.0)\nprojections:\n  select_state: model input \"state\": state role \
-         \"proprio/gripper\" reads the first 1 of the 2 dims of env feature \"gripper\"",
-    );
-    let (tags, obs_space, action_space, model_spec) = parse_inputs(&case);
-    let adapter = resolve(&tags, &obs_space, &action_space, &model_spec, false).expect("resolve");
-    assert_eq!(adapter.describe(), case["expect"]["describe"]);
+    assert!(ran >= 131, "expected at least 131 vectors, ran {ran}");
 }
