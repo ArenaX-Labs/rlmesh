@@ -5,7 +5,7 @@ use alloc::collections::BTreeSet;
 
 use super::{Authority, AuthorityEvent, ENDED, Grant};
 use crate::prelude::*;
-use crate::wire::authority::held_refusal;
+use crate::wire::authority::{estop_refusal, held_refusal};
 use crate::wire::version::LEASE_HANDBACK;
 use crate::wire::{
     ChannelId, CtlError, CtlStatus, Epoch, Lease, LeaseEnd, LeaseToken, Mode, ParticipantId,
@@ -57,10 +57,12 @@ impl Authority {
         match self.mode {
             Mode::Armed | Mode::Active => {}
             Mode::Estop => {
-                return Err(CtlError::new(
-                    CtlStatus::EstopLatched,
-                    "session is in ESTOP",
-                ));
+                let why = if self.estop_latched {
+                    estop_refusal(&self.mode_reason, self.now_ns)
+                } else {
+                    "the session is in ESTOP, its e-stop cleared: disarm and arm it first".into()
+                };
+                return Err(CtlError::new(CtlStatus::EstopLatched, why));
             }
             Mode::Disarmed | Mode::Safe => {
                 return Err(CtlError::new(

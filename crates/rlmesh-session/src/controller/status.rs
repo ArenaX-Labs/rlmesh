@@ -48,10 +48,8 @@ impl Controller {
         if self.binding().channels().is_empty() {
             return None;
         }
-        let mode = self
-            .participant
-            .authority_view()
-            .with(|v| v.map(|v| v.mode))?;
+        let view = self.participant.authority_view();
+        let (mode, estop) = view.with(|v| v.map(|v| (v.mode, v.estop_refusal())))?;
         let arm = "robot.arm()";
         match mode {
             Mode::Armed | Mode::Active => None,
@@ -61,11 +59,14 @@ impl Controller {
             Mode::Safe => Some(format!(
                 "the session is SAFE: this controller commands nothing until it is armed again ({arm})"
             )),
-            Mode::Estop => Some(
-                "the session is in ESTOP: this controller commands nothing until the e-stop is \
-                 cleared and the session disarmed and armed again"
+            Mode::Estop => Some(match estop {
+                Some(who) => {
+                    format!("the session is in ESTOP and this controller commands nothing: {who}")
+                }
+                None => "the session is in ESTOP: this controller commands nothing until the \
+                         session is disarmed and armed again"
                     .into(),
-            ),
+            }),
         }
     }
 

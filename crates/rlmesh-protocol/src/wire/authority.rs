@@ -522,7 +522,33 @@ pub fn held_refusal(robot: &ParticipantId, why: &Reason) -> String {
     format!("{robot} stopped on its own ({code}): call robot.rearm(\"{robot}\") to drive it again")
 }
 
+/// Who set the e-stop that stands for `why`, how long before `now_ns`, and how to clear it.
+pub fn estop_refusal(why: &Reason, now_ns: i64) -> String {
+    let seconds = now_ns.saturating_sub(why.at_ns).max(0) / 1_000_000_000;
+    let ago = match seconds {
+        ..120 => format!("{seconds} s"),
+        120..7200 => format!("{} min", seconds / 60),
+        7200..172_800 => format!("{} h", seconds / 3600),
+        _ => format!("{} days", seconds / 86_400),
+    };
+    let detail = match &why.detail[..] {
+        "" => String::new(),
+        detail => format!(" ({detail})"),
+    };
+    format!(
+        "{} set an e-stop {ago} ago{detail}: robot.clear_estop() clears it, on the robot that set \
+         it or on one that runs on the session host's own computer; then disarm and arm",
+        why.by
+    )
+}
+
 impl AuthoritySnapshot {
+    /// Who set the e-stop, when, and how to clear it, while one is latched.
+    pub fn estop_refusal(&self) -> Option<String> {
+        self.estop_latched
+            .then(|| estop_refusal(&self.mode_reason, self.host_ns))
+    }
+
     /// [`Self::left`] without the parts that answer for themselves: those that the same robot, on
     /// the same device, declares now and takes commands for.
     pub fn gone(&self) -> impl Iterator<Item = LeftRobot> {

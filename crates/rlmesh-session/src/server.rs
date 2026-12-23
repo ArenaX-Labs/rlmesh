@@ -240,6 +240,9 @@ impl SessionServer {
                         match SessionHost::start(transport.clone(), config).await {
                             Ok(host) => {
                                 info!(%session, "session started for its first participant");
+                                if let Some(stopped) = host.snapshot().estop_refusal() {
+                                    warn!(%session, "the session is still stopped: {stopped}");
+                                }
                                 hosts.insert(session, host);
                                 unclaimed
                                     .lock()

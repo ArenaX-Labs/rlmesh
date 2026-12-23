@@ -125,8 +125,16 @@ fn an_estop_outlives_its_session_until_someone_takes_it_back() {
     assert_eq!(next.mode_reason.detail, "smoke");
 
     f.join(DEVICE, 1);
-    let refused = f.run_as(DEVICE, "robot", 1, Command::Arm, 6);
-    assert_eq!(Fixture::status(refused), CtlStatus::EstopLatched);
+    let later = 3 * 3600 * 1_000_000_000 + 1;
+    let refused = f
+        .run_as(DEVICE, "robot", 1, Command::Arm, later)
+        .expect_err("stopped");
+    assert_eq!(refused.status, CtlStatus::EstopLatched);
+    assert_eq!(
+        refused.message,
+        "operator set an e-stop 3 h ago (smoke): robot.clear_estop() clears it, on the robot that \
+         set it or on one that runs on the session host's own computer; then disarm and arm"
+    );
     f.run_as(DEVICE, "robot", 1, Command::Clear, 7)
         .expect("clear");
     let mut f = f.next_session(8);
@@ -137,6 +145,26 @@ fn an_estop_outlives_its_session_until_someone_takes_it_back() {
     f.run_as(DEVICE, "robot", 1, Command::Disarm, 9)
         .expect("disarm");
     assert_eq!(f.next_session(10).auth.mode(), Mode::Disarmed);
+}
+
+#[test]
+fn a_reason_is_one_line_of_a_sane_length_wherever_it_shows() {
+    let mut f = Fixture::new();
+    let estop = Command::Estop {
+        reason: format!("smoke\r\n\u{1b}[31m  ERROR\tfake {}", "é".repeat(500)),
+        code: ReasonCode::EstopRemote,
+        origin: None,
+        at_ns: 0,
+    };
+    let events = f.run("operator", estop, 1).expect("estop").events;
+    let stopped = f.auth.snapshot(Vec::new(), 2);
+    let shown = stopped.estop_refusal().expect("stopped");
+    let logged: Vec<String> = events.iter().map(ToString::to_string).collect();
+    for text in logged.iter().chain([&shown]) {
+        assert!(!text.contains(char::is_control), "{text:?}");
+        assert!(text.chars().count() < 450, "{text}");
+    }
+    assert!(shown.contains("(smoke [31m ERROR fake éé"), "{shown}");
 }
 
 #[test]

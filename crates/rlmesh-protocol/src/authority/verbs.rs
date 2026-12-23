@@ -2,6 +2,7 @@
 
 use super::{Applied, Authority, AuthorityEvent, DetachReason, Grant, Identity, Seen, Verb};
 use crate::prelude::*;
+use crate::wire::authority::estop_refusal;
 use crate::wire::version::{PROTOCOL_MINOR, missing_features};
 use crate::wire::{
     BindingRecord, Command, CtlError, CtlStatus, LeaseToken, Mode, ParticipantId, ParticipantInfo,
@@ -260,7 +261,7 @@ impl Authority {
             Mode::Estop if self.estop_latched => {
                 return Err(CtlError::new(
                     CtlStatus::EstopLatched,
-                    "e-stop is latched: clear it locally, then disarm and arm",
+                    estop_refusal(&self.mode_reason, self.now_ns),
                 ));
             }
             Mode::Estop => {
@@ -288,7 +289,7 @@ impl Authority {
             Mode::Estop if self.estop_latched => {
                 return Err(CtlError::new(
                     CtlStatus::EstopLatched,
-                    format!("e-stop is latched: clear it, disarm and arm before re-arming {robot}"),
+                    estop_refusal(&self.mode_reason, self.now_ns),
                 ));
             }
             mode => {
@@ -339,7 +340,7 @@ impl Authority {
             Mode::Estop if self.estop_latched => {
                 return Err(CtlError::new(
                     CtlStatus::EstopLatched,
-                    "e-stop is latched: clear it locally first",
+                    estop_refusal(&self.mode_reason, self.now_ns),
                 ));
             }
             _ => {
