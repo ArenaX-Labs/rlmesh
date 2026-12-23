@@ -8,12 +8,12 @@ use tracing::{debug, info, warn};
 use zenoh::Wait;
 use zenoh::bytes::ZBytes;
 use zenoh::cancellation::CancellationToken;
-use zenoh::handlers::FifoChannelHandler;
+use zenoh::handlers::{DefaultHandler, FifoChannelHandler};
 use zenoh::key_expr::KeyExpr;
 use zenoh::qos::{CongestionControl, Priority};
 use zenoh::query::{ConsolidationMode, QueryTarget, Reply};
 use zenoh::sample::SourceInfo;
-use zenoh::session::ZenohId;
+use zenoh::session::{SessionGetBuilder, ZenohId};
 
 use super::core::{
     Address as ChannelAddress, ChannelClient, ChannelError, ClientConfig, ClientHandshake,
@@ -748,17 +748,25 @@ impl Inner {
     }
 
     fn ask_close(&self, message: Vec<u8>) -> Option<FifoChannelHandler<Reply>> {
-        self.transport
-            .control()
-            .get(&self.key)
-            .payload(ZBytes::from(message))
-            .priority(CONTROL_PRIORITY)
-            .express(true)
-            .consolidation(ConsolidationMode::None)
-            .timeout(CLOSE_WAIT)
+        control_query(self.transport.control(), &self.key, message, CLOSE_WAIT)
             .wait()
             .ok()
     }
+}
+
+fn control_query<'a>(
+    session: &'a zenoh::Session,
+    key: &'a str,
+    message: Vec<u8>,
+    timeout: Duration,
+) -> SessionGetBuilder<'a, 'a, DefaultHandler> {
+    session
+        .get(key)
+        .payload(ZBytes::from(message))
+        .priority(CONTROL_PRIORITY)
+        .express(true)
+        .consolidation(ConsolidationMode::None)
+        .timeout(timeout)
 }
 
 /// Past the deadline, which ends the call first.
@@ -967,14 +975,9 @@ async fn hello(
         .declare_querier(core.request_key())
         .await
         .map_err(SessionError::from)?;
-    let replies = session
-        .get(core.request_key())
-        .payload(ZBytes::from(hello.message))
-        .priority(CONTROL_PRIORITY)
-        .express(true)
-        .consolidation(ConsolidationMode::None)
+    let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+    let replies = control_query(session, core.request_key(), hello.message, left)
         .source_info(SourceInfo::new(querier.id(), 0))
-        .timeout(deadline.saturating_duration_since(tokio::time::Instant::now()))
         .await
         .map_err(SessionError::from)?;
     drop(querier);
@@ -1083,14 +1086,9 @@ impl Connection {
                 if ask.is_zero() {
                     return Err(no_server());
                 }
-                let replies = session
-                    .get(&handshake_key)
-                    .payload(ZBytes::from(request.clone()))
-                    .priority(CONTROL_PRIORITY)
-                    .express(true)
-                    .consolidation(ConsolidationMode::None)
+                let wait = ask.min(HANDSHAKE_ASK);
+                let replies = control_query(&session, &handshake_key, request.clone(), wait)
                     .target(QueryTarget::All)
-                    .timeout(ask.min(HANDSHAKE_ASK))
                     .await
                     .map_err(SessionError::from)?;
                 if let Some(reply) = handshake_reply(replies).await {
