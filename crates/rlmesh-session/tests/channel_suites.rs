@@ -205,7 +205,7 @@ async fn a_hybrid_pair_joins_over_loopback_and_a_classical_guess_redials_onto_it
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn no_dial_error_shows_the_key_of_the_address_it_dialled() {
-    use rlmesh_session::address::{AddressKey, launch_identity};
+    use rlmesh_session::address::launch_identity;
     use rlmesh_session::auth::Credential;
     use rlmesh_session::channel::Connection;
     use rlmesh_session::channel::core::Address as ChannelAddress;
@@ -254,7 +254,6 @@ async fn no_dial_error_shows_the_key_of_the_address_it_dialled() {
             .await
             .expect_err("refused"),
     );
-    let _ = AddressKey::of;
     for err in &errors {
         for shown in [err.to_string(), format!("{err:?}")] {
             for part in [secret, host, ".naamy", "my/"] {
