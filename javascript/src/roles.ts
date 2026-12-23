@@ -129,7 +129,6 @@ export function sizeOf(part: StatePart | ActionPart): number {
   return (part as { dim: number }).dim;
 }
 
-/** An action's parts in order, as tags and specs hold them. */
 export function actionJson(parts: readonly ActionPart[], clip?: Range): object {
   return { components: parts.map((part) => ({ ...snakeCase(part), dim: sizeOf(part) })), clip };
 }

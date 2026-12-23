@@ -1,5 +1,4 @@
-// The browser client under Node, against a real gateway and Node robots
-// (`mise run test:javascript:e2e`).
+// The browser client under Node, against a real gateway and Node robots.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -18,7 +17,6 @@ const dir = mkdtempSync(join(tmpdir(), "rlmesh-e2e-"));
 const running = new Set();
 let gatewayLog = "";
 
-/** A gateway on `port` for the session at `address`, once it is ready. */
 function gatewayAt(port, address) {
   const file = join(dir, `address-${port}`);
   writeFileSync(file, address, { mode: 0o600 });
@@ -82,7 +80,6 @@ const joints = {
   command: "position",
   safe: "hold",
 };
-/** An arm that goes where it is told, with a gripper and a camera. */
 const arm7 = defineRobot({
   name: "arm7",
   parts: {

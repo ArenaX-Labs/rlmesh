@@ -132,7 +132,7 @@ function checkLimits(what: string, limits: object): void {
   }
 }
 
-/** The parts as a session reads them. Paths, and the fields of a part, keep their names. */
+/** Paths, and the fields of a part, keep their names. */
 export function partsJson(parts: Parts): string {
   const limitJson = (limit: Limit) => (Array.isArray(limit) ? limit : snakeCase(limit));
   const partJson = (part: Part) => {
@@ -197,7 +197,6 @@ export type CommandOf<P extends Part> = P extends { kind: "pose" | "velocity" | 
         ? boolean
         : TypedArray | Record<string, TypedArray>;
 
-/** The value of a command, from its fields: one number, one boolean, an array, or arrays by field. */
 export function commandValue(kind: string, fields: [name: string, numbers: TypedArray][]): unknown {
   if (fields.length > 1) return Object.fromEntries(fields);
   const [, numbers] = fields[0]!;
@@ -205,7 +204,6 @@ export function commandValue(kind: string, fields: [name: string, numbers: Typed
   return kind === "gripper" || kind === "value" ? numbers[0] : numbers;
 }
 
-/** Whether a value is an object of values by field, and not one array. */
 export const isByField = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" &&
   value !== null &&

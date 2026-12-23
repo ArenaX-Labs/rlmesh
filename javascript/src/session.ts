@@ -43,10 +43,8 @@ export class Session implements Disposable {
   private readonly known = new Map<string, SessionPart>();
   private readonly workers = new Map<Channel, ReturnType<Platform["worker"]>>();
   private readonly listeners = new Set<() => void>();
-  /** Settles each request that the host has not answered, by its number. */
   private readonly pending = new Map<number, (error?: RLMeshError) => void>();
   private requests = 0;
-  /** What the gateway last complained of. */
   private warning = "";
   private over = false;
   private settleClosed!: (error?: RLMeshError) => void;
@@ -155,7 +153,6 @@ export class Session implements Disposable {
     this.close();
   }
 
-  /** Waits until `isDone`, looking again at each change. */
   private until(isDone: () => boolean, missing: () => string): Promise<void> {
     return new Promise((resolve, reject) => {
       const stopLooking = () => {
@@ -181,7 +178,6 @@ export class Session implements Disposable {
     await this.ask((id) => ({ op: "verb", id, verb, arg }));
   }
 
-  /** Sends a request with a number of its own, and resolves with that number once the host agreed. */
   private ask(message: (id: number) => ToWorker): Promise<number> {
     this.requests++;
     const id = this.requests;

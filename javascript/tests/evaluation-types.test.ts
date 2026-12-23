@@ -131,7 +131,6 @@ export async function checked() {
       return [e.length, last, hand[3]];
     },
   });
-  // an action by names, in an environment and in a spec
   const named = {
     move: spaces.box(-1, 1, [2], { role: "action/joint_vel" }),
     grip: spaces.box(0, 1, [1], { role: "action/gripper" }),
@@ -169,7 +168,6 @@ export async function checked() {
     // @ts-expect-error a part is missing
     predict: () => ({ move: [0, 0] }),
   });
-  // one input, not a dict
   defineModel({
     spec: { input: { role: "proprio/joint_pos", dim: 2 }, output },
     predict: (joints) => [joints[0], joints[1], 0],

@@ -1,15 +1,15 @@
-// Build the `rlmesh` package into dist/.
+// Builds the `rlmesh` package into dist/.
 //
 //   dist/browser.js   `browser` export condition (Workers via `new Worker`, wasm via fetch)
 //   dist/node.js      `default` export condition (worker_threads, wasm from disk)
 //   dist/worker.js    the class Worker, shared by both (bundles the wasm-bindgen glue)
-//   dist/managed.js, dist/managed.node.js  `rlmesh/managed` (pure TS over fetch; no wasm, no addon)
+//   dist/managed.js, dist/managed.node.js  `rlmesh/managed` (over fetch; no wasm, no addon)
 //   dist/rlmesh_bg.wasm, dist/*.d.ts
-//   dist/rlmesh.{platform}-{arch}.node  the native addon (`mise run build:javascript:native`; kept across builds,
-//                     and refused by dist/node.js unless its version is this package's)
+//   dist/rlmesh.{platform}-{arch}.node  the native addon (`mise run build:javascript:native`), which
+//                     stays across builds
 //
-// Needs pkg/ (wasm-bindgen + wasm-opt output): `mise run build:javascript` builds it first. --node-only
-// bundles dist/node.js alone (the native addon's tests), with no wasm toolchain.
+// Needs pkg/, which `mise run build:javascript` makes first, unless --node-only bundles dist/node.js
+// alone.
 import * as esbuild from "esbuild";
 import { execFileSync } from "node:child_process";
 import {

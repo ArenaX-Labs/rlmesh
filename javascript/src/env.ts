@@ -49,7 +49,6 @@ export function defineEnv<const O extends Space, const A extends Space>(env: Env
   return env;
 }
 
-/** Checks a description, and gives it as the addon takes it. */
 function describeEnv({ observationSpace, actionSpace, tickHz, make }: Env<any, any>) {
   checkSpace("observationSpace", observationSpace);
   checkSpace("actionSpace", actionSpace);

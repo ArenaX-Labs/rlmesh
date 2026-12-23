@@ -60,7 +60,6 @@ export async function serve(
   return server;
 }
 
-/** Starts a server, unless `stop` aborts before it is up. */
 async function open(
   what: Env<any, any> | Model,
   address: string | undefined,

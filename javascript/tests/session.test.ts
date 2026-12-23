@@ -85,7 +85,6 @@ const sample = (seq: number, more: Partial<RawSample> = {}): RawSample => ({
   data: Float64Array.of(seq, -seq),
   ...more,
 });
-/** Lets a frame of the screen go by. */
 const frame = () => new Promise((r) => setTimeout(r, 40));
 
 test("connect resolves once the session is known, with a Worker for each class", async () => {

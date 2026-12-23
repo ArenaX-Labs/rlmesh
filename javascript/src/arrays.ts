@@ -14,7 +14,6 @@ export type TypedArray =
 /** What a numeric field takes: a typed array, an array of numbers, or one number. */
 export type Numbers = TypedArray | ArrayLike<number> | number | boolean;
 
-/** The array that holds each dtype. */
 export interface Arrays {
   uint8: Uint8Array;
   int8: Int8Array;
@@ -81,10 +80,8 @@ export function checkDType(what: string, dtype: unknown): void {
   if (!known.includes(dtype as string)) throw refusal(what, dtype, `one of ${known.join(", ")}`);
 }
 
-/** An array of `n` zeros. */
 export const zeros = (dtype: string, n: number): TypedArray => new CONSTRUCTORS[dtype]!(n);
 
-/** The addon's bytes as the typed array of `dtype`. */
 export function fromBytes(dtype: string, bytes: Uint8Array): TypedArray {
   const Type = CONSTRUCTORS[dtype]!;
   const aligned = bytes.byteOffset % Type.BYTES_PER_ELEMENT === 0 ? bytes : bytes.slice();
@@ -94,7 +91,7 @@ export function fromBytes(dtype: string, bytes: Uint8Array): TypedArray {
 const isNumberList = (value: unknown): value is TypedArray | ArrayLike<number> =>
   Array.isArray(value) || (ArrayBuffer.isView(value) && "length" in value);
 
-/** `given` as an array of `elements` `dtype`s. A number that an integer dtype cannot hold is refused, never rounded or wrapped. */
+/** A number that an integer dtype cannot hold is refused, never rounded or wrapped. */
 export function toArray(what: string, given: unknown, dtype: string, elements: number): TypedArray {
   if (!isNumberList(given)) throw refusal(what, given, "a list of numbers");
   if (given.length !== elements)
@@ -116,7 +113,6 @@ export function toArray(what: string, given: unknown, dtype: string, elements: n
   return out;
 }
 
-/** `values` as the packed bytes of `elements` `dtype`s. */
 export function toBytes(
   what: string,
   values: Numbers,

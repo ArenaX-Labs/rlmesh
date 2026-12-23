@@ -243,7 +243,6 @@ function nativeHooks(
   readAction: (action: unknown) => unknown,
   onError: (error: unknown) => void,
 ): NativeHooks {
-  /** Wraps a hook that may end something, and answers with what it asked for. */
   const ending = <N>(
     name: "onEpisodeStart" | "onStep",
     eventOf: (native: N, ending: Ending) => any,

@@ -29,7 +29,6 @@ export function differenceFrom(part: Part, info: PartInfo): string | undefined {
   return `${info.path} has the ${what} ${JSON.stringify(found)}, and ${JSON.stringify(described)} in its description`;
 }
 
-/** The names of a part's fields, where its description says. */
 function describedFields(part: Part): string[] | undefined {
   if ("fields" in part && part.fields)
     return Array.isArray(part.fields) ? [...part.fields] : Object.keys(part.fields);

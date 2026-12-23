@@ -10,7 +10,6 @@ export interface NativeField {
   dtype: string;
   elements: number;
 }
-/** What a control loop has to do next for a part: play a value, be safe, or hand over to another part. */
 export interface NativeDue {
   path: string;
   value?: { name: string; dtype: string; data: Uint8Array }[];
@@ -34,7 +33,6 @@ export interface NativeRobot {
   close(): Promise<void>;
 }
 
-/** What `reset` or `step` answered. */
 interface NativeTransition {
   observation: unknown;
   info: Record<string, unknown>;
@@ -42,7 +40,7 @@ interface NativeTransition {
   terminated?: boolean;
   truncated?: boolean;
 }
-/** An environment as the addon calls it. Its spaces and tags are JSON. */
+/** Its spaces and tags are JSON. */
 export interface NativeEnv {
   copies: number;
   observationSpace: string;
@@ -65,7 +63,7 @@ export interface NativeObservation {
   /** How many times the model answered in this episode before. */
   asked: number;
 }
-/** A model as the addon calls it, once for all the copies that wait for an answer. */
+/** Called once for all the copies that wait for an answer. */
 export interface NativeModel {
   spec?: string;
   observationSpace?: string;
@@ -100,7 +98,6 @@ export interface NativeHooks {
   episodeEnd?: (episode: any) => Promise<CallbackResult<void>>;
 }
 export interface NativeRunOptions {
-  /** One for each episode. */
   seeds: number[];
   maxEpisodeSteps?: number;
   instruction?: string;
@@ -118,10 +115,9 @@ interface NativeStop {
   stop(): void;
 }
 
-/** Everything the addon gives. `javascript/native` is the other side of each. */
+/** `javascript/native` is the other side. */
 export interface Addon {
   version(): string;
-  /** Has `listener` called with each advisory and each warning, as it happens. */
   onAdvice(listener: (advice: string) => void): void;
   serveEnv(env: NativeEnv, address?: string): Promise<NativeServer>;
   serveModel(model: NativeModel, address: string): Promise<NativeServer>;
@@ -177,7 +173,7 @@ export function addon(): Addon {
   return (loaded = found);
 }
 
-/** Throws a native error as this package's. The first line of its message is the code. */
+/** The first line of a native error's message is its code. */
 function rethrow(error: unknown): never {
   const [, code, message] = /^([A-Z_]+)\n([^]*)$/.exec((error as Error).message) ?? [];
   if (!code) throw error;
@@ -186,7 +182,6 @@ function rethrow(error: unknown): never {
   throw new RLMeshError(errorCode(code), message!);
 }
 
-/** Runs `f`, which calls the addon, and throws its errors as this package's. */
 export function callNative<T>(f: () => T): T {
   try {
     return f();
@@ -195,5 +190,4 @@ export function callNative<T>(f: () => T): T {
   }
 }
 
-/** `callNative`, for a call whose answer is a promise. */
 export const callNativeAsync = <T>(f: () => Promise<T>): Promise<T> => callNative(f).catch(rethrow);

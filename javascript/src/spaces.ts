@@ -103,7 +103,6 @@ export const isLeaf = (space: Space): space is Box | Discrete | Text =>
 export const elementsOf = (shape: readonly number[]) =>
   shape.reduce((product, n) => product * n, 1);
 
-/** Refuses what is no space, or has one among its spaces that is none. */
 export function checkSpace(what: string, space: unknown): void {
   if (typeof space !== "object" || space === null)
     throw refusal(what, space, "a space, such as spaces.box");
@@ -133,7 +132,6 @@ function arrangeGroup(space: object, value: unknown, path: string): unknown {
   return Array.isArray(space) ? arranged.map(([, one]) => one) : Object.fromEntries(arranged);
 }
 
-/** A space in the form that every language of RLMesh reads. */
 export function spaceJson(space: Space): object {
   if (Array.isArray(space))
     return { kind: "tuple", shape: [], details: { spaces: space.map(spaceJson) } };

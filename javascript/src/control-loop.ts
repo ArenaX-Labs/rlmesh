@@ -5,7 +5,6 @@ import { type CommandedPart, type Robot, commandValue, isCommanded } from "./par
 import { within } from "./races.js";
 import type { CommandHandler } from "./robot.js";
 
-/** Handlers by path, once their types have done their work. */
 export type AnyHandlers = Record<string, Partial<CommandHandler>>;
 
 /** How long a `command` or a `safe` may take. */
