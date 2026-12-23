@@ -1,3 +1,4 @@
+use super::serving::{floats, three_floats};
 use super::*;
 use crate::adapters::{Action, Actuator, EnvTags, IMAGE_PRIMARY, ImageLayout, ImageTag, tag};
 use crate::spaces::{Box, BoxOptions};
@@ -197,5 +198,53 @@ fn an_undeclared_key_is_dropped_and_named_once_from_an_env_and_from_a_model() {
         ("is dropped", 3),
     ] {
         assert_eq!(ends(end), times, "{end}: {seen:?}");
+    }
+}
+
+struct SameStep(Vec<i64>);
+
+impl VectorEnv for SameStep {
+    fn num_envs(&self) -> u64 {
+        2
+    }
+    fn single_observation_space(&self) -> Space {
+        three_floats()
+    }
+    fn single_action_space(&self) -> Space {
+        Discrete::new(2, DiscreteOptions::default()).unwrap().into()
+    }
+    fn metadata(&self) -> Option<Metadata> {
+        Some(Metadata::from_iter([("autoreset_mode", "SameStep")]))
+    }
+    fn reset(&mut self, _: Option<VectorSeed>, _: Option<&InfoDict>) -> Result<(Value, InfoDict)> {
+        Ok((floats(&[2, 3]), InfoDict::new()))
+    }
+    fn step(&mut self, _: Value) -> Result<(Value, Vec<f64>, Vec<bool>, Vec<bool>, InfoDict)> {
+        let finals = Value::List(vec![floats(&self.0), Value::None]);
+        let info = InfoDict::from_iter([("final_obs", finals)]);
+        let (ended, cut) = (vec![true, false], vec![false; 2]);
+        Ok((floats(&[2, 3]), vec![0.0; 2], ended, cut, info))
+    }
+}
+
+#[test]
+fn the_final_obs_of_a_lane_reset_in_the_same_step_has_its_spaces_shape_or_is_refused() {
+    for (sent, fits) in [(vec![1, 3], true), (vec![2], false)] {
+        let server = EnvServer::vector(SameStep(sent), quick()).unwrap();
+        server.start().unwrap();
+        let mut remote =
+            RemoteVectorEnv::new(RemoteEnvOptions::default().address(server.address())).unwrap();
+        remote.reset(None, None).unwrap();
+        let stepped = remote.step(Value::List(vec![Value::Int(0), Value::Int(0)]));
+        if fits {
+            let (.., info) = stepped.unwrap();
+            let finals = Value::List(vec![floats(&[3]), Value::None]);
+            assert_eq!(info.get("final_obs"), Some(&finals));
+        } else {
+            let err = stepped.unwrap_err().to_string();
+            assert!(err.contains("$: the value's shape is (2,)"), "{err}");
+        }
+        drop(remote);
+        server.shutdown().unwrap();
     }
 }
