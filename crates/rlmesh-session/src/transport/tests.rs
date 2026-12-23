@@ -131,6 +131,10 @@ fn every_class_dials_the_one_port_the_host_listens_on() {
         assert!(class.listen.is_empty());
     }
     assert_eq!(TrafficClass::of(ChannelPriority::Bulk), TrafficClass::Bulk);
+    assert_eq!(
+        TrafficClass::of(ChannelPriority::Control),
+        TrafficClass::Control
+    );
     assert_eq!(TrafficClass::Control.qos().priority, Priority::RealTime);
 }
 
