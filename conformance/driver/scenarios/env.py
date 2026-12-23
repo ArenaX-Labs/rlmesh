@@ -607,4 +607,6 @@ def declared_edition_is_checked(t: Trial) -> None:
         "factory.describe", factory=factory_script(t, edition="1999.01")
     )
     t.record("class", error.cls)
-    t.record("text", error.text)
+    start = error.text.find('workflow edition "1999.01"')
+    t.check("names the edition", start >= 0, True)
+    t.record("text", error.text[start:])
