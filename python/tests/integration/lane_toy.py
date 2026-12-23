@@ -121,7 +121,7 @@ class DiesBeforeServing(Factory):
 
 
 class DeclaresProvisionalName(Factory):
-    workflow_edition = "2026.10"
+    edition = "2026.10"
 
 
 instance = Factory()

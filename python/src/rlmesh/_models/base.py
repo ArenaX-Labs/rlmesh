@@ -153,8 +153,6 @@ class ModelBase(Generic[ObsT, ActT]):
     params: ClassVar[ParamSpec | None] = None
     #: The workflow edition the model was written for; ``None`` is the oldest this build knows.
     edition: ClassVar[str | None] = None
-    #: Another name for :attr:`edition`; setting both to different editions is an error.
-    workflow_edition: ClassVar[str | None] = None
     #: Where inputs go before :meth:`predict` (torch and jax only). Set it in :meth:`load`.
     device: object | None = None
     #: Whether rows of different envs may share one batched predict; ``False`` for a forward that
@@ -627,9 +625,7 @@ class ModelBase(Generic[ObsT, ActT]):
             self.native_chunk = native_chunk
             self.execution_horizon = loaded
             self.allow_fusion = allow_fusion
-            declared = self._class_workflow_edition()
-            setattr(self, "edition", declared)  # noqa: B010
-            setattr(self, "workflow_edition", declared)  # noqa: B010
+            setattr(self, "edition", self._class_workflow_edition())  # noqa: B010
 
     def _timing_execution(self) -> object:
         from ..adapters import ModelSpec

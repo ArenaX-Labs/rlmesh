@@ -239,7 +239,7 @@ pub struct RLMeshModelVtable {
     pub has_native_chunk: bool,
     pub _reserved1: [u8; 2],
     pub native_chunk: u32,
-    pub workflow_edition: *const c_char,
+    pub edition: *const c_char,
     pub load_keys: *const RLMeshLoadKey,
     pub load_keys_len: usize,
     pub reset_options:
@@ -674,8 +674,7 @@ pub(crate) unsafe fn declaration(vt: RLMeshModelVtable) -> Result<PolicyDecl, Ca
         native_chunk: ffi::given(vt.has_native_chunk, vt.native_chunk),
         load_keys: keys,
         spec: vt.spec.read()?,
-        workflow_edition: unsafe { ffi::text(vt.workflow_edition) }?,
-        edition_conflict: None,
+        edition: unsafe { ffi::text(vt.edition) }?,
         type_name: "CPolicy".into(),
     })
 }

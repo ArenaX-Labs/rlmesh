@@ -187,15 +187,6 @@ pub trait Policy: Send + 'static {
         None
     }
 
-    /// Another name for [`edition`](Self::edition). Declaring both with different
-    /// editions is an error naming both.
-    fn workflow_edition() -> Option<String>
-    where
-        Self: Sized,
-    {
-        None
-    }
-
     /// Load weights from `config`, once, in the constructor. The default
     /// accepts only an empty config.
     fn load(&mut self, kwargs: &Kwargs) -> Result<()> {

@@ -581,7 +581,7 @@ SERVE_IN_ITS_OWN_PROCESS = """
 import socket, rlmesh
 
 class Policy(rlmesh.Model):
-    workflow_edition = "2026.12"
+    edition = "2026.12"
 
     def predict(self, observation):
         return 1

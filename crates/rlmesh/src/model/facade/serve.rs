@@ -65,8 +65,7 @@ fn start(shared: &Arc<Shared>, address: &str, options: ModelServeOptions) -> Res
     shared.admit()?;
     let serve = options.unwrap_or_default();
     serve.validate()?;
-    let edition =
-        crate::editions::resolve_workflow_edition(shared.decl.workflow_edition.as_deref())?;
+    let edition = crate::editions::resolve_workflow_edition(shared.decl.edition.as_deref())?;
     let handler = super::super::bridge::engine_handler(Arc::clone(shared));
     let describe = crate::describe::describe_json(
         crate::describe::Describable::built(shared),

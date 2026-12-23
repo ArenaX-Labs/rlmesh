@@ -1107,7 +1107,7 @@ void factories_remote_describe() {
 }
 struct RetiredFactory : EnvFactory<RetiredFactory> {
   int builds = 0;
-  static std::optional<std::string> workflow_edition() { return "2026.06"; }
+  static std::optional<std::string> edition() { return "2026.06"; }
   MadeEnv make(const Kwargs&) {
     ++builds;
     return Env(Counter{});

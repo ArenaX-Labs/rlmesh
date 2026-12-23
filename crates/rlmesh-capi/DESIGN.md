@@ -65,7 +65,6 @@ It does not compare function names, positional parameters or their order with Py
 | `Recorder(codec=, ffmpeg=)`                                | AV1 only                                                  |
 | `Model(concurrency=)`, `async def predict`                 | Missing. Overlap your own I/O in `predict_batch`          |
 | `rlmesh.adapters.convert_rotation`                         | Missing                                                   |
-| `edition`                                                  | Spelled `workflow_edition`                                |
 | A string with U+0000 where C takes a NUL-terminated string | C++ cuts it at the NUL, apart from entrypoints. Refuse it |
 
 ## For the next ABI version

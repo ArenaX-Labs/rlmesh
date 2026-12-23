@@ -170,7 +170,7 @@ impl<'a> Binding<'a> {
                 shared.check_not_reentrant("bind()")?;
                 shared.admit()?;
                 let execution_horizon = decide(shared.decl.cadence(), None)?;
-                crate::editions::resolve_workflow_edition(shared.decl.workflow_edition.as_deref())?;
+                crate::editions::resolve_workflow_edition(shared.decl.edition.as_deref())?;
                 if execution_horizon.is_some_and(|horizon| horizon > 1) && !shared.decl.has_chunk()
                 {
                     crate::warnings::warn(

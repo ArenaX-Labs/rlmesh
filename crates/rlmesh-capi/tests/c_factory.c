@@ -102,7 +102,7 @@ static void expect_retired_refusal(RLMeshStatus status) {
 }
 static void refuse_retired_edition(State* state) {
   RLMeshEnvFactoryAttributes attrs = RLMESH_ENV_FACTORY_ATTRIBUTES_INIT;
-  attrs.workflow_edition = "2026.06";
+  attrs.edition = "2026.06";
   RLMeshEnvFactoryVtable vt = RLMESH_ENV_FACTORY_VTABLE_INIT;
   vt.make = make;
   RLMeshEnvFactory* retired = NULL;
@@ -151,7 +151,7 @@ int main(void) {
   attrs.tag_params_len = 1;
   attrs.reset_options = resets;
   attrs.reset_options_len = 1;
-  attrs.workflow_edition = rlmesh_current_workflow_edition();
+  attrs.edition = rlmesh_current_workflow_edition();
   RLMeshEnvFactoryVtable vt = RLMESH_ENV_FACTORY_VTABLE_INIT;
   vt.prepare = prepare;
   vt.make = make;

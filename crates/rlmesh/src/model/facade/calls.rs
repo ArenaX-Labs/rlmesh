@@ -33,7 +33,7 @@ pub(crate) struct Resolved {
     pub(crate) native_chunk: Option<u32>,
     pub(crate) allow_fusion: bool,
     pub(crate) spec: Option<SpecArg>,
-    pub(crate) workflow_edition: Option<String>,
+    pub(crate) edition: Option<String>,
     pub(crate) type_name: String,
     pub(crate) load_keys: Option<Vec<(String, bool)>>,
     pub(crate) trust_entrypoints: bool,

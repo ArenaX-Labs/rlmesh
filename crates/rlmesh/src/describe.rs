@@ -135,8 +135,7 @@ impl Describable<'static> {
                 native_chunk: decl.static_native_chunk,
                 load_keys: decl.load_keys.clone(),
                 spec: None,
-                workflow_edition: decl.workflow_edition.clone(),
-                edition_conflict: None,
+                edition: decl.edition.clone(),
                 type_name: decl.type_name.clone(),
             },
             spec: decl.spec.clone(),
@@ -159,7 +158,7 @@ trait FactoryForm {
     fn branch_table(&self) -> Result<Vec<Kwargs>>;
     fn tags_for(&self, branch: &Kwargs) -> Json;
     fn catalog(&self) -> Option<Result<Json>>;
-    fn workflow_edition(&self) -> Result<Option<String>>;
+    fn edition(&self) -> Option<String>;
     fn env_spec(&mut self, branch: &Kwargs, native: bool) -> BuiltSpec;
 }
 
@@ -303,8 +302,8 @@ impl<F: EnvFactory + Default> FactoryForm for TypeForm<F> {
     fn catalog(&self) -> Option<Result<Json>> {
         catalog_json::<F>()
     }
-    fn workflow_edition(&self) -> Result<Option<String>> {
-        crate::editions::declared_edition(F::edition(), F::workflow_edition())
+    fn edition(&self) -> Option<String> {
+        F::edition()
     }
     fn env_spec(&mut self, branch: &Kwargs, native: bool) -> BuiltSpec {
         build_spec(&mut F::default(), branch, native)
@@ -330,8 +329,8 @@ impl<F: EnvFactory> FactoryForm for InstanceForm<'_, F> {
     fn catalog(&self) -> Option<Result<Json>> {
         catalog_json::<F>()
     }
-    fn workflow_edition(&self) -> Result<Option<String>> {
-        crate::editions::declared_edition(F::edition(), F::workflow_edition())
+    fn edition(&self) -> Option<String> {
+        F::edition()
     }
     fn env_spec(&mut self, branch: &Kwargs, native: bool) -> BuiltSpec {
         build_spec(self.0, branch, native)
@@ -399,10 +398,7 @@ fn kind_error(asked: DescribeKind, actual: DescribeKind) -> Error {
 
 fn model_pieces(decl: &PolicyDecl, spec: Option<&SpecArg>, host: &Host) -> Result<Json> {
     check_native_chunk(decl.native_chunk, decl.corners)?;
-    if let Some(conflict) = &decl.edition_conflict {
-        return Err(Error::invalid_argument(conflict.clone()));
-    }
-    let edition = crate::editions::resolve_workflow_edition(decl.workflow_edition.as_deref())?;
+    let edition = crate::editions::resolve_workflow_edition(decl.edition.as_deref())?;
     let signature_tier: Vec<Json> = decl
         .load_keys
         .iter()
@@ -436,7 +432,7 @@ fn factory_pieces(
     host: &Host,
 ) -> Result<Json> {
     let served = served.map(ServedEnv::read).transpose()?;
-    let edition = crate::editions::resolve_workflow_edition(form.workflow_edition()?.as_deref())?;
+    let edition = crate::editions::resolve_workflow_edition(form.edition().as_deref())?;
     let tag_params = form.tag_params();
     let signature_tier = tag_params
         .iter()

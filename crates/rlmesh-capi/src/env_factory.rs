@@ -55,7 +55,7 @@ pub struct RLMeshEnvFactoryAttributes {
     pub tag_params_len: usize,
     pub reset_options: *const *const c_char,
     pub reset_options_len: usize,
-    pub workflow_edition: *const c_char,
+    pub edition: *const c_char,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -191,7 +191,7 @@ impl EnvFactory for Factory {
     fn reset_options() -> Vec<String> {
         current().reset_options.clone()
     }
-    fn workflow_edition() -> Option<String> {
+    fn edition() -> Option<String> {
         current().edition.clone()
     }
     fn tags_for(params: &Metadata) -> rlmesh::Result<Option<rlmesh::adapters::EnvTags>> {
@@ -371,7 +371,7 @@ pub unsafe extern "C" fn rlmesh_env_factory_new(
                         .ok_or_else(|| CapiError::invalid_arg("null reset option"))?,
                 );
             }
-            edition = unsafe { ffi::text(a.workflow_edition) }?;
+            edition = unsafe { ffi::text(a.edition) }?;
         }
         let data = Arc::new(Data {
             vt,

@@ -1115,7 +1115,7 @@ impl<const RETIRED: bool> Declaring<RETIRED> {
 }
 
 impl<const RETIRED: bool> EnvFactory for Declaring<RETIRED> {
-    fn workflow_edition() -> Option<String> {
+    fn edition() -> Option<String> {
         Some(if RETIRED {
             "2026.06".to_string()
         } else {

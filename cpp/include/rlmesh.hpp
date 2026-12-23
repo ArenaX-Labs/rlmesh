@@ -2637,6 +2637,8 @@ using tags_expression = decltype((void)T::tags());
 template <class T>
 using reset_options_expression = decltype((void)T::reset_options());
 template <class T>
+using edition_expression = decltype((void)T::edition());
+template <class T>
 using workflow_edition_expression = decltype((void)T::workflow_edition());
 template <class T>
 using tag_params_expression = decltype((void)T::tag_params());
@@ -3315,9 +3317,11 @@ class EnvFactory : public EnvFactoryBase {
       c.reset_options_len = reset_ptrs.size();
     }
     std::optional<std::string> edition;
-    if constexpr (detail::is_detected<detail::workflow_edition_expression, F>) {
-      edition = F::workflow_edition();
-      c.workflow_edition = detail::ptr(edition);
+    static_assert(!detail::is_detected<detail::workflow_edition_expression, F>,
+                  "workflow_edition() is now called edition()");
+    if constexpr (detail::is_detected<detail::edition_expression, F>) {
+      edition = F::edition();
+      c.edition = detail::ptr(edition);
     }
     std::vector<TagParam> params;
     std::vector<Value> choices;
@@ -3349,7 +3353,7 @@ class EnvFactory : public EnvFactoryBase {
   static std::optional<adapters::EnvTags> tags() { return {}; }
   static std::vector<TagParam> tag_params() { return {}; }
   static std::vector<std::string> reset_options() { return {}; }
-  static std::optional<std::string> workflow_edition() { return {}; }
+  static std::optional<std::string> edition() { return {}; }
   static std::optional<adapters::EnvTags> tags_for([[maybe_unused]] const Kwargs& params) {
     return F::tags();
   }
@@ -3719,9 +3723,11 @@ struct PolicyTable {
       table.has_native_chunk = P::native_chunk.has_value();
       if (P::native_chunk) table.native_chunk = *P::native_chunk;
     }
-    if constexpr (detail::is_detected<detail::workflow_edition_expression, P>) {
-      edition = P::workflow_edition();
-      table.workflow_edition = ptr(edition);
+    static_assert(!detail::is_detected<detail::workflow_edition_expression, P>,
+                  "workflow_edition() is now called edition()");
+    if constexpr (detail::is_detected<detail::edition_expression, P>) {
+      edition = P::edition();
+      table.edition = ptr(edition);
     }
     if constexpr (detail::is_detected<detail::load_keys_expression, P>) {
       for (auto& k : P::load_keys) key_names.emplace_back(k.name);

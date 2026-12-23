@@ -156,23 +156,6 @@ pub fn validate_workflow_edition(edition: &str) -> Result<String> {
 }
 
 /// A blank value declares nothing.
-pub fn declared_edition(
-    edition: Option<String>,
-    workflow_edition: Option<String>,
-) -> Result<Option<String>> {
-    let set = |value: Option<String>| value.filter(|value| !value.trim().is_empty());
-    match (set(edition), set(workflow_edition)) {
-        (Some(edition), Some(older)) if edition.trim() != older.trim() => {
-            Err(Error::invalid_argument(format!(
-                "edition = {edition:?} and workflow_edition = {older:?} declare different \
-                 editions; declare one, as edition"
-            )))
-        }
-        (Some(edition), _) => Ok(Some(edition)),
-        (None, older) => Ok(older),
-    }
-}
-
 pub fn resolve_workflow_edition(declared: Option<&str>) -> Result<String> {
     match declared.filter(|value| !value.trim().is_empty()) {
         Some(declared) => validate_workflow_edition(declared),
@@ -442,32 +425,5 @@ mod tests {
                  write the published key there too"
             );
         }
-    }
-
-    #[test]
-    fn a_type_declares_one_edition_under_either_name() {
-        let both = |a: Option<&str>, b: Option<&str>| {
-            declared_edition(a.map(str::to_string), b.map(str::to_string))
-        };
-        assert_eq!(
-            both(Some("2026.12"), None).unwrap().as_deref(),
-            Some("2026.12")
-        );
-        assert_eq!(
-            both(None, Some("2026.12")).unwrap().as_deref(),
-            Some("2026.12")
-        );
-        assert_eq!(
-            both(Some(" 2026.12"), Some("2026.12 ")).unwrap().as_deref(),
-            Some(" 2026.12")
-        );
-        assert_eq!(both(Some("  "), None).unwrap(), None);
-        let err = both(Some("2026.12"), Some("2027.06")).unwrap_err();
-        assert_eq!(err.class(), crate::ErrorClass::ValueError);
-        assert!(
-            err.to_string().contains("edition = \"2026.12\"")
-                && err.to_string().contains("workflow_edition = \"2027.06\""),
-            "{err}"
-        );
     }
 }

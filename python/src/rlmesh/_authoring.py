@@ -56,8 +56,6 @@ class EnvFactory(ABC):
     chunk: ClassVar[int | None] = None
     #: The workflow edition the env was written for; ``None`` is the oldest this build knows.
     edition: ClassVar[str | None] = None
-    #: Another name for :attr:`edition`; setting both to different editions is an error.
-    workflow_edition: ClassVar[str | None] = None
     _bridge: ClassVar[ValueBridge | None] = None
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
