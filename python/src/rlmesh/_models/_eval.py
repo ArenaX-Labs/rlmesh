@@ -534,8 +534,10 @@ class RunHooks:
     callbacks in the same per-episode order. Hook exceptions propagate and abort the run with their own
     type; :meth:`on_run_end` still fires exactly once with the completed
     episodes. To end an episode or the run without an error, raise
-    :class:`EndEpisode` or :class:`StopRun`; with a list of hooks, the first
-    to raise one decides. Hooks run inline, so a slow hook slows the loop.
+    :class:`EndEpisode` or :class:`StopRun`. In a list of hooks, one raised from
+    :meth:`on_episode_start`, :meth:`on_step` or :meth:`on_episode_end` waits
+    until every hook was called; then the first :class:`StopRun` counts, or else
+    the first :class:`EndEpisode`. Hooks run inline, so a slow hook slows the loop.
     """
 
     def on_run_start(self, context: RunContext) -> None:
@@ -646,7 +648,9 @@ class _HookList(RunHooks):
     """Several hooks as one: every callback reaches each hook, in order.
 
     ``on_run_end`` reaches every hook even when one raises; the first exception
-    is raised after the last hook ran, so each still sees the run end once.
+    is raised after the last hook ran, so each still sees the run end once. The
+    episode and step callbacks do so for :class:`StopRun` and :class:`EndEpisode`
+    alone, and a :class:`StopRun` goes before an :class:`EndEpisode`.
     """
 
     def __init__(self, hooks: Sequence[RunHooks]) -> None:
@@ -656,21 +660,35 @@ class _HookList(RunHooks):
     def hooks(self) -> tuple[RunHooks, ...]:
         return self._hooks
 
+    def _call_each(self, call: Callable[[RunHooks], None]) -> None:
+        signal: EndEpisode | StopRun | None = None
+        for hook in self._hooks:
+            try:
+                call(hook)
+            except StopRun as raised:
+                if not isinstance(signal, StopRun):
+                    signal = raised
+            except EndEpisode as raised:
+                signal = signal or raised
+        if signal is not None:
+            try:
+                raise signal
+            finally:
+                # Its traceback holds this frame, and so the event and the model.
+                del signal
+
     def on_run_start(self, context: RunContext) -> None:
         for hook in self._hooks:
             hook.on_run_start(context)
 
     def on_episode_start(self, *, episode: int, seed: int | None) -> None:
-        for hook in self._hooks:
-            hook.on_episode_start(episode=episode, seed=seed)
+        self._call_each(lambda hook: hook.on_episode_start(episode=episode, seed=seed))
 
     def on_step(self, event: StepEvent) -> None:
-        for hook in self._hooks:
-            hook.on_step(event)
+        self._call_each(lambda hook: hook.on_step(event))
 
     def on_episode_end(self, result: EpisodeResult) -> None:
-        for hook in self._hooks:
-            hook.on_episode_end(result)
+        self._call_each(lambda hook: hook.on_episode_end(result))
 
     def transform_observation(
         self, observation: Any, *, episode: int, step: int
