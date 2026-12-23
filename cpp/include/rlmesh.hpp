@@ -699,22 +699,13 @@ namespace detail {
 
 using WarningHandler = std::function<void(const Warning&)>;
 
-inline RLMeshStatus warning_trampoline(void* user_data, RLMeshWarningCategory category,
-                                       const char* message) noexcept {
-  auto* handler = static_cast<WarningHandler*>(user_data);
-  try {
-    (*handler)(Warning{static_cast<WarningCategory>(category), std::string(sv(message))});
-  } catch (...) {
-    return static_cast<RLMeshStatus>(record_exception(RLMESH_ERR_INTERNAL));
-  }
-
-  return RLMESH_OK;
+inline RLMeshStatus call_warning_handler(void* user_data, RLMeshWarningCategory category,
+                                         const char* message) noexcept {
+  return callback([&] {
+    (*static_cast<WarningHandler*>(user_data))(
+        Warning{static_cast<WarningCategory>(category), std::string(sv(message))});
+  });
 }
-
-inline void free_warning_handler(void* user_data) {
-  delete static_cast<WarningHandler*>(user_data);
-}
-
 }  // namespace detail
 
 /// Install the process-wide warning handler; an empty `handler` restores the
@@ -725,13 +716,10 @@ inline void set_warning_handler(std::function<void(const Warning&)> handler) {
     (void)rlmesh_set_warning_handler(nullptr, nullptr, nullptr);
     return;
   }
-  auto* owned = new detail::WarningHandler(std::move(handler));
-  RLMeshStatus status =
-      rlmesh_set_warning_handler(&detail::warning_trampoline, owned, &detail::free_warning_handler);
-  if (status != RLMESH_OK) {
-    delete owned;
-    detail::check_status(status);
-  }
+  auto owned = std::make_unique<detail::WarningHandler>(std::move(handler));
+  detail::check_status(rlmesh_set_warning_handler(detail::call_warning_handler, owned.get(),
+                                                  detail::delete_state<detail::WarningHandler>));
+  owned.release();
 }
 
 enum class DType : int {
