@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -493,10 +494,10 @@ fn frame_from_value(value: &SpaceValue, space: &SpaceSpec) -> Option<RgbImage> {
     if !is_image_space(space) || value.dtype() != DType::Uint8 {
         return None;
     }
-    normalize_rgb(value.shape(), &value.to_contiguous_bytes())
+    normalize_rgb(value.shape(), value.to_contiguous_bytes())
 }
 
-fn normalize_rgb(shape: &[i64], data: &[u8]) -> Option<RgbImage> {
+fn normalize_rgb(shape: &[i64], data: Cow<'_, [u8]>) -> Option<RgbImage> {
     let dims = shape
         .iter()
         .map(|&d| u32::try_from(d).ok())
@@ -505,8 +506,9 @@ fn normalize_rgb(shape: &[i64], data: &[u8]) -> Option<RgbImage> {
         return None;
     }
     match *dims.as_slice() {
-        [height, width] => rgb_from_hwc(data, width, height, 1),
-        [height, width, channels @ (1 | 3 | 4)] => rgb_from_hwc(data, width, height, channels),
+        [height, width] => rgb_from_hwc(&data, width, height, 1),
+        [height, width, 3] => RgbImage::from_raw(width, height, data.into_owned()),
+        [height, width, channels @ (1 | 4)] => rgb_from_hwc(&data, width, height, channels),
         [channels @ (1 | 3 | 4), height, width] => {
             let plane = height as usize * width as usize;
             let channel = |c: usize| if channels == 1 { 0 } else { c * plane };

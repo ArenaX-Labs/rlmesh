@@ -84,6 +84,7 @@ pub use crate::run::{adapted_env, bind_prepared, run_prepared};
 /// For targets the facade cannot build itself, such as a Python env server.
 pub trait EnvAdapter: Send {
     fn open(&mut self, caller: CallerJobs) -> Result<AdaptedEnv>;
+    /// Called once after `open`, also when that or the connection failed, and never without it.
     fn release(&mut self, close_env: bool) -> Result<()>;
     fn owns_env(&self) -> bool;
     /// `None` for an object to serve: a wall-clock run only dials.
