@@ -1,6 +1,6 @@
 #![allow(missing_docs)]
 
-use crate::binding::spaces;
+use rlmesh_spaces as spaces;
 
 pub use crate::lockstep::{Reset as ResetResult, Step as StepResult};
 

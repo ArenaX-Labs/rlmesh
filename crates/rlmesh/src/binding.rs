@@ -13,7 +13,6 @@ pub mod lock {
     pub use crate::lock::{Mutex, MutexGuard, holds_one, lend};
 }
 pub mod model;
-pub mod spaces;
 
 pub use crate::run::{CadenceDecl, Replan, max_episode_from_secs, resolve_execution_horizon};
 

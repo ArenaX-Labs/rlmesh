@@ -10,9 +10,9 @@ use super::types::{
     ResetRequest as VectorResetRequest, ResetResult as VectorResetResult,
     StepRequest as VectorStepRequest,
 };
-use crate::binding::spaces;
 use crate::timing::{EndpointPhases, elapsed_ns};
 use futures::FutureExt as _;
+use rlmesh_spaces as spaces;
 use rlmesh_spaces::spaces::{PolicyOutcome, ValidationPolicy};
 use std::collections::{BTreeMap, HashSet};
 use std::time::Instant;
@@ -545,8 +545,8 @@ mod served {
 
     use super::{VectorEnv, WireEnvAdapter, WireLaneAdapter};
     use crate::EnvironmentError;
-    use crate::binding::spaces;
     use crate::lockstep::{Reset, Served, Step};
+    use rlmesh_spaces as spaces;
 
     fn frame(result: super::RenderResult) -> Option<Vec<u8>> {
         result.frame.map(|frame| frame.frame)

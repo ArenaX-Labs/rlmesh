@@ -4,9 +4,9 @@ use super::types::EpisodeInfo;
 use async_trait::async_trait;
 use rlmesh_adapters::v1::{CustomTransform, EncodingTransform, ResolvedAdapter, Value};
 
-use crate::binding::spaces::{EnvContract, SpaceSpec, SpaceValue};
 use crate::lockstep::robot_env::Drives;
 use crate::{Result, model::types::ModelObservation};
+use rlmesh_spaces::{EnvContract, SpaceSpec, SpaceValue};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Corner {

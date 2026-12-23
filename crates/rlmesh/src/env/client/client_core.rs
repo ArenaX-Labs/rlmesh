@@ -21,7 +21,8 @@ use crate::env::types::{
 };
 use crate::env::wire::{validate_action_count, validate_count};
 use crate::value::{meta_codec, space_codec};
-use crate::{ConnectAddress, Error, InfoDict, Result, Value, binding::spaces};
+use crate::{ConnectAddress, Error, InfoDict, Result, Value};
+use rlmesh_spaces as spaces;
 
 #[derive(Clone, Debug, Default)]
 pub struct CoreConnect {

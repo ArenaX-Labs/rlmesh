@@ -1,5 +1,5 @@
-use crate::binding::spaces;
 use crate::lockstep::Step;
+use rlmesh_spaces as spaces;
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Episodes {

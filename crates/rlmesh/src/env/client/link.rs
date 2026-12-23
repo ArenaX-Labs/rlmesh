@@ -5,7 +5,8 @@ use rlmesh_spaces::MetaMap;
 
 use super::episodes::{Ended, Episodes};
 use crate::lockstep::Step;
-use crate::{Error, Result, binding::spaces};
+use crate::{Error, Result};
+use rlmesh_spaces as spaces;
 
 pub(super) fn spaces_of(
     contract: &spaces::EnvContract,

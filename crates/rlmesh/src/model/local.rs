@@ -15,7 +15,8 @@ use async_trait::async_trait;
 use super::handler::ModelHandler;
 use crate::lockstep::GymError;
 use crate::value::meta_codec;
-use crate::{Error, Result, binding::spaces};
+use crate::{Error, Result};
+use rlmesh_spaces as spaces;
 
 pub(crate) struct LocalRun {
     pub(crate) address: String,

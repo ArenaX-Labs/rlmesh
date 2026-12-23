@@ -11,8 +11,8 @@ use super::types::{
     ResetRequest as VectorResetRequest, ResetResult as VectorResetResult,
     StepRequest as VectorStepRequest, StepResult as VectorStepResult,
 };
-use crate::binding::spaces;
 use crate::timing::EndpointPhases;
+use rlmesh_spaces as spaces;
 
 #[async_trait]
 pub trait Env: Send {

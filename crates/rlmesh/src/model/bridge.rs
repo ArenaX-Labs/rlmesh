@@ -12,10 +12,10 @@ use super::handler::PredictFrames;
 use super::policy::{Corners, SpecArg};
 use super::predict_fn::{Corner, PredictFn, Preprocessed, RouteConfig, RouteResolver};
 use super::types::{EpisodeInfo, ModelObservation};
-use crate::binding::spaces::{EnvContract, SpaceValue};
 use crate::ext::TensorExt;
 use crate::lockstep::robot_env::Drives;
 use crate::{DType, Error, Metadata, Result, Tensor, Value};
+use rlmesh_spaces::{EnvContract, SpaceValue};
 
 pub(crate) fn engine_handler(shared: Arc<Shared>) -> AdaptedModelHandler {
     let trust = shared.decl.trust_entrypoints;
@@ -346,11 +346,7 @@ impl ModelPredict {
         self.shared.decl.corners
     }
 
-    fn encode_action(
-        &self,
-        value: &Value,
-        space: &crate::binding::spaces::SpaceSpec,
-    ) -> Result<SpaceValue> {
+    fn encode_action(&self, value: &Value, space: &rlmesh_spaces::SpaceSpec) -> Result<SpaceValue> {
         let action = crate::value::space_codec::value_at_edge(space, value, Some(&self.edge))?;
         for note in self.edge.take_notes() {
             let text = format!("the model: {note}");
@@ -363,16 +359,13 @@ impl ModelPredict {
 struct SpecLessLanes {
     lanes: Vec<Value>,
     rows: Vec<Row>,
-    action_space: crate::binding::spaces::SpaceSpec,
+    action_space: rlmesh_spaces::SpaceSpec,
     num_envs: usize,
     route: String,
 }
 
 type SpecLessMember = (usize, ModelObservation, u32);
-type SpecLessBucket = (
-    (u32, Option<crate::binding::spaces::SpaceSpec>),
-    Vec<SpecLessMember>,
-);
+type SpecLessBucket = ((u32, Option<rlmesh_spaces::SpaceSpec>), Vec<SpecLessMember>);
 
 /// Fused calls stack their inputs, so a bucket holds one horizon and one observation space.
 fn join_bucket(buckets: &mut Vec<SpecLessBucket>, horizon: u32, member: SpecLessMember) {
@@ -542,7 +535,7 @@ impl ModelPredict {
         chunk: Value,
         horizon: u32,
         warn_key: &str,
-        action_space: &crate::binding::spaces::SpaceSpec,
+        action_space: &rlmesh_spaces::SpaceSpec,
     ) -> Result<Vec<SpaceValue>> {
         let mut frames = split_frames(chunk)?;
         match self.shared.decl.native_chunk {

@@ -18,11 +18,11 @@ use super::types::{
     StepRequest as VectorStepRequest, StepResult as VectorStepResult,
 };
 use super::{Env, VectorEnv, VectorSeed};
-use crate::binding::spaces;
 use crate::specs::EnvContract;
 use crate::value::place::{Edge, Place};
 use crate::value::{meta_codec, space_codec};
 use crate::{Error, ErrorClass, InfoDict, Metadata, Result, Value};
+use rlmesh_spaces as spaces;
 
 pub const UNKNOWN_ENV_ID: &str = "UnknownEnv-v1";
 

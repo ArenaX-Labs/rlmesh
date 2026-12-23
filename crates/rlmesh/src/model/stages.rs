@@ -125,10 +125,7 @@ mod tests {
 
     #[async_trait]
     impl ModelHandler for Model {
-        async fn predict(
-            &mut self,
-            _: ModelObservation,
-        ) -> Result<Vec<crate::binding::spaces::SpaceValue>> {
+        async fn predict(&mut self, _: ModelObservation) -> Result<Vec<rlmesh_spaces::SpaceValue>> {
             Err(crate::Error::Internal("unsplit".into()))
         }
 
