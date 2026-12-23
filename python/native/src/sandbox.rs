@@ -10,7 +10,7 @@ mod wheel;
 use std::collections::BTreeMap;
 
 use anyhow::Result;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 pub use error::SandboxError;
@@ -58,8 +58,7 @@ impl Default for SandboxOptions {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VectorizationMode {
     Sync,
     Async,
@@ -140,9 +139,8 @@ impl std::fmt::Debug for RunResult {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub(crate) struct EffectiveSandboxSpec {
-    pub schema_version: u32,
     pub requested_source: EnvironmentSourceRef,
     pub resolved_source: source::ResolvedEnvironmentSourceRef,
     pub base_image: String,
@@ -194,7 +192,6 @@ impl EffectiveSandboxSpec {
         .map_err(SandboxError::invalid_option)?;
 
         Ok(Self {
-            schema_version: BOOTSTRAP_SCHEMA_VERSION,
             requested_source: source,
             resolved_source,
             base_image,
@@ -310,10 +307,10 @@ pub async fn start_env_async(
     if let Err(err) = docker::reap_orphaned_containers() {
         tracing::debug!("orphan reap before sandbox start failed: {err:#}");
     }
-    let artifact = docker::ensure_image(&spec).map_err(|err| {
+    let image_id = docker::ensure_image(&spec).map_err(|err| {
         SandboxError::from_docker_op(err, |m| SandboxError::ImageBuild { message: m })
     })?;
-    let started = docker::run_container_async(&spec, &artifact)
+    let started = docker::run_container_async(&spec, &image_id)
         .await
         .map_err(|err| {
             SandboxError::from_docker_op(err, |m| SandboxError::ContainerStartup { message: m })
@@ -337,7 +334,7 @@ pub fn discard_container(container_id: &str) -> std::result::Result<(), SandboxE
         .map_err(|err| SandboxError::from_docker_op(err, |m| SandboxError::Docker { message: m }))
 }
 
-pub fn reap_orphaned_containers() -> std::result::Result<Vec<String>, SandboxError> {
+pub fn reap_orphaned_containers() -> std::result::Result<(), SandboxError> {
     docker::reap_orphaned_containers()
         .map_err(|err| SandboxError::from_docker_op(err, |m| SandboxError::Docker { message: m }))
 }

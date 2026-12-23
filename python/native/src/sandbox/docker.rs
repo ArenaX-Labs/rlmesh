@@ -24,11 +24,6 @@ const OWNER_PID_NS_LABEL_KEY: &str = "rlmesh.sandbox.owner-pid-ns";
 
 const REAP_PS_FORMAT: &str = "{{.ID}}|{{.Label \"rlmesh.sandbox.owner-pid\"}}|{{.Label \"rlmesh.sandbox.owner-pid-ns\"}}|{{.State}}";
 
-#[derive(Debug, Clone)]
-pub struct BuildArtifact {
-    pub image_id: String,
-}
-
 #[derive(Clone)]
 pub struct StartedContainer {
     pub container_id: String,
@@ -44,13 +39,11 @@ impl std::fmt::Debug for StartedContainer {
     }
 }
 
-pub fn ensure_image(spec: &EffectiveSandboxSpec) -> Result<BuildArtifact> {
-    ensure_image_tagged(spec, &spec.image_tag())
-}
-
-fn ensure_image_tagged(spec: &EffectiveSandboxSpec, image_tag: &str) -> Result<BuildArtifact> {
+/// The id of the image, built when there is none of this build hash.
+pub fn ensure_image(spec: &EffectiveSandboxSpec) -> Result<String> {
+    let image_tag = &spec.image_tag();
     if let Some(image_id) = inspect_image_id(image_tag)? {
-        return Ok(BuildArtifact { image_id });
+        return Ok(image_id);
     }
 
     let tempdir = tempfile::tempdir().context("failed to create sandbox build context")?;
@@ -88,14 +81,13 @@ fn ensure_image_tagged(spec: &EffectiveSandboxSpec, image_tag: &str) -> Result<B
         bail!("docker build failed:\n{}", command_output(&output));
     }
 
-    let image_id = inspect_image_id(image_tag)?
-        .ok_or_else(|| anyhow!("docker build completed but image id was not found"))?;
-    Ok(BuildArtifact { image_id })
+    inspect_image_id(image_tag)?
+        .ok_or_else(|| anyhow!("docker build completed but image id was not found"))
 }
 
 pub async fn run_container_async(
     spec: &EffectiveSandboxSpec,
-    artifact: &BuildArtifact,
+    image_id: &str,
 ) -> Result<StartedContainer> {
     let container_name = format!("rlmesh-sandbox-{}-{}", spec.slug(), Uuid::new_v4().simple());
     let bootstrap_json = render_bootstrap_json(spec)?;
@@ -106,7 +98,7 @@ pub async fn run_container_async(
         .env(HOST_IDENTITY_VAR, identity.as_str())
         .args(docker_run_args(
             &container_name,
-            &artifact.image_id,
+            image_id,
             &bootstrap_json,
             std::process::id(),
             host_port,
@@ -158,11 +150,10 @@ pub fn stop_container(container_id: &str) -> Result<()> {
 }
 
 /// Only those whose owner process is gone.
-pub fn reap_orphaned_containers() -> Result<Vec<String>> {
+pub fn reap_orphaned_containers() -> Result<()> {
     let candidates = list_owned_containers()?;
     let self_pid = std::process::id();
     let self_pid_namespace = current_pid_namespace_id();
-    let mut reaped = Vec::new();
     for candidate in candidates {
         // Never our own, even when the check below cannot tell.
         if candidate.owner_pid == Some(self_pid) {
@@ -180,11 +171,9 @@ pub fn reap_orphaned_containers() -> Result<Vec<String>> {
         if !is_orphan(&candidate.status, candidate.owner_pid, owner_liveness) {
             continue;
         }
-        if stop_container(&candidate.id).is_ok() {
-            reaped.push(candidate.id);
-        }
+        let _ = stop_container(&candidate.id);
     }
-    Ok(reaped)
+    Ok(())
 }
 
 fn stop_running_container(container_id: &str) -> Result<()> {
@@ -406,8 +395,8 @@ enum BootstrapSpec {
 }
 
 impl BootstrapSpec {
-    fn from_effective_spec(spec: &EffectiveSandboxSpec) -> Result<Self> {
-        Ok(match &spec.resolved_source {
+    fn from_effective_spec(spec: &EffectiveSandboxSpec) -> Self {
+        match &spec.resolved_source {
             ResolvedEnvironmentSourceRef::Gym(source) => Self::Gym(GymBootstrapSpec {
                 env_id: source.env_id.clone(),
                 imports: spec.imports.clone(),
@@ -424,7 +413,7 @@ impl BootstrapSpec {
                 num_envs: spec.num_envs,
                 vectorization_mode: spec.vectorization_mode.as_str().to_string(),
             }),
-        })
+        }
     }
 }
 
@@ -535,7 +524,7 @@ ENTRYPOINT [\"python\", \"-m\", \"rlmesh._bootstrap.sandbox_env\"]\n",
 
 fn render_bootstrap_json(spec: &EffectiveSandboxSpec) -> Result<String> {
     serde_json::to_string(&BootstrapConfigFile {
-        spec: BootstrapSpec::from_effective_spec(spec)?,
+        spec: BootstrapSpec::from_effective_spec(spec),
     })
     .context("failed to serialize sandbox bootstrap payload")
 }
