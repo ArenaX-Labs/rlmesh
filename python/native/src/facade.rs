@@ -527,7 +527,17 @@ impl rlmesh::binding::model::EnvAdapter for PyEnvTarget {
                 .call_method1(py, "release", (close_env,))
                 .map(drop)
         })
-        .map_err(|err| self.failed(err))
+        // Only a Ctrl-C is kept in the slot, as it outlives a finished run. Else the run's own error
+        // comes first.
+        .map_err(|err| {
+            Python::attach(|py| {
+                if err.is_instance_of::<pyo3::exceptions::PyKeyboardInterrupt>(py) {
+                    self.error.keep_first(err.clone_ref(py));
+                }
+            });
+            let shown = rlmesh::Error::Internal(err.to_string());
+            rlmesh::binding::AttachedError::attach(shown, err)
+        })
     }
 }
 

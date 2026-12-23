@@ -188,9 +188,13 @@ impl PyModel {
             })
         });
         match result {
-            Ok(result) => Ok(crate::facade::result_to_py(py, &result)?
-                .into_any()
-                .unbind()),
+            Ok(result) => match last_error.interrupt(py) {
+                // A Ctrl-C the env took while it closed, which a finished run outlives.
+                Some(interrupt) => Err(interrupt),
+                None => Ok(crate::facade::result_to_py(py, &result)?
+                    .into_any()
+                    .unbind()),
+            },
             Err(error) => {
                 Err(match last_error.take() {
                     Some(raised) => crate::types::said_more(py, raised, error),

@@ -304,14 +304,27 @@ pub(crate) async fn run_route(
         return Err(error);
     }
     match outcome {
-        Ok((result, closed)) if fired && one_of_several => {
-            if let Err(error) = closed {
-                tracing::warn!(%error, "the env of a finished route did not close cleanly");
-            }
+        Ok((result, closed)) if !fired || one_of_several => {
+            keep_results(closed);
             Ok(result)
         }
-        _ if fired => Err(Error::Cancelled),
-        outcome => outcome.and_then(|(result, closed)| closed.map(|()| result)),
+        Ok(_) => Err(Error::Cancelled),
+        Err(_) if fired => Err(Error::Cancelled),
+        Err(error) => Err(error),
+    }
+}
+
+/// Warns that a finished run could not let go of its env: that takes no result away.
+pub(super) fn keep_results(let_go: Result<()>) {
+    if let Err(error) = let_go {
+        let said = crate::warnings::warn(
+            crate::WarningCategory::RuntimeWarning,
+            format!("the results are kept, but the env did not end cleanly: {error}"),
+        );
+        // A handler that makes warnings errors must not take them away either.
+        if said.is_err() {
+            tracing::warn!(%error, "the env of a finished run did not end cleanly");
+        }
     }
 }
 
@@ -438,7 +451,9 @@ fn run_wall(
     context.set_presentation(None);
     let released = target.as_mut().map_or(Ok(()), |target| target.release());
     drop(signals);
-    outcome.and(ended).and(released).map(|()| result)
+    outcome.and(ended)?;
+    keep_results(released);
+    Ok(result)
 }
 
 pub(crate) const SERVED_CONNECT: std::time::Duration = std::time::Duration::from_secs(30);
@@ -742,7 +757,7 @@ async fn run_body(
             },
         };
         let callback = mode.call(|| side.hook(context.id, |hooks| hooks.on_run_end(&told)));
-        if finished.is_ok() && release.is_ok() {
+        if finished.is_ok() {
             callback.inspect_err(|error| {
                 if let Some(relay) = &relay {
                     relay.fail(error.clone());
