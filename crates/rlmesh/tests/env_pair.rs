@@ -235,6 +235,11 @@ async fn a_killed_driver_frees_the_env_and_a_restarted_one_takes_over_a_hung_one
     killed.signal("-KILL");
     let freed = freed_within(&probe, Duration::from_secs(2)).await;
     println!("freed {freed:?} after the kill");
+    assert_eq!(
+        probe.stats().unwrap().links_lost,
+        1,
+        "freed by its link closing"
+    );
     drop(killed);
     let env = rlmesh::lockstep::connect(&address, over_the_wire())
         .await

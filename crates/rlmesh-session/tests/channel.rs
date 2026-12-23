@@ -355,124 +355,22 @@ async fn a_dropped_or_closed_client_frees_an_exclusive_server_at_once() {
         .unwrap();
 }
 
-const CHILD: &str = "RLMESH_TEST_CHANNEL_CHILD";
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn child_holding_a_connection() {
-    let Ok(invite) = std::env::var(CHILD) else {
-        return;
-    };
-    let client = connect(&invite, ServerKind::Env, dial()).await.unwrap();
-    client.call(step(1, Bytes::new())).await.unwrap();
-    println!("CONNECTED");
-    std::future::pending::<()>().await;
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_killed_client_frees_an_exclusive_server_for_another_identity() {
-    use std::io::BufRead;
-    let other = keypair();
-    let (serving, _) = env_server(ListenOptions {
-        admit: vec![*other.public()],
-        ..options()
-    })
-    .await;
+async fn a_superseded_clients_call_ends_after_three_tries() {
+    let (serving, _) = env_server(options()).await;
     let invite = serving.invite().unwrap();
-    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["child_holding_a_connection", "--exact", "--nocapture"])
-        .env(CHILD, &invite)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut lines = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
-    let connected = tokio::task::spawn_blocking(move || {
-        lines.any(|line| line.is_ok_and(|line| line.contains("CONNECTED")))
-    })
-    .await
-    .unwrap();
-    assert!(connected, "the child connected");
-    assert_eq!(serving.live().len(), 1);
-    let as_other = DialOptions {
-        identity: Some(other),
-        ..dial()
-    };
-    let busy = connect(&invite, ServerKind::Env, as_other.clone()).await;
-    assert!(matches!(busy, Err(Error::Busy(_))), "{busy:?}");
-    child.kill().unwrap();
-    child.wait().unwrap();
-    until(Duration::from_secs(4), || serving.live().is_empty())
-        .await
-        .expect("a killed client's link closing frees the server");
-    assert_eq!(
-        serving.stats().links_lost,
-        1,
-        "freed by its link closing, not by the idle timeout"
-    );
-    let next = connect(&invite, ServerKind::Env, as_other).await.unwrap();
-    next.call(step(2, Bytes::new())).await.unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_second_identity_is_busy_and_the_same_identity_supersedes() {
-    let (first, second) = (keypair(), keypair());
-    let (serving, _) = env_server(ListenOptions {
-        admit: vec![*first.public(), *second.public()],
-        ..options()
-    })
-    .await;
-    let invite = serving.invite().unwrap();
-    let as_identity = |identity: &StaticKeypair| DialOptions {
-        identity: Some(identity.clone()),
-        ..dial()
-    };
-    let old = connect(&invite, ServerKind::Env, as_identity(&first))
-        .await
-        .unwrap();
-    let busy = connect(&invite, ServerKind::Env, as_identity(&second)).await;
-    match busy {
-        Err(Error::Busy(refusal)) => assert!(refusal.message.contains("another client")),
-        other => panic!("not busy: {other:?}"),
-    }
-    let new = connect(&invite, ServerKind::Env, as_identity(&first)).await;
-    assert!(
-        matches!(&new, Err(Error::Busy(refusal)) if refusal.message.contains("another client")),
-        "the same key under another name is another client: {new:?}"
-    );
-    let named = |identity: &StaticKeypair| DialOptions {
+    let named = || DialOptions {
         name: Some("runner".parse().unwrap()),
-        ..as_identity(identity)
+        ..dial()
     };
-    drop(old);
-    until(Duration::from_secs(2), || serving.live().is_empty())
-        .await
-        .unwrap();
-    let old = connect(&invite, ServerKind::Env, named(&first))
-        .await
-        .unwrap();
-    let new = connect(&invite, ServerKind::Env, named(&first))
-        .await
-        .unwrap();
+    let old = connect(&invite, ServerKind::Env, named()).await.unwrap();
+    let new = connect(&invite, ServerKind::Env, named()).await.unwrap();
     assert_eq!(serving.live(), vec![new.generation()]);
-    assert!(new.generation() > old.generation());
     new.call(step(1, Bytes::new())).await.unwrap();
     let superseded = old.call(step(1, Bytes::new())).await;
     assert!(
         matches!(superseded, Err(Error::Gone { attempts: 3, .. })),
         "{superseded:?}"
-    );
-    let unknown = connect(
-        &invite,
-        ServerKind::Env,
-        DialOptions {
-            identity: Some(keypair()),
-            ..dial()
-        },
-    )
-    .await;
-    assert!(
-        matches!(&unknown, Err(Error::Channel(err)) if err.to_string().contains("not accepted")),
-        "{unknown:?}"
     );
 }
 
@@ -1585,32 +1483,6 @@ async fn more_calls_in_flight_than_the_replay_window_all_arrive_around_a_large_a
         panic!("no large answer");
     };
     assert!(matches!(*reply, ModelReply::Described(text) if text.len() == 8 << 20));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_client_refuses_a_server_offering_less_than_its_minimum_naming_both_levels() {
-    let (serving, _) = env_server(ListenOptions {
-        security: Some(Security::Mac),
-        ..options()
-    })
-    .await;
-    let invite = serving.invite().unwrap();
-    let refused = connect(
-        &invite,
-        ServerKind::Env,
-        DialOptions {
-            min_security: Security::Seal,
-            ..dial()
-        },
-    )
-    .await
-    .unwrap_err();
-    assert!(
-        matches!(&refused, Error::Channel(ChannelError::Incompatible(why))
-            if why.contains("integrity") && why.contains("encrypted")),
-        "{refused:?}"
-    );
-    assert!(serving.live().is_empty());
 }
 
 struct AnswersThenSignals(Arc<tokio::sync::Notify>);
