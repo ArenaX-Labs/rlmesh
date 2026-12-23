@@ -85,9 +85,6 @@ class FacadeHookRelay:
     def wants_frame(self) -> bool:
         return self._viewer() is not None
 
-    def wants_step(self) -> bool:
-        return self.hooks is not None or self._viewer() is not None
-
     def wants_transforms(self) -> bool:
         return self.hooks is not None and overrides_transforms(self.hooks)
 

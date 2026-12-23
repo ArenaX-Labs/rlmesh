@@ -345,7 +345,7 @@ impl RunHooks for PyFacadeHooks {
     }
     fn on_step(&mut self, e: &StepEvent) -> rlmesh::Result<Flow> {
         self.asked(|py, relay| {
-            if !relay.call_method0("wants_step")?.extract::<bool>()? {
+            if !relay.call_method0("observes")?.extract::<bool>()? {
                 return Ok(py.None().into_bound(py));
             }
             let data = PyDict::new(py);
