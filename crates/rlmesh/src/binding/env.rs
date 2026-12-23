@@ -1,5 +1,5 @@
 pub use crate::env::error::{EnvError, EnvErrorCode, EnvRuntimeError};
-pub use crate::env::lanes::{LaneEnv, call_stop};
+pub use crate::env::lanes::call_stop;
 pub use crate::env::request::{
     CloseRequest, CloseResult, RenderFrame, RenderRequest, RenderResult, ResetRequest, ResetResult,
     StepRequest, StepResult,

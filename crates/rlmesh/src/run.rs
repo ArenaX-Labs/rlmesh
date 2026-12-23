@@ -15,7 +15,8 @@ mod wall;
 
 pub use bind::Binding;
 pub(crate) use cadence::default_cadence;
-pub use cadence::{CadenceDecl, EnvChunk, Replan, replan_cadence};
+pub use cadence::{CadenceDecl, Replan};
+pub(crate) use cadence::{EnvChunk, replan_cadence};
 pub use hooks::{Flow, RunContext, RunFrame, RunHooks};
 pub(crate) use options::check_horizon;
 pub use options::{BindOptions, RunOptions, max_episode_from_secs, resolve_execution_horizon};

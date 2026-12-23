@@ -15,15 +15,13 @@ pub mod lock {
 pub mod model;
 pub mod spaces;
 
-pub use crate::run::{
-    CadenceDecl, EnvChunk, Replan, max_episode_from_secs, replan_cadence, resolve_execution_horizon,
-};
+pub use crate::run::{CadenceDecl, Replan, max_episode_from_secs, resolve_execution_horizon};
 
 pub use async_trait::async_trait;
 
 pub use crate::editions::{
-    CURRENT_WORKFLOW_EDITION, Edition, EditionDefaults, UnknownEdition,
-    defaults as edition_defaults, renamed_edition_hint,
+    CURRENT_WORKFLOW_EDITION, Edition, EditionDefaults, defaults as edition_defaults,
+    renamed_edition_hint,
 };
 pub use crate::editions::{
     described_driver_defaults, resolve_workflow_edition, validate_workflow_edition,
@@ -31,7 +29,7 @@ pub use crate::editions::{
 pub use crate::peer_info::{PeerInfoOverride, peer_info_override, set_peer_info_override};
 pub use rlmesh_session::wire::version::PROTOCOL_GENERATION;
 
-pub use crate::ready::{Announce, READY_FILE_ENV, Ready, ready_file_from_env, set_ready_hook};
+pub use crate::ready::{Announce, Ready, set_ready_hook};
 
 use crate::{Error, Metadata, Result, Tensor, Value};
 

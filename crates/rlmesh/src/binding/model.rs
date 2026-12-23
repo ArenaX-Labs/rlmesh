@@ -1,22 +1,19 @@
 use std::sync::Arc;
 
 pub use crate::lockstep::robot_env::Drives;
-pub use crate::model::bind::{Binding, BoundStep};
 pub use crate::model::engine::{AdaptedModelHandler, chunk_length_text, short_chunk_text};
 pub use crate::model::handler::{
     HeldState, HistoryNeeds, ModelHandler, ModelPreprocess, ModelResetOptions, ModelRouteSetup,
     PredictFrames, PreprocessedBatch, ResolveOptions, RouteNeeds,
 };
 pub use crate::model::local::{ConnectedEnv, LockstepEnv};
-pub use crate::model::predict_fn::{
-    Corner, PredictFn, Preprocessed, RouteConfig, RouteResolver, SpecLessGroup,
-};
+pub use crate::model::predict_fn::{Corner, PredictFn, Preprocessed, RouteConfig, RouteResolver};
 pub use crate::model::random::RandomSampleHandler;
-pub use crate::model::stages::StageTimes;
 pub use crate::model::types::{EpisodeInfo, HistoryFrame, ModelObservation, ModelRouteContext};
 pub use crate::model::worker::{ModelWorker, RunLocalOptions};
 pub use crate::model::{DynPolicy, PolicyDecl};
 
+use crate::model::facade::RunSlot;
 use crate::{Corners, Error, Kwargs, Model, ModelOptions, Result};
 
 pub fn model_handler(model: &Model) -> AdaptedModelHandler {
@@ -115,7 +112,7 @@ pub struct PreparedModel {
     pub handler: Box<dyn ModelHandler>,
     pub presentation: Option<Box<dyn Presentation>>,
     pub run_gate: Arc<std::sync::atomic::AtomicBool>,
-    pub run_lease: Option<Arc<RunLease>>,
+    pub run_lease: Option<Arc<RunSlot>>,
     pub cadence: crate::run::CadenceDecl,
     pub workflow_edition: Option<String>,
     pub has_chunk: Option<bool>,
@@ -207,10 +204,8 @@ pub fn facade_value(value: rlmesh_adapters::v1::Value) -> Result<crate::Value> {
     crate::model::bridge::from_adapter(value)
 }
 
-pub use crate::model::facade::RunSlot as RunLease;
-
-pub fn claim_run(gate: Arc<std::sync::atomic::AtomicBool>) -> Result<Arc<RunLease>> {
-    RunLease::claim(gate).map(Arc::new)
+pub fn claim_run(gate: Arc<std::sync::atomic::AtomicBool>) -> Result<Arc<RunSlot>> {
+    RunSlot::claim(gate).map(Arc::new)
 }
 
 pub(crate) fn caller_port(port: crate::drive::CallerPort) -> CallerJobs {
