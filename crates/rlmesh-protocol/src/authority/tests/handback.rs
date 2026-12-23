@@ -1,4 +1,6 @@
 use super::*;
+use crate::lease::LeaseGroup;
+use crate::wire::CtlReply;
 use crate::wire::version::LEASE_HANDBACK;
 
 fn armed() -> Fixture {
@@ -192,4 +194,63 @@ fn a_hand_back_is_still_told_once_the_giver_has_left() {
     assert!(ended(&f).len() <= 16);
     f.run("model", Command::Detach, 23).expect("detach");
     assert!(!told(&f));
+}
+
+/// A model that held every one of 17 parts, and looks only after an operator took them all, let
+/// go of them plainly and left, and 40 more leases ended.
+#[test]
+fn a_model_that_looks_late_still_knows_that_each_of_17_parts_was_taken_from_it() {
+    let mut f = armed();
+    let names: Vec<String> = (0..17).map(|i| format!("many{i}")).collect();
+    let more: String = names
+        .iter()
+        .map(|n| {
+            format!(
+                r#", "{n}": {{"kind": "joints", "hz": 500, "count": 6, "fields": ["pos"],
+                     "command": "position", "safe": "stop"}}"#
+            )
+        })
+        .collect();
+    f.run("operator", Command::Disarm, 1).expect("disarm");
+    f.run("robot", declare(&robot_map(&more)), 1)
+        .expect("declare");
+    f.run("operator", Command::Arm, 1).expect("arm");
+    let paths: Vec<&str> = names.iter().map(String::as_str).collect();
+    f.bind("model", 21, &paths).expect("bind");
+    f.bind("operator", 22, &paths).expect("bind");
+    let channels: Vec<ChannelId> = paths.iter().map(|p| f.ch(p)).collect();
+
+    let mut model = LeaseGroup::new(&pid("model"), &channels, 0);
+    let _ = model.request_some(&channels, f.fingerprint("model"), None, 1);
+    let leases = f.grant_with("model", &paths, &[], 1).expect("model");
+    let held = CtlReply {
+        request_id: 0,
+        keys: Vec::new(),
+        result: Ok(()),
+        state: f.auth.snapshot(Vec::new(), 1),
+        leases,
+    };
+    assert!(model.on_reply_some(&channels, &held, None, 1));
+
+    let taken = f.grant_with("operator", &paths, &[], 2).expect("operator");
+    let state = f.auth.snapshot(Vec::new(), 2);
+    for lease in &taken {
+        let by = |e: &&LeaseEnd| e.by.as_ref() == Some(lease);
+        let from = state.ended.iter().find(by).map(|e| &e.lease.holder);
+        assert_eq!(from, Some(&pid("model")), "whom {} is from", lease.channel);
+    }
+    for lease in &taken {
+        f.release("operator", lease, 3).expect("a plain release");
+    }
+    f.run("operator", Command::Detach, 3).expect("detach");
+    for _ in 0..40 {
+        let other = f.grant("script", "cmd2", 4).expect("a free part");
+        f.release("script", &other, 4).expect("release");
+    }
+    let _ = model.on_snapshot(&f.auth.snapshot(Vec::new(), 5), None, 5);
+    let by: Vec<_> = channels
+        .iter()
+        .map(|c| model.preempted_by(*c).map(|l| l.holder.clone()))
+        .collect();
+    assert_eq!(by, vec![Some(pid("operator")); 17]);
 }

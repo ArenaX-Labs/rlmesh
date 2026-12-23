@@ -507,7 +507,7 @@ impl Authority {
         self.ended
             .retain(|e| to.is_none() || e.to != to || e.lease.channel != lease.channel);
         if self.ended.len() >= ENDED
-            && let Some(oldest) = self.ended.iter().position(|e| e.to.is_none())
+            && let Some(oldest) = (0..self.ended.len()).find(|i| !self.awaited(*i))
         {
             self.ended.remove(oldest);
         }
@@ -517,6 +517,16 @@ impl Authority {
             by: by.cloned(),
             to,
         });
+    }
+
+    /// Whether someone may still act wrongly without the ending at `i`: one handed a part back
+    /// would stay stopped, and one a part was taken from would ask for it again by itself.
+    fn awaited(&self, i: usize) -> bool {
+        let end = &self.ended[i];
+        let same = |l: &Lease| l.channel == end.lease.channel && l.holder == end.lease.holder;
+        let since = self.ended.range(i + 1..).any(|e| same(&e.lease));
+        let taken = end.reason.code == ReasonCode::Preempted;
+        end.to.is_some() || taken && !since && !self.leases.values().any(same)
     }
 
     pub(super) fn end(&mut self, lease: Lease, reason: Reason, events: &mut Vec<AuthorityEvent>) {
