@@ -1414,3 +1414,22 @@ def test_a_hook_replaces_a_value_by_the_very_number_it_returns(
     model.run(Echo(), episodes=1, hooks=Replaces())
     for value in (*read, *seen, *played):
         np.testing.assert_equal(value, given)
+
+
+@pytest.mark.parametrize("given", [[0, 1, 2], 1, True, [1, 0.5]], ids=str)
+def test_a_run_gives_a_custom_inputs_numbers_as_transform_obs_does(given: Any) -> None:
+    space = gym.spaces.Box(-1.0, 1.0, (2,), np.float32)
+    action = adapt.Action(adapt.Actuator(adapt.ACTION_JOINT_POS, dim=2))
+    tags = adapt.EnvTags(observation=adapt.StateTag(adapt.JOINT_POS), action=action)
+    spec = adapt.ModelSpec({"c": adapt.Custom(lambda observation: given)}, action)
+    read: list[Any] = []
+
+    class Reads(rlmesh.numpy.Model):
+        def predict(self, observation: Any) -> Any:
+            read.append(observation["c"])
+            return np.zeros(2, np.float32)
+
+    Reads(spec=spec).run(adapt.tag(CountEnv(), tags), episodes=1, max_episode_steps=1)
+    adapter = adapt.resolve(tags, space, space, spec)
+    direct = adapter.transform_obs(np.zeros(2, np.float32))["c"]
+    assert repr(read) == repr([direct]) == repr([given])
