@@ -6,6 +6,7 @@ use std::ffi::{CString, c_char, c_int, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 
+use crate::value::dtype::static_str;
 use rlmesh::{ErrorClass, ErrorCode, ModelErrorCode};
 
 #[repr(C)]
@@ -651,39 +652,14 @@ pub extern "C" fn rlmesh_last_error_code_str() -> *const c_char {
     })
 }
 
-fn static_cstr(text: Option<&'static str>) -> *const c_char {
-    macro_rules! table {
-        ($($name:literal),*) => {
-            match text {
-                $(Some($name) => concat!($name, "\0").as_ptr().cast(),)*
-                _ => std::ptr::null(),
-            }
-        };
-    }
-    table!(
-        "UNSPECIFIED",
-        "TIMEOUT",
-        "INVALID_ACTION",
-        "NOT_READY",
-        "BUSY",
-        "UNSUPPORTED",
-        "INTERNAL",
-        "CRASHED",
-        "CANCELLED",
-        "CLOSED",
-        "INVALID_REQUEST",
-        "NOT_CONFIGURED"
-    )
-}
-
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_error_code_str(code: c_int) -> *const c_char {
-    static_cstr(env_code_from_wire(code).map(ErrorCode::as_str))
+    env_code_from_wire(code).map_or(std::ptr::null(), |code| static_str(code.as_str()))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_model_error_code_str(code: c_int) -> *const c_char {
-    static_cstr(model_code_from_wire(code).map(ModelErrorCode::as_str))
+    model_code_from_wire(code).map_or(std::ptr::null(), |code| static_str(code.as_str()))
 }
 
 #[cfg(test)]
