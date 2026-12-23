@@ -366,7 +366,7 @@ impl Edge {
     #[cfg(test)]
     pub(super) fn suspend(&self) {
         let past = &self.shared.suspended_ns;
-        past.fetch_sub(SLEPT_NS + 1, Ordering::Relaxed);
+        past.fetch_sub(2 * SLEPT_NS, Ordering::Relaxed);
     }
 
     /// Whether its next tick still has a safe behaviour to give.

@@ -18,9 +18,10 @@ const SPEC: &str = r#"{
 }"#;
 
 async fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let mut look = tokio::time::interval(Duration::from_millis(5));
     let waits = async {
         while !done() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            look.tick().await;
         }
     };
     tokio::time::timeout(WAIT, waits).await.expect(what);
