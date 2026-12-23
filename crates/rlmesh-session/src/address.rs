@@ -602,22 +602,8 @@ impl SessionAddress {
         priority: PriorityClass,
         host_timeout: Duration,
     ) -> Result<Participant, SessionError> {
-        self.join_declaring(id, roles, priority, host_timeout, String::new())
+        self.join_with(id, roles, priority, host_timeout, |_| {})
             .await
-    }
-
-    pub async fn join_declaring(
-        &self,
-        id: &str,
-        roles: Vec<Role>,
-        priority: PriorityClass,
-        host_timeout: Duration,
-        workflow_edition: String,
-    ) -> Result<Participant, SessionError> {
-        self.join_with(id, roles, priority, host_timeout, |config| {
-            config.workflow_edition = workflow_edition;
-        })
-        .await
     }
 
     fn awaits_host_key(&self) -> bool {
