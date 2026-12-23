@@ -84,9 +84,8 @@ struct PyPredict {
     envs: RouteEnvs,
 }
 
-/// The Python error a callback raised, kept for the one call or binding it belongs to. The lock is
-/// never held while an error is made or dropped, as both run Python code and Python's lock may
-/// change hands.
+/// Kept for the one call or binding it belongs to. The lock is never held while an error is made or
+/// dropped: both run Python code, where Python's lock may change hands.
 #[derive(Clone, Default)]
 pub(crate) struct LastPyError(Arc<rlmesh::binding::lock::Mutex<Option<PyErr>>>);
 
@@ -116,7 +115,6 @@ impl LastPyError {
         kept.filter(|err| err.is_instance_of::<pyo3::exceptions::PyKeyboardInterrupt>(py))
     }
 
-    /// The kept error, else `error`.
     pub(crate) fn take_or(&self, error: rlmesh::Error) -> PyErr {
         self.take()
             .unwrap_or_else(|| crate::types::to_py_err(error))

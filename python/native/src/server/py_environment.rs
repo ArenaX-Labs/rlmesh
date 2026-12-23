@@ -58,7 +58,6 @@ fn inject_conformance_warnings(info: &mut Option<MetaMap>, warnings: Vec<Conform
     );
 }
 
-/// A Rust wrapper around a Python gymnasium environment.
 pub struct PyEnvironment {
     env: Py<PyAny>,
     outgoing: Arc<Outgoing>,
@@ -201,7 +200,6 @@ pub(super) fn as_server_callback<R>(id: u64, work: impl FnOnce() -> R) -> R {
     result
 }
 
-/// A Python call queued for the foreground thread (see [`Dispatch::Foreground`]).
 pub type ForegroundJob = Box<dyn FnOnce() + Send>;
 
 thread_local! {
@@ -228,7 +226,7 @@ pub(crate) fn with_facade_caller<R>(
     call()
 }
 
-/// Where an env's Python calls run.
+/// The thread an env's Python calls run on.
 #[derive(Clone)]
 pub enum Dispatch {
     Pool,
@@ -236,15 +234,14 @@ pub enum Dispatch {
         rlmesh::binding::model::CallerJobs,
         crate::model::LastPyError,
     ),
-    // Inline on the calling thread: a lane's env always runs on its own OS thread, as OSMesa/Vulkan contexts expect.
+    /// The calling one, which is the lane's own: OSMesa and Vulkan contexts belong to a thread.
     Pinned,
     Foreground(std::sync::mpsc::Sender<ForegroundJob>),
 }
 
 const FOREGROUND_IDLE_POLL: Duration = Duration::from_millis(100);
 
-/// Run queued foreground calls on the current thread until every sender is
-/// gone (the env dropped with the endpoint), calling `on_idle` between waits.
+/// Runs the queued calls on this thread until every sender is dropped, with the env.
 pub fn run_foreground(jobs: std::sync::mpsc::Receiver<ForegroundJob>, mut on_idle: impl FnMut()) {
     loop {
         match jobs.recv_timeout(FOREGROUND_IDLE_POLL) {
@@ -265,7 +262,7 @@ pub enum PyServerEnv {
 }
 
 impl PyServerEnv {
-    /// Route the env's Python calls (lane 0's, for lanes) through `jobs`.
+    /// Of lanes only the first, which is served on this thread.
     pub fn dispatch_foreground(&mut self, jobs: std::sync::mpsc::Sender<ForegroundJob>) {
         let env = match self {
             PyServerEnv::Lanes(lanes) => &mut lanes[0].0,
@@ -274,7 +271,6 @@ impl PyServerEnv {
         env.dispatch = Dispatch::Foreground(jobs);
     }
 
-    /// Mark every env's callbacks as server `id`'s.
     pub fn set_server_id(&mut self, id: u64) {
         match self {
             PyServerEnv::Lanes(lanes) => lanes.iter_mut().for_each(|lane| lane.0.server_id = id),
@@ -282,8 +278,7 @@ impl PyServerEnv {
         }
     }
 
-    /// Route a vector env's Python calls through `jobs` (one dedicated thread
-    /// for a background serve); lanes are already pinned to their threads.
+    /// Whether `jobs` needs a thread: lanes have their own already.
     pub fn dispatch_background(&mut self, jobs: std::sync::mpsc::Sender<ForegroundJob>) -> bool {
         match self {
             PyServerEnv::Vector(env) => {
@@ -304,7 +299,6 @@ impl PyServerEnv {
         }
     }
 
-    /// The served vector width: the lane count, or the vector env's own.
     pub fn num_envs(&self) -> usize {
         match self {
             PyServerEnv::Lanes(lanes) => lanes.len(),
@@ -329,17 +323,7 @@ impl PyServerEnv {
 }
 
 impl PyEnvironment {
-    /// Create a new PyEnvironment from a Python env object.
-    ///
-    /// # Arguments
-    /// * `env` - Python gymnasium.Env or gymnasium.vector.VectorEnv object
-    /// * `native_values` - when true, use `ValueBackend::Native` so a Python
-    ///   framework bridge owns obs/action conversion; otherwise `Auto`.
-    ///
-    /// # Errors
-    /// Returns error if:
-    /// - `env` doesn't have required methods (reset, step, close)
-    /// - Space parsing fails
+    /// With `native_values` a framework bridge in Python converts the values.
     pub fn new(env: Py<PyAny>, native_values: bool) -> PyResult<Self> {
         let profiler = ProfileCollector::new("env_server");
         crate::gate::attach(|py| {
@@ -430,9 +414,8 @@ impl PyEnvironment {
     }
 }
 
-/// The wire contract of a local Python env, as an `EnvServer` would publish
-/// it, and whether the env uses the vector API (`num_envs` or `single_*`
-/// spaces). No I/O and no env call beyond attribute reads.
+/// The contract an `EnvServer` publishes for the env, and whether the env uses the vector API.
+/// Reads attributes and calls nothing.
 pub fn derive_env_contract(env_ref: &Bound<'_, PyAny>) -> PyResult<(EnvContract, bool)> {
     let num_envs = if env_ref.hasattr("num_envs")? {
         env_ref.getattr("num_envs")?.extract::<usize>()?
@@ -569,8 +552,7 @@ where
     W: FnOnce(Python<'_>) -> PyResult<T> + Send + 'static,
 {
     let stop = rlmesh::binding::env::call_stop();
-    // Looked at once the interpreter's lock is held: another lane's step may stop the server
-    // while this call waits for it.
+    // Looked at with Python's lock: another lane may stop the server while this call waits for it.
     let work = move |py: Python<'_>| match stop.is_some_and(|stop| stop.is_cancelled()) {
         true => Ok(None),
         false => as_server_callback(server_id, || work(py)).map(Some),

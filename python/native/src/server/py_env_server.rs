@@ -112,7 +112,7 @@ impl PyEnvServer {
         let address = address.as_str();
         rlmesh::lockstep::check(env_contract.clone())
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(e.to_string()))?;
-        // Without the GIL: the host it joins may be a Python thread of this process still starting.
+        // Without Python's lock: its host may be a Python thread of this process, still starting.
         let binding = crate::gate::detach(py, || {
             runtime.block_on(rlmesh::lockstep::pair::bind_env_with(address, &options))
         })
@@ -235,7 +235,7 @@ impl PyEnvServer {
         if crate::gate::is_closed() {
             return Ok(());
         }
-        // Never join from an env callback: shutdown would wait for that same callback.
+        // Within a callback of the env, waiting for the server would wait for this callback.
         if super::py_environment::in_server_callback(self.id) {
             let mut state = self.state.lock().expect("server state mutex poisoned");
             if matches!(*state, ServerState::RunningForeground) {

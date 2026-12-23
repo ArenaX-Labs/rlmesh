@@ -1,9 +1,4 @@
-//! Bindings for the `rlmesh-adapters` core: spec resolution and plan application.
-//!
-//! The env side is sparse tags (JSON) over the env's gymnasium spaces; the model side is its
-//! spec (JSON). [`adapters_resolve`] joins and resolves them into a plan handle. Values cross
-//! as the canonical Python value tree; framework conversion stays in Python. Custom inputs are
-//! never evaluated here: the plan keeps them as holes for the Python wrapper to fill.
+//! Custom inputs are never evaluated here: the plan leaves holes that Python fills.
 
 use rlmesh::binding::lock::Mutex;
 use std::collections::{BTreeMap, BTreeSet, HashMap};

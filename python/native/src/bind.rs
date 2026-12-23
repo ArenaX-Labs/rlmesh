@@ -203,9 +203,8 @@ impl Drop for PyBinding {
         if binding.is_none() {
             return;
         }
-        // A pyclass finalizer must release the GIL while the facade drains callbacks on close.
-        // A forked child's copy is its parent's to close, and past the gate nobody is left who
-        // could.
+        // Closing waits for callbacks, which need Python's lock. A forked child's copy is its
+        // parent's to close, and past the gate nobody is left who could.
         if self.made_in != std::process::id()
             || crate::gate::is_closed()
             || crate::gate::try_attach(|py| crate::gate::detach(py, || drop(binding.take())))
