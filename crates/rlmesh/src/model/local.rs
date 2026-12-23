@@ -213,20 +213,19 @@ impl LockstepEnv {
     }
 
     fn timing(&self) -> (Option<u64>, crate::timing::EndpointPhases) {
-        let Some(timing) = self.client.last_timing() else {
-            return (None, crate::timing::EndpointPhases::default());
-        };
-        (
-            timing.total_ns,
-            crate::timing::EndpointPhases {
-                decode_ns: timing.decode_ns.unwrap_or(0),
-                user_ns: timing.user_ns.unwrap_or(0),
-                encode_ns: timing.encode_ns.unwrap_or(0),
-                queue_ns: timing.queue_ns.unwrap_or(0),
-                lane_skew_ns: timing.lane_skew_ns,
-                ..crate::timing::EndpointPhases::default()
-            },
-        )
+        let timing = self.client.last_timing().unwrap_or_default();
+        (timing.total_ns, env_phases(&timing))
+    }
+}
+
+fn env_phases(timing: &rlmesh_session::wire::EndpointTiming) -> crate::timing::EndpointPhases {
+    crate::timing::EndpointPhases {
+        decode_ns: timing.decode_ns.unwrap_or(0),
+        user_ns: timing.user_ns.unwrap_or(0),
+        encode_ns: timing.encode_ns.unwrap_or(0),
+        queue_ns: timing.queue_ns.unwrap_or(0),
+        lane_skew_ns: timing.lane_skew_ns,
+        ..crate::timing::EndpointPhases::default()
     }
 }
 
@@ -314,15 +313,7 @@ impl RuntimeEnv for LockstepEnv {
             observe_stop: true,
         };
         let mut out = |tick: crate::lockstep::LeafTick| {
-            let timing = tick.timing;
-            let phases = crate::timing::EndpointPhases {
-                decode_ns: timing.decode_ns.unwrap_or(0),
-                user_ns: timing.user_ns.unwrap_or(0),
-                encode_ns: timing.encode_ns.unwrap_or(0),
-                queue_ns: timing.queue_ns.unwrap_or(0),
-                lane_skew_ns: timing.lane_skew_ns,
-                ..crate::timing::EndpointPhases::default()
-            };
+            let phases = env_phases(&tick.timing);
             ticks
                 .send(RuntimeEnvTick {
                     offset: tick.offset,
@@ -333,7 +324,7 @@ impl RuntimeEnv for LockstepEnv {
                         terminated: tick.terminated,
                         truncated: tick.truncated,
                         infos: tick.info.as_ref().map(meta_codec::lowered),
-                        endpoint_total_ns: timing.total_ns,
+                        endpoint_total_ns: tick.timing.total_ns,
                         phases,
                     },
                     renders: tick.renders,
