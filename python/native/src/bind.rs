@@ -77,6 +77,7 @@ impl PyBinding {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take();
+        let signalled = LastPyError::default();
         let outcome = py.detach(|| {
             let mut guard = self.inner.try_lock().map_err(|_| {
                 rlmesh::Error::Runtime("a binding operation is already in progress".into())
@@ -85,9 +86,12 @@ impl PyBinding {
                 .as_mut()
                 .ok_or_else(|| rlmesh::Error::Runtime("the binding is closed".into()))?;
             let cancel = rlmesh::binding::model::binding_cancellation(binding);
-            let poll = crate::facade::signal_poll(self.last_error.clone(), move || cancel.cancel());
+            let poll = crate::facade::signal_poll(signalled.clone(), move || cancel.cancel());
             rlmesh::binding::model::with_caller_poll(poll, || call(binding))
         });
+        if let Some(raised) = signalled.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            return Err(raised);
+        }
         outcome.map_err(|err| {
             self.last_error
                 .lock()

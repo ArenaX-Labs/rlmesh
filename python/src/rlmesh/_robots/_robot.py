@@ -319,6 +319,8 @@ class Robot(Generic[ArrayT]):
         ``break``, an exception, Ctrl-C, SIGTERM, SIGHUP, a cancelled task. The
         exception comes out unchanged afterwards. When another process took
         the robot's name, the loop raises ``SessionException``.
+        A part you drove before the block is the block's from the start: if a
+        Ctrl-C keeps the block from starting, its safe function runs too.
 
         An e-stop runs the function of every part, also of one that no command
         moved, and is confirmed for a part once its function has worked. So a
@@ -354,8 +356,9 @@ class Robot(Generic[ArrayT]):
         program with a motor on its last command.
 
         **Run the loop in the main thread if you can.** In another one, Ctrl-C
-        only raises ``KeyboardInterrupt`` in the main thread, and the loop
-        drives on until the main thread ends it. If the main thread waits in
+        only raises ``KeyboardInterrupt`` in the main thread. If that ends the
+        main thread, it ends the loop too; if you catch it, the loop drives on
+        until you end it. If the main thread waits in
         one long call such as ``time.sleep``, or in ``asyncio.run``, when a
         SIGTERM comes, it ends as for Ctrl-C.
 
@@ -451,7 +454,8 @@ class Robot(Generic[ArrayT]):
         A part that was driven asks for its safe behaviour on its next
         :meth:`Part.due`, for a loop still running in another thread; the
         call after that raises. A loop that has ended runs its safe
-        behaviour itself.
+        behaviour itself. With :meth:`control`, it returns once every part is
+        safe or its function has failed, also when the loop hangs.
 
         Make every part safe before you close, best with :meth:`control`. The
         host remembers a robot that left while a part may still move, and names
@@ -465,8 +469,12 @@ class Robot(Generic[ArrayT]):
         part was made safe, which :meth:`control` does when it begins, or when
         the host itself restarts.
         """
-        if self._native is not None:
-            self._native.close()
+        try:
+            if self._native is not None:
+                self._native.close()
+        finally:
+            if self._control is not None:
+                self._control._robot_closed()  # pyright: ignore[reportPrivateUsage]
 
     def __enter__(self) -> Self:
         return self

@@ -155,6 +155,7 @@ pub fn rlmesh(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(lifecycle::taken_signal, m)?)?;
     m.add_function(wrap_pyfunction!(lifecycle::take_signal, m)?)?;
     m.add_function(wrap_pyfunction!(lifecycle::end_at_next_signal, m)?)?;
+    m.add_function(wrap_pyfunction!(lifecycle::default_signal, m)?)?;
     m.add_function(wrap_pyfunction!(lifecycle::end_by_signal, m)?)?;
     m.add_function(wrap_pyfunction!(lifecycle::ask_thread, m)?)?;
     m.add_function(wrap_pyfunction!(lifecycle::raise_at_poll, m)?)?;

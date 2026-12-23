@@ -257,6 +257,15 @@ pub fn end_at_next_signal() {
     rlmesh::binding::end_at_next_signal();
 }
 
+/// Give `signum` its default action, whatever handles it. Python still runs its handler for one
+/// that came before.
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
+#[pyfunction]
+#[pyo3(signature = (signum))]
+pub fn default_signal(signum: i32) {
+    rlmesh::binding::default_signal(signum);
+}
+
 /// End the process by the default action of `signum`.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]

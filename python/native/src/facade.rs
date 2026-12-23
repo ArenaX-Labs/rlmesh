@@ -563,10 +563,7 @@ pub(crate) fn signal_poll(
 ) -> Arc<dyn Fn() + Send + Sync> {
     Arc::new(move || {
         if let Err(err) = crate::client::check_signals() {
-            error
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get_or_insert(err);
+            crate::model::keep_signalled(&error, err);
             cancel();
         }
     })

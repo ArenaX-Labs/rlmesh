@@ -54,6 +54,21 @@ struct PyPredict {
 
 pub(crate) type LastPyError = Arc<std::sync::Mutex<Option<PyErr>>>;
 
+/// For what a signal's handler raised: a later one replaces it, unless the first ends the program.
+pub(crate) fn keep_signalled(slot: &LastPyError, err: PyErr) {
+    let lock = || slot.lock().unwrap_or_else(|e| e.into_inner());
+    // No lock is held while an error is made or dropped, as both run Python code.
+    let first = lock().take();
+    let kept = Python::attach(|py| match first {
+        Some(first) if first.is_instance_of::<pyo3::exceptions::PySystemExit>(py) => first,
+        first => {
+            err.set_context(py, first);
+            err
+        }
+    });
+    let _replaced = lock().replace(kept);
+}
+
 struct ParsedRunOptions {
     options: rlmesh::RunOptions<'static>,
     base_seed: Option<i64>,

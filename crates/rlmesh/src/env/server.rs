@@ -267,8 +267,7 @@ impl EnvServer {
         let signals = signals::enter(self.shared.shutdown.clone());
         let result = run(*resources, &self.shared, true);
         self.set_stopped();
-        let interrupted = signals.interrupted();
-        drop(signals);
+        let interrupted = signals.end(result.is_ok());
         match result {
             Err(err) => Err(err),
             Ok(()) if interrupted => Err(Error::Cancelled),

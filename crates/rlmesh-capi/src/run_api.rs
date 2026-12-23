@@ -209,7 +209,8 @@ pub unsafe extern "C" fn rlmesh_run(
             cancel: Some(token.clone()),
             ..options
         };
-        let result = rlmesh::binding::interruptible(&token, || unsafe {
+        let cancelled = |err: &CapiError| err.status == RLMeshStatus::Cancelled;
+        let result = rlmesh::binding::interruptible(&token, cancelled, || unsafe {
             with_env(env, |e| Ok(rlmesh::run(target(&held), e, options)?))
         })?;
         run_results::output(out, result)

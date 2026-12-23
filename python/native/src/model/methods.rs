@@ -198,7 +198,8 @@ impl PyModel {
             hooks: Some(&mut hooks),
             ..parsed.options
         };
-        let poll = crate::facade::signal_poll(last_error.clone(), move || signal_cancel.cancel());
+        let signalled = LastPyError::default();
+        let poll = crate::facade::signal_poll(signalled.clone(), move || signal_cancel.cancel());
         let result = py.detach(|| {
             rlmesh::binding::model::with_caller_poll(poll, || {
                 rlmesh::binding::model::run_prepared(
@@ -209,11 +210,17 @@ impl PyModel {
             })
         });
         match result {
-            Ok(result) => Ok(crate::facade::result_to_py(py, &result)?
-                .into_any()
-                .unbind()),
+            Ok(result) => match signalled.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                // One that came as the run ended.
+                Some(raised) => Err(raised),
+                None => Ok(crate::facade::result_to_py(py, &result)?
+                    .into_any()
+                    .unbind()),
+            },
             Err(error) => {
-                let raised = last_error.lock().unwrap_or_else(|e| e.into_inner()).take();
+                let raised = signalled.lock().unwrap_or_else(|e| e.into_inner()).take();
+                let raised =
+                    raised.or_else(|| last_error.lock().unwrap_or_else(|e| e.into_inner()).take());
                 Err(match raised {
                     Some(raised) => crate::types::said_more(py, raised, error),
                     // A run on a robot takes Ctrl-C itself and then sends it on to Python.

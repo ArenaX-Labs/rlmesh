@@ -109,9 +109,9 @@ fn serve_until_stopped(
     let result = crate::drive::block_on_library(serve);
     shared.deregister_serve(serve_id);
     let cancelled = watcher.stop();
-    let interrupted = signals.as_ref().is_some_and(|scope| scope.interrupted());
-    drop(signals);
     let close = shared.close(Some(close_timeout));
+    let told = result.is_ok() && close.is_ok() && !cancelled;
+    let interrupted = signals.is_some_and(|signals| signals.end(told));
     match (result, close) {
         (Err(err), _) => Err(err),
         (Ok(()), Err(err)) => Err(err),
