@@ -30,6 +30,11 @@ fn served_timing_is_validated_and_loaded_timing_wins() {
         let refused = read(envelope).unwrap_err().to_string();
         assert!(refused.contains(&format!("{name} must be <=")), "{refused}");
     }
+    let refused = read(r#"{"model_spec":{"timing":{"execution":-1}}}"#).unwrap_err();
+    assert!(
+        refused.to_string().contains("timing.execution: -1"),
+        "{refused}"
+    );
 }
 
 #[test]

@@ -486,11 +486,12 @@ class State:
             or self.offset is not None
             or self.frame is not None
             or self.provenance is not None
+            or self.polarity is not None
         ):
             raise ValueError(
                 f"State {self.role!r}: source='action' reads the model's own raw "
                 "output and carries only part/labels/dim/fill; drop encoding/index/"
-                "range/optional/post_rotate/scale/offset/frame/provenance"
+                "range/optional/post_rotate/scale/offset/frame/provenance/polarity"
             )
         # A non-optional part always has an env source, so a non-zero fill could never fire.
         if self.fill != 0.0 and not self.optional and self.source == "observation":

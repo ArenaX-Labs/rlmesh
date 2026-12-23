@@ -359,21 +359,21 @@ pub(crate) fn envelope_execution_horizon(envelope: &str) -> Result<Option<u32>, 
     }
     let envelope: serde_json::Value = serde_json::from_str(envelope)
         .map_err(|why| Error::Protocol(format!("model describe envelope: {why}")))?;
-    let declared = |pointer: &str| {
+    let declared = |name: &str, pointer: &str| {
         envelope
             .pointer(pointer)
             .filter(|v| !v.is_null())
             .map(|value| {
                 value.as_u64().map(i128::from).ok_or_else(|| {
-                    Error::invalid_argument(format!("invalid model execution_horizon: {value}"))
+                    Error::invalid_argument(format!("invalid model {name}: {value}"))
                 })
             })
             .transpose()
     };
-    let loaded = declared("/execution_horizon")?;
+    let loaded = declared("execution_horizon", "/execution_horizon")?;
     let timing = match loaded {
         Some(_) => None,
-        None => declared("/model_spec/timing/execution")?,
+        None => declared("timing.execution", "/model_spec/timing/execution")?,
     };
     if loaded.or(timing).is_none() {
         return Ok(None);
