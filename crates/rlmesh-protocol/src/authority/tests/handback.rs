@@ -184,7 +184,12 @@ fn a_hand_back_is_still_told_once_the_giver_has_left() {
         "whatever happens to the part before the model looks"
     );
     f.release("script", &other, 22).expect("release");
-    assert!(told(&f));
+    for _ in 0..40 {
+        let other = f.grant("script", "cmd2", 22).expect("a free part");
+        f.release("script", &other, 22).expect("release");
+    }
+    assert!(told(&f), "however many leases ended since");
+    assert!(ended(&f).len() <= 16);
     f.run("model", Command::Detach, 23).expect("detach");
     assert!(!told(&f));
 }

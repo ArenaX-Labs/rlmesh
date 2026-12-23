@@ -503,8 +503,13 @@ impl Authority {
         by: Option<&Lease>,
         to: Option<ParticipantId>,
     ) {
-        if self.ended.len() == ENDED {
-            self.ended.pop_front();
+        // Its receiver may not have read a hand-back yet: the newest of each part stays.
+        self.ended
+            .retain(|e| to.is_none() || e.to != to || e.lease.channel != lease.channel);
+        if self.ended.len() >= ENDED
+            && let Some(oldest) = self.ended.iter().position(|e| e.to.is_none())
+        {
+            self.ended.remove(oldest);
         }
         self.ended.push_back(LeaseEnd {
             lease: lease.clone(),
