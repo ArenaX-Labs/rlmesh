@@ -20,8 +20,6 @@ pub use keyring::{KeyError, Keyring, StreamWindows};
 pub use link::{Link, LinkError, ReplyOutcome, open_health, open_state, open_view};
 pub use window::{Admit, RequestWindow};
 
-#[cfg(doc)]
-use crate::crypto::Rng;
 use crate::crypto::StaticKeypair;
 use crate::crypto::lp::kdf;
 

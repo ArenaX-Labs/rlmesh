@@ -12,8 +12,6 @@ use crate::prelude::*;
 
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 
-#[cfg(doc)]
-use crate::wire::Command;
 use crate::wire::authority::fence;
 use crate::wire::part::PartSpec;
 use crate::wire::version::PROTOCOL_MINOR;

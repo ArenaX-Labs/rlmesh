@@ -2,18 +2,6 @@
 //! `rlmesh.session.v2`, and the key says which. Lengths are bounded here, contents are not:
 //! `StreamSpec::check_payload` judges samples, and the edge's intake chunks.
 
-#[cfg(doc)]
-use crate::wire::{
-    action::ActionChunk,
-    authority::{AuthoritySnapshot, CtlReply, Request},
-    heartbeat::{Heartbeat, HeartbeatEcho},
-    report::ParticipantReport,
-    sample::{HistoryQuery, Sample, SampleBatch},
-    view::DeviceView,
-};
-#[cfg(doc)]
-use bytes::Bytes;
-
 #[allow(clippy::all, clippy::pedantic)]
 mod pb {
     include!(concat!(env!("OUT_DIR"), "/rlmesh.session.v2.rs"));
