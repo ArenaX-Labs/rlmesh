@@ -329,6 +329,54 @@ def test_copies_that_share_a_call(
     played_only(envs, wanted)
 
 
+def holds_tuple(space: Any) -> bool:
+    if isinstance(space, spaces.Dict):
+        return any(map(holds_tuple, space.values()))
+    return isinstance(space, spaces.Tuple)
+
+
+def resized(space: Any, value: Any, more: bool) -> Any:
+    """``value`` with a part too many, or one too few, in each innermost Tuple."""
+    if isinstance(space, spaces.Dict):
+        return {key: resized(of, value[key], more) for key, of in space.items()}
+    if not isinstance(space, spaces.Tuple):
+        return value
+    if any(map(holds_tuple, space.spaces)):
+        return tuple(
+            resized(of, part, more)
+            for of, part in zip(space.spaces, value, strict=True)
+        )
+    return (*value, value[0]) if more else value[:-1]
+
+
+@cases(80)
+def test_an_action_with_another_number_of_parts_is_refused(
+    r: random.Random, case: int
+) -> None:
+    observations = spaces.Discrete(3)
+    actions = random_space(r, action=True)
+    while not holds_tuple(actions):
+        actions = random_space(r, action=True)
+    corner = r.choice(["predict", "predict_batch", "predict_chunk"])
+    count, more = r.randint(2, 4), r.random() < 0.5
+    answer = answers(actions, case, count)
+    wrong = r.randrange(count)
+    answer[wrong] = resized(actions, answer[wrong], more)
+    print(f"{corner}, {count=} {wrong=} {more=}: {actions}")
+
+    members = {corner: lambda *_: answer}
+    model = type("Resized", (rlmesh.numpy.Model,), members)()
+    chunk = corner == "predict_chunk"
+    envs = [
+        DigestEnv(observations, actions, salt=case)
+        for _ in range(1 if chunk else count)
+    ]
+    clock = rlmesh.Clock.stepped(replan_every=count if chunk else 1)
+    with pytest.raises(Exception, match="Tuple space"):
+        model.run(envs[0] if chunk else vector_of(envs), episodes=1, clock=clock)
+    assert not any(episode.steps for env in envs for episode in env.episodes)
+
+
 @cases(60)
 def test_bind(r: random.Random, case: int) -> None:
     observations = random_space(r, action=False)
