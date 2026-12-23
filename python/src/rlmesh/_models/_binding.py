@@ -101,9 +101,11 @@ class Binding(Generic[ObsT, ActT]):
     def render(self) -> object:
         """The env's rendered frame, or ``None``."""
         self._require_open()
-        if self._dispatching and self._target.client is not None:
+        # An env in this process runs on this thread, which cannot wait for itself.
+        if self._target.client is not None:
             return self._target.client.render()
-        return self._native.render()
+        frame = self._native.render()
+        return None if frame is None else self._decode(frame)
 
     def read(self, observation: object, item: object) -> Any:
         """One role (or model-input leaf) read off ``observation``."""

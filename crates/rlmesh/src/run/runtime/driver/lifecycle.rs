@@ -145,7 +145,9 @@ where
                     terminated: false,
                     truncated: true,
                     duration: slot.started_at.elapsed(),
-                    final_info: lane_final_info(infos, lane, positions.len()),
+                    final_info: (slot.step > 0)
+                        .then(|| lane_final_info(infos, lane, positions.len()))
+                        .flatten(),
                 })
             })
             .collect()

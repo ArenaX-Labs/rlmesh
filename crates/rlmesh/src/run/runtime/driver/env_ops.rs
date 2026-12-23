@@ -182,8 +182,7 @@ where
                 continue;
             }
             if let Some(ended) = self.hook_flow(state, &groups[gid], &[]) {
-                self.end_by_hooks(gid, groups, state, env_ops, ended, None)
-                    .await;
+                self.end_by_hooks(gid, groups, state, env_ops, ended).await;
                 continue;
             }
             let model_action = if groups[gid].per_lane.is_empty() {
@@ -236,8 +235,7 @@ where
                 action_event.raw_action = action_event.action.replace(action);
             }
             if let Some(ended) = self.hook_flow(state, &groups[gid], &[]) {
-                self.end_by_hooks(gid, groups, state, env_ops, ended, None)
-                    .await;
+                self.end_by_hooks(gid, groups, state, env_ops, ended).await;
                 continue;
             }
             let action = action_event.action.clone().unwrap_or_default();
@@ -712,6 +710,8 @@ where
             }
         }
 
+        let observed_infos = if rolled { response.infos.clone() } else { None };
+        groups[gid].last_infos = response.infos;
         if !observed {
             return Ok(());
         }
@@ -724,7 +724,7 @@ where
             state,
             telemetry,
             Some(response.observation),
-            if rolled { response.infos } else { None },
+            observed_infos,
             RequestPhase::StepObservation,
             false,
             renders,

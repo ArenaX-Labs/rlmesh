@@ -860,6 +860,10 @@ class Tensor:
         ``__dlpack__``. The elements are copied and the capsule is consumed.
         """
     def tobytes(self) -> bytes: ...
+    def __bool__(self) -> builtins.bool:
+        r"""
+        The truth of its one element, as in NumPy; a tensor of several has none.
+        """
     def __repr__(self) -> builtins.str: ...
 
 @typing.final

@@ -359,6 +359,18 @@ impl PyTensor {
         }
     }
 
+    /// The truth of its one element, as in NumPy; a tensor of several has none.
+    fn __bool__(&self) -> PyResult<bool> {
+        let value = rlmesh_spaces::MetaValue::Tensor(self.inner.clone());
+        value.truth().ok_or_else(|| {
+            pyo3::exceptions::PyValueError::new_err(format!(
+                "a Tensor of shape {:?} is neither true nor false: convert it, with \
+                 numpy.asarray for example, and use any() or all()",
+                self.shape_usize()
+            ))
+        })
+    }
+
     fn __repr__(&self) -> String {
         format!(
             "Tensor(dtype={:?}, shape={:?}, bytes={})",
