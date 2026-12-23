@@ -10,10 +10,7 @@ use crate::env_api::{BorrowedEnv, BorrowedVectorEnv, Claim, RLMeshEnv, RLMeshVec
 use crate::ffi;
 use rlmesh::{EnvServer, EnvServerOptions, Protection, ServeOptions};
 use std::ffi::c_char;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::Arc;
 
 pub(crate) use crate::adapters::RLMeshEnvTags;
 
@@ -127,7 +124,6 @@ pub struct RLMeshEnvServer(Arc<Served>);
 pub(crate) struct Served {
     server: EnvServer,
     contract: RLMeshEnvContract,
-    stopped: Arc<AtomicBool>,
     lanes: Vec<BorrowedEnv>,
     vector: Option<BorrowedVectorEnv>,
     _claims: Vec<Claim>,
@@ -147,7 +143,12 @@ impl Served {
 impl Drop for Served {
     fn drop(&mut self) {
         let _ = self.server.shutdown();
-        self.stopped.store(true, Ordering::Release);
+        for lane in &self.lanes {
+            lane.stop();
+        }
+        if let Some(v) = &self.vector {
+            v.stop();
+        }
         for lane in &self.lanes {
             lane.finish(self.close_env_on_shutdown);
         }
@@ -162,7 +163,6 @@ pub(crate) fn require(ptr: &Handle<RLMeshEnvServer>) -> Result<Arc<Served>, Capi
 }
 fn output(
     server: EnvServer,
-    stopped: Arc<AtomicBool>,
     lanes: Vec<BorrowedEnv>,
     vector: Option<BorrowedVectorEnv>,
     claims: Vec<Claim>,
@@ -175,7 +175,6 @@ fn output(
     out.give(RLMeshEnvServer(Arc::new(Served {
         server,
         contract,
-        stopped,
         lanes,
         vector,
         _claims: claims,
@@ -202,7 +201,6 @@ pub(crate) fn factory_output(
     out.give(RLMeshEnvServer(Arc::new(Served {
         server,
         contract,
-        stopped: Arc::new(AtomicBool::new(false)),
         lanes: Vec::new(),
         vector: None,
         _claims: Vec::new(),
@@ -224,7 +222,6 @@ pub unsafe extern "C" fn rlmesh_env_server_new(
         if envs.is_empty() {
             return Err(CapiError::invalid_arg("envs must not be empty"));
         }
-        let stopped = Arc::new(AtomicBool::new(false));
         let mut claims = Vec::new();
         let mut lanes = Vec::new();
         for env in envs {
@@ -232,23 +229,12 @@ pub unsafe extern "C" fn rlmesh_env_server_new(
                 .get()
                 .ok_or_else(|| CapiError::type_error("null env lane"))?;
             claims.push(Claim::new(&e.leased)?);
-            lanes.push(BorrowedEnv {
-                inner: Arc::clone(&e.inner),
-                stopped: Arc::clone(&stopped),
-            });
+            lanes.push(BorrowedEnv::new(Arc::clone(&e.inner)));
         }
         let close_env_on_shutdown = opts.close_env_on_shutdown;
         let server = EnvServer::lanes(lanes.clone(), opts)?;
         rlmesh::binding::env_server_binding_host(&server, "rlmesh-capi", "c", host)?;
-        output(
-            server,
-            stopped,
-            lanes,
-            None,
-            claims,
-            close_env_on_shutdown,
-            out,
-        )
+        output(server, lanes, None, claims, close_env_on_shutdown, out)
     })
 }
 #[unsafe(no_mangle)]
@@ -264,17 +250,12 @@ pub unsafe extern "C" fn rlmesh_env_server_new_vector(
             .get()
             .ok_or_else(|| CapiError::type_error("null vector env"))?;
         let claims = vec![Claim::new(&e.leased)?];
-        let stopped = Arc::new(AtomicBool::new(false));
-        let v = BorrowedVectorEnv {
-            inner: Arc::clone(&e.inner),
-            stopped: Arc::clone(&stopped),
-        };
+        let v = BorrowedVectorEnv::new(Arc::clone(&e.inner));
         let close_env_on_shutdown = opts.close_env_on_shutdown;
         let server = EnvServer::vector(v.clone(), opts)?;
         rlmesh::binding::env_server_binding_host(&server, "rlmesh-capi", "c", host)?;
         output(
             server,
-            stopped,
             Vec::new(),
             Some(v),
             claims,
