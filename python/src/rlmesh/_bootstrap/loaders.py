@@ -253,7 +253,7 @@ def construct_authored_model(source: Any, /, **kwargs: object) -> Any:
             "apply them; implement load(**kwargs) to consume the binding"
         )
     model.load(**resolved)
-    model._finish_load()  # pyright: ignore[reportPrivateUsage]
+    model._read_declarations()  # pyright: ignore[reportPrivateUsage]
     return model
 
 

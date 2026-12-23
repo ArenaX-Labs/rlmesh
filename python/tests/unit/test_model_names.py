@@ -98,4 +98,4 @@ def test_a_model_takes_no_new_single_word_name() -> None:
 
     single = {name for name in ours if re.fullmatch("_[a-z]+", name)}
 
-    assert single == {"_bridge", "_gated", "_overlap", "_preprocesses"}
+    assert single == {"_bridge", "_gated", "_preprocesses"}

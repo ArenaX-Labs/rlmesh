@@ -91,7 +91,7 @@ _NATIVE_CHUNK_WITHOUT_CORNER = (
 )
 
 
-def _served_handle(model: object) -> bool:
+def _is_sandbox_model(model: object) -> bool:
     return (
         callable(getattr(model, "session", None))
         and not isinstance(model, type)
@@ -178,7 +178,7 @@ class ModelBase(Generic[ObsT, ActT]):
     execution_horizon: int | None = None
     _preprocesses: bool = False
 
-    def _overlap(
+    def _set_up_overlap(
         self,
         predict: Corner | None,
         predict_chunk: Corner | None,
@@ -204,7 +204,7 @@ class ModelBase(Generic[ObsT, ActT]):
             predict_batch is not None or predict_chunk_batch is not None
         )
         self._predict_concurrency: Concurrency | None = None
-        self._row_predict: Corner | None = predict
+        self._authored_predict: Corner | None = predict
         if predict is None:
             if declared is not None and declared > 1:
                 raise TypeError(f"{owner}: concurrency overlaps predict(); define one")
@@ -486,7 +486,7 @@ class ModelBase(Generic[ObsT, ActT]):
             coerced_on_close = coerced.on_close
             policy = coerced.policy
 
-        raw_predict = self._overlap(
+        raw_predict = self._set_up_overlap(
             raw_predict,
             raw_predict_chunk,
             raw_predict_batch,
@@ -592,13 +592,13 @@ class ModelBase(Generic[ObsT, ActT]):
             if autoload:
                 self.load()
             if autoload or policy is not self:
-                self._finish_load()
+                self._read_declarations()
 
     @property
     def _authored_policy(self) -> object | None:
         return self if self._wrapped_policy is _ITSELF else self._wrapped_policy
 
-    def _finish_load(self) -> None:
+    def _read_declarations(self) -> None:
         """Read what ``load()`` may have set, once, and refuse a declaration that cannot hold."""
         policy = self._authored_policy
         native_chunk = (
@@ -796,7 +796,7 @@ class ModelBase(Generic[ObsT, ActT]):
                         del self.__dict__["_constructing"]
                 if outermost and self.__dict__.pop("_load_pending", False):
                     self.load()
-                    self._finish_load()
+                    self._read_declarations()
 
             cls.__init__ = init  # type: ignore[method-assign]
         else:
@@ -850,7 +850,7 @@ class ModelBase(Generic[ObsT, ActT]):
     ) -> Callable[[list[Value], list[Mapping[str, Any]]], list[Value]]:
         """A row whose predict raised holds its exception; with a spec the first one fails the whole call."""
         return overlapping_predicts(
-            cast("Corner", self._row_predict),
+            cast("Corner", self._authored_predict),
             self._bridge,
             self._episode_store,
             concurrency,
@@ -1621,7 +1621,7 @@ def run(
     """
     from ._eval import RANDOM_SAMPLE
 
-    if _served_handle(model):
+    if _is_sandbox_model(model):
         removed(
             "rlmesh.run(SandboxModel(...), env)",
             "SandboxModel(...).run(env), with the sandbox on a session",
