@@ -51,9 +51,12 @@ static void check_contains_acceptance(void) {
   CHECK(rlmesh_dict_new(keys, specs, 1, &dict) == RLMESH_OK);
   RLMeshValue *member = NULL, *extra = NULL;
   CHECK(rlmesh_value_int(3, &member) == RLMESH_OK);
-  CHECK(rlmesh_value_text(rlmesh_str("ignored extra value"), &extra) == RLMESH_OK);
+  CHECK(rlmesh_value_text(rlmesh_str("extra value"), &extra) == RLMESH_OK);
   RLMeshValue* values[] = {member, extra};
   CHECK(rlmesh_value_dict(keys, values, 2, &value) == RLMESH_OK);
+  CHECK(!rlmesh_space_contains(dict, value));
+  rlmesh_value_free(value);
+  CHECK(rlmesh_value_dict(keys, values, 1, &value) == RLMESH_OK);
   CHECK(rlmesh_space_contains(dict, value));
   rlmesh_value_free(value);
   CHECK(rlmesh_value_dict(keys + 1, values + 1, 1, &value) == RLMESH_OK);

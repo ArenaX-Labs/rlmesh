@@ -1,5 +1,6 @@
 use std::sync::Mutex;
 
+use pyo3::exceptions::PyKeyError;
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyDict, PyList, PyModule, PyTuple};
 #[cfg(feature = "stub-gen")]
@@ -285,13 +286,14 @@ fn normalize_contains_input<'py>(
     value: &Bound<'py, PyAny>,
     space: &SpaceSpec,
 ) -> PyResult<Bound<'py, PyAny>> {
-    use super::value_codec::normalization::normalize_space_value_input;
     let py = value.py();
     match space.spec.as_ref() {
         Some(SpaceKind::Box(_)) => normalize_array_input(value),
         Some(SpaceKind::Dict(spec)) => {
-            let value = normalize_space_value_input(value)?;
             let source = value.cast::<PyDict>()?;
+            if source.len() != spec.keys.len() {
+                return Err(PyKeyError::new_err("not the keys of the space"));
+            }
             let out = PyDict::new(py);
             for (key, child) in spec.keys.iter().zip(&spec.spaces) {
                 if let Some(item) = source.get_item(key)? {

@@ -117,7 +117,7 @@ impl<'a> Place<'a> {
         if some == others || (some.contains(&0) && others.contains(&0)) {
             return Ok(Fit::AsIs);
         }
-        Err(self.refused(&shown(&got), declared))
+        Err(self.misshapen(&got, declared))
     }
 
     pub fn integer(&self, number: i128, dtype: DType) -> crate::Result<i64> {
@@ -207,6 +207,14 @@ impl<'a> Place<'a> {
 
     pub fn ragged(&self, declared: &[i64]) -> Error {
         self.refused("made of lists of different lengths", declared)
+    }
+
+    pub fn misshapen(&self, got: &[i64], declared: &[i64]) -> Error {
+        self.refused(&shown(got), declared)
+    }
+
+    pub fn unexpected(&self, key: &str) -> Error {
+        Error::invalid_argument(format!("{}: unexpected key '{key}'", self.path()))
     }
 
     fn refused(&self, got: &str, declared: &[i64]) -> Error {
