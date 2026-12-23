@@ -104,6 +104,7 @@ __all__ = [
     "end_at_next_signal",
     "end_by_signal",
     "env_address",
+    "episode_capacity",
     "episode_seed",
     "eval_report",
     "hold_signals",
@@ -1178,6 +1179,11 @@ def end_by_signal(signum: builtins.int) -> None:
     """
 
 def env_address(text: str) -> str: ...
+
+def episode_capacity() -> builtins.int:
+    r"""
+    The live episodes one model tracks before it refuses a new one.
+    """
 
 def episode_seed(base_seed: int, seed_key: str, slot: int) -> int: ...
 

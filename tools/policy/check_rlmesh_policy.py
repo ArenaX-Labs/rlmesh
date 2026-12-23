@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import argparse
 import ast
-import hashlib
 import json
 import re
 import subprocess
@@ -35,17 +34,6 @@ GIT_LS_FILES_FAILED = (
 PRERELEASE_LITERAL_RE = re.compile(
     r"\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+|(?:a|b|rc)\d+)"
 )
-
-
-def _canonical_spec_sha256(spec_path: Path) -> str:
-    """Encoding and line ends only: normalizing the Markdown could erase a real spec difference."""
-    raw = spec_path.read_bytes()
-    if raw.startswith(b"\xef\xbb\xbf"):
-        raise ValueError(f"{spec_path} has a UTF-8 BOM; edition specs must be BOM-free")
-    text = raw.decode("utf-8")
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
-    text = text.rstrip("\n") + "\n"
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -92,8 +80,7 @@ def main(argv: list[str] | None = None) -> int:
 def validate_rlmesh_policy(*, repo_root: Path, manifest_path: Path) -> list[str]:
     errors: list[str] = []
     manifest = _read_toml(manifest_path)
-    crates, default_members = registry_module.load_crates(repo_root)
-    registry = Registry(repo_root, manifest, crates, default_members)
+    registry = Registry(repo_root, manifest, registry_module.load_crates(repo_root))
 
     editions = _required_table(manifest, "editions", errors)
     workspace_version = _workspace_version(repo_root / "Cargo.toml", errors)
@@ -730,7 +717,7 @@ def _validate_editions(
             errors.append(f"{prefix}: {spec} does not exist")
             continue
         try:
-            actual = _canonical_spec_sha256(spec_path)
+            actual = registry_module.canonical_spec_sha256(spec_path)
         except ValueError as exc:
             errors.append(f"{prefix}: {exc}")
             continue
@@ -821,23 +808,6 @@ def _registry_at(repo_root: Path, tag: str, tracked: str) -> str | None:
         if text is not None:
             return text
     return None
-
-
-def _int_expr(expr: str) -> int | None:
-    def value(node: ast.expr) -> int | None:
-        if isinstance(node, ast.Constant) and type(node.value) is int:
-            return node.value
-        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult | ast.Add):
-            left, right = value(node.left), value(node.right)
-            if left is None or right is None:
-                return None
-            return left * right if isinstance(node.op, ast.Mult) else left + right
-        return None
-
-    try:
-        return value(ast.parse(expr.strip(), mode="eval").body)
-    except SyntaxError:
-        return None
 
 
 def _git_output(repo_root: Path, args: list[str]) -> str | None:
@@ -946,21 +916,13 @@ def _workspace_dependencies(path: Path, errors: list[str]) -> dict[str, str]:
     return dependencies
 
 
-def _pep440(version: str) -> str:
-    for tag, short in (("-alpha.", "a"), ("-beta.", "b"), ("-rc.", "rc")):
-        if tag in version:
-            base, suffix = version.split(tag, 1)
-            return f"{base}{short}{suffix}"
-    return version
-
-
 def _validate_doc_versions(
     registry: Registry, workspace_version: str | None
 ) -> list[str]:
     """Stable versions are allowed: prose may name earlier and later ones."""
     if workspace_version is None:
         return []
-    allowed = {workspace_version, _pep440(workspace_version)}
+    allowed = {workspace_version, registry_module.pep440(workspace_version)}
     errors: list[str] = []
     repo_root = registry.root
     for path in registry.prose_files():

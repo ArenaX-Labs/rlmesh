@@ -12,10 +12,11 @@ by SEP (default a space) or with FLAG before each item (`--flag=-p`).
 from __future__ import annotations
 
 import argparse
+import hashlib
 import re
 import sys
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -88,12 +89,6 @@ class Registry:
     root: Path
     manifest: dict[str, Any]
     crates: dict[str, Crate]
-    default_members: frozenset[str] = field(default_factory=frozenset)
-
-    @property
-    def version(self) -> str:
-        """In SemVer."""
-        return workspace_version(self.root)
 
     def python_package(self) -> tuple[str, str]:
         path = self.component(PYTHON).path
@@ -316,6 +311,17 @@ def pep440(version: str) -> str:
     return version
 
 
+def canonical_spec_sha256(spec_path: Path) -> str:
+    """Encoding and line ends only: normalizing the Markdown could erase a real spec difference."""
+    raw = spec_path.read_bytes()
+    if raw.startswith(b"\xef\xbb\xbf"):
+        raise ValueError(f"{spec_path} has a UTF-8 BOM; edition specs must be BOM-free")
+    text = raw.decode("utf-8")
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = text.rstrip("\n") + "\n"
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 RELEASE_LABELS = ("stable", "preview", "experimental", "unreleased")
 
 
@@ -347,7 +353,7 @@ def _dependency_names(tables: list[dict[str, Any]]) -> set[str]:
     }
 
 
-def load_crates(root: Path) -> tuple[dict[str, Crate], frozenset[str]]:
+def load_crates(root: Path) -> dict[str, Crate]:
     workspace = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))[
         "workspace"
     ]
@@ -388,17 +394,12 @@ def load_crates(root: Path) -> tuple[dict[str, Crate], frozenset[str]]:
             deps=frozenset(deps & raw.keys()) - {name},
             dev_deps=frozenset(dev_deps & raw.keys()) - {name},
         )
-    by_dir = {crate.dir.as_posix(): crate.name for crate in crates.values()}
-    default_members = frozenset(
-        by_dir[path] for path in workspace.get("default-members", ()) if path in by_dir
-    )
-    return crates, default_members
+    return crates
 
 
 def load(root: Path = ROOT) -> Registry:
     manifest = tomllib.loads((root / FILE).read_text(encoding="utf-8"))
-    crates, default_members = load_crates(root)
-    return Registry(root, manifest, crates, default_members)
+    return Registry(root, manifest, load_crates(root))
 
 
 def main(argv: list[str] | None = None) -> int:

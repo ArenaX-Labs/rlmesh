@@ -197,6 +197,8 @@ class WallRun:
 class RunResult:
     """What a :meth:`Model.run` returns."""
 
+    #: The completed episodes by :attr:`~EpisodeResult.index`, which is the order of the seeds.
+    #: With several lanes they may finish in another order, and :class:`RunHooks` see that one.
     episodes: tuple[EpisodeResult, ...] = ()
     #: Empty for a binding.
     telemetry: tuple[TelemetryRow, ...] = ()
@@ -448,7 +450,8 @@ class StepEvent:
         reward: The step's reward.
         terminated: Whether the env reported a terminal state on this step.
         truncated: Whether this step truncated the episode.
-        info: The step's ``info``.
+        info: The step's ``info``. From a vector env, the lane's own entry of every list or array with
+            one entry per lane, and every other value as it is.
         predict_ms: Time in the predicts since the step before. Zero while a chunk is replayed;
             with a latency, the next chunk's predict is on the step it landed on. The lanes of a
             vector env share it, and ``step_ms``.

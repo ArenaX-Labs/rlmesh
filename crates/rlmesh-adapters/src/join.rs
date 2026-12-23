@@ -115,8 +115,7 @@ pub enum JoinError {
 }
 
 fn check_role_dim_law(role: &str, actual: u32, key: &str) -> Result<()> {
-    if let Some(def) = crate::roles::registry::role_def(role)
-        && let crate::roles::registry::DimLaw::Fixed(expected) = def.dim
+    if let Some(expected) = crate::roles::registry::fixed_dim(role)
         && actual != expected
     {
         return Err(JoinError::RoleDimMismatch {

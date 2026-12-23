@@ -23,17 +23,6 @@ struct ConformanceWarning {
     detail: String,
 }
 
-fn validation_policy_from_env() -> ValidationPolicy {
-    match std::env::var("RLMESH_VALIDATION_POLICY") {
-        Ok(raw) => match raw.trim().to_ascii_lowercase().as_str() {
-            "strict" => ValidationPolicy::Strict,
-            "off" => ValidationPolicy::Off,
-            _ => ValidationPolicy::Warn,
-        },
-        Err(_) => ValidationPolicy::Warn,
-    }
-}
-
 fn inject_conformance_warnings(
     edition: Edition,
     info: &mut Option<spaces::MetaMap>,
@@ -70,9 +59,15 @@ struct Conformance {
 }
 
 impl Conformance {
-    fn from_env() -> Self {
+    fn from_env() -> Result<Self, EnvRuntimeError> {
+        let policy = crate::settings::validation_policy()
+            .map_err(|refused| EnvRuntimeError::InvalidValue(refused.to_string()))?;
+        Ok(Self::new(policy))
+    }
+
+    fn new(policy: ValidationPolicy) -> Self {
         Self {
-            policy: validation_policy_from_env(),
+            policy,
             warned: std::sync::Mutex::new(HashSet::new()),
             edition: std::sync::Mutex::new(Edition::current()),
         }
@@ -221,16 +216,16 @@ pub struct WireEnvAdapter<E> {
 
 impl<E: VectorEnv> WireEnvAdapter<E> {
     #[doc(hidden)]
-    pub fn new(inner: E) -> Self {
-        Self {
+    pub fn new(inner: E) -> Result<Self, EnvRuntimeError> {
+        Ok(Self {
             observation_space: inner.observation_space().clone(),
             action_space: inner.action_space().clone(),
             env_contract: inner.env_contract().clone(),
             num_envs: inner.num_envs(),
             off_runtime: inner.steps_off_runtime(),
             inner: tokio::sync::Mutex::new(inner),
-            conformance: Conformance::from_env(),
-        }
+            conformance: Conformance::from_env()?,
+        })
     }
 
     async fn reset_native(
@@ -387,7 +382,7 @@ impl WireLaneAdapter {
     pub fn new<E: Env + 'static>(envs: Vec<E>) -> Result<Self, EnvRuntimeError> {
         Ok(Self {
             lanes: LaneEnv::new(envs)?,
-            conformance: Conformance::from_env(),
+            conformance: Conformance::from_env()?,
         })
     }
 
@@ -877,10 +872,7 @@ mod tests {
             .dtype(rlmesh_spaces::DType::Float32)
             .build()
             .unwrap();
-        let conformance = Conformance {
-            policy: ValidationPolicy::Warn,
-            ..Conformance::from_env()
-        };
+        let conformance = Conformance::new(ValidationPolicy::Warn);
         let outside = [spaces::SpaceValue::Box(
             rlmesh_spaces::tensor::Tensor::from_vec(
                 2.5f32.to_le_bytes().to_vec(),
@@ -931,10 +923,7 @@ mod tests {
             ValidationPolicy::Strict,
             ValidationPolicy::Off,
         ] {
-            let conformance = Conformance {
-                policy,
-                ..Conformance::from_env()
-            };
+            let conformance = Conformance::new(policy);
             for (fields, text) in [
                 (BTreeMap::new(), "$.nested: missing key 'choice'"),
                 (

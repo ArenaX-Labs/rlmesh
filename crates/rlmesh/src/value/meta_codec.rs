@@ -25,6 +25,13 @@ pub(crate) fn value_to_wire(value: &Value) -> Result<MetaValue> {
     })
 }
 
+/// An info map with every array as nested lists: the form the driver reads and a hook is given.
+pub(crate) fn lowered(info: &MetaMap) -> MetaMap {
+    info.iter()
+        .map(|(key, value)| (key.clone(), value.lowered()))
+        .collect()
+}
+
 pub(crate) fn metadata_from_wire(map: MetaMap) -> Metadata {
     map.into_iter()
         .map(|(key, value)| (key, value_from_wire(value)))

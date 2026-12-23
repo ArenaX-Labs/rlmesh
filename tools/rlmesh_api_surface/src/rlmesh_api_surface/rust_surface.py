@@ -47,7 +47,6 @@ class RustSurfaceConfig:
     skipped_modules: tuple[str, ...]
     source_repo: str
     source_commit: str | None
-    features: tuple[str, ...] = ()
 
 
 def collect_rust_api_surface(
@@ -59,7 +58,6 @@ def collect_rust_api_surface(
     loader = _CrateLoader(
         repo_root,
         json_dir,
-        features={config.crate.replace("_", "-"): config.features},
     )
     facade = loader.load(config.crate)
     return _FacadeWalker(loader, facade, config).collect()
@@ -104,11 +102,8 @@ class _CrateLoader:
         self,
         repo_root: Path,
         json_dir: Path | None,
-        *,
-        features: dict[str, tuple[str, ...]] | None = None,
     ) -> None:
         self.repo_root = repo_root
-        self.features = features or {}
         self.json_dir = json_dir
         self.workspace, self.target_dir = _cargo_workspace(repo_root)
         self._loaded: dict[str, _Crate] = {}
@@ -140,11 +135,6 @@ class _CrateLoader:
                 "--package",
                 f"{package}@{self.workspace[package]}",
                 "--lib",
-                *(
-                    ["--features", ",".join(self.features[package])]
-                    if self.features.get(package)
-                    else []
-                ),
                 "--",
                 "-Z",
                 "unstable-options",

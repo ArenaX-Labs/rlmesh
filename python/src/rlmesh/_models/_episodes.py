@@ -6,7 +6,6 @@ evicting one would drop a live episode's state.
 
 from __future__ import annotations
 
-import os
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, cast
 
@@ -15,22 +14,18 @@ if TYPE_CHECKING:
     from ..spaces import Space
     from ..types import PredictContext
 
-EPISODE_STATE_CAPACITY = 65_536
-"""Live episodes a model tracks before a NEW episode is refused.
-
-A ceiling, not an eviction threshold: an entry only leaves at its end edge. Far
-above the lanes any one model server legitimately admits at once, so reaching
-it means episode ends are not arriving; a deployment that really runs more
-concurrent context-aware episodes raises :data:`EPISODE_STATE_CAPACITY_ENV`.
-"""
-
-EPISODE_STATE_CAPACITY_ENV = "RLMESH_EPISODE_CAPACITY"
-"""Env var overriding :data:`EPISODE_STATE_CAPACITY` for one model process."""
-
 
 def episode_capacity() -> int:
-    raw = os.environ.get(EPISODE_STATE_CAPACITY_ENV, "").strip()
-    return max(1, int(raw)) if raw.isdigit() else EPISODE_STATE_CAPACITY
+    """Live episodes a model tracks before a NEW episode is refused.
+
+    A ceiling, not an eviction threshold: an entry only leaves at its end edge. Far
+    above the lanes any one model server legitimately admits at once, so reaching
+    it means episode ends are not arriving; a deployment that really runs more
+    concurrent context-aware episodes raises ``RLMESH_EPISODE_CAPACITY``.
+    """
+    from .._rlmesh import episode_capacity
+
+    return episode_capacity()
 
 
 def _native_predict_seed(episode_seed: int, predict_index: int) -> int:
@@ -110,7 +105,7 @@ class EpisodeStore:
                     f"episode {episode_id} rather than evicting another episode's "
                     "live state. Either episode ends are not reaching this model, "
                     "or the deployment runs more concurrent episodes than "
-                    f"{EPISODE_STATE_CAPACITY_ENV} allows"
+                    "RLMESH_EPISODE_CAPACITY allows"
                 )
             env_id = str(raw.get("env_id") or "") if raw is not None else ""
             episode = self._episodes[episode_id] = _Episode(seed, env_id)

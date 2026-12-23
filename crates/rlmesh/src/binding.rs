@@ -6,6 +6,9 @@ pub mod dlpack {
 }
 
 pub mod env;
+pub mod settings {
+    pub use crate::settings::{episode_capacity, mistyped, validation_policy};
+}
 pub mod lock {
     pub use crate::lock::lend;
 }

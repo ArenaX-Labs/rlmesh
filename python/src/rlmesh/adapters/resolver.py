@@ -9,29 +9,26 @@ from typing import TYPE_CHECKING, Any, cast
 
 from .._entrypoint import resolve_entrypoint
 from .._rlmesh import ROTATION_DIMS, adapters_resolve
-from .adapter import ActEncShim, Adapter, ObsEncShim
+from .adapter import ActEncShim, Adapter, ObsEncShim, Placement, render_placement
 from .constants import ENV_METADATA_KEY
-from .helpers import render_placement
 from .specs import (
     Action,
-    Actuator,
     Concat,
     ConcatPart,
     Custom,
     CustomEncoding,
     EnvTags,
-    Image,
     InputNode,
+    ModelLeaf,
     ModelSpec,
     ObsTransform,
     RotationTransform,
     State,
-    Text,
 )
 from .specs.action_serialization import action_to_dict
 from .specs.custom_encoding import LOCAL_ARM
 from .specs.model import timing_to_dict
-from .specs.model_serialization import model_input_to_dict
+from .specs.model_serialization import is_model_leaf, model_leaf_to_dict
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -54,39 +51,35 @@ _PROBES: dict[str, list[float]] = {
 }
 
 
-def _is_leaf(node: object) -> bool:
-    return isinstance(node, (Image, State, Concat, Text, Custom))
+def _wire(
+    model_spec: ModelSpec, custom: Callable[[Placement, Custom], str]
+) -> dict[str, Any]:
+    """The spec as wire data, each custom input under the name ``custom`` gives it."""
 
-
-def _walk_tree(
-    node: InputNode,
-    *,
-    on_leaf: Callable[[tuple[str | int, ...], object], Any],
-    on_dict: Callable[[dict[str, Any]], Any],
-    on_tuple: Callable[[list[Any]], Any],
-    segments: tuple[str | int, ...] = (),
-) -> Any:
-    def recurse(node: InputNode, segments: tuple[str | int, ...]) -> Any:
-        if _is_leaf(node):
-            return on_leaf(segments, node)
+    def wire(node: InputNode, segments: Placement) -> Any:
+        if isinstance(node, Custom):
+            return {"type": "custom", "transform": custom(segments, node)}
+        if is_model_leaf(node):
+            return model_leaf_to_dict(cast(ModelLeaf, node))
         if isinstance(node, Mapping):
-            return on_dict(
-                {key: recurse(child, (*segments, key)) for key, child in node.items()}
-            )
+            return {key: wire(child, (*segments, key)) for key, child in node.items()}
         if isinstance(node, tuple):
-            return on_tuple(
-                [recurse(child, (*segments, index)) for index, child in enumerate(node)]
-            )
+            return [wire(child, (*segments, i)) for i, child in enumerate(node)]
         raise TypeError(f"unexpected input tree node {type(node).__name__}")
 
-    return recurse(node, segments)
+    return {
+        "input": wire(model_spec.input, ()),
+        "output": action_to_dict(model_spec.output),
+        "allow": list(model_spec.allow),
+        "timing": timing_to_dict(model_spec.timing),
+    }
 
 
 def _iter_leaves(
-    node: InputNode, segments: tuple[str | int, ...] = ()
-) -> Iterator[tuple[tuple[str | int, ...], object]]:
-    if _is_leaf(node):
-        yield segments, node
+    node: InputNode, segments: Placement = ()
+) -> Iterator[tuple[Placement, ModelLeaf]]:
+    if is_model_leaf(node):
+        yield segments, cast(ModelLeaf, node)
     elif isinstance(node, Mapping):
         for key, child in node.items():
             yield from _iter_leaves(child, (*segments, key))
@@ -95,18 +88,6 @@ def _iter_leaves(
             yield from _iter_leaves(child, (*segments, index))
     else:
         raise TypeError(f"unexpected input tree node {type(node).__name__}")
-
-
-def _map_leaves(node: InputNode, transform: Any) -> InputNode:
-    return cast(
-        InputNode,
-        _walk_tree(
-            node,
-            on_leaf=transform,
-            on_dict=lambda children: children,
-            on_tuple=lambda children: tuple(children),
-        ),
-    )
 
 
 def _check_native_encoding(encoding: object, where: str) -> None:
@@ -136,25 +117,21 @@ def _resolve_encoding_arm(
     )
 
 
-def _shadow_state(
-    segments: tuple[str | int, ...],
-    leaf: State | Concat,
-    obs_shims: list[ObsEncShim],
-    shim_parts: list[int],
-) -> State | Concat:
-    """Replace custom-encoded parts by their base, noting one shim and part index each."""
+def _obs_shims(
+    segments: Placement, leaf: State | Concat
+) -> Iterator[tuple[ObsEncShim, int]]:
+    """A shim for each custom-encoded part, and which part it is."""
     placement = render_placement(segments)
     parts: tuple[ConcatPart, ...] = leaf.parts if isinstance(leaf, Concat) else (leaf,)
-    shadows: list[ConcatPart] = []
     custom = False
     for index, part in enumerate(parts):
-        encoding = part.encoding if isinstance(part, State) else None
+        if not isinstance(part, State):
+            continue
+        encoding = part.encoding
         _check_native_encoding(encoding, f"state input {placement!r}")
         if not isinstance(encoding, CustomEncoding):
-            shadows.append(part)
             continue
         custom = True
-        part = cast(State, part)
         if part.index is not None or part.dim not in (None, encoding.width):
             raise AdapterResolutionError(
                 f"state input {placement!r}: a CustomEncoding part keeps its base "
@@ -168,24 +145,21 @@ def _shadow_state(
             raise AdapterResolutionError(
                 f"state input {placement!r}: an observation CustomEncoding needs from_base"
             )
-        obs_shims.append(
-            ObsEncShim(
-                segments=segments,
-                base=encoding.base,
-                width=encoding.width,
-                name=encoding.name,
-                dtype=leaf.dtype,
-                from_base=_resolve_encoding_arm(
-                    encoding.from_base, label=f"state input {placement!r}"
-                ),
-                offset=0,
-                native_width=encoding.width,
-            )
+        shim = ObsEncShim(
+            segments=segments,
+            base=encoding.base,
+            width=encoding.width,
+            name=encoding.name,
+            dtype=leaf.dtype,
+            from_base=_resolve_encoding_arm(
+                encoding.from_base, label=f"state input {placement!r}"
+            ),
+            offset=0,
+            native_width=encoding.width,
         )
-        shim_parts.append(index)
-        shadows.append(replace(part, encoding=encoding.base))
+        yield shim, index
     if not custom:
-        return leaf
+        return
     # The shim writes into the flat leaf; padding comes after it, these two change it.
     if leaf.reshape is not None:
         raise AdapterResolutionError(
@@ -196,20 +170,10 @@ def _shadow_state(
         raise AdapterResolutionError(
             f"state input {placement!r}: a CustomEncoding requires container='array'"
         )
-    if isinstance(leaf, Concat):
-        return Concat(
-            *shadows,
-            pad_to=leaf.pad_to,
-            dtype=leaf.dtype,
-            reshape=leaf.reshape,
-            container=leaf.container,
-            clip=leaf.clip,
-        )
-    return cast(State, shadows[0])
 
 
 def _address_obs_shims(
-    plan: AdapterPlan, obs_shims: list[ObsEncShim], shim_parts: list[int]
+    plan: AdapterPlan, obs_shims: list[tuple[ObsEncShim, int]]
 ) -> tuple[ObsEncShim, ...]:
     """Give each shim its offset inside the resolved state leaf.
 
@@ -220,7 +184,7 @@ def _address_obs_shims(
         for segments, widths, width in plan.state_layouts()
     }
     addressed: list[ObsEncShim] = []
-    for shim, part in zip(obs_shims, shim_parts, strict=True):
+    for shim, part in obs_shims:
         placement = render_placement(shim.segments)
         layout = layouts.get(shim.segments)
         if layout is None:
@@ -242,13 +206,12 @@ def _address_obs_shims(
     return tuple(addressed)
 
 
-def _shadow_action(action: Action, act_shims: list[ActEncShim]) -> Action:
-    shadow_components: list[Actuator] = []
+def _action_shims(action: Action) -> Iterator[ActEncShim]:
     offset = 0
     for component in action.components:
-        _check_native_encoding(component.encoding, f"actuator {component.role!r}")
-        if isinstance(component.encoding, CustomEncoding):
-            encoding = component.encoding
+        encoding = component.encoding
+        _check_native_encoding(encoding, f"actuator {component.role!r}")
+        if isinstance(encoding, CustomEncoding):
             if component.binary:
                 raise AdapterResolutionError(
                     f"actuator {component.role!r}: a CustomEncoding cannot be binary"
@@ -257,22 +220,16 @@ def _shadow_action(action: Action, act_shims: list[ActEncShim]) -> Action:
                 raise AdapterResolutionError(
                     f"actuator {component.role!r}: an action CustomEncoding needs to_base"
                 )
-            act_shims.append(
-                ActEncShim(
-                    offset=offset,
-                    base=encoding.base,
-                    width=component.dim,
-                    name=encoding.name,
-                    to_base=_resolve_encoding_arm(
-                        encoding.to_base, label=f"actuator {component.role!r}"
-                    ),
-                )
+            yield ActEncShim(
+                offset=offset,
+                base=encoding.base,
+                width=component.dim,
+                name=encoding.name,
+                to_base=_resolve_encoding_arm(
+                    encoding.to_base, label=f"actuator {component.role!r}"
+                ),
             )
-            shadow_components.append(replace(component, encoding=encoding.base))
-        else:
-            shadow_components.append(component)
         offset += component.dim
-    return Action(*shadow_components, clip=action.clip)
 
 
 def _custom_encodings(model_spec: ModelSpec) -> Iterator[CustomEncoding]:
@@ -335,109 +292,79 @@ def _check_inverses(model_spec: ModelSpec) -> None:
             )
 
 
-def _substitute_encodings(
+def _shims(
     model_spec: ModelSpec,
-) -> tuple[ModelSpec, list[ObsEncShim], list[int], tuple[ActEncShim, ...]]:
-    """Let the native core see only encodings it knows; the shims repack the rest."""
-    obs_shims: list[ObsEncShim] = []
-    shim_parts: list[int] = []
-    act_shims: list[ActEncShim] = []
-
-    def shadow_leaf(segments: tuple[str | int, ...], leaf: object) -> object:
-        if isinstance(leaf, (State, Concat)):
-            return _shadow_state(segments, leaf, obs_shims, shim_parts)
-        return leaf
-
-    shadow_input = _map_leaves(model_spec.input, shadow_leaf)
-    shadow_action = _shadow_action(model_spec.output, act_shims)
-    shadow = ModelSpec(
-        input=shadow_input,
-        output=shadow_action,
-        allow=model_spec.allow,
-        timing=model_spec.timing,
-    )
-    return shadow, obs_shims, shim_parts, tuple(act_shims)
+) -> tuple[list[tuple[ObsEncShim, int]], tuple[ActEncShim, ...]]:
+    """The repacks of a spec's custom encodings: the native core reads each as its base."""
+    observation = [
+        shim
+        for segments, leaf in _iter_leaves(model_spec.input)
+        if isinstance(leaf, (State, Concat))
+        for shim in _obs_shims(segments, leaf)
+    ]
+    return observation, tuple(_action_shims(model_spec.output))
 
 
 def spec_text(model_spec: ModelSpec) -> str:
     """The spec as JSON for a reader of what it says of its values, running no code of it.
 
-    A custom encoding is its native base, and a custom input a placeholder.
+    A custom encoding is its native base there, and a custom input a placeholder.
     """
-    shadow, *_ = _substitute_encodings(model_spec)
 
-    def readable(segments: tuple[str | int, ...], leaf: object) -> Any:
-        if isinstance(leaf, Custom):
-            return {"type": "custom", "transform": f"host:{render_placement(segments)}"}
-        return model_input_to_dict(cast(InputNode, leaf))
+    def on_base(wire: Any) -> Any:
+        if isinstance(wire, list):
+            return [on_base(item) for item in cast("list[Any]", wire)]
+        if not isinstance(wire, dict):
+            return wire
+        said = {k: on_base(v) for k, v in cast("dict[str, Any]", wire).items()}
+        encoding = said.get("encoding")
+        if isinstance(encoding, dict):
+            # An input may be named "encoding" too; its "base" is then no name.
+            base = cast("dict[str, Any]", encoding).get("base")
+            if isinstance(base, str):
+                said["encoding"] = base
+        return said
 
-    said = {
-        "input": _walk_tree(
-            shadow.input,
-            on_leaf=readable,
-            on_dict=lambda children: children,
-            on_tuple=lambda children: children,
-        ),
-        "output": action_to_dict(shadow.output),
-        "allow": list(shadow.allow),
-        "timing": timing_to_dict(shadow.timing),
-    }
-    return json.dumps(said)
+    _shims(model_spec)
+    wire = _wire(model_spec, lambda segments, _: f"host:{render_placement(segments)}")
+    return json.dumps(on_base(wire))
 
 
 def _model_wire(
     model_spec: ModelSpec, *, trust_entrypoints: bool
-) -> tuple[dict[str, Any], dict[tuple[str | int, ...], ObsTransform]]:
+) -> tuple[dict[str, Any], dict[Placement, ObsTransform]]:
     """Split a spec into its JSON and the callables that stay here.
 
     Code never crosses to the native core: a callable is a ``host:<placement>``
     placeholder there, and an entrypoint is imported here once it is trusted.
     """
-    customs: dict[tuple[str | int, ...], ObsTransform] = {}
+    customs: dict[Placement, ObsTransform] = {}
 
-    def wire_leaf(segments: tuple[str | int, ...], leaf: object) -> Any:
-        if isinstance(leaf, Custom):
-            if leaf.transform is not None:
-                customs[segments] = leaf.transform
-                wire_transform = f"host:{render_placement(segments)}"
-            else:
-                entrypoint = cast(str, leaf.entrypoint)
-                if not trust_entrypoints:
-                    raise AdapterResolutionError(
-                        f"custom input at {render_placement(segments)!r} references "
-                        f"entrypoint {entrypoint!r}; pass "
-                        "resolve(..., trust_entrypoints=True) to allow importing it"
-                    )
-                try:
-                    customs[segments] = cast(
-                        ObsTransform,
-                        resolve_entrypoint(entrypoint, label="custom input transform"),
-                    )
-                except (ImportError, AttributeError) as exc:
-                    raise AdapterResolutionError(
-                        f"custom input at {render_placement(segments)!r} could not "
-                        f"resolve entrypoint {entrypoint!r}: {exc}"
-                    ) from exc
-                wire_transform = entrypoint
-            return {"type": "custom", "transform": wire_transform}
-        return model_input_to_dict(cast(InputNode, leaf))
+    def custom(segments: Placement, leaf: Custom) -> str:
+        placement = render_placement(segments)
+        if leaf.transform is not None:
+            customs[segments] = leaf.transform
+            return f"host:{placement}"
+        entrypoint = cast(str, leaf.entrypoint)
+        if not trust_entrypoints:
+            raise AdapterResolutionError(
+                f"custom input at {placement!r} references "
+                f"entrypoint {entrypoint!r}; pass "
+                "resolve(..., trust_entrypoints=True) to allow importing it"
+            )
+        try:
+            customs[segments] = cast(
+                ObsTransform,
+                resolve_entrypoint(entrypoint, label="custom input transform"),
+            )
+        except (ImportError, AttributeError) as exc:
+            raise AdapterResolutionError(
+                f"custom input at {placement!r} could not "
+                f"resolve entrypoint {entrypoint!r}: {exc}"
+            ) from exc
+        return entrypoint
 
-    wire_input = _walk_tree(
-        model_spec.input,
-        on_leaf=wire_leaf,
-        on_dict=lambda children: children,
-        on_tuple=lambda children: children,
-    )
-    wire: dict[str, Any] = {
-        "input": wire_input,
-        "output": action_to_dict(model_spec.output),
-    }
-    if model_spec.allow:
-        wire["allow"] = list(model_spec.allow)
-    timing = timing_to_dict(model_spec.timing)
-    if timing:
-        wire["timing"] = timing
-    return wire, customs
+    return _wire(model_spec, custom), customs
 
 
 def resolve(
@@ -496,8 +423,8 @@ def _resolve_with_env_json(
     """A peer's tags go in as they came: the native reader tolerates kinds this build does not know."""
     if check_inverse:
         _check_inverses(model_spec)
-    shadow, obs_shims, shim_parts, act_shims = _substitute_encodings(model_spec)
-    wire, customs = _model_wire(shadow, trust_entrypoints=trust_entrypoints)
+    obs_shims, act_shims = _shims(model_spec)
+    wire, customs = _model_wire(model_spec, trust_entrypoints=trust_entrypoints)
     try:
         plan = adapters_resolve(
             env_tags_json,
@@ -510,7 +437,7 @@ def _resolve_with_env_json(
     return Adapter(
         plan,
         customs,
-        _address_obs_shims(plan, obs_shims, shim_parts),
+        _address_obs_shims(plan, obs_shims),
         act_shims,
     )
 

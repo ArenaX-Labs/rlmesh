@@ -3,89 +3,29 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, cast
+from dataclasses import fields
+from typing import Any
 
-from ._codec import encoding_from_wire, encoding_to_wire, to_pair
+from ._codec import fields_from_wire, fields_to_wire
 from .action import Action, Actuator
 
 
 def action_to_dict(action: Action) -> dict[str, Any]:
     """Return the JSON-compatible dict form of an action layout."""
-    out: dict[str, Any] = {
-        "components": [_actuator_to_dict(component) for component in action.components],
-        "clip": list(action.clip) if action.clip else None,
+    return {
+        "components": [fields_to_wire(component) for component in action.components],
+        **fields_to_wire(action, ("clip",)),
     }
-    return out
-
-
-def _actuator_to_dict(component: Actuator) -> dict[str, Any]:
-    out: dict[str, Any] = {}
-    if component.role is not None:
-        out["role"] = component.role
-    out["dim"] = component.dim
-    out["encoding"] = encoding_to_wire(component.encoding)
-    out["range"] = list(component.range) if component.range else None
-    out["binary"] = component.binary
-    for name in ("scale", "offset"):
-        value = getattr(component, name)
-        if isinstance(value, tuple):
-            out[f"axis_{name}"] = list(cast("tuple[float, ...]", value))
-        elif value is not None:
-            out[name] = value
-    if component.fill != 0.0:
-        out["fill"] = component.fill
-    if component.invert:
-        out["invert"] = True
-    if component.threshold is not None:
-        out["threshold"] = component.threshold
-    if component.clip:
-        out["clip"] = True
-    if component.optional:
-        out["optional"] = True
-    if component.frame is not None:
-        out["frame"] = component.frame
-    if component.reference is not None:
-        out["reference"] = component.reference
-    if component.part is not None:
-        out["part"] = component.part
-    if component.labels is not None:
-        out["labels"] = list(component.labels)
-    if component.polarity is not None:
-        out["polarity"] = component.polarity
-    if component.unit is not None:
-        out["unit"] = component.unit
-    return out
 
 
 def action_from_dict(data: Mapping[str, Any]) -> Action:
     """Build an action layout from canonical (Rust-validated) dict form."""
-    components = [
-        Actuator(
-            role=item.get("role"),
-            dim=int(item["dim"]),
-            encoding=encoding_from_wire(item.get("encoding")),
-            range=to_pair(item.get("range")),
-            scale=item.get("axis_scale", item.get("scale")),
-            offset=item.get("axis_offset", item.get("offset")),
-            invert=bool(item.get("invert", False)),
-            threshold=item.get("threshold"),
-            binary=bool(item.get("binary", False)),
-            clip=bool(item.get("clip", False)),
-            fill=float(item.get("fill", 0.0)),
-            optional=bool(item.get("optional", False)),
-            frame=item.get("frame"),
-            reference=item.get("reference"),
-            labels=item.get("labels"),
-            part=item.get("part"),
-            polarity=item.get("polarity"),
-            unit=item.get("unit"),
-        )
+    components = (
+        Actuator(**fields_from_wire(item, fields(Actuator)))
         for item in data["components"]
-    ]
-    return Action(
-        *components,
-        clip=to_pair(data.get("clip")),
     )
+    clip = data.get("clip")
+    return Action(*components, clip=None if clip is None else tuple(clip))
 
 
 __all__ = ["action_from_dict", "action_to_dict"]

@@ -1,5 +1,3 @@
-#![allow(missing_docs)]
-
 use super::http::normalize_base_url;
 use super::settings::Settings;
 

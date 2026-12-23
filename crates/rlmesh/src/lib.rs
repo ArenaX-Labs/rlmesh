@@ -178,6 +178,7 @@ mod ready;
 pub mod recorder;
 mod run;
 pub mod serve_options;
+mod settings;
 pub mod spaces;
 pub mod specs;
 mod tensor;

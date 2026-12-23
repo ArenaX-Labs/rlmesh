@@ -319,15 +319,15 @@ def test_box_contains_materializes_iterables_and_wrappers_once() -> None:
     assert not spaces.Box(0, 1, [1, 2]).contains(x for x in range(2))
 
 
-def test_dict_contains_checks_box_shape_inside_namedtuple() -> None:
+def test_a_dict_space_contains_no_namedtuple_as_in_gymnasium() -> None:
     from collections import namedtuple
 
     from rlmesh import spaces
 
     Child = namedtuple("Child", ["array"])
     space = spaces.Dict({"array": spaces.Box(0, 1, [2, 1])})
-    assert not space.contains(Child([0, 1]))
-    assert space.contains(Child([[0], [1]]))
+    assert space.contains({"array": [[0], [1]]})
+    assert not space.contains(Child([[0], [1]]))
 
 
 def test_a_failed_gymnasium_import_is_the_error_reported(

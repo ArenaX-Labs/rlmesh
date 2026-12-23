@@ -14,6 +14,7 @@ use async_trait::async_trait;
 
 use super::handler::ModelHandler;
 use crate::lockstep::GymError;
+use crate::value::meta_codec;
 use crate::{Error, Result, binding::spaces};
 
 pub(crate) struct LocalRun {
@@ -323,7 +324,7 @@ impl RuntimeEnv for LockstepEnv {
         let (endpoint_total_ns, phases) = self.timing();
         Ok(RuntimeEnvReset {
             observation,
-            infos: info.as_ref().map(lowered),
+            infos: info.as_ref().map(meta_codec::lowered),
             endpoint_total_ns,
             phases,
         })
@@ -344,7 +345,7 @@ impl RuntimeEnv for LockstepEnv {
             rewards: step.rewards,
             terminated: step.terminated,
             truncated: step.truncated,
-            infos: step.info.as_ref().map(lowered),
+            infos: step.info.as_ref().map(meta_codec::lowered),
             endpoint_total_ns,
             phases,
         })
@@ -406,7 +407,7 @@ impl RuntimeEnv for LockstepEnv {
                         rewards: tick.rewards,
                         terminated: tick.terminated,
                         truncated: tick.truncated,
-                        infos: tick.info.as_ref().map(lowered),
+                        infos: tick.info.as_ref().map(meta_codec::lowered),
                         endpoint_total_ns: timing.total_ns,
                         phases,
                     },
@@ -519,13 +520,6 @@ fn run_error(error: RuntimeError) -> Error {
         RuntimeError::InvalidSpec(why) => Error::invalid_argument(why),
         _ => Error::Internal(message),
     }
-}
-
-/// The driver reads arrays as nested lists.
-fn lowered(info: &rlmesh_spaces::MetaMap) -> rlmesh_spaces::MetaMap {
-    info.iter()
-        .map(|(key, value)| (key.clone(), value.lowered()))
-        .collect()
 }
 
 fn refuse_multi_discrete_start(contract: &spaces::EnvContract) -> Result<()> {

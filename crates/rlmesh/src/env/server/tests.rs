@@ -233,3 +233,26 @@ fn early_serve_error_is_not_replaced_while_retiring_the_watcher() {
         Some("serve ended")
     );
 }
+
+#[test]
+#[allow(unsafe_code)]
+fn a_mistyped_validation_policy_refuses_the_server() {
+    // SAFETY: nextest runs each test in a process of its own.
+    unsafe { std::env::set_var("RLMESH_VALIDATION_POLICY", "strikt") };
+    let env = ClosingEnv {
+        token: CancelToken::new(),
+        closes: Arc::default(),
+        cancel_on_close: false,
+        fail_close: false,
+        close_gate: None,
+    };
+    let Err(refused) = EnvServer::new(env, EnvServerOptions::default()) else {
+        panic!("it was served");
+    };
+    assert!(
+        refused
+            .to_string()
+            .contains("\"warn\", \"strict\" or \"off\""),
+        "{refused}"
+    );
+}

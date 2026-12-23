@@ -25,7 +25,7 @@ class ValueBridge(Protocol):
     def tree_stack(self, trees: Sequence[object]) -> object: ...
 
     def tree_unstack(
-        self, value: object, n: int, *, chunks: bool = False
+        self, value: object, n: int, *, chunks: bool = False, space: object = None
     ) -> list[object]: ...
 
     def supports_device(self) -> bool: ...
@@ -52,7 +52,7 @@ class IdentityBridge:
         return list(trees)
 
     def tree_unstack(
-        self, value: object, n: int, *, chunks: bool = False
+        self, value: object, n: int, *, chunks: bool = False, space: object = None
     ) -> list[object]:
         if isinstance(value, (list, tuple)):
             seq = cast("Sequence[object]", value)
@@ -159,16 +159,70 @@ def _is_text(item: object) -> bool:
     return isinstance(item, (str, bytes))
 
 
-def _text_rows(rows: list[object], *, chunks: bool) -> bool:
-    if not rows:
-        return False
-    if all(_is_text(row) for row in rows):
+class _FlatVector:
+    kind = "box"
+
+
+#: The space of a model with a spec: it answers one vector, whatever the env's space is.
+FLAT_VECTOR: object = _FlatVector()
+
+
+def _parts(space: Any) -> Any:
+    return space._details()["spaces"]
+
+
+def part_space(space: Any, key: str) -> object:
+    """The space of ``key`` in a dict value; ``None`` where it is not known."""
+    if space is None or space.kind != "dict":
+        return space
+    return _parts(space).get(key)
+
+
+def tuple_spaces(space: Any, size: int) -> list[object]:
+    """The space of each of the ``size`` parts of a tuple value; ``None`` where it is not known."""
+    return [None] * size if space is None else list(_parts(space))
+
+
+def holds_lanes(
+    value: Sequence[object], n: int, space: Any, *, chunks: bool = False
+) -> bool:
+    """Whether a list or tuple has an item for each of ``n`` lanes, not one for each part of a Tuple.
+
+    ``space`` is that of one lane's value, ``None`` when it is not known.
+    """
+    size = len(value)
+    if space is None:
+        return size == n
+    if space.kind != "tuple":
+        if size != n:
+            raise ValueError(
+                f"a batched predict returned a {type(value).__name__} of {size} items for "
+                f"{n} lanes; return one batched value (leaves [{n}, ...]) or a "
+                f"per-lane list of {n} actions"
+            )
         return True
-    return chunks and all(
-        isinstance(row, list)
-        and bool(cast("list[object]", row))
-        and all(_is_text(item) for item in cast("list[object]", row))
-        for row in rows
+    parts = len(_parts(space))
+
+    def action(item: object) -> bool:
+        return (
+            isinstance(item, (list, tuple)) and len(cast("list[object]", item)) == parts
+        )
+
+    def lane(item: object) -> bool:
+        if not chunks:
+            return action(item)
+        return isinstance(item, list) and all(map(action, cast("list[object]", item)))
+
+    lanes = size == n and all(map(lane, value))
+    if size == parts and not (lanes and n > 1 and isinstance(value, list)):
+        return False
+    if lanes and size != parts:
+        return True
+    raise ValueError(
+        f"a batched predict returned a {type(value).__name__} of {size} items for {n} lanes "
+        f"of a Tuple space with {parts} parts, "
+        + ("which can mean the lanes or the parts" if lanes else "which is neither")
+        + f"; return a tuple of {parts} batched values"
     )
 
 
@@ -178,26 +232,33 @@ def tree_unstack(
     unstack_leaf: Callable[[object, int], list[object]],
     *,
     chunks: bool = False,
+    space: object = None,
 ) -> list[object]:
-    """The inverse of :func:`tree_stack`.
+    """Split one batched tree back into N per-lane trees (inverse of tree_stack).
 
-    A text leaf is batched as a list of strings, so such a list is a leaf; with ``chunks`` also a list
-    of string lists.
+    A list or tuple is the lanes themselves, unless ``space``, that of one lane's value, is a Tuple
+    (see :func:`holds_lanes`). A batched array is split on its leading axis by ``unstack_leaf``: a
+    chunk ``array[N, horizon, ...]`` keeps each lane's ``horizon`` axis.
     """
-    if isinstance(value, list):
-        rows = cast("list[object]", value)
-        if _text_rows(rows, chunks=chunks):
-            return list(unstack_leaf(rows, n))
     if isinstance(value, dict):
         mapping = cast("Mapping[str, object]", value)
         cols = {
-            key: tree_unstack(item, n, unstack_leaf, chunks=chunks)
+            key: tree_unstack(
+                item, n, unstack_leaf, chunks=chunks, space=part_space(space, key)
+            )
             for key, item in mapping.items()
         }
         return [{key: cols[key][i] for key in mapping} for i in range(n)]
     if isinstance(value, (list, tuple)):
         seq = cast("Sequence[object]", value)
-        cols = [tree_unstack(item, n, unstack_leaf, chunks=chunks) for item in seq]
+        if holds_lanes(seq, n, space, chunks=chunks):
+            return list(seq)
+        if space is None and any(map(_is_text, seq)):
+            return list(unstack_leaf(seq, n))
+        cols = [
+            tree_unstack(item, n, unstack_leaf, chunks=chunks, space=part)
+            for item, part in zip(seq, tuple_spaces(space, len(seq)), strict=True)
+        ]
         lanes: list[object] = []
         for i in range(n):
             lane: list[object] = [col[i] for col in cols]
@@ -322,10 +383,10 @@ class FrameworkBridge:
         return tree_stack(trees, self._stack_leaf)
 
     def tree_unstack(
-        self, value: object, n: int, *, chunks: bool = False
+        self, value: object, n: int, *, chunks: bool = False, space: object = None
     ) -> list[object]:
         self.ensure_available()
-        return tree_unstack(value, n, self._unstack_leaf, chunks=chunks)
+        return tree_unstack(value, n, self._unstack_leaf, chunks=chunks, space=space)
 
     def supports_device(self) -> bool:
         return self._to_device_leaf is not None

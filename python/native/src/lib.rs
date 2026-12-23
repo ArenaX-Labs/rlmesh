@@ -178,6 +178,7 @@ pub fn rlmesh(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(clock::merge_clocks, m)?)?;
     m.add_function(wrap_pyfunction!(facade::eval_report, m)?)?;
     m.add_function(wrap_pyfunction!(model::predict_seed, m)?)?;
+    m.add_function(wrap_pyfunction!(model::episode_capacity, m)?)?;
     m.add_function(wrap_pyfunction!(model::episode_seed, m)?)?;
     m.add_function(wrap_pyfunction!(model::model_answers, m)?)?;
     m.add_function(wrap_pyfunction!(model::model_describe, m)?)?;

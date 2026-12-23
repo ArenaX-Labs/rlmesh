@@ -95,6 +95,7 @@ class Arm:
                 command=Command.DELTA,
                 safe=Safe.STOP,
                 max_action_age_ms=5000,
+                hold_max_ms=5000,
             ),
         )
         self.gripper = self.robot.add(
@@ -104,6 +105,7 @@ class Arm:
                 command=Command.POSITION,
                 safe=Safe.HOLD,
                 max_action_age_ms=5000,
+                hold_max_ms=5000,
             ),
         )
         self.task = self.robot.add("task", parts.Text())
@@ -238,6 +240,30 @@ def test_a_vla_spec_drives_a_robot_by_the_roles_its_parts_give(arm: Arm) -> None
         cast("Any", hooks.events[0].read(adapt.EEF_POS)), [0.1, 0.2, 0.3], atol=1e-6
     )
     assert hooks.results == [result]
+
+
+@pytest.mark.parametrize("name", ["custom", "degrees"])
+def test_a_run_says_that_nothing_checks_the_model_s_own_packing(
+    arm: Arm, name: str
+) -> None:
+    turned = adapt.CustomEncoding(
+        "axis_angle", to_base=lambda turn: np.asarray(turn) * 57.3, name=name
+    )
+    moves, turns, grips = SPEC.output.components
+    turns = dataclasses.replace(turns, encoding=turned)
+
+    class Turned(Policy):
+        spec = dataclasses.replace(SPEC, output=adapt.Action(moves, turns, grips))
+
+    arm.robot.arm()
+    with closing(Turned()) as model:
+        result = model.run(
+            arm.robot.address, clock=CLOCK, mode="shadow", hooks=Record()
+        )
+    said = [line for line in notes(result) if "own encoding" in line]
+    assert len(said) == 1, notes(result)
+    assert "action/delta_eef_rot" in said[0]
+    assert "nothing checks" in said[0]
 
 
 def test_a_shadow_run_on_an_armed_free_robot_moves_nothing(arm: Arm) -> None:

@@ -121,6 +121,8 @@ pub struct StepCompletedEvent {
     pub step: i64,
     pub env_index: i32,
     pub rewards: Vec<f64>,
+    /// The env's infos for all the lanes together; [`lane_info`](Self::lane_info) is one lane's.
+    /// `None` when every lane rolled.
     pub infos: Option<MetaMap>,
     /// Whether this step ended the lane's episode, by the env or by a runtime cap.
     pub terminated: Vec<bool>,
@@ -140,6 +142,22 @@ pub struct StepCompletedEvent {
     /// PNG frames, `(env_index, png)`, as [`StreamNeeds::renders`](super::StreamNeeds) asked. A
     /// lane whose env failed to render is left out.
     pub renders: Vec<(u32, Bytes)>,
+}
+
+impl StepCompletedEvent {
+    /// The infos of the step at position `lane` of `rewards`, as its episode's result reads them;
+    /// `None` for a lane that rolled.
+    pub fn lane_info(&self, lane: usize) -> Option<MetaMap> {
+        if self.autoreset_roll.get(lane).copied().unwrap_or(false) {
+            return None;
+        }
+        let infos = self.infos.as_ref()?;
+        Some(crate::run::runtime::lane_info(
+            infos,
+            lane,
+            self.rewards.len(),
+        ))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

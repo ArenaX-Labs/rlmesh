@@ -39,19 +39,6 @@ struct ConformanceWarning {
     detail: String,
 }
 
-fn validation_policy_from_env() -> ValidationPolicy {
-    let raw = match std::env::var("RLMESH_VALIDATION_POLICY") {
-        Ok(raw) => raw,
-        Err(_) => return ValidationPolicy::Warn,
-    };
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "strict" => ValidationPolicy::Strict,
-        "off" => ValidationPolicy::Off,
-        // Unrecognized values default to warn; no stderr print (clippy::print_stderr is denied).
-        _ => ValidationPolicy::Warn,
-    }
-}
-
 fn inject_conformance_warnings(info: &mut Option<MetaMap>, warnings: Vec<ConformanceWarning>) {
     if warnings.is_empty() {
         return;
@@ -361,7 +348,8 @@ impl PyEnvironment {
                 server_id: 0,
                 profiler,
                 last_phases: EndpointPhases::default(),
-                policy: validation_policy_from_env(),
+                policy: rlmesh::binding::settings::validation_policy()
+                    .map_err(crate::types::to_py_err)?,
                 warned: HashSet::new(),
                 value_backend: if native_values {
                     ValueBackend::Native

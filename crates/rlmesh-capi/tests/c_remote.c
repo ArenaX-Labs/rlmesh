@@ -209,7 +209,7 @@ int main(void) {
   RLMeshModelVtable mv = RLMESH_MODEL_VTABLE_INIT;
   mv.predict = predict;
   mv.context_corners = RLMESH_CORNER_PREDICT;
-  mv.workflow_edition = rlmesh_current_workflow_edition();
+  mv.edition = rlmesh_current_workflow_edition();
   RLMeshModel* model = NULL;
   CHECK(rlmesh_model_new(&mv, NULL, NULL, &model) == RLMESH_OK);
   Serving work = {model, NULL, "127.0.0.1:0/policy", RLMESH_OK};

@@ -77,6 +77,8 @@ pub(crate) async fn run_route(
     mode: Mode,
     route: RouteSpec,
 ) -> Result<RunResult> {
+    // One of several routes: its caller keeps the results of those that finished.
+    let one_of_several = route.start.is_some();
     let presentation = match &mut model {
         Driven::Prepared(model) => model.presentation.take(),
         _ => None,
@@ -155,11 +157,7 @@ pub(crate) async fn run_route(
         ),
         Driven::Local(model) => {
             let decl = &model.shared().decl;
-            (
-                decl.cadence(),
-                Some(decl.has_chunk()),
-                decl.workflow_edition.clone(),
-            )
+            (decl.cadence(), Some(decl.has_chunk()), decl.edition.clone())
         }
         Driven::Served(_) => (Default::default(), None, None),
         Driven::Random => (Default::default(), Some(false), None),
@@ -269,15 +267,18 @@ pub(crate) async fn run_route(
         )
         .await;
         match (outcome, hooks) {
-            (Ok(result), Some(hooks)) if !ended.load(std::sync::atomic::Ordering::SeqCst) => mode
-                .call(|| hooks.on_run_end(&result))
-                .inspect_err(|error| {
-                    if let Some(relay) = &relay {
-                        relay.fail(error.clone());
-                    }
-                })
-                .map(|()| result),
-            (Ok(result), _) => Ok(result),
+            (Ok((result, closed)), Some(hooks))
+                if !ended.load(std::sync::atomic::Ordering::SeqCst) =>
+            {
+                mode.call(|| hooks.on_run_end(&result))
+                    .inspect_err(|error| {
+                        if let Some(relay) = &relay {
+                            relay.fail(error.clone());
+                        }
+                    })
+                    .map(|()| (result, closed))
+            }
+            (Ok(ended), _) => Ok(ended),
             (Err(err), Some(hooks)) if !ended.load(std::sync::atomic::Ordering::SeqCst) => {
                 let partial = RunResult {
                     stop_reason: None,
@@ -290,7 +291,7 @@ pub(crate) async fn run_route(
                     clock: None,
                     wall: None,
                 };
-                let _ = mode.call(|| hooks.on_run_end(&partial));
+                log_hook_error(mode.call(|| hooks.on_run_end(&partial)));
                 Err(err)
             }
             (Err(err), _) => Err(err),
@@ -300,11 +301,17 @@ pub(crate) async fn run_route(
     let fired = watch.finish(Ok(())).is_err();
     context.set_presentation(None);
     if let Some(error) = relay.as_ref().and_then(|relay| relay.take_error()) {
-        Err(error)
-    } else if fired {
-        Err(Error::Cancelled)
-    } else {
-        outcome
+        return Err(error);
+    }
+    match outcome {
+        Ok((result, closed)) if fired && one_of_several => {
+            if let Err(error) = closed {
+                tracing::warn!(%error, "the env of a finished route did not close cleanly");
+            }
+            Ok(result)
+        }
+        _ if fired => Err(Error::Cancelled),
+        outcome => outcome.and_then(|(result, closed)| closed.map(|()| result)),
     }
 }
 
@@ -501,19 +508,20 @@ async fn run_body(
     relay: Option<Arc<HookRelay>>,
     driver: CancellationToken,
     mode: Mode,
-) -> Result<RunResult> {
+) -> Result<(RunResult, Result<()>)> {
     if let Some(hooks) = hooks.as_deref_mut() {
         let context: Arc<dyn super::RunContext> = context.clone();
         mode.call(|| hooks.on_run_start(context))?;
         if let flow @ Flow::Stop(_) = hooks.take_flow() {
-            return Ok(RunResult {
+            let result = RunResult {
                 stop_reason: flow.hook_reason(),
                 ..RunResult::default()
-            });
+            };
+            return Ok((result, Ok(())));
         }
     }
     if plan.budget == 0 {
-        return Ok(RunResult::default());
+        return Ok((RunResult::default(), Ok(())));
     }
     let (port, mut queue) = caller_channel();
     let mut env = env.0;
@@ -712,22 +720,20 @@ async fn run_body(
     if let Some(target) = &mut adapted {
         release = release.and(mode.call(|| target.release()));
     }
-    let outcome = report.and_then(|report| {
-        release.map(|()| {
-            let mut result = results::from_report(&report);
-            if let Some(relay) = &relay {
-                relay.annotate(&mut result);
-            }
-            let local = context.advisories();
-            if !local.is_empty() {
-                result.advisories = local;
-            }
-            result
-        })
+    let finished = report.map(|report| {
+        let mut result = results::from_report(&report);
+        if let Some(relay) = &relay {
+            relay.annotate(&mut result);
+        }
+        let local = context.advisories();
+        if !local.is_empty() {
+            result.advisories = local;
+        }
+        result
     });
     if side.hooks.is_some() {
         plan.ended.store(true, std::sync::atomic::Ordering::SeqCst);
-        let partial = match &outcome {
+        let told = match &finished {
             Ok(result) => result.clone(),
             Err(_) => RunResult {
                 episodes: relay.as_ref().map(|r| r.results()).unwrap_or_default(),
@@ -735,20 +741,24 @@ async fn run_body(
                 ..Default::default()
             },
         };
-        let callback = mode.call(|| side.hook(context.id, |hooks| hooks.on_run_end(&partial)));
-        match outcome {
-            Ok(result) => {
-                callback.inspect_err(|error| {
-                    if let Some(relay) = &relay {
-                        relay.fail(error.clone());
-                    }
-                })?;
-                Ok(result)
-            }
-            Err(error) => Err(error),
+        let callback = mode.call(|| side.hook(context.id, |hooks| hooks.on_run_end(&told)));
+        if finished.is_ok() && release.is_ok() {
+            callback.inspect_err(|error| {
+                if let Some(relay) = &relay {
+                    relay.fail(error.clone());
+                }
+            })?;
+        } else {
+            log_hook_error(callback);
         }
-    } else {
-        outcome
+    }
+    finished.map(|result| (result, release))
+}
+
+/// For an `on_run_end` whose error the run does not return, since another outcome comes first.
+fn log_hook_error<T>(callback: Result<T>) {
+    if let Err(error) = callback {
+        tracing::warn!(%error, "on_run_end failed");
     }
 }
 
@@ -905,7 +915,7 @@ impl HookRelay {
     }
 
     fn results(&self) -> Vec<EpisodeResult> {
-        std::mem::take(&mut lock(&self.state).results)
+        results::by_index(std::mem::take(&mut lock(&self.state).results))
     }
 
     fn fail(&self, err: Error) {
@@ -1334,10 +1344,6 @@ impl RuntimeHooks for HookRelay {
             self.record(move |artifacts| artifacts.step(&recorded))
                 .await;
         }
-        let info = event
-            .infos
-            .map(meta_codec::metadata_from_wire)
-            .unwrap_or_default();
         let mut events = Vec::new();
         let mut finals: Option<Vec<Value>> = None;
         {
@@ -1390,6 +1396,10 @@ impl RuntimeHooks for HookRelay {
                     return Ok(());
                 };
                 let observation = group.observations.get(lane).cloned().unwrap_or(Value::None);
+                let info = event
+                    .lane_info(lane)
+                    .map(meta_codec::metadata_from_wire)
+                    .unwrap_or_default();
                 events.push((
                     episode_id.clone(),
                     StepEvent {
@@ -1402,7 +1412,7 @@ impl RuntimeHooks for HookRelay {
                         reward: event.rewards.get(lane).copied().unwrap_or_default(),
                         terminated: event.terminated.get(lane).copied().unwrap_or_default(),
                         truncated: event.truncated.get(lane).copied().unwrap_or_default(),
-                        info: info.clone(),
+                        info,
                         predict_ms: event.predict_ms,
                         step_ms: event.step_ms,
                         final_observation: ended(lane)
@@ -1419,8 +1429,11 @@ impl RuntimeHooks for HookRelay {
                     super::bind::outcome_word(
                         event.terminated.get(lane).copied().unwrap_or_default(),
                         event.truncated.get(lane).copied().unwrap_or_default(),
-                        &info,
-                        success_keys,
+                        || {
+                            let infos = event.infos.as_ref();
+                            let own = super::runtime::lane_final_info(infos, lane, group.ids.len());
+                            super::runtime::success_from_info(success_keys, own.as_ref())
+                        },
                     ),
                 );
             }

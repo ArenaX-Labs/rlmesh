@@ -32,8 +32,8 @@ class EnvFactory(ABC):
     inside the methods, so that :func:`rlmesh.describe` works without a GPU.
 
     The outcome of an episode is read from the ``info`` of its last step: the first of
-    ``is_success``, ``success`` and ``task_success`` that holds a bool or a number. Without one it
-    is unknown, never inferred from ``terminated``, and counts as a failure once any episode
+    ``is_success``, ``success`` and ``task_success`` that holds a bool, a number or an array of
+    one. Without one it is unknown, never inferred from ``terminated``, and counts as a failure once any episode
     reported one.
     """
 
@@ -56,8 +56,6 @@ class EnvFactory(ABC):
     chunk: ClassVar[int | None] = None
     #: The workflow edition the env was written for; ``None`` is the oldest this build knows.
     edition: ClassVar[str | None] = None
-    #: Another name for :attr:`edition`; setting both to different editions is an error.
-    workflow_edition: ClassVar[str | None] = None
     _bridge: ClassVar[ValueBridge | None] = None
 
     def __init_subclass__(cls, **kwargs: Any) -> None:

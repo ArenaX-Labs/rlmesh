@@ -22,9 +22,7 @@ mod setters;
 pub(crate) mod strict;
 mod words;
 
-pub use crate::role::frames::{
-    Attr, FRAMES, FrameLaw, FrameRef, PROVENANCES, Provenance, REFERENCES, ReferenceLaw,
-};
+pub use crate::binder::frames::{Attr, FRAMES, FrameRef, PROVENANCES, Provenance, REFERENCES};
 pub use accept_set::AcceptSet;
 pub use action::{Action, Actuator};
 pub use builder::{EnvTagsBuilder, ModelSpecBuilder};

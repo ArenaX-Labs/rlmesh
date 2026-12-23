@@ -780,10 +780,6 @@
         "edition": {
           "capability": "env.factory.edition"
         },
-        "workflow_edition": {
-          "capability": "env.factory.edition",
-          "conformance_exempt": "Another name for edition, which the edition scenario declares."
-        },
         "close": {
           "conformance_exempt": "The library never closes a factory; only its author calls close()."
         }
@@ -842,10 +838,6 @@
           "conformance_exempt": "rlmesh.EnvFactory with the NumPy bridge pinned; every member is rlmesh.EnvFactory's, which the scenarios exercise."
         },
         "edition": {
-          "capability": "env.factory.edition",
-          "conformance_exempt": "rlmesh.EnvFactory with the NumPy bridge pinned; every member is rlmesh.EnvFactory's, which the scenarios exercise."
-        },
-        "workflow_edition": {
           "capability": "env.factory.edition",
           "conformance_exempt": "rlmesh.EnvFactory with the NumPy bridge pinned; every member is rlmesh.EnvFactory's, which the scenarios exercise."
         },
@@ -1074,8 +1066,6 @@
   "implementation_modules": [
     "rlmesh.adapters.adapter",
     "rlmesh.adapters.constants",
-    "rlmesh.adapters.constants.parts",
-    "rlmesh.adapters.constants.roles",
     "rlmesh.adapters.resolver",
     "rlmesh.adapters.rotations",
     "rlmesh.adapters.specs",

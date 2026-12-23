@@ -308,7 +308,6 @@ def test_role_constants_match_rust_crate():
         / "crates"
         / "rlmesh-adapters"
         / "src"
-        / "role"
         / "roles"
     )
     rust_roles: dict[str, str] = {}
@@ -1320,18 +1319,16 @@ def test_image_frame_stacking_buffers_and_pads() -> None:
 
 
 def test_image_input_stack_round_trips_and_omits_default() -> None:
-    from rlmesh.adapters.specs.model_serialization import model_input_to_dict
-
     spec = adapt.ModelSpec(
         input={"img": adapt.Image(role=adapt.IMAGE_PRIMARY, stack=4)},
         output=SMOLVLA.output,
     )
     assert adapt.ModelSpec.from_json(spec.to_json()) == spec
-    assert "stack" not in model_input_to_dict(adapt.Image(role=adapt.IMAGE_PRIMARY))
-    assert (
-        model_input_to_dict(adapt.Image(role=adapt.IMAGE_PRIMARY, stack=4))["stack"]
-        == 4
+    assert spec.to_dict()["input"]["img"]["stack"] == 4
+    plain = dataclasses.replace(
+        spec, input={"img": adapt.Image(role=adapt.IMAGE_PRIMARY)}
     )
+    assert "stack" not in plain.to_dict()["input"]["img"]
     with pytest.raises(ValueError, match="stack must be between 1 and 64"):
         adapt.ModelSpec(
             input={"img": adapt.Image(role=adapt.IMAGE_PRIMARY, stack=0)},
@@ -1537,6 +1534,45 @@ def test_custom_action_encoding_repacks_before_base_conversion():
     base_out = resolve(env, base_spec).transform_action(model_action[::-1].copy())
     custom_out = resolve(env, custom_spec).transform_action(model_action.copy())
     np.testing.assert_allclose(custom_out, base_out, atol=1e-6)
+
+
+@pytest.mark.parametrize("name", ["custom", "degrees"])
+def test_a_packing_of_the_spec_s_own_is_said_with_or_without_a_name(name: str) -> None:
+    turned = adapt.CustomEncoding(
+        base="axis_angle",
+        from_base=lambda v: np.asarray(v) / 57.3,
+        to_base=lambda v: np.asarray(v) * 57.3,
+        name=name,
+    )
+    env = Env(
+        tags=adapt.EnvTags(
+            observation={
+                "q": adapt.StateTag(role=adapt.EEF_ROT, encoding="axis_angle")
+            },
+            action=adapt.Action(
+                adapt.Actuator(adapt.ACTION_DELTA_ROT, dim=3, encoding="axis_angle")
+            ),
+        ),
+        obs_space=gym.spaces.Dict({"q": box(3)}),
+        action_space=box(3),
+    )
+    adapter = resolve(
+        env,
+        adapt.ModelSpec(
+            input={"rot": adapt.State(adapt.EEF_ROT, encoding=turned)},
+            output=adapt.Action(
+                adapt.Actuator(adapt.ACTION_DELTA_ROT, dim=3, encoding=turned)
+            ),
+        ),
+    )
+    named = "" if name == "custom" else ' "degrees"'
+    said = [str(note) for note in adapter.advisories() if "own encoding" in str(note)]
+    assert [line.split(", and nothing")[0] for line in said] == [
+        f'action role "action/delta_eef_rot": the spec\'s own encoding{named} '
+        "repacks axis_angle",
+        f'model input "rot": state role "proprio/eef_rot": the spec\'s own encoding{named} '
+        "repacks axis_angle",
+    ]
 
 
 def test_custom_encoding_describe_shows_host_layer():

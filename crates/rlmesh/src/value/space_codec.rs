@@ -95,27 +95,45 @@ fn resolved(dtype: CoreDType, default: CoreDType) -> CoreDType {
 }
 
 pub(crate) fn space_contains(spec: &WireSpec, value: &Value) -> bool {
-    shapes_match(value, spec)
-        && value_to_space(spec, value)
-            .is_ok_and(|encoded| rlmesh_spaces::contains(spec, &encoded).is_ok())
+    membership(spec, value).is_ok()
 }
 
-fn shapes_match(value: &Value, spec: &WireSpec) -> bool {
+pub(crate) fn membership(spec: &WireSpec, value: &Value) -> Result<()> {
+    exact(spec, value, &Place::root(None))?;
+    let encoded = value_to_space(spec, value)?;
+    rlmesh_spaces::contains(spec, &encoded).map_err(|err| Error::invalid_argument(err.to_string()))
+}
+
+/// What encoding a value would forgive: a key more, a dimension of 1 more or less.
+fn exact(spec: &WireSpec, value: &Value, place: &Place<'_>) -> Result<()> {
     match (spec.spec.as_ref(), value) {
         (Some(WireKind::Box(_)), value) => {
-            input_shape(value).is_some_and(|shape| shape == spec.shape)
+            let shape = input_shape(value).ok_or_else(|| place.ragged(&spec.shape))?;
+            if shape != spec.shape {
+                return Err(place.misshapen(&shape, &spec.shape));
+            }
         }
-        (Some(WireKind::Dict(dict)), Value::Dict(map)) => dict
-            .keys
-            .iter()
-            .zip(&dict.spaces)
-            .all(|(key, child)| map.get(key).is_none_or(|item| shapes_match(item, child))),
-        (Some(WireKind::Tuple(tuple)), Value::Tuple(items) | Value::List(items)) => items
-            .iter()
-            .zip(&tuple.spaces)
-            .all(|(item, child)| shapes_match(item, child)),
-        _ => true,
+        (Some(WireKind::Dict(dict)), Value::Dict(map)) => {
+            if let Some(key) = map
+                .keys()
+                .find(|key| dict.keys.iter().all(|known| known != key))
+            {
+                return Err(place.unexpected(key));
+            }
+            for (key, child) in dict.keys.iter().zip(&dict.spaces) {
+                if let Some(item) = map.get(key) {
+                    exact(child, item, &place.key(key))?;
+                }
+            }
+        }
+        (Some(WireKind::Tuple(tuple)), Value::Tuple(items) | Value::List(items)) => {
+            for (index, (item, child)) in items.iter().zip(&tuple.spaces).enumerate() {
+                exact(child, item, &place.item(index))?;
+            }
+        }
+        _ => {}
     }
+    Ok(())
 }
 
 fn input_shape(value: &Value) -> Option<Vec<i64>> {

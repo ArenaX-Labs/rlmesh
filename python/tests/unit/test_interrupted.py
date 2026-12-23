@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import _thread
+import signal
 import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -93,6 +95,61 @@ def test_ctrl_c_in_run_routes_keeps_the_routes_that_finished() -> None:
     assert isinstance(finished, rlmesh.RunResult) and finished.num_episodes == 1
     assert type(cut) is KeyboardInterrupt and type(interrupt) is KeyboardInterrupt
     assert type(caught.value) is KeyboardInterrupt
+
+
+class _InterruptedClose(_TwoStepEnv):
+    """Presses Ctrl-C while it closes, and closes on once the program has taken it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.taken = threading.Event()
+
+    def close(self) -> None:
+        _thread.interrupt_main()
+        assert self.taken.wait(30)
+
+
+@pytest.fixture
+def closing() -> Iterator[_InterruptedClose]:
+    env = _InterruptedClose()
+
+    def take(number: int, frame: object) -> None:
+        env.taken.set()
+        raise KeyboardInterrupt
+
+    before = signal.signal(signal.SIGINT, take)
+    yield env
+    signal.signal(signal.SIGINT, before)
+
+
+def test_a_route_that_finished_keeps_its_result_when_ctrl_c_comes_as_its_env_closes(
+    closing: _InterruptedClose,
+) -> None:
+    model = rlmesh.Model(rlmesh.RANDOM_SAMPLE)
+    (finished,), interrupt = model._run_routes(  # pyright: ignore[reportPrivateUsage]
+        [(closing, {"episodes": 3, "close_env": True})]
+    )
+    assert isinstance(finished, rlmesh.RunResult) and finished.num_episodes == 3
+    assert finished.clock is not None
+    assert type(interrupt) is KeyboardInterrupt
+
+
+def test_a_run_that_finished_is_whole_when_ctrl_c_comes_as_its_env_closes(
+    closing: _InterruptedClose,
+) -> None:
+    told: list[rlmesh.RunResult] = []
+
+    class Keeps(rlmesh.RunHooks):
+        def on_run_end(self, result: rlmesh.RunResult) -> None:
+            told.append(result)
+
+    with pytest.raises(rlmesh.Interrupted) as caught:
+        rlmesh.Model(lambda _: 0).run(
+            closing, episodes=3, close_env=True, hooks=Keeps()
+        )
+    for result in (told[0], caught.value.result):
+        assert result.num_episodes == 3
+        assert result.clock is not None and result.telemetry
 
 
 class _RaisesOnReset(_TwoStepEnv):

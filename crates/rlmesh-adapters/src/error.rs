@@ -1,4 +1,4 @@
-pub use crate::role::{Error as AdapterResolutionError, ErrorCode};
+pub use crate::binder::{Error as AdapterResolutionError, ErrorCode};
 
 #[derive(Debug, Clone, thiserror::Error)]
 #[error("{message}")]

@@ -151,6 +151,7 @@ impl EnvServer {
         announce: bool,
         declared: Option<&str>,
     ) -> Result<EnvServer> {
+        crate::settings::validation_policy()?;
         let mut served = match served {
             Served::Lanes(lanes) if lanes.is_empty() => {
                 return Err(Error::invalid_argument(

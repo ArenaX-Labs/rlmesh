@@ -252,10 +252,6 @@ fn the_v1_gripper_snap_and_the_edge_snap_are_one_rule() {
         let out = transform_action(&v1, &action).expect("v1 action");
         let got = f32::from_le_bytes(out.to_contiguous_bytes()[24..28].try_into().expect("f32"));
         let edge = convert::binary(f64::from(g), 0.0, 1.0);
-        if g == 0.5 {
-            assert_eq!(got, 0.0);
-            continue;
-        }
         assert_eq!(f64::from(got), edge * 2.0 - 1.0, "g = {g}");
     }
 }

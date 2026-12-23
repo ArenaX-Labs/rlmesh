@@ -1,0 +1,87 @@
+use std::collections::BTreeMap;
+
+use rlmesh_spaces::scalar::{Scalar, check_int_in_dtype_range, decode_scalars, encode_scalars};
+use rlmesh_spaces::{DType, Tensor};
+
+use crate::error::ApplyError;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Value {
+    None,
+    Bool(bool),
+    Int(i64),
+    /// One frame of a chunk, where a `List` is the chunk itself.
+    Tuple(Vec<Value>),
+    Tensor(Tensor),
+    Text(String),
+    Bytes(Vec<u8>),
+    Number(f64),
+    List(Vec<Value>),
+    Map(BTreeMap<String, Value>),
+}
+
+fn decoded<T>(tensor: &Tensor, read: impl Fn(f64) -> T) -> Vec<T> {
+    let dtype = tensor.dtype();
+    let bytes = tensor.to_contiguous_bytes();
+    decode_scalars(&bytes, dtype)
+        .expect("a constructed tensor has a concrete dtype and whole elements")
+        .iter()
+        .map(|scalar| read(scalar.to_f64(dtype)))
+        .collect()
+}
+
+pub fn to_f64_vec(tensor: &Tensor) -> Vec<f64> {
+    decoded(tensor, |value| value)
+}
+
+pub fn to_f32_vec(tensor: &Tensor) -> Vec<f32> {
+    decoded(tensor, |value| value as f32)
+}
+
+pub fn tensor_from_f32(shape: Vec<i64>, data: &[f32]) -> Tensor {
+    let bytes: Vec<u8> = data.iter().flat_map(|value| value.to_le_bytes()).collect();
+    Tensor::from_vec(bytes, shape, DType::Float32).expect("f32 byte length matches shape")
+}
+
+pub fn cast(tensor: &Tensor, target: DType) -> Result<Tensor, ApplyError> {
+    if tensor.dtype() == target {
+        return Ok(tensor.clone());
+    }
+    encode_f64_to(to_f64_vec(tensor), tensor.shape().to_vec(), target)
+}
+
+/// An integer target refuses a fraction or an overflow rather than wrapping.
+pub fn encode_f64_to(
+    values: Vec<f64>,
+    shape: Vec<i64>,
+    target: DType,
+) -> Result<Tensor, ApplyError> {
+    let scalars: Vec<Scalar> = if target == DType::Bool || target.is_integer() {
+        let mut out = Vec::with_capacity(values.len());
+        for value in values {
+            if value.fract() != 0.0 {
+                return Err(ApplyError::new(format!(
+                    "cannot cast non-integral value {value} to {}",
+                    target.name()
+                )));
+            }
+            let integral = value as i64;
+            check_int_in_dtype_range(integral, target)
+                .map_err(|err| ApplyError::new(err.to_string()))?;
+            out.push(Scalar::Int(integral));
+        }
+        out
+    } else {
+        values.into_iter().map(Scalar::Float).collect()
+    };
+    let bytes = encode_scalars(&scalars, target).map_err(|err| ApplyError::new(err.to_string()))?;
+    Tensor::from_vec(bytes, shape, target).map_err(|err| ApplyError::new(err.to_string()))
+}
+
+pub fn shape_usize(tensor: &Tensor) -> Vec<usize> {
+    tensor
+        .shape()
+        .iter()
+        .map(|&dim| usize::try_from(dim).unwrap_or(0))
+        .collect()
+}

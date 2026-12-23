@@ -6,20 +6,23 @@ import dataclasses
 import json
 import math
 import warnings
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from typing import Any, cast
 
 from ..._rlmesh import adapters_spec_normalize, adapters_unknown_word
 from .custom_encoding import LOCAL_ARM, CustomEncoding
 
 
+def spec_json(side: str, raw: Mapping[str, Any], *, allow_custom: bool = True) -> str:
+    """A spec dict as canonical JSON; ``allow_custom`` is False where it is published."""
+    return adapters_spec_normalize(side, json.dumps(raw, allow_nan=False), allow_custom)
+
+
 def normalize_spec(
-    side: str, raw: Mapping[str, Any], *, allow_custom: bool
+    side: str, raw: Mapping[str, Any], *, allow_custom: bool = True
 ) -> dict[str, Any]:
-    """Validate and canonicalize a spec dict; ``allow_custom`` is False where it is published."""
-    return json.loads(
-        adapters_spec_normalize(side, json.dumps(raw, allow_nan=False), allow_custom)
-    )
+    """Validate and canonicalize a spec dict."""
+    return json.loads(spec_json(side, raw, allow_custom=allow_custom))
 
 
 def _words(field: str, value: Any) -> Iterator[tuple[str, str]]:
@@ -61,24 +64,76 @@ def one_or_many(value: Any) -> Any:
     return value
 
 
+# Written by an author as any iterable, a NumPy array among them.
+_SEQUENCES = frozenset(
+    {"range", "clip", "reshape", "labels", "render", "offsets", "value"}
+)
+
+
+def fields_to_wire(item: Any, names: Iterable[str] | None = None) -> dict[str, Any]:
+    """A dataclass as its wire object.
+
+    A value goes as it is, and only an unset one is left out, because the Rust codec
+    is what refuses a wrong type.
+    """
+    out: dict[str, Any] = {}
+    for field in dataclasses.fields(item):
+        value = getattr(item, field.name)
+        unset = value is None and field.default is None
+        if unset or (names is not None and field.name not in names):
+            continue
+        # An actuator's ``clip`` is a flag.
+        if field.name in _SEQUENCES and field.default is not False:
+            value = list(value)
+        per_axis = field.name in ("scale", "offset") and isinstance(value, tuple)
+        out[f"axis_{field.name}" if per_axis else field.name] = _value_to_wire(value)
+    return out
+
+
+def _value_to_wire(value: Any) -> Any:
+    if isinstance(value, CustomEncoding):
+        return encoding_to_wire(value)
+    if dataclasses.is_dataclass(value):
+        return fields_to_wire(value)
+    # NumPy's bool, which JSON does not know.
+    if type(value).__name__ in ("bool", "bool_"):
+        return bool(value)
+    return value
+
+
+def fields_from_wire(
+    data: Mapping[str, Any], fields: Iterable[dataclasses.Field[Any]]
+) -> dict[str, Any]:
+    """The keywords that build a dataclass from its canonical wire object.
+
+    A key kept for a newer reader (``x-``) is no field, and is left out.
+    """
+    out: dict[str, Any] = {}
+    for field in fields:
+        value = data.get(f"axis_{field.name}", data.get(field.name))
+        if value is not None:
+            out[field.name] = (
+                encoding_from_wire(value)
+                if field.name == "encoding"
+                else tuple(cast("list[Any]", value))
+                if isinstance(value, list)
+                else value
+            )
+    return out
+
+
 def _arm_to_wire(arm: Any) -> str:
     return arm if isinstance(arm, str) else LOCAL_ARM
 
 
-def encoding_to_wire(encoding: Any) -> Any:
-    """Render an encoding field to its wire form."""
-    if encoding is None or isinstance(encoding, str):
-        return encoding
-    if isinstance(encoding, tuple):
-        return list(cast("tuple[Any, ...]", encoding))
-    if isinstance(encoding, CustomEncoding):
-        out: dict[str, Any] = {"base": encoding.base, "name": encoding.name}
-        if encoding.from_base is not None:
-            out["from_base"] = _arm_to_wire(encoding.from_base)
-        if encoding.to_base is not None:
-            out["to_base"] = _arm_to_wire(encoding.to_base)
-        return out
-    return encoding
+def encoding_to_wire(encoding: CustomEncoding) -> dict[str, Any]:
+    """Render a custom encoding to its wire object."""
+    out: dict[str, Any] = {"base": encoding.base, "name": encoding.name}
+    if encoding.from_base is not None:
+        out["from_base"] = _arm_to_wire(encoding.from_base)
+    if encoding.to_base is not None:
+        out["to_base"] = _arm_to_wire(encoding.to_base)
+    return out
 
 
 def encoding_from_wire(raw: Any) -> Any:
@@ -170,8 +225,3 @@ def check_labels(what: str, role: str | None, labels: Any) -> tuple[str, ...] | 
     if len(set(names)) != len(names):
         raise ValueError(f"{what} {role!r}: labels must not repeat an axis name")
     return names
-
-
-def to_pair(value: Any) -> tuple[float, float] | None:
-    """A canonical ``[low, high]`` list as a tuple."""
-    return None if value is None else (float(value[0]), float(value[1]))

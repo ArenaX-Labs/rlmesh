@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from collections import OrderedDict, UserDict, namedtuple
+from types import MappingProxyType
+
 import gymnasium
 import numpy as np
 import pytest
@@ -246,3 +249,54 @@ def test_gymnasium_rank2_scalar_low_broadcast_matches_gymnasium() -> None:
 
     np.testing.assert_array_equal(restored.low, source.low)
     np.testing.assert_array_equal(restored.high, source.high)
+
+
+_ARM = np.zeros(2, np.float32)
+_GOOD = {"arm": _ARM, "grip": 1}
+
+
+@pytest.mark.parametrize("framework", ["rlmesh", "numpy"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        _GOOD,
+        {"grip": 1, "arm": _ARM},
+        {**_GOOD, "extra": 0},
+        {**_GOOD, 7: 0},
+        {"arm": _ARM},
+        {"arm": _ARM, "extra": 0},
+        {},
+        {**_GOOD, "grip": 5},
+        {**_GOOD, "grip": 5, "extra": 0},
+        OrderedDict(_GOOD),
+        OrderedDict(_GOOD, extra=0),
+        UserDict(_GOOD),
+        MappingProxyType(_GOOD),
+        namedtuple("Pair", ["arm", "grip"])(_ARM, 1),
+        list(_GOOD.items()),
+        None,
+    ],
+    ids=repr,
+)
+def test_a_dict_space_contains_what_gymnasiums_contains(
+    value: object, framework: str
+) -> None:
+    from rlmesh import spaces
+    from rlmesh.numpy import space_from_spec
+
+    flat = gymnasium.spaces.Dict(
+        {
+            "arm": gymnasium.spaces.Box(-1.0, 1.0, (2,), np.float32),
+            "grip": gymnasium.spaces.Discrete(3),
+        }
+    )
+    pair = gymnasium.spaces.Tuple((flat, gymnasium.spaces.Discrete(2)))
+    for source, given in (
+        (flat, value),
+        (gymnasium.spaces.Dict({"in": flat}), {"in": value}),
+        (pair, (value, 1)),
+    ):
+        space = spaces.from_gymnasium_space(source)
+        if framework == "numpy":
+            space = space_from_spec(space.spec)
+        assert space.contains(given) is source.contains(given)

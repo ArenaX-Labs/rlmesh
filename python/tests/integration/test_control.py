@@ -372,7 +372,8 @@ def test_a_signal_during_a_stop_is_not_kept_by_another_robots_block(
             ):
                 for commands in ticks:
                     play(commands, {"left": l, "right": r})
-                    if turns == 10:
+                    if turns >= 10:
+                        turns = -10**9
                         cart.disarm()""")
     setup = "STOPPING = lambda name: os.kill(os.getpid(), signal.SIGINT)"
     cart = program("pass", run=run, setup=setup)
@@ -715,6 +716,76 @@ def test_a_part_that_cannot_be_stopped_is_named_and_offered_to_nobody(
         f"its safe function failed ({why})"
     ), cart.errors
     assert "ValueError: mine" in cart.errors
+
+
+RETRY = """
+tries, blocks = 0, 0
+def STOPPING(name):
+    global tries
+    if name == "right":
+        tries += 1
+        if FAILS: raise OSError("no reply")
+def estop_ticks():
+    return right.edge_stats()["modes"].get("estop", (0, 0))[0]
+def control_again():
+    global cart, left, right, blocks
+    with Motor("left") as l, Motor("right") as r:
+        cart.connect().arm()
+        while True:
+            blocks += 1
+            try:
+                with cart.control({"right": r.stop, "left": l.stop}) as ticks:
+                    for commands in ticks:
+                        play(commands, {"left": l, "right": r})
+                        if blocks == 1 and turns >= 10: cart.estop()
+                        if blocks > 1 and estop_ticks() > 1: return say("confirmed")
+            except rlmesh.UnsafeError:
+                say("unsafe", estop_ticks() > 1)
+            if blocks == 6: return
+            if ANEW:
+                cart.close()
+                cart = rlmesh.numpy.Robot("cart", session=sys.argv[1])
+                left, right = cart.add("left", WHEEL), cart.add("right", WHEEL)
+                cart.connect()
+"""
+
+
+def test_a_new_block_calls_its_own_safe_function_after_one_that_hung(
+    program: Callable[..., Program],
+) -> None:
+    setup = "STOPPING = lambda name: name == 'right' and time.sleep(3600)"
+    run = """
+try: main()
+except rlmesh.UnsafeError: pass
+cart = rlmesh.numpy.Robot("cart", session=sys.argv[1])
+cart.add("left", WHEEL); cart.add("right", WHEEL); cart.connect()
+with cart.control({"right": lambda: say("new stop"), "left": lambda: None}) as ticks:
+    next(ticks)
+cart.close()
+"""
+    cart = program("raise ValueError", setup=setup, run=run)
+    assert cart.end() == 0, cart.errors
+    assert "new stop" in cart.after_the_last_turn()
+
+
+@pytest.mark.parametrize("anew", [False, True], ids=["the same robot", "a new Robot"])
+@pytest.mark.parametrize("works_at", [None, 5])
+def test_a_new_block_first_makes_safe_what_the_last_one_could_not(
+    program: Callable[..., Program], works_at: int | None, anew: bool
+) -> None:
+    fails = "True" if works_at is None else f"tries < {works_at}"
+    setup = RETRY.replace("FAILS", fails).replace("ANEW", str(anew))
+    cart = program("pass", setup=setup, run="control_again(); cart.close()")
+    assert cart.end() == 0, cart.errors
+    after = [x for x in cart.after_the_last_turn() if not x.startswith("left")]
+    if works_at is None:
+        assert "confirmed" not in after
+        assert after.count("unsafe False") == 6
+    else:
+        assert after == [
+            *(["right stop"] * (works_at - 1) + ["unsafe False"]),
+            *("right stop", "confirmed", "right closed"),
+        ]
 
 
 @pytest.mark.parametrize(
@@ -1310,9 +1381,11 @@ except KeyboardInterrupt:
     over.set(); loop.join()
 while any(t.name == "rlmesh-guard" for t in threading.enumerate()): time.sleep(0.01)
 """
-    setup = f"{SLOW_TO_CLOSE}\nover = threading.Event()"
+    setup = f"{SLOW_TO_CLOSE}\nover, said = threading.Event(), []"
     cart = program(
-        "if turns == 10: say('here')\nif over.is_set(): break", setup=setup, run=run
+        "if not said: say('here'); said.append(1)\nif over.is_set(): break",
+        setup=setup,
+        run=run,
     )
     cart.until("here")
     cart.process.send_signal(signal.SIGINT)

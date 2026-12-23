@@ -12,14 +12,12 @@ pub struct PolicyDecl {
     /// `None` accepts every key.
     pub load_keys: Option<Vec<(String, bool)>>,
     pub spec: Option<SpecArg>,
-    pub workflow_edition: Option<String>,
-    pub edition_conflict: Option<String>,
+    pub edition: Option<String>,
     pub type_name: String,
 }
 
 impl PolicyDecl {
     pub fn of<P: Policy>() -> PolicyDecl {
-        let declared = crate::editions::declared_edition(P::edition(), P::workflow_edition());
         PolicyDecl {
             corners: P::CORNERS,
             context: P::CONTEXT,
@@ -30,16 +28,12 @@ impl PolicyDecl {
                     .collect()
             }),
             spec: P::spec(),
-            workflow_edition: declared.as_ref().ok().cloned().flatten(),
-            edition_conflict: declared.err().map(|err| err.to_string()),
+            edition: P::edition(),
             type_name: std::any::type_name::<P>().to_string(),
         }
     }
 
     pub fn validate(&self) -> Result<()> {
-        if let Some(conflict) = &self.edition_conflict {
-            return Err(Error::invalid_argument(conflict.clone()));
-        }
         let all = Corners::PREDICT
             .union(Corners::PREDICT_CHUNK)
             .union(Corners::PREDICT_BATCH)

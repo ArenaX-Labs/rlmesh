@@ -549,6 +549,7 @@ where
             .map(|lane| groups[gid].pending_roll.contains(lane))
             .collect();
         let rolled = !groups[gid].pending_roll.is_empty();
+        let all_rolled = autoreset_roll.iter().all(|&roll| roll);
         let mut rolled_lanes = Vec::new();
         fan_out_event!(
             self,
@@ -561,7 +562,11 @@ where
                 step: snapshot.step,
                 env_index: snapshot.env_index,
                 rewards: response.rewards.clone(),
-                infos: if rolled { None } else { response.infos.clone() },
+                infos: if all_rolled {
+                    None
+                } else {
+                    response.infos.clone()
+                },
                 terminated,
                 truncated,
                 autoreset_roll,

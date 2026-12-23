@@ -127,7 +127,7 @@ fn vt(context: bool) -> RLMeshModelVtable {
         has_native_chunk: false,
         _reserved1: [0; 2],
         native_chunk: 0,
-        workflow_edition: null(),
+        edition: null(),
         load_keys: null(),
         load_keys_len: 0,
         reset_options: None,

@@ -2,33 +2,33 @@
 //! plans. Within `v1` the JSON only gains optional fields, and the vectors in `conformance/` pin
 //! it.
 
-mod apply;
+mod binder;
 mod envelope;
 mod error;
+mod host;
 mod join;
 mod keys;
 mod resolve;
-mod role;
+pub mod roles;
 mod rotations;
 mod space_json;
 mod space_view;
 mod spec;
 mod stateful;
 
-pub use crate::role::roles;
-use crate::role::{path, plan as plans};
+use crate::binder::{path, plan as plans};
 use rlmesh_spaces::advisory;
 
 pub mod v1 {
     pub use crate::roles;
 
     pub use crate::advisory::{Advisory, AdvisorySeverity};
-    pub use crate::apply::{
+    pub use crate::envelope::{EnvelopeError, Kind, build_describe_envelope};
+    pub use crate::error::{AdapterResolutionError, ErrorCode};
+    pub use crate::host::{
         ApplyError, CustomTransform, Jpeg, NoCustoms, RESAMPLES, SkipCustoms, Value,
         transform_action, transform_obs,
     };
-    pub use crate::envelope::{EnvelopeError, Kind, build_describe_envelope};
-    pub use crate::error::{AdapterResolutionError, ErrorCode};
     pub use crate::join::{JoinError, join, join_for_author};
     pub use crate::keys::{
         DESCRIBE_METADATA_KEY, DESCRIBE_SCHEMA_VERSION, ENV_BRANCH_METADATA_KEY, ENV_METADATA_KEY,
@@ -48,15 +48,14 @@ pub mod v1 {
     pub use crate::spec::{
         AcceptSet, Action, ActionEncoding, Actuator, Attr, CHANNEL_ORDERS, CROP_MODES, ConcatPart,
         Custom, CustomEncoding, EnvFeature, EnvFeatures, EnvImage, EnvState, EnvTags,
-        EnvTagsBuilder, EnvText, FRAMES, Field, FitMode, FrameLaw, FrameRef, Image, ImageLayout,
-        ImageTag, InputNode, ModelLeaf, ModelSpec, ModelSpecBuilder, Normalize, ObsLeaf, ObsNode,
-        PROVENANCES, PartSource, Polarity, Provenance, REFERENCES, ReferenceLaw, RolePolicy,
-        RotationEncoding, RotationLiteral, SplitLayout, StackPad, State, StateContainer,
-        StateEncoding, StateTag, Text, TextContainer, TextTag, Timing, UnknownFeature, parse,
-        parse_value, read_marked_tags, read_peer_tags, reject_bare_fields_env,
-        reject_bare_fields_model, reject_unknowns_env, reject_unknowns_model,
-        reject_unsanctioned_roles_env, reject_unsanctioned_roles_model, render_requests, role,
-        unknown_word, unknown_words,
+        EnvTagsBuilder, EnvText, FRAMES, Field, FitMode, FrameRef, Image, ImageLayout, ImageTag,
+        InputNode, ModelLeaf, ModelSpec, ModelSpecBuilder, Normalize, ObsLeaf, ObsNode,
+        PROVENANCES, PartSource, Polarity, Provenance, REFERENCES, RolePolicy, RotationEncoding,
+        RotationLiteral, SplitLayout, StackPad, State, StateContainer, StateEncoding, StateTag,
+        Text, TextContainer, TextTag, Timing, UnknownFeature, parse, parse_value, read_marked_tags,
+        read_peer_tags, reject_bare_fields_env, reject_bare_fields_model, reject_unknowns_env,
+        reject_unknowns_model, reject_unsanctioned_roles_env, reject_unsanctioned_roles_model,
+        render_requests, role, unknown_word, unknown_words,
     };
     pub use crate::stateful::{
         EncodingTransform, FrameBuffers, MAX_EXECUTION_HORIZON, NoEncodings, apply_actions,

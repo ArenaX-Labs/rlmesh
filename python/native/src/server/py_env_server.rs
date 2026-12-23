@@ -599,7 +599,7 @@ fn run_marked(
                 }
                 PyServerEnv::Vector(env) => {
                     run_env_server(
-                        WireEnvAdapter::new(*env),
+                        WireEnvAdapter::new(*env).map_err(|err| err.to_string())?,
                         binding,
                         options,
                         workflow_edition,
