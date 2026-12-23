@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from .._models._view import RENDER_SOURCE
-
 #: An added field keeps the tag; a breaking change gets a new one.
 SCHEMA = "rlmesh.result.v1"
 
@@ -16,7 +14,6 @@ DEFAULT_VIDEO_INFO_KEYS = ("video_artifact_path", "video_url")
 
 DEFAULT_CAMERA = "default"
 
-RENDER_CAMERA = RENDER_SOURCE
 
 DEFAULT_FPS = 30
 
