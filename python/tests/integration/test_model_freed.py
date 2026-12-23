@@ -312,15 +312,14 @@ def test_close_runs_once_and_only_when_asked() -> None:
 
 _ENDS_WHILE_SERVING = """
 import threading, rlmesh, rlmesh.numpy
-from live_support import free_host_port, wait_until
+from live_support import wait_until
 
 class M(rlmesh.numpy.Model):
     def predict(self, observation): return 0
     def close(self): print("CLOSED", flush=True)
 
-base = free_host_port()
 def serve():
-    M().serve(base, name="policy")
+    M().serve("127.0.0.1:0", name="policy")
 threading.Thread(target=serve, daemon=True).start()
 from rlmesh._exit import serving_models
 wait_until("the model to serve", lambda: len(serving_models))

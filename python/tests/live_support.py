@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import socket
 import subprocess
 import sys
 import tempfile
@@ -37,22 +36,27 @@ def participant(session: str, name: str) -> str:
     return f"{session.partition('#')[0].rstrip('/')}/{name}"
 
 
-def free_host_port() -> str:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return f"127.0.0.1:{probe.getsockname()[1]}"
-
-
 @contextmanager
 def served_model(model: Any, name: str = "policy", **options: Any) -> Iterator[str]:
-    base = free_host_port()
+    from rlmesh._rlmesh import set_ready_hook
+
+    ports: list[int] = []
     thread = threading.Thread(
-        target=model.serve, args=(base,), kwargs={"name": name, **options}
+        target=model.serve, args=("127.0.0.1:0",), kwargs={"name": name, **options}
     )
-    thread.start()
+
+    def hear(ready: Any) -> None:
+        if ready["kind"] == "model":
+            ports.append(ready["port"])
+
+    set_ready_hook(hear)
     try:
-        yield f"{base}/{name}"
+        thread.start()
+        wait_until("the model to serve", lambda: ports or not thread.is_alive())
+        assert ports, "the model stopped before it served"
+        yield f"127.0.0.1:{ports[0]}/{name}"
     finally:
+        set_ready_hook(None)
         model.close()
         thread.join(10)
         assert not thread.is_alive()

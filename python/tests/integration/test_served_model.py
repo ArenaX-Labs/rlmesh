@@ -514,7 +514,7 @@ def test_horizon_defaults_use_rust_selection_and_preserve_action_bytes(
 
 
 SERVE_IN_ITS_OWN_PROCESS = """
-import socket, rlmesh
+import rlmesh
 
 class Policy(rlmesh.Model):
     edition = "2026.12"
@@ -523,11 +523,10 @@ class Policy(rlmesh.Model):
         return 1
 
 # A loopback server keeps its key in the runtime directory, where the driver finds it.
-with socket.socket() as probe:
-    probe.bind(("127.0.0.1", 0))
-    base = f"127.0.0.1:{probe.getsockname()[1]}"
-print(base, flush=True)
-Policy().serve(base, name="policy")
+rlmesh._rlmesh.set_ready_hook(
+    lambda ready: print(f"127.0.0.1:{ready['port']}", flush=True)
+)
+Policy().serve("127.0.0.1:0", name="policy")
 """
 
 DRIVE_MANY_ROUTES = """

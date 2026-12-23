@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 import pytest
-from live_support import free_host_port, wait_until
+from live_support import wait_until
 
 if TYPE_CHECKING:
     from rlmesh import EnvServer, ServeOptions
@@ -1163,18 +1163,25 @@ def test_an_interrupt_ends_a_run_that_waits_for_a_server_that_never_answers(
 
 
 _FORKS_WITH_A_MODEL = """
-import os, signal, sys, threading, time, rlmesh.numpy
+import os, signal, sys, threading, rlmesh.numpy
+from live_support import wait_until
 
 class One(rlmesh.numpy.Model):
     def predict(self, observation):
         return 0
 
-env, base, held = sys.argv[1:]
+env, held = sys.argv[1:]
 model = One()
 if held == "serving":
-    serve = threading.Thread(target=model.serve, args=(base,), kwargs={"name": "one"})
+    ports = []
+    rlmesh._rlmesh.set_ready_hook(lambda ready: ports.append(ready["port"]))
+    serve = threading.Thread(
+        target=model.serve, args=("127.0.0.1:0",), kwargs={"name": "one"}
+    )
     serve.start()
-    rlmesh.numpy.Model(f"{base}/one").run(env, episodes=1)
+    wait_until("the model to serve", lambda: ports)
+    address = f"127.0.0.1:{ports[0]}/one"
+    rlmesh.numpy.Model(address).run(env, episodes=1)
 else:
     binding = model.bind(env)
     binding.reset()
@@ -1186,7 +1193,7 @@ if child == 0:
     sys.exit(0)
 print("child ended with", os.waitpid(child, 0)[1], flush=True)
 if held == "serving":
-    rlmesh.numpy.Model(f"{base}/one").run(env, episodes=1)
+    rlmesh.numpy.Model(address).run(env, episodes=1)
     model.close()
     serve.join()
 else:
@@ -1213,9 +1220,9 @@ def test_a_forked_child_exits_while_its_parent_serves_or_binds_a_model(
                 "-c",
                 _FORKS_WITH_A_MODEL,
                 server.address,
-                free_host_port(),
                 held,
             ],
+            env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
             capture_output=True,
             text=True,
             timeout=60,

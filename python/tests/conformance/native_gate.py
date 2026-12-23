@@ -1,12 +1,11 @@
 from __future__ import annotations
 
+import json
 import os
 import shlex
 import shutil
-import socket
 import subprocess
 import sys
-import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -16,6 +15,7 @@ from typing import Any
 import pytest
 import rlmesh
 import rlmesh.numpy
+from live_support import served_model, wait_until
 
 sys.path.insert(0, str(Path(__file__).parent))
 from test_gym_conformance import (
@@ -37,9 +37,10 @@ if not COMMAND:
 UNSUPPORTED = "unsupported: "
 
 
-def program(*args: str) -> subprocess.Popen[str]:
+def program(*args: str, **env: str) -> subprocess.Popen[str]:
     return subprocess.Popen(
         [*COMMAND, *args],
+        env={**os.environ, **env},
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -206,19 +207,15 @@ def test_a_native_client_drives_a_python_env(verb: str, name: str) -> None:
     assert_echoed(env)
 
 
-def free_base() -> str:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return f"127.0.0.1:{probe.getsockname()[1]}"
-
-
 @contextmanager
-def native_model() -> Iterator[str]:
-    address = f"{free_base()}/policy"
-    child = program("model", address)
+def native_model(folder: Path) -> Iterator[str]:
+    ready = folder / "ready.json"
+    child = program("model", "127.0.0.1:0/policy", RLMESH_READY_FILE=str(ready))
     try:
         assert first_line(child) == "serving"
-        yield address
+        wait_until("the model", lambda: ready.exists() or child.poll() is not None)
+        port = json.loads(ready.read_text(encoding="utf-8"))["port"]
+        yield f"127.0.0.1:{port}/policy"
         stop(child)
     finally:
         if child.poll() is None:
@@ -227,20 +224,20 @@ def native_model() -> Iterator[str]:
 
 
 @pytest.mark.parametrize("name", CLIENT_SPACES)
-def test_python_runs_a_native_model(name: str) -> None:
+def test_python_runs_a_native_model(name: str, tmp_path: Path) -> None:
     with (
         python_env(name) as (env, server),
-        native_model() as address,
+        native_model(tmp_path) as address,
     ):
         result = rlmesh.Model(address).run(server.address, episodes=2)
     assert len(result.episodes) == 2
     assert_echoed(env)
 
 
-def test_python_binds_a_native_model() -> None:
+def test_python_binds_a_native_model(tmp_path: Path) -> None:
     with (
         python_env("dict_nested") as (env, server),
-        native_model() as address,
+        native_model(tmp_path) as address,
         rlmesh.Model(address).bind(server.address) as binding,
     ):
         for seed in (0, 1):
@@ -252,17 +249,7 @@ def test_python_binds_a_native_model() -> None:
 
 @pytest.mark.parametrize("name", CLIENT_SPACES)
 def test_a_native_client_runs_a_python_model(name: str) -> None:
-    with python_env(name) as (env, server):
-        base = free_base()
-        model = rlmesh.Model(lambda observation: observation)
-        serving = threading.Thread(
-            target=model.serve, args=(base,), kwargs={"name": "policy"}
-        )
-        serving.start()
-        try:
-            out = call("remote-model", f"{base}/policy", server.address)
-        finally:
-            model.close()
-            serving.join(timeout=30)
-        assert "episodes=2" in out
+    model = rlmesh.Model(lambda observation: observation)
+    with python_env(name) as (env, server), served_model(model) as address:
+        assert "episodes=2" in call("remote-model", address, server.address)
     assert_echoed(env)

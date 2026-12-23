@@ -1,13 +1,12 @@
 from __future__ import annotations
 
-import threading
 from typing import Any, ClassVar
 
 import gymnasium as gym
 import numpy as np
 import pytest
 import rlmesh
-from live_support import NoViewer
+from live_support import NoViewer, served_model
 from rlmesh.numpy import Model
 
 CHUNK = 16
@@ -222,14 +221,6 @@ class _PredictOnly(Model):
         return np.zeros(1, np.float32)
 
 
-def _serve(model: Any, port: int) -> tuple[str, threading.Thread]:
-    thread = threading.Thread(
-        target=model.serve, args=(f"127.0.0.1:{port}",), kwargs={"name": "policy"}
-    )
-    thread.start()
-    return f"127.0.0.1:{port}/policy", thread
-
-
 @pytest.mark.parametrize(
     ("served", "refusal"),
     [
@@ -242,30 +233,20 @@ def _serve(model: Any, port: int) -> tuple[str, threading.Thread]:
     ids=["predict-only", "no-corners"],
 )
 def test_a_served_model_that_cannot_be_known_to_chunk_is_refused_before_a_reset(
-    served: Any, refusal: str, session_port: int
+    served: Any, refusal: str
 ) -> None:
-    model = served()
-    address, thread = _serve(model, session_port)
-    try:
+    with served_model(served()) as address:
         env = WorldModel()
         with pytest.raises(ValueError, match=refusal):
             rlmesh.Model(address).run(env, seeds=[1], max_episode_steps=CAP)
         assert env.resets == 0
-    finally:
-        model.close()
-        thread.join()
 
 
-def test_a_served_model_that_lists_its_chunk_corner_runs(session_port: int) -> None:
-    model = Chunked()
-    address, thread = _serve(model, session_port)
-    try:
+def test_a_served_model_that_lists_its_chunk_corner_runs() -> None:
+    with served_model(Chunked()) as address:
         env = WorldModel()
         result = rlmesh.Model(address).run(env, seeds=[1], max_episode_steps=CAP)
         assert result.num_episodes == 1 and env.hand_stepped == 0
-    finally:
-        model.close()
-        thread.join()
 
 
 class _ShortChunks(Model):
