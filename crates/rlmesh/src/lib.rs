@@ -168,8 +168,7 @@ pub mod env;
 mod error;
 pub mod ext;
 mod lifecycle;
-#[doc(hidden)]
-pub mod lock;
+mod lock;
 #[doc(hidden)]
 pub mod lockstep;
 mod model;
