@@ -1,11 +1,8 @@
-use std::sync::LazyLock;
 use std::time::Duration;
 
 use crate::editions::DriverDefaults;
 use rlmesh_spaces::{AutoresetMode, EnvContract, MetaValue, SpaceSpec};
 use serde::{Deserialize, Serialize};
-
-static EMPTY_SPACE_SPEC: LazyLock<SpaceSpec> = LazyLock::new(SpaceSpec::default);
 
 /// Metadata key under which an env lists the reserved reset options it wants (strings). A run sends
 /// it no other.
@@ -221,38 +218,12 @@ impl RuntimeSessionSpec {
         )
     }
 
-    pub fn env_context(&self) -> crate::run::runtime::hooks::RuntimeEnvContext {
-        crate::run::runtime::hooks::RuntimeEnvContext {
-            env_id: self.env_id.clone(),
-            env_component_id: self.env_component_id.clone(),
-            model_component_id: self.model_component_id.clone(),
-            lane: None,
-        }
-    }
-
     pub fn observation_space(&self) -> Option<&SpaceSpec> {
         self.env_contract.observation_space.as_ref()
     }
 
     pub fn action_space(&self) -> Option<&SpaceSpec> {
         self.env_contract.action_space.as_ref()
-    }
-
-    pub(crate) fn observation_space_validated(&self) -> &SpaceSpec {
-        debug_assert!(
-            self.observation_space().is_some(),
-            "observation_space accessed before validate()"
-        );
-        self.observation_space()
-            .unwrap_or_else(|| &EMPTY_SPACE_SPEC)
-    }
-
-    pub(crate) fn action_space_validated(&self) -> &SpaceSpec {
-        debug_assert!(
-            self.action_space().is_some(),
-            "action_space accessed before validate()"
-        );
-        self.action_space().unwrap_or_else(|| &EMPTY_SPACE_SPEC)
     }
 }
 

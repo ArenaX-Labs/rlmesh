@@ -52,8 +52,9 @@ where
         self.schedule
             .for_route(self.deliver_history)
             .map_err(|err| RuntimeError::InvalidSpec(err.to_string()))?;
-        self.action_space = Arc::new(self.spec.action_space_validated().clone());
-        self.observation_space = Arc::new(self.spec.observation_space_validated().clone());
+        self.action_space = Arc::new(self.spec.action_space().cloned().unwrap_or_default());
+        self.observation_space =
+            Arc::new(self.spec.observation_space().cloned().unwrap_or_default());
         self.instruction_leaf = instruction_leaf(&self.contract);
         let mut state = RouteState::new(&self.spec);
         let telemetry = Arc::new(Mutex::new(Aggregator::default()));
