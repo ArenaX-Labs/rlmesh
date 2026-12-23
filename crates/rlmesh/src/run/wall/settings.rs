@@ -26,8 +26,12 @@ pub struct WallRun {
     pub chunks_sent: u64,
     /// Predicted chunks dropped whole, for every part, by reason, every reason present:
     /// `lease_changed` (the robot was stopped or changed hands while the model predicted) and
-    /// `not_finite` (an action held NaN or an infinity).
+    /// `not_finite` (an action held NaN, an infinity, or a rotation with no direction: near zero,
+    /// or two columns nearly parallel).
     pub dropped: BTreeMap<String, u64>,
+    /// Chunks the robot refused, by reason, as it last reported them (once a second), such as
+    /// `invalid_value`, `too_old` or `clock_uncertain`. Empty when it refused none.
+    pub refused: BTreeMap<String, u64>,
     /// Starts a shadow run predicted, sending nothing.
     pub shadow_predictions: u64,
     /// Gripper values the model gave below 0 or above 1, sent as 0 or 1.
@@ -67,6 +71,10 @@ impl fmt::Display for WallRun {
             let dropped: u64 = self.dropped.values().sum();
             if dropped > 0 {
                 write!(f, ", {dropped} dropped")?;
+            }
+            let refused: u64 = self.refused.values().sum();
+            if refused > 0 {
+                write!(f, ", {refused} refused by the robot")?;
             }
             if let Some(lost) = self.lost_steps.filter(|lost| *lost > 0) {
                 write!(f, ", {lost} of its delta steps lost")?;

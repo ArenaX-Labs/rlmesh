@@ -159,7 +159,12 @@ pub fn publish(robot: &Robot, path: &str, now: i64) {
             robot.publish(path, now, &[&[7_u8; 8 * 6 * 3]]).unwrap();
         }
         "tcp" | "arm/tcp" => {
-            let (pos, rot) = (f32s(&[0.1, 0.2, 0.3]), f32s(&[0.0, 0.0, 0.0, 1.0]));
+            let part = robot.part(path).unwrap();
+            let straight: &[f32] = match part.fields[1].shape[0] {
+                6 => &[1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+                _ => &[0.0, 0.0, 0.0, 1.0],
+            };
+            let (pos, rot) = (f32s(&[0.1, 0.2, 0.3]), f32s(straight));
             robot.publish(path, now, &[&pos, &rot]).unwrap();
         }
         "gripper" => {

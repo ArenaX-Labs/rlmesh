@@ -544,7 +544,7 @@ def test_the_lines_a_refusal_prints_build_the_spec_that_runs() -> None:
             return self.predict_chunk(observation, 1)[0]
 
         def predict_chunk(self, observation: Any, horizon: int) -> Any:
-            return np.tile(np.array([90, 90], np.float32), (4, 1))
+            return np.tile(np.array([np.pi / 2] * 2, np.float32), (4, 1))
 
     def spec(line: adapt.Actuator, *allow: str) -> adapt.ModelSpec:
         return adapt.ModelSpec(input={}, output=adapt.Action(line), allow=allow)
@@ -553,8 +553,8 @@ def test_the_lines_a_refusal_prints_build_the_spec_that_runs() -> None:
         adapt.ACTION_JOINT_POS,
         dim=2,
         labels=["a", "b"],
-        unit=degree,
-        scale=[degree, -degree],
+        unit=1.0,
+        scale=[1 / degree, -1 / degree],
     )
     with rlmesh.Host() as host:
         robot = rlmesh.numpy.Robot("arm", session=host)
@@ -567,13 +567,15 @@ def test_the_lines_a_refusal_prints_build_the_spec_that_runs() -> None:
         with closing(robot):
             robot.connect()
             robot.arm()
-            with pytest.raises(ValueError, match="say it once") as refused:
+            with pytest.raises(
+                ValueError, match="no robot is told that far"
+            ) as refused:
                 Turns(spec=spec(raw)).run(robot.address, clock=CLOCK, duration=WAIT)
             text = str(refused.value)
             assert '"convert_units"' in text, text
             line = next(line for line in text.splitlines() if line.startswith("    "))
             pasted = eval(line, {"Actuator": adapt.Actuator})
-            assert pasted.scale == (1.0, -1.0) and pasted.unit == degree
+            assert pasted.scale == raw.scale and pasted.unit == 0.0174533
             model = Turns(spec=spec(pasted, "convert_units"))
             with ThreadPoolExecutor(1) as pool:
                 run = pool.submit(model.run, robot.address, clock=CLOCK, duration=2)
@@ -585,5 +587,5 @@ def test_the_lines_a_refusal_prints_build_the_spec_that_runs() -> None:
                     return bool(dues) or run.done()
 
                 wait_until("a command", commanded)
-                assert np.allclose(dues[0], [np.pi / 2, -np.pi / 2])
+                assert np.allclose(dues[0], [np.pi / 2, -np.pi / 2], atol=1e-4)
                 run.result(WAIT)

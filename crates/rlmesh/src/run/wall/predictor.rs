@@ -2,11 +2,13 @@
 //! model's, its adapter and chunk predict run, and the flat actions split per commanded part.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use rlmesh_session::cache::Observation;
 use rlmesh_session::controller::{Predictor, Step};
 use rlmesh_session::spec::apply::{Tensor, Value as PartValue};
+use rlmesh_session::spec::rotation::{Rotation, proper};
 use rlmesh_spaces::{SpaceSpec, SpaceValue};
 use tokio_util::sync::CancellationToken;
 
@@ -57,6 +59,8 @@ pub(crate) struct WallPredictor<'a, 'h> {
     pub(crate) starts: i64,
     /// Gripper values out of 0 to 1.
     pub(crate) clamped: u64,
+    /// Told of each chunk that may go out, before it does.
+    pub(crate) sent: Option<Arc<AtomicU64>>,
     episode: EpisodeInfo,
     started: Option<Started>,
     /// A hook stopped the run on an action it saw, so that start's chunk was never sent.
@@ -87,6 +91,7 @@ impl<'a, 'h> WallPredictor<'a, 'h> {
             stop_reason: None,
             starts: 0,
             clamped: 0,
+            sent: None,
             episode,
             started: None,
             withheld: false,
@@ -179,6 +184,28 @@ impl<'a, 'h> WallPredictor<'a, 'h> {
             ));
         };
         Ok((floats(&tensor)?, shown))
+    }
+
+    /// `vector` with each rotation as one a robot can take: a network's quaternion is never of
+    /// length 1, nor its columns square to each other. One with no direction left is not finite,
+    /// so the loop drops the chunk.
+    fn turn(&self, mut vector: Vec<f64>) -> Vec<f64> {
+        let fields = self.route.contract.commands.iter().flat_map(|c| &c.fields);
+        for field in fields {
+            let Some(rotation) = Rotation::from_name(&field.rotation) else {
+                continue;
+            };
+            let Some(values) = vector.get_mut(field.offset..field.offset + field.len) else {
+                continue;
+            };
+            for turn in values.chunks_exact_mut(rotation.width() as usize) {
+                match proper(turn, rotation) {
+                    Some(proper) => turn.copy_from_slice(&proper),
+                    None => turn.fill(f64::INFINITY),
+                }
+            }
+        }
+        vector
     }
 
     /// `vector` with each gripper's value in 0 closed to 1 open, the only ones its kind has.
@@ -287,6 +314,7 @@ impl<'a, 'h> WallPredictor<'a, 'h> {
         for (i, frame) in frames.into_iter().enumerate() {
             let (vector, shown) = self.frame(frame, i == 0)?;
             action = action.or(shown);
+            let vector = self.turn(vector);
             vectors.push(self.clamp(vector));
         }
         if let Some(observed) = shown {
@@ -317,6 +345,9 @@ impl Predictor for WallPredictor<'_, '_> {
     ) -> Result<Vec<(String, PartValue)>> {
         let out = self.start(observation);
         self.starts += 1;
+        if let Some(sent) = &self.sent {
+            sent.fetch_add(self.route.actions.len() as u64, Ordering::Relaxed);
+        }
         out
     }
 

@@ -179,9 +179,15 @@ class WallRun:
     chunks_sent: int
     #: Predicted chunks dropped whole, for every part, by reason, every reason
     #: present: ``lease_changed`` (the robot was stopped or changed hands while
-    #: the model predicted) and ``not_finite`` (an action held NaN or an
-    #: infinity).
+    #: the model predicted) and ``not_finite`` (an action held NaN, an
+    #: infinity, or a rotation with no direction: near zero, or two columns
+    #: nearly parallel).
     dropped: Mapping[str, int]
+    #: Chunks the robot refused, by reason, as it last reported them (once a
+    #: second), such as ``invalid_value``, ``too_old`` or ``clock_uncertain``.
+    #: Empty when it refused none. A run whose robot took no chunk at all
+    #: raises :class:`RuntimeError`.
+    refused: Mapping[str, int]
     #: Starts a shadow run predicted, sending nothing.
     shadow_predictions: int
     #: Gripper values the model gave below 0 or above 1, sent as 0 or 1.
@@ -216,6 +222,8 @@ class WallRun:
             )
             if dropped := sum(self.dropped.values()):
                 text += f", {dropped} dropped"
+            if refused := sum(self.refused.values()):
+                text += f", {refused} refused by the robot"
             if self.lost_steps:
                 text += f", {self.lost_steps} of its delta steps lost"
             if self.clamped:

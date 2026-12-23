@@ -362,7 +362,10 @@ fn split_of_a_binary_gripper_is_the_middle_of_the_range_its_spec_states() {
     let robot = world.publishing(&ALL);
     let twice = grips(r#", "range": [-1, 1], "threshold": 0"#);
     let always_open = refused(&world, &robot, &twice, answer(-0.3));
-    assert!(always_open.contains("threshold=0.5"), "{always_open}");
+    assert!(
+        always_open.contains("binary=True, polarity=\"open\", threshold=0.0)"),
+        "{always_open}"
+    );
 }
 
 #[test]
@@ -818,4 +821,95 @@ fn gripper_values_out_of_its_range_are_sent_as_its_ends_and_counted_and_lost_ste
         assert_eq!(gripper, sent);
         assert!(wall.clamped > 0 && wall.lost_steps.is_some(), "{wall:?}");
     }
+}
+
+/// A robot commanded by an absolute pose in `rotation`, and the spec of a model that gives one.
+fn posed(rotation: &str, width: usize) -> (String, String) {
+    let robot = format!(
+        r#"{{"tcp": {{"kind": "pose", "frame": "robot_base", "child": "tool0", "hz": 100,
+            "rotation": "{rotation}", "command": "absolute", "safe": "hold",
+            "max_action_age_ms": 1000}}}}"#
+    );
+    let spec = format!(
+        r#"{{"input": {{}}, "output": {{"components": [
+            {{"dim": 3, "role": "action/eef_pos", "unit": 1, "frame": "robot_base"}},
+            {{"dim": {width}, "role": "action/eef_rot", "frame": "robot_base",
+              "encoding": "{rotation}"}}]}}}}"#
+    );
+    (robot, spec)
+}
+
+#[test]
+fn turn_a_network_gives_is_sent_as_a_rotation_and_one_without_direction_is_dropped() {
+    let given: [(&str, [&[f32]; 3]); 2] = [
+        (
+            "quat_xyzw",
+            [
+                &[0.0, 0.0, 0.48, 0.64],
+                &[0.0, 0.0, 0.6, 0.8],
+                &[0.0, 0.01, 0.0, -0.02],
+            ],
+        ),
+        (
+            "rot6d",
+            [
+                &[0.9, 0.0, 0.0, 0.3, 1.2, 0.0],
+                &[1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+                &[1.0, 0.0, 0.0, 1.0, 0.01, 0.0],
+            ],
+        ),
+    ];
+    for (rotation, [raw, proper, faint]) in given {
+        let (robot, spec) = posed(rotation, raw.len());
+        let world = World::start(&robot);
+        world.arm();
+        let robot = world.publishing(&["tcp"]);
+        let action = |turn: &[f32]| [&[0.4, 0.0, 0.3], turn].concat();
+        let model = spec_model(&Always(action(raw)), &spec);
+        let (moved, result) = during(&model, &world.address(), at(wall(20.0, 1)), |_| {
+            robot.until("tcp", |_| true)
+        });
+        let counted = result.unwrap().wall.unwrap();
+        let turn = &moved[moved.len() - proper.len()..];
+        let off = turn.iter().zip(proper).map(|(a, b)| (a - b).abs());
+        assert!(off.fold(0.0, f32::max) < 1e-5, "{rotation}: {moved:?}");
+        assert!(counted.refused.is_empty(), "{counted:?}");
+        drop(robot);
+
+        let robot = world.publishing(&["tcp"]);
+        let model = spec_model(&Always(action(faint)), &spec);
+        let ((), result) = during(&model, &world.address(), at(wall(20.0, 1)), |run| {
+            run.step(3);
+        });
+        let counted = result.unwrap().wall.unwrap();
+        assert_eq!(counted.chunks_sent, 0, "{counted:?}");
+        assert!(counted.dropped["not_finite"] >= 2, "{counted:?}");
+        assert!(robot.dispatched.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn taken_by_nothing_a_run_fails_and_says_why_the_robot_refused_its_chunks() {
+    let world = World::start(
+        r#"{"arm": {"kind": "joints", "names": ["a", "b"], "fields": ["pos"], "hz": 100,
+            "command": "position", "safe": "stop", "max_action_age_ms": 1000,
+            "max_clock_error_ms": 0.000001}}"#,
+    );
+    world.arm();
+    let robot = world.publishing(&["arm"]);
+    let spec = r#"{"input": {}, "output": {"components": [
+        {"dim": 2, "role": "action/joint_pos", "labels": ["a", "b"], "unit": 1}]}}"#;
+    let model = spec_model(&Always(vec![0.1, 0.1]), spec);
+    let options = RunOptions {
+        duration: Some(Duration::from_secs(1)),
+        ..at(wall(20.0, 1))
+    };
+    let why = run(&model, &world.address(), options)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        why.contains("the robot took none of the") && why.contains("clock_uncertain"),
+        "{why}"
+    );
+    assert!(robot.dispatched.lock().unwrap().is_empty());
 }

@@ -34,7 +34,9 @@
 //! | `held` | A part someone of the same or a higher class holds refuses the run by name; it never waits its turn, and a run a person parked ends once someone else has a part of its | session `controller/run.rs` |
 //! | `hand back` | As the run ends, each part goes back to whoever it was taken from, and the others are free | session `controller/parking.rs` |
 //! | `all or none` | A start needs the lease of every part the run commands; one taken by a higher class stops it on all | session `controller/leases.rs` |
-//! | `gripper` | A gripper is sent 0 to 1, whatever the model answers, and what was out of it is counted (`run/wall/predictor.rs`) | `Route::clamp` |
+//! | `gripper` | A gripper is sent 0 to 1, whatever the model answers, and what was out of it is counted (`run/wall/predictor.rs`) | `WallPredictor::clamp` |
+//! | `turn` | A rotation is made a proper one before it is sent, and one with no direction left is dropped | `WallPredictor::turn` |
+//! | `taken` | What the robot refuses is counted by reason and said at once, and a run whose robot took nothing fails | [`taken`] |
 //! | `finite` | A NaN or an infinity anywhere in an action, before or after its conversion to the robot's units, drops the chunk for every part | session `controller/run.rs` |
 //! | `class` | A run is never of the `safety` class | `run_route` |
 //! | `seen` | The hooks see only what the model reads | `Settling::settle` |
@@ -49,9 +51,11 @@ mod predictor;
 mod settings;
 mod spec;
 mod steps;
+mod taken;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -293,6 +297,7 @@ fn wall_run(
             .iter()
             .map(|reason| (reason.name().to_string(), stats.dropped(*reason)))
             .collect(),
+        refused: Default::default(),
         shadow_predictions: stats.shadow_predictions,
         clamped,
         lost_steps,
@@ -441,6 +446,8 @@ struct Bound<'c, 'h> {
     controller: Controller,
     placed: Placed,
     advisories: Vec<Advisory>,
+    /// What the robot makes of the run's chunks; a shadow run sends none.
+    taken: Option<taken::Taken>,
 }
 
 fn bind<'c, 'h>(mut call: WallCall<'c, 'h>, reached: Reached, name: &str) -> Result<Bound<'c, 'h>> {
@@ -450,6 +457,13 @@ fn bind<'c, 'h>(mut call: WallCall<'c, 'h>, reached: Reached, name: &str) -> Res
         robot,
         parts,
     } = reached;
+    // From before the model is prepared, so that the robot's first report is in by the time it is.
+    let taken = match call.settings.mode {
+        RunMode::Shadow => None,
+        RunMode::Command => {
+            crate::drive::block_on_library(taken::Taken::follow(&participant, &robot))
+        }
+    };
     let prepared = match prepare(&robot, &parts, &mut call, name) {
         Ok(prepared) => prepared,
         Err(err) => {
@@ -519,6 +533,7 @@ fn bind<'c, 'h>(mut call: WallCall<'c, 'h>, reached: Reached, name: &str) -> Res
         controller,
         placed,
         advisories,
+        taken,
     })
 }
 
@@ -528,7 +543,8 @@ fn drive(bound: Bound<'_, '_>, name: String) -> Ended {
         prepared,
         controller,
         placed,
-        advisories,
+        mut advisories,
+        taken,
     } = bound;
     let WallCall {
         settings,
@@ -578,6 +594,7 @@ fn drive(bound: Bound<'_, '_>, name: String) -> Ended {
     let hooks = hooks.filter(|hooks| hooks.observes());
     let mut predictor =
         WallPredictor::new(handler.as_mut(), route, hooks, context, &stop, &cancelled);
+    predictor.sent = taken.as_ref().map(taken::Taken::sent);
     let began = Instant::now();
     let ran = controller.run(&mut predictor, config);
     let elapsed = began.elapsed();
@@ -592,7 +609,28 @@ fn drive(bound: Bound<'_, '_>, name: String) -> Ended {
     let clamped = predictor.clamped;
     let lost = steps.as_ref().map(steps::Steps::lost);
     drop(steps);
-    let wall = wall_run(&controller, elapsed, clamped, lost);
+    let mut wall = wall_run(&controller, elapsed, clamped, lost);
+    let mut outcome = outcome;
+    if let Some(taken) = taken.filter(|_| wall.chunks_sent > 0 && !interrupted) {
+        let reported = crate::drive::block_on_library(taken.end());
+        let (took, refused) = reported.unwrap_or((1, BTreeMap::new()));
+        let why = match refused.is_empty() {
+            true => "it reports neither taking nor refusing one".to_string(),
+            false => format!("it refused {}", taken::words(&refused)),
+        };
+        if took == 0 && outcome.is_ok() {
+            outcome = Err(Error::Runtime(format!(
+                "the robot took none of the {} chunks this run sent, so the model never moved it: \
+                 {why}",
+                wall.chunks_sent
+            )));
+        } else if !refused.is_empty() {
+            advisories.push(Advisory::caution(format!(
+                "the robot did not play every chunk: {why}"
+            )));
+        }
+        wall.refused = refused;
+    }
     let signals = crate::drive::block_on_library(release_at.end());
     let forget = async move {
         if let Some(setup) = &setup
@@ -753,6 +791,7 @@ fn prepare(
         spec.as_deref(),
         reads,
         cadence.chunk,
+        cadence.tick_hz,
     );
     unchecked.extend(changed.into_iter().chain(paced));
     Ok(Prepared {

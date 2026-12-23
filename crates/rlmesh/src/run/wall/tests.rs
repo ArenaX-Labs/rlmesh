@@ -268,6 +268,7 @@ fn agreed(robot: &str, spec: Option<&str>) -> std::result::Result<Vec<String>, S
         spec,
         |_, _| true,
         8,
+        10.0,
     ))
 }
 
