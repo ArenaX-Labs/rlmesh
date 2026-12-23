@@ -160,9 +160,11 @@ class RemoteVectorEnvBase(RemoteClientBase[ValueT, ActionT]):
         else:
             seeds = [seed]
         if self._gym_active:
-            cast("Any", _gym.gym).vector.VectorEnv.reset(
-                self, seed=seed if isinstance(seed, int) else None
-            )
+            gym = cast("Any", _gym.gym)
+            base = gym.vector.VectorEnv
+            # Before Gymnasium 1.0 it was an Env whose own reset wants lanes to reset.
+            seeder = gym.Env if issubclass(base, gym.Env) else base
+            seeder.reset(self, seed=seed if isinstance(seed, int) else None)
         obs, info = self._client.reset(seeds=seeds, options=options)
         return self._observations(obs), info
 

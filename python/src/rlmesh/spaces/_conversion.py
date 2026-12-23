@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 import string
 from collections.abc import Mapping
+from inspect import signature
 from typing import Any, cast
 
 from ..specs import SpaceSpec
@@ -84,16 +85,20 @@ def to_gymnasium_space(space: Space[Any] | SpaceSpec) -> object:
         details = spec_details(spec)
         n = cast(int, details["n"])
         start = cast(int, details.get("start", 0))
-        return gym_spaces.Discrete(int(n), start=int(start), dtype=_dtype(spec))
+        options: dict[str, Any] = {"start": int(start)}
+        # Older Gymnasium versions have int64 choices only.
+        if "dtype" in signature(gym_spaces.Discrete).parameters:
+            options["dtype"] = _dtype(spec)
+        return gym_spaces.Discrete(int(n), **options)
     if spec.kind == "multi_binary":
         details = spec_details(spec)
         shape = details.get("dims", details.get("size", spec.shape))
         return gym_spaces.MultiBinary(shape)
     if spec.kind == "multi_discrete":
         details = spec_details(spec)
-        return gym_spaces.MultiDiscrete(
-            details["nvec"], dtype=_dtype(spec), start=details.get("start")
-        )
+        # Gymnasium 0.26 has no start here.
+        started = {key: details[key] for key in ("start",) if key in details}
+        return gym_spaces.MultiDiscrete(details["nvec"], dtype=_dtype(spec), **started)
     if spec.kind == "text":
         details = spec_details(spec)
         max_length = cast(int, details["max_length"])
