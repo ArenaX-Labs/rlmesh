@@ -323,6 +323,15 @@ def test_env_server_shutdown_is_idempotent_and_closes_env() -> None:
     assert env.close_calls == 1
 
 
+def test_a_with_block_stops_its_env_server() -> None:
+    env = TinyEnv()
+    with env_server(env) as server:
+        server.start()
+
+    assert server.wait(0) is True
+    assert env.close_calls == 1
+
+
 def test_env_server_shutdown_before_start_closes_env_once() -> None:
     env = TinyEnv()
     server = env_server(env)
