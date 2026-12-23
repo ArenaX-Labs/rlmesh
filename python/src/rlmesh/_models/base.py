@@ -22,7 +22,7 @@ from typing import (
 
 from .._load_native import load_native
 from .._upgrade import PREFETCH_LEAD, model_session, removed, removed_keyword
-from .._value_conversion import ValueBridge
+from .._value_conversion import FLAT_VECTOR, ValueBridge
 from ..adapters.specs._codec import warn_unknown_words
 from ..types import EnvTarget, LocalEnvTarget, Value, ViewArg
 from ._calls import CLOSED_TEXT, ModelCalls
@@ -44,6 +44,7 @@ from ._corners import (
     _with_episode_state,  # pyright: ignore[reportPrivateUsage]
     accepts_context,
     overlapping_predicts,
+    split_lanes,
 )
 from ._episodes import EpisodeStore
 from ._instruction import text_placements, tree_set
@@ -613,6 +614,7 @@ class ModelBase(Generic[ObsT, ActT]):
                 raw_predict_batch,
                 raw_predict_chunk_batch,
                 weakly(self, self._native_chunk),
+                weakly(self, self._action_space),
             )
         )
         if raw_predict is None:
@@ -726,6 +728,14 @@ class ModelBase(Generic[ObsT, ActT]):
         from ..adapters import ModelSpec
 
         return self.spec.timing.execution if isinstance(self.spec, ModelSpec) else None
+
+    def _action_space(self, contexts: Sequence[Any] | None) -> object:
+        from ..adapters import ModelSpec
+
+        if isinstance(self.spec, ModelSpec):
+            return FLAT_VECTOR
+        contract = contexts[0].get("env_contract") if contexts else None
+        return getattr(contract, "action_space", None)
 
     def _native_chunk(self) -> int | None:
         """The native chunk K, read once after ``load()`` (see :meth:`_finish_load`)."""
@@ -849,8 +859,9 @@ class ModelBase(Generic[ObsT, ActT]):
         leading batch axis, so a Dict observation arrives as ``{key: array[N, ...]}``
         (a NumPy/Torch/JAX array per leaf, stacked for this model's framework), not a
         list of N dicts. Return the batched action the same way: one value whose
-        leaves carry the leading batch axis (e.g. ``array[N, action_dim]``); the
-        runtime splits it back per lane. Text cannot stack, so a text leaf arrives
+        leaves carry the leading batch axis (e.g. ``array[N, action_dim]``), or a list
+        of N actions, one for each lane. For a ``Tuple`` action space return a tuple of
+        its batched parts. Text cannot stack, so a text leaf arrives
         as a ``list`` of N strings and is returned as one. The engine prefers this corner for a
         vectorized route. The default raises; without it, a model with a spec or with
         overlapping predicts gets one lane per :meth:`predict` call, and any other model
@@ -1190,6 +1201,7 @@ class ModelBase(Generic[ObsT, ActT]):
 
             return fused
 
+        space_of = weakly(self, self._action_space)
         raw_predict_batch = self._raw_predict_batch
         predict_batch_neutral: (
             Callable[[Any, list[Mapping[str, Any]]], list[Value]] | None
@@ -1213,7 +1225,7 @@ class ModelBase(Generic[ObsT, ActT]):
                     if batch_fn_takes_context
                     else batch_fn(batch)
                 )
-                parts = bridge.tree_unstack(actions, rows)
+                parts = split_lanes(bridge, actions, rows, space_of, context)
                 return [bridge.encode(a) for a in parts]
 
             predict_batch_neutral = _predict_batch_neutral
@@ -1253,7 +1265,9 @@ class ModelBase(Generic[ObsT, ActT]):
                     if chunk_batch_fn_takes_context
                     else chunk_batch_fn(batch, horizon)
                 )
-                parts = bridge.tree_unstack(chunks, rows, chunks=True)
+                parts = split_lanes(
+                    bridge, chunks, rows, space_of, context, chunks=True
+                )
                 return [bridge.encode(c) for c in parts]
 
             predict_chunk_batch_neutral = _predict_chunk_batch_neutral
