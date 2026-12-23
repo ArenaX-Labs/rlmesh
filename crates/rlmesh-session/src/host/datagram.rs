@@ -55,10 +55,12 @@ enum Route {
     Up(Arc<RobotPath>, Arc<Up>),
 }
 
+type Waiting = (Vec<u8>, SocketAddr, Instant);
+
 pub(super) struct Down {
     pub(super) id: u16,
     /// Only the newest: a path that cannot keep up sends the latest instead of a backlog.
-    waiting: Mutex<Option<(Vec<u8>, SocketAddr, Instant)>>,
+    waiting: Mutex<Option<Waiting>>,
     /// The size of a chunk too large for a datagram: its part goes back to the session.
     oversize: Mutex<Option<usize>>,
     subscriber: Mutex<Option<zenoh::pubsub::Subscriber<()>>>,
@@ -177,6 +179,11 @@ impl RobotPath {
 impl Down {
     pub(super) fn oversize(&self) -> Option<usize> {
         *lock(&self.oversize)
+    }
+
+    /// Behind a newer one, which may have come meanwhile.
+    fn put_back(&self, older: Waiting) {
+        lock(&self.waiting).get_or_insert(older);
     }
 }
 
@@ -537,10 +544,7 @@ async fn flush(inner: Arc<Inner>, cancel: CancellationToken) {
                         state.relay.add(got.elapsed());
                     }
                     Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                        let mut waiting = lock(&down.waiting);
-                        if waiting.is_none() {
-                            *waiting = Some((datagram, to, got));
-                        }
+                        down.put_back((datagram, to, got));
                     }
                     Err(err) => debug!(robot = %path.robot, %err, "chunk datagram not sent"),
                 }
@@ -552,6 +556,64 @@ async fn flush(inner: Arc<Inner>, cancel: CancellationToken) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn only_the_newest_chunk_waits_for_a_robot() {
+        let relay = DatagramRelay::bind(([127, 0, 0, 1], 0).into())
+            .await
+            .expect("bind");
+        let board = UdpSocket::bind("127.0.0.1:0").await.expect("board");
+        let to = board.local_addr().expect("address");
+        let path = relay
+            .add_robot(
+                ParticipantId::new("arm").expect("id"),
+                PeerSeal::fake("arm", 1, 1),
+                "probe".into(),
+                Arc::new(Mutex::new(Keyring::new(None, 0))),
+            )
+            .expect("path");
+        lock(&path.state).to.opened(to);
+        let down = Arc::new(Down {
+            id: 9,
+            waiting: Mutex::default(),
+            oversize: Mutex::default(),
+            subscriber: Mutex::default(),
+        });
+        lock(&relay.inner.routes)
+            .by_id
+            .insert(9, Route::Down(path.clone(), down.clone()));
+        let chunk = |datagram: &[u8]| Header::parse(datagram).expect("a header").1.to_vec();
+        let waiting = || lock(&down.waiting).as_ref().map(|w| chunk(&w.0));
+
+        // The runtime has not seen the new socket ready yet, so every send would block.
+        relay.inner.forward(&path, &down, b"first");
+        let first = lock(&down.waiting).clone().expect("the first waits");
+        relay.inner.forward(&path, &down, b"second");
+        assert_eq!(waiting().as_deref(), Some(&b"second"[..]));
+        down.put_back(first.clone());
+        assert_eq!(
+            waiting().as_deref(),
+            Some(&b"second"[..]),
+            "an older chunk never takes a newer one's place"
+        );
+
+        let receive = async || {
+            let mut buf = [0; MAX_RECEIVED];
+            let received = board.recv(&mut buf);
+            let len = tokio::time::timeout(std::time::Duration::from_secs(10), received)
+                .await
+                .expect("a datagram")
+                .expect("receive");
+            chunk(&buf[..len])
+        };
+        assert_eq!(receive().await, b"second");
+        assert_eq!(waiting(), None);
+
+        down.put_back(first);
+        relay.inner.forward(&path, &down, b"third");
+        assert_eq!(waiting(), None, "a chunk that went leaves no older one");
+        assert_eq!(receive().await, b"third");
+    }
 
     #[test]
     fn only_udp_only_keeps_boards_on_the_datagram_path_whatever_it_loses() {

@@ -125,6 +125,28 @@ fn lockstep_messages_round_trip() {
 }
 
 #[test]
+fn a_step_a_reset_and_an_answer_go_out_without_the_sessions_fields() {
+    use pb::lockstep_request::Op;
+    let sent = |op| lockstep_request_to_pb(&LockstepRequest { request_id: 0, op }).op;
+    let Some(Op::Step(step)) = sent(LockstepOp::Step(LockstepStep::default())) else {
+        panic!("not a step");
+    };
+    assert_eq!((step.epoch, step.lease_token), (0, 0));
+    let Some(Op::Reset(reset)) = sent(LockstepOp::Reset(LockstepReset::default())) else {
+        panic!("not a reset");
+    };
+    assert_eq!((reset.epoch, reset.lease_token), (0, 0));
+    let answer = lockstep_response_to_pb(&LockstepResponse {
+        request_id: 0,
+        result: LockstepResult::Obs(Box::default()),
+    });
+    let Some(pb::lockstep_response::Result::Obs(reply)) = answer.result else {
+        panic!("not an observation");
+    };
+    assert_eq!(reply.epoch, 0);
+}
+
+#[test]
 fn plays_ticks_and_plans_round_trip() {
     let mut g = Goldens::new("lockstep_play");
     let commands = vec![PartValues {

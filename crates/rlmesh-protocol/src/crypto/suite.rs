@@ -1,6 +1,7 @@
 //! Ids are never reused. 2 is held for the final hybrid, 3 for a pre-shared key from the address
-//! secret, 4 for a CNSA-shaped suite, and 5 and up for post-quantum authentication. A reserved or unknown id is never offered, accepted, ranked or aliased to
-//! a known suite, and 0 (unset) is never read as classical.
+//! secret, 4 for a CNSA-shaped suite, and 5 and up for post-quantum authentication. A reserved or
+//! unknown id is never offered, accepted, ranked or aliased to a known suite, and 0 (unset) is
+//! never read as classical.
 
 use core::fmt;
 

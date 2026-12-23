@@ -57,6 +57,21 @@ fn round_trips_at_each_level() {
 }
 
 #[test]
+fn the_retired_kinds_11_and_12_name_nothing() {
+    for byte in [11, 12] {
+        assert_eq!(Kind::from_u8(byte), None);
+        assert_eq!(KindSet::of_const(&[byte]), KindSet::of(&[]));
+        let (mut tx, mut rx) = pair(Security::Mac);
+        let mut msg = tx.seal(Kind::Sample, KEYEXPR, b"x").unwrap();
+        msg[2] = byte;
+        assert_eq!(
+            rx.open(KEYEXPR, &mut msg),
+            Err(OpenError::UnknownKind(byte))
+        );
+    }
+}
+
+#[test]
 fn counters_are_dense_per_kind() {
     let (mut tx, _) = pair(Security::Mac);
     let seqs: Vec<u64> = [Kind::Sample, Kind::Sample, Kind::Applied, Kind::Sample]
