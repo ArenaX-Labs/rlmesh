@@ -146,23 +146,6 @@ pub fn sandbox_session_port() -> PyResult<u16> {
     docker::free_session_port().map_err(|err| PyRuntimeError::new_err(err.to_string()))
 }
 
-/// A fresh ``RLMESH_HOST_IDENTITY`` value (a secret) and the key of its address.
-#[cfg_attr(
-    feature = "stub-gen",
-    gen_stub_pyfunction(
-        module = "rlmesh._rlmesh",
-        python = r#"
-def sandbox_host_identity() -> tuple[str, str]: ...
-"#
-    )
-)]
-#[pyfunction]
-pub fn sandbox_host_identity() -> PyResult<(String, String)> {
-    let (identity, key) = rlmesh_session::address::launch_identity()
-        .map_err(|err| PyRuntimeError::new_err(err.to_string()))?;
-    Ok((identity.to_string(), key.to_string()))
-}
-
 fn parse_kwargs_json(raw: Option<&str>) -> PyResult<BTreeMap<String, serde_json::Value>> {
     let Some(raw) = raw else {
         return Ok(BTreeMap::new());

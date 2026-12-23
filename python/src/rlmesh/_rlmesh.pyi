@@ -131,7 +131,6 @@ __all__ = [
     "resolve_workflow_edition",
     "run_cli",
     "run_session",
-    "sandbox_host_identity",
     "sandbox_reap_orphans",
     "sandbox_session_port",
     "sandbox_start_env",
@@ -1241,8 +1240,6 @@ def resolve_workflow_edition(declared: typing.Optional[builtins.str] = None) -> 
 def run_cli(args: list[str]) -> int: ...
 
 def run_session(model: str | None = None) -> str: ...
-
-def sandbox_host_identity() -> tuple[str, str]: ...
 
 def sandbox_reap_orphans() -> None: ...
 

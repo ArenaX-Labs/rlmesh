@@ -13,8 +13,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 pub(crate) use python::{
-    sandbox_host_identity, sandbox_reap_orphans, sandbox_session_port, sandbox_start_env,
-    sandbox_stop_env,
+    sandbox_reap_orphans, sandbox_session_port, sandbox_start_env, sandbox_stop_env,
 };
 pub use source::EnvironmentSourceRef;
 pub(crate) use wheel::ResolvedRLMeshPackage;
