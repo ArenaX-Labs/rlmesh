@@ -154,18 +154,22 @@ export class ConnectedRobot<P extends Parts = Parts> implements AsyncDisposable 
    * before `control` ends for any reason. An error thrown by your code ends it too, and `control` rejects
    * with it once every part is safe. A `safe` that throws is called again. When it keeps throwing, or a
    * function has not returned after 5 seconds, `control` rejects with the code `UNSAFE`, and nobody can
-   * take a part of this robot until `rearm()`.
+   * take a part of this robot until `rearm()`. Call `control` again to retry: it first calls that `safe`
+   * again, and rejects again if it still throws.
    *
    * A process that dies, or a function that blocks the thread, leaves a motor on its last command. Give a
    * motor driven by velocity or torque a hardware watchdog.
    */
   async control(handlers: Handlers<P>, options: { signal?: AbortSignal } = {}): Promise<void> {
-    if (this.loop)
-      throw this.loop.unsafe ?? new TypeError(`${this.name} already has a control loop`);
+    if (this.loop && !this.loop.unsafe)
+      throw new TypeError(`${this.name} already has a control loop`);
     const publish = (path: string, sample: any) => this.publish(path, sample);
     const loop = new ControlLoop(this.robot, this.native, handlers as {} as AnyHandlers, publish);
     const { signal } = options;
-    if (this.closing || signal?.aborted) return;
+    if (this.closing || signal?.aborted) {
+      if (this.loop) throw this.loop.unsafe;
+      return;
+    }
     this.loop = loop;
     signal?.addEventListener("abort", loop.stop);
     this.controlling = this.insideControl.run(true, () => loop.run());

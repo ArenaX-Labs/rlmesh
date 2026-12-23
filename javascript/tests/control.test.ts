@@ -67,9 +67,13 @@ const wheel = {
   safe: "brake",
 } as const;
 const cart = defineRobot({ name: "cart", parts: { wheel } });
-/** A robot that is closed at the end, without which this program would go on. */
+let robots = 0;
+/**
+ * A robot that is closed at the end, without which this program would go on. It has a name of its own,
+ * since what an earlier one of its name could not make safe is made safe first.
+ */
 const connectRobot: typeof connect = async (robot) => {
-  const joined = await connect(robot);
+  const joined = await connect({ ...robot, name: `${robot.name}-${++robots}` });
   after(() => joined.close());
   return joined;
 };
@@ -356,6 +360,60 @@ test("a robot that ended unsafe is told to be safe once more when it closes", as
   assert.deepEqual(script.log, ["brake", "left"]);
 });
 
+test("the next loop, of a new robot too, first makes safe what the last one could not", async () => {
+  let calls = 0;
+  const brake = {
+    command: () => {},
+    safe: () => void (script.log.push("brake"), ++calls < 5 && boom()),
+  };
+  const control = (robot: ConnectedRobot<any>, dues: Due[]) => {
+    const stop = new AbortController();
+    play({ wheel: dues }, () => (script.log.push("asked"), stop.abort()));
+    return robot.control({ wheel: brake }, { signal: stop.signal });
+  };
+  const robot = await connect(cart);
+  await assert.rejects(control(robot, [command("wheel", 3)]), { code: "UNSAFE" });
+  assert.deepEqual(script.log.slice(0, 4), ["asked", "brake", "brake", "brake"]);
+  await robot.close();
+  assert.equal(calls, 4);
+
+  const again = await connect(cart);
+  after(() => again.close());
+  await control(again, []);
+  assert.deepEqual(script.log, ["brake", "asked"]);
+  await control(again, []);
+  assert.deepEqual(script.log, ["asked"]);
+});
+
+test("a part that a robot of the name does not have stays unsafe for the next that has it", async () => {
+  const pair = defineRobot({ name: "pair", parts: { arm: wheel, tool: wheel } });
+  const stop = () => {
+    const stopped = new AbortController();
+    return [stopped.signal, () => stopped.abort()] as const;
+  };
+  const handler = (safe: () => void) => ({ command: () => {}, safe });
+  const brake = (path: string) => handler(() => void script.log.push(`${path} brake`));
+  let [signal, done] = stop();
+  play({ tool: [command("tool", 1)] }, (path) => path === "tool" && done());
+  const first = await connect(pair);
+  const broken = first.control({ arm: brake("arm"), tool: handler(boom) }, { signal });
+  await assert.rejects(broken, { code: "UNSAFE" });
+  await first.close();
+
+  [signal, done] = stop();
+  play({}, done);
+  const without = await connect(defineRobot({ name: "pair", parts: { arm: wheel } }));
+  await without.control({ arm: brake("arm") }, { signal });
+  await without.close();
+
+  [signal, done] = stop();
+  play({}, done);
+  const last = await connect(pair);
+  after(() => last.close());
+  await last.control({ arm: brake("arm"), tool: brake("tool") }, { signal });
+  assert.deepEqual(script.log, ["tool brake"]);
+});
+
 test("a call that never returns ends control, and nobody can take the robot after it", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   for (const [call, calls] of [
@@ -424,6 +482,6 @@ test("a handler that is missing, or for no part, is refused before anything move
   );
   await assert.rejects(
     robot.control({ wheel: { command: () => {}, safe: () => {} }, whel: { read: () => 1 } } as any),
-    /cart has no part 'whel'/,
+    /cart-\d+ has no part 'whel'/,
   );
 });

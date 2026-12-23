@@ -113,6 +113,9 @@ class Motor {
   }
 }
 
+/** The parts of each robot, by its name, that its last loop could not make safe. */
+const stillMoving = new Map<string, string[]>();
+
 /** One run of `control`: reads and commands every part, until something ends it. */
 export class ControlLoop {
   private readonly motors = new Map<string, Motor>();
@@ -138,6 +141,7 @@ export class ControlLoop {
       if (typeof command !== "function" || typeof safe !== "function")
         throw new TypeError(`control needs a command and a safe handler for ${path}`);
       const motor = new Motor(path, part, handlers[path] as CommandHandler, this.fail);
+      motor.moving = stillMoving.get(robot.name)?.includes(path) ?? false;
       this.motors.set(path, motor);
     }
   }
@@ -152,24 +156,42 @@ export class ControlLoop {
   };
 
   /** Tells every moving part to be safe, now. */
-  makeSafe(): Promise<unknown> {
-    return Promise.allSettled([...this.motors.values()].map((motor) => motor.stop()));
+  async makeSafe(): Promise<void> {
+    await Promise.allSettled([...this.motors.values()].map((motor) => motor.stop()));
+    this.remember();
+  }
+
+  /** The parts that may still move, which the next loop of this robot makes safe first. */
+  private remember(): [path: string, motor: Motor][] {
+    const { name } = this.robot;
+    const moving = [...this.motors].filter(([, motor]) => motor.moving || motor.stuck);
+    // Those of another robot of the name, or of this one with other parts, are not this loop's.
+    const others = (stillMoving.get(name) ?? []).filter((path) => !this.motors.has(path));
+    stillMoving.set(name, [...others, ...moving.map(([path]) => path)]);
+    return moving;
   }
 
   async run(): Promise<void> {
+    // Before anything is asked for, which says that the parts are safe.
+    const moving = [...this.motors.values()].filter((motor) => motor.moving);
+    if (moving.length > 0) await Promise.all(moving.map((motor) => this.settle(motor)));
+    if (!this.ended) this.start();
+    await this.end;
+    // A read that never settles is left behind. A command is waited for, since it may still move something.
+    await Promise.all([...this.motors.values()].map((motor) => this.settle(motor)));
+
+    const unsafe = this.remember();
+    if (unsafe.length > 0) this.refuseCommands(unsafe);
+    if (this.failure) throw this.failure.error;
+  }
+
+  private start(): void {
     for (const [path, { read }] of Object.entries(this.handlers)) {
       const part = this.robot.parts[path]!;
       const hz = "hz" in part ? part.hz : 1;
       if (read) void this.repeat(hz, async () => this.publish(path, await read()));
     }
     for (const { paths, hz } of this.groups()) void this.repeat(hz, async () => this.play(paths));
-    await this.end;
-    // A read that never settles is left behind. A command is waited for, since it may still move something.
-    await Promise.all([...this.motors.values()].map((motor) => this.settle(motor)));
-
-    const moving = [...this.motors].filter(([, motor]) => motor.moving || motor.stuck);
-    if (moving.length > 0) this.refuseCommands(moving);
-    if (this.failure) throw this.failure.error;
   }
 
   /** Repeats `work` at `hz` until the end. What it throws ends everything. */
