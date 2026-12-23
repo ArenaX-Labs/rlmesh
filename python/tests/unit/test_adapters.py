@@ -1320,18 +1320,16 @@ def test_image_frame_stacking_buffers_and_pads() -> None:
 
 
 def test_image_input_stack_round_trips_and_omits_default() -> None:
-    from rlmesh.adapters.specs.model_serialization import model_input_to_dict
-
     spec = adapt.ModelSpec(
         input={"img": adapt.Image(role=adapt.IMAGE_PRIMARY, stack=4)},
         output=SMOLVLA.output,
     )
     assert adapt.ModelSpec.from_json(spec.to_json()) == spec
-    assert "stack" not in model_input_to_dict(adapt.Image(role=adapt.IMAGE_PRIMARY))
-    assert (
-        model_input_to_dict(adapt.Image(role=adapt.IMAGE_PRIMARY, stack=4))["stack"]
-        == 4
+    assert spec.to_dict()["input"]["img"]["stack"] == 4
+    plain = dataclasses.replace(
+        spec, input={"img": adapt.Image(role=adapt.IMAGE_PRIMARY)}
     )
+    assert "stack" not in plain.to_dict()["input"]["img"]
     with pytest.raises(ValueError, match="stack must be between 1 and 64"):
         adapt.ModelSpec(
             input={"img": adapt.Image(role=adapt.IMAGE_PRIMARY, stack=0)},
