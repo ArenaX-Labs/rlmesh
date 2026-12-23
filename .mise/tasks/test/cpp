@@ -344,6 +344,8 @@ for compiler in "${compilers[@]}"; do
     echo "ERROR: wrapper accepted C++14" >&2; exit 1
   fi
   grep -qE 'rlmesh.hpp requires C\+\+17' "$tmp/oldstandard.log"
+  echo "==> a member that is never called does not compile ($compiler)"
+  python cpp/tests/cpp_refused.py "$compiler" -std=c++17 -I "$inc" -I "$cppinc"
 done
 bg $CXX -std=c++17 "${warn[@]}" -pedantic-errors "${cxx_quiet[@]}" -I "$inc" -I "$cppinc" \
   cpp/tests/cpp_gate.cpp "${link[@]}" -o "$tmp/cpp_gate"

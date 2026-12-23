@@ -2461,6 +2461,39 @@ struct VectorStepResult {
 };
 using VectorSeed = std::variant<int64_t, std::vector<int64_t>>;
 namespace detail {
+// A member that has the name of one of ours and cannot be called as we call it does not compile.
+// `&T::name` finds it, except for a template or a set of overloads: C++ reports those as it
+// reports a private member, which is the type's own business.
+template <template <class> class Member, template <class> class Use, class T>
+inline constexpr bool usable_if_declared = !is_detected<Member, T> || is_detected<Use, T>;
+template <class T>
+using id_member_expression = decltype(&T::id);
+template <class T>
+using render_mode_member_expression = decltype(&T::render_mode);
+template <class T>
+using metadata_member_expression = decltype(&T::metadata);
+template <class T>
+using render_member_expression = decltype(&T::render);
+template <class T>
+using plan_member_expression = decltype(&T::plan);
+template <class T>
+using close_member_expression = decltype(&T::close);
+template <class T>
+using tags_member_expression = decltype(&T::tags);
+template <class T>
+using spec_member_expression = decltype(&T::spec);
+template <class T>
+using allow_fusion_member_expression = decltype(&T::allow_fusion);
+template <class T>
+using native_chunk_member_expression = decltype(&T::native_chunk);
+template <class T>
+using load_keys_member_expression = decltype(&T::load_keys);
+template <class T>
+using loaded_native_chunk_member_expression = decltype(&T::loaded_native_chunk);
+template <class T>
+using loaded_execution_horizon_member_expression = decltype(&T::loaded_execution_horizon);
+template <class T>
+using policy_reset_options_member_expression = decltype(&T::reset_options);
 template <class T>
 using id_expression = decltype((void)std::declval<T&>().id());
 template <class T>
@@ -2487,12 +2520,21 @@ template <class T>
 using tag_params_expression = decltype((void)T::tag_params());
 template <class T>
 using spec_expression = decltype((void)T::spec());
+// `Member` is the type of `&T::name`: a pointer to an object only for static data.
+template <class Member>
+using static_data =
+    std::enable_if_t<std::is_pointer_v<Member> && std::is_object_v<std::remove_pointer_t<Member>>>;
 template <class T>
-using allow_fusion_expression = decltype(T::allow_fusion);
+using allow_fusion_expression =
+    std::void_t<static_data<decltype(&T::allow_fusion)>, decltype(bool{T::allow_fusion})>;
 template <class T>
-using native_chunk_expression = decltype(T::native_chunk);
+using native_chunk_expression =
+    std::void_t<static_data<decltype(&T::native_chunk)>, decltype(T::native_chunk.has_value()),
+                decltype(static_cast<uint32_t>(*T::native_chunk))>;
 template <class T>
-using load_keys_expression = decltype(T::load_keys);
+using load_keys_expression =
+    std::void_t<static_data<decltype(&T::load_keys)>, decltype(std::begin(T::load_keys)->name),
+                decltype(std::begin(T::load_keys)->required)>;
 template <class T>
 using reset_member_expression = decltype(&T::reset);
 template <class T>
@@ -2504,8 +2546,10 @@ using load_member_expression = decltype(&T::load);
 template <class T>
 using load_expression = decltype((void)std::declval<T&>().load());
 template <class T>
-using load_kwargs_expression =
-    decltype((void)std::declval<T&>().load(std::declval<const Kwargs&>()));
+using load_kwargs_expression = decltype((void)std::declval<T&>().load(std::declval<Kwargs>()));
+// Finds a template that takes `auto&`, to which no temporary binds.
+template <class T>
+using load_lvalue_expression = decltype((void)std::declval<T&>().load(std::declval<Kwargs&>()));
 template <class T>
 using on_episode_end_member_expression = decltype(&T::on_episode_end);
 template <class T>
@@ -2513,7 +2557,7 @@ using on_episode_end_expression = decltype((void)std::declval<T&>().on_episode_e
 template <class T>
 using on_episode_end_id_expression =
     decltype((void)std::declval<T&>().on_episode_end(std::string_view{}));
-// Validation tries an lvalue too; dispatch passes a prvalue.
+// As for `load`.
 template <class T>
 using on_episode_end_lvalue_expression =
     decltype((void)std::declval<T&>().on_episode_end(std::declval<std::string_view&>()));
@@ -2524,7 +2568,10 @@ using loaded_execution_horizon_expression =
     decltype((void)std::declval<T&>().loaded_execution_horizon());
 template <class T>
 using policy_reset_options_expression =
-    decltype((void)std::declval<T&>().reset_options(std::declval<const InfoDict&>()));
+    decltype((void)std::declval<T&>().reset_options(std::declval<InfoDict>()));
+template <class T>
+using policy_reset_options_lvalue_expression =
+    decltype((void)std::declval<T&>().reset_options(std::declval<InfoDict&>()));
 template <class T>
 void accept(T);
 template <class E>
@@ -2573,7 +2620,25 @@ constexpr void require_env() {
     static_assert(is_detected<env_step_expression, E>,
                   "an env needs StepResult step(const Value& action)");
   }
-  static_assert(!is_detected<tags_expression, E>,
+  static_assert(usable_if_declared<id_member_expression, id_expression, E>,
+                "id must be a function that takes nothing: std::optional<std::string> id()");
+  static_assert(usable_if_declared<render_mode_member_expression, render_mode_expression, E>,
+                "render_mode must be a function that takes nothing: std::optional<std::string> "
+                "render_mode()");
+  static_assert(usable_if_declared<metadata_member_expression, metadata_expression, E>,
+                "metadata must be a function that takes nothing: std::optional<Metadata> "
+                "metadata()");
+  static_assert(usable_if_declared<render_member_expression, render_expression, E>,
+                "render must be a function that takes nothing: std::optional<Value> render()");
+  static_assert(usable_if_declared<close_member_expression, close_expression, E>,
+                "close must be a function that takes nothing: void close()");
+  if constexpr (is_detected<num_envs_expression, E>)
+    static_assert(!is_detected<plan_member_expression, E>,
+                  "a vector env is never asked to plan: plan belongs to an env");
+  else
+    static_assert(usable_if_declared<plan_member_expression, plan_expression, E>,
+                  "plan must take the coming actions: void plan(Span<const Value> actions)");
+  static_assert(!is_detected<tags_member_expression, E>,
                 "an env's tags are an option of its server: EnvServerOptions::tags");
 }
 template <class E>
@@ -3076,9 +3141,39 @@ inline EnvServer start(EnvFactoryBase& factory, std::string_view address,
 }
 }  // namespace ext
 
+namespace detail {
+template <class T>
+using tags_for_expression =
+    std::enable_if_t<std::is_convertible_v<decltype(&T::tags_for),
+                                           std::optional<adapters::EnvTags> (*)(const Kwargs&)>>;
+template <class T>
+using enumerate_variants_expression =
+    std::enable_if_t<std::is_convertible_v<decltype(&T::enumerate_variants),
+                                           std::optional<std::vector<Variant>> (*)()>>;
+}  // namespace detail
 template <class F>
 class EnvFactory : public EnvFactoryBase {
   static RLMeshEnvFactory* build(EnvFactoryBase& base) {
+    // The base has each of these, so one that cannot be called is one that `F` hides.
+    static_assert(detail::is_detected<detail::prepare_expression, F>,
+                  "prepare must be a public function that takes nothing: void prepare()");
+    static_assert(detail::is_detected<detail::close_expression, F>,
+                  "close must be a public function that takes nothing: void close()");
+    static_assert(detail::is_detected<detail::tags_expression, F>,
+                  "tags must be a public static function that takes nothing: static "
+                  "std::optional<adapters::EnvTags> tags()");
+    static_assert(detail::is_detected<detail::tag_params_expression, F>,
+                  "tag_params must be a public static function that takes nothing: static "
+                  "std::vector<TagParam> tag_params()");
+    static_assert(detail::is_detected<detail::reset_options_expression, F>,
+                  "reset_options must be a public static function that takes nothing: static "
+                  "std::vector<std::string> reset_options()");
+    static_assert(detail::is_detected<detail::tags_for_expression, F>,
+                  "tags_for must be a public static function of the parameters: static "
+                  "std::optional<adapters::EnvTags> tags_for(const Kwargs& params)");
+    static_assert(detail::is_detected<detail::enumerate_variants_expression, F>,
+                  "enumerate_variants must be a public static function that takes nothing: static "
+                  "std::optional<std::vector<Variant>> enumerate_variants()");
     RLMeshEnvFactoryVtable vt = RLMESH_ENV_FACTORY_VTABLE_INIT;
     vt.make = [](void* u, const RLMeshValue* k, RLMeshEnv** e, RLMeshVectorEnv** v) noexcept {
       return detail::callback([&] {
@@ -3367,6 +3462,16 @@ struct Corner {
   static constexpr bool context = both || takes<Context>();
   static constexpr bool horizon = both || (!context && Horizon && takes<uint32_t>());
   static constexpr bool exists = context || horizon || takes<>();
+  /// Whether `P` has the member, though perhaps with a result that is not ours.
+  static constexpr bool offered() {
+    if constexpr (exists)
+      return true;
+    else
+      return std::is_invocable_v<Call, P&, Observation> ||
+             std::is_invocable_v<Call, P&, Observation, Context> ||
+             (Horizon && (std::is_invocable_v<Call, P&, Observation, uint32_t> ||
+                          std::is_invocable_v<Call, P&, Observation, uint32_t, Context>));
+  }
 
   template <class R>
   static Result result(R&& returned) {
@@ -3464,17 +3569,25 @@ struct PolicyTable {
                       !(detail::is_detected<detail::reset_expression, P>) &&
                       !(detail::is_detected<detail::reset_id_expression, P>),
                   "Policy.reset is unsupported; use on_episode_end");
-    static_assert(!is_detected<predict_member_expression, P> || Predict<P>::exists,
-                  "predict must take (const Value& observation), then an optional const "
-                  "PredictContext&, and return a Value");
-    static_assert(!is_detected<predict_chunk_member_expression, P> || PredictChunk<P>::exists,
-                  "predict_chunk must take (const Value& observation), then an optional uint32_t "
-                  "horizon and an optional const PredictContext&, and return a list of actions");
-    static_assert(!is_detected<predict_batch_member_expression, P> || PredictBatch<P>::exists,
-                  "predict_batch must take (Span<const Value> observations), then an optional "
-                  "BatchPredictContext, and return std::vector<Value>");
+    using Named = Corner<P, CallPredict, false, false>;
     static_assert(
-        !is_detected<predict_chunk_batch_member_expression, P> || PredictChunkBatch<P>::exists,
+        !(is_detected<predict_member_expression, P> || Named::offered()) || Predict<P>::exists,
+        "predict must take (const Value& observation), then an optional const "
+        "PredictContext&, and return a Value");
+    static_assert(
+        !(is_detected<predict_chunk_member_expression, P> || PredictChunk<P>::offered()) ||
+            PredictChunk<P>::exists,
+        "predict_chunk must take (const Value& observation), then an optional uint32_t "
+        "horizon and an optional const PredictContext&, and return a list of actions");
+    static_assert(
+        !(is_detected<predict_batch_member_expression, P> || PredictBatch<P>::offered()) ||
+            PredictBatch<P>::exists,
+        "predict_batch must take (Span<const Value> observations), then an optional "
+        "BatchPredictContext, and return std::vector<Value>");
+    static_assert(
+        !(is_detected<predict_chunk_batch_member_expression, P> ||
+          PredictChunkBatch<P>::offered()) ||
+            PredictChunkBatch<P>::exists,
         "predict_chunk_batch must take (Span<const Value> observations), then an optional uint32_t "
         "horizon and an optional BatchPredictContext, and return std::vector<Value>");
     static_assert(is_detected<predict_member_expression, P> ||
@@ -3485,27 +3598,58 @@ struct PolicyTable {
                       PredictChunkBatch<P>::exists,
                   "a model needs predict, predict_chunk, predict_batch or predict_chunk_batch, or "
                   "to be a callable from an observation to an action");
+    static_assert(usable_if_declared<native_chunk_member_expression, native_chunk_expression, P>,
+                  "native_chunk must be static data: static constexpr std::optional<uint32_t> "
+                  "native_chunk = 8;");
     if constexpr (detail::is_detected<detail::native_chunk_expression, P>)
       static_assert(!P::native_chunk || PredictChunk<P>::exists || PredictChunkBatch<P>::exists,
                     "native_chunk requires a chunk corner");
-    static_assert(!(detail::is_detected<detail::load_member_expression, P>) ||
-                      detail::is_detected<detail::load_kwargs_expression, P> ||
-                      detail::is_detected<detail::load_expression, P>,
-                  "load must accept Kwargs or no arguments");
-    static_assert(!(detail::is_detected<detail::on_episode_end_member_expression, P>) ||
-                      detail::is_detected<detail::on_episode_end_lvalue_expression, P> ||
-                      detail::is_detected<detail::on_episode_end_expression, P>,
-                  "on_episode_end must accept episode_id or no arguments");
+    static_assert(usable_if_declared<spec_member_expression, spec_expression, P>,
+                  "spec must be a static function that takes nothing: static types::SpecArg "
+                  "spec()");
+    static_assert(usable_if_declared<allow_fusion_member_expression, allow_fusion_expression, P>,
+                  "allow_fusion must be static data: static constexpr bool allow_fusion = true;");
+    static_assert(usable_if_declared<load_keys_member_expression, load_keys_expression, P>,
+                  "load_keys must be static data: static constexpr std::array "
+                  "load_keys{types::LoadKey{\"weights\"}};");
+    static_assert(
+        !(is_detected<load_member_expression, P> || is_detected<load_lvalue_expression, P>) ||
+            is_detected<load_kwargs_expression, P> || is_detected<load_expression, P>,
+        "load must take the config or nothing: void load(const Kwargs& config) or void "
+        "load()");
+    static_assert(
+        usable_if_declared<loaded_native_chunk_member_expression, loaded_native_chunk_expression,
+                           P>,
+        "loaded_native_chunk must be a function that takes nothing: std::optional<uint32_t> "
+        "loaded_native_chunk()");
+    static_assert(usable_if_declared<loaded_execution_horizon_member_expression,
+                                     loaded_execution_horizon_expression, P>,
+                  "loaded_execution_horizon must be a function that takes nothing: "
+                  "std::optional<uint32_t> loaded_execution_horizon()");
+    static_assert(!(is_detected<policy_reset_options_member_expression, P> ||
+                    is_detected<policy_reset_options_lvalue_expression, P>) ||
+                      is_detected<policy_reset_options_expression, P>,
+                  "reset_options must take the episode: std::optional<InfoDict> "
+                  "reset_options(const InfoDict& episode)");
+    static_assert(!(is_detected<on_episode_end_member_expression, P> ||
+                    is_detected<on_episode_end_lvalue_expression, P>) ||
+                      is_detected<on_episode_end_id_expression, P> ||
+                      is_detected<on_episode_end_expression, P>,
+                  "on_episode_end must take the episode's id or nothing: void "
+                  "on_episode_end(std::string_view episode_id) or void on_episode_end()");
+    static_assert(usable_if_declared<close_member_expression, close_expression, P>,
+                  "close must be a function that takes nothing: void close()");
     static_assert(!(detail::is_detected<detail::load_expression, P>) ||
                       detail::is_detected<detail::load_kwargs_expression, P> ||
                       !(detail::is_detected<detail::load_keys_expression, P>),
                   "nullary load cannot declare load_keys");
+    static_assert(!(is_detected<preprocess_member_expression, P> || Preprocess<P>::offered()) ||
+                      has_preprocess<P>,
+                  "preprocess must take const Value& and return Value");
     static_assert(
-        !detail::is_detected<detail::preprocess_member_expression, P> || has_preprocess<P>,
-        "preprocess must take const Value& and return Value");
-    static_assert(!detail::is_detected<detail::preprocess_batch_member_expression, P> ||
-                      has_preprocess_batch<P>,
-                  "preprocess_batch must take Span<const Value> and return std::vector<Value>");
+        !(is_detected<preprocess_batch_member_expression, P> || PreprocessBatch<P>::offered()) ||
+            has_preprocess_batch<P>,
+        "preprocess_batch must take Span<const Value> and return std::vector<Value>");
     if constexpr (has_preprocess<P>)
       table.preprocess = [](void* u, const RLMeshValue* o, RLMeshValue** out) noexcept {
         return Preprocess<P>::one(u, o, 0, nullptr, out);
