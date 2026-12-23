@@ -12,6 +12,7 @@ by SEP (default a space) or with FLAG before each item (`--flag=-p`).
 from __future__ import annotations
 
 import argparse
+import hashlib
 import re
 import sys
 from collections import deque
@@ -308,6 +309,17 @@ def pep440(version: str) -> str:
             base, suffix = version.split(tag, 1)
             return f"{base}{short}{suffix}"
     return version
+
+
+def canonical_spec_sha256(spec_path: Path) -> str:
+    """Encoding and line ends only: normalizing the Markdown could erase a real spec difference."""
+    raw = spec_path.read_bytes()
+    if raw.startswith(b"\xef\xbb\xbf"):
+        raise ValueError(f"{spec_path} has a UTF-8 BOM; edition specs must be BOM-free")
+    text = raw.decode("utf-8")
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = text.rstrip("\n") + "\n"
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 RELEASE_LABELS = ("stable", "preview", "experimental", "unreleased")

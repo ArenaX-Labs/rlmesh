@@ -14,7 +14,6 @@ Usage:
 
 from __future__ import annotations
 
-import hashlib
 import re
 import subprocess
 import sys
@@ -31,15 +30,6 @@ ROOT = Path(__file__).resolve().parents[2]
 TABLE_OUTSIDE_EDITIONS = re.compile(r"^\[(?!editions[.\]])", re.MULTILINE)
 
 
-def _canonical_spec_sha256(path: Path) -> str:
-    raw = path.read_bytes()
-    if raw.startswith(b"\xef\xbb\xbf"):
-        sys.exit(f"{path.relative_to(ROOT)} has a UTF-8 BOM")
-    text = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
-    text = text.rstrip("\n") + "\n"
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
 def _seal_current_edition(text: str, version: str) -> str:
     """Editions do not follow versions: a new one is cut by hand, only when a default changes."""
     if registry.release_status(version) != "stable":
@@ -49,10 +39,14 @@ def _seal_current_edition(text: str, version: str) -> str:
     if edition in editions.get("sealed", {}):
         return text
     spec = registry.EDITION_SPEC.format(edition=edition)
+    try:
+        checksum = registry.canonical_spec_sha256(ROOT / spec)
+    except ValueError as error:
+        sys.exit(str(error))
     block = (
         f'[editions.sealed."{edition}"]\n'
         f'sealed_in = "{version}"\n'
-        f'spec_sha256 = "{_canonical_spec_sha256(ROOT / spec)}"\n\n'
+        f'spec_sha256 = "{checksum}"\n\n'
     )
     after = TABLE_OUTSIDE_EDITIONS.search(text, text.index("[editions]"))
     at = len(text) if after is None else after.start()

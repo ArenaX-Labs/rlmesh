@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import argparse
 import ast
-import hashlib
 import json
 import re
 import subprocess
@@ -35,17 +34,6 @@ GIT_LS_FILES_FAILED = (
 PRERELEASE_LITERAL_RE = re.compile(
     r"\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+|(?:a|b|rc)\d+)"
 )
-
-
-def _canonical_spec_sha256(spec_path: Path) -> str:
-    """Encoding and line ends only: normalizing the Markdown could erase a real spec difference."""
-    raw = spec_path.read_bytes()
-    if raw.startswith(b"\xef\xbb\xbf"):
-        raise ValueError(f"{spec_path} has a UTF-8 BOM; edition specs must be BOM-free")
-    text = raw.decode("utf-8")
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
-    text = text.rstrip("\n") + "\n"
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -729,7 +717,7 @@ def _validate_editions(
             errors.append(f"{prefix}: {spec} does not exist")
             continue
         try:
-            actual = _canonical_spec_sha256(spec_path)
+            actual = registry_module.canonical_spec_sha256(spec_path)
         except ValueError as exc:
             errors.append(f"{prefix}: {exc}")
             continue
