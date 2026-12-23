@@ -237,7 +237,10 @@ test("an e-stop names a robot that did not confirm it", async () => {
   const idle = await connectRobot(defineRobot({ name: "barrow", parts: { wheel } }), {
     session: host.address,
   });
-  await assert.rejects(session.estop("smoke"), { code: "UNSAFE", message: /by barrow \(wheel\)/ });
+  await assert.rejects(session.estop("smoke"), {
+    code: "UNSAFE",
+    message: /by barrow \(wheel; no control loop is running, or it hangs\)/,
+  });
   await idle.close();
   await resume();
 });

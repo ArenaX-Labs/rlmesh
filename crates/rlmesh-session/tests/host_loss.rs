@@ -491,7 +491,7 @@ async fn a_stop_is_not_confirmed_while_the_robot_is_still_braking() {
         () = vans => unreachable!("it ticks for ever"),
     };
     let unconfirmed = stopped.expect_err("it hangs");
-    let named = "the e-stop is set; not confirmed by cart (lift, wheel): it may still move";
+    let named = "the e-stop is set; not confirmed by cart (lift, wheel; not made safe yet): it may still move";
     assert_eq!(unconfirmed.to_string(), named);
     go.send(()).expect("the loop");
     ticking.join().expect("the loop");
@@ -517,7 +517,7 @@ async fn a_stop_names_a_robot_that_is_out_of_reach_and_none_that_closed() {
     let unconfirmed = controller.estop("x").await.expect_err("nobody ticks it");
     let named = unconfirmed.to_string();
     assert!(
-        named.contains("by cart (lift, wheel; unreachable for "),
+        named.contains("by cart (wheel; unreachable for "),
         "{named}"
     );
     assert!(!named.contains("van"), "{named}");
@@ -629,7 +629,8 @@ async fn a_stop_waits_for_the_safe_functions_of_a_loop_that_reports_them() {
     let cart = Cart::driven().await;
     let robot = cart.robot();
     robot.reports_safe(true);
-    let only = "the e-stop is set; not confirmed by cart (wheel): it may still move";
+    let only =
+        "the e-stop is set; not confirmed by cart (wheel; not made safe yet): it may still move";
     robot.made_safe("wheel", true).expect("a part");
     let lift = async {
         let applied = || robot.standing().len() == 2;
@@ -674,11 +675,14 @@ async fn a_stop_is_not_confirmed_after_a_safe_function_failed_whatever_its_progr
     use Next::*;
     let mut cases = tokio::task::JoinSet::new();
     for (next, named) in [
-        (Nothing, "(lift, wheel)"),
-        (AnotherBlock, "(lift, wheel)"),
+        (
+            Nothing,
+            "(lift, wheel; no control loop is running, or it hangs)",
+        ),
+        (AnotherBlock, "(lift, wheel; not made safe yet)"),
         (Closes, "(wheel; unreachable for n s)"),
-        (ClosesAndJoinsAgain, "(lift, wheel)"),
-        (Ends, "(lift, wheel; unreachable for n s)"),
+        (ClosesAndJoinsAgain, "(lift, wheel; not made safe yet)"),
+        (Ends, "(wheel; unreachable for n s)"),
     ] {
         cases.spawn(async move {
             let cart = Cart::driven().await;
@@ -827,7 +831,7 @@ async fn a_stop_names_a_robot_that_leaves_before_it_confirmed() {
         sdk::close_robot(robot).await.expect("close");
     });
     let named = stopped.expect_err("nobody ticked it").to_string();
-    let gone = "by cart (lift, wheel; unreachable for ";
+    let gone = "by cart (wheel; unreachable for ";
     assert!(named.contains(gone), "{named}");
 }
 

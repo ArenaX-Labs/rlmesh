@@ -70,11 +70,12 @@ fn a_robot_that_vanishes_is_named_for_every_part_someone_could_command() {
 
     let mut f = driven(&["cmd1"]);
     f.auth.participant_lost(&pid("robot"), 1);
-    assert_eq!(f.left(), [], "its parts are still in the session");
+    assert_eq!(f.left(), named(DEVICE, "cmd1"));
     assert_eq!(f.next_session(2).left(), named(DEVICE, "cmd1"));
 
     let mut idle = Fixture::new();
     idle.auth.participant_lost(&pid("robot"), 1);
+    assert_eq!(idle.left(), []);
     assert_eq!(idle.next_session(2).left(), [], "nobody commanded it");
 }
 
@@ -133,7 +134,7 @@ fn an_estop_outlives_its_session_until_someone_takes_it_back() {
     assert_eq!(
         refused.message,
         "operator set an e-stop 3 h ago (smoke): robot.clear_estop() clears it, on the robot that \
-         set it or on one that runs on the session host's own computer; then disarm and arm"
+         set it or on one that joined with the session host's address; then disarm and arm"
     );
     f.run_as(DEVICE, "robot", 1, Command::Clear, 7)
         .expect("clear");

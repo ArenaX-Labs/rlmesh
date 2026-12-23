@@ -1,8 +1,8 @@
 //! `ctl` verbs, and what the participant's heartbeats carry.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::spec::{BindError, Binding, ControllerSpec, RunOptions, Target};
@@ -18,7 +18,7 @@ use tokio::sync::mpsc;
 use tokio::sync::watch;
 use tracing::warn;
 
-use crate::error::{SessionError, Unconfirmed};
+use crate::error::{SessionError, Unconfirmed, Why};
 use crate::participant::tasks::health_code;
 use crate::participant::{AuthorityView, Participant, lock};
 use crate::report::RunSource;
@@ -59,11 +59,13 @@ type Parts = BTreeSet<(ParticipantId, String)>;
 /// A stop that is on its way to the robots.
 pub(crate) struct Stopping {
     view: AuthorityView,
-    /// Whether any part takes commands.
+    /// Whether a robot is there with a part that takes commands.
     commanded: bool,
     /// Who was gone when it began.
     gone: Vec<LeftRobot>,
     left: watch::Receiver<Parts>,
+    /// Whose control loop was heard since.
+    heard: Arc<Mutex<BTreeSet<ParticipantId>>>,
     _applied: Vec<SampleSubscriber>,
 }
 
@@ -100,13 +102,7 @@ impl Stopping {
         }
         for left in gone {
             let another = view.as_ref().and_then(|s| s.participant(&left.robot));
-            let mut parts = left.parts.clone();
-            if another.is_none() {
-                // It left during the stop.
-                parts.extend(unconfirmed.remove(&left.robot).unwrap_or_default());
-                parts.sort();
-                parts.dedup();
-            }
+            let parts = left.parts.clone();
             let mut declared = view.iter().flat_map(|s| &s.parts);
             let back = another.is_some_and(|a| a.present && a.device == left.device)
                 && declared.clone().any(|p| p.owner == left.robot);
@@ -119,23 +115,33 @@ impl Stopping {
             robots.push(Unconfirmed {
                 robot: left.robot.clone(),
                 parts,
-                unreachable: view.as_ref().map(|s| since(s, left.at_ns)),
+                why: match &view {
+                    _ if dropped => Why::Dropped,
+                    Some(view) => Why::Gone(since(view, left.at_ns)),
+                    None => Why::Gone(Duration::ZERO),
+                },
                 device: another
                     .filter(|a| a.device != left.device)
                     .map(|_| left.device.clone()),
-                dropped,
             });
         }
         if let Some(view) = view.as_ref().filter(|_| set) {
-            // One that left with its parts safe is not in the way of the stop.
-            unconfirmed.retain(|robot, _| view.participant(robot).is_some());
+            // Of one that is gone, only what it left unsafe is in the way of the stop.
+            unconfirmed.retain(|robot, _| view.participant(robot).is_some_and(|r| r.present));
         }
-        robots.extend(unconfirmed.into_iter().map(|(robot, parts)| Unconfirmed {
-            parts,
-            unreachable: view.as_ref().and_then(|v| unreachable_for(v, &robot)),
-            robot,
-            device: None,
-            dropped: false,
+        let heard = lock(&self.heard);
+        robots.extend(unconfirmed.into_iter().map(|(robot, parts)| {
+            let gone = view.as_ref().and_then(|v| unreachable_for(v, &robot));
+            Unconfirmed {
+                why: match gone {
+                    Some(ago) => Why::Gone(ago),
+                    None if heard.contains(&robot) => Why::NotSafe,
+                    None => Why::NoLoop,
+                },
+                parts,
+                robot,
+                device: None,
+            }
         }));
         if robots.is_empty() && self.commanded {
             return Ok(());
@@ -204,13 +210,17 @@ impl Participant {
     /// says only that the loop was told and came back.
     ///
     /// A robot that is gone may still be on its last command, so it is named
-    /// too: one the host lost, and one that closed with a part that a command
-    /// moved and that nothing made safe since, also after its session ended.
+    /// too, also after its session ended: one the host lost, with every part
+    /// that someone could command, and one that closed with a part that a
+    /// command moved and that nothing made safe since.
     /// The host forgets a part once its robot joined again and left after it
     /// was made safe, or when the host itself restarts. It tells two robots of one name apart by
     /// their device, and every program that joins with the host's address is
     /// one device, on whichever computer it runs.
     /// With no robot there to confirm it, the call fails and says so.
+    ///
+    /// A robot that is connected and runs no control loop cannot run its safe
+    /// functions, so it is named, also when it never moved.
     ///
     /// The stop itself goes out at once: the robots latch this member's
     /// signal directly, and the host is told in the background. A robot
@@ -272,16 +282,20 @@ impl Participant {
     async fn watch_stops(&self) -> Result<Stopping, SessionError> {
         let view = self.authority().ok_or(SessionError::Closed)?;
         let name = |p: &PartSpec| (p.owner.clone(), p.path.to_string());
-        let commanded: Vec<_> = view.parts.iter().filter(|p| p.command.is_some()).collect();
+        let here = |p: &PartSpec| view.participant(&p.owner).is_some_and(|r| r.present);
+        let commanded = view.parts.iter().filter(|p| p.command.is_some() && here(p));
+        let commanded: Vec<_> = commanded.collect();
         let (moving, left) = watch::channel(commanded.iter().map(|p| name(p)).collect::<Parts>());
+        let heard = Arc::<Mutex<BTreeSet<ParticipantId>>>::default();
         let mut applied = Vec::with_capacity(commanded.len());
         for part in commanded {
-            let (name, moving) = (name(part), moving.clone());
+            let (name, moving, heard) = (name(part), moving.clone(), heard.clone());
             // Where the loop does not say that its safe function worked, the first says that it
             // is told to stop its motor, and the next that it came back.
             let told = AtomicBool::new(false);
             let options = SubscribeOptions {
                 on_sample: Some(Arc::new(move |received| {
+                    lock(&heard).insert(name.0.clone());
                     let applied = received.sample.applied;
                     let stops = applied.filter(|a| a.mode == EdgeMode::Estop);
                     let stopped = stops.is_some_and(|a| {
@@ -301,6 +315,7 @@ impl Participant {
             view: self.authority_view(),
             commanded: !applied.is_empty(),
             gone: view.gone().collect(),
+            heard,
             left,
             _applied: applied,
         })

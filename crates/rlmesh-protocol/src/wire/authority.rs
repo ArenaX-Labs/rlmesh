@@ -537,7 +537,7 @@ pub fn estop_refusal(why: &Reason, now_ns: i64) -> String {
     };
     format!(
         "{} set an e-stop {ago} ago{detail}: robot.clear_estop() clears it, on the robot that set \
-         it or on one that runs on the session host's own computer; then disarm and arm",
+         it or on one that joined with the session host's address; then disarm and arm",
         why.by
     )
 }
@@ -550,12 +550,12 @@ impl AuthoritySnapshot {
     }
 
     /// [`Self::left`] without the parts that answer for themselves: those that the same robot, on
-    /// the same device, declares now and takes commands for.
+    /// the same device, is back with and takes commands for.
     pub fn gone(&self) -> impl Iterator<Item = LeftRobot> {
         self.left.iter().filter_map(|left| {
             let back = self
                 .participant(&left.robot)
-                .is_some_and(|here| here.device == left.device);
+                .is_some_and(|here| here.present && here.device == left.device);
             let answers = |path: &String| {
                 back && self.parts.iter().any(|p| {
                     p.owner == left.robot && p.command.is_some() && p.path.as_str() == path

@@ -12,13 +12,37 @@ pub struct Unconfirmed {
     pub robot: ParticipantId,
     /// Its parts that take commands and did not answer.
     pub parts: Vec<String>,
-    /// How long the host has not heard it; `None` while it does.
-    pub unreachable: Option<Duration>,
+    /// What is known of it.
+    pub why: Why,
     /// The device it ran on, when a robot on another one has its name now.
     pub device: Option<String>,
-    /// The robot is back without these parts, so nothing answers for them until the session's
-    /// host restarts.
-    pub dropped: bool,
+}
+
+/// Why a robot did not confirm an e-stop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// It is there, and no control loop of it was heard: none runs, or it hangs.
+    NoLoop,
+    /// Its control loop was heard, and has not made these parts safe.
+    NotSafe,
+    /// It is gone, for this long.
+    Gone(Duration),
+    /// It is back without these parts, so nothing answers for them until the session's host
+    /// restarts.
+    Dropped,
+}
+
+impl std::fmt::Display for Why {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoLoop => f.write_str("no control loop is running, or it hangs"),
+            Self::NotSafe => f.write_str("not made safe yet"),
+            Self::Gone(ago) => write!(f, "unreachable for {} s", ago.as_secs().max(1)),
+            Self::Dropped => f.write_str(
+                "no program answers for this any more, and restarting the session's host clears it",
+            ),
+        }
+    }
 }
 
 impl std::fmt::Display for Unconfirmed {
@@ -27,15 +51,7 @@ impl std::fmt::Display for Unconfirmed {
         if let Some(device) = &self.device {
             write!(f, " on device {device}, before the one that is there now")?;
         }
-        write!(f, " ({}", self.parts.join(", "))?;
-        if self.dropped {
-            f.write_str(
-                "; no program answers for this any more, and restarting the session's host clears it",
-            )?;
-        } else if let Some(gone) = self.unreachable {
-            write!(f, "; unreachable for {} s", gone.as_secs().max(1))?;
-        }
-        f.write_str(")")
+        write!(f, " ({}; {})", self.parts.join(", "), self.why)
     }
 }
 
