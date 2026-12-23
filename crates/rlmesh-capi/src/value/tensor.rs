@@ -115,14 +115,7 @@ pub extern "C" fn rlmesh_tensor_clone(tensor: *const RLMeshTensor) -> *mut RLMes
         ))))
     })
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_tensor_free(tensor: *mut RLMeshTensor) {
-    guard_value((), || {
-        if !tensor.is_null() {
-            drop(unsafe { Box::from_raw(tensor) });
-        }
-    });
-}
+crate::abi::free!(rlmesh_tensor_free, RLMeshTensor);
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_tensor_shape(
     tensor: *const RLMeshTensor,

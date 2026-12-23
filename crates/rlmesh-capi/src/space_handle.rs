@@ -359,17 +359,12 @@ pub extern "C" fn rlmesh_space_clone(space: *const RLMeshSpace) -> *mut RLMeshSp
     )
 }
 
-/// # Safety
-/// `space` is NULL or an owned handle not yet freed, never a borrowed child.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_space_free(space: *mut RLMeshSpace) {
-    guard_value((), || {
-        if space.is_null() {
-            return;
-        }
-        drop(unsafe { std::boxed::Box::from_raw(space) });
-    });
-}
+crate::abi::free!(
+    /// # Safety
+    /// `space` is NULL or an owned handle not yet freed, never a borrowed child.
+    rlmesh_space_free,
+    RLMeshSpace
+);
 
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_space_spec(space: *const RLMeshSpace) -> *const RLMeshSpaceSpec {

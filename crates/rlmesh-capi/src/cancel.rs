@@ -1,5 +1,5 @@
 #![allow(unsafe_code)]
-use crate::abi::status::{CapiError, RLMeshStatus, guard, guard_value};
+use crate::abi::status::{CapiError, RLMeshStatus, guard};
 use crate::value::handle::write_out;
 pub struct RLMeshExtCancelToken(pub(crate) rlmesh::ext::CancelToken);
 #[unsafe(no_mangle)]
@@ -54,11 +54,4 @@ pub unsafe extern "C" fn rlmesh_ext_cancel_token_cancel(
         Ok(())
     })
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_ext_cancel_token_free(token: *mut RLMeshExtCancelToken) {
-    guard_value((), || {
-        if !token.is_null() {
-            drop(unsafe { Box::from_raw(token) });
-        }
-    });
-}
+crate::abi::free!(rlmesh_ext_cancel_token_free, RLMeshExtCancelToken);

@@ -147,14 +147,7 @@ macro_rules! value_api {
                 )))
             })
         }
-        #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn $free(p: *mut $ty) {
-            guard_value((), || {
-                if !p.is_null() {
-                    drop(unsafe { Box::from_raw(p) })
-                }
-            })
-        }
+        crate::abi::free!($free, $ty);
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn $eq(p: *const $ty, q: *const $ty) -> bool {
             guard_value(false, || {

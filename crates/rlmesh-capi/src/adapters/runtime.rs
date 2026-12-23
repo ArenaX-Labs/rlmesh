@@ -59,14 +59,7 @@ pub unsafe extern "C" fn rlmesh_obs_transform_new(
         Ok(())
     })
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_obs_transform_free(p: *mut RLMeshObsTransform) {
-    guard_value((), || {
-        if !p.is_null() {
-            drop(unsafe { Box::from_raw(p) })
-        }
-    })
-}
+crate::abi::free!(rlmesh_obs_transform_free, RLMeshObsTransform);
 pub struct RLMeshAdapter {
     inner: a::Adapter,
     notes: Vec<a::Advisory>,
@@ -106,14 +99,7 @@ impl RLMeshAdapter {
 unsafe fn require<'a>(p: *const RLMeshAdapter) -> Result<&'a RLMeshAdapter, CapiError> {
     unsafe { p.as_ref() }.ok_or_else(|| CapiError::invalid_arg("null adapter"))
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_adapter_free(p: *mut RLMeshAdapter) {
-    guard_value((), || {
-        if !p.is_null() {
-            drop(unsafe { Box::from_raw(p) })
-        }
-    })
-}
+crate::abi::free!(rlmesh_adapter_free, RLMeshAdapter);
 unsafe fn resolve_options(p: *const RLMeshResolveOptions) -> Result<a::ResolveOptions, CapiError> {
     if p.is_null() {
         Ok(Default::default())

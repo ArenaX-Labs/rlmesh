@@ -435,12 +435,4 @@ pub extern "C" fn rlmesh_binding_render(
 pub extern "C" fn rlmesh_binding_close(p: *mut RLMeshBinding) -> RLMeshStatus {
     guard(|| with(p, |b| Ok(b.close()?)))
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_binding_free(p: *mut RLMeshBinding) {
-    let _ = guard(|| {
-        if !p.is_null() {
-            drop(unsafe { Box::from_raw(p) });
-        }
-        Ok(())
-    });
-}
+crate::abi::free!(rlmesh_binding_free, RLMeshBinding);

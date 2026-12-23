@@ -1,7 +1,7 @@
 #![allow(unsafe_code)]
 use crate::abi::{
     sizing,
-    status::{CapiError, RLMeshStatus, guard, guard_ptr, guard_value},
+    status::{CapiError, RLMeshStatus, guard, guard_ptr},
 };
 use crate::contract::RLMeshEnvContract;
 use crate::ffi;
@@ -24,14 +24,7 @@ pub unsafe extern "C" fn rlmesh_run_context_clone(
         )))
     })
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_run_context_free(p: *mut RLMeshRunContext) {
-    guard_value((), || {
-        if !p.is_null() {
-            drop(unsafe { Box::from_raw(p) });
-        }
-    });
-}
+crate::abi::free!(rlmesh_run_context_free, RLMeshRunContext);
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_run_context_contract(
     p: *const RLMeshRunContext,
@@ -394,14 +387,7 @@ pub(crate) fn native(hooks: Box<dyn RunHooks>) -> RLMeshRunHooks {
         asked: Flow::Continue,
     })))
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_run_hooks_free(p: *mut RLMeshRunHooks) {
-    guard_value((), || {
-        if !p.is_null() {
-            drop(unsafe { Box::from_raw(p) });
-        }
-    });
-}
+crate::abi::free!(rlmesh_run_hooks_free, RLMeshRunHooks);
 fn require(p: *const RLMeshRunHooks) -> Result<Arc<Mutex<Hooks>>, CapiError> {
     unsafe { hold(p) }.ok_or_else(|| CapiError::invalid_arg("null hooks"))
 }

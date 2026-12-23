@@ -120,14 +120,7 @@ pub extern "C" fn rlmesh_value_equals(a: *const RLMeshValue, b: *const RLMeshVal
         }
     })
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_value_free(value: *mut RLMeshValue) {
-    guard_value((), || {
-        if !value.is_null() {
-            drop(unsafe { Box::from_raw(value) });
-        }
-    });
-}
+crate::abi::free!(rlmesh_value_free, RLMeshValue);
 
 pub(crate) fn into_handle(value: Value) -> *mut RLMeshValue {
     Box::into_raw(Box::new(RLMeshValue::new(value)))

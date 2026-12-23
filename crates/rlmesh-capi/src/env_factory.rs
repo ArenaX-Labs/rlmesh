@@ -1,7 +1,7 @@
 #![allow(unsafe_code)]
 use crate::abi::{
     sizing,
-    status::{CapiError, RLMeshStatus, guard, guard_value},
+    status::{CapiError, RLMeshStatus, guard},
 };
 use crate::cancel::RLMeshExtCancelToken;
 use crate::env_api::{BorrowedEnv, BorrowedVectorEnv, RLMeshEnv, RLMeshVectorEnv};
@@ -398,14 +398,7 @@ pub unsafe extern "C" fn rlmesh_env_factory_new(
         }
     })
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_env_factory_free(f: *mut RLMeshEnvFactory) {
-    guard_value((), || {
-        if !f.is_null() {
-            drop(unsafe { Box::from_raw(f) });
-        }
-    });
-}
+crate::abi::free!(rlmesh_env_factory_free, RLMeshEnvFactory);
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_env_factory_make(
     f: *mut RLMeshEnvFactory,

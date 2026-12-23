@@ -88,14 +88,7 @@ pub extern "C" fn rlmesh_env_contract_clone(
         )))
     })
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_env_contract_free(contract: *mut RLMeshEnvContract) {
-    guard_value((), || {
-        if !contract.is_null() {
-            drop(unsafe { Box::from_raw(contract) });
-        }
-    });
-}
+crate::abi::free!(rlmesh_env_contract_free, RLMeshEnvContract);
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_env_contract_id(
     contract: *const RLMeshEnvContract,

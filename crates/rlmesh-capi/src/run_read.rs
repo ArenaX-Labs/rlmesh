@@ -143,14 +143,7 @@ pub unsafe extern "C" fn rlmesh_binding_frame_sources(
         }
     })
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_frame_sources_free(p: *mut RLMeshFrameSources) {
-    guard_value((), || {
-        if !p.is_null() {
-            drop(unsafe { Box::from_raw(p) })
-        }
-    })
-}
+crate::abi::free!(rlmesh_frame_sources_free, RLMeshFrameSources);
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_frame_sources_roles_len(p: *const RLMeshFrameSources) -> usize {
     guard_value(0, || sources(p).map_or(0, |p| p.roles.len()))

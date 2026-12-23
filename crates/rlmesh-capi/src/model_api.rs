@@ -829,14 +829,7 @@ pub extern "C" fn rlmesh_model_close(model: *mut RLMeshModel) -> RLMeshStatus {
         Ok(())
     })
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_model_free(model: *mut RLMeshModel) {
-    guard_value((), || {
-        if !model.is_null() {
-            drop(unsafe { Box::from_raw(model) });
-        }
-    });
-}
+crate::abi::free!(rlmesh_model_free, RLMeshModel);
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_model_serve(
     model: *mut RLMeshModel,

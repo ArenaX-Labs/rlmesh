@@ -226,14 +226,7 @@ pub unsafe extern "C" fn rlmesh_run_result_new(
         output(out, result)
     })
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_run_result_free(p: *mut RLMeshRunResult) {
-    guard_value((), || {
-        if !p.is_null() {
-            drop(unsafe { Box::from_raw(p) });
-        }
-    });
-}
+crate::abi::free!(rlmesh_run_result_free, RLMeshRunResult);
 macro_rules! scalar {
     ($name:ident,$ty:ty,$default:expr,$body:expr) => {
         #[unsafe(no_mangle)]

@@ -1,7 +1,7 @@
 #![allow(unsafe_code)]
 use crate::abi::{
     sizing,
-    status::{CapiError, RLMeshStatus, guard, guard_value},
+    status::{CapiError, RLMeshStatus, guard},
 };
 use crate::ffi;
 use crate::space_handle::RLMeshSpace;
@@ -475,22 +475,8 @@ pub unsafe extern "C" fn rlmesh_vector_env_close(env: *mut RLMeshVectorEnv) -> R
         Ok(())
     })
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_env_free(env: *mut RLMeshEnv) {
-    guard_value((), || {
-        if !env.is_null() {
-            drop(unsafe { Box::from_raw(env) });
-        }
-    });
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_vector_env_free(env: *mut RLMeshVectorEnv) {
-    guard_value((), || {
-        if !env.is_null() {
-            drop(unsafe { Box::from_raw(env) });
-        }
-    });
-}
+crate::abi::free!(rlmesh_env_free, RLMeshEnv);
+crate::abi::free!(rlmesh_vector_env_free, RLMeshVectorEnv);
 pub(crate) struct Claim(Arc<AtomicBool>);
 impl Claim {
     pub(crate) fn new(leased: &Arc<AtomicBool>) -> Result<Self, CapiError> {

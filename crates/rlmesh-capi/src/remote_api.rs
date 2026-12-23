@@ -203,20 +203,8 @@ fn vector_output(
         )
     }
 }
-macro_rules! free {
-    ($fn:ident,$ty:ty) => {
-        #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn $fn(p: *mut $ty) {
-            guard_value((), || {
-                if !p.is_null() {
-                    drop(unsafe { Box::from_raw(p) });
-                }
-            });
-        }
-    };
-}
-free!(rlmesh_remote_env_free, RLMeshRemoteEnv);
-free!(rlmesh_remote_vector_env_free, RLMeshRemoteVectorEnv);
+crate::abi::free!(rlmesh_remote_env_free, RLMeshRemoteEnv);
+crate::abi::free!(rlmesh_remote_vector_env_free, RLMeshRemoteVectorEnv);
 macro_rules! common_text {
     ($f:ident,$ty:ty,$field:ident) => {
         #[unsafe(no_mangle)]
