@@ -204,7 +204,7 @@ pub unsafe extern "C" fn rlmesh_run(
         let token = opts.cancel.clone().unwrap_or_default();
         let mut hooks = hooks.as_deref().map(run_hooks::lock).transpose()?;
         let options = rlmesh::RunOptions {
-            hooks: hooks.as_deref_mut().map(|h| h as &mut dyn rlmesh::RunHooks),
+            hooks: hooks.as_deref_mut().map(run_hooks::Hooks::inner),
             cancel: Some(token.clone()),
             ..opts
         };

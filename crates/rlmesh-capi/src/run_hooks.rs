@@ -7,6 +7,7 @@ use crate::border::{Handle, Out};
 use crate::contract::RLMeshEnvContract;
 use crate::ffi::{self, callback_result};
 use crate::run_results::{RLMeshEpisodeResult, RLMeshRunResult};
+use crate::user_data::UserData;
 use crate::value::handle::{RLMeshValue, value_ref};
 use rlmesh::{Flow, RunContext, RunHooks, StepEvent, Value};
 use std::ffi::{c_char, c_void};
@@ -138,20 +139,29 @@ pub struct RLMeshRunHooksVtable {
 }
 /// A run, a binding and each call hold the hooks, so freeing the handle in one of them is safe.
 pub struct RLMeshRunHooks(Arc<Mutex<Hooks>>);
-pub(crate) struct Hooks {
-    v: RLMeshRunHooksVtable,
-    user: usize,
-    context: Option<RLMeshRunContext>,
-    native: Option<Box<dyn RunHooks>>,
-    /// What `on_run_start` or `on_episode_end` asked, until the run takes it.
-    asked: Flow,
+impl RLMeshRunHooks {
+    fn new(hooks: Hooks) -> Self {
+        Self(Arc::new(Mutex::new(hooks)))
+    }
 }
-impl Drop for Hooks {
-    fn drop(&mut self) {
-        if let Some(f) = self.v.free_user_data {
-            unsafe { f(self.user as *mut c_void) }
+pub(crate) enum Hooks {
+    C(CHooks),
+    Native(Box<dyn RunHooks>),
+}
+impl Hooks {
+    pub(crate) fn inner(&mut self) -> &mut dyn RunHooks {
+        match self {
+            Self::C(hooks) => hooks,
+            Self::Native(hooks) => &mut **hooks,
         }
     }
+}
+pub(crate) struct CHooks {
+    v: RLMeshRunHooksVtable,
+    user: UserData,
+    context: Option<RLMeshRunContext>,
+    /// What `on_run_start` or `on_episode_end` asked, until the run takes it.
+    asked: Flow,
 }
 fn asking(call: impl FnOnce(*mut RLMeshFlow) -> i32) -> rlmesh::Result<Flow> {
     let mut flow = RLMeshFlow(Flow::Continue);
@@ -168,34 +178,25 @@ fn stopping(hook: &str, call: impl FnOnce(*mut RLMeshFlow) -> i32) -> rlmesh::Re
         flow => Ok(flow),
     }
 }
-impl RunHooks for Hooks {
+impl RunHooks for CHooks {
     fn on_run_start(&mut self, context: Arc<dyn RunContext>) -> rlmesh::Result<()> {
-        if let Some(h) = &mut self.native {
-            return h.on_run_start(context);
-        }
         self.context = Some(RLMeshRunContext(context));
         if let Some(f) = self.v.on_run_start {
             let context = self.context.as_ref().expect("context was just installed");
             self.asked = stopping("on_run_start", |flow| unsafe {
-                f(self.user as *mut c_void, context, flow)
+                f(self.user.ptr(), context, flow)
             })?;
         }
         Ok(())
     }
     fn on_episode_start(&mut self, e: i64, s: Option<i64>) -> rlmesh::Result<Flow> {
-        if let Some(h) = &mut self.native {
-            return h.on_episode_start(e, s);
-        }
         let Some(f) = self.v.on_episode_start else {
             return Ok(Flow::Continue);
         };
         let seed = s.as_ref().map_or(std::ptr::null(), std::ptr::from_ref);
-        asking(|flow| unsafe { f(self.user as *mut c_void, e, seed, flow) })
+        asking(|flow| unsafe { f(self.user.ptr(), e, seed, flow) })
     }
     fn on_step(&mut self, e: &StepEvent) -> rlmesh::Result<Flow> {
-        if let Some(h) = &mut self.native {
-            return h.on_step(e);
-        }
         let Some(f) = self.v.on_step else {
             return Ok(Flow::Continue);
         };
@@ -225,44 +226,38 @@ impl RunHooks for Hooks {
                 .as_ref()
                 .map_or(std::ptr::null(), std::ptr::from_ref),
         };
-        asking(|flow| unsafe { f(self.user as *mut c_void, &lent, flow) })
+        asking(|flow| unsafe { f(self.user.ptr(), &lent, flow) })
     }
     fn on_episode_end(&mut self, e: &rlmesh::EpisodeResult) -> rlmesh::Result<()> {
-        if let Some(h) = &mut self.native {
-            return h.on_episode_end(e);
-        }
         if let Some(f) = self.v.on_episode_end {
             let end_reason = e.end_reason.as_deref().map(ffi::lent_text);
             let lent = RLMeshEpisodeResult::from_core(e, end_reason.as_deref());
             self.asked = stopping("on_episode_end", |flow| unsafe {
-                f(self.user as *mut c_void, &lent, flow)
+                f(self.user.ptr(), &lent, flow)
             })?;
         }
         Ok(())
     }
     fn on_run_end(&mut self, r: &rlmesh::RunResult) -> rlmesh::Result<()> {
-        if let Some(h) = &mut self.native {
-            return h.on_run_end(r);
-        }
         if let Some(f) = self.v.on_run_end {
             let _callback_frame = crate::abi::status::CallbackFrame::enter();
             callback_result("hook", unsafe {
-                f(self.user as *mut c_void, &RLMeshRunResult::new(r.clone()))
+                f(self.user.ptr(), &RLMeshRunResult::new(r.clone()))
             })?;
         }
         Ok(())
     }
     fn take_flow(&mut self) -> Flow {
-        match &mut self.native {
-            Some(h) => h.take_flow(),
-            None => std::mem::take(&mut self.asked),
-        }
+        std::mem::take(&mut self.asked)
     }
 }
 pub(crate) struct BoundHooks(pub(crate) Arc<Mutex<Hooks>>);
 impl BoundHooks {
-    fn call<R>(&mut self, f: impl FnOnce(&mut Hooks) -> rlmesh::Result<R>) -> rlmesh::Result<R> {
-        f(&mut *lock(&self.0)?)
+    fn call<R>(
+        &mut self,
+        f: impl FnOnce(&mut dyn RunHooks) -> rlmesh::Result<R>,
+    ) -> rlmesh::Result<R> {
+        f(lock(&self.0)?.inner())
     }
 }
 impl RunHooks for BoundHooks {
@@ -303,31 +298,16 @@ pub unsafe extern "C" fn rlmesh_run_hooks_new(
         out.clear()?;
         let v = unsafe { sizing::read(v, "RLMeshRunHooksVtable") }?
             .ok_or_else(|| CapiError::invalid_arg("null vtable"))?;
-        out.give(RLMeshRunHooks(Arc::new(Mutex::new(Hooks {
+        out.give(RLMeshRunHooks::new(Hooks::C(CHooks {
             v,
-            user: user as usize,
+            user: UserData::new(user, v.free_user_data),
             context: None,
-            native: None,
             asked: Flow::Continue,
-        }))))
+        })))
     })
 }
 pub(crate) fn native(hooks: Box<dyn RunHooks>) -> RLMeshRunHooks {
-    RLMeshRunHooks(Arc::new(Mutex::new(Hooks {
-        v: RLMeshRunHooksVtable {
-            struct_size: std::mem::size_of::<RLMeshRunHooksVtable>(),
-            on_run_start: None,
-            on_episode_start: None,
-            on_step: None,
-            on_episode_end: None,
-            on_run_end: None,
-            free_user_data: None,
-        },
-        user: 0,
-        context: None,
-        native: Some(hooks),
-        asked: Flow::Continue,
-    })))
+    RLMeshRunHooks::new(Hooks::Native(hooks))
 }
 crate::abi::free!(rlmesh_run_hooks_free, RLMeshRunHooks);
 fn require(p: &Handle<RLMeshRunHooks>) -> Result<Arc<Mutex<Hooks>>, CapiError> {
@@ -357,6 +337,7 @@ pub unsafe extern "C" fn rlmesh_run_hooks_on_run_start(
     unsafe {
         drive(&p, out, |hooks| {
             let context = c.require("context")?;
+            let hooks = hooks.inner();
             hooks.on_run_start(Arc::clone(&context.0))?;
             Ok(hooks.take_flow())
         })
@@ -371,7 +352,7 @@ pub unsafe extern "C" fn rlmesh_run_hooks_on_episode_start(
 ) -> RLMeshStatus {
     unsafe {
         drive(&p, out, |hooks| {
-            Ok(hooks.on_episode_start(e, s.as_ref().copied())?)
+            Ok(hooks.inner().on_episode_start(e, s.as_ref().copied())?)
         })
     }
 }
@@ -384,8 +365,10 @@ pub unsafe extern "C" fn rlmesh_run_hooks_on_step(
     unsafe {
         drive(&p, out, |hooks| {
             let core = event(e)?;
-            hooks.context = (*e).context.as_ref().cloned();
-            Ok(hooks.on_step(&core)?)
+            if let Hooks::C(hooks) = hooks {
+                hooks.context = (*e).context.as_ref().cloned();
+            }
+            Ok(hooks.inner().on_step(&core)?)
         })
     }
 }
@@ -397,6 +380,7 @@ pub unsafe extern "C" fn rlmesh_run_hooks_on_episode_end(
 ) -> RLMeshStatus {
     unsafe {
         drive(&p, out, |hooks| {
+            let hooks = hooks.inner();
             hooks.on_episode_end(&RLMeshEpisodeResult::read(e)?)?;
             Ok(hooks.take_flow())
         })
@@ -410,6 +394,7 @@ pub unsafe extern "C" fn rlmesh_run_hooks_on_run_end(
     guard(|| {
         let hooks = require(&p)?;
         lock(&hooks)?
+            .inner()
             .on_run_end(crate::run_results::require(&r)?)
             .map_err(Into::into)
     })
