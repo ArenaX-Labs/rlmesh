@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import dataclasses
 import json
 import subprocess
 import sys
+import threading
+import time
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -467,6 +470,88 @@ def test_record_writes_the_episode_artifact_tree_of_a_run(tmp_path: Path) -> Non
     assert all((out / m.path).read_bytes()[4:8] == b"ftyp" for m in media)
 
 
+def test_a_run_after_a_failed_one_keeps_every_episode_already_recorded(
+    tmp_path: Path,
+) -> None:
+    from rlmesh.numpy import Model
+
+    others_ended = threading.Event()
+
+    class _Env(gym.Env[Any, Any]):
+        observation_space = gym.spaces.Box(-1.0, 1.0, (1,), np.float32)
+        action_space = gym.spaces.Discrete(2)
+
+        def reset(self, *, seed: Any = None, options: Any = None) -> Any:
+            self._seed = seed
+            if seed == 3:
+                others_ended.set()
+            return np.zeros(1, np.float32), {}
+
+        def step(self, action: object) -> Any:
+            if self._seed == 0:
+                assert others_ended.wait(30)
+                raise RuntimeError("boom")
+            if self._seed == 3:
+                time.sleep(0.01)
+            ended = self._seed != 3
+            return np.zeros(1, np.float32), float(self._seed), ended, False, {}
+
+    rec = Recorder()
+    hooks = rec.record(model="m", env="e")
+
+    def run(seeds: list[int]) -> None:
+        server = rlmesh.EnvServer([_Env(), _Env()], "127.0.0.1:0/env")
+        server.start()
+        try:
+            Model(lambda _: 0).run(server.address, seeds=seeds, hooks=hooks)
+        finally:
+            server.shutdown()
+
+    with pytest.raises(RuntimeError, match="boom"):
+        run([0, 1, 2, 3])
+    run([10, 11, 12])
+
+    out = rec.export(tmp_path / "bundle")
+    workload = json.loads((out / "result.json").read_text())["workloads"][0]
+    records = (out / workload["artifactRoot"]).glob("episodes/*/episode.json")
+    kept = sorted(json.loads(path.read_text())["seed"] for path in records)
+    assert kept == sorted(e["seed"] for e in workload["episodes"]) == [1, 2, 10, 11, 12]
+
+
+def test_an_episode_a_failed_run_did_not_report_takes_no_later_one_s_files(
+    tmp_path: Path,
+) -> None:
+    from rlmesh.numpy import Model
+
+    class _Env(gym.Env[Any, Any]):
+        observation_space = gym.spaces.Box(-1.0, 1.0, (1,), np.float32)
+        action_space = gym.spaces.Discrete(2)
+
+        def reset(self, *, seed: Any = None, options: Any = None) -> Any:
+            return np.zeros(1, np.float32), {}
+
+        def step(self, action: object) -> Any:
+            return np.zeros(1, np.float32), 1.0, True, False, {}
+
+    class _Fails(rlmesh.RunHooks):
+        def on_episode_end(self, result: EpisodeResult) -> None:
+            if result.seed == 1:
+                raise RuntimeError("boom")
+
+    rec = Recorder()
+    hooks = [_Fails(), rec.record(model="m", env="e")]
+    model = Model(lambda _: 0)
+    with pytest.raises(RuntimeError, match="boom"):
+        model.run(_Env(), seeds=[0, 1, 2], hooks=hooks)
+    model.run(_Env(), seeds=[10, 11], hooks=hooks)
+
+    out = rec.export(tmp_path / "bundle")
+    workload = json.loads((out / "result.json").read_text())["workloads"][0]
+    records = (out / workload["artifactRoot"]).glob("episodes/*/episode.json")
+    kept = sorted(json.loads(path.read_text())["seed"] for path in records)
+    assert kept == [e["seed"] for e in workload["episodes"]] == [0, 10, 11]
+
+
 def test_another_thread_reads_the_document_while_the_recorder_warns() -> None:
     program = """
 import threading, warnings
@@ -672,6 +757,47 @@ def test_env_video_eager_copy_survives_overwrite(
     assert (out / eps[0].media[0].path).read_bytes() == b"AAAA-ep0"
     assert (out / eps[1].media[0].path).read_bytes() == b"BBBB-ep1"
     rec.close()
+
+
+def test_env_videos_of_overlapping_episodes_stay_with_their_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    rec = Recorder()
+    hooks = rec.capture(model="m", env="e", cameras=[])
+
+    def start(episode: int) -> None:
+        hooks.on_episode_start(episode=episode, seed=episode)
+
+    def name_video(episode: int, text: str) -> None:
+        source = tmp_path / f"{text}.mp4"
+        source.write_text(text)
+        event = _step_event(info={"video_url": source.name})
+        hooks.on_step(dataclasses.replace(event, episode=episode))
+
+    def end(episode: int) -> None:
+        hooks.on_episode_end(_episode(episode, reward=1.0, success=True))
+
+    start(0)
+    start(1)
+    name_video(0, "first of 0")
+    name_video(0, "of 0")
+    name_video(1, "of 1")
+    end(0)
+    start(2)
+    end(1)
+    end(2)
+    start(3)
+    name_video(3, "of a run that failed")
+    start(3)
+    end(3)
+
+    out = rec.export(tmp_path / "bundle")
+    videos = [
+        [(out / media.path).read_text() for media in episode.media]
+        for episode in rec.workloads[0].episodes
+    ]
+    assert videos == [["of 0"], ["of 1"], [], []]
 
 
 def test_capture_defers_camera_discovery_to_first_step() -> None:
