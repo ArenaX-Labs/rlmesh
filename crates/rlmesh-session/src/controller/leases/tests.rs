@@ -645,3 +645,21 @@ async fn a_controller_that_holds_every_lease_commands_nothing_until_every_sender
     leases.wake.notify_one();
     commands_both(&eyes.controller).await;
 }
+
+#[test]
+fn a_parked_part_says_when_its_taker_has_left() {
+    let part = crate::controller::Parked {
+        part: "arm:arm".into(),
+        by: id("operator"),
+        priority: PriorityClass::Operator,
+    };
+    let mut view = snapshot(1, Vec::new(), Vec::new());
+    let gone = part.waits(Some(&view));
+    assert!(
+        gone.ends_with("operator has left without that, so start this run again"),
+        "{gone}"
+    );
+    view.roster.push(info("operator", true));
+    assert_eq!(part.waits(Some(&view)), part.message());
+    assert_eq!(part.waits(None), part.message());
+}

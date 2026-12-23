@@ -9,7 +9,6 @@ use crate::schedule::RunEvent;
 use crate::spec::Binding;
 
 use super::Controller;
-use super::parking::Parked;
 
 const EVENTS: usize = 256;
 
@@ -107,9 +106,9 @@ impl Controller {
         let mut why: Vec<String> = self.waiting().into_iter().collect();
         why.extend(self.held_refusals().into_iter().map(|(_, message)| message));
         let parked = self.parked();
-        why.extend(parked.iter().map(Parked::message));
         let me = self.participant.id();
         self.participant.authority_view().with(|view| {
+            why.extend(parked.iter().map(|part| part.waits(view)));
             for lease in view.iter().flat_map(|view| &view.leases) {
                 let part = view.map(|v| v.part_name(lease.channel)).unwrap_or_default();
                 if &lease.holder != me
