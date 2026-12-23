@@ -650,9 +650,7 @@ _ALPHA_8_HOST = (
     "refusal",
     [
         rlmesh.ProtocolException(f"refused by the host: Incompatible: {_OLDER_HOST}"),
-        rlmesh.ProtocolException(
-            f"refused by the host: Incompatible: {_ALPHA_8_HOST}"
-        ),
+        rlmesh.ProtocolException(f"refused by the host: Incompatible: {_ALPHA_8_HOST}"),
         rlmesh.ProtocolException(
             "the model server refused a dial for model 'model': "
             + _OLDER_HOST.replace("driver-1", "probe-1")
