@@ -119,7 +119,6 @@ pub(super) fn plan_image(
     if env_image.is_none() {
         crate::role::bind::reject_referenced_unknown(&model_input.role, &placement, unknown_roles)?;
     }
-    let mut role_rebound = None;
     if env_image.is_none()
         && !model_input.optional
         && images_by_role.len() == 1
@@ -143,7 +142,6 @@ pub(super) fn plan_image(
         )?;
         env_image = Some(*only);
         part = only_part.clone();
-        role_rebound = Some((model_input.role.clone(), only.role.clone()));
     }
     let Some(env_image) = env_image else {
         if model_input.optional {
@@ -253,7 +251,6 @@ pub(super) fn plan_image(
         offsets,
         stack_pad: model_input.stack_pad,
         frame_bytes: frame_bytes(checked.dtype, processed, channels),
-        role_rebound,
         part,
     })
 }
@@ -323,7 +320,6 @@ fn zero_fill_image_plan(
         offsets,
         stack_pad: model_input.stack_pad,
         frame_bytes: frame_bytes(checked.dtype, Some((height, width)), Some(channels)),
-        role_rebound: None,
         part: model_input.part.clone(),
     })
 }

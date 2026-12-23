@@ -48,6 +48,5 @@ pub struct ImagePlan {
     pub stack_pad: StackPad,
     /// `0` when the env's camera size is unknown.
     pub frame_bytes: u64,
-    pub role_rebound: Option<(String, String)>,
     pub part: Option<String>,
 }

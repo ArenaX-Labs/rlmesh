@@ -381,15 +381,12 @@ fn typo_role_with_one_camera_is_a_resolve_error() {
 }
 
 #[test]
-fn sanctioned_role_with_one_camera_binds_and_records_the_rebind() {
+fn sanctioned_role_with_one_camera_binds_it() {
     let env = env_image(8, 8);
     let mut model = model_image(8, 8, false);
     model.role = "image/wrist".to_owned();
     let plan = plan(&model, &images(&env)).expect("ok");
-    assert_eq!(
-        plan.role_rebound,
-        Some(("image/wrist".to_owned(), "image/primary".to_owned()))
-    );
+    assert_eq!(plan.source, env.source);
 }
 
 #[test]
@@ -454,7 +451,7 @@ fn render_is_checked_against_the_rebound_camera() {
     let env = env_image(448, 448);
     let plan = plan(&model, &images(&env)).expect("ok");
     assert_eq!(plan.render, Some((448, 448)));
-    assert!(plan.role_rebound.is_some());
+    assert_eq!(plan.source, env.source);
 }
 
 #[test]

@@ -38,7 +38,6 @@ fn image(placement: &str, source: &str, stack: u32, offsets: Option<Vec<i32>>) -
         offsets,
         stack_pad: StackPad::First,
         frame_bytes: 12,
-        role_rebound: None,
         part: None,
     }
 }

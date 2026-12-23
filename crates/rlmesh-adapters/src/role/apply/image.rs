@@ -242,7 +242,6 @@ mod tests {
             offsets: None,
             stack_pad: StackPad::First,
             frame_bytes: 0,
-            role_rebound: None,
             part: None,
         }
     }
