@@ -255,7 +255,11 @@ mod unix {
                 from_any || [libc::SIG_DFL, ours()].contains(&current)
             });
             match previous {
-                Some(previous) if previous.sa_sigaction != ours() => self.saved = Some(previous),
+                Some(previous) if previous.sa_sigaction != ours() => {
+                    if let Some(under) = self.saved.replace(previous) {
+                        self.covered(&under);
+                    }
+                }
                 Some(_) => {
                     self.saved.get_or_insert_with(|| action(libc::SIG_DFL));
                 }
@@ -271,12 +275,18 @@ mod unix {
             std::mem::replace(&mut self.acted, now) != now
         }
 
+        fn covered(&self, handler: &libc::sigaction) {
+            if handler.sa_flags & libc::SA_SIGINFO == 0 {
+                self.under.store(handler.sa_sigaction, Ordering::SeqCst);
+            }
+        }
+
         /// The signal, when one came that nothing acted on: it is for the handler that is back.
         fn give_back(&mut self) -> Option<libc::c_int> {
             let saved = self.saved.take()?;
             let back = replace(self.signal, &saved, |current| current == ours());
-            if back.is_none() && saved.sa_flags & libc::SA_SIGINFO == 0 {
-                self.under.store(saved.sa_sigaction, Ordering::SeqCst);
+            if back.is_none() {
+                self.covered(&saved);
             }
             self.seen.store(AT_REST, Ordering::SeqCst);
             self.arrived().then_some(self.signal)
@@ -354,11 +364,13 @@ mod unix {
         count.fetch_add(1, Ordering::SeqCst);
         let before = seen.fetch_add(1, Ordering::SeqCst);
         if before >= AT_REST && sigaction(signal, std::ptr::null()).sa_sigaction != ours() {
-            let under = under.load(Ordering::SeqCst);
-            if ![libc::SIG_DFL, libc::SIG_IGN].contains(&under) {
+            // Taken out while it runs, for it may call this one.
+            let handler = under.swap(libc::SIG_DFL, Ordering::SeqCst);
+            if ![libc::SIG_DFL, libc::SIG_IGN].contains(&handler) {
                 // SAFETY: the address of a handler that takes the signal alone, as it was installed.
-                let under: extern "C" fn(libc::c_int) = unsafe { std::mem::transmute(under) };
-                under(signal);
+                let call: extern "C" fn(libc::c_int) = unsafe { std::mem::transmute(handler) };
+                call(signal);
+                under.store(handler, Ordering::SeqCst);
             }
             return;
         }

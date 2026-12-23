@@ -263,20 +263,28 @@ fn a_handler_put_over_a_run_s_still_reaches_the_programs_once_the_run_is_over() 
         OVER.fetch_add(1, Ordering::SeqCst);
         on_signal(signal);
     }
-    install_programs();
-    let run = super::super::enter_robot(crate::lifecycle::ShutdownTrigger::new());
-    sigaction(
-        libc::SIGINT,
-        &action(over as extern "C" fn(libc::c_int) as usize),
-    );
-    drop(run);
-    for (held, had) in [(false, 1), (false, 2), (true, 3)] {
-        hold(held);
-        // SAFETY: a plain libc call; the handler in place is the one above.
-        unsafe { libc::raise(libc::SIGINT) };
-        let heard = [&OVER, &PROGRAMS].map(|count| count.load(Ordering::SeqCst));
-        assert_eq!(heard, [had, had]);
+    let robot = || super::super::enter_robot(crate::lifecycle::ShutdownTrigger::new());
+    let mut had = 0;
+    for beside in [false, true] {
+        UNDER_INT.store(libc::SIG_DFL, Ordering::SeqCst);
+        install_programs();
+        let run = robot();
+        sigaction(
+            libc::SIGINT,
+            &action(over as extern "C" fn(libc::c_int) as usize),
+        );
+        let second = beside.then(robot);
+        drop(run);
+        drop(second);
+        for held in [false, false, true] {
+            hold(held);
+            // SAFETY: a plain libc call; the handler in place is the one above.
+            unsafe { libc::raise(libc::SIGINT) };
+            had += 1;
+            let heard = [&OVER, &PROGRAMS].map(|count| count.load(Ordering::SeqCst));
+            assert_eq!(heard, [had, had], "a run beside it: {beside}");
+        }
+        hold(false);
     }
-    hold(false);
     sigaction(libc::SIGINT, &action(libc::SIG_DFL));
 }
