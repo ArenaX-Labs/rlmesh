@@ -200,9 +200,14 @@ pub fn taken_signal() -> Option<i32> {
     crate::env::signals::taken()
 }
 
-/// Lets a robot loop take SIGINT too, when the program's main thread is over.
-pub fn take_interrupt() {
-    crate::env::signals::take_interrupt();
+/// Lets a robot loop that holds the signals take SIGINT, SIGTERM or SIGHUP from any handler.
+pub fn take_signal(signal: i32) {
+    crate::env::signals::take_for_loops(signal);
+}
+
+/// Has the next signal that a robot loop holds end the process by its default action.
+pub fn end_at_next_signal() {
+    crate::env::signals::end_at_next();
 }
 
 /// Ends the process by the default action of `signal`.

@@ -21,11 +21,12 @@ from ._rlmesh import (
     RLMeshException,
     SessionException,
     ask_thread,
+    end_at_next_signal,
     end_by_signal,
     hold_signals,
     raise_at_poll,
     stop_serves,
-    take_interrupt,
+    take_signal,
     taken_signal,
     waits_for_poll,
 )
@@ -65,6 +66,10 @@ def _text(error: Exception) -> str:
         return type(error).__name__
 
 
+_ENDING = [getattr(signal, n) for n in ("SIGTERM", "SIGHUP") if hasattr(signal, n)]
+_SIGNALS = [signal.SIGINT, *_ENDING]
+
+
 class _Signals:
     """Holds a signal back while this module runs, so that it cannot cut a stop short.
 
@@ -79,6 +84,10 @@ class _Signals:
         self._open: list[Control] = []
         #: Those open in any thread.
         self._loops: list[Control] = []
+        #: Whether SIGTERM and SIGHUP are held for them.
+        self._holds = False
+        #: Whether the next one ends the program.
+        self._ends = False
         self._lock = threading.Lock()
         #: What the program ends with, and whether the main thread knows.
         self.status: int | None = None
@@ -96,6 +105,8 @@ class _Signals:
         main = threading.current_thread() is threading.main_thread()
         with self._lock:
             if control not in self._loops:
+                if not self._loops:
+                    self._kept = None
                 if main and self.told.is_set() and not self._loops:
                     self.status = None
                 elif not main and self.status is not None:
@@ -104,8 +115,10 @@ class _Signals:
                     )
                     raise SystemExit(self.status)
                 self._loops.append(control)
-                if len(self._loops) == 1:
-                    hold_signals(True)
+                if main:
+                    self._open.append(control)
+                if not self._holds:
+                    self._hold(True)
         if not main:
             if not self._noted:
                 self._noted = True
@@ -114,20 +127,45 @@ class _Signals:
                     "still stop its parts, but Ctrl-C reaches only the main thread, "
                     "which has to end this loop"
                 )
+            ident = threading.main_thread().ident
+            if ident is not None and threading.main_thread().is_alive():
+                ask_thread(ident, self._install)
             return
-        if control not in self._open:
-            self._open.append(control)
-        for name in ("SIGINT", "SIGTERM", "SIGHUP"):
-            signum = getattr(signal, name, None)
-            handler = None if signum is None else signal.getsignal(signum)
-            if signum is None or handler == self._on_signal:
-                continue
-            if callable(handler) or (name != "SIGINT" and handler is signal.SIG_DFL):
+        self._install()
+
+    def _install(self) -> None:
+        """Put this module's handler over the program's, in the main thread.
+
+        For a loop in another thread only over Python's own: the program's
+        handlers get their signals, and one that is put on and taken off again
+        leaves this module's behind.
+        """
+        if not self._driving():
+            return
+        for signum in _SIGNALS:
+            handler = signal.getsignal(signum)
+            over = (
+                callable(handler)
+                if self._open
+                else handler is signal.default_int_handler
+            )
+            if handler == self._on_signal:
+                if self._open:  # A guard may have put the native one over it.
+                    signal.signal(signum, handler)
+            elif over or (handler is signal.SIG_DFL and signum != signal.SIGINT):
                 known = self._handlers.setdefault(signum, [])
                 if handler in known:
                     known.remove(handler)
                 known.append(handler)
                 signal.signal(signum, self._on_signal)
+
+    def _driving(self) -> list[Control]:
+        """The loops whose parts a signal still has to make safe."""
+        return [control for control in self._loops if not control._stopped]  # pyright: ignore[reportPrivateUsage]
+
+    def _hold(self, held: bool) -> None:
+        self._holds, self._ends = held, False
+        hold_signals(held)
 
     def give_back(self, control: Control) -> None:
         """Handle no more for ``control``, and let through what was held back."""
@@ -137,18 +175,17 @@ class _Signals:
             self._loops.remove(control)
             if control in self._open:
                 self._open.remove(control)
-            # Only the main thread can put the program's handlers back. After a loop of another
-            # that was the last, this module's stay until its next block, and pass on what comes.
-            restores = (
-                not self._loops
-                and threading.current_thread() is threading.main_thread()
-            )
+            main = threading.main_thread()
+            restores = not self._loops and threading.current_thread() is main
             if restores:
-                for signum, handlers in self._handlers.items():
-                    if signal.getsignal(signum) == self._on_signal:
-                        signal.signal(signum, handlers[-1])
+                self._put_back()
+            elif not self._loops and main.is_alive() and main.ident is not None:
+                ask_thread(main.ident, self._restore)
             if not self._loops:
-                hold_signals(False)
+                if (
+                    restores or not self._ends
+                ):  # Else `_restore` does, if the program goes on.
+                    self._hold(False)
                 kept, self._kept = self._kept, None
                 if kept is not None:
                     os.kill(os.getpid(), kept)
@@ -159,6 +196,37 @@ class _Signals:
                 # One the program installed in the block may still call this module's.
                 for handlers in self._handlers.values():
                     del handlers[1:]
+
+    def _is_ours(self, signum: int) -> bool:
+        """Whether nothing of the program's waits for ``signum``."""
+        handler = signal.getsignal(signum)
+        if handler == self._on_signal:
+            newest = (self._handlers[signum] or [None])[-1]
+            return signum not in self._running and not callable(newest)
+        return handler is signal.SIG_DFL
+
+    def _put_again(self, signum: int) -> None:
+        signal.signal(signum, signal.getsignal(signum))
+
+    def _put_back(self) -> None:
+        for signum, handlers in self._handlers.items():
+            if handlers and signal.getsignal(signum) == self._on_signal:
+                signal.signal(signum, handlers[-1])
+
+    def _restore(self) -> None:
+        """Put the program's handlers back, in the main thread, which may be anywhere.
+
+        Where it cannot, this module's stay and pass on what comes.
+        """
+        if not self._lock.acquire(blocking=False):
+            return
+        try:
+            if not self._loops and not self._running:
+                self._put_back()
+                # A serve may have them by now.
+                self._hold(False)
+        finally:
+            self._lock.release()
 
     def deliver(self) -> None:
         """Let through what was held back. What the handlers raise comes out last."""
@@ -181,7 +249,7 @@ class _Signals:
                 return
             if inside.f_code is _SHUTDOWN:
                 # Python is ending, and after this signal it waits for no guard.
-                for control in self._open:
+                for control in self._driving():
                     control._finish(again=False)  # pyright: ignore[reportPrivateUsage]
                 ending = True
                 break
@@ -195,7 +263,7 @@ class _Signals:
             ending or self._open or callable((self._handlers[signum] or [None])[-1])
         ):
             self._kept = signum
-            if not self._loops:
+            if not self._driving():
                 end_by_signal(signum)
             return
         try:
@@ -240,13 +308,26 @@ class _Signals:
         interrupt = signal.getsignal(signal.SIGINT)
         ours = interrupt in (signal.default_int_handler, self._on_signal)
         if ours and not main.is_alive():
-            take_interrupt()
+            take_signal(signal.SIGINT)
         with self._lock:
+            if not self._open:
+                # Only the main thread runs Python's handlers, and it may be long in one native
+                # call. The program may also have put a handler on and taken it off again.
+                for signum in filter(self._is_ours, _ENDING):
+                    take_signal(signum)
+                    if not self._is_ours(signum) and main.ident is not None:
+                        # The program put a handler on meanwhile, which lies under it now.
+                        ask_thread(main.ident, partial(self._put_again, signum))
             kept, self._kept = self._kept, None
         signum = taken_signal() or kept
         if signum is None:
             return
         self._end_loops(signum)
+        with self._lock:
+            if not self._driving():
+                # A loop may hang in its driver for good, and the main thread anywhere.
+                self._holds, self._ends = False, True
+                end_at_next_signal()
         ident = main.ident if main.is_alive() else None
         if ident is None:
             self.told.set()
@@ -276,7 +357,7 @@ class _Signals:
         """Leave the loops to the parent, in a child it forked: their guards run only there."""
         for control in self._loops:
             control._disown()  # pyright: ignore[reportPrivateUsage]
-        for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        for signum in _SIGNALS:
             handler = signal.getsignal(signum)
             if handler == self._on_signal:
                 handler = (self._handlers[signum] or [signal.SIG_DFL])[-1]
@@ -382,7 +463,7 @@ class Control:
         self._told = 0
         #: Safe functions that did not return in time.
         self._hung: dict[str, threading.Thread] = {}
-        self._done = self._idle = False
+        self._done = self._stopped = self._idle = False
         self._over = threading.Event()
         #: Set once the loop has left the block.
         self._out = threading.Event()
@@ -457,13 +538,14 @@ class Control:
             self._done = True
             self._over.set()
             self._make_safe([*self._native.standing(), *self._unsafe], back=True)
+            self._stopped = True
 
     def _disown(self) -> None:
         """Make this block do nothing more, in a forked child: a lock may be held for ever there."""
         self._turn = threading.Lock()
         self._over, self._out = threading.Event(), threading.Event()
         self._over.set()
-        self._done = self._idle = True
+        self._done = self._stopped = self._idle = True
 
     def _leave(self) -> None:
         """End the loop from another thread. It makes its parts safe itself, if it comes back."""

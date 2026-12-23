@@ -149,11 +149,20 @@ pub(crate) fn taken() -> Option<libc::c_int> {
     None
 }
 
-/// Takes SIGINT for the robot loops too, from any handler: for a program whose main thread is
-/// over, which would end in the middle of a command.
-pub(crate) fn take_interrupt() {
+/// Takes SIGINT, SIGTERM or SIGHUP for the robot loops, while they hold the signals, from any
+/// handler: for a program whose main thread is over, or long in one native call.
+pub(crate) fn take_for_loops(signal: std::ffi::c_int) {
     #[cfg(unix)]
-    unix::take_interrupt();
+    unix::take_for_loops(signal);
+    #[cfg(not(unix))]
+    let _ = signal;
+}
+
+/// Has the next signal that the loops hold end the process by its default action: their parts are
+/// safe, and neither they nor the main thread may ever come back.
+pub(crate) fn end_at_next() {
+    #[cfg(unix)]
+    unix::end_at_next();
 }
 
 /// Ends the process by `signal`'s default action.
@@ -206,6 +215,8 @@ mod unix {
     static UNDER_HUP: AtomicUsize = AtomicUsize::new(libc::SIG_DFL);
     /// [`Registry::held`], for the handler.
     static HELD: AtomicBool = AtomicBool::new(false);
+    /// Whether a held signal ends the process by its default action: see [`end_at_next`].
+    static ENDS: AtomicBool = AtomicBool::new(false);
 
     struct Server {
         stop: Stop,
@@ -300,7 +311,7 @@ mod unix {
         term: Taken,
         hup: Taken,
         held: bool,
-        /// Whether SIGINT is the loops' too: see [`take_interrupt`].
+        /// Whether SIGINT is the loops' too: see [`take_for_loops`].
         held_int: bool,
         stop_watcher: Option<Arc<AtomicBool>>,
     }
@@ -374,7 +385,7 @@ mod unix {
             }
             return;
         }
-        if before >= 1 && !HELD.load(Ordering::SeqCst) {
+        if before >= 1 && (!HELD.load(Ordering::SeqCst) || ENDS.load(Ordering::SeqCst)) {
             // SAFETY: async-signal-safe calls only (`signal`, `raise`).
             unsafe {
                 libc::signal(signal, libc::SIG_DFL);
@@ -537,6 +548,7 @@ mod unix {
         registry.held = held;
         registry.held_int = false;
         HELD.store(held, Ordering::SeqCst);
+        ENDS.store(false, Ordering::SeqCst);
         if held {
             registry.term.take(false);
             registry.hup.take(false);
@@ -568,11 +580,30 @@ mod unix {
             .find_map(|taken| (taken.saved.is_some() && taken.arrived()).then_some(taken.signal))
     }
 
-    pub(super) fn take_interrupt() {
+    pub(super) fn take_for_loops(signal: libc::c_int) {
         let mut state = STATE.lock().unwrap_or_else(|err| err.into_inner());
-        if let Some(registry) = state.as_mut().filter(|registry| registry.held) {
-            registry.held_int = registry.int.take(true);
+        let Some(registry) = state.as_mut().filter(|registry| registry.held) else {
+            return;
+        };
+        match signal {
+            libc::SIGINT => registry.held_int = registry.int.take(true),
+            libc::SIGTERM => _ = registry.term.take(true),
+            libc::SIGHUP => _ = registry.hup.take(true),
+            _ => {}
         }
+    }
+
+    pub(super) fn end_at_next() {
+        let state = STATE.lock().unwrap_or_else(|err| err.into_inner());
+        let Some(registry) = state.as_ref().filter(|registry| registry.held) else {
+            return;
+        };
+        for taken in [&registry.int, &registry.term, &registry.hup] {
+            if taken.saved.is_some() {
+                taken.seen.fetch_max(1, Ordering::SeqCst);
+            }
+        }
+        ENDS.store(true, Ordering::SeqCst);
     }
 
     pub(super) fn wake(ident: u64) {

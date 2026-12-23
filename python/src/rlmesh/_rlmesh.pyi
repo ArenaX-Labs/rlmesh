@@ -101,6 +101,7 @@ __all__ = [
     "described_driver_defaults",
     "dict_space_spec",
     "discrete_space_spec",
+    "end_at_next_signal",
     "end_by_signal",
     "env_address",
     "episode_seed",
@@ -137,7 +138,7 @@ __all__ = [
     "set_ready_hook",
     "space_spec_from_gym_space",
     "stop_serves",
-    "take_interrupt",
+    "take_signal",
     "taken_signal",
     "text_space_spec",
     "tuple_space_spec",
@@ -1301,6 +1302,11 @@ def dict_space_spec(entries: dict[str, object]) -> SpaceSpec: ...
 
 def discrete_space_spec(n: int, start: int = 0, dtype: str | None = None) -> SpaceSpec: ...
 
+def end_at_next_signal() -> None:
+    r"""
+    Have the next signal that is held end the process by its default action.
+    """
+
 def end_by_signal(signum: builtins.int) -> None:
     r"""
     End the process by the default action of `signum`.
@@ -1410,9 +1416,9 @@ def stop_serves(signal: builtins.str) -> None:
     Stop the foreground serves as `signal` (`sigint`, `sigterm`) would have.
     """
 
-def take_interrupt() -> None:
+def take_signal(signum: builtins.int) -> None:
     r"""
-    Hold SIGINT too, for a program whose main thread is over.
+    Hold SIGINT, SIGTERM or SIGHUP from any handler, while the signals are held.
     """
 
 def taken_signal() -> typing.Optional[builtins.int]:

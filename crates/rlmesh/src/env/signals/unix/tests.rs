@@ -209,7 +209,7 @@ fn a_robot_loop_keeps_its_signals_when_a_serve_and_a_run_beside_it_end() {
     let of = |signal| sigaction(signal, std::ptr::null()).sa_sigaction;
     hold(true);
     let run = enter_run(CancelToken::new());
-    take_interrupt();
+    take_for_loops(libc::SIGINT);
     drop(super::super::enter(crate::lifecycle::ShutdownTrigger::new()));
     drop(run);
     for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {

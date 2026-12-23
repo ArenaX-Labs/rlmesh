@@ -242,11 +242,19 @@ pub fn taken_signal() -> Option<i32> {
     rlmesh::binding::taken_signal()
 }
 
-/// Hold SIGINT too, for a program whose main thread is over.
+/// Hold SIGINT, SIGTERM or SIGHUP from any handler, while the signals are held.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
-pub fn take_interrupt() {
-    rlmesh::binding::take_interrupt();
+#[pyo3(signature = (signum))]
+pub fn take_signal(signum: i32) {
+    rlmesh::binding::take_signal(signum);
+}
+
+/// Have the next signal that is held end the process by its default action.
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
+#[pyfunction]
+pub fn end_at_next_signal() {
+    rlmesh::binding::end_at_next_signal();
 }
 
 /// End the process by the default action of `signum`.

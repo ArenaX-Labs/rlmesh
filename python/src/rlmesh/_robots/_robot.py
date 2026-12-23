@@ -337,13 +337,19 @@ class Robot(Generic[ArrayT]):
         block raises :class:`rlmesh.UnsafeError`, which names the part.
 
         SIGTERM and SIGHUP end the program as ``sys.exit`` does, once the parts
-        of every open loop are safe, in whichever thread a loop runs. A handler
-        of your own gets its signal instead, and so does that of a web server
-        in the main thread: end the loop when it shuts down. **Run the loop in the main thread
-        if you can.** In another one, Ctrl-C only raises ``KeyboardInterrupt``
-        in the main thread, and the loop drives on until the main thread ends
-        it. If the main thread waits in one long call such as ``time.sleep``, or
-        in ``asyncio.run``, when a SIGTERM comes, it ends as for Ctrl-C.
+        of every open loop are safe, in whichever thread a loop runs. If a
+        driver hangs then, the next signal ends the program at once. A handler
+        of your own gets its signal instead. So does that of a web server in
+        the main thread: end the loop when the server shuts down. Many put the
+        old handler back then and raise the signal again. That still waits for
+        the parts if the loop was there before the server, and else it ends the
+        program with a motor on its last command.
+
+        **Run the loop in the main thread if you can.** In another one, Ctrl-C
+        only raises ``KeyboardInterrupt`` in the main thread, and the loop
+        drives on until the main thread ends it. If the main thread waits in
+        one long call such as ``time.sleep``, or in ``asyncio.run``, when a
+        SIGTERM comes, it ends as for Ctrl-C.
 
         Nothing here can stop a motor after SIGKILL, SIGQUIT, ``os._exit``, a
         crash in native code or a power loss, while the process is frozen, or
