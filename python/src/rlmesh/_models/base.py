@@ -671,7 +671,8 @@ class ModelBase(Generic[ObsT, ActT]):
         On a vector env, a model with neither a spec nor :meth:`predict_batch` gets the whole batch
         here, and answers as :meth:`predict_batch` does. For a ``Tuple`` action space a tuple is the
         parts: from N actions return ``tuple(zip(*actions))``, or ``list(actions)`` for one per lane,
-        but never ``tuple(actions)``, which with as many actions as parts is read as the parts.
+        but never ``tuple(actions)``, which with as many actions as parts is read as the parts. A part
+        that is itself a ``Tuple`` needs the same turn, and a list that can mean either is refused.
 
         On a model you did not subclass it works only from the ``predict`` of another model that holds
         it as an attribute and has no spec: it then answers that model's current episode, in the
@@ -721,7 +722,8 @@ class ModelBase(Generic[ObsT, ActT]):
 
         For a ``Tuple`` action space a tuple is the parts: return ``tuple(zip(*actions))``, or
         ``list(actions)`` for one per step, but never ``tuple(actions)``, which with as many actions as
-        parts is read as the parts.
+        parts is read as the parts. A part that is itself a ``Tuple`` needs the same turn, and a list
+        that can mean either is refused.
         """
         raise NotImplementedError(
             "this model does not emit action chunks; override predict_chunk() to "
@@ -737,7 +739,8 @@ class ModelBase(Generic[ObsT, ActT]):
 
         For a ``Tuple`` action space a tuple is the parts: return ``tuple(zip(*actions))``, or
         ``list(actions)`` for one per lane, but never ``tuple(actions)``, which with as many actions as
-        parts is read as the parts. A list that can mean either is refused.
+        parts is read as the parts. A part that is itself a ``Tuple`` needs the same turn, and a list
+        that can mean either is refused.
         """
         raise NotImplementedError(
             "this model does not define predict_batch(): on a vector env, a model with "
