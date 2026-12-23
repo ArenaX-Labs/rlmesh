@@ -85,9 +85,16 @@ pub(super) fn check_image(input: &Image, at: &str) -> Result<CheckedImage> {
             area: input.crop_area,
             slice: input.crop_mode == "slice",
         });
+    let dtype = dtype(&input.dtype, at)?;
+    if input.normalize.range().is_some() && !dtype.is_float() {
+        return Err(err(
+            ErrorCode::Unsupported,
+            format!("model input {at}: normalize needs a float dtype; set dtype=\"float32\""),
+        ));
+    }
     Ok(CheckedImage {
         resample,
-        dtype: dtype(&input.dtype, at)?,
+        dtype,
         crop,
     })
 }

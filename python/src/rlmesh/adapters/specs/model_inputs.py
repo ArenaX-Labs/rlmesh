@@ -51,7 +51,7 @@ class Image:
             an error: nothing converts between RGB and grayscale.
         dtype: NumPy dtype name the model expects.
         normalize: Map 8-bit pixels before the cast: ``True`` into ``[0, 1]``,
-            or into a ``(low, high)`` pair.
+            or into a ``(low, high)`` pair. It needs a float ``dtype``.
         lead_dims: Number of leading singleton axes to add (batch/time).
         upside_down: Whether the model was trained on images rotated 180 degrees
             (not mirrored). The adapter rotates only when the env and the model

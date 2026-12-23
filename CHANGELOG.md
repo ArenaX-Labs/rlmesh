@@ -332,6 +332,7 @@ Large arrays move through a session faster. An environment step or a predict cal
 - A `flip_gripper` polarity reversal reverses a command as `invert` does, within the same range, so a binary gripper bridged by polarity closes on an asymmetric range. It reflected within the env's range only and could only ever open there.
 - A binary command whose `threshold` puts its split outside the range raises a `caution` advisory naming the actuator and the split, and `explain()` marks it `always open` or `always closed`.
 - `Adapter.explain()` shows what these apply when the range is not symmetric about zero: `invert within (0.0, 2.0)` on a continuous command, and `snap to 0.0 or 1.0, split at 0.5` on a binary one.
+- An `Image` input with `normalize` and a `dtype` that is not a float is refused when the adapter is made: `model input "pixels": normalize needs a float dtype; set dtype="float32"`. `dtype` is `uint8` unless it is set, so such a spec failed on the first picture that was not pure black and white, with a message that named neither the input nor `dtype`.
 - On older NumPy 1.x releases (seen on 1.23.5; 1.26.4 was not affected), an `int64` array holding a value within 512 of the `int64` maximum is accepted for an `int64` space. It was refused as out of range.
 
 ## [0.2.0-alpha.6] - 2026-12-09

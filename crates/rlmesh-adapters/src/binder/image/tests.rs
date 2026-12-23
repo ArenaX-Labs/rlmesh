@@ -274,7 +274,7 @@ fn every_fit_upscaling_names_the_model_knob_and_the_env_camera() {
 }
 
 #[test]
-fn normalize_maps_into_the_declared_range() {
+fn normalize_maps_a_float_input_into_the_declared_range_and_refuses_an_integer_one() {
     let env = env_image(8, 8);
     for (normalize, expected) in [
         (Normalize::Range(-1.0, 1.0), Some((-1.0, 1.0))),
@@ -283,11 +283,24 @@ fn normalize_maps_into_the_declared_range() {
     ] {
         let mut model = model_image(8, 8, false);
         model.normalize = normalize.clone();
+        model.dtype = "float32".to_owned();
         assert_eq!(
             plan(&model, &images(&env)).expect("ok").normalize,
             expected,
             "{normalize:?}"
         );
+        model.dtype = "uint8".to_owned();
+        match plan(&model, &images(&env)) {
+            Ok(_) => assert_eq!(expected, None),
+            Err(error) => assert!(
+                expected.is_some()
+                    && error
+                        .message
+                        .ends_with(r#": normalize needs a float dtype; set dtype="float32""#),
+                "{normalize:?}: {}",
+                error.message
+            ),
+        }
     }
 }
 
