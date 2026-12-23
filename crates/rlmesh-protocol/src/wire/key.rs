@@ -70,12 +70,6 @@ pub struct KeyDelivery {
     pub retire_through: Vec<u32>,
 }
 
-impl KeyDelivery {
-    pub fn is_empty(&self) -> bool {
-        self.keys.is_empty() && self.retire_through.is_empty()
-    }
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct KeysAck {
     pub installed: Vec<u32>,
@@ -94,15 +88,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_delivery_or_ack_with_anything_in_it_is_not_empty() {
-        assert!(KeyDelivery::default().is_empty() && KeysAck::default().is_empty());
-        assert!(
-            !KeyDelivery {
-                retire_through: vec![3],
-                ..KeyDelivery::default()
-            }
-            .is_empty()
-        );
+    fn an_ack_with_anything_in_it_is_not_empty() {
+        assert!(KeysAck::default().is_empty());
         for ack in [
             KeysAck {
                 installed: vec![1],

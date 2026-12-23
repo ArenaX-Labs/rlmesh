@@ -9,9 +9,7 @@ use std::time::Instant;
 use rlmesh_protocol::auth::Keyring;
 use rlmesh_protocol::auth::keyring::StreamWindows;
 use rlmesh_protocol::crypto::Kind as SealedKind;
-use rlmesh_protocol::datagram::{
-    self, Arrivals, Header, Kind, Latest, Learned, MAX_RECEIVED, RouteIds,
-};
+use rlmesh_protocol::datagram::{self, Arrivals, Header, Kind, Learned, MAX_RECEIVED, RouteIds};
 use tokio::net::UdpSocket;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
@@ -59,7 +57,8 @@ enum Route {
 
 pub(super) struct Down {
     pub(super) id: u16,
-    waiting: Mutex<Latest<(Vec<u8>, SocketAddr, Instant)>>,
+    /// Only the newest: a path that cannot keep up sends the latest instead of a backlog.
+    waiting: Mutex<Option<(Vec<u8>, SocketAddr, Instant)>>,
     /// The size of a chunk too large for a datagram: its part goes back to the session.
     oversize: Mutex<Option<usize>>,
     subscriber: Mutex<Option<zenoh::pubsub::Subscriber<()>>>,
@@ -419,16 +418,14 @@ impl Inner {
             return;
         };
         let mut waiting = lock(&down.waiting);
-        if waiting.take().is_some() {
-            waiting.replaced += 1;
-        }
+        *waiting = None;
         match self.socket.try_send_to(&datagram, to) {
             Ok(_) => {
                 state.sent += 1;
                 state.relay.add(got.elapsed());
             }
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                waiting.put((datagram, to, got));
+                *waiting = Some((datagram, to, got));
                 self.waiting.notify_one();
             }
             Err(err) => debug!(robot = %path.robot, %err, "chunk datagram not sent"),
@@ -516,7 +513,7 @@ async fn flush(inner: Arc<Inner>, cancel: CancellationToken) {
                 .by_id
                 .values()
                 .filter_map(|r| match r {
-                    Route::Down(path, down) if lock(&down.waiting).is_waiting() => {
+                    Route::Down(path, down) if lock(&down.waiting).is_some() => {
                         Some((path.clone(), down.clone()))
                     }
                     _ => None,
@@ -541,8 +538,8 @@ async fn flush(inner: Arc<Inner>, cancel: CancellationToken) {
                     }
                     Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                         let mut waiting = lock(&down.waiting);
-                        if !waiting.is_waiting() {
-                            waiting.put((datagram, to, got));
+                        if waiting.is_none() {
+                            *waiting = Some((datagram, to, got));
                         }
                     }
                     Err(err) => debug!(robot = %path.robot, %err, "chunk datagram not sent"),

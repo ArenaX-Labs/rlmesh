@@ -106,14 +106,6 @@ impl OffsetEstimator {
         true
     }
 
-    pub fn len(&self) -> usize {
-        self.window.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.window.is_empty()
-    }
-
     fn bound_ns(&self, sample: &TimingSample, now_ns: i64) -> u64 {
         let rtt = sample.rtt_ns().max(0).unsigned_abs();
         let age = now_ns.saturating_sub(sample.t3_ns).max(0).unsigned_abs();
@@ -290,6 +282,6 @@ mod tests {
         let mut backwards = exchange(4, 0, 0, 10, 0, 10);
         backwards.t4_ns = backwards.t1_ns - 1;
         assert!(!est.add(backwards));
-        assert_eq!(est.len(), 1);
+        assert_eq!(est.window.len(), 1);
     }
 }

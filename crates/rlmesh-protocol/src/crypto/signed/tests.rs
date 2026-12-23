@@ -40,7 +40,6 @@ fn verifies_and_counts_across_kinds() {
     assert_eq!(v.body, b"state");
     assert_eq!(v.header.seq, 1);
     assert_eq!(rx.verify(HEALTH, &b).unwrap().header.seq, 2);
-    assert_eq!(rx.last(SignedKind::AuthorityState), Some(1));
 }
 
 #[test]

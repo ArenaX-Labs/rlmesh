@@ -26,12 +26,6 @@ pub struct PublisherCounters {
     pub coalesced: u64,
 }
 
-impl PublisherCounters {
-    pub fn produced(&self) -> u64 {
-        self.published.saturating_add(self.coalesced)
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RunCounters {
     pub starts: u64,
