@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import importlib
 from collections.abc import Callable, Mapping
-from typing import Any, cast
+from typing import Any, ClassVar, cast
 
 import gymnasium as gym
 import numpy as np
@@ -50,6 +50,14 @@ class Reports(gym.Env[Any, Any]):
         self.steps += 1
         done = self.steps >= 2
         return np.zeros(1, np.float32), 0.0, done, False, dict(self.info)
+
+
+class Draws(Reports):
+    metadata: ClassVar[dict[str, Any]] = {"render_modes": ["rgb_array"]}
+    render_mode = "rgb_array"
+
+    def render(self) -> Any:
+        return np.full((4, 4, 3), self.steps, np.uint8)
 
 
 class Keeps(rlmesh.RunHooks):
@@ -133,3 +141,24 @@ def test_each_lane_of_a_vector_env_has_its_own_success(
     model, _ = _model("numpy")
     result = model.run(gym.vector.SyncVectorEnv(lanes), episodes=2)
     assert sorted(cast("Any", e.success) for e in result.episodes) == [False, True]
+
+
+def test_a_binding_renders_the_frame_of_a_served_env_as_a_remote_env_does() -> None:
+    model, remote_env = _model("numpy")
+    with rlmesh.EnvServer(Draws(None), "127.0.0.1:0") as server:
+        server.start()
+        remote = remote_env(server.address)
+        remote.reset()
+        frame = remote.render()
+        remote.close()
+        with model.bind(server.address) as binding:
+            binding.reset()
+            assert _shown(binding.render()) == _shown(frame)
+
+
+def test_a_binding_renders_an_env_object_between_its_steps() -> None:
+    env = Draws(None)
+    with rlmesh.Model(lambda observation: observation).bind(env) as binding:
+        binding.reset()
+        binding.step()
+        assert cast("Any", binding.render()).tolist() == env.render().tolist()
