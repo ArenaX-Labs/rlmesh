@@ -123,7 +123,7 @@ impl core::Received for Payload {
 pub(crate) const BULK_INLINE: usize = 256 << 10;
 
 /// `None` if `work` panicked.
-pub(crate) async fn off_thread<T: Send + 'static>(
+pub(crate) async fn guarded_apart<T: Send + 'static>(
     blocking: bool,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Option<T> {

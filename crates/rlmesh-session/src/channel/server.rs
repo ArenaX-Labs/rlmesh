@@ -19,7 +19,7 @@ use super::core::{
     ChannelServer, Inbound, Outgoing, QueryId, ServerConfig, ServerCounters, ServerEvent,
 };
 use super::listen::Listening;
-use super::{BULK_INLINE, Clock, Error, Payload, Sequencer, off_thread};
+use super::{BULK_INLINE, Clock, Error, Payload, Sequencer, guarded_apart};
 use crate::crypto::sealed::OVERHEAD;
 use crate::crypto::{Kind, StaticKeypair};
 use crate::error::SessionError;
@@ -37,8 +37,7 @@ const CLOSED_REMEMBERED: usize = 64;
 
 const HANDSHAKE_QUEUE: usize = 64;
 const REQUEST_QUEUE: usize = 1024;
-/// In largest requests.
-const REQUEST_QUEUE_LARGEST: usize = 4;
+const QUEUED_LARGEST_REQUESTS: usize = 4;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Call {
@@ -684,7 +683,7 @@ async fn deliver(shared: &Arc<Shared>, out: Out, blocking: bool) {
         tests::hold_large_seal().await;
     }
     let counted = shared.clone();
-    let sent = off_thread(blocking || large, move || {
+    let sent = guarded_apart(blocking || large, move || {
         let segments = message.seal_segments().map_err(|err| err.to_string())?;
         counted.lock().stats.sealed += 1;
         query
@@ -998,7 +997,7 @@ impl Serving {
             .await
             .map_err(SessionError::from)?;
         let (request_tx, requests) = mpsc::channel(REQUEST_QUEUE);
-        let budget = limit.saturating_mul(REQUEST_QUEUE_LARGEST);
+        let budget = limit.saturating_mul(QUEUED_LARGEST_REQUESTS);
         let (gate, request_bytes) = (shared.clone(), Arc::new(AtomicUsize::new(0)));
         let request_queryable = session
             .declare_queryable(&request_key)

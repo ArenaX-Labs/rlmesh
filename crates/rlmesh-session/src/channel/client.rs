@@ -7,7 +7,7 @@ use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 use zenoh::Wait;
 use zenoh::bytes::ZBytes;
-use zenoh::cancellation::CancellationToken as Queries;
+use zenoh::cancellation::CancellationToken;
 use zenoh::handlers::FifoChannelHandler;
 use zenoh::key_expr::KeyExpr;
 use zenoh::qos::{CongestionControl, Priority};
@@ -20,7 +20,7 @@ use super::core::{
     InboundReply, Incoming, Joined, Outgoing, read_retry_hint,
 };
 use super::limits::SILENCE;
-use super::{BULK_INLINE, CALL_PRIORITY, Clock, Error, Payload, Sequencer, off_thread};
+use super::{BULK_INLINE, CALL_PRIORITY, Clock, Error, Payload, Sequencer, guarded_apart};
 use crate::auth::Credential;
 use crate::crypto::suite::{Suite, Suites};
 use crate::crypto::{Kind, Security, StaticKeypair};
@@ -146,9 +146,14 @@ enum Arrived {
 
 #[derive(Debug, Default)]
 struct Mailbox {
-    /// The answers not yet taken, and whether it is closed.
-    state: Mutex<(VecDeque<Delivered>, bool)>,
+    state: Mutex<Waiting>,
     ready: Notify,
+}
+
+#[derive(Debug, Default)]
+struct Waiting {
+    answers: VecDeque<Delivered>,
+    closed: bool,
 }
 
 struct Sink(Arc<Mailbox>);
@@ -158,7 +163,10 @@ const MAILBOXES: usize = 16;
 impl Mailbox {
     fn empty() -> Arc<Self> {
         Arc::new(Self {
-            state: Mutex::new((VecDeque::with_capacity(1), false)),
+            state: Mutex::new(Waiting {
+                answers: VecDeque::with_capacity(1),
+                closed: false,
+            }),
             ready: Notify::new(),
         })
     }
@@ -174,7 +182,7 @@ impl Sink {
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .0
+            .answers
             .push_back((answer, last));
         self.0.ready.notify_one();
     }
@@ -186,7 +194,7 @@ impl Drop for Sink {
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .1 = true;
+            .closed = true;
         self.0.ready.notify_one();
     }
 }
@@ -294,8 +302,7 @@ struct Inner {
     order: Arc<Sequencer<Kind, Event, InboundReply>>,
     runtime: tokio::runtime::Handle,
     controls: mpsc::UnboundedSender<Vec<u8>>,
-    /// Cancels every call query at once.
-    queries: Queries,
+    cancel_queries: CancellationToken,
     asking: Mutex<Asking>,
     wake: Arc<Notify>,
     probe: Mutex<Option<LinkProbe>>,
@@ -311,7 +318,7 @@ struct Inner {
 impl Inner {
     /// A request given up on alone is released by the server, or by its query's timeout.
     fn release(&self) {
-        let queries = self.queries.clone();
+        let queries = self.cancel_queries.clone();
         self.runtime.spawn(async move {
             let _ = queries.cancel().await;
         });
@@ -354,7 +361,7 @@ impl Inner {
         let blocking = call.is_none() || len >= BULK_INLINE;
         let (session, lease) = self.ask_through();
         let key = self.key.clone();
-        let queries = self.queries.clone();
+        let queries = self.cancel_queries.clone();
         let inner = Arc::downgrade(self);
         let send = move || {
             let get = session
@@ -388,7 +395,7 @@ impl Inner {
                     .wait(),
             }
         };
-        match off_thread(blocking, send).await {
+        match guarded_apart(blocking, send).await {
             Some(Ok(())) => Ok(()),
             Some(Err(err)) => Err(SessionError::from(err).into()),
             None => Err(Error::Closed),
@@ -720,9 +727,9 @@ impl Inner {
             return;
         }
         {
-            let mut answers = mailbox.state.lock().unwrap_or_else(PoisonError::into_inner);
-            answers.0.clear();
-            answers.1 = false;
+            let mut waiting = mailbox.state.lock().unwrap_or_else(PoisonError::into_inner);
+            waiting.answers.clear();
+            waiting.closed = false;
         }
         let mut state = self.lock();
         if state.mailboxes.len() < MAILBOXES {
@@ -788,7 +795,7 @@ impl Drop for Unsent<'_> {
 /// Outside the core's lock, which every reply and deadline needs.
 async fn seal(message: Outgoing) -> Result<ZBytes, Error> {
     let blocking = message.sealed_len() >= BULK_INLINE;
-    match off_thread(blocking, move || message.seal_segments()).await {
+    match guarded_apart(blocking, move || message.seal_segments()).await {
         Some(Ok(segments)) => Ok(segmented_payload(segments)),
         Some(Err(err)) => Err(Error::Channel(ChannelError::Seal(err))),
         None => Err(Error::Closed),
@@ -1157,7 +1164,7 @@ impl Connection {
             order: Sequencer::new(runtime.clone()),
             runtime,
             controls,
-            queries: Queries::default(),
+            cancel_queries: CancellationToken::default(),
             asking: Mutex::new(Asking::new(&transport)),
             wake: Arc::new(Notify::new()),
             probe: Mutex::new(probe),
@@ -1315,7 +1322,7 @@ impl Replies {
                     .state
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner);
-                match state.0.pop_front() {
+                match state.answers.pop_front() {
                     Some((Ok(Arrived::Whole(answer)), last)) => return Some((Ok(answer), last)),
                     Some((Err(err), last)) => return Some((Err(err), last)),
                     Some((Ok(Arrived::InParts(parts)), last)) => {
@@ -1325,7 +1332,7 @@ impl Replies {
                     }
                     None => {}
                 }
-                if state.1 {
+                if state.closed {
                     self.ended = true;
                     return None;
                 }
