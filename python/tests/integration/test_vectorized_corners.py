@@ -42,7 +42,6 @@ class VecEnv:
         self.seen_actions: list[Any] = []
 
     def reset(self, *, seed: Any = None, options: Any = None) -> tuple[Any, Any]:
-        _ = seed, options
         self._t = 0
         return {"eef_pos": np.zeros((NUM_ENVS, 3), np.float32)}, {}
 

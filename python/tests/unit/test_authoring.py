@@ -247,7 +247,6 @@ def test_env_recipe_serve_prepares_makes_and_serves(
             device: object = None,
             options: object = None,
         ) -> None:
-            _ = framework, device, options
             self.address = address
             seen.update(env=env, address=address, tags=tags)
 

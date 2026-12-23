@@ -23,11 +23,9 @@ class BoxEnv:
         self.observation_size = observation_size
 
     def reset(self, *, seed: Any = None, options: Any = None) -> tuple[Any, Any]:
-        _ = seed, options
         return np.zeros(self.observation_size, np.float32), {}
 
     def step(self, action: Any) -> tuple[Any, Any, Any, Any, Any]:
-        _ = action
         return np.zeros(self.observation_size, np.float32), 0.0, True, False, {}
 
     def close(self) -> None:
@@ -36,13 +34,11 @@ class BoxEnv:
 
 class OneFloat(rlmesh.numpy.Model):
     def predict(self, observation: Any) -> Any:
-        _ = observation
         return 0.0
 
 
 class Chunks(rlmesh.numpy.Model):
     def predict(self, observation: Any) -> Any:
-        _ = observation
         return np.zeros((8, 4), np.float32)
 
 
@@ -52,13 +48,11 @@ class DiscreteEnv(BoxEnv):
 
 class DiscreteChunks(rlmesh.numpy.Model):
     def predict(self, observation: Any) -> Any:
-        _ = observation
         return np.zeros(5, np.int64)
 
 
 class Fits(rlmesh.numpy.Model):
     def predict(self, observation: Any) -> Any:
-        _ = observation
         return np.zeros(4, np.float32)
 
 

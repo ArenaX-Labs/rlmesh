@@ -69,7 +69,6 @@ class ThreeStepEnv:
     def reset(
         self, *, seed: int | None = None, options: dict[str, object] | None = None
     ) -> tuple[int, dict[str, object]]:
-        _ = seed, options
         self.steps = 0
         return 0, {}
 

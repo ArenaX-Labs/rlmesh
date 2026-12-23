@@ -27,13 +27,11 @@ class CountEnv:
         self._t = 0
 
     def reset(self, *, seed: Any = None, options: Any = None) -> tuple[Any, Any]:
-        _ = options
         self.seen_seeds.append(seed)
         self._t = 0
         return np.zeros(2, np.float32), {}
 
     def step(self, action: Any) -> tuple[Any, Any, Any, Any, Any]:
-        _ = action
         self._t += 1
         done = self.episode_len > 0 and self._t >= self.episode_len
         info = dict(self.final_info) if done else {}
@@ -740,7 +738,6 @@ def test_a_native_chunk_bounds_the_horizon_before_dialing() -> None:
         native_chunk = 2
 
         def predict_chunk(self, observation: Any, horizon: int) -> Any:
-            _ = observation
             return np.zeros((horizon, 2), np.float32)
 
     with pytest.raises(

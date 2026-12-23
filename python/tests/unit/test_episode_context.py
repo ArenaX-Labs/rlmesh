@@ -255,12 +255,10 @@ class _Env:
         self._t = 0
 
     def reset(self, *, seed: object = None, options: object = None) -> Any:
-        _ = (seed, options)
         self._t = 0
         return np.zeros(3, dtype=np.float32), {}
 
     def step(self, action: object) -> Any:
-        _ = action
         self._t += 1
         return np.zeros(3, dtype=np.float32), 0.0, self._t >= 2, False, {}
 

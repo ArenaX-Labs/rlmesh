@@ -92,7 +92,6 @@ class TinyArmEnv:
     def reset(
         self, *, seed: int | None = None, options: dict[str, Any] | None = None
     ) -> tuple[dict[str, Any], dict[str, Any]]:
-        _ = seed, options
         self._t = 0
         return self._obs(), {}
 

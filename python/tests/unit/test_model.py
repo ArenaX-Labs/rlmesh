@@ -99,12 +99,10 @@ def test_predict_can_pass_optional_context_with_episode_seed() -> None:
         def reset(
             self, *, seed: int | None = None, options: dict[str, object] | None = None
         ):
-            _ = seed, options
             self.step_count = 0
             return 0, {}
 
         def step(self, action: object):
-            _ = action
             self.step_count += 1
             return 0, 1.0, self.step_count >= 1, False, {}
 
@@ -138,12 +136,10 @@ def test_bound_predict_context_carries_stable_episode_identity() -> None:
         def reset(
             self, *, seed: int | None = None, options: dict[str, object] | None = None
         ):
-            _ = seed, options
             self.step_count = 0
             return 0, {}
 
         def step(self, action: object):
-            _ = action
             self.step_count += 1
             return 0, 1.0, self.step_count >= 3, False, {}
 

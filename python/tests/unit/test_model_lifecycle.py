@@ -20,12 +20,10 @@ class _Env:
     def reset(
         self, *, seed: object = None, options: object = None
     ) -> tuple[int, dict[str, Any]]:
-        _ = (seed, options)
         self._t = 0
         return 0, {}
 
     def step(self, action: object) -> tuple[int, float, bool, bool, dict[str, Any]]:
-        _ = action
         self._t += 1
         return self._t, 1.0, self._t >= 3, False, {}
 

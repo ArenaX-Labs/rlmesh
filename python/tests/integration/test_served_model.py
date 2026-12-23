@@ -22,7 +22,6 @@ class ThreeStepEnv:
     def reset(
         self, *, seed: int | None = None, options: dict[str, object] | None = None
     ) -> tuple[int, dict[str, object]]:
-        _ = seed, options
         self.steps = 0
         return 0, {}
 
@@ -38,7 +37,6 @@ def test_a_served_model_ends_each_episode_once_and_seeds_as_a_local_one() -> Non
     def policy(seeds: list[int | None], ended: list[str]) -> Any:
         class Policy(rlmesh.Model):
             def predict(self, observation: object, context: dict[str, Any]) -> int:
-                _ = observation
                 seeds.append(context["predict_seed"])
                 return 1
 
@@ -144,7 +142,6 @@ def _perturbed_run(inner: Any) -> list[Any]:
             self.actions: list[Any] = []
 
         def reset(self, *, seed: Any = None, options: Any = None) -> tuple[Any, Any]:
-            _ = seed, options
             self.n = 0
             return np.zeros(2, np.float32), {}
 
@@ -367,7 +364,6 @@ def test_a_served_models_resolve_failure_arrives_typed() -> None:
         action_space = gym.spaces.Box(-1.0, 1.0, (3,), np.float32)
 
         def reset(self, *, seed: Any = None, options: Any = None) -> tuple[Any, Any]:
-            _ = seed, options
             return np.zeros(3, np.float32), {}
 
         def step(self, action: Any) -> tuple[Any, Any, Any, Any, Any]:
@@ -398,7 +394,6 @@ def test_a_runs_resolve_advisories_reach_its_result_local_or_served() -> None:
         action_space = gym.spaces.Box(-1.0, 1.0, (3,), np.float32)
 
         def reset(self, *, seed: Any = None, options: Any = None) -> tuple[Any, Any]:
-            _ = seed, options
             return {"cam": np.zeros((4, 4, 3), np.uint8)}, {}
 
         def step(self, action: Any) -> tuple[Any, Any, Any, Any, Any]:
@@ -586,12 +581,10 @@ def test_many_routes_of_one_process_drive_a_model_another_process_hosts() -> Non
 def test_a_served_models_failure_names_its_exception_and_where_it_raised() -> None:
     class Asserting(rlmesh.Model):
         def predict(self, observation: object, context: dict[str, Any]) -> int:
-            _ = observation, context
             raise AssertionError
 
     class Raising(rlmesh.Model):
         def predict(self, observation: object, context: dict[str, Any]) -> int:
-            _ = observation, context
             raise KeyError("camera")
 
     with served_model(Asserting()) as address:
@@ -626,7 +619,6 @@ class EchoTextEnv:
     def reset(
         self, *, seed: int | None = None, options: dict[str, object] | None = None
     ) -> tuple[str, dict[str, object]]:
-        _ = options
         self.seed, self.steps = seed or 0, 0
         return f"{self.seed}:0", {}
 

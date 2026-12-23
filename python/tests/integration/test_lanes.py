@@ -24,13 +24,11 @@ class LaneEnv:
     def reset(
         self, *, seed: int | None = None, options: dict[str, object] | None = None
     ) -> tuple[Any, dict[str, object]]:
-        _ = options
         self.reset_seeds.append(seed)
         self.step_count = 0
         return np.zeros(2, dtype=np.float32), {}
 
     def step(self, action: Any) -> tuple[Any, float, bool, bool, dict[str, object]]:
-        _ = action
         if self.step_seconds:
             time.sleep(self.step_seconds)
         self.step_count += 1
@@ -188,7 +186,6 @@ class _OneStep(gym.Env[Any, Any]):
         self.resets = 0
 
     def reset(self, *, seed: int | None = None, options: Any = None) -> Any:
-        _ = options
         self.resets += 1
         if self.began is not None and self.resets > 1:
             self.began.set()
@@ -196,7 +193,6 @@ class _OneStep(gym.Env[Any, Any]):
         return 0, {}
 
     def step(self, action: Any) -> Any:
-        _ = action
         if self.began is not None and self.waits:
             assert self.began.wait(30), "no other lane went on"
         return 0, 0.0, True, False, {}

@@ -96,7 +96,6 @@ def test_sandbox_cleanup_runs_on_remote_attach_exception(
             connect_timeout_seconds: float,
             request_timeout_seconds: float | None = None,
         ) -> None:
-            _ = address, connect_timeout_seconds, request_timeout_seconds
             raise RuntimeError("attach failed")
 
     fake_docker.reply("docker", "inspect", returncode=1)

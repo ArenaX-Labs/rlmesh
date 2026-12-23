@@ -22,7 +22,6 @@ class BoxVectorEnv:
         seed: int | list[int] | None = None,
         options: dict[str, object] | None = None,
     ) -> tuple[Any, dict[str, object]]:
-        _ = seed, options
         return np.zeros((self.num_envs, 2), dtype=np.float32), {}
 
     def step(
