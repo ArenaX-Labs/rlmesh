@@ -33,7 +33,6 @@ pub(crate) fn arm() -> PartSpec {
             hold_max: CommandSpec::DEFAULT_HOLD_MAX,
             max_action_age: CommandSpec::DEFAULT_MAX_ACTION_AGE,
             max_clock_error: Duration::from_millis(30),
-            merge: MergePolicy::Replace,
             reference: String::new(),
             group: Some("arm".into()),
             binary: false,

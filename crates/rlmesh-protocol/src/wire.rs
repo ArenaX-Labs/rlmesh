@@ -59,8 +59,8 @@ pub use model::{
 };
 pub use pair::{PAIR_KEY, PairInfo, PairNonce, PairReply, PairRequest, PairStep};
 pub use part::{
-    ChannelPriority, CommandSpec, DType, Encoding, FieldLimit, FieldSpec, Layout, MergePolicy,
-    PartLimits, PartSpec, StreamSpec,
+    ChannelPriority, CommandSpec, DType, Encoding, FieldLimit, FieldSpec, Layout, PartLimits,
+    PartSpec, StreamSpec,
 };
 pub use path::PartPath;
 pub use report::{ParticipantReport, PublisherCounters, RunCounters};
