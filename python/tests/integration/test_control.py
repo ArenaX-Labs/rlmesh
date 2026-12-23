@@ -804,6 +804,33 @@ def test_a_program_that_ends_without_leaving_the_block_still_stops_its_parts(
     assert cart.after_the_last_turn()[:2] == STOPPED, cart.lines[-5:]
 
 
+def test_the_parts_are_stopped_before_the_exit_waits_for_a_run_in_the_program(
+    program: Callable[..., Program],
+) -> None:
+    setup = """
+import gymnasium as gym
+from rlmesh import _exit
+class Env(gym.Env):
+    observation_space = action_space = gym.spaces.Discrete(2)
+    def reset(self, **_): return 0, {}
+    def step(self, action):
+        stepping.set()
+        time.sleep(0.3)
+        return 0, 0.0, False, False, {}
+leave_python = _exit._leave_python
+_exit._leave_python = lambda native: (say("exit waits"), leave_python(native))
+stepping = threading.Event()
+model = rlmesh.Model(lambda _: 0)
+endless = lambda: model.run(Env(), max_episode_steps=10**9)
+threading.Thread(target=endless, daemon=True).start()
+assert stepping.wait(20)
+"""
+    cart = program("return", run="leaves_the_block_open()", setup=setup)
+    assert cart.end() == 0, cart.errors
+    waits = ["exit waits"] * (sys.version_info < (3, 14))
+    assert cart.after_the_last_turn() == [*STOPPED, *waits]
+
+
 def test_a_signal_cuts_no_stop_short_while_python_shuts_down(
     program: Callable[..., Program],
 ) -> None:

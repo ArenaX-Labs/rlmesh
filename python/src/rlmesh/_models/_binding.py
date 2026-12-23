@@ -4,10 +4,10 @@ import contextlib
 from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING, Any, Generic, cast
 
+from .._exit import bindings
 from .._value_conversion import ValueBridge
 from ._eval import ActT, ObsT, RunHooks
 from ._read import Reader, resolve_read_adapter
-from ._serving import _bindings  # pyright: ignore[reportPrivateUsage]
 from ._view import FrameSources, ViewerDriver, discover_frame_sources, resolve_view
 
 if TYPE_CHECKING:
@@ -64,7 +64,7 @@ class Binding(Generic[ObsT, ActT]):
             with contextlib.suppress(BaseException):
                 native.close()
             raise
-        _bindings.add(self)
+        bindings.add(self)
         return self
 
     @contextlib.contextmanager

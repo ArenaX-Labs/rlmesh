@@ -9,8 +9,8 @@
 use std::cell::Cell;
 use std::ffi::c_ulong;
 use std::sync::atomic::Ordering::SeqCst;
-use std::sync::atomic::{AtomicBool, AtomicUsize};
-use std::sync::{Arc, PoisonError, Weak};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize};
+use std::sync::{Arc, MutexGuard, PoisonError, Weak};
 
 use pyo3::prelude::*;
 #[cfg(feature = "stub-gen")]
@@ -19,11 +19,15 @@ use pyo3_stub_gen::derive::gen_stub_pyfunction;
 static CLOSED: AtomicBool = AtomicBool::new(false);
 /// Closed also for a call from within a user's code, which may only finish before.
 static SEALED: AtomicBool = AtomicBool::new(false);
-static THREADS: std::sync::Mutex<Vec<Weak<Entrant>>> = std::sync::Mutex::new(Vec::new());
+static THREADS: AtomicPtr<Threads> = AtomicPtr::new(std::ptr::null_mut());
+
+struct Threads {
+    process: u32,
+    entrants: std::sync::Mutex<Vec<Weak<Entrant>>>,
+}
 
 struct Entrant {
     ident: c_ulong,
-    process: u32,
     /// How many calls into Python it is in, one within the other.
     depth: AtomicUsize,
 }
@@ -31,6 +35,28 @@ struct Entrant {
 thread_local! {
     static THIS: Arc<Entrant> = register();
     static CLOSED_IT: Cell<bool> = const { Cell::new(false) };
+}
+
+/// This process's threads. A forked child starts a list of its own: a thread it does not have may
+/// have held the lock of its parent's.
+#[allow(unsafe_code)]
+fn threads() -> MutexGuard<'static, Vec<Weak<Entrant>>> {
+    let process = std::process::id();
+    let last = THREADS.load(SeqCst);
+    // SAFETY: a list is never freed, so what `THREADS` points to stays.
+    let threads = match unsafe { last.as_ref() } {
+        Some(threads) if threads.process == process => threads,
+        _ => {
+            let new = Box::into_raw(Box::new(Threads {
+                process,
+                entrants: std::sync::Mutex::new(Vec::new()),
+            }));
+            let first = THREADS.compare_exchange(last, new, SeqCst, SeqCst);
+            // SAFETY: as above, for this one or the one another thread made first.
+            unsafe { &*first.map_or_else(|other| other, |_| new) }
+        }
+    };
+    (threads.entrants.lock()).unwrap_or_else(PoisonError::into_inner)
 }
 
 #[allow(unsafe_code)]
@@ -41,10 +67,9 @@ fn register() -> Arc<Entrant> {
     let this = Arc::new(Entrant {
         // SAFETY: it needs neither Python's lock nor a thread state.
         ident: unsafe { PyThread_get_thread_ident() },
-        process: std::process::id(),
         depth: AtomicUsize::new(0),
     });
-    let mut threads = THREADS.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut threads = threads();
     threads.retain(|thread| thread.strong_count() > 0);
     threads.push(Arc::downgrade(&this));
     this
@@ -153,16 +178,10 @@ pub fn close_gate(sealed: bool) {
 #[pyfunction]
 pub fn threads_inside() -> Vec<c_ulong> {
     let me = THIS.with(Arc::as_ptr);
-    THREADS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+    threads()
         .iter()
         .filter_map(Weak::upgrade)
-        .filter(|thread| {
-            thread.process == std::process::id()
-                && thread.depth.load(SeqCst) > 0
-                && !std::ptr::eq(Arc::as_ptr(thread), me)
-        })
+        .filter(|thread| thread.depth.load(SeqCst) > 0 && !std::ptr::eq(Arc::as_ptr(thread), me))
         .map(|thread| thread.ident)
         .collect()
 }
@@ -170,6 +189,31 @@ pub fn threads_inside() -> Vec<c_ulong> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::ffi::{c_int, c_uint};
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn a_forked_child_does_not_wait_for_its_parents_list() {
+        unsafe extern "C" {
+            fn fork() -> c_int;
+            fn alarm(seconds: c_uint) -> c_uint;
+            fn waitpid(child: c_int, status: *mut c_int, options: c_int) -> c_int;
+            fn _exit(status: c_int) -> !;
+        }
+        let held = threads();
+        let mut status = -1;
+        // SAFETY: the child only looks at the list, and ends without unwinding or running hooks.
+        unsafe {
+            let child = fork();
+            if child == 0 {
+                alarm(20);
+                _exit(threads().len() as c_int);
+            }
+            assert_eq!(waitpid(child, &raw mut status, 0), child);
+        }
+        drop(held);
+        assert_eq!(status, 0);
+    }
 
     #[test]
     #[allow(unsafe_code)]
