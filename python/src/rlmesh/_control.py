@@ -436,7 +436,11 @@ class Control:
         main = threading.current_thread() is threading.main_thread()
         if main:
             _signals.take(self)
-        self._finish(again=not self._idle)
+        try:
+            self._finish(again=not self._idle)
+        finally:
+            # Does nothing, unless something was raised into the first.
+            self._finish(again=False)
         self._out.set()
         if not main:
             _signals.look()
@@ -456,9 +460,9 @@ class Control:
             # At Python's very end no other thread runs, not even one the driver may need.
             if self._done and (not again or sys.is_finalizing()):
                 return
-            self._done = True
             self._over.set()
             self._make_safe([*self._native.standing(), *self._unsafe], back=True)
+            self._done = True
 
     def _disown(self) -> None:
         """Make this block do nothing more, in a forked child: a lock may be held for ever there."""

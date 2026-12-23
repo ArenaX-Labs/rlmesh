@@ -1206,6 +1206,23 @@ def worker():
     assert cart.after_the_last_turn()[:2] == STOPPED
 
 
+def test_a_stop_that_something_was_raised_into_is_done_again(
+    program: Callable[..., Program],
+) -> None:
+    setup = """
+import ctypes
+raised = []
+def STOPPING(name):
+    if not raised:
+        raised.append(name)
+        main = ctypes.c_ulong(threading.main_thread().ident)
+        ctypes.pythonapi.PyThreadState_SetAsyncExc(main, ctypes.py_object(SystemExit))
+"""
+    cart = program("break", setup=setup)
+    assert cart.end() == 0, cart.errors
+    assert cart.after_the_last_turn() == ["right stop", *STOPPED, *CLOSED]
+
+
 def test_a_signal_ends_a_loop_that_is_late_to_hear_of_it(
     program: Callable[..., Program],
 ) -> None:
