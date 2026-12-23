@@ -6,7 +6,6 @@ from .._client import RemoteEnvBase, RemoteVectorEnvBase
 from .session import (
     SANDBOX_REMOTE_CONNECT_TIMEOUT_SECONDS,
     SandboxBuild,
-    SandboxInfo,
     SandboxLifecycle,
     SandboxRuntime,
     model_render_size,
@@ -19,10 +18,7 @@ ValueT = TypeVar("ValueT")
 ActionT = TypeVar("ActionT")
 
 __all__ = [
-    "SandboxBuild",
     "SandboxEnvBase",
-    "SandboxInfo",
-    "SandboxRuntime",
     "SandboxVectorEnvBase",
 ]
 
@@ -68,9 +64,6 @@ class SandboxEnvBase(SandboxLifecycle, RemoteEnvBase[ValueT, ActionT]):
             render_size=model_render_size(model, connect_timeout_seconds),
         )
         self._attach(connect_timeout_seconds)
-
-    def _detach(self) -> None:
-        super(SandboxLifecycle, self).close()
 
 
 class SandboxVectorEnvBase(SandboxLifecycle, RemoteVectorEnvBase[ValueT, ActionT]):
@@ -120,6 +113,3 @@ class SandboxVectorEnvBase(SandboxLifecycle, RemoteVectorEnvBase[ValueT, ActionT
             render_size=model_render_size(model, connect_timeout_seconds),
         )
         self._attach(connect_timeout_seconds)
-
-    def _detach(self) -> None:
-        super(SandboxLifecycle, self).close()

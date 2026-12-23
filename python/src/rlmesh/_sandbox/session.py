@@ -289,7 +289,7 @@ class SandboxLifecycle:
         ) -> None: ...
 
     def _detach(self) -> None:
-        raise NotImplementedError
+        super().close()  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType]
 
     @contextlib.contextmanager
     def _lent(self) -> Iterator[str]:
