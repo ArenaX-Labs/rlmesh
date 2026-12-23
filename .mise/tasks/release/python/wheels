@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-#MISE description="Build and strictly validate the release wheels this host can produce: the Linux glibc/musl and Windows wheels on Linux (cross-built with Zig), the arm64 and x86_64 wheels on macOS"
+#MISE description="Build and strictly validate the release wheels this host can produce, or only the named targets: the Linux glibc/musl and Windows wheels on Linux (cross-built with Zig), the arm64 and x86_64 wheels on macOS"
 #MISE dir="{{ config_root }}"
+#USAGE arg "[target]" var=#true help="Target aliases of build:python:wheel; all of this host's by default"
 set -euo pipefail
 export RLMESH_RELEASE_BUILD=1
 
@@ -18,16 +19,19 @@ case "$(uname -s)" in
     exit 1
     ;;
 esac
+if [ $# -gt 0 ]; then
+  targets=("$@")
+  check=()
+fi
 
 rm -f python/dist/rlmesh-*.whl
 mise install python@3.10
 rustup target add aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu \
   x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-pc-windows-msvc
-mise run generate:python
 
 status=0
 for target in "${targets[@]}"; do
   mise run build:python:wheel "$target" || status=1
 done
-python python/tools/check_python_wheels.py python/dist "${check[@]}" || status=1
+python python/tools/check_python_wheels.py python/dist ${check[@]+"${check[@]}"} || status=1
 exit $status
