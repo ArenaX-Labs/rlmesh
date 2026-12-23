@@ -3,9 +3,8 @@
 //! runs in the background but the channel's keep-alive. A run's own env in one process is a
 //! direct call, with no listener and no handshake.
 //!
-//! A driver tells a pair server from a robot session's host by dialling the pair first: a
-//! session host refuses the pair handshake with [`channel::Error::NotChannel`], and the driver
-//! then attaches to the session as before.
+//! A robot session's host refuses the pair handshake with [`channel::Error::NotChannel`], and
+//! the driver says so: an env is never reached through a session.
 
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
@@ -16,7 +15,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use bytes::Bytes;
 use rlmesh_session::SessionError;
-use rlmesh_session::address::{Address, Placement};
+use rlmesh_session::address::Address;
 use rlmesh_session::channel::{
     self, Answers, Call, Connection, DialOptions, ListenOptions, Serving,
 };
@@ -38,16 +37,10 @@ use crate::lockstep::exchange::{
 };
 use crate::lockstep::map::GymMap;
 use crate::lockstep::served::{GymEnv, Served};
-use crate::lockstep::session::{GYM_HZ, LockstepBinding, ServeOptions, env_info, uuid_suffix};
+use crate::lockstep::session::{GYM_HZ, ServeOptions, env_info, uuid_suffix};
 use crate::lockstep::stop;
 
 mod admit;
-
-/// Set to `1` to serve a simulated env over the robot session rather than the pair channel, and
-/// a run's in-process env through a session host: the path before the pair, kept so the two can
-/// be compared while 0.2 is in pre-release.
-#[doc(hidden)]
-pub const ENV_OVER_SESSION_VAR: &str = "RLMESH_ENV_OVER_SESSION";
 
 /// Set to `1` to serve a run's in-process env on the pair channel on loopback and dial it,
 /// rather than calling it: tests keep the wire exercised in one process.
@@ -59,12 +52,6 @@ fn flag(var: &str) -> bool {
         std::env::var(var).as_deref().map(str::trim),
         Ok("1" | "true" | "yes")
     )
-}
-
-/// Whether simulated envs are served over the robot session ([`ENV_OVER_SESSION_VAR`]).
-#[doc(hidden)]
-pub fn env_over_session() -> bool {
-    flag(ENV_OVER_SESSION_VAR)
 }
 
 /// Whether a run's in-process env is served on the wire ([`IN_PROCESS_WIRE_VAR`]).
@@ -196,57 +183,6 @@ fn in_process_key(address: &Address) -> Option<String> {
     Some(format!("{session}/{name}"))
 }
 
-fn pair_listeners() -> std::sync::MutexGuard<'static, HashMap<SocketAddr, usize>> {
-    static LISTENERS: OnceLock<Mutex<HashMap<SocketAddr, usize>>> = OnceLock::new();
-    LISTENERS
-        .get_or_init(Mutex::default)
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Whether a pair env server of this process listens at the session address `session`.
-pub fn listening_here(session: &str) -> bool {
-    Address::session(session)
-        .ok()
-        .and_then(|address| address.joining().ok())
-        .is_some_and(|session| pair_listeners().contains_key(&session.base))
-}
-
-/// Whether the session address `session` names an env of this process: a run's in-process
-/// env (with `robot` its name) or a pair env server listening here. A driver reaches either
-/// without a session host.
-#[doc(hidden)]
-pub fn env_here(session: &str, robot: &str) -> bool {
-    served_here(&format!("{}/{robot}", session.trim_end_matches('/'))) || listening_here(session)
-}
-
-/// A pair env server's entry in the table of this process's listeners, while it lives.
-struct Listed(Option<SocketAddr>);
-
-impl Listed {
-    fn new(serving: &Serving) -> Self {
-        let base = serving.address().map(|address| address.base);
-        if let Some(base) = base {
-            *pair_listeners().entry(base).or_default() += 1;
-        }
-        Self(base)
-    }
-}
-
-impl Drop for Listed {
-    fn drop(&mut self) {
-        if let Some(base) = self.0 {
-            let mut listeners = pair_listeners();
-            if let Some(count) = listeners.get_mut(&base) {
-                *count -= 1;
-                if *count == 0 {
-                    listeners.remove(&base);
-                }
-            }
-        }
-    }
-}
-
 fn take_reserved(address: &Address) -> Option<String> {
     let key = in_process_key(address)?;
     let session = address.session.as_deref()?;
@@ -258,27 +194,19 @@ fn take_reserved(address: &Address) -> Option<String> {
     Some(key)
 }
 
-/// Whether the env at `address` is a run's env bound in this process, called directly.
-pub(crate) fn served_here(address: &str) -> bool {
-    in_process_slot(address).is_some()
-}
-
 fn in_process_slot(address: &str) -> Option<Arc<Slot>> {
     let address = Address::participant(address).ok()?;
     let key = in_process_key(&address)?;
     lock_in_process().bound.get(&key).cloned()
 }
 
-/// An env address bound for serving ([`bind_env`]): a pair server listening, a run's env in this
-/// process, or (opt-in) a robot session.
+/// An env address bound for serving ([`bind_env`]): a pair server listening, or a run's env in
+/// this process.
 pub enum EnvBinding {
     /// A pair server, listening.
     Pair(Box<PairServer>),
     /// A run's env in this process, called directly.
     InProcess(Box<InProcessServer>),
-    /// The robot session: an address of a session already running, a recording
-    /// (`RLMESH_LOCKSTEP_RECORD`), or [`ENV_OVER_SESSION_VAR`].
-    Session(Box<LockstepBinding>),
 }
 
 impl std::fmt::Debug for EnvBinding {
@@ -289,14 +217,12 @@ impl std::fmt::Debug for EnvBinding {
                 .field(&rlmesh_session::address::redact(&server.invite))
                 .finish(),
             Self::InProcess(server) => f.debug_tuple("InProcess").field(&server.address).finish(),
-            Self::Session(binding) => f.debug_tuple("Session").field(binding).finish(),
         }
     }
 }
 
 /// A pair server for an env, its handler set once it serves.
 pub struct PairServer {
-    listed: Listed,
     serving: Arc<Serving>,
     shared: Arc<PairShared>,
     ready: ReadyTx,
@@ -340,37 +266,21 @@ async fn occupied(base: SocketAddr) -> bool {
     )
 }
 
-/// Whether serving at `address` joins a session already running: a remote host, or a local
-/// port something listens on.
-async fn joins_running(address: &Address) -> Result<bool, GymError> {
-    Ok(match address.placement() {
-        Placement::Join(..) => true,
-        Placement::Host(base) => occupied(base).await,
-        Placement::Local => {
-            let port = rlmesh_session::address::well_known_port()?;
-            occupied(SocketAddr::from(([127, 0, 0, 1], port))).await
-        }
-    })
-}
-
 /// Binds an env's participant address for serving. A run's in-process env (an address
 /// [`local_run_session`](crate::lockstep::local_run_session) made) is bound in this process
-/// with no listener. Any other address listens as a pair server, unless it names a session already
-/// running, `record` is set, or [`ENV_OVER_SESSION_VAR`] is: those serve over the robot
-/// session ([`crate::lockstep::bind`]).
+/// with no listener. Any other address listens as a pair server.
 ///
 /// # Errors
-/// [`GymError::Config`] for an address that does not parse or cannot be listened at, and what
-/// [`crate::lockstep::bind`] returns on the session path.
-pub async fn bind_env(address: &str, record: bool) -> Result<EnvBinding, GymError> {
-    bind_env_with(address, record, &crate::ServeOptions::default()).await
+/// [`GymError::Config`] for an address that does not parse or cannot be listened at, and
+/// [`GymError::Session`] naming what is served at a port something else listens on.
+pub async fn bind_env(address: &str) -> Result<EnvBinding, GymError> {
+    bind_env_with(address, &crate::ServeOptions::default()).await
 }
 
 /// [`bind_env`], a pair server protecting its driver's connection as `serve` says: its
 /// `protection` (`None`: as `RLMESH_PAIR_PROTECTION` names, else integrity on a loopback address
 /// and encrypted on any other) and its `suites` (`None`: as `RLMESH_PAIR_SUITES` names, else
-/// classical only). An env bound in this process or served over the robot session has no pair
-/// connection to protect.
+/// classical only). An env bound in this process has no pair connection to protect.
 ///
 /// # Errors
 /// As [`bind_env`], and [`GymError::Config`] for a `RLMESH_PAIR_PROTECTION` or
@@ -378,18 +288,11 @@ pub async fn bind_env(address: &str, record: bool) -> Result<EnvBinding, GymErro
 /// integrity-only payloads.
 pub async fn bind_env_with(
     address: &str,
-    record: bool,
     serve: &crate::ServeOptions,
 ) -> Result<EnvBinding, GymError> {
     let parsed = Address::participant(address).map_err(config)?;
     let robot =
         ParticipantId::new(parsed.participant.clone().unwrap_or_default()).map_err(config)?;
-    // Only the session path records, so a recorded env of a run hosts a session of its own.
-    if record && take_reserved(&parsed).is_some() {
-        return Ok(EnvBinding::Session(Box::new(
-            crate::lockstep::session::bind(address).await?,
-        )));
-    }
     if let Some(key) = take_reserved(&parsed) {
         let (ready, rx) = watch::channel(Phase::Binding);
         lock_in_process().bound.insert(
@@ -405,11 +308,6 @@ pub async fn bind_env_with(
             robot,
             ready,
         })));
-    }
-    if record || env_over_session() || joins_running(&parsed).await? {
-        return Ok(EnvBinding::Session(Box::new(
-            crate::lockstep::session::bind(address).await?,
-        )));
     }
     let (ready, rx) = watch::channel(Phase::Binding);
     let shared = Arc::new(PairShared {
@@ -435,7 +333,6 @@ pub async fn bind_env_with(
         .invite()
         .ok_or_else(|| GymError::Closed("the pair server has no address".into()))?;
     Ok(EnvBinding::Pair(Box::new(PairServer {
-        listed: Listed::new(&serving),
         serving: Arc::new(serving),
         shared,
         ready,
@@ -445,12 +342,12 @@ pub async fn bind_env_with(
 }
 
 impl EnvBinding {
-    /// The crypto suites its listener enforces: `None` for a binding with no pair connection
-    /// (an env called in this process, or served over the robot session).
+    /// The crypto suites its listener enforces: `None` for an env called in this
+    /// process, which has no pair connection.
     pub fn pair_suites(&self) -> Option<rlmesh_session::crypto::Suites> {
         match self {
             Self::Pair(server) => Some(server.serving.config().suites),
-            Self::InProcess(_) | Self::Session(_) => None,
+            Self::InProcess(_) => None,
         }
     }
 
@@ -460,13 +357,7 @@ impl EnvBinding {
         match self {
             Self::Pair(server) => server.invite.clone(),
             Self::InProcess(server) => server.address.clone(),
-            Self::Session(binding) => binding.address(),
         }
-    }
-
-    /// Whether it serves over the robot session.
-    pub fn is_session(&self) -> bool {
-        matches!(self, Self::Session(_))
     }
 
     /// Stops a binding that never served.
@@ -474,31 +365,23 @@ impl EnvBinding {
         match self {
             Self::Pair(server) => close_serving(server.serving).await,
             Self::InProcess(_) => {}
-            Self::Session(binding) => binding.close().await,
         }
     }
 
     /// Serves `env` until `shutdown` fires.
     ///
     /// # Errors
-    /// [`GymError::Map`] for an env that maps to no robot, and the session path's errors.
+    /// [`GymError::Map`] for an env that maps to no robot, [`GymError::Closed`] when its server
+    /// stops answering, and [`GymError::Timeout`] when its calls outlast the stop.
     pub async fn serve(
         self,
         env: Arc<dyn Served>,
         options: ServeOptions,
         shutdown: CancellationToken,
     ) -> Result<(), GymError> {
-        if options.record.is_some() && !self.is_session() {
-            self.close().await;
-            return Err(GymError::Config(
-                "a recording is made on the robot session: bind the env with `record` set".into(),
-            ));
-        }
         match self {
-            Self::Session(binding) => binding.serve(env, options, shutdown).await,
             Self::Pair(server) => {
                 let PairServer {
-                    listed,
                     serving,
                     shared,
                     ready,
@@ -506,7 +389,8 @@ impl EnvBinding {
                     invite,
                 } = *server;
                 let served = serve_ready(&ready, &robot, env, &options, &shutdown).await;
-                let handler = match served {
+                // Held until its calls have drained: the channel's own handle to it is weak.
+                let _handler = match served {
                     Ok(handler) => handler,
                     Err(err) => {
                         ready.send_replace(Phase::Stopped);
@@ -524,16 +408,14 @@ impl EnvBinding {
                 drop(announced);
                 ready.send_replace(Phase::Stopped);
                 let busy = !shared.admission.idle();
-                let drained = stop::drain_recorded(
+                let drained = stop::drain(
                     shared.admission.until_idle(),
                     busy,
                     serving.flush(deadline),
-                    handler.flush(),
                     deadline,
                 )
                 .await;
                 stop::by(deadline + CLOSE_GRACE, close_serving(serving)).await;
-                drop(listed);
                 match ended {
                     stop::Ended::Failed(why) => Err(GymError::Closed(why)),
                     stop::Ended::Shutdown if !drained => Err(GymError::Timeout(within)),
@@ -551,8 +433,7 @@ impl EnvBinding {
                 };
                 shutdown.cancelled().await;
                 server.ready.send_replace(Phase::Stopped);
-                handler.flush().await;
-                drop(server);
+                drop((handler, server));
                 Ok(())
             }
         }
@@ -764,7 +645,7 @@ async fn run(
         Work::Play(play) => return Box::pin(stream(handler, *play, answers)).await,
         Work::Request(request) => request,
     };
-    let reply = timed(handler.handle(request), arrived, Duration::ZERO).await?;
+    let reply = timed(handler.handle(request), arrived).await?;
     Ok(LockstepResult::Obs(Box::new(reply)))
 }
 
@@ -1050,7 +931,7 @@ impl EnvBinding {
                 serving: Arc::downgrade(&server.serving),
                 shared: server.shared.clone(),
             }),
-            Self::InProcess(_) | Self::Session(_) => None,
+            Self::InProcess(_) => None,
         }
     }
 }
@@ -1452,8 +1333,7 @@ pub(crate) struct Paired {
     pub(crate) description: LockstepDescription,
 }
 
-/// How long a driver redials an env that serves another driver, as long as a session driver
-/// waits for a held lease.
+/// How long a driver redials an env that serves another driver.
 const BUSY_GRACE: Duration = Duration::from_secs(1);
 const REDIAL_EVERY: Duration = Duration::from_millis(20);
 
@@ -1503,9 +1383,8 @@ async fn reach_in_process(slot: Arc<Slot>, timeout: Duration) -> Result<Paired, 
 
 /// Reaches the env at `address` as a pair: in this process by a direct call when a run bound it
 /// here, else over the pair channel (`ride` lets a client in the server's process use its Zenoh
-/// session). `None` when a robot session's host answers there instead, or something this
-/// machine has no key for, which the session path names. Nothing that listens there by the
-/// deadline is a timeout.
+/// session). Nothing that listens there by the deadline is a timeout, and a robot session's host
+/// is refused by name.
 ///
 /// The driver dials as `id`, or under a fresh random name: a dial under the name of a live
 /// connection supersedes it, so only a caller that names itself takes an env over. A server
@@ -1517,12 +1396,12 @@ pub(crate) async fn reach(
     timeout: Duration,
     ride: bool,
     options: Option<&crate::lockstep::ConnectOptions>,
-) -> Result<Option<Paired>, GymError> {
+) -> Result<Paired, GymError> {
     let min_security = least(options.and_then(|o| o.min_protection))?;
     let suites = options.and_then(|o| o.suites.clone());
     let post_quantum_integrity = options.is_some_and(|o| o.post_quantum_integrity);
     if let Some(slot) = in_process_slot(address) {
-        return reach_in_process(slot, timeout).await.map(Some);
+        return reach_in_process(slot, timeout).await;
     }
     let deadline = tokio::time::Instant::now() + timeout;
     let parsed = Address::participant(address).map_err(config)?;
@@ -1530,8 +1409,7 @@ pub(crate) async fn reach(
         && let Ok(session) = parsed.joining()
     {
         match keyed_by(&session, deadline).await {
-            Keyed::Yes => {}
-            Keyed::Missing => return Ok(None),
+            Keyed::Yes | Keyed::Missing => {}
             Keyed::Expired => {
                 return Err(GymError::Session(SessionError::Timeout(
                     timeout,
@@ -1571,7 +1449,13 @@ pub(crate) async fn reach(
         DIALS.fetch_add(1, Ordering::Relaxed);
         match channel::connect(address, ServerKind::Env, options).await {
             Ok(connection) => break connection,
-            Err(channel::Error::NotChannel(_)) => return Ok(None),
+            Err(channel::Error::NotChannel(_)) => {
+                return Err(GymError::Config(format!(
+                    "{} is a robot session, and the stepped clock runs an env: drive a robot with \
+                     Model.run on the wall clock",
+                    rlmesh_session::address::redact(address)
+                )));
+            }
             Err(err @ (channel::Error::Busy(_) | channel::Error::Gone { .. })) => {
                 if tokio::time::Instant::now() + REDIAL_EVERY >= busy_until || !budget.spend() {
                     return Err(connect_error(err));
@@ -1619,27 +1503,11 @@ pub(crate) async fn reach(
         plans: supports.iter().any(|f| f == version::PAIR_ENV_CHUNK),
         request_limit,
     });
-    Ok(Some(Paired {
+    Ok(Paired {
         keep: Some(Box::new(PairKeep(Some(link.clone())))),
         link,
         description,
-    }))
-}
-
-/// Whether a driver's pair settings can dial at all: its suites resolve (`RLMESH_PAIR_SUITES`
-/// included) and pass the post-quantum integrity guard beside its least protection. A robot
-/// session never reads them: its handshake is the classical suite whatever they say.
-///
-/// # Errors
-/// The [`GymError`] a pair dial under them would fail with.
-pub(crate) fn pair_policy(
-    options: Option<&crate::lockstep::ConnectOptions>,
-) -> Result<(), GymError> {
-    let suites = channel::allowed_suites(options.and_then(|o| o.suites.as_ref()))?;
-    let min = least(options.and_then(|o| o.min_protection))?;
-    let allow = options.is_some_and(|o| o.post_quantum_integrity);
-    channel::check_suite_policy(&suites, min, allow)?;
-    Ok(())
+    })
 }
 
 /// The least protection a driver accepts: `explicit`, else what `RLMESH_PAIR_MIN_PROTECTION`
@@ -1691,7 +1559,7 @@ pub(crate) enum Keyed {
     /// It has it.
     Yes,
     /// It has none: the address names another machine, or what listens there wrote no key
-    /// this user can read within [`KEY_FILE_GRACE`]. The session path says what answers there.
+    /// this user can read within [`KEY_FILE_GRACE`]. The dial says what is missing.
     Missing,
     /// Nothing listened there by the deadline.
     Expired,

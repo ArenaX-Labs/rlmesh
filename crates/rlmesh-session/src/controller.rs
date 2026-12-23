@@ -7,32 +7,34 @@
 //! - **Leases.** A background keeper holds the binding's leases while they are wanted, as one
 //!   [`LeaseGroup`]: it requests them, re-requests them after a lapse, a disarm or a re-arm (each
 //!   with a fresh token), and declares a chunk sender per granted lease.
-//! - **Parked.** A part a higher class takes from it (an operator jumping in) is not asked for
-//!   again when that holder lets go, detaches or is lost: it is parked, with the parts of its
-//!   command group, until [`Controller::resume`] or [`Controller::acquire`], so a robot never
-//!   starts moving because someone else released it. A run reports it once
-//!   ([`RunEvent::Parked`]) and skips its starts as `parked`. [`Resume::Auto`] asks for the part
-//!   again as soon as it is free.
+//! - **Parked.** When a higher class takes one of its parts (an operator jumping in), the
+//!   controller stops commanding all of them and gives the others back, so they go to their safe
+//!   behaviour: a policy trained to move an arm and its gripper together never keeps the gripper
+//!   while a person holds the arm. It does not ask again when that holder lets go, detaches or is
+//!   lost, until [`Controller::resume`], so a robot never starts
+//!   moving because someone else released it. A run reports the part once
+//!   ([`RunEvent::Parked`]) and skips its starts as `parked`. [`Resume::Auto`] asks again as soon
+//!   as the part is free. Either way the parts come back all together or not at all.
 //! - **Hand-back.** The holder that took it may give it back explicitly
-//!   ([`Controller::release_to`]); the parts that release names (with their command group) are
+//!   ([`Controller::hand_back`]); the parts that release names (with their command group) are
 //!   resumed as by [`Controller::resume`] and reported as [`RunEvent::HandedBack`].
 //! - [`Controller::send`] packs `predict`'s output per action entry and sends one timed chunk per
 //!   commanded part: `t0` at the snapshot (or at send, `t0: "send"`), the binding's action grid,
 //!   `valid_until = t0 + min(chunk × dt, ttl)`, `replace_from = t0` and the snapshot's
 //!   `based_on`.
-//! - [`Controller::run`] runs the controller loop: starts on the replan grid, one inference in
-//!   flight, skipped starts with their reasons, leases requested only once a first snapshot of
-//!   the required inputs is complete, window gaps recovered from the host's history store, and
+//! - [`Controller::run`] runs the controller loop: the first start as soon as its inputs are
+//!   complete and its leases held, then starts on the replan grid, one inference in flight,
+//!   skipped starts with their reasons (and one warning naming what it waits for when none comes
+//!   for a few seconds), leases requested only once a first snapshot of the required inputs is
+//!   complete, window gaps recovered from the host's history store, and
 //!   reporting through [`StartSchedule`]. On the wall clock the grid is phased just after one
 //!   sampled input's publication ([`PhaseAlign`]). If `predict` fails, the controller stops
 //!   sending and releases its leases; the edge holds, then goes safe. If its robot or the host
 //!   is lost, the run stops with [`RunError::Lost`]. A run on a session that is not armed waits
 //!   for it ([`RunEvent::WaitingToArm`], [`Controller::waiting`]).
-//! - **Shadow runs** ([`RunMode::Shadow`]). A start that cannot command (no lease held) still
-//!   runs `predict` and packs its actions, so a failing model or a refused action ends the run as
-//!   it would while commanding; nothing is sent. The run commands from the first start whose
-//!   inputs were read with a lease held ([`RunEvent::Shadowing`], [`RunEvent::Commanding`]), and
-//!   [`Predictor::step`] sees every start's actions, marked shadow or sent.
+//! - **Shadow runs** ([`RunMode::Shadow`]) never ask for a lease and never send, whatever the
+//!   robot's state. `predict` runs and its actions are packed, so a failing model or a refused
+//!   action ends the run as it would while commanding, and [`Predictor::step`] sees them.
 //! - **Rebinding.** When a robot the binding uses comes back, restarts, redeclares its parts or
 //!   appears, the controller binds the controller again against the current parts and reopens the
 //!   inputs. A gone publisher reports [`RunEvent::InputLost`] once and its skipped starts count
@@ -55,7 +57,7 @@ mod send;
 mod status;
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -75,9 +77,8 @@ use crate::schedule::PhaseAlign;
 use crate::schedule::{RunEvent, StartSchedule};
 
 pub use self::bind::ControllerError;
-pub(crate) use self::bind::serves_lockstep;
 pub use self::config::{ControllerConfig, Resume, RunConfig, RunMode};
-pub use self::parking::{HandBack, Parked};
+pub use self::parking::Parked;
 pub use self::run::{Predictor, RunError, Step, StepAction, sleep_until};
 pub use self::send::{SendError, Sent};
 
@@ -92,9 +93,8 @@ pub struct Controller {
     schedule: Arc<Mutex<StartSchedule>>,
     events: Arc<Mutex<VecDeque<RunEvent>>>,
     runtime: tokio::runtime::Handle,
-    wait_timeout: Duration,
     stop: AtomicBool,
-    phase_offset_ns: AtomicI64,
+    waited: Mutex<Option<String>>,
     runs: AtomicU64,
     cancel: CancellationToken,
     tasks: Vec<tokio::task::JoinHandle<()>>,
@@ -110,13 +110,6 @@ impl Controller {
     /// The participant.
     pub fn participant(&self) -> &Arc<Participant> {
         &self.participant
-    }
-
-    /// Sets how long [`Self::acquire`] and [`Self::release_to`] wait from now
-    /// on (bound, it is the bind timeout): a bind given a timeout of its own
-    /// leaves the later waits on the caller's usual one.
-    pub fn set_wait_timeout(&mut self, timeout: Duration) {
-        self.wait_timeout = timeout;
     }
 
     /// The session's live link health ([`Participant::health`]).

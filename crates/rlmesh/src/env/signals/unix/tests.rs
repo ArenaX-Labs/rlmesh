@@ -32,6 +32,7 @@ async fn a_signal_received_before_the_watcher_starts_is_delivered() {
             interrupted: Arc::new(AtomicBool::new(false)),
             sigint: false,
             sigterm: true,
+            sighup: false,
         },
     );
     *STATE.lock().unwrap() = Some(registry);
@@ -121,7 +122,7 @@ fn our_handler_put_back_after_the_run_yields_to_the_default() {
     drop(run);
     sigaction(libc::SIGINT, &displaced);
     assert_eq!(current(), ours());
-    assert_eq!(INTERRUPTS.load(Ordering::SeqCst), 1);
+    assert_eq!(INTERRUPTS.load(Ordering::SeqCst), AT_REST);
     let next = enter_run(CancelToken::new());
     assert_eq!(INTERRUPTS.load(Ordering::SeqCst), 0);
     drop(next);
@@ -223,4 +224,67 @@ fn a_robot_loop_keeps_its_signals_when_a_serve_and_a_run_beside_it_end() {
     for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
         assert_eq!(of(signal), libc::SIG_DFL);
     }
+}
+
+#[test]
+fn a_run_on_a_robot_ends_by_sighup_and_leaves_it_to_a_program_that_ignores_it() {
+    let of = || sigaction(libc::SIGHUP, std::ptr::null()).sa_sigaction;
+    // A stop flag in place keeps a watcher from starting and acting first.
+    *STATE.lock().unwrap() = Some(Registry {
+        stop_watcher: Some(Arc::default()),
+        ..Registry::default()
+    });
+    sigaction(libc::SIGHUP, &action(programs()));
+    let trigger = crate::lifecycle::ShutdownTrigger::new();
+    let run = super::super::enter_robot(trigger.clone());
+    // SAFETY: a plain libc call; the handler in place is ours.
+    unsafe { libc::raise(libc::SIGHUP) };
+    act();
+    assert_eq!(trigger.reason().as_deref(), Some("sighup"));
+    drop(run);
+    assert_eq!(of(), programs());
+    super::super::pass_on("sighup");
+    while PROGRAMS.load(Ordering::SeqCst) == 0 {
+        std::thread::yield_now();
+    }
+
+    sigaction(libc::SIGHUP, &action(libc::SIG_IGN));
+    let run = super::super::enter_robot(crate::lifecycle::ShutdownTrigger::new());
+    assert_eq!(of(), libc::SIG_IGN);
+    drop(run);
+    assert_eq!(of(), libc::SIG_IGN);
+    sigaction(libc::SIGHUP, &action(libc::SIG_DFL));
+}
+
+#[test]
+fn a_handler_put_over_a_run_s_still_reaches_the_programs_once_the_run_is_over() {
+    static OVER: AtomicUsize = AtomicUsize::new(0);
+    extern "C" fn over(signal: libc::c_int) {
+        OVER.fetch_add(1, Ordering::SeqCst);
+        on_signal(signal);
+    }
+    let robot = || super::super::enter_robot(crate::lifecycle::ShutdownTrigger::new());
+    let mut had = 0;
+    for beside in [false, true] {
+        UNDER_INT.store(libc::SIG_DFL, Ordering::SeqCst);
+        install_programs();
+        let run = robot();
+        sigaction(
+            libc::SIGINT,
+            &action(over as extern "C" fn(libc::c_int) as usize),
+        );
+        let second = beside.then(robot);
+        drop(run);
+        drop(second);
+        for held in [false, false, true] {
+            hold(held);
+            // SAFETY: a plain libc call; the handler in place is the one above.
+            unsafe { libc::raise(libc::SIGINT) };
+            had += 1;
+            let heard = [&OVER, &PROGRAMS].map(|count| count.load(Ordering::SeqCst));
+            assert_eq!(heard, [had, had], "a run beside it: {beside}");
+        }
+        hold(false);
+    }
+    sigaction(libc::SIGINT, &action(libc::SIG_DFL));
 }

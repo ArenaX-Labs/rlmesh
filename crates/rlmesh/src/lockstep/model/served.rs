@@ -569,6 +569,16 @@ impl ModelHandler for ServedModel {
         Ok(ServedModel::chunks(self).await?)
     }
 
+    async fn drives(&mut self) -> crate::Result<crate::lockstep::robot_env::Drives> {
+        let envelope = self.describe().await?;
+        if envelope.trim().is_empty() {
+            return Ok(crate::lockstep::robot_env::Drives::Unknown);
+        }
+        let envelope: serde_json::Value = serde_json::from_str(&envelope)
+            .map_err(|why| Error::Protocol(format!("model describe envelope: {why}")))?;
+        Ok(crate::lockstep::robot_env::Drives::of_envelope(&envelope))
+    }
+
     async fn takes_chunk_starts(&mut self) -> crate::Result<bool> {
         let connection = self.remote.connection().await?;
         Ok(connection
@@ -660,6 +670,7 @@ impl ModelRouteSetup for ServedRoutes {
         };
         Ok(crate::model::handler::RouteNeeds {
             chunks,
+            reads: None,
             native_chunk: resolved.native_chunk,
             history: resolved
                 .history

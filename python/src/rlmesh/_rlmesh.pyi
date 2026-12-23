@@ -15,9 +15,6 @@ __all__ = [
     "ModelException",
     "SessionException",
     "SessionRefused",
-    "BindingRefused",
-    "StartSkipped",
-    "SessionLost",
     "ACTION_DELTA_POS",
     "ACTION_DELTA_ROT",
     "ACTION_EEF_POS",
@@ -83,11 +80,8 @@ __all__ = [
     "SpaceSpec",
     "TORSO",
     "Tensor",
-    "V2Controller",
     "V2Due",
     "V2Host",
-    "V2LockstepRobot",
-    "V2Observation",
     "V2Rate",
     "V2Recorder",
     "V2Robot",
@@ -220,18 +214,6 @@ class SessionException(RLMeshException): ...
 
 class SessionRefused(SessionException):
     status: builtins.str
-
-class BindingRefused(SessionException):
-    problems: builtins.list[tuple[builtins.str, builtins.str, builtins.str]]
-
-class StartSkipped(SessionException):
-    reason: builtins.str
-    waiting: builtins.list[builtins.str]
-    stale: builtins.list[builtins.str]
-    gaps: builtins.list[builtins.str]
-
-class SessionLost(SessionException):
-    reason: builtins.str
 
 ResetInfo: TypeAlias = dict[str, object]
 
@@ -411,7 +393,8 @@ class Clock:
     ``tick_hz`` for an env that declares none. A display rate such as
     Gymnasium's ``render_fps`` is not it.
     
-    ``Clock.wall`` is experimental: no entry point accepts it yet.
+    ``Clock.wall`` is experimental: :meth:`Model.run` drives a robot on it, at
+    the robot's address.
     """
     @property
     def name(self) -> builtins.str:
@@ -445,15 +428,26 @@ class Clock:
         refuses one that contradicts the env's.
         """
     @staticmethod
-    def wall(*, replan_every: int | str | datetime.timedelta | None = None, tick_hz: typing.Optional[builtins.float] = None) -> Clock:
+    def wall(*, replan_every: int | str | datetime.timedelta | None = None, tick_hz: typing.Optional[builtins.float] = None, max_age: str | datetime.timedelta | None = None) -> Clock:
         r"""
         The wall clock: the world advances the ticks whether or not the model
         has answered, so latency is real and a chunk that arrives late loses
-        its elapsed head. ``replan_every`` is how often a chunk starts.
+        its elapsed head. :meth:`Model.run` drives a robot on it, at the
+        robot's address.
         
-        Experimental: accepted by no entry point yet. :meth:`Model.run` refuses
-        it; a wall-clock robot runs through :class:`rlmesh.realtime.Controller`,
-        an opt-in preview.
+        ``tick_hz`` is the rate the model was trained to act at, in actions per
+        second: each chunk's actions are that far apart. Unset, ``tick_hz`` in
+        the :class:`~rlmesh.adapters.Timing` of the model's spec. A run with
+        neither is refused. ``replan_every`` is how often a chunk starts, in ticks or a time; unset, the model's own
+        cadence, else every tick. ``max_age`` is the oldest input a start
+        takes: a start with an older one among the inputs the model reads is
+        skipped and counted as ``stale_input``. A part that
+        declares a shorter bound of its own keeps it. Unset, each part's own
+        bound, else three of its sample periods. A text never goes stale. A
+        start before an input's first sample is skipped and counted as
+        ``waiting_for``, with or without a bound.
+        
+        Experimental.
         """
     def __repr__(self) -> builtins.str: ...
 
@@ -478,8 +472,8 @@ class ClockSummary:
     @property
     def tick_hz_given(self) -> builtins.bool:
         r"""
-        ``True`` when the clock gave the tick rate (``tick_hz``) for an env
-        that declares none.
+        ``True`` when the clock gave the tick rate (``tick_hz``), rather than
+        the env or the model's spec.
         """
     @property
     def note(self) -> typing.Optional[builtins.str]:
@@ -695,7 +689,7 @@ class PyEpisodeArtifacts:
 
 @typing.final
 class PyModel:
-    def __init__(self, predict_fn: collections.abc.Callable[[Value], Value], configure_fn: collections.abc.Callable[[EnvContract], object] | None = None, on_episode_end: collections.abc.Callable[[str], None] | None = None, on_close: collections.abc.Callable[[], None] | None = None, predict_chunk_fn: collections.abc.Callable[[Value, int], Value] | None = None, predict_batch_fn: collections.abc.Callable[[list[Value], list[dict[str, typing.Any]]], list[Value]] | None = None, predict_chunk_batch_fn: collections.abc.Callable[[list[Value], int, list[dict[str, typing.Any]]], list[Value]] | None = None, allow_fusion: bool = True, stacks_batches: bool = True, native_chunk: int | None = None, on_route_drop: collections.abc.Callable[[str], None] | None = None, reset_options_fn: collections.abc.Callable[[dict[str, typing.Any]], typing.Any] | None = None, name: str | None = None, preprocess_fn: collections.abc.Callable[[Value], typing.Any] | None = None, preprocess_chunk_fn: collections.abc.Callable[[Value], typing.Any] | None = None, preprocess_batch_fn: collections.abc.Callable[[list[Value]], typing.Any] | None = None, preprocess_chunk_batch_fn: collections.abc.Callable[[list[Value]], typing.Any] | None = None, execution_horizon: int | None = None, timing_execution: int | None = None) -> None: ...
+    def __init__(self, predict_fn: collections.abc.Callable[[Value], Value], configure_fn: collections.abc.Callable[[EnvContract], object] | None = None, on_episode_end: collections.abc.Callable[[str], None] | None = None, on_close: collections.abc.Callable[[], None] | None = None, predict_chunk_fn: collections.abc.Callable[[Value, int], Value] | None = None, predict_batch_fn: collections.abc.Callable[[list[Value], list[dict[str, typing.Any]]], list[Value]] | None = None, predict_chunk_batch_fn: collections.abc.Callable[[list[Value], int, list[dict[str, typing.Any]]], list[Value]] | None = None, allow_fusion: bool = True, stacks_batches: bool = True, native_chunk: int | None = None, on_route_drop: collections.abc.Callable[[str], None] | None = None, reset_options_fn: collections.abc.Callable[[dict[str, typing.Any]], typing.Any] | None = None, name: str | None = None, preprocess_fn: collections.abc.Callable[[Value], typing.Any] | None = None, preprocess_chunk_fn: collections.abc.Callable[[Value], typing.Any] | None = None, preprocess_batch_fn: collections.abc.Callable[[list[Value]], typing.Any] | None = None, preprocess_chunk_batch_fn: collections.abc.Callable[[list[Value]], typing.Any] | None = None, execution_horizon: int | None = None, timing_execution: int | None = None, spec_fn: collections.abc.Callable[[], str | None] | None = None, replaces: PyModel | None = None) -> None: ...
     @staticmethod
     def served(address: str, timeout_s: float = 30, timing_execution: int | None = None) -> PyModel: ...
     def set_inner_models(self, inners: list[tuple[int, PyModel]]) -> None: ...
@@ -941,170 +935,6 @@ class Tensor:
     def __repr__(self) -> builtins.str: ...
 
 @typing.final
-class V2Controller:
-    r"""
-    A controller bound to a robot: inputs, leases, chunks and the run loop, on
-    the robot's clock.
-    """
-    @property
-    def name(self) -> builtins.str:
-        r"""
-        The controller's participant id.
-        """
-    @property
-    def clock(self) -> builtins.str:
-        r"""
-        The bound robot's clock: `wall`, or `lockstep` (one robot that
-        declared it).
-        """
-    @property
-    def table(self) -> builtins.str:
-        r"""
-        The binding table, for people to read.
-        """
-    @property
-    def table_json(self) -> builtins.str:
-        r"""
-        The binding table as canonical JSON (what the fingerprint is over).
-        """
-    @property
-    def fingerprint(self) -> builtins.str:
-        r"""
-        The binding fingerprint, 16 hex digits.
-        """
-    @property
-    def warnings(self) -> builtins.list[builtins.str]:
-        r"""
-        Warnings the binder accepted the binding with.
-        """
-    @property
-    def replan_hz(self) -> builtins.float:
-        r"""
-        The replan rate R.
-        """
-    @property
-    def held(self) -> builtins.list[builtins.dict[builtins.str, typing.Any]]:
-        r"""
-        Every robot held until re-armed by name, as dicts with `robot`,
-        `reason`, `detail`, `at_ns` (session time) and `message`.
-        """
-    def __new__(cls, address: builtins.str, name: builtins.str, spec_json: builtins.str, robot: typing.Optional[builtins.str], *, priority: builtins.str = ..., under: typing.Optional[builtins.str] = None, at: typing.Mapping[builtins.str, builtins.str] = ..., positional: typing.Sequence[builtins.str] = ..., allow: typing.Sequence[builtins.str] = ..., captures: typing.Mapping[builtins.str, builtins.str] = ..., timeout_s: typing.Optional[builtins.float] = ..., wait_timeout_s: typing.Optional[builtins.float] = ..., publishes_json: typing.Optional[builtins.str] = None) -> V2Controller:
-        r"""
-        Attaches as `name` at `priority`, waits for `robot`'s parts, binds
-        `spec_json` (the controller spec) with the run-time options, and
-        declares the binding. With `publishes_json` (an authored map of
-        parts, none commandable) it also declares those parts under its own
-        name, to publish annotations. Raises `BindingRefused` with the
-        binder's refuse-and-explain text. `timeout_s` bounds the join and the
-        bind; `wait_timeout_s` the later `acquire` and hand-back waits
-        (`None`: no limit).
-        """
-    def published_parts(self) -> builtins.list[builtins.dict[builtins.str, typing.Any]]:
-        r"""
-        The parts this controller publishes, as the host normalised them, in
-        authored order (none without `publishes_json`).
-        """
-    def publish(self, path: builtins.str, fields: collections.abc.Sequence[typing.Any], capture_ns: typing.Optional[builtins.int] = None) -> typing.Optional[builtins.int]:
-        r"""
-        Publishes one sample of one of this controller's own parts from its
-        fields' values in declaration order, as `V2Robot.publish` takes them,
-        captured at `capture_ns` (`time.monotonic_ns()`; now by default).
-        Returns the sample's seq, or `None` when coalesced.
-        """
-    def actions(self) -> builtins.list[tuple[builtins.str, typing.Optional[builtins.str], builtins.int]]:
-        r"""
-        Each bound action: `(entry, part path or None, chunk)`.
-        """
-    def observe(self) -> V2Observation:
-        r"""
-        A controller start now. Raises `StartSkipped` when an input is missing,
-        stale (without `allow: hold`) or has a window gap.
-        """
-    def send(self, values: dict[builtins.str, typing.Any], observation: V2Observation) -> builtins.dict[builtins.str, typing.Optional[builtins.int]]:
-        r"""
-        Sends one chunk per action entry, computed from `observation`:
-        `values` maps each action to an array or a dict of arrays,
-        `[chunk, ...]`, each of its own dtype. Returns each entry's chunk
-        seq, or `None` without the lease (or for a dropped entry).
-        """
-    def acquire(self) -> builtins.list[tuple[builtins.str, builtins.int]]:
-        r"""
-        Takes the binding's leases now, preempting a lower class; from then
-        on they are kept. Returns `(robot:path, token)` per part. Raises
-        `SessionRefused` (`LEASE_BUSY`, `GROUP_BUSY`, `NOT_READY`, ...) when
-        they cannot be granted.
-        """
-    def release(self, to: typing.Optional[builtins.str] = None) -> builtins.list[builtins.dict[builtins.str, typing.Any]] | None:
-        r"""
-        Gives the leases back; they are not re-requested until `acquire` or
-        `run`. With `to` (a class: `model`), hands them back to the controller
-        of that class they took the parts from, which resumes them, and
-        waits for it to hold them again: returns one dict per controller, with
-        `to`, `parts` (`robot:path`) and `taken`. Raises `SessionRefused`
-        when they cannot be handed back, with nothing released.
-        """
-    def holds(self) -> builtins.bool:
-        r"""
-        Whether this controller holds every lease its binding commands (a
-        lockstep robot's, always: it is taken at bind).
-        """
-    def run(self, predict: collections.abc.Callable[[V2Observation], dict[builtins.str, typing.Any]], duration_s: typing.Optional[builtins.float] = None, mode: builtins.str = ..., on_step: collections.abc.Callable[[dict[builtins.str, typing.Any]], None] | None = None, resume: typing.Optional[builtins.str] = None, episodes: typing.Optional[builtins.int] = None, seed: typing.Optional[builtins.int] = None) -> None:
-        r"""
-        Runs the controller on its robot's clock, on this thread.
-        
-        Wall clock: the loop until `stop()`, `duration_s` or a failure, calling
-        `predict(observation)` at the replan rate with one inference in flight.
-        `mode` is `command`, or `shadow` to predict without a lease and send
-        nothing until it holds one. `resume` is `manual` (the default): a part a
-        higher class took stays parked until `resume()`; or `auto`: it is asked
-        for again once free. If the robot or the host is lost, it raises
-        `SessionLost`.
-        
-        Lockstep: `episodes` episodes (default 1), each from a reset seeded from
-        `seed` as a model run seeds it, one `predict` per chunk, until each ends
-        or `stop()`. `duration_s`, `mode="shadow"` and `resume` raise
-        `ValueError` here, as `episodes` and `seed` do on the wall clock.
-        
-        `on_step(step)` gets each completed start as a dict (`shadow`, `time_ns`,
-        and per action entry its `actions` as the edge receives them, `parts`
-        and chunk `seqs`). If `predict` or `on_step` raises, the leases are
-        released and the exception propagates.
-        """
-    def stop(self) -> None:
-        r"""
-        Asks a `run` in progress to return.
-        """
-    def resume(self) -> builtins.list[builtins.str]:
-        r"""
-        Hands the parts a higher class took back to this controller: they are
-        asked for again (once their holder lets go). Returns them,
-        `robot:path`.
-        """
-    def health(self, wait: builtins.bool = ..., timeout_s: typing.Optional[builtins.float] = ...) -> builtins.dict[builtins.str, typing.Any]:
-        r"""
-        The session's live link health as the host last published it (once
-        a second); with `wait`, the next publication. The first call
-        subscribes and waits for one. See `Controller.health` for the fields.
-        """
-    def stats(self) -> builtins.dict[builtins.str, typing.Any]:
-        r"""
-        The run's counters, with its `clock`. Wall: starts, skips and
-        completions, the input the starts are phased after (`aligned_to`,
-        `phase_offset_ms`), and per input bound to a part its samples
-        `received` and `lost` (`inputs`). Lockstep: starts, chunks and one
-        dict per episode (`return`, `steps`, `terminated`, `truncated`).
-        """
-    def events(self) -> builtins.list[builtins.dict[builtins.str, typing.Any]]:
-        r"""
-        Takes the events reported so far (`rate_drift`, inference pending),
-        oldest first, as dicts with a `kind` and a `message`.
-        """
-    def close(self) -> None:
-        r"""
-        Gives the leases back and detaches.
-        """
-
-@typing.final
 class V2Due:
     r"""
     What the robot does this control tick.
@@ -1203,101 +1033,6 @@ class V2Host:
         `None`) and `datagram_relay` (how long the host took to relay its
         chunks, subscriber to socket: `ms`, counts in buckets `[0, 1)`,
         `[1, 2)`, ... `[64, inf)` ms, and `max_ms`; or `None`).
-        """
-
-@typing.final
-class V2LockstepRobot:
-    r"""
-    A v2 robot that serves the lockstep exchange: every step is one
-    call of its Python `step(commands)`, which publishes the robot's parts.
-    """
-    @property
-    def name(self) -> builtins.str:
-        r"""
-        The robot's participant id.
-        """
-    @property
-    def address(self) -> builtins.str:
-        r"""
-        The robot's participant address, `{ip}:{port}[/{session}]/{name}`.
-        """
-    def __new__(cls, address: builtins.str, name: builtins.str, robot_json: builtins.str) -> V2LockstepRobot:
-        r"""
-        Binds the robot `name` in the session at `address`
-        (`{ip}:{port}/{tenant}/{session}`) with the map `robot_json`; it
-        declares and arms when it starts serving.
-        """
-    def parts(self) -> builtins.list[builtins.dict[builtins.str, typing.Any]]:
-        r"""
-        The parts as normalised, in authored order.
-        """
-    def serve(self, step: typing.Any, reset: typing.Any, background: builtins.bool = ..., timeout_s: builtins.float = ...) -> None:
-        r"""
-        Declares, arms and serves: `step(commands)` and `reset(seed,
-        options_json)` each return `(reward, terminated, truncated,
-        info_json)`. With `background`, returns once serving.
-        """
-    def publish(self, path: builtins.str, fields: collections.abc.Sequence[typing.Any]) -> None:
-        r"""
-        Inside a callback: publishes `path`'s fields' values in declaration
-        order, as `V2Robot.publish` takes them, into this step's reply.
-        """
-    def close(self) -> None:
-        r"""
-        Stops serving and detaches.
-        """
-
-@typing.final
-class V2Observation:
-    r"""
-    A controller start: each input as `predict` receives it, and its snapshot.
-    """
-    @property
-    def time_ns(self) -> builtins.int:
-        r"""
-        The session time the snapshot was taken at.
-        """
-    @property
-    def values(self) -> builtins.dict[builtins.str, typing.Any]:
-        r"""
-        Inputs by entry: a `Tensor`, a dict of them, or a `str`.
-        """
-    @property
-    def ages(self) -> builtins.dict[builtins.str, typing.Optional[builtins.int]]:
-        r"""
-        Each input's conservative age in ns, by entry (`None`: blank, or no
-        clock mapping).
-        """
-    @property
-    def stale(self) -> builtins.list[builtins.str]:
-        r"""
-        Inputs delivered stale under `allow: hold`.
-        """
-    @property
-    def padded(self) -> builtins.dict[builtins.str, builtins.int]:
-        r"""
-        Window slots padded by `allow: warmup`, by entry.
-        """
-    @property
-    def blank(self) -> builtins.list[builtins.str]:
-        r"""
-        Inputs bound to a constant (`allow: blank`).
-        """
-    @property
-    def skew_ns(self) -> builtins.int:
-        r"""
-        The newest capture minus the oldest, across inputs.
-        """
-    @property
-    def seqs(self) -> builtins.dict[builtins.str, typing.Optional[tuple[builtins.int, builtins.int]]]:
-        r"""
-        Each input's seq range delivered, by entry: `(seq_first,
-        seq_last)`, `None` when blank.
-        """
-    @property
-    def based_on(self) -> builtins.list[tuple[builtins.int, builtins.int, builtins.int]]:
-        r"""
-        Per stream, the seq range used: `(stream id, seq_first, seq_last)`.
         """
 
 @typing.final
@@ -1484,7 +1219,7 @@ class V2Robot:
         r"""
         Now on this robot's clock (`time.monotonic_ns()`).
         """
-    def health(self, wait: builtins.bool = ..., timeout_s: typing.Optional[builtins.float] = ...) -> builtins.dict[builtins.str, typing.Any]:
+    def health(self, wait: builtins.bool = ..., timeout_s: builtins.float = ...) -> builtins.dict[builtins.str, typing.Any]:
         r"""
         The session's live link health as the host last published it (once
         a second); with `wait`, the next publication. The first call

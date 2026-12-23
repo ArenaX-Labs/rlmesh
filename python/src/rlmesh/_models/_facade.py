@@ -15,6 +15,7 @@ from ._eval import (
     StepEvent,
     StopRun,
     TelemetryRow,
+    WallRun,
     action_transformer,
     artifact_tap,
     overrides_transforms,
@@ -30,6 +31,7 @@ def result_from_native(report: dict[str, Any]) -> RunResult:
         advisories=tuple(report.get("advisories", ())),
         stop_reason=report.get("stop_reason"),
         clock=report.get("clock"),
+        wall=WallRun(**report["wall"]) if report.get("wall") else None,
     )
 
 
@@ -234,6 +236,11 @@ class EnvTarget:
         self.client: Any = None
         self._lent = contextlib.ExitStack()
         self._previous: tuple[Any, Any, Any] | None = None
+
+    @property
+    def robot_address(self) -> str | None:
+        """The address given as the target, which a wall-clock run dials; an env has none."""
+        return cast(str, self.payload) if self.kind == "address" else None
 
     def open(self) -> tuple[str, bool, bool]:
         from .._sandbox.session import SandboxLifecycle

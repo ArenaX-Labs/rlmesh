@@ -229,12 +229,26 @@ test("an e-stop from a page stops the motor while its loop runs", async () => {
   await turning.robot.close();
   await turning.ended;
   assert.equal(turning.calls.wheel.filter((c) => c === "brake").length, 1);
+  await resume();
+});
+
+test("an e-stop names a robot that did not confirm it", async () => {
+  const wheel = { ...joints, command: "velocity", safe: "brake" };
+  const idle = await connectRobot(defineRobot({ name: "barrow", parts: { wheel } }), {
+    session: host.address,
+  });
+  await assert.rejects(session.estop("smoke"), { code: "UNSAFE", message: /by barrow \(wheel\)/ });
+  await idle.close();
+  await resume();
+});
+
+async function resume() {
   await arm.robot.clearEstop();
   await arm.robot.disarm();
   await arm.robot.arm();
   await arm.robot.rearm();
   await until("the page to hear of it", () => session.mode === "armed");
-});
+}
 
 /** A program of its own that joins the session as an operator, and does each line it is sent. */
 function other(t, body) {

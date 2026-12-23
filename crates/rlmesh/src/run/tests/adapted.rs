@@ -138,7 +138,10 @@ fn paced(loaded: Option<u32>, timing: Option<u32>) -> (Model, Arc<Mutex<Vec<u32>
     use crate::adapters::*;
     let seen = Arc::default();
     let spec = ModelSpec {
-        timing: Timing { execution: timing },
+        timing: Timing {
+            execution: timing,
+            ..Default::default()
+        },
         ..ModelSpec::new(State::new([ConcatPart::new(GRIPPER_POS)]), adapter_action())
     };
     let model = Model::new(
@@ -415,6 +418,7 @@ fn a_spec_timing_outside_one_to_1024_is_refused() {
     let timed = |execution: u32| ModelSpec {
         timing: Timing {
             execution: Some(execution),
+            ..Default::default()
         },
         ..spec.clone()
     };

@@ -24,6 +24,8 @@ interface Script {
   done(path: string): void;
 }
 const script: Script = ((globalThis as any).script = { dues: {}, log: [], done: () => {} });
+// The scripted loop has no pace, so a test that never ends would spin for ever.
+setTimeout(() => process.exit(1), 60_000).unref();
 const dir = mkdtempSync(join(tmpdir(), "rlmesh-control-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
 process.env.RLMESH_NATIVE = join(dir, "addon.cjs");
@@ -139,6 +141,13 @@ test("an e-stop, which names no part, brakes at once and control goes on", async
     abort,
   );
   assert.deepEqual(seen.log, ["go 3", "brake", "go 1", "brake"]);
+});
+
+test("what is due is asked for again only once the part is safe, which confirms an e-stop", async () => {
+  const dues = [command("wheel", 3), { path: "wheel", safe: "brake" }];
+  const more = { safe: slowBrake(() => script.log.push("still braking")) };
+  const { log } = await drive(dues, (stop) => (script.log.push("asked"), stop.abort()), more);
+  assert.deepEqual(log, ["go 3", "brake", "still braking", "asked"]);
 });
 
 test("a brake that fails is tried again, its error is reported, and one that keeps failing says the part may move", async () => {
@@ -273,51 +282,43 @@ test("a slow part holds up no other, and one that never settles holds up no brak
 
 test("a brake waits for no command, and comes again after one that returns late", async () => {
   let written = () => {};
-  const slow = () => new Promise<void>((resolve) => (written = resolve));
-  const more = { command: slow as () => void };
-  const stopped = { path: "wheel", safe: "brake" };
+  const more = {
+    command: (() => new Promise<void>((resolve) => (written = resolve))) as () => void,
+    safe: () => void setImmediate(written),
+  };
   // The robot goes on giving commands while one is out. They are not kept.
-  const dues = [command("wheel", 3), stopped, command("wheel", 4), null];
-  const seen = await drive(dues, (stop) => (written(), setImmediate(abort, stop)), more);
+  const dues = [command("wheel", 3), command("wheel", 4), { path: "wheel", safe: "brake" }];
+  const seen = await drive(dues, abort, more);
   assert.deepEqual(seen, { ended: "resolved", log: ["go 3", "brake", "brake"] });
 });
 
-test("a command that returns while the brake is still out is braked after it", async () => {
-  let [written, braked] = [() => {}, () => {}];
-  const writing = new Promise<void>((resolve) => (written = resolve));
+/** A `safe` whose first call returns only after `then`, which it starts. */
+function slowBrake(then: () => void) {
   let first = true;
-  const more = {
-    command: (() => writing) as () => void,
-    safe: (() => {
-      if (!first) return;
-      first = false;
-      return new Promise<void>((resolve) => (braked = resolve));
-    }) as () => void,
-  };
-  const dues = [command("wheel", 3), { path: "wheel", safe: "brake" }, null, null];
-  const seen = await drive(
-    dues,
-    (stop) => (written(), setImmediate(() => (braked(), setImmediate(abort, stop)))),
-    more,
-  );
+  return (() => {
+    if (!first) return;
+    first = false;
+    return new Promise<void>((resolve) =>
+      setImmediate(() => (then(), setImmediate(() => resolve()))),
+    );
+  }) as () => void;
+}
+
+test("a command that returns while the brake is still out is braked after it", async () => {
+  let written = () => {};
+  const writing = new Promise<void>((resolve) => (written = resolve));
+  const more = { command: (() => writing) as () => void, safe: slowBrake(() => written()) };
+  const dues = [command("wheel", 3), { path: "wheel", safe: "brake" }];
+  const seen = await drive(dues, abort, more);
   assert.deepEqual(seen, { ended: "resolved", log: ["go 3", "brake", "brake"] });
 });
 
 test("a command that fails during a brake is braked after it", async () => {
   let fail = () => {};
   const failing = new Promise<void>((_, reject) => (fail = () => reject(new Error("bus"))));
-  let braked = () => {};
-  let first = true;
-  const more = {
-    command: (() => failing) as () => void,
-    safe: (() => {
-      if (!first) return;
-      first = false;
-      return new Promise<void>((resolve) => (braked = resolve));
-    }) as () => void,
-  };
+  const more = { command: (() => failing) as () => void, safe: slowBrake(() => fail()) };
   const dues = [command("wheel", 3), { path: "wheel", safe: "brake" }];
-  const seen = await drive(dues, () => (fail(), setImmediate(() => braked())), more);
+  const seen = await drive(dues, abort, more);
   assert.deepEqual(seen, { ended: "bus", log: ["go 3", "brake", "brake"] });
 });
 
@@ -361,11 +362,9 @@ test("a call that never returns ends control, and nobody can take the robot afte
     ["command", ["go 3", "brake"]],
     ["safe", ["go 3", "brake"]],
   ] as const) {
-    let hung = () => {};
-    const hanging = new Promise<void>((resolve) => (hung = resolve));
     const stopped = { path: "wheel", safe: "brake" };
-    const controlled = drive([command("wheel", 3), stopped], hung, { [call]: () => never });
-    await hanging;
+    const controlled = drive([command("wheel", 3), stopped], abort, { [call]: () => never });
+    while (script.log.at(-1) !== "brake") await new Promise((r) => setImmediate(r));
     t.mock.timers.tick(5000);
     const ended = `wheel may still be moving: its ${call} has not returned after 5 s`;
     assert.deepEqual(await controlled, {

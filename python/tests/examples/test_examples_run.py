@@ -144,8 +144,10 @@ def test_adapters_serve_and_run() -> None:
     assert "Done." in result.stdout
 
 
-def test_realtime_loopback_robot_and_controller() -> None:
-    result = _run_example("realtime/loopback.py", "--seconds", "1.5")
+def test_a_model_runs_in_shadow_then_drives() -> None:
+    result = _run_example("robots/shadow_first.py", "--drive", "--duration", "1500ms")
     _assert_ok(result)
-    assert "binding sine on ur10e" in result.stdout
-    assert "commands applied" in result.stdout
+    shadow, _, drove = result.stdout.partition("clock     wall, 10 Hz ticks (spec)")
+    assert "measured [0. 0.]  model says [0.01 0.01]" in shadow
+    assert "caution: arm:arm (joints)" in drove
+    assert "chunks sent)" in drove

@@ -185,12 +185,19 @@ pub trait RunContext: Send + Sync {
     fn read(&self, observation: &Value, item: &ReadItem) -> Result<Value>;
     /// Discover the currently reachable image and render sources.
     fn frame_sources(&self) -> Result<FrameSources<'_>>;
+
+    /// Whether the run is on the wall clock, which has no episodes.
+    #[doc(hidden)]
+    fn on_wall_clock(&self) -> bool {
+        false
+    }
 }
 
 pub(crate) struct LibraryContext {
     contract: Mutex<Option<EnvContract>>,
     closed: std::sync::atomic::AtomicBool,
     pub(crate) id: u64,
+    wall: std::sync::atomic::AtomicBool,
     readers: Mutex<Vec<(ReadItem, super::Reader)>>,
     advisories: Mutex<Vec<crate::adapters::Advisory>>,
     presentation: Mutex<Option<Box<dyn crate::binding::model::Presentation>>>,
@@ -201,12 +208,17 @@ impl LibraryContext {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Arc::new(LibraryContext {
             id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            wall: std::sync::atomic::AtomicBool::new(false),
             readers: Mutex::new(Vec::new()),
             presentation: Mutex::new(None),
             advisories: Mutex::new(Vec::new()),
             contract: Mutex::new(None),
             closed: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    pub(crate) fn set_wall_clock(&self) {
+        self.wall.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub(crate) fn set_presentation(
@@ -225,6 +237,11 @@ impl LibraryContext {
     }
     pub(crate) fn frame(&self, frame: &RunFrame<'_>) -> Result<()> {
         self.present(|observer| observer.on_frame(frame))
+    }
+    /// Whether the language's interrupt was raised inside one of the run's callbacks.
+    pub(crate) fn interrupted(&self) -> bool {
+        let presentation = self.presentation.lock().unwrap_or_else(|e| e.into_inner());
+        presentation.as_ref().is_some_and(|p| p.interrupted())
     }
     pub(crate) fn directive(&self) -> Result<Flow> {
         self.present(|observer| observer.directive())
@@ -260,6 +277,10 @@ impl LibraryContext {
 }
 
 impl RunContext for LibraryContext {
+    fn on_wall_clock(&self) -> bool {
+        self.wall.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     fn contract(&self) -> Result<Option<EnvContract>> {
         self.open()?;
         Ok(self

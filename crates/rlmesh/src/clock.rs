@@ -122,8 +122,7 @@ pub enum Clock {
     Stepped(Stepped),
     /// The world advances the ticks; late work is dropped.
     ///
-    /// Experimental: accepted by no entry point yet. `Model::run` refuses it, and a wall-clock
-    /// robot runs through the realtime controller.
+    /// Experimental: `Model::run` drives a robot on it, at the robot's address.
     Wall(Wall),
 }
 
@@ -141,7 +140,9 @@ impl Clock {
 
     /// The wall clock: the world advances the ticks whether or not the model has answered.
     ///
-    /// Experimental: accepted by no entry point yet.
+    /// Experimental: `Model::run` drives a robot on it, at the robot's address. Ctrl-C ends
+    /// every such run in the process and gives the robots' parts back; a second one ends the
+    /// process.
     pub fn wall() -> Wall {
         Wall::default()
     }
@@ -354,11 +355,12 @@ impl fmt::Display for Stepped {
 
 /// The wall clock's settings: [`Clock::wall`].
 ///
-/// Experimental: accepted by no entry point yet.
+/// Experimental.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Wall {
     replan_every: Option<Span>,
     tick_hz: Option<TickHz>,
+    max_age: Option<Duration>,
 }
 
 impl Wall {
@@ -369,11 +371,25 @@ impl Wall {
         self
     }
 
-    /// The robot's tick rate, in ticks per second, for one that declares none: as
-    /// [`Stepped::tick_hz`].
+    /// The rate the model was trained to act at, in actions per second: each chunk's actions are
+    /// this far apart. Unset, `tick_hz` in the timing of the model's spec. A run with neither is
+    /// refused: a robot's own rate says nothing about the model's.
     #[must_use]
     pub fn tick_hz(mut self, tick_hz: f64) -> Self {
         self.tick_hz = Some(TickHz(tick_hz));
+        self
+    }
+
+    /// The oldest input a start takes: a start with an older one among the inputs the model reads
+    /// is skipped and counted as `stale_input`. Shorter than the time between starts, the robot
+    /// sends its samples more often to meet it. A bound shorter than the time between a part's
+    /// own samples is refused. A part
+    /// that declares a shorter bound of its own keeps it. Unset, each part's own bound, else
+    /// three of its sample periods. A text never goes stale. A start before an input's first
+    /// sample is skipped and counted as `waiting_for`, with or without a bound.
+    #[must_use]
+    pub fn max_age(mut self, max_age: Duration) -> Self {
+        self.max_age = Some(max_age);
         self
     }
 
@@ -385,6 +401,11 @@ impl Wall {
     /// The tick rate given, if any.
     pub fn tick_hz_given(&self) -> Option<f64> {
         self.tick_hz.map(|hz| hz.0)
+    }
+
+    /// The staleness bound given, if any.
+    pub fn max_age_given(&self) -> Option<Duration> {
+        self.max_age
     }
 }
 
@@ -408,6 +429,9 @@ impl fmt::Display for Wall {
         }
         if let Some(hz) = self.tick_hz {
             args.push(format!("tick_hz={}", number(hz.0)));
+        }
+        if let Some(age) = self.max_age {
+            args.push(format!("max_age={}", span_arg(Span::Time(age))));
         }
         write!(f, "Clock.wall({})", args.join(", "))
     }
@@ -612,7 +636,11 @@ impl ClockSummary {
             ClockKind::Stepped => ("stepped", "never (the world waits)"),
             ClockKind::Wall => ("wall", "its elapsed head is dropped"),
         };
-        let from = if self.tick_hz_given { "given" } else { "env" };
+        let from = match (self.tick_hz_given, self.kind) {
+            (true, _) => "given",
+            (false, ClockKind::Stepped) => "env",
+            (false, ClockKind::Wall) => "spec",
+        };
         let ticks = match self.tick_hz {
             Some(hz) => format!("{} Hz ticks ({from})", number(hz)),
             None => "ticks at no declared rate".to_string(),
@@ -620,12 +648,14 @@ impl ClockSummary {
         let model_chunk = self
             .model_chunk
             .map_or_else(|| "not declared".to_string(), |chunk| chunk.to_string());
-        let replan = format!(
-            "replan every {}{}; model chunk {model_chunk}; env chunk {}",
+        let mut replan = format!(
+            "replan every {}{}; model chunk {model_chunk}",
             ticks_text(self.replan_every),
             millis(self.replan_every),
-            self.env_chunk
         );
+        if self.kind == ClockKind::Stepped {
+            replan.push_str(&format!("; env chunk {}", self.env_chunk));
+        }
         let latency = match self.kind {
             ClockKind::Stepped if self.latency == 0 => {
                 "latency none (the model is charged no ticks)".to_string()
@@ -933,16 +963,6 @@ pub(crate) fn unchunked_warning(replan_every: u32) -> Result<()> {
     )
 }
 
-/// Why `Model.run` refuses the wall clock.
-pub(crate) fn wall_refusal(wall: &Wall) -> Error {
-    Error::invalid_argument(format!(
-        "{wall} is not run by Model.run yet: the wall clock drives a robot through \
-         rlmesh.realtime.Controller, an opt-in preview (bind it to the robot, then run your \
-         predict for a duration), because Model.run cannot yet match a model's spec to a \
-         robot's parts. Model.run drives an env or a lockstep robot on Clock.stepped()"
-    ))
-}
-
 /// What a clock resolves against when the run connects.
 pub(crate) struct ClockInputs {
     /// The env's declared tick rate: `Err` names a declaration that is not a positive number.
@@ -1070,6 +1090,18 @@ const TICKS_ALWAYS_WORK: &str = "Ticks always work";
 /// Half the resolution of a time a caller can write (a microsecond): a time this close to a
 /// whole number of ticks is that many ticks.
 const TIME_SLACK_SECS: f64 = 0.5e-6;
+
+/// A wall clock's `replan_every` in ticks at `tick_hz`, by the stepped clock's rule.
+pub(crate) fn wall_ticks(span: Span, tick_hz: f64) -> Result<u32> {
+    let mut problems = Vec::new();
+    match to_ticks("replan_every", span, Some(tick_hz), false, &mut problems) {
+        Some(0) => Err(Error::invalid_argument(
+            "replan_every 0: a wall-clock run starts a chunk every 1 tick or more",
+        )),
+        Some(ticks) => Ok(ticks),
+        None => Err(Error::invalid_argument(problems.join("; "))),
+    }
+}
 
 fn to_ticks(
     name: &str,

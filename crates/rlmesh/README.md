@@ -141,7 +141,6 @@ cargo run -p rlmesh --example run_model
 | `spaces`, `Value`, `Tensor`                   | The spaces and values that cross the wire                                    |
 | `adapters`                                    | Map an environment's fields onto a model's inputs and outputs                |
 | `recorder`                                    | Record runs as portable evaluation bundles                                   |
-| `realtime`                                    | Real-time controllers and robots on either clock. **Experimental**           |
 | `View`                                        | A live viewer for a running environment, behind the default `viewer` feature |
 
 `rlmesh::binding` and `rlmesh::lockstep` are hidden plumbing with no compatibility promise. The other `rlmesh-*` crates are internal.

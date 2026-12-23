@@ -13,12 +13,12 @@ import threading
 from collections.abc import Callable, Iterator
 from typing import Any
 
-import numpy as np
 import pytest
 import rlmesh
+import rlmesh.numpy
 from live_support import wait_until
-from rlmesh.numpy import realtime
-from robots import connect
+from rlmesh.adapters import ACTION_JOINT_POS, ACTION_JOINT_VEL, Actuator
+from robots import connect, driving
 
 WHEEL = {
     "kind": "joints",
@@ -28,19 +28,17 @@ WHEEL = {
     "command": "velocity",
     "safe": "brake",
 }
-SPIN = {
-    "kind": "joints",
-    "command": "velocity",
-    "names": ["axle"],
-    "hz": 100,
-    "chunk": 20,
-}
+
+
+def axle(path: str, role: str = ACTION_JOINT_VEL) -> Actuator:
+    return Actuator(role, dim=1, labels=["axle"], unit=1, part=path)
+
 
 # A robot's program. ENDING runs on the fifth command; what the motor is told goes to stdout.
 PROGRAM = '''
 import asyncio, os, signal, sys, threading, time
 import rlmesh
-from rlmesh.numpy import realtime
+import rlmesh.numpy
 
 def say(*words):
     os.write(1, (" ".join(map(str, words)) + "\\n").encode())
@@ -76,7 +74,7 @@ WHEEL = dict(kind="joints", names=["axle"], fields=["pos"], hz=100, command="vel
     # Long, so that a busy machine does not pass for a loop that hangs.
     hold_max_ms=60_000)
 SETUP
-cart = realtime.Robot("cart", session=sys.argv[1])
+cart = rlmesh.numpy.Robot("cart", session=sys.argv[1])
 left, right = cart.add("left", WHEEL), cart.add("right", WHEEL)
 turns = 0
 def play(commands, motors):
@@ -138,7 +136,7 @@ class Program:
 
     def __init__(
         self,
-        host: realtime.Host,
+        host: rlmesh.Host,
         ending: str,
         *,
         setup: str = "",
@@ -166,12 +164,10 @@ class Program:
         ]
         for reader in self._readers:
             reader.start()
-        self._driver = realtime.Controller(
-            {"hz": 20, "actions": {p: {**SPIN, "at": p} for p in ("left", "right")}},
-            session=host,
-            name="driver",
+        self._ended = threading.Event()
+        self._driving = threading.Thread(
+            target=self._drive, args=(f"{host.address}/cart",), daemon=True
         )
-        self._driving = threading.Thread(target=self._drive, daemon=True)
         self._driving.start()
 
     def _read_lines(self) -> None:
@@ -188,12 +184,11 @@ class Program:
     def errors(self) -> str:
         return "".join(self.said)
 
-    def _drive(self) -> None:
-        spin = np.full((20, 1), 3.0, np.float32)
+    def _drive(self, cart: str) -> None:
         # The robot goes away under it: that is the test.
-        with contextlib.suppress(rlmesh.RLMeshException, TimeoutError):
-            self._driver.bind("cart")
-            self._driver.run(lambda _: {"left": spin, "right": spin}, duration=60)
+        with contextlib.suppress(rlmesh.RLMeshException, OSError):
+            with driving(cart, [3.0, 3.0], axle("left"), axle("right"), duration=60):
+                self._ended.wait()
 
     def until(self, line: str, times: int = 1) -> None:
         wait_until(line, lambda: self.lines.count(line) >= times or self.over())
@@ -226,11 +221,8 @@ class Program:
         self.process.wait()
         for reader in self._readers:
             reader.join()
-        with contextlib.suppress(rlmesh.RLMeshException):
-            self._driver.stop()
-        self._driving.join(10)
-        with contextlib.suppress(rlmesh.RLMeshException):
-            self._driver.close()
+        # The run ends with the host, once its robot is gone.
+        self._ended.set()
         for pipe in (self.process.stdin, self.process.stdout, self.process.stderr):
             assert pipe is not None
             with contextlib.suppress(BrokenPipeError):
@@ -238,13 +230,13 @@ class Program:
 
 
 @pytest.fixture
-def host() -> Iterator[realtime.Host]:
-    with realtime.Host(lease_grace_ms=1000) as host:
+def host() -> Iterator[rlmesh.Host]:
+    with rlmesh.Host(lease_grace_ms=1000) as host:
         yield host
 
 
 @pytest.fixture
-def program(host: realtime.Host) -> Iterator[Callable[..., Program]]:
+def program(host: rlmesh.Host) -> Iterator[Callable[..., Program]]:
     programs: list[Program] = []
 
     def start(ending: str, **options: Any) -> Program:
@@ -369,7 +361,7 @@ def test_a_signal_during_a_stop_is_not_kept_by_another_robots_block(
     program: Callable[..., Program],
 ) -> None:
     run = textwrap.dedent("""
-        van = realtime.Robot("van", session=sys.argv[1])
+        van = rlmesh.numpy.Robot("van", session=sys.argv[1])
         van.add("wheel", WHEEL)
         l, r = Motor("left"), Motor("right")
         with cart.connect(), van.connect():
@@ -422,12 +414,90 @@ def test_a_serve_in_another_thread_takes_no_signal_from_the_control_loop(
         with contextlib.suppress(subprocess.TimeoutExpired):
             cart.process.wait(gap)
         cart.process.send_signal(sent)
-    status = cart.end()
-    assert status == (143 if sent == signal.SIGTERM else -sent), cart.errors
-    after = [line for line in cart.after_the_last_turn() if line != "serve ended"]
+    ended_by_signals(cart, sent, twice=gap is not None, beside="serve ended")
+
+
+def ended_by_signals(
+    cart: Program, sent: signal.Signals, *, twice: bool, beside: str
+) -> None:
+    """Every motor was told to stop, in order. Only one signal also promises what follows that.
+
+    A second one may cut it short, so that a driver that hangs holds nobody up.
+    """
+    status, expected = cart.end(), -sent if sent == signal.SIGINT else 128 + sent
+    after = [line for line in cart.after_the_last_turn() if line != beside]
     stops = ["right stop", "right stopped", "left stop", "left stopped"]
-    assert after == stops + CLOSED, cart.errors
-    assert "serve ended" in cart.lines
+    assert after[:4] == stops, cart.errors
+    if twice:
+        assert status in (expected, -sent), cart.errors
+        assert after[4:] == CLOSED[: len(after) - 4], cart.errors
+        return
+    assert status == expected, cart.errors
+    assert after[4:] == CLOSED, cart.errors
+    assert beside in cart.lines
+    assert cart.errors.count("KeyboardInterrupt") <= 1, cart.errors
+
+
+@pytest.mark.parametrize("gap", [None, 0.0, 0.3])
+@pytest.mark.parametrize("sent", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
+@pytest.mark.parametrize("first", ["run", "control"])
+def test_a_run_on_another_robot_gives_it_back_and_the_signal_comes_once(
+    program: Callable[..., Program], first: str, sent: signal.Signals, gap: float | None
+) -> None:
+    setup = textwrap.dedent("""
+        import numpy as np
+        from rlmesh.adapters import ACTION_JOINT_VEL, Action, Actuator, ModelSpec
+        van = rlmesh.numpy.Robot("van", session=sys.argv[1])
+        wheel = van.add("wheel", WHEEL)
+        driven = threading.Event()
+        # Whichever robot joins the armed session second is held until it is re-armed.
+        arm = rlmesh.numpy.Robot.arm
+        def arm_again(robot):
+            arm(robot)
+            robot.rearm(robot.name)
+        rlmesh.numpy.Robot.arm = arm_again
+        def loop():
+            while True:
+                if wheel.due() is not None:
+                    driven.set()
+                time.sleep(0.01)
+        class Turn(rlmesh.numpy.Model):
+            spec = ModelSpec({}, Action(
+                Actuator(ACTION_JOINT_VEL, dim=1, labels=["axle"], unit=1)))
+            native_chunk = 10
+            def predict_chunk(self, observation, horizon):
+                return np.ones((10, 1), np.float32)
+        def run():
+            clock = rlmesh.Clock.wall(tick_hz=50, replan_every=5)
+            try:
+                Turn().run(van.address, clock=clock)
+            except KeyboardInterrupt:
+                pass
+            say("run ended")
+        running = threading.Thread(target=run)
+        def begin():
+            van.connect().arm()
+            threading.Thread(target=loop, daemon=True).start()
+            running.start()
+            driven.wait()
+        def STOPPING(name):
+            time.sleep(0.05)
+            say(name, "stopped")""")
+    ending = "say('here'); turns = -10**9"
+    cart = program(
+        ending if first == "run" else f"begin(); {ending}",
+        setup=setup,
+        run="begin(); main()" if first == "run" else "main()",
+    )
+    cart.until("here")
+    cart.process.send_signal(sent)
+    if gap is not None:
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            cart.process.wait(gap)
+        cart.process.send_signal(sent)
+    ended_by_signals(cart, sent, twice=gap is not None, beside="run ended")
+    if gap is None:
+        assert "the robot's parts are given back" in cart.errors
 
 
 def test_a_signal_the_program_uses_for_itself_stops_no_serve(
@@ -494,7 +564,7 @@ def test_a_disarm_or_an_e_stop_stops_the_parts_and_the_loop_goes_on(
 
 
 def test_a_lost_host_stops_the_parts(
-    host: realtime.Host, program: Callable[..., Program]
+    host: rlmesh.Host, program: Callable[..., Program]
 ) -> None:
     cart = program("say('here'); turns = -10**9")
     cart.until("here")
@@ -504,12 +574,12 @@ def test_a_lost_host_stops_the_parts(
 
 
 def test_a_robot_whose_name_was_taken_stops_and_the_loop_raises(
-    host: realtime.Host, program: Callable[..., Program]
+    host: rlmesh.Host, program: Callable[..., Program]
 ) -> None:
     cart = program("say('here'); turns = -10**9")
     cart.until("here")
     cart.process.send_signal(signal.SIGSTOP)
-    taker: list[realtime.Robot] = []
+    taker: list[rlmesh.numpy.Robot] = []
 
     def taken() -> bool:
         with contextlib.suppress(rlmesh.RLMeshException, TimeoutError):
@@ -624,7 +694,7 @@ def test_a_part_that_could_not_be_stopped_is_tried_again_when_the_loop_is_back(
     ],
 )
 def test_a_part_that_cannot_be_stopped_is_named_and_offered_to_nobody(
-    host: realtime.Host,
+    host: rlmesh.Host,
     program: Callable[..., Program],
     stopping: str,
     again: bool,
@@ -819,7 +889,7 @@ def test_a_part_that_is_stuck_holds_up_no_other(
     assert after[:4] == ["left stop", "right free", "right stop", "e-stopped"], after
 
 
-def test_a_block_whose_thread_died_does_not_bar_the_next(host: realtime.Host) -> None:
+def test_a_block_whose_thread_died_does_not_bar_the_next(host: rlmesh.Host) -> None:
     robot, _ = connect("cart", {"wheel": WHEEL}, session=host)
     try:
         dead = robot.control({"wheel": print})
@@ -838,7 +908,7 @@ def test_a_block_whose_thread_died_does_not_bar_the_next(host: realtime.Host) ->
 
 
 def test_a_handover_that_hangs_leaves_no_other_part_moving(
-    host: realtime.Host,
+    host: rlmesh.Host,
 ) -> None:
     speed = {**WHEEL, "group": "arm"}
     stopped = threading.Event()
@@ -850,36 +920,23 @@ def test_a_handover_that_hangs_leaves_no_other_part_moving(
         on_handover=lambda *_: (stopped.clear(), waited.append(stopped.wait(10))),
     )
     safe = {"wheel": stopped.set, "pose": lambda: None, "speed": lambda: None}
-    drivers: list[threading.Thread] = []
-
-    def drive(priority: str, **commands: str) -> None:
-        actions = {p: {**SPIN, "at": p, "command": c} for p, c in commands.items()}
-        value = np.full((20, 1), 0.5, np.float32)
-
-        def run() -> None:
-            with realtime.Controller(
-                {"hz": 20, "actions": actions},
-                session=host,
-                name=priority,
-                priority=priority,
-            ) as driver:
-                driver.bind("cart")
-                driver.run(lambda _: dict.fromkeys(commands, value), duration=1)
-
-        drivers.append(threading.Thread(target=run))
-        drivers[-1].start()
-
-    with robot:
+    with contextlib.ExitStack() as drivers, robot:
         robot.arm()
-        drive("model", speed="velocity", wheel="velocity")
+        cart, second = robot.address, {"duration": 1}
+        # A run of its own for the wheel, which the operator does not take.
+        for part in ("speed", "wheel"):
+            drivers.enter_context(driving(cart, [0.5], axle(part), **second))
+        operated = False
         with robot.control(safe) as ticks:
             for commands in ticks:
-                if len(drivers) == 1 and len(commands) == 2:
-                    drive("operator", pose="position")
+                if not operated and len(commands) == 2:
+                    operated = True
+                    pose = axle("pose", ACTION_JOINT_POS)
+                    drivers.enter_context(
+                        driving(cart, [0.5], pose, priority="operator", **second)
+                    )
                 if waited:
                     break
-        for driver in drivers:
-            driver.join()
     assert waited == [True]
 
 
@@ -911,7 +968,7 @@ class Policy(Zero):
 def serve_a_model():
     Policy().serve(":0", name="policy")
 def another_robots_block(name="other"):
-    other = realtime.Robot(name, session=sys.argv[1])
+    other = rlmesh.Robot(name, session=sys.argv[1])
     other.add("wheel", WHEEL)
     return other.connect().control({"wheel": lambda: None})
 def beside_the_loop():
@@ -1311,10 +1368,10 @@ def test_ctrl_c_stops_a_loop_that_outlives_the_main_thread(
 
 
 def test_a_part_that_loses_its_group_to_another_stops_first(
-    host: realtime.Host,
+    host: rlmesh.Host,
 ) -> None:
     speed = {**WHEEL, "group": "arm"}
-    robot = realtime.Robot("cart", session=host)
+    robot = rlmesh.numpy.Robot("cart", session=host)
     for path, part in {
         "pose": {**speed, "command": "position"},
         "speed": speed,
@@ -1323,43 +1380,30 @@ def test_a_part_that_loses_its_group_to_another_stops_first(
     with pytest.warns(UserWarning, match=r"or loop with control\(\)"):
         robot.connect()
     told: list[str] = []
-    threads: list[threading.Thread] = []
-
-    def drive(path: str, command: str, priority: str) -> None:
-        spec = {"hz": 20, "actions": {path: {**SPIN, "at": path, "command": command}}}
-        value = np.full((20, 1), 0.5, np.float32)
-
-        def run() -> None:
-            with realtime.Controller(
-                spec, session=host, name=priority, priority=priority
-            ) as driver:
-                driver.bind("cart")
-                driver.run(lambda _: {path: value}, duration=1)
-
-        threads.append(threading.Thread(target=run))
-        threads[-1].start()
-
-    with robot:
+    with contextlib.ExitStack() as drivers, robot:
         robot.arm()
         safe = {
             path: lambda path=path: told.append(f"{path} stop") for path in robot.parts
         }
-        drive("speed", "velocity", "model")
+        cart, operated = robot.address, False
+        drivers.enter_context(driving(cart, [0.5], axle("speed"), duration=1))
         with robot.control(safe) as ticks:
             for commands in ticks:
                 for path in commands:
                     if path not in told:
                         told.append(path)
-                if told == ["speed"] and len(threads) == 1:
-                    drive("pose", "position", "operator")
+                if told == ["speed"] and not operated:
+                    operated = True
+                    pose = axle("pose", ACTION_JOINT_POS)
+                    drivers.enter_context(
+                        driving(cart, [0.5], pose, priority="operator", duration=1)
+                    )
                 if "pose" in told:
                     break
-        for thread in threads:
-            thread.join()
     assert list(dict.fromkeys(told)) == ["speed", "speed stop", "pose", "pose stop"]
 
 
-def test_control_refuses_what_it_could_not_keep_safe(host: realtime.Host) -> None:
+def test_control_refuses_what_it_could_not_keep_safe(host: rlmesh.Host) -> None:
     async def brake() -> None: ...
 
     robot, _ = connect("cart", {"wheel": WHEEL}, session=host)
@@ -1387,24 +1431,23 @@ def test_control_refuses_what_it_could_not_keep_safe(host: realtime.Host) -> Non
 CLIENT = """
 import sys, time
 import numpy as np
-from rlmesh.numpy import realtime
-_, address, part, kind, command, end = sys.argv
-spec = {"kind": kind, "at": part, "command": command, "hz": 100, "chunk": 20}
-if kind == "joints":
-    spec["names"] = ["axle"]
-value = np.ones((20, 1) if kind == "joints" else 20, np.float32 if kind == "joints" else bool)
-calls = 0
-def predict(_):
-    global calls
-    calls += 1
-    if calls == 10:
-        print("here", flush=True)
-        if end == "hangs":
-            time.sleep(3600)
-    return {part: value}
-with realtime.Controller({"hz": 20, "actions": {part: spec}}, session=address) as client:
-    client.bind("cart")
-    client.run(predict, duration=60)
+import rlmesh, rlmesh.numpy
+from rlmesh.adapters import Action, Actuator, ModelSpec
+_, address, role, end = sys.argv
+joint = dict(labels=["axle"], unit=1) if role != "x/value" else {}
+class Client(rlmesh.numpy.Model):
+    spec = ModelSpec({}, Action(Actuator(role, dim=1, **joint)))
+    native_chunk = 20
+    calls = 0
+    def predict_chunk(self, observation, horizon):
+        self.calls += 1
+        if self.calls == 10:
+            print("here", flush=True)
+            if end == "hangs":
+                time.sleep(3600)
+        return np.ones((20, 1), np.float32)
+clock = rlmesh.Clock.wall(tick_hz=100, replan_every=5)
+Client().run(address, clock=clock, duration=60)
 """
 
 
@@ -1421,14 +1464,14 @@ with realtime.Controller({"hz": 20, "actions": {part: spec}}, session=address) a
 def test_only_a_latched_part_outlives_a_hung_client(
     part: str, client: str, stops: bool
 ) -> None:
-    host = realtime.Host()
-    lamp = {"kind": "switch", "hz": 100, "command": "set", "safe": "off"}
+    host = rlmesh.Host()
+    lamp = {"kind": "value", "hz": 100, "command": "set", "safe": "off"}
     declared = {"wheel": WHEEL, "lamp": lamp}[part]
     robot, _ = connect("cart", {part: declared}, session=host)
     program = subprocess.Popen(
         [
-            *(sys.executable, "-c", CLIENT, host.address, part),
-            *(str(declared["kind"]), str(declared["command"]), client),
+            *(sys.executable, "-c", CLIENT, robot.address),
+            *({"wheel": ACTION_JOINT_VEL, "lamp": "x/value"}[part], client),
         ],
         stdout=subprocess.PIPE,
     )

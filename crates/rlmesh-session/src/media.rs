@@ -352,7 +352,15 @@ impl ImagePublisher {
             .map(|mut b| b.has_budget(now))
             .unwrap_or(true);
         if !budget {
-            inner.bump(|s| s.skipped_over_budget += 1);
+            let mut first = false;
+            inner.bump(|s| {
+                first = s.skipped_over_budget == 0;
+                s.skipped_over_budget += 1;
+            });
+            if first {
+                let part = inner.publisher.spec().qualified();
+                warn!(%part, "{part} drops frames: they are more than its max_mbps allows");
+            }
             return Some(Offer::OverBudget);
         }
         None

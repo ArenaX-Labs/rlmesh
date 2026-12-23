@@ -408,6 +408,7 @@ fn join_feature(
                 provenance: state.provenance.clone(),
                 labels: state.labels.clone(),
                 polarity: state.polarity,
+                unit: state.unit,
             })])
         }
         ObsLeaf::Split(layout) => join_split(source, layout, leaf),
@@ -501,6 +502,7 @@ fn join_split(
                 provenance: field.provenance.clone(),
                 labels: field.labels.clone(),
                 polarity: field.polarity,
+                unit: field.unit,
             }));
         }
         offset += field.dim;
@@ -601,7 +603,10 @@ fn resolve_action(action: &Action, action_space: &SpaceView) -> Result<Action> {
         }
         check_role_dim_law(role, component.dim, role)?;
         check_role_identity(role, role)?;
-        let space_range = slice_uniform_finite_range(action_space, offset, component.dim);
+        // A robot's limits are not a scale: its tag alone says what a range maps onto.
+        let space_range = (!component.drops_nonfinite)
+            .then(|| slice_uniform_finite_range(action_space, offset, component.dim))
+            .flatten();
         let range = reconcile_range(space_range, component.range, role)?;
         components.push(Actuator {
             range,

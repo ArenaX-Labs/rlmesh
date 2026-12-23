@@ -16,8 +16,9 @@ use crate::wire::{ActionChunk, ChannelId, ClockMode, PartSpec};
 use crate::{
     AuthorityView, Clock, EdgeReport, Participant, SafeReporter, SamplePublisher, TrafficClass,
 };
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
+use crate::clock::suspended_ns;
 use crate::edge::core::{EdgeConfig, EdgeCore, EdgeStats, EdgeTick, Rejection};
 use crate::edge::error::EdgeError;
 
@@ -40,8 +41,13 @@ struct Shared {
     tick_ns: AtomicI64,
     /// Whether this process's own ticks stalled, and until when it listens.
     stall: Mutex<Stall>,
+    /// The time the machine had been suspended for at the last tick.
+    suspended_ns: AtomicI64,
     sealer: Sealer,
 }
+
+/// Two clocks read one after the other may differ by a preemption; no machine sleeps so briefly.
+const SLEPT_NS: i64 = 500_000_000;
 
 #[derive(Default)]
 struct Stall {
@@ -78,13 +84,21 @@ impl Shared {
             .core
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let latches = self.latch.latches();
-        let code = self.latch.code();
+        let (latches, latched, code) = self.latch.now();
         if self.latches_seen.swap(latches, Ordering::SeqCst) != latches {
             core.set_local_estop(Some(code));
         }
-        core.set_local_estop(self.latch.is_latched().then_some(code));
+        core.set_local_estop(latched.then_some(code));
         core
+    }
+
+    /// Notes how long the machine has been suspended for by the tick at `now_ns`.
+    fn slept(&self, suspended_ns: i64, now_ns: i64) {
+        let before = self.suspended_ns.swap(suspended_ns, Ordering::Relaxed);
+        if suspended_ns - before > SLEPT_NS {
+            warn!("the machine was suspended: its parts go to their safe behaviour");
+            self.core().woke(now_ns);
+        }
     }
 
     fn on_payload(&self, key: &str, payload: &zenoh::bytes::ZBytes, channel: ChannelId) {
@@ -167,10 +181,11 @@ impl Edge {
             report: participant.edge_report(),
             reporter: participant.safe_reporter(),
             latch: participant.estop_latch(),
-            latches_seen: AtomicU64::new(participant.estop_latch().latches()),
+            latches_seen: AtomicU64::new(participant.estop_latch().now().0),
             on_accept,
             tick_ns: AtomicI64::new(0),
             stall: Mutex::default(),
+            suspended_ns: AtomicI64::new(suspended_ns()),
             sealer: participant.sealer(),
         });
         let mut subscribers = Vec::with_capacity(parts.len());
@@ -243,6 +258,7 @@ impl Edge {
 
     fn run(&self, now_ns: i64, listening: bool) -> EdgeTick {
         let shared = &self.shared;
+        shared.slept(suspended_ns(), now_ns);
         shared.tick_ns.store(now_ns, Ordering::Relaxed);
         let (tick, tick_number) = shared.view.with(|view| {
             let observed = shared.view.observed_local_ns();

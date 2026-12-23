@@ -33,9 +33,11 @@ pub struct RunOptions<'h> {
     pub trust_entrypoints: Option<bool>,
     /// Who advances the run's ticks, how often the model replans and what a
     /// chunk's latency is. `None` is [`Clock::stepped`](crate::Clock::stepped)
-    /// with no settings: the model's own cadence and no latency. A
-    /// [`Clock::Wall`](crate::Clock::Wall) is refused: a wall-clock robot runs
-    /// through [`realtime`](crate::realtime), an opt-in preview.
+    /// with no settings: the model's own cadence and no latency.
+    /// [`Clock::Wall`](crate::Clock::Wall) drives the robot at the address given, and
+    /// takes [`duration`](Self::duration), [`mode`](Self::mode),
+    /// [`priority`](Self::priority) and [`resume`](Self::resume) where a stepped run takes
+    /// episodes.
     pub clock: Option<crate::Clock>,
     /// The first trial ordinal; episode `i` walks `trial_index_base + i`.
     pub trial_index_base: u64,
@@ -47,6 +49,19 @@ pub struct RunOptions<'h> {
     /// For an env reached by address: dial even when every allowed suite has a post-quantum
     /// key exchange while integrity-only payloads are accepted.
     pub post_quantum_integrity: bool,
+    /// Wall clock: how long the run drives the robot (`None`: until a hook stops it or the run
+    /// is cancelled).
+    pub duration: Option<Duration>,
+    /// Wall clock: what a start that cannot command does (`None`:
+    /// [`RunMode::Command`](crate::RunMode::Command)).
+    pub mode: Option<crate::RunMode>,
+    /// Wall clock: the class the run holds the robot's parts at (`None`:
+    /// [`Priority::Model`](crate::Priority::Model)). A run at a higher class takes the parts
+    /// from a lower one, and gives them back when it ends.
+    pub priority: Option<crate::Priority>,
+    /// Wall clock: what the run does once a higher class has let its parts go (`None`:
+    /// [`Resume::Manual`](crate::Resume::Manual)).
+    pub resume: Option<crate::Resume>,
 }
 
 impl fmt::Debug for RunOptions<'_> {
@@ -64,6 +79,10 @@ impl fmt::Debug for RunOptions<'_> {
             .field("trial_index_base", &self.trial_index_base)
             .field("suites", &self.suites)
             .field("post_quantum_integrity", &self.post_quantum_integrity)
+            .field("duration", &self.duration)
+            .field("mode", &self.mode)
+            .field("priority", &self.priority)
+            .field("resume", &self.resume)
             .field("cancel", &self.cancel)
             .finish()
     }

@@ -1,10 +1,8 @@
-use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
-use rlmesh_session::spec::apply::{Tensor, Value};
+use rlmesh_session::spec::apply::Tensor;
 use rlmesh_session::wire::PartSpec;
 
-use super::array::tensor_from_py;
 use super::errors::SessionException;
 use crate::spaces::wrap_native_tensor;
 
@@ -55,45 +53,4 @@ pub(crate) fn tensor_to_py<'py>(py: Python<'py>, tensor: Tensor) -> PyResult<Bou
     }
     .map_err(|e| SessionException::new_err(e.to_string()))?;
     wrap_native_tensor(py, native)
-}
-
-pub(crate) fn value_to_py<'py>(py: Python<'py>, value: Value) -> PyResult<Bound<'py, PyAny>> {
-    match value {
-        Value::Tensor(tensor) => tensor_to_py(py, tensor),
-        Value::Dict(fields) => {
-            let d = PyDict::new(py);
-            for (name, tensor) in fields {
-                d.set_item(name, tensor_to_py(py, tensor)?)?;
-            }
-            Ok(d.into_any())
-        }
-        Value::Text(text) => Ok(text.into_pyobject(py)?.into_any()),
-    }
-}
-
-/// What `predict` returned, by action entry: an array, or a dict of arrays,
-/// each keeping its own dtype.
-pub(crate) fn values_from_py(output: &Bound<'_, PyAny>) -> PyResult<Vec<(String, Value)>> {
-    let dict = output
-        .cast::<PyDict>()
-        .map_err(|_| PyValueError::new_err("predict must return a dict keyed by action name"))?;
-    let mut values = Vec::with_capacity(dict.len());
-    for (key, item) in dict.iter() {
-        let entry: String = key.extract()?;
-        let value = match item.cast::<PyDict>() {
-            Ok(fields) => Value::Dict(
-                fields
-                    .iter()
-                    .map(|(name, array)| {
-                        let name: String = name.extract()?;
-                        let tensor = tensor_from_py(&format!("{entry}.{name}"), &array)?;
-                        Ok((name, tensor))
-                    })
-                    .collect::<PyResult<_>>()?,
-            ),
-            Err(_) => Value::Tensor(tensor_from_py(&entry, &item)?),
-        };
-        values.push((entry, value));
-    }
-    Ok(values)
 }

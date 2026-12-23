@@ -550,13 +550,15 @@ async fn estop_latches_until_a_local_clear_then_disarm_and_arm() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(!robot.estop_latched(), "never latched");
 
-    controller.estop("test button").await.expect("estop");
-    wait_until("the robot latched the signal", || robot.estop_latched()).await;
-    let latch = robot.local_estop().expect("latched");
-    assert_eq!(
-        (latch.code, latch.by.as_str()),
-        (ReasonCode::EstopSignal, "controller")
+    let unconfirmed = controller.estop("test button").await;
+    let unconfirmed = unconfirmed.expect_err("this robot has no loop that applies it");
+    assert!(
+        unconfirmed
+            .to_string()
+            .contains("not confirmed by robot (arm"),
+        "{unconfirmed}"
     );
+    wait_until("the robot latched the signal", || robot.estop_latched()).await;
     let stopped = operator
         .wait_for("ESTOP", WAIT, |s| s.mode == Mode::Estop && s.estop_latched)
         .await
@@ -579,7 +581,7 @@ async fn estop_latches_until_a_local_clear_then_disarm_and_arm() {
         CtlStatus::EstopLatched
     );
     assert_eq!(
-        status(operator.clear().await.expect_err("not local")),
+        status(operator.clear_estop().wait().await.expect_err("not local")),
         CtlStatus::Forbidden
     );
 

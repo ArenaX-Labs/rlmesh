@@ -10,6 +10,7 @@
       "RANDOM_SAMPLE",
       "BatchOptions",
       "Binding",
+      "BoardData",
       "BuildInfo",
       "Clock",
       "ClockSummary",
@@ -21,6 +22,7 @@
       "EpisodeResult",
       "EvalReport",
       "FrameSources",
+      "Host",
       "Interrupted",
       "Model",
       "ModelException",
@@ -28,11 +30,13 @@
       "ParamSpec",
       "ProtocolException",
       "RLMeshException",
+      "Rate",
       "Reader",
       "Recorder",
       "RecoverableEnvironmentException",
       "RemoteEnv",
       "RemoteVectorEnv",
+      "Robot",
       "RunContext",
       "RunHooks",
       "RunResult",
@@ -42,6 +46,8 @@
       "SandboxRuntime",
       "SandboxVectorEnv",
       "ServeOptions",
+      "SessionException",
+      "SessionRefused",
       "StepEvent",
       "StopRun",
       "TelemetryRow",
@@ -50,6 +56,7 @@
       "Variant",
       "Vector",
       "View",
+      "WallRun",
       "WorkflowEditionWarning",
       "__version__",
       "adapters",
@@ -58,6 +65,7 @@
       "describe",
       "describe_json",
       "params",
+      "parts",
       "predict_seed",
       "run",
       "sanitize_metadata",
@@ -141,6 +149,24 @@
         "signature": "Binding()",
         "stability": "Stable"
       },
+      "BoardData": {
+        "kind": "class",
+        "members": {
+          "TCP": {
+            "kind": "attribute",
+            "signature": "TCP"
+          },
+          "UDP": {
+            "kind": "attribute",
+            "signature": "UDP"
+          },
+          "UDP_ONLY": {
+            "kind": "attribute",
+            "signature": "UDP_ONLY"
+          }
+        },
+        "stability": "Experimental"
+      },
       "BuildInfo": {
         "kind": "class",
         "members": {
@@ -184,7 +210,7 @@
           },
           "wall": {
             "kind": "function",
-            "signature": "wall(*, replan_every: int | str | datetime.timedelta | None = None, tick_hz: Optional[float] = None) -> Clock",
+            "signature": "wall(*, replan_every: int | str | datetime.timedelta | None = None, tick_hz: Optional[float] = None, max_age: str | datetime.timedelta | None = None) -> Clock",
             "stability": "Experimental"
           }
         },
@@ -563,6 +589,25 @@
         "signature": "FrameSources(roles: tuple[str, ...], render_label: str | None, render: Callable[[], object] | None)",
         "stability": "Stable"
       },
+      "Host": {
+        "kind": "class",
+        "members": {
+          "address": {
+            "kind": "property",
+            "signature": "property address: str"
+          },
+          "close": {
+            "kind": "function",
+            "signature": "close() -> None"
+          },
+          "health": {
+            "kind": "function",
+            "signature": "health() -> list[HostLink]"
+          }
+        },
+        "signature": "Host(address: str = ':0', *, lease_grace_ms: int = 250, insecure: bool = False, board_data: BoardData | Literal['udp', 'tcp', 'udp-only'] | None = None)",
+        "stability": "Experimental"
+      },
       "Interrupted": {
         "kind": "class",
         "members": {
@@ -660,7 +705,7 @@
           },
           "run": {
             "kind": "function",
-            "signature": "run(env_or_address: LocalEnvTarget, *, seeds: Sequence[int] | None = None, episodes: int | None = None, max_episode_steps: int | None = None, max_episode_seconds: float | None = None, hooks: HooksArg = None, instruction: str | None = None, close_env: bool = False, trust_entrypoints: bool | None = None, clock: Clock | None = None, trial_index_base: int = 0, view: ViewArg = None) -> RunResult"
+            "signature": "run(env_or_address: LocalEnvTarget, *, seeds: Sequence[int] | None = None, episodes: int | None = None, max_episode_steps: int | None = None, max_episode_seconds: float | None = None, hooks: HooksArg = None, instruction: str | None = None, close_env: bool = False, trust_entrypoints: bool | None = None, clock: Clock | None = None, trial_index_base: int = 0, view: ViewArg = None, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None, duration: float | str | timedelta | None = None, mode: Literal['command', 'shadow'] | None = None, priority: Literal['scripted', 'model', 'operator'] | None = None, resume: Literal['manual', 'auto'] | None = None) -> RunResult"
           },
           "run_routes": {
             "kind": "function",
@@ -761,6 +806,21 @@
       "RLMeshException": {
         "kind": "class",
         "stability": "Stable"
+      },
+      "Rate": {
+        "kind": "class",
+        "members": {
+          "missed": {
+            "kind": "property",
+            "signature": "property missed: int"
+          },
+          "sleep": {
+            "kind": "function",
+            "signature": "sleep() -> int"
+          }
+        },
+        "signature": "Rate(hz: float)",
+        "stability": "Experimental"
       },
       "Reader": {
         "kind": "class",
@@ -972,6 +1032,89 @@
         "signature": "RemoteVectorEnv(address: str | None = None, *, connect_timeout_seconds: float | None = None, request_timeout_seconds: float | None = None) -> None",
         "stability": "Stable"
       },
+      "Robot": {
+        "kind": "class",
+        "members": {
+          "add": {
+            "kind": "function",
+            "signature": "add(path: str, part: Any) -> Part[ArrayT]"
+          },
+          "address": {
+            "kind": "property",
+            "signature": "property address: str"
+          },
+          "arm": {
+            "kind": "function",
+            "signature": "arm() -> None"
+          },
+          "clear_estop": {
+            "kind": "function",
+            "signature": "clear_estop(*, timeout: float = 2.0) -> bool"
+          },
+          "close": {
+            "kind": "function",
+            "signature": "close() -> None"
+          },
+          "connect": {
+            "kind": "function",
+            "signature": "connect() -> Self"
+          },
+          "control": {
+            "kind": "function",
+            "signature": "control(safe: Mapping[str, Callable[[], object]]) -> Control"
+          },
+          "disarm": {
+            "kind": "function",
+            "signature": "disarm() -> None"
+          },
+          "estop": {
+            "kind": "function",
+            "signature": "estop(reason: str = 'estop') -> None"
+          },
+          "health": {
+            "kind": "function",
+            "signature": "health(*, wait: bool = False, timeout: float | None = None) -> Health"
+          },
+          "held": {
+            "kind": "property",
+            "signature": "property held: list[Held]"
+          },
+          "keep": {
+            "kind": "function",
+            "signature": "keep(label: str = 'keep') -> None"
+          },
+          "mode": {
+            "kind": "property",
+            "signature": "property mode: str"
+          },
+          "mode_reason": {
+            "kind": "property",
+            "signature": "property mode_reason: str"
+          },
+          "name": {
+            "kind": "property",
+            "signature": "property name: str"
+          },
+          "now_ns": {
+            "kind": "function",
+            "signature": "now_ns() -> int"
+          },
+          "parts": {
+            "kind": "property",
+            "signature": "property parts: dict[str, str]"
+          },
+          "rearm": {
+            "kind": "function",
+            "signature": "rearm(robot: str) -> None"
+          },
+          "report_safe": {
+            "kind": "function",
+            "signature": "report_safe(reason: str) -> None"
+          }
+        },
+        "signature": "Robot(name: str, *, session: Host | str = '', timeout: float = 10.0, on_handover: Callable[[str, str, str], None] | None = None)",
+        "stability": "Experimental"
+      },
       "RunContext": {
         "kind": "class",
         "members": {
@@ -1085,9 +1228,14 @@
           "total_steps": {
             "kind": "property",
             "signature": "property total_steps: int"
+          },
+          "wall": {
+            "kind": "attribute",
+            "signature": "wall: WallRun | None",
+            "stability": "Experimental"
           }
         },
-        "signature": "RunResult(episodes: tuple[EpisodeResult, ...] = (), telemetry: tuple[TelemetryRow, ...] = (), advisories: tuple[Advisory, ...] = (), stop_reason: str | None = None, clock: ClockSummary | None = None)",
+        "signature": "RunResult(episodes: tuple[EpisodeResult, ...] = (), telemetry: tuple[TelemetryRow, ...] = (), advisories: tuple[Advisory, ...] = (), stop_reason: str | None = None, clock: ClockSummary | None = None, wall: WallRun | None = None)",
         "stability": "Stable"
       },
       "SandboxBuild": {
@@ -1363,6 +1511,20 @@
         "signature": "ServeOptions(*, close_timeout_seconds: Optional[float] = None, protection: Optional[str] = None) -> ServeOptions",
         "stability": "Stable"
       },
+      "SessionException": {
+        "kind": "class",
+        "stability": "Experimental"
+      },
+      "SessionRefused": {
+        "kind": "class",
+        "members": {
+          "status": {
+            "kind": "attribute",
+            "signature": "status: str"
+          }
+        },
+        "stability": "Experimental"
+      },
       "StepEvent": {
         "kind": "class",
         "members": {
@@ -1621,6 +1783,80 @@
         "signature": "View(backend: str = 'terminal', port: int = 8008, fps: int = 30, source: str | None = None, format: str = 'jpeg', quality: int = 75, hold: bool | float = False, step_hz: float | None = None)",
         "stability": "Stable"
       },
+      "WallRun": {
+        "capability": [
+          "none"
+        ],
+        "kind": "class",
+        "members": {
+          "chunks_sent": {
+            "kind": "attribute",
+            "signature": "chunks_sent: int"
+          },
+          "clamped": {
+            "kind": "attribute",
+            "signature": "clamped: int"
+          },
+          "completions": {
+            "kind": "attribute",
+            "signature": "completions: int"
+          },
+          "drifting": {
+            "kind": "attribute",
+            "signature": "drifting: bool"
+          },
+          "dropped": {
+            "kind": "attribute",
+            "signature": "dropped: Mapping[str, int]"
+          },
+          "duration": {
+            "kind": "attribute",
+            "signature": "duration: float"
+          },
+          "latency_max_ms": {
+            "kind": "attribute",
+            "signature": "latency_max_ms: float | None"
+          },
+          "latency_p50_ms": {
+            "kind": "attribute",
+            "signature": "latency_p50_ms: float | None"
+          },
+          "latency_p99_ms": {
+            "kind": "attribute",
+            "signature": "latency_p99_ms: float | None"
+          },
+          "lost_steps": {
+            "kind": "attribute",
+            "signature": "lost_steps: int | None"
+          },
+          "parked": {
+            "kind": "attribute",
+            "signature": "parked: float"
+          },
+          "refused": {
+            "kind": "attribute",
+            "signature": "refused: Mapping[str, int]"
+          },
+          "shadow_predictions": {
+            "kind": "attribute",
+            "signature": "shadow_predictions: int"
+          },
+          "skipped": {
+            "kind": "attribute",
+            "signature": "skipped: Mapping[str, int]"
+          },
+          "starts": {
+            "kind": "attribute",
+            "signature": "starts: int"
+          },
+          "waited_for": {
+            "kind": "attribute",
+            "signature": "waited_for: str | None"
+          }
+        },
+        "signature": "WallRun(duration: float, starts: int, completions: int, skipped: Mapping[str, int], chunks_sent: int, dropped: Mapping[str, int], refused: Mapping[str, int], shadow_predictions: int, clamped: int, lost_steps: int | None, latency_p50_ms: float | None, latency_p99_ms: float | None, latency_max_ms: float | None, drifting: bool, parked: float, waited_for: str | None = None)",
+        "stability": "Experimental"
+      },
       "WorkflowEditionWarning": {
         "kind": "class",
         "stability": "Stable"
@@ -1658,6 +1894,10 @@
         "kind": "module",
         "stability": "Experimental"
       },
+      "parts": {
+        "kind": "module",
+        "stability": "Experimental"
+      },
       "predict_seed": {
         "kind": "function",
         "signature": "predict_seed(episode_seed: int, predict_index: int) -> int",
@@ -1665,7 +1905,7 @@
       },
       "run": {
         "kind": "function",
-        "signature": "run(model: object, env: EnvTarget, *, seeds: Sequence[int] | None = None, episodes: int | None = None, max_episode_steps: int | None = None, max_episode_seconds: float | None = None, hooks: HooksArg = None, instruction: str | None = None, close_env: bool = False, trust_entrypoints: bool | None = None, clock: Clock | None = None, view: ViewArg = None, trial_index_base: int = 0)",
+        "signature": "run(model: object, env: EnvTarget, *, seeds: Sequence[int] | None = None, episodes: int | None = None, max_episode_steps: int | None = None, max_episode_seconds: float | None = None, hooks: HooksArg = None, instruction: str | None = None, close_env: bool = False, trust_entrypoints: bool | None = None, clock: Clock | None = None, view: ViewArg = None, trial_index_base: int = 0, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None, duration: float | str | timedelta | None = None, mode: Literal['command', 'shadow'] | None = None, priority: Literal['scripted', 'model', 'operator'] | None = None, resume: Literal['manual', 'auto'] | None = None)",
         "stability": "Stable"
       },
       "sanitize_metadata": {
@@ -2269,9 +2509,13 @@
           "role": {
             "kind": "attribute",
             "signature": "role: str | None"
+          },
+          "unit": {
+            "kind": "attribute",
+            "signature": "unit: float | None"
           }
         },
-        "signature": "Field(role: str | None = None, dim: int = 0, encoding: RotationEncoding | Sequence[RotationEncoding] | None = None, range: tuple[float, float] | None = None, *, frame: Frame | None = None, provenance: Provenance | None = None, part: str | None = None, labels: Sequence[str] | None = None, polarity: Polarity | None = None)",
+        "signature": "Field(role: str | None = None, dim: int = 0, encoding: RotationEncoding | Sequence[RotationEncoding] | None = None, range: tuple[float, float] | None = None, *, frame: Frame | None = None, provenance: Provenance | None = None, part: str | None = None, labels: Sequence[str] | None = None, polarity: Polarity | None = None, unit: float | None = None)",
         "stability": "Stable"
       },
       "FitMode": {
@@ -2757,9 +3001,13 @@
           "source": {
             "kind": "attribute",
             "signature": "source: Literal['observation', 'action']"
+          },
+          "unit": {
+            "kind": "attribute",
+            "signature": "unit: float | None"
           }
         },
-        "signature": "State(role: str, encoding: RotationEncoding | Sequence[RotationEncoding] | CustomEncoding | None = None, dim: int | None = None, index: int | None = None, optional: bool = False, range: tuple[float, float] | None = None, pad_to: int | None = None, dtype: str = 'float32', reshape: tuple[int, ...] | None = None, container: Literal['array', 'list'] = 'array', *, fill: float = 0.0, post_rotate: Rotation | None = None, scale: float | Sequence[float] | None = None, offset: float | Sequence[float] | None = None, frame: Frame | None = None, provenance: Provenance | Sequence[Provenance] | None = None, part: str | None = None, labels: Sequence[str] | None = None, source: Literal['observation', 'action'] = 'observation', polarity: Polarity | None = None, clip: tuple[float, float] | None = None)",
+        "signature": "State(role: str, encoding: RotationEncoding | Sequence[RotationEncoding] | CustomEncoding | None = None, dim: int | None = None, index: int | None = None, optional: bool = False, range: tuple[float, float] | None = None, pad_to: int | None = None, dtype: str = 'float32', reshape: tuple[int, ...] | None = None, container: Literal['array', 'list'] = 'array', *, fill: float = 0.0, post_rotate: Rotation | None = None, scale: float | Sequence[float] | None = None, offset: float | Sequence[float] | None = None, frame: Frame | None = None, provenance: Provenance | Sequence[Provenance] | None = None, part: str | None = None, labels: Sequence[str] | None = None, source: Literal['observation', 'action'] = 'observation', polarity: Polarity | None = None, unit: float | None = None, clip: tuple[float, float] | None = None)",
         "stability": "Stable"
       },
       "StateTag": {
@@ -2796,9 +3044,13 @@
           "role": {
             "kind": "attribute",
             "signature": "role: str"
+          },
+          "unit": {
+            "kind": "attribute",
+            "signature": "unit: float | None"
           }
         },
-        "signature": "StateTag(role: str, encoding: RotationEncoding | Sequence[RotationEncoding] | None = None, range: tuple[float, float] | None = None, *, frame: Frame | None = None, provenance: Provenance | None = None, part: str | None = None, labels: Sequence[str] | None = None, polarity: Polarity | None = None)",
+        "signature": "StateTag(role: str, encoding: RotationEncoding | Sequence[RotationEncoding] | None = None, range: tuple[float, float] | None = None, *, frame: Frame | None = None, provenance: Provenance | None = None, part: str | None = None, labels: Sequence[str] | None = None, polarity: Polarity | None = None, unit: float | None = None)",
         "stability": "Stable"
       },
       "TORSO": {
@@ -2842,9 +3094,13 @@
           "execution": {
             "kind": "attribute",
             "signature": "execution: int | None"
+          },
+          "tick_hz": {
+            "kind": "attribute",
+            "signature": "tick_hz: float | None"
           }
         },
-        "signature": "Timing(execution: int | None = None)",
+        "signature": "Timing(execution: int | None = None, *, tick_hz: float | None = None)",
         "stability": "Stable"
       },
       "convert_rotation": {
@@ -2877,6 +3133,7 @@
       "RemoteEnv",
       "RemoteModel",
       "RemoteVectorEnv",
+      "Robot",
       "SandboxBuild",
       "SandboxEnv",
       "SandboxInfo",
@@ -3049,7 +3306,7 @@
           },
           "run": {
             "kind": "function",
-            "signature": "run(env_or_address: LocalEnvTarget, *, seeds: Sequence[int] | None = None, episodes: int | None = None, max_episode_steps: int | None = None, max_episode_seconds: float | None = None, hooks: HooksArg = None, instruction: str | None = None, close_env: bool = False, trust_entrypoints: bool | None = None, clock: Clock | None = None, trial_index_base: int = 0, view: ViewArg = None) -> RunResult"
+            "signature": "run(env_or_address: LocalEnvTarget, *, seeds: Sequence[int] | None = None, episodes: int | None = None, max_episode_steps: int | None = None, max_episode_seconds: float | None = None, hooks: HooksArg = None, instruction: str | None = None, close_env: bool = False, trust_entrypoints: bool | None = None, clock: Clock | None = None, trial_index_base: int = 0, view: ViewArg = None, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None, duration: float | str | timedelta | None = None, mode: Literal['command', 'shadow'] | None = None, priority: Literal['scripted', 'model', 'operator'] | None = None, resume: Literal['manual', 'auto'] | None = None) -> RunResult"
           },
           "run_routes": {
             "kind": "function",
@@ -3220,6 +3477,89 @@
           }
         },
         "signature": "RemoteVectorEnv(address: str | None = None, *, connect_timeout_seconds: float | None = None, request_timeout_seconds: float | None = None) -> None",
+        "stability": "Experimental"
+      },
+      "Robot": {
+        "kind": "class",
+        "members": {
+          "add": {
+            "kind": "function",
+            "signature": "add(path: str, part: Any) -> Part[ArrayT]"
+          },
+          "address": {
+            "kind": "property",
+            "signature": "property address: str"
+          },
+          "arm": {
+            "kind": "function",
+            "signature": "arm() -> None"
+          },
+          "clear_estop": {
+            "kind": "function",
+            "signature": "clear_estop(*, timeout: float = 2.0) -> bool"
+          },
+          "close": {
+            "kind": "function",
+            "signature": "close() -> None"
+          },
+          "connect": {
+            "kind": "function",
+            "signature": "connect() -> Self"
+          },
+          "control": {
+            "kind": "function",
+            "signature": "control(safe: Mapping[str, Callable[[], object]]) -> Control"
+          },
+          "disarm": {
+            "kind": "function",
+            "signature": "disarm() -> None"
+          },
+          "estop": {
+            "kind": "function",
+            "signature": "estop(reason: str = 'estop') -> None"
+          },
+          "health": {
+            "kind": "function",
+            "signature": "health(*, wait: bool = False, timeout: float | None = None) -> Health"
+          },
+          "held": {
+            "kind": "property",
+            "signature": "property held: list[Held]"
+          },
+          "keep": {
+            "kind": "function",
+            "signature": "keep(label: str = 'keep') -> None"
+          },
+          "mode": {
+            "kind": "property",
+            "signature": "property mode: str"
+          },
+          "mode_reason": {
+            "kind": "property",
+            "signature": "property mode_reason: str"
+          },
+          "name": {
+            "kind": "property",
+            "signature": "property name: str"
+          },
+          "now_ns": {
+            "kind": "function",
+            "signature": "now_ns() -> int"
+          },
+          "parts": {
+            "kind": "property",
+            "signature": "property parts: dict[str, str]"
+          },
+          "rearm": {
+            "kind": "function",
+            "signature": "rearm(robot: str) -> None"
+          },
+          "report_safe": {
+            "kind": "function",
+            "signature": "report_safe(reason: str) -> None"
+          }
+        },
+        "signature": "Robot(name: str, *, session: Host | str = '', timeout: float = 10.0, on_handover: Callable[[str, str, str], None] | None = None) -> None",
         "stability": "Experimental"
       },
       "SandboxBuild": {
@@ -3522,560 +3862,6 @@
       }
     }
   },
-  "rlmesh.jax.realtime": {
-    "exports": [
-      "BindingRefused",
-      "BindingTable",
-      "BoardData",
-      "Clock",
-      "Command",
-      "Controller",
-      "Host",
-      "Meta",
-      "Observation",
-      "Part",
-      "Rate",
-      "Resume",
-      "Robot",
-      "RunMode",
-      "Safe",
-      "SessionException",
-      "SessionLost",
-      "SessionRecorder",
-      "SessionRefused",
-      "StartSkipped",
-      "Step",
-      "Tick",
-      "actions",
-      "drive",
-      "inputs",
-      "parse_address",
-      "parts",
-      "read_recording",
-      "results"
-    ],
-    "objects": {
-      "BindingRefused": {
-        "kind": "class",
-        "members": {
-          "problems": {
-            "kind": "attribute",
-            "signature": "problems: list[tuple[str, str, str]]"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "BindingTable": {
-        "kind": "class",
-        "members": {
-          "fingerprint": {
-            "kind": "attribute",
-            "signature": "fingerprint: str"
-          },
-          "json": {
-            "kind": "attribute",
-            "signature": "json: dict[str, Any]"
-          },
-          "replan_hz": {
-            "kind": "attribute",
-            "signature": "replan_hz: float"
-          },
-          "table": {
-            "kind": "attribute",
-            "signature": "table: str"
-          },
-          "warnings": {
-            "kind": "attribute",
-            "signature": "warnings: list[str]"
-          }
-        },
-        "signature": "BindingTable(native: V2Controller)",
-        "stability": "Experimental"
-      },
-      "BoardData": {
-        "kind": "class",
-        "members": {
-          "TCP": {
-            "kind": "attribute",
-            "signature": "TCP"
-          },
-          "UDP": {
-            "kind": "attribute",
-            "signature": "UDP"
-          },
-          "UDP_ONLY": {
-            "kind": "attribute",
-            "signature": "UDP_ONLY"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "Clock": {
-        "kind": "class",
-        "members": {
-          "LOCKSTEP": {
-            "kind": "attribute",
-            "signature": "LOCKSTEP"
-          },
-          "WALL": {
-            "kind": "attribute",
-            "signature": "WALL"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "Command": {
-        "kind": "class",
-        "members": {
-          "ABSOLUTE": {
-            "kind": "attribute",
-            "signature": "ABSOLUTE"
-          },
-          "DELTA": {
-            "kind": "attribute",
-            "signature": "DELTA"
-          },
-          "POSITION": {
-            "kind": "attribute",
-            "signature": "POSITION"
-          },
-          "SET": {
-            "kind": "attribute",
-            "signature": "SET"
-          },
-          "TORQUE": {
-            "kind": "attribute",
-            "signature": "TORQUE"
-          },
-          "VELOCITY": {
-            "kind": "attribute",
-            "signature": "VELOCITY"
-          },
-          "WRENCH": {
-            "kind": "attribute",
-            "signature": "WRENCH"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "Controller": {
-        "kind": "class",
-        "members": {
-          "acquire": {
-            "kind": "function",
-            "signature": "acquire() -> dict[str, int]"
-          },
-          "bind": {
-            "kind": "function",
-            "signature": "bind(robot: str | SupportsResetStep | SupportsMake | None = None, *, under: str | None = None, at: Mapping[str, str] | None = None, names: Mapping[str, str] | None = None, allow: Sequence[Conversion] | None = None, timeout: float | None | Literal['controller'] = 'controller', **captures: str) -> Self"
-          },
-          "binding": {
-            "kind": "property",
-            "signature": "property binding: BindingTable"
-          },
-          "clock": {
-            "kind": "property",
-            "signature": "property clock: Clock"
-          },
-          "close": {
-            "kind": "function",
-            "signature": "close() -> None"
-          },
-          "events": {
-            "kind": "function",
-            "signature": "events() -> list[Event]"
-          },
-          "health": {
-            "kind": "function",
-            "signature": "health(*, wait: bool = False, timeout: float | None = None) -> Health"
-          },
-          "held": {
-            "kind": "property",
-            "signature": "property held: list[Held]"
-          },
-          "holds": {
-            "kind": "property",
-            "signature": "property holds: bool"
-          },
-          "name": {
-            "kind": "property",
-            "signature": "property name: str"
-          },
-          "observe": {
-            "kind": "function",
-            "signature": "observe() -> Observation"
-          },
-          "publish": {
-            "kind": "function",
-            "signature": "publish(path: str, value: object = None, /, *, capture_ns: int | None = None, **fields: object) -> int | None"
-          },
-          "release": {
-            "kind": "function",
-            "signature": "release(*, to: str | None = None) -> list[HandBack] | None"
-          },
-          "resume": {
-            "kind": "function",
-            "signature": "resume() -> list[str]"
-          },
-          "run": {
-            "kind": "function",
-            "signature": "run(predict: Predict, *, duration: float | None = None, mode: RunMode = RunMode.COMMAND, on_step: Callable[[Step[ArrayT]], object] | None = None, resume: Resume | None = None, episodes: int | None = None, seed: int | None = None) -> RunStats"
-          },
-          "send": {
-            "kind": "function",
-            "signature": "send(actions: Mapping[str, Any], observation: Observation) -> dict[str, int | None]"
-          },
-          "stats": {
-            "kind": "function",
-            "signature": "stats() -> RunStats"
-          },
-          "stop": {
-            "kind": "function",
-            "signature": "stop() -> None"
-          }
-        },
-        "signature": "Controller(spec: Mapping[str, Any] | None = None, *, hz: float | None = None, inputs: Mapping[str, Any] | None = None, actions: Mapping[str, Any] | None = None, allow: Sequence[Conversion] | None = None, session: Host | str | None = None, name: str = 'controller', priority: str = 'model', timeout: float | None = 10.0, publishes: Mapping[str, Any] | None = None) -> None",
-        "stability": "Experimental"
-      },
-      "Host": {
-        "kind": "class",
-        "members": {
-          "address": {
-            "kind": "property",
-            "signature": "property address: str"
-          },
-          "close": {
-            "kind": "function",
-            "signature": "close()"
-          },
-          "health": {
-            "kind": "function",
-            "signature": "health()"
-          }
-        },
-        "signature": "Host(address: str = ':0', *, lease_grace_ms: int = 250, insecure: bool = False, board_data: BoardData | Literal['udp', 'tcp', 'udp-only'] | None = None)",
-        "stability": "Experimental"
-      },
-      "Meta": {
-        "kind": "class",
-        "members": {
-          "ages_ns": {
-            "kind": "attribute",
-            "signature": "ages_ns: dict[str, int | None]"
-          },
-          "based_on": {
-            "kind": "attribute",
-            "signature": "based_on: list[tuple[int, int, int]]"
-          },
-          "blank": {
-            "kind": "attribute",
-            "signature": "blank: frozenset[str]"
-          },
-          "padded": {
-            "kind": "attribute",
-            "signature": "padded: dict[str, int]"
-          },
-          "seqs": {
-            "kind": "attribute",
-            "signature": "seqs: dict[str, tuple[int, int] | None]"
-          },
-          "skew_ns": {
-            "kind": "attribute",
-            "signature": "skew_ns: int"
-          },
-          "stale": {
-            "kind": "attribute",
-            "signature": "stale: frozenset[str]"
-          },
-          "time_ns": {
-            "kind": "attribute",
-            "signature": "time_ns: int"
-          }
-        },
-        "signature": "Meta(native: V2Observation)",
-        "stability": "Experimental"
-      },
-      "Observation": {
-        "kind": "class",
-        "members": {
-          "age_ms": {
-            "kind": "function",
-            "signature": "age_ms(name: str)"
-          },
-          "meta": {
-            "kind": "attribute",
-            "signature": "meta: Meta"
-          }
-        },
-        "signature": "Observation(native: V2Observation, bridge: ValueBridge = identity_bridge)",
-        "stability": "Experimental"
-      },
-      "Part": {
-        "kind": "type alias",
-        "signature": "Part = rlmesh.realtime.Part[jax.Array]",
-        "stability": "Experimental"
-      },
-      "Rate": {
-        "kind": "class",
-        "members": {
-          "missed": {
-            "kind": "property",
-            "signature": "property missed: int"
-          },
-          "sleep": {
-            "kind": "function",
-            "signature": "sleep()"
-          }
-        },
-        "signature": "Rate(hz: float)",
-        "stability": "Experimental"
-      },
-      "Resume": {
-        "kind": "class",
-        "members": {
-          "AUTO": {
-            "kind": "attribute",
-            "signature": "AUTO"
-          },
-          "MANUAL": {
-            "kind": "attribute",
-            "signature": "MANUAL"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "Robot": {
-        "kind": "class",
-        "members": {
-          "add": {
-            "kind": "function",
-            "signature": "add(path: str, part: Any) -> Part[ArrayT]"
-          },
-          "address": {
-            "kind": "property",
-            "signature": "property address: str"
-          },
-          "arm": {
-            "kind": "function",
-            "signature": "arm() -> None"
-          },
-          "clear_estop": {
-            "kind": "function",
-            "signature": "clear_estop(*, timeout: float = 2.0) -> bool"
-          },
-          "close": {
-            "kind": "function",
-            "signature": "close() -> None"
-          },
-          "connect": {
-            "kind": "function",
-            "signature": "connect() -> Self"
-          },
-          "control": {
-            "kind": "function",
-            "signature": "control(safe: Mapping[str, Callable[[], object]]) -> Control"
-          },
-          "disarm": {
-            "kind": "function",
-            "signature": "disarm() -> None"
-          },
-          "estop": {
-            "kind": "function",
-            "signature": "estop(reason: str = 'estop') -> None"
-          },
-          "health": {
-            "kind": "function",
-            "signature": "health(*, wait: bool = False, timeout: float | None = None) -> Health"
-          },
-          "held": {
-            "kind": "property",
-            "signature": "property held: list[Held]"
-          },
-          "keep": {
-            "kind": "function",
-            "signature": "keep(label: str = 'keep') -> None"
-          },
-          "mode": {
-            "kind": "property",
-            "signature": "property mode: str"
-          },
-          "mode_reason": {
-            "kind": "property",
-            "signature": "property mode_reason: str"
-          },
-          "name": {
-            "kind": "property",
-            "signature": "property name: str"
-          },
-          "now_ns": {
-            "kind": "function",
-            "signature": "now_ns() -> int"
-          },
-          "parts": {
-            "kind": "property",
-            "signature": "property parts: dict[str, str]"
-          },
-          "rearm": {
-            "kind": "function",
-            "signature": "rearm(robot: str) -> None"
-          },
-          "report_safe": {
-            "kind": "function",
-            "signature": "report_safe(reason: str) -> None"
-          },
-          "serve": {
-            "kind": "function",
-            "signature": "serve(step: Callable[[], Any], reset: Callable[[int | None, dict[str, Any] | None], Any] | None = None, *, background: bool = False, timeout: float = 10.0) -> None"
-          }
-        },
-        "signature": "Robot(name: str, *, session: Host | str = '', timeout: float = 10.0, on_handover: Callable[[str, str, str], None] | None = None, clock: Clock | Literal['wall', 'lockstep'] = Clock.WALL) -> None",
-        "stability": "Experimental"
-      },
-      "RunMode": {
-        "kind": "class",
-        "members": {
-          "COMMAND": {
-            "kind": "attribute",
-            "signature": "COMMAND"
-          },
-          "SHADOW": {
-            "kind": "attribute",
-            "signature": "SHADOW"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "Safe": {
-        "kind": "class",
-        "members": {
-          "HOLD": {
-            "kind": "attribute",
-            "signature": "HOLD: Safe"
-          },
-          "STOP": {
-            "kind": "attribute",
-            "signature": "STOP: Safe"
-          },
-          "custom": {
-            "kind": "function",
-            "signature": "custom(name: str)"
-          },
-          "name": {
-            "kind": "attribute",
-            "signature": "name"
-          }
-        },
-        "signature": "Safe(name: str)",
-        "stability": "Experimental"
-      },
-      "SessionException": {
-        "kind": "class",
-        "stability": "Experimental"
-      },
-      "SessionLost": {
-        "kind": "class",
-        "members": {
-          "reason": {
-            "kind": "attribute",
-            "signature": "reason: str"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "SessionRecorder": {
-        "kind": "class",
-        "members": {
-          "close": {
-            "kind": "function",
-            "signature": "close()"
-          },
-          "path": {
-            "kind": "property",
-            "signature": "property path: str"
-          },
-          "stats": {
-            "kind": "attribute",
-            "signature": "stats: dict[str, Any] | None"
-          }
-        },
-        "signature": "SessionRecorder(path: str | os.PathLike[str], *, session: Host | str, name: str = 'recorder', timeout: float = 10.0)",
-        "stability": "Experimental"
-      },
-      "SessionRefused": {
-        "kind": "class",
-        "members": {
-          "status": {
-            "kind": "attribute",
-            "signature": "status: str"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "StartSkipped": {
-        "kind": "class",
-        "members": {
-          "gaps": {
-            "kind": "attribute",
-            "signature": "gaps: list[str]"
-          },
-          "reason": {
-            "kind": "attribute",
-            "signature": "reason: str"
-          },
-          "stale": {
-            "kind": "attribute",
-            "signature": "stale: list[str]"
-          },
-          "waiting": {
-            "kind": "attribute",
-            "signature": "waiting: list[str]"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "Step": {
-        "kind": "type alias",
-        "signature": "Step = rlmesh.realtime.Step[jax.Array]",
-        "stability": "Experimental"
-      },
-      "Tick": {
-        "kind": "type alias",
-        "signature": "Tick = rlmesh.realtime.Tick[jax.Array]",
-        "stability": "Experimental"
-      },
-      "actions": {
-        "kind": "module",
-        "stability": "Experimental"
-      },
-      "drive": {
-        "kind": "function",
-        "signature": "drive(spec: Mapping[str, Any], robot: str | None, predict: Predict, *, session: Host | str, name: str = 'controller', priority: str = 'model', under: str | None = None, at: Mapping[str, str] | None = None, names: Mapping[str, str] | None = None, allow: Sequence[Conversion] | None = None, duration: float | None = None, mode: RunMode = RunMode.COMMAND, on_step: Callable[[Step[Any]], object] | None = None, timeout: float | None = 10.0, publishes: Mapping[str, Any] | None = None, resume: Resume | None = None, episodes: int | None = None, seed: int | None = None, **captures: str) -> RunStats",
-        "stability": "Experimental"
-      },
-      "inputs": {
-        "kind": "module",
-        "stability": "Experimental"
-      },
-      "parse_address": {
-        "kind": "function",
-        "signature": "parse_address(text: str, session: bool = False)",
-        "stability": "Experimental"
-      },
-      "parts": {
-        "kind": "module",
-        "stability": "Experimental"
-      },
-      "read_recording": {
-        "kind": "function",
-        "signature": "read_recording(path: str | os.PathLike[str])",
-        "stability": "Experimental"
-      },
-      "results": {
-        "kind": "module",
-        "stability": "Experimental"
-      }
-    }
-  },
   "rlmesh.launch": {
     "exports": [
       "HOST_IDENTITY_VAR",
@@ -4194,6 +3980,7 @@
       "RemoteEnv",
       "RemoteModel",
       "RemoteVectorEnv",
+      "Robot",
       "SandboxBuild",
       "SandboxEnv",
       "SandboxInfo",
@@ -4403,7 +4190,7 @@
           },
           "run": {
             "kind": "function",
-            "signature": "run(env_or_address: LocalEnvTarget, *, seeds: Sequence[int] | None = None, episodes: int | None = None, max_episode_steps: int | None = None, max_episode_seconds: float | None = None, hooks: HooksArg = None, instruction: str | None = None, close_env: bool = False, trust_entrypoints: bool | None = None, clock: Clock | None = None, trial_index_base: int = 0, view: ViewArg = None) -> RunResult"
+            "signature": "run(env_or_address: LocalEnvTarget, *, seeds: Sequence[int] | None = None, episodes: int | None = None, max_episode_steps: int | None = None, max_episode_seconds: float | None = None, hooks: HooksArg = None, instruction: str | None = None, close_env: bool = False, trust_entrypoints: bool | None = None, clock: Clock | None = None, trial_index_base: int = 0, view: ViewArg = None, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None, duration: float | str | timedelta | None = None, mode: Literal['command', 'shadow'] | None = None, priority: Literal['scripted', 'model', 'operator'] | None = None, resume: Literal['manual', 'auto'] | None = None) -> RunResult"
           },
           "run_routes": {
             "kind": "function",
@@ -4584,6 +4371,89 @@
         },
         "signature": "RemoteVectorEnv(address: str | None = None, *, connect_timeout_seconds: float | None = None, request_timeout_seconds: float | None = None) -> None",
         "stability": "Stable"
+      },
+      "Robot": {
+        "kind": "class",
+        "members": {
+          "add": {
+            "kind": "function",
+            "signature": "add(path: str, part: Any) -> Part[ArrayT]"
+          },
+          "address": {
+            "kind": "property",
+            "signature": "property address: str"
+          },
+          "arm": {
+            "kind": "function",
+            "signature": "arm() -> None"
+          },
+          "clear_estop": {
+            "kind": "function",
+            "signature": "clear_estop(*, timeout: float = 2.0) -> bool"
+          },
+          "close": {
+            "kind": "function",
+            "signature": "close() -> None"
+          },
+          "connect": {
+            "kind": "function",
+            "signature": "connect() -> Self"
+          },
+          "control": {
+            "kind": "function",
+            "signature": "control(safe: Mapping[str, Callable[[], object]]) -> Control"
+          },
+          "disarm": {
+            "kind": "function",
+            "signature": "disarm() -> None"
+          },
+          "estop": {
+            "kind": "function",
+            "signature": "estop(reason: str = 'estop') -> None"
+          },
+          "health": {
+            "kind": "function",
+            "signature": "health(*, wait: bool = False, timeout: float | None = None) -> Health"
+          },
+          "held": {
+            "kind": "property",
+            "signature": "property held: list[Held]"
+          },
+          "keep": {
+            "kind": "function",
+            "signature": "keep(label: str = 'keep') -> None"
+          },
+          "mode": {
+            "kind": "property",
+            "signature": "property mode: str"
+          },
+          "mode_reason": {
+            "kind": "property",
+            "signature": "property mode_reason: str"
+          },
+          "name": {
+            "kind": "property",
+            "signature": "property name: str"
+          },
+          "now_ns": {
+            "kind": "function",
+            "signature": "now_ns() -> int"
+          },
+          "parts": {
+            "kind": "property",
+            "signature": "property parts: dict[str, str]"
+          },
+          "rearm": {
+            "kind": "function",
+            "signature": "rearm(robot: str) -> None"
+          },
+          "report_safe": {
+            "kind": "function",
+            "signature": "report_safe(reason: str) -> None"
+          }
+        },
+        "signature": "Robot(name: str, *, session: Host | str = '', timeout: float = 10.0, on_handover: Callable[[str, str, str], None] | None = None) -> None",
+        "stability": "Experimental"
       },
       "SandboxBuild": {
         "kind": "class",
@@ -4894,560 +4764,6 @@
       }
     }
   },
-  "rlmesh.numpy.realtime": {
-    "exports": [
-      "BindingRefused",
-      "BindingTable",
-      "BoardData",
-      "Clock",
-      "Command",
-      "Controller",
-      "Host",
-      "Meta",
-      "Observation",
-      "Part",
-      "Rate",
-      "Resume",
-      "Robot",
-      "RunMode",
-      "Safe",
-      "SessionException",
-      "SessionLost",
-      "SessionRecorder",
-      "SessionRefused",
-      "StartSkipped",
-      "Step",
-      "Tick",
-      "actions",
-      "drive",
-      "inputs",
-      "parse_address",
-      "parts",
-      "read_recording",
-      "results"
-    ],
-    "objects": {
-      "BindingRefused": {
-        "kind": "class",
-        "members": {
-          "problems": {
-            "kind": "attribute",
-            "signature": "problems: list[tuple[str, str, str]]"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "BindingTable": {
-        "kind": "class",
-        "members": {
-          "fingerprint": {
-            "kind": "attribute",
-            "signature": "fingerprint: str"
-          },
-          "json": {
-            "kind": "attribute",
-            "signature": "json: dict[str, Any]"
-          },
-          "replan_hz": {
-            "kind": "attribute",
-            "signature": "replan_hz: float"
-          },
-          "table": {
-            "kind": "attribute",
-            "signature": "table: str"
-          },
-          "warnings": {
-            "kind": "attribute",
-            "signature": "warnings: list[str]"
-          }
-        },
-        "signature": "BindingTable(native: V2Controller)",
-        "stability": "Experimental"
-      },
-      "BoardData": {
-        "kind": "class",
-        "members": {
-          "TCP": {
-            "kind": "attribute",
-            "signature": "TCP"
-          },
-          "UDP": {
-            "kind": "attribute",
-            "signature": "UDP"
-          },
-          "UDP_ONLY": {
-            "kind": "attribute",
-            "signature": "UDP_ONLY"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "Clock": {
-        "kind": "class",
-        "members": {
-          "LOCKSTEP": {
-            "kind": "attribute",
-            "signature": "LOCKSTEP"
-          },
-          "WALL": {
-            "kind": "attribute",
-            "signature": "WALL"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "Command": {
-        "kind": "class",
-        "members": {
-          "ABSOLUTE": {
-            "kind": "attribute",
-            "signature": "ABSOLUTE"
-          },
-          "DELTA": {
-            "kind": "attribute",
-            "signature": "DELTA"
-          },
-          "POSITION": {
-            "kind": "attribute",
-            "signature": "POSITION"
-          },
-          "SET": {
-            "kind": "attribute",
-            "signature": "SET"
-          },
-          "TORQUE": {
-            "kind": "attribute",
-            "signature": "TORQUE"
-          },
-          "VELOCITY": {
-            "kind": "attribute",
-            "signature": "VELOCITY"
-          },
-          "WRENCH": {
-            "kind": "attribute",
-            "signature": "WRENCH"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "Controller": {
-        "kind": "class",
-        "members": {
-          "acquire": {
-            "kind": "function",
-            "signature": "acquire() -> dict[str, int]"
-          },
-          "bind": {
-            "kind": "function",
-            "signature": "bind(robot: str | SupportsResetStep | SupportsMake | None = None, *, under: str | None = None, at: Mapping[str, str] | None = None, names: Mapping[str, str] | None = None, allow: Sequence[Conversion] | None = None, timeout: float | None | Literal['controller'] = 'controller', **captures: str) -> Self"
-          },
-          "binding": {
-            "kind": "property",
-            "signature": "property binding: BindingTable"
-          },
-          "clock": {
-            "kind": "property",
-            "signature": "property clock: Clock"
-          },
-          "close": {
-            "kind": "function",
-            "signature": "close() -> None"
-          },
-          "events": {
-            "kind": "function",
-            "signature": "events() -> list[Event]"
-          },
-          "health": {
-            "kind": "function",
-            "signature": "health(*, wait: bool = False, timeout: float | None = None) -> Health"
-          },
-          "held": {
-            "kind": "property",
-            "signature": "property held: list[Held]"
-          },
-          "holds": {
-            "kind": "property",
-            "signature": "property holds: bool"
-          },
-          "name": {
-            "kind": "property",
-            "signature": "property name: str"
-          },
-          "observe": {
-            "kind": "function",
-            "signature": "observe() -> Observation"
-          },
-          "publish": {
-            "kind": "function",
-            "signature": "publish(path: str, value: object = None, /, *, capture_ns: int | None = None, **fields: object) -> int | None"
-          },
-          "release": {
-            "kind": "function",
-            "signature": "release(*, to: str | None = None) -> list[HandBack] | None"
-          },
-          "resume": {
-            "kind": "function",
-            "signature": "resume() -> list[str]"
-          },
-          "run": {
-            "kind": "function",
-            "signature": "run(predict: Predict, *, duration: float | None = None, mode: RunMode = RunMode.COMMAND, on_step: Callable[[Step[ArrayT]], object] | None = None, resume: Resume | None = None, episodes: int | None = None, seed: int | None = None) -> RunStats"
-          },
-          "send": {
-            "kind": "function",
-            "signature": "send(actions: Mapping[str, Any], observation: Observation) -> dict[str, int | None]"
-          },
-          "stats": {
-            "kind": "function",
-            "signature": "stats() -> RunStats"
-          },
-          "stop": {
-            "kind": "function",
-            "signature": "stop() -> None"
-          }
-        },
-        "signature": "Controller(spec: Mapping[str, Any] | None = None, *, hz: float | None = None, inputs: Mapping[str, Any] | None = None, actions: Mapping[str, Any] | None = None, allow: Sequence[Conversion] | None = None, session: Host | str | None = None, name: str = 'controller', priority: str = 'model', timeout: float | None = 10.0, publishes: Mapping[str, Any] | None = None) -> None",
-        "stability": "Experimental"
-      },
-      "Host": {
-        "kind": "class",
-        "members": {
-          "address": {
-            "kind": "property",
-            "signature": "property address: str"
-          },
-          "close": {
-            "kind": "function",
-            "signature": "close()"
-          },
-          "health": {
-            "kind": "function",
-            "signature": "health()"
-          }
-        },
-        "signature": "Host(address: str = ':0', *, lease_grace_ms: int = 250, insecure: bool = False, board_data: BoardData | Literal['udp', 'tcp', 'udp-only'] | None = None)",
-        "stability": "Experimental"
-      },
-      "Meta": {
-        "kind": "class",
-        "members": {
-          "ages_ns": {
-            "kind": "attribute",
-            "signature": "ages_ns: dict[str, int | None]"
-          },
-          "based_on": {
-            "kind": "attribute",
-            "signature": "based_on: list[tuple[int, int, int]]"
-          },
-          "blank": {
-            "kind": "attribute",
-            "signature": "blank: frozenset[str]"
-          },
-          "padded": {
-            "kind": "attribute",
-            "signature": "padded: dict[str, int]"
-          },
-          "seqs": {
-            "kind": "attribute",
-            "signature": "seqs: dict[str, tuple[int, int] | None]"
-          },
-          "skew_ns": {
-            "kind": "attribute",
-            "signature": "skew_ns: int"
-          },
-          "stale": {
-            "kind": "attribute",
-            "signature": "stale: frozenset[str]"
-          },
-          "time_ns": {
-            "kind": "attribute",
-            "signature": "time_ns: int"
-          }
-        },
-        "signature": "Meta(native: V2Observation)",
-        "stability": "Experimental"
-      },
-      "Observation": {
-        "kind": "class",
-        "members": {
-          "age_ms": {
-            "kind": "function",
-            "signature": "age_ms(name: str)"
-          },
-          "meta": {
-            "kind": "attribute",
-            "signature": "meta: Meta"
-          }
-        },
-        "signature": "Observation(native: V2Observation, bridge: ValueBridge = identity_bridge)",
-        "stability": "Experimental"
-      },
-      "Part": {
-        "kind": "type alias",
-        "signature": "Part = rlmesh.realtime.Part[np.ndarray[Any, Any]]",
-        "stability": "Experimental"
-      },
-      "Rate": {
-        "kind": "class",
-        "members": {
-          "missed": {
-            "kind": "property",
-            "signature": "property missed: int"
-          },
-          "sleep": {
-            "kind": "function",
-            "signature": "sleep()"
-          }
-        },
-        "signature": "Rate(hz: float)",
-        "stability": "Experimental"
-      },
-      "Resume": {
-        "kind": "class",
-        "members": {
-          "AUTO": {
-            "kind": "attribute",
-            "signature": "AUTO"
-          },
-          "MANUAL": {
-            "kind": "attribute",
-            "signature": "MANUAL"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "Robot": {
-        "kind": "class",
-        "members": {
-          "add": {
-            "kind": "function",
-            "signature": "add(path: str, part: Any) -> Part[ArrayT]"
-          },
-          "address": {
-            "kind": "property",
-            "signature": "property address: str"
-          },
-          "arm": {
-            "kind": "function",
-            "signature": "arm() -> None"
-          },
-          "clear_estop": {
-            "kind": "function",
-            "signature": "clear_estop(*, timeout: float = 2.0) -> bool"
-          },
-          "close": {
-            "kind": "function",
-            "signature": "close() -> None"
-          },
-          "connect": {
-            "kind": "function",
-            "signature": "connect() -> Self"
-          },
-          "control": {
-            "kind": "function",
-            "signature": "control(safe: Mapping[str, Callable[[], object]]) -> Control"
-          },
-          "disarm": {
-            "kind": "function",
-            "signature": "disarm() -> None"
-          },
-          "estop": {
-            "kind": "function",
-            "signature": "estop(reason: str = 'estop') -> None"
-          },
-          "health": {
-            "kind": "function",
-            "signature": "health(*, wait: bool = False, timeout: float | None = None) -> Health"
-          },
-          "held": {
-            "kind": "property",
-            "signature": "property held: list[Held]"
-          },
-          "keep": {
-            "kind": "function",
-            "signature": "keep(label: str = 'keep') -> None"
-          },
-          "mode": {
-            "kind": "property",
-            "signature": "property mode: str"
-          },
-          "mode_reason": {
-            "kind": "property",
-            "signature": "property mode_reason: str"
-          },
-          "name": {
-            "kind": "property",
-            "signature": "property name: str"
-          },
-          "now_ns": {
-            "kind": "function",
-            "signature": "now_ns() -> int"
-          },
-          "parts": {
-            "kind": "property",
-            "signature": "property parts: dict[str, str]"
-          },
-          "rearm": {
-            "kind": "function",
-            "signature": "rearm(robot: str) -> None"
-          },
-          "report_safe": {
-            "kind": "function",
-            "signature": "report_safe(reason: str) -> None"
-          },
-          "serve": {
-            "kind": "function",
-            "signature": "serve(step: Callable[[], Any], reset: Callable[[int | None, dict[str, Any] | None], Any] | None = None, *, background: bool = False, timeout: float = 10.0) -> None"
-          }
-        },
-        "signature": "Robot(name: str, *, session: Host | str = '', timeout: float = 10.0, on_handover: Callable[[str, str, str], None] | None = None, clock: Clock | Literal['wall', 'lockstep'] = Clock.WALL) -> None",
-        "stability": "Experimental"
-      },
-      "RunMode": {
-        "kind": "class",
-        "members": {
-          "COMMAND": {
-            "kind": "attribute",
-            "signature": "COMMAND"
-          },
-          "SHADOW": {
-            "kind": "attribute",
-            "signature": "SHADOW"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "Safe": {
-        "kind": "class",
-        "members": {
-          "HOLD": {
-            "kind": "attribute",
-            "signature": "HOLD: Safe"
-          },
-          "STOP": {
-            "kind": "attribute",
-            "signature": "STOP: Safe"
-          },
-          "custom": {
-            "kind": "function",
-            "signature": "custom(name: str)"
-          },
-          "name": {
-            "kind": "attribute",
-            "signature": "name"
-          }
-        },
-        "signature": "Safe(name: str)",
-        "stability": "Experimental"
-      },
-      "SessionException": {
-        "kind": "class",
-        "stability": "Experimental"
-      },
-      "SessionLost": {
-        "kind": "class",
-        "members": {
-          "reason": {
-            "kind": "attribute",
-            "signature": "reason: str"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "SessionRecorder": {
-        "kind": "class",
-        "members": {
-          "close": {
-            "kind": "function",
-            "signature": "close()"
-          },
-          "path": {
-            "kind": "property",
-            "signature": "property path: str"
-          },
-          "stats": {
-            "kind": "attribute",
-            "signature": "stats: dict[str, Any] | None"
-          }
-        },
-        "signature": "SessionRecorder(path: str | os.PathLike[str], *, session: Host | str, name: str = 'recorder', timeout: float = 10.0)",
-        "stability": "Experimental"
-      },
-      "SessionRefused": {
-        "kind": "class",
-        "members": {
-          "status": {
-            "kind": "attribute",
-            "signature": "status: str"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "StartSkipped": {
-        "kind": "class",
-        "members": {
-          "gaps": {
-            "kind": "attribute",
-            "signature": "gaps: list[str]"
-          },
-          "reason": {
-            "kind": "attribute",
-            "signature": "reason: str"
-          },
-          "stale": {
-            "kind": "attribute",
-            "signature": "stale: list[str]"
-          },
-          "waiting": {
-            "kind": "attribute",
-            "signature": "waiting: list[str]"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "Step": {
-        "kind": "type alias",
-        "signature": "Step = rlmesh.realtime.Step[np.ndarray[Any, Any]]",
-        "stability": "Experimental"
-      },
-      "Tick": {
-        "kind": "type alias",
-        "signature": "Tick = rlmesh.realtime.Tick[np.ndarray[Any, Any]]",
-        "stability": "Experimental"
-      },
-      "actions": {
-        "kind": "module",
-        "stability": "Experimental"
-      },
-      "drive": {
-        "kind": "function",
-        "signature": "drive(spec: Mapping[str, Any], robot: str | None, predict: Predict, *, session: Host | str, name: str = 'controller', priority: str = 'model', under: str | None = None, at: Mapping[str, str] | None = None, names: Mapping[str, str] | None = None, allow: Sequence[Conversion] | None = None, duration: float | None = None, mode: RunMode = RunMode.COMMAND, on_step: Callable[[Step[Any]], object] | None = None, timeout: float | None = 10.0, publishes: Mapping[str, Any] | None = None, resume: Resume | None = None, episodes: int | None = None, seed: int | None = None, **captures: str) -> RunStats",
-        "stability": "Experimental"
-      },
-      "inputs": {
-        "kind": "module",
-        "stability": "Experimental"
-      },
-      "parse_address": {
-        "kind": "function",
-        "signature": "parse_address(text: str, session: bool = False)",
-        "stability": "Experimental"
-      },
-      "parts": {
-        "kind": "module",
-        "stability": "Experimental"
-      },
-      "read_recording": {
-        "kind": "function",
-        "signature": "read_recording(path: str | os.PathLike[str])",
-        "stability": "Experimental"
-      },
-      "results": {
-        "kind": "module",
-        "stability": "Experimental"
-      }
-    }
-  },
   "rlmesh.params": {
     "exports": [
       "PARAM_METADATA_KEY",
@@ -5549,861 +4865,25 @@
       }
     }
   },
-  "rlmesh.realtime": {
-    "exports": [
-      "BindingRefused",
-      "BindingTable",
-      "BoardData",
-      "Clock",
-      "Command",
-      "Controller",
-      "Host",
-      "Meta",
-      "Observation",
-      "Part",
-      "Rate",
-      "Resume",
-      "Robot",
-      "RunMode",
-      "Safe",
-      "SessionException",
-      "SessionLost",
-      "SessionRecorder",
-      "SessionRefused",
-      "StartSkipped",
-      "Step",
-      "Tick",
-      "actions",
-      "drive",
-      "inputs",
-      "parse_address",
-      "parts",
-      "read_recording",
-      "results"
-    ],
-    "objects": {
-      "BindingRefused": {
-        "kind": "class",
-        "members": {
-          "problems": {
-            "kind": "attribute",
-            "signature": "problems: list[tuple[str, str, str]]"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "BindingTable": {
-        "kind": "class",
-        "members": {
-          "fingerprint": {
-            "kind": "attribute",
-            "signature": "fingerprint: str"
-          },
-          "json": {
-            "kind": "attribute",
-            "signature": "json: dict[str, Any]"
-          },
-          "replan_hz": {
-            "kind": "attribute",
-            "signature": "replan_hz: float"
-          },
-          "table": {
-            "kind": "attribute",
-            "signature": "table: str"
-          },
-          "warnings": {
-            "kind": "attribute",
-            "signature": "warnings: list[str]"
-          }
-        },
-        "signature": "BindingTable(native: V2Controller)",
-        "stability": "Experimental"
-      },
-      "BoardData": {
-        "kind": "class",
-        "members": {
-          "TCP": {
-            "kind": "attribute",
-            "signature": "TCP"
-          },
-          "UDP": {
-            "kind": "attribute",
-            "signature": "UDP"
-          },
-          "UDP_ONLY": {
-            "kind": "attribute",
-            "signature": "UDP_ONLY"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "Clock": {
-        "kind": "class",
-        "members": {
-          "LOCKSTEP": {
-            "kind": "attribute",
-            "signature": "LOCKSTEP"
-          },
-          "WALL": {
-            "kind": "attribute",
-            "signature": "WALL"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "Command": {
-        "kind": "class",
-        "members": {
-          "ABSOLUTE": {
-            "kind": "attribute",
-            "signature": "ABSOLUTE"
-          },
-          "DELTA": {
-            "kind": "attribute",
-            "signature": "DELTA"
-          },
-          "POSITION": {
-            "kind": "attribute",
-            "signature": "POSITION"
-          },
-          "SET": {
-            "kind": "attribute",
-            "signature": "SET"
-          },
-          "TORQUE": {
-            "kind": "attribute",
-            "signature": "TORQUE"
-          },
-          "VELOCITY": {
-            "kind": "attribute",
-            "signature": "VELOCITY"
-          },
-          "WRENCH": {
-            "kind": "attribute",
-            "signature": "WRENCH"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "Controller": {
-        "kind": "class",
-        "members": {
-          "acquire": {
-            "kind": "function",
-            "signature": "acquire() -> dict[str, int]"
-          },
-          "bind": {
-            "kind": "function",
-            "signature": "bind(robot: str | SupportsResetStep | SupportsMake | None = None, *, under: str | None = None, at: Mapping[str, str] | None = None, names: Mapping[str, str] | None = None, allow: Sequence[Conversion] | None = None, timeout: float | None | Literal['controller'] = 'controller', **captures: str) -> Self"
-          },
-          "binding": {
-            "kind": "property",
-            "signature": "property binding: BindingTable"
-          },
-          "clock": {
-            "kind": "property",
-            "signature": "property clock: Clock"
-          },
-          "close": {
-            "kind": "function",
-            "signature": "close() -> None"
-          },
-          "events": {
-            "kind": "function",
-            "signature": "events() -> list[Event]"
-          },
-          "health": {
-            "kind": "function",
-            "signature": "health(*, wait: bool = False, timeout: float | None = None) -> Health"
-          },
-          "held": {
-            "kind": "property",
-            "signature": "property held: list[Held]"
-          },
-          "holds": {
-            "kind": "property",
-            "signature": "property holds: bool"
-          },
-          "name": {
-            "kind": "property",
-            "signature": "property name: str"
-          },
-          "observe": {
-            "kind": "function",
-            "signature": "observe() -> Observation"
-          },
-          "publish": {
-            "kind": "function",
-            "signature": "publish(path: str, value: object = None, /, *, capture_ns: int | None = None, **fields: object) -> int | None"
-          },
-          "release": {
-            "kind": "function",
-            "signature": "release(*, to: str | None = None) -> list[HandBack] | None"
-          },
-          "resume": {
-            "kind": "function",
-            "signature": "resume() -> list[str]"
-          },
-          "run": {
-            "kind": "function",
-            "signature": "run(predict: Predict, *, duration: float | None = None, mode: RunMode = RunMode.COMMAND, on_step: Callable[[Step[ArrayT]], object] | None = None, resume: Resume | None = None, episodes: int | None = None, seed: int | None = None) -> RunStats"
-          },
-          "send": {
-            "kind": "function",
-            "signature": "send(actions: Mapping[str, Any], observation: Observation) -> dict[str, int | None]"
-          },
-          "stats": {
-            "kind": "function",
-            "signature": "stats() -> RunStats"
-          },
-          "stop": {
-            "kind": "function",
-            "signature": "stop() -> None"
-          }
-        },
-        "signature": "Controller(spec: Mapping[str, Any] | None = None, *, hz: float | None = None, inputs: Mapping[str, Any] | None = None, actions: Mapping[str, Any] | None = None, allow: Sequence[Conversion] | None = None, session: Host | str | None = None, name: str = 'controller', priority: str = 'model', timeout: float | None = 10.0, publishes: Mapping[str, Any] | None = None)",
-        "stability": "Experimental"
-      },
-      "Host": {
-        "kind": "class",
-        "members": {
-          "address": {
-            "kind": "property",
-            "signature": "property address: str"
-          },
-          "close": {
-            "kind": "function",
-            "signature": "close() -> None"
-          },
-          "health": {
-            "kind": "function",
-            "signature": "health() -> list[HostLink]"
-          }
-        },
-        "signature": "Host(address: str = ':0', *, lease_grace_ms: int = 250, insecure: bool = False, board_data: BoardData | Literal['udp', 'tcp', 'udp-only'] | None = None)",
-        "stability": "Experimental"
-      },
-      "Meta": {
-        "kind": "class",
-        "members": {
-          "ages_ns": {
-            "kind": "attribute",
-            "signature": "ages_ns: dict[str, int | None]"
-          },
-          "based_on": {
-            "kind": "attribute",
-            "signature": "based_on: list[tuple[int, int, int]]"
-          },
-          "blank": {
-            "kind": "attribute",
-            "signature": "blank: frozenset[str]"
-          },
-          "padded": {
-            "kind": "attribute",
-            "signature": "padded: dict[str, int]"
-          },
-          "seqs": {
-            "kind": "attribute",
-            "signature": "seqs: dict[str, tuple[int, int] | None]"
-          },
-          "skew_ns": {
-            "kind": "attribute",
-            "signature": "skew_ns: int"
-          },
-          "stale": {
-            "kind": "attribute",
-            "signature": "stale: frozenset[str]"
-          },
-          "time_ns": {
-            "kind": "attribute",
-            "signature": "time_ns: int"
-          }
-        },
-        "signature": "Meta(native: V2Observation)",
-        "stability": "Experimental"
-      },
-      "Observation": {
-        "kind": "class",
-        "members": {
-          "age_ms": {
-            "kind": "function",
-            "signature": "age_ms(name: str) -> float | None"
-          },
-          "meta": {
-            "kind": "attribute",
-            "signature": "meta: Meta"
-          }
-        },
-        "signature": "Observation(native: V2Observation, bridge: ValueBridge = identity_bridge)",
-        "stability": "Experimental"
-      },
-      "Part": {
-        "kind": "class",
-        "members": {
-          "commanded": {
-            "kind": "property",
-            "signature": "property commanded: bool"
-          },
-          "due": {
-            "kind": "function",
-            "signature": "due() -> ArrayT | dict[str, ArrayT] | None"
-          },
-          "edge_stats": {
-            "kind": "function",
-            "signature": "edge_stats() -> EdgeStats"
-          },
-          "kind": {
-            "kind": "property",
-            "signature": "property kind: str"
-          },
-          "path": {
-            "kind": "attribute",
-            "signature": "path: str"
-          },
-          "publish": {
-            "kind": "function",
-            "signature": "publish(value: object = None, /, *, capture_ns: int | None = None, **fields: object) -> int | None"
-          },
-          "publish_jpeg": {
-            "kind": "function",
-            "signature": "publish_jpeg(jpeg: bytes | bytearray | memoryview, /, *, capture_ns: int | None = None) -> None"
-          },
-          "safe": {
-            "kind": "property",
-            "signature": "property safe: bool"
-          },
-          "tick": {
-            "kind": "attribute",
-            "signature": "tick: Tick[ArrayT] | None"
-          }
-        },
-        "signature": "Part(robot: Robot[ArrayT], path: str)",
-        "stability": "Experimental"
-      },
-      "Rate": {
-        "kind": "class",
-        "members": {
-          "missed": {
-            "kind": "property",
-            "signature": "property missed: int"
-          },
-          "sleep": {
-            "kind": "function",
-            "signature": "sleep() -> int"
-          }
-        },
-        "signature": "Rate(hz: float)",
-        "stability": "Experimental"
-      },
-      "Resume": {
-        "kind": "class",
-        "members": {
-          "AUTO": {
-            "kind": "attribute",
-            "signature": "AUTO"
-          },
-          "MANUAL": {
-            "kind": "attribute",
-            "signature": "MANUAL"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "Robot": {
-        "kind": "class",
-        "members": {
-          "add": {
-            "kind": "function",
-            "signature": "add(path: str, part: Any) -> Part[ArrayT]"
-          },
-          "address": {
-            "kind": "property",
-            "signature": "property address: str"
-          },
-          "arm": {
-            "kind": "function",
-            "signature": "arm() -> None"
-          },
-          "clear_estop": {
-            "kind": "function",
-            "signature": "clear_estop(*, timeout: float = 2.0) -> bool"
-          },
-          "close": {
-            "kind": "function",
-            "signature": "close() -> None"
-          },
-          "connect": {
-            "kind": "function",
-            "signature": "connect() -> Self"
-          },
-          "control": {
-            "kind": "function",
-            "signature": "control(safe: Mapping[str, Callable[[], object]]) -> Control"
-          },
-          "disarm": {
-            "kind": "function",
-            "signature": "disarm() -> None"
-          },
-          "estop": {
-            "kind": "function",
-            "signature": "estop(reason: str = 'estop') -> None"
-          },
-          "health": {
-            "kind": "function",
-            "signature": "health(*, wait: bool = False, timeout: float | None = None) -> Health"
-          },
-          "held": {
-            "kind": "property",
-            "signature": "property held: list[Held]"
-          },
-          "keep": {
-            "kind": "function",
-            "signature": "keep(label: str = 'keep') -> None"
-          },
-          "mode": {
-            "kind": "property",
-            "signature": "property mode: str"
-          },
-          "mode_reason": {
-            "kind": "property",
-            "signature": "property mode_reason: str"
-          },
-          "name": {
-            "kind": "property",
-            "signature": "property name: str"
-          },
-          "now_ns": {
-            "kind": "function",
-            "signature": "now_ns() -> int"
-          },
-          "parts": {
-            "kind": "property",
-            "signature": "property parts: dict[str, str]"
-          },
-          "rearm": {
-            "kind": "function",
-            "signature": "rearm(robot: str) -> None"
-          },
-          "report_safe": {
-            "kind": "function",
-            "signature": "report_safe(reason: str) -> None"
-          },
-          "serve": {
-            "kind": "function",
-            "signature": "serve(step: Callable[[], Any], reset: Callable[[int | None, dict[str, Any] | None], Any] | None = None, *, background: bool = False, timeout: float = 10.0) -> None"
-          }
-        },
-        "signature": "Robot(name: str, *, session: Host | str = '', timeout: float = 10.0, on_handover: Callable[[str, str, str], None] | None = None, clock: Clock | Literal['wall', 'lockstep'] = Clock.WALL)",
-        "stability": "Experimental"
-      },
-      "RunMode": {
-        "kind": "class",
-        "members": {
-          "COMMAND": {
-            "kind": "attribute",
-            "signature": "COMMAND"
-          },
-          "SHADOW": {
-            "kind": "attribute",
-            "signature": "SHADOW"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "Safe": {
-        "kind": "class",
-        "members": {
-          "HOLD": {
-            "kind": "attribute",
-            "signature": "HOLD: Safe"
-          },
-          "STOP": {
-            "kind": "attribute",
-            "signature": "STOP: Safe"
-          },
-          "custom": {
-            "kind": "function",
-            "signature": "custom(name: str) -> Safe"
-          },
-          "name": {
-            "kind": "attribute",
-            "signature": "name"
-          }
-        },
-        "signature": "Safe(name: str)",
-        "stability": "Experimental"
-      },
-      "SessionException": {
-        "kind": "class",
-        "stability": "Experimental"
-      },
-      "SessionLost": {
-        "kind": "class",
-        "members": {
-          "reason": {
-            "kind": "attribute",
-            "signature": "reason: str"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "SessionRecorder": {
-        "kind": "class",
-        "members": {
-          "close": {
-            "kind": "function",
-            "signature": "close() -> dict[str, Any] | None"
-          },
-          "path": {
-            "kind": "property",
-            "signature": "property path: str"
-          },
-          "stats": {
-            "kind": "attribute",
-            "signature": "stats: dict[str, Any] | None"
-          }
-        },
-        "signature": "SessionRecorder(path: str | os.PathLike[str], *, session: Host | str, name: str = 'recorder', timeout: float = 10.0)",
-        "stability": "Experimental"
-      },
-      "SessionRefused": {
-        "kind": "class",
-        "members": {
-          "status": {
-            "kind": "attribute",
-            "signature": "status: str"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "StartSkipped": {
-        "kind": "class",
-        "members": {
-          "gaps": {
-            "kind": "attribute",
-            "signature": "gaps: list[str]"
-          },
-          "reason": {
-            "kind": "attribute",
-            "signature": "reason: str"
-          },
-          "stale": {
-            "kind": "attribute",
-            "signature": "stale: list[str]"
-          },
-          "waiting": {
-            "kind": "attribute",
-            "signature": "waiting: list[str]"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "Step": {
-        "kind": "class",
-        "members": {
-          "actions": {
-            "kind": "attribute",
-            "signature": "actions: dict[str, dict[str, ArrayT] | None]"
-          },
-          "parts": {
-            "kind": "attribute",
-            "signature": "parts: dict[str, str | None]"
-          },
-          "seqs": {
-            "kind": "attribute",
-            "signature": "seqs: dict[str, int | None]"
-          },
-          "shadow": {
-            "kind": "attribute",
-            "signature": "shadow: bool"
-          },
-          "time_ns": {
-            "kind": "attribute",
-            "signature": "time_ns: int"
-          }
-        },
-        "signature": "Step(native: Mapping[str, Any], bridge: ValueBridge = identity_bridge)",
-        "stability": "Experimental"
-      },
-      "Tick": {
-        "kind": "class",
-        "members": {
-          "based_on": {
-            "kind": "attribute",
-            "signature": "based_on: list[tuple[str, int, int]]"
-          },
-          "chunk_seq": {
-            "kind": "attribute",
-            "signature": "chunk_seq: int | None"
-          },
-          "handover": {
-            "kind": "attribute",
-            "signature": "handover: tuple[str, str, str] | None"
-          },
-          "index": {
-            "kind": "attribute",
-            "signature": "index: int | None"
-          },
-          "lease_token": {
-            "kind": "attribute",
-            "signature": "lease_token: int | None"
-          },
-          "mode": {
-            "kind": "attribute",
-            "signature": "mode: str"
-          },
-          "path": {
-            "kind": "attribute",
-            "signature": "path: str"
-          },
-          "received_ns": {
-            "kind": "attribute",
-            "signature": "received_ns: int | None"
-          },
-          "safe": {
-            "kind": "attribute",
-            "signature": "safe: str | None"
-          },
-          "slot_ns": {
-            "kind": "attribute",
-            "signature": "slot_ns: int | None"
-          },
-          "value": {
-            "kind": "attribute",
-            "signature": "value: ArrayT | dict[str, ArrayT] | None"
-          }
-        },
-        "signature": "Tick(native: V2Due, bridge: ValueBridge = identity_bridge)",
-        "stability": "Experimental"
-      },
-      "actions": {
-        "kind": "module",
-        "stability": "Experimental"
-      },
-      "drive": {
-        "kind": "function",
-        "signature": "drive(spec: Mapping[str, Any], robot: str | None, predict: Predict, *, session: Host | str, name: str = 'controller', priority: str = 'model', under: str | None = None, at: Mapping[str, str] | None = None, names: Mapping[str, str] | None = None, allow: Sequence[Conversion] | None = None, duration: float | None = None, mode: RunMode = RunMode.COMMAND, on_step: Callable[[Step[Any]], object] | None = None, timeout: float | None = 10.0, publishes: Mapping[str, Any] | None = None, resume: Resume | None = None, episodes: int | None = None, seed: int | None = None, **captures: str) -> RunStats",
-        "stability": "Experimental"
-      },
-      "inputs": {
-        "kind": "module",
-        "stability": "Experimental"
-      },
-      "parse_address": {
-        "kind": "function",
-        "signature": "parse_address(text: str, session: bool = False) -> dict[str, Any]",
-        "stability": "Experimental"
-      },
-      "parts": {
-        "kind": "module",
-        "stability": "Experimental"
-      },
-      "read_recording": {
-        "kind": "function",
-        "signature": "read_recording(path: str | os.PathLike[str]) -> dict[str, Any]",
-        "stability": "Experimental"
-      },
-      "results": {
-        "kind": "module",
-        "stability": "Experimental"
-      }
-    }
-  },
-  "rlmesh.realtime.actions": {
-    "exports": [
-      "custom",
-      "gripper",
-      "hand",
-      "joints",
-      "pose",
-      "switch",
-      "value",
-      "velocity",
-      "wrench"
-    ],
-    "objects": {
-      "custom": {
-        "kind": "function",
-        "signature": "custom(at: str | None = None, *, kind: str, fields: Mapping[str, Sequence[Any]], command: Command | str | None = None, frame: str | None = None, hz: float | None = None, chunk: int | None = None, units: Mapping[str, str] | None = None, scale: float | Sequence[float] | None = None, offset: float | Sequence[float] | None = None, range: tuple[float, float] | None = None, t0: Start | None = None, ttl_ms: float | None = None, optional: bool | None = None, allow: Sequence[Conversion] | None = None) -> Entry",
-        "stability": "Experimental"
-      },
-      "gripper": {
-        "kind": "function",
-        "signature": "gripper(at: str | None = None, *, command: Command | None = None, hz: float | None = None, chunk: int | None = None, open: float | None = None, closed: float | None = None, scale: float | Sequence[float] | None = None, offset: float | Sequence[float] | None = None, range: tuple[float, float] | None = None, t0: Start | None = None, ttl_ms: float | None = None, optional: bool | None = None, allow: Sequence[Conversion] | None = None) -> Entry",
-        "stability": "Experimental"
-      },
-      "hand": {
-        "kind": "function",
-        "signature": "hand(at: str | None = None, *, command: Command | None = None, hz: float | None = None, chunk: int | None = None, names: Sequence[str] | Literal['positional'] | None = None, count: int | None = None, units: Mapping[str, str] | None = None, scale: float | Sequence[float] | None = None, offset: float | Sequence[float] | None = None, range: tuple[float, float] | None = None, t0: Start | None = None, ttl_ms: float | None = None, optional: bool | None = None, allow: Sequence[Conversion] | None = None) -> Entry",
-        "stability": "Experimental"
-      },
-      "joints": {
-        "kind": "function",
-        "signature": "joints(at: str | None = None, *, command: Command | None = None, hz: float | None = None, chunk: int | None = None, names: Sequence[str] | Literal['positional'] | None = None, count: int | None = None, units: Mapping[str, str] | None = None, scale: float | Sequence[float] | None = None, offset: float | Sequence[float] | None = None, range: tuple[float, float] | None = None, t0: Start | None = None, ttl_ms: float | None = None, optional: bool | None = None, allow: Sequence[Conversion] | None = None) -> Entry",
-        "stability": "Experimental"
-      },
-      "pose": {
-        "kind": "function",
-        "signature": "pose(at: str | None = None, *, command: Command | None = None, reference: Literal['current', 'target'] | None = None, frame: str | None = None, child: str | None = None, rotation: Rotation | None = None, hz: float | None = None, chunk: int | None = None, units: Mapping[str, str] | None = None, scale: float | Sequence[float] | None = None, offset: float | Sequence[float] | None = None, t0: Start | None = None, ttl_ms: float | None = None, optional: bool | None = None, allow: Sequence[Conversion] | None = None) -> Entry",
-        "stability": "Experimental"
-      },
-      "switch": {
-        "kind": "function",
-        "signature": "switch(at: str | None = None, *, command: Command | None = None, hz: float | None = None, chunk: int | None = None, t0: Start | None = None, ttl_ms: float | None = None, optional: bool | None = None, allow: Sequence[Conversion] | None = None) -> Entry",
-        "stability": "Experimental"
-      },
-      "value": {
-        "kind": "function",
-        "signature": "value(at: str | None = None, *, command: Command | None = None, hz: float | None = None, chunk: int | None = None, units: Mapping[str, str] | None = None, scale: float | Sequence[float] | None = None, offset: float | Sequence[float] | None = None, range: tuple[float, float] | None = None, t0: Start | None = None, ttl_ms: float | None = None, optional: bool | None = None, allow: Sequence[Conversion] | None = None) -> Entry",
-        "stability": "Experimental"
-      },
-      "velocity": {
-        "kind": "function",
-        "signature": "velocity(at: str | None = None, *, command: Command | None = None, frame: str | None = None, hz: float | None = None, chunk: int | None = None, units: Mapping[str, str] | None = None, scale: float | Sequence[float] | None = None, offset: float | Sequence[float] | None = None, range: tuple[float, float] | None = None, t0: Start | None = None, ttl_ms: float | None = None, optional: bool | None = None, allow: Sequence[Conversion] | None = None) -> Entry",
-        "stability": "Experimental"
-      },
-      "wrench": {
-        "kind": "function",
-        "signature": "wrench(at: str | None = None, *, command: Command | None = None, frame: str | None = None, hz: float | None = None, chunk: int | None = None, units: Mapping[str, str] | None = None, scale: float | Sequence[float] | None = None, offset: float | Sequence[float] | None = None, range: tuple[float, float] | None = None, t0: Start | None = None, ttl_ms: float | None = None, optional: bool | None = None, allow: Sequence[Conversion] | None = None) -> Entry",
-        "stability": "Experimental"
-      }
-    }
-  },
-  "rlmesh.realtime.inputs": {
-    "exports": [
-      "camera",
-      "custom",
-      "depth",
-      "gripper",
-      "hand",
-      "imu",
-      "joints",
-      "of",
-      "pose",
-      "reward",
-      "success",
-      "switch",
-      "tactile",
-      "text",
-      "value",
-      "velocity",
-      "wrench"
-    ],
-    "objects": {
-      "camera": {
-        "kind": "function",
-        "signature": "camera(at: str | None = None, *, size: int | tuple[int, int] | None = None, layout: Literal['hwc', 'chw'] | None = None, format: Literal['rgb8', 'bgr8', 'mono8'] | None = None, resample: Literal['bilinear', 'bilinear_aa', 'bicubic_aa', 'lanczos3_aa', 'area'] | None = None, crop: float | None = None, upside_down: bool | None = None, dtype: DType | None = None, range: tuple[float, float] | None = None, frame: str | None = None, optional: bool | None = None, max_age_ms: float | None = None, history: int | None = None, history_hz: float | None = None, allow: Sequence[Conversion] | None = None) -> Entry",
-        "stability": "Experimental"
-      },
-      "custom": {
-        "kind": "function",
-        "signature": "custom(at: str | None = None, *, kind: str, fields: Mapping[str, Sequence[Any]], frame: str | None = None, units: Mapping[str, str] | None = None, scale: float | Sequence[float] | None = None, offset: float | Sequence[float] | None = None, range: tuple[float, float] | None = None, source: Source | None = None, optional: bool | None = None, max_age_ms: float | None = None, history: int | None = None, history_hz: float | None = None, allow: Sequence[Conversion] | None = None) -> Entry",
-        "stability": "Experimental"
-      },
-      "depth": {
-        "kind": "function",
-        "signature": "depth(at: str | None = None, *, size: int | tuple[int, int] | None = None, crop: float | None = None, upside_down: bool | None = None, dtype: DType | None = None, units: Mapping[str, str] | None = None, range: tuple[float, float] | None = None, frame: str | None = None, optional: bool | None = None, max_age_ms: float | None = None, history: int | None = None, history_hz: float | None = None, allow: Sequence[Conversion] | None = None) -> Entry",
-        "stability": "Experimental"
-      },
-      "gripper": {
-        "kind": "function",
-        "signature": "gripper(at: str | None = None, *, dtype: DType | None = None, scale: float | Sequence[float] | None = None, offset: float | Sequence[float] | None = None, range: tuple[float, float] | None = None, source: Source | None = None, optional: bool | None = None, max_age_ms: float | None = None, history: int | None = None, history_hz: float | None = None, allow: Sequence[Conversion] | None = None) -> Entry",
-        "stability": "Experimental"
-      },
-      "hand": {
-        "kind": "function",
-        "signature": "hand(at: str | None = None, *, names: Sequence[str] | Literal['positional'] | None = None, count: int | None = None, fields: Sequence[JointField] | None = None, dtype: DType | None = None, units: Mapping[str, str] | None = None, scale: float | Sequence[float] | None = None, offset: float | Sequence[float] | None = None, range: tuple[float, float] | None = None, source: Source | None = None, optional: bool | None = None, max_age_ms: float | None = None, history: int | None = None, history_hz: float | None = None, allow: Sequence[Conversion] | None = None) -> Entry",
-        "stability": "Experimental"
-      },
-      "imu": {
-        "kind": "function",
-        "signature": "imu(at: str | None = None, *, frame: str | None = None, fields: Sequence[ImuField] | None = None, rotation: Rotation | None = None, dtype: DType | None = None, units: Mapping[str, str] | None = None, scale: float | Sequence[float] | None = None, offset: float | Sequence[float] | None = None, optional: bool | None = None, max_age_ms: float | None = None, history: int | None = None, history_hz: float | None = None, allow: Sequence[Conversion] | None = None) -> Entry",
-        "stability": "Experimental"
-      },
-      "joints": {
-        "kind": "function",
-        "signature": "joints(at: str | None = None, *, names: Sequence[str] | Literal['positional'] | None = None, count: int | None = None, fields: Sequence[JointField] | None = None, dtype: DType | None = None, units: Mapping[str, str] | None = None, scale: float | Sequence[float] | None = None, offset: float | Sequence[float] | None = None, range: tuple[float, float] | None = None, source: Source | None = None, optional: bool | None = None, max_age_ms: float | None = None, history: int | None = None, history_hz: float | None = None, allow: Sequence[Conversion] | None = None) -> Entry",
-        "stability": "Experimental"
-      },
-      "of": {
-        "kind": "function",
-        "signature": "of(part: Any, at: str | None = None, **options: Any) -> Entry",
-        "stability": "Experimental"
-      },
-      "pose": {
-        "kind": "function",
-        "signature": "pose(at: str | None = None, *, frame: str | None = None, child: str | None = None, fields: Sequence[PoseField] | None = None, rotation: Rotation | None = None, dtype: DType | None = None, units: Mapping[str, str] | None = None, scale: float | Sequence[float] | None = None, offset: float | Sequence[float] | None = None, source: Source | None = None, optional: bool | None = None, max_age_ms: float | None = None, history: int | None = None, history_hz: float | None = None, allow: Sequence[Conversion] | None = None) -> Entry",
-        "stability": "Experimental"
-      },
-      "reward": {
-        "kind": "function",
-        "signature": "reward(at: str | None = None, *, optional: bool | None = None, max_age_ms: float | None = None, allow: Sequence[Conversion] | None = None) -> Entry",
-        "stability": "Experimental"
-      },
-      "success": {
-        "kind": "function",
-        "signature": "success(at: str | None = None, *, optional: bool | None = None, max_age_ms: float | None = None, allow: Sequence[Conversion] | None = None) -> Entry",
-        "stability": "Experimental"
-      },
-      "switch": {
-        "kind": "function",
-        "signature": "switch(at: str | None = None, *, dtype: DType | None = None, source: Source | None = None, optional: bool | None = None, max_age_ms: float | None = None, history: int | None = None, history_hz: float | None = None, allow: Sequence[Conversion] | None = None) -> Entry",
-        "stability": "Experimental"
-      },
-      "tactile": {
-        "kind": "function",
-        "signature": "tactile(at: str | None = None, *, shape: Sequence[int] | None = None, dtype: DType | None = None, scale: float | Sequence[float] | None = None, offset: float | Sequence[float] | None = None, range: tuple[float, float] | None = None, optional: bool | None = None, max_age_ms: float | None = None, history: int | None = None, history_hz: float | None = None, allow: Sequence[Conversion] | None = None) -> Entry",
-        "stability": "Experimental"
-      },
-      "text": {
-        "kind": "function",
-        "signature": "text(at: str | None = None, *, optional: bool | None = None, max_age_ms: float | None = None, allow: Sequence[Conversion] | None = None) -> Entry",
-        "stability": "Experimental"
-      },
-      "value": {
-        "kind": "function",
-        "signature": "value(at: str | None = None, *, dtype: DType | None = None, units: Mapping[str, str] | None = None, scale: float | Sequence[float] | None = None, offset: float | Sequence[float] | None = None, range: tuple[float, float] | None = None, source: Source | None = None, optional: bool | None = None, max_age_ms: float | None = None, history: int | None = None, history_hz: float | None = None, allow: Sequence[Conversion] | None = None) -> Entry",
-        "stability": "Experimental"
-      },
-      "velocity": {
-        "kind": "function",
-        "signature": "velocity(at: str | None = None, *, frame: str | None = None, fields: Sequence[VelocityField] | None = None, dtype: DType | None = None, units: Mapping[str, str] | None = None, scale: float | Sequence[float] | None = None, offset: float | Sequence[float] | None = None, range: tuple[float, float] | None = None, source: Source | None = None, optional: bool | None = None, max_age_ms: float | None = None, history: int | None = None, history_hz: float | None = None, allow: Sequence[Conversion] | None = None) -> Entry",
-        "stability": "Experimental"
-      },
-      "wrench": {
-        "kind": "function",
-        "signature": "wrench(at: str | None = None, *, frame: str | None = None, point: str | None = None, fields: Sequence[WrenchField] | None = None, dtype: DType | None = None, units: Mapping[str, str] | None = None, scale: float | Sequence[float] | None = None, offset: float | Sequence[float] | None = None, range: tuple[float, float] | None = None, source: Source | None = None, optional: bool | None = None, max_age_ms: float | None = None, history: int | None = None, history_hz: float | None = None, allow: Sequence[Conversion] | None = None) -> Entry",
-        "stability": "Experimental"
-      }
-    }
-  },
-  "rlmesh.realtime.lerobot": {
-    "exports": [
-      "export"
-    ],
-    "objects": {
-      "export": {
-        "kind": "function",
-        "signature": "export(source: str | os.PathLike[str], out: str | os.PathLike[str], *, repo_id: str, fps: int = 30, task: str = '', state: Sequence[str] | None = None) -> int",
-        "stability": "Experimental"
-      }
-    }
-  },
-  "rlmesh.realtime.parts": {
+  "rlmesh.parts": {
     "exports": [
       "Camera",
+      "Command",
       "Custom",
       "Depth",
       "Gripper",
       "Hand",
       "Imu",
       "Joints",
+      "Part",
       "Pose",
       "Reward",
+      "Safe",
       "Success",
       "Switch",
       "Tactile",
       "Text",
+      "Tick",
       "Value",
       "Velocity",
       "Wrench",
@@ -6471,6 +4951,40 @@
           }
         },
         "signature": "Camera(*, hz: float, width: int, height: int, encoding: str | None = None, quality: int | None = None, format: str | None = None, frame: str | None = None, fov_deg: float | None = None, intrinsics: Sequence[float] | None = None, mount: str | None = None, send: str | None = None, priority: str | None = None, doc: str | None = None, max_age_ms: float | None = None)",
+        "stability": "Experimental"
+      },
+      "Command": {
+        "kind": "class",
+        "members": {
+          "ABSOLUTE": {
+            "kind": "attribute",
+            "signature": "ABSOLUTE"
+          },
+          "DELTA": {
+            "kind": "attribute",
+            "signature": "DELTA"
+          },
+          "POSITION": {
+            "kind": "attribute",
+            "signature": "POSITION"
+          },
+          "SET": {
+            "kind": "attribute",
+            "signature": "SET"
+          },
+          "TORQUE": {
+            "kind": "attribute",
+            "signature": "TORQUE"
+          },
+          "VELOCITY": {
+            "kind": "attribute",
+            "signature": "VELOCITY"
+          },
+          "WRENCH": {
+            "kind": "attribute",
+            "signature": "WRENCH"
+          }
+        },
         "stability": "Experimental"
       },
       "Custom": {
@@ -6947,6 +5461,49 @@
         "signature": "Joints(*, names: Sequence[str] | None = None, hz: float, command: Command | None = None, safe: Safe | None = None, limits: Mapping[str, tuple[float, float]] | None = None, count: int | None = None, fields: Sequence[str] | None = None, prismatic: bool | None = None, dtype: str | None = None, units: Mapping[str, str] | None = None, range: Mapping[str, Any] | None = None, gains: Mapping[str, float] | None = None, control_hz: float | None = None, hold_max_ms: float | None = None, max_action_age_ms: float | None = None, max_clock_error_ms: float | None = None, latch: bool | None = None, merge: str | None = None, group: str | None = None, send: str | None = None, priority: str | None = None, doc: str | None = None, max_age_ms: float | None = None)",
         "stability": "Experimental"
       },
+      "Part": {
+        "kind": "class",
+        "members": {
+          "commanded": {
+            "kind": "property",
+            "signature": "property commanded: bool"
+          },
+          "due": {
+            "kind": "function",
+            "signature": "due() -> ArrayT | dict[str, ArrayT] | None"
+          },
+          "edge_stats": {
+            "kind": "function",
+            "signature": "edge_stats() -> EdgeStats"
+          },
+          "kind": {
+            "kind": "property",
+            "signature": "property kind: str"
+          },
+          "path": {
+            "kind": "attribute",
+            "signature": "path: str"
+          },
+          "publish": {
+            "kind": "function",
+            "signature": "publish(value: object = None, /, *, capture_ns: int | None = None, **fields: object) -> int | None"
+          },
+          "publish_jpeg": {
+            "kind": "function",
+            "signature": "publish_jpeg(jpeg: bytes | bytearray | memoryview, /, *, capture_ns: int | None = None) -> None"
+          },
+          "safe": {
+            "kind": "property",
+            "signature": "property safe: bool"
+          },
+          "tick": {
+            "kind": "attribute",
+            "signature": "tick: Tick[ArrayT] | None"
+          }
+        },
+        "signature": "Part(robot: Robot[ArrayT], path: str)",
+        "stability": "Experimental"
+      },
       "Pose": {
         "kind": "class",
         "members": {
@@ -7055,6 +5612,29 @@
           }
         },
         "signature": "Reward(*, priority: str | None = None, doc: str | None = None)",
+        "stability": "Experimental"
+      },
+      "Safe": {
+        "kind": "class",
+        "members": {
+          "HOLD": {
+            "kind": "attribute",
+            "signature": "HOLD: Safe"
+          },
+          "STOP": {
+            "kind": "attribute",
+            "signature": "STOP: Safe"
+          },
+          "custom": {
+            "kind": "function",
+            "signature": "custom(name: str) -> Safe"
+          },
+          "name": {
+            "kind": "attribute",
+            "signature": "name"
+          }
+        },
+        "signature": "Safe(name: str)",
         "stability": "Experimental"
       },
       "Success": {
@@ -7195,6 +5775,57 @@
           }
         },
         "signature": "Text(*, priority: str | None = None, doc: str | None = None)",
+        "stability": "Experimental"
+      },
+      "Tick": {
+        "kind": "class",
+        "members": {
+          "based_on": {
+            "kind": "attribute",
+            "signature": "based_on: list[tuple[str, int, int]]"
+          },
+          "chunk_seq": {
+            "kind": "attribute",
+            "signature": "chunk_seq: int | None"
+          },
+          "handover": {
+            "kind": "attribute",
+            "signature": "handover: tuple[str, str, str] | None"
+          },
+          "index": {
+            "kind": "attribute",
+            "signature": "index: int | None"
+          },
+          "lease_token": {
+            "kind": "attribute",
+            "signature": "lease_token: int | None"
+          },
+          "mode": {
+            "kind": "attribute",
+            "signature": "mode: str"
+          },
+          "path": {
+            "kind": "attribute",
+            "signature": "path: str"
+          },
+          "received_ns": {
+            "kind": "attribute",
+            "signature": "received_ns: int | None"
+          },
+          "safe": {
+            "kind": "attribute",
+            "signature": "safe: str | None"
+          },
+          "slot_ns": {
+            "kind": "attribute",
+            "signature": "slot_ns: int | None"
+          },
+          "value": {
+            "kind": "attribute",
+            "signature": "value: ArrayT | dict[str, ArrayT] | None"
+          }
+        },
+        "signature": "Tick(native: V2Due, bridge: ValueBridge = identity_bridge)",
         "stability": "Experimental"
       },
       "Value": {
@@ -7445,735 +6076,6 @@
       }
     }
   },
-  "rlmesh.realtime.results": {
-    "exports": [
-      "ChunkTiming",
-      "ClockRefusal",
-      "ControllerStats",
-      "DatagramEnd",
-      "DatagramRelay",
-      "EdgeClockRefusal",
-      "EdgeStats",
-      "Episode",
-      "Event",
-      "HandBack",
-      "Health",
-      "Held",
-      "HostLink",
-      "InferencePendingEvent",
-      "InputLostEvent",
-      "InputStats",
-      "Link",
-      "LinkRun",
-      "LockstepStats",
-      "NoticeEvent",
-      "ParkEvent",
-      "PathTime",
-      "Published",
-      "RateDriftEvent",
-      "ReboundEvent",
-      "RunStats"
-    ],
-    "objects": {
-      "ChunkTiming": {
-        "kind": "class",
-        "members": {
-          "accepted": {
-            "kind": "attribute",
-            "signature": "accepted: int"
-          },
-          "gap_max_ms": {
-            "kind": "attribute",
-            "signature": "gap_max_ms: float"
-          },
-          "late_max_ms": {
-            "kind": "attribute",
-            "signature": "late_max_ms: float"
-          },
-          "late_ms": {
-            "kind": "attribute",
-            "signature": "late_ms: list[int]"
-          },
-          "lost": {
-            "kind": "attribute",
-            "signature": "lost: int"
-          },
-          "received": {
-            "kind": "attribute",
-            "signature": "received: int"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "ClockRefusal": {
-        "kind": "class",
-        "members": {
-          "bound_ms": {
-            "kind": "attribute",
-            "signature": "bound_ms: float"
-          },
-          "error_ms": {
-            "kind": "attribute",
-            "signature": "error_ms: float"
-          },
-          "part": {
-            "kind": "attribute",
-            "signature": "part: str"
-          },
-          "participant": {
-            "kind": "attribute",
-            "signature": "participant: str"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "ControllerStats": {
-        "kind": "class",
-        "members": {
-          "aligned_to": {
-            "kind": "attribute",
-            "signature": "aligned_to: str | None"
-          },
-          "chunks_sent": {
-            "kind": "attribute",
-            "signature": "chunks_sent: int"
-          },
-          "clock": {
-            "kind": "attribute",
-            "signature": "clock: Literal['wall']"
-          },
-          "clock_refused": {
-            "kind": "attribute",
-            "signature": "clock_refused: list[str]"
-          },
-          "completions": {
-            "kind": "attribute",
-            "signature": "completions: int"
-          },
-          "drifting": {
-            "kind": "attribute",
-            "signature": "drifting: bool"
-          },
-          "inputs": {
-            "kind": "attribute",
-            "signature": "inputs: list[InputStats]"
-          },
-          "latency_max_ms": {
-            "kind": "attribute",
-            "signature": "latency_max_ms: float | None"
-          },
-          "latency_p50_ms": {
-            "kind": "attribute",
-            "signature": "latency_p50_ms: float | None"
-          },
-          "latency_p99_ms": {
-            "kind": "attribute",
-            "signature": "latency_p99_ms: float | None"
-          },
-          "parked": {
-            "kind": "attribute",
-            "signature": "parked: list[str]"
-          },
-          "phase_offset_ms": {
-            "kind": "attribute",
-            "signature": "phase_offset_ms: float"
-          },
-          "send_errors": {
-            "kind": "attribute",
-            "signature": "send_errors: int"
-          },
-          "shadow_predictions": {
-            "kind": "attribute",
-            "signature": "shadow_predictions: int"
-          },
-          "skipped": {
-            "kind": "attribute",
-            "signature": "skipped: dict[str, int]"
-          },
-          "starts": {
-            "kind": "attribute",
-            "signature": "starts: int"
-          },
-          "waiting": {
-            "kind": "attribute",
-            "signature": "waiting: str | None"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "DatagramEnd": {
-        "kind": "class",
-        "members": {
-          "active": {
-            "kind": "attribute",
-            "signature": "active: bool"
-          },
-          "fallbacks": {
-            "kind": "attribute",
-            "signature": "fallbacks: int"
-          },
-          "lost": {
-            "kind": "attribute",
-            "signature": "lost: int"
-          },
-          "received": {
-            "kind": "attribute",
-            "signature": "received: int"
-          },
-          "reordered": {
-            "kind": "attribute",
-            "signature": "reordered: int"
-          },
-          "sent": {
-            "kind": "attribute",
-            "signature": "sent: int"
-          },
-          "unopened": {
-            "kind": "attribute",
-            "signature": "unopened: int"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "DatagramRelay": {
-        "kind": "class",
-        "members": {
-          "max_ms": {
-            "kind": "attribute",
-            "signature": "max_ms: float"
-          },
-          "ms": {
-            "kind": "attribute",
-            "signature": "ms: list[int]"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "EdgeClockRefusal": {
-        "kind": "class",
-        "members": {
-          "bound_ms": {
-            "kind": "attribute",
-            "signature": "bound_ms: float"
-          },
-          "error_ms": {
-            "kind": "attribute",
-            "signature": "error_ms: float"
-          },
-          "message": {
-            "kind": "attribute",
-            "signature": "message: str"
-          },
-          "part": {
-            "kind": "attribute",
-            "signature": "part: str"
-          },
-          "participant": {
-            "kind": "attribute",
-            "signature": "participant: str"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "EdgeStats": {
-        "kind": "class",
-        "members": {
-          "accepted": {
-            "kind": "attribute",
-            "signature": "accepted: int"
-          },
-          "clamped": {
-            "kind": "attribute",
-            "signature": "clamped: int"
-          },
-          "clock_refused": {
-            "kind": "attribute",
-            "signature": "clock_refused: EdgeClockRefusal | None"
-          },
-          "gap_max_ms": {
-            "kind": "attribute",
-            "signature": "gap_max_ms: float"
-          },
-          "handovers": {
-            "kind": "attribute",
-            "signature": "handovers: int"
-          },
-          "late_max_ms": {
-            "kind": "attribute",
-            "signature": "late_max_ms: float"
-          },
-          "late_ms": {
-            "kind": "attribute",
-            "signature": "late_ms: list[int]"
-          },
-          "lost": {
-            "kind": "attribute",
-            "signature": "lost: int"
-          },
-          "modes": {
-            "kind": "attribute",
-            "signature": "modes: dict[str, tuple[int, int]]"
-          },
-          "received": {
-            "kind": "attribute",
-            "signature": "received: int"
-          },
-          "rejected": {
-            "kind": "attribute",
-            "signature": "rejected: int"
-          },
-          "rejected_by": {
-            "kind": "attribute",
-            "signature": "rejected_by: dict[str, int]"
-          },
-          "safe_reports": {
-            "kind": "attribute",
-            "signature": "safe_reports: int"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "Episode": {
-        "kind": "type alias",
-        "signature": "Episode = TypedDict('Episode', {'return': float, 'steps': int, 'terminated': bool, 'truncated': bool})",
-        "stability": "Experimental"
-      },
-      "Event": {
-        "kind": "type alias",
-        "signature": "Event = RateDriftEvent | InferencePendingEvent | NoticeEvent | InputLostEvent | ReboundEvent | ParkEvent",
-        "stability": "Experimental"
-      },
-      "HandBack": {
-        "kind": "class",
-        "members": {
-          "parts": {
-            "kind": "attribute",
-            "signature": "parts: list[str]"
-          },
-          "taken": {
-            "kind": "attribute",
-            "signature": "taken: bool"
-          },
-          "to": {
-            "kind": "attribute",
-            "signature": "to: str"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "Health": {
-        "kind": "class",
-        "members": {
-          "epoch": {
-            "kind": "attribute",
-            "signature": "epoch: int"
-          },
-          "host_ns": {
-            "kind": "attribute",
-            "signature": "host_ns: int"
-          },
-          "links": {
-            "kind": "attribute",
-            "signature": "links: dict[str, Link]"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "Held": {
-        "kind": "class",
-        "members": {
-          "at_ns": {
-            "kind": "attribute",
-            "signature": "at_ns: int"
-          },
-          "detail": {
-            "kind": "attribute",
-            "signature": "detail: str"
-          },
-          "message": {
-            "kind": "attribute",
-            "signature": "message: str"
-          },
-          "reason": {
-            "kind": "attribute",
-            "signature": "reason: str"
-          },
-          "robot": {
-            "kind": "attribute",
-            "signature": "robot: str"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "HostLink": {
-        "kind": "class",
-        "members": {
-          "chunk_timing": {
-            "kind": "attribute",
-            "signature": "chunk_timing: dict[str, ChunkTiming]"
-          },
-          "chunks_accepted": {
-            "kind": "attribute",
-            "signature": "chunks_accepted: int"
-          },
-          "data_path": {
-            "kind": "attribute",
-            "signature": "data_path: str"
-          },
-          "datagram_board": {
-            "kind": "attribute",
-            "signature": "datagram_board: DatagramEnd | None"
-          },
-          "datagram_host": {
-            "kind": "attribute",
-            "signature": "datagram_host: DatagramEnd | None"
-          },
-          "datagram_relay": {
-            "kind": "attribute",
-            "signature": "datagram_relay: DatagramRelay | None"
-          },
-          "heartbeats": {
-            "kind": "attribute",
-            "signature": "heartbeats: int"
-          },
-          "last_heartbeat_ms": {
-            "kind": "attribute",
-            "signature": "last_heartbeat_ms: float | None"
-          },
-          "participant": {
-            "kind": "attribute",
-            "signature": "participant: str"
-          },
-          "path_time": {
-            "kind": "attribute",
-            "signature": "path_time: PathTime | None"
-          },
-          "rtt_ms": {
-            "kind": "attribute",
-            "signature": "rtt_ms: float | None"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "InferencePendingEvent": {
-        "kind": "class",
-        "members": {
-          "kind": {
-            "kind": "attribute",
-            "signature": "kind: Literal['inference_pending']"
-          },
-          "message": {
-            "kind": "attribute",
-            "signature": "message: str"
-          },
-          "pending_s": {
-            "kind": "attribute",
-            "signature": "pending_s: float"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "InputLostEvent": {
-        "kind": "class",
-        "members": {
-          "kind": {
-            "kind": "attribute",
-            "signature": "kind: Literal['input_lost']"
-          },
-          "message": {
-            "kind": "attribute",
-            "signature": "message: str"
-          },
-          "part": {
-            "kind": "attribute",
-            "signature": "part: str"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "InputStats": {
-        "kind": "class",
-        "members": {
-          "entry": {
-            "kind": "attribute",
-            "signature": "entry: str"
-          },
-          "lost": {
-            "kind": "attribute",
-            "signature": "lost: int"
-          },
-          "part": {
-            "kind": "attribute",
-            "signature": "part: str"
-          },
-          "received": {
-            "kind": "attribute",
-            "signature": "received: int"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "Link": {
-        "kind": "class",
-        "members": {
-          "clock_refused": {
-            "kind": "attribute",
-            "signature": "clock_refused: list[ClockRefusal]"
-          },
-          "health": {
-            "kind": "attribute",
-            "signature": "health: str"
-          },
-          "heartbeat_gap_max_ms": {
-            "kind": "attribute",
-            "signature": "heartbeat_gap_max_ms: float"
-          },
-          "heartbeats": {
-            "kind": "attribute",
-            "signature": "heartbeats: int"
-          },
-          "jitter_ms": {
-            "kind": "attribute",
-            "signature": "jitter_ms: float"
-          },
-          "last_chunk_accepted": {
-            "kind": "attribute",
-            "signature": "last_chunk_accepted: int"
-          },
-          "last_chunk_applied": {
-            "kind": "attribute",
-            "signature": "last_chunk_applied: int"
-          },
-          "last_heartbeat_age_ms": {
-            "kind": "attribute",
-            "signature": "last_heartbeat_age_ms: float"
-          },
-          "last_seq_seen": {
-            "kind": "attribute",
-            "signature": "last_seq_seen: dict[str, int]"
-          },
-          "offset_error_ms": {
-            "kind": "attribute",
-            "signature": "offset_error_ms: float | None"
-          },
-          "offset_ms": {
-            "kind": "attribute",
-            "signature": "offset_ms: float | None"
-          },
-          "published": {
-            "kind": "attribute",
-            "signature": "published: dict[str, Published]"
-          },
-          "queue_depth": {
-            "kind": "attribute",
-            "signature": "queue_depth: int"
-          },
-          "rejected": {
-            "kind": "attribute",
-            "signature": "rejected: int"
-          },
-          "rejected_by": {
-            "kind": "attribute",
-            "signature": "rejected_by: dict[str, int]"
-          },
-          "rtt_ms": {
-            "kind": "attribute",
-            "signature": "rtt_ms: float | None"
-          },
-          "run": {
-            "kind": "attribute",
-            "signature": "run: LinkRun | None"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "LinkRun": {
-        "kind": "class",
-        "members": {
-          "chunks_sent": {
-            "kind": "attribute",
-            "signature": "chunks_sent: int"
-          },
-          "completions": {
-            "kind": "attribute",
-            "signature": "completions: int"
-          },
-          "drifting": {
-            "kind": "attribute",
-            "signature": "drifting: bool"
-          },
-          "latency_p50_ms": {
-            "kind": "attribute",
-            "signature": "latency_p50_ms: float | None"
-          },
-          "latency_p99_ms": {
-            "kind": "attribute",
-            "signature": "latency_p99_ms: float | None"
-          },
-          "pending_ms": {
-            "kind": "attribute",
-            "signature": "pending_ms: float | None"
-          },
-          "skipped": {
-            "kind": "attribute",
-            "signature": "skipped: dict[str, int]"
-          },
-          "starts": {
-            "kind": "attribute",
-            "signature": "starts: int"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "LockstepStats": {
-        "kind": "class",
-        "members": {
-          "chunks_sent": {
-            "kind": "attribute",
-            "signature": "chunks_sent: int"
-          },
-          "clock": {
-            "kind": "attribute",
-            "signature": "clock: Literal['lockstep']"
-          },
-          "episodes": {
-            "kind": "attribute",
-            "signature": "episodes: list[Episode]"
-          },
-          "starts": {
-            "kind": "attribute",
-            "signature": "starts: int"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "NoticeEvent": {
-        "kind": "class",
-        "members": {
-          "kind": {
-            "kind": "attribute",
-            "signature": "kind: Literal['robot_held', 'clock_refused', 'waiting_to_arm', 'shadowing', 'commanding']"
-          },
-          "message": {
-            "kind": "attribute",
-            "signature": "message: str"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "ParkEvent": {
-        "kind": "class",
-        "members": {
-          "by": {
-            "kind": "attribute",
-            "signature": "by: str"
-          },
-          "kind": {
-            "kind": "attribute",
-            "signature": "kind: Literal['parked', 'handed_back']"
-          },
-          "message": {
-            "kind": "attribute",
-            "signature": "message: str"
-          },
-          "part": {
-            "kind": "attribute",
-            "signature": "part: str"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "PathTime": {
-        "kind": "class",
-        "members": {
-          "fallbacks": {
-            "kind": "attribute",
-            "signature": "fallbacks: int"
-          },
-          "returns": {
-            "kind": "attribute",
-            "signature": "returns: int"
-          },
-          "tcp_s": {
-            "kind": "attribute",
-            "signature": "tcp_s: float"
-          },
-          "udp_s": {
-            "kind": "attribute",
-            "signature": "udp_s: float"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "Published": {
-        "kind": "class",
-        "members": {
-          "coalesced": {
-            "kind": "attribute",
-            "signature": "coalesced: int"
-          },
-          "published": {
-            "kind": "attribute",
-            "signature": "published: int"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "RateDriftEvent": {
-        "kind": "class",
-        "members": {
-          "cause": {
-            "kind": "attribute",
-            "signature": "cause: str"
-          },
-          "drifting": {
-            "kind": "attribute",
-            "signature": "drifting: bool"
-          },
-          "expected_hz": {
-            "kind": "attribute",
-            "signature": "expected_hz: float"
-          },
-          "kind": {
-            "kind": "attribute",
-            "signature": "kind: Literal['rate_drift']"
-          },
-          "measured_hz": {
-            "kind": "attribute",
-            "signature": "measured_hz: float"
-          },
-          "message": {
-            "kind": "attribute",
-            "signature": "message: str"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "ReboundEvent": {
-        "kind": "class",
-        "members": {
-          "kind": {
-            "kind": "attribute",
-            "signature": "kind: Literal['rebound']"
-          },
-          "message": {
-            "kind": "attribute",
-            "signature": "message: str"
-          },
-          "parts": {
-            "kind": "attribute",
-            "signature": "parts: list[str]"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "RunStats": {
-        "kind": "type alias",
-        "signature": "RunStats = ControllerStats | LockstepStats",
-        "stability": "Experimental"
-      }
-    }
-  },
   "rlmesh.recorder": {
     "exports": [
       "SCHEMA",
@@ -8181,7 +6083,9 @@
       "MediaRef",
       "Recorder",
       "ResultSet",
-      "WorkloadRecord"
+      "SessionRecorder",
+      "WorkloadRecord",
+      "read_recording"
     ],
     "objects": {
       "EpisodeRecord": {
@@ -8351,6 +6255,25 @@
         "signature": "SCHEMA = 'rlmesh.result.v1'",
         "stability": "Stable"
       },
+      "SessionRecorder": {
+        "kind": "class",
+        "members": {
+          "close": {
+            "kind": "function",
+            "signature": "close() -> dict[str, Any] | None"
+          },
+          "path": {
+            "kind": "property",
+            "signature": "property path: str"
+          },
+          "stats": {
+            "kind": "attribute",
+            "signature": "stats: dict[str, Any] | None"
+          }
+        },
+        "signature": "SessionRecorder(path: str | os.PathLike[str], *, session: Host | str, name: str = 'recorder', timeout: float = 10.0)",
+        "stability": "Experimental"
+      },
       "WorkloadRecord": {
         "kind": "class",
         "members": {
@@ -8397,6 +6320,23 @@
         },
         "signature": "WorkloadRecord(model: str, env: str, task: str, config: dict[str, Any] = dict(), episodes: list[EpisodeRecord] = list(), stop_reason: str | None = None)",
         "stability": "Stable"
+      },
+      "read_recording": {
+        "kind": "function",
+        "signature": "read_recording(path: str | os.PathLike[str]) -> dict[str, Any]",
+        "stability": "Experimental"
+      }
+    }
+  },
+  "rlmesh.recorder.lerobot": {
+    "exports": [
+      "export"
+    ],
+    "objects": {
+      "export": {
+        "kind": "function",
+        "signature": "export(source: str | os.PathLike[str], out: str | os.PathLike[str], *, repo_id: str, fps: int = 30, task: str = '', state: Sequence[str] | None = None) -> int",
+        "stability": "Experimental"
       }
     }
   },
@@ -8994,6 +6934,7 @@
       "RemoteEnv",
       "RemoteModel",
       "RemoteVectorEnv",
+      "Robot",
       "SandboxBuild",
       "SandboxEnv",
       "SandboxInfo",
@@ -9162,7 +7103,7 @@
           },
           "run": {
             "kind": "function",
-            "signature": "run(env_or_address: LocalEnvTarget, *, seeds: Sequence[int] | None = None, episodes: int | None = None, max_episode_steps: int | None = None, max_episode_seconds: float | None = None, hooks: HooksArg = None, instruction: str | None = None, close_env: bool = False, trust_entrypoints: bool | None = None, clock: Clock | None = None, trial_index_base: int = 0, view: ViewArg = None) -> RunResult"
+            "signature": "run(env_or_address: LocalEnvTarget, *, seeds: Sequence[int] | None = None, episodes: int | None = None, max_episode_steps: int | None = None, max_episode_seconds: float | None = None, hooks: HooksArg = None, instruction: str | None = None, close_env: bool = False, trust_entrypoints: bool | None = None, clock: Clock | None = None, trial_index_base: int = 0, view: ViewArg = None, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None, duration: float | str | timedelta | None = None, mode: Literal['command', 'shadow'] | None = None, priority: Literal['scripted', 'model', 'operator'] | None = None, resume: Literal['manual', 'auto'] | None = None) -> RunResult"
           },
           "run_routes": {
             "kind": "function",
@@ -9333,6 +7274,89 @@
           }
         },
         "signature": "RemoteVectorEnv(address: str | None = None, *, connect_timeout_seconds: float | None = None, request_timeout_seconds: float | None = None) -> None",
+        "stability": "Experimental"
+      },
+      "Robot": {
+        "kind": "class",
+        "members": {
+          "add": {
+            "kind": "function",
+            "signature": "add(path: str, part: Any) -> Part[ArrayT]"
+          },
+          "address": {
+            "kind": "property",
+            "signature": "property address: str"
+          },
+          "arm": {
+            "kind": "function",
+            "signature": "arm() -> None"
+          },
+          "clear_estop": {
+            "kind": "function",
+            "signature": "clear_estop(*, timeout: float = 2.0) -> bool"
+          },
+          "close": {
+            "kind": "function",
+            "signature": "close() -> None"
+          },
+          "connect": {
+            "kind": "function",
+            "signature": "connect() -> Self"
+          },
+          "control": {
+            "kind": "function",
+            "signature": "control(safe: Mapping[str, Callable[[], object]]) -> Control"
+          },
+          "disarm": {
+            "kind": "function",
+            "signature": "disarm() -> None"
+          },
+          "estop": {
+            "kind": "function",
+            "signature": "estop(reason: str = 'estop') -> None"
+          },
+          "health": {
+            "kind": "function",
+            "signature": "health(*, wait: bool = False, timeout: float | None = None) -> Health"
+          },
+          "held": {
+            "kind": "property",
+            "signature": "property held: list[Held]"
+          },
+          "keep": {
+            "kind": "function",
+            "signature": "keep(label: str = 'keep') -> None"
+          },
+          "mode": {
+            "kind": "property",
+            "signature": "property mode: str"
+          },
+          "mode_reason": {
+            "kind": "property",
+            "signature": "property mode_reason: str"
+          },
+          "name": {
+            "kind": "property",
+            "signature": "property name: str"
+          },
+          "now_ns": {
+            "kind": "function",
+            "signature": "now_ns() -> int"
+          },
+          "parts": {
+            "kind": "property",
+            "signature": "property parts: dict[str, str]"
+          },
+          "rearm": {
+            "kind": "function",
+            "signature": "rearm(robot: str) -> None"
+          },
+          "report_safe": {
+            "kind": "function",
+            "signature": "report_safe(reason: str) -> None"
+          }
+        },
+        "signature": "Robot(name: str, *, session: Host | str = '', timeout: float = 10.0, on_handover: Callable[[str, str, str], None] | None = None) -> None",
         "stability": "Experimental"
       },
       "SandboxBuild": {
@@ -9640,567 +7664,17 @@
       }
     }
   },
-  "rlmesh.torch.realtime": {
-    "exports": [
-      "BindingRefused",
-      "BindingTable",
-      "BoardData",
-      "Clock",
-      "Command",
-      "Controller",
-      "Host",
-      "Meta",
-      "Observation",
-      "Part",
-      "Rate",
-      "Resume",
-      "Robot",
-      "RunMode",
-      "Safe",
-      "SessionException",
-      "SessionLost",
-      "SessionRecorder",
-      "SessionRefused",
-      "StartSkipped",
-      "Step",
-      "Tick",
-      "actions",
-      "drive",
-      "inputs",
-      "parse_address",
-      "parts",
-      "read_recording",
-      "results"
-    ],
-    "objects": {
-      "BindingRefused": {
-        "kind": "class",
-        "members": {
-          "problems": {
-            "kind": "attribute",
-            "signature": "problems: list[tuple[str, str, str]]"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "BindingTable": {
-        "kind": "class",
-        "members": {
-          "fingerprint": {
-            "kind": "attribute",
-            "signature": "fingerprint: str"
-          },
-          "json": {
-            "kind": "attribute",
-            "signature": "json: dict[str, Any]"
-          },
-          "replan_hz": {
-            "kind": "attribute",
-            "signature": "replan_hz: float"
-          },
-          "table": {
-            "kind": "attribute",
-            "signature": "table: str"
-          },
-          "warnings": {
-            "kind": "attribute",
-            "signature": "warnings: list[str]"
-          }
-        },
-        "signature": "BindingTable(native: V2Controller)",
-        "stability": "Experimental"
-      },
-      "BoardData": {
-        "kind": "class",
-        "members": {
-          "TCP": {
-            "kind": "attribute",
-            "signature": "TCP"
-          },
-          "UDP": {
-            "kind": "attribute",
-            "signature": "UDP"
-          },
-          "UDP_ONLY": {
-            "kind": "attribute",
-            "signature": "UDP_ONLY"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "Clock": {
-        "kind": "class",
-        "members": {
-          "LOCKSTEP": {
-            "kind": "attribute",
-            "signature": "LOCKSTEP"
-          },
-          "WALL": {
-            "kind": "attribute",
-            "signature": "WALL"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "Command": {
-        "kind": "class",
-        "members": {
-          "ABSOLUTE": {
-            "kind": "attribute",
-            "signature": "ABSOLUTE"
-          },
-          "DELTA": {
-            "kind": "attribute",
-            "signature": "DELTA"
-          },
-          "POSITION": {
-            "kind": "attribute",
-            "signature": "POSITION"
-          },
-          "SET": {
-            "kind": "attribute",
-            "signature": "SET"
-          },
-          "TORQUE": {
-            "kind": "attribute",
-            "signature": "TORQUE"
-          },
-          "VELOCITY": {
-            "kind": "attribute",
-            "signature": "VELOCITY"
-          },
-          "WRENCH": {
-            "kind": "attribute",
-            "signature": "WRENCH"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "Controller": {
-        "kind": "class",
-        "members": {
-          "acquire": {
-            "kind": "function",
-            "signature": "acquire() -> dict[str, int]"
-          },
-          "bind": {
-            "kind": "function",
-            "signature": "bind(robot: str | SupportsResetStep | SupportsMake | None = None, *, under: str | None = None, at: Mapping[str, str] | None = None, names: Mapping[str, str] | None = None, allow: Sequence[Conversion] | None = None, timeout: float | None | Literal['controller'] = 'controller', **captures: str) -> Self"
-          },
-          "binding": {
-            "kind": "property",
-            "signature": "property binding: BindingTable"
-          },
-          "clock": {
-            "kind": "property",
-            "signature": "property clock: Clock"
-          },
-          "close": {
-            "kind": "function",
-            "signature": "close() -> None"
-          },
-          "events": {
-            "kind": "function",
-            "signature": "events() -> list[Event]"
-          },
-          "health": {
-            "kind": "function",
-            "signature": "health(*, wait: bool = False, timeout: float | None = None) -> Health"
-          },
-          "held": {
-            "kind": "property",
-            "signature": "property held: list[Held]"
-          },
-          "holds": {
-            "kind": "property",
-            "signature": "property holds: bool"
-          },
-          "name": {
-            "kind": "property",
-            "signature": "property name: str"
-          },
-          "observe": {
-            "kind": "function",
-            "signature": "observe() -> Observation"
-          },
-          "publish": {
-            "kind": "function",
-            "signature": "publish(path: str, value: object = None, /, *, capture_ns: int | None = None, **fields: object) -> int | None"
-          },
-          "release": {
-            "kind": "function",
-            "signature": "release(*, to: str | None = None) -> list[HandBack] | None"
-          },
-          "resume": {
-            "kind": "function",
-            "signature": "resume() -> list[str]"
-          },
-          "run": {
-            "kind": "function",
-            "signature": "run(predict: Predict, *, duration: float | None = None, mode: RunMode = RunMode.COMMAND, on_step: Callable[[Step[ArrayT]], object] | None = None, resume: Resume | None = None, episodes: int | None = None, seed: int | None = None) -> RunStats"
-          },
-          "send": {
-            "kind": "function",
-            "signature": "send(actions: Mapping[str, Any], observation: Observation) -> dict[str, int | None]"
-          },
-          "stats": {
-            "kind": "function",
-            "signature": "stats() -> RunStats"
-          },
-          "stop": {
-            "kind": "function",
-            "signature": "stop() -> None"
-          }
-        },
-        "signature": "Controller(spec: Mapping[str, Any] | None = None, *, hz: float | None = None, inputs: Mapping[str, Any] | None = None, actions: Mapping[str, Any] | None = None, allow: Sequence[Conversion] | None = None, session: Host | str | None = None, name: str = 'controller', priority: str = 'model', timeout: float | None = 10.0, publishes: Mapping[str, Any] | None = None) -> None",
-        "stability": "Experimental"
-      },
-      "Host": {
-        "kind": "class",
-        "members": {
-          "address": {
-            "kind": "property",
-            "signature": "property address: str"
-          },
-          "close": {
-            "kind": "function",
-            "signature": "close()"
-          },
-          "health": {
-            "kind": "function",
-            "signature": "health()"
-          }
-        },
-        "signature": "Host(address: str = ':0', *, lease_grace_ms: int = 250, insecure: bool = False, board_data: BoardData | Literal['udp', 'tcp', 'udp-only'] | None = None)",
-        "stability": "Experimental"
-      },
-      "Meta": {
-        "kind": "class",
-        "members": {
-          "ages_ns": {
-            "kind": "attribute",
-            "signature": "ages_ns: dict[str, int | None]"
-          },
-          "based_on": {
-            "kind": "attribute",
-            "signature": "based_on: list[tuple[int, int, int]]"
-          },
-          "blank": {
-            "kind": "attribute",
-            "signature": "blank: frozenset[str]"
-          },
-          "padded": {
-            "kind": "attribute",
-            "signature": "padded: dict[str, int]"
-          },
-          "seqs": {
-            "kind": "attribute",
-            "signature": "seqs: dict[str, tuple[int, int] | None]"
-          },
-          "skew_ns": {
-            "kind": "attribute",
-            "signature": "skew_ns: int"
-          },
-          "stale": {
-            "kind": "attribute",
-            "signature": "stale: frozenset[str]"
-          },
-          "time_ns": {
-            "kind": "attribute",
-            "signature": "time_ns: int"
-          }
-        },
-        "signature": "Meta(native: V2Observation)",
-        "stability": "Experimental"
-      },
-      "Observation": {
-        "kind": "class",
-        "members": {
-          "age_ms": {
-            "kind": "function",
-            "signature": "age_ms(name: str)"
-          },
-          "meta": {
-            "kind": "attribute",
-            "signature": "meta: Meta"
-          }
-        },
-        "signature": "Observation(native: V2Observation, bridge: ValueBridge = identity_bridge)",
-        "stability": "Experimental"
-      },
-      "Part": {
-        "kind": "type alias",
-        "signature": "Part = rlmesh.realtime.Part[torch.Tensor]",
-        "stability": "Experimental"
-      },
-      "Rate": {
-        "kind": "class",
-        "members": {
-          "missed": {
-            "kind": "property",
-            "signature": "property missed: int"
-          },
-          "sleep": {
-            "kind": "function",
-            "signature": "sleep()"
-          }
-        },
-        "signature": "Rate(hz: float)",
-        "stability": "Experimental"
-      },
-      "Resume": {
-        "kind": "class",
-        "members": {
-          "AUTO": {
-            "kind": "attribute",
-            "signature": "AUTO"
-          },
-          "MANUAL": {
-            "kind": "attribute",
-            "signature": "MANUAL"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "Robot": {
-        "kind": "class",
-        "members": {
-          "add": {
-            "kind": "function",
-            "signature": "add(path: str, part: Any) -> Part[ArrayT]"
-          },
-          "address": {
-            "kind": "property",
-            "signature": "property address: str"
-          },
-          "arm": {
-            "kind": "function",
-            "signature": "arm() -> None"
-          },
-          "clear_estop": {
-            "kind": "function",
-            "signature": "clear_estop(*, timeout: float = 2.0) -> bool"
-          },
-          "close": {
-            "kind": "function",
-            "signature": "close() -> None"
-          },
-          "connect": {
-            "kind": "function",
-            "signature": "connect() -> Self"
-          },
-          "control": {
-            "kind": "function",
-            "signature": "control(safe: Mapping[str, Callable[[], object]]) -> Control"
-          },
-          "disarm": {
-            "kind": "function",
-            "signature": "disarm() -> None"
-          },
-          "estop": {
-            "kind": "function",
-            "signature": "estop(reason: str = 'estop') -> None"
-          },
-          "health": {
-            "kind": "function",
-            "signature": "health(*, wait: bool = False, timeout: float | None = None) -> Health"
-          },
-          "held": {
-            "kind": "property",
-            "signature": "property held: list[Held]"
-          },
-          "keep": {
-            "kind": "function",
-            "signature": "keep(label: str = 'keep') -> None"
-          },
-          "mode": {
-            "kind": "property",
-            "signature": "property mode: str"
-          },
-          "mode_reason": {
-            "kind": "property",
-            "signature": "property mode_reason: str"
-          },
-          "name": {
-            "kind": "property",
-            "signature": "property name: str"
-          },
-          "now_ns": {
-            "kind": "function",
-            "signature": "now_ns() -> int"
-          },
-          "parts": {
-            "kind": "property",
-            "signature": "property parts: dict[str, str]"
-          },
-          "rearm": {
-            "kind": "function",
-            "signature": "rearm(robot: str) -> None"
-          },
-          "report_safe": {
-            "kind": "function",
-            "signature": "report_safe(reason: str) -> None"
-          },
-          "serve": {
-            "kind": "function",
-            "signature": "serve(step: Callable[[], Any], reset: Callable[[int | None, dict[str, Any] | None], Any] | None = None, *, background: bool = False, timeout: float = 10.0) -> None"
-          }
-        },
-        "signature": "Robot(name: str, *, session: Host | str = '', timeout: float = 10.0, on_handover: Callable[[str, str, str], None] | None = None, clock: Clock | Literal['wall', 'lockstep'] = Clock.WALL) -> None",
-        "stability": "Experimental"
-      },
-      "RunMode": {
-        "kind": "class",
-        "members": {
-          "COMMAND": {
-            "kind": "attribute",
-            "signature": "COMMAND"
-          },
-          "SHADOW": {
-            "kind": "attribute",
-            "signature": "SHADOW"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "Safe": {
-        "kind": "class",
-        "members": {
-          "HOLD": {
-            "kind": "attribute",
-            "signature": "HOLD: Safe"
-          },
-          "STOP": {
-            "kind": "attribute",
-            "signature": "STOP: Safe"
-          },
-          "custom": {
-            "kind": "function",
-            "signature": "custom(name: str)"
-          },
-          "name": {
-            "kind": "attribute",
-            "signature": "name"
-          }
-        },
-        "signature": "Safe(name: str)",
-        "stability": "Experimental"
-      },
-      "SessionException": {
-        "kind": "class",
-        "stability": "Experimental"
-      },
-      "SessionLost": {
-        "kind": "class",
-        "members": {
-          "reason": {
-            "kind": "attribute",
-            "signature": "reason: str"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "SessionRecorder": {
-        "kind": "class",
-        "members": {
-          "close": {
-            "kind": "function",
-            "signature": "close()"
-          },
-          "path": {
-            "kind": "property",
-            "signature": "property path: str"
-          },
-          "stats": {
-            "kind": "attribute",
-            "signature": "stats: dict[str, Any] | None"
-          }
-        },
-        "signature": "SessionRecorder(path: str | os.PathLike[str], *, session: Host | str, name: str = 'recorder', timeout: float = 10.0)",
-        "stability": "Experimental"
-      },
-      "SessionRefused": {
-        "kind": "class",
-        "members": {
-          "status": {
-            "kind": "attribute",
-            "signature": "status: str"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "StartSkipped": {
-        "kind": "class",
-        "members": {
-          "gaps": {
-            "kind": "attribute",
-            "signature": "gaps: list[str]"
-          },
-          "reason": {
-            "kind": "attribute",
-            "signature": "reason: str"
-          },
-          "stale": {
-            "kind": "attribute",
-            "signature": "stale: list[str]"
-          },
-          "waiting": {
-            "kind": "attribute",
-            "signature": "waiting: list[str]"
-          }
-        },
-        "stability": "Experimental"
-      },
-      "Step": {
-        "kind": "type alias",
-        "signature": "Step = rlmesh.realtime.Step[torch.Tensor]",
-        "stability": "Experimental"
-      },
-      "Tick": {
-        "kind": "type alias",
-        "signature": "Tick = rlmesh.realtime.Tick[torch.Tensor]",
-        "stability": "Experimental"
-      },
-      "actions": {
-        "kind": "module",
-        "stability": "Experimental"
-      },
-      "drive": {
-        "kind": "function",
-        "signature": "drive(spec: Mapping[str, Any], robot: str | None, predict: Predict, *, session: Host | str, name: str = 'controller', priority: str = 'model', under: str | None = None, at: Mapping[str, str] | None = None, names: Mapping[str, str] | None = None, allow: Sequence[Conversion] | None = None, duration: float | None = None, mode: RunMode = RunMode.COMMAND, on_step: Callable[[Step[Any]], object] | None = None, timeout: float | None = 10.0, publishes: Mapping[str, Any] | None = None, resume: Resume | None = None, episodes: int | None = None, seed: int | None = None, **captures: str) -> RunStats",
-        "stability": "Experimental"
-      },
-      "inputs": {
-        "kind": "module",
-        "stability": "Experimental"
-      },
-      "parse_address": {
-        "kind": "function",
-        "signature": "parse_address(text: str, session: bool = False)",
-        "stability": "Experimental"
-      },
-      "parts": {
-        "kind": "module",
-        "stability": "Experimental"
-      },
-      "read_recording": {
-        "kind": "function",
-        "signature": "read_recording(path: str | os.PathLike[str])",
-        "stability": "Experimental"
-      },
-      "results": {
-        "kind": "module",
-        "stability": "Experimental"
-      }
-    }
-  },
   "rlmesh.types": {
     "exports": [
       "BatchPredictContext",
+      "EdgeStats",
       "EnvLike",
       "EnvTarget",
       "HasAddress",
       "HasEnvContract",
+      "Health",
+      "Held",
+      "HostLink",
       "InfoDict",
       "LocalEnvTarget",
       "Metadata",
@@ -10219,6 +7693,64 @@
         "kind": "type alias",
         "signature": "BatchPredictContext = list[PredictContext]",
         "stability": "Stable"
+      },
+      "EdgeStats": {
+        "kind": "class",
+        "members": {
+          "accepted": {
+            "kind": "attribute",
+            "signature": "accepted: int"
+          },
+          "clamped": {
+            "kind": "attribute",
+            "signature": "clamped: int"
+          },
+          "clock_refused": {
+            "kind": "attribute",
+            "signature": "clock_refused: EdgeClockRefusal | None"
+          },
+          "gap_max_ms": {
+            "kind": "attribute",
+            "signature": "gap_max_ms: float"
+          },
+          "handovers": {
+            "kind": "attribute",
+            "signature": "handovers: int"
+          },
+          "late_max_ms": {
+            "kind": "attribute",
+            "signature": "late_max_ms: float"
+          },
+          "late_ms": {
+            "kind": "attribute",
+            "signature": "late_ms: list[int]"
+          },
+          "lost": {
+            "kind": "attribute",
+            "signature": "lost: int"
+          },
+          "modes": {
+            "kind": "attribute",
+            "signature": "modes: dict[str, tuple[int, int]]"
+          },
+          "received": {
+            "kind": "attribute",
+            "signature": "received: int"
+          },
+          "rejected": {
+            "kind": "attribute",
+            "signature": "rejected: int"
+          },
+          "rejected_by": {
+            "kind": "attribute",
+            "signature": "rejected_by: dict[str, int]"
+          },
+          "safe_reports": {
+            "kind": "attribute",
+            "signature": "safe_reports: int"
+          }
+        },
+        "stability": "Experimental"
       },
       "EnvLike": {
         "capability": [
@@ -10276,6 +7808,100 @@
           }
         },
         "stability": "Stable"
+      },
+      "Health": {
+        "kind": "class",
+        "members": {
+          "epoch": {
+            "kind": "attribute",
+            "signature": "epoch: int"
+          },
+          "host_ns": {
+            "kind": "attribute",
+            "signature": "host_ns: int"
+          },
+          "links": {
+            "kind": "attribute",
+            "signature": "links: dict[str, Link]"
+          }
+        },
+        "stability": "Experimental"
+      },
+      "Held": {
+        "kind": "class",
+        "members": {
+          "at_ns": {
+            "kind": "attribute",
+            "signature": "at_ns: int"
+          },
+          "detail": {
+            "kind": "attribute",
+            "signature": "detail: str"
+          },
+          "message": {
+            "kind": "attribute",
+            "signature": "message: str"
+          },
+          "reason": {
+            "kind": "attribute",
+            "signature": "reason: str"
+          },
+          "robot": {
+            "kind": "attribute",
+            "signature": "robot: str"
+          }
+        },
+        "stability": "Experimental"
+      },
+      "HostLink": {
+        "kind": "class",
+        "members": {
+          "chunk_timing": {
+            "kind": "attribute",
+            "signature": "chunk_timing: dict[str, ChunkTiming]"
+          },
+          "chunks_accepted": {
+            "kind": "attribute",
+            "signature": "chunks_accepted: int"
+          },
+          "data_path": {
+            "kind": "attribute",
+            "signature": "data_path: str"
+          },
+          "datagram_board": {
+            "kind": "attribute",
+            "signature": "datagram_board: DatagramEnd | None"
+          },
+          "datagram_host": {
+            "kind": "attribute",
+            "signature": "datagram_host: DatagramEnd | None"
+          },
+          "datagram_relay": {
+            "kind": "attribute",
+            "signature": "datagram_relay: DatagramRelay | None"
+          },
+          "heartbeats": {
+            "kind": "attribute",
+            "signature": "heartbeats: int"
+          },
+          "last_heartbeat_ms": {
+            "kind": "attribute",
+            "signature": "last_heartbeat_ms: float | None"
+          },
+          "participant": {
+            "kind": "attribute",
+            "signature": "participant: str"
+          },
+          "path_time": {
+            "kind": "attribute",
+            "signature": "path_time: PathTime | None"
+          },
+          "rtt_ms": {
+            "kind": "attribute",
+            "signature": "rtt_ms: float | None"
+          }
+        },
+        "stability": "Experimental"
       },
       "InfoDict": {
         "capability": [

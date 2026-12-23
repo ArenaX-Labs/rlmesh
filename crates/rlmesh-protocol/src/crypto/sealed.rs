@@ -121,8 +121,7 @@ pub enum Kind {
     HistoryPage = 10,
     /// A lockstep request.
     LockstepRequest = 11,
-    /// A lockstep reply.
-    LockstepReply = 12,
+    // 12 was a lockstep reply under a lease: it is not used again.
     /// An e-stop signal.
     EstopSignal = 13,
     /// A history query.
@@ -166,7 +165,7 @@ pub enum Protection {
 /// `seal` (encrypted).
 ///
 /// The host issues `Seal` when any part the key's scope covers is `seal`, and `Mac` otherwise,
-/// so a `k_cmd` or `k_obs` for a lease mixing both is `Seal` for all of its parts. `k_estop` is
+/// so a `k_cmd` for a lease mixing both is `Seal` for all of its parts. `k_estop` is
 /// always `Mac`; `k_up`/`k_down` are always `Seal`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Security {
@@ -193,7 +192,6 @@ impl Kind {
             9 => Applied,
             10 => HistoryPage,
             11 => LockstepRequest,
-            12 => LockstepReply,
             13 => EstopSignal,
             15 => HistoryQuery,
             16 => PairCommit,
@@ -225,8 +223,9 @@ impl Kind {
             | HistoryPage | HistoryQuery | PairCommit | PairNonce | PairReveal | PairWait
             | DeviceView | DatagramProbe | ChannelControl | ChannelNotice => Protection::Encrypted,
             EstopSignal => Protection::IntegrityOnly,
-            ActionChunk | Sample | Applied | LockstepRequest | LockstepReply | ChannelRequest
-            | ChannelReply => Protection::Configured,
+            ActionChunk | Sample | Applied | LockstepRequest | ChannelRequest | ChannelReply => {
+                Protection::Configured
+            }
         }
     }
 
@@ -247,7 +246,7 @@ impl Kind {
 const KINDS: usize = 27;
 
 const fn names_kind(byte: u8) -> bool {
-    matches!(byte, 1..=13 | 15..=21 | 24..=27)
+    matches!(byte, 1..=11 | 13 | 15..=21 | 24..=27)
 }
 
 /// The kinds a key may carry (its purpose and scope).
@@ -257,7 +256,7 @@ pub struct KindSet(u32);
 impl KindSet {
     /// Every kind.
     pub const ALL: Self = Self::of_const(&[
-        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 24, 25, 26, 27,
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 16, 17, 18, 19, 20, 21, 24, 25, 26, 27,
     ]);
     #[cfg(test)]
     pub(crate) const PAIRING: Self = Self::of_const(&[16, 17, 18, 19]);

@@ -37,6 +37,7 @@ __all__ = [
     "StepEvent",
     "StopRun",
     "TelemetryRow",
+    "WallRun",
     "resolve_adapter",
 ]
 
@@ -156,6 +157,85 @@ class TelemetryRow:
 
 
 @dataclass(frozen=True)
+class WallRun:
+    """What a :meth:`Model.run` on ``Clock.wall()`` counted: :attr:`RunResult.wall`.
+
+    Experimental.
+    """
+
+    #: How long the run lasted, in seconds, the time it waited or stood parked
+    #: included.
+    duration: float
+    #: Predicts started.
+    starts: int
+    #: Predicts completed.
+    completions: int
+    #: Starts skipped, by reason, every reason present: ``busy_skip`` (the
+    #: model was still predicting), ``waiting_for`` (an input it reads has not
+    #: arrived yet), ``stale_input`` (an input is older than ``max_age``),
+    #: ``decode`` (an input did not decode), ``no_lease`` (the robot was not
+    #: armed, or not yet given to the run), ``publisher_gone`` (the robot left)
+    #: and ``parked`` (a higher class had one of its parts).
+    skipped: Mapping[str, int]
+    #: Chunks sent to the robot, one for each part the run commands.
+    chunks_sent: int
+    #: Predicted chunks dropped whole, for every part, by reason, every reason
+    #: present: ``lease_changed`` (the robot was stopped or changed hands while
+    #: the model predicted) and ``not_finite`` (an action held NaN, an
+    #: infinity, or a rotation with no direction: near zero, or two columns
+    #: nearly parallel).
+    dropped: Mapping[str, int]
+    #: Chunks the robot refused, by reason, as it last reported them (once a
+    #: second), such as ``invalid_value``, ``too_old`` or ``clock_uncertain``.
+    #: Empty when it refused none. A run whose robot took no chunk at all
+    #: raises :class:`RuntimeError`.
+    refused: Mapping[str, int]
+    #: Starts a shadow run predicted, sending nothing.
+    shadow_predictions: int
+    #: Gripper values the model gave below 0 or above 1, sent as 0 or 1.
+    clamped: int
+    #: Steps of a delta command the robot was not given, between two it was:
+    #: every one is distance it did not go. ``None`` for a run that commands no
+    #: delta, or on a robot whose reports it may not read.
+    lost_steps: int | None
+    #: The latency from a start's snapshot to the end of its predict, in
+    #: milliseconds: median, 99th percentile and longest.
+    latency_p50_ms: float | None
+    latency_p99_ms: float | None
+    latency_max_ms: float | None
+    #: Whether the completion rate was drifting behind the replan rate when the
+    #: run ended.
+    drifting: bool
+    #: How long the run commanded nothing because a higher class took one of
+    #: its parts, in seconds: from the first part taken until it held them all
+    #: again.
+    parked: float
+    #: What the run waited for as it ended, when it never predicted or had
+    #: stopped to: an input, whoever holds the robot, a robot not armed.
+    waited_for: str | None = None
+
+    def __str__(self) -> str:
+        if self.starts == 0:
+            text = f"no predict in {self.duration:.1f} s on the wall clock"
+        else:
+            text = (
+                f"{self.duration:.1f} s on the wall clock, {self.completions} predicts, "
+                f"{self.chunks_sent} chunks sent"
+            )
+            if dropped := sum(self.dropped.values()):
+                text += f", {dropped} dropped"
+            if refused := sum(self.refused.values()):
+                text += f", {refused} refused by the robot"
+            if self.lost_steps:
+                text += f", {self.lost_steps} of its delta steps lost"
+            if self.clamped:
+                text += f", {self.clamped} gripper values clamped"
+            if self.parked:
+                text += f", parked {self.parked:.1f} s"
+        return text if self.waited_for is None else f"{text}: {self.waited_for}"
+
+
+@dataclass(frozen=True)
 class RunResult:
     """The result of a :meth:`Model.run` eval."""
 
@@ -178,6 +258,9 @@ class RunResult:
     #: cadence with the model's and env's chunks, the latency and what
     #: lateness costs. ``None`` for a binding's result and a loaded one.
     clock: ClockSummary | None = None
+    #: What a run on ``Clock.wall()`` counted. ``None`` on ``Clock.stepped()``.
+    #: A wall-clock run has no episodes.
+    wall: WallRun | None = None
 
     @property
     def num_episodes(self) -> int:
@@ -262,6 +345,8 @@ class RunResult:
         keeps each episode's outcome, not its trial ordinal or latency; the
         run's telemetry rows are kept beside the workload. For media, record
         the run with :meth:`Recorder.capture <rlmesh.Recorder.capture>` instead.
+        A run on ``Clock.wall()`` has no episodes to keep and raises
+        ``ValueError``.
         """
         from ..recorder import Recorder
 
@@ -302,10 +387,16 @@ class RunResult:
         reason, and the routes' clock: theirs when every route followed the same
         one, else the first route's with a note naming each route's. Joins the
         per-route results of :meth:`Model.run_routes <rlmesh.Model.run_routes>`.
+        A result of ``Clock.wall()`` raises ``ValueError``: it has no episodes
+        to join.
         """
         from .._rlmesh import merge_clocks, merge_telemetry
 
         results = list(results)
+        if any(result.wall is not None for result in results):
+            raise ValueError(
+                "a run on the wall clock has no episodes to merge: read each result's wall"
+            )
         episodes = [e for result in results for e in result.episodes]
         advisories: list[Advisory] = []
         for advisory in (a for result in results for a in result.advisories):
@@ -323,6 +414,8 @@ class RunResult:
         )
 
     def __repr__(self) -> str:
+        if self.wall is not None:
+            return f"RunResult({self.wall})"
         return (
             f"RunResult(episodes={self.num_episodes}, mean_reward={self.mean_reward:.3f}, "
             f"total_steps={self.total_steps})"
@@ -387,6 +480,8 @@ class Interrupted(KeyboardInterrupt):
     def __init__(self, result: RunResult) -> None:
         super().__init__(
             f"run interrupted after {result.num_episodes} completed episode(s)"
+            if result.wall is None
+            else f"run interrupted: {result.wall}"
         )
         #: The episodes that completed before the interrupt.
         self.result = result
@@ -534,6 +629,12 @@ class RunHooks:
     episodes. To end an episode or the run without an error, raise
     :class:`EndEpisode` or :class:`StopRun`; with a list of hooks, the first
     to raise one decides. Hooks run inline, so a slow hook slows the loop.
+
+    A run on ``Clock.wall()`` has no episodes. It calls :meth:`on_run_start`,
+    both transforms, :meth:`on_step` and :meth:`on_run_end`, and never
+    :meth:`on_episode_start` or :meth:`on_episode_end`. An observation holds only the
+    parts the model reads. ``EndEpisode`` ends the run there, as
+    ``StopRun`` does.
     """
 
     def on_run_start(self, context: RunContext) -> None:
@@ -547,16 +648,26 @@ class RunHooks:
     def on_episode_start(self, *, episode: int, seed: int | None) -> None:
         """Called after each episode's reset returns (no-op by default).
 
+        Never called on ``Clock.wall()``.
+
         Args:
             episode: 0-based episode index (equals :attr:`EpisodeResult.index`).
             seed: The seed the episode was reset with, or ``None``.
         """
 
     def on_step(self, event: StepEvent) -> None:
-        """Called after each env step with its :class:`StepEvent` (no-op by default)."""
+        """Called after each env step with its :class:`StepEvent` (no-op by default).
+
+        On ``Clock.wall()``, called after each predict, once its chunk is sent
+        or, in shadow, checked. ``event.step`` counts the predicts, ``action``
+        is the chunk's first action, and the reward and flags are empty.
+        """
 
     def on_episode_end(self, result: EpisodeResult) -> None:
-        """Called with each completed episode's :class:`EpisodeResult` (no-op by default)."""
+        """Called with each completed episode's :class:`EpisodeResult` (no-op by default).
+
+        Never called on ``Clock.wall()``.
+        """
 
     def on_run_end(self, result: RunResult) -> None:
         """Called exactly once when the run ends (no-op by default).
@@ -577,6 +688,9 @@ class RunHooks:
         the replacement. An exception aborts the run, or ends a binding's
         episode. :meth:`on_step` reports the observation the model saw.
 
+        On ``Clock.wall()``, called for each predict, with its count as ``step``.
+        Raising :class:`StopRun` here ends the run before the model predicts.
+
         Args:
             observation: The lane's observation, decoded as the env's framework.
             episode: 0-based episode index.
@@ -592,6 +706,10 @@ class RunHooks:
         keeps the episode's recent actions can delay them, drop one (send the
         previous action again) or freeze them for a burst. :meth:`on_step`
         reports the action the env received.
+
+        On ``Clock.wall()``, called for each action of a chunk before the chunk
+        is sent, with the predict's count as ``step``. Raising
+        :class:`StopRun` here sends none of that chunk.
         """
         return None
 

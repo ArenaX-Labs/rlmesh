@@ -22,7 +22,8 @@ use rlmesh::clock::{ClockKind, ClockSummary, Span};
 /// ``tick_hz`` for an env that declares none. A display rate such as
 /// Gymnasium's ``render_fps`` is not it.
 ///
-/// ``Clock.wall`` is experimental: no entry point accepts it yet.
+/// ``Clock.wall`` is experimental: :meth:`Model.run` drives a robot on it, at
+/// the robot's address.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyclass)]
 #[pyclass(
     module = "rlmesh._rlmesh",
@@ -93,13 +94,24 @@ impl PyClock {
 
     /// The wall clock: the world advances the ticks whether or not the model
     /// has answered, so latency is real and a chunk that arrives late loses
-    /// its elapsed head. ``replan_every`` is how often a chunk starts.
+    /// its elapsed head. :meth:`Model.run` drives a robot on it, at the
+    /// robot's address.
     ///
-    /// Experimental: accepted by no entry point yet. :meth:`Model.run` refuses
-    /// it; a wall-clock robot runs through :class:`rlmesh.realtime.Controller`,
-    /// an opt-in preview.
+    /// ``tick_hz`` is the rate the model was trained to act at, in actions per
+    /// second: each chunk's actions are that far apart. Unset, ``tick_hz`` in
+    /// the :class:`~rlmesh.adapters.Timing` of the model's spec. A run with
+    /// neither is refused. ``replan_every`` is how often a chunk starts, in ticks or a time; unset, the model's own
+    /// cadence, else every tick. ``max_age`` is the oldest input a start
+    /// takes: a start with an older one among the inputs the model reads is
+    /// skipped and counted as ``stale_input``. A part that
+    /// declares a shorter bound of its own keeps it. Unset, each part's own
+    /// bound, else three of its sample periods. A text never goes stale. A
+    /// start before an input's first sample is skipped and counted as
+    /// ``waiting_for``, with or without a bound.
+    ///
+    /// Experimental.
     #[staticmethod]
-    #[pyo3(signature = (*, replan_every=None, tick_hz=None))]
+    #[pyo3(signature = (*, replan_every=None, tick_hz=None, max_age=None))]
     fn wall(
         #[gen_stub(override_type(
             type_repr = "int | str | datetime.timedelta | None",
@@ -107,6 +119,11 @@ impl PyClock {
         ))]
         replan_every: Option<&Bound<'_, PyAny>>,
         tick_hz: Option<f64>,
+        #[gen_stub(override_type(
+            type_repr = "str | datetime.timedelta | None",
+            imports = ("datetime",)
+        ))]
+        max_age: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         let mut wall = rlmesh::Clock::wall();
         if let Some(hz) = tick_hz {
@@ -114,6 +131,16 @@ impl PyClock {
         }
         if let Some(every) = replan_every {
             wall = wall.replan_every(span("replan_every", every)?);
+        }
+        if let Some(age) = max_age {
+            match span("max_age", age)? {
+                Span::Time(age) if !age.is_zero() => wall = wall.max_age(age),
+                _ => {
+                    return Err(PyValueError::new_err(
+                        "max_age takes a time above 0 (\"200ms\" or a timedelta), not ticks",
+                    ));
+                }
+            }
         }
         Ok(Self { clock: wall.into() })
     }
@@ -160,6 +187,28 @@ pub(crate) fn bind_ticks(value: &Bound<'_, PyAny>) -> PyResult<u32> {
              turn a time into ticks",
         )),
     }
+}
+
+/// A time as a run setting takes it: seconds, a time with its unit or a timedelta.
+pub(crate) fn duration(name: &str, value: &Bound<'_, PyAny>) -> PyResult<Duration> {
+    let number = value.extract::<f64>().ok();
+    let time = match number {
+        Some(seconds) => Duration::try_from_secs_f64(seconds).ok(),
+        None => match value.extract::<String>().map(|text| text.parse::<Span>()) {
+            Ok(Ok(Span::Time(time))) => Some(time),
+            Ok(_) => None,
+            Err(_) => value.extract::<Duration>().ok(),
+        },
+    };
+    time.filter(|time| !time.is_zero()).ok_or_else(|| {
+        PyValueError::new_err(format!(
+            "{name} is a time above 0: seconds (60), a time with its unit (\"500ms\") or a \
+             timedelta, got {}",
+            value
+                .repr()
+                .map_or_else(|_| "?".into(), |text| text.to_string())
+        ))
+    })
 }
 
 fn span(name: &str, value: &Bound<'_, PyAny>) -> PyResult<Span> {
@@ -297,8 +346,8 @@ impl PyClockSummary {
         self.summary.tick_hz
     }
 
-    /// ``True`` when the clock gave the tick rate (``tick_hz``) for an env
-    /// that declares none.
+    /// ``True`` when the clock gave the tick rate (``tick_hz``), rather than
+    /// the env or the model's spec.
     #[getter]
     fn tick_hz_given(&self) -> bool {
         self.summary.tick_hz_given

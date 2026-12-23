@@ -88,7 +88,7 @@ def run_session(model: str | None = None) -> str: ...
 )]
 #[pyfunction]
 #[pyo3(signature = (model = None))]
-pub(super) fn run_session(model: Option<&str>) -> PyResult<String> {
+pub(super) fn run_session(model: Option<&str>) -> String {
     let _ = model;
-    rlmesh::lockstep::local_run_session().map_err(crate::lockstep::gym_err)
+    rlmesh::lockstep::local_run_session()
 }

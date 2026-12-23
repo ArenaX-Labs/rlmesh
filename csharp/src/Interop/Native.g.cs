@@ -639,6 +639,7 @@ namespace RLMesh.Interop
         RLMESH_ALLOW_REBIND_CAMERA = 3,
         RLMESH_ALLOW_FLIP_GRIPPER = 4,
         RLMESH_ALLOW_CONVERT_UNITS = 5,
+        RLMESH_ALLOW_CHANGE_RATE = 6,
     }
 
     internal unsafe partial struct RLMeshCustomEncoding
@@ -705,6 +706,8 @@ namespace RLMesh.Interop
 
         public RLMeshPolarity polarity;
 
+        public double unit;
+
         [NativeTypeName("const char *const *")]
         public sbyte** labels;
 
@@ -739,6 +742,8 @@ namespace RLMesh.Interop
         public RLMeshProvenance provenance;
 
         public RLMeshPolarity polarity;
+
+        public double unit;
 
         [NativeTypeName("const char *const *")]
         public sbyte** labels;
@@ -897,6 +902,8 @@ namespace RLMesh.Interop
         public _provenance_e__FixedBuffer provenance;
 
         public RLMeshPolarity polarity;
+
+        public double unit;
 
         [NativeTypeName("_Bool")]
         public byte optional;
@@ -1175,6 +1182,8 @@ namespace RLMesh.Interop
 
         [NativeTypeName("uint32_t")]
         public uint execution;
+
+        public double tick_hz;
 
         public partial struct _allow_e__FixedBuffer
         {

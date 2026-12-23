@@ -78,6 +78,31 @@ pub(crate) fn result_to_py<'py>(
         .map(|summary| Py::new(py, crate::clock::PyClockSummary { summary }))
         .transpose()?;
     out.set_item("clock", clock)?;
+    let wall = match &result.wall {
+        Some(wall) => {
+            let item = PyDict::new(py);
+            let ms = |d: Option<std::time::Duration>| d.map(|d| d.as_secs_f64() * 1000.0);
+            item.set_item("duration", wall.duration.as_secs_f64())?;
+            item.set_item("starts", wall.starts)?;
+            item.set_item("completions", wall.completions)?;
+            item.set_item("skipped", wall.skipped.clone())?;
+            item.set_item("chunks_sent", wall.chunks_sent)?;
+            item.set_item("dropped", wall.dropped.clone())?;
+            item.set_item("shadow_predictions", wall.shadow_predictions)?;
+            item.set_item("refused", wall.refused.clone())?;
+            item.set_item("clamped", wall.clamped)?;
+            item.set_item("lost_steps", wall.lost_steps)?;
+            item.set_item("latency_p50_ms", ms(wall.latency_p50))?;
+            item.set_item("latency_p99_ms", ms(wall.latency_p99))?;
+            item.set_item("latency_max_ms", ms(wall.latency_max))?;
+            item.set_item("drifting", wall.drifting)?;
+            item.set_item("parked", wall.parked.as_secs_f64())?;
+            item.set_item("waited_for", wall.waited_for.as_deref())?;
+            Some(item)
+        }
+        None => None,
+    };
+    out.set_item("wall", wall)?;
     Ok(out)
 }
 
@@ -177,6 +202,12 @@ pub(crate) struct PyRunContext {
 }
 #[pymethods]
 impl PyRunContext {
+    /// Whether the run is on the wall clock, which has no episodes.
+    #[getter]
+    fn on_wall_clock(&self) -> bool {
+        self.inner.on_wall_clock()
+    }
+
     #[getter]
     fn env_contract(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
         self.inner
@@ -416,6 +447,20 @@ impl rlmesh::binding::model::Presentation for PyFacadeHooks {
                 .map(drop)
         })
     }
+    fn interrupted(&self) -> bool {
+        let raised = self.error.lock().unwrap_or_else(|e| e.into_inner());
+        raised.as_ref().is_some_and(|err| {
+            Python::attach(|py| err.is_instance_of::<pyo3::exceptions::PyKeyboardInterrupt>(py))
+        })
+    }
+    fn views(&self) -> bool {
+        let mut views = false;
+        let _ = self.call(|_, relay| {
+            views = relay.call_method0("wants_frame")?.extract()?;
+            Ok(())
+        });
+        views
+    }
     fn directive(&mut self) -> rlmesh::Result<Flow> {
         let mut asked = Flow::Continue;
         self.call(|_, relay| {
@@ -457,6 +502,12 @@ impl PyEnvTarget {
 impl rlmesh::binding::model::EnvAdapter for PyEnvTarget {
     fn owns_env(&self) -> bool {
         self.owned
+    }
+    fn address(&self) -> Option<String> {
+        Python::attach(|py| {
+            let address = self.target.bind(py).getattr("robot_address").ok()?;
+            address.extract::<Option<String>>().ok()?
+        })
     }
     fn open(
         &mut self,

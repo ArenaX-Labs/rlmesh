@@ -24,6 +24,7 @@ from ._eval import (
     StepEvent,
     StopRun,
     TelemetryRow,
+    WallRun,
 )
 from ._read import Reader
 from ._view import FrameSources, View
@@ -47,6 +48,7 @@ __all__ = [
     "StopRun",
     "TelemetryRow",
     "View",
+    "WallRun",
     "run",
     "session",
 ]

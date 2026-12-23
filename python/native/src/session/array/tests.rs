@@ -1,8 +1,9 @@
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
+use rlmesh_session::spec::apply::Tensor;
 use rlmesh_session::wire::{DType, PartSpec, ParticipantId};
 
-use super::{Refused, buffer_dtype, cast, same_kind, sample_from_py, tensor_from_py, with_array};
+use super::{Refused, buffer_dtype, cast, same_kind, sample_from_py, with_array};
 use crate::spaces::wrap_native_tensor;
 
 const NUMERIC: [DType; 12] = [
@@ -31,8 +32,26 @@ fn numpy(py: Python<'_>) -> Bound<'_, PyModule> {
     )
 }
 
-fn tensor(value: &Bound<'_, PyAny>) -> rlmesh_session::spec::apply::Tensor {
-    tensor_from_py("x", value).unwrap()
+fn read(value: &Bound<'_, PyAny>) -> Result<Tensor, Refused> {
+    with_array("arm", value, |array| {
+        Ok(Tensor {
+            dtype: array.dtype,
+            shape: array.shape,
+            data: array.data.into_owned(),
+        })
+    })
+}
+
+fn tensor(value: &Bound<'_, PyAny>) -> Tensor {
+    read(value).unwrap_or_else(|_| panic!("{value} is an array"))
+}
+
+fn refusal(value: &Bound<'_, PyAny>) -> (String, String) {
+    match read(value) {
+        Err(Refused::Error(err)) => error(err, value.py()),
+        Err(Refused::NotNumeric(dtype)) => ("not numeric".into(), dtype),
+        Ok(_) => panic!("{value} was read"),
+    }
 }
 
 fn error(err: PyErr, py: Python<'_>) -> (String, String) {
@@ -282,17 +301,14 @@ fn refuses_buffers_of_other_than_native_numbers() {
     Python::attach(|py| {
         let np = numpy(py);
         let text = np.call_method1("array", (vec!["abc"],)).unwrap();
-        let (kind, message) = error(tensor_from_py("arm", &text).unwrap_err(), py);
-        assert_eq!(
-            (kind.as_str(), message.as_str()),
-            ("TypeError", "arm: <U3 is not a numeric array")
-        );
+        assert_eq!(refusal(&text), ("not numeric".into(), "<U3".into()));
         let swapped = np.call_method1("zeros", (2, ">f4")).unwrap();
-        let (_, message) = error(tensor_from_py("arm", &swapped).unwrap_err(), py);
-        assert_eq!(message, "arm: >f4 is not a numeric array");
+        assert_eq!(refusal(&swapped), ("not numeric".into(), ">f4".into()));
         let complex = np.call_method1("zeros", (2, "complex64")).unwrap();
-        let (_, message) = error(tensor_from_py("arm", &complex).unwrap_err(), py);
-        assert_eq!(message, "arm: complex64 is not a numeric array");
+        assert_eq!(
+            refusal(&complex),
+            ("not numeric".into(), "complex64".into())
+        );
         let pointers = eval(py, "memoryview(bytes(16)).cast('P')");
         assert!(matches!(
             with_array("arm", &pointers, |_| Ok(())),
@@ -347,7 +363,7 @@ fn reads_a_dlpack_exporter() {
             py,
             "type('Broken', (), {'__dlpack__': lambda self, **kw: 1})()",
         );
-        let (kind, message) = error(tensor_from_py("arm", &broken).unwrap_err(), py);
+        let (kind, message) = refusal(&broken);
         assert_eq!(kind, "TypeError");
         assert_eq!(message, "arm: __dlpack__ did not return a DLPack capsule");
     });
@@ -438,7 +454,7 @@ fn refuses_what_is_not_an_array() {
                 "arm: a nested sequence of more than 64 dimensions is not an array",
             ),
         ] {
-            let got = error(tensor_from_py("arm", &eval(py, code)).unwrap_err(), py);
+            let got = refusal(&eval(py, code));
             assert_eq!(got, (kind.to_string(), message.to_string()), "{code}");
         }
     });

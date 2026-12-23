@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import datetime
 from typing import Any, ClassVar
 
@@ -163,9 +164,50 @@ def test_the_schedule_rules_refuse_naming_both_numbers() -> None:
         _Chunks().run(_Env(), clock=rlmesh.Clock.stepped(replan_every=32))
 
 
-def test_the_wall_clock_is_refused_naming_what_runs_it_today() -> None:
-    with pytest.raises(ValueError, match=r"rlmesh\.realtime\.Controller, an opt-in"):
-        _Chunks().run(_Env(), clock=rlmesh.Clock.wall(replan_every="100ms"))
+def test_the_wall_clock_refuses_an_env_and_what_the_stepped_clock_owns() -> None:
+    wall = rlmesh.Clock.wall(replan_every="100ms")
+    with pytest.raises(ValueError, match=r"this is an\s+env object: .*stepped clock"):
+        _Chunks().run(_Env(), clock=wall)
+    for setting in (
+        {"episodes": 2},
+        {"seeds": [1]},
+        {"max_episode_steps": 5},
+        {"max_episode_seconds": 1.0},
+        {"trial_index_base": 3},
+        {"suites": ["classical"]},
+        {"post_quantum_integrity": True},
+        {"close_env": True},
+        {"view": "http"},
+    ):
+        (name,) = setting
+        with pytest.raises(ValueError, match=rf"{name} is refused: .*wall clock"):
+            _Chunks().run("127.0.0.1:1/arm", clock=wall, **setting)  # type: ignore[arg-type]
+
+
+def test_the_stepped_clock_refuses_what_the_wall_clock_owns() -> None:
+    for setting in (
+        {"duration": 1.0},
+        {"mode": "shadow"},
+        {"priority": "operator"},
+        {"resume": "auto"},
+    ):
+        (name,) = setting
+        with pytest.raises(ValueError, match=rf"{name} is refused: .*wall clock"):
+            _Chunks().run(_Env(), **setting)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="scripted, model or operator"):
+        _Chunks().run(_Env(), priority="boss")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="duration is a time above 0"):
+        _Chunks().run(_Env(), duration=0)
+
+
+def test_max_age_is_a_time() -> None:
+    assert (
+        repr(rlmesh.Clock.wall(tick_hz=10, max_age="200ms"))
+        == 'Clock.wall(tick_hz=10, max_age="200ms")'
+    )
+    for wrong in (3, "0ms"):
+        with pytest.raises(ValueError, match="max_age takes a time above 0"):
+            rlmesh.Clock.wall(max_age=wrong)  # type: ignore[arg-type]
 
 
 def test_the_old_run_settings_are_gone() -> None:
@@ -355,6 +397,27 @@ def test_with_no_clock_a_run_follows_the_model_declared_cadence() -> None:
     result = _declared(4).run(adapt.tag(_Joint(), _TAGS), episodes=1)
     assert result.clock is not None
     assert result.clock.replan_every == 4
+
+
+def test_a_stepped_run_takes_no_rate_and_no_advisory_from_the_spec_s_tick_hz() -> None:
+    model = _declared(4)
+    spec = model.spec
+    assert isinstance(spec, adapt.ModelSpec)
+    plain = model.run(adapt.tag(_Joint(), _TAGS), episodes=1)
+    timing = adapt.Timing(execution=4, tick_hz=3)
+    model.spec = dataclasses.replace(spec, timing=timing)
+    timed = model.run(adapt.tag(_Joint(), _TAGS), episodes=1)
+    assert str(timed.clock) == str(plain.clock)
+    assert timed.advisories == plain.advisories
+
+
+def test_a_stepped_run_adapts_by_the_spec_the_model_has_when_it_starts() -> None:
+    model = _declared(4)
+    model.run(adapt.tag(_Joint(), _TAGS), episodes=1)
+    other = adapt.State("proprio/nothing", dim=1)
+    model.spec = adapt.ModelSpec(other, _ACTION)
+    with pytest.raises(adapt.AdapterResolutionError, match="proprio/nothing"):
+        model.run(adapt.tag(_Joint(), _TAGS), episodes=1)
 
 
 def test_an_explicit_replan_every_wins_over_an_invalid_declared_cadence() -> None:

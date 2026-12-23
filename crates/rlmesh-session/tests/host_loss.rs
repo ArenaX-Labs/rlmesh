@@ -43,6 +43,17 @@ async fn host(
     SessionHost::start(transport, config).await.expect("host")
 }
 
+async fn new_host() -> (SessionHost, SessionAddress, Arc<HostIdentity>) {
+    let (transport, base) = open_local_listener("127.0.0.1".parse().expect("ip"))
+        .await
+        .expect("transport");
+    let mut address = SessionAddress::new(base, "cart").expect("address");
+    let identity = HostConfig::new(address.tenant.clone(), address.session).identity;
+    address.key = Some(AddressKey::of(&identity));
+    let host = host(transport, &address, identity.clone()).await;
+    (host, address, identity)
+}
+
 struct Cart {
     host: SessionHost,
     identity: Arc<HostIdentity>,
@@ -54,13 +65,7 @@ struct Cart {
 impl Cart {
     /// A cart whose wheel was just given a velocity that holds for a minute.
     async fn driven() -> Self {
-        let (transport, base) = open_local_listener("127.0.0.1".parse().expect("ip"))
-            .await
-            .expect("transport");
-        let mut address = SessionAddress::new(base, "cart").expect("address");
-        let identity = HostConfig::new(address.tenant.clone(), address.session).identity;
-        address.key = Some(AddressKey::of(&identity));
-        let host = host(transport, &address, identity.clone()).await;
+        let (host, address, identity) = new_host().await;
         let robot = sdk::connect_robot(&address, "cart", CART, WAIT)
             .await
             .expect("declare");
@@ -381,4 +386,230 @@ async fn a_stop_cleared_while_the_robot_was_away_still_needs_a_disarm_and_an_arm
 
     cart.controller.disarm().await.expect("disarm");
     cart.drive().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_programs_own_stop_goes_with_its_robot_to_another_host_and_a_sessions_does_not() {
+    let cart = Cart::driven().await;
+    let robot = cart.robot();
+    let stopped = || robot.participant().estop_latched();
+    let _ = cart.controller.estop("from the session").await;
+    wait_until("the session's stop", stopped).await;
+    let (other, address, _) = new_host().await;
+    let connect = || sdk::connect_robot(&address, "cart", CART, WAIT);
+    let moved = connect().await.expect("declare");
+    assert!(!moved.participant().estop_latched());
+    assert!(!other.snapshot().estop_latched);
+    drop(moved);
+
+    robot.clear_estop();
+    robot.estop("pin");
+    let moved = connect().await.expect("declare");
+    assert!(moved.participant().estop_latched());
+    assert!(other.snapshot().estop_latched);
+    let cleared = moved.clear_estop().wait().await;
+    cleared.expect("its own stop");
+    assert!(!other.snapshot().estop_latched);
+    assert!(stopped(), "the first robot is still open, and stopped");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sessions_stop_stays_out_of_another_session_of_its_host() {
+    let cart = Cart::driven().await;
+    let _ = cart.controller.estop("from the session").await;
+    wait_until("the stop", || cart.robot().participant().estop_latched()).await;
+    let (transport, base) = open_local_listener("127.0.0.1".parse().expect("ip"))
+        .await
+        .expect("transport");
+    let mut address = SessionAddress::new(base, "elsewhere").expect("address");
+    address.key = cart.address.key.clone();
+    let other = host(transport, &address, cart.identity.clone()).await;
+    let moved = sdk::connect_robot(&address, "cart", CART, WAIT).await;
+    let moved = moved.expect("declare");
+    assert!(!moved.participant().estop_latched());
+    assert!(!other.snapshot().estop_latched);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clear_with_nothing_to_clear_stops_no_session_after_a_rejoin() {
+    let cart = Cart::driven().await;
+    let van = sdk::connect_robot(&cart.address, "van", CART, WAIT).await;
+    let van = van.expect("declare");
+    let keeper = cart.keep_joined();
+    cart.robot().estop("pin");
+    let cleared = cart.robot().clear_estop().wait().await;
+    cleared.expect("its own stop");
+    cart.dropped_and_back().await;
+    cart.controller.disarm().await.expect("disarm");
+    cart.controller.arm().await.expect("arm");
+    let cleared = cart.robot().clear_estop().wait().await;
+    cleared.expect("nothing to clear");
+    let nothing = van.clear_estop().wait().await;
+    nothing.expect("nothing to clear");
+    assert_eq!(cart.host.snapshot().mode, Mode::Armed);
+    keeper.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_is_not_confirmed_while_the_robot_is_still_braking() {
+    let cart = Cart::driven().await;
+    let robot = cart.robot();
+    let van = sdk::connect_robot(&cart.address, "van", CART, WAIT).await;
+    let van = van.expect("declare");
+    let both = || {
+        cart.controller
+            .authority()
+            .is_some_and(|s| s.parts.len() == 4)
+    };
+    wait_until("both robots", both).await;
+    let (go, hangs) = std::sync::mpsc::channel::<()>();
+    let ticking = std::thread::spawn(move || {
+        let mut braked = false;
+        while !braked {
+            let _ = robot.due("lift");
+            let due = robot.due("wheel").expect("a commanded part");
+            if due.is_some_and(|d| d.safe.is_some()) {
+                let _ = hangs.recv();
+                braked = true;
+            }
+        }
+        robot.due("lift").expect("a commanded part");
+        robot.due("wheel").expect("a commanded part");
+    });
+    let mut tick = tokio::time::interval(Duration::from_millis(5));
+    let vans = async {
+        loop {
+            tick.tick().await;
+            for part in ["lift", "wheel"] {
+                van.due(part).expect("a commanded part");
+            }
+        }
+    };
+    let stopped = tokio::select! {
+        stopped = cart.controller.estop("x") => stopped,
+        () = vans => unreachable!("it ticks for ever"),
+    };
+    let unconfirmed = stopped.expect_err("it hangs");
+    let named = "the e-stop is set; not confirmed by cart (lift, wheel): it may still move";
+    assert_eq!(unconfirmed.to_string(), named);
+    go.send(()).expect("the loop");
+    ticking.join().expect("the loop");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_names_a_robot_that_is_out_of_reach_and_none_that_closed() {
+    let cart = Cart::driven().await;
+    let connect = |name| sdk::connect_robot(&cart.address, name, CART, WAIT);
+    let closed = connect("van").await.expect("declare");
+    let (robot, controller) = (cart.robot(), &cart.controller);
+    let parts = || cart.host.snapshot().parts.len();
+    assert_eq!(parts(), 4);
+    sdk::close_robot(Arc::new(closed)).await.expect("close");
+    assert_eq!(parts(), 2);
+
+    robot.participant().set_heartbeats_enabled(false);
+    let id = robot.participant().id();
+    let gone = controller.wait_for("the loss", WAIT, |s| {
+        s.participant(id).is_some_and(|r| !r.present)
+    });
+    gone.await.expect("the host misses it");
+    let unconfirmed = controller.estop("x").await.expect_err("nobody ticks it");
+    let named = unconfirmed.to_string();
+    assert!(
+        named.contains("by cart (lift, wheel; unreachable for "),
+        "{named}"
+    );
+    assert!(!named.contains("van"), "{named}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_pressed_while_the_robot_joins_another_host_goes_with_it() {
+    let cart = Cart::driven().await;
+    let (transport, base) = open_local_listener("127.0.0.1".parse().expect("ip"))
+        .await
+        .expect("transport");
+    let mut address = SessionAddress::new(base, "cart").expect("address");
+    let identity = HostConfig::new(address.tenant.clone(), address.session).identity;
+    address.key = Some(AddressKey::of(&identity));
+    let joining = tokio::spawn({
+        let address = address.clone();
+        async move { sdk::connect_robot(&address, "cart", CART, WAIT).await }
+    });
+    let here = || transport.control().liveliness().get("**");
+    while here().await.expect("ask").recv_async().await.is_err() {}
+    cart.robot().estop("pin");
+    let other = host(transport.clone(), &address, identity).await;
+    let moved = joining.await.expect("join").expect("declare");
+    assert!(moved.participant().estop_latched());
+    wait_until("its host", || other.snapshot().estop_latched).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rejoin_brings_back_no_stop_that_was_cleared() {
+    let cart = Cart::driven().await;
+    let (_other, address, _) = new_host().await;
+    let old = sdk::connect_robot(&address, "cart", CART, WAIT).await;
+    let old = old.expect("declare");
+    old.estop("pin");
+    let keeper = cart.keep_joined();
+    cart.dropped_and_back().await;
+    assert!(!cart.robot().participant().estop_latched());
+    assert!(!cart.host.snapshot().estop_latched);
+    assert!(old.participant().estop_latched());
+    keeper.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_outlives_a_host_that_comes_back_with_another_key() {
+    let mut cart = Cart::driven().await;
+    cart.robot().estop("pin");
+    let (other, address, _) = new_host().await;
+    cart.address = address;
+    let keeper = cart.keep_joined();
+    cart.dropped_and_back().await;
+    assert!(cart.robot().participant().estop_latched());
+    assert!(other.snapshot().estop_latched);
+    keeper.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_names_a_robot_that_leaves_before_it_confirmed() {
+    let Cart {
+        host: _host,
+        slot,
+        controller,
+        ..
+    } = Cart::driven().await;
+    let robot = slot.lock().expect("slot").take().expect("a robot");
+    let mut signalled = controller.watch();
+    let (stopped, ()) = tokio::join!(controller.estop("x"), async {
+        let set = signalled.wait_for(|s| s.as_ref().is_some_and(|s| s.estop_latched));
+        drop(set.await.expect("the session's stop"));
+        sdk::close_robot(robot).await.expect("close");
+    });
+    let named = stopped.expect_err("nobody ticked it").to_string();
+    assert!(named.contains("by cart (lift, wheel)"), "{named}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_hears_of_a_stop_pressed_on_the_old_robot_while_it_rejoins() {
+    let cart = Cart::driven().await;
+    let keeper = cart.keep_joined();
+    let old = cart.robot();
+    let id = old.participant().id();
+    let generation = || {
+        let snapshot = cart.host.snapshot();
+        let robot = snapshot.participant(id).filter(|r| r.present);
+        robot.map(|r| r.generation)
+    };
+    let first = generation();
+    old.participant().set_heartbeats_enabled(false);
+    while generation().is_none_or(|now| Some(now) == first) {
+        tokio::task::yield_now().await;
+    }
+    old.estop("pin");
+    cart.back(&old).await;
+    assert!(cart.robot().participant().estop_latched());
+    wait_until("the host's stop", || cart.host.snapshot().estop_latched).await;
+    keeper.abort();
 }

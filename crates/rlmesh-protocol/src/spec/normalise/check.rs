@@ -186,6 +186,22 @@ pub(super) fn limits(
             }
             let elements = spec.elements().unwrap_or(0);
             let pairs = match limit {
+                LimitDecl::Pair(_) | LimitDecl::Pairs(_) if !spec.rotation.is_empty() => {
+                    // A delta is a rotation vector, whatever encoding the part publishes.
+                    let instead = match delta {
+                        true => {
+                            "give {\"max_norm\": radians}, which shortens the turn and keeps its axis"
+                        }
+                        false => "leave it out, and bound the orientation in the robot's driver",
+                    };
+                    return Err(invalid(
+                        path,
+                        format!(
+                            "limits on {field:?}: clamping the values of a rotation one by one \
+                             makes another rotation; {instead}"
+                        ),
+                    ));
+                }
                 LimitDecl::Norm { max_norm } => {
                     if !delta || spec.shape.len() != 1 {
                         return Err(invalid(

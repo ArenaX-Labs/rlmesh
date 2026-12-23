@@ -131,7 +131,10 @@ def _gather(
         if contracts is not None:
             pieces["env_contracts"] = contracts
     else:
-        pieces["model_spec"] = _model_spec(obj if spec_of is None else spec_of)
+        described = obj if spec_of is None else spec_of
+        pieces["model_spec"] = _model_spec(described)
+        if _is_spec_less(described):
+            pieces["spec_less"] = True
         corners = _corners(obj)
         if corners:
             pieces["corners"] = corners
@@ -333,6 +336,16 @@ def _model_spec(obj: object) -> Any:
         return spec.to_dict()
     except Exception as exc:
         return {"error": str(exc)}
+
+
+def _is_spec_less(obj: object) -> bool:
+    """Whether a model is known to have no spec; a class may still set one in ``load()``."""
+    from ._models._adapter_mode import NO_ADAPTER
+    from .adapters.specs import ModelSpec
+
+    spec = getattr(obj, "spec", None)
+    built = hasattr(obj, "spec") and not isinstance(obj, type)
+    return spec is NO_ADAPTER or (built and not isinstance(spec, ModelSpec))
 
 
 def _env_spec(

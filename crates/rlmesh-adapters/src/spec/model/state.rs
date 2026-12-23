@@ -107,6 +107,11 @@ pub struct ConcatPart {
     /// `Polarity`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub polarity: Option<crate::spec::Polarity>,
+    /// The SI size of one unit of this reading (0.0174533 for degrees), on the env's or robot's
+    /// side of this part's own `scale` and `offset`: of what they take. An env that declares
+    /// another one is refused unless the spec allows `convert_units`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<f64>,
     /// Unrecognized additive fields, retained for round-trip and surfaced to the
     /// publish-door `reject_unknowns` guard.
     #[serde(flatten)]
@@ -134,6 +139,7 @@ impl Default for ConcatPart {
             part: None,
             labels: None,
             polarity: None,
+            unit: None,
             unknown: BTreeMap::new(),
         }
     }
@@ -187,6 +193,8 @@ struct ConcatPartWire {
     labels: Option<Vec<String>>,
     #[serde(default)]
     polarity: Option<crate::spec::Polarity>,
+    #[serde(default, deserialize_with = "crate::spec::num::de_opt_number")]
+    unit: Option<f64>,
     #[serde(flatten)]
     unknown: BTreeMap<String, serde_json::Value>,
 }
@@ -208,6 +216,7 @@ impl TryFrom<ConcatPartWire> for ConcatPart {
         if !wire.fill.is_finite() {
             return Err(format!("{locus} fill must be finite"));
         }
+        crate::spec::conventions::check_unit(wire.unit, &locus)?;
         if wire.source == PartSource::Action {
             if wire.role.is_none() {
                 return Err(
@@ -228,12 +237,13 @@ impl TryFrom<ConcatPartWire> for ConcatPart {
                 || wire.frame.is_some()
                 || wire.provenance.is_some()
                 || wire.polarity.is_some()
+                || wire.unit.is_some()
             {
                 return Err(format!(
                     "{locus}: source \"action\" reads the model's own raw output and carries \
                      only part/labels/dim/fill; drop encoding/index/range/optional/\
                      post_rotate/scale/offset/axis_scale/axis_offset/frame/provenance/\
-                     polarity"
+                     polarity/unit"
                 ));
             }
         }
@@ -312,10 +322,11 @@ impl TryFrom<ConcatPartWire> for ConcatPart {
                     || wire.part.is_some()
                     || wire.labels.is_some()
                     || wire.polarity.is_some()
+                    || wire.unit.is_some()
                 {
                     return Err("a constant (role-less) state part carries only dim and \
                          fill; drop encoding/index/range/optional/post_rotate/scale/offset/\
-                         axis_scale/axis_offset/frame/provenance/part/labels/polarity"
+                         axis_scale/axis_offset/frame/provenance/part/labels/polarity/unit"
                         .to_owned());
                 }
             }
@@ -339,6 +350,7 @@ impl TryFrom<ConcatPartWire> for ConcatPart {
             part: wire.part,
             labels: wire.labels,
             polarity: wire.polarity,
+            unit: wire.unit,
             unknown: wire.unknown,
         })
     }
@@ -391,6 +403,7 @@ fn serialize_concat_part<S: Serializer>(
         && part.part.is_none()
         && part.labels.is_none()
         && part.polarity.is_none()
+        && part.unit.is_none()
         && part.unknown.is_empty();
     if let (true, Some(role)) = (role_only, &part.role) {
         serializer.serialize_str(role)

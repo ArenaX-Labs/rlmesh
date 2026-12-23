@@ -319,12 +319,202 @@ else:
             ...
 
 
+# What a robot's and a host's calls return: plain dicts at run time, durations in
+# milliseconds unless a key says otherwise.
+
+
+class ChunkTiming(TypedDict):
+    """How one commanded part's chunks arrived at its edge."""
+
+    #: Chunks received, whatever became of them.
+    received: int
+    #: Chunks the edge accepted.
+    accepted: int
+    #: Gaps in their seqs under one lease.
+    lost: int
+    #: Accepted chunks by lateness on arrival against their first slot, in
+    #: buckets of ``[0, 1)``, ``[1, 2)``, ``[2, 4)`` ... ``[64, inf)`` ms.
+    late_ms: list[int]
+    late_max_ms: float
+    #: The longest time between two accepted chunks.
+    gap_max_ms: float
+
+
+class DatagramEnd(TypedDict):
+    """One end of a board's datagram path."""
+
+    active: bool
+    sent: int
+    received: int
+    lost: int
+    reordered: int
+    #: Datagrams that did not open (wrong key, replayed, damaged).
+    unopened: int
+    #: Moves back to TCP.
+    fallbacks: int
+
+
+class PathTime(TypedDict):
+    """A board's seconds on each path since it attached, and the host's moves between them."""
+
+    udp_s: float
+    tcp_s: float
+    fallbacks: int
+    returns: int
+
+
+class DatagramRelay(TypedDict):
+    """How long the host took to relay a board's chunks, subscriber to socket."""
+
+    #: Counts in buckets of ``[0, 1)``, ``[1, 2)``, ... ``[64, inf)`` ms.
+    ms: list[int]
+    max_ms: float
+
+
+class HostLink(TypedDict):
+    """One participant's link as the hosting process measured it (:meth:`Host.health`)."""
+
+    participant: str
+    heartbeats: int
+    rtt_ms: float | None
+    last_heartbeat_ms: float | None
+    #: The path a robot's realtime parts take: ``"tcp"`` or ``"udp"``.
+    data_path: str
+    chunks_accepted: int
+    #: Per commanded part, by ``robot:path``.
+    chunk_timing: dict[str, ChunkTiming]
+    datagram_board: DatagramEnd | None
+    datagram_host: DatagramEnd | None
+    path_time: PathTime | None
+    datagram_relay: DatagramRelay | None
+
+
+class ClockRefusal(TypedDict):
+    """A part refusing chunks while a clock's error is above its bound."""
+
+    #: ``robot:path``.
+    part: str
+    #: Whose clock.
+    participant: str
+    error_ms: float
+    bound_ms: float
+
+
+class Published(TypedDict):
+    """Samples of one part a participant publishes."""
+
+    published: int
+    coalesced: int
+
+
+class LinkRun(TypedDict):
+    """A model run's counters, from its latest report to the host."""
+
+    starts: int
+    completions: int
+    #: Skipped starts, by reason.
+    skipped: dict[str, int]
+    chunks_sent: int
+    #: The inference in flight's age (``None``: none).
+    pending_ms: float | None
+    latency_p50_ms: float | None
+    latency_p99_ms: float | None
+    drifting: bool
+
+
+class Link(TypedDict):
+    """One participant's link, as the host measures it and publishes it."""
+
+    heartbeats: int
+    #: The latest heartbeat round trip (``None`` before one).
+    rtt_ms: float | None
+    jitter_ms: float
+    heartbeat_gap_max_ms: float
+    last_heartbeat_age_ms: float
+    #: Its clock mapping, host minus participant, and the mapping's error
+    #: bound (``None`` until mapped).
+    offset_ms: float | None
+    offset_error_ms: float | None
+    #: What it reports of itself: ``ok``, ``degraded``, ``unhealthy`` or
+    #: ``unknown``.
+    health: str
+    #: A robot's newest chunk seq accepted and applied (0 for none).
+    last_chunk_accepted: int
+    last_chunk_applied: int
+    queue_depth: int
+    #: Chunks refused since it attached, and by reason.
+    rejected: int
+    rejected_by: dict[str, int]
+    clock_refused: list[ClockRefusal]
+    #: Per part it publishes, ``robot:path``.
+    published: dict[str, Published]
+    #: A model run's counters, else ``None``.
+    run: LinkRun | None
+    #: The newest seq it received per part it reads.
+    last_seq_seen: dict[str, int]
+
+
+class Health(TypedDict):
+    """The session's live link health, as the host last published it."""
+
+    epoch: int
+    #: The host's clock when it published.
+    host_ns: int
+    #: Each attached participant's link, by its name.
+    links: dict[str, Link]
+
+
+class Held(TypedDict):
+    """A robot held until re-armed by name."""
+
+    robot: str
+    reason: str
+    detail: str
+    #: Since when, session time.
+    at_ns: int
+    message: str
+
+
+class EdgeClockRefusal(TypedDict):
+    """An edge refusing a participant's chunks for its clock's error."""
+
+    part: str
+    participant: str
+    error_ms: float
+    bound_ms: float
+    message: str
+
+
+class EdgeStats(TypedDict):
+    """The counters of the edge serving one commanded part (:meth:`Part.edge_stats`)."""
+
+    accepted: int
+    rejected: int
+    #: Refusals by reason (only the reasons seen).
+    rejected_by: dict[str, int]
+    clock_refused: EdgeClockRefusal | None
+    clamped: int
+    handovers: int
+    safe_reports: int
+    #: Per mode (``driving``, ``hold``, ``safe``, ...), ``(ticks, entries)``.
+    modes: dict[str, tuple[int, int]]
+    received: int
+    lost: int
+    late_ms: list[int]
+    late_max_ms: float
+    gap_max_ms: float
+
+
 __all__ = [
     "BatchPredictContext",
+    "EdgeStats",
     "EnvLike",
     "EnvTarget",
     "HasAddress",
     "HasEnvContract",
+    "Health",
+    "Held",
+    "HostLink",
     "InfoDict",
     "LocalEnvTarget",
     "Metadata",

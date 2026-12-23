@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use rlmesh_adapters::v1::{CustomTransform, EncodingTransform, ResolvedAdapter, Value};
 
 use crate::binding::spaces::{EnvContract, SpaceSpec, SpaceValue};
+use crate::lockstep::robot_env::Drives;
 use crate::{Result, model::types::ModelObservation};
 
 /// One of the four predict corners: the call the engine makes for a set of lanes.
@@ -399,4 +400,11 @@ pub trait RouteResolver: Send + Sync {
         route_key: &str,
         env_contract: &EnvContract,
     ) -> Result<Option<RouteConfig>>;
+
+    /// The robot parts the spec it resolves drives, as [`ModelHandler::drives`] answers.
+    ///
+    /// [`ModelHandler::drives`]: crate::binding::model::ModelHandler::drives
+    fn drives(&self) -> Result<Drives> {
+        Ok(Drives::Unknown)
+    }
 }

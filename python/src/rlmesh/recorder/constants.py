@@ -33,3 +33,9 @@ DEFAULT_CODEC = "av1"
 
 #: Default AV1 quality, 1..=100 (higher is better and larger).
 DEFAULT_QUALITY = 60
+
+NO_EPISODES = (
+    "a run on the wall clock has no episodes, and a result bundle holds nothing "
+    "else: read what the run counted in result.wall, and record the robot's session "
+    "for its data"
+)

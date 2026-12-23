@@ -28,7 +28,7 @@ mod reader;
 mod rolling;
 mod writer;
 
-pub use capture::{QUEUE_BYTES, Recorder, SampleTee};
+pub use capture::{QUEUE_BYTES, Recorder};
 pub use reader::{
     DecodedSample, Field, LeaseChange, Recorded, RecordedMessage, SampleDecoder, Samples, Summary,
     TopicSummary, decode_samples, read, samples, summarize,

@@ -284,6 +284,31 @@ mod part {
     }
 
     #[test]
+    fn a_binding_names_the_leaves_it_reads_and_none_for_a_custom_input() {
+        let adapter = do_resolve(
+            &env_two_arms(),
+            TWO_POS,
+            ACTION_SPACE,
+            &model_part(Some("right_arm")),
+        )
+        .expect("resolves");
+        let sources = adapter.sources().expect("no custom input");
+        let keys: Vec<String> = sources.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            keys,
+            [crate::path::NodePath::root().push_key("r").to_string()]
+        );
+        let custom = format!(
+            r#"{{"input":{{"raw":{{"type":"custom","transform":"host:raw"}}}},"output":{ACTION_OUT}}}"#
+        );
+        let tags: EnvTags = serde_json::from_str(&env_two_arms()).expect("parse env tags");
+        let spec: ModelSpec = serde_json::from_str(&custom).expect("parse model spec");
+        let adapter =
+            resolve(&tags, &space(TWO_POS), &space(ACTION_SPACE), &spec, true).expect("resolves");
+        assert_eq!(adapter.sources(), None);
+    }
+
+    #[test]
     fn a_named_part_binds_only_its_leaf() {
         let adapter = do_resolve(
             &env_two_arms(),
@@ -1480,19 +1505,29 @@ mod convention {
             "{}",
             refused.message
         );
+        let scaled = |model: &str, allow: &str| {
+            resolve_pair("", r#", "unit": 0.05"#, "", "", model, "", allow)
+        };
+        for own in [r#""scale": 20.0"#, r#""axis_scale": [20.0, 20.0, 20.0]"#] {
+            let adapter = scaled(&format!(r#", "unit": 0.05, {own}"#), "").expect("agrees");
+            assert!(adapter.projections().is_empty());
+            assert_eq!(act(&adapter, &[0.25, 0.0, 0.0, 0.0])[0], 5.0);
+            // Twice the conversion: refused, whatever the spec allows.
+            for allow in ["", r#", "allow": ["convert_units"]"#] {
+                let twice = scaled(&format!(r#", "unit": 1.0, {own}"#), allow).expect_err("twice");
+                assert_eq!(twice.code, ErrorCode::ConventionMismatch);
+                for said in ["convert twice", "unit=0.05.", "unit=0.05 and scale=400"] {
+                    assert!(twice.message.contains(said), "{said}: {}", twice.message);
+                }
+            }
+        }
+        // The unit is that of the scaled value: half of 1.0 m is 10 of the env's steps of 5 cm.
+        let half = r#", "unit": 1.0, "scale": 0.5, "offset": 0.1"#;
+        let adapter = scaled(half, r#", "allow": ["convert_units"]"#).expect("allowed");
+        let moved = act(&adapter, &[1.0, 0.0, 0.0, 0.0]);
         assert!(
-            resolve_pair(
-                "",
-                r#", "unit": 0.05"#,
-                "",
-                "",
-                r#", "unit": 1.0, "scale": 20.0"#,
-                "",
-                ""
-            )
-            .expect("agrees")
-            .projections()
-            .is_empty()
+            (moved[0] - 12.0).abs() < 1e-5 && (moved[1] - 2.0).abs() < 1e-5,
+            "{moved:?}"
         );
         let adapter = resolve_pair(
             "",

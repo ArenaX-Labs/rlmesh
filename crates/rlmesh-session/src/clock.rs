@@ -81,34 +81,72 @@ impl SystemMonotonicClock {
     }
 }
 
-#[cfg(unix)]
+#[cfg(feature = "test-clock")]
+static SLOWER: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1);
+
+/// Runs every [`SystemMonotonicClock`] of this process `times` slower than the machine's, so that
+/// each deadline of a host, a robot and a run under test is that much further away. Call it
+/// before the first of them starts.
+#[cfg(feature = "test-clock")]
+pub fn slow_down(times: i64) {
+    SLOWER.store(times, std::sync::atomic::Ordering::Relaxed);
+}
+
 impl Clock for SystemMonotonicClock {
-    // clock_gettime into a local timespec; the field types differ by target
-    // (`time_t` is 32 bits on some), hence the widening conversions.
-    #[allow(unsafe_code, clippy::useless_conversion)]
     fn now_ns(&self) -> i64 {
-        let mut ts = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        // SAFETY: `ts` is a valid, writable timespec and CLOCK_MONOTONIC is
-        // always available on the platforms this crate builds for.
-        let rc = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut ts) };
-        debug_assert_eq!(rc, 0);
-        i64::from(ts.tv_sec)
-            .saturating_mul(1_000_000_000)
-            .saturating_add(i64::from(ts.tv_nsec))
+        let now_ns = machine_ns();
+        #[cfg(feature = "test-clock")]
+        let now_ns = now_ns / SLOWER.load(std::sync::atomic::Ordering::Relaxed);
+        now_ns
     }
 }
 
-#[cfg(not(unix))]
-impl Clock for SystemMonotonicClock {
-    fn now_ns(&self) -> i64 {
-        use std::sync::OnceLock;
-        static ANCHOR: OnceLock<Instant> = OnceLock::new();
-        let anchor = ANCHOR.get_or_init(Instant::now);
-        i64::try_from(anchor.elapsed().as_nanos()).unwrap_or(i64::MAX)
+#[cfg(unix)]
+fn machine_ns() -> i64 {
+    read_ns(libc::CLOCK_MONOTONIC)
+}
+
+/// How long the machine has been suspended since it started, on a system whose monotonic clock
+/// does not count it (Linux). Elsewhere that clock runs on, and this is 0.
+pub(crate) fn suspended_ns() -> i64 {
+    // A stop of this process between the two reads would look like a suspend.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    loop {
+        let before = read_ns(libc::CLOCK_MONOTONIC);
+        let since_boot = read_ns(libc::CLOCK_BOOTTIME);
+        let after = read_ns(libc::CLOCK_MONOTONIC);
+        if after - before < 10_000_000 {
+            return since_boot - after;
+        }
     }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    0
+}
+
+#[cfg(unix)]
+// clock_gettime into a local timespec; the field types differ by target
+// (`time_t` is 32 bits on some), hence the widening conversions.
+#[allow(unsafe_code, clippy::useless_conversion)]
+fn read_ns(clock: libc::clockid_t) -> i64 {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `ts` is a valid, writable timespec and `clock` is always available on the
+    // platforms this crate builds for.
+    let rc = unsafe { libc::clock_gettime(clock, &raw mut ts) };
+    debug_assert_eq!(rc, 0);
+    i64::from(ts.tv_sec)
+        .saturating_mul(1_000_000_000)
+        .saturating_add(i64::from(ts.tv_nsec))
+}
+
+#[cfg(not(unix))]
+fn machine_ns() -> i64 {
+    use std::sync::OnceLock;
+    static ANCHOR: OnceLock<Instant> = OnceLock::new();
+    let anchor = ANCHOR.get_or_init(Instant::now);
+    i64::try_from(anchor.elapsed().as_nanos()).unwrap_or(i64::MAX)
 }
 
 #[cfg(test)]

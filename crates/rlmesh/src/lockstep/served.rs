@@ -25,7 +25,6 @@ use crate::lockstep::error::GymError;
 use crate::lockstep::exchange::{LockstepHandler, Request, TickOut};
 use crate::lockstep::map::{self, GymMap, Side};
 use crate::lockstep::meta_json;
-use crate::lockstep::record::Tee;
 use crate::{EnvironmentError, ErrorCode};
 
 /// A reset's answer: one observation per lane reset, and the info.
@@ -161,7 +160,6 @@ pub struct GymEnv {
     env: Arc<dyn Served>,
     map: GymMap,
     num_envs: usize,
-    tee: Option<Tee>,
     lanes: Arc<std::sync::Mutex<Vec<LaneTicks>>>,
     chunk: usize,
     off_runtime: bool,
@@ -260,7 +258,6 @@ impl GymEnv {
         let num_envs = (map.info.contract.num_envs as usize).max(1);
         Self {
             num_envs,
-            tee: None,
             lanes: Arc::new(std::sync::Mutex::new(vec![LaneTicks::default(); num_envs])),
             chunk: crate::clock::declared_env_chunk(&map.info.contract).unwrap_or(1) as usize,
             off_runtime: env.steps_off_runtime(),
@@ -276,13 +273,6 @@ impl GymEnv {
     pub fn stopped_by(mut self, stop: CancellationToken) -> Self {
         self.env.stopped_by(stop.clone());
         self.stop = stop;
-        self
-    }
-
-    /// Tees every request and reply into a recording.
-    #[must_use]
-    pub fn with_tee(mut self, tee: Tee) -> Self {
-        self.tee = Some(tee);
         self
     }
 
@@ -846,16 +836,9 @@ impl GymEnv {
 
 #[async_trait]
 impl LockstepHandler for GymEnv {
-    async fn flush(&self) {
-        if let Some(tee) = &self.tee {
-            tee.flush().await;
-        }
-    }
-
     async fn handle(&self, request: Request) -> Result<LockstepReply, GymError> {
         self.refuse_failed(request.lanes())?;
-        let tee = self.tee.as_ref().map(|_| request.clone());
-        let reply = match request {
+        match request {
             // Boxed, so a step's future is not sized for a reset's.
             Request::Reset(reset) => {
                 Box::pin(async {
@@ -869,11 +852,7 @@ impl LockstepHandler for GymEnv {
             Request::Step(step) => unwound(self.step(&step))
                 .await
                 .unwrap_or_else(|panic| self.panicked(&step.lanes, panic)),
-        };
-        if let (Some(tee), Some(request), Ok(reply)) = (&self.tee, tee, &reply) {
-            tee.record(request, reply.clone());
         }
-        reply
     }
 
     async fn render(&self, lane: u32) -> Result<Option<Bytes>, GymError> {
@@ -887,10 +866,6 @@ impl LockstepHandler for GymEnv {
     }
 
     fn plays(&self) -> bool {
-        self.tee.is_none()
-    }
-
-    fn plans(&self) -> bool {
         true
     }
 

@@ -84,6 +84,35 @@ run = rn.Model(model).run(
 print("PLAYED", steps, [(e.steps, float(e.reward)) for e in run.episodes], flush=True)
 """
 
+HOST = """
+import sys
+try:
+    from rlmesh.realtime import Host
+except ImportError:
+    from rlmesh import Host
+
+with Host() as host:
+    print("ADDRESS", host.address, flush=True)
+    sys.stdin.read()
+"""
+
+ATTACH = """
+import sys
+try:
+    from rlmesh.realtime import Robot, parts
+except ImportError:
+    from rlmesh import Robot, parts
+
+robot = Robot("arm", session=sys.argv[1])
+robot.add("joints", parts.Joints(names=["pan"], hz=10))
+try:
+    robot.connect()
+except Exception as exc:
+    print("REFUSED", type(exc).__name__, exc, flush=True)
+else:
+    print("CONNECTED", flush=True)
+"""
+
 
 @dataclass(frozen=True)
 class Revisions:
@@ -166,23 +195,20 @@ def previous(
     return Previous(python, released, current)
 
 
-def _session(
+def _tried(
     host: Path | str,
     client: Path | str,
     runtime: Path,
     *,
-    script: str = DIAL,
-    over_session: bool = False,
+    serve: str = SERVE,
+    dial: str = DIAL,
     connect_timeout: float = 20,
 ) -> tuple[str, str]:
-    """The driver's outcome and the env server's log, the server served over the robot
-    session when `over_session` (a build without that setting ignores it)."""
+    """What `dial` printed in `client` against `serve` in `host`, and the server's log."""
     env = {**os.environ, "RLMESH_RUNTIME_DIR": str(runtime), "RLMESH_STALE_CHECK": "0"}
     host_env = {**env, "RUST_LOG": "warn,zenoh=off"}
-    if over_session:
-        host_env["RLMESH_ENV_OVER_SESSION"] = "1"
     server = subprocess.Popen(
-        [str(host), "-c", SERVE],
+        [str(host), "-c", serve],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -195,17 +221,18 @@ def _session(
         address, model = "", ""
         for line in server.stdout:
             if line.startswith("ADDRESS "):
-                _, address, model = line.split()
+                _, address, *served = line.split()
+                model = "".join(served)
                 break
         assert address, "the host printed no address"
-        dial = subprocess.run(
-            [str(client), "-c", script, address, str(connect_timeout), model],
+        dialled = subprocess.run(
+            [str(client), "-c", dial, address, str(connect_timeout), model],
             capture_output=True,
             text=True,
             env=env,
             timeout=120,
         )
-        outcome = dial.stdout.strip() or dial.stderr
+        outcome = dialled.stdout.strip() or dialled.stderr
     finally:
         _, log = server.communicate(input="", timeout=30)
     return outcome, log
@@ -222,7 +249,7 @@ def test_a_previous_release_and_this_tree_meet_on_the_robot_session_by_wire_revi
 ) -> None:
     old, released, current = previous.python, previous.released, previous.current
     for host, client in ((old, sys.executable), (sys.executable, old)):
-        outcome, _ = _session(host, client, tmp_path, over_session=True)
+        outcome, _ = _tried(host, client, tmp_path, serve=HOST, dial=ATTACH)
         if released.wire == current.wire:
             assert outcome == "CONNECTED", outcome
             continue
@@ -235,13 +262,13 @@ def test_a_previous_release_and_this_tree_play_on_the_pair_or_name_both_revision
 ) -> None:
     old, released, current = previous.python, previous.released, previous.current
     if released.pair is None:
-        outcome, _ = _session(old, sys.executable, tmp_path)
+        outcome, _ = _tried(old, sys.executable, tmp_path)
         assert outcome.startswith("REFUSED"), outcome
         _names_both(outcome, "revision", released.wire, current.wire)
         # A release from before the pair waits for a session host and cannot say why; the
         # server it dialled says so, naming its own revision and the last one before the pair.
         assert current.pair_since is not None and released.wire < current.pair_since
-        outcome, log = _session(sys.executable, old, tmp_path, connect_timeout=5)
+        outcome, log = _tried(sys.executable, old, tmp_path, connect_timeout=5)
         assert outcome.startswith("REFUSED"), outcome
         before = current.pair_since - 1
         for named in (
@@ -253,12 +280,12 @@ def test_a_previous_release_and_this_tree_play_on_the_pair_or_name_both_revision
             assert named in log, log
     elif released.pair != current.pair:
         for host, client in ((old, sys.executable), (sys.executable, old)):
-            outcome, _ = _session(host, client, tmp_path)
+            outcome, _ = _tried(host, client, tmp_path)
             assert outcome.startswith("REFUSED"), outcome
             _names_both(outcome, "pair revision", released.pair, current.pair)
     else:
-        alone, _ = _session(sys.executable, sys.executable, tmp_path, script=PLAY)
+        alone, _ = _tried(sys.executable, sys.executable, tmp_path, dial=PLAY)
         assert alone.startswith("PLAYED [("), alone
         for host, client in ((old, sys.executable), (sys.executable, old)):
-            outcome, _ = _session(host, client, tmp_path, script=PLAY)
+            outcome, _ = _tried(host, client, tmp_path, dial=PLAY)
             assert outcome == alone, outcome

@@ -5,6 +5,9 @@
 //! - **Mode.** An input without `history` is `latest@D`; with `history`,
 //!   `history@D`; when D is at or above the source rate S (or the stream is
 //!   an event), `every`.
+//! - **Delivery.** An input's delivery rate D is the replan rate, unless its declared freshness
+//!   bound is shorter than the time between starts: then twice per bound, so that a start finds
+//!   a sample well inside it.
 //! - **Freshness.** The stricter of an explicit controller `max_age_ms` and an
 //!   explicit robot `max_age_ms`; otherwise `max(3000 / min(S, D), 5)` ms.
 //! - **Admission.** A window needs every sample, so `history` is refused on a
@@ -61,6 +64,17 @@ pub fn sample_interval(source_hz: f64, delivery_hz: f64) -> Duration {
         Duration::from_secs_f64(1.0 / hz)
     } else {
         Duration::ZERO
+    }
+}
+
+/// The delivery rate of an input without a window read at `replan_hz` starts per second, whose
+/// declared freshness bound is `bound`.
+pub fn delivery_hz(replan_hz: f64, source_hz: f64, bound: Option<Duration>) -> f64 {
+    match bound {
+        Some(bound) if bound < sample_interval(source_hz, replan_hz) => {
+            (2.0 / bound.as_secs_f64()).min(source_hz)
+        }
+        _ => replan_hz,
     }
 }
 

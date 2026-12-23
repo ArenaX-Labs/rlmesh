@@ -17,10 +17,9 @@ use rlmesh_spaces::AutoresetMode;
 use tokio_util::sync::CancellationToken;
 
 async fn serve_env(name: &str) -> (String, CancellationToken) {
-    let binding = rlmesh::lockstep::bind_env(&format!("127.0.0.1:0/{name}"), false)
+    let binding = rlmesh::lockstep::bind_env(&format!("127.0.0.1:0/{name}"))
         .await
         .unwrap();
-    assert!(!binding.is_session());
     let address = binding.address();
     let cancel = CancellationToken::new();
     tokio::spawn(binding.serve(
@@ -441,7 +440,6 @@ async fn served_at(
         ServerKind::Env => {
             let binding = rlmesh::lockstep::pair::bind_env_with(
                 &format!("{host}:0/tapped"),
-                false,
                 &protected(protection),
             )
             .await
@@ -564,8 +562,7 @@ async fn a_server_takes_its_default_level_from_the_environment() {
     let (explicit, stop_explicit) =
         served(ServerKind::Env, Some(rlmesh::Protection::Integrity)).await;
     unsafe { std::env::set_var("RLMESH_PAIR_PROTECTION", "sealed") };
-    let refused =
-        rlmesh::lockstep::pair::bind_env_with("127.0.0.1:0/bad", false, &protected(None)).await;
+    let refused = rlmesh::lockstep::pair::bind_env_with("127.0.0.1:0/bad", &protected(None)).await;
     unsafe { std::env::remove_var("RLMESH_PAIR_PROTECTION") };
     assert!(
         matches!(&refused, Err(err) if err.to_string().contains("RLMESH_PAIR_PROTECTION")),

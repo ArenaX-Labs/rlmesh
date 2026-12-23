@@ -26,6 +26,8 @@ class Motor {
   private stopping?: Promise<void>;
   /** How often it was told to be safe. */
   private stops = 0;
+  /** Whether it was, since its last command. */
+  private told = false;
 
   constructor(
     private readonly path: string,
@@ -38,6 +40,7 @@ class Motor {
   play(fields: [string, TypedArray][]): void {
     if (this.playing || this.stopping) return;
     this.moving = this.commanding = true;
+    this.told = false;
     this.playing = this.command(commandValue(this.part.kind, fields));
   }
 
@@ -59,6 +62,7 @@ class Motor {
     if (!this.moving) return Promise.resolve();
     if (this.stuck?.call === "safe") return Promise.reject(this.stuck.error);
     this.stops++;
+    this.told = true;
     if (this.stopping) return this.stopping;
     // Set before the handler runs, which may close the robot and so come here again.
     let begin!: (stopping: Promise<void>) => void;
@@ -85,6 +89,10 @@ class Motor {
   }
   get atRest(): boolean {
     return !this.moving && !this.playing;
+  }
+  /** Whether it was told to be safe, and is not yet. */
+  get braking(): boolean {
+    return this.told && !this.atRest;
   }
 
   private async call(call: "command" | "safe", f: () => unknown): Promise<void> {
@@ -194,6 +202,8 @@ export class ControlLoop {
 
   /** Starts what is due for one group, and waits for none of it. */
   private play(paths: string[]): void {
+    // Asking again says that the group is safe, which whoever pressed an e-stop waits for.
+    if (paths.some((path) => this.motors.get(path)!.braking)) return;
     const due = callNative(() => this.native.due(paths[0]!));
     if (!due || this.ended) return;
     if (due.handoverFrom)

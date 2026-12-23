@@ -62,16 +62,43 @@ impl fmt::Display for Mode {
 
 /// Lease arbitration class, lowest first: a higher class preempts a lower
 /// one (`safety > operator > model > scripted`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PriorityClass {
     /// Scripted controllers.
     Scripted,
     /// Model replicas.
+    #[default]
     Model,
     /// Human operators (jump-in teleop).
     Operator,
     /// Safety supervisors.
     Safety,
+}
+
+impl PriorityClass {
+    /// Every class, lowest first.
+    pub const ALL: [Self; 4] = [Self::Scripted, Self::Model, Self::Operator, Self::Safety];
+
+    /// The class's name: `scripted`, `model`, `operator` or `safety`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Scripted => "scripted",
+            Self::Model => "model",
+            Self::Operator => "operator",
+            Self::Safety => "safety",
+        }
+    }
+
+    /// The class called `name`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|class| class.name() == name)
+    }
+}
+
+impl core::fmt::Display for PriorityClass {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.name())
+    }
 }
 
 /// How session time advances.
@@ -257,17 +284,6 @@ pub struct LastStop {
     pub revision: u64,
 }
 
-/// Who owns a robot's time, as it declared when it attached.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum RobotClock {
-    /// The world runs whether anyone acts: the robot keeps its own time.
-    #[default]
-    Wall,
-    /// The robot advances one step per lockstep request, and waits for it
-    /// ([`CLOCK_LOCKSTEP`](crate::wire::version::CLOCK_LOCKSTEP)).
-    Lockstep,
-}
-
 /// One roster entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParticipantInfo {
@@ -299,22 +315,6 @@ pub struct ParticipantInfo {
     /// The process attached under this id: rises with every handshake that
     /// takes effect.
     pub generation: u32,
-}
-
-impl ParticipantInfo {
-    /// Its clock: lockstep when its attach declared
-    /// [`CLOCK_LOCKSTEP`](crate::wire::version::CLOCK_LOCKSTEP), else wall.
-    pub fn clock(&self) -> RobotClock {
-        if self
-            .supports
-            .iter()
-            .any(|f| f == crate::wire::version::CLOCK_LOCKSTEP)
-        {
-            RobotClock::Lockstep
-        } else {
-            RobotClock::Wall
-        }
-    }
 }
 
 impl ParticipantInfo {
@@ -503,15 +503,6 @@ pub fn held_refusal(robot: &ParticipantId, why: &Reason) -> String {
 }
 
 impl AuthoritySnapshot {
-    /// `robot`'s clock, as its attach declared it (`None`: not in the
-    /// roster).
-    pub fn clock_of(&self, robot: &ParticipantId) -> Option<RobotClock> {
-        self.roster
-            .iter()
-            .find(|p| &p.id == robot)
-            .map(ParticipantInfo::clock)
-    }
-
     /// Why `robot` takes no lease, when it is held: what the host would
     /// refuse a lease on it with.
     pub fn held_refusal(&self, robot: &ParticipantId) -> Option<String> {

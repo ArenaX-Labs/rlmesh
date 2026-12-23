@@ -100,14 +100,22 @@ pub struct Actuator {
     /// see `Polarity`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub polarity: Option<Polarity>,
-    /// The SI size (metres, or radians for a rotation) of one unit of this
-    /// delta command (`action/delta_eef_*`).
+    /// The SI size of one unit of this command (0.0174533 for degrees), on the env's or robot's
+    /// side of this side's own `scale` and `offset`: of what they give, or of what the env's
+    /// controller takes.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "crate::spec::num::de_opt_number"
     )]
     pub unit: Option<f64>,
+    /// Env-side, for a robot: an action with a value anywhere that is not finite comes out as
+    /// infinity throughout, for the robot's side to drop whole, rather than thresholded, clamped or
+    /// converted into a command. The action space's bounds are the robot's limits, and give the
+    /// command no `range`.
+    #[doc(hidden)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drops_nonfinite: bool,
     /// Unrecognized additive fields, retained for round-trip and surfaced to the
     /// publish-door `reject_unknowns` guard.
     #[serde(flatten)]
@@ -138,6 +146,7 @@ impl Default for Actuator {
             labels: None,
             polarity: None,
             unit: None,
+            drops_nonfinite: false,
             unknown: BTreeMap::new(),
         }
     }

@@ -8,7 +8,6 @@ use pyo3::buffer::{ElementType, PyUntypedBuffer};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyFloat, PyInt, PyList, PyMemoryView, PyTuple};
-use rlmesh_session::spec::apply::Tensor;
 use rlmesh_session::wire::{DType, FieldSpec, PartSpec};
 
 use crate::spaces::{PyTensor, c_contiguous_bytes, import_tensor};
@@ -96,23 +95,6 @@ pub(crate) fn with_array<R>(
 fn c_order(value: &Bound<'_, PyAny>) -> PyResult<Vec<u8>> {
     let bytes = PyMemoryView::from(value)?.call_method0("tobytes")?;
     Ok(bytes.cast_into::<PyBytes>()?.as_bytes().to_vec())
-}
-
-/// `value` as an owned session tensor, of its own dtype.
-pub(crate) fn tensor_from_py(entry: &str, value: &Bound<'_, PyAny>) -> PyResult<Tensor> {
-    with_array(entry, value, |array| {
-        Ok(Tensor {
-            dtype: array.dtype,
-            shape: array.shape,
-            data: array.data.into_owned(),
-        })
-    })
-    .map_err(|refused| match refused {
-        Refused::NotNumeric(dtype) => {
-            PyTypeError::new_err(format!("{entry}: {dtype} is not a numeric array"))
-        }
-        Refused::Error(err) => err,
-    })
 }
 
 /// One sample of `part` from Python, one value per field in declaration

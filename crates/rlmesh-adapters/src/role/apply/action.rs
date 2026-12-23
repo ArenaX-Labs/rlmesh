@@ -1,8 +1,9 @@
 use crate::role::apply::err;
 use crate::role::apply::geometry::convert_rotation_with;
 use crate::role::apply::state::{apply_affine, map_range};
-use crate::role::plan::ActionPlan;
+use crate::role::plan::{ActionPlan, ActionSegment};
 use rlmesh_protocol::spec::apply::ApplyError;
+use rlmesh_protocol::spec::rotation::proper;
 
 impl ActionPlan {
     /// The env action vector for one model action (`f32`, in model order).
@@ -14,6 +15,27 @@ impl ActionPlan {
                 plan.in_dim,
                 action.len()
             )));
+        }
+        // A rotation with no direction left would convert into no turn at all, which nobody meant.
+        let faint = |s: &ActionSegment| {
+            let turn = action.get(s.start as usize..s.stop as usize);
+            let turn = turn.map(|turn| turn.iter().map(|v| f64::from(*v)).collect::<Vec<_>>());
+            s.fill.is_none()
+                && s.src_encoding
+                    .zip(turn)
+                    .is_some_and(|(from, turn)| proper(&turn, from).is_none())
+        };
+        let lost = |plan: &ActionPlan| {
+            action.iter().any(|v| !v.is_finite()) || plan.segments.iter().any(faint)
+        };
+        if plan.drops_nonfinite && lost(plan) {
+            let width = |s: &ActionSegment| match (s.fill, s.dst_encoding) {
+                (Some((width, _)), _) => width,
+                (None, Some(encoding)) => encoding.width(),
+                (None, None) => s.stop - s.start,
+            };
+            let width = plan.segments.iter().map(width).sum::<u32>();
+            return Ok(vec![f32::INFINITY; width as usize]);
         }
         let mut pieces: Vec<f32> = Vec::new();
         for segment in &plan.segments {
@@ -54,8 +76,9 @@ impl ActionPlan {
                 }
                 let (low, high) = segment.binary_levels;
                 for (entry, decided) in piece.iter_mut().zip(decision) {
-                    // TODO: verify intended binary-gripper behavior at raw 0.0.
-                    if thresholded || decided != 0.0 {
+                    // TODO: verify intended binary-gripper behavior at raw 0.0. A robot is only
+                    // ever given one of the two levels.
+                    if thresholded || decided != 0.0 || plan.drops_nonfinite {
                         *entry = if decided >= 0.0 { high } else { low } as f32;
                     }
                 }

@@ -1,57 +1,44 @@
-//! PyO3 bindings for real-time sessions: an embedded session host, a robot, a
-//! bound controller and an MCAP recorder. Every rule stays in the Rust crates.
+//! PyO3 bindings for real-time sessions: an embedded session host, a
+//! robot and an MCAP recorder. Every rule stays in the Rust crates.
 //!
 //! The GIL is released around every blocking wait and every network call. Edge
-//! ticks and transport callbacks never take it: the run loop attaches only to
-//! call `predict` (and, between starts, to check for signals).
+//! ticks and transport callbacks never take it.
 
 use std::time::Duration;
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use rlmesh_session::address::Address;
-use rlmesh_session::sdk::{self, EmbeddedHost};
-use rlmesh_session::wire::PriorityClass;
+use rlmesh_session::sdk::EmbeddedHost;
 
 use crate::client::{check_signals, signal_poll};
 use address::{env_address, is_v2_address, parse_address, run_session};
-use controller::PyController;
-use errors::{BindingRefused, SessionLost, SessionRefused, StartSkipped, address_err, session_err};
+use errors::{SessionRefused, address_err, session_err};
 use host::PyHost;
-use observation::PyObservation;
 use rate::PyRate;
 use recorder::{PyRecorder, PySamples};
 use robot::{PyDue, PyRobot};
 
 mod address;
 mod array;
-mod controller;
 mod errors;
 mod host;
-mod observation;
 mod rate;
 mod recorder;
 mod robot;
 mod stats;
 mod values;
 
-pub(crate) use array::sample_from_py;
-pub(crate) use errors::SessionException;
-pub(crate) use values::{part_dict, value_to_py};
+pub(crate) use errors::{SessionException, gym_err};
 
 /// Registers the exception types.
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
     m.add("SessionException", py.get_type::<SessionException>())?;
     m.add("SessionRefused", py.get_type::<SessionRefused>())?;
-    m.add("BindingRefused", py.get_type::<BindingRefused>())?;
-    m.add("StartSkipped", py.get_type::<StartSkipped>())?;
-    m.add("SessionLost", py.get_type::<SessionLost>())?;
     m.add_class::<PyHost>()?;
     m.add_class::<PyRobot>()?;
     m.add_class::<PyDue>()?;
-    m.add_class::<PyController>()?;
-    m.add_class::<PyObservation>()?;
     m.add_class::<PyRate>()?;
     m.add_class::<PyRecorder>()?;
     m.add_class::<PySamples>()?;
@@ -59,7 +46,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(is_v2_address, m)?)?;
     m.add_function(wrap_pyfunction!(env_address, m)?)?;
     m.add_function(wrap_pyfunction!(run_session, m)?)?;
-    crate::lockstep::register(m)?;
     Ok(())
 }
 
@@ -121,12 +107,4 @@ fn place(
 pub(crate) fn timeout(seconds: f64) -> PyResult<Duration> {
     Duration::try_from_secs_f64(seconds)
         .map_err(|_| PyValueError::new_err(format!("timeout {seconds} is not a duration")))
-}
-
-fn limit(seconds: Option<f64>) -> PyResult<Duration> {
-    seconds.map_or(Ok(Duration::MAX), timeout)
-}
-
-fn priority(name: &str) -> PyResult<PriorityClass> {
-    sdk::priority(name).map_err(PyValueError::new_err)
 }

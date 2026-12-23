@@ -228,6 +228,10 @@ impl ModelHandler for NestedHandler {
         self.outer.take_group_size()
     }
 
+    async fn drives(&mut self) -> rlmesh::Result<rlmesh::binding::model::Drives> {
+        self.outer.drives().await
+    }
+
     fn route_setup(&self) -> Option<Arc<dyn ModelRouteSetup>> {
         Some(Arc::new(NestedSetup {
             outer: self.outer.route_setup(),

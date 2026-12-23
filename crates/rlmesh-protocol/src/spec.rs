@@ -10,8 +10,7 @@
 //!   defaults, and fingerprints the canonical form.
 //! - [`canonical`]: RFC 8785 JSON and the BLAKE3 fingerprints over it.
 //! - [`controller`], [`selector`]: the controller spec and run-time options, and the `at`
-//!   selectors with scope and captures; [`inputs`] and [`actions`] build a
-//!   controller spec's entries by kind for [`ControllerSpec::builder`].
+//!   selectors with scope and captures.
 //! - [`bind`](mod@bind): resolution to a [`Binding`] (the table, its
 //!   delivery contracts, action grids and fingerprint) or a [`Refusal`]
 //!   listing every problem; [`plan`] is the conversion vocabulary its
@@ -30,7 +29,6 @@
 #[allow(unused_imports)]
 use crate::prelude::*;
 
-pub mod actions;
 pub mod apply;
 pub mod bind;
 pub mod canonical;
@@ -39,7 +37,6 @@ pub mod controller;
 pub mod convert;
 pub mod explain;
 pub mod image;
-pub mod inputs;
 pub mod kinds;
 pub mod normalise;
 pub mod plan;
@@ -50,7 +47,7 @@ pub mod units;
 pub mod view;
 
 pub use bind::{BindError, Binding, Refusal, Target, bind, bind_in};
-pub use controller::{ControllerSpec, ControllerSpecBuilder, RunOptions};
+pub use controller::{ControllerSpec, RunOptions};
 pub use kinds::Kind;
 pub use normalise::{normalise, normalise_within};
 pub use projection::Projection;

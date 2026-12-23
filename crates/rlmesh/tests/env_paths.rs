@@ -1,6 +1,5 @@
-//! The same seeded evaluation over every env path: in one process by a direct call, over the
-//! pair channel, and over the robot session kept behind `RLMESH_ENV_OVER_SESSION`. These tests
-//! set process environment variables, so they take one lock.
+//! The same seeded evaluation over both env paths: in one process by a direct call, and over the
+//! pair channel. These tests set process environment variables, so they take one lock.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, unsafe_code)]
 
@@ -10,8 +9,7 @@ use std::sync::Mutex;
 
 use common::toy::{Steps, Toy, model, sockets};
 use rlmesh::lockstep::pair::{
-    ENV_OVER_SESSION_VAR, EnvPathCounts, IN_PROCESS_WIRE_VAR, env_over_session, env_path_counts,
-    in_process_wire,
+    EnvPathCounts, IN_PROCESS_WIRE_VAR, env_path_counts, in_process_wire,
 };
 use rlmesh::{EnvServer, EnvServerOptions, RunOptions};
 
@@ -103,13 +101,12 @@ fn served() -> Ran {
 }
 
 #[test]
-fn one_seeded_evaluation_is_the_same_over_the_pair_the_session_and_a_direct_call() {
+fn one_seeded_evaluation_is_the_same_over_the_pair_and_a_direct_call() {
     let _env = ENV
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    set(ENV_OVER_SESSION_VAR, false);
     set(IN_PROCESS_WIRE_VAR, false);
-    assert!(!env_over_session() && !in_process_wire());
+    assert!(!in_process_wire());
     let (direct, took) = counted(in_process);
     assert_eq!((took.direct, took.listens), (1, 0), "a direct call");
     let (pair, took) = counted(served);
@@ -123,26 +120,10 @@ fn one_seeded_evaluation_is_the_same_over_the_pair_the_session_and_a_direct_call
         "a pair server in this process"
     );
     set(IN_PROCESS_WIRE_VAR, false);
-    set(ENV_OVER_SESSION_VAR, true);
-    assert!(env_over_session());
-    let (session, took) = counted(served);
-    assert_eq!((took.direct, took.listens), (0, 0), "the session");
-    let (session_in_process, took) = counted(in_process);
-    assert_eq!(
-        (took.direct, took.listens),
-        (0, 0),
-        "the session in this process"
-    );
-    set(ENV_OVER_SESSION_VAR, false);
 
     assert_eq!(direct.episodes.len(), SEEDS.len());
     assert!(direct.rows.len() > SEEDS.len() * 3, "{:?}", direct.rows);
-    for (name, other) in [
-        ("the pair", &pair),
-        ("the pair in one process", &wired),
-        ("the session", &session),
-        ("the session in one process", &session_in_process),
-    ] {
+    for (name, other) in [("the pair", &pair), ("the pair in one process", &wired)] {
         assert_eq!(direct.episodes, other.episodes, "episodes over {name}");
         assert_eq!(direct.rows, other.rows, "steps over {name}");
     }
@@ -154,7 +135,6 @@ fn a_run_of_an_env_in_this_process_opens_no_socket_listener_or_link() {
     let _env = ENV
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    set(ENV_OVER_SESSION_VAR, false);
     set(IN_PROCESS_WIRE_VAR, false);
     let before = env_path_counts();
     let open = sockets();
@@ -172,59 +152,33 @@ fn a_run_of_an_env_in_this_process_opens_no_socket_listener_or_link() {
     assert_eq!(sockets(), open);
 }
 
-/// Pair suite settings never touch the robot session: settings no pair dial could use still
-/// attach to an env served over the session, and a pair server is refused under them, naming
-/// the variable.
+/// A pair server whose suites the driver's settings do not allow is refused, naming the variable.
 #[test]
-fn pair_suite_settings_neither_reach_nor_block_the_robot_session() {
+fn a_run_under_suites_its_server_does_not_offer_names_the_setting() {
     let _env = ENV
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     set(IN_PROCESS_WIRE_VAR, false);
-    let quantum = |on: bool| {
-        // SAFETY: every test in this binary holds `ENV` while it reads or writes the environment.
-        unsafe {
-            if on {
-                std::env::set_var("RLMESH_PAIR_SUITES", "quantum");
-            } else {
-                std::env::remove_var("RLMESH_PAIR_SUITES");
-            }
-        }
-    };
-    for over_session in [true, false] {
-        set(ENV_OVER_SESSION_VAR, over_session);
-        let server = EnvServer::new(
-            Toy::new(),
-            EnvServerOptions {
-                address: Some("127.0.0.1:0/toy".into()),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        server.start().unwrap();
-        quantum(true);
-        let ran = model().run(
-            server.address(),
-            RunOptions {
-                seeds: Some(vec![3]),
-                ..Default::default()
-            },
-        );
-        quantum(false);
-        set(ENV_OVER_SESSION_VAR, false);
-        server.shutdown().unwrap();
-        match (over_session, ran) {
-            (true, Ok(result)) => assert_eq!(result.episodes.len(), 1),
-            (false, Err(err)) => {
-                let text = err.to_string();
-                assert!(
-                    text.contains("RLMESH_PAIR_SUITES") && text.contains("quantum"),
-                    "{text}"
-                );
-            }
-            (over_session, other) => panic!("over the session: {over_session}: {other:?}"),
-        }
-    }
+    let server = EnvServer::new(
+        Toy::new(),
+        EnvServerOptions {
+            address: Some("127.0.0.1:0/toy".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    server.start().unwrap();
+    // SAFETY: every test in this binary holds `ENV` while it reads or writes the environment.
+    unsafe { std::env::set_var("RLMESH_PAIR_SUITES", "quantum") };
+    let ran = model().run(server.address(), RunOptions::default());
+    // SAFETY: as above.
+    unsafe { std::env::remove_var("RLMESH_PAIR_SUITES") };
+    server.shutdown().unwrap();
+    let text = ran.unwrap_err().to_string();
+    assert!(
+        text.contains("RLMESH_PAIR_SUITES") && text.contains("quantum"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -232,7 +186,6 @@ fn a_run_of_an_env_in_this_process_reads_no_pair_suite_setting() {
     let _env = ENV
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    set(ENV_OVER_SESSION_VAR, false);
     set(IN_PROCESS_WIRE_VAR, false);
     // SAFETY: every test in this binary holds `ENV` while it reads or writes the environment.
     unsafe { std::env::set_var("RLMESH_PAIR_SUITES", "quantum") };
@@ -308,24 +261,34 @@ fn declared(env: impl rlmesh::Env + Send + 'static) -> (u32, Option<f64>) {
 }
 
 #[test]
-fn a_custom_driver_reads_the_env_s_declared_chunk_and_tick_rate_off_its_info_on_both_paths() {
+fn a_custom_driver_reads_the_env_s_declared_chunk_and_tick_rate_off_its_info() {
     let _env = ENV
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     set(IN_PROCESS_WIRE_VAR, false);
-    for over_session in [false, true] {
-        set(ENV_OVER_SESSION_VAR, over_session);
-        let before = env_path_counts();
-        let chunked = declared(Declaring(Toy::new()));
-        let plain = declared(Toy::new());
-        let listens = env_path_counts().listens - before.listens;
-        set(ENV_OVER_SESSION_VAR, false);
-        assert_eq!(listens, if over_session { 0 } else { 2 }, "pair servers");
-        assert_eq!(
-            chunked,
-            (16, Some(20.0)),
-            "over the session: {over_session}"
-        );
-        assert_eq!(plain, (1, None), "over the session: {over_session}");
+    assert_eq!(declared(Declaring(Toy::new())), (16, Some(20.0)));
+    assert_eq!(declared(Toy::new()), (1, None));
+}
+
+#[test]
+fn a_run_whose_env_fails_its_setup_gives_back_its_reserved_address() {
+    let _env = ENV
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    set(IN_PROCESS_WIRE_VAR, false);
+    use std::ffi::OsStr;
+    #[cfg(unix)]
+    let not_unicode = std::os::unix::ffi::OsStrExt::from_bytes(b"\"pick\xff\"");
+    #[cfg(not(unix))]
+    let not_unicode = OsStr::new("neither");
+    let reserved = rlmesh::lockstep::pair::reserved_in_process();
+    for branch in [OsStr::new("not json"), not_unicode, OsStr::new("[")] {
+        // SAFETY: every test in this binary holds `ENV` while it reads or writes the environment.
+        unsafe { std::env::set_var("RLMESH_EXPECTED_ENV_BRANCH", branch) };
+        let failed = model().run(&mut Toy::new(), RunOptions::default());
+        assert!(failed.is_err(), "the env's setup fails");
     }
+    // SAFETY: as above.
+    unsafe { std::env::remove_var("RLMESH_EXPECTED_ENV_BRANCH") };
+    assert_eq!(rlmesh::lockstep::pair::reserved_in_process(), reserved);
 }

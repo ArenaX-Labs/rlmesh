@@ -614,17 +614,10 @@ impl InputRow {
             let values: Vec<f64> = match fill.as_slice() {
                 [one] => vec![*one; n],
                 per => {
-                    let c = per.len();
-                    let plane = if chw { n / c } else { 1 };
-                    (0..n)
-                        .map(|i| {
-                            if chw {
-                                per[(i / plane) % c]
-                            } else {
-                                per[i % c]
-                            }
-                        })
-                        .collect()
+                    let each = if chw { 2 } else { 0 };
+                    let last = d.shape.iter().rev().take(each);
+                    let plane = last.map(|x| *x as usize).product::<usize>().max(1);
+                    (0..n).map(|i| per[(i / plane) % per.len()]).collect()
                 }
             };
             Tensor::from_f64(d.dtype, d.shape.clone(), &values)
@@ -643,9 +636,16 @@ impl InputRow {
     }
 }
 
+/// `shape` with a leading chunk axis.
+pub fn lead(chunk: u32, shape: &[u32]) -> Vec<u32> {
+    core::iter::once(chunk)
+        .chain(shape.iter().copied())
+        .collect()
+}
+
 impl ActionRow {
     /// Packs a model's chunk (`[chunk, ...]`, as [`Self::delivers`]
-    /// describes) into `chunk` actions at the part's command stride.
+    /// describes, or arrays by command field) into `chunk` actions at the part's command stride.
     pub fn pack(&self, value: &Value) -> Result<Vec<u8>, ApplyError> {
         let Some(part) = &self.part else {
             return Err(err(format!(
@@ -717,28 +717,28 @@ impl ActionRow {
                     })
                     .collect()
             }
-            (Value::Dict(items), Delivery::Dict(fields)) => {
+            // Arrays by field name, whether or not the model could have given them as one.
+            (Value::Dict(items), _) => {
                 let mut per: Vec<Vec<Field>> = vec![Vec::new(); chunk];
-                for d in fields {
+                for (name, shape) in &model_fields {
                     let t = items
                         .iter()
-                        .find(|(n, _)| *n == d.name)
+                        .find(|(n, _)| n == name)
                         .map(|(_, t)| t)
-                        .ok_or_else(|| {
-                            err(format!("{}: no {:?} in the chunk", self.entry, d.name))
-                        })?;
-                    if t.shape != d.shape {
+                        .ok_or_else(|| err(format!("{}: no {name:?} in the chunk", self.entry)))?;
+                    let expected = lead(self.chunk, shape);
+                    if t.shape != expected {
                         return Err(err(format!(
-                            "{}.{}: shape {:?}, expected {:?}",
-                            self.entry, d.name, t.shape, d.shape
+                            "{}.{name}: shape {:?}, expected {expected:?}",
+                            self.entry, t.shape
                         )));
                     }
                     let all = t.to_f64();
                     let n = all.len() / chunk.max(1);
                     for (i, slot) in per.iter_mut().enumerate() {
                         slot.push(Field {
-                            name: d.name.clone(),
-                            shape: d.shape[1..].to_vec(),
+                            name: name.clone(),
+                            shape: shape.clone(),
                             raw: None,
                             values: all[i * n..(i + 1) * n].to_vec(),
                         });

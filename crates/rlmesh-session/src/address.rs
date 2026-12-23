@@ -47,7 +47,7 @@ mod host_keys;
 mod hosting;
 
 pub(crate) use host_keys::KeyFile;
-pub(crate) use hosting::{open_listener_tuned, open_one_link, taken};
+pub(crate) use hosting::{open_listener_tuned, open_one_link, or_not_session, taken};
 
 pub use credentials::{LOCAL_KEY, STATE_DIR_VAR, credential, daemon_dir, link_auth, write_private};
 pub use hosting::{
@@ -66,9 +66,7 @@ use zeroize::Zeroizing;
 
 use crate::address::credentials::hosted_key;
 use crate::address::host_keys::filed_key;
-use crate::address::hosting::{
-    listening, local_host, local_host_keyed, open_client, or_not_session,
-};
+use crate::address::hosting::{listening, local_host, local_host_keyed, open_client};
 use crate::clock::SystemMonotonicClock;
 use crate::error::SessionError;
 use crate::participant::{Participant, ParticipantConfig};
@@ -337,8 +335,7 @@ fn lockstep_upgrade(text: &str, rest: &str) -> SessionError {
     };
     let (text, new) = (redact(text), redact(&new));
     SessionError::Config(format!(
-        "address {text:?}: lockstep:// addresses are gone (a robot's clock is declared, not \
-         addressed); use {new:?}"
+        "address {text:?}: lockstep:// addresses are gone; use {new:?}"
     ))
 }
 

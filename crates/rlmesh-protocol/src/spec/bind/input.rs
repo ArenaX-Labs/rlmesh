@@ -392,10 +392,11 @@ impl<'a> Binder<'a> {
                     ImageLayout::Hwc => vec![h, w, c],
                     ImageLayout::Chw => vec![c, h, w],
                 };
-                let dtype = if slot.entry.range.is_some() {
-                    input.dtype.unwrap_or(DType::F32)
-                } else {
-                    input.dtype.unwrap_or(DType::U8)
+                let scaled = slot.entry.scale.is_some() || slot.entry.offset.is_some();
+                let dtype = match input.dtype {
+                    Some(dtype) if dtype.is_float() || !scaled => dtype,
+                    None if !scaled && slot.entry.range.is_none() => DType::U8,
+                    _ => DType::F32,
                 };
                 (
                     format!("u8 {w}x{h}x{c} black, then declared preprocessing"),

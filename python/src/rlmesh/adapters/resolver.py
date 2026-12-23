@@ -42,6 +42,7 @@ from .specs import (
 )
 from .specs.action_serialization import action_to_dict
 from .specs.custom_encoding import LOCAL_ARM
+from .specs.model import timing_to_dict
 from .specs.model_serialization import model_input_to_dict
 
 if TYPE_CHECKING:
@@ -419,6 +420,32 @@ def _substitute_encodings(
     return shadow, obs_shims, shim_parts, tuple(act_shims)
 
 
+def spec_text(model_spec: ModelSpec) -> str:
+    """The spec as JSON for a reader of what it says of its values, running no code of it.
+
+    A custom encoding is its native base, and a custom input a placeholder.
+    """
+    shadow, *_ = _substitute_encodings(model_spec)
+
+    def readable(segments: tuple[str | int, ...], leaf: object) -> Any:
+        if isinstance(leaf, Custom):
+            return {"type": "custom", "transform": f"host:{render_placement(segments)}"}
+        return model_input_to_dict(cast(InputNode, leaf))
+
+    said = {
+        "input": _walk_tree(
+            shadow.input,
+            on_leaf=readable,
+            on_dict=lambda children: children,
+            on_tuple=lambda children: children,
+        ),
+        "output": action_to_dict(shadow.output),
+        "allow": list(shadow.allow),
+        "timing": timing_to_dict(shadow.timing),
+    }
+    return json.dumps(said)
+
+
 def _model_wire(
     model_spec: ModelSpec, *, trust_entrypoints: bool
 ) -> tuple[dict[str, Any], dict[tuple[str | int, ...], ObsTransform]]:
@@ -471,8 +498,9 @@ def _model_wire(
     }
     if model_spec.allow:
         wire["allow"] = list(model_spec.allow)
-    if model_spec.timing.execution is not None:
-        wire["timing"] = {"execution": model_spec.timing.execution}
+    timing = timing_to_dict(model_spec.timing)
+    if timing:
+        wire["timing"] = timing
     return wire, customs
 
 

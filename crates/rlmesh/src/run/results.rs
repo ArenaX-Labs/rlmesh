@@ -139,6 +139,9 @@ pub struct RunResult {
     /// The clock the run followed, resolved against its env and model; its `Display` is the
     /// summary `print(result.clock)` shows. `None` for a binding's result.
     pub clock: Option<crate::clock::ClockSummary>,
+    /// What a wall-clock run counted; `None` on the stepped clock. A wall-clock run has no
+    /// episodes.
+    pub wall: Option<crate::WallRun>,
 }
 
 /// Options for [`RunResult::save`]: the labels of the one workload it writes.
@@ -181,6 +184,9 @@ impl RunResult {
     /// one workload of `options.model` on `options.env`, a folder, or a zip when
     /// `path` ends `.zip`. The bundle keeps each episode's outcome, not its trial
     /// ordinal or latency; the run's telemetry rows are kept beside the workload.
+    ///
+    /// # Errors
+    /// The run was on the wall clock, which has no episodes to keep.
     pub fn save(
         &self,
         path: impl AsRef<std::path::Path>,
@@ -301,6 +307,9 @@ impl RunResult {
 
 impl fmt::Display for RunResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(wall) = &self.wall {
+            return write!(f, "RunResult({wall})");
+        }
         write!(
             f,
             "RunResult(episodes={}, mean_reward={}, total_steps={})",
@@ -383,6 +392,7 @@ pub(crate) fn from_report(report: &crate::run::runtime::RuntimeReport) -> RunRes
         telemetry: telemetry_rows(&report.telemetry),
         stop_reason: None,
         clock: report.clock.clone(),
+        wall: None,
     }
 }
 

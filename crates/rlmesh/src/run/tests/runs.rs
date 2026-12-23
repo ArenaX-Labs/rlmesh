@@ -357,7 +357,25 @@ fn options_are_checked_before_anything_dials() {
             clock: Clock::wall().into(),
             ..Default::default()
         })
-        .starts_with("Clock.wall() is not run by Model.run yet")
+        .starts_with("tcp://127.0.0.1:1 is not a robot's address")
+    );
+    assert_eq!(
+        refused(RunOptions {
+            duration: Some(Duration::from_secs(1)),
+            mode: Some(crate::RunMode::Shadow),
+            ..Default::default()
+        }),
+        "duration, mode are refused: they belong to the wall clock, and this run is on the \
+         stepped clock, which runs episodes against an env"
+    );
+    assert_eq!(
+        refused(RunOptions {
+            clock: Clock::wall().into(),
+            episodes: Some(3),
+            ..Default::default()
+        }),
+        "episodes is refused: it belongs to the stepped clock, and this run is on the wall \
+         clock, which drives a robot for its duration or until it is stopped, with no episodes"
     );
 }
 
@@ -630,6 +648,7 @@ fn results_print_as_python_does() {
     let result = RunResult {
         advisories: Vec::new(),
         clock: None,
+        wall: None,
         episodes: vec![episode],
         telemetry: vec![TelemetryRow {
             op: "env.step".into(),

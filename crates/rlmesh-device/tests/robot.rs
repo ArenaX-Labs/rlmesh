@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use rlmesh_device::robot::{
-    Action, Config, Dropped, Fault, Phase, Received, Robot, SUB_COMMANDS, SUB_KEYS, SUB_VIEW,
+    Action, Config, Dropped, Fault, Phase, Received, Robot, SUB_COMMANDS, SUB_VIEW,
 };
 use rlmesh_session::address::AddressKey;
 use rlmesh_session::auth::{Credential, Device, HostIdentity};
@@ -335,7 +335,6 @@ struct Board {
     taken: Arc<Mutex<Vec<Taken>>>,
     fades: Arc<Mutex<Option<(Duration, Duration)>>>,
     chunks: Arc<Mutex<Vec<(Instant, u32, bool)>>>,
-    drop_keys: Arc<std::sync::atomic::AtomicBool>,
     udp: Option<(Arc<tokio::net::UdpSocket>, tokio::task::JoinHandle<()>)>,
     lose_down: Arc<std::sync::atomic::AtomicBool>,
     lose_up: Arc<std::sync::atomic::AtomicBool>,
@@ -374,7 +373,6 @@ impl Board {
             taken: Arc::default(),
             fades: Arc::default(),
             chunks: Arc::default(),
-            drop_keys: Arc::default(),
             udp: None,
             lose_down: Arc::default(),
             lose_up: Arc::default(),
@@ -474,8 +472,6 @@ impl Board {
                 let faded = self.faded();
                 match event {
                     Event::Sample(..) | Event::Reply(..) if faded => {}
-                    Event::Sample(SUB_KEYS, ..)
-                        if self.drop_keys.load(std::sync::atomic::Ordering::Relaxed) => {}
                     Event::Sample(sub, key, mut bytes) => {
                         if sub == SUB_VIEW {
                             if self.first_view.is_none() {
@@ -1349,19 +1345,14 @@ async fn one_controller_drives_two_boards_and_a_board_back_from_the_network_is_d
         assert!(started.elapsed() < WAIT, "the host never lost board 2");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let before = seen_one.lock().expect("seen").actions.len();
     let started = Instant::now();
-    while seen_one.lock().expect("seen").actions.len() <= before + 10 {
+    while driven(&seen_one) {
         assert!(
             started.elapsed() < WAIT,
-            "board 1 keeps moving while board 2 is gone"
+            "board 1 stops while board 2 is gone"
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert!(
-        driven(&seen_one),
-        "board 1 keeps moving while board 2 is gone"
-    );
     assert_ne!(world.host.snapshot().mode, Mode::Safe);
 
     seen_two.lock().expect("seen").actions.clear();
@@ -1370,7 +1361,7 @@ async fn one_controller_drives_two_boards_and_a_board_back_from_the_network_is_d
         two,
         Duration::from_secs(40),
         seen_two.clone(),
-        |_| driven(&seen_two),
+        |_| driven(&seen_two) && driven(&seen_one),
     )
     .await;
     let snapshot = world.host.snapshot();
@@ -1394,7 +1385,7 @@ async fn one_controller_drives_two_boards_and_a_board_back_from_the_network_is_d
             .collect::<Vec<_>>(),
         controller.leases().len()
     );
-    assert!(driven(&seen_one), "board 1 never stopped");
+    assert!(driven(&seen_one), "board 1 is driven again");
 
     controller.stop();
     run.join().expect("run thread").expect("a clean stop");
@@ -1472,15 +1463,12 @@ async fn a_controller_reading_a_boards_part_gets_its_lease_and_the_plan_applies(
         .await
         .expect("a binding with an input")
     };
+    controller.want_leases();
     let started = Instant::now();
-    let refused = loop {
-        match controller.acquire().await {
-            Ok(_) => break None,
-            Err(err) if started.elapsed() > WAIT => break Some(err),
-            Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
-        }
-    };
-    assert!(refused.is_none(), "never granted: {refused:?}");
+    while !controller.holds() {
+        assert!(started.elapsed() < WAIT, "never granted");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     let demand = world
         .host
         .snapshot()
@@ -1854,7 +1842,6 @@ struct Running {
     taken: Arc<Mutex<Vec<Taken>>>,
     fades: Arc<Mutex<Option<(Duration, Duration)>>>,
     chunks: Arc<Mutex<Vec<(Instant, u32, bool)>>>,
-    drop_keys: Arc<std::sync::atomic::AtomicBool>,
     seen: Arc<Mutex<Seen>>,
 }
 
@@ -1869,7 +1856,6 @@ async fn run_board(
         board.fades.clone(),
         board.chunks.clone(),
     );
-    let drop_keys = board.drop_keys.clone();
     let seen: Arc<Mutex<Seen>> = Arc::default();
     let task = tokio::spawn({
         let (seen, stop) = (seen.clone(), stop.clone());
@@ -1887,7 +1873,6 @@ async fn run_board(
         taken,
         fades,
         chunks,
-        drop_keys,
         seen,
     }
 }
@@ -2210,13 +2195,11 @@ async fn a_board_back_from_a_reset_refuses_only_the_chunks_already_in_flight() {
             .map(|l| l.key_id)
     };
 
-    two.drop_keys
-        .store(true, std::sync::atomic::Ordering::Relaxed);
     desk.disarm().await.expect("disarm");
     desk.arm().await.expect("arm");
     world
-        .until("eye-1 leased again, eye-2 not", |s| {
-            lease(s, &eye).is_some() && lease(s, &eye_two).is_none()
+        .until("both leased again", |s| {
+            lease(s, &eye).is_some() && lease(s, &eye_two).is_some()
         })
         .await;
     let before = lease(&world.host.snapshot(), &eye).expect("eye-1's lease");
@@ -2259,8 +2242,6 @@ async fn a_board_back_from_a_reset_refuses_only_the_chunks_already_in_flight() {
         refused.len()
     );
 
-    two.drop_keys
-        .store(false, std::sync::atomic::Ordering::Relaxed);
     one_stop.store(true, std::sync::atomic::Ordering::Relaxed);
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     driver.stop();

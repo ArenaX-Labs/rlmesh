@@ -89,10 +89,10 @@ pub use cache::{
 pub use chunk::{ChunkDraft, ChunkPublisher};
 pub use clock::{Clock, MonotonicClock, OffsetEstimate, SystemMonotonicClock};
 pub use controller::{
-    Controller, ControllerConfig, ControllerError, HandBack, Parked, Predictor, Resume, RunConfig,
-    RunError, RunMode, SendError, Sent, Step, StepAction,
+    Controller, ControllerConfig, ControllerError, Parked, Predictor, Resume, RunConfig, RunError,
+    RunMode, SendError, Sent, Step, StepAction,
 };
-pub use error::SessionError;
+pub use error::{SessionError, Unconfirmed};
 pub use host::{HistoryConfig, HostConfig, KeepRecording, SessionHost};
 pub use media::{ImagePublisher, MediaStats, Offer};
 pub use metrics::ParticipantHealth;
@@ -103,7 +103,9 @@ pub use participant::{
 pub use sample::{
     Fresh, Received, SamplePublisher, SampleStats, SampleSubscriber, SubscribeOptions,
 };
-pub use schedule::{InputStats, PhaseAlign, RunEvent, RunStats, SkipReason, StartSchedule};
+pub use schedule::{
+    DropReason, InputStats, PhaseAlign, RunEvent, RunStats, SkipReason, StartSchedule,
+};
 pub use server::SessionServer;
 pub use transport::{ClassQos, TrafficClass, Transport, TransportConfig, TransportTuning};
 

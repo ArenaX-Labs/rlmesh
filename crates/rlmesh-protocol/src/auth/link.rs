@@ -14,9 +14,8 @@ use crate::wire::error::{Unread, WireError};
 use crate::wire::heartbeat::{Heartbeat, HeartbeatEcho};
 use crate::wire::{
     ActionChunk, AuthoritySnapshot, AuthorityView, Command, CtlError, CtlReply, CtlStatus,
-    DeviceView, Epoch, EstopSignal, HandshakeAccept, HistoryQuery, HostHealth, KeysAck, LeaseToken,
-    LockstepRequest, LockstepResponse, ParticipantId, Request, Sample, SampleBatch, SampleMeta,
-    ViewReply,
+    DeviceView, Epoch, EstopSignal, HandshakeAccept, HistoryQuery, HostHealth, KeysAck,
+    ParticipantId, Request, Sample, SampleBatch, SampleMeta, ViewReply,
 };
 use bytes::Bytes;
 
@@ -305,98 +304,6 @@ impl Link {
             return Err(LinkError::OtherQuery(page.request_id));
         }
         Ok(page)
-    }
-
-    /// Seals a lockstep request to `robot` under token `token` on `keyexpr` (`l/{robot}`).
-    ///
-    /// # Errors
-    /// [`LinkError::Key`] without the lease's keys.
-    pub fn seal_lockstep_request(
-        &mut self,
-        keyexpr: &str,
-        robot: &ParticipantId,
-        token: LeaseToken,
-        request: &LockstepRequest,
-    ) -> Result<Vec<u8>, LinkError> {
-        Ok(self
-            .keyring
-            .seal_lockstep_request(keyexpr, robot, token, request)?)
-    }
-
-    /// Opens a lockstep request to this robot: it and its key's token.
-    ///
-    /// # Errors
-    /// [`LinkError::Key`]: it is dropped.
-    pub fn open_lockstep_request(
-        &mut self,
-        keyexpr: &str,
-        msg: Vec<u8>,
-    ) -> Result<(LockstepRequest, LeaseToken), LinkError> {
-        Ok(self.keyring.open_lockstep_request(keyexpr, msg)?)
-    }
-
-    /// Seals this robot's response under token `token`'s `k_obs`.
-    ///
-    /// # Errors
-    /// [`LinkError::Key`] without it.
-    pub fn seal_lockstep_response(
-        &mut self,
-        keyexpr: &str,
-        token: LeaseToken,
-        response: &LockstepResponse,
-    ) -> Result<Vec<u8>, LinkError> {
-        Ok(self
-            .keyring
-            .seal_lockstep_response(keyexpr, token, response)?)
-    }
-
-    /// [`seal_lockstep_response`](Self::seal_lockstep_response), the message in the buffers
-    /// it lies in: an integrity-only response shares its large slabs instead of copying them.
-    ///
-    /// # Errors
-    /// [`LinkError::Key`] without the lease's `k_obs`.
-    pub fn seal_lockstep_response_segments(
-        &mut self,
-        keyexpr: &str,
-        token: LeaseToken,
-        response: &LockstepResponse,
-    ) -> Result<Vec<Bytes>, LinkError> {
-        Ok(self
-            .keyring
-            .seal_lockstep_response_segments(keyexpr, token, response)?)
-    }
-
-    /// Opens `robot`'s response under token `token`'s `k_obs`.
-    ///
-    /// # Errors
-    /// [`LinkError::Key`]: it is dropped.
-    pub fn open_lockstep_response(
-        &mut self,
-        keyexpr: &str,
-        msg: Vec<u8>,
-        robot: &ParticipantId,
-        token: LeaseToken,
-    ) -> Result<LockstepResponse, LinkError> {
-        Ok(self
-            .keyring
-            .open_lockstep_response(keyexpr, msg, robot, token)?)
-    }
-
-    /// [`open_lockstep_response`](Self::open_lockstep_response) for a message held in the
-    /// buffers it arrived in.
-    ///
-    /// # Errors
-    /// [`LinkError::Key`]: it is dropped.
-    pub fn open_lockstep_response_segments(
-        &mut self,
-        keyexpr: &str,
-        msg: &[&[u8]],
-        robot: &ParticipantId,
-        token: LeaseToken,
-    ) -> Result<LockstepResponse, LinkError> {
-        Ok(self
-            .keyring
-            .open_lockstep_response_segments(keyexpr, msg, robot, token)?)
     }
 
     /// Seals this participant's e-stop signal on `keyexpr` (`…/estop/{participant}`) under its

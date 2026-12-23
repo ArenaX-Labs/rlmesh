@@ -247,6 +247,22 @@ pub(crate) fn resolve_callback_error(err: &PyErr) -> Error {
     })
 }
 
+/// The exception to raise for a run that failed with `error` after Python raised `raised`:
+/// `raised`, unless it is a refused resolve that `error` says more about.
+pub(crate) fn said_more(py: Python<'_>, raised: PyErr, error: Error) -> PyErr {
+    let text = raw_exception_text(raised.value(py));
+    let more = error.class() == rlmesh::ErrorClass::AdapterResolutionError && {
+        let message = error.to_string();
+        message.len() > text.len() && message.starts_with(&text)
+    };
+    if !more {
+        return raised;
+    }
+    let fuller = to_py_err(error);
+    fuller.set_cause(py, Some(raised));
+    fuller
+}
+
 const SERVED_TRACEBACK_FRAMES: usize = 8;
 const SERVED_TRACEBACK_BYTES: usize = 4096;
 

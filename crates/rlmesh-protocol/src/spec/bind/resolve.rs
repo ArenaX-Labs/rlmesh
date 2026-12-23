@@ -561,7 +561,6 @@ impl<'a> Binder<'a> {
             };
             let applied = rows[0].applied;
             let history = rows.iter().map(|r| r.history).max().unwrap_or(1);
-            let mode = contract::mode(part, rows[0].source_hz, replan, history);
             let bounds: Vec<(Duration, bool)> = rows
                 .iter()
                 .filter_map(|r| r.max_age.map(|m| (m, r.max_age_explicit)))
@@ -572,10 +571,12 @@ impl<'a> Binder<'a> {
                 .filter(|(_, e)| *e == explicit)
                 .map(|(m, _)| *m)
                 .min();
+            let bound = max_age.filter(|_| explicit && history == 1);
+            let delivery_hz = contract::delivery_hz(replan, rows[0].source_hz, bound);
             let c = StreamContract {
                 channel,
-                mode,
-                delivery_hz: replan,
+                mode: contract::mode(part, rows[0].source_hz, delivery_hz, history),
+                delivery_hz,
                 history,
                 max_age,
                 max_age_explicit: explicit,

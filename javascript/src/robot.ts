@@ -196,7 +196,10 @@ export class ConnectedRobot<P extends Parts = Parts> implements AsyncDisposable 
     return callNativeAsync(() => this.native.ask(verb, arg));
   }
 
-  /** Emergency stop, at once and with no network. It holds until `clearEstop()`, then `disarm()` and `arm()`. */
+  /**
+   * Emergency stop, at once and with no network. It holds until `clearEstop()`, then `disarm()` and `arm()`.
+   * It returns before `control` has run the parts' `safe`, and `mode` only says that the session knows.
+   */
   estop(reason = "estop"): void {
     callNative(() => this.native.estop(reason));
   }

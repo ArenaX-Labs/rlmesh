@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, cast
 
@@ -35,9 +34,7 @@ class RemoteEnvBase(RemoteClientBase[ValueT, ActionT]):
         connect_timeout_seconds: Optional dial timeout in seconds.
         request_timeout_seconds: Optional per-request timeout in seconds. A step
             that times out may have run: a later ``step`` raises ``RuntimeError``
-            until a ``reset`` succeeds, as it does before the first one. A robot
-            needs no first ``reset``, which may move it: after a connection lost in
-            a step, a new client's first ``step`` may repeat that step on the robot.
+            until a ``reset`` succeeds, as it does before the first one.
     """
 
     _observation_space: Space[ValueT] | None = None
@@ -109,14 +106,9 @@ class RemoteEnvBase(RemoteClientBase[ValueT, ActionT]):
             keys on every step: ``episode_ids`` (the runtime-minted episode id,
             as a one-element list) and ``completed_episodes`` (``1`` on the
             step that ends an episode, else ``0``, including a step after the
-            end; through a robot's Gym view, ``1`` on every step the robot
-            reports terminated or truncated). An env key of the same name wins
+            end). An env key of the same name wins
             and shadows the runtime's; the client logs that once.
         """
-        if self._drives_view:
-            entries = cast("dict[str, Any]", cast("Any", self.action_space).spaces)
-            if len(entries) == 1 and not isinstance(cast("Any", action), Mapping):
-                action = cast("ActionT", {next(iter(entries)): action})
         if self._gym_values:
             action = cast("ActionT", self._codecs()[1](action))
         obs, reward, terminated, truncated, info = self._client.step(

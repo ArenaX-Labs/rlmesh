@@ -339,12 +339,6 @@ macro_rules! client_class {
                 self.core.client.env_id().to_string()
             }
 
-            /// Whether the endpoint is a v2-native robot driven through its
-            /// Gym view (not a served Gym env).
-            fn drives_view(&self) -> bool {
-                self.core.client.drives_view()
-            }
-
             fn handshake(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
                 let _span = self.core.span("handshake");
                 self.core.env_contract_py(py)

@@ -252,5 +252,8 @@ async fn a_token_alone_keeps_no_session_and_sessions_stop_at_the_limit() {
         "at the limit, none starts"
     );
     server.shutdown().await;
+    let _late = token(SessionId::new()).await;
+    let started = tokio::time::timeout(std::time::Duration::from_millis(300), wait_for(1));
+    assert!(started.await.is_err(), "none starts once it is shut down");
     transport.close().await.expect("close");
 }

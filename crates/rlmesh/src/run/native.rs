@@ -114,10 +114,100 @@ pub(crate) async fn run_route(
         cancel,
         suites,
         post_quantum_integrity,
+        duration,
+        mode: run_mode,
+        priority,
+        resume,
     } = options;
-    let stepped = match clock.unwrap_or_default() {
+    let clock = clock.unwrap_or_default();
+    super::wall::check_clock_settings(
+        &clock,
+        &[
+            ("episodes", episodes.is_some()),
+            ("seeds", seeds.is_some()),
+            ("max_episode_steps", max_episode_steps.is_some()),
+            ("max_episode_seconds", max_episode.is_some()),
+            ("trial_index_base", trial_index_base != 0),
+            ("suites", suites.is_some()),
+            ("post_quantum_integrity", post_quantum_integrity),
+            ("close_env", close_env),
+            (
+                "view",
+                view.is_some() || presentation.as_ref().is_some_and(|p| p.views()),
+            ),
+        ],
+        &[
+            ("duration", duration.is_some()),
+            ("mode", run_mode.is_some()),
+            ("priority", priority.is_some()),
+            ("resume", resume.is_some()),
+        ],
+    )?;
+    if priority == Some(super::Priority::Safety) {
+        return Err(Error::invalid_argument(
+            "priority safety belongs to monitors and stops, and no person can take a robot from \
+             it: a run is of a lower class, operator for a person's controls or model for a policy",
+        ));
+    }
+    let (declared, has_chunk, declared_edition) = match &model {
+        Driven::Prepared(model) => (
+            model.cadence,
+            model.has_chunk,
+            model.workflow_edition.clone(),
+        ),
+        Driven::Local(model) => {
+            let decl = &model.shared().decl;
+            (
+                decl.cadence(),
+                Some(decl.has_chunk()),
+                decl.workflow_edition.clone(),
+            )
+        }
+        Driven::Served(_) => (Default::default(), None, None),
+        Driven::Random => (Default::default(), Some(false), None),
+    };
+    let stepped = match clock {
         crate::Clock::Stepped(stepped) => stepped,
-        crate::Clock::Wall(wall) => return Err(crate::clock::wall_refusal(&wall)),
+        crate::Clock::Wall(wall) => {
+            if mode == Mode::Async {
+                return Err(Error::invalid_argument(
+                    "the wall clock blocks while it drives the robot, so an async run refuses \
+                     it: start a blocking run on a thread of its own",
+                ));
+            }
+            if route.start.is_some() {
+                return Err(Error::invalid_argument(
+                    "several routes run on the stepped clock: run one robot at a time on the \
+                     wall clock",
+                ));
+            }
+            crate::editions::resolve_workflow_edition(declared_edition.as_deref())?;
+            let (address, target) = wall_target(env.0)?;
+            let served = served_handler(&model, trust_entrypoints, instruction.as_deref())?;
+            let make_handler = make_handler(model, served, trust_entrypoints, instruction)?;
+            let _slot = shared.map(|shared| shared.claim_run()).transpose()?;
+            let context = LibraryContext::new();
+            context.set_wall_clock();
+            context.set_presentation(presentation);
+            let cancelled = CancellationToken::new();
+            let watch = CancelWatch::start(cancel.into_iter().collect(), cancelled.clone())?;
+            let call = super::wall::WallCall {
+                settings: super::wall::WallSettings {
+                    wall,
+                    duration,
+                    mode: run_mode.unwrap_or_default(),
+                    priority: priority.unwrap_or_default(),
+                    resume: resume.unwrap_or_default(),
+                },
+                hooks,
+                cancelled,
+                handler: make_handler(context.clone()),
+                declared,
+                has_chunk,
+                context,
+            };
+            return run_wall(call, &address, target, watch);
+        }
     };
     if let Some(view) = view {
         view.validate()?;
@@ -126,33 +216,11 @@ pub(crate) async fn run_route(
         ));
     }
     let budget = episode_budget(episodes, seeds.as_deref())?;
-    let declared = match &model {
-        Driven::Prepared(model) => model.cadence,
-        Driven::Local(model) => model.shared().decl.cadence(),
-        Driven::Served(_) | Driven::Random => super::cadence::CadenceDecl::default(),
-    };
-    let (declared_edition, has_chunk) = match &model {
-        Driven::Prepared(model) => (model.workflow_edition.clone(), model.has_chunk),
-        _ => (
-            shared.and_then(|s| s.decl.workflow_edition.clone()),
-            shared.map(|s| s.decl.has_chunk()),
-        ),
-    };
     let caps = check_caps(max_episode_steps, max_episode)?;
     let driver = CancellationToken::new();
     let watch = CancelWatch::start(cancel.into_iter().collect(), driver.clone())?;
     // One handler for a served model, so its describe and its routes share one connection.
-    let mut served = match &model {
-        Driven::Served(model) => {
-            served_options(trust_entrypoints, instruction.as_deref())?;
-            Some(model.served(model.connect_timeout().unwrap_or(SERVED_CONNECT)))
-        }
-        _ => None,
-    };
-    let has_chunk = match &model {
-        Driven::Random => Some(false),
-        _ => has_chunk,
-    };
+    let mut served = served_handler(&model, trust_entrypoints, instruction.as_deref())?;
     let reporter: Option<&mut dyn crate::model::ModelHandler> = match (&mut model, &mut served) {
         (_, Some(served)) => Some(served),
         (Driven::Prepared(model), None) => Some(&mut *model.handler),
@@ -169,33 +237,7 @@ pub(crate) async fn run_route(
         Mode::Sync => drive::block_on_polling(decided),
         Mode::Async => decided.await,
     }?;
-    let make_handler: MakeHandler = match model {
-        Driven::Prepared(model) => Box::new(move |_| model.handler),
-        Driven::Local(model) => {
-            let shared = Arc::clone(model.shared());
-            let trust = trust_entrypoints.unwrap_or(shared.decl.trust_entrypoints);
-            Box::new(move |context| {
-                Box::new(crate::model::bridge::engine_handler_configured(
-                    shared,
-                    trust,
-                    instruction,
-                    Some(context),
-                ))
-            })
-        }
-        Driven::Served(_) => {
-            let served = served.unwrap_or_else(|| unreachable!("a served model has its handler"));
-            Box::new(move |_| Box::new(served))
-        }
-        Driven::Random => {
-            if trust_entrypoints.is_some() || instruction.is_some() {
-                return Err(Error::invalid_argument(
-                    "trust_entrypoints and instruction= do not apply to RANDOM_SAMPLE",
-                ));
-            }
-            Box::new(|_| Box::<crate::model::random::RandomSampleHandler>::default())
-        }
-    };
+    let make_handler = make_handler(model, served, trust_entrypoints, instruction)?;
     let _slot = shared.map(|shared| shared.claim_run()).transpose()?;
     let context = LibraryContext::new();
     context.set_presentation(presentation);
@@ -248,6 +290,7 @@ pub(crate) async fn run_route(
                         .unwrap_or_default(),
                     telemetry: Vec::new(),
                     clock: None,
+                    wall: None,
                 };
                 let _ = mode.call(|| hooks.on_run_end(&partial));
                 Err(err)
@@ -265,6 +308,137 @@ pub(crate) async fn run_route(
     } else {
         outcome
     }
+}
+
+/// A served model's handler, connecting once.
+fn served_handler(
+    model: &Driven<'_>,
+    trust_entrypoints: Option<bool>,
+    instruction: Option<&str>,
+) -> Result<Option<crate::lockstep::ServedModel>> {
+    let Driven::Served(model) = model else {
+        return Ok(None);
+    };
+    served_options(trust_entrypoints, instruction)?;
+    let timeout = model.connect_timeout().unwrap_or(SERVED_CONNECT);
+    Ok(Some(model.served(timeout)))
+}
+
+/// What builds the handler of a run's model; `served` is a served one's.
+fn make_handler(
+    model: Driven<'_>,
+    served: Option<crate::lockstep::ServedModel>,
+    trust_entrypoints: Option<bool>,
+    instruction: Option<String>,
+) -> Result<MakeHandler> {
+    Ok(match model {
+        Driven::Prepared(model) => Box::new(move |_| model.handler),
+        Driven::Local(model) => {
+            let shared = Arc::clone(model.shared());
+            let trust = trust_entrypoints.unwrap_or(shared.decl.trust_entrypoints);
+            Box::new(move |context| {
+                Box::new(crate::model::bridge::engine_handler_configured(
+                    shared,
+                    trust,
+                    instruction,
+                    Some(context),
+                ))
+            })
+        }
+        Driven::Served(_) => {
+            let served = served.unwrap_or_else(|| unreachable!("a served model has its handler"));
+            Box::new(move |_| Box::new(served))
+        }
+        Driven::Random => {
+            if trust_entrypoints.is_some() || instruction.is_some() {
+                return Err(Error::invalid_argument(
+                    "trust_entrypoints and instruction= do not apply to RANDOM_SAMPLE",
+                ));
+            }
+            Box::new(|_| Box::<crate::model::random::RandomSampleHandler>::default())
+        }
+    })
+}
+
+/// Refuses an address that names no robot session: a v1 endpoint, or a bare port.
+fn check_robot_address(address: &str) -> Result<()> {
+    if crate::address::bare_port(address).is_some() || !crate::address::is_v2(address) {
+        return Err(Error::invalid_argument(format!(
+            "{} is not a robot's address: the wall clock drives a robot at its session address, \
+             session/robot",
+            crate::address::redact(address)
+        )));
+    }
+    Ok(())
+}
+
+/// The robot a wall-clock run dials: an address given as one, never an env to serve. A
+/// language target is opened, which applies its run's own settings, and held to its release.
+fn wall_target(env: EnvKind<'_>) -> Result<(String, Option<crate::binding::model::OwnedTarget>)> {
+    let object = || {
+        Error::invalid_argument(
+            "the wall clock drives a robot at its session address, session/robot, and this is an \
+             env object: run an env on the stepped clock",
+        )
+    };
+    match env {
+        EnvKind::Address(address) => {
+            check_robot_address(&address)?;
+            Ok((address, None))
+        }
+        EnvKind::Adapted(adapter) => {
+            check_robot_address(&adapter.address().ok_or_else(object)?)?;
+            let mut target = crate::binding::model::OwnedTarget::new(adapter, false);
+            let (port, _jobs) = caller_channel();
+            let opened = target.open(crate::binding::model::caller_port(port))?;
+            Ok((opened.address, Some(target)))
+        }
+        EnvKind::Server(server) => Err(super::wall::env_refusal(server.address())),
+        EnvKind::Remote(handle) => Err(super::wall::env_refusal(handle.remote_address())),
+        EnvKind::Env(_) | EnvKind::Vector(_) | EnvKind::Factory(_) => Err(object()),
+    }
+}
+
+/// Runs `call` on the robot at `address`, with its run hooks around it.
+fn run_wall(
+    mut call: super::wall::WallCall<'_, '_>,
+    address: &str,
+    mut target: Option<crate::binding::model::OwnedTarget>,
+    watch: CancelWatch,
+) -> Result<RunResult> {
+    let context = call.context.clone();
+    let mut hooks = call.hooks.take();
+    let opened = match hooks.as_deref_mut() {
+        Some(hooks) => {
+            let run_context: Arc<dyn super::RunContext> = context.clone();
+            hooks.on_run_start(run_context).map(|()| hooks.take_flow())
+        }
+        None => Ok(Flow::Continue),
+    };
+    let (result, outcome, signals) = match opened {
+        Ok(Flow::Stop(reason)) => (
+            RunResult {
+                stop_reason: Flow::Stop(reason).hook_reason(),
+                ..RunResult::default()
+            },
+            Ok(()),
+            None,
+        ),
+        Ok(_) => {
+            let call = super::wall::WallCall {
+                hooks: hooks.as_deref_mut(),
+                ..call
+            };
+            super::wall::run(call, address)
+        }
+        Err(err) => (RunResult::default(), Err(err), None),
+    };
+    let ended = hooks.map_or(Ok(()), |hooks| hooks.on_run_end(&result));
+    let _ = watch.finish(Ok(()));
+    context.set_presentation(None);
+    let released = target.as_mut().map_or(Ok(()), |target| target.release());
+    drop(signals);
+    outcome.and(ended).and(released).map(|()| result)
 }
 
 pub(crate) const SERVED_CONNECT: std::time::Duration = std::time::Duration::from_secs(30);

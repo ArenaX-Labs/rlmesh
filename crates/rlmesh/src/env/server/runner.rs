@@ -183,19 +183,13 @@ fn drive<E: Driven + Send + Sync + 'static>(
             let options = crate::lockstep::ServeOptions {
                 workflow_edition: Some(workflow_edition),
                 driver_defaults: None,
-                record: std::env::var_os(super::RECORD_VAR)
-                    .filter(|path| !path.is_empty())
-                    .map(Into::into),
                 announce,
                 stop_timeout: Some(close_timeout),
             };
             let serve_result = binding
                 .serve(Arc::clone(&environment) as _, options, shutdown.token())
                 .await
-                .map_err(|err| match err {
-                    crate::lockstep::GymError::Unreachable(why) => Error::Connection(why),
-                    other => Error::server(other.to_string()),
-                });
+                .map_err(|err| Error::server(err.to_string()));
             // A transport failure begins stopping before close callbacks; later token firings cannot replace it.
             shutdown.trigger("serve ended");
             let close_result = if close_env_on_shutdown {

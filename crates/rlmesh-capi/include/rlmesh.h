@@ -1236,7 +1236,8 @@ typedef enum RLMeshProjection {
   RLMESH_ALLOW_SELECT_STATE = 2,
   RLMESH_ALLOW_REBIND_CAMERA = 3,
   RLMESH_ALLOW_FLIP_GRIPPER = 4,
-  RLMESH_ALLOW_CONVERT_UNITS = 5
+  RLMESH_ALLOW_CONVERT_UNITS = 5,
+  RLMESH_ALLOW_CHANGE_RATE = 6
 } RLMeshProjection;
 
 /* A rotation packing of your own: "module:function" entrypoints convert it from and to `base`. */
@@ -1270,6 +1271,7 @@ typedef struct RLMeshStateTag {
   const char* part;
   RLMeshProvenance provenance;
   RLMeshPolarity polarity;
+  double unit;               /* the SI size of one unit */
   const char* const* labels; /* one per element */
   size_t labels_len;
   const char* extra;
@@ -1285,6 +1287,7 @@ typedef struct RLMeshField {
   const char* part;
   RLMeshProvenance provenance;
   RLMeshPolarity polarity;
+  double unit;               /* the SI size of one unit */
   const char* const* labels; /* one per element */
   size_t labels_len;
   const char* extra;
@@ -1342,6 +1345,7 @@ typedef struct RLMeshStatePart {
   RLMeshPartSource source;        /* OBSERVATION; ACTION is the previous action */
   RLMeshProvenance provenance[4]; /* a list */
   RLMeshPolarity polarity;
+  double unit; /* the SI size of one unit, before this part's own scale */
   bool optional;
   double fill;
   const uint32_t* index;
@@ -1393,7 +1397,7 @@ typedef struct RLMeshActuator {
   const char* part;
   RLMeshReference reference;
   RLMeshPolarity polarity;
-  double unit; /* the SI size of one command unit */
+  double unit; /* the SI size of one unit, after this side's own scale */
   bool binary;
   bool invert;
   bool clip;
@@ -1447,6 +1451,7 @@ typedef struct RLMeshModelSpecDesc {
   const RLMeshActuator* const* output; /* up to a NULL */
   RLMeshProjection allow[8];           /* a list */
   uint32_t execution;                  /* the actions of a chunk to play before the next predict */
+  double tick_hz;                      /* the actions a second it was trained to give */
 } RLMeshModelSpecDesc;
 RLMESH_API RLMeshStatus rlmesh_env_tags_new(const RLMeshEnvTagsDesc* desc, RLMeshEnvTags** out);
 RLMESH_API RLMeshStatus rlmesh_model_spec_new(const RLMeshModelSpecDesc* desc,

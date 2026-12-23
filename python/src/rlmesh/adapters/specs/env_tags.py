@@ -24,6 +24,7 @@ from ._codec import (
     check_accept_set,
     check_labels,
     check_polarity,
+    check_unit,
     hashable_node,
     normalize_spec,
     one_or_many,
@@ -98,6 +99,10 @@ class StateTag:
             (``proprio/gripper``). A model that reads the other one is
             refused unless it allows ``"flip_gripper"``. Keyword-only and
             omitted from the wire when unset.
+        unit: The SI size of one unit of these values: ``1.0`` for radians or
+            metres, ``0.0174533`` for degrees. A model that declares another
+            one is refused unless it allows ``"convert_units"``. Keyword-only
+            and omitted from the wire when unset.
     """
 
     role: str
@@ -108,6 +113,7 @@ class StateTag:
     part: str | None = field(default=None, kw_only=True)
     labels: Sequence[str] | None = field(default=None, kw_only=True)
     polarity: Polarity | None = field(default=None, kw_only=True)
+    unit: float | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "encoding", one_or_many(self.encoding))
@@ -116,6 +122,7 @@ class StateTag:
             self, "labels", check_labels("StateTag", self.role, self.labels)
         )
         check_polarity("StateTag", self.role, self.polarity)
+        object.__setattr__(self, "unit", check_unit("StateTag", self.role, self.unit))
 
 
 @dataclass(frozen=True)
@@ -159,6 +166,8 @@ class Field:
             :attr:`StateTag.labels`. A role-less skip may not carry them.
         polarity: Openness or closedness of a gripper reading; see
             :attr:`StateTag.polarity`. A role-less skip may not carry one.
+        unit: The SI size of one unit of this field; see
+            :attr:`StateTag.unit`. A role-less skip may not carry one.
     """
 
     role: str | None = None
@@ -170,6 +179,7 @@ class Field:
     part: str | None = field(default=None, kw_only=True)
     labels: Sequence[str] | None = field(default=None, kw_only=True)
     polarity: Polarity | None = field(default=None, kw_only=True)
+    unit: float | None = field(default=None, kw_only=True)
     # dim = 0 only satisfies dataclass field ordering; it is rejected below (dim >= 1).
 
     def __post_init__(self) -> None:
@@ -181,6 +191,7 @@ class Field:
             self, "labels", check_labels("Field", self.role, self.labels)
         )
         check_polarity("Field", self.role, self.polarity)
+        object.__setattr__(self, "unit", check_unit("Field", self.role, self.unit))
         if self.labels is not None and len(self.labels) != self.dim:
             raise ValueError(
                 f"Field {self.role!r}: dim {self.dim} disagrees with the "
@@ -245,6 +256,8 @@ def _field_to_dict(field: Field) -> dict[str, Any]:
         out["labels"] = list(field.labels)
     if field.polarity is not None:
         out["polarity"] = field.polarity
+    if field.unit is not None:
+        out["unit"] = field.unit
     return out
 
 
@@ -259,6 +272,7 @@ def _field_from_dict(item: Mapping[str, Any]) -> Field:
         part=item.get("part"),
         labels=item.get("labels"),
         polarity=item.get("polarity"),
+        unit=item.get("unit"),
     )
 
 
@@ -291,6 +305,8 @@ def _leaf_to_dict(tag: ObsLeaf) -> dict[str, Any]:
             state["labels"] = list(tag.labels)
         if tag.polarity is not None:
             state["polarity"] = tag.polarity
+        if tag.unit is not None:
+            state["unit"] = tag.unit
         return state
     if isinstance(tag, Split):
         return {
@@ -337,6 +353,7 @@ def _leaf_from_dict(item: Mapping[str, Any]) -> ObsLeaf:
             part=item.get("part"),
             labels=item.get("labels"),
             polarity=item.get("polarity"),
+            unit=item.get("unit"),
         )
     if kind == "split":
         return Split(*(_field_from_dict(field) for field in item["fields"]))

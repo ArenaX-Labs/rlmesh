@@ -11,7 +11,7 @@
 //!   ([`KeyIssuer::reauthorize`]): the new version is installed at every receiver (the host
 //!   first, then at most [`INSTALL_WAIT_NS`] for the rest), sent to the robot, then older
 //!   versions are retired.
-//! - **Grants.** A grant's `k_cmd` and `k_obs` go to each robot first; once every robot
+//! - **Grants.** A grant's `k_cmd` goes to each robot first; once every robot
 //!   acknowledged, the host commits it ([`KeyIssuer::commit_grant`]) or refuses it and retires
 //!   them ([`KeyIssuer::refuse_grant`]). A device has at most [`DEVICE_PENDING`] grants pending
 //!   and a robot [`ROBOT_PENDING`]; a full robot evicts the newest pending grant of the lowest
@@ -106,9 +106,6 @@ pub struct GrantRequest {
     pub token: LeaseToken,
     /// The parts under that token.
     pub parts: Vec<GrantPart>,
-    /// The robots whose every part the holder's device may read: only they get a `k_obs` for it
-    /// (lockstep replies).
-    pub reads_all: Vec<ParticipantId>,
 }
 
 /// A prepared grant: its id, and the pending grants it evicted (each to be refused

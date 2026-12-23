@@ -100,7 +100,7 @@ robot, leave that to the person watching it. A robot that joins a session alread
 | Call                 | Effect                                                                                               |
 | -------------------- | ---------------------------------------------------------------------------------------------------- |
 | `arm()`, `disarm()`  | Let the session's robots be commanded, or not                                                        |
-| `estop(reason)`      | Stop this robot at once, with no network. Then `clearEstop()`, `disarm()` and `arm()`                |
+| `estop(reason)`      | Stop this robot at once, with no network, in any session until `clearEstop()`. Then disarm and arm   |
 | `clearEstop()`       | Clear this robot's stop at once, and the session's when the host agrees                              |
 | `reportSafe(reason)` | Say that the robot stopped on its own, such as from a watchdog. It takes no commands until `rearm()` |
 | `rearm(robot)`       | Let a robot that stopped on its own be commanded again. Default: this one                            |

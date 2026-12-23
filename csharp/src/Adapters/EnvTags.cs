@@ -82,6 +82,8 @@ public sealed unsafe record StateTag(string Role) : ObservationTag
     public Provenance? Provenance { get; init; }
     /// <summary>What a larger gripper reading means.</summary>
     public Polarity? Polarity { get; init; }
+    /// <summary>The size of 1 in metres or radians. A model that reads another unit is refused, unless it allows the conversion.</summary>
+    public double? Unit { get; init; }
     /// <summary>A name for each number, so that a model can read them in its own order.</summary>
     public IReadOnlyList<string>? Labels { get; init; }
     /// <summary>A JSON object of fields this version of RLMesh for C# does not have.</summary>
@@ -91,7 +93,7 @@ public sealed unsafe record StateTag(string Role) : ObservationTag
     {
         struct_size = pins.Size<RLMeshStateTag>(), role = pins.Text(Role), encoding = (RLMeshRotationEncoding)Encoding.GetValueOrDefault(),
         frame = (RLMeshFrame)Frame.GetValueOrDefault(), range = pins.Range(Range), part = pins.Text(Part), provenance = (RLMeshProvenance)Provenance.GetValueOrDefault(),
-        polarity = (RLMeshPolarity)Polarity.GetValueOrDefault(), labels = pins.Texts(Labels), labels_len = pins.Length(Labels), extra = pins.Text(Extra),
+        polarity = (RLMeshPolarity)Polarity.GetValueOrDefault(), unit = Unit is 0 ? double.NaN : Unit.GetValueOrDefault(), labels = pins.Texts(Labels), labels_len = pins.Length(Labels), extra = pins.Text(Extra),
     });
 }
 
@@ -136,6 +138,8 @@ public sealed unsafe record Field(string? Role, int Dim)
     public Provenance? Provenance { get; init; }
     /// <inheritdoc cref="StateTag.Polarity"/>
     public Polarity? Polarity { get; init; }
+    /// <inheritdoc cref="StateTag.Unit"/>
+    public double? Unit { get; init; }
     /// <inheritdoc cref="StateTag.Labels"/>
     public IReadOnlyList<string>? Labels { get; init; }
     /// <inheritdoc cref="StateTag.Extra"/>
@@ -145,7 +149,7 @@ public sealed unsafe record Field(string? Role, int Dim)
     {
         struct_size = pins.Size<RLMeshField>(), role = pins.Text(Role), dim = (uint)System.Math.Max(Dim, 0), encoding = (RLMeshRotationEncoding)Encoding.GetValueOrDefault(),
         frame = (RLMeshFrame)Frame.GetValueOrDefault(), range = pins.Range(Range), part = pins.Text(Part), provenance = (RLMeshProvenance)Provenance.GetValueOrDefault(),
-        polarity = (RLMeshPolarity)Polarity.GetValueOrDefault(), labels = pins.Texts(Labels), labels_len = pins.Length(Labels), extra = pins.Text(Extra),
+        polarity = (RLMeshPolarity)Polarity.GetValueOrDefault(), unit = Unit is 0 ? double.NaN : Unit.GetValueOrDefault(), labels = pins.Texts(Labels), labels_len = pins.Length(Labels), extra = pins.Text(Extra),
     };
 }
 

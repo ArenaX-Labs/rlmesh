@@ -482,7 +482,10 @@ fn each_text_and_timing_setter_sets_the_field_it_names() {
     ]);
     assert_eq!(
         Timing::default().execution(8),
-        Timing { execution: Some(8) }
+        Timing {
+            execution: Some(8),
+            tick_hz: None,
+        }
     );
 }
 

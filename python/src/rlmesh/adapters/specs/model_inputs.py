@@ -17,6 +17,7 @@ from ._codec import (
     check_accept_set,
     check_labels,
     check_polarity,
+    check_unit,
     one_or_many,
 )
 from .custom_encoding import CustomEncoding
@@ -424,6 +425,15 @@ class State:
             ``scale``. An env reading of the other one is refused unless the
             spec allows ``"flip_gripper"``. Keyword-only and omitted from the
             wire when unset.
+        unit: The SI size of one unit of this reading, on the env's or robot's
+            side of this part's own ``scale`` and ``offset``: of what they take.
+            ``1.0`` for a model that scales radians or metres, ``0.0174533`` for
+            one that takes degrees. A model that reads ``0.05 * velocity`` in
+            rad/s is ``scale=0.05, unit=1.0``. An env that declares another unit
+            is refused unless the spec allows ``"convert_units"``, a ``scale``
+            that already is the conversion is refused beside the unit, and a
+            robot is refused unless this is stated. Keyword-only and omitted
+            from the wire when unset.
         pad_to: Zero-pad the resulting vector to this length. Padding is the
             last step: every part is converted, ranged and scaled, the parts are
             concatenated in order, and only then is the result padded.
@@ -457,6 +467,7 @@ class State:
         default="observation", kw_only=True
     )
     polarity: Polarity | None = field(default=None, kw_only=True)
+    unit: float | None = field(default=None, kw_only=True)
     pad_to: int | None = None
     dtype: str = "float32"
     reshape: tuple[int, ...] | None = None
@@ -522,6 +533,7 @@ class State:
             self, "labels", check_labels("State", self.role, self.labels)
         )
         check_polarity("State", self.role, self.polarity)
+        object.__setattr__(self, "unit", check_unit("State", self.role, self.unit))
         if self.labels is not None:
             if self.index is not None:
                 raise ValueError(

@@ -3,6 +3,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use super::types::{EpisodeInfo, ModelObservation};
+use crate::lockstep::robot_env::Drives;
 use crate::{Result, binding::spaces};
 
 /// Resolves per-env adapter state (e.g. an env→model adapter) when an adapter is
@@ -73,6 +74,9 @@ pub struct RouteNeeds {
     /// Whether the model computes chunks of actions (a chunk or chunk-batch corner); `None`
     /// when the route cannot tell.
     pub chunks: Option<bool>,
+    /// The observation leaves the route's adapter reads, as key paths from the root: `None`
+    /// when the route cannot tell, or its adapter reads the whole observation.
+    pub reads: Option<Vec<Vec<String>>>,
 }
 
 /// The frame windows a route keeps, answered on `ResolveAdapterResponse.history`.
@@ -257,6 +261,12 @@ pub trait ModelHandler: Send {
         Ok(None)
     }
 
+    /// The robot parts the model drives, by the action roles its spec outputs. A wall-clock
+    /// run refuses the default, [`Drives::Unknown`]: it commands no part it was not told of.
+    async fn drives(&mut self) -> Result<Drives> {
+        Ok(Drives::Unknown)
+    }
+
     /// Whether the model honours [`ModelObservation::starts`](crate::model::ModelObservation::starts):
     /// a model served elsewhere says so in its server's accept; a handler answering in process
     /// is handed the starts and honours them (the default).
@@ -421,6 +431,10 @@ impl<H: ModelHandler + ?Sized> ModelHandler for $ty {
 
     async fn reported_chunks(&mut self) -> Result<Option<bool>> {
         (**self).reported_chunks().await
+    }
+
+    async fn drives(&mut self) -> Result<Drives> {
+        (**self).drives().await
     }
 
     async fn takes_chunk_starts(&mut self) -> Result<bool> {

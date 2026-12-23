@@ -49,6 +49,8 @@ struct Pieces {
     #[serde(default)]
     model_spec: Option<Value>,
     #[serde(default)]
+    spec_less: Option<Value>,
+    #[serde(default)]
     corners: Option<Value>,
     #[serde(default)]
     native_chunk: Option<Value>,
@@ -66,6 +68,7 @@ impl Pieces {
     fn check_kind(&self, kind: Kind) -> Result<(), EnvelopeError> {
         let offender = match kind {
             Kind::Env if self.model_spec.is_some() => Some("model_spec"),
+            Kind::Env if self.spec_less.is_some() => Some("spec_less"),
             Kind::Env if self.corners.is_some() => Some("corners"),
             Kind::Env if self.native_chunk.is_some() => Some("native_chunk"),
             Kind::Env if self.execution_horizon.is_some() => Some("execution_horizon"),
@@ -110,6 +113,10 @@ struct ModelEnvelope {
     #[serde(skip_serializing_if = "Option::is_none")]
     target: Option<Value>,
     model_spec: Value,
+    /// `true` for a built model known to have no spec. Absent, a null `model_spec` does not
+    /// say so: the class may set one in `load()`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    spec_less: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     corners: Option<Value>,
     /// The model's declared native chunk length K, when it declares one; absent
@@ -188,6 +195,7 @@ pub fn build_describe_envelope(
             generated_at,
             target: pieces.target,
             model_spec: pieces.model_spec.unwrap_or(Value::Null),
+            spec_less: pieces.spec_less,
             corners: pieces.corners,
             native_chunk: pieces.native_chunk,
             execution_horizon: pieces.execution_horizon,

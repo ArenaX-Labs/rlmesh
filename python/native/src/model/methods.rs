@@ -16,7 +16,7 @@ type RouteOutcomes = (Vec<Py<PyAny>>, Option<Py<PyAny>>);
 #[pymethods]
 impl PyModel {
     #[new]
-    #[pyo3(signature = (predict_fn, configure_fn=None, on_episode_end=None, on_close=None, predict_chunk_fn=None, predict_batch_fn=None, predict_chunk_batch_fn=None, allow_fusion=true, stacks_batches=true, native_chunk=None, on_route_drop=None, reset_options_fn=None, name=None, preprocess_fn=None, preprocess_chunk_fn=None, preprocess_batch_fn=None, preprocess_chunk_batch_fn=None, execution_horizon=None, timing_execution=None))]
+    #[pyo3(signature = (predict_fn, configure_fn=None, on_episode_end=None, on_close=None, predict_chunk_fn=None, predict_batch_fn=None, predict_chunk_batch_fn=None, allow_fusion=true, stacks_batches=true, native_chunk=None, on_route_drop=None, reset_options_fn=None, name=None, preprocess_fn=None, preprocess_chunk_fn=None, preprocess_batch_fn=None, preprocess_chunk_batch_fn=None, execution_horizon=None, timing_execution=None, spec_fn=None, replaces=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         predict_fn: Py<PyAny>,
@@ -38,6 +38,8 @@ impl PyModel {
         preprocess_chunk_batch_fn: Option<Py<PyAny>>,
         execution_horizon: Option<i128>,
         timing_execution: Option<i128>,
+        spec_fn: Option<Py<PyAny>>,
+        replaces: Option<PyRef<'_, Self>>,
     ) -> PyResult<Self> {
         init_tracing("model_worker");
         let profiler = ProfileCollector::new("model_worker");
@@ -62,6 +64,7 @@ impl PyModel {
                 native_chunk,
             },
             configure_fn,
+            spec_fn,
             on_episode_end,
             on_close,
             on_route_drop,
@@ -71,7 +74,8 @@ impl PyModel {
             reset_options_fn,
             inners: Default::default(),
             random: false,
-            run_gate: Arc::default(),
+            // One model runs once at a time, whatever worker carries it.
+            run_gate: replaces.map_or_else(Arc::default, |worker| worker.run_gate.clone()),
             name,
         })
     }
@@ -102,6 +106,7 @@ impl PyModel {
                 ..Default::default()
             },
             configure_fn: None,
+            spec_fn: None,
             on_episode_end: None,
             on_close: None,
             on_route_drop: None,
@@ -131,6 +136,7 @@ impl PyModel {
             native_chunk: None,
             cadence: Default::default(),
             configure_fn: None,
+            spec_fn: None,
             on_episode_end: None,
             on_close: None,
             on_route_drop: None,
@@ -186,7 +192,16 @@ impl PyModel {
             Ok(result) => Ok(crate::facade::result_to_py(py, &result)?
                 .into_any()
                 .unbind()),
-            Err(error) => Err(last_error.take_or(error)),
+            Err(error) => {
+                Err(match last_error.take() {
+                    Some(raised) => crate::types::said_more(py, raised, error),
+                    // A run on a robot takes Ctrl-C itself and then sends it on to Python.
+                    None => match py.check_signals() {
+                        Err(raised) => raised,
+                        Ok(()) => to_py_err(error),
+                    },
+                })
+            }
         }
     }
 
@@ -443,7 +458,7 @@ import os
 import typing
 
 class PyModel:
-    def __init__(self, predict_fn: collections.abc.Callable[[Value], Value], configure_fn: collections.abc.Callable[[EnvContract], object] | None = None, on_episode_end: collections.abc.Callable[[str], None] | None = None, on_close: collections.abc.Callable[[], None] | None = None, predict_chunk_fn: collections.abc.Callable[[Value, int], Value] | None = None, predict_batch_fn: collections.abc.Callable[[list[Value], list[dict[str, typing.Any]]], list[Value]] | None = None, predict_chunk_batch_fn: collections.abc.Callable[[list[Value], int, list[dict[str, typing.Any]]], list[Value]] | None = None, allow_fusion: bool = True, stacks_batches: bool = True, native_chunk: int | None = None, on_route_drop: collections.abc.Callable[[str], None] | None = None, reset_options_fn: collections.abc.Callable[[dict[str, typing.Any]], typing.Any] | None = None, name: str | None = None, preprocess_fn: collections.abc.Callable[[Value], typing.Any] | None = None, preprocess_chunk_fn: collections.abc.Callable[[Value], typing.Any] | None = None, preprocess_batch_fn: collections.abc.Callable[[list[Value]], typing.Any] | None = None, preprocess_chunk_batch_fn: collections.abc.Callable[[list[Value]], typing.Any] | None = None, execution_horizon: int | None = None, timing_execution: int | None = None) -> None: ...
+    def __init__(self, predict_fn: collections.abc.Callable[[Value], Value], configure_fn: collections.abc.Callable[[EnvContract], object] | None = None, on_episode_end: collections.abc.Callable[[str], None] | None = None, on_close: collections.abc.Callable[[], None] | None = None, predict_chunk_fn: collections.abc.Callable[[Value, int], Value] | None = None, predict_batch_fn: collections.abc.Callable[[list[Value], list[dict[str, typing.Any]]], list[Value]] | None = None, predict_chunk_batch_fn: collections.abc.Callable[[list[Value], int, list[dict[str, typing.Any]]], list[Value]] | None = None, allow_fusion: bool = True, stacks_batches: bool = True, native_chunk: int | None = None, on_route_drop: collections.abc.Callable[[str], None] | None = None, reset_options_fn: collections.abc.Callable[[dict[str, typing.Any]], typing.Any] | None = None, name: str | None = None, preprocess_fn: collections.abc.Callable[[Value], typing.Any] | None = None, preprocess_chunk_fn: collections.abc.Callable[[Value], typing.Any] | None = None, preprocess_batch_fn: collections.abc.Callable[[list[Value]], typing.Any] | None = None, preprocess_chunk_batch_fn: collections.abc.Callable[[list[Value]], typing.Any] | None = None, execution_horizon: int | None = None, timing_execution: int | None = None, spec_fn: collections.abc.Callable[[], str | None] | None = None, replaces: PyModel | None = None) -> None: ...
     @staticmethod
     def served(address: str, timeout_s: float = 30.0, timing_execution: int | None = None) -> PyModel: ...
     def set_inner_models(self, inners: list[tuple[int, PyModel]]) -> None: ...

@@ -21,16 +21,19 @@ pub enum Projection {
     FlipGripper,
     /// Rescale a delta command whose unit the two sides declare differently.
     ConvertUnits,
+    /// Run a model on a robot at another rate than its spec says it was trained at.
+    ChangeRate,
 }
 
 impl Projection {
     /// Every projection.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::DropAction,
         Self::SelectState,
         Self::RebindCamera,
         Self::FlipGripper,
         Self::ConvertUnits,
+        Self::ChangeRate,
     ];
 
     /// Its name, in an `allow` list and in the record.
@@ -41,6 +44,7 @@ impl Projection {
             Self::RebindCamera => "rebind_camera",
             Self::FlipGripper => "flip_gripper",
             Self::ConvertUnits => "convert_units",
+            Self::ChangeRate => "change_rate",
         }
     }
 

@@ -394,14 +394,26 @@ fn a_robot_s_parts_give_back_the_tags_its_gym_env_mapped_them_from() {
             .observation
             .parts
             .iter()
-            .map(|p| rlmesh::lockstep::view::dotted(p.spec.path.as_str()))
+            .map(|p| robot_env::dotted(p.spec.path.as_str()))
             .collect();
         let observed: Vec<(&str, &rlmesh_session::wire::PartSpec)> = entries
             .iter()
             .zip(&gym.observation.parts)
             .map(|(entry, part)| (entry.as_str(), &part.spec))
             .collect();
-        let derived = robot_env::robot_tags(&observed, &[], &[]).expect("derived tags");
+        let robot: Vec<_> = gym
+            .observation
+            .parts
+            .iter()
+            .chain(&gym.action.parts)
+            .map(|p| p.spec.clone())
+            .collect();
+        let derived =
+            robot_env::RobotContract::from_parts("robot", &robot, None, None).expect("a contract");
+        let derived = map::contract_tags(&derived.contract)
+            .unwrap()
+            .expect("derived tags")
+            .0;
         let (ObsNode::Dict(original), ObsNode::Dict(derived)) =
             (&tags.observation, &derived.observation)
         else {
@@ -417,20 +429,21 @@ fn a_robot_s_parts_give_back_the_tags_its_gym_env_mapped_them_from() {
                     continue;
                 };
                 seen.insert(key);
-                let back = match (derived.get(*entry), part.fields.len()) {
-                    (Some(ObsNode::Leaf(leaf)), 1) => Some(leaf),
-                    (Some(ObsNode::Dict(fields)), _) => match fields.get(&field.name) {
+                let back = match derived.get(*entry) {
+                    Some(ObsNode::Leaf(leaf)) => Some(leaf),
+                    Some(ObsNode::Dict(fields)) => match fields.get(&field.name) {
                         Some(ObsNode::Leaf(leaf)) => Some(leaf),
                         _ => None,
                     },
                     _ => None,
                 };
-                if tag_of(tagged).0 == "proprio/eef_wrench" {
-                    assert!(back.is_none(), "a wrench's view splits force from torque");
-                    continue;
-                }
                 let back = back.unwrap_or_else(|| panic!("{key} lost its tag"));
-                assert_eq!(tag_of(back), tag_of(tagged), "{key}");
+                let (mut back, tagged) = (tag_of(back), tag_of(tagged));
+                // A robot names the axes of a wrench or a base, which this env left out.
+                if tagged.2.is_none() && !["joints", "hand"].contains(&part.kind.as_str()) {
+                    back.2 = None;
+                }
+                assert_eq!(back, tagged, "{key}");
             }
         }
         let ObsNode::Dict(all) = &tags.observation else {

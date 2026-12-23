@@ -234,6 +234,46 @@ pub fn to_matrix(value: &[f64], from: Rotation) -> Matrix {
     }
 }
 
+/// Below this a quaternion or a column has no direction, and two columns no plane, that a network
+/// can have meant.
+const FAINT: f64 = 0.1;
+
+/// `value` (one rotation in `from`) as the nearest thing that is one, as each encoding defines it:
+/// a quaternion over its norm, the columns of a 6D rotation through Gram-Schmidt. Every other
+/// encoding is kept. `None` for one with no direction left: near zero, its two columns nearly
+/// parallel, or not finite.
+pub fn proper(value: &[f64], from: Rotation) -> Option<Vec<f64>> {
+    let norm = |v: &[f64]| v.iter().map(|x| x * x).sum::<f64>().sqrt();
+    if value.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+    let (first, second) = match from {
+        Rotation::QuatXyzw | Rotation::QuatWxyz => {
+            let n = norm(value);
+            return (n >= FAINT).then(|| value.iter().map(|v| v / n).collect());
+        }
+        Rotation::Rot6d => ([0, 1, 2], [3, 4, 5]),
+        Rotation::Rot6dRowMajor => ([0, 2, 4], [1, 3, 5]),
+        _ => return Some(value.to_vec()),
+    };
+    let (a1, a2) = (first.map(|i| value[i]), second.map(|i| value[i]));
+    let (n1, n2) = (norm(&a1), norm(&a2));
+    if n1 < FAINT || n2 < FAINT {
+        return None;
+    }
+    let along = (0..3).map(|i| a1[i] * a2[i]).sum::<f64>() / (n1 * n2);
+    if 1.0 - along * along < FAINT * FAINT {
+        return None;
+    }
+    let m = gram_schmidt(a1, a2);
+    let mut out = value.to_vec();
+    for i in 0..3 {
+        out[first[i]] = m[i][0];
+        out[second[i]] = m[i][1];
+    }
+    Some(out)
+}
+
 fn gram_schmidt(a1: [f64; 3], a2: [f64; 3]) -> Matrix {
     let norm = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
     let scale = |v: [f64; 3], s: f64| [v[0] * s, v[1] * s, v[2] * s];

@@ -681,9 +681,8 @@ pub fn bind(model: &Declared<'_>, env: &EnvFeatures, trust_entrypoints: bool) ->
             })
         {
             advisories.push(Advisory::info(format!(
-                "model input {}: a state range is set but the env feature is \
-                     unbounded, so the range is a no-op (it remaps an env range, it \
-                     does not clamp)",
+                "model input {}: a state range is set and the env states none to map it from, \
+                     so it changes nothing (a range does not clamp)",
                 quoted(&state.placement.to_string()),
             )));
         }
@@ -702,9 +701,8 @@ pub fn bind(model: &Declared<'_>, env: &EnvFeatures, trust_entrypoints: bool) ->
     for segment in &action_plan.segments {
         if segment.src_range.is_some() && segment.dst_range.is_none() {
             advisories.push(Advisory::info(format!(
-                "model action (role {}): a range is set but the env actuator is \
-                 unbounded, so the range is a no-op (it remaps into an env range, it \
-                 does not clamp)",
+                "model action (role {}): a range is set and the env states none to map it \
+                 onto, so it changes nothing (a range does not clamp)",
                 quoted(segment.role.as_deref().unwrap_or("?")),
             )));
         }

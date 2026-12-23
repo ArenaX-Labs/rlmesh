@@ -6,9 +6,11 @@
 //! - **One inference in flight.** Starts fall on a fixed grid of slots, one per replan
 //!   period. A slot that falls while `predict` is busy is skipped (`busy_skip`), never
 //!   queued or replayed: the next start is the first slot still ahead.
+//! - **The first start** waits for no slot: until it, a skipped start is tried again after
+//!   [`WARMUP_RETRY`], counted once per replan period, and the grid begins where it starts.
 //! - **Skipped starts** keep their reason: `waiting_for` (an input never received in this
 //!   epoch), `stale_input`, `window_gap`, `decode`, `no_lease` (a standby or preempted
-//!   controller; a shadow run predicts instead, counted apart), `parked` (a higher class
+//!   controller), `parked` (a higher class
 //!   took its parts) and `publisher_gone` (an input's publisher left or withdrew the part).
 //! - **`rate_drift`** (scope `controller`): the completion rate over a window of
 //!   `max(1 s, 4 / R)` outside `[0.8, 1.25] × R`, with hysteresis (one event per
@@ -34,6 +36,9 @@ use crate::wire::ContractMode;
 
 const LATENCIES: usize = 1024;
 
+/// How soon a start skipped before the first one is tried again.
+pub const WARMUP_RETRY: Duration = Duration::from_millis(10);
+
 /// Why a slot passed without a start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SkipReason {
@@ -52,8 +57,7 @@ pub enum SkipReason {
     /// A required input's publisher is gone: it left the session, or no
     /// longer declares the part (`publisher_gone`).
     PublisherGone,
-    /// A higher class took the controller's parts, and it holds none: it
-    /// waits to be resumed (`parked`).
+    /// A higher class took one of the controller's parts, so it commands none (`parked`).
     Parked,
 }
 
@@ -105,6 +109,29 @@ impl SkipReason {
     }
 }
 
+/// Why a predicted chunk was dropped whole, for every part it commands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DropReason {
+    /// The leases its observation was taken under are not the ones held now (`lease_changed`):
+    /// the robot was stopped, or someone else had it, while the model predicted.
+    LeaseChanged,
+    /// An action holds a value that is not finite (`not_finite`).
+    NotFinite,
+}
+
+impl DropReason {
+    /// Every reason, in report order.
+    pub const ALL: [Self; 2] = [Self::LeaseChanged, Self::NotFinite];
+
+    /// The report name (`lease_changed`, `not_finite`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::LeaseChanged => "lease_changed",
+            Self::NotFinite => "not_finite",
+        }
+    }
+}
+
 impl fmt::Display for SkipReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.name())
@@ -147,17 +174,6 @@ pub enum RunEvent {
     /// nothing until it is.
     WaitingToArm {
         /// The session's mode, and what the run waits for.
-        message: String,
-    },
-    /// A shadow run cannot command: `predict` runs and its actions are
-    /// checked, and nothing is sent.
-    Shadowing {
-        /// Why it cannot command.
-        message: String,
-    },
-    /// A shadow run holds a lease: its actions are sent from this start.
-    Commanding {
-        /// What it holds.
         message: String,
     },
     /// A bound input's publisher went away: it left the session, or no
@@ -224,8 +240,6 @@ impl fmt::Display for RunEvent {
             Self::RobotHeld { message }
             | Self::ClockRefused { message }
             | Self::WaitingToArm { message }
-            | Self::Shadowing { message }
-            | Self::Commanding { message }
             | Self::InputLost { message, .. }
             | Self::Parked { message, .. }
             | Self::HandedBack { message, .. }
@@ -245,8 +259,10 @@ pub struct RunStats {
     pub skipped: [u64; SkipReason::ALL.len()],
     /// Chunks sent.
     pub chunks_sent: u64,
-    /// Starts a shadow run predicted without a lease: `predict` completed
-    /// and its actions were checked, and nothing was sent.
+    /// Predicted chunks dropped whole, by reason ([`DropReason::ALL`] order).
+    pub dropped: [u64; DropReason::ALL.len()],
+    /// Starts a shadow run predicted: `predict` completed and its actions were checked, and
+    /// nothing was sent.
     pub shadow_predictions: u64,
     /// Chunks that could not be packed or sent.
     pub send_errors: u64,
@@ -258,6 +274,9 @@ pub struct RunStats {
     pub latency_max: Option<Duration>,
     /// Whether the completion rate is drifting now.
     pub drifting: bool,
+    /// How long the run commanded nothing because a higher class took one of its parts: from
+    /// the first part taken until it held them all again.
+    pub parked: Duration,
     /// Each input bound to a part, in controller order: the samples its subscription
     /// received and the seqs it found missing.
     pub inputs: Vec<InputStats>,
@@ -283,6 +302,11 @@ impl RunStats {
     pub fn skipped(&self, reason: SkipReason) -> u64 {
         self.skipped[reason.index()]
     }
+
+    /// Chunks dropped for `reason`.
+    pub fn dropped(&self, reason: DropReason) -> u64 {
+        self.dropped[reason as usize]
+    }
 }
 
 /// When a controller starts; see the module docs.
@@ -294,6 +318,8 @@ pub struct StartSchedule {
     /// The first slot; the grid is `anchor + k × period`.
     anchor_ns: Option<i64>,
     next_ns: Option<i64>,
+    /// Before the first start: the end of the replan period its last skip counted in.
+    warming_ns: Option<i64>,
     /// The slot and the start time of the inference in flight.
     running: Option<(i64, i64)>,
     /// When drift detection starts counting (one window after the first
@@ -323,6 +349,7 @@ impl StartSchedule {
             expected_hz: hz,
             anchor_ns: None,
             next_ns: None,
+            warming_ns: None,
             running: None,
             armed_ns: None,
             completions: VecDeque::new(),
@@ -366,10 +393,24 @@ impl StartSchedule {
         self.slot_after(now_ns) - self.period_ns
     }
 
+    /// Whether a start happened yet.
+    pub fn started(&self) -> bool {
+        self.stats.starts > 0
+    }
+
     /// The slot due at `now_ns` passed without a start, for `reason`.
     pub fn skip(&mut self, now_ns: i64, reason: SkipReason) -> Option<RunEvent> {
-        self.count_skip(now_ns, reason, 1);
-        self.next_ns = Some(self.slot_after(now_ns));
+        let slot_after = self.slot_after(now_ns);
+        if self.started() {
+            self.count_skip(now_ns, reason, 1);
+            self.next_ns = Some(slot_after);
+        } else {
+            if self.warming_ns.replace(slot_after) != Some(slot_after) {
+                self.count_skip(now_ns, reason, 1);
+            }
+            let retry = i64::try_from(WARMUP_RETRY.as_nanos()).unwrap_or(i64::MAX);
+            self.next_ns = Some(now_ns + retry.min(self.period_ns));
+        }
         self.check_drift(now_ns)
     }
 
@@ -384,6 +425,10 @@ impl StartSchedule {
     /// `predict` starts now, on the slot due. Slots that fell between the
     /// due slot and now (the loop woke late) count as busy skips.
     pub fn start(&mut self, now_ns: i64) {
+        if !self.started() {
+            self.anchor_ns = Some(now_ns);
+            self.next_ns = Some(now_ns);
+        }
         let due = self.next_ns.unwrap_or(now_ns);
         let slot = if now_ns >= due {
             self.slot_of(now_ns)
@@ -431,7 +476,12 @@ impl StartSchedule {
         }
     }
 
-    /// Counts a start predicted in shadow.
+    /// Counts a predicted chunk dropped whole.
+    pub fn dropped(&mut self, reason: DropReason) {
+        self.stats.dropped[reason as usize] += 1;
+    }
+
+    /// Counts a start a shadow run predicted.
     pub fn shadowed(&mut self) {
         self.stats.shadow_predictions += 1;
     }
@@ -500,7 +550,7 @@ impl StartSchedule {
 /// Phases a clocked run loop's starts just after the publication of one
 /// sampled input (wall clock only; sans-IO, times injected).
 ///
-/// The aligned input is the first bound input with a `latest` contract. At each snapshot
+/// The aligned input is the first bound input with a `latest` contract at the replan rate. At each snapshot
 /// the aligner measures the phase of its newest sample (`(snapshot − capture) mod P`),
 /// takes the freshest tenth over a window of starts and moves the grid so that phase is
 /// [`Self::margin`]: once in full (always later, so no slot is skipped), then by half the
@@ -530,10 +580,11 @@ impl PhaseAlign {
     pub fn input(binding: &Binding) -> Option<usize> {
         binding.inputs.iter().position(|row| {
             row.channel.is_some_and(|channel| {
-                binding
-                    .contracts
-                    .iter()
-                    .any(|c| c.channel == channel && c.mode == ContractMode::Latest)
+                binding.contracts.iter().any(|c| {
+                    c.channel == channel
+                        && c.mode == ContractMode::Latest
+                        && c.delivery_hz <= binding.replan_hz
+                })
             })
         })
     }

@@ -321,13 +321,13 @@ impl PyRobot {
     /// The session's live link health as the host last published it (once
     /// a second); with `wait`, the next publication. The first call
     /// subscribes and waits for one. See `Robot.health` for the fields.
-    #[pyo3(signature = (wait=false, timeout_s=Some(10.0)))]
+    #[pyo3(signature = (wait=false, timeout_s=10.0))]
     #[gen_stub(override_return_type(type_repr = "builtins.dict[builtins.str, typing.Any]", imports = ("builtins", "typing")))]
     fn health<'py>(
         &self,
         py: Python<'py>,
         wait: bool,
-        timeout_s: Option<f64>,
+        timeout_s: f64,
     ) -> PyResult<Bound<'py, PyDict>> {
         let robot = self.robot()?;
         health_dict(py, robot.participant(), wait, timeout_s)

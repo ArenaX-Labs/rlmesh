@@ -22,6 +22,7 @@ from . import _rlmesh as _rlmesh
 from . import adapters as adapters
 from . import managed as managed
 from . import params as params
+from . import parts as parts
 from . import spaces as spaces
 from . import specs as specs
 from . import types as types
@@ -47,6 +48,7 @@ from ._models import (
     StopRun,
     TelemetryRow,
     View,
+    WallRun,
     run,
 )
 from ._models import (
@@ -80,10 +82,15 @@ from ._rlmesh import (
     RecoverableEnvironmentException,
     RLMeshException,
     ServeOptions,
+    SessionException,
+    SessionRefused,
     Tensor,
     build_info,
     predict_seed,
 )
+from ._robots._host import BoardData, Host
+from ._robots._rate import Rate
+from ._robots._robot import Robot
 from ._sandbox import SandboxBuild, SandboxRuntime
 from ._server import EnvServer
 from ._upgrade import Session as Session
@@ -130,6 +137,7 @@ __all__ = [
     "RANDOM_SAMPLE",
     "BatchOptions",
     "Binding",
+    "BoardData",
     "BuildInfo",
     "Clock",
     "ClockSummary",
@@ -141,6 +149,7 @@ __all__ = [
     "EpisodeResult",
     "EvalReport",
     "FrameSources",
+    "Host",
     "Interrupted",
     "Model",
     "ModelException",
@@ -148,11 +157,13 @@ __all__ = [
     "ParamSpec",
     "ProtocolException",
     "RLMeshException",
+    "Rate",
     "Reader",
     "Recorder",
     "RecoverableEnvironmentException",
     "RemoteEnv",
     "RemoteVectorEnv",
+    "Robot",
     "RunContext",
     "RunHooks",
     "RunResult",
@@ -162,6 +173,8 @@ __all__ = [
     "SandboxRuntime",
     "SandboxVectorEnv",
     "ServeOptions",
+    "SessionException",
+    "SessionRefused",
     "StepEvent",
     "StopRun",
     "TelemetryRow",
@@ -170,6 +183,7 @@ __all__ = [
     "Variant",
     "Vector",
     "View",
+    "WallRun",
     "WorkflowEditionWarning",
     "__version__",
     "adapters",
@@ -178,6 +192,7 @@ __all__ = [
     "describe",
     "describe_json",
     "params",
+    "parts",
     "predict_seed",
     "run",
     "sanitize_metadata",

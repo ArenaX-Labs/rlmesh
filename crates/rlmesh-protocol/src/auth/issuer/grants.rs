@@ -79,7 +79,6 @@ impl KeyIssuer {
         };
         let mut keys = Vec::new();
         for robot in &robots {
-            let robot_generation = generations[robot];
             let mut by_priority: BTreeMap<u8, Vec<ChannelId>> = BTreeMap::new();
             for part in request.parts.iter().filter(|p| &p.robot == robot) {
                 by_priority
@@ -91,7 +90,7 @@ impl KeyIssuer {
                 holder: request.holder.clone(),
                 holder_generation: request.holder_generation,
                 robot: robot.clone(),
-                robot_generation,
+                robot_generation: generations[robot],
                 committed: false,
             };
             for channels in by_priority.into_values() {
@@ -106,18 +105,6 @@ impl KeyIssuer {
                 self.leases.insert(key.key_id, lease.clone());
                 self.keys.insert(key.key_id, key);
             }
-            if !request.reads_all.contains(robot) {
-                continue;
-            }
-            let mut obs = self.draw(rng, KeyPurpose::LockstepReply, security)?;
-            obs.sender = Some(robot.clone());
-            obs.generation = robot_generation;
-            obs.robot = Some(robot.clone());
-            obs.token = request.token;
-            keys.push(obs.key_id);
-            self.queue(robot, obs.key_id, true);
-            self.leases.insert(obs.key_id, lease);
-            self.keys.insert(obs.key_id, obs);
         }
         self.last_grant += 1;
         let id = self.last_grant;
@@ -169,8 +156,8 @@ impl KeyIssuer {
         self.grants.get(&id).map(|g| &g.request)
     }
 
-    /// Commits grant `id`: the holder's keys (it sends under each `k_cmd` and receives the
-    /// `k_obs`) and each part's `k_cmd` id.
+    /// Commits grant `id`: the holder's keys (it sends under each `k_cmd`) and each part's
+    /// `k_cmd` id.
     pub fn commit_grant(&mut self, id: GrantId) -> Option<Committed> {
         let grant = self.grants.remove(&id)?;
         let mut committed = Committed {
@@ -184,14 +171,10 @@ impl KeyIssuer {
             let Some(key) = self.keys.get(key_id) else {
                 continue;
             };
-            let command = key.purpose == KeyPurpose::Command;
-            if command {
-                committed
-                    .key_ids
-                    .extend(key.channels.iter().map(|c| (*c, key.key_id)));
-            }
+            let parts = key.channels.iter().map(|c| (*c, key.key_id));
+            committed.key_ids.extend(parts);
             committed.keys.push(IssuedKey {
-                send: command,
+                send: true,
                 ..key.clone()
             });
         }

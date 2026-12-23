@@ -73,9 +73,10 @@ It is one Arduino library, with RLMesh's device runtime and a private copy of
    upload. Connect pan to GPIO 18 and tilt to GPIO 19, adjusting pins for your
    board. Power the servos separately from the board's 3.3 V supply, with
    common ground.
-4. The board joins the host's session after every reboot. Run your policy on
-   the PC (`Controller.bind()` with no robot drives every mount at once);
-   `PanTilt` applies its targets at 50 Hz.
+4. The board joins the host's session after every reboot. On the PC,
+   `model.run(address, clock=rlmesh.Clock.wall())` drives one mount, at the
+   session's address with `/` and the mount's name after it. Start a run for
+   each mount. `PanTilt` applies its targets at 50 Hz.
 
 [Real-time sessions](https://rlmesh.dev/docs/robots/realtime/) walks through the whole setup: the host, two pan-tilt mounts, a camera and one policy driving both.
 

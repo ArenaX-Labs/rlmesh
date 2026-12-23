@@ -1,10 +1,10 @@
 use crate::spec::Binding;
 use crate::spec::apply::{ApplyError, Value};
 use crate::spec::controller::ChunkStart;
-use crate::wire::{ChannelId, FieldSpec, InputRange};
+use crate::wire::{ChannelId, Epoch, FieldSpec, InputRange, LeaseToken};
 use bytes::Bytes;
 
-use crate::chunk::ChunkDraft;
+use crate::chunk::{ChunkDraft, ChunkPublisher};
 use crate::error::SessionError;
 
 use super::Controller;
@@ -37,6 +37,23 @@ pub enum Sent {
     Dropped,
 }
 
+/// The leases on every part a controller commands, as it held them at one moment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Under {
+    epoch: Epoch,
+    tokens: Vec<(ChannelId, LeaseToken)>,
+}
+
+#[cfg(test)]
+impl Under {
+    pub(super) fn test(token: u64) -> Self {
+        Self {
+            epoch: Epoch(1),
+            tokens: vec![(ChannelId(1), LeaseToken(token))],
+        }
+    }
+}
+
 pub(super) struct Packed {
     pub(super) entry: String,
     pub(super) part: Option<(ChannelId, String)>,
@@ -44,7 +61,32 @@ pub(super) struct Packed {
     pub(super) fields: Vec<FieldSpec>,
 }
 
+impl Packed {
+    /// Whether every number the robot would play is finite, once converted to its units.
+    pub(super) fn finite(&self) -> bool {
+        let played = || crate::spec::apply::unpack_actions(&self.fields, &self.draft.actions);
+        self.part.is_none() || played().is_ok_and(|value| super::run::finite(&value))
+    }
+}
+
 impl Controller {
+    /// The leases it commands every one of its parts with now; `None` while one is missing or has
+    /// no sender yet, a higher class has one of its parts, or one is not declared as it was
+    /// settled.
+    pub(super) fn under(&self) -> Option<Under> {
+        self.leases.sync(&self.participant);
+        let tokens = self.leases.sending(self.participant.clock().now_ns());
+        let binding = self.binding();
+        if tokens.len() < binding.channels().len() {
+            return None;
+        }
+        let epoch = self.participant.authority_view().with(|view| {
+            view.filter(|view| self.rebinder.as_settled(view, &binding))
+                .map(|view| view.epoch)
+        })?;
+        Some(Under { epoch, tokens })
+    }
+
     /// Packs `values` (one per action entry) and sends one chunk per
     /// commanded part, computed from the snapshot taken at `snapshot_ns`
     /// (session time) from the inputs `based_on`.
@@ -55,7 +97,7 @@ impl Controller {
         snapshot_ns: i64,
     ) -> Result<Vec<(String, Sent)>, SendError> {
         let packed = self.pack(values, based_on, snapshot_ns)?;
-        let sent = self.publish(&packed)?;
+        let sent = self.publish(&packed, None)?;
         Ok(packed.into_iter().map(|p| p.entry).zip(sent).collect())
     }
 
@@ -124,31 +166,41 @@ impl Controller {
         Ok(packed)
     }
 
-    pub(super) fn publish(&self, packed: &[Packed]) -> Result<Vec<Sent>, SendError> {
+    /// Sends each part's chunk under its lease, which must be the one `under` names, when given.
+    pub(super) fn publish(
+        &self,
+        packed: &[Packed],
+        under: Option<&Under>,
+    ) -> Result<Vec<Sent>, SendError> {
+        let publishers = self.leases.publishers();
+        let now = self.participant.clock().now_ns();
+        let live: Vec<Option<&ChunkPublisher>> = packed
+            .iter()
+            .map(|p| {
+                let (channel, _) = p.part.as_ref()?;
+                let token = self.leases.group().lease(*channel, now)?.token;
+                under
+                    .is_none_or(|u| u.tokens.contains(&(*channel, token)))
+                    .then(|| publishers.get(channel).filter(|p| p.token() == token))?
+            })
+            .collect();
+        // Every part gets its chunk or none does, so none is sent before all are found.
+        let lost = packed
+            .iter()
+            .zip(&live)
+            .any(|(p, l)| p.part.is_some() && l.is_none());
+        let whole = under.is_none() || !lost;
         let mut sent = Vec::with_capacity(packed.len());
-        for p in packed {
-            let Some((channel, _)) = &p.part else {
-                sent.push(Sent::Dropped);
-                continue;
-            };
-            let token = self
-                .leases
-                .group()
-                .lease(*channel, self.participant.clock().now_ns())
-                .map(|lease| lease.token);
-            let publishers = self.leases.publishers();
-            let outcome = match publishers
-                .get(channel)
-                .filter(|publisher| Some(publisher.token()) == token)
-            {
+        for (p, publisher) in packed.iter().zip(live) {
+            sent.push(match publisher.filter(|_| whole) {
                 Some(publisher) => match publisher.send(p.draft.clone()) {
                     Ok(seq) => Sent::Seq(seq),
                     Err(SessionError::Key(_)) => Sent::NoLease,
                     Err(err) => return Err(err.into()),
                 },
+                None if p.part.is_none() => Sent::Dropped,
                 None => Sent::NoLease,
-            };
-            sent.push(outcome);
+            });
         }
         Ok(sent)
     }

@@ -23,7 +23,7 @@ use super::protection::{PROTECTION_VAR, default_protection, protection_from_env}
 use super::server::{Handler, Serving};
 use crate::address::{
     Address, AddressKey, HOST_IDENTITY_VAR, KeyFile, Placement, SessionAddress, TENANT, joinable,
-    launched_identity, open_listener_tuned, open_one_link, taken, well_known_port,
+    launched_identity, open_listener_tuned, open_one_link, or_not_session, taken, well_known_port,
 };
 use crate::auth::HostIdentity;
 use crate::crypto::Security;
@@ -244,12 +244,6 @@ pub async fn listen<H: Handler>(
         Some(security) => Some(security),
         None => protection_from_env(PROTECTION_VAR)?,
     };
-    if parsed.key.is_some() {
-        return Err(config_error(
-            address,
-            "carries a key: a server draws its own, and its invite carries it",
-        ));
-    }
     let channel = channel_address(address, &parsed, kind)?;
     let base = match parsed.placement() {
         Placement::Local => SocketAddr::from((Ipv4Addr::LOCALHOST, well_known_port()?)),
@@ -261,6 +255,13 @@ pub async fn listen<H: Handler>(
             ));
         }
     };
+    if parsed.key.is_some() {
+        let keyed = "carries a key: a server draws its own, and its invite carries it";
+        return Err(match taken(base, parsed.session_name()).await {
+            Some(served) => served.into(),
+            None => config_error(address, keyed),
+        });
+    }
     let launched = launched_identity()?;
     let was_launched = launched.is_some();
     if !base.ip().is_loopback() && !options.insecure && !was_launched {
@@ -369,7 +370,10 @@ pub async fn connect(
     if session.key.is_none() {
         session.key = here.as_ref().map(|(_, key)| key.clone());
     }
-    let mut credential = session.credential()?;
+    let mut credential = match session.credential() {
+        Ok(credential) => credential,
+        Err(err) => return Err(or_not_session(session.base, err).await.into()),
+    };
     if let Some(identity) = &options.identity {
         credential = crate::auth::Credential::new(identity.clone(), *credential.host_static());
     }

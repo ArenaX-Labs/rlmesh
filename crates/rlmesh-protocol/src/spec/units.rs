@@ -243,6 +243,22 @@ pub fn change(quantity: Quantity, from: &str, to: &str) -> UnitChange {
     }
 }
 
+/// `value`, in `unit`, in the unit a controller that names none speaks: SI, or the field's own
+/// where nothing converts it. `None` when the change is no factor (a gripper's width).
+pub fn to_si(quantity: Quantity, unit: &str, value: f64) -> Option<f64> {
+    if matches!(
+        quantity,
+        Quantity::Tactile | Quantity::Custom | Quantity::None
+    ) {
+        return Some(value);
+    }
+    match change(quantity, unit, quantity.si()) {
+        UnitChange::Same => Some(value),
+        UnitChange::Auto(factor) | UnitChange::Allowed(factor) => Some(value * factor),
+        UnitChange::GripperWidth { .. } | UnitChange::Incompatible => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,6 +306,15 @@ mod tests {
                 to_normalized: false
             }
         );
+    }
+
+    #[test]
+    fn a_bound_in_degrees_is_radians_to_a_controller() {
+        let si = to_si(Quantity::Angle, "deg", 170.0).expect("a factor");
+        assert!((si - 170.0_f64.to_radians()).abs() < 1e-12);
+        assert_eq!(to_si(Quantity::Length, "mm", 5.0), Some(0.005));
+        assert_eq!(to_si(Quantity::Custom, "raw", 5.0), Some(5.0));
+        assert_eq!(to_si(Quantity::Gripper, "m", 0.08), None);
     }
 
     #[test]

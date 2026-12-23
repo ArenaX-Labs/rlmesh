@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING
 
 from .._models import RunContext, RunHooks
 from .._models._view import FrameSources
-from .constants import DEFAULT_CAMERA, RENDER_CAMERA
+from .constants import DEFAULT_CAMERA, NO_EPISODES, RENDER_CAMERA
 from .frames import as_frame, read_frame
 from .schema import EpisodeRecord, MediaRef
 
@@ -134,6 +134,8 @@ class CaptureHooks(RunHooks):
         one in); otherwise the running loop's context is used for source
         discovery and the ``render()`` frame.
         """
+        if getattr(getattr(context, "_core", None), "on_wall_clock", False):
+            raise ValueError(NO_EPISODES)
         if self._binding is None:
             self._binding = context
         if self._tree is not None:

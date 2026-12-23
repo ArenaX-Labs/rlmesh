@@ -11,6 +11,7 @@ from .._client import RemoteEnvBase, RemoteVectorEnvBase
 from .._client._gym import GymEnv, GymVectorEnv
 from .._models.base import ModelBase
 from .._rlmesh import Tensor
+from .._robots._robot import Robot as _Robot
 from .._sandbox import (
     SandboxBuild,
     SandboxEnvBase,
@@ -24,7 +25,7 @@ from .._value_conversion import UNHANDLED, FrameworkBridge, ValueBridge
 from ..spaces import Space
 from ..spaces import space_from_spec as _space_from_spec
 from ..specs import SpaceSpec
-from ..types import PrimitiveValue
+from ..types import PrimitiveValue, Value
 
 if TYPE_CHECKING:
     import numpy as np
@@ -346,6 +347,57 @@ class SandboxVectorEnv(SandboxVectorEnvBase[NumpyValue, NumpyValue]):
     _bridge: ClassVar[ValueBridge] = _numpy_bridge
 
 
+def _robot_view(tensor: Tensor) -> NumpyArray:
+    import numpy as np
+
+    return cast("NumpyArray", np.asarray(tensor))
+
+
+def _robot_encode_leaf(value: object) -> object:
+    dtype = getattr(value, "dtype", None)
+    if dtype is not None and not getattr(dtype, "isnative", True):
+        return cast("NumpyArray", value).astype(dtype.newbyteorder("="))
+    return UNHANDLED
+
+
+class _RobotBridge(FrameworkBridge):
+    """A robot's values: views out, and arrays in as the extension reads them."""
+
+    _ndarray: type | None = None
+
+    def encode(self, value: object) -> Value:
+        ndarray = self._ndarray
+        if ndarray is None:
+            self.ensure_available()
+            import numpy as np
+
+            ndarray = self._ndarray = np.ndarray
+        # The extension reads a native-order array over the buffer protocol: skip the tree walk.
+        if type(value) is ndarray and cast("NumpyArray", value).dtype.isnative:
+            return cast("Value", value)
+        return super().encode(value)
+
+
+_robot_bridge: ValueBridge = _RobotBridge(
+    name="numpy",
+    ensure_available=ensure_available,
+    decode_leaf=_robot_view,
+    encode_leaf=_robot_encode_leaf,
+    stack_leaf=_stack_leaf,
+    unstack_leaf=_unstack_leaf,
+)
+
+
+class Robot(_Robot[NumpyArray]):
+    """A :class:`rlmesh.Robot` whose commands are NumPy arrays.
+
+    Each array is a read-only view of the runtime's buffer, so nothing is
+    copied. Call ``copy()`` on an array before you write to it.
+    """
+
+    _bridge: ClassVar[ValueBridge] = _robot_bridge
+
+
 class EnvFactory(_EnvFactory, ABC):
     """NumPy-backed :class:`~rlmesh.EnvFactory` -- the default, named for symmetry.
 
@@ -365,6 +417,7 @@ __all__ = [
     "RemoteEnv",
     "RemoteModel",
     "RemoteVectorEnv",
+    "Robot",
     "SandboxBuild",
     "SandboxEnv",
     "SandboxInfo",

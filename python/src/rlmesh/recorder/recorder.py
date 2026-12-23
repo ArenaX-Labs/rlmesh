@@ -22,6 +22,7 @@ from .constants import (
     DEFAULT_FPS,
     DEFAULT_QUALITY,
     DEFAULT_VIDEO_INFO_KEYS,
+    NO_EPISODES,
 )
 from .export import write_bundle
 from .frames import sanitize_part
@@ -143,8 +144,11 @@ class Recorder:
         """Record a completed :class:`~rlmesh.RunResult` as a new workload (no media).
 
         The post-hoc path -- works for any run's return value, including pure
-        ``rlmesh.run``. For video/frames, use :meth:`capture` instead.
+        ``rlmesh.run``. For video/frames, use :meth:`capture` instead. A run
+        on ``Clock.wall()`` has no episodes and raises ``ValueError``.
         """
+        if result.wall is not None:
+            raise ValueError(NO_EPISODES)
         workload = self._new_workload(model, env, task, config)
         workload.stop_reason = result.stop_reason
         self._telemetry[id(workload)] = list(result.telemetry)

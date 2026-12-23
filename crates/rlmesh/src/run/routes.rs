@@ -110,7 +110,8 @@ pub fn run_routes_prepared(
 /// Several results as one: episodes in order, indexed afresh from 0 (each
 /// keeps its seed, trial ordinal and end reason), telemetry merged per series as
 /// [`RunResult::load`] merges workloads, advisories once each, the first
-/// stop reason, and the routes' clock ([`merge_clocks`](crate::clock::merge_clocks)).
+/// stop reason, and the routes' clock ([`merge_clocks`](crate::clock::merge_clocks)). For runs on
+/// the stepped clock: a wall-clock run's counters are of one robot, and are not merged.
 pub fn merge_results<'r>(results: impl IntoIterator<Item = &'r RunResult>) -> RunResult {
     let results: Vec<&RunResult> = results.into_iter().collect();
     let episodes = results
@@ -134,6 +135,7 @@ pub fn merge_results<'r>(results: impl IntoIterator<Item = &'r RunResult>) -> Ru
         advisories,
         stop_reason: results.iter().find_map(|r| r.stop_reason.clone()),
         clock: crate::clock::merge_clocks(results.iter().map(|r| r.clock.as_ref())),
+        wall: None,
     }
 }
 

@@ -36,7 +36,7 @@ pub fn pair_suites() -> Vec<&'static str> {
 
 /// `envelope` (a describe envelope, JSON) with `runtime.pair_suites` set to what a bound server
 /// enforces: the names of `suites` for a pair listener, and the field left out for a binding
-/// that has no pair connection (an env called in this process or served over a robot session).
+/// that has no pair connection (an env called in this process).
 /// An envelope that is not a JSON object with a `runtime` object is returned as it is.
 pub fn with_pair_suites(envelope: &str, suites: Option<&PairSuites>) -> String {
     let Ok(mut parsed) = serde_json::from_str::<serde_json::Value>(envelope) else {

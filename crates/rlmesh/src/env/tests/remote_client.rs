@@ -205,7 +205,7 @@ fn a_server_that_never_answers_is_a_timeout_error_naming_the_env_server() {
 }
 
 #[test]
-fn a_host_where_the_env_never_appears_is_a_timeout_error_naming_the_env() {
+fn a_robot_session_is_refused_at_once_as_no_env() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let mut host = runtime
         .block_on(rlmesh_session::address::host_at(
@@ -217,22 +217,13 @@ fn a_host_where_the_env_never_appears_is_a_timeout_error_naming_the_env() {
         .unwrap();
     let address = host.address.participant_invite("env");
     let shown = rlmesh_session::address::redact(&address);
-    let Err(err) = RemoteEnv::new(
-        RemoteEnvOptions::default()
-            .address(address)
-            .connect_timeout(Duration::from_secs(1)),
-    ) else {
-        panic!("joined an env that never appeared");
+    let Err(err) = RemoteEnv::new(RemoteEnvOptions::default().address(address)) else {
+        panic!("drove a robot session as an env");
     };
     let text = err.to_string();
-    assert_eq!(err.class(), ErrorClass::TimeoutError, "{text}");
+    assert_eq!(err.class(), ErrorClass::ValueError, "{text}");
     assert!(
-        text.starts_with(
-            "operation timed out after 1s waiting for \"env\" to declare its parts in session "
-        ) && text.ends_with(&format!(
-            "(serving there: none yet); could not connect to an env at '{shown}'; is the \
-             EnvServer running?"
-        )),
+        text.starts_with(&format!("{shown} is a robot session")) && text.contains("wall clock"),
         "{text}"
     );
     runtime.block_on(host.close()).unwrap();

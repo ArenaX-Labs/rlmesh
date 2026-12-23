@@ -22,7 +22,8 @@
   },
   "arm/tcp": {
     "kind": "pose",
-    "frame": "base",
+    "doc": "robot_base has x forward: the driver turns the controller's own base poses half a turn about z, those it reads and those it commands",
+    "frame": "robot_base",
     "child": "tool0",
     "hz": 500,
     "command": "delta",

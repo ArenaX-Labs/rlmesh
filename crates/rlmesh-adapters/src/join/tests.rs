@@ -70,6 +70,7 @@ fn component(role: &str, dim: u32, encoding: Option<RotationEncoding>) -> Actuat
         reference: None,
         polarity: None,
         unit: None,
+        drops_nonfinite: false,
     }
 }
 
@@ -129,6 +130,7 @@ fn joins_image_state_text_and_action() {
             part: None,
             labels: None,
             polarity: None,
+            unit: None,
         })),
     );
     observation.insert(
@@ -227,6 +229,7 @@ fn join_nudges_an_ad_hoc_observation_role_but_not_an_escape() {
             part: None,
             labels: None,
             polarity: None,
+            unit: None,
         }))
     };
     let obs = dict_view(vec![
@@ -305,6 +308,7 @@ fn joins_a_nested_dict_observation() {
             part: None,
             labels: None,
             polarity: None,
+            unit: None,
         })),
     );
     let mut root = BTreeMap::new();
@@ -347,6 +351,7 @@ fn joins_a_tuple_observation_positionally() {
                 part: None,
                 labels: None,
                 polarity: None,
+                unit: None,
             })),
             ObsNode::Leaf(ObsLeaf::Text(TextTag {
                 role: "instruction".to_owned(),
@@ -387,6 +392,7 @@ fn rejects_tuple_arity_mismatch() {
                 part: None,
                 labels: None,
                 polarity: None,
+                unit: None,
             })),
             ObsNode::Leaf(ObsLeaf::State(StateTag {
                 role: "b".to_owned(),
@@ -398,6 +404,7 @@ fn rejects_tuple_arity_mismatch() {
                 part: None,
                 labels: None,
                 polarity: None,
+                unit: None,
             })),
         ]),
         action: action_layout(vec![]),
@@ -429,6 +436,7 @@ fn rejects_dict_node_against_non_dict_space() {
                 part: None,
                 labels: None,
                 polarity: None,
+                unit: None,
             }),
         ),
         action: action_layout(vec![]),
@@ -457,6 +465,7 @@ fn joins_a_bare_single_leaf_at_root() {
             part: None,
             labels: None,
             polarity: None,
+            unit: None,
         })),
         action: action_layout(vec![]),
     };
@@ -523,6 +532,7 @@ fn rejects_state_layout_dim_sum_overflow() {
                     part: None,
                     labels: None,
                     polarity: None,
+                    unit: None,
                 },
                 Field {
                     role: Some("b".to_owned()),
@@ -535,6 +545,7 @@ fn rejects_state_layout_dim_sum_overflow() {
                     part: None,
                     labels: None,
                     polarity: None,
+                    unit: None,
                 },
             ],
         }),
@@ -652,6 +663,7 @@ fn enforces_rotation_width_law_unconditionally() {
             part: None,
             labels: None,
             polarity: None,
+            unit: None,
         }),
     );
     assert!(matches!(
@@ -677,6 +689,7 @@ fn labels_must_name_every_element_of_the_leaf() {
             part: None,
             labels: Some(labels.iter().map(|label| (*label).to_owned()).collect()),
             polarity: None,
+            unit: None,
         })
     };
     assert!(matches!(
@@ -711,6 +724,7 @@ fn rejects_finite_range_disagreement_but_allows_unbounded_override() {
             part: None,
             labels: None,
             polarity: None,
+            unit: None,
         })
     };
     assert!(matches!(
@@ -747,6 +761,7 @@ fn finite_bounds_agree_with_tag_up_to_float32_rounding() {
                 part: None,
                 labels: None,
                 polarity: None,
+                unit: None,
             }),
         )
         .expect("join");
@@ -769,6 +784,7 @@ fn field(role: Option<&str>, dim: u32, encoding: Option<RotationEncoding>) -> Fi
         part: None,
         labels: None,
         polarity: None,
+        unit: None,
     }
 }
 

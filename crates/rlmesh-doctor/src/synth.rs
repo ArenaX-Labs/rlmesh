@@ -114,7 +114,7 @@ pub(super) fn synthesize(model_spec: &Json) -> std::result::Result<SynthesizedEn
 
 enum SynthLeaf {
     Image(Image),
-    State(ConcatPart, State),
+    State(Box<ConcatPart>, State),
     Text(Text),
 }
 
@@ -141,7 +141,7 @@ fn collect_leaves(node: &InputNode, out: &mut Vec<SynthLeaf>, unsupported: &mut 
         InputNode::Leaf(ModelLeaf::Image(image)) => out.push(SynthLeaf::Image(image.clone())),
         InputNode::Leaf(ModelLeaf::State(state)) => {
             for part in state.components.iter().filter(|part| part.role.is_some()) {
-                out.push(SynthLeaf::State(part.clone(), state.clone()));
+                out.push(SynthLeaf::State(Box::new(part.clone()), state.clone()));
             }
         }
         InputNode::Leaf(ModelLeaf::Text(text)) => out.push(SynthLeaf::Text(text.clone())),
@@ -213,6 +213,7 @@ fn state_leaf(
         part: part.part.clone(),
         labels: part.labels.clone(),
         polarity: part.polarity,
+        unit: part.unit,
         unknown: BTreeMap::new(),
     });
     Some((space, tag))
@@ -420,8 +421,7 @@ impl Env for StandIn {
 
 /// Serves `env` in this process for the probe's driver, which calls it directly.
 pub(super) fn serve_stand_in(env: StandIn) -> Result<rlmesh::EnvServer> {
-    let session = rlmesh::lockstep::local_run_session()
-        .map_err(|err| rlmesh::Error::Internal(err.to_string()))?;
+    let session = rlmesh::lockstep::local_run_session();
     let server = rlmesh::EnvServer::new(
         env,
         rlmesh::EnvServerOptions {

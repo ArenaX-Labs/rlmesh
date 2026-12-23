@@ -7,6 +7,22 @@ use super::route::{PyRouteResolver, RouteEnvs};
 use super::{LastPyError, ParsedRunOptions, PyModel, PyPredict, model_runtime};
 use crate::types::to_py_err;
 
+/// The setting `key` of `options` by its name, `names` being those it takes.
+fn named<T>(
+    options: &Bound<'_, pyo3::types::PyDict>,
+    key: &str,
+    of: impl FnOnce(&str) -> Option<T>,
+    names: &str,
+) -> PyResult<Option<T>> {
+    let Some(value) = options.get_item(key)?.filter(|v| !v.is_none()) else {
+        return Ok(None);
+    };
+    let name = value.extract::<String>()?;
+    of(&name)
+        .map(Some)
+        .ok_or_else(|| pyo3::exceptions::PyValueError::new_err(format!("{key} {name:?}: {names}")))
+}
+
 impl PyModel {
     fn build_handler(&self, last_error: &LastPyError) -> Box<dyn ModelHandler> {
         if self.random {
@@ -61,7 +77,11 @@ impl PyModel {
         let resolver: Option<Arc<dyn RouteResolver>> =
             self.configure_fn.as_ref().map(|configure| {
                 let configure_fn = Python::attach(|py| configure.clone_ref(py));
-                Arc::new(PyRouteResolver { configure_fn, envs }) as Arc<dyn RouteResolver>
+                Arc::new(PyRouteResolver {
+                    configure_fn,
+                    envs,
+                    spec_fn: Python::attach(|py| self.spec_fn.as_ref().map(|f| f.clone_ref(py))),
+                }) as Arc<dyn RouteResolver>
             });
         let handler = Box::new(AdaptedModelHandler::new(Arc::new(predict), resolver));
         match nested {
@@ -126,6 +146,25 @@ impl PyModel {
             ),
             None => None,
         };
+        let duration = options
+            .get_item("duration")?
+            .filter(|v| !v.is_none())
+            .map(|v| crate::clock::duration("duration", &v))
+            .transpose()?;
+        let mode = named(
+            options,
+            "mode",
+            rlmesh::RunMode::from_name,
+            "command or shadow",
+        )?;
+        let resume = named(
+            options,
+            "resume",
+            rlmesh::Resume::from_name,
+            "manual or auto",
+        )?;
+        let classes = "scripted, model or operator";
+        let priority = named(options, "priority", rlmesh::Priority::from_name, classes)?;
         let trial_index_base = nonnegative(
             "trial_index_base",
             option!("trial_index_base", i128).unwrap_or(0),
@@ -139,6 +178,10 @@ impl PyModel {
                 clock,
                 trial_index_base,
                 close_env: option!("close_env", bool).unwrap_or(false),
+                duration,
+                mode,
+                priority,
+                resume,
                 ..Default::default()
             },
             base_seed: option!("base_seed", i64),
@@ -210,7 +253,7 @@ impl PyModel {
             model_runtime().block_on(async move {
                 let binding = rlmesh::lockstep::ModelBinding::bind_with(&participant, &serve)
                     .await
-                    .map_err(crate::lockstep::gym_err)?;
+                    .map_err(crate::session::gym_err)?;
                 {
                     let mut serving = serving.lock().expect("serving lock poisoned");
                     if serving.stopped {
@@ -236,7 +279,7 @@ impl PyModel {
                         // The signal watcher can drain the serve before the poll sees the signal: check once more so Ctrl-C still raises KeyboardInterrupt.
                         result = &mut serve => break interrupted
                             .map_or_else(crate::client::check_signals, Err)
-                            .and_then(|()| result.map_err(crate::server::py_env_server::serve_err)),
+                            .and_then(|()| result.map_err(crate::session::gym_err)),
                         _ = poll.tick() => {
                             if let Err(err) = crate::client::check_signals() {
                                 if interrupted.is_some() {

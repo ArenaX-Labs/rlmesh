@@ -3,7 +3,40 @@
 use std::time::Duration;
 
 use crate::participant::Pending;
-use crate::wire::{CtlError, IdError, WireError};
+use crate::wire::{CtlError, IdError, ParticipantId, WireError};
+
+/// A robot that did not confirm an e-stop.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unconfirmed {
+    /// Its name.
+    pub robot: ParticipantId,
+    /// Its parts that take commands and did not answer.
+    pub parts: Vec<String>,
+    /// How long the host has not heard it; `None` while it does.
+    pub unreachable: Option<Duration>,
+}
+
+impl std::fmt::Display for Unconfirmed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} ({}", self.robot, self.parts.join(", "))?;
+        if let Some(gone) = self.unreachable {
+            write!(f, "; unreachable for {} s", gone.as_secs().max(1))?;
+        }
+        f.write_str(")")
+    }
+}
+
+fn not_stopped(set: bool, robots: &[Unconfirmed]) -> String {
+    let stop = if set {
+        "the e-stop is set"
+    } else {
+        "the e-stop was sent, and the session's host has not answered"
+    };
+    let names: Vec<String> = robots.iter().map(ToString::to_string).collect();
+    let they = if names.len() == 1 { "it" } else { "they" };
+    let names = names.join(" and ");
+    format!("{stop}; not confirmed by {names}: {they} may still move")
+}
 
 /// Everything a session call can fail with.
 #[derive(Debug, thiserror::Error)]
@@ -56,6 +89,15 @@ pub enum SessionError {
     /// Something expected did not happen in time.
     #[error("timed out after {0:?} waiting for {1}")]
     Timeout(Duration, String),
+    /// An e-stop went out, and these robots did not say in time that they
+    /// applied it.
+    #[error("{}", not_stopped(*.set, .robots))]
+    NotStopped {
+        /// Whether the session's host has set the stop.
+        set: bool,
+        /// Who did not answer.
+        robots: Vec<Unconfirmed>,
+    },
     /// The part is not in this participant's view of the table.
     #[error("{0} is not declared")]
     UnknownPart(String),

@@ -81,13 +81,6 @@ enum Served {
     Vector(Box<dyn VectorEnv + Send>),
 }
 
-/// The MCAP file the lockstep tee records an env's steps into, when set.
-pub(crate) const RECORD_VAR: &str = "RLMESH_LOCKSTEP_RECORD";
-
-pub(crate) fn recording() -> bool {
-    std::env::var_os(RECORD_VAR).is_some_and(|path| !path.is_empty())
-}
-
 fn bind(
     address: &str,
     runtime: &tokio::runtime::Runtime,
@@ -101,13 +94,7 @@ fn bind(
         .map_err(|err| Error::invalid_argument(err.to_string()))?;
     std::thread::scope(|scope| {
         scope
-            .spawn(|| {
-                runtime.block_on(crate::lockstep::pair::bind_env_with(
-                    address,
-                    recording(),
-                    serve,
-                ))
-            })
+            .spawn(|| runtime.block_on(crate::lockstep::pair::bind_env_with(address, serve)))
             .join()
     })
     .map_err(|_| Error::Internal("binding the env panicked".into()))?

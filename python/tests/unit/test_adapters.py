@@ -3259,3 +3259,53 @@ def test_a_reversed_gripper_or_another_delta_unit_is_refused_until_allowed():
     np.testing.assert_allclose(action[[0, 6]], [0.2, -1.0], atol=1e-6)
     with pytest.raises(ValueError, match="polarity must be"):
         adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, polarity="shut")  # pyright: ignore[reportArgumentType]
+
+
+def test_a_reading_in_another_unit_is_refused_until_allowed_and_a_silent_one_is_read_as_before():
+    def read(tag: adapt.StateTag, state: adapt.State, allow: tuple[str, ...] = ()):
+        spaces = LIBERO_ENV._replace(
+            tags=adapt.EnvTags(
+                observation={
+                    **cast("dict[str, Any]", LIBERO_ENV.tags.observation),
+                    "robot0_eef_pos": tag,
+                },
+                action=LIBERO_ENV.tags.action,
+            )
+        )
+        assert adapt.EnvTags.from_dict(spaces.tags.to_dict()) == spaces.tags
+        spec = adapt.ModelSpec(input=state, output=LIBERO_MODEL_ACTION, allow=allow)
+        assert adapt.ModelSpec.from_json(spec.to_json()) == spec
+        return resolve(spaces, spec)
+
+    metres = adapt.StateTag(adapt.EEF_POS, unit=1.0)
+    centimetres = adapt.State(adapt.EEF_POS, dim=3, unit=0.01)
+    with pytest.raises(adapt.AdapterResolutionError, match="convert_units"):
+        read(metres, centimetres)
+    obs = make_obs()
+    allowed = read(metres, centimetres, ("convert_units",))
+    raw = np.asarray(obs["robot0_eef_pos"], np.float32)
+    np.testing.assert_allclose(allowed.transform_obs(obs), raw * 100, rtol=1e-5)
+    for tag, state in [
+        (adapt.StateTag(adapt.EEF_POS), centimetres),
+        (metres, adapt.State(adapt.EEF_POS, dim=3)),
+        (metres, adapt.State(adapt.EEF_POS, dim=3, unit=1.0, scale=100.0)),
+    ]:
+        scaled = raw * (state.scale or 1.0)
+        np.testing.assert_allclose(read(tag, state).transform_obs(obs), scaled)
+    with pytest.raises(adapt.AdapterResolutionError, match="convert twice"):
+        read(metres, dataclasses.replace(centimetres, scale=100.0), ("convert_units",))
+    with pytest.raises(ValueError, match="unit must be a positive number"):
+        adapt.State(adapt.EEF_POS, unit=-1)
+
+
+def test_a_spec_s_action_rate_travels_and_must_be_a_rate():
+    spec = adapt.ModelSpec(
+        input={},
+        output=adapt.Action(adapt.Actuator(adapt.ACTION_GRIPPER, dim=1)),
+        timing=adapt.Timing(tick_hz=10),
+    )
+    assert spec.to_dict()["timing"] == {"tick_hz": 10}
+    assert adapt.ModelSpec.from_json(spec.to_json()) == spec
+    assert "timing" not in dataclasses.replace(spec, timing=adapt.Timing()).to_dict()
+    with pytest.raises(ValueError, match="positive number of actions per second"):
+        dataclasses.replace(spec, timing=adapt.Timing(tick_hz=0)).to_dict()

@@ -15,6 +15,7 @@ from typing import (
     Any,
     ClassVar,
     Generic,
+    Literal,
     TypeVar,
     cast,
     overload,
@@ -53,6 +54,8 @@ from ._serving import (
 from ._weak import weak_self, weakly
 
 if TYPE_CHECKING:
+    from datetime import timedelta
+
     from rlmesh._rlmesh import Clock, PyModel, ServeOptions
     from rlmesh.params import ParamSpec
 
@@ -655,6 +658,8 @@ class ModelBase(Generic[ObsT, ActT]):
         self._drop_env_entries: Callable[[str], None] = drop_env
         self._trust_entrypoints = trust_entrypoints
         self._native_worker: PyModel | None = None
+        #: The spec the cached worker was built with: a run checks and adapts by it alone.
+        self._native_worker_spec: object = None
         #: Per-run state the cached native worker reads at call time.
         self._run_instruction: str | None = None
         self._native_run: NativeRunContext | None = None
@@ -1042,7 +1047,7 @@ class ModelBase(Generic[ObsT, ActT]):
             self._native_worker = None
 
     def _install_worker(self) -> PyModel:
-        """Build (once) and return the native model worker (the serve path).
+        """Build and return the native model worker, once per :attr:`spec` (the serve path).
 
         A spec'd model's adapter resolves per env at ``resolve_adapter`` (the
         served endpoint receives the env contract there): ``configure`` resolves
@@ -1052,9 +1057,13 @@ class ModelBase(Generic[ObsT, ActT]):
         Built lazily on the first serve, run or bind, not in ``__init__``: a
         model only called directly (``predict``) never needs the native worker.
         """
-        if self._native_worker is not None:
-            return self._native_worker
+        spec = self.spec
+        previous = self._native_worker
+        if previous is not None and self._native_worker_spec is spec:
+            return previous
         from .._load_native import load_native
+        from ..adapters import ModelSpec
+        from ..adapters.resolver import spec_text
         from ._eval import resolve_adapter
 
         if self._served_address is not None:
@@ -1062,18 +1071,21 @@ class ModelBase(Generic[ObsT, ActT]):
                 self._served_address,
                 timing_execution=self._timing_execution(),
             )
-            self._native_worker = served
+            self._native_worker, self._native_worker_spec = served, spec
             return served
         if self._samples_randomly:
             random: PyModel = load_native("PyModel").random_sample()
-            self._native_worker = random
+            self._native_worker, self._native_worker_spec = random, spec
             return random
 
         # The callbacks below may not keep the model alive, as the model keeps them.
         model = weak_self(self)
-        spec = self.spec
         bridge = self._bridge
         raw_predict = self._raw_predict
+
+        def said() -> str | None:
+            """The spec as JSON, for a run on a robot to check; ``None`` without one."""
+            return spec_text(spec) if isinstance(spec, ModelSpec) else None
 
         def configure(env_contract: object) -> object:
             """Resolve the served route: a native plan plus neutral host holes.
@@ -1279,6 +1291,8 @@ class ModelBase(Generic[ObsT, ActT]):
             native_chunk=self._native_chunk(),
             execution_horizon=self._loaded_execution_horizon,
             timing_execution=self._timing_execution(),
+            spec_fn=said,
+            replaces=previous,
             on_route_drop=self._drop_env_entries,
             name=self._error_name(),
             **preprocess_fns,
@@ -1286,7 +1300,7 @@ class ModelBase(Generic[ObsT, ActT]):
         inners = [(id(part), part._install_worker()) for part in parts]
         if inners:
             worker.set_inner_models(inners)
-        self._native_worker = worker
+        self._native_worker, self._native_worker_spec = worker, spec
         return worker
 
     @removed_keyword("prefetch_lead", PREFETCH_LEAD)
@@ -1305,8 +1319,12 @@ class ModelBase(Generic[ObsT, ActT]):
         clock: Clock | None = None,
         trial_index_base: int = 0,
         view: ViewArg = None,
+        duration: float | str | timedelta | None = None,
+        mode: Literal["command", "shadow"] | None = None,
+        priority: Literal["scripted", "model", "operator"] | None = None,
+        resume: Literal["manual", "auto"] | None = None,
     ) -> RunResult:
-        """Drive this model against an env on the native runtime loop.
+        """Drive this model against an env on the native runtime loop, or a robot on the wall clock.
 
         One loop for every env shape: a single env and a vectorized
         (``num_envs > 1``) one run through the same native runtime the served
@@ -1326,10 +1344,9 @@ class ModelBase(Generic[ObsT, ActT]):
         comparable to a run without a latency. Either takes ticks or a time
         (``"100ms"``) when the env declares its tick rate. A lane whose episode
         ends mid-chunk drops its own buffered actions and the chunk in
-        inference, and no other lane's. ``Clock.wall()`` is refused: a
-        wall-clock robot runs through :mod:`rlmesh.realtime`, an opt-in
-        preview. :attr:`RunResult.clock <rlmesh.RunResult.clock>` says what
-        the clock resolved to.
+        inference, and no other lane's. ``Clock.wall()`` drives a robot
+        instead; see below. :attr:`RunResult.clock <rlmesh.RunResult.clock>`
+        says what the clock resolved to.
 
         ``env_or_address`` is a bare address string the loop dials, an object
         with an ``address`` (:class:`~rlmesh.EnvServer`; an open ``RemoteEnv``
@@ -1346,17 +1363,68 @@ class ModelBase(Generic[ObsT, ActT]):
         opts a caller's env into shutdown, and :meth:`close` is the model's own
         release.
 
-        A robot's address (:attr:`rlmesh.realtime.Robot.address`) runs a
-        :class:`~rlmesh.realtime.Robot` that joined with
-        ``clock=Clock.LOCKSTEP``. The observation holds every part by path.
-        The action is one float vector that holds each commanded part's
-        command in the order the robot added the parts. A model with a
-        ``ModelSpec`` matches the parts by kind and path, and a model without
-        one passes ``spec=NO_ADAPTER`` to run on those spaces as they are. A camera at ``scene/cam`` is
-        ``image/primary``, a joint set is ``proprio/joint_pos`` and
-        ``action/joint_pos`` by joint name, and a gripper is
-        ``proprio/gripper`` and ``action/gripper``. A robot on the wall clock
-        is refused, since a :class:`~rlmesh.realtime.Controller` drives it.
+        **On a robot.** ``Clock.wall()`` drives one robot, at its address
+        (``session/robot``), until ``duration`` passes. The robot keeps its own
+        time, so a late action is a dropped one. Experimental.
+
+        - The model's :class:`~rlmesh.adapters.ModelSpec` binds to the robot's
+          parts by role. The run commands only the parts the spec's outputs
+          name, so two runs can drive two parts of one robot.
+          :attr:`RunResult.advisories <rlmesh.RunResult.advisories>` lists the
+          part behind each role. A model with ``spec=NO_ADAPTER`` drives every
+          commandable part with the values it answers.
+        - Two arms under one model are one robot, with a part for each such
+          as ``left_arm`` and ``right_arm``, which the spec tells apart by
+          ``part=LEFT_ARM`` and ``part=RIGHT_ARM``. One model cannot drive two
+          robot programs at once.
+        - What the spec and the robot say of a value must agree: its ``unit``,
+          a gripper's ``polarity`` and ``range``, the order of joints
+          (``labels``), a pose's ``frame`` and ``reference``. What only one of
+          them says is refused before the run takes the robot, with the lines
+          to add to the spec. So is a spec whose ``unit``, ``scale``,
+          ``range`` and ``threshold`` together do not give what each one says,
+          with the lines that say it once.
+        - A value with a ``unit`` is converted by it alone. Its ``range`` is
+          not mapped onto the robot's limits.
+        - What nothing can check is in :attr:`RunResult.advisories
+          <rlmesh.RunResult.advisories>` and in the log, with what to do about
+          it: where a joint's zero is, which way it turns, which point of the
+          arm a pose moves, that each action of a delta chunk is one step, and
+          which commanded parts declare no limits.
+        - A first target goes out at once, however far it is from where the
+          part is.
+        - The model's rate is ``Clock.wall(tick_hz=)``, else ``tick_hz`` in the
+          spec's :class:`~rlmesh.adapters.Timing`. A run with neither is
+          refused, and so is one where the two differ, unless the spec allows
+          ``"change_rate"``: at twice the rate the robot goes through its
+          actions twice as fast.
+        - ``duration`` is a time: seconds, or ``"90s"``. Unset, the run goes on
+          until a hook raises :class:`~rlmesh.StopRun` or it is interrupted.
+        - ``mode`` is ``"command"`` (the default) or ``"shadow"``, which
+          predicts and checks the actions, and never takes the robot or sends
+          it a command, armed or not.
+        - ``priority`` is ``"scripted"``, ``"model"`` (the default) or
+          ``"operator"``: a run takes the parts it drives from one of a lower
+          class, which then stops commanding all of its own. A person at the
+          controls is a model at ``"operator"`` whose ``predict`` reads their
+          device. A run whose parts someone of its class or a higher one holds
+          is refused.
+        - Ending an operator's run gives the parts back, and the model's run
+          moves the robot again at once. A run that failed gives nothing back:
+          the model's run stays stopped, unless its ``resume`` is ``"auto"``,
+          which takes the robot again once it is free. A run whose parts
+          someone else took meanwhile ends.
+        - Ctrl-C, SIGTERM or SIGHUP ends every run on ``Clock.wall()`` in the
+          program and gives their parts back at once, even while ``predict``
+          hangs. A second one ends the program.
+        - A run waits for a robot that is not armed, that an e-stop holds, or
+          that left, and warns once saying what for. Arming the robot sets any
+          run that is still up moving.
+
+        The result has no episodes. It holds :attr:`RunResult.wall
+        <rlmesh.RunResult.wall>`: a duration, counters, and what the run waited
+        for if it never predicted. Each clock refuses the other's settings by
+        name.
 
         ``episodes`` is the exact number of episodes the result holds: one by
         default, the length of ``seeds`` when only seeds are given (one reset
@@ -1449,6 +1517,10 @@ class ModelBase(Generic[ObsT, ActT]):
                     clock=clock,
                     trial_index_base=trial_index_base,
                     close_env=close_env,
+                    duration=duration,
+                    mode=mode,
+                    priority=priority,
+                    resume=resume,
                 ),
             )
             failed = False
@@ -1865,6 +1937,10 @@ def run(
     clock: Clock | None = None,
     view: ViewArg = None,
     trial_index_base: int = 0,
+    duration: float | str | timedelta | None = None,
+    mode: Literal["command", "shadow"] | None = None,
+    priority: Literal["scripted", "model", "operator"] | None = None,
+    resume: Literal["manual", "auto"] | None = None,
 ) -> RunResult:
     """Drive ``model`` against ``env`` to completion and return a :class:`RunResult`.
 
@@ -1902,6 +1978,10 @@ def run(
             clock=clock,
             trial_index_base=trial_index_base,
             view=view,
+            duration=duration,
+            mode=mode,
+            priority=priority,
+            resume=resume,
         )
     finally:
         # A model built here is this call's own; an instance is the caller's

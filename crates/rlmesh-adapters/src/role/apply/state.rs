@@ -181,6 +181,11 @@ impl StatePlan {
                     *entry = (sum - f64::from(*entry)) as f32;
                 }
             }
+            if let Some(factor) = piece.unit_factor {
+                for entry in &mut value {
+                    *entry = (f64::from(*entry) * factor) as f32;
+                }
+            }
             if let Some(width) = piece.width
                 && value.len() != width as usize
             {
@@ -299,6 +304,7 @@ mod tests {
                 provenance: None,
                 part: None,
                 flip: None,
+                unit_factor: None,
             }],
             pad_to: None,
             clip: None,
@@ -381,6 +387,7 @@ mod tests {
                 provenance: None,
                 part: None,
                 flip: None,
+                unit_factor: None,
             }],
             pad_to: None,
             clip: None,

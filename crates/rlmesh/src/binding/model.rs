@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+pub use crate::lockstep::robot_env::Drives;
 pub use crate::model::bind::{Binding, BoundStep};
 pub use crate::model::engine::{AdaptedModelHandler, chunk_length_text, short_chunk_text};
 pub use crate::model::handler::{
@@ -169,6 +170,11 @@ pub trait EnvAdapter: Send {
     fn open(&mut self, caller: CallerJobs) -> Result<AdaptedEnv>;
     fn release(&mut self, close_env: bool) -> Result<()>;
     fn owns_env(&self) -> bool;
+    /// The address the target names, when it is one rather than an object to serve: what a
+    /// wall-clock run, which only dials, reaches.
+    fn address(&self) -> Option<String> {
+        None
+    }
 }
 
 pub struct AdaptedEnv {
@@ -281,4 +287,13 @@ pub fn binding_renderer(
 pub trait Presentation: Send {
     fn on_frame(&mut self, frame: &RunFrame<'_>) -> Result<()>;
     fn directive(&mut self) -> Result<crate::Flow>;
+    /// Whether the language's interrupt (Python's `KeyboardInterrupt`) was raised inside one
+    /// of the run's callbacks, which ends a wall-clock run rather than failing it.
+    fn interrupted(&self) -> bool {
+        false
+    }
+    /// Whether a live viewer watches the run, which a wall-clock run refuses.
+    fn views(&self) -> bool {
+        false
+    }
 }

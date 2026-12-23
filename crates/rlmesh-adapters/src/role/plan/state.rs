@@ -51,6 +51,9 @@ pub struct StatePiece {
     /// The `flip_gripper` reflection, applied after the range map: a value `v`
     /// becomes `flip - v` (the target range's `low + high`, else 0).
     pub flip: Option<f64>,
+    /// The `convert_units` factor, applied after `flip`: the env's unit over the model's, net of
+    /// the gain between them.
+    pub unit_factor: Option<f64>,
     /// Model-side affine applied after the range map: `value * scale + offset`.
     pub scale: Option<f64>,
     /// The model's offset.

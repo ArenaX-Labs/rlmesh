@@ -17,6 +17,7 @@ use super::predict_fn::{Corner, PredictFn, Preprocessed, RouteConfig, RouteResol
 use super::types::{EpisodeInfo, ModelObservation};
 use crate::binding::spaces::{EnvContract, SpaceValue};
 use crate::ext::TensorExt;
+use crate::lockstep::robot_env::Drives;
 use crate::{DType, Error, Metadata, Result, Tensor, Value};
 
 pub(crate) fn engine_handler(shared: Arc<Shared>) -> AdaptedModelHandler {
@@ -947,6 +948,13 @@ struct SpecResolver {
 
 #[async_trait]
 impl RouteResolver for SpecResolver {
+    fn drives(&self) -> Result<Drives> {
+        Ok(match &self.spec {
+            Some(SpecArg::ModelSpec(spec)) => Drives::Spec(Box::new(spec.clone())),
+            _ => Drives::NoSpec,
+        })
+    }
+
     async fn resolve(
         &self,
         route_key: &str,
