@@ -1037,10 +1037,10 @@ STOPPING = lambda name: name == "left" and stopped.set()
 @pytest.mark.parametrize(
     "first",
     [
-        "server = rlmesh.EnvServer(Env(), ':0')\n"
+        "loop.start(); server = rlmesh.EnvServer(Env(), ':0')\n"
         "ready = lambda _: threading.Thread(target=server.shutdown).start()\n"
         "rlmesh._rlmesh.set_ready_hook(ready); server.serve()",
-        "with another_robots_block() as ticks: next(ticks)",
+        "beside_the_loop()",
     ],
     ids=["a serve", "a loop in the main thread"],
 )
@@ -1048,8 +1048,7 @@ def test_a_signal_still_stops_a_loop_beside_which_something_else_ended(
     program: Callable[..., Program], first: str
 ) -> None:
     run = (
-        "loop = threading.Thread(target=main); loop.start()\n"
-        f"while not turns: time.sleep(0.01)\n{first}\n"
+        f"loop = threading.Thread(target=main)\n{first}\n"
         "say('it ended', signal.getsignal(signal.SIGTERM)); loop.join()"
     )
     cart = program("say('here'); turns = -10**9", setup=IN_A_SECOND_THREAD, run=run)
@@ -1058,7 +1057,7 @@ def test_a_signal_still_stops_a_loop_beside_which_something_else_ended(
     cart.process.send_signal(signal.SIGTERM)
     assert cart.end() == 143, cart.errors
     assert cart.after_the_last_turn()[:2] == STOPPED
-    if "robot" in first:
+    if "beside" in first:
         assert "it ended 0" not in cart.lines, "the default action, for a moment"
 
 
@@ -1275,6 +1274,73 @@ def test_no_signal_cuts_a_stop_short_once_the_main_thread_is_over(
         cart.process.send_signal(sent)
     cart.end()
     assert cart.after_the_last_turn()[:4] == STOPPED_SLOWLY
+
+
+SLOW_TO_CLOSE = """
+def close(self, *_):
+    time.sleep(0.2)
+    say(self.name, "closed")
+Motor.__exit__ = close
+"""
+
+
+@pytest.mark.parametrize(
+    ("sent", "status"), [(signal.SIGTERM, 143), (signal.SIGINT, -signal.SIGINT)]
+)
+def test_one_signal_lets_a_loop_in_a_second_thread_close_its_drivers(
+    program: Callable[..., Program], sent: signal.Signals, status: int
+) -> None:
+    run = "loop = threading.Thread(target=main); loop.start(); loop.join()"
+    cart = program("say('here'); turns = -10**9", setup=SLOW_TO_CLOSE, run=run)
+    cart.until("here")
+    cart.process.send_signal(sent)
+    assert cart.end() == status, cart.errors
+    after = cart.after_the_last_turn()
+    assert after[:2] == STOPPED
+    assert [line for line in after if "closed" in line] == CLOSED
+
+
+def test_a_driver_closes_when_ctrl_c_interrupted_an_earlier_join_of_its_thread(
+    program: Callable[..., Program],
+) -> None:
+    run = """
+loop = threading.Thread(target=main); loop.start()
+try: loop.join()
+except KeyboardInterrupt:
+    over.set(); loop.join()
+while any(t.name == "rlmesh-guard" for t in threading.enumerate()): time.sleep(0.01)
+"""
+    setup = f"{SLOW_TO_CLOSE}\nover = threading.Event()"
+    cart = program(
+        "if turns == 10: say('here')\nif over.is_set(): break", setup=setup, run=run
+    )
+    cart.until("here")
+    cart.process.send_signal(signal.SIGINT)
+    assert cart.end() == 0, cart.errors
+    assert cart.after_the_last_turn() == [*STOPPED, *CLOSED, "after"]
+
+
+@pytest.mark.parametrize(
+    "start",
+    [
+        "threading.Thread(target=worker, daemon=True).start()",
+        "import _thread; _thread.start_new_thread(worker, ())",
+    ],
+    ids=["a daemon", "a thread Python does not know"],
+)
+def test_a_worker_that_python_does_not_wait_for_does_not_hold_the_program(
+    program: Callable[..., Program], start: str
+) -> None:
+    setup = """
+driving = threading.Event()
+def worker():
+    main()
+    threading.Event().wait()
+"""
+    run = f"{start}; driving.wait()"
+    cart = program("driving.set(); turns = -10**9", setup=setup, run=run)
+    assert cart.end() == 0, cart.errors
+    assert cart.after_the_last_turn()[:2] == STOPPED
 
 
 def test_a_stop_that_something_was_raised_into_is_done_again(
