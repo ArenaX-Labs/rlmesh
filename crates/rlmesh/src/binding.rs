@@ -189,6 +189,12 @@ pub fn end_at_next_signal() {
     crate::env::signals::end_at_next();
 }
 
+/// Waits until every run on a robot that something stopped has given it back, for `limit` at most.
+/// `stops` them all first.
+pub fn wait_for_the_robots(limit: std::time::Duration, stops: bool) {
+    crate::env::signals::wait_for_the_robots(limit, stops);
+}
+
 pub fn default_signal(signal: i32) {
     crate::env::signals::to_default(signal);
 }
@@ -200,6 +206,16 @@ pub fn end_by_signal(signal: i32) {
 /// `ident` is a `pthread_t`.
 pub fn wake_thread(ident: u64) {
     crate::env::signals::wake(ident);
+}
+
+/// [`wake_thread`] twice more, a moment later.
+pub fn wake_thread_later(ident: u64) {
+    crate::drive::runtime().spawn(async move {
+        for wait in [20, 200] {
+            tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+            crate::env::signals::wake(ident);
+        }
+    });
 }
 
 /// For a second Ctrl-C while a stop waits on a call that will not return.

@@ -23,6 +23,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use tokio_util::sync::CancellationToken;
+
 use crate::lifecycle::ShutdownTrigger;
 
 /// One foreground serve's or run's registration; dropping it unregisters and, for the last one
@@ -57,8 +59,8 @@ impl SignalScope {
 #[cfg_attr(not(unix), allow(dead_code))]
 enum Stop {
     Serve(ShutdownTrigger),
-    /// A run on a robot.
-    Robot(ShutdownTrigger),
+    /// A run on a robot, and whether it has given the robot back.
+    Robot(ShutdownTrigger, CancellationToken),
     Run(crate::ext::CancelToken),
 }
 
@@ -72,7 +74,7 @@ impl Stop {
     /// Whether `signal` is what stops it: something else may have come first.
     fn fire(&self, signal: &str) -> bool {
         match self {
-            Stop::Serve(trigger) | Stop::Robot(trigger) => {
+            Stop::Serve(trigger) | Stop::Robot(trigger, _) => {
                 trigger.trigger(signal) || trigger.reason().as_deref() == Some(signal)
             }
             Stop::Run(token) => {
@@ -111,8 +113,26 @@ pub(crate) fn enter_with(trigger: ShutdownTrigger, sigint: bool) -> SignalScope 
 }
 
 /// SIGINT, SIGTERM and SIGHUP trigger `trigger`, for a run on a robot, while the scope lives.
-pub(crate) fn enter_robot(trigger: ShutdownTrigger) -> SignalScope {
-    enter_any(Stop::Robot(trigger), true)
+/// `given_back` fires once it has then given the robot back.
+pub(crate) fn enter_robot(trigger: ShutdownTrigger, given_back: CancellationToken) -> SignalScope {
+    enter_any(Stop::Robot(trigger, given_back), true)
+}
+
+/// Waits until no run on a robot that something stopped is still giving it back, for `limit` at
+/// most: the end of the process would cut that short. `stops` them all first.
+pub(crate) fn wait_for_the_robots(limit: std::time::Duration, stops: bool) {
+    #[cfg(unix)]
+    {
+        if stops {
+            unix::stop_robots();
+        }
+        let ends = std::time::Instant::now() + limit;
+        while unix::gives_back() && std::time::Instant::now() < ends {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (limit, stops);
 }
 
 fn enter_any(stop: Stop, sigint: bool) -> SignalScope {
@@ -661,7 +681,7 @@ mod unix {
         mind_forks();
         let registry = state.get_or_insert_with(Registry::default);
         let serve = stop.takes_any();
-        let sighup = matches!(stop, Stop::Robot(_));
+        let sighup = matches!(stop, Stop::Robot(..));
         if !(registry.held && serve) {
             if sigint && !registry.int.take(serve) {
                 return None;
@@ -727,6 +747,27 @@ mod unix {
         }
         drop(state);
         pass_on(late);
+    }
+
+    pub(super) fn stop_robots() {
+        let state = STATE.lock().unwrap_or_else(|err| err.into_inner());
+        for server in state.iter().flat_map(|registry| registry.servers.values()) {
+            if matches!(server.stop, Stop::Robot(..)) {
+                server.stop.fire("the program ends");
+            }
+        }
+    }
+
+    pub(super) fn gives_back() -> bool {
+        let state = STATE.lock().unwrap_or_else(|err| err.into_inner());
+        state.as_ref().is_some_and(|registry| {
+            registry.any(|server| match &server.stop {
+                Stop::Robot(trigger, given_back) => {
+                    trigger.reason().is_some() && !given_back.is_cancelled()
+                }
+                _ => false,
+            })
+        })
     }
 
     pub(super) fn hold(held: bool) {
@@ -823,7 +864,7 @@ mod unix {
                     server.interrupted.fetch_or(sigint, Ordering::SeqCst);
                     server.stop.fire(signal);
                 }
-                Stop::Robot(_) => _ = server.stop.fire("robot loop"),
+                Stop::Robot(..) => _ = server.stop.fire("robot loop"),
                 Stop::Run(_) => {}
             }
         }

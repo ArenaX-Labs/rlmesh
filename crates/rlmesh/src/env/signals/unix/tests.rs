@@ -1,6 +1,7 @@
 use super::super::enter_run;
 use super::*;
 use crate::ext::CancelToken;
+use tokio_util::sync::CancellationToken;
 
 /// The program's own handler, installed over whatever is there.
 fn install_programs() -> libc::sigaction {
@@ -235,7 +236,7 @@ fn a_run_on_a_robot_ends_by_sighup_and_leaves_it_to_a_program_that_ignores_it() 
     });
     sigaction(libc::SIGHUP, &action(programs()));
     let trigger = crate::lifecycle::ShutdownTrigger::new();
-    let run = super::super::enter_robot(trigger.clone());
+    let run = super::super::enter_robot(trigger.clone(), Default::default());
     // SAFETY: a plain libc call; the handler in place is ours.
     unsafe { libc::raise(libc::SIGHUP) };
     act();
@@ -247,7 +248,8 @@ fn a_run_on_a_robot_ends_by_sighup_and_leaves_it_to_a_program_that_ignores_it() 
     }
 
     sigaction(libc::SIGHUP, &action(libc::SIG_IGN));
-    let run = super::super::enter_robot(crate::lifecycle::ShutdownTrigger::new());
+    let run =
+        super::super::enter_robot(crate::lifecycle::ShutdownTrigger::new(), Default::default());
     assert_eq!(of(), libc::SIG_IGN);
     drop(run);
     assert_eq!(of(), libc::SIG_IGN);
@@ -261,7 +263,8 @@ fn a_handler_put_over_a_run_s_still_reaches_the_programs_once_the_run_is_over() 
         OVER.fetch_add(1, Ordering::SeqCst);
         on_signal(signal);
     }
-    let robot = || super::super::enter_robot(crate::lifecycle::ShutdownTrigger::new());
+    let robot =
+        || super::super::enter_robot(crate::lifecycle::ShutdownTrigger::new(), Default::default());
     let mut had = 0;
     for beside in [false, true] {
         UNDER_INT.store(libc::SIG_DFL, Ordering::SeqCst);
@@ -322,7 +325,10 @@ fn raise(signal: libc::c_int) {
 
 fn robot() -> (super::super::SignalScope, crate::lifecycle::ShutdownTrigger) {
     let trigger = crate::lifecycle::ShutdownTrigger::new();
-    (super::super::enter_robot(trigger.clone()), trigger)
+    (
+        super::super::enter_robot(trigger.clone(), Default::default()),
+        trigger,
+    )
 }
 
 /// The kernel may hand a signal of the process to any thread.
@@ -659,4 +665,28 @@ fn a_forked_child_has_the_programs_handler_from_before_and_none_of_the_parents_s
     act();
     drop(run);
     until_the_program_had(1);
+}
+
+#[test]
+fn the_end_of_the_process_waits_for_a_robot_that_is_being_given_back() {
+    without_a_watcher();
+    let (trigger, back) = (
+        crate::lifecycle::ShutdownTrigger::new(),
+        CancellationToken::new(),
+    );
+    let run = super::super::enter_robot(trigger.clone(), back.clone());
+    let wait = |stops| super::super::wait_for_the_robots(Duration::from_secs(60), stops);
+    wait(false);
+    assert!(trigger.reason().is_none());
+    let begun = std::sync::Barrier::new(2);
+    std::thread::scope(|threads| {
+        threads.spawn(|| {
+            begun.wait();
+            back.cancel();
+        });
+        begun.wait();
+        wait(true);
+        assert!(back.is_cancelled() && trigger.reason().is_some());
+    });
+    drop(run);
 }

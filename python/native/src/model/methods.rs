@@ -166,6 +166,12 @@ impl PyModel {
             .map_err(to_py_err)?;
         let last_error = LastPyError::default();
         let parsed = self.run_options(options)?;
+        let on_a_robot = matches!(parsed.options.clock, Some(rlmesh::Clock::Wall(_)));
+        let refuse = options.get_item("refuse")?.filter(|_| on_a_robot);
+        if let Some(refuse) = &refuse {
+            refuse.call1((true,))?;
+        }
+        let refuse = refuse.map(Bound::unbind);
         let cancel = rlmesh::ext::CancelToken::new();
         let signal_cancel = cancel.clone();
         let target = crate::facade::PyEnvTarget::new(py, target, last_error.clone())?;
@@ -179,7 +185,8 @@ impl PyModel {
             ..parsed.options
         };
         let signalled = LastPyError::default();
-        let poll = crate::facade::signal_poll(signalled.clone(), move || signal_cancel.cancel());
+        let poll =
+            crate::facade::run_poll(signalled.clone(), refuse, move || signal_cancel.cancel());
         let result = crate::gate::detach(py, || {
             rlmesh::binding::model::with_caller_poll(poll, || {
                 rlmesh::binding::model::run_prepared(

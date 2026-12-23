@@ -221,6 +221,16 @@ pub fn end_at_next_signal() {
     rlmesh::binding::end_at_next_signal();
 }
 
+/// Wait until every run on a robot that a signal stopped has given it back, `limit_s` at most.
+/// `stops` every such run first.
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
+#[pyfunction]
+#[pyo3(signature = (limit_s, stops))]
+pub fn wait_for_the_robots(py: Python<'_>, limit_s: f64, stops: bool) {
+    let limit = std::time::Duration::from_secs_f64(limit_s);
+    crate::gate::detach(py, || rlmesh::binding::wait_for_the_robots(limit, stops));
+}
+
 /// Give `signum` its default action, whatever handles it. Python still runs its handler for one
 /// that came before.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
@@ -279,6 +289,9 @@ pub fn ask_thread(ident: u64, ask: Option<Py<PyAny>>) {
         unsafe { pyo3::ffi::Py_AddPendingCall(Some(call), ask.into_ptr().cast()) };
     }
     rlmesh::binding::wake_thread(ident);
+    // The system gives a signal that comes together with this one to another thread. Python notes
+    // it there, and the main thread, which may wait again by then, hears of it when next woken.
+    rlmesh::binding::wake_thread_later(ident);
 }
 
 /// Call `hook` with `{kind, participant, address, port, pid}` as each env or model of this
