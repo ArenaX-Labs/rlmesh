@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import json
 import subprocess
 import sys
@@ -756,6 +757,47 @@ def test_env_video_eager_copy_survives_overwrite(
     assert (out / eps[0].media[0].path).read_bytes() == b"AAAA-ep0"
     assert (out / eps[1].media[0].path).read_bytes() == b"BBBB-ep1"
     rec.close()
+
+
+def test_env_videos_of_overlapping_episodes_stay_with_their_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    rec = Recorder()
+    hooks = rec.capture(model="m", env="e", cameras=[])
+
+    def start(episode: int) -> None:
+        hooks.on_episode_start(episode=episode, seed=episode)
+
+    def name_video(episode: int, text: str) -> None:
+        source = tmp_path / f"{text}.mp4"
+        source.write_text(text)
+        event = _step_event(info={"video_url": source.name})
+        hooks.on_step(dataclasses.replace(event, episode=episode))
+
+    def end(episode: int) -> None:
+        hooks.on_episode_end(_episode(episode, reward=1.0, success=True))
+
+    start(0)
+    start(1)
+    name_video(0, "first of 0")
+    name_video(0, "of 0")
+    name_video(1, "of 1")
+    end(0)
+    start(2)
+    end(1)
+    end(2)
+    start(3)
+    name_video(3, "of a run that failed")
+    start(3)
+    end(3)
+
+    out = rec.export(tmp_path / "bundle")
+    videos = [
+        [(out / media.path).read_text() for media in episode.media]
+        for episode in rec.workloads[0].episodes
+    ]
+    assert videos == [["of 0"], ["of 1"], [], []]
 
 
 def test_capture_defers_camera_discovery_to_first_step() -> None:
