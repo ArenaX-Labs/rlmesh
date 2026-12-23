@@ -1,4 +1,4 @@
-use crate::role::path::NodePath;
+use crate::binder::path::NodePath;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TextPlan {

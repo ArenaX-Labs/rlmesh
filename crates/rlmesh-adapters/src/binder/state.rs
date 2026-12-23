@@ -1,17 +1,17 @@
 use std::collections::BTreeMap;
 
 use crate::advisory::Advisory;
-use crate::role::action::{ModelOutputs, refuse_double_conversion, six_digits};
-use crate::role::bind::{
+use crate::binder::action::{ModelOutputs, refuse_double_conversion, six_digits};
+use crate::binder::bind::{
     LeafKey, Projections, Result, check_geometry, check_provenance, err, find_leaf,
 };
-use crate::role::error::ErrorCode;
-use crate::role::fmt::{
+use crate::binder::error::ErrorCode;
+use crate::binder::fmt::{
     missing_role_hint, quoted, quoted_accept_set, quoted_encoding, quoted_leaf_keys,
 };
-use crate::role::frames::Attr;
-use crate::role::path::NodePath;
-use crate::role::plan::{PreviousAction, StatePiece, StatePlan};
+use crate::binder::frames::Attr;
+use crate::binder::path::NodePath;
+use crate::binder::plan::{PreviousAction, StatePiece, StatePlan};
 use crate::spec::{
     AcceptSet, ConcatPart, EnvState, PartSource, RotationEncoding, State, StateContainer,
     StateEncoding,
@@ -357,7 +357,7 @@ pub(super) fn plan_state(
             advisories,
         )?;
         let Some(bound) = bound else {
-            crate::role::bind::reject_referenced_unknown(role, &placement, unknown_roles)?;
+            crate::binder::bind::reject_referenced_unknown(role, &placement, unknown_roles)?;
             if component.optional {
                 let width = fill_width(component, role, &at)?;
                 for (name, axis) in [

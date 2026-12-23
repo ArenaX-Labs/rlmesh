@@ -1,4 +1,4 @@
-use crate::role::apply::Codec;
+use crate::binder::apply::Codec;
 use rlmesh_protocol::spec::apply::ApplyError;
 use rlmesh_protocol::spec::image::Image;
 

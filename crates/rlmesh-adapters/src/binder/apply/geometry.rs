@@ -1,4 +1,4 @@
-use crate::role::apply::err;
+use crate::binder::apply::err;
 use rlmesh_protocol::spec::apply::ApplyError;
 use rlmesh_protocol::spec::rotation::{self, Matrix, Rotation};
 

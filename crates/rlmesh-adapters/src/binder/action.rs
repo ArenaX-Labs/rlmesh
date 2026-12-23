@@ -1,14 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::advisory::Advisory;
-use crate::role::bind::{
+use crate::binder::bind::{
     LeafKey, Projections, Result, check_geometry, err, find_leaf, index_by_key,
 };
-use crate::role::error::ErrorCode;
-use crate::role::fmt::{missing_role_hint, quoted, quoted_encoding, quoted_leaf_keys};
-use crate::role::frames::Attr;
-use crate::role::plan::{ActionPlan, ActionSegment};
-use crate::role::state::{check_axis_width, label_permutation, part_suffix};
+use crate::binder::error::ErrorCode;
+use crate::binder::fmt::{missing_role_hint, quoted, quoted_encoding, quoted_leaf_keys};
+use crate::binder::frames::Attr;
+use crate::binder::plan::{ActionPlan, ActionSegment};
+use crate::binder::state::{check_axis_width, label_permutation, part_suffix};
 use crate::roles::registry;
 use crate::spec::Actuator;
 use rlmesh_protocol::spec::projection::Projection;
@@ -441,7 +441,7 @@ fn stuck_binary_advisory(role: &str, segment: &ActionSegment, advisories: &mut V
     let Some((low, high)) = segment.working_range else {
         return;
     };
-    use crate::role::apply::{stuck_splits, with_threshold};
+    use crate::binder::apply::{stuck_splits, with_threshold};
     let width = segment.stop - segment.start;
     // One threshold serves every element, so one that frees only some of them is no advice.
     let frees_all = |threshold: &f64| stuck_splits(&with_threshold(segment, *threshold)).is_empty();

@@ -1,5 +1,5 @@
-use crate::role::frames::FrameRef;
-use crate::role::path::NodePath;
+use crate::binder::frames::FrameRef;
+use crate::binder::path::NodePath;
 use rlmesh_protocol::spec::rotation::{Matrix, Rotation};
 use rlmesh_protocol::wire::part::DType;
 

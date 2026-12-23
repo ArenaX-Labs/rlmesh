@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
 use super::{check_image, plan_image};
-use crate::role::bind::{LeafKey, Projections};
-use crate::role::path::NodePath;
-use crate::role::{Error, ErrorCode};
+use crate::binder::bind::{LeafKey, Projections};
+use crate::binder::path::NodePath;
+use crate::binder::{Error, ErrorCode};
 use crate::spec::{AcceptSet, EnvImage, FitMode, Image, ImageLayout, Normalize, StackPad};
 use rlmesh_protocol::spec::plan::Fit;
 use rlmesh_protocol::spec::projection::Projection;
@@ -11,7 +11,7 @@ use rlmesh_protocol::spec::projection::Projection;
 fn plan(
     model: &Image,
     images: &BTreeMap<LeafKey, &EnvImage>,
-) -> Result<crate::role::plan::ImagePlan, Error> {
+) -> Result<crate::binder::plan::ImagePlan, Error> {
     plan_image(
         model,
         &check_image(model, "\"\"")?,

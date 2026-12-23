@@ -9,7 +9,7 @@ mod state;
 use rlmesh_protocol::spec::apply::{ApplyError, Tensor, encode};
 use rlmesh_protocol::wire::part::DType;
 
-pub(in crate::role) use action::{stuck_splits, with_threshold};
+pub(in crate::binder) use action::{stuck_splits, with_threshold};
 pub use image::Codec;
 
 #[derive(Clone, Copy, Debug)]

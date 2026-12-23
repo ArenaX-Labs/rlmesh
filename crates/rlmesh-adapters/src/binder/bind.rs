@@ -2,12 +2,12 @@ use core::fmt::Write as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::advisory::Advisory;
-use crate::role::error::{Error, ErrorCode};
-use crate::role::fmt::quoted;
-use crate::role::frames::{Attr, FrameRef, Provenance};
-use crate::role::path::NodePath;
-use crate::role::plan::{ActionPlan, AppliedProjection, Binding, ObsPlan};
-use crate::role::{action, custom, image, state, text};
+use crate::binder::error::{Error, ErrorCode};
+use crate::binder::fmt::quoted;
+use crate::binder::frames::{Attr, FrameRef, Provenance};
+use crate::binder::path::NodePath;
+use crate::binder::plan::{ActionPlan, AppliedProjection, Binding, ObsPlan};
+use crate::binder::{action, custom, image, state, text};
 use crate::roles::registry;
 use crate::spec::{
     AcceptSet, Actuator, Custom, EnvFeature, EnvFeatures, EnvImage, EnvState, EnvText, Image,
@@ -698,8 +698,8 @@ pub fn bind(model: &Declared<'_>, env: &EnvFeatures, trust_entrypoints: bool) ->
 mod tests {
     use super::check_geometry;
     use crate::advisory::{Advisory, AdvisorySeverity};
-    use crate::role::frames::{Attr, FrameRef};
-    use crate::role::{Error, ErrorCode};
+    use crate::binder::frames::{Attr, FrameRef};
+    use crate::binder::{Error, ErrorCode};
 
     fn check(
         attr: Attr,

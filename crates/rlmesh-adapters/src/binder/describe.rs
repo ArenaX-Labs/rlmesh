@@ -1,9 +1,9 @@
 use core::fmt::Write as _;
 
 use crate::advisory::Advisory;
-use crate::role::fmt::{number, quoted, quoted_range};
-use crate::role::frames::{Attr, FrameRef};
-use crate::role::plan::{ActionSegment, Binding, ImagePlan, ObsPlan, StatePlan, TextPlan};
+use crate::binder::fmt::{number, quoted, quoted_range};
+use crate::binder::frames::{Attr, FrameRef};
+use crate::binder::plan::{ActionSegment, Binding, ImagePlan, ObsPlan, StatePlan, TextPlan};
 use crate::spec::StackPad;
 use rlmesh_protocol::spec::controller::ImageLayout;
 use rlmesh_protocol::spec::plan::Fit;
@@ -265,7 +265,7 @@ fn describe_segment(segment: &ActionSegment) -> String {
         }
     }
     if let Some(range) = segment.working_range {
-        for stuck in crate::role::apply::stuck_splits(segment) {
+        for stuck in crate::binder::apply::stuck_splits(segment) {
             let element = if segment.stop - segment.start > 1 {
                 format!(" element {}", stuck.element)
             } else {

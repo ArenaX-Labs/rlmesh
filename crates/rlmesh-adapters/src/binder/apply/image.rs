@@ -1,5 +1,5 @@
-use crate::role::apply::{Array, cast, err, f32_tensor};
-use crate::role::plan::ImagePlan;
+use crate::binder::apply::{Array, cast, err, f32_tensor};
+use crate::binder::plan::ImagePlan;
 use rlmesh_protocol::spec::apply::{ApplyError, Tensor, decode};
 use rlmesh_protocol::spec::controller::ImageLayout;
 use rlmesh_protocol::spec::image::{Image, crop_cut, fit_resize, normalise_table};
@@ -205,7 +205,7 @@ fn to_chw(tensor: &Tensor) -> Tensor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::role::path::NodePath;
+    use crate::binder::path::NodePath;
     use crate::spec::StackPad;
     use rlmesh_protocol::spec::controller::Resample;
     use rlmesh_protocol::spec::plan::Fit;

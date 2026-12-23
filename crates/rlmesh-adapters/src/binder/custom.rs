@@ -1,8 +1,8 @@
-use crate::role::bind::{Result, err};
-use crate::role::error::ErrorCode;
-use crate::role::fmt::quoted;
-use crate::role::path::NodePath;
-use crate::role::plan::CustomPlan;
+use crate::binder::bind::{Result, err};
+use crate::binder::error::ErrorCode;
+use crate::binder::fmt::quoted;
+use crate::binder::path::NodePath;
+use crate::binder::plan::CustomPlan;
 
 pub(super) fn plan_custom(
     transform: &str,

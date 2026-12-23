@@ -7,8 +7,8 @@ mod text;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::advisory::Advisory;
-use crate::role::describe;
-use crate::role::path::{NodePath, PathSeg};
+use crate::binder::describe;
+use crate::binder::path::{NodePath, PathSeg};
 use crate::spec::StackPad;
 use rlmesh_protocol::spec::projection::Projection;
 

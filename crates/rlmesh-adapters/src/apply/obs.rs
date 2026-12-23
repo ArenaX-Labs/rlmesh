@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use crate::role::apply::Array;
+use crate::binder::apply::Array;
 use rlmesh_spaces::{DType, Tensor};
 
 use super::lookup::{numeric_vector, resolve_in_obs};
@@ -64,7 +64,7 @@ pub(crate) fn apply_state(
     raw_obs: &BTreeMap<String, Value>,
     previous: Option<&[f32]>,
 ) -> Result<Value, ApplyError> {
-    let mut read = |piece: &crate::role::plan::StatePiece| {
+    let mut read = |piece: &crate::binder::plan::StatePiece| {
         resolve_in_obs(raw_obs, &piece.source)
             .and_then(numeric_vector)
             .map_err(to_core)

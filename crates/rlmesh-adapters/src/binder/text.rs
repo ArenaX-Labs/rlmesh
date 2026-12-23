@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 
-use crate::role::bind::{Result, err, reject_referenced_unknown};
-use crate::role::error::ErrorCode;
-use crate::role::fmt::{quoted, quoted_keys};
-use crate::role::path::NodePath;
-use crate::role::plan::TextPlan;
+use crate::binder::bind::{Result, err, reject_referenced_unknown};
+use crate::binder::error::ErrorCode;
+use crate::binder::fmt::{quoted, quoted_keys};
+use crate::binder::path::NodePath;
+use crate::binder::plan::TextPlan;
 use crate::spec::{EnvText, Text, TextContainer};
 
 pub(super) fn plan_text(

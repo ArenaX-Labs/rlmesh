@@ -1,6 +1,6 @@
 use core::f64;
 
-use crate::role::plan::{ActionPlan, ActionSegment};
+use crate::binder::plan::{ActionPlan, ActionSegment};
 use crate::spec::Actuator;
 
 fn numbers(values: &[f64]) -> Vec<f32> {
@@ -288,8 +288,8 @@ fn resolve(
     env: Actuator,
     advisories: &mut Vec<crate::advisory::Advisory>,
 ) -> ActionPlan {
-    use crate::role::action::{index_outputs, plan_action};
-    use crate::role::bind::Projections;
+    use crate::binder::action::{index_outputs, plan_action};
+    use crate::binder::bind::Projections;
     use rlmesh_protocol::spec::projection::Projection;
     let models = [model];
     plan_action(

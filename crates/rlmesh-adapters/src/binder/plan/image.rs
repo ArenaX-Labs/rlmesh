@@ -1,4 +1,4 @@
-use crate::role::path::NodePath;
+use crate::binder::path::NodePath;
 use crate::spec::StackPad;
 use rlmesh_protocol::spec::controller::{ImageLayout, Resample};
 use rlmesh_protocol::spec::plan::Fit;

@@ -1,8 +1,8 @@
 use super::{index_outputs, plan_action};
 use crate::advisory::Advisory;
-use crate::role::ErrorCode;
-use crate::role::bind::{Projections, Result};
-use crate::role::plan::ActionPlan;
+use crate::binder::ErrorCode;
+use crate::binder::bind::{Projections, Result};
+use crate::binder::plan::ActionPlan;
 use crate::spec::{ActionEncoding, Actuator, CustomEncoding, RotationEncoding};
 
 fn plan(

@@ -107,10 +107,10 @@ mod encoding_selection {
 mod plan_state {
     use std::collections::BTreeMap;
 
-    use crate::role::bind::{bind, declare};
-    use crate::role::error::{Error, ErrorCode};
-    use crate::role::path::NodePath;
-    use crate::role::plan::{ObsPlan, StatePiece, StatePlan};
+    use crate::binder::bind::{bind, declare};
+    use crate::binder::error::{Error, ErrorCode};
+    use crate::binder::path::NodePath;
+    use crate::binder::plan::{ObsPlan, StatePiece, StatePlan};
     use crate::spec::{
         AcceptSet, Action, ConcatPart, CustomEncoding, EnvFeature, EnvFeatures, EnvState,
         InputNode, ModelLeaf, ModelSpec, RotationEncoding, RotationLiteral, State, StateEncoding,

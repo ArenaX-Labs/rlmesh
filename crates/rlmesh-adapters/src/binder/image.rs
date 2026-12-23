@@ -2,12 +2,12 @@ use std::collections::BTreeMap;
 
 use crate::advisory::Advisory;
 use crate::apply::RESAMPLES;
-use crate::role::bind::{LeafKey, Projections, Result, dtype, err, find_leaf};
-use crate::role::error::ErrorCode;
-use crate::role::fmt::{quoted, quoted_leaf_keys};
-use crate::role::path::NodePath;
-use crate::role::plan::{CropPlan, ImagePlan};
-use crate::role::state::part_suffix;
+use crate::binder::bind::{LeafKey, Projections, Result, dtype, err, find_leaf};
+use crate::binder::error::ErrorCode;
+use crate::binder::fmt::{quoted, quoted_leaf_keys};
+use crate::binder::path::NodePath;
+use crate::binder::plan::{CropPlan, ImagePlan};
+use crate::binder::state::part_suffix;
 use crate::roles::registry;
 use crate::spec::{CHANNEL_ORDERS, CROP_MODES, EnvImage, Image, StackPad};
 use rlmesh_protocol::spec::controller::{ImageLayout, Resample};
@@ -117,7 +117,11 @@ pub(super) fn plan_image(
         None => (None, model_input.part.clone()),
     };
     if env_image.is_none() {
-        crate::role::bind::reject_referenced_unknown(&model_input.role, &placement, unknown_roles)?;
+        crate::binder::bind::reject_referenced_unknown(
+            &model_input.role,
+            &placement,
+            unknown_roles,
+        )?;
     }
     if env_image.is_none()
         && !model_input.optional

@@ -1,7 +1,7 @@
-use crate::role::apply::err;
-use crate::role::apply::geometry::convert_rotation_with;
-use crate::role::apply::state::{apply_affine, map_range};
-use crate::role::plan::{ActionPlan, ActionSegment};
+use crate::binder::apply::err;
+use crate::binder::apply::geometry::convert_rotation_with;
+use crate::binder::apply::state::{apply_affine, map_range};
+use crate::binder::plan::{ActionPlan, ActionSegment};
 use rlmesh_protocol::spec::apply::ApplyError;
 use rlmesh_protocol::spec::rotation::proper;
 
@@ -100,21 +100,21 @@ impl ActionPlan {
     }
 }
 
-pub(in crate::role) struct StuckSplit {
-    pub(in crate::role) element: usize,
+pub(in crate::binder) struct StuckSplit {
+    pub(in crate::binder) element: usize,
     /// In the working range's units; `None` when the decision never changes.
-    pub(in crate::role) split: Option<f64>,
+    pub(in crate::binder) split: Option<f64>,
     /// The edge itself decides as the rest of the range does.
-    pub(in crate::role) at_edge: bool,
-    pub(in crate::role) open: bool,
+    pub(in crate::binder) at_edge: bool,
+    pub(in crate::binder) open: bool,
     /// On the side that declares one, the env's when both do.
-    pub(in crate::role) threshold: Option<f64>,
+    pub(in crate::binder) threshold: Option<f64>,
 }
 
-pub(in crate::role) fn with_threshold(
-    segment: &crate::role::plan::ActionSegment,
+pub(in crate::binder) fn with_threshold(
+    segment: &crate::binder::plan::ActionSegment,
     threshold: f64,
-) -> crate::role::plan::ActionSegment {
+) -> crate::binder::plan::ActionSegment {
     let mut segment = segment.clone();
     match segment.threshold {
         Some(_) => segment.threshold = Some(threshold),
@@ -123,7 +123,9 @@ pub(in crate::role) fn with_threshold(
     segment
 }
 
-pub(in crate::role) fn stuck_splits(segment: &crate::role::plan::ActionSegment) -> Vec<StuckSplit> {
+pub(in crate::binder) fn stuck_splits(
+    segment: &crate::binder::plan::ActionSegment,
+) -> Vec<StuckSplit> {
     let (Some((low, high)), Some(declared), true) = (
         segment.working_range,
         segment.threshold.or(segment.model_threshold),
@@ -176,8 +178,8 @@ pub(in crate::role) fn stuck_splits(segment: &crate::role::plan::ActionSegment) 
 /// Each side corrects in its own convention and axis order: the model's scale, offset and invert,
 /// then unit and polarity between the two, the reorder by labels, then the env's. `reflect` is
 /// twice the centre `invert` mirrors about, so zero is a sign change.
-pub(in crate::role) fn apply_corrections(
-    segment: &crate::role::plan::ActionSegment,
+pub(in crate::binder) fn apply_corrections(
+    segment: &crate::binder::plan::ActionSegment,
     mapped: &[f32],
     reflect: f64,
     thresholds: bool,

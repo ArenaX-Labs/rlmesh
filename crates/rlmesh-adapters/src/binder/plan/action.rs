@@ -1,4 +1,4 @@
-use crate::role::frames::FrameRef;
+use crate::binder::frames::FrameRef;
 use crate::spec::Actuator;
 use rlmesh_protocol::spec::rotation::Rotation;
 

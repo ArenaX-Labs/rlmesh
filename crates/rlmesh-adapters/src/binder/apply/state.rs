@@ -1,6 +1,6 @@
-use crate::role::apply::geometry::convert_rotation_with;
-use crate::role::apply::{cast, err};
-use crate::role::plan::{StatePiece, StatePlan};
+use crate::binder::apply::geometry::convert_rotation_with;
+use crate::binder::apply::{cast, err};
+use crate::binder::plan::{StatePiece, StatePlan};
 use rlmesh_protocol::spec::apply::{ApplyError, Tensor};
 use rlmesh_protocol::spec::convert;
 
@@ -257,7 +257,7 @@ pub(super) fn map_range(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::role::path::NodePath;
+    use crate::binder::path::NodePath;
     use rlmesh_protocol::wire::part::DType;
 
     fn state(plan: &StatePlan, values: &[f32]) -> Vec<f32> {
