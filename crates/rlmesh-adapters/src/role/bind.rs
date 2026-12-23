@@ -401,7 +401,7 @@ fn project(
 }
 
 enum Leaf<'a> {
-    Image(&'a Image, image::Checked),
+    Image(&'a Image, image::CheckedImage),
     State(&'a State, DType),
     Text(&'a Text),
     Custom(&'a Custom),
@@ -468,7 +468,7 @@ fn declare_leaf<'a>(leaf: &'a ModelLeaf, placement: &NodePath) -> Result<Leaf<'a
     Ok(match leaf {
         ModelLeaf::Image(input) => {
             check(&input.role)?;
-            Leaf::Image(input, image::check(input, &at)?)
+            Leaf::Image(input, image::check_image(input, &at)?)
         }
         ModelLeaf::State(input) => {
             for piece in &input.components {

@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::{check, plan_image};
+use super::{check_image, plan_image};
 use crate::role::bind::{LeafKey, Projections};
 use crate::role::path::NodePath;
 use crate::role::{Error, ErrorCode};
@@ -14,7 +14,7 @@ fn plan(
 ) -> Result<crate::role::plan::ImagePlan, Error> {
     plan_image(
         model,
-        &check(model, "\"\"")?,
+        &check_image(model, "\"\"")?,
         NodePath::root(),
         images,
         &BTreeMap::new(),

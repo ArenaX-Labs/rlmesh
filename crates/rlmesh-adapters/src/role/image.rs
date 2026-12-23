@@ -27,13 +27,13 @@ pub(super) struct Crop {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct Checked {
+pub(super) struct CheckedImage {
     resample: Resample,
     dtype: DType,
     crop: Option<Crop>,
 }
 
-pub(super) fn check(input: &Image, at: &str) -> Result<Checked> {
+pub(super) fn check_image(input: &Image, at: &str) -> Result<CheckedImage> {
     if input.fill.is_some() && !input.optional {
         return Err(err(
             ErrorCode::Unsupported,
@@ -85,7 +85,7 @@ pub(super) fn check(input: &Image, at: &str) -> Result<Checked> {
             area: input.crop_area,
             slice: input.crop_mode == "slice",
         });
-    Ok(Checked {
+    Ok(CheckedImage {
         resample,
         dtype: dtype(&input.dtype, at)?,
         crop,
@@ -94,7 +94,7 @@ pub(super) fn check(input: &Image, at: &str) -> Result<Checked> {
 
 pub(super) fn plan_image(
     model_input: &Image,
-    checked: &Checked,
+    checked: &CheckedImage,
     placement: NodePath,
     images_by_role: &BTreeMap<LeafKey, &EnvImage>,
     unknown_roles: &BTreeMap<String, String>,
@@ -281,7 +281,7 @@ fn crop_plan(crop: Option<Crop>, env_image: &EnvImage) -> Option<CropPlan> {
 
 fn zero_fill_image_plan(
     model_input: &Image,
-    checked: &Checked,
+    checked: &CheckedImage,
     placement: NodePath,
 ) -> Result<ImagePlan> {
     let offsets = stack_window(model_input, &quoted(&placement.to_string()))?;
