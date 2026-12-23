@@ -33,24 +33,55 @@ pub(crate) fn model_runtime() -> &'static tokio::runtime::Runtime {
     })
 }
 
-struct PyPredict {
+/// What a model's author gave: the callbacks and what holds for them.
+struct Authored {
     predict_fn: Py<PyAny>,
     predict_chunk_fn: Option<Py<PyAny>>,
     predict_batch_fn: Option<Py<PyAny>>,
     predict_chunk_batch_fn: Option<Py<PyAny>>,
     preprocess_fns: preprocess::PreprocessFns,
+    configure_fn: Option<Py<PyAny>>,
+    spec_fn: Option<Py<PyAny>>,
+    on_episode_end: Option<Py<PyAny>>,
+    on_route_drop: Option<Py<PyAny>>,
+    reset_options_fn: Option<Py<PyAny>>,
     allow_fusion: bool,
     stacks_batches: bool,
     native_chunk: Option<u32>,
-    on_episode_end: Option<Py<PyAny>>,
-    on_route_drop: Option<Py<PyAny>>,
+    error_name: Option<String>,
+}
+
+impl Authored {
+    /// References of its own, not one shared set: Python's collector counts those of a `PyModel`,
+    /// and must find that a running handler holds others.
+    fn clone_ref(&self, py: Python<'_>) -> Self {
+        let copy = |f: &Option<Py<PyAny>>| f.as_ref().map(|f| f.clone_ref(py));
+        Self {
+            predict_fn: self.predict_fn.clone_ref(py),
+            predict_chunk_fn: copy(&self.predict_chunk_fn),
+            predict_batch_fn: copy(&self.predict_batch_fn),
+            predict_chunk_batch_fn: copy(&self.predict_chunk_batch_fn),
+            preprocess_fns: self.preprocess_fns.clone_ref(py),
+            configure_fn: copy(&self.configure_fn),
+            spec_fn: copy(&self.spec_fn),
+            on_episode_end: copy(&self.on_episode_end),
+            on_route_drop: copy(&self.on_route_drop),
+            reset_options_fn: copy(&self.reset_options_fn),
+            allow_fusion: self.allow_fusion,
+            stacks_batches: self.stacks_batches,
+            native_chunk: self.native_chunk,
+            error_name: self.error_name.clone(),
+        }
+    }
+}
+
+struct PyPredict {
+    authored: Authored,
     short_warned: rlmesh::binding::lock::Mutex<std::collections::HashSet<String>>,
     edge: rlmesh::binding::Edge,
     last_error: LastPyError,
-    reset_options_fn: Option<Py<PyAny>>,
     nested: Option<Arc<crate::nested::Nested>>,
     envs: RouteEnvs,
-    name: Option<String>,
 }
 
 /// The Python error a callback raised, kept for the one call or binding it belongs to. The lock is
@@ -98,40 +129,30 @@ struct ParsedRunOptions {
     seed_key: Option<String>,
 }
 
+/// What a worker drives.
+enum Policy {
+    Authored(Box<Authored>),
+    /// The model served at a participant address, and the time to connect to it.
+    Served(String, Duration),
+    /// Samples of the env's action space.
+    Random,
+}
+
 #[cfg_attr(feature = "stub-gen", gen_stub_pyclass)]
 #[pyclass(module = "rlmesh._rlmesh")]
 pub struct PyModel {
-    predict_fn: Py<PyAny>,
-    predict_chunk_fn: Option<Py<PyAny>>,
-    predict_batch_fn: Option<Py<PyAny>>,
-    predict_chunk_batch_fn: Option<Py<PyAny>>,
-    preprocess_fns: preprocess::PreprocessFns,
-    allow_fusion: bool,
-    stacks_batches: bool,
-    native_chunk: Option<u32>,
+    policy: Policy,
     cadence: rlmesh::binding::CadenceDecl,
-    configure_fn: Option<Py<PyAny>>,
-    spec_fn: Option<Py<PyAny>>,
-    on_episode_end: Option<Py<PyAny>>,
-    on_route_drop: Option<Py<PyAny>>,
     profiler: Arc<ProfileCollector>,
-    /// The running serves' shutdown triggers, and whether `stop_serving`
-    /// fired (sticky: the model is closing, so no serve starts again).
     serving: Arc<rlmesh::binding::lock::Mutex<Serving>>,
-    /// A served model's participant address and connect timeout: the
-    /// worker then drives that model instead of the callbacks.
-    served: Option<(String, Duration)>,
-    reset_options_fn: Option<Py<PyAny>>,
     /// The workers of the models this model calls from its predict, by the Python `id` of each.
     inners: rlmesh::binding::lock::Mutex<Vec<(u64, Py<PyModel>)>>,
-    /// The random baseline (`RANDOM_SAMPLE`) rather than the callbacks.
-    random: bool,
     run_gate: Arc<std::sync::atomic::AtomicBool>,
-    name: Option<String>,
 }
 
 #[derive(Default)]
 struct Serving {
+    /// For good: the model is closing.
     stopped: bool,
     triggers: Vec<rlmesh::binding::lifecycle::ShutdownTrigger>,
 }

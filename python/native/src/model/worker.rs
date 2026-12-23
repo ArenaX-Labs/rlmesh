@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::route::{PyRouteResolver, RouteEnvs};
-use super::{LastPyError, ParsedRunOptions, PyModel, PyPredict, model_runtime};
+use super::{LastPyError, ParsedRunOptions, Policy, PyModel, PyPredict, model_runtime};
 use crate::types::to_py_err;
 
 fn named<T>(
@@ -24,15 +24,16 @@ fn named<T>(
 
 impl PyModel {
     fn build_handler(&self, last_error: &LastPyError) -> Box<dyn ModelHandler> {
-        if self.random {
-            return Box::<rlmesh::binding::model::RandomSampleHandler>::default();
-        }
-        if let Some((address, timeout)) = &self.served {
-            return Box::new(rlmesh::lockstep::ServedModel::new(
-                address.clone(),
-                *timeout,
-            ));
-        }
+        let authored = match &self.policy {
+            Policy::Authored(authored) => authored,
+            Policy::Served(address, timeout) => {
+                let served = rlmesh::lockstep::ServedModel::new(address.clone(), *timeout);
+                return Box::new(served);
+            }
+            Policy::Random => {
+                return Box::<rlmesh::binding::model::RandomSampleHandler>::default();
+            }
+        };
         let nested = crate::gate::attach(|py| {
             let held = self.inners.lock().expect("inner models lock poisoned");
             let inners: Vec<_> = held.iter().map(|(k, m)| (*k, m.clone_ref(py))).collect();
@@ -52,39 +53,23 @@ impl PyModel {
             })
         });
         let envs = RouteEnvs::default();
-        let predict = crate::gate::attach(|py| PyPredict {
-            predict_fn: self.predict_fn.clone_ref(py),
-            predict_chunk_fn: self.predict_chunk_fn.as_ref().map(|cb| cb.clone_ref(py)),
-            predict_batch_fn: self.predict_batch_fn.as_ref().map(|cb| cb.clone_ref(py)),
-            predict_chunk_batch_fn: self
-                .predict_chunk_batch_fn
-                .as_ref()
-                .map(|cb| cb.clone_ref(py)),
-            preprocess_fns: self.preprocess_fns.clone_ref(py),
-            allow_fusion: self.allow_fusion,
-            stacks_batches: self.stacks_batches,
-            native_chunk: self.native_chunk,
-            on_episode_end: self.on_episode_end.as_ref().map(|cb| cb.clone_ref(py)),
-            on_route_drop: self.on_route_drop.as_ref().map(|cb| cb.clone_ref(py)),
+        let mut authored = crate::gate::attach(|py| authored.clone_ref(py));
+        let spec_fn = authored.spec_fn.take();
+        let resolver = authored.configure_fn.take().map(|configure_fn| {
+            Arc::new(PyRouteResolver {
+                configure_fn,
+                envs: envs.clone(),
+                spec_fn,
+            }) as Arc<dyn RouteResolver>
+        });
+        let predict = PyPredict {
+            authored,
             short_warned: Default::default(),
             edge: rlmesh::binding::Edge::of_model(),
             last_error: last_error.clone(),
-            reset_options_fn: self.reset_options_fn.as_ref().map(|cb| cb.clone_ref(py)),
             nested: nested.clone(),
-            envs: envs.clone(),
-            name: self.name.clone(),
-        });
-        let resolver: Option<Arc<dyn RouteResolver>> =
-            self.configure_fn.as_ref().map(|configure| {
-                let configure_fn = crate::gate::attach(|py| configure.clone_ref(py));
-                Arc::new(PyRouteResolver {
-                    configure_fn,
-                    envs,
-                    spec_fn: crate::gate::attach(|py| {
-                        self.spec_fn.as_ref().map(|f| f.clone_ref(py))
-                    }),
-                }) as Arc<dyn RouteResolver>
-            });
+            envs,
+        };
         let handler = Box::new(AdaptedModelHandler::new(Arc::new(predict), resolver));
         match nested {
             Some(nested) => Box::new(crate::nested::NestedHandler {
@@ -207,12 +192,10 @@ impl PyModel {
             run_lease: None,
             cadence: self.cadence,
             workflow_edition: None,
-            has_chunk: if self.random {
-                Some(false)
-            } else {
-                self.served
-                    .is_none()
-                    .then_some(self.predict_chunk_fn.is_some())
+            has_chunk: match &self.policy {
+                Policy::Authored(authored) => Some(authored.predict_chunk_fn.is_some()),
+                Policy::Served(..) => None,
+                Policy::Random => Some(false),
             },
         }
     }

@@ -29,11 +29,16 @@ impl PyPredict {
             return None;
         }
         let horizon = horizon.max(1);
-        if horizon > 1 && (self.predict_chunk_fn.is_some() || self.predict_chunk_batch_fn.is_some())
+        if horizon > 1
+            && (self.authored.predict_chunk_fn.is_some()
+                || self.authored.predict_chunk_batch_fn.is_some())
         {
-            self.predict_chunk_batch_fn.is_some().then_some(horizon)
+            self.authored
+                .predict_chunk_batch_fn
+                .is_some()
+                .then_some(horizon)
         } else {
-            self.predict_batch_fn.is_some().then_some(1)
+            self.authored.predict_batch_fn.is_some().then_some(1)
         }
     }
 }
@@ -44,7 +49,7 @@ impl PredictFn for PyPredict {
         crate::gate::attach(|py| -> PyResult<Value> {
             let input = encode_value(py, &model_input)?;
             let context = episode_context_dict(py, episode, &self.envs)?;
-            let action = self.predict_fn.call1(py, (input, context))?;
+            let action = self.authored.predict_fn.call1(py, (input, context))?;
             decode_value(action.bind(py))
         })
         .map_err(|err| self.internal(err))
@@ -57,7 +62,7 @@ impl PredictFn for PyPredict {
         episode: Option<&EpisodeInfo>,
     ) -> rlmesh::Result<Option<Value>> {
         rlmesh::binding::check_model_call()?;
-        let Some(predict_chunk_fn) = self.predict_chunk_fn.as_ref() else {
+        let Some(predict_chunk_fn) = self.authored.predict_chunk_fn.as_ref() else {
             return Ok(None);
         };
         crate::gate::attach(|py| -> PyResult<Value> {
@@ -71,7 +76,7 @@ impl PredictFn for PyPredict {
     }
 
     fn has_chunk(&self) -> bool {
-        self.predict_chunk_fn.is_some()
+        self.authored.predict_chunk_fn.is_some()
     }
 
     fn predict_batch(
@@ -80,7 +85,7 @@ impl PredictFn for PyPredict {
         episodes: &[EpisodeInfo],
     ) -> rlmesh::Result<Vec<Value>> {
         rlmesh::binding::check_model_call()?;
-        match self.predict_batch_fn.as_ref() {
+        match self.authored.predict_batch_fn.as_ref() {
             Some(f) => call_batched(f, inputs, None, episodes, &self.envs)
                 .map_err(|err| self.internal(err)),
             None => Err(RLMeshError::Internal(
@@ -90,7 +95,7 @@ impl PredictFn for PyPredict {
     }
 
     fn has_batch(&self) -> bool {
-        self.predict_batch_fn.is_some()
+        self.authored.predict_batch_fn.is_some()
     }
 
     fn predict_chunk_batch(
@@ -100,7 +105,7 @@ impl PredictFn for PyPredict {
         episodes: &[EpisodeInfo],
     ) -> rlmesh::Result<Vec<Value>> {
         rlmesh::binding::check_model_call()?;
-        match self.predict_chunk_batch_fn.as_ref() {
+        match self.authored.predict_chunk_batch_fn.as_ref() {
             Some(f) => call_batched(f, inputs, Some(horizon), episodes, &self.envs)
                 .map_err(|err| self.internal(err)),
             None => Err(RLMeshError::Internal(
@@ -110,22 +115,23 @@ impl PredictFn for PyPredict {
     }
 
     fn has_chunk_batch(&self) -> bool {
-        self.predict_chunk_batch_fn.is_some()
+        self.authored.predict_chunk_batch_fn.is_some()
     }
 
     fn allow_fusion(&self) -> bool {
-        self.allow_fusion
-            && (self.predict_batch_fn.is_some() || self.predict_chunk_batch_fn.is_some())
+        self.authored.allow_fusion
+            && (self.authored.predict_batch_fn.is_some()
+                || self.authored.predict_chunk_batch_fn.is_some())
     }
 
     fn native_chunk(&self) -> Option<u32> {
-        self.native_chunk
+        self.authored.native_chunk
     }
 
     fn predict_spec_less(&self, observation: ModelObservation) -> rlmesh::Result<Vec<SpaceValue>> {
         if observation.num_envs > 1
             && observation.observation.is_some()
-            && self.predict_batch_fn.is_some()
+            && self.authored.predict_batch_fn.is_some()
         {
             return self
                 .predict_spec_less_fused(vec![observation], None)
@@ -173,7 +179,7 @@ impl PredictFn for PyPredict {
             let contract = observation.env_contract.as_ref();
             let obs = self.preprocessed_arg(py, Corner::Predict, obs)?;
             let action = crate::nested::scoped(self.nested.as_ref(), episode, contract, || {
-                self.predict_fn.call1(py, (obs, context))
+                self.authored.predict_fn.call1(py, (obs, context))
             })?;
             let action_space = observation
                 .env_contract
@@ -228,7 +234,7 @@ impl PredictFn for PyPredict {
                 Some(key) => join_bucket(
                     &mut buckets,
                     key,
-                    self.stacks_batches,
+                    self.authored.stacks_batches,
                     (index, observation, horizon),
                 ),
                 None => single.push((index, observation, horizon)),
@@ -275,7 +281,7 @@ impl PredictFn for PyPredict {
         let horizon = execution_horizon.max(1) as usize;
         if horizon > 1
             && observation.num_envs > 1
-            && self.predict_chunk_batch_fn.is_some()
+            && self.authored.predict_chunk_batch_fn.is_some()
             && observation.observation.is_some()
         {
             return self
@@ -283,13 +289,14 @@ impl PredictFn for PyPredict {
                 .pop()
                 .expect("one outcome per group");
         }
-        if horizon <= 1 || self.predict_chunk_fn.is_none() || observation.num_envs != 1 {
+        if horizon <= 1 || self.authored.predict_chunk_fn.is_none() || observation.num_envs != 1 {
             return Ok(PredictFrames {
                 actions: self.predict_spec_less(observation)?,
                 replay: Vec::new(),
             });
         }
         let predict_chunk_fn = self
+            .authored
             .predict_chunk_fn
             .as_ref()
             .expect("checked predict_chunk_fn above");
@@ -354,7 +361,7 @@ impl PredictFn for PyPredict {
             .lock()
             .expect("short-chunk set poisoned")
             .remove(episode_id);
-        let Some(callback) = self.on_episode_end.as_ref() else {
+        let Some(callback) = self.authored.on_episode_end.as_ref() else {
             return Ok(());
         };
         crate::gate::attach(|py| callback.call1(py, (episode_id,)))
@@ -363,7 +370,7 @@ impl PredictFn for PyPredict {
     }
 
     fn on_route_reset(&self, env_id: &str) -> rlmesh::Result<()> {
-        let Some(callback) = self.on_route_drop.as_ref() else {
+        let Some(callback) = self.authored.on_route_drop.as_ref() else {
             return Ok(());
         };
         crate::gate::attach(|py| callback.call1(py, (env_id,)))
@@ -377,11 +384,11 @@ impl PredictFn for PyPredict {
     }
 
     fn has_preprocess(&self) -> bool {
-        self.preprocess_fns.any()
+        self.authored.preprocess_fns.any()
     }
 
     fn preprocesses(&self, corner: Corner) -> bool {
-        self.preprocess_fns.get(corner).is_some()
+        self.authored.preprocess_fns.get(corner).is_some()
     }
 
     fn preprocess(
@@ -404,7 +411,7 @@ impl PredictFn for PyPredict {
     }
 
     fn has_reset_options(&self) -> bool {
-        self.reset_options_fn.is_some()
+        self.authored.reset_options_fn.is_some()
     }
 
     fn reset_options(
@@ -412,7 +419,7 @@ impl PredictFn for PyPredict {
         episode: &EpisodeInfo,
         trial_index: Option<u64>,
     ) -> rlmesh::Result<Option<rlmesh_spaces::MetaMap>> {
-        let Some(reset_options) = self.reset_options_fn.as_ref() else {
+        let Some(reset_options) = self.authored.reset_options_fn.as_ref() else {
             return Ok(None);
         };
         crate::gate::attach(|py| -> PyResult<Option<rlmesh_spaces::MetaMap>> {
@@ -510,6 +517,7 @@ pub(super) fn decode_rows(result: &Bound<'_, PyAny>, rows: usize) -> PyResult<Ve
 
 #[cfg(test)]
 mod tests {
+    use super::super::Authored;
     use super::*;
     use pyo3::types::PyDictMethods;
     use rlmesh::binding::model::PredictFn;
@@ -524,23 +532,27 @@ mod tests {
                 .unwrap();
             let fail = globals.get_item("fail").unwrap().unwrap().unbind();
             let predict = PyPredict {
-                predict_fn: fail.clone_ref(py),
-                predict_chunk_fn: None,
-                predict_batch_fn: Some(fail.clone_ref(py)),
-                predict_chunk_batch_fn: Some(fail),
-                preprocess_fns: Default::default(),
-                allow_fusion: true,
-                stacks_batches: true,
-                native_chunk: None,
-                on_episode_end: None,
-                on_route_drop: None,
+                authored: Authored {
+                    predict_fn: fail.clone_ref(py),
+                    predict_chunk_fn: None,
+                    predict_batch_fn: Some(fail.clone_ref(py)),
+                    predict_chunk_batch_fn: Some(fail),
+                    preprocess_fns: Default::default(),
+                    configure_fn: None,
+                    spec_fn: None,
+                    on_episode_end: None,
+                    on_route_drop: None,
+                    reset_options_fn: None,
+                    allow_fusion: true,
+                    stacks_batches: true,
+                    native_chunk: None,
+                    error_name: None,
+                },
                 short_warned: Default::default(),
                 edge: rlmesh::binding::Edge::of_model(),
-                reset_options_fn: None,
                 nested: None,
                 last_error: Default::default(),
                 envs: RouteEnvs::default(),
-                name: None,
             };
             {
                 let error = if chunked {

@@ -6,7 +6,7 @@ use pyo3_stub_gen::inventory::submit;
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::{LastPyError, PyModel};
+use super::{Authored, LastPyError, Policy, PyModel};
 use crate::lifecycle::PyServeOptions;
 use crate::telemetry::{ProfileCollector, init_tracing};
 use crate::types::to_py_err;
@@ -41,11 +41,8 @@ impl PyModel {
         timing_execution: Option<i128>,
         spec_fn: Option<Py<PyAny>>,
         replaces: Option<PyRef<'_, Self>>,
-    ) -> PyResult<Self> {
-        init_tracing("model_worker");
-        let profiler = ProfileCollector::new("model_worker");
-
-        Ok(Self {
+    ) -> Self {
+        let authored = Authored {
             predict_fn,
             predict_chunk_fn,
             predict_batch_fn,
@@ -56,91 +53,47 @@ impl PyModel {
                 batch: preprocess_batch_fn,
                 chunk_batch: preprocess_chunk_batch_fn,
             },
-            allow_fusion,
-            stacks_batches,
-            native_chunk,
-            cadence: rlmesh::binding::CadenceDecl {
-                execution_horizon,
-                timing_execution,
-                native_chunk,
-            },
             configure_fn,
             spec_fn,
             on_episode_end,
             on_route_drop,
-            profiler,
-            serving: Arc::default(),
-            served: None,
             reset_options_fn,
-            inners: Default::default(),
-            random: false,
+            allow_fusion,
+            stacks_batches,
+            native_chunk,
+            error_name: name,
+        };
+        let cadence = rlmesh::binding::CadenceDecl {
+            execution_horizon,
+            timing_execution,
+            native_chunk,
+        };
+        let mut model = Self::driving(Policy::Authored(Box::new(authored)), cadence);
+        if let Some(worker) = replaces {
             // One model runs once at a time, whatever worker carries it.
-            run_gate: replaces.map_or_else(Arc::default, |worker| worker.run_gate.clone()),
-            name,
-        })
+            model.run_gate = worker.run_gate.clone();
+        }
+        model
     }
 
     /// Drives the model served at ``address``. ``timing_execution`` is the cadence to follow when
     /// the server reports none.
     #[staticmethod]
     #[pyo3(signature = (address, timing_execution=None))]
-    fn served(py: Python<'_>, address: &str, timing_execution: Option<i128>) -> PyResult<Self> {
-        init_tracing("model_worker");
-        Ok(Self {
-            predict_fn: py.None(),
-            predict_chunk_fn: None,
-            predict_batch_fn: None,
-            predict_chunk_batch_fn: None,
-            preprocess_fns: Default::default(),
-            allow_fusion: true,
-            stacks_batches: true,
-            native_chunk: None,
-            cadence: rlmesh::binding::CadenceDecl {
+    fn served(address: String, timing_execution: Option<i128>) -> Self {
+        Self::driving(
+            Policy::Served(address, SERVED_CONNECT_TIMEOUT),
+            rlmesh::binding::CadenceDecl {
                 timing_execution,
                 ..Default::default()
             },
-            configure_fn: None,
-            spec_fn: None,
-            on_episode_end: None,
-            on_route_drop: None,
-            profiler: ProfileCollector::new("model_worker"),
-            serving: Arc::default(),
-            served: Some((address.to_string(), SERVED_CONNECT_TIMEOUT)),
-            reset_options_fn: None,
-            inners: Default::default(),
-            random: false,
-            run_gate: Arc::default(),
-            name: None,
-        })
+        )
     }
 
     /// Samples the env's action space.
     #[staticmethod]
-    fn random_sample(py: Python<'_>) -> Self {
-        init_tracing("model_worker");
-        Self {
-            predict_fn: py.None(),
-            predict_chunk_fn: None,
-            predict_batch_fn: None,
-            predict_chunk_batch_fn: None,
-            preprocess_fns: Default::default(),
-            allow_fusion: true,
-            stacks_batches: true,
-            native_chunk: None,
-            cadence: Default::default(),
-            configure_fn: None,
-            spec_fn: None,
-            on_episode_end: None,
-            on_route_drop: None,
-            profiler: ProfileCollector::new("model_worker"),
-            serving: Arc::default(),
-            served: None,
-            reset_options_fn: None,
-            inners: Default::default(),
-            random: true,
-            run_gate: Arc::default(),
-            name: None,
-        }
+    fn random_sample() -> Self {
+        Self::driving(Policy::Random, Default::default())
     }
 
     /// Runs one route and returns its result.
@@ -152,7 +105,7 @@ impl PyModel {
         options: &Bound<'_, pyo3::types::PyDict>,
     ) -> PyResult<Py<PyAny>> {
         crate::gate::check_open("run")?;
-        let exclusive = self.served.is_none() && !self.random;
+        let exclusive = matches!(self.policy, Policy::Authored(_));
         let lease = exclusive
             .then(|| rlmesh::binding::model::claim_run(self.run_gate.clone()))
             .transpose()
@@ -216,7 +169,7 @@ impl PyModel {
                  run the routes from the caller of the outer run_routes instead",
             ));
         }
-        let exclusive = self.served.is_none() && !self.random;
+        let exclusive = matches!(self.policy, Policy::Authored(_));
         if exclusive && routes.len() > 1 {
             return Err(pyo3::exceptions::PyValueError::new_err(format!(
                 "run_routes: an in-process Model drives one route at a time, got {}; serve it \
@@ -341,22 +294,24 @@ impl PyModel {
     /// So that a policy that keeps a model of its own method is collected with it. No `__clear__`:
     /// every such cycle passes through a Python object.
     fn __traverse__(&self, visit: pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
-        visit.call(&self.predict_fn)?;
-        let callbacks = [
-            &self.predict_chunk_fn,
-            &self.predict_batch_fn,
-            &self.predict_chunk_batch_fn,
-            &self.configure_fn,
-            &self.on_episode_end,
-            &self.on_route_drop,
-            &self.reset_options_fn,
-            &self.preprocess_fns.predict,
-            &self.preprocess_fns.chunk,
-            &self.preprocess_fns.batch,
-            &self.preprocess_fns.chunk_batch,
-        ];
-        for callback in callbacks.into_iter().flatten() {
-            visit.call(callback)?;
+        if let Policy::Authored(authored) = &self.policy {
+            visit.call(&authored.predict_fn)?;
+            let callbacks = [
+                &authored.predict_chunk_fn,
+                &authored.predict_batch_fn,
+                &authored.predict_chunk_batch_fn,
+                &authored.configure_fn,
+                &authored.on_episode_end,
+                &authored.on_route_drop,
+                &authored.reset_options_fn,
+                &authored.preprocess_fns.predict,
+                &authored.preprocess_fns.chunk,
+                &authored.preprocess_fns.batch,
+                &authored.preprocess_fns.chunk_batch,
+            ];
+            for callback in callbacks.into_iter().flatten() {
+                visit.call(callback)?;
+            }
         }
         if let Ok(inners) = self.inners.try_lock() {
             for (_, inner) in inners.iter() {
@@ -424,6 +379,20 @@ impl PyModel {
         )?;
         let _ = total_guard.finish(0);
         Ok(())
+    }
+}
+
+impl PyModel {
+    fn driving(policy: Policy, cadence: rlmesh::binding::CadenceDecl) -> Self {
+        init_tracing("model_worker");
+        Self {
+            policy,
+            cadence,
+            profiler: ProfileCollector::new("model_worker"),
+            serving: Arc::default(),
+            inners: Default::default(),
+            run_gate: Arc::default(),
+        }
     }
 }
 

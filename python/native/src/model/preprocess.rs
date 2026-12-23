@@ -52,7 +52,7 @@ impl PyPredict {
         corner: Corner,
         observation: Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        match self.preprocess_fns.get(corner) {
+        match self.authored.preprocess_fns.get(corner) {
             Some(preprocess) => preprocess.bind(py).call1((observation,)),
             None => Ok(observation),
         }
@@ -64,7 +64,7 @@ impl PyPredict {
         inputs: Vec<Value>,
     ) -> rlmesh::Result<Preprocessed> {
         rlmesh::binding::check_model_call()?;
-        let Some(preprocess) = self.preprocess_fns.get(corner) else {
+        let Some(preprocess) = self.authored.preprocess_fns.get(corner) else {
             return Err(RLMeshError::Internal(format!(
                 "{} has no preprocess stage",
                 corner.name()
@@ -104,10 +104,10 @@ impl PyPredict {
             )));
         };
         let forward = match corner {
-            Corner::Predict => Some(&self.predict_fn),
-            Corner::PredictChunk => self.predict_chunk_fn.as_ref(),
-            Corner::PredictBatch => self.predict_batch_fn.as_ref(),
-            Corner::PredictChunkBatch => self.predict_chunk_batch_fn.as_ref(),
+            Corner::Predict => Some(&self.authored.predict_fn),
+            Corner::PredictChunk => self.authored.predict_chunk_fn.as_ref(),
+            Corner::PredictBatch => self.authored.predict_batch_fn.as_ref(),
+            Corner::PredictChunkBatch => self.authored.predict_chunk_batch_fn.as_ref(),
         }
         .ok_or_else(|| RLMeshError::Internal(format!("{} is not defined", corner.name())))?;
         crate::gate::attach(|py| -> PyResult<Vec<Value>> {

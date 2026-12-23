@@ -9,7 +9,7 @@ use crate::spaces::{ValueBackend, value_at_edge, values_at_edge};
 
 impl PyPredict {
     fn label(&self) -> String {
-        match &self.name {
+        match &self.authored.error_name {
             Some(name) => format!("model {name:?}"),
             None => "the model".to_owned(),
         }
@@ -108,14 +108,14 @@ impl PyPredict {
             })
             .map_err(|err| self.misfit("an action chunk", action_space, &err))?;
         let frames = self.told(py, frames)?;
-        if let Some(native) = self.native_chunk
+        if let Some(native) = self.authored.native_chunk
             && frames.len() != native as usize
         {
             return Err(RLMeshError::invalid_argument(
                 rlmesh::binding::model::chunk_length_text(native, frames.len(), horizon),
             ));
         }
-        if self.native_chunk.is_none() && frames.len() < horizon {
+        if self.authored.native_chunk.is_none() && frames.len() < horizon {
             let first = self
                 .short_warned
                 .lock()
