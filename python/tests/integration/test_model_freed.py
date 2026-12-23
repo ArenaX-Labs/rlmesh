@@ -255,8 +255,11 @@ def test_close_runs_once_and_only_when_asked() -> None:
     model.run(_Env(), episodes=1)
     model.close()
     model.close()
+    gone = weakref.ref(model)
     del model
+    gc.collect()
     assert closed == ["close"]
+    assert gone() is None
 
     model = Closing()
     model.run(_Env(), episodes=1)
