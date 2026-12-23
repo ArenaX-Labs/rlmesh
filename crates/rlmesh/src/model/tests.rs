@@ -820,10 +820,30 @@ fn serving_from_a_callers_runtime_root_does_not_nest_runtimes() {
 }
 
 #[test]
+fn a_cancel_during_bind_stops_the_serve_while_another_call_shares_its_token() {
+    let model = Model::new(|_: Value| Ok(Value::Int(0)), ModelOptions::default()).unwrap();
+    let cancel = crate::ext::CancelToken::new();
+    let _other_call = cancel.subscribe();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let address = model_address();
+    let out = runtime.block_on(async {
+        let mut serving = Box::pin(model.serve_async(&address, quick_serve(Some(cancel.clone()))));
+        assert!(futures::poll!(serving.as_mut()).is_pending());
+        cancel.cancel();
+        tokio::time::timeout(Duration::from_secs(10), serving).await
+    });
+    let out = out.expect("the serve never heard the cancel");
+    assert_eq!(out.unwrap_err(), crate::Error::Cancelled);
+}
+
+#[test]
 fn dropping_a_cancel_watcher_stops_consuming_the_token() {
     let token = crate::ext::CancelToken::new();
     let trigger = crate::lifecycle::ShutdownTrigger::new();
-    let watcher = super::facade::CancelWatcher::start(vec![token.clone()], trigger.clone());
+    let watcher = super::facade::CancelWatcher::start(vec![token.subscribe()], trigger.clone());
     drop(watcher);
     token.cancel();
     assert_eq!(trigger.reason(), None);
