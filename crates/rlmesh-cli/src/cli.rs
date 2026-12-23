@@ -67,7 +67,6 @@ pub enum Command {
     HostIdentity(HostIdentityArgs),
 }
 
-/// Shared flag selecting which named profile to act on.
 #[derive(Args, Debug)]
 pub struct ProfileArgs {
     /// Profile name (defaults to the configured default profile).
@@ -75,7 +74,6 @@ pub struct ProfileArgs {
     pub profile: Option<String>,
 }
 
-/// Flags for `rlmesh whoami`.
 #[derive(Args, Debug)]
 pub struct WhoamiArgs {
     #[command(flatten)]
@@ -85,7 +83,6 @@ pub struct WhoamiArgs {
     pub json: bool,
 }
 
-/// Flags for `rlmesh login`.
 #[derive(Args, Debug)]
 pub struct LoginArgs {
     #[command(flatten)]
@@ -95,7 +92,6 @@ pub struct LoginArgs {
     pub platform: Option<String>,
 }
 
-/// Container-registry authentication subcommands.
 #[derive(Args, Debug)]
 pub struct RegistryArgs {
     #[command(subcommand)]
@@ -116,7 +112,6 @@ pub enum RegistryCommand {
     CredentialHelper(CredentialHelperArgs),
 }
 
-/// Flags for `rlmesh registry publish`.
 #[derive(Args, Debug)]
 pub struct PublishArgs {
     /// The version to publish, as `REPOSITORY:TAG` (e.g. `registry.rlmesh.dev/ns/pi0:v3`).
@@ -162,13 +157,11 @@ pub struct PublishArgs {
     pub force: bool,
 }
 
-/// The docker credential-helper operation, per its get/store/erase protocol.
 #[derive(Args, Debug)]
 pub struct CredentialHelperArgs {
     pub operation: String,
 }
 
-/// Organization subcommands.
 #[derive(Args, Debug)]
 pub struct OrgArgs {
     #[command(subcommand)]
@@ -189,7 +182,6 @@ pub enum OrgCommand {
     },
 }
 
-/// Flags for `rlmesh org list`.
 #[derive(Args, Debug)]
 pub struct OrgListArgs {
     #[command(flatten)]
@@ -199,7 +191,6 @@ pub struct OrgListArgs {
     pub json: bool,
 }
 
-/// Named-profile management subcommands.
 #[derive(Args, Debug)]
 pub struct ProfileCommandArgs {
     #[command(subcommand)]
@@ -222,7 +213,6 @@ pub enum ProfileCommand {
     },
 }
 
-/// Flags for `rlmesh profile list`.
 #[derive(Args, Debug)]
 pub struct ProfileListArgs {
     /// Print `[{"name","platform","status","default"}]` instead of a table.
@@ -230,7 +220,6 @@ pub struct ProfileListArgs {
     pub json: bool,
 }
 
-/// Flags for `rlmesh token`.
 #[derive(Args, Debug)]
 pub struct TokenArgs {
     #[command(flatten)]
@@ -240,7 +229,6 @@ pub struct TokenArgs {
     pub json: bool,
 }
 
-/// Evaluation subcommands.
 #[derive(Args, Debug)]
 pub struct EvalArgs {
     #[command(subcommand)]
@@ -383,7 +371,6 @@ pub struct EvalIdArgs {
     pub profile: ProfileArgs,
 }
 
-/// Flags for `rlmesh check`.
 #[derive(Args, Debug)]
 pub struct CheckArgs {
     /// The class to check, as `module:Class` (an EnvFactory or Model subclass;
@@ -394,7 +381,6 @@ pub struct CheckArgs {
     pub json: bool,
 }
 
-/// Flags for `rlmesh check-image`.
 #[derive(Args, Debug)]
 pub struct CheckImageArgs {
     /// A local image reference (`name:tag` or id) that `docker image inspect` resolves.
@@ -413,7 +399,6 @@ pub struct CheckImageArgs {
     pub json: bool,
 }
 
-/// Flags `doctor` and `bench` share: the image and how it runs.
 #[derive(Args, Debug)]
 pub struct ProbeImageArgs {
     /// A local image reference (`name:tag` or id).
@@ -443,7 +428,6 @@ pub struct ProbeImageArgs {
     pub json: bool,
 }
 
-/// `rlmesh host-identity` subcommands.
 #[derive(Args, Debug)]
 pub struct HostIdentityArgs {
     #[command(subcommand)]
@@ -463,7 +447,6 @@ pub enum HostIdentityCommand {
     Key(HostIdentityKeyArgs),
 }
 
-/// The keyed address `rlmesh host-identity` prints beside the key.
 #[derive(Args, Debug)]
 pub struct LaunchAddressArgs {
     /// Also print the keyed address (`address=`) of the session the host
@@ -476,7 +459,6 @@ pub struct LaunchAddressArgs {
     pub participant: Option<String>,
 }
 
-/// Flags for `rlmesh host-identity new`.
 #[derive(Args, Debug)]
 pub struct HostIdentityNewArgs {
     /// Write the identity (a secret) to FILE, mode 0600, instead of
@@ -490,7 +472,6 @@ pub struct HostIdentityNewArgs {
     pub json: bool,
 }
 
-/// Flags for `rlmesh host-identity key`.
 #[derive(Args, Debug)]
 pub struct HostIdentityKeyArgs {
     /// Read the identity (a secret) from FILE, `-` for stdin, instead of
@@ -504,7 +485,6 @@ pub struct HostIdentityKeyArgs {
     pub json: bool,
 }
 
-/// Flags for `rlmesh doctor`.
 #[derive(Args, Debug)]
 pub struct DoctorArgs {
     #[command(flatten)]
@@ -517,14 +497,12 @@ pub struct DoctorArgs {
     pub output: std::path::PathBuf,
 }
 
-/// What `doctor` probes an image as.
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProbeKind {
     Env,
     Model,
 }
 
-/// Flags for `rlmesh bench`.
 #[derive(Args, Debug)]
 pub struct BenchArgs {
     #[command(flatten)]
@@ -542,7 +520,6 @@ pub struct BenchArgs {
     pub iterations: u32,
 }
 
-/// Flags for `rlmesh host`.
 #[derive(Args, Debug)]
 pub struct HostArgs {
     /// Keep the host's keys and device table here (default: `rlmesh/daemon`
@@ -621,7 +598,6 @@ pub struct HostArgs {
     pub max_sessions: u32,
 }
 
-/// How boards carry their realtime parts (`rlmesh host --board-data`).
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BoardData {
     /// Over the session's TCP links.
@@ -731,7 +707,6 @@ fn size(text: &str) -> Result<u64, String> {
     Ok(bytes as u64)
 }
 
-/// Flags for `rlmesh devices`.
 #[derive(Args, Debug)]
 pub struct DevicesArgs {
     /// rlmeshd's state directory (default: `rlmesh/daemon` in the user
@@ -787,7 +762,6 @@ pub enum DevicesCommand {
     },
 }
 
-/// Flags for `rlmesh pair`.
 #[derive(Args, Debug)]
 #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
 pub struct PairArgs {
@@ -825,7 +799,6 @@ pub enum PairCommand {
     },
 }
 
-/// Flags for `rlmesh describe`.
 #[derive(Args, Debug)]
 pub struct DescribeArgs {
     /// The class to describe, as `module:Class` (the kind is detected).
