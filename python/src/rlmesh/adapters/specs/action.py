@@ -15,112 +15,63 @@ from .vocabularies import Frame, Polarity, Reference, RotationEncoding
 class Actuator:
     """One contiguous slice of an action vector.
 
+    A side's corrections are applied after rotation and range are bridged: first the
+    model's, in the model's own axis order, then the reorder by labels, then the
+    env's. Each goes in the order scale, offset, invert, threshold, and then
+    ``binary``. So an env declares its quirk once for every model, and a model
+    declares the bridge to an env it cannot edit.
+
     Attributes:
         role: Semantic role used for matching, e.g. ``action/gripper``. ``None``
-            makes the actuator *opaque*: it occupies ``dim`` dims of the action
-            with the constant ``fill``, matched by no model output -- the
-            action-side mirror of a role-less :class:`~rlmesh.adapters.Field`. Use
-            it for dims the env requires but no model produces (e.g. a control-mode
-            selector). An opaque actuator carries only ``dim`` and ``fill``.
+            makes the actuator *opaque*: ``dim`` copies of ``fill`` that no model
+            output drives, such as a control-mode selector.
         dim: Number of action dimensions occupied by this component.
-        fill: Constant emitted for each dim of an opaque (role-less) actuator,
-            and the fallback for an ``optional`` roled actuator. Defaults to
-            ``0.0``; inert (must stay ``0.0``) on a roled, non-optional actuator.
-        optional: On a roled actuator, make the role optional -- if no model
-            output declares it, fill the actuator's ``dim`` dims with ``fill``
-            instead of failing resolution (the action-side mirror of a model
-            input's ``optional`` zero-fill). A model that does output the role
-            drives it normally. Meaningless on a role-less actuator (already
-            always filled).
+        fill: What an opaque actuator emits, or an ``optional`` one the model
+            does not output.
+        optional: Fill the actuator when no model output declares its role,
+            instead of failing resolution.
         encoding: Rotation encoding when the component is a rotation.
         range: Optional ``(low, high)`` range of the component values.
-        scale: Optional multiplier applied to the model value for this role:
-            one float, or a sequence with one value per axis in this side's own
-            ``labels`` order (serialized as ``axis_scale``).
-        offset: Optional addend applied after ``scale`` (``value * scale +
-            offset``), a float or a per-axis sequence like ``scale``: the stand
-            pose a joint-position target is expressed around. Keyword-only.
-        invert: Reverse the command, the common gripper-sign correction. On a
-            continuous command it reflects the value within its range, ``low +
-            high - value``: the env actuator's ``range`` (by default the action
-            space's bounds), else the model's. That is negation on a range
-            symmetric about zero, such as ``(-1, 1)``, and with no finite range.
-            On a ``binary`` command it swaps the sides, as a sign change.
-        threshold: Subtract this from the value, so a ``binary`` command
-            switches where the corrected value crosses zero instead of at the
-            range's middle. ``invert`` counts as a sign change here, so a
-            threshold splits where it would on a range symmetric about zero.
-            Requires ``binary``.
-        binary: Whether the component encodes a binary decision. Resolved
-            adapters snap it to ``+1`` (open) or ``-1`` (close), or to the high
-            or low end of the env actuator's range when that range is not
-            symmetric about zero. With no ``threshold`` on either side, the
-            split is the middle of the range ``invert`` uses: zero on a range
-            symmetric about zero or with no finite range, ``0.5`` on ``(0,
-            1)``. A value exactly on a ``threshold`` opens; with no
-            ``threshold``, a value exactly on the split is passed through
-            unsnapped.
-        clip: Clamp this actuator's mapped value to its declared ``range``. The
-            per-component safety clamp the global ``Action.clip`` cannot give a
-            mixed-range action: a global clip applies one bound to every dim, so
-            it is wrong when dims have different ranges (e.g. delta-pos in
-            ``[-1, 1]`` but rotation in ``[-pi/2, pi/2]``). ``clip=True`` requires
-            ``range``.
-        frame: Coordinate frame a Cartesian command's axes are expressed in.
-            An absolute pose (``action/eef_*``) or a delta
-            (``action/delta_eef_*``) may declare it. A tool-frame delta and a
-            base-frame delta are different commands. When both sides declare a
-            frame, resolve refuses a mismatch. Keyword-only, omitted from the
-            wire when unset.
-        reference: What a *delta* command is integrated against
-            (``action/delta_eef_*``): an env declares what its Cartesian
-            controller adds the delta to -- the measured pose (``"current"``) or
-            the last commanded target (``"target"``) -- and a model declares what
-            it was trained against. A disagreement is a hard resolve error, which
-            is what stops an absolute-pose head from binding cleanly to a
-            delta controller. ``reference`` says what a delta is added to;
-            ``frame`` says which axes it is expressed in. Declare both unless
-            the controller fixes the frame.
-        part: The body part this actuator drives, when the role repeats across
-            a body (``LEFT_ARM``, ``RIGHT_ARM``, or any identifier both sides
-            agree on): an identity key the resolver matches on, never a value it
-            checks. Keyword-only and omitted from the wire when unset; an opaque
-            actuator may not carry one.
-        labels: The axis names this actuator drives, ``dim`` of them in this
-            side's own order. When a model names labels the env actuator must
-            name the same set; the model's output is then reordered onto the
-            env's axes by name. Keyword-only and omitted from the wire when
-            unset; an opaque actuator may not carry them.
-        polarity: Which way the gripper moves as this command rises
-            (``action/gripper``): ``"open"`` or ``"close"``. On a model, the
-            convention its raw output speaks; on an env, the one its simulator
-            takes (after the env's own ``invert``/``scale``). When both sides
-            declare one, the command must arrive the right way round through
-            both sides' ``invert`` and ``scale``, or resolution is refused
-            unless the model allows ``"flip_gripper"``, which then reverses the
-            command as ``invert`` does. Keyword-only.
+        scale: Multiplier: one float, or one per axis in this side's own
+            ``labels`` order.
+        offset: Addend applied after ``scale``, in the same two forms: the stand
+            pose a joint target is relative to.
+        invert: Reverse the command: ``low + high - value`` within the env's
+            ``range``, else the model's, which is negation on a symmetric range
+            and with none. On a ``binary`` command it swaps the sides, as a sign
+            change.
+        threshold: The corrected value a ``binary`` command switches at, instead
+            of the range's middle. ``invert`` counts as a sign change here.
+        binary: Snap the command to ``+1`` (open) or ``-1`` (close), or to the
+            ends of an env range that is not symmetric about zero. A value
+            exactly on a ``threshold`` opens; exactly on the split without one,
+            it passes through unsnapped.
+        clip: Clamp to this actuator's ``range``, on the env side only. The
+            global ``Action.clip`` cannot do this for actuators of different
+            ranges.
+        frame: Coordinate frame the command's axes are expressed in. When both
+            sides declare one they must agree.
+        reference: What a *delta* command is added to: the measured pose
+            (``"current"``) or the last commanded target (``"target"``). When
+            both sides declare one they must agree.
+        part: The body part this actuator drives, when the role repeats on a
+            body: any name both sides spell the same.
+        labels: The axis names, ``dim`` of them in this side's own order. The
+            model's output is reordered onto the env's axes by name, and both
+            sides must name the same set.
+        polarity: Which way the gripper moves as this command rises, ``"open"``
+            or ``"close"``, before the model's own corrections and after the
+            env's. When the two disagree, resolution is refused unless the model
+            allows ``"flip_gripper"``.
         unit: The SI size of one unit of this command, on the env's or robot's
             side of this side's own ``scale`` and ``offset``: of what they give.
             ``1.0`` for metres or radians, ``0.0174533`` for degrees, ``0.05``
             for a delta controller whose ``1.0`` moves 5 cm. A policy of
             ``0.25 * action + stand`` radians is ``scale=0.25, offset=stand,
-            unit=1.0``. When both sides declare one and they differ through the
-            range map, resolution is refused unless the model allows
-            ``"convert_units"``. A ``scale`` that already is that conversion is
-            refused beside the unit, since the two would convert twice. A robot
-            is refused unless a model states it.
-            Keyword-only.
-
-    ``scale``, ``offset``, ``invert``, and ``threshold`` declare a side's actuator
-    convention. They can be set on either side and compose as literal transforms
-    applied after the declared formats (rotation, range) are bridged -- model-side
-    first (the model's own output convention, in the model's own axis order),
-    then the reorder by labels, then env-side -- each in the order scale, offset,
-    invert, threshold, then ``binary``. So an env declares its quirk once for every
-    model to inherit, and a model whose output differs from a shared env it cannot
-    edit declares the bridge on its own actuator (e.g. a gripper-sign flip as
-    ``invert=True``). ``clip`` is the exception: it stays env-side only, clamping to
-    the env actuator's ``range``.
+            unit=1.0``. When the two sides differ, resolution is refused unless
+            the model allows ``"convert_units"``, and also when ``scale``
+            already is that conversion. A robot is refused unless a model
+            states it.
     """
 
     role: str | None = None
@@ -218,17 +169,13 @@ class Actuator:
 class Action:
     """Ordered action actuators plus optional clipping bounds.
 
-    Actuators are passed positionally, mirroring the observation-side
-    :class:`~rlmesh.adapters.Split`::
+    They are passed positionally::
 
         Action(Actuator(DELTA_POS, 3), Actuator(GRIPPER, 1))
 
     Attributes:
         components: Action actuators in vector order.
         clip: Optional ``(low, high)`` clip applied to the final vector.
-
-    The replan cadence is the run's (``Clock.stepped(replan_every=...)``), and a
-    chunked policy implements ``predict_chunk``.
     """
 
     components: tuple[Actuator, ...]

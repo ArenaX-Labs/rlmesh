@@ -1,16 +1,4 @@
-"""Resolve env tags and a model spec into a concrete adapter.
-
-Resolution and plan application run in the native ``rlmesh-adapters`` core;
-this module serializes the tags and spec across the boundary, hands the
-gymnasium spaces to the native projector, and handles entrypoint trust gating,
-custom callables, and the error type.
-
-Custom-input host holes and custom-encoding shims are keyed by the leaf's
-*structured placement path* in the input tree -- a tuple of ``str`` (Dict key)
-and ``int`` (Tuple index) segments, mirroring the native ``NodePath`` (the empty
-tuple is the root of a bare-leaf input). The rendered ``host:<placement>`` string
-goes into the wire spec only; nothing parses it back.
-"""
+"""Resolve env tags and a model spec into an adapter, on the native core."""
 
 from __future__ import annotations
 
@@ -78,16 +66,6 @@ def _walk_tree(
     on_tuple: Callable[[list[Any]], Any],
     segments: tuple[str | int, ...] = (),
 ) -> Any:
-    """Recurse the input tree, calling the per-node/per-leaf callbacks.
-
-    A ``Dict`` pushes the key and a ``Tuple`` the index, so a rendered placement
-    matches the native core's. The node callbacks decide the result shape:
-
-    - ``on_leaf(segments, leaf)`` -- the value produced for each leaf;
-    - ``on_dict(children)`` -- combines a ``{key: result}`` map;
-    - ``on_tuple(children)`` -- combines an ordered ``[result, ...]`` list.
-    """
-
     def recurse(node: InputNode, segments: tuple[str | int, ...]) -> Any:
         if _is_leaf(node):
             return on_leaf(segments, node)
@@ -107,10 +85,6 @@ def _walk_tree(
 def _iter_leaves(
     node: InputNode, segments: tuple[str | int, ...] = ()
 ) -> Iterator[tuple[tuple[str | int, ...], object]]:
-    """Yield ``(segments, leaf)`` for each leaf in the input tree, DFS order.
-
-    ``segments`` seeds the walk's path prefix (default: the root).
-    """
     if _is_leaf(node):
         yield segments, node
     elif isinstance(node, Mapping):
@@ -124,10 +98,6 @@ def _iter_leaves(
 
 
 def _map_leaves(node: InputNode, transform: Any) -> InputNode:
-    """Rebuild the input tree, replacing each leaf with ``transform(seg, leaf)``.
-
-    Containers keep their declared kind (``Dict`` -> dict, ``Tuple`` -> tuple).
-    """
     return cast(
         InputNode,
         _walk_tree(
@@ -140,11 +110,6 @@ def _map_leaves(node: InputNode, transform: Any) -> InputNode:
 
 
 def _check_native_encoding(encoding: object, where: str) -> None:
-    """Reject a non-native encoding string.
-
-    Closes the gap where a misspelled native name constructed directly in
-    Python bypasses the ``Literal`` check.
-    """
     if isinstance(encoding, str) and encoding not in ROTATION_DIMS:
         raise AdapterResolutionError(
             f"{where} has unknown rotation encoding {encoding!r}; expected one "
@@ -155,13 +120,7 @@ def _check_native_encoding(encoding: object, where: str) -> None:
 def _resolve_encoding_arm(
     arm: RotationTransform | str, *, label: str
 ) -> RotationTransform:
-    """Return the runnable callable for one ``CustomEncoding`` arm, or hard-fail.
-
-    A custom encoding runs only in the process that defined its in-process
-    callable. A *string* arm (the
-    :data:`~rlmesh.adapters.specs.custom_encoding.LOCAL_ARM` marker or a
-    ``module:callable`` entrypoint) is not runnable.
-    """
+    """Refuse an arm that is a string: only the process that holds the callable can run it."""
     if not isinstance(arm, str):
         return arm
     if arm == LOCAL_ARM:
@@ -183,12 +142,7 @@ def _shadow_state(
     obs_shims: list[ObsEncShim],
     shim_parts: list[int],
 ) -> State | Concat:
-    """Replace a state leaf's custom-encoded parts with base-encoding shadows.
-
-    Records one observation shim per custom part, keyed by placement path, plus
-    that part's index in ``shim_parts``; :func:`_address_obs_shims` turns the
-    index into an offset once widths are known.
-    """
+    """Replace custom-encoded parts by their base, noting one shim and part index each."""
     placement = render_placement(segments)
     parts: tuple[ConcatPart, ...] = leaf.parts if isinstance(leaf, Concat) else (leaf,)
     shadows: list[ConcatPart] = []
@@ -201,7 +155,6 @@ def _shadow_state(
             continue
         custom = True
         part = cast(State, part)
-        # The repack preserves base width: an index never fits, and a dim is legal only when it restates that width.
         if part.index is not None or part.dim not in (None, encoding.width):
             raise AdapterResolutionError(
                 f"state input {placement!r}: a CustomEncoding part keeps its base "
@@ -233,7 +186,7 @@ def _shadow_state(
         shadows.append(replace(part, encoding=encoding.base))
     if not custom:
         return leaf
-    # pad_to is fine; reshape and a list container change the leaf the shim writes into.
+    # The shim writes into the flat leaf; padding comes after it, these two change it.
     if leaf.reshape is not None:
         raise AdapterResolutionError(
             f"state input {placement!r}: reshape runs before the host-side "
@@ -258,11 +211,9 @@ def _shadow_state(
 def _address_obs_shims(
     plan: AdapterPlan, obs_shims: list[ObsEncShim], shim_parts: list[int]
 ) -> tuple[ObsEncShim, ...]:
-    """Give each observation shim its offset inside the resolved state leaf.
+    """Give each shim its offset inside the resolved state leaf.
 
-    A custom-encoded part reads and writes exactly its own slice, and the widths
-    of the parts before it are env-dependent -- so the offsets come from the
-    resolved plan's ``state_layouts()``, not from the spec.
+    The widths of the parts before it depend on the env, so they come from the plan.
     """
     layouts = {
         tuple(segments): (widths, width)
@@ -292,10 +243,6 @@ def _address_obs_shims(
 
 
 def _shadow_action(action: Action, act_shims: list[ActEncShim]) -> Action:
-    """Replace custom-encoded action actuators with base-encoding shadows.
-
-    Records action shims with model-declared offsets.
-    """
     shadow_components: list[Actuator] = []
     offset = 0
     for component in action.components:
@@ -344,12 +291,9 @@ def _custom_encodings(model_spec: ModelSpec) -> Iterator[CustomEncoding]:
 
 
 def _check_inverses(model_spec: ModelSpec) -> None:
-    """Round-trip each two-armed inline CustomEncoding on a probe.
+    """Round-trip each two-armed encoding on a probe: a mispaired one skews silently.
 
-    Catches a mispaired encode/decode (silent train/serve skew). NumPy is an
-    optional extra, so it is imported only when a checkable CustomEncoding is
-    actually present -- a fully declarative spec resolves on a numpy-less
-    install.
+    NumPy is optional, so it is imported only when there is something to check.
     """
     checkable: list[CustomEncoding] = []
     seen: list[CustomEncoding] = []
@@ -394,12 +338,7 @@ def _check_inverses(model_spec: ModelSpec) -> None:
 def _substitute_encodings(
     model_spec: ModelSpec,
 ) -> tuple[ModelSpec, list[ObsEncShim], list[int], tuple[ActEncShim, ...]]:
-    """Return a base-substituted shadow spec plus host-side encoding shims.
-
-    The shadow spec lets the native core see only known encodings; the shims
-    repack the custom fields at the boundary. A string arm hard-fails (see
-    :func:`_resolve_encoding_arm`).
-    """
+    """Let the native core see only encodings it knows; the shims repack the rest."""
     obs_shims: list[ObsEncShim] = []
     shim_parts: list[int] = []
     act_shims: list[ActEncShim] = []
@@ -449,13 +388,10 @@ def spec_text(model_spec: ModelSpec) -> str:
 def _model_wire(
     model_spec: ModelSpec, *, trust_entrypoints: bool
 ) -> tuple[dict[str, Any], dict[tuple[str | int, ...], ObsTransform]]:
-    """Split a model spec into its wire form and the local custom callables.
+    """Split a spec into its JSON and the callables that stay here.
 
-    Custom inputs never cross to the native core as code: an entrypoint string
-    is gated on ``trust_entrypoints`` and imported here; an in-process callable
-    stays here, referenced by a ``host:<placement>`` placeholder. The native plan
-    keeps the input as a hole that :class:`Adapter` fills. The returned
-    callables are keyed by placement path.
+    Code never crosses to the native core: a callable is a ``host:<placement>``
+    placeholder there, and an entrypoint is imported here once it is trusted.
     """
     customs: dict[tuple[str | int, ...], ObsTransform] = {}
 
@@ -517,22 +453,18 @@ def resolve(
 
     Args:
         env_tags: The environment's observation/action tags.
-        observation_space: The environment's gymnasium observation space
-            (or any space object RLMesh can parse, e.g. an ``rlmesh.spaces``
-            space or a native ``SpaceSpec``).
-        action_space: The environment's gymnasium action space.
+        observation_space: The environment's observation space, from gymnasium
+            or ``rlmesh.spaces``.
+        action_space: The environment's action space.
         model_spec: The model's declared input/output format.
-        trust_entrypoints: Allow ``module:callable`` strings in custom
-            inputs to be imported. Leave False for specs from untrusted
-            sources; in-process callables are always allowed. Custom-encoding
-            entrypoint arms are never run.
+        trust_entrypoints: Import the ``module:callable`` strings of custom
+            inputs. Leave False for a spec from an untrusted source.
         check_inverse: Round-trip each two-armed
-            :class:`~rlmesh.adapters.CustomEncoding` on a probe at resolve
-            time to catch a mispaired encode/decode. Set False for an
-            intentionally non-invertible encoding.
+            :class:`~rlmesh.adapters.CustomEncoding` on a probe. Set False for
+            one that is not invertible on purpose.
 
     Returns:
-        Adapter applying observation preprocessing and action postprocessing.
+        The adapter for observations and actions.
 
     Raises:
         AdapterResolutionError: If a model input or action component has no
@@ -561,13 +493,7 @@ def _resolve_with_env_json(
     trust_entrypoints: bool,
     check_inverse: bool,
 ) -> Adapter:
-    """Shared resolve body, parameterized on the env tags JSON.
-
-    :func:`resolve` passes its :class:`EnvTags` through ``to_dict()``;
-    :func:`resolve_from_contract` passes a peer's raw tags verbatim to the
-    tolerant native read path, failing only if a model input references an
-    unrecognized kind.
-    """
+    """A peer's tags go in as they came: the native reader tolerates kinds this build does not know."""
     if check_inverse:
         _check_inverses(model_spec)
     shadow, obs_shims, shim_parts, act_shims = _substitute_encodings(model_spec)
@@ -598,10 +524,8 @@ def resolve_from_contract(
 ) -> Adapter:
     """Derive an :class:`Adapter` from an env contract and a model spec.
 
-    Reads the env's tags from its contract metadata (published under
-    :data:`ENV_METADATA_KEY` by a server set up with
-    :func:`rlmesh.adapters.tag`) and its observation/action spaces from
-    the contract, then resolves as in :func:`resolve`.
+    Reads the tags an env served with :func:`rlmesh.adapters.tag` publishes, and its
+    spaces, then resolves as :func:`resolve` does.
 
     Args:
         contract: The environment contract (e.g. ``remote_env.env_contract``).
@@ -614,7 +538,7 @@ def resolve_from_contract(
             resolution fails.
     """
     metadata = cast("dict[str, Any] | None", contract.metadata) or {}
-    # Pass peer tags to the tolerant native read path, not EnvTags.from_metadata, which rejects unknown kinds.
+    # Not ``EnvTags.from_metadata``: it refuses the unknown kinds of a newer peer.
     env_tags_raw = metadata.get(ENV_METADATA_KEY)
     if env_tags_raw is None:
         raise AdapterResolutionError(
@@ -628,7 +552,7 @@ def resolve_from_contract(
     try:
         env_tags_json = json.dumps(env_tags_raw, allow_nan=False)
     except (ValueError, TypeError) as exc:
-        # ValueError: NaN/inf; TypeError: a non-JSON value.
+        # ValueError: NaN or inf. TypeError: a value that is not JSON.
         raise AdapterResolutionError(
             f"env contract tags are not serializable JSON: {exc}"
         ) from None

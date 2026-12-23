@@ -1,16 +1,4 @@
-"""The environment-side tags: sparse semantics over the env spaces.
-
-An environment tags its observation entries and action layout with
-*semantic roles* and the few facts the spaces cannot express (image axis
-layout, rotation encoding, an explicit value range). Keys, widths, dtypes and
-bounds are read from the gymnasium spaces at resolve time. Models fully specify
-their payload (:class:`~rlmesh.adapters.ModelSpec`); environments only tag.
-
-``observation`` is a recursive tree whose container type is the runtime
-container type: a ``dict`` maps a ``Dict`` space, a ``tuple`` maps a ``Tuple``
-space, and a bare leaf (an :class:`ImageTag`, :class:`StateTag`,
-:class:`TextTag`, or :class:`Split`) tags a single space leaf.
-"""
+"""The environment side: sparse semantics over its spaces."""
 
 from __future__ import annotations
 
@@ -43,14 +31,11 @@ class ImageTag:
     Attributes:
         role: Semantic role used for matching, e.g. ``image/primary``.
         layout: Axis layout of the stored image.
-        upside_down: Whether the image is rendered rotated 180 degrees
-            (a true rotation, not a vertical flip) relative to the canonical
-            upright orientation. Declared on both ends; the adapter flips only
-            when the env and the model disagree.
-        part: The body part this camera sits on, when the role repeats across
-            a body (``"head"``, ``"left_arm"``, ...). An identity key the
-            resolver matches on, never a value it checks. Keyword-only and
-            omitted from the wire when unset.
+        upside_down: Whether the image is rendered rotated 180 degrees (not
+            mirrored). The adapter rotates only when the env and the model
+            disagree.
+        part: The body part this camera sits on, when the role repeats on a
+            body: any name both sides spell the same.
     """
 
     role: str
@@ -65,44 +50,25 @@ class StateTag:
 
     Attributes:
         role: Semantic role used for matching, e.g. ``proprio/eef_pos``.
-        encoding: Rotation encoding when the role is a rotation. A single
-            encoding, or a sequence of them (the env's native first, then
-            alternatives it can emit) for cross-version negotiation.
-        range: Optional ``(low, high)`` value range, supplying the bounds where
-            the space leaves this leaf unbounded. If the space declares finite
-            bounds that disagree with it, resolution errors rather than
-            silently overriding them.
-        frame: Coordinate frame this entry's values are expressed in, when the
-            role is an absolute pose (``proprio/eef_*``). Keyword-only and
-            omitted from the wire when unset. A model that declares a different
-            one fails resolution; a model that declares one the env does not
-            draws a caution.
-        provenance: Where this entry's numbers come from: ``"sensed"`` (a
-            physical sensor or its simulated equivalent), ``"estimated"`` (a
-            state estimator) or ``"privileged"`` (simulator truth with no
-            hardware counterpart). Part of the leaf's identity, so an env may
-            publish one role twice under two provenances; a model that
-            declares one the env contradicts fails resolution. Keyword-only
-            and omitted from the wire when unset.
-        part: The body part this entry belongs to, when the role repeats
-            across a body (``LEFT_ARM``, ``RIGHT_ARM``, or any identifier both
-            sides agree on). An identity key the resolver matches on; see
-            :class:`ImageTag`. Keyword-only and omitted from the wire when
-            unset.
-        labels: The axis names of this entry in the order the env emits them,
-            one per element of the space leaf (checked at ``join``). A model
-            that names labels must name this same set; another order is
-            gathered by name.
-            Keyword-only and omitted from the wire when unset.
-        polarity: Openness (``"open"``: a higher reading is more open) or
-            closedness (``"close"``) of a gripper reading
-            (``proprio/gripper``). A model that reads the other one is
-            refused unless it allows ``"flip_gripper"``. Keyword-only and
-            omitted from the wire when unset.
+        encoding: Rotation encoding when the role is a rotation, or a sequence
+            of them: the env's own first, then others it can be read as.
+        range: Optional ``(low, high)`` range, where the space leaves this leaf
+            unbounded. One that disagrees with finite bounds is an error.
+        frame: Coordinate frame of an absolute pose. A model that declares a
+            different one fails resolution.
+        provenance: Where the numbers come from: ``"sensed"`` (a sensor or its
+            simulated equivalent), ``"estimated"`` or ``"privileged"``
+            (simulator truth). An env may publish one role under several.
+        part: The body part this entry belongs to, when the role repeats on a
+            body: any name both sides spell the same.
+        labels: The axis names in the order the env emits them, one per element.
+            A model that names labels must name the same set, in any order.
+        polarity: Whether a higher gripper reading is more open (``"open"``) or
+            more closed (``"close"``). A model that reads the other one is
+            refused unless it allows ``"flip_gripper"``.
         unit: The SI size of one unit of these values: ``1.0`` for radians or
             metres, ``0.0174533`` for degrees. A model that declares another
-            one is refused unless it allows ``"convert_units"``. Keyword-only
-            and omitted from the wire when unset.
+            one is refused unless it allows ``"convert_units"``.
     """
 
     role: str
@@ -130,7 +96,7 @@ class TextTag:
     """A text entry (typically the task instruction) in an observation.
 
     Attributes:
-        role: Semantic role used for matching (required, e.g. ``INSTRUCTION``).
+        role: Semantic role used for matching, e.g. ``INSTRUCTION``.
     """
 
     role: str
@@ -138,36 +104,23 @@ class TextTag:
 
 @dataclass(frozen=True)
 class Field:
-    """One contiguous field of a flat numeric observation leaf.
+    """One slice of a flat numeric observation leaf, placed by the fields before it.
 
-    The observation-side mirror of :class:`~rlmesh.adapters.Actuator`: a slice
-    of ``dim`` elements carrying a ``role``, with offsets implied by order within
-    a :class:`Split`. A field with no ``role`` is a *skip* -- it advances the
-    offset but produces no feature, used to step over elements the model never
-    consumes.
+    A field without a ``role`` is a *skip* over elements no model reads, and carries
+    only ``dim``.
 
     Attributes:
-        role: Semantic role matched against model state parts, or None to skip
-            this slice.
+        role: Semantic role matched against model state parts, or None to skip.
         dim: Number of elements this field occupies.
-        encoding: Rotation encoding when the field is a rotation. A single
-            encoding, or a sequence of them (native first) for negotiation.
-        range: Optional ``(low, high)`` value range for this field's slice,
-            supplying the bounds where the space leaves it unbounded. If the
-            space declares finite bounds for the slice that disagree with it,
-            resolution errors rather than silently overriding them.
-        frame: Coordinate frame this field's values are expressed in; see
-            :attr:`StateTag.frame`. A role-less skip may not carry one.
-        provenance: Where this field's numbers come from; see
-            :attr:`StateTag.provenance`. A role-less skip may not carry one.
-        part: The body part this field belongs to; see :attr:`StateTag.part`.
-            A role-less skip may not carry one.
+        encoding: See :attr:`StateTag.encoding`.
+        range: See :attr:`StateTag.range`.
+        frame: See :attr:`StateTag.frame`.
+        provenance: See :attr:`StateTag.provenance`.
+        part: See :attr:`StateTag.part`.
         labels: The axis names of this field, ``dim`` of them; see
-            :attr:`StateTag.labels`. A role-less skip may not carry them.
-        polarity: Openness or closedness of a gripper reading; see
-            :attr:`StateTag.polarity`. A role-less skip may not carry one.
-        unit: The SI size of one unit of this field; see
-            :attr:`StateTag.unit`. A role-less skip may not carry one.
+            :attr:`StateTag.labels`.
+        polarity: See :attr:`StateTag.polarity`.
+        unit: See :attr:`StateTag.unit`.
     """
 
     role: str | None = None
@@ -180,7 +133,7 @@ class Field:
     labels: Sequence[str] | None = field(default=None, kw_only=True)
     polarity: Polarity | None = field(default=None, kw_only=True)
     unit: float | None = field(default=None, kw_only=True)
-    # dim = 0 only satisfies dataclass field ordering; it is rejected below (dim >= 1).
+    # ``dim = 0`` only satisfies the order of dataclass fields.
 
     def __post_init__(self) -> None:
         if self.dim < 1:
@@ -201,19 +154,14 @@ class Field:
 
 @dataclass(frozen=True, init=False)
 class Split:
-    """An ordered split of one flat numeric observation leaf into role fields.
+    """One flat numeric observation leaf, split into role fields.
 
-    A *leaf*, not a container: one tensor split into role fields, the
-    observation-side mirror of :class:`~rlmesh.adapters.Action`. Fields are laid
-    out in order, offsets accumulate, and the native ``join`` requires the field
-    widths to sum to the leaf width. Use it when an env returns a flat ``Box``
-    whose fixed index ranges carry distinct semantics (e.g. Metaworld)::
+    The fields are passed positionally::
 
         Split(Field(EEF_POS, 3), Field(GRIPPER, 1))
 
-    Construction rejects a ``(role, part, provenance)`` declared by more than
-    one field (a role may repeat across parts or provenances, never within one
-    key).
+    The widths must sum to the leaf's. A role may repeat across parts or
+    provenances, never within one.
 
     Attributes:
         fields: State fields in vector order.
@@ -277,7 +225,6 @@ def _field_from_dict(item: Mapping[str, Any]) -> Field:
 
 
 def _leaf_to_dict(tag: ObsLeaf) -> dict[str, Any]:
-    """Return the JSON-compatible dict form of an observation leaf."""
     if isinstance(tag, ImageTag):
         image: dict[str, Any] = {
             "type": "image",
@@ -321,12 +268,7 @@ def _is_obs_leaf(node: object) -> bool:
 
 
 def obs_node_to_dict(node: ObsNode) -> Any:
-    """Return the structural wire form of an observation tree node.
-
-    A leaf becomes a dict carrying ``"type"``; a Python ``dict`` (a Dict node)
-    becomes a plain object of recursively-encoded subnodes; a Python ``tuple``
-    (a Tuple node) becomes a JSON array of recursively-encoded subnodes.
-    """
+    """Return the structural wire form of an observation tree node."""
     return encode_node(node, _leaf_to_dict, _is_obs_leaf, "observation")
 
 
@@ -334,7 +276,6 @@ _OBS_LEAF_TYPES = COMMON_LEAF_TYPES | {"split"}
 
 
 def _leaf_from_dict(item: Mapping[str, Any]) -> ObsLeaf:
-    """Build an observation leaf from canonical (Rust-validated) dict form."""
     kind = item["type"]
     if kind == "image":
         return ImageTag(
@@ -363,12 +304,7 @@ def _leaf_from_dict(item: Mapping[str, Any]) -> ObsLeaf:
 
 
 def obs_node_from_dict(node: object) -> ObsNode:
-    """Build an observation tree node from canonical (Rust-validated) form.
-
-    Discrimination is structural: a list is a Tuple node, an object whose
-    ``"type"`` is a leaf discriminant is a leaf, and any other object is a Dict
-    node (the container type *is* the runtime container type).
-    """
+    """Build an observation tree node from its canonical form."""
     return cast(
         "ObsNode",
         decode_node(node, _leaf_from_dict, _OBS_LEAF_TYPES, "observation"),
@@ -377,15 +313,11 @@ def obs_node_from_dict(node: object) -> ObsNode:
 
 @dataclass(frozen=True)
 class ObservationRoles:
-    """The observation roles an environment declares, grouped by kind.
-
-    Returned by :attr:`EnvTags.observation_roles`. Each group lists role strings
-    in declaration order; an env that declares no tags yields empty groups.
+    """The observation roles an environment declares, in declaration order.
 
     Attributes:
         images: Roles of :class:`ImageTag` leaves.
-        states: Roles of :class:`StateTag` leaves and of non-skip
-            :class:`Field` slices inside a :class:`Split`.
+        states: Roles of :class:`StateTag` leaves and of :class:`Field` slices.
         texts: Roles of :class:`TextTag` leaves.
     """
 
@@ -403,12 +335,7 @@ def _walk_observation_roles(
     states: list[_RolePart],
     texts: list[_RolePart],
 ) -> None:
-    """Collect declared ``(role, part, provenance)`` keys from an observation tag tree, in declaration order.
-
-    A role-less (skip) :class:`Field` produces nothing; a leaf without a part or
-    provenance carries ``None``. Any other node (e.g. a ``list``) raises the
-    same ``TypeError`` the wire encoder does.
-    """
+    """Collect ``(role, part, provenance)`` keys in declaration order."""
     if isinstance(node, Mapping):
         for child in cast("Mapping[str, Any]", node).values():
             _walk_observation_roles(child, images, states, texts)
@@ -435,14 +362,11 @@ def _walk_observation_roles(
 class EnvTags:
     """Declarative tags of an environment's observation and action.
 
-    ``observation`` is a recursive tree whose container type *is* the runtime
-    container type: a bare leaf (the observation is one space leaf), a
-    ``dict[str, subtree]`` (a ``Dict`` space), or a ``tuple`` of subtrees (a
-    ``Tuple`` space). A leaf is an :class:`ImageTag`, :class:`StateTag`,
-    :class:`TextTag`, or :class:`Split`.
-
     Attributes:
-        observation: The observation tag tree.
+        observation: The tag tree, shaped like the observation space: a ``dict``
+            for a ``Dict`` space, a ``tuple`` for a ``Tuple`` space, or a bare
+            :class:`ImageTag`, :class:`StateTag`, :class:`TextTag` or
+            :class:`Split` for a single leaf.
         action: Layout of the action vector accepted by ``step``.
     """
 
@@ -450,12 +374,6 @@ class EnvTags:
     action: Action
 
     def __post_init__(self) -> None:
-        """Fail fast on a duplicate observation ``(role, part, provenance)`` at construction.
-
-        Resolve rejects a duplicate, so such tags can never resolve. A role may
-        repeat across parts (one ``proprio/eef_pos`` per arm) or provenances
-        (a sim's truth beside its estimate), never within one key.
-        """
         images: list[_RolePart] = []
         states: list[_RolePart] = []
         texts: list[_RolePart] = []
@@ -474,23 +392,12 @@ class EnvTags:
                 seen.add(key)
 
     def __hash__(self) -> int:
-        """Hash consistently with the generated order-insensitive ``__eq__``.
-
-        Hashes a key-order-canonical rendering (see :func:`hashable_node`),
-        since a Dict node is an unhashable ``dict`` and ``__eq__`` ignores key
-        order.
-        """
+        """Ignore key order, as ``__eq__`` does."""
         return hash((hashable_node(self.observation), self.action))
 
     @property
     def observation_roles(self) -> ObservationRoles:
-        """The declared observation roles, grouped by kind in declaration order.
-
-        Walks the observation tag tree (dict/tuple containers and bare leaves):
-        :class:`ImageTag` roles land in ``images``; :class:`StateTag` roles and
-        non-skip :class:`Field` roles inside a :class:`Split` land in ``states``;
-        :class:`TextTag` roles land in ``texts``.
-        """
+        """The declared observation roles, grouped by kind."""
         images: list[_RolePart] = []
         states: list[_RolePart] = []
         texts: list[_RolePart] = []
@@ -502,12 +409,7 @@ class EnvTags:
         )
 
     def to_dict(self) -> dict[str, Any]:
-        """Return a JSON-compatible dict form of these tags.
-
-        The dataclass<->dict shape is built here, then validated and
-        canonicalized by the authoritative Rust codec (the output is always the
-        Rust-canonical form), so Python cannot emit a spec Rust would reject.
-        """
+        """Return a JSON-compatible dict form of these tags."""
         raw = {
             "observation": obs_node_to_dict(self.observation),
             "action": action_to_dict(self.action),
@@ -516,7 +418,6 @@ class EnvTags:
 
     def to_json(self) -> str:
         """Return these tags serialized as a JSON string."""
-        # allow_nan=False: the Rust serde codec rejects Infinity/NaN tokens.
         from ..._rlmesh import adapters_spec_normalize
 
         return adapters_spec_normalize(
@@ -524,20 +425,12 @@ class EnvTags:
         )
 
     def to_metadata(self) -> dict[str, Any]:
-        """Return a metadata mapping fragment carrying these tags.
-
-        Merge the result into env contract metadata so remote clients can
-        recover the tags via :meth:`from_metadata`.
-        """
+        """Return a metadata fragment to merge into the env contract."""
         return {ENV_METADATA_KEY: self.to_dict()}
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> EnvTags:
-        """Build tags from :meth:`to_dict` output.
-
-        The input is validated and canonicalized by the Rust codec first, so the
-        Python shape readers below operate on already-valid data.
-        """
+        """Build tags from :meth:`to_dict` output."""
         canonical = normalize_spec("env", data, allow_custom=True)
         return cls(
             observation=obs_node_from_dict(canonical["observation"]),
@@ -551,10 +444,7 @@ class EnvTags:
 
     @classmethod
     def from_metadata(cls, metadata: Mapping[str, Any]) -> EnvTags | None:
-        """Extract tags from env contract metadata, or None when absent.
-
-        Reads the v1 metadata key (``rlmesh.adapters.v1.env_tags``).
-        """
+        """Extract tags from env contract metadata, or None when absent."""
         payload = metadata.get(ENV_METADATA_KEY)
         if payload is None:
             return None

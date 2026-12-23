@@ -1,9 +1,4 @@
-"""Dict round-trip for action layouts.
-
-The dataclass<->dict *shape* lives here; validation and canonicalization are done
-by the authoritative Rust codec (see :mod:`._codec`), so the from-dict reader
-operates on already-valid canonical data.
-"""
+"""Dict round-trip for action layouts; the Rust codec validates."""
 
 from __future__ import annotations
 
@@ -15,12 +10,7 @@ from .action import Action, Actuator
 
 
 def action_to_dict(action: Action) -> dict[str, Any]:
-    """Return the JSON-compatible dict form of an action layout.
-
-    A ``CustomEncoding`` actuator serializes to its ``{base, ...}`` object when
-    its arms are ``module:callable`` entrypoints; an in-process callable arm
-    is written as ``<local>``.
-    """
+    """Return the JSON-compatible dict form of an action layout."""
     out: dict[str, Any] = {
         "components": [_actuator_to_dict(component) for component in action.components],
         "clip": list(action.clip) if action.clip else None,

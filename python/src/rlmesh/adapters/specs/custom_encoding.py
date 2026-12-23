@@ -1,13 +1,4 @@
-"""A host-side custom rotation encoding layered on a known base encoding.
-
-A :class:`CustomEncoding` lets a model spec use a rotation packing RLMesh does
-not ship as a built-in. The field resolves natively as its ``base`` encoding and
-the adapter applies host-side transforms at the field boundary: ``from_base`` on
-the observation side (base -> custom) and ``to_base`` on the action side
-(custom -> base).
-
-See :doc:`the adapters guide </user-guide/adapters>`.
-"""
+"""A custom rotation encoding layered on a known base encoding."""
 
 from __future__ import annotations
 
@@ -23,31 +14,26 @@ if TYPE_CHECKING:
 
     from ...numpy import NumpyArray
 
-# One arm of a custom encoding: an in-process callable, or a ``module:callable``
 RotationTransform: TypeAlias = Callable[["NumpyArray"], "ArrayLike"]
 
-# Wire marker for an in-process callable arm; a spec carrying it is describe-only, not runnable.
+# Stands for a callable that stayed in its process; a spec with it cannot be run.
 LOCAL_ARM = "<local>"
 
 
 @dataclass(frozen=True)
 class CustomEncoding:
-    """A rotation packing layered on a known native ``base`` encoding.
+    """A rotation packing layered on a native ``base`` encoding.
 
-    Each arm is required only on the side it is used (validated at resolve
-    time). The packing must preserve the base width (``ROTATION_DIMS[base]``).
+    The field resolves as its ``base``, and the arms repack it in the process that
+    holds them. The packing keeps the base's width.
 
     Attributes:
         base: The native encoding the field resolves as.
-        from_base: ``base -> custom``, used when the encoding tags an
-            observation (model) state component. An in-process callable (runs
-            locally, serializes to a ``<local>`` marker), or a
-            ``"module:callable"`` entrypoint string (a describe-only reference;
-            its execution is deferred). None when action-only.
-        to_base: ``custom -> base``, used when the encoding tags an action
-            component. A callable or entrypoint string (see ``from_base``). None
-            when obs-only.
-        name: Display name surfaced in :meth:`Adapter.explain`.
+        from_base: ``base -> custom``, for a model state part. A callable, or a
+            ``"module:callable"`` string that only describes it and cannot be
+            run yet. A callable is published as the marker ``<local>``.
+        to_base: ``custom -> base``, for an action component, in the same forms.
+        name: Display name shown by :meth:`Adapter.explain`.
     """
 
     base: RotationEncoding

@@ -1,42 +1,17 @@
-"""Semantic role vocabulary for matching env features to model inputs.
+"""The registered roles, by which env features are matched to model inputs.
 
-A role is ``<kind>/<name>``, and the kinds are closed: ``image/``,
-``proprio/``, ``text/``, ``action/``, and ``command/``. Any other prefix is
-refused when a spec is authored, joined, or resolved. A role this registry
-does not list still resolves, but only when the env and model agree on its
-exact string, so the join nudges it toward a registered name.
+The strings are wire format: a released one is never renamed.
 
-A deliberately non-standard role goes under the ``x/`` escape (for example
-``x/target_pos``): it is never nudged and passes the strict publish gate. A
-role with no ``/`` names no kind at all; it is still accepted, but it skips
-the kind check and draws an advisory recommending a kind prefix or ``x/``.
+A role is ``<kind>/<name>``, and the kinds are closed: ``image/``, ``proprio/``,
+``text/``, ``action/`` and ``command/``. A role not listed here still resolves
+when the env and the model spell it the same, with an advisory. Put a
+deliberately non-standard one under ``x/`` (such as ``x/target_pos``), which
+draws none.
 
-A goal or target position is by convention ``x/target_pos``.
-
-The registry ships three domains:
-
-- Domain-agnostic roles (cameras, instruction text, joints).
-- Arm manipulation roles (end-effector pose, gripper, the six-axis wrench).
-- Body roles (the floating base: gyro, orientation, and the velocity command
-  under the ``command/`` kind). Projected gravity is not a role but the
-  ``gravity_xyz`` encoding of ``BASE_ROT``; the base linear velocity is
-  deliberately unregistered (a real robot only has an estimate of it).
-
-Role strings are wire format: they are matched verbatim between independently
-authored specs and must never be renamed once released. The prefix names a
-feature kind, not a domain, so domains may share a role (e.g.
-``proprio/joint_pos`` in both manipulation and locomotion).
-
-Width conventions: the author always pins ``dim`` explicitly; a registered role
-with a fixed canonical width (e.g. ``eef_pos``/``delta_eef_pos`` are 3-D
-Cartesian) validates that declared dim and rejects a mismatch, but never
-supplies it. Rotation widths follow the declared encoding (see
-``ROTATION_DIMS``); other widths vary by embodiment, which is what
-``dim``/``index`` selection on components is for.
-
-Multiple arms: a role repeats under a ``part`` (see :mod:`.parts`), so a second
-arm is ``EEF_POS`` under ``part=RIGHT_ARM``. When an env has two leaves of one
-role, a model must name the part it wants.
+A role that repeats on a body carries a ``part`` (see :mod:`.parts`): a second
+arm is ``EEF_POS`` under ``part=RIGHT_ARM``. Projected gravity is no role but the
+``gravity_xyz`` encoding of ``BASE_ROT``, and the base's linear velocity is left
+out because a real robot has only an estimate of it.
 """
 
 from ..._rlmesh import (

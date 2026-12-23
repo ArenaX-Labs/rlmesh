@@ -1,14 +1,4 @@
-"""Structural tree round-trip for model input nodes.
-
-Validation and canonicalization are done by the Rust codec (see :mod:`._codec`).
-
-Discrimination on the wire is structural: a JSON array is a Tuple, a JSON object
-whose ``"type"`` is a leaf discriminant (``image``/``state``/``text``/``custom``)
-is a leaf, and any other JSON object is a Dict.
-
-The tree-walkers (:func:`encode_node` / :func:`decode_node`) and
-:data:`COMMON_LEAF_TYPES` are reused by :mod:`.env_tags`.
-"""
+"""Round-trip of the input tree to its wire form; the Rust codec validates."""
 
 from __future__ import annotations
 
@@ -40,13 +30,7 @@ def encode_node(
     is_leaf: Callable[[object], bool],
     what: str,
 ) -> Any:
-    """Encode a recursive spec tree node to its structural wire form.
-
-    A leaf (``is_leaf(node)`` true) becomes a dict carrying ``"type"`` via
-    ``encode_leaf``; a Python ``Mapping`` (a Dict node) becomes a plain object of
-    recursively-encoded subnodes; a Python ``tuple`` (a Tuple node) becomes a JSON
-    array. ``what`` names the side for the error message.
-    """
+    """Encode a spec tree node to its structural wire form."""
     if is_leaf(node):
         return encode_leaf(node)
     if isinstance(node, Mapping):
@@ -67,12 +51,9 @@ def decode_node(
     leaf_types: frozenset[str],
     what: str,
 ) -> Any:
-    """Decode a structural wire form back to a recursive spec tree node.
+    """Decode a structural wire form back to a spec tree node.
 
-    Discrimination is structural: a list is a Tuple node, an object whose
-    ``"type"`` is in ``leaf_types`` is a leaf (decoded via ``decode_leaf``), and
-    any other object is a Dict node (the container type *is* the runtime
-    container type). ``what`` names the side for the error message.
+    A list is a tuple, an object whose ``"type"`` names a leaf is one, any other a dict.
     """
     if isinstance(node, list):
         items = cast("list[Any]", node)
@@ -140,13 +121,6 @@ def _image_to_dict(item: Image) -> dict[str, Any]:
 
 
 def _part_to_dict(part: State | Constant) -> Any:
-    """Return the wire form of one concat part: a bare role string or object.
-
-    A ``CustomEncoding`` part serializes to its ``{base, ...}`` object when its
-    arms are ``module:callable`` entrypoints; an in-process callable arm is
-    written as ``<local>``. A :class:`Constant` is the
-    role-less form, ``{"dim": N[, "fill": v]}``.
-    """
     if isinstance(part, Constant):
         out: dict[str, Any] = {"dim": part.dim}
         if part.fill != 0.0:
@@ -216,13 +190,6 @@ def _part_to_dict(part: State | Constant) -> Any:
 
 
 def _state_parts(item: State | Concat) -> tuple[State | Constant, ...]:
-    """The concat parts of a State (one) or Concat (several).
-
-    A bare ``State`` leaf is its own single part; its container fields belong to
-    the leaf and are emitted at the leaf level by :func:`_state_to_dict`. A
-    ``Concat`` part carries only part fields; a part with non-default container
-    fields never reaches here (``Concat.__init__`` rejects it at construction).
-    """
     if isinstance(item, State):
         return (item,)
     return tuple(State(part) if isinstance(part, str) else part for part in item.parts)
@@ -234,7 +201,7 @@ def _state_to_dict(item: State | Concat) -> dict[str, Any]:
         "components": [_part_to_dict(part) for part in _state_parts(item)],
         "pad_to": item.pad_to,
         "dtype": item.dtype,
-        # () is a valid 0-D target; only None means no reshape.
+        # ``()`` is a valid 0-D target.
         "reshape": list(item.reshape) if item.reshape is not None else None,
         "container": item.container,
     }
@@ -261,7 +228,7 @@ def model_leaf_to_dict(item: ModelLeaf) -> dict[str, Any]:
             "custom input holds an in-process callable and cannot be "
             "serialized; use Custom(entrypoint='module:callable') instead"
         )
-    # An entrypoint custom would ship executable code in a published contract; refuse it until a trust model exists.
+    # It would ship executable code in a published contract.
     raise ValueError(
         f"custom input carries an entrypoint ({item.entrypoint!r}) and "
         "cannot be published in v1 contract metadata; resolve the spec "
@@ -275,17 +242,11 @@ def _is_model_leaf(node: object) -> bool:
 
 
 def model_input_to_dict(node: InputNode) -> Any:
-    """Return the structural wire form of a model input tree node.
-
-    A leaf becomes a dict carrying ``"type"``; a Python ``dict`` (a Dict node)
-    becomes a plain object of recursively-encoded subnodes; a Python ``tuple``
-    (a Tuple node) becomes a JSON array.
-    """
+    """Return the structural wire form of a model input tree node."""
     return encode_node(node, model_leaf_to_dict, _is_model_leaf, "model input")
 
 
 def _part_from_dict(item: object) -> ConcatPart:
-    """Build one concat part from canonical form: a bare role, State or Constant."""
     if isinstance(item, str):
         return item
     part = cast(Mapping[str, Any], item)
@@ -319,7 +280,6 @@ def _part_from_dict(item: object) -> ConcatPart:
 
 
 def _decode_normalize(raw: Any) -> bool | tuple[float, float]:
-    """Decode the overloaded ``normalize`` field: a bool, or a ``[low, high]`` list."""
     if isinstance(raw, (list, tuple)):
         pair = to_pair(raw)
         assert pair is not None
@@ -368,7 +328,7 @@ def model_leaf_from_dict(data: Mapping[str, Any]) -> ModelLeaf:
         dtype = data.get("dtype", "float32")
         container = data.get("container", "array")
         clip = to_pair(data.get("clip"))
-        # A single parameterized part round-trips to a bare State; a bare role or several parts stay a Concat.
+        # One parameterized part is a State on the way back, a bare role stays a Concat.
         parts = tuple(_part_from_dict(part) for part in data["components"])
         if len(parts) == 1 and isinstance(parts[0], State):
             base = parts[0]
@@ -411,7 +371,7 @@ def model_leaf_from_dict(data: Mapping[str, Any]) -> ModelLeaf:
             fill=data.get("fill"),
         )
     if kind == "custom":
-        # The resolver's ``host:<key>`` transform is a local callable, not an entrypoint; reject it rather than mint an importable Custom.
+        # ``host:<key>`` stands for a callable that stayed in its process.
         transform = data["transform"]
         if isinstance(transform, str) and transform.startswith("host:"):
             raise ValueError(
@@ -426,11 +386,7 @@ def model_leaf_from_dict(data: Mapping[str, Any]) -> ModelLeaf:
 
 
 def model_input_from_dict(node: object) -> InputNode:
-    """Build a model input tree node from canonical (Rust-validated) form.
-
-    Discrimination is structural: a list is a Tuple, an object whose ``"type"``
-    is a leaf discriminant is a leaf, any other object is a Dict.
-    """
+    """Build a model input tree node from its canonical form."""
     return cast(
         "InputNode",
         decode_node(node, model_leaf_from_dict, _MODEL_LEAF_TYPES, "model input"),

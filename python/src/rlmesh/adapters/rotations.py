@@ -37,83 +37,56 @@ def convert_rotation(
 ) -> NDArray[np.float64]:
     """Convert rotations from one encoding to another.
 
-    It runs the same conversion code a resolved adapter applies, so a value
-    converted here matches what an adapter sends or receives, to float32
-    precision: an adapter works in float32, and this works in float64. One
-    pair is the exception: ``axis_angle`` to a quaternion, described below.
+    It runs the code a resolved adapter runs, in float64 where an adapter works in
+    float32. Only ``axis_angle`` to a quaternion differs, see below.
 
-    ``value`` holds one rotation in its last axis, or many over any leading
-    axes: ``(..., 4)`` for a quaternion, ``(..., 3)`` for ``axis_angle`` and
+    ``value`` holds one rotation in its last axis, or many over any leading axes:
+    ``(..., 4)`` for a quaternion, ``(..., 3)`` for ``axis_angle`` and
     ``euler_xyz``, ``(..., 6)`` for ``rot6d`` and ``rot6d_rowmajor``, and
-    ``(..., 3, 3)`` for ``"matrix"``. The result has the same leading axes,
-    in ``float64``. A matrix is row-major and acts on column vectors, so you
-    compose two rotations with ``@``: ``delta @ current`` applies ``current``
-    first, then ``delta``. A ``"matrix"`` input must be a rotation, checked as
-    an adapter checks ``post_rotate``: its columns orthonormal and its
-    determinant 1, each within ``1e-4``. It is used as given, not
-    re-orthonormalised.
+    ``(..., 3, 3)`` for ``"matrix"``. The result keeps the leading axes. A matrix is
+    row-major and acts on column vectors: ``delta @ current`` applies ``current``
+    first.
 
     Args:
         value: The rotations to convert.
-        from_encoding: Their encoding. ``"gravity_xyz"`` is refused: it
-            discards yaw, so no rotation can be recovered from it.
+        from_encoding: Their encoding. ``"gravity_xyz"`` is refused: it has no
+            yaw, so no rotation can be recovered from it.
         to_encoding: The encoding to convert to.
         reference: Only for a quaternion result, and in that quaternion's
             component order; a reference in the other order is not detected.
-            Each result takes the sign nearer to its reference, the one with
-            a non-negative dot product. It must broadcast to the result's
-            shape, so one quaternion or one per rotation both work. Pass the
-            previous step's quaternion to keep a reported orientation
-            continuous from step to step.
+            Each result takes the sign nearer to it. Pass the previous step's
+            quaternion to keep a reported orientation continuous. It must
+            broadcast to the result's shape.
 
     Returns:
         The converted rotations as a ``float64`` array.
 
     Raises:
         ValueError: An unknown encoding, ``"gravity_xyz"`` as the source, a
-            shape whose last axis does not fit ``from_encoding``, a
-            ``"matrix"`` that is not a rotation, or a ``reference`` that is
-            not a quaternion for a quaternion result of a shape it broadcasts
-            to.
+            shape that does not fit, a ``"matrix"`` that is not a rotation
+            within ``1e-4``, or an unusable ``reference``.
 
-    Converting between ``quat_xyzw`` and ``quat_wxyz`` reorders the
-    components and keeps the sign and norm. ``axis_angle`` to a quaternion is
-    the half-angle formula, ``[axis * sin(angle / 2), cos(angle / 2)]``, so
-    converting the result back to ``axis_angle`` returns the same rotation
-    vector for an angle below 2 pi. Within about ``2e-8`` of 2 pi it comes
-    back as the zero vector, the same rotation. An angle past pi keeps its
-    negative scalar part. A resolved adapter instead goes through the matrix for this
-    pair, which folds an angle past pi and can give an angle above 120
-    degrees the other sign. Without ``reference``, a quaternion from any
-    other encoding is not made canonical. Its sign is the
-    one the largest-diagonal method gives. When the matrix trace is positive
-    (an angle below 120 degrees), the scalar part is positive. Otherwise the
-    one of x, y, z with the largest magnitude is positive. ``axis_angle`` from a quaternion is that
-    quaternion's own rotation vector, so its angle can exceed pi when the
-    scalar part is negative. From any other encoding the angle is at most pi.
-    ``euler_xyz`` is extrinsic roll, pitch, yaw, and at gimbal lock its yaw
-    is 0.
+    Signs and ranges, where conventions differ:
 
-    ``rot6d`` is the first two columns of the matrix, ``rot6d_rowmajor`` the
-    same 3x2 block stored by rows. They are decoded by Gram-Schmidt:
-
-    - The first column keeps its direction and is scaled to unit length.
-    - The second loses its component along the first, then is scaled to
-      unit length.
-    - The third is their cross product.
-
-    So an input that is not exactly orthonormal gives the rotation nearest
-    its first column, not a least-squares fit of both columns. If either
-    column is zero, or the two are parallel, the result is the identity.
+    - ``quat_xyzw`` and ``quat_wxyz`` only reorder: sign and norm stay.
+    - ``axis_angle`` to a quaternion is the half-angle formula, so converting
+      back gives the same vector for an angle below 2 pi. An adapter goes
+      through the matrix for this pair, which folds an angle past pi.
+    - A quaternion from any other encoding has a positive scalar part below 120
+      degrees; beyond, the largest of x, y and z is positive.
+    - ``axis_angle`` from a quaternion with a negative scalar part has an angle
+      past pi; from any other encoding it is at most pi.
+    - ``euler_xyz`` is extrinsic roll, pitch, yaw; at gimbal lock its yaw is 0.
+    - ``rot6d`` is the first two columns of the matrix, ``rot6d_rowmajor`` the
+      same block stored by rows. Both are read by Gram-Schmidt, which keeps the
+      first column's direction. If a column is zero or the two are parallel, the
+      result is the identity.
 
     Example:
-        Dead reckoning an end-effector orientation from a ``rot6d`` action,
-        scaled to half its angle. At reset the first quaternion comes from
-        the dataset's rotation vector, so a start past pi keeps its sign::
+        Track an orientation through ``rot6d`` actions scaled to half their
+        angle::
 
             orientation = convert_rotation(start_rotvec, "axis_angle", "quat_xyzw")
-
-        Each step then composes the action onto it::
 
             delta = convert_rotation(action_rot6d, "rot6d", "axis_angle") * 0.5
             rotation = convert_rotation(delta, "axis_angle", "matrix") @ (

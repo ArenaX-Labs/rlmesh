@@ -1,10 +1,4 @@
-"""Shared adapter constants: semantic roles, body parts and metadata keys.
-
-Metadata keys are versioned: within ``v1`` the JSON spec format evolves
-additively only, and a breaking change ships under a new key. Readers dispatch
-on the key alone. Keys and roles are defined in the ``rlmesh-adapters`` crate
-and re-exported through the native bindings.
-"""
+"""Roles, body parts and metadata keys, as the native core defines them."""
 
 from ..._rlmesh import (
     ENV_BRANCH_METADATA_KEY,

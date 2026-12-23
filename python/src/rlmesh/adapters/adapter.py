@@ -22,7 +22,7 @@ RawObs = Mapping[str, Any] | NumpyArray
 
 Placement = tuple[str | int, ...]
 
-# Reserved raw-obs envelope key for a flat (non-Dict) observation (``rlmesh_adapters::plans::OBS_ROOT_KEY``).
+# As ``OBS_ROOT_KEY`` in the native core.
 _OBS_ROOT_KEY = "<obs>"
 
 
@@ -35,13 +35,6 @@ def _numpy_value_bridge() -> ValueBridge:
 def _serve_custom(
     transform: ObsTransform, bridge: ValueBridge
 ) -> Callable[[Value], Value]:
-    """Wrap a custom-input transform as a neutral Value-tree callable.
-
-    The served engine passes the full per-lane observation as a neutral tree;
-    this bridges it into the framework, runs the user transform, and bridges the
-    result back -- so the host-language transform stays exactly as written.
-    """
-
     def call(observation: Value) -> Value:
         return bridge.encode(transform(cast("Any", bridge.decode(observation))))
 
@@ -50,14 +43,9 @@ def _serve_custom(
 
 @dataclass(frozen=True)
 class ObsEncShim:
-    """Repack one slice of an observation payload leaf from base to custom.
+    """Repacks ``[offset, offset + width)`` of a state leaf from base to custom.
 
-    Keyed by the leaf's ``segments`` path in the input tree (each step a ``str``
-    Dict key or ``int`` Tuple index; the empty tuple is a bare-leaf input).
-
-    ``offset`` is where this field starts inside the ``native_width``-wide
-    assembled leaf: a single-part state is the whole leaf, a part of a
-    multi-part ``Concat`` is the slice ``[offset, offset + width)``.
+    ``segments`` is the leaf's path in the input tree, empty for a bare leaf.
     """
 
     segments: tuple[str | int, ...]
@@ -72,10 +60,7 @@ class ObsEncShim:
 
 @dataclass(frozen=True)
 class ActEncShim:
-    """Repack a model action slice from custom back to its base encoding.
-
-    Applied before the native conversion; the slice offset is model-declared.
-    """
+    """Repacks a slice of the model's action from custom back to its base, before the native conversion."""
 
     offset: int
     base: str
@@ -85,7 +70,6 @@ class ActEncShim:
 
 
 def _tree_get(tree: Any, segments: Placement) -> Any:
-    """Read the value at ``segments`` within a Value tree (dict/list/leaf)."""
     node = tree
     for segment in segments:
         node = node[segment]
@@ -107,11 +91,9 @@ def _tree_contains(tree: Any, segments: Placement) -> bool:
 
 
 def _tree_set(tree: Any, segments: Placement, value: Any) -> Any:
-    """Return ``tree`` with the value at ``segments`` replaced by ``value``.
+    """Return ``tree`` with the value at ``segments`` replaced.
 
-    The empty path replaces the whole tree. An ``int`` segment requires a list
-    node and grows it with empty-dict placeholders; a ``str`` segment requires a
-    map; an empty placeholder takes whichever kind its segment needs.
+    An empty placeholder takes whichever container its segment needs.
     """
     if not segments:
         return value
@@ -142,23 +124,17 @@ def _tree_set(tree: Any, segments: Placement, value: Any) -> Any:
 class AdapterBase(ABC, Generic[ActionT]):
     """Base class for env-to-model adapters.
 
-    :func:`rlmesh.adapters.resolve` derives the spec-driven implementation
-    (:class:`Adapter`); subclass this directly to plug a fully custom
-    pairing into anything built around adapters instead. Implement the two
-    transforms; ``wrap_predict`` comes for free. Custom adapters may hold
-    state across steps (e.g. cache proprio from ``transform_obs`` for use
-    in ``transform_action``) -- that is their power over declarative specs.
-    Override :meth:`reset` to clear any such state at episode boundaries.
+    :func:`rlmesh.adapters.resolve` builds the spec-driven one (:class:`Adapter`).
+    Subclass this for a pairing specs cannot express, and use it wherever an adapter
+    is taken. It may hold state across steps, which :meth:`reset` clears at an
+    episode boundary.
     """
 
     @abstractmethod
     def transform_obs(self, raw_obs: RawObs) -> Any:
         """Convert a raw env observation into the model input payload.
 
-        ``raw_obs`` is a mapping for a Dict space, or a bare array/leaf for a
-        flat (non-Dict) space. The return is the model input payload *tree* (a
-        dict, a list, or a bare leaf -- whatever the model spec's input tree
-        declares).
+        ``raw_obs`` is a mapping for a Dict space, or the bare value for any other.
         """
 
     @abstractmethod
@@ -166,19 +142,13 @@ class AdapterBase(ABC, Generic[ActionT]):
         """Convert a model action output into the env action."""
 
     def reset(self) -> None:
-        """Clear episode-scoped state at an episode boundary.
-
-        The base adapter holds no episode-scoped state; a stateful custom adapter
-        overrides this to clear its per-episode state. It is driven on the
-        single-env local loop, so there is no per-lane bookkeeping to do (the
-        served path stacks natively with episode-keyed buffers in the core).
-        """
+        """Clear episode-scoped state at an episode boundary."""
 
     def observe(self, raw_obs: RawObs) -> None:
         """Advance episode-scoped state for a step that predicted nothing.
 
-        Called once per env step whose action came from a replayed chunk, so a
-        frame history still sees consecutive steps. A no-op by default.
+        Called for each env step whose action came from a replayed chunk, so a frame
+        history still sees consecutive steps.
         """
 
     def explain(self) -> str:
@@ -190,16 +160,9 @@ class AdapterBase(ABC, Generic[ActionT]):
     ) -> Callable[[Any], ActionT]:
         """Wrap a model predict function with both transforms.
 
-        ``predict_fn`` receives the model input payload *tree* -- a dict for a
-        Dict-shaped input, a list for a Tuple-shaped input, or a bare leaf for a
-        single-leaf input (whatever :meth:`transform_obs` produces). The
-        returned callable takes a raw env observation -- a mapping, or a
-        bare array/leaf for a flat (non-Dict) env -- and returns an env-ready
-        action, suitable for :class:`rlmesh.numpy.Model`.
-
-        The replan cadence is the run's (``Clock.stepped(replan_every=...)``), and
-        the served engine emits the chunk. This direct wrapper applies one action
-        per step.
+        ``predict_fn`` receives what :meth:`transform_obs` returns. The callable this
+        returns takes a raw env observation and gives an env-ready action, one per step,
+        for :class:`rlmesh.numpy.Model`.
         """
 
         def predict(raw_obs: Any) -> ActionT:
@@ -211,12 +174,7 @@ class AdapterBase(ABC, Generic[ActionT]):
 
 @final
 class Adapter(AdapterBase[NumpyArray]):
-    """A resolved env-to-model adapter; build instances with ``resolve()``.
-
-    Declarative plans run in the native ``rlmesh-adapters`` core; custom
-    inputs run their host-language transforms on the raw Python
-    observation.
-    """
+    """A resolved env-to-model adapter; build one with :func:`resolve`."""
 
     def __init__(
         self,
@@ -240,13 +198,8 @@ class Adapter(AdapterBase[NumpyArray]):
     ) -> Value:
         """Convert a raw env observation into a canonical Value-tree payload.
 
-        The result is the model input payload *tree* (a nested dict/list, or a
-        bare leaf for a single-leaf model input) -- the same shape the model's
-        ``predict`` receives. Only the observation keys the plan actually reads
-        are encoded and sent across the native boundary, so an unused -- possibly
-        unencodable -- observation key never aborts a step. Custom inputs still
-        see the full raw observation. Inputs that request frame history are
-        stacked here from a rolling buffer, cleared by :meth:`reset`.
+        Only the observation keys the plan reads are encoded, so a key nobody uses never
+        stops a step. Custom inputs still see the whole raw observation.
         """
         obs: Mapping[str, Any] = (
             raw_obs if isinstance(raw_obs, Mapping) else {_OBS_ROOT_KEY: raw_obs}
@@ -276,8 +229,8 @@ class Adapter(AdapterBase[NumpyArray]):
     def transform_obs(self, raw_obs: RawObs) -> Any:
         """Convert a raw env observation into the model input payload.
 
-        Returns the payload tree (a dict for a Dict-shaped model input, a bare
-        array/scalar for a single-leaf input, a list for a Tuple-shaped input).
+        The payload has the shape of the model's input: a dict, a list for a tuple, or a
+        bare value for a single leaf.
         """
         bridge = _numpy_value_bridge()
         return from_value(
@@ -300,14 +253,14 @@ class Adapter(AdapterBase[NumpyArray]):
         stop = shim.offset + shim.width
         base = cast("NumpyArray", leaf[shim.offset : stop])
         out = cast("NumpyArray", np.asarray(shim.from_base(base)))
-        # Reject a non-1-D return rather than flattening it, which could reorder elements.
+        # Refused, not flattened: that could reorder the elements.
         if out.ndim != 1 or int(out.size) != shim.width:
             raise ValueError(
                 f"custom encoding {shim.name!r} for {placement!r} must "
                 f"return a flat width-{shim.width} vector, from_base returned "
                 f"shape {out.shape}"
             )
-        # Copy: the slice write below must not mutate the payload the caller holds.
+        # A copy: the caller holds the payload.
         repacked = cast("NumpyArray", leaf.astype(np.dtype(shim.dtype)))
         repacked[shim.offset : stop] = out
         return repacked
@@ -317,12 +270,9 @@ class Adapter(AdapterBase[NumpyArray]):
     ) -> None:
         """Advance the frame windows for a step that predicted nothing.
 
-        Every input that declares a ``stack`` still sees its frame, so windows
-        hold consecutive steps. Only the observation keys the plan reads are
-        encoded and no custom transform runs. The step is counted, so the next
-        converted action is recorded as executed here for a part reading the
-        previous action. A no-op for a plan with no per-episode history. Without
-        ``input_bridge`` the observation is read as NumPy.
+        Runs no custom transform. The step is counted, so a part reading the previous
+        action finds the one executed here. Without ``input_bridge`` the observation is
+        read as NumPy.
         """
         if not self._history_keys:
             return
@@ -338,28 +288,23 @@ class Adapter(AdapterBase[NumpyArray]):
     def history_windows(self) -> tuple[tuple[str, int, int], ...]:
         """``(placement, span, frame_bytes)`` per frame window, per live episode.
 
-        ``span`` is how many *consecutive* frames the window holds to reach its
-        oldest offset (4 for ``stack=4``, 7 for ``stack=4, stride=2``);
-        ``frame_bytes`` is one processed frame, or ``0`` when the env's camera
-        resolution was not derivable. A caller sizes an admission budget from
-        ``num_envs * sum(span * frame_bytes)``.
+        ``span`` is how many *consecutive* frames are held to reach the oldest one (7 for
+        ``stack=4, stride=2``). ``frame_bytes`` is ``0`` when the env's camera size is
+        unknown.
         """
         return tuple(self._plan.history_windows())
 
     def history_keys(self) -> tuple[str, ...]:
-        """Canonical placements of the inputs that hold a frame window.
+        """Canonical placements of the inputs that hold per-episode history.
 
-        Empty when the model declares no ``stack``; :meth:`observe` is then a
-        no-op and a caller may skip it.
+        Empty means :meth:`observe` does nothing and may be skipped.
         """
         return self._history_keys
 
     def reset(self) -> None:
         """Clear the frame-history windows at an episode boundary.
 
-        Used on the local per-episode loop (a single env); the served path keeps
-        its own episode-keyed buffers in the engine, so this is the local-path
-        counterpart.
+        Only for the local loop of a single env: a served model keeps its own windows.
         """
         self._plan.reset_history()
 
@@ -373,7 +318,7 @@ class Adapter(AdapterBase[NumpyArray]):
                 "a CustomEncoding on an action component requires the model to "
                 "emit a flat array action, not a mapping"
             )
-        # Copy: the slice writes below must not mutate the caller's array.
+        # A copy: the array is the caller's.
         action = cast("NumpyArray", np.array(raw_action, dtype=np.float64))
         if action.ndim != 1:
             raise ValueError(
@@ -422,13 +367,8 @@ class Adapter(AdapterBase[NumpyArray]):
         )
 
     def serve_route(self, bridge: ValueBridge) -> dict[str, object]:
-        """The served-route payload the native engine drives.
-
-        Hands the engine the native plan plus the host (Python) holes as
-        Value-tree callables. Serve path only; :meth:`transform_obs_value` is the
-        in-process path.
-        """
-        # The served engine looks host holes up by ``NodePath::to_string()``.
+        """Return the native plan and the Python holes the served engine calls."""
+        # The engine finds these by ``NodePath::to_string()``.
         customs = {
             render_placement(segments): _serve_custom(transform, bridge)
             for segments, transform in self._customs.items()
@@ -452,11 +392,6 @@ class Adapter(AdapterBase[NumpyArray]):
         }
 
     def _serve_obs_encodings(self, payload: Value) -> Value:
-        """Repack enc-shimmed obs payload leaves (neutral tree in, tree out).
-
-        The served engine hands the whole assembled payload tree; scatter each
-        shim into its placement path within that tree.
-        """
         numpy_bridge = _numpy_value_bridge()
         result: Value = payload
         for shim in self._obs_enc_shims:
@@ -471,7 +406,6 @@ class Adapter(AdapterBase[NumpyArray]):
         return result
 
     def _serve_action_encodings(self, action: Value) -> Value:
-        """Repack enc-shimmed action segments back to base (neutral in/out)."""
         numpy_bridge = _numpy_value_bridge()
         raw = self._apply_action_enc(from_value(action, numpy_bridge))
         return to_value(raw, numpy_bridge)
@@ -495,15 +429,11 @@ class Adapter(AdapterBase[NumpyArray]):
         return "\n".join(lines)
 
     def advisories(self) -> list[Advisory]:
-        """Per-env data-loss / fabrication notes for this resolved adapter.
+        """Per-env data-loss and fabrication notes for this resolved adapter.
 
-        The "warn" subset of :meth:`explain` -- e.g. a camera the env did not
-        provide that is being zero-filled, or an aspect crop that drops pixels.
-        Each note carries a ``severity``: ``"info"`` for benign hints and
-        ``"caution"`` when the adapter substituted or fabricated model-visible
-        data (a zero-filled frame) -- the tier a managed
-        runner or eval harness may want to hard-fail on. ``str(note)`` is the
-        message; empty when nothing noteworthy happened.
+        ``severity`` is ``"caution"`` where the adapter made up or replaced data the model
+        sees (a camera bound under another role, a zero-filled frame), and ``"info"`` for
+        the rest. ``str(note)`` is the message.
         """
         return list(self._plan.advisories())
 
