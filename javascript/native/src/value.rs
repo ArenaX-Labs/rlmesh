@@ -1,5 +1,3 @@
-//! Values as JavaScript has them: numbers, strings, typed arrays, and objects and arrays of those.
-
 use napi::bindgen_prelude::{
     Array, BigInt64Array, BigUint64Array, Float32Array, Float64Array, FromNapiValue, Int8Array,
     Int16Array, Int32Array, JsValue, Null, Object, ToNapiValue, TypedArray, TypedArrayType,
@@ -11,8 +9,7 @@ use rlmesh::{DType, Metadata, Tensor, Value};
 
 use crate::errors::{core_err, invalid};
 
-/// A value on its way to or from JavaScript. An array of numbers has no shape there, and gets it
-/// back from its space ([`shaped`]).
+/// An array of numbers has no shape in JavaScript, and gets it back from its space ([`shaped`]).
 pub struct Js(pub Value);
 
 /// An object nested deeper than this is taken for one that contains itself.
@@ -173,8 +170,7 @@ fn tensor(array: &TypedArray) -> Result<Tensor> {
     Tensor::new(bytes, &[elements], dtype).map_err(|err| core_err(&err))
 }
 
-/// `value` with the shapes and kinds of `space`. What does not match is left for the caller's own
-/// check of the space.
+/// What does not match `space` is left for the caller's own check of it.
 pub fn shaped(space: &SpaceSpec, value: Value) -> Value {
     match value {
         Value::Tensor(flat) if space.kind() == SpaceKind::Box => {
@@ -207,8 +203,7 @@ pub fn shaped(space: &SpaceSpec, value: Value) -> Value {
     }
 }
 
-/// How `actual` differs from the space a program wrote down, as one sentence. Entries of `actual` that
-/// were not written down are no difference, and neither are bounds.
+/// Entries of `actual` that the program did not write down are no difference, and neither are bounds.
 pub fn difference(path: &str, written: &SpaceSpec, actual: &SpaceSpec) -> Option<String> {
     if let (Some(written), Some(actual)) =
         (written.to_space().as_dict(), actual.to_space().as_dict())

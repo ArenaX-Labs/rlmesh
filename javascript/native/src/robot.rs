@@ -18,7 +18,6 @@ use crate::{join_or_host, seconds};
 /// How long the host has to answer a cleared e-stop.
 const CLEAR_WAIT: Duration = Duration::from_secs(2);
 
-/// Packed values, or a text.
 type Bytes = Either<String, Uint8Array>;
 
 #[napi(object)]
@@ -94,10 +93,8 @@ impl Encoder {
     }
 }
 
-/// Attaches as `name` (the robot's participant id) to the session
-/// `address` names, placed by the hosting rule, declares `robot_json` (the
-/// authored map) and starts its publishers and edges. When the host drops it
-/// (a network gap past its presence grace) it joins again on its own.
+/// Joins, or hosts, the session at `address`. When the host drops the robot, as after a network gap past
+/// its presence grace, it joins again on its own.
 #[napi]
 pub async fn connect_robot(
     address: String,
@@ -135,8 +132,7 @@ impl NativeRobot {
             .ok_or_else(|| error("CLOSED", format!("robot {} is closed", self.name)))
     }
 
-    /// Gives a raw frame to the encoder thread, which publishes it. A frame that comes while its queue
-    /// is full is dropped.
+    /// A frame that comes while the encoder's queue is full is dropped.
     fn encode(&self, path: String, capture: i64, frame: Vec<u8>) -> Result<()> {
         let mut encoder = self.encoder.lock().map_err(failed)?;
         let encoder = match &mut *encoder {
@@ -164,7 +160,6 @@ impl NativeRobot {
         self.session.address().participant_invite(&self.name)
     }
 
-    /// Each part's published fields, by path.
     #[napi(getter)]
     pub fn fields(&self) -> Result<HashMap<String, Vec<Field>>> {
         let field = |f: &FieldSpec| Field {
@@ -179,7 +174,7 @@ impl NativeRobot {
             .collect())
     }
 
-    /// Publishes one sample of `path`, its fields in declaration order. Never waits.
+    /// Takes the fields in declaration order, and never waits.
     #[napi]
     pub fn publish(
         &self,
@@ -355,8 +350,7 @@ impl NativeRobot {
         })
     }
 
-    /// Detaches: the edges and publishers go, the host drops the parts, and
-    /// a session hosted here stops.
+    /// A session hosted here stops too.
     #[napi]
     pub async fn close(&self) -> Result<()> {
         if let Some(task) = self.rejoin_task.lock().ok().and_then(|mut t| t.take()) {

@@ -1,8 +1,5 @@
-//! The Node addon of the `rlmesh` npm package (`src/addon.ts` is its other side): environments and
-//! models over the `rlmesh` crate, and session hosts, robots and recorders over `rlmesh-session`.
-//!
-//! Nothing here blocks the JS thread on the network. An error's message starts with a line naming
-//! its code, which the wrapper sets on the error it throws.
+//! The Node addon of the `rlmesh` npm package; `src/addon.ts` is its other side. Nothing here blocks
+//! the JS thread on the network.
 
 use std::time::Duration;
 
@@ -43,7 +40,6 @@ fn init() {
     create_custom_tokio_runtime(runtime);
 }
 
-/// The session at `text`: joined, or hosted in this process when no host answers.
 async fn join_or_host(text: &str) -> Result<EmbeddedHost> {
     let address = Address::session(text).map_err(invalid)?;
     EmbeddedHost::start(&address, LEASE_GRACE)
@@ -56,7 +52,6 @@ fn seconds(seconds: f64) -> Result<Duration> {
         .map_err(|_| invalid(format!("{seconds} s is not a duration")))
 }
 
-/// The addon's version, which the package checks against its own.
 #[napi]
 pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")

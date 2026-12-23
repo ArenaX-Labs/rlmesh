@@ -1,5 +1,3 @@
-//! An environment whose code is JavaScript: served at an address, or run in this process.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -34,7 +32,7 @@ pub struct StepCall {
     pub action: Js,
 }
 
-/// What `reset` or `step` answered. A reset has only the first two.
+/// A reset has only the first two.
 #[napi(object, object_to_js = false)]
 pub struct Transition {
     pub observation: Js,
@@ -44,8 +42,7 @@ pub struct Transition {
     pub truncated: Option<bool>,
 }
 
-/// An environment as the package describes it. Spaces and tags are JSON. Each function serves every
-/// copy, and takes the copy's number.
+/// Spaces and tags are JSON. Each function serves every copy, and takes the copy's number.
 #[napi(object, object_to_js = false)]
 pub struct NativeEnv {
     pub copies: u32,
@@ -64,7 +61,7 @@ pub fn space(json: &str) -> Result<Space> {
     Ok(Space::new(space_spec_from_wire(spec)))
 }
 
-/// One copy, called from a thread of the library.
+/// Called from a thread of the library.
 struct JsEnv {
     env: Arc<NativeEnv>,
     copy: u32,
@@ -74,7 +71,6 @@ struct JsEnv {
 }
 
 impl NativeEnv {
-    /// Its copies, with its tags in their contract.
     pub fn into_copies(self, stop: &CancellationToken) -> Result<Vec<Box<dyn rlmesh::Env + Send>>> {
         let (observation_space, action_space) =
             (space(&self.observation_space)?, space(&self.action_space)?);
@@ -174,14 +170,12 @@ impl rlmesh::Env for JsEnv {
     }
 }
 
-/// A served environment.
 #[napi]
 pub struct NativeEnvServer {
     server: Arc<EnvServer>,
     stop: CancellationToken,
 }
 
-/// Serves every copy of `env` at `address`, from the library's own threads.
 #[napi]
 pub async fn serve_env(env: NativeEnv, address: Option<String>) -> Result<NativeEnvServer> {
     let stop = CancellationToken::new();
@@ -207,7 +201,6 @@ impl NativeEnvServer {
         self.server.address().to_string()
     }
 
-    /// Resolves once the server has stopped, or rejects with why it failed.
     #[napi]
     pub async fn wait(&self) -> Result<()> {
         let stopped = self.server.wait_async(None).await;

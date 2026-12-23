@@ -1,5 +1,3 @@
-//! A model whose code is JavaScript: run against an environment, or served to runs elsewhere.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -20,7 +18,6 @@ use crate::env::space;
 use crate::errors::{core_err, error, failed, invalid};
 use crate::value::{Js, difference, shaped};
 
-/// One observation, and whose it is.
 #[napi(object, object_from_js = false)]
 pub struct Observation {
     pub observation: Js,
@@ -30,7 +27,7 @@ pub struct Observation {
     pub asked: i64,
 }
 
-/// A model as the package describes it: with a spec, or with the spaces it was written for (JSON).
+/// With a spec, or with the spaces it was written for, as JSON.
 #[napi(object, object_to_js = false)]
 pub struct NativeModel {
     pub spec: Option<String>,
@@ -42,11 +39,10 @@ pub struct NativeModel {
     pub episode_end: Option<Callback<String, ()>>,
 }
 
-/// The program's `predict`, as the library asks it.
 struct JsModel {
     predict: Callback<Vec<Observation>, Vec<Js>>,
     episode_end: Option<Callback<String, ()>>,
-    /// The observation space and the action space it was written for.
+    /// The observation space and the action space.
     spaces: Option<(Space, Space)>,
     stop: CancellationToken,
 }
@@ -64,7 +60,7 @@ impl JsModel {
         found.map_or(Ok(()), |message| Err(Error::invalid_argument(message)))
     }
 
-    /// Every row is asked for at once, and the package answers when all have.
+    /// Asks for every row at once.
     fn predict(
         &self,
         observations: Vec<Value>,
@@ -110,8 +106,7 @@ fn chunk_shaped(action: &SpaceSpec, answer: Value) -> Value {
     }
 }
 
-/// A model that answers one action, and one that answers a list of this many. The library knows which
-/// from the type.
+/// The library reads from the type whether a model answers one action or a list of them.
 struct ActionPolicy(JsModel);
 struct ChunkPolicy(JsModel, u32);
 
@@ -187,7 +182,6 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long the runs that use it have to leave before that.
 const LEAVE_TIME: Duration = Duration::from_millis(50);
 
-/// A served model.
 #[napi]
 pub struct NativeModelServer {
     address: String,
@@ -195,7 +189,6 @@ pub struct NativeModelServer {
     stopped: watch::Receiver<Option<std::result::Result<(), String>>>,
 }
 
-/// Serves `model` at `address`, from the library's own threads.
 #[napi]
 pub async fn serve_model(model: NativeModel, address: String) -> Result<NativeModelServer> {
     let stop = CancellationToken::new();
@@ -244,7 +237,6 @@ impl NativeModelServer {
         self.address.clone()
     }
 
-    /// Resolves once the server has stopped, or rejects with why it failed.
     #[napi]
     pub async fn wait(&self) -> Result<()> {
         let mut stopped = self.stopped.clone();
