@@ -1,11 +1,3 @@
-//! A simulated env on the pair channel ([`rlmesh_session::channel`]): the env serves one
-//! driver, which dials it over one link, runs one handshake and sends sealed requests. Nothing
-//! runs in the background but the channel's keep-alive. A run's own env in one process is a
-//! direct call, with no listener and no handshake.
-//!
-//! A robot session's host refuses the pair handshake with [`channel::Error::NotChannel`], and
-//! the driver says so: an env is never reached through a session.
-
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -42,8 +34,8 @@ use crate::lockstep::stop;
 
 mod admit;
 
-/// Set to `1` to serve a run's in-process env on the pair channel on loopback and dial it,
-/// rather than calling it: tests keep the wire exercised in one process.
+/// Set to `1`, a run's in-process env is served and dialled on loopback: tests keep the wire
+/// exercised.
 #[doc(hidden)]
 pub const IN_PROCESS_WIRE_VAR: &str = "RLMESH_IN_PROCESS_WIRE";
 
@@ -54,22 +46,16 @@ fn flag(var: &str) -> bool {
     )
 }
 
-/// Whether a run's in-process env is served on the wire ([`IN_PROCESS_WIRE_VAR`]).
 #[doc(hidden)]
 pub fn in_process_wire() -> bool {
     flag(IN_PROCESS_WIRE_VAR)
 }
 
-/// What this process did on the env path, for tests: pair servers listened, pair dials, and
-/// in-process envs called directly.
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EnvPathCounts {
-    /// Pair servers started.
     pub listens: u64,
-    /// Pair dials started.
     pub dials: u64,
-    /// In-process envs connected by a direct call.
     pub direct: u64,
 }
 
@@ -77,7 +63,6 @@ static LISTENS: AtomicU64 = AtomicU64::new(0);
 static DIALS: AtomicU64 = AtomicU64::new(0);
 static DIRECT: AtomicU64 = AtomicU64::new(0);
 
-/// What this process did on the env path so far.
 #[doc(hidden)]
 pub fn env_path_counts() -> EnvPathCounts {
     EnvPathCounts {
@@ -93,7 +78,6 @@ struct Ready {
     description: Arc<LockstepDescription>,
 }
 
-/// Where an env server is: binding (calls wait), serving, or stopped (calls are refused).
 #[derive(Clone)]
 enum Phase {
     Binding,
@@ -104,13 +88,11 @@ enum Phase {
 type ReadyRx = watch::Receiver<Phase>;
 type ReadyTx = watch::Sender<Phase>;
 
-/// How long a stopping env server waits for its calls in flight when its options name no bound.
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// How long past its deadline a stopping server waits for its transport to close.
 const CLOSE_GRACE: Duration = Duration::from_secs(1);
 
-/// The in-process host part of a run's local env address: never dialled.
+/// Never dialled.
 const IN_PROCESS_HOST: &str = "127.0.0.1:0";
 
 struct Slot {
@@ -134,12 +116,9 @@ fn lock_in_process() -> std::sync::MutexGuard<'static, InProcess> {
     in_process().lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// How many reservations a process keeps unbound at most: past it the oldest is dropped, so
-/// runs whose setup failed before binding do not grow the table without end.
+/// Past it the oldest goes: a run whose setup failed before binding may never give its own back.
 const RESERVED_AT_MOST: usize = 1024;
 
-/// A fresh session name for a run's env served in this process and called directly: an env
-/// bound under it serves no listener, and only a driver in this process reaches it.
 pub(crate) fn reserve_in_process() -> String {
     let session = format!("run-{}", uuid_suffix());
     let mut table = lock_in_process();
@@ -153,7 +132,6 @@ pub(crate) fn reserve_in_process() -> String {
     format!("{IN_PROCESS_HOST}/{session}")
 }
 
-/// Gives back the reservation of `address`, a run's address whose env was never bound.
 pub(crate) fn release_reserved(address: &str) {
     let Ok(parsed) = Address::participant(address) else {
         return;
@@ -165,14 +143,12 @@ pub(crate) fn release_reserved(address: &str) {
     }
 }
 
-/// How many run addresses this process reserved and has not bound yet, for tests.
 #[doc(hidden)]
 pub fn reserved_in_process() -> usize {
     lock_in_process().reserved.len()
 }
 
-/// The table key of a run's in-process address: only the exact keyless placeholder host, so an
-/// address of another host, or one with a key, never reaches a local env.
+/// Only the exact keyless placeholder host, so no other address ever reaches a local env.
 fn in_process_key(address: &Address) -> Option<String> {
     let host = address.host.as_ref()?.to_string();
     if host != IN_PROCESS_HOST || address.key.is_some() {
@@ -200,12 +176,8 @@ fn in_process_slot(address: &str) -> Option<Arc<Slot>> {
     lock_in_process().bound.get(&key).cloned()
 }
 
-/// An env address bound for serving ([`bind_env`]): a pair server listening, or a run's env in
-/// this process.
 pub enum EnvBinding {
-    /// A pair server, listening.
     Pair(Box<PairServer>),
-    /// A run's env in this process, called directly.
     InProcess(Box<InProcessServer>),
 }
 
@@ -221,7 +193,6 @@ impl std::fmt::Debug for EnvBinding {
     }
 }
 
-/// A pair server for an env, its handler set once it serves.
 pub struct PairServer {
     serving: Arc<Serving>,
     shared: Arc<PairShared>,
@@ -230,7 +201,6 @@ pub struct PairServer {
     invite: String,
 }
 
-/// A run's env in this process.
 pub struct InProcessServer {
     key: String,
     address: String,
@@ -266,26 +236,10 @@ async fn occupied(base: SocketAddr) -> bool {
     )
 }
 
-/// Binds an env's participant address for serving. A run's in-process env (an address
-/// [`local_run_session`](crate::lockstep::local_run_session) made) is bound in this process
-/// with no listener. Any other address listens as a pair server.
-///
-/// # Errors
-/// [`GymError::Config`] for an address that does not parse or cannot be listened at, and
-/// [`GymError::Session`] naming what is served at a port something else listens on.
 pub async fn bind_env(address: &str) -> Result<EnvBinding, GymError> {
     bind_env_with(address, &crate::ServeOptions::default()).await
 }
 
-/// [`bind_env`], a pair server protecting its driver's connection as `serve` says: its
-/// `protection` (`None`: as `RLMESH_PAIR_PROTECTION` names, else integrity on a loopback address
-/// and encrypted on any other) and its `suites` (`None`: as `RLMESH_PAIR_SUITES` names, else
-/// classical only). An env bound in this process has no pair connection to protect.
-///
-/// # Errors
-/// As [`bind_env`], and [`GymError::Config`] for a `RLMESH_PAIR_PROTECTION` or
-/// `RLMESH_PAIR_SUITES` that names no level or an unknown suite, or post-quantum suites only with
-/// integrity-only payloads.
 pub async fn bind_env_with(
     address: &str,
     serve: &crate::ServeOptions,
@@ -342,8 +296,6 @@ pub async fn bind_env_with(
 }
 
 impl EnvBinding {
-    /// The crypto suites its listener enforces: `None` for an env called in this
-    /// process, which has no pair connection.
     pub fn pair_suites(&self) -> Option<rlmesh_session::crypto::Suites> {
         match self {
             Self::Pair(server) => Some(server.serving.config().suites),
@@ -351,8 +303,6 @@ impl EnvBinding {
         }
     }
 
-    /// The full address drivers connect to: an invite, key included, or an in-process env's own
-    /// address.
     pub fn address(&self) -> String {
         match self {
             Self::Pair(server) => server.invite.clone(),
@@ -360,7 +310,6 @@ impl EnvBinding {
         }
     }
 
-    /// Stops a binding that never served.
     pub async fn close(self) {
         match self {
             Self::Pair(server) => close_serving(server.serving).await,
@@ -368,11 +317,6 @@ impl EnvBinding {
         }
     }
 
-    /// Serves `env` until `shutdown` fires.
-    ///
-    /// # Errors
-    /// [`GymError::Map`] for an env that maps to no robot, [`GymError::Closed`] when its server
-    /// stops answering, and [`GymError::Timeout`] when its calls outlast the stop.
     pub async fn serve(
         self,
         env: Arc<dyn Served>,
@@ -470,11 +414,7 @@ async fn close_serving(serving: Arc<Serving>) {
     }
 }
 
-/// What a pair env answers a describe with: `map`'s parts normalised as `robot`'s, channel ids
-/// assigned in declaration order as a session host assigns them, and bound into `map`.
-///
-/// # Errors
-/// [`GymError::Map`] when the parts do not normalise or bind.
+/// Channel ids go in declaration order, as a session host assigns them.
 pub fn describe(robot: &ParticipantId, map: &mut GymMap) -> Result<LockstepDescription, GymError> {
     let mut parts = rlmesh_session::spec::normalise_within(
         robot,
@@ -517,7 +457,6 @@ async fn plan_ahead(
     Ok(LockstepResult::Obs(Box::default()))
 }
 
-/// Plays `play`, its interim replies as `answers`, and returns its last.
 async fn stream(
     handler: &dyn LockstepHandler,
     play: rlmesh_session::wire::LockstepPlay,
@@ -528,7 +467,6 @@ async fn stream(
     Ok(LockstepResult::Ticks(Box::new(ticks)))
 }
 
-/// A play's interim replies, as the channel's answers to its request.
 struct Streamed<'a>(&'a mut Answers);
 
 impl TickOut for Streamed<'_> {
@@ -542,8 +480,6 @@ impl TickOut for Streamed<'_> {
     }
 }
 
-/// The pair handler of an env. Its calls run in the order they arrive ([`admit`]): lane-scoped
-/// requests of a lane endpoint side by side, everything else one at a time.
 struct PairEnv(Arc<PairShared>);
 
 struct PairShared {
@@ -554,21 +490,17 @@ struct PairShared {
     resets: Mutex<Resets>,
 }
 
-/// The lanes the newest connection may step: those whose last reset on it succeeded. It steps no
-/// other, since another client, a step this one lost sight of, or a reset that failed halfway may
-/// have left the env in the middle of an episode.
+/// A lane steps only after a reset on the newest connection: another client, a lost step or a
+/// failed reset may have left it in the middle of an episode.
 #[derive(Default)]
 struct Resets {
     generation: u32,
-    /// Whether a lane not in `apart` was reset.
+    /// Whether the lanes not in `apart` were reset.
     every: bool,
-    /// The lanes that are not as `every` says.
     apart: HashSet<u32>,
 }
 
 impl Resets {
-    /// Connection `generation` has now reset `lanes` of `count` (empty: every lane), or, before a
-    /// reset of them runs, has not.
     fn set(&mut self, generation: u32, lanes: &[u32], count: u32, reset: bool) {
         if self.generation != generation {
             *self = Self {
@@ -589,7 +521,6 @@ impl Resets {
         }
     }
 
-    /// The first of `lanes` (empty: all `count`) that connection `generation` may not step.
     fn missing(&self, generation: u32, lanes: &[u32], count: u32) -> Option<u32> {
         let ours = self.generation == generation;
         let missing = |lane: &u32| !ours || self.every == self.apart.contains(lane);
@@ -607,8 +538,7 @@ fn failure(err: &GymError) -> LockstepResult {
     )
 }
 
-/// What a call asks of the env's handler, taken out of its operation before any await, so a
-/// step's task is sized for a step.
+/// Taken out of the operation before any await, so a step's task is sized for a step.
 enum Work {
     Done(LockstepResult),
     Render(u32),
@@ -681,9 +611,7 @@ impl PairShared {
         self.resets.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The lanes `op` runs on beside other lane-scoped calls, `None` when it runs alone:
-    /// anything but a lane-scoped request of a lane endpoint, and anything that arrives before
-    /// the env serves.
+    /// `None` runs alone.
     fn scope(&self, op: &LockstepOp) -> Option<Vec<u32>> {
         let lanes = match op {
             LockstepOp::Step(step) => step.lanes.clone(),
@@ -706,8 +634,7 @@ impl PairShared {
         }
     }
 
-    /// `work`, or its refusal when it advances a lane that connection `generation` has not reset.
-    /// It takes the work: a borrow in the calling task would keep the task's copy while it runs.
+    /// Takes the work: a borrow would keep the calling task's copy while it runs.
     fn reset_first(&self, generation: u32, work: Work, count: u32) -> Work {
         let lanes = match &work {
             Work::Request(Request::Step(step)) => &step.lanes,
@@ -721,7 +648,7 @@ impl PairShared {
         }
     }
 
-    /// Runs the reset `work`: its lanes may be stepped again only once it has succeeded.
+    /// Cleared first: a reset that fails halfway leaves its lanes refused.
     async fn reset(
         &self,
         handler: &dyn LockstepHandler,
@@ -812,8 +739,8 @@ impl PairShared {
         if matches!(result, Err(GymError::Stopped)) {
             return self.refuse_stopped(Some(ticket), answers).await;
         }
-        // The answer goes out before the ticket ends, so a stopping server that waits for an
-        // idle queue has every answer of its last calls.
+        // Sent before the ticket ends, so a stopping server that waits for an idle queue has every
+        // answer.
         answers.finish(Ok(Answer::Env(LockstepResponse {
             request_id: 0,
             result: result.unwrap_or_else(|err| failure(&err)),
@@ -827,8 +754,8 @@ impl PairShared {
         };
         drop(ticket);
         self.abandoned.send_modify(|n| *n += 1);
-        // A run ends at its first refusal, so it follows the steps other lanes are still in, as an
-        // answer: a refusal of the channel's own may overtake them.
+        // A run ends at its first refusal, so this follows the steps other lanes are still in, as
+        // an answer: a refusal of the channel's own may overtake them.
         self.admission.until_idle().await;
         answers.finish(Ok(Answer::Env(LockstepResponse {
             request_id: 0,
@@ -838,8 +765,7 @@ impl PairShared {
 }
 
 impl channel::Handler for PairEnv {
-    /// Runs in the server's dispatch, one call at a time in the order they arrive: it takes the
-    /// call's ticket there and runs the call in a task of its own.
+    /// Takes the ticket in the server's dispatch, so calls queue in the order they arrive.
     fn handle(&self, call: Call, answers: Answers) -> impl Future<Output = ()> + Send {
         let arrived = std::time::Instant::now();
         let shared = Arc::clone(&self.0);
@@ -854,7 +780,6 @@ impl channel::Handler for PairEnv {
     }
 }
 
-/// What a pair env server has seen, for tests.
 #[doc(hidden)]
 #[derive(Clone)]
 pub struct PairProbe {
@@ -863,12 +788,10 @@ pub struct PairProbe {
 }
 
 impl PairProbe {
-    /// What its transport received and sent, while it serves.
     pub fn stats(&self) -> Option<channel::ServingStats> {
         self.serving.upgrade().map(|serving| serving.stats())
     }
 
-    /// Its live connections' generations, while it serves.
     pub fn live(&self) -> Vec<u32> {
         self.serving
             .upgrade()
@@ -876,44 +799,36 @@ impl PairProbe {
             .unwrap_or_default()
     }
 
-    /// The name of live connection `generation`'s client.
     pub fn client(&self, generation: u32) -> Option<ParticipantId> {
         self.serving
             .upgrade()
             .and_then(|serving| serving.client(generation))
     }
 
-    /// The port it listens on.
     pub fn port(&self) -> Option<u16> {
         self.serving
             .upgrade()
             .and_then(|serving| serving.address().map(|address| address.base.port()))
     }
 
-    /// Describes it answered.
     pub fn describes(&self) -> u64 {
         self.shared.describes.load(Ordering::Relaxed)
     }
 
-    /// Env calls it dropped unrun because their caller cancelled them or went away while they
-    /// queued.
     pub fn abandoned(&self) -> u64 {
         *self.shared.abandoned.borrow()
     }
 
-    /// Waits until it has dropped `count` env calls unrun.
     pub async fn until_abandoned(&self, count: u64) {
         let mut abandoned = self.shared.abandoned.subscribe();
         let _ = abandoned.wait_for(|n| *n >= count).await;
     }
 
-    /// Waits until at least `count` env calls are queued or running.
     pub async fn until_calls(&self, count: usize) {
         self.shared.admission.until(|n| n >= count).await;
     }
 
-    /// Waits, up to `within`, until every reply it has handed over so far is delivered:
-    /// whether they all were. True once it stopped serving.
+    /// True once it stopped serving.
     pub async fn settled(&self, within: std::time::Duration) -> bool {
         match self.serving.upgrade() {
             Some(serving) => serving.flush(tokio::time::Instant::now() + within).await,
@@ -923,7 +838,6 @@ impl PairProbe {
 }
 
 impl EnvBinding {
-    /// A pair server's probe, for tests.
     #[doc(hidden)]
     pub fn pair_probe(&self) -> Option<PairProbe> {
         match self {
@@ -936,7 +850,6 @@ impl EnvBinding {
     }
 }
 
-/// A driver's link to a pair env.
 pub struct PairLink {
     open: tokio::sync::RwLock<Option<Connection>>,
     closing: CancellationToken,
@@ -985,8 +898,6 @@ fn call_error(err: channel::Error, robot: &ParticipantId) -> GymError {
     }
 }
 
-/// A pair channel failure as the lockstep path reports it: busy reads as a held lease, so it
-/// says the env is held by another driver.
 pub(crate) fn connect_error(err: channel::Error) -> GymError {
     use channel::Error;
     use channel::core::ChannelError;
@@ -1022,15 +933,13 @@ pub(crate) fn connect_error(err: channel::Error) -> GymError {
     }
 }
 
-/// The bound on a remote env call: the caller's, else the remote exchange's default.
 fn bound(timeout: Option<Duration>) -> Duration {
     timeout.unwrap_or(crate::lockstep::exchange::DEFAULT_TIMEOUT)
 }
 
 impl PairLink {
-    /// Sends `op` and waits for its answer, up to `timeout` ([`bound`]) from this call, the wait
-    /// for the link included: the only bound on an env call that hangs while its server stays
-    /// alive. Past it the call is cancelled on the server and fails with [`GymError::Timeout`].
+    /// `timeout` includes the wait for the link. It is the only bound on an env call that hangs
+    /// while its server lives.
     async fn ask(
         &self,
         op: LockstepOp,
@@ -1144,7 +1053,6 @@ impl PairLink {
         }
     }
 
-    /// Closes the link: calls in flight end at once, then the connection closes.
     async fn close(&self) {
         self.closing.cancel();
         let open = self.open.write().await.take();
@@ -1214,8 +1122,7 @@ impl LockstepLink for PairLink {
     }
 }
 
-/// A pair link's hold: releasing or dropping it closes the link, on the library's runtime, so a
-/// release that is itself cancelled still closes it.
+/// Closes on the library's runtime, so a release that is itself cancelled still closes the link.
 struct PairKeep(Option<Arc<PairLink>>);
 
 fn close_off_caller(link: Arc<PairLink>) -> tokio::task::JoinHandle<()> {
@@ -1240,8 +1147,7 @@ impl Drop for PairKeep {
     }
 }
 
-/// A direct link to a run's env in this process, for one driver's hold: once the hold ends,
-/// it and every clone of it refuse to call the env.
+/// Once the hold ends, it and every clone of it refuse to call the env.
 struct HeldLink {
     link: DirectLink,
     open: Arc<AtomicBool>,
@@ -1326,14 +1232,12 @@ impl Drop for DirectKeep {
     }
 }
 
-/// A pair env, or an in-process one, reached by a driver: its link and parts.
 pub(crate) struct Paired {
     pub(crate) link: Arc<dyn LockstepLink>,
     pub(crate) keep: Option<Box<dyn Keep>>,
     pub(crate) description: LockstepDescription,
 }
 
-/// How long a driver redials an env that serves another driver.
 const BUSY_GRACE: Duration = Duration::from_secs(1);
 const REDIAL_EVERY: Duration = Duration::from_millis(20);
 
@@ -1381,15 +1285,8 @@ async fn reach_in_process(slot: Arc<Slot>, timeout: Duration) -> Result<Paired, 
     })
 }
 
-/// Reaches the env at `address` as a pair: in this process by a direct call when a run bound it
-/// here, else over the pair channel (`ride` lets a client in the server's process use its Zenoh
-/// session). Nothing that listens there by the deadline is a timeout, and a robot session's host
-/// is refused by name.
-///
-/// The driver dials as `id`, or under a fresh random name: a dial under the name of a live
-/// connection supersedes it, so only a caller that names itself takes an env over. A server
-/// offering less protection than `options`' minimum ([`least`]) is refused, and the handshake
-/// runs one of `options`' suites (`None`: the environment's or classical).
+/// A dial under the name of a live connection supersedes it, so only a caller that names itself
+/// takes an env over.
 pub(crate) async fn reach(
     address: &str,
     id: Option<&str>,
@@ -1510,8 +1407,6 @@ pub(crate) async fn reach(
     })
 }
 
-/// The least protection a driver accepts: `explicit`, else what `RLMESH_PAIR_MIN_PROTECTION`
-/// names, else integrity.
 pub(crate) fn least(
     explicit: Option<crate::Protection>,
 ) -> Result<rlmesh_session::crypto::Security, GymError> {
@@ -1522,7 +1417,6 @@ pub(crate) fn least(
         .unwrap_or(channel::core::DEFAULT_SECURITY))
 }
 
-/// Why a driver of this build cannot step the env `description` describes one tick per request.
 fn runnable(
     description: &LockstepDescription,
     robot: &ParticipantId,
@@ -1554,22 +1448,16 @@ fn clock_name(clock: ClockMode) -> &'static str {
     }
 }
 
-/// Whether this machine has the key of a keyless address ([`keyed_by`]).
 pub(crate) enum Keyed {
-    /// It has it.
     Yes,
-    /// It has none: the address names another machine, or what listens there wrote no key
-    /// this user can read within [`KEY_FILE_GRACE`]. The dial says what is missing.
+    /// Another machine's key, or none this user can read in time: the dial says what is missing.
     Missing,
-    /// Nothing listened there by the deadline.
     Expired,
 }
 
-/// How long a keyless address's server may listen before its key file is written.
+/// A server listens before its key file is written.
 const KEY_FILE_GRACE: Duration = Duration::from_millis(500);
 
-/// Whether this machine has the key of the keyless address `session`: now, or once a server on
-/// loopback that is starting writes its key file, up to `deadline`.
 pub(crate) async fn keyed_by(
     session: &rlmesh_session::SessionAddress,
     deadline: tokio::time::Instant,
@@ -1598,7 +1486,6 @@ pub(crate) async fn keyed_by(
     }
 }
 
-/// How often a driver looks for the key file of a loopback server that is starting.
 const KEY_POLL: Duration = Duration::from_millis(50);
 
 #[cfg(test)]

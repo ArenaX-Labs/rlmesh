@@ -1,15 +1,3 @@
-//! A served model on the pair channel: one sealed request, one reply, on `m/{model}`.
-//!
-//! A [`ModelHandler`] is answered by [`ModelService`]: routes resolve off the predict lock,
-//! every forward runs under it, and each group of a predict gets its own outcome.
-//! [`ModelBinding`] listens as a pair server that many drivers dial at once, each pairwise with
-//! its own keys; the driver side is a [`ModelLink`]. A model coalesces predicts from every
-//! driver into one handler call ([`BatchOptions`]).
-//!
-//! The first [`ModelService::close`] refuses new requests and waits for every accepted one to
-//! land, then releases the routes and runs `on_close`; every close waits for that, up to its
-//! deadline.
-
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -87,8 +75,8 @@ struct Route {
     action_space: SpaceSpec,
 }
 
-/// Answers a served model's requests with a [`ModelHandler`].
 pub struct ModelService<H> {
+    /// Held for every forward; a resolve does not wait for it.
     handler: Arc<Mutex<H>>,
     setup: Option<Arc<dyn ModelRouteSetup>>,
     reset_options: Option<Arc<dyn ModelResetOptions>>,

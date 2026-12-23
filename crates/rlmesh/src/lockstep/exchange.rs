@@ -1,14 +1,3 @@
-//! The lockstep exchange: one request, one reply, per step.
-//!
-//! ```text
-//! driver ──LockstepStep{epoch, step, lanes, commands}──▶ env
-//! driver ◀──LockstepReply{step, observations, reward, terminated, truncated, episode_ids}── env
-//! ```
-//!
-//! The env side is a [`LockstepHandler`]. The driver reaches it through a [`LockstepLink`]: a
-//! [`DirectLink`] (a function call) in the same process, otherwise a
-//! [`PairLink`](crate::lockstep::PairLink) (a sealed request on the pair channel).
-
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -24,17 +13,14 @@ use tokio_util::sync::CancellationToken;
 use crate::ErrorCode;
 use crate::lockstep::error::{GymError, failure_from_json};
 
-/// One lockstep request.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Request {
-    /// Reset lanes.
     Reset(LockstepReset),
-    /// Step lanes: exactly one wrapped step.
     Step(LockstepStep),
 }
 
 impl Request {
-    /// The lanes it names; empty is every lane.
+    /// Empty is every lane.
     pub fn lanes(&self) -> &[u32] {
         match self {
             Self::Reset(reset) => &reset.lanes,
@@ -43,12 +29,8 @@ impl Request {
     }
 }
 
-/// Where a play's ticks go as they are played: each call carries one or more consecutive ticks.
 pub trait TickOut: Send {
-    /// Sends `ticks` on.
-    ///
-    /// # Errors
-    /// [`GymError::Closed`] once nobody reads them: the play stops before its next tick.
+    /// An error once nobody reads the ticks: the play stops before its next one.
     fn send(&mut self, ticks: LockstepTicks) -> Result<(), GymError>;
 }
 
@@ -60,37 +42,28 @@ pub(crate) fn no_play(what: &str) -> GymError {
     )
 }
 
-/// The env side of the exchange.
 #[async_trait]
 pub trait LockstepHandler: Send + Sync + 'static {
-    /// Answers one request.
     async fn handle(&self, request: Request) -> Result<LockstepReply, GymError>;
 
-    /// Renders lane `lane`'s frame as PNG bytes; by default there is none.
     async fn render(&self, _lane: u32) -> Result<Option<Bytes>, GymError> {
         Ok(None)
     }
 
-    /// Whether several lane-scoped requests may run at once (a lane
-    /// endpoint, v1's `subset_step`).
     fn concurrent(&self) -> bool {
         false
     }
 
-    /// Whether it plays chunks of ticks ([`Self::play`]).
     fn plays(&self) -> bool {
         false
     }
 
-    /// Whether it hands an env that chunks itself its plans ([`Self::plan`]); the default is
-    /// [`Self::plays`].
     fn plans(&self) -> bool {
         self.plays()
     }
 
-    /// Plays `play`, sending its ticks to `out` as they are ready, and returns the last of them,
-    /// whose `end` says how the play stopped. It checks `cancel` before each tick and never
-    /// stops inside one. On a failure the ticks played before it have been sent.
+    /// Checks `cancel` before each tick, never inside one. On a failure the ticks before it were
+    /// sent.
     async fn play(
         &self,
         _play: LockstepPlay,
@@ -100,44 +73,35 @@ pub trait LockstepHandler: Send + Sync + 'static {
         Err(no_play("play chunks"))
     }
 
-    /// Hands the env the next actions of its chunk, before the first of them is stepped.
     async fn plan(&self, _plan: LockstepPlan) -> Result<(), GymError> {
         Err(no_play("take plans"))
     }
 }
 
-/// The driver side's way to the env.
 #[async_trait]
 pub trait LockstepLink: Send + Sync + 'static {
-    /// Sends one request and waits for its reply.
     async fn call(
         &self,
         request: Request,
         timeout: Option<Duration>,
     ) -> Result<LockstepReply, GymError>;
 
-    /// Asks the env for lane `lane`'s frame (PNG bytes).
     async fn render(&self, lane: u32, timeout: Option<Duration>)
     -> Result<Option<Bytes>, GymError>;
 
-    /// Whether the env plays chunks of ticks.
     fn plays(&self) -> bool {
         false
     }
 
-    /// Whether the env takes plans.
     fn plans(&self) -> bool {
         false
     }
 
-    /// The most bytes one request may carry.
     fn request_limit(&self) -> u64 {
         rlmesh_session::channel::core::DEFAULT_MAX_MESSAGE_BYTES.into()
     }
 
-    /// Sends `play`, hands each reply but the last to `out` as it arrives, and returns the last.
-    /// Dropping the future cancels the play on the env, which stops before its next tick; the
-    /// env runs nothing sent later until the play has stopped.
+    /// Dropping the future cancels the play; the env runs nothing sent later until it has stopped.
     async fn play(
         &self,
         _play: LockstepPlay,
@@ -146,7 +110,6 @@ pub trait LockstepLink: Send + Sync + 'static {
         Err(no_play("play chunks"))
     }
 
-    /// Hands the env the next actions of its chunk, up to `timeout`.
     async fn plan(&self, _plan: LockstepPlan, _timeout: Option<Duration>) -> Result<(), GymError> {
         Err(no_play("take plans"))
     }
@@ -164,22 +127,18 @@ pub(crate) async fn within<T>(
     }
 }
 
-/// The same-process link: a function call, no serialisation. It holds
-/// the handler weakly, so a client outliving the env's server fails as a
-/// remote one would instead of stepping an env that stopped serving.
+/// Weak, so a client that outlives the env's server fails as a remote one would.
 pub struct DirectLink {
     handler: Weak<dyn LockstepHandler>,
-    /// The hold it calls under, when it has one: checked after any wait, before the handler.
+    /// Checked after any wait, before the handler.
     open: Option<Arc<AtomicBool>>,
 }
 
-/// How a direct call's handler work ended: `Err` when it panicked or was cancelled, which leaves
-/// its lanes in an unknown state.
+/// `Err` leaves the lanes in an unknown state.
 type Finished = futures::future::Shared<futures::future::BoxFuture<'static, Result<(), String>>>;
 
-/// The lanes of one direct call's handler work (empty: every lane) on one handler, registered
-/// before the work starts and kept until it ends: a later call on any of those lanes, through
-/// any link to the handler, waits for it.
+/// Registered before the work starts and kept until it ends: a later call on one of its lanes
+/// (empty: every lane), through any link, waits for it.
 struct Barrier {
     id: u64,
     handler: Weak<dyn LockstepHandler>,
@@ -216,8 +175,7 @@ fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
     format!("it panicked: {text}")
 }
 
-/// Ends a barrier: `Ok` removes it; a panic, or work dropped unfinished, leaves it failing every
-/// later call on its lanes.
+/// Work that panicked or was dropped leaves the barrier, which fails every later call on its lanes.
 struct Done {
     id: u64,
     tx: Option<tokio::sync::oneshot::Sender<Result<(), String>>>,
@@ -243,21 +201,18 @@ impl Drop for Done {
     }
 }
 
-/// Handler work admitted on its lanes, its barrier registered, not started.
 struct Admitted<T> {
     work: futures::future::BoxFuture<'static, Result<T, GymError>>,
     done: Done,
 }
 
 impl<T: Send + 'static> Admitted<T> {
-    /// Runs the work on the caller's task. A caller that leaves before it ends hands it to a
-    /// task of its own, which runs it to its end before the barrier ends, so no later call on
-    /// its lanes overtakes it.
+    /// A caller that leaves hands the work to a task of its own, so no later call on its lanes
+    /// overtakes it.
     async fn inline(self) -> Result<T, GymError> {
         Inline(Some(self)).await
     }
 
-    /// Runs the work on a task of its own, for work that outlives its caller's interest.
     fn spawned(self) -> tokio::sync::oneshot::Receiver<Result<T, GymError>> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
@@ -326,7 +281,6 @@ impl<T: Send + 'static> Drop for Inline<T> {
 }
 
 impl DirectLink {
-    /// A link to `handler`.
     pub fn new(handler: Weak<dyn LockstepHandler>) -> Self {
         Self {
             handler,
@@ -334,7 +288,6 @@ impl DirectLink {
         }
     }
 
-    /// A link to `handler` under a hold that ends when `open` goes false.
     pub fn held(handler: Weak<dyn LockstepHandler>, open: Arc<AtomicBool>) -> Self {
         Self {
             handler,
@@ -346,8 +299,7 @@ impl DirectLink {
         self.handler.upgrade().ok_or_else(|| GymError::Stopped)
     }
 
-    /// Admits `work` on the handler once no earlier call on a lane of `lanes` is running,
-    /// registering its barrier on those lanes in the same step as the check.
+    /// The check and the barrier are one step, under one lock.
     async fn admit<T, W>(&self, lanes: &[u32], work: W) -> Result<Admitted<T>, GymError>
     where
         T: Send + 'static,
@@ -408,7 +360,6 @@ impl DirectLink {
         }
     }
 
-    /// The result of spawned work.
     async fn result<T>(
         rx: tokio::sync::oneshot::Receiver<Result<T, GymError>>,
     ) -> Result<T, GymError> {
@@ -510,7 +461,6 @@ impl LockstepLink for DirectLink {
     }
 }
 
-/// How long a lockstep query waits when the request sets no deadline.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(600);
 
 pub(crate) fn failure(json: &[u8], robot: &ParticipantId) -> Option<GymError> {

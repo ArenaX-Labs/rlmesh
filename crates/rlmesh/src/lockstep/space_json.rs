@@ -1,11 +1,7 @@
-//! A Gym space as JSON on the pair: the describe form, a Dict's keys in their order, and a Box's
-//! bounds by their values.
+//! Part of the pair's wire: equal bounds are the same bytes however an env declared them.
 //!
-//! `details.low` and `details.high` of a Box each hold the smallest array that broadcasts to its
-//! shape as numpy does it: one value, or `{"shape", "values"}` with the values row-major. A value
-//! is what the space's dtype holds of it, an infinite one the string `"inf"` or `"-inf"`. So the
-//! same bounds are the same bytes however an env declared them, and an env that bounds an image
-//! by channel sends three values.
+//! A Box's `low` and `high` are the smallest array that broadcasts to its shape as numpy does it:
+//! one value, or `{"shape", "values"}` row-major, an infinite value the string `"inf"` or `"-inf"`.
 
 use rlmesh_adapters::v1::{space_spec_from_json, space_spec_to_json};
 use rlmesh_spaces::{
@@ -15,11 +11,9 @@ use rlmesh_spaces::{
 };
 use serde_json::{Map, Value, json};
 
-/// The most memory the bounds of one env's spaces take that differ within an array: two 1080p
-/// cameras of `float32` bounded by channel. A driver holds each contract several times.
+/// Two 1080p cameras of `float32` bounded by channel. A driver holds each contract several times.
 const MAX_BOUNDS_BYTES: usize = 256 << 20;
 
-/// `spec` without what it holds: a Dict's and a Tuple's spaces, a Box's bounds.
 pub(super) fn bare(spec: &SpaceSpec) -> SpaceSpec {
     SpaceSpec {
         shape: spec.shape.clone(),
@@ -33,7 +27,6 @@ pub(super) fn bare(spec: &SpaceSpec) -> SpaceSpec {
     }
 }
 
-/// `spec` as JSON: equal spaces are equal JSON, however they were declared.
 pub fn to_json(spec: &SpaceSpec) -> Value {
     let mut value = space_spec_to_json(&bare(spec)).unwrap_or(Value::Null);
     let Some(details) = value.get_mut("details") else {
@@ -59,8 +52,6 @@ pub fn to_json(spec: &SpaceSpec) -> Value {
     value
 }
 
-/// A contract's observation and action spaces, the inverse of [`to_json`]: bounds that differ
-/// within an array come back whole.
 pub(super) fn read_spaces(contract: &Value) -> Result<[Option<SpaceSpec>; 2], String> {
     let mut spaces = bare_spaces(contract)?;
     let boxes = boxes_of(&mut spaces, contract);
@@ -73,7 +64,6 @@ pub(super) fn read_spaces(contract: &Value) -> Result<[Option<SpaceSpec>; 2], St
     Ok(spaces)
 }
 
-/// Refuses a contract's JSON whose bounds would take more than [`MAX_BOUNDS_BYTES`] whole.
 pub(super) fn check(contract: &Value) -> Result<(), String> {
     limit(&boxes_of(&mut bare_spaces(contract)?, contract), contract)
 }
@@ -124,7 +114,6 @@ fn boxes<'a>(space: &'a mut SpaceSpec, json: &'a Value, out: &mut Vec<Boxed<'a>>
     }
 }
 
-/// What a Box's bounds take in memory, whole; 0 for one low and one high.
 fn whole_bytes((space, json): &Boxed<'_>) -> usize {
     let details = &json["details"];
     if !details["low"].is_object() && !details["high"].is_object() {
@@ -151,7 +140,6 @@ fn limit(boxes: &[Boxed<'_>], contract: &Value) -> Result<(), String> {
     }
 }
 
-/// The keys that lead to `target` in a contract: `observation["cam"]`.
 fn name_of(contract: &Value, target: &Value) -> String {
     fn below(space: &Value, target: &Value) -> Option<String> {
         if std::ptr::eq(space, target) {
@@ -179,7 +167,6 @@ fn name_of(contract: &Value, target: &Value) -> String {
         .unwrap_or_default()
 }
 
-/// What makes the description of an env with this contract too large, and what to do about it.
 pub(super) fn largest_bounds(contract: &Value) -> Option<String> {
     let mut spaces = bare_spaces(contract).ok()?;
     let (bytes, json) = boxes_of(&mut spaces, contract)
@@ -204,7 +191,6 @@ fn read_bounds(space: &SpaceSpec, details: &Value) -> Result<BoxBounds, String> 
     Ok(whole(edge("low")?, edge("high")?, dtype))
 }
 
-/// An edge of a Box as its dtype's bytes: one element, or all of them.
 fn edges(bounds: &BoxBounds, dtype: DType) -> [Vec<u8>; 2] {
     let float = |edge: &[f64]| -> Vec<u8> {
         edge.chunks(4096)
@@ -230,7 +216,6 @@ fn edges(bounds: &BoxBounds, dtype: DType) -> [Vec<u8>; 2] {
     }
 }
 
-/// The nearest value to `x` an array of `dtype` holds.
 fn held(x: f64, dtype: DType) -> Scalar {
     let bits = 8 * dtype_size(dtype) as u32;
     let (low, high) = match dtype {
@@ -244,7 +229,6 @@ fn held(x: f64, dtype: DType) -> Scalar {
     Scalar::Int((x as i128).clamp(low, high) as i64)
 }
 
-/// The smallest array that broadcasts to the space's shape and holds the same bytes.
 fn edge_json(mut edge: Vec<u8>, spec: &SpaceSpec) -> Value {
     let size = dtype_size(spec.dtype).max(1);
     let mut shape: Vec<usize> = spec.shape.iter().map(|d| (*d).max(0) as usize).collect();
@@ -289,7 +273,6 @@ fn bytes_of(shape: &[usize], size: usize) -> Option<usize> {
     shape.iter().try_fold(size, |n, d| n.checked_mul(*d))
 }
 
-/// An edge's bytes, one element or all of them.
 fn read_edge(value: &Value, shape: &[i64], dtype: DType) -> Option<Vec<u8>> {
     let read = |values: &[Value]| -> Option<Vec<u8>> {
         let scalars: Option<Vec<Scalar>> = values
@@ -347,7 +330,6 @@ fn broadcast(mut bytes: Vec<u8>, own: &[usize], whole: &[usize], size: usize) ->
     bytes
 }
 
-/// The bounds whose edges are `low` and `high`, each one element or all of them.
 fn whole(low: Vec<u8>, high: Vec<u8>, dtype: DType) -> BoxBounds {
     let size = dtype_size(dtype);
     let uniform = low.len() == size && high.len() == size;

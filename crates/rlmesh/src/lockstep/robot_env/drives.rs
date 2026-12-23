@@ -1,6 +1,5 @@
-//! Which of a robot's commandable parts a model drives: those its spec's output roles name, by
-//! the rows of [`part_roles`](crate::lockstep::part_roles). The others are left alone, for
-//! another controller or their own safe behaviour.
+//! The parts a model does not drive are left alone, for another controller or their own safe
+//! behaviour.
 
 use std::collections::BTreeSet;
 
@@ -11,12 +10,10 @@ use serde_json::Value as Json;
 
 use super::{Component, FRAME_HELP, action_components, settle};
 
-/// What is known of the parts a model drives.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Drives {
-    /// Those its spec outputs.
     Spec(Box<ModelSpec>),
-    /// Every commandable part: the model is known to have no spec.
+    /// The model is known to have no spec: it drives every commandable part.
     NoSpec,
     /// Its handler, or the server it runs in, does not say.
     #[default]
@@ -24,8 +21,6 @@ pub enum Drives {
 }
 
 impl Drives {
-    /// What a served model's describe envelope says: a server that states neither a spec nor
-    /// that the model has none has not said.
     pub fn of_envelope(envelope: &Json) -> Self {
         let spec = envelope.get("model_spec").filter(|spec| !spec.is_null());
         if let Some(spec) = spec.and_then(|spec| ModelSpec::deserialize(spec).ok()) {
@@ -40,14 +35,11 @@ impl Drives {
 
 const DROP_ACTION: &str = "drop_action";
 
-/// A commandable part as a refusal names it: `arm/tcp (pose, delta)`.
 fn shown(part: &PartSpec) -> String {
     let mode = part.command.as_ref().map_or("", |c| c.mode.as_str());
     format!("{} ({}, {mode})", part.path, part.kind)
 }
 
-/// Every action component of `commandable`, named as the whole robot tells its parts apart:
-/// the part, the role and the name a spec picks it by.
 pub(super) fn named<'p>(
     commandable: &[(&str, &'p PartSpec)],
     alone: bool,
@@ -71,12 +63,6 @@ pub(super) fn named<'p>(
         .collect()
 }
 
-/// The parts of `commandable` a model drives, in their order: those its `spec` outputs, or every
-/// one for a model without a spec.
-///
-/// # Errors
-/// Why the model cannot drive the robot: a role several parts could take, or none; two chosen
-/// parts of one command group; nothing chosen.
 pub fn driven<'c, 'p>(
     robot: &str,
     commandable: &[(&'c str, &'p PartSpec)],

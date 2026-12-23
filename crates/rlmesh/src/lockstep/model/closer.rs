@@ -1,6 +1,3 @@
-//! Flights and the closer: the count of accepted requests still running, and
-//! the one close that waits for them before closing the handler.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -50,13 +47,8 @@ impl Drop for Flight {
     }
 }
 impl<H: ModelHandler + 'static> ModelService<H> {
-    /// Refuses new requests and waits up to `timeout` for the model to
-    /// close: the first close starts the one closer, which waits for the
-    /// accepted requests to land, then drops every route and closes the
-    /// handler; every close returns its outcome. Past `timeout` this fails and
-    /// the closer carries on, so `on_close` never runs beside a request. A close
-    /// from one of the model's own requests or its `on_close` waits on itself
-    /// and fails with [`Error::Timeout`].
+    /// Past `timeout` the one closer carries on, so `on_close` never runs beside a request. A close
+    /// from one of the model's own requests or its `on_close` waits on itself and times out.
     pub async fn close(self: &Arc<Self>, timeout: Duration) -> Result<(), Error> {
         let mut closed = self.closed.subscribe();
         if !self.closing.swap(true, std::sync::atomic::Ordering::SeqCst) {

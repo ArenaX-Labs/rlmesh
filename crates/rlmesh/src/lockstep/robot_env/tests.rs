@@ -1,8 +1,7 @@
 use super::*;
 use rlmesh_session::wire::ParticipantId;
 
-/// `robot_json`'s parts as a host declares them, one that names no `hz` at 1 kHz unless it is an
-/// event part, which has no rate.
+/// A part that names no `hz` runs at 1 kHz, but an event part has no rate.
 pub(crate) fn parts(robot_json: &str) -> Vec<PartSpec> {
     use serde_json::value::RawValue;
     type Decl = indexmap::IndexMap<String, Box<RawValue>>;

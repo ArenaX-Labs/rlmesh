@@ -1,12 +1,9 @@
-//! Which robot part each v1 role lives on: the one table a Gym env's tags
-//! become parts by ([`GymMap`](super::GymMap)) and a robot's parts become
-//! tags by ([`robot_env`](super::robot_env)).
+//! Which robot part each v1 role lives on, for an env's tags and for a robot's parts.
 //!
-//! This table is part of the pair's wire: a driver rebuilds an env's parts from its spaces and
-//! tags, and refuses any difference. The table of `spec_version` 1 is this file,
-//! [`map`](super::map), `space_json.rs`, [`escape`](super::escape), `meta_json.rs`, the normaliser
-//! (`rlmesh-protocol`'s `spec`) and the readers of spaces and tags in `rlmesh-adapters`
-//! (`space_json.rs`, `spec/peer_tags.rs`).
+//! The table is part of the pair's wire: a driver rebuilds an env's parts from its spaces and tags,
+//! and refuses any difference. The table of `spec_version` 1 is this file, [`map`](super::map),
+//! `space_json.rs`, [`escape`](super::escape), `meta_json.rs`, the normaliser (`rlmesh-protocol`'s
+//! `spec`) and the readers in `rlmesh-adapters` (`space_json.rs`, `spec/peer_tags.rs`).
 //! `tests/vectors/gym_parts.txt` in `rlmesh-protocol` pins it; add a case for whatever it does not
 //! show before you change the code.
 //!
@@ -19,84 +16,45 @@
 //! - A driver reads an env by the table of the version the env states, and refuses one newer
 //!   than its own.
 //!
-//! A part's path is its body part (`left_arm` is `left/arm/`), then its
-//! kind's canonical tail. A state read in simulation only sits under
-//! [`PRIVILEGED`].
-//!
-//! # Parts to roles
-//!
-//! [`OBSERVED`] and [`COMMANDED`] are the specification of how a robot's
-//! parts become the tags a model's spec binds against: a kind, where its part
-//! sits, the fields or command mode it reads and the role they carry.
-//!
-//! - A row at a tail or an exact path is more specific than a row at any
-//!   path: when one fits a part, the rows at any path for its kind do not
-//!   apply to it.
-//! - A part under [`PRIVILEGED`] takes only state rows, with the provenance
-//!   [`PRIVILEGED_PROVENANCE`].
-//! - The body part is the path without its tail (`left/arm/tcp` is
-//!   `left_arm`); a path that does not end in the tail names it whole.
-//! - A framed role carries the part's `frame` when it is one of the v1
-//!   frames; a rotation carries its field's encoding.
-//! - When two or more parts give one role (with one provenance), each of
-//!   their leaves names a part, so a model's spec that names none is refused
-//!   and its `part=` picks one: their body parts when those all differ, else
-//!   their paths.
-//! - An absolute pose command needs a v1 frame, and a pose command whose
-//!   fields are not `pos [3]` and a known `rot` gets no role.
-//! - Any other float command takes the escape role `x/{kind}`, `/` as `_`.
-//! - Every other part, and every other field, gives no role: a model reads
-//!   it through a custom adapter.
+//! A row at a tail or an exact path hides the rows at any path for its kind.
 
 use rlmesh_adapters::v1::roles::{body, core, manipulation};
 
-/// Each camera role and the path tail of its `camera` part.
 pub const CAMERAS: [(&str, &str); 3] = [
     (core::IMAGE_PRIMARY, "scene/cam"),
     (core::IMAGE_SECONDARY, "scene/cam_side"),
     (manipulation::IMAGE_WRIST, "wrist/cam"),
 ];
 
-/// The instruction role and the path of its `text` part.
 pub const INSTRUCTION: (&str, &str) = (core::INSTRUCTION, "task");
 
-/// Joint torques: no blessed role names them, as a reading or a command.
+/// No blessed role names joint torques.
 pub const JOINT_TORQUE: &str = "x/joint_torque";
 
-/// The path tail of an arm's `joints` part.
 pub const ARM: &str = "arm";
 
-/// Each `joints` field and the state role it carries.
 pub const JOINT_FIELDS: [(&str, &str); 3] = [
     ("pos", core::JOINT_POS),
     ("vel", core::JOINT_VEL),
     ("effort", JOINT_TORQUE),
 ];
 
-/// Each `joints` command mode and the action role it takes.
 pub const JOINT_COMMANDS: [(&str, &str); 3] = [
     ("position", core::ACTION_JOINT_POS),
     ("velocity", core::ACTION_JOINT_VEL),
     ("torque", JOINT_TORQUE),
 ];
 
-/// The gripper state role, read from the `pos` field of a `gripper` part or of
-/// a two-finger `joints` part at [`FINGERS`].
 pub const GRIPPER_STATE: &str = manipulation::GRIPPER_POS;
 
-/// The path tail of a `gripper` part.
 pub const GRIPPER: &str = "gripper";
 
-/// The path tail of a two-finger gripper's `joints` part.
 pub const FINGERS: &str = "gripper/fingers";
 
-/// The gripper command role, of a `gripper` part commanded by position.
 pub const GRIPPER_COMMAND: &str = manipulation::ACTION_GRIPPER;
 
-/// The wrench role and the path tail of its `wrench` part.
 pub const WRENCH: (&str, &str) = (manipulation::EEF_WRENCH, "wrist/ft");
 
-/// Each `pose` command mode and the position and rotation roles it takes.
 pub const POSE_COMMANDS: [(&str, &str, &str); 2] = [
     (
         "absolute",
@@ -110,78 +68,53 @@ pub const POSE_COMMANDS: [(&str, &str, &str); 2] = [
     ),
 ];
 
-/// The path tail of an end effector's `pose` part.
 pub const TCP: &str = "tcp";
 
-/// The path tail of an `imu` part.
 pub const IMU: &str = "imu";
 
-/// The path tail of a base's `velocity` part.
 pub const TWIST: &str = "twist";
 
-/// The leading segment of a part that holds simulator truth.
 pub const PRIVILEGED: &str = "sim";
 
-/// The provenance of a part under [`PRIVILEGED`].
 pub const PRIVILEGED_PROVENANCE: &str = "privileged";
 
-/// Where a row's part sits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum At {
-    /// At any path. A path ending in the tail drops it to name the body part;
-    /// any other path names it whole.
+    /// A path that does not end in the tail names the body part whole.
     Any(&'static str),
-    /// Only at a path ending in the tail; what precedes it names the body
-    /// part.
     Tail(&'static str),
-    /// Only at exactly this path; it names no body part.
+    /// Names no body part.
     Exact(&'static str),
 }
 
-/// The v1 leaf a row gives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Leaf {
-    /// An image.
     Image,
-    /// A text.
     Text,
-    /// A state vector.
     State,
 }
 
-/// The rotation encoding a row's leaf declares.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rotation {
-    /// None: the role is no rotation.
     None,
     /// The encoding of the field it reads.
     Field,
-    /// This encoding.
     Named(&'static str),
 }
 
-/// One way a part's published fields carry a role.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Observed {
-    /// The part's kind.
     pub kind: &'static str,
-    /// Where the part sits.
     pub at: At,
-    /// The fields it reads: one, or several read in order as one vector.
+    /// Several are read in order as one vector.
     pub fields: &'static [&'static str],
-    /// The role they carry.
     pub role: &'static str,
-    /// The leaf they give.
     pub leaf: Leaf,
-    /// The element count the fields must have, when the role fixes it.
     pub width: Option<u32>,
     /// A field whose presence on the part turns the row off.
     pub unless: Option<&'static str>,
-    /// The rotation encoding the leaf declares.
     pub rotation: Rotation,
-    /// Whether the leaf carries the part's frame.
     pub framed: bool,
-    /// Whether the leaf carries the part's element names as labels.
     pub labels: bool,
 }
 
@@ -217,21 +150,15 @@ impl Observed {
     }
 }
 
-/// One way a part's command carries roles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Commanded {
-    /// The part's kind.
     pub kind: &'static str,
-    /// Where the part sits.
     pub at: At,
-    /// The command mode.
     pub mode: &'static str,
-    /// The roles its fields take: one for the whole command, or a position
-    /// and a rotation role for `pos` and `rot`.
+    /// Two are for `pos` and `rot`.
     pub roles: &'static [&'static str],
 }
 
-/// Every row by which a part's published fields carry a role.
 pub const OBSERVED: &[Observed] = &[
     Observed {
         leaf: Leaf::Image,
@@ -279,7 +206,6 @@ pub const OBSERVED: &[Observed] = &[
     },
 ];
 
-/// Every row by which a part's command carries roles.
 pub const COMMANDED: &[Commanded] = &[
     Commanded {
         kind: "joints",

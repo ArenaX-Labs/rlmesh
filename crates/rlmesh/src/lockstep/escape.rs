@@ -1,29 +1,17 @@
-//! Gym keys to path segments.
-//!
-//! A `Dict` key becomes one segment: lowercased, every character outside
-//! `[a-z0-9_]` replaced by `_`, a leading digit or `_` given an `n` prefix (an
-//! empty key is `n`), and a segment over 32 characters cut to its first 23
-//! characters + `_` + 8 hex characters of the BLAKE3 hash of the original key.
-//! A `Tuple` item `i` is the segment `item{i}`. Keys that escape alike (`Pos`
-//! and `pos`) are not refused: the later leaf's last segment is cut the same
-//! way, with the hash of its original keys ([`distinct`]).
+//! The names below are part of the pair's wire: see [`part_roles`](super::part_roles).
 
 const MAX_SEGMENT: usize = 32;
 
-/// One step into a Gym space: a `Dict` key or a `Tuple` index.
 #[derive(
     Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
 #[serde(untagged)]
 pub enum KeySeg {
-    /// A `Dict` key, verbatim.
     Key(String),
-    /// A `Tuple` index.
     Item(usize),
 }
 
 impl KeySeg {
-    /// The bytes it takes, at least one.
     pub(crate) fn len(&self) -> usize {
         match self {
             Self::Key(key) => key.len().max(1),
@@ -41,7 +29,6 @@ impl std::fmt::Display for KeySeg {
     }
 }
 
-/// The original keys of a leaf, for messages: `["obs"][0]["x"]`.
 pub fn key_text(keys: &[KeySeg]) -> String {
     if keys.is_empty() {
         return "the root".into();
@@ -49,7 +36,6 @@ pub fn key_text(keys: &[KeySeg]) -> String {
     keys.iter().map(ToString::to_string).collect()
 }
 
-/// One escaped path segment.
 pub fn segment(key: &KeySeg) -> String {
     let key = match key {
         KeySeg::Item(i) => return format!("item{i}"),
@@ -77,9 +63,7 @@ pub fn segment(key: &KeySeg) -> String {
     out
 }
 
-/// `path` with its last segment made distinct for the leaf `origin` (its
-/// original keys): the segment's first 23 characters + `_` + 8 hex
-/// characters of the BLAKE3 hash of `origin`, as an over-long key is cut.
+/// Keys that escape alike (`Pos` and `pos`) differ by the hash of the original keys.
 pub fn distinct(path: &str, origin: &str) -> String {
     let (head, last) = path.rsplit_once('/').map_or(("", path), |(h, l)| (h, l));
     let mut segment: String = last.chars().take(23).collect();
@@ -99,7 +83,6 @@ fn hash8(text: &str) -> String {
         .collect()
 }
 
-/// The escaped path of a key path below `prefix` (empty: the root).
 pub fn path(prefix: &[&str], keys: &[KeySeg]) -> String {
     prefix
         .iter()

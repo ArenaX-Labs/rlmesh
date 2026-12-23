@@ -1,6 +1,3 @@
-//! The coalescing batcher: predicts from every session a fusing model answers
-//! in, assembled into one handler call while the forward before it runs.
-
 use std::collections::HashSet;
 use std::io::Write as _;
 use std::sync::Arc;

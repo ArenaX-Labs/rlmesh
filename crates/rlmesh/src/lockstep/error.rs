@@ -1,51 +1,36 @@
-//! What can go wrong on the lockstep path.
-
 use rlmesh_session::SessionError;
 use serde_json::{Value, json};
 
 use crate::{EnvironmentError, ErrorCode};
 
-/// A lockstep failure.
 #[derive(Debug, thiserror::Error)]
 pub enum GymError {
-    /// A Gym env cannot be mapped to a robot, or a robot to a Gym
-    /// view.
     #[error("{0}")]
     Map(String),
-    /// A message or payload does not fit the map.
     #[error("malformed lockstep message: {0}")]
     Malformed(String),
-    /// A value does not fit its space (an action the client cannot send).
     #[error("{0}")]
     Value(String),
-    /// The env answered with an error.
     #[error("env error: {}", .0.message)]
     Env(EnvironmentError),
-    /// The env refused the step: a stale epoch or lease token, or an e-stop.
     #[error("lockstep step refused: {0}")]
     Refused(String),
-    /// No reply in time.
     #[error("no lockstep reply within {0:?}")]
     Timeout(std::time::Duration),
-    /// The session.
     #[error(transparent)]
     Session(#[from] SessionError),
-    /// The wire.
     #[error(transparent)]
     Wire(#[from] rlmesh_session::wire::WireError),
-    /// The link is gone.
     #[error("the lockstep link is closed: {0}")]
     Closed(String),
-    /// The env's server was told to stop, so the call never reached the env.
+    /// The call never reached the env.
     #[error("the env stopped serving")]
     Stopped,
-    /// A bad address or configuration.
     #[error("{0}")]
     Config(String),
 }
 
 impl GymError {
-    /// An env failure with `code`.
     pub fn env(code: ErrorCode, message: impl Into<String>, recoverable: bool) -> Self {
         Self::Env(EnvironmentError {
             code,
@@ -55,7 +40,6 @@ impl GymError {
         })
     }
 
-    /// This error as the env failure a lockstep error reply carries.
     pub fn to_failure(&self) -> EnvironmentError {
         let failure = |code, message: String| EnvironmentError {
             code,
@@ -72,9 +56,6 @@ impl GymError {
         }
     }
 
-    /// Whether the env stays usable after this failure: its own
-    /// recoverable flag, or a reply that did not come in time. See
-    /// [`is_transient`](Self::is_transient) for whether to retry a call.
     pub fn is_recoverable(&self) -> bool {
         match self {
             Self::Env(error) => error.is_recoverable,
@@ -83,15 +64,8 @@ impl GymError {
         }
     }
 
-    /// Whether retrying the same call can succeed, as
-    /// [`ErrorExt::is_transient`](crate::ext::ErrorExt::is_transient) answers it: a peer not
-    /// reachable or not there yet (no host listening, no reply in time, the robot not joined,
-    /// its lease held by another driver), or the env's recoverable failure. A refusal the
-    /// same call meets again is not.
-    ///
-    /// A driver dialing a peer that may still be starting retries
-    /// [`connect`](crate::lockstep::connect) while this holds. A robot name the session never
-    /// sees reads as one not joined yet.
+    /// Whether the same call can succeed later. A robot name the session never sees reads as one
+    /// not joined yet.
     pub fn is_transient(&self) -> bool {
         match self {
             Self::Env(error) => error.is_recoverable,
@@ -144,8 +118,6 @@ const CODES: [ErrorCode; 10] = [
     ErrorCode::Closed,
 ];
 
-/// An env failure as a lockstep error reply: `{code, message, recoverable}`,
-/// and `class` when the env raised a builtin exception class.
 pub fn failure_to_json(failure: &EnvironmentError) -> Vec<u8> {
     let mut value = json!({
         "code": failure.code.as_str(),
@@ -158,9 +130,7 @@ pub fn failure_to_json(failure: &EnvironmentError) -> Vec<u8> {
     value.to_string().into_bytes()
 }
 
-/// The inverse of [`failure_to_json`]; `None` for anything else (a
-/// transport-level error reply). A code this build does not know, a later
-/// one's, reads as [`ErrorCode::Internal`]; the rest of the failure is kept.
+/// A code this build does not know reads as [`ErrorCode::Internal`].
 pub fn failure_from_json(bytes: &[u8]) -> Option<EnvironmentError> {
     let value: Value = serde_json::from_slice(bytes).ok()?;
     let code = value.get("code")?.as_str()?;

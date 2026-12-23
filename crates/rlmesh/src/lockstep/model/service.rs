@@ -1,6 +1,3 @@
-//! The served-model exchange: [`ModelService`] answering resolves, predicts,
-//! resets and releases with its handler.
-
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -22,8 +19,6 @@ use crate::model::types::{EpisodeInfo, HistoryFrame, ModelObservation, ModelRout
 use crate::serve_options::BatchOptions;
 
 impl<H: ModelHandler + 'static> ModelService<H> {
-    /// Serves `handler`, describing it with `describe` (a describe
-    /// envelope, JSON; empty for none).
     pub fn new(handler: H, describe: String) -> Self {
         let setup = handler.route_setup();
         let reset_options = handler.reset_options();
@@ -46,8 +41,7 @@ impl<H: ModelHandler + 'static> ModelService<H> {
         }
     }
 
-    /// Coalesces predicts as `options` say (a model that does not fuse is
-    /// never batched). Fails when the batch record file can't be opened.
+    /// A model that does not fuse is never batched.
     pub fn batching(mut self, options: BatchOptions) -> Result<Self, Error> {
         if !self.fuses {
             self.batching = None;
@@ -73,13 +67,6 @@ impl<H: ModelHandler + 'static> ModelService<H> {
         Ok(self)
     }
 
-    /// Declares the workflow edition the model runs at, already resolved
-    /// (`None`: [`crate::editions::Edition::undeclared`]). A declared edition
-    /// reaches drivers in the describe envelope's `runtime.workflow_edition`.
-    ///
-    /// # Errors
-    /// [`Error::InvalidArgument`] when the describe envelope is not JSON, or
-    /// already names another edition.
     pub fn declaring(mut self, workflow_edition: Option<&str>) -> Result<Self, Error> {
         let declared = workflow_edition
             .map(str::trim)
@@ -132,9 +119,7 @@ impl<H: ModelHandler + 'static> ModelService<H> {
         Ok(self)
     }
 
-    /// Answers one request, with what answering it measured. An accepted
-    /// request runs to its end, holding its flight, even when this is
-    /// dropped, since its forward may run where a cancel can't reach it.
+    /// Runs to its end even when dropped: its forward may run where a cancel can't reach it.
     pub async fn answer(self: &Arc<Self>, request: ModelRequest) -> (ModelReply, EndpointTiming) {
         // Taken before the check, so a close either sees it or refuses it.
         let (flight, in_flight) = self.flights.take();
@@ -380,9 +365,7 @@ impl<H: ModelHandler + 'static> ModelService<H> {
         outcomes
     }
 
-    /// Names the endpoint in batch records: `address` without its key.
-    /// Records where it serves, and states in its describe envelope the suites its listener
-    /// enforces (`suites`), not what the environment says.
+    /// `suites` are those its listener enforces, not what the environment says.
     pub(super) fn serving_as(
         &self,
         name: &str,

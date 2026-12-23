@@ -1,22 +1,15 @@
-//! Stopping a pair server within one deadline: what ended its serve, and a bounded wait for the
-//! calls it was answering.
-
 use std::future::Future;
 
 use tokio::sync::RwLock;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-/// What ended a serve.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Ended {
-    /// Its caller asked it to stop.
     Shutdown,
-    /// Its server stopped answering on its own, and why.
     Failed(String),
 }
 
-/// Waits until `shutdown` fires or `failed` (the server's own failure) resolves.
 pub(crate) async fn until_stopped(
     shutdown: &CancellationToken,
     failed: impl Future<Output = String>,
@@ -27,9 +20,7 @@ pub(crate) async fn until_stopped(
     }
 }
 
-/// Waits, until `deadline`, for the calls in flight to finish (`idle`) when any is `busy`, then
-/// for every answer handed over to leave (`flushed`, which keeps to the same deadline): whether
-/// both happened.
+/// First the calls in flight, then the answers handed over.
 pub(crate) async fn drain(
     idle: impl Future<Output = ()>,
     busy: bool,
@@ -42,7 +33,7 @@ pub(crate) async fn drain(
     flushed.await
 }
 
-/// [`drain`] for calls that hold `order` for reading until they have handed their answer over.
+/// Calls hold `order` for reading until they have handed their answer over.
 pub(crate) async fn drain_order(
     order: &RwLock<()>,
     flushed: impl Future<Output = bool>,
@@ -52,7 +43,6 @@ pub(crate) async fn drain_order(
     drain(async { drop(order.write().await) }, busy, flushed, deadline).await
 }
 
-/// Runs `closing`, giving up at `deadline`.
 pub(crate) async fn by(deadline: Instant, closing: impl Future<Output = ()>) {
     let _ = tokio::time::timeout_at(deadline, closing).await;
 }

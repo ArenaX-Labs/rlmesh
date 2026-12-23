@@ -55,8 +55,7 @@ async fn a_pair_bindings_debug_shows_its_address_without_the_key() {
     binding.close().await;
 }
 
-/// A loopback port nobody listens on, below the range the kernel hands to `:0` binds, so no
-/// other test is given it while this one checks that it stays unbound.
+/// Below the range the kernel hands to `:0` binds, so no other test is given it.
 fn unbound_port() -> u16 {
     let first = 20_000 + u16::try_from(std::process::id() % 10_000).unwrap_or(0);
     (first..30_000)
@@ -440,7 +439,6 @@ mod queued {
     use crate::lockstep::map;
     use crate::lockstep::served::{Reset, Step, tagged};
 
-    /// An env whose steps each wait for a permit.
     struct Gated {
         entered: watch::Sender<u64>,
         gate: Semaphore,
@@ -464,7 +462,6 @@ mod queued {
         }
     }
 
-    /// Bounds a wait in a test.
     async fn within<T>(wait: impl std::future::Future<Output = T>) -> T {
         tokio::time::timeout(Duration::from_secs(10), wait)
             .await
@@ -574,7 +571,6 @@ mod queued {
         })
     }
 
-    /// A driver's link, and its hold, which closes the link once dropped.
     async fn driver(
         address: &str,
         id: Option<&str>,
@@ -1140,7 +1136,6 @@ mod play {
             out
         }
 
-        /// Opens `replies`, returning the indices of new answers and of duplicates.
         fn open(&mut self, replies: Vec<Vec<u8>>) -> (Vec<u32>, Vec<u32>, Option<CtlError>) {
             let (mut fresh, mut again, mut refused) = (Vec::new(), Vec::new(), None);
             for reply in replies {
@@ -1368,7 +1363,6 @@ mod play {
         );
     }
 
-    /// A model answering every row with a chunk of four of one action.
     struct Fours;
 
     #[async_trait::async_trait]
@@ -1392,7 +1386,6 @@ mod play {
         }
     }
 
-    /// Hooks that read no tick, count the steps applied and keep the route's transport line.
     #[derive(Default)]
     struct Applied(std::sync::atomic::AtomicUsize, std::sync::Mutex<String>);
 
@@ -1424,8 +1417,6 @@ mod play {
         }
     }
 
-    /// Runs a driver at a cadence of 4 on a one-lane env whose plays answer `reply`, returning
-    /// the run's error, if any, and the steps it applied.
     async fn drive_lying(reply: LockstepTicks) -> (Result<(), String>, usize) {
         let gym = served(Arc::new(Ticker::new(1, 100)));
         let map = gym.map().clone();
@@ -1441,8 +1432,6 @@ mod play {
         (ran.map(drop), hooks.0.load(Ordering::SeqCst))
     }
 
-    /// Runs a driver at a cadence of 4 for one 8-step episode on the env behind `handler`, each
-    /// step's tick due within `step_timeout`.
     async fn drive(
         handler: Arc<dyn LockstepHandler>,
         map: crate::lockstep::GymMap,
@@ -1494,8 +1483,6 @@ mod play {
             .map_err(|err| err.to_string())
     }
 
-    /// Hooks that read every second step's render, count the steps applied and keep the
-    /// route's transport line.
     #[derive(Default)]
     struct Rendering(std::sync::atomic::AtomicUsize, std::sync::Mutex<String>);
 
@@ -1575,9 +1562,9 @@ mod play {
         assert_eq!(hooks.0.load(Ordering::SeqCst), 8);
     }
 
-    /// On real time: a step that holds its thread cannot be modelled on a paused clock. Step 1
-    /// takes 300 ms and step 2 holds its thread for 200 ms, each within the 400 ms timeout; step
-    /// 1's tick must leave within its 10 ms hold (the hold's cap) while step 2 runs.
+    /// On real time: a step that holds its thread cannot be modelled on a paused clock.
+    /// Both steps keep within the 400 ms timeout; step 1's tick does only if it leaves while step 2
+    /// runs.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_step_that_holds_its_thread_does_not_withhold_the_tick_before_it() {
         let mut env = Ticker::new(1, 100);
@@ -1635,7 +1622,6 @@ mod play {
         );
     }
 
-    /// An env handler whose plays answer with `ticks` as the last reply.
     struct Lying(GymEnv, LockstepTicks);
 
     #[async_trait::async_trait]
@@ -1692,7 +1678,6 @@ mod play {
         }
     }
 
-    /// Serves `handler` on the pair and reaches it as a driver does.
     async fn pair_handler(handler: &Arc<dyn LockstepHandler>, gym: &GymEnv, name: &str) -> Paired {
         let binding = bind_env(&format!("127.0.0.1:0/{name}")).await.unwrap();
         let address = binding.address();

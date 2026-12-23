@@ -6,7 +6,6 @@ struct Gated {
     entered: tokio::sync::Notify,
     release: tokio::sync::Notify,
     panics: bool,
-    /// Single-tick calls wait inside the env, as ticks do.
     gates_calls: bool,
 }
 
@@ -88,7 +87,6 @@ async fn a_direct_play_given_up_mid_tick_finishes_that_tick_before_the_next_call
     assert_eq!(*gated.events.lock().unwrap(), ["tick", "ticked", "call"]);
 }
 
-/// Starts a play of `lanes` on `link` and gives it up while its first tick runs.
 async fn abandon(gated: &Gated, link: &DirectLink, lanes: Vec<u32>) {
     let play = LockstepPlay {
         lanes,
@@ -109,7 +107,6 @@ fn reset(lanes: Vec<u32>) -> Request {
     })
 }
 
-/// Whether `call` is still waiting once everything else that can run has.
 async fn waits<F: std::future::Future>(call: std::pin::Pin<&mut F>) -> bool {
     tokio::select! {
         biased;
@@ -168,7 +165,7 @@ async fn a_panic_in_an_abandoned_tick_fails_every_later_call_on_its_lanes() {
     assert_eq!(*gated.events.lock().unwrap(), ["tick"]);
 }
 
-/// A handler that takes plans and plays nothing, as an env does while a recorder tees it.
+/// As an env does while a recorder tees it.
 struct PlansOnly;
 
 #[async_trait]
@@ -193,8 +190,6 @@ fn a_direct_link_states_plans_apart_from_plays() {
     );
 }
 
-/// Starts a play of `lanes` on `link` and returns it, still running, once its first tick has
-/// begun.
 async fn running<'a>(
     gated: &Gated,
     link: &'a DirectLink,
@@ -338,7 +333,6 @@ fn gating(panics: bool) -> Arc<Gated> {
     })
 }
 
-/// Starts a single-tick reset of `lanes` on `link` and gives it up inside the env.
 async fn abandon_call(gated: &Gated, link: &DirectLink, lanes: Vec<u32>) {
     tokio::select! {
         _ = link.call(reset(lanes), None) => panic!("the call waits inside the env"),

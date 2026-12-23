@@ -1,19 +1,3 @@
-//! Lockstep evaluation: a simulated env stepped by one driver, and the
-//! Gymnasium compatibility path (existing Gym envs run unchanged).
-//!
-//! - `pair`: a served env on the pair channel (one link, one handshake, sealed
-//!   requests), and a run's own env in one process called directly.
-//! - `exchange`: one `LockstepStep`, one `LockstepReply`, and the direct link.
-//! - `map`: a Gym env as a robot, leaf slabs to part slabs and back,
-//!   bit-exact.
-//! - `served`, `client`: a served env behind the exchange, and its driver.
-//! - `session`: connecting a driver to a served env.
-//! - `model`: a model served on a session (`m/{model}`) and the driver's
-//!   link to it.
-//! - `robot_env`, `part_roles`: a robot as the env a model sees on the wall
-//!   clock, and the table of which part each v1 role lives on.
-//! - [`adapters`]: the v1 adapter engine a v1 `ModelSpec` resolves through.
-
 #![warn(missing_docs)]
 
 pub mod client;
@@ -32,8 +16,6 @@ pub mod session;
 pub mod space_json;
 mod stop;
 
-/// The v1 adapter engine the compatibility path resolves `ModelSpec`s
-/// with: the `rlmesh-adapters` resolver and its `join` lowering.
 pub mod adapters {
     pub use rlmesh_adapters::v1::{
         AdapterResolutionError, ENV_METADATA_KEY, EnvTags, JoinError, ModelSpec, ResolvedAdapter,

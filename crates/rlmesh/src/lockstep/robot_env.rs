@@ -1,13 +1,3 @@
-//! A robot as the one-lane env a model runs.
-//!
-//! - The observation is every part, keyed by entry (its dotted path): its
-//!   fields as [`part_space`] gives them, except that a
-//!   part whose role reads several fields as one vector is that vector.
-//! - The action is one flat float `Box`: each commanded part's command
-//!   fields, in part order, bounded by the part's declared limits.
-//! - The v1 tags a model's adapter matches come from each part's kind,
-//!   command and path, by the table in [`part_roles`](super::part_roles).
-
 use std::collections::BTreeMap;
 
 use rlmesh_adapters::v1::{
@@ -31,15 +21,10 @@ use crate::lockstep::part_space;
 mod drives;
 pub use drives::{Drives, driven};
 
-/// A part path as an observation's key.
 pub fn dotted(path: &str) -> String {
     path.replace('/', ".")
 }
 
-/// The parts' values by entry as a value of the contract's observation space.
-///
-/// # Errors
-/// A value is not of its part's fields.
 pub fn observation_value(observation: Vec<(String, Value)>) -> Result<SpaceValue, GymError> {
     observation
         .into_iter()
@@ -69,87 +54,54 @@ fn tensor_value(tensor: Tensor) -> Result<SpaceValue, GymError> {
         .map_err(|e| GymError::Malformed(e.to_string()))
 }
 
-/// What a robot whose poses are in a frame a spec has no word for, or in another one than the
-/// spec's, has to do.
 pub(crate) const FRAME_HELP: &str = "A spec's \"robot_base\" is at the robot's base with x \
      forward, y left and z up. Changing only the part's frame name converts nothing and can move \
      the arm the wrong way: a Universal Robots controller's \"base\" is half a turn about z from \
      it, so x and y are reversed. Convert the poses in the robot's driver, both those it \
      publishes and those it takes, and then declare the frame they are in";
 
-/// One command field's place in the flat action vector.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CommandField {
-    /// Its name.
     pub name: String,
-    /// The dtype the part takes it in.
     pub dtype: DType,
-    /// Its shape.
     pub shape: Vec<u32>,
-    /// The encoding of a rotation; empty for anything else.
     pub rotation: String,
-    /// Its first element in the vector.
     pub offset: usize,
-    /// Its element count.
     pub len: usize,
 }
 
-/// One commanded part's slice of the flat action vector.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CommandSlice {
-    /// Its part's entry.
     pub entry: String,
-    /// Its command fields, in payload order.
     pub fields: Vec<CommandField>,
 }
 
-/// A robot presented to a model: its contract, and where each commanded part
-/// sits in the action vector.
 #[derive(Clone, Debug)]
 pub struct RobotContract {
-    /// One env named for the robot, its observation every part by entry, its
-    /// action the flat vector, its tags (when they hold) in its metadata.
     pub contract: EnvContract,
-    /// The commanded parts, in vector order.
     pub commands: Vec<CommandSlice>,
-    /// The observation entries a role reads as one vector of several fields.
+    /// The observation entries that one role reads as one vector of several fields.
     pub fused: Vec<String>,
-    /// Each role a part gives or takes, observed ones first.
     pub roles: Vec<PartRole>,
 }
 
-/// One role a part of a robot gives or takes.
 #[derive(Clone, Debug)]
 pub struct PartRole {
-    /// The role.
     pub role: String,
-    /// The name a spec picks the part by (`part=`), when several give the role or the part
-    /// names a body part.
+    /// When several parts give the role, or the part names a body part.
     pub name: Option<String>,
-    /// Its entry in the observation, and the field it reads of several.
     pub entry: String,
-    /// See [`entry`](Self::entry).
     pub field: Option<&'static str>,
-    /// The part's path and kind.
     pub path: String,
-    /// See [`path`](Self::path).
     pub kind: String,
-    /// The command mode it takes the role in; `None` for a role it gives.
+    /// `None` for a role the part gives.
     pub mode: Option<String>,
-    /// What the part states of the role's values, as its tag does (`polarity`, `unit`, `range`,
-    /// `frame`, ...).
+    /// As its tag states it (`polarity`, `unit`, `range`, `frame`, ...).
     pub states: Json,
 }
 
 impl RobotContract {
-    /// The contract of `robot` for a model of `spec` (`None`: a model without one, which drives
-    /// every commandable part) and reads `reads`, the entries it reads
-    /// (`None`: every part), its `parts` keyed by their dotted path. Roles are named as the
-    /// whole robot tells its parts apart.
-    ///
-    /// # Errors
-    /// As [`driven`], and the robot commands nothing, or a commanded part takes a command that
-    /// is not `float32` or `float64` (a model's action is one float vector).
+    /// A `spec` of `None` drives every commandable part; `reads` of `None` reads every part.
     pub fn from_parts(
         robot: &str,
         parts: &[PartSpec],
@@ -168,8 +120,6 @@ impl RobotContract {
         Self::build(robot, &observed, &commanded, &all)
     }
 
-    /// The contract of `robot` whose `observed` and `commanded` parts are keyed by entry, its
-    /// roles named as `all`, the whole robot, tells its parts apart.
     fn build(
         robot: &str,
         observed: &[(&str, &PartSpec)],
@@ -279,11 +229,6 @@ impl RobotContract {
         })
     }
 
-    /// A chunk of action vectors as each commanded part takes them, in the parts' order: one array
-    /// per command field, with a leading chunk axis.
-    ///
-    /// # Errors
-    /// A vector is not the action space's length.
     pub fn chunk(&self, vectors: &[Vec<f64>]) -> Result<Vec<Value>, GymError> {
         let fields = self.commands.iter().flat_map(|c| &c.fields);
         let total: usize = fields.map(|f| f.len).sum();
@@ -328,10 +273,7 @@ fn box_bounds(bounds: &[(f64, f64)]) -> BoxBounds {
     }
 }
 
-/// The body part a part at `path` names: the segments left once its kind's
-/// canonical `tail` is dropped, joined with `_` (`left/arm/arm` is
-/// `left_arm`), and `None` when none are left. A path that does not end in
-/// `tail` keeps every segment.
+/// `left/arm/arm` is `left_arm`. A path that does not end in `tail` keeps every segment.
 pub fn body_part(path: &str, tail: &str) -> Option<String> {
     joined(strip_tail(path, tail).unwrap_or(path))
 }
@@ -350,8 +292,7 @@ fn joined(head: &str) -> Option<String> {
     (!head.is_empty()).then(|| head.split('/').collect::<Vec<_>>().join("_"))
 }
 
-/// Whether a row at `at` fits a part at `path`, and if so the body part it
-/// names.
+/// The outer `None`: the row does not fit.
 fn fits(at: At, path: &str) -> Option<Option<String>> {
     match at {
         At::Any(tail) => Some(body_part(path, tail)),
@@ -360,8 +301,6 @@ fn fits(at: At, path: &str) -> Option<Option<String>> {
     }
 }
 
-/// A part's path without [`PRIVILEGED`](roles::PRIVILEGED), and whether it
-/// was under it.
 fn unprivileged(path: &str) -> (&str, bool) {
     match path
         .strip_prefix(roles::PRIVILEGED)
@@ -377,8 +316,7 @@ fn elements(part: &PartSpec, field: &str) -> Option<u32> {
     u32::try_from(field.elements()?).ok()
 }
 
-/// The rows of [`OBSERVED`](roles::OBSERVED) that apply to `part`, each with
-/// the body part it names.
+/// A row at a tail or an exact path hides the rows at any path.
 pub fn observed_rows(part: &PartSpec) -> Vec<(&'static roles::Observed, Option<String>)> {
     let (rest, privileged) = unprivileged(part.path.as_str());
     let fitting: Vec<(&'static roles::Observed, Option<String>)> = roles::OBSERVED
@@ -414,7 +352,6 @@ fn fused_row(part: &PartSpec) -> Option<&'static roles::Observed> {
         .find(|row| row.fields.len() > 1)
 }
 
-/// One leaf a part gives, before its `part` is settled.
 struct Given<'p> {
     entry: &'p str,
     field: Option<&'static str>,
@@ -424,9 +361,7 @@ struct Given<'p> {
     privileged: bool,
 }
 
-/// The `part` each of `given` names, in order: when it alone gives its role,
-/// its body part if `alone` says so, else none; among several that give one
-/// role, their body parts when they all differ, else their paths.
+/// When several give one role: their body parts if those all differ, else their paths.
 fn settle<T>(
     given: &[T],
     alone: bool,
@@ -467,11 +402,8 @@ fn commandable<'e, 'p>(parts: &[(&'e str, &'p PartSpec)]) -> Vec<(&'e str, &'p P
     parts
 }
 
-/// The v1 tags of a robot whose `observed` and `commanded` parts are keyed by entry, `bounds`
-/// holding each action element's limits, by the rows of [`part_roles`](super::part_roles):
-/// `None` when they do not hold together. An action role only one part takes names no part, so a
-/// model that names none drives it; an observation keeps its body part, which a model that names
-/// none still binds.
+/// An action role only one part takes names no part, so a model that names none drives it.
+/// An observation keeps its body part, which a model that names none still binds.
 fn tags_among(
     observed: &[(&str, &PartSpec)],
     commanded: &[(&str, &PartSpec)],
@@ -644,9 +576,7 @@ fn observed_leaf(given: &Given<'_>, part: Option<String>) -> Option<ObsLeaf> {
     })
 }
 
-/// The names of the values of `fields`, in their order, for a kind that has one of its own: a base
-/// twist, a wrench, a turning rate and a position. `None` for any other: joints are named by
-/// their robot, and a rotation's values by its encoding.
+/// `None` where the robot names them (joints) or the encoding does (a rotation).
 fn own_order<'f>(kind: &str, fields: impl Iterator<Item = &'f FieldSpec>) -> Option<Vec<String>> {
     let named = fields.map(|field| {
         let names: &[&str] = match (kind, field.name.as_str(), field.elements()?) {
@@ -665,9 +595,7 @@ fn own_order<'f>(kind: &str, fields: impl Iterator<Item = &'f FieldSpec>) -> Opt
     Some(named.concat().into_iter().map(String::from).collect())
 }
 
-/// The unit a model meets the values of `fields` in, 1.0 for SI: what the session delivers and
-/// takes, whatever unit the part declares. A rotation's is radians, for an encoding that has
-/// angles. `None` when they are no measure SI has a unit for.
+/// The session delivers and takes SI, whatever unit the part declares.
 pub(crate) fn measured<'f>(kind: &str, fields: impl Iterator<Item = &'f FieldSpec>) -> Option<f64> {
     use rlmesh_session::spec::units::Quantity;
     let kind = rlmesh_session::spec::Kind::parse(kind).ok()?;
@@ -686,11 +614,9 @@ pub(crate) fn measured<'f>(kind: &str, fields: impl Iterator<Item = &'f FieldSpe
     any.then_some(1.0)
 }
 
-/// A `gripper` part's values: 0 closed to 1 open.
+/// 0 closed, 1 open.
 const GRIPPER_RANGE: (f64, f64) = (0.0, 1.0);
 
-/// One action component a commanded part gives, before its `part` is
-/// settled.
 struct Component {
     json: Json,
     body: Option<String>,

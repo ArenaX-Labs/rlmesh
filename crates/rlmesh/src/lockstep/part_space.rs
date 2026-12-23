@@ -1,11 +1,3 @@
-//! The Gym spaces of a robot's parts: each part an entry keyed by path, its
-//! fields an array, a text or a dict of arrays.
-//!
-//! An array entry is a `Box` spanning its dtype (a float's unbounded), a
-//! text entry a `Text`, a multi-field entry a `Dict` of its fields. A float
-//! observation field's `Box` is its part's declared `range`, a float command
-//! field's its declared limits.
-
 use std::collections::BTreeMap;
 
 use rlmesh_session::spec::normalise::attrs;
@@ -16,18 +8,13 @@ use rlmesh_spaces::{
 };
 use serde_json::Value as Json;
 
-/// What one observation or action entry is.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Entry {
-    /// One array.
     Array { dtype: DType, shape: Vec<u32> },
-    /// Arrays by field name.
     Dict(Vec<(String, DType, Vec<u32>)>),
-    /// A `str`.
     Text,
 }
 
-/// The entry a part's `fields` make.
 pub fn entry_of(fields: &[FieldSpec]) -> Entry {
     match fields {
         [field] if field.dtype == DType::Utf8 => Entry::Text,
@@ -44,15 +31,12 @@ pub fn entry_of(fields: &[FieldSpec]) -> Entry {
     }
 }
 
-/// The observation space of a part's published fields.
 pub fn observed_space(part: &PartSpec) -> SpaceSpec {
     let ranges = ranges(part);
     let bounds = |field: &str| ranges.get(field).copied();
     entry_space(&entry_of(&part.fields), &part.fields, bounds)
 }
 
-/// One float vector of a part's `fields`, in order; `None` when one is not a 1-D float field or
-/// their dtypes differ.
 pub fn concat_space(part: &PartSpec, fields: &[&str]) -> Option<SpaceSpec> {
     let mut dtype = None;
     let mut width = 0;
@@ -69,7 +53,6 @@ pub fn concat_space(part: &PartSpec, fields: &[&str]) -> Option<SpaceSpec> {
     Some(array_space(dtype?, &[width], None))
 }
 
-/// A `Dict` space of `entries`, in order.
 pub fn dict_of(entries: Vec<(String, SpaceSpec)>) -> SpaceSpec {
     let (keys, spaces) = entries.into_iter().unzip();
     dict_space(keys, spaces)
@@ -83,16 +66,14 @@ fn dict_space(keys: Vec<String>, spaces: Vec<SpaceSpec>) -> SpaceSpec {
     }
 }
 
-/// `bound`, declared in `field`'s own unit, in the unit a model speaks (SI): what the session
-/// converts a delivered value to and a command from. `None` when it converts by no factor.
+/// Bounds are declared in the field's own unit; a model speaks SI.
 pub fn to_si(part: &PartSpec, field: &FieldSpec, bound: f64) -> Option<f64> {
     let kind = rlmesh_session::spec::Kind::parse(&part.kind).ok()?;
     let quantity = rlmesh_session::spec::kinds::quantity(kind, &field.name, &field.unit);
     rlmesh_session::spec::units::to_si(quantity, &field.unit, bound)
 }
 
-/// The declared range of each published field that is no measure: a measured one's unit says all
-/// of it, and a range would be mapped onto the model's.
+/// Not of a measured field: its unit says all of it, and a range would be mapped onto the model's.
 pub fn ranges(part: &PartSpec) -> BTreeMap<String, (f64, f64)> {
     let Some(Ok(Json::Object(ranges))) = part
         .attrs
@@ -153,8 +134,6 @@ fn array_space(dtype: DType, shape: &[u32], bounds: Option<(f64, f64)>) -> Space
     }
 }
 
-/// The space of `entry`, whose `fields` are a part's, with each float field's
-/// declared `bounds`.
 pub fn entry_space(
     entry: &Entry,
     fields: &[FieldSpec],

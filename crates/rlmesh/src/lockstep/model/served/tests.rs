@@ -71,7 +71,6 @@ mod limits {
     use crate::model::handler::ModelHandler;
     use crate::model::types::ModelObservation;
 
-    /// Answers every row with a zero action, whatever its observation.
     struct Zeros;
 
     #[async_trait::async_trait]
@@ -169,8 +168,7 @@ mod counted {
         }
     }
 
-    /// One observation per `(rows, bytes)`: that many rows, carrying that many bytes, the first
-    /// row's episode id `pad` bytes longer.
+    /// One observation per `(rows, bytes)`, the first row's episode id `pad` bytes longer.
     fn observations(shape: &[(usize, usize)], pad: usize) -> Vec<ModelObservation> {
         shape
             .iter()
@@ -198,7 +196,6 @@ mod counted {
             .collect()
     }
 
-    /// `shape`'s observations padded to count exactly `bytes`.
     fn counting(shape: &[(usize, usize)], bytes: usize) -> Vec<ModelObservation> {
         let base = ServedModel::predict_bytes(&observations(shape, 0));
         let from = bytes.saturating_sub(base).saturating_sub(8);

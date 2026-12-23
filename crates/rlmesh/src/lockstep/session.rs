@@ -1,6 +1,3 @@
-//! Connecting a driver to a served env, and the parts of that a robot's run shares: placing a
-//! participant address (`[host/][session/]robot`) and joining its session.
-
 use std::time::Duration;
 
 use rlmesh_session::address::{Address, LEASE_GRACE, Placed, SessionAddress, place};
@@ -13,8 +10,7 @@ use crate::lockstep::map::{self, GymEnvInfo, GymMap};
 use crate::lockstep::pair::{self, Paired};
 use crate::lockstep::served::Served;
 
-/// The notional rate of a Gym robot's parts: lockstep never paces, and
-/// `tick_ns` defaults to 1 ms.
+/// Notional: lockstep never paces.
 pub const GYM_HZ: f64 = 1000.0;
 
 fn participant_address(text: &str) -> Result<Address, GymError> {
@@ -24,12 +20,9 @@ fn participant_address(text: &str) -> Result<Address, GymError> {
     })
 }
 
-/// A robot's participant address, its session placed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LockstepAddress {
-    /// The session.
     pub session: SessionAddress,
-    /// The robot.
     pub robot: ParticipantId,
 }
 
@@ -59,10 +52,6 @@ impl std::fmt::Display for LockstepAddress {
     }
 }
 
-/// A fresh address for a run's local env. An env bound under it serves in this process with
-/// no listener, and the run's driver calls it directly. With
-/// [`IN_PROCESS_WIRE_VAR`](crate::lockstep::pair::IN_PROCESS_WIRE_VAR) set it listens on
-/// loopback as a pair server.
 pub fn local_run_session() -> String {
     if crate::lockstep::pair::in_process_wire() {
         return format!("127.0.0.1:0/run-{}", uuid_suffix());
@@ -89,31 +78,22 @@ pub(crate) async fn join(
 
 #[cfg(test)]
 thread_local! {
-    /// The clock a participant joined on this thread keeps, for a test that moves it.
     pub(crate) static JOIN_CLOCK: std::cell::RefCell<Option<std::sync::Arc<dyn rlmesh_session::Clock>>> =
         const { std::cell::RefCell::new(None) };
 }
 
-/// Env-side options.
 #[derive(Clone, Debug, Default)]
 pub struct ServeOptions {
-    /// The workflow edition the env declares, already resolved (`None`: the oldest
-    /// edition this build knows).
+    /// Already resolved; `None` is the oldest edition this build knows.
     pub workflow_edition: Option<String>,
-    /// Values to publish in place of the declared edition's row.
     #[doc(hidden)]
     pub driver_defaults: Option<crate::editions::DriverDefaults>,
-    /// Announce the robot once it answers (`None` for a run's own server).
     pub announce: Option<crate::binding::Announce>,
-    /// How long a stopping pair server waits for the env calls in flight to answer before it
-    /// stops listening and fails with [`GymError::Timeout`] (`None`: 5 s).
+    /// `None`: 5 s.
     pub stop_timeout: Option<Duration>,
 }
 
-/// Checks that an env with `contract` maps to a robot before
-/// anything is served, so a refusal (a Text action, a space with no part
-/// layout) reaches the caller at once instead of surfacing later from the
-/// serve task.
+/// Refuses at once what would otherwise surface later, from the serve task.
 pub fn check(contract: rlmesh_spaces::EnvContract) -> Result<(), GymError> {
     let info = GymEnvInfo {
         contract,
@@ -154,28 +134,20 @@ pub(crate) fn env_info(
     }
 }
 
-/// Driver-side options.
 #[derive(Clone, Debug)]
 pub struct ConnectOptions {
-    /// The driver's id (default: a fresh `driver-*` id, so independent drivers never disturb
-    /// each other). A pair env's connection under the same id is superseded by this one's: give
-    /// a restarted driver the id it had to take its env over from a hung predecessor.
+    /// A connection under a live one's id supersedes it, so a restarted driver takes its env back
+    /// by its old id.
     pub id: Option<String>,
-    /// How long the whole connect may take: reaching the server, the env describing
-    /// itself, and its hold on the env.
+    /// For the whole connect: the dial, the description and the hold.
     pub timeout: Duration,
-    /// Reach a pair server in this process over its own Zenoh session. `false` opens a link even
-    /// then. A run's env in this process is always a direct call.
+    /// Over the server's own Zenoh session, when it is in this process.
     pub direct: bool,
-    /// The least protection a pair env server must offer; one offering less is refused, naming
-    /// both levels (`None`: as `RLMESH_PAIR_MIN_PROTECTION` names, else integrity).
+    /// `None`: `RLMESH_PAIR_MIN_PROTECTION`, else integrity.
     pub min_protection: Option<crate::Protection>,
-    /// The crypto suites a pair env server's handshake may run (`None`: as
-    /// `RLMESH_PAIR_SUITES` names, else classical only); a server sharing none is refused,
-    /// naming both lists.
+    /// `None`: `RLMESH_PAIR_SUITES`, else classical only.
     pub suites: Option<crate::PairSuites>,
-    /// Connect even though every allowed suite has a post-quantum key exchange and integrity-only
-    /// payloads are accepted, which such a key exchange does not protect.
+    /// A post-quantum key exchange does not protect integrity-only payloads.
     pub post_quantum_integrity: bool,
 }
 
@@ -199,9 +171,6 @@ pub(crate) fn is_gym_env(parts: &[PartSpec]) -> bool {
     })
 }
 
-/// Connects a driver to the lockstep Gym env at `address`: over the pair channel, or in this
-/// process by a direct call when a run serves it here, rebuilding the env's map from its
-/// description. `options.direct` lets a driver in the env's process skip the link.
 pub async fn connect(address: &str, options: ConnectOptions) -> Result<LockstepClient, GymError> {
     let address = address.to_string();
     off_caller(async move {
@@ -224,7 +193,7 @@ pub async fn connect(address: &str, options: ConnectOptions) -> Result<LockstepC
     .await?
 }
 
-/// Runs `work` on the library's runtime; dropping the returned future stops it.
+/// Dropping the returned future stops the work.
 pub(crate) async fn off_caller<T: Send + 'static>(
     work: impl Future<Output = T> + Send + 'static,
 ) -> Result<T, GymError> {
@@ -243,8 +212,7 @@ pub(crate) async fn off_caller<T: Send + 'static>(
     }
 }
 
-/// Refuses a pair env whose described chunk is not the one its contract declares (absent or 0
-/// reads as 1 on both sides).
+/// Absent or 0 reads as 1 on both sides.
 fn chunk_agrees(
     contract: &rlmesh_spaces::EnvContract,
     described: u32,
@@ -260,7 +228,6 @@ fn chunk_agrees(
     )))
 }
 
-/// Refuses a pair env whose described lane count is not its contract's.
 fn lanes_agree(
     contract: &rlmesh_spaces::EnvContract,
     lanes: u32,
@@ -276,7 +243,6 @@ fn lanes_agree(
     )))
 }
 
-/// Warns of what a later release's tags hold that this driver skipped.
 fn warn_of_skipped_tags(
     contract: &rlmesh_spaces::EnvContract,
     robot: &ParticipantId,

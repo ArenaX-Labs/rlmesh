@@ -1,9 +1,3 @@
-//! A served model on the pair channel: its server ([`ModelBinding`]), a driver's connection to
-//! it ([`ModelConnection`]) and the link its requests go over ([`ModelLink`]).
-//!
-//! A model server is a pair server of kind model with the shared policy: each driver dials it
-//! over one link, runs one handshake and sends sealed requests, pairwise with its own keys.
-
 use rlmesh_session::wire::version::{pair_client_features, pair_server_features};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -30,10 +24,8 @@ use crate::lockstep::error::GymError;
 use crate::lockstep::stop;
 use crate::model::handler::ModelHandler;
 
-/// How long a model query waits when the request sets no deadline.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(600);
 
-/// How long a driver redials a model that is at its limit of drivers or ended the dial.
 const BUSY_GRACE: Duration = Duration::from_secs(1);
 const REDIAL_EVERY: Duration = Duration::from_millis(20);
 
@@ -47,11 +39,9 @@ enum Phase {
     Stopped,
 }
 
-/// What a model server's transport has seen, for tests.
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ModelServerCounts {
-    /// Model requests its handler ran.
     pub requests: u64,
 }
 
@@ -59,14 +49,12 @@ struct PairModel {
     ready: watch::Receiver<Phase>,
     order: tokio::sync::RwLock<()>,
     requests: AtomicU64,
-    /// Each resolved route and the connection that resolved it: the route is released once
-    /// that connection ends.
+    /// Each is released once the connection that resolved it ends.
     routes: std::sync::Mutex<HashMap<String, u32>>,
     resolved: tokio::sync::Notify,
     abandoned: watch::Sender<u64>,
 }
 
-/// How often a model server with routes looks for routes whose connection ended.
 const ROUTE_SWEEP: Duration = Duration::from_secs(1);
 
 impl PairModel {
@@ -74,7 +62,6 @@ impl PairModel {
         self.routes.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Releases the routes of connections that ended, for as long as `serving` serves.
     async fn sweep(&self, serving: Weak<Serving>, answering: Answering) {
         loop {
             if self.routes().is_empty() {
@@ -177,8 +164,7 @@ impl channel::Handler for PairHandler {
     }
 }
 
-/// A served model's pair server, listening from [`bind`](Self::bind) on; it answers once
-/// [`serve`](Self::serve) gives it its service.
+/// Listens from [`bind`](Self::bind) on, answers from [`serve`](Self::serve) on.
 pub struct ModelBinding {
     serving: Arc<Serving>,
     model: Arc<PairModel>,
@@ -199,30 +185,14 @@ fn config(why: impl std::fmt::Display) -> GymError {
 }
 
 impl ModelBinding {
-    /// Listens at the participant address `address` (the model's name is its last part) as a
-    /// pair server of kind model, which many drivers reach at once.
-    ///
-    /// # Errors
-    /// [`GymError::Config`] for an address that does not parse, names another machine or a
-    /// key, or cannot be listened at.
     pub async fn bind(address: &str) -> Result<Self, GymError> {
         Self::bind_with(address, &crate::ServeOptions::default()).await
     }
 
-    /// [`bind`](Self::bind), protecting its drivers' connections as `serve` says: its
-    /// `protection` (`None`: as `RLMESH_PAIR_PROTECTION` names, else integrity on a loopback
-    /// address and encrypted on any other) and its `suites` (`None`: as `RLMESH_PAIR_SUITES`
-    /// names, else classical only).
-    ///
-    /// # Errors
-    /// As [`bind`](Self::bind), and [`GymError::Config`] for a `RLMESH_PAIR_PROTECTION` or
-    /// `RLMESH_PAIR_SUITES` that names no level or an unknown suite, or post-quantum suites only
-    /// with integrity-only payloads.
     pub async fn bind_with(address: &str, serve: &crate::ServeOptions) -> Result<Self, GymError> {
         Self::bind_limited(address, serve, None).await
     }
 
-    /// [`bind_with`](Self::bind_with), stating `limits` to its drivers (`None`: the defaults).
     pub(crate) async fn bind_limited(
         address: &str,
         serve: &crate::ServeOptions,
@@ -274,12 +244,10 @@ impl ModelBinding {
         })
     }
 
-    /// The full address drivers reach the model at: an invite, key included.
     pub fn address(&self) -> String {
         self.invite.clone()
     }
 
-    /// What its server has seen, for tests.
     #[doc(hidden)]
     pub fn probe(&self) -> ModelServerProbe {
         ModelServerProbe {
@@ -288,15 +256,7 @@ impl ModelBinding {
         }
     }
 
-    /// Answers `service` until `shutdown` fires, then stops within `timeout`: it stops
-    /// announcing at once, refuses new requests, closes the service (whose requests already
-    /// running finish in the background), waits for the answers already given to leave and
-    /// stops listening.
-    ///
-    /// # Errors
-    /// [`GymError::Timeout`] when the service's requests did not end by the deadline,
-    /// [`GymError::Closed`] when the server stopped answering on its own, and
-    /// [`GymError::Config`] when the service's close fails.
+    /// Requests that outlast `timeout` finish in the background.
     pub async fn serve<H: ModelHandler + 'static>(
         self,
         service: Arc<ModelService<H>>,
@@ -357,10 +317,8 @@ impl ModelBinding {
     }
 }
 
-/// How long past its deadline a stopping server waits for its transport to close.
 const CLOSE_GRACE: Duration = Duration::from_secs(1);
 
-/// What a model's pair server has seen, for tests.
 #[doc(hidden)]
 #[derive(Clone)]
 pub struct ModelServerProbe {
@@ -369,12 +327,10 @@ pub struct ModelServerProbe {
 }
 
 impl ModelServerProbe {
-    /// What its transport received and sent, while it serves.
     pub fn stats(&self) -> Option<channel::ServingStats> {
         self.serving.upgrade().map(|serving| serving.stats())
     }
 
-    /// Its live connections' generations, while it serves.
     pub fn live(&self) -> Vec<u32> {
         self.serving
             .upgrade()
@@ -382,20 +338,17 @@ impl ModelServerProbe {
             .unwrap_or_default()
     }
 
-    /// The port it listens on.
     pub fn port(&self) -> Option<u16> {
         self.serving
             .upgrade()
             .and_then(|serving| serving.address().map(|address| address.base.port()))
     }
 
-    /// Waits until `count` requests were cancelled while they ran.
     pub async fn until_abandoned(&self, count: u64) {
         let mut abandoned = self.model.abandoned.subscribe();
         let _ = abandoned.wait_for(|n| *n >= count).await;
     }
 
-    /// The routes it holds, each with the connection that resolved it.
     pub fn routes(&self) -> Vec<(String, u32)> {
         let mut routes: Vec<_> = self
             .model
@@ -407,7 +360,6 @@ impl ModelServerProbe {
         routes
     }
 
-    /// What its handler ran.
     pub fn counts(&self) -> ModelServerCounts {
         ModelServerCounts {
             requests: self.model.requests.load(Ordering::Relaxed),
@@ -422,7 +374,6 @@ fn gone(model: &ParticipantId) -> GymError {
     ))
 }
 
-/// A pair channel failure of a model call, as the driver reports it.
 fn call_error(err: channel::Error, model: &ParticipantId) -> GymError {
     use channel::Error;
     use channel::core::ChannelError;
@@ -461,7 +412,6 @@ fn call_error(err: channel::Error, model: &ParticipantId) -> GymError {
     }
 }
 
-/// A pair channel failure of a dial to a model.
 fn connect_error(err: channel::Error, model: &ParticipantId, waited: Option<Duration>) -> GymError {
     use channel::Error;
     use channel::core::ChannelError;
@@ -507,7 +457,6 @@ fn serve_error(err: channel::Error, model: &ParticipantId) -> GymError {
     }
 }
 
-/// The driver side's way to a served model: sealed requests on its pair connection.
 #[derive(Clone)]
 pub struct ModelLink {
     connection: Arc<Connection>,
@@ -517,7 +466,6 @@ pub struct ModelLink {
 }
 
 impl ModelLink {
-    /// Whether the model's server stated `feature` in its accept.
     pub fn supports(&self, feature: &str) -> bool {
         self.connection
             .accept()
@@ -526,14 +474,8 @@ impl ModelLink {
             .any(|stated| stated == feature)
     }
 
-    /// Sends one request and waits for its reply and what the model measured answering it, up
-    /// to `timeout` ([`DEFAULT_TIMEOUT`] when `None`) from this call, queueing behind other
-    /// requests included. Past it the request is cancelled on the server and this fails with
-    /// [`GymError::Timeout`].
-    ///
-    /// # Errors
-    /// [`GymError::Timeout`] past the deadline, [`GymError::Closed`] when the model went away
-    /// or went silent, and a refusal when its server refused the request.
+    /// `timeout` includes the wait behind other requests. Past it the request is cancelled on the
+    /// server.
     pub async fn call(
         &self,
         request: ModelRequest,
@@ -560,40 +502,34 @@ impl ModelLink {
         }
     }
 
-    /// Whether the connection is still open, as far as this driver knows: not closed, and no
-    /// holder found it gone.
     pub fn is_open(&self) -> bool {
         !self.lost.load(Ordering::Acquire) && self.connection.is_open()
     }
 
-    /// Marks the connection gone for every holder, so none sends on it again.
+    /// For every holder, so none sends on it again.
     pub(crate) fn invalidate(&self) {
         self.lost.store(true, Ordering::Release);
     }
 
-    /// This connection's identity in this process: a redial gets another.
+    /// A redial gets another.
     pub(crate) fn id(&self) -> u64 {
         self.id
     }
 
-    /// The most bytes one request may take on this connection, as its server stated.
     pub(crate) fn max_message_bytes(&self) -> u32 {
         self.connection.limits().max_message_bytes
     }
 }
 
-/// A driver's connection to a served model.
 pub struct ModelConnection {
-    /// The link to the model.
     pub link: ModelLink,
 }
 
-/// How long one dial waits for the handshake and the hello before it dials again: a server
-/// that dropped this dial's pending handshake never answers its hello.
+/// A server that dropped this dial's pending handshake never answers its hello.
 const DIAL_ATTEMPT: Duration = Duration::from_secs(3);
 
-/// Whether the system's `err` is on the way to the server, where a route may still come up. What
-/// this process itself lacks is told in words of our own, without the system's error code.
+/// A route to the server may still come up. What this process lacks is told in words of our own,
+/// without the system's error code.
 fn may_pass(err: &channel::Error) -> bool {
     matches!(err, channel::Error::Session(SessionError::Io(why)) if why.raw_os_error().is_some())
 }
@@ -601,14 +537,6 @@ fn may_pass(err: &channel::Error) -> bool {
 static CONNECTIONS: AtomicU64 = AtomicU64::new(1);
 
 impl ModelConnection {
-    /// Dials the model at the participant address `address` as `id`, waiting up to `timeout`
-    /// for it to start listening and to welcome the dial. A driver in the model's process uses
-    /// its server's transport, with no link of its own, unless
-    /// [`IN_PROCESS_WIRE_VAR`](crate::lockstep::pair::IN_PROCESS_WIRE_VAR) is set.
-    ///
-    /// # Errors
-    /// [`GymError::Session`] when no model answers in time or the address or its key is
-    /// refused, and [`GymError::Config`] when a robot session's host answers there.
     pub async fn connect(address: &str, id: &str, timeout: Duration) -> Result<Self, GymError> {
         let policy = PairPolicy::resolve(None, false)?;
         let deadline = tokio::time::Instant::now() + timeout;
@@ -712,7 +640,6 @@ impl ModelConnection {
         })
     }
 
-    /// Closes the connection; the model frees it at once.
     pub async fn close(self) {
         self.link.invalidate();
         if let Ok(connection) = Arc::try_unwrap(self.link.connection) {
@@ -721,8 +648,7 @@ impl ModelConnection {
     }
 }
 
-/// A model dial's pair policy, resolved from its options and the environment: what a shared
-/// connection was negotiated under, so a caller with another policy never shares it.
+/// A caller with another policy never shares the connection.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct PairPolicy {
     suites: rlmesh_session::crypto::Suites,
@@ -731,12 +657,6 @@ pub(crate) struct PairPolicy {
 }
 
 impl PairPolicy {
-    /// `suites` (`None`: as `RLMESH_PAIR_SUITES` names, else classical), the least protection
-    /// `RLMESH_PAIR_MIN_PROTECTION` names, and the post-quantum integrity override, checked.
-    ///
-    /// # Errors
-    /// [`GymError`] naming the variable for an unknown suite or level, and for post-quantum
-    /// suites only beside an integrity-only minimum without the override.
     pub(crate) fn resolve(
         suites: Option<&rlmesh_session::crypto::Suites>,
         post_quantum_integrity: bool,
@@ -753,9 +673,7 @@ impl PairPolicy {
     }
 }
 
-/// What a shared connection is kept under: the server the address reaches (its host, session
-/// and name, and its key's identity, not the key's text, so an ignored extension changes
-/// nothing) and the policy the connection was negotiated under.
+/// The key's identity, not its text: an ignored extension changes nothing.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct SharedKey {
     server: String,
@@ -783,7 +701,6 @@ impl SharedKey {
     }
 }
 
-/// A shared dial's failure, and whether it was only its time limit running out.
 #[derive(Clone)]
 struct Failed {
     error: crate::Error,
@@ -843,18 +760,8 @@ async fn dial_shared(
     done.send_replace(Some(dialled));
 }
 
-/// This process's connection to the model at `address` under `policy`, shared by every driver
-/// here that reaches the same server under the same policy: dialled once on the library's
-/// runtime (concurrent callers wait on the one dial and share its outcome), and again once it
-/// is lost. A caller with another policy gets a connection of its own. It closes when the last
-/// holder drops it. The wait, queueing behind a dial another caller started included, ends
-/// `timeout` from this call.
-///
-/// # Errors
-/// As [`ModelConnection::connect`], and [`crate::Error::Timeout`] when this caller's own
-/// `timeout` passes first, its own dial running out of it included. A dial another caller
-/// started that fails, or runs out of that caller's limit while this one has time left, fails
-/// this one with the dial's error.
+/// Closes when its last holder drops it. A dial another caller started that fails, or runs out of
+/// that caller's time, fails this one too.
 pub(crate) async fn shared(
     address: &str,
     timeout: Duration,
@@ -914,8 +821,6 @@ pub(crate) async fn shared(
     }
 }
 
-/// Marks `connection` gone for every holder and stops sharing it for `address` under
-/// `policy`, once a call found it gone.
 pub(crate) fn forget(address: &str, policy: &PairPolicy, connection: &Arc<ModelConnection>) {
     connection.link.invalidate();
     let Ok(key) = SharedKey::of(address, policy) else {
@@ -931,7 +836,6 @@ pub(crate) fn forget(address: &str, policy: &PairPolicy, connection: &Arc<ModelC
 
 static MODEL_DIALS: AtomicU64 = AtomicU64::new(0);
 
-/// How many model connections this process started dialling, for tests.
 #[doc(hidden)]
 pub fn model_dials() -> u64 {
     MODEL_DIALS.load(Ordering::Relaxed)

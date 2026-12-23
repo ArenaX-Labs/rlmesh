@@ -36,7 +36,6 @@ fn from_json(space: &Value) -> Result<SpaceSpec, String> {
     Ok(space.expect("a space"))
 }
 
-/// The bounds of a space's JSON, checked to come back as a space that describes itself so.
 fn details(space: &SpaceSpec) -> Value {
     let json = to_json(space);
     let back = from_json(&serde_json::from_str(&json.to_string()).expect("json"))
@@ -143,7 +142,6 @@ fn equal_bounds_are_equal_however_they_were_declared() {
     }
 }
 
-/// Bounds that vary along each choice of axes and no other.
 #[test]
 fn an_edge_keeps_the_axes_it_varies_along_and_comes_back_whole() {
     let shape = [2_i64, 1, 3, 4];

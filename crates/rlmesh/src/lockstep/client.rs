@@ -1,7 +1,3 @@
-//! The driver side of the Gym path: `LockstepClient` resets,
-//! steps and renders a lockstep Gym env on native values, rebuilding its
-//! exact spaces from the robot's `gym_env`.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -48,65 +44,41 @@ fn flags(bytes: &[u8]) -> Vec<bool> {
     bytes.iter().map(|b| *b != 0).collect()
 }
 
-/// A step's answer with the observation as leaf slabs.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LeafStep {
-    /// The lanes' next observation, as leaf slabs.
     pub observation: Vec<Bytes>,
-    /// One reward per lane.
     pub rewards: Vec<f64>,
-    /// Per-lane `terminated`.
     pub terminated: Vec<bool>,
-    /// Per-lane `truncated`.
     pub truncated: Vec<bool>,
-    /// The info.
     pub info: Option<MetaMap>,
 }
 
-/// One tick of a play, with the observation as leaf slabs when the play carried it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LeafTick {
-    /// The tick's offset in its play.
     pub offset: u32,
-    /// The lanes' observation after the tick, when the play carried it.
     pub observation: Option<Vec<Bytes>>,
-    /// One reward per lane.
     pub rewards: Vec<f64>,
-    /// Per-lane `terminated`.
     pub terminated: Vec<bool>,
-    /// Per-lane `truncated`.
     pub truncated: Vec<bool>,
-    /// The info.
     pub info: Option<MetaMap>,
-    /// What the env measured for the tick.
     pub timing: EndpointTiming,
-    /// The PNG renders taken right after the tick, by lane.
     pub renders: Vec<(u32, Bytes)>,
 }
 
-/// What a play asks the env for besides its ticks' rewards and done flags.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PlayAsks {
-    /// Every tick carries the observation.
     pub observe_every: bool,
-    /// Offsets that carry the observation and leave at once, ascending.
     pub observe_at: Vec<u32>,
-    /// The lanes to render right after each listed tick, ascending by tick.
     pub renders: Vec<TickLanes>,
-    /// The longest the env may hold a played tick before sending it, in microseconds (0: the
-    /// env's own bound).
+    /// 0: the env's own bound.
     pub max_hold_us: u32,
-    /// A reply is sent once it holds this many bytes (0: the env's own threshold).
+    /// 0: the env's own threshold.
     pub max_reply_bytes: u32,
-    /// The tick the play stops at carries the observation.
     pub observe_stop: bool,
 }
 
-/// What a driver holds for its run: its connection to the env, or its place on an env in
-/// this process.
 #[async_trait]
 pub trait Keep: Send + Sync + 'static {
-    /// Lets the env go, so the next driver can take it.
     async fn release(self: Box<Self>);
 }
 
@@ -128,20 +100,16 @@ impl Drop for Driver {
     }
 }
 
-/// A driver of a lockstep Gym env. Clones share one link.
 #[derive(Clone)]
 pub struct LockstepClient {
     inner: Arc<Driver>,
 }
 
 impl LockstepClient {
-    /// Drives the env behind `link`, whose robot is `map` (channels bound).
     pub fn new(link: Arc<dyn LockstepLink>, map: GymMap) -> Self {
         Self::with_keep(link, map, None)
     }
 
-    /// [`Self::new`], keeping `keep` (the driver's hold on the env) alive with
-    /// the client.
     pub fn with_keep(
         link: Arc<dyn LockstepLink>,
         map: GymMap,
@@ -161,18 +129,14 @@ impl LockstepClient {
         }
     }
 
-    /// The env's contract and handshake.
     pub fn info(&self) -> &GymEnvInfo {
         &self.inner.map.info
     }
 
-    /// The robot map.
     pub fn map(&self) -> &GymMap {
         &self.inner.map
     }
 
-    /// What the env measured answering the last reset or step (v1's
-    /// endpoint phases), when it measured.
     pub fn last_timing(&self) -> Option<EndpointTiming> {
         *self
             .inner
@@ -216,7 +180,6 @@ impl LockstepClient {
         decode_leaf_slab_views(leaves, space, lanes).map_err(|e| GymError::Malformed(e.to_string()))
     }
 
-    /// Resets `lanes` (empty: every lane), `seeds` positional to them.
     pub async fn reset(
         &self,
         lanes: &[u32],
@@ -232,7 +195,6 @@ impl LockstepClient {
         })
     }
 
-    /// [`Self::reset`], the observation as leaf slabs.
     pub async fn reset_leaves(
         &self,
         lanes: &[u32],
@@ -259,7 +221,6 @@ impl LockstepClient {
         ))
     }
 
-    /// Steps `lanes` (empty: every lane) with one action each.
     pub async fn step(
         &self,
         lanes: &[u32],
@@ -279,8 +240,6 @@ impl LockstepClient {
         })
     }
 
-    /// [`Self::step`] on leaf slabs: one action per lane in, the next
-    /// observation out.
     pub async fn step_leaves(
         &self,
         lanes: &[u32],
@@ -308,18 +267,14 @@ impl LockstepClient {
         })
     }
 
-    /// Whether the env plays chunks of ticks, and its actions can be carried several ticks to
-    /// a request (no part of variable size).
     pub fn plays(&self) -> bool {
         self.inner.link.plays() && self.fixed_actions()
     }
 
-    /// Whether the env takes plans, and its actions can be carried several to a request.
     pub fn plans(&self) -> bool {
         self.inner.link.plans() && self.fixed_actions()
     }
 
-    /// The most bytes one request to the env may carry, as its server stated.
     pub fn request_limit(&self) -> u64 {
         self.inner.link.request_limit()
     }
@@ -350,8 +305,6 @@ impl LockstepClient {
         ))
     }
 
-    /// Hands the env the next actions of its chunk, one leaf-slab action of `lanes` (empty:
-    /// every lane) per tick, before the first of them is stepped.
     pub async fn plan_leaves(
         &self,
         lanes: &[u32],
@@ -367,9 +320,7 @@ impl LockstepClient {
         self.inner.link.plan(plan, timeout).await
     }
 
-    /// Plays one leaf-slab action of `lanes` (empty: every lane) per tick, the first on the
-    /// tick after the `start` the lanes played since their reset, handing each tick to `out`
-    /// in order as it arrives, and returns how the play ended. Dropping the future cancels the
+    /// `start` counts the ticks the lanes played since their reset. Dropping the future cancels the
     /// play between two ticks.
     pub async fn play_leaves(
         &self,
@@ -465,7 +416,6 @@ impl LockstepClient {
         Ok(out)
     }
 
-    /// Lane `lane`'s frame as PNG bytes, if it has one.
     pub async fn render(
         &self,
         lane: u32,
@@ -474,7 +424,6 @@ impl LockstepClient {
         self.inner.link.render(lane, timeout).await
     }
 
-    /// Releases the lease and detaches (idempotent); every clone is closed.
     pub async fn close(&self) {
         if let Some(keep) = self.inner.keep.lock().await.take() {
             keep.release().await;
@@ -487,16 +436,11 @@ struct Ticks<'a, 'o> {
     width: usize,
     out: &'o mut (dyn FnMut(LeafTick) -> Result<(), GymError> + Send),
     asks: PlayAsks,
-    /// The ticks the play asked for.
     count: u32,
-    /// The offset the next tick must have.
     next: u32,
-    /// A tick so far ended an episode.
     ended: bool,
-    /// The last tick checked carried no observation.
     unseen: Option<u32>,
-    /// Ticks checked and not handed on: the last a play may run and one that ended an episode,
-    /// which wait for the play's end to be checked too.
+    /// Handed on only once the play's end is checked too.
     held: Vec<LeafTick>,
 }
 

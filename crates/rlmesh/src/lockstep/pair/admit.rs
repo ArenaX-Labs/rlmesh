@@ -1,9 +1,6 @@
-//! The order an env's calls run in. Calls take a ticket in the order they arrive; a whole-env
-//! call runs alone, once every call before it has finished, and a lane-scoped call runs beside
-//! the lane-scoped calls before it on other lanes, once every whole-env call before it and
-//! every earlier call on one of its lanes has finished. A call never runs beside an earlier call
-//! of another connection, so a connection that replaces another waits for the env work the old
-//! one left running.
+//! Calls run in the order they arrive: a whole-env call alone, lane-scoped calls beside each other
+//! on other lanes.
+//! Calls of two connections never overlap, so a new connection waits for the work the old one left.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -20,8 +17,7 @@ struct Entry {
 struct State {
     next: u64,
     unfinished: BTreeMap<u64, Entry>,
-    /// The lanes of each unfinished lane-scoped call, kept apart so a whole call's entry stays
-    /// small.
+    /// Apart, so a whole call's entry stays small.
     lanes: BTreeMap<u64, Box<[u32]>>,
 }
 
@@ -37,14 +33,13 @@ impl State {
     }
 }
 
-/// An env's queue of calls.
 #[derive(Default)]
 pub(super) struct Admission {
     state: Mutex<State>,
     changed: Notify,
 }
 
-/// A call's place in the queue, held until it finishes or gives up.
+/// Its call is queued or running until it drops.
 pub(super) struct Ticket {
     admission: Arc<Admission>,
     at: u64,
@@ -55,7 +50,7 @@ impl Admission {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Queues a call of connection `generation` on `lanes`, `None` for one that runs alone.
+    /// `None` runs alone.
     pub(super) fn admit(self: &Arc<Self>, lanes: Option<Vec<u32>>, generation: u32) -> Ticket {
         let mut state = self.lock();
         let at = state.next;
@@ -84,17 +79,14 @@ impl Admission {
             .all(|(&before_at, &before)| state.beside(at, me, before_at, before))
     }
 
-    /// Whether no call is queued or running.
     pub(super) fn idle(&self) -> bool {
         self.lock().unfinished.is_empty()
     }
 
-    /// Waits until no call is queued or running.
     pub(super) async fn until_idle(&self) {
         self.until(|unfinished| unfinished == 0).await;
     }
 
-    /// Waits until the number of calls queued or running meets `done`.
     pub(super) async fn until(&self, done: impl Fn(usize) -> bool) {
         loop {
             let changed = self.changed.notified();
@@ -109,7 +101,6 @@ impl Admission {
 }
 
 impl Ticket {
-    /// Waits for this call's turn.
     pub(super) async fn turn(&self) {
         loop {
             let changed = self.admission.changed.notified();

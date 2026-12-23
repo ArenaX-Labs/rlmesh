@@ -34,33 +34,25 @@ pub(crate) fn first(value: &SpaceValue) -> f32 {
     f32::from_le_bytes(tensor.to_contiguous_bytes()[..4].try_into().unwrap())
 }
 
-/// The lanes a plan named and the first value of each of its actions, by tick and lane.
 pub(crate) type Planned = (Vec<u32>, Vec<Vec<f32>>);
 
-/// A toy env: lane `l`'s observation is `[ticks since its reset, sum of its actions' first
-/// values]`, its reward the action's first value, and its episode ends after `ends_at` ticks.
+/// Lane `l` observes `[ticks since its reset, sum of its actions' first values]`, its reward is the
+/// action's first value, and its episode ends after `ends_at` ticks.
 pub(crate) struct Ticker {
     pub(crate) lanes: u32,
     pub(crate) subset: bool,
     pub(crate) ends_at: u64,
     pub(crate) pause: Duration,
-    /// Step `n` (1-based) takes this long instead of `pause`.
     pub(crate) stall_at: Option<(u64, Duration)>,
     pub(crate) render_pause: Duration,
-    /// Step `n` (1-based) holds its thread this long without yielding, as an env computing
-    /// in one poll does.
+    /// Without yielding, as an env computing in one poll does.
     pub(crate) holds_thread: Vec<(u64, Duration)>,
     pub(crate) fail_at: Option<u64>,
-    /// Step `n` (1-based) of each lane, once counted, waits for a permit.
     pub(crate) held_at: Option<(u64, Arc<tokio::sync::Semaphore>)>,
-    /// The next reset fails once it has reset its first lane.
     pub(crate) reset_fails: std::sync::atomic::AtomicBool,
-    /// Step `n` (1-based) panics.
     pub(crate) panics_at: Option<u64>,
-    /// Every plan panics after `pause`.
     pub(crate) plan_panics: bool,
-    /// Its answer to `steps_off_runtime`: yes unless a test sets it, since a paused clock does
-    /// not advance while a blocking thread runs.
+    /// A paused clock does not advance while a blocking thread runs.
     pub(crate) off_runtime: bool,
     pub(crate) state: Mutex<Vec<(u64, f32)>>,
     pub(crate) steps: AtomicU64,
@@ -95,7 +87,6 @@ impl Ticker {
         }
     }
 
-    /// Waits until it has started `count` steps.
     pub(crate) async fn until_steps(&self, count: u64) {
         loop {
             let stepped = self.stepped.notified();
@@ -253,7 +244,6 @@ impl Served for Ticker {
     }
 }
 
-/// Waits `pause` on the test's (paused) clock; nothing for zero.
 async fn nap(pause: Duration) {
     if !pause.is_zero() {
         tokio::time::sleep(pause).await;
@@ -272,7 +262,7 @@ pub(crate) fn served(env: Arc<Ticker>) -> GymEnv {
     GymEnv::new(env, map)
 }
 
-/// `ticks × lanes` actions whose first values are `firsts`, tick-major, as a play's commands.
+/// Tick-major, as a play's commands.
 pub(crate) fn commands(gym: &GymEnv, firsts: &[f32], lanes: usize) -> Vec<PartValues> {
     let values: Vec<SpaceValue> = firsts.iter().map(|&a| value(a, 0.0)).collect();
     let leaves = encode_leaf_slab(&values, &space()).unwrap();
@@ -769,7 +759,6 @@ async fn a_play_renders_only_its_own_lanes() {
     assert_eq!(env.steps.load(Ordering::SeqCst), 0);
 }
 
-/// Records when each reply left, on the (paused) clock.
 #[derive(Default)]
 struct Timed(Vec<(u32, u32, tokio::time::Instant)>);
 
@@ -820,8 +809,6 @@ async fn a_slow_env_sends_each_tick_within_the_hold_and_a_fast_one_packs_them() 
     assert_eq!(last.count, 16);
 }
 
-/// Plays lane 0 of a two-lane `toy` through one direct link, its caller kept or dropped while the
-/// panicking call runs, then resets each lane through a fresh link.
 async fn a_fresh_link_after_a_panic(toy: Ticker, drop_caller: bool) {
     let env = Arc::new(toy);
     let gym = served(Arc::clone(&env));
