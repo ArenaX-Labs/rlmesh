@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import threading
+import time
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -465,6 +467,88 @@ def test_record_writes_the_episode_artifact_tree_of_a_run(tmp_path: Path) -> Non
     media = rec.workloads[0].episodes[1].media
     assert {m.camera for m in media} == {"primary.raw", "primary.perturbed"}
     assert all((out / m.path).read_bytes()[4:8] == b"ftyp" for m in media)
+
+
+def test_a_run_after_a_failed_one_keeps_every_episode_already_recorded(
+    tmp_path: Path,
+) -> None:
+    from rlmesh.numpy import Model
+
+    others_ended = threading.Event()
+
+    class _Env(gym.Env[Any, Any]):
+        observation_space = gym.spaces.Box(-1.0, 1.0, (1,), np.float32)
+        action_space = gym.spaces.Discrete(2)
+
+        def reset(self, *, seed: Any = None, options: Any = None) -> Any:
+            self._seed = seed
+            if seed == 3:
+                others_ended.set()
+            return np.zeros(1, np.float32), {}
+
+        def step(self, action: object) -> Any:
+            if self._seed == 0:
+                assert others_ended.wait(30)
+                raise RuntimeError("boom")
+            if self._seed == 3:
+                time.sleep(0.01)
+            ended = self._seed != 3
+            return np.zeros(1, np.float32), float(self._seed), ended, False, {}
+
+    rec = Recorder()
+    hooks = rec.record(model="m", env="e")
+
+    def run(seeds: list[int]) -> None:
+        server = rlmesh.EnvServer([_Env(), _Env()], "127.0.0.1:0/env")
+        server.start()
+        try:
+            Model(lambda _: 0).run(server.address, seeds=seeds, hooks=hooks)
+        finally:
+            server.shutdown()
+
+    with pytest.raises(RuntimeError, match="boom"):
+        run([0, 1, 2, 3])
+    run([10, 11, 12])
+
+    out = rec.export(tmp_path / "bundle")
+    workload = json.loads((out / "result.json").read_text())["workloads"][0]
+    records = (out / workload["artifactRoot"]).glob("episodes/*/episode.json")
+    kept = sorted(json.loads(path.read_text())["seed"] for path in records)
+    assert kept == sorted(e["seed"] for e in workload["episodes"]) == [1, 2, 10, 11, 12]
+
+
+def test_an_episode_a_failed_run_did_not_report_takes_no_later_one_s_files(
+    tmp_path: Path,
+) -> None:
+    from rlmesh.numpy import Model
+
+    class _Env(gym.Env[Any, Any]):
+        observation_space = gym.spaces.Box(-1.0, 1.0, (1,), np.float32)
+        action_space = gym.spaces.Discrete(2)
+
+        def reset(self, *, seed: Any = None, options: Any = None) -> Any:
+            return np.zeros(1, np.float32), {}
+
+        def step(self, action: object) -> Any:
+            return np.zeros(1, np.float32), 1.0, True, False, {}
+
+    class _Fails(rlmesh.RunHooks):
+        def on_episode_end(self, result: EpisodeResult) -> None:
+            if result.seed == 1:
+                raise RuntimeError("boom")
+
+    rec = Recorder()
+    hooks = [_Fails(), rec.record(model="m", env="e")]
+    model = Model(lambda _: 0)
+    with pytest.raises(RuntimeError, match="boom"):
+        model.run(_Env(), seeds=[0, 1, 2], hooks=hooks)
+    model.run(_Env(), seeds=[10, 11], hooks=hooks)
+
+    out = rec.export(tmp_path / "bundle")
+    workload = json.loads((out / "result.json").read_text())["workloads"][0]
+    records = (out / workload["artifactRoot"]).glob("episodes/*/episode.json")
+    kept = sorted(json.loads(path.read_text())["seed"] for path in records)
+    assert kept == [e["seed"] for e in workload["episodes"]] == [0, 10, 11]
 
 
 def test_another_thread_reads_the_document_while_the_recorder_warns() -> None:

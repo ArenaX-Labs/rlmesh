@@ -22,6 +22,7 @@ import json
 import os
 import warnings
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .._models import RunContext, RunHooks
@@ -71,6 +72,12 @@ def _local_video_path(source: str) -> str | None:
         return resolved if os.path.isfile(resolved) else None
     except (OSError, ValueError):
         return None
+
+
+def _last_episode(root: str) -> int:
+    """The highest number an episode directory under ``root`` has; 0 for none."""
+    taken = Path(root, "episodes").glob("ep*")
+    return max((int(path.name[2:]) for path in taken), default=0)
 
 
 def _warn(message: str) -> None:
@@ -137,7 +144,10 @@ class CaptureHooks(RunHooks):
         if self._binding is None:
             self._binding = context
         if self._tree is not None:
-            self._tree[0].set_episode_offset(len(self._workload.episodes))
+            tap, root, _ = self._tree
+            while tap.take_finished() is not None:  # left by a run that failed
+                pass
+            tap.set_episode_offset(_last_episode(root))
 
     def on_episode_start(self, *, episode: int, seed: int | None) -> None:
         """Reset the per-episode writers, env-video path and render warning."""
