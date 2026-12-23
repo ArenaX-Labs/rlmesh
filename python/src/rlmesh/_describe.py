@@ -92,6 +92,20 @@ def _finite(value: object) -> object:
     return value
 
 
+def handshake_envelope(model: object) -> str | None:
+    """The envelope a served model shows its drivers; without one it still serves."""
+    try:
+        return describe_json(model, kind="model")
+    except Exception as exc:
+        print(
+            f"RLMesh could not describe the served model ({exc}); the handshake "
+            "carries no describe envelope",
+            file=sys.stderr,
+            flush=True,
+        )
+        return None
+
+
 def _gather(
     obj: object,
     method: str,

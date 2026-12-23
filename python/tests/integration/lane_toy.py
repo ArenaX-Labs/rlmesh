@@ -4,7 +4,6 @@ import os
 import select
 import signal
 import time
-from collections.abc import Iterator
 from typing import Any
 
 import numpy as np
@@ -110,14 +109,21 @@ class DiesBeforeServing(Factory):
         os.write(self.alive, f"{os.getpid()}\n".encode())
         return super().make(work, fail)
 
-    @classmethod
-    def enumerate_variants(cls) -> Iterator[rlmesh.Variant]:
-        alive = os.open(os.environ["LANE_TOY_ALIVE"], os.O_RDONLY)
-        os.kill(int(os.read(alive, 4096).split()[0]), signal.SIGKILL)
-        ended, _, _ = select.select([alive], [], [], 20)
-        if not ended or os.read(alive, 1):
-            raise AssertionError("a lane outlived the one that died")
-        yield rlmesh.Variant("only", {}, name="only")
+    def prepare(self) -> None:
+        if "LANE_TOY_SERVER" in os.environ:  # A lane, started by the server's process.
+            return
+        os.environ["LANE_TOY_SERVER"] = "1"
+        serve = rlmesh.EnvServer.serve
+
+        def serve_once_a_lane_died(server: rlmesh.EnvServer) -> None:
+            alive = os.open(os.environ["LANE_TOY_ALIVE"], os.O_RDONLY)
+            os.kill(int(os.read(alive, 4096).split()[0]), signal.SIGKILL)
+            ended, _, _ = select.select([alive], [], [], 20)
+            if not ended or os.read(alive, 1):
+                raise AssertionError("a lane outlived the one that died")
+            serve(server)
+
+        rlmesh.EnvServer.serve = serve_once_a_lane_died
 
 
 class DeclaresProvisionalName(Factory):

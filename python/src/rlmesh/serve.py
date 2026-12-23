@@ -67,21 +67,6 @@ def startup_marks() -> dict[str, str]:
     return marks
 
 
-def _stamp_startup(
-    kind: str,
-    target: object,
-    served_env: object | None = None,
-) -> None:
-    from ._peer_info import register_python_peer_info
-    from ._rlmesh import DESCRIBE_METADATA_KEY
-
-    _mark("listen")
-    extra = startup_marks()
-    if describe := _handshake_describe(target, kind, served_env):
-        extra[DESCRIBE_METADATA_KEY] = describe
-    register_python_peer_info(extra=extra)
-
-
 def _print_serving_line(ready: Mapping[str, object]) -> None:
     _mark("ready")
     phases = ", ".join(
@@ -107,23 +92,6 @@ def _serving_line() -> Iterator[None]:
         yield
     finally:
         set_ready_hook(None)
-
-
-def _handshake_describe(
-    target: object, kind: str, served_env: object | None
-) -> str | None:
-    from ._describe import describe_json
-
-    try:
-        return describe_json(target, kind=kind, served_env=served_env)
-    except Exception as exc:
-        print(
-            f"RLMesh could not describe the served {kind} ({exc}); the handshake "
-            "carries no describe envelope",
-            file=sys.stderr,
-            flush=True,
-        )
-        return None
 
 
 if TYPE_CHECKING:
@@ -620,7 +588,7 @@ def serve_model(
     model = _resolve_model(model_source, binding)
     _mark("model")
     _warn_without_spec(model)
-    _stamp_startup("model", model)
+    _mark("listen")
     with _serving_line():
         model.serve(address, name=name, batching=batching)
 
@@ -765,7 +733,7 @@ def serve_env(
             device=_gate_device(device, env_framework),
         )
     _mark("env")
-    _stamp_startup("env", env_source, env)
+    _mark("listen")
     with _serving_line():
         server.serve()
 
@@ -799,7 +767,7 @@ def _serve_lane_processes(
             server = EnvServer(cast("Any", envs), address)
         lanes.watch(server)
         _mark("env")
-        _stamp_startup("env", env_source, envs)
+        _mark("listen")
         with _serving_line():
             try:
                 server.serve()

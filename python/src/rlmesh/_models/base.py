@@ -1494,11 +1494,9 @@ class ModelBase(Generic[ObsT, ActT]):
         token = self._call_gate.register_serve(worker.stop_serving)
         serving_models[id(self)] = self
         try:
-            from ..serve import (
-                _handshake_describe,  # pyright: ignore[reportPrivateUsage]
-            )
+            from .._describe import handshake_envelope
 
-            envelope = _handshake_describe(self, "model", None)
+            envelope = handshake_envelope(self)
             batch = batching if batching is not None else BatchOptions()
             worker.serve(
                 address,
