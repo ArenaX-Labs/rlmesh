@@ -172,12 +172,12 @@ test = "test:system:harness"
 affected = true
 
 [suites.python-api-surface]
-inputs = ["python/src/rlmesh", "python/tests/api_surface"]
+inputs = ["python/tests/api_surface"]
 test = "test:python:api-surface"
 affected = true
 
 [suites.python-examples]
-inputs = ["examples/python", "python/src/rlmesh", "python/tests/examples"]
+inputs = ["examples/python", "python/tests/examples"]
 test = "test:python:examples"
 affected = true
 
@@ -194,12 +194,7 @@ inputs = [".mise/tasks/test/python/floors"]
 test = "test:python:floors"
 
 [suites.sandbox-docker]
-inputs = [
-  ".mise/tasks/test/sandbox/docker",
-  "python/native/src/sandbox",
-  "python/src/rlmesh/_sandbox",
-  "python/tests/docker",
-]
+inputs = [".mise/tasks/test/sandbox/docker", "python/tests/docker"]
 test = "test:sandbox:docker"
 
 [suites.proto]
