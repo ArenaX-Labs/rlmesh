@@ -1,6 +1,5 @@
 #![allow(missing_docs)]
 
-use crate::editions::Edition;
 use crate::env::error::{EnvError, EnvErrorCode, EnvRuntimeError};
 
 use super::lanes::{LaneEnv, LaneReply, batch_infos, fold_phases};
@@ -24,7 +23,6 @@ struct ConformanceWarning {
 }
 
 fn inject_conformance_warnings(
-    edition: Edition,
     info: &mut Option<spaces::MetaMap>,
     warnings: Vec<ConformanceWarning>,
 ) {
@@ -45,7 +43,7 @@ fn inject_conformance_warnings(
         })
         .collect();
     info.get_or_insert_with(BTreeMap::new).insert(
-        crate::editions::defaults(edition)
+        crate::editions::defaults(crate::editions::Edition::current())
             .conformance_warning_info_key
             .to_string(),
         spaces::MetaValue::List(entries),
@@ -55,7 +53,6 @@ fn inject_conformance_warnings(
 struct Conformance {
     policy: ValidationPolicy,
     warned: std::sync::Mutex<HashSet<(usize, String, String)>>,
-    edition: std::sync::Mutex<Edition>,
 }
 
 impl Conformance {
@@ -69,15 +66,7 @@ impl Conformance {
         Self {
             policy,
             warned: std::sync::Mutex::new(HashSet::new()),
-            edition: std::sync::Mutex::new(Edition::current()),
         }
-    }
-
-    fn edition(&self) -> Edition {
-        *self
-            .edition
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn enforce(
@@ -152,7 +141,7 @@ fn finish_step(
         lanes,
         &mut warnings,
     )?;
-    inject_conformance_warnings(conformance.edition(), &mut result.info, warnings);
+    inject_conformance_warnings(&mut result.info, warnings);
     Ok(result)
 }
 
@@ -172,7 +161,7 @@ fn finish_reset(
         lanes,
         &mut warnings,
     )?;
-    inject_conformance_warnings(conformance.edition(), &mut result.info, warnings);
+    inject_conformance_warnings(&mut result.info, warnings);
     Ok(result)
 }
 
