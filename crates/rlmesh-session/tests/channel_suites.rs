@@ -150,7 +150,7 @@ async fn the_suites_come_from_the_option_else_the_environment_and_an_unknown_nam
 
 #[cfg(feature = "x25519-mlkem768-experimental")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_hybrid_pair_joins_over_loopback_and_a_classical_guess_redials_onto_it() {
+async fn a_hybrid_pair_joins_over_loopback() {
     let _env = ENV.lock().await;
     let both = Suites::parse("classical,x25519-mlkem768-hfs-experimental").unwrap();
     let serving = server(ListenOptions {
@@ -160,31 +160,19 @@ async fn a_hybrid_pair_joins_over_loopback_and_a_classical_guess_redials_onto_it
     .await
     .unwrap();
     let invite = serving.invite().unwrap();
-    for (guess, handshakes) in [(None, 1), (Some(Suite::Classical), 2)] {
-        let before = serving.stats().handshakes;
-        let client = connect(
-            &invite,
-            ServerKind::Env,
-            DialOptions {
-                suites: Some(both.clone()),
-                suite: guess,
-                ..dial()
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            client.suite(),
-            Suite::HybridMlKem768Experimental,
-            "{guess:?}"
-        );
-        assert_eq!(
-            serving.stats().handshakes - before,
-            handshakes,
-            "{guess:?}: a classical guess is refused, then redialled onto hybrid"
-        );
-        client.close().await;
-    }
+    let client = connect(
+        &invite,
+        ServerKind::Env,
+        DialOptions {
+            suites: Some(both.clone()),
+            ..dial()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(client.suite(), Suite::HybridMlKem768Experimental);
+    assert_eq!(serving.stats().handshakes, 1);
+    client.close().await;
     let classical = connect(&invite, ServerKind::Env, dial()).await.unwrap();
     assert_eq!(
         classical.suite(),
@@ -265,29 +253,6 @@ async fn no_dial_error_shows_the_key_of_the_address_it_dialled() {
     assert!(shown.contains("\"rl\""), "{shown}");
     let (invite_secret, _) = invite.split_once('#').unwrap().1.split_once('.').unwrap();
     assert!(!shown.contains(invite_secret), "{shown}");
-}
-
-#[cfg(feature = "x25519-mlkem768-experimental")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_hybrid_guess_its_own_list_leaves_out_is_refused_never_replaced() {
-    let _env = ENV.lock().await;
-    let serving = server(ListenOptions::default()).await.unwrap();
-    let before = serving.stats().handshakes;
-    let refused = connect(
-        &serving.invite().unwrap(),
-        ServerKind::Env,
-        DialOptions {
-            suites: Some(Suites::default()),
-            suite: Some(Suite::HybridMlKem768Experimental),
-            ..dial()
-        },
-    )
-    .await;
-    let Err(err) = refused else {
-        panic!("a guess outside the list dialled")
-    };
-    assert!(err.to_string().contains("leave out"), "{err}");
-    assert_eq!(serving.stats().handshakes, before, "nothing sent");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

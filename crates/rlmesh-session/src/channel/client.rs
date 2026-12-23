@@ -62,7 +62,6 @@ pub struct DialOptions {
     /// Uses the Zenoh session of a server in this process instead of a link of its own.
     pub ride: bool,
     pub suites: Option<Suites>,
-    pub suite: Option<Suite>,
     pub post_quantum_integrity: bool,
     /// Shared by a caller that dials again, so its redials count together.
     pub budget: Option<Arc<DialBudget>>,
@@ -132,7 +131,6 @@ impl Default for DialOptions {
             identity: None,
             ride: true,
             suites: None,
-            suite: None,
             post_quantum_integrity: false,
             budget: None,
         }
@@ -1058,7 +1056,7 @@ impl Connection {
         config.suites = super::allowed_suites(options.suites.as_ref())?;
         config.post_quantum_integrity = check_dial_policy(&options)?;
         let budget = options.budget.clone().unwrap_or_default();
-        config.suite = budget.suite().or(options.suite);
+        config.suite = budget.suite();
         let handshake_key = address.handshake_key();
         let waited = options.timeout;
         let no_server = || Error::NoServer {

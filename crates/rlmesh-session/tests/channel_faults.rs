@@ -612,7 +612,6 @@ async fn a_sibling_servers_refusal_hides_neither_the_suite_redial_nor_the_hybrid
             tokio::time::Instant::now() + Duration::from_secs(10),
             DialOptions {
                 suites: Some(both.clone()),
-                suite: Some(Suite::HybridMlKem768Experimental),
                 min_security: Security::Seal,
                 ..DialOptions::default()
             },
@@ -709,7 +708,6 @@ async fn a_busy_hybrid_dial_keeps_its_suite_redial_across_attempts_of_one_budget
     let budget = DialBudget::new();
     let both = DialOptions {
         suites: Some(Suites::new([Suite::Classical, Suite::HybridMlKem768Experimental]).unwrap()),
-        suite: Some(Suite::HybridMlKem768Experimental),
         budget: Some(budget.clone()),
         ..DialOptions::default()
     };
