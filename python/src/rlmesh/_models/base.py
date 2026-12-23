@@ -1504,7 +1504,7 @@ class ModelBase(Generic[ObsT, ActT]):
         own = self.__dict__.get("edition")
         if own not in (None, self.__dict__.get("_copied_edition")):
             return edition_declared_by(self)
-        return edition_declared_by(source) or edition_declared_by(self)
+        return edition_declared_by(source) or edition_declared_by(type(self))
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}()"

@@ -317,5 +317,8 @@ def test_an_edition_changed_on_a_wrapped_policy_is_heard() -> None:
     policy.edition = "2098.01"
     with pytest.raises(ValueError, match=r"this .*Policy sets edition = '2098\.01'"):
         model.run(_TinyEnv(), episodes=1)
-    policy.edition = EDITION
+    for edition in (EDITION, None):
+        policy.edition = edition
+        assert model.run(_TinyEnv(), episodes=1).num_episodes == 1
+    del policy.edition
     assert model.run(_TinyEnv(), episodes=1).num_episodes == 1
