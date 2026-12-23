@@ -29,7 +29,6 @@ T = TypeVar("T")
 #: Every edition this build knows needs one.
 LANE_DEFAULT = {"2026.12": "process"}
 LANE_MODE_VAR = "RLMESH_LANE_MODE"
-LANE_MODES = ("thread", "process")
 _SHARED_INTERPRETER = (
     "the lanes share one interpreter, so they run in parallel only while the "
     "environment releases the interpreter lock"
