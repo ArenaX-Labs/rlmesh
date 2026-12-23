@@ -626,6 +626,7 @@ class ModelBase(Generic[ObsT, ActT]):
             from .._editions import edition_declared_by
 
             declared = edition_declared_by(policy, checked=False)
+            self._copied_edition = declared
             setattr(self, "edition", declared)  # noqa: B010
 
     def _timing_execution(self) -> object:
@@ -1501,7 +1502,7 @@ class ModelBase(Generic[ObsT, ActT]):
         policy = self._authored_policy
         source = self._edition_source if policy is None else policy
         own = self.__dict__.get("edition")
-        if own not in (None, edition_declared_by(source, checked=False)):
+        if own not in (None, self.__dict__.get("_copied_edition")):
             return edition_declared_by(self)
         return edition_declared_by(source) or edition_declared_by(self)
 
