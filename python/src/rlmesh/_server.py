@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from ._client import normalize_bind_address
 from ._client._endpoint import redact_address
-from ._editions import declared_edition
+from ._editions import declared_edition, resolve_workflow_edition
 from ._load_native import load_native
 from ._value_conversion import resolve_bridge
 from .specs import EnvContract
@@ -159,6 +159,11 @@ class EnvServer:
         lanes: list[Any] | None = (
             list(cast("Sequence[Any]", env)) if isinstance(env, (list, tuple)) else None
         )
+        editions = {
+            resolve_workflow_edition(declared_edition(one)) for one in lanes or [env]
+        }
+        if len(editions) > 1:
+            raise ValueError(f"the lanes run at different editions: {sorted(editions)}")
         if lanes is not None:
             if not lanes:
                 raise ValueError("EnvServer needs at least one environment")
@@ -229,7 +234,7 @@ class EnvServer:
             native_values=native_values,
             close_env_on_shutdown=close_env_on_shutdown,
             announce=not loopback.get(),
-            workflow_edition=declared_edition(),
+            workflow_edition=editions.pop(),
         )
         # A server still running at finalization is fatal: its threads call into a dying interpreter.
         self._finalizer = weakref.finalize(

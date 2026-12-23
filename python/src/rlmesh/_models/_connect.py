@@ -106,7 +106,7 @@ def factory_env(factory: object) -> Any:
 def local_edition(source: object) -> str:
     from .._editions import edition_declared_by, resolve_workflow_edition
 
-    return resolve_workflow_edition(edition_declared_by(type(source)))
+    return resolve_workflow_edition(edition_declared_by(source))
 
 
 def serve_local(env: object, address: str, workflow_edition: str) -> EnvServer:
