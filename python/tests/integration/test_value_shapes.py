@@ -389,7 +389,14 @@ def test_a_wrong_action_is_refused_alike_by_every_client_and_binding(
             ],
         ),
         (gym.spaces.MultiBinary((2, 3)), [(array(BITS.T), ValueError, turned)]),
-        (nine, [(STATE.T.astype(np.int64).tolist(), ValueError, turned)]),
+        (
+            nine,
+            [
+                (STATE.T.astype(np.int64).tolist(), ValueError, turned),
+                ("left", TypeError, ""),
+                ([["1"] * 3] * 2, TypeError, ""),
+            ],
+        ),
         (
             gym.spaces.Discrete(3),
             [

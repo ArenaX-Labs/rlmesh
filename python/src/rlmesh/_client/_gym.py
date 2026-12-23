@@ -103,7 +103,7 @@ def _cast(value: Any, dtype: Any, where: str) -> Any:
 def action_converter(
     space: Any, spec: SpaceSpec, batch: int | None = None, where: str = ""
 ) -> Convert:
-    """Gymnasium actions to the wire's leaf dtypes; the native codec checks shapes and keys.
+    """Gymnasium actions to arrays; the native codec checks shapes, keys and integers.
 
     ``batch`` is the leading lane count of a vector env's actions.
     """
@@ -143,17 +143,13 @@ def action_converter(
         return _identity
     dtype = np.dtype(spec.dtype)
     discrete = isinstance(space, spaces.Discrete)
-    multi_binary = isinstance(space, spaces.MultiBinary)
+    integral = discrete or isinstance(space, (spaces.MultiBinary, spaces.MultiDiscrete))
 
     def leaf(value: Any) -> Any:
         array: Any
-        if multi_binary:
-            array = np.asarray(value)
-            if array.dtype.kind not in "biu":
-                raise _refuse(where, f"a {array.dtype} value is not binary")
-            array = array.astype(dtype)
-        else:
-            array = _cast(value, dtype, where)
+        array = np.asarray(value)
+        if not integral or array.dtype.kind not in "biu":
+            array = _cast(array, dtype, where)
         if (
             discrete
             and array.size == math.prod(lead)

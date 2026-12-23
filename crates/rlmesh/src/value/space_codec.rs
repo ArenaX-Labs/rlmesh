@@ -170,26 +170,18 @@ fn value_to_space_unchecked(
             resolved(spec.dtype, CoreDType::Float32),
             place,
         )?),
-        Some(WireKind::Discrete(_)) => SpaceValue::Discrete(discrete(value, place)?),
+        Some(WireKind::Discrete(_)) => SpaceValue::Discrete(discrete(value, spec, place)?),
         Some(WireKind::MultiBinary(_)) => {
             let dtype = resolved(spec.dtype, CoreDType::Int8);
-            let bytes = array_bytes(value, spec, dtype, place)?;
+            let numbers = integers(value, spec, dtype, place)?;
             SpaceValue::MultiBinary(
-                rlmesh_spaces::spaces::multi_binary_bits(
-                    scalars(&bytes, dtype)?.into_iter().map(|s| s.as_i64()),
-                )
-                .map_err(|err| Error::invalid_argument(err.to_string()))?,
+                rlmesh_spaces::spaces::multi_binary_bits(numbers)
+                    .map_err(|err| Error::invalid_argument(err.to_string()))?,
             )
         }
         Some(WireKind::MultiDiscrete(_)) => {
             let dtype = resolved(spec.dtype, CoreDType::Int64);
-            let bytes = array_bytes(value, spec, dtype, place)?;
-            SpaceValue::MultiDiscrete(
-                scalars(&bytes, dtype)?
-                    .into_iter()
-                    .map(Scalar::as_i64)
-                    .collect(),
-            )
+            SpaceValue::MultiDiscrete(integers(value, spec, dtype, place)?)
         }
         Some(WireKind::Text(_)) => SpaceValue::Text(value.as_text()?.to_string()),
         Some(WireKind::Dict(dict)) => {
@@ -245,38 +237,68 @@ fn scalars(bytes: &[u8], dtype: CoreDType) -> Result<Vec<Scalar>> {
     decode_scalars(bytes, dtype).map_err(|err| Error::invalid_argument(err.to_string()))
 }
 
-fn discrete(value: &Value, place: &Place<'_>) -> Result<i64> {
+fn discrete(value: &Value, spec: &WireSpec, place: &Place<'_>) -> Result<i64> {
+    let dtype = resolved(spec.dtype, CoreDType::Int64);
     if matches!(value, Value::Tensor(_) | Value::List(_) | Value::Tuple(_)) {
         let shape = input_shape(value).ok_or_else(|| place.ragged(&[]))?;
         place.fit(shape.iter().copied(), &[])?;
     }
-    match value {
-        Value::Int(number) => Ok(*number),
-        Value::Bool(flag) => Ok(i64::from(*flag)),
-        Value::Float(number) => integral(*number),
-        Value::Tensor(tensor) if tensor.size() == 1 => {
+    let number = match value {
+        Value::Int(number) => i128::from(*number),
+        Value::Bool(flag) => i128::from(*flag),
+        Value::Float(number) => integral(*number)?,
+        Value::Tensor(tensor) => {
             let core = tensor.core();
             match scalars(&core.to_contiguous_bytes(), core.dtype())?.first() {
-                Some(Scalar::Int(number)) => Ok(*number),
-                Some(Scalar::Bool(flag)) => Ok(i64::from(*flag)),
-                Some(Scalar::Float(number)) => integral(*number),
-                None => Err(Error::invalid_argument("empty tensor")),
+                Some(Scalar::Float(number)) => integral(*number)?,
+                _ => return Ok(place.integers(core, &[], dtype)?[0]),
             }
         }
-        other => Err(Error::Type(format!(
-            "Discrete value must be an integer, got {:?}",
-            other.kind()
-        ))),
-    }
+        other => {
+            return Err(Error::Type(format!(
+                "Discrete value must be an integer, got {:?}",
+                other.kind()
+            )));
+        }
+    };
+    place.integer(number, dtype)
 }
 
-fn integral(number: f64) -> Result<i64> {
+fn integral(number: f64) -> Result<i128> {
     if !number.is_finite() || number.fract() != 0.0 {
         return Err(Error::invalid_argument(format!(
             "Discrete value must be an integer, got {number}"
         )));
     }
-    Ok(number as i64)
+    Ok(number as i128)
+}
+
+fn integers(
+    value: &Value,
+    spec: &WireSpec,
+    dtype: CoreDType,
+    place: &Place<'_>,
+) -> Result<Vec<i64>> {
+    if let Value::Tensor(tensor) = value {
+        return place.integers(tensor.core(), &spec.shape, dtype);
+    }
+    let mut flat = Vec::new();
+    flatten(value, &mut flat)?;
+    let numbers = flat
+        .into_iter()
+        .map(|item| match item {
+            Value::Int(number) => place.integer((*number).into(), dtype),
+            Value::Bool(flag) => Ok(i64::from(*flag)),
+            other => Err(Error::Type(format!(
+                "cannot encode a {:?} value as {}",
+                other.kind(),
+                crate::DType::from_core(dtype).as_str()
+            ))),
+        })
+        .collect::<Result<_>>()?;
+    let shape = input_shape(value).ok_or_else(|| place.ragged(&spec.shape))?;
+    place.fit(shape.iter().copied(), &spec.shape)?;
+    Ok(numbers)
 }
 
 /// A Box value as a tensor of the space's shape. A contiguous tensor that holds the space's

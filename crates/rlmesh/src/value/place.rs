@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use rlmesh_spaces::DType;
+
 use crate::Error;
 use crate::adapters::{EnvTags, ImageLayout, ObsLeaf, ObsNode, SpecMetadata};
 
@@ -118,6 +120,63 @@ impl<'a> Place<'a> {
             return Ok(Fit::AsIs);
         }
         Err(self.refused(&shown(&got), declared))
+    }
+
+    /// `number` as an integer space of `dtype` takes it: any that the dtype and an `i64` hold.
+    ///
+    /// # Errors
+    /// The ValueError class for any other, naming it, the range and the path.
+    pub fn integer(&self, number: i128, dtype: DType) -> crate::Result<i64> {
+        let bits = 8 * rlmesh_spaces::dtype_size(dtype) as u32;
+        let (low, high) = match dtype {
+            DType::Bool => (0, 1),
+            DType::Uint8 | DType::Uint16 | DType::Uint32 | DType::Uint64 => {
+                (0, ((1_i128 << bits) - 1).min(i64::MAX.into()))
+            }
+            _ => (-(1_i128 << (bits - 1)), (1_i128 << (bits - 1)) - 1),
+        };
+        i64::try_from(number)
+            .ok()
+            .filter(|_| (low..=high).contains(&number))
+            .ok_or_else(|| {
+                Error::invalid_argument(format!(
+                    "{}: {number} does not fit the space's {dtype}, which holds {low} to {high}",
+                    self.path()
+                ))
+            })
+    }
+
+    /// The numbers of `tensor`, of any integer dtype, for an integer space of `dtype` and the
+    /// shape `declared`.
+    ///
+    /// # Errors
+    /// The ValueError class for a float tensor, and as [`fit`](Self::fit) and
+    /// [`integer`](Self::integer).
+    pub fn integers(
+        &self,
+        tensor: &rlmesh_spaces::Tensor,
+        declared: &[i64],
+        dtype: DType,
+    ) -> crate::Result<Vec<i64>> {
+        let given = tensor.dtype();
+        if !given.is_integer() && given != DType::Bool {
+            return Err(Error::invalid_argument(format!(
+                "{}: a {given} tensor does not go into the space's {dtype}",
+                self.path()
+            )));
+        }
+        self.fit(tensor.shape().iter().copied(), declared)?;
+        rlmesh_spaces::decode_scalars(&tensor.to_contiguous_bytes(), given)
+            .map_err(|err| Error::invalid_argument(err.to_string()))?
+            .into_iter()
+            .map(|scalar| {
+                let number = match given {
+                    DType::Uint64 => scalar.as_u64().into(),
+                    _ => scalar.as_i64().into(),
+                };
+                self.integer(number, dtype)
+            })
+            .collect()
     }
 
     /// Notes that the Dict here holds `key`, which its space does not name.
@@ -358,6 +417,35 @@ mod tests {
                     format!("$.camera: the value's shape is {wanted}")
                 ),
                 (fit, _) => panic!("{got:?} for {declared:?}, {tagged:?}: {fit:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_number_goes_into_every_integer_dtype_that_holds_it_and_no_other() {
+        let place = Place::root(None);
+        let max = i128::from(i64::MAX);
+        for (dtype, low, high) in [
+            (DType::Bool, 0, 1),
+            (DType::Int8, -128, 127),
+            (DType::Uint8, 0, 255),
+            (DType::Int16, -32_768, 32_767),
+            (DType::Uint16, 0, 65_535),
+            (DType::Int32, i32::MIN.into(), i32::MAX.into()),
+            (DType::Uint32, 0, u32::MAX.into()),
+            (DType::Int64, i64::MIN.into(), max),
+            (DType::Uint64, 0, max),
+        ] {
+            for number in [low, high] {
+                let held = place.integer(number, dtype).map(i128::from);
+                assert_eq!(held.expect("an end of the range"), number);
+            }
+            for number in [low - 1, high + 1] {
+                let err = place.integer(number, dtype).expect_err("beyond the range");
+                let text = format!(
+                    "$: {number} does not fit the space's {dtype}, which holds {low} to {high}"
+                );
+                assert_eq!(err.to_string(), text);
             }
         }
     }

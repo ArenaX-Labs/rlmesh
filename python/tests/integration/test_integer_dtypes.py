@@ -113,3 +113,90 @@ def test_a_choice_is_of_an_integer_dtype_that_holds_it() -> None:
         rlmesh.spaces.Discrete(3, dtype="float32")
     with pytest.raises(ValueError, match="value 299 does not fit dtype uint8"):
         rlmesh.spaces.Discrete(300, dtype="uint8")
+
+
+def flavors() -> list[Any]:
+    def torch_array(array: Any) -> Any:
+        import torch
+
+        return torch.from_numpy(array.copy())
+
+    def jax_array(array: Any) -> Any:
+        import jax.numpy as jnp
+
+        return jnp.asarray(array)
+
+    makers = {"numpy": np.asarray, "torch": torch_array, "jax": jax_array}
+    return [
+        pytest.param("rlmesh", np.asarray, id="neutral"),
+        *(
+            pytest.param(f"rlmesh.{name}", make, id=name)
+            for name, make in makers.items()
+        ),
+    ]
+
+
+FLAVOR = pytest.mark.parametrize(("module", "array"), flavors())
+
+
+@FLAVOR
+@pytest.mark.parametrize("given", ["int64", "int32", "uint8", "bool"])
+@pytest.mark.parametrize("space", SPACES, ids=str)
+def test_an_answer_of_any_integer_dtype_is_taken(
+    module: str, array: Any, given: str, space: Any
+) -> None:
+    flavor = pytest.importorskip(module)
+    answer = np.ones(space.shape, given)
+    if not space.contains(answer.astype(space.dtype)):
+        pytest.skip("1 is no member of it")
+    env = Echo(space)
+    flavor.Model(lambda _: array(answer)).run(env, episodes=1, max_episode_steps=1)
+    server = rlmesh.EnvServer(env, "127.0.0.1:0")
+    server.start()
+    try:
+        with flavor.RemoteEnv(server.address) as remote:
+            remote.reset(seed=0)
+            remote.step(array(answer))
+    finally:
+        server.shutdown()
+    assert [np.array_equal(seen, answer) for seen in env.seen] == [True, True]
+
+
+@FLAVOR
+def test_a_number_the_dtype_does_not_hold_is_refused_and_never_wraps(
+    module: str, array: Any
+) -> None:
+    flavor = pytest.importorskip(module)
+    text = "300 does not fit the space's uint8, which holds 0 to 255"
+    for space, answer in (
+        (spaces.MultiDiscrete([3, 4], dtype=np.uint8), np.array([1, 300], np.int32)),
+        (spaces.Discrete(3, dtype=np.uint8), np.array(300, np.int32)),
+    ):
+        env = Echo(space)
+        with pytest.raises(ValueError, match=text):
+            model = flavor.Model(lambda _, answer=answer: array(answer))
+            model.run(env, episodes=1, max_episode_steps=1)
+        server = rlmesh.EnvServer([env, Echo(space)], "127.0.0.1:0")
+        server.start()
+        try:
+            with flavor.RemoteVectorEnv(server.address) as remote:
+                remote.reset(seed=0)
+                with pytest.raises(ValueError, match=text):
+                    remote.step(array(np.stack([answer, answer])))
+        finally:
+            server.shutdown()
+        assert env.seen == []
+
+
+def test_an_env_may_return_any_integer_dtype_for_its_space() -> None:
+    space = spaces.MultiDiscrete([3, 4], dtype=np.int16)
+    env = Echo(space)
+    env.reset = lambda **_: (np.array([2, 3]), {})  # type: ignore[method-assign]
+    server = rlmesh.EnvServer(env, "127.0.0.1:0")
+    server.start()
+    try:
+        with rlmesh.numpy.RemoteEnv(server.address) as remote:
+            first = remote.reset(seed=0)[0]
+    finally:
+        server.shutdown()
+    assert first.dtype == np.int16 and first.tolist() == [2, 3]

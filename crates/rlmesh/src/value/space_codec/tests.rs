@@ -257,3 +257,58 @@ fn a_choice_of_another_shape_is_a_value_error_and_one_of_another_type_a_type_err
         assert_eq!(err.class(), crate::ErrorClass::TypeError);
     }
 }
+
+#[test]
+fn an_integer_space_takes_a_tensor_of_any_integer_dtype_and_no_number_beyond_its_own() {
+    use rlmesh_spaces::spaces::{DiscreteBuilder, MultiDiscreteBuilder};
+
+    let many = MultiDiscreteBuilder::vector([9, 9])
+        .dtype(CoreDType::Uint8)
+        .build()
+        .unwrap();
+    let one = DiscreteBuilder::new(9)
+        .dtype(CoreDType::Int16)
+        .build()
+        .unwrap();
+    let of = |numbers: &[i64], dtype: DType| {
+        let bytes = encode_i64_scalars(numbers, dtype.to_core()).unwrap();
+        Value::Tensor(Tensor::new(&bytes, &[numbers.len()], dtype).unwrap())
+    };
+    for dtype in [DType::Int64, DType::Int32, DType::Int8, DType::Uint64] {
+        let two = value_to_space(&many, &of(&[2, 8], dtype)).unwrap();
+        assert_eq!(two, SpaceValue::MultiDiscrete(vec![2, 8]));
+        let single = value_to_space(&one, &of(&[8], dtype)).unwrap();
+        assert_eq!(single, SpaceValue::Discrete(8));
+    }
+    for (space, value, text) in [
+        (
+            &many,
+            of(&[2, 300], DType::Int64),
+            "$: 300 does not fit the space's uint8, which holds 0 to 255",
+        ),
+        (
+            &many,
+            of(&[-1, 2], DType::Int64),
+            "$: -1 does not fit the space's uint8, which holds 0 to 255",
+        ),
+        (
+            &one,
+            of(&[-1], DType::Uint64),
+            "$: 18446744073709551615 does not fit the space's int16, which holds -32768 to 32767",
+        ),
+        (
+            &one,
+            Value::Int(40_000),
+            "$: 40000 does not fit the space's int16, which holds -32768 to 32767",
+        ),
+        (
+            &many,
+            of(&[2, 8], DType::Float32),
+            "$: a float32 tensor does not go into the space's uint8",
+        ),
+    ] {
+        let err = value_to_space(space, &value).unwrap_err();
+        assert_eq!(err.class(), crate::ErrorClass::ValueError);
+        assert_eq!(err.to_string(), text);
+    }
+}
