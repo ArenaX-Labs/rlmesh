@@ -254,7 +254,7 @@ pub(crate) async fn run_route(
                     telemetry: Vec::new(),
                     clock: None,
                 };
-                let _ = mode.call(|| hooks.on_run_end(&partial));
+                log_hook_error(mode.call(|| hooks.on_run_end(&partial)));
                 Err(err)
             }
             (Err(err), _) => Err(err),
@@ -585,9 +585,18 @@ async fn run_body(
                     relay.fail(error.clone());
                 }
             })?;
+        } else {
+            log_hook_error(callback);
         }
     }
     finished.map(|result| (result, release))
+}
+
+/// For an `on_run_end` whose error the run does not return, since another outcome comes first.
+fn log_hook_error<T>(callback: Result<T>) {
+    if let Err(error) = callback {
+        tracing::warn!(%error, "on_run_end failed");
+    }
 }
 
 struct Episode {

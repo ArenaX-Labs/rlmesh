@@ -1006,6 +1006,55 @@ fn a_close_that_fails_fails_the_run_and_its_hooks_still_get_the_whole_result() {
 }
 
 #[test]
+fn an_error_of_on_run_end_that_the_run_does_not_return_is_logged() {
+    use crate::binding::routes::{Route, run_routes};
+    use std::io::{Read, Seek};
+
+    struct Fails;
+    impl RunHooks for Fails {
+        fn on_run_end(&mut self, _: &RunResult) -> Result<()> {
+            Err(Error::Runtime("the summary was not written".into()))
+        }
+    }
+    let mut log = tempfile::tempfile().unwrap();
+    let writer = log.try_clone().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(move || writer.try_clone().unwrap())
+        .finish();
+    // Not for this thread alone: a route has a thread of its own.
+    tracing::subscriber::set_global_default(subscriber).unwrap();
+    for route in [false, true] {
+        let token = crate::ext::CancelToken::new();
+        let mut env = Closing(Steps::new(), token.clone(), true);
+        let mut hooks = Fails;
+        let options = RunOptions {
+            close_env: true,
+            cancel: route.then_some(token),
+            hooks: Some(&mut hooks),
+            ..Default::default()
+        };
+        let model = ones();
+        let outcome = if route {
+            let routes = vec![Route::new(&mut env, options)];
+            run_routes(&model, routes).unwrap().remove(0)
+        } else {
+            model.run(&mut env, options)
+        };
+        match outcome {
+            Ok(result) => assert!(route && result.num_episodes() == 1),
+            Err(error) => assert!(!route && error.to_string().contains("cut short"), "{error}"),
+        }
+    }
+    let mut logged = String::new();
+    log.rewind().unwrap();
+    log.read_to_string(&mut logged).unwrap();
+    let lines = logged.matches("the summary was not written").count();
+    assert_eq!(lines, 2, "{logged}");
+}
+
+#[test]
 fn run_hook_error_wins_over_cancellation_from_on_run_end() {
     struct FailThenFire(crate::ext::CancelToken);
     impl RunHooks for FailThenFire {
