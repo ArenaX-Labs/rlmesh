@@ -72,7 +72,6 @@ def describe_json(
         raise ValueError("served_env must hold at least one lane env, got []")
     declared = _declaring_object(obj)
     kind, _ = _kind_and_method(obj, kind)
-    kind, _ = _kind_and_method(obj, kind)
     kind, method = _kind_and_method(declared, kind)
     pieces = _gather(declared, method, kind, entrypoint, served_env, spec_of=obj)
     # default=repr keeps describe total; allow_nan=False matches the Rust codec's RFC 8259 strictness.
@@ -777,9 +776,7 @@ def _check_envelope(
         elif isinstance(env_spec, Mapping):
             report.passed.append(f"{where}env_spec: spaces read")
 
-    for path, badge in _describe_badges(envelope):
-        if path in ("env_spec", "env_tags", "model_spec"):
-            continue
+    for path, badge in _nested_badges(envelope):
         report.warnings.append(f"{where}{path}: {badge}")
     _check_specs(envelope, report, where)
     _check_branches(envelope, report, where)
@@ -904,13 +901,8 @@ def _check_runtime(
     )
 
 
-def _describe_badges(envelope: Mapping[str, Any]) -> list[tuple[str, str]]:
+def _nested_badges(envelope: Mapping[str, Any]) -> list[tuple[str, str]]:
     out: list[tuple[str, str]] = []
-    for key in ("env_spec", "env_tags", "model_spec"):
-        value = envelope.get(key)
-        if isinstance(value, Mapping) and "error" in value:
-            badge = cast("Mapping[str, object]", value)["error"]
-            out.append((key, str(badge)))
     contracts = envelope.get("env_contracts")
     if isinstance(contracts, Mapping):
         contract_map = cast("Mapping[str, object]", contracts)
@@ -925,17 +917,16 @@ def _describe_badges(envelope: Mapping[str, Any]) -> list[tuple[str, str]]:
                 branch_map = cast("Mapping[str, object]", branch)
                 if branch_map.get("default"):
                     continue
-                for key in ("env_spec",):
-                    value = branch_map.get(key)
-                    if isinstance(value, Mapping) and "error" in value:
-                        badge = cast("Mapping[str, object]", value)["error"]
-                        out.append(
-                            (
-                                f"env_contracts.branches[{branch_map.get('params')!r}]"
-                                f".{key}",
-                                str(badge),
-                            )
+                value = branch_map.get("env_spec")
+                if isinstance(value, Mapping) and "error" in value:
+                    badge = cast("Mapping[str, object]", value)["error"]
+                    out.append(
+                        (
+                            f"env_contracts.branches[{branch_map.get('params')!r}]"
+                            ".env_spec",
+                            str(badge),
                         )
+                    )
 
     variants_raw = envelope.get("variants")
     if isinstance(variants_raw, Mapping):
