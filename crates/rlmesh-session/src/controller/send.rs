@@ -4,7 +4,7 @@ use crate::spec::controller::ChunkStart;
 use crate::wire::{ChannelId, Epoch, FieldSpec, InputRange, LeaseToken};
 use bytes::Bytes;
 
-use crate::chunk::ChunkDraft;
+use crate::chunk::{ChunkDraft, ChunkPublisher};
 use crate::error::SessionError;
 
 use super::Controller;
@@ -174,31 +174,35 @@ impl Controller {
         packed: &[Packed],
         under: Option<&Under>,
     ) -> Result<Vec<Sent>, SendError> {
+        let publishers = self.leases.publishers();
+        let now = self.participant.clock().now_ns();
+        let live: Vec<Option<&ChunkPublisher>> = packed
+            .iter()
+            .map(|p| {
+                let (channel, _) = p.part.as_ref()?;
+                let token = self.leases.group().lease(*channel, now)?.token;
+                under
+                    .is_none_or(|u| u.tokens.contains(&(*channel, token)))
+                    .then(|| publishers.get(channel).filter(|p| p.token() == token))?
+            })
+            .collect();
+        // Every part gets its chunk or none does, so none is sent before all are found.
+        let lost = packed
+            .iter()
+            .zip(&live)
+            .any(|(p, l)| p.part.is_some() && l.is_none());
+        let whole = under.is_none() || !lost;
         let mut sent = Vec::with_capacity(packed.len());
-        for p in packed {
-            let Some((channel, _)) = &p.part else {
-                sent.push(Sent::Dropped);
-                continue;
-            };
-            let token = self
-                .leases
-                .group()
-                .lease(*channel, self.participant.clock().now_ns())
-                .map(|lease| lease.token)
-                .filter(|token| under.is_none_or(|u| u.tokens.contains(&(*channel, *token))));
-            let publishers = self.leases.publishers();
-            let outcome = match publishers
-                .get(channel)
-                .filter(|publisher| Some(publisher.token()) == token)
-            {
+        for (p, publisher) in packed.iter().zip(live) {
+            sent.push(match publisher.filter(|_| whole) {
                 Some(publisher) => match publisher.send(p.draft.clone()) {
                     Ok(seq) => Sent::Seq(seq),
                     Err(SessionError::Key(_)) => Sent::NoLease,
                     Err(err) => return Err(err.into()),
                 },
+                None if p.part.is_none() => Sent::Dropped,
                 None => Sent::NoLease,
-            };
-            sent.push(outcome);
+            });
         }
         Ok(sent)
     }

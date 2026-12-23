@@ -148,7 +148,6 @@ impl Controller {
         let now = self.held_refusals();
         for (robot, message) in &now {
             if !reported.contains(robot) {
-                warn!(participant = %self.participant.id(), "{message}");
                 push_event(
                     &self.events,
                     RunEvent::RobotHeld {
@@ -187,7 +186,6 @@ impl Controller {
         let now = self.clock_refusals();
         for (channel, message) in &now {
             if !refused.contains(channel) {
-                warn!(participant = %self.participant.id(), "{message}");
                 push_event(
                     &self.events,
                     RunEvent::ClockRefused {

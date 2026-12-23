@@ -1716,3 +1716,25 @@ async fn a_window_input_counts_the_samples_its_link_lost() {
     let _ = controller.observe();
     raw.close().await.expect("close");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_from_before_a_run_ends_it_before_it_asks_for_a_lease() {
+    let world = World::start().await;
+    let robot = world.robot().await;
+    let (stop, log): (_, Log) = (Arc::new(AtomicBool::new(false)), Arc::default());
+    let robot_loop = spin(robot, stop.clone(), log);
+    let model = world.controller("model", PriorityClass::Model).await;
+    let mut granted = world.host.events();
+    model.stop();
+    let run = run_in_thread(&model, 1.0);
+    run.join().expect("run thread").0.expect("a clean stop");
+    assert_eq!(model.stats().starts, 0);
+    let leased = |event| matches!(event, AuthorityEvent::LeaseGranted { .. });
+    assert!(!std::iter::from_fn(|| granted.try_recv().ok()).any(leased));
+    let again = run_in_thread(&model, 1.0);
+    wait_until("the next run driving", || model.holds()).await;
+    model.stop();
+    again.join().expect("run thread").0.expect("a clean stop");
+    stop.store(true, Ordering::Relaxed);
+    robot_loop.join().expect("robot loop");
+}

@@ -403,7 +403,9 @@ impl RunLoop {
             io.schedule().dropped(reason);
             if self.dropping != Some(reason) {
                 let why = match reason {
-                    DropReason::NotFinite => "an action holds a value that is not finite",
+                    DropReason::NotFinite => {
+                        "an action holds a value that is not finite, or a rotation with no direction"
+                    }
                     DropReason::LeaseChanged => {
                         "the robot was stopped or changed hands while the model predicted"
                     }
@@ -625,7 +627,8 @@ impl RunIo for Controller {
         if self.under().as_ref() != Some(under) {
             return Ok(None);
         }
-        Controller::publish(self, packed, Some(under)).map(Some)
+        let sent = Controller::publish(self, packed, Some(under))?;
+        Ok((!sent.contains(&Sent::NoLease)).then_some(sent))
     }
 
     fn report_clock_refusals(&self, refused: &mut Vec<ChannelId>) {
@@ -643,7 +646,6 @@ impl Controller {
         config: RunConfig,
     ) -> Result<(), RunError<P::Error>> {
         let run = self.runs.fetch_add(1, Ordering::Relaxed) + 1;
-        self.stop.store(false, Ordering::Relaxed);
         let clock = self.participant.clock().clone();
         let now = || clock.now_ns();
         let end = config
@@ -671,6 +673,9 @@ impl Controller {
         state.refuse_held = config.refuse_held;
         self.leases.begin_run(now());
         let result = state.drive(self, predictor, &now, |wake| sleep_until(now, wake));
+        if self.runs.load(Ordering::Relaxed) == run {
+            self.stop.store(false, Ordering::Relaxed);
+        }
         self.leases.end_run(now());
         *self.waited.lock().unwrap_or_else(PoisonError::into_inner) = state.waited(self);
         self.leases.want.store(false, Ordering::Relaxed);
@@ -708,7 +713,7 @@ impl Controller {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Asks a [`Self::run`] in progress to return.
+    /// Asks the [`Self::run`] in progress to return, or the next one when none is.
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
     }
