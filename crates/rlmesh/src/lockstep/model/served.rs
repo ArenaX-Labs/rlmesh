@@ -21,10 +21,10 @@ pub struct ServedModel {
 struct Remote {
     address: String,
     timeout: Duration,
-    suites: std::sync::Mutex<Option<rlmesh_session::crypto::Suites>>,
-    post_quantum_integrity: std::sync::atomic::AtomicBool,
+    suites: Option<rlmesh_session::crypto::Suites>,
+    post_quantum_integrity: bool,
     policy: std::sync::Mutex<Option<super::link::PairPolicy>>,
-    deadline: std::sync::Mutex<Duration>,
+    deadline: Duration,
     connection: std::sync::Mutex<Option<Arc<ModelConnection>>>,
     spaces: std::sync::Mutex<HashMap<String, SpaceSpec>>,
     resolved: std::sync::Mutex<HashMap<String, u64>>,
@@ -102,12 +102,9 @@ impl Remote {
         if let Some(policy) = held.as_ref() {
             return Ok(policy.clone());
         }
-        let policy = super::link::PairPolicy::resolve(
-            locked(&self.suites).as_ref(),
-            self.post_quantum_integrity
-                .load(std::sync::atomic::Ordering::Relaxed),
-        )
-        .map_err(link_error)?;
+        let policy =
+            super::link::PairPolicy::resolve(self.suites.as_ref(), self.post_quantum_integrity)
+                .map_err(link_error)?;
         *held = Some(policy.clone());
         Ok(policy)
     }
@@ -145,7 +142,6 @@ impl Remote {
     async fn call_once(&self, request: ModelRequest) -> Result<ModelReply, Lost> {
         let describe = matches!(request, ModelRequest::Describe);
         let predict = matches!(request, ModelRequest::Predict(_));
-        let deadline = *locked(&self.deadline);
         let open = self.open().map(|connection| connection.link.id());
         if let Some(answer) = self.stale(&request, open) {
             return answer;
@@ -164,7 +160,7 @@ impl Remote {
             }
             _ => None,
         };
-        let called = connection.link.call(request, Some(deadline)).await;
+        let called = connection.link.call(request, Some(self.deadline)).await;
         let (reply, timing) = match called {
             Err(err @ GymError::Closed(_)) => {
                 self.lost(&connection);
@@ -224,10 +220,10 @@ impl ServedModel {
             remote: Arc::new(Remote {
                 address: address.into(),
                 timeout,
-                suites: std::sync::Mutex::default(),
-                post_quantum_integrity: std::sync::atomic::AtomicBool::new(false),
+                suites: None,
+                post_quantum_integrity: false,
                 policy: std::sync::Mutex::default(),
-                deadline: std::sync::Mutex::new(super::DEFAULT_TIMEOUT),
+                deadline: super::DEFAULT_TIMEOUT,
                 connection: std::sync::Mutex::default(),
                 spaces: std::sync::Mutex::default(),
                 resolved: std::sync::Mutex::default(),
@@ -237,26 +233,25 @@ impl ServedModel {
         }
     }
 
+    fn settings(&mut self) -> &mut Remote {
+        Arc::get_mut(&mut self.remote).expect("a setting comes before the first use")
+    }
+
     #[must_use]
     pub fn with_suites(
-        self,
+        mut self,
         suites: Option<rlmesh_session::crypto::Suites>,
         post_quantum_integrity: bool,
     ) -> Self {
-        *locked(&self.remote.suites) = suites;
-        self.remote
-            .post_quantum_integrity
-            .store(post_quantum_integrity, std::sync::atomic::Ordering::Relaxed);
+        let remote = self.settings();
+        remote.suites = suites;
+        remote.post_quantum_integrity = post_quantum_integrity;
         self
     }
 
     #[must_use]
-    pub fn with_request_timeout(self, deadline: Duration) -> Self {
-        *self
-            .remote
-            .deadline
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = deadline;
+    pub fn with_request_timeout(mut self, deadline: Duration) -> Self {
+        self.settings().deadline = deadline;
         self
     }
 
@@ -292,13 +287,20 @@ impl ServedModel {
     }
 }
 
-/// `None` when it lists no corners: it has not said.
-pub(crate) fn envelope_chunks(envelope: &str) -> Result<Option<bool>, Error> {
+fn envelope_json(envelope: &str) -> Result<Option<serde_json::Value>, Error> {
     if envelope.trim().is_empty() {
         return Ok(None);
     }
-    let envelope: serde_json::Value = serde_json::from_str(envelope)
-        .map_err(|why| Error::Protocol(format!("model describe envelope: {why}")))?;
+    serde_json::from_str(envelope)
+        .map(Some)
+        .map_err(|why| Error::Protocol(format!("model describe envelope: {why}")))
+}
+
+/// `None` when it lists no corners: it has not said.
+pub(crate) fn envelope_chunks(envelope: &str) -> Result<Option<bool>, Error> {
+    let Some(envelope) = envelope_json(envelope)? else {
+        return Ok(None);
+    };
     Ok(envelope
         .get("corners")
         .and_then(serde_json::Value::as_array)
@@ -312,11 +314,9 @@ pub(crate) fn envelope_chunks(envelope: &str) -> Result<Option<bool>, Error> {
 }
 
 pub(crate) fn envelope_workflow_edition(envelope: &str) -> Result<Option<String>, Error> {
-    if envelope.trim().is_empty() {
+    let Some(envelope) = envelope_json(envelope)? else {
         return Ok(None);
-    }
-    let envelope: serde_json::Value = serde_json::from_str(envelope)
-        .map_err(|why| Error::Protocol(format!("model describe envelope: {why}")))?;
+    };
     Ok(envelope
         .pointer("/runtime/workflow_edition")
         .and_then(serde_json::Value::as_str)
@@ -325,11 +325,9 @@ pub(crate) fn envelope_workflow_edition(envelope: &str) -> Result<Option<String>
 }
 
 pub(crate) fn envelope_execution_horizon(envelope: &str) -> Result<Option<u32>, Error> {
-    if envelope.trim().is_empty() {
+    let Some(envelope) = envelope_json(envelope)? else {
         return Ok(None);
-    }
-    let envelope: serde_json::Value = serde_json::from_str(envelope)
-        .map_err(|why| Error::Protocol(format!("model describe envelope: {why}")))?;
+    };
     let declared = |name: &str, pointer: &str| {
         envelope
             .pointer(pointer)
@@ -526,13 +524,12 @@ impl ModelHandler for ServedModel {
     }
 
     async fn drives(&mut self) -> crate::Result<crate::lockstep::robot_env::Drives> {
-        let envelope = self.describe().await?;
-        if envelope.trim().is_empty() {
-            return Ok(crate::lockstep::robot_env::Drives::Unknown);
-        }
-        let envelope: serde_json::Value = serde_json::from_str(&envelope)
-            .map_err(|why| Error::Protocol(format!("model describe envelope: {why}")))?;
-        Ok(crate::lockstep::robot_env::Drives::of_envelope(&envelope))
+        let envelope = envelope_json(&self.describe().await?)?;
+        Ok(
+            envelope.map_or(crate::lockstep::robot_env::Drives::Unknown, |envelope| {
+                crate::lockstep::robot_env::Drives::of_envelope(&envelope)
+            }),
+        )
     }
 
     async fn takes_chunk_starts(&mut self) -> crate::Result<bool> {

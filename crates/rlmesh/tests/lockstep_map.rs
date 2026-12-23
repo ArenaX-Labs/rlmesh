@@ -1,56 +1,17 @@
+mod common;
+
 use bytes::Bytes;
+use common::{boxed, dict, native, text};
 use rlmesh::binding::runtime::DriverDefaults;
 use rlmesh::lockstep::escape::KeySeg;
 use rlmesh::lockstep::map::{self, GymEnvInfo, GymMap};
 use rlmesh::lockstep::robot_env;
 use rlmesh_adapters::v1::{ObsLeaf, ObsNode};
 use rlmesh_spaces::{
-    AutoresetMode, BoxBounds, BoxSpec, DType, DictSpec, DiscreteSpec, ElementwiseBounds,
-    EnvContract, MetaMap, MetaValue, MultiBinarySpec, MultiDiscreteSpec, SpaceKind, SpaceSpec,
-    TextSpec, TupleSpec, TypedElementwiseBounds, UniformBounds,
+    AutoresetMode, BoxBounds, BoxSpec, DType, DiscreteSpec, ElementwiseBounds, EnvContract,
+    MetaMap, MetaValue, MultiBinarySpec, MultiDiscreteSpec, SpaceKind, SpaceSpec, TupleSpec,
+    TypedElementwiseBounds,
 };
-
-fn boxed(dtype: DType, shape: &[i64]) -> SpaceSpec {
-    SpaceSpec {
-        shape: shape.to_vec(),
-        dtype,
-        spec: Some(SpaceKind::Box(BoxSpec {
-            bounds: Some(BoxBounds::Uniform(UniformBounds {
-                low: -1.0,
-                high: 1.0,
-            })),
-        })),
-    }
-}
-
-fn dict(items: Vec<(&str, SpaceSpec)>) -> SpaceSpec {
-    SpaceSpec {
-        shape: Vec::new(),
-        dtype: DType::Unspecified,
-        spec: Some(SpaceKind::Dict(DictSpec {
-            keys: items.iter().map(|(k, _)| (*k).to_string()).collect(),
-            spaces: items.into_iter().map(|(_, s)| s).collect(),
-        })),
-    }
-}
-
-fn native(value: &serde_json::Value) -> MetaValue {
-    match value {
-        serde_json::Value::Null => MetaValue::Null,
-        serde_json::Value::Bool(b) => MetaValue::Bool(*b),
-        serde_json::Value::Number(n) => match n.as_i64() {
-            Some(i) => MetaValue::Int(i),
-            None => MetaValue::Float(n.as_f64().unwrap_or(0.0)),
-        },
-        serde_json::Value::String(s) => MetaValue::String(s.clone()),
-        serde_json::Value::Array(items) => MetaValue::List(items.iter().map(native).collect()),
-        serde_json::Value::Object(map) => MetaValue::Map(
-            map.iter()
-                .map(|(k, v)| (k.clone(), native(v)))
-                .collect::<MetaMap>(),
-        ),
-    }
-}
 
 fn catalog_contract(num_envs: u32) -> EnvContract {
     let observation = dict(vec![
@@ -89,18 +50,7 @@ fn catalog_contract(num_envs: u32) -> EnvContract {
                 spec: Some(SpaceKind::MultiBinary(MultiBinarySpec)),
             },
         ),
-        (
-            "instruction",
-            SpaceSpec {
-                shape: Vec::new(),
-                dtype: DType::Uint8,
-                spec: Some(SpaceKind::Text(TextSpec {
-                    min_length: 0,
-                    max_length: 64,
-                    charset: String::new(),
-                })),
-            },
-        ),
+        ("instruction", text()),
         (
             "pair",
             SpaceSpec {
@@ -134,7 +84,7 @@ fn catalog_contract(num_envs: u32) -> EnvContract {
     });
     let mut metadata = MetaMap::new();
     metadata.insert(
-        rlmesh::lockstep::adapters::ENV_METADATA_KEY.to_string(),
+        rlmesh::adapters::ENV_METADATA_KEY.to_string(),
         native(&tags),
     );
     EnvContract {
@@ -203,8 +153,7 @@ fn leaf_bytes(leaf: &map::Leaf, lanes: usize, salt: u8) -> Bytes {
 #[test]
 fn a_catalog_env_maps_to_a_robot_and_its_slabs_round_trip_bit_exact() {
     for lanes in [1_usize, 3] {
-        let mut gym = GymMap::new(info(catalog_contract(lanes as u32)), 1000.0).expect("map");
-        gym.number_channels();
+        let gym = GymMap::new(info(catalog_contract(lanes as u32)), 1000.0).expect("map");
         let paths: Vec<(&str, &str)> = gym
             .parts()
             .map(|p| (p.spec.path.as_str(), p.spec.kind.as_str()))
@@ -370,7 +319,7 @@ fn bimanual_contract() -> EnvContract {
     });
     let mut metadata = MetaMap::new();
     metadata.insert(
-        rlmesh::lockstep::adapters::ENV_METADATA_KEY.to_string(),
+        rlmesh::adapters::ENV_METADATA_KEY.to_string(),
         native(&tags),
     );
     EnvContract {
@@ -388,8 +337,7 @@ fn a_robot_s_parts_give_back_the_tags_its_gym_env_mapped_them_from() {
             .expect("readable")
             .expect("tags")
             .0;
-        let mut gym = GymMap::new(info(contract), 1000.0).expect("map");
-        gym.number_channels();
+        let gym = GymMap::new(info(contract), 1000.0).expect("map");
         let entries: Vec<String> = gym
             .observation
             .parts

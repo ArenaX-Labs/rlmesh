@@ -25,7 +25,7 @@ use tracing::info;
 use crate::lockstep::client::Keep;
 use crate::lockstep::error::{GymError, WENT_AWAY, failure_to_json};
 use crate::lockstep::exchange::{
-    DirectLink, LockstepHandler, LockstepLink, Request, TickOut, timed,
+    DirectLink, LockstepHandler, LockstepLink, Request, TickOut, closed_client, timed,
 };
 use crate::lockstep::map::GymMap;
 use crate::lockstep::served::{GymEnv, Served};
@@ -495,9 +495,8 @@ struct PairShared {
 #[derive(Default)]
 struct Resets {
     generation: u32,
-    /// Whether the lanes not in `apart` were reset.
-    every: bool,
-    apart: HashSet<u32>,
+    others_reset: bool,
+    exceptions: HashSet<u32>,
 }
 
 impl Resets {
@@ -509,23 +508,23 @@ impl Resets {
             };
         }
         if lanes.is_empty() {
-            self.every = reset;
-            self.apart.clear();
+            self.others_reset = reset;
+            self.exceptions.clear();
         }
         for &lane in lanes.iter().filter(|&&lane| lane < count) {
-            if reset == self.every {
-                self.apart.remove(&lane);
+            if reset == self.others_reset {
+                self.exceptions.remove(&lane);
             } else {
-                self.apart.insert(lane);
+                self.exceptions.insert(lane);
             }
         }
     }
 
     fn missing(&self, generation: u32, lanes: &[u32], count: u32) -> Option<u32> {
         let ours = self.generation == generation;
-        let missing = |lane: &u32| !ours || self.every == self.apart.contains(lane);
+        let missing = |lane: &u32| !ours || self.others_reset == self.exceptions.contains(lane);
         match lanes {
-            [] if ours && self.every && self.apart.is_empty() => None,
+            [] if ours && self.others_reset && self.exceptions.is_empty() => None,
             [] => (0..count).find(missing),
             _ => lanes.iter().copied().find(missing),
         }
@@ -866,10 +865,6 @@ fn gone(robot: &ParticipantId) -> GymError {
     ))
 }
 
-fn closed_client() -> GymError {
-    GymError::Closed("the env client is closed".into())
-}
-
 fn call_error(err: channel::Error, robot: &ParticipantId) -> GymError {
     use channel::Error;
     use channel::core::ChannelError;
@@ -1147,73 +1142,6 @@ impl Drop for PairKeep {
     }
 }
 
-/// Once the hold ends, it and every clone of it refuse to call the env.
-struct HeldLink {
-    link: DirectLink,
-    open: Arc<AtomicBool>,
-}
-
-impl HeldLink {
-    fn check(&self) -> Result<(), GymError> {
-        if self.open.load(Ordering::Acquire) {
-            Ok(())
-        } else {
-            Err(closed_client())
-        }
-    }
-}
-
-#[async_trait]
-impl LockstepLink for HeldLink {
-    async fn call(
-        &self,
-        request: Request,
-        timeout: Option<Duration>,
-    ) -> Result<LockstepReply, GymError> {
-        self.check()?;
-        self.link.call(request, timeout).await
-    }
-
-    async fn render(
-        &self,
-        lane: u32,
-        timeout: Option<Duration>,
-    ) -> Result<Option<Bytes>, GymError> {
-        self.check()?;
-        self.link.render(lane, timeout).await
-    }
-
-    fn plays(&self) -> bool {
-        self.link.plays()
-    }
-
-    fn plans(&self) -> bool {
-        self.link.plans()
-    }
-
-    fn request_limit(&self) -> u64 {
-        self.link.request_limit()
-    }
-
-    async fn play(
-        &self,
-        play: rlmesh_session::wire::LockstepPlay,
-        out: &mut (dyn TickOut + '_),
-    ) -> Result<rlmesh_session::wire::LockstepTicks, GymError> {
-        self.check()?;
-        self.link.play(play, out).await
-    }
-
-    async fn plan(
-        &self,
-        plan: rlmesh_session::wire::LockstepPlan,
-        timeout: Option<Duration>,
-    ) -> Result<(), GymError> {
-        self.check()?;
-        self.link.plan(plan, timeout).await
-    }
-}
-
 struct DirectKeep {
     slot: Arc<Slot>,
     open: Arc<AtomicBool>,
@@ -1276,10 +1204,7 @@ async fn reach_in_process(slot: Arc<Slot>, timeout: Duration) -> Result<Paired, 
     DIRECT.fetch_add(1, Ordering::Relaxed);
     let open = Arc::new(AtomicBool::new(true));
     Ok(Paired {
-        link: Arc::new(HeldLink {
-            link: DirectLink::held(ready.handler, Arc::clone(&open)),
-            open: Arc::clone(&open),
-        }),
+        link: Arc::new(DirectLink::new(ready.handler, Arc::clone(&open))),
         keep: Some(Box::new(DirectKeep { slot, open })),
         description: (*ready.description).clone(),
     })

@@ -284,7 +284,7 @@ async fn gym_client(paired: Paired, robot: &ParticipantId) -> Result<LockstepCli
             Ok(map)
         });
     match map {
-        Ok(map) => Ok(LockstepClient::with_keep(link, map, keep)),
+        Ok(map) => Ok(LockstepClient::new(link, map, keep)),
         Err(err) => {
             if let Some(keep) = keep {
                 keep.release().await;

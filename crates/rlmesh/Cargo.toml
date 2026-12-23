@@ -85,6 +85,3 @@ workspace = true
 [[example]]
 name = "conformance_program"
 path = "conformance/program.rs"
-
-[[example]]
-name = "lockstep_bench"

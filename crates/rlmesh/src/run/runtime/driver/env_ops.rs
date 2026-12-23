@@ -42,7 +42,7 @@ where
     ) {
         let width = groups[gid].width();
         let slots = if groups[gid].lane_group {
-            state.claim_slots(width, true).unwrap_or_default()
+            state.claim_slots(width).unwrap_or_default()
         } else {
             state.claim_slots_upto(width)
         };
@@ -614,7 +614,7 @@ where
                 .map(|lane| {
                     pending_roll
                         .contains(lane)
-                        .then(|| state.claim_slots(1, true))
+                        .then(|| state.claim_slots(1))
                         .flatten()
                         .and_then(|slots| slots.first().copied())
                 })

@@ -23,7 +23,7 @@ pub(crate) struct LocalRun {
     pub(crate) episodes: u64,
     pub(crate) base_seed: Option<i64>,
     pub(crate) seed_key: Option<String>,
-    pub(crate) start: Option<crate::run::routes::RouteStart>,
+    pub(crate) start: Option<crate::run::routes::Arrival>,
     pub(crate) seeds: Vec<i64>,
     pub(crate) trial_index_base: Option<u64>,
     pub(crate) max_episode_steps: Option<i64>,
@@ -52,11 +52,10 @@ where
         subset_step,
         driver_defaults,
     } = match &start {
-        Some(start) => {
-            crate::run::routes::connect_with_retry(start.connect_timeout, &cancellation, || {
-                connect_env(&options)
-            })
-            .await?
+        Some(_) => {
+            let timeout = crate::run::routes::CONNECT_TIMEOUT;
+            crate::run::routes::connect_with_retry(timeout, &cancellation, || connect_env(&options))
+                .await?
         }
         None => tokio::select! {
             biased;
@@ -118,8 +117,8 @@ where
         subset_step,
         limits: Default::default(),
     };
-    if let Some(start) = start {
-        start.arrival.arrive(&cancellation).await;
+    if let Some(arrival) = start {
+        arrival.arrive(&cancellation).await;
     }
     let mut closing = env.clone();
     let report = RuntimeDriver::new(spec, env, handler, env_contract, hooks)

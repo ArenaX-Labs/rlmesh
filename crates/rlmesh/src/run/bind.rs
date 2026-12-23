@@ -171,16 +171,10 @@ impl<'a> Binding<'a> {
                 shared.admit()?;
                 let execution_horizon = decide(shared.decl.cadence(), None)?;
                 crate::editions::resolve_workflow_edition(shared.decl.edition.as_deref())?;
-                if execution_horizon.is_some_and(|horizon| horizon > 1) && !shared.decl.has_chunk()
+                if let Some(horizon) = execution_horizon.filter(|&horizon| horizon > 1)
+                    && !shared.decl.has_chunk()
                 {
-                    crate::warnings::warn(
-                        crate::WarningCategory::UserWarning,
-                        format!(
-                            "replan_every={} was requested but the model defines no \
-                             predict_chunk(); running un-chunked.",
-                            execution_horizon.unwrap_or(1)
-                        ),
-                    )?;
+                    crate::clock::unchunked_warning(horizon)?;
                 }
                 let handler = crate::model::bridge::engine_handler_configured(
                     Arc::clone(shared),
@@ -207,12 +201,7 @@ impl<'a> Binding<'a> {
                 if let Some(horizon) = horizon.filter(|&horizon| horizon > 1)
                     && model.has_chunk == Some(false)
                 {
-                    crate::warnings::warn(
-                        crate::WarningCategory::UserWarning,
-                        format!(
-                            "replan_every={horizon} was requested but the model defines no predict_chunk(); running un-chunked."
-                        ),
-                    )?;
+                    crate::clock::unchunked_warning(horizon)?;
                 }
                 (model.handler, horizon)
             }

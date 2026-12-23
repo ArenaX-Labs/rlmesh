@@ -57,7 +57,6 @@ impl RouteState {
                 env_index: index.try_into().unwrap_or(i32::MAX),
                 episode: None,
                 step: 0,
-                reset: true,
                 cumulative_reward: 0.0,
                 started_at: tokio::time::Instant::now(),
                 predict_ns: 0,
@@ -108,10 +107,10 @@ impl RouteState {
             .position(|slot| slot.env_index == env_index)
     }
 
-    pub(crate) fn claim_slots(&mut self, count: usize, bounded: bool) -> Option<Vec<u64>> {
+    pub(crate) fn claim_slots(&mut self, count: usize) -> Option<Vec<u64>> {
         let first = self.next_slot;
         let last = first + count as u64;
-        if bounded && self.max_episodes.is_some_and(|max| last > max) {
+        if self.max_episodes.is_some_and(|max| last > max) {
             return None;
         }
         self.next_slot = last;
@@ -272,7 +271,6 @@ impl RouteState {
             episode_record_ids,
             step: primary.map_or(0, |slot| slot.step),
             env_index: primary.map_or(0, |slot| slot.env_index),
-            reset: primary.is_some_and(|slot| slot.reset),
         }
     }
 
@@ -294,13 +292,7 @@ impl RouteState {
             started_from_auto_reset,
             &indices,
         );
-        self.sync_slots(
-            positions,
-            episode_ids,
-            record_ids,
-            true,
-            started_from_auto_reset,
-        );
+        self.sync_slots(positions, episode_ids, record_ids, true);
         started
             .into_iter()
             .map(|(episode_id, record)| StartedEpisode { episode_id, record })
@@ -321,7 +313,7 @@ impl RouteState {
         let (record_ids, started) =
             self.records
                 .ensure_for_slots(positions, &episode_ids, true, &indices);
-        self.sync_slots(positions, episode_ids, record_ids, false, true);
+        self.sync_slots(positions, episode_ids, record_ids, false);
         started
             .into_iter()
             .map(|(episode_id, record)| StartedEpisode { episode_id, record })
@@ -339,7 +331,6 @@ impl RouteState {
         for (i, &position) in positions.iter().enumerate() {
             if let Some(slot) = self.slots.get_mut(position) {
                 slot.step += 1;
-                slot.reset = false;
                 slot.cumulative_reward += rewards.get(i).copied().unwrap_or(0.0);
                 slot.step_ns += step.as_nanos() as u64;
                 slot.predict_ns += predict.as_nanos() as u64;
@@ -429,7 +420,6 @@ impl RouteState {
         episode_ids: Vec<String>,
         record_ids: Vec<String>,
         reset_steps: bool,
-        started_from_auto_reset: bool,
     ) {
         for (index, &position) in positions.iter().enumerate() {
             let Some(slot) = self.slots.get_mut(position) else {
@@ -459,19 +449,15 @@ impl RouteState {
             slot.episode = if episode_id.is_empty() {
                 None
             } else {
-                let record = self.records.record_for(&episode_id);
                 Some(EpisodeState {
                     episode_id,
                     episode_record_id,
-                    episode_index: record.map_or(0, |record| record.index),
-                    started_from_auto_reset,
                     predicted,
                     ended,
                 })
             };
             if reset_steps || rolled {
                 slot.step = 0;
-                slot.reset = true;
                 slot.cumulative_reward = 0.0;
                 slot.started_at = tokio::time::Instant::now();
                 slot.predict_ns = 0;

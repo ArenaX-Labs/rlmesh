@@ -106,15 +106,7 @@ pub struct LockstepClient {
 }
 
 impl LockstepClient {
-    pub fn new(link: Arc<dyn LockstepLink>, map: GymMap) -> Self {
-        Self::with_keep(link, map, None)
-    }
-
-    pub fn with_keep(
-        link: Arc<dyn LockstepLink>,
-        map: GymMap,
-        keep: Option<Box<dyn Keep>>,
-    ) -> Self {
+    pub fn new(link: Arc<dyn LockstepLink>, map: GymMap, keep: Option<Box<dyn Keep>>) -> Self {
         let num_envs = (map.info.contract.num_envs as usize).max(1);
         Self {
             inner: Arc::new(Driver {

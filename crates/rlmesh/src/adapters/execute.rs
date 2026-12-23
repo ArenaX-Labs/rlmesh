@@ -573,7 +573,6 @@ fn published_tags(c: &crate::EnvContract) -> Result<Option<serde_json::Value>> {
 struct AdapterState {
     parts: ResolvedParts,
     buffers: FrameBuffers,
-    step: i64,
     current_step: i64,
 }
 /// A resolved adapter handle. Clones share state and serialize calls.
@@ -584,7 +583,6 @@ impl Adapter {
         Self(Arc::new(Mutex::new(AdapterState {
             parts,
             buffers: FrameBuffers::new(),
-            step: 0,
             current_step: 0,
         })))
     }
@@ -627,7 +625,6 @@ impl AdapterBase for Adapter {
         let AdapterState {
             parts,
             buffers,
-            step,
             current_step,
         } = &mut *s;
         let tick = buffers.next_step("local");
@@ -635,7 +632,6 @@ impl AdapterBase for Adapter {
             .advance_step("local", tick)
             .map_err(Error::from_apply)?;
         *current_step = tick;
-        *step = tick + 1;
         let out = core::assemble_obs(
             &parts.plan,
             &raw_map(raw)?,
@@ -671,7 +667,6 @@ impl AdapterBase for Adapter {
         let AdapterState {
             parts,
             buffers,
-            step,
             current_step,
         } = &mut *s;
         let tick = buffers.next_step("local");
@@ -679,13 +674,11 @@ impl AdapterBase for Adapter {
             .advance_step("local", tick)
             .map_err(Error::from_apply)?;
         *current_step = tick;
-        *step = tick + 1;
         core::observe_obs(&parts.plan, &raw_map(raw)?, "local", buffers).map_err(Error::from_apply)
     }
     fn reset(&mut self) -> Result<()> {
         let mut s = self.0.lock().unwrap_or_else(|e| e.into_inner());
         s.buffers.clear();
-        s.step = 0;
         s.current_step = 0;
         Ok(())
     }

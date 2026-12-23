@@ -1,5 +1,9 @@
 use super::*;
 
+pub(crate) fn link_to(handler: &Arc<dyn LockstepHandler>) -> DirectLink {
+    DirectLink::new(Arc::downgrade(handler), Arc::new(AtomicBool::new(true)))
+}
+
 #[derive(Default)]
 struct Gated {
     events: std::sync::Mutex<Vec<&'static str>>,
@@ -26,10 +30,6 @@ impl LockstepHandler for Gated {
             self.note("called");
         }
         Ok(LockstepReply::default())
-    }
-
-    fn plays(&self) -> bool {
-        true
     }
 
     async fn play(
@@ -65,7 +65,7 @@ impl TickOut for Discard {
 async fn a_direct_play_given_up_mid_tick_finishes_that_tick_before_the_next_call() {
     let gated = Arc::new(Gated::default());
     let handler: Arc<dyn LockstepHandler> = gated.clone();
-    let link = DirectLink::new(Arc::downgrade(&handler));
+    let link = link_to(&handler);
     let play = LockstepPlay {
         count: 4,
         ..LockstepPlay::default()
@@ -119,14 +119,14 @@ async fn waits<F: std::future::Future>(call: std::pin::Pin<&mut F>) -> bool {
 async fn every_later_caller_waits_for_an_abandoned_tick_and_an_unrelated_lane_does_not() {
     let gated = Arc::new(Gated::default());
     let handler: Arc<dyn LockstepHandler> = gated.clone();
-    let first = DirectLink::new(Arc::downgrade(&handler));
+    let first = link_to(&handler);
     abandon(&gated, &first, vec![0]).await;
 
     let mut cancelled = Box::pin(first.call(reset(vec![0]), None));
     assert!(waits(cancelled.as_mut()).await);
     drop(cancelled);
 
-    let relet = DirectLink::new(Arc::downgrade(&handler));
+    let relet = link_to(&handler);
     let again = relet.call(reset(vec![0]), None);
     tokio::pin!(again);
     assert!(
@@ -154,40 +154,15 @@ async fn a_panic_in_an_abandoned_tick_fails_every_later_call_on_its_lanes() {
         ..Gated::default()
     });
     let handler: Arc<dyn LockstepHandler> = gated.clone();
-    let link = DirectLink::new(Arc::downgrade(&handler));
+    let link = link_to(&handler);
     abandon(&gated, &link, Vec::new()).await;
     gated.release.notify_one();
     for _ in 0..2 {
-        let fresh = DirectLink::new(Arc::downgrade(&handler));
+        let fresh = link_to(&handler);
         let refused = fresh.call(reset(vec![0]), None).await.unwrap_err();
         assert!(refused.to_string().contains("panicked"), "{refused}");
     }
     assert_eq!(*gated.events.lock().unwrap(), ["tick"]);
-}
-
-/// As an env does while a recorder tees it.
-struct PlansOnly;
-
-#[async_trait]
-impl LockstepHandler for PlansOnly {
-    async fn handle(&self, _request: Request) -> Result<LockstepReply, GymError> {
-        Ok(LockstepReply::default())
-    }
-
-    fn plans(&self) -> bool {
-        true
-    }
-}
-
-#[test]
-fn a_direct_link_states_plans_apart_from_plays() {
-    let handler: Arc<dyn LockstepHandler> = Arc::new(PlansOnly);
-    let link = DirectLink::new(Arc::downgrade(&handler));
-    assert!(!link.plays());
-    assert!(
-        link.plans(),
-        "a chunking env still gets its plans one tick per request"
-    );
 }
 
 async fn running<'a>(
@@ -215,14 +190,14 @@ async fn a_new_hold_waits_for_a_live_play_its_old_hold_left_mid_step() {
     let gated = Arc::new(Gated::default());
     let handler: Arc<dyn LockstepHandler> = gated.clone();
     let old_hold = Arc::new(AtomicBool::new(true));
-    let old = DirectLink::held(Arc::downgrade(&handler), Arc::clone(&old_hold));
+    let old = DirectLink::new(Arc::downgrade(&handler), Arc::clone(&old_hold));
     let mut discard = Discard;
     let live = running(&gated, &old, vec![0], &mut discard).await;
     old_hold.store(false, Ordering::Release);
     let refused = old.call(reset(vec![1]), None).await.unwrap_err();
-    assert!(refused.to_string().contains("hold"), "{refused}");
+    assert!(refused.to_string().contains("closed"), "{refused}");
 
-    let new = DirectLink::held(Arc::downgrade(&handler), Arc::new(AtomicBool::new(true)));
+    let new = link_to(&handler);
     new.call(reset(vec![1]), None)
         .await
         .expect("lane 1 shares nothing with the live play");
@@ -244,7 +219,7 @@ async fn a_new_hold_waits_for_a_live_play_its_old_hold_left_mid_step() {
 async fn an_aborted_play_task_still_holds_its_lanes_until_its_step_ends() {
     let gated = Arc::new(Gated::default());
     let handler: Arc<dyn LockstepHandler> = gated.clone();
-    let link = Arc::new(DirectLink::new(Arc::downgrade(&handler)));
+    let link = Arc::new(link_to(&handler));
     let playing = Arc::clone(&link);
     let task = tokio::spawn(async move {
         let play = LockstepPlay {
@@ -255,7 +230,7 @@ async fn an_aborted_play_task_still_holds_its_lanes_until_its_step_ends() {
     });
     gated.entered.notified().await;
     task.abort();
-    let fresh = DirectLink::new(Arc::downgrade(&handler));
+    let fresh = link_to(&handler);
     let mut reset_now = Box::pin(fresh.call(reset(vec![0]), None));
     assert!(
         waits(reset_now.as_mut()).await,
@@ -273,12 +248,12 @@ async fn a_panic_in_a_live_play_fails_the_next_holds_calls_on_its_lanes() {
         ..Gated::default()
     });
     let handler: Arc<dyn LockstepHandler> = gated.clone();
-    let old = DirectLink::new(Arc::downgrade(&handler));
+    let old = link_to(&handler);
     let mut discard = Discard;
     let live = running(&gated, &old, vec![0], &mut discard).await;
     gated.release.notify_one();
     assert!(live.await.is_err(), "the play's own caller sees the panic");
-    let next = DirectLink::new(Arc::downgrade(&handler));
+    let next = link_to(&handler);
     let refused = next.call(reset(vec![0]), None).await.unwrap_err();
     assert!(refused.to_string().contains("panicked"), "{refused}");
     next.call(reset(vec![1]), None)
@@ -290,7 +265,7 @@ async fn a_panic_in_a_live_play_fails_the_next_holds_calls_on_its_lanes() {
 async fn a_caller_calls_again_once_its_own_play_has_ended() {
     let gated = Arc::new(Gated::default());
     let handler: Arc<dyn LockstepHandler> = gated.clone();
-    let link = DirectLink::new(Arc::downgrade(&handler));
+    let link = link_to(&handler);
     let mut discard = Discard;
     let live = running(&gated, &link, vec![0], &mut discard).await;
     gated.release.notify_one();
@@ -307,18 +282,14 @@ fn a_tick_its_runtime_cancelled_fails_its_lanes_for_a_link_on_another_runtime() 
         .enable_all()
         .build()
         .unwrap();
-    first.block_on(abandon(
-        &gated,
-        &DirectLink::new(Arc::downgrade(&handler)),
-        vec![0],
-    ));
+    first.block_on(abandon(&gated, &link_to(&handler), vec![0]));
     drop(first);
     let second = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
     second.block_on(async {
-        let fresh = DirectLink::new(Arc::downgrade(&handler));
+        let fresh = link_to(&handler);
         let refused = fresh.call(reset(vec![0]), None).await.unwrap_err();
         assert!(refused.to_string().contains("cancelled"), "{refused}");
         fresh.call(reset(vec![1]), None).await.unwrap();
@@ -344,8 +315,8 @@ async fn abandon_call(gated: &Gated, link: &DirectLink, lanes: Vec<u32>) {
 async fn a_single_tick_call_given_up_inside_the_env_holds_its_lanes_until_it_ends() {
     let gated = gating(false);
     let handler: Arc<dyn LockstepHandler> = gated.clone();
-    abandon_call(&gated, &DirectLink::new(Arc::downgrade(&handler)), vec![0]).await;
-    let fresh = DirectLink::new(Arc::downgrade(&handler));
+    abandon_call(&gated, &link_to(&handler), vec![0]).await;
+    let fresh = link_to(&handler);
     let next = fresh.call(reset(vec![0]), None);
     tokio::pin!(next);
     assert!(waits(next.as_mut()).await);
@@ -371,7 +342,7 @@ async fn a_single_tick_call_given_up_inside_the_env_holds_its_lanes_until_it_end
 async fn a_single_tick_call_that_panics_fails_every_later_call_on_its_lanes() {
     let gated = gating(true);
     let handler: Arc<dyn LockstepHandler> = gated.clone();
-    let link = DirectLink::new(Arc::downgrade(&handler));
+    let link = link_to(&handler);
     let live = link.call(reset(vec![0]), None);
     tokio::pin!(live);
     tokio::select! {
@@ -381,11 +352,9 @@ async fn a_single_tick_call_that_panics_fails_every_later_call_on_its_lanes() {
     gated.release.notify_one();
     let err = live.await.unwrap_err();
     assert!(err.to_string().contains("panicked"), "{err}");
-    let refused = futures::FutureExt::now_or_never(
-        DirectLink::new(Arc::downgrade(&handler)).call(reset(vec![0]), None),
-    )
-    .expect("refused before it reaches the env")
-    .unwrap_err();
+    let refused = futures::FutureExt::now_or_never(link_to(&handler).call(reset(vec![0]), None))
+        .expect("refused before it reaches the env")
+        .unwrap_err();
     assert!(
         refused.to_string().contains("state is unknown"),
         "{refused}"
@@ -397,8 +366,8 @@ async fn a_single_tick_call_that_panics_after_its_caller_left_fails_every_later_
 {
     let gated = gating(true);
     let handler: Arc<dyn LockstepHandler> = gated.clone();
-    abandon_call(&gated, &DirectLink::new(Arc::downgrade(&handler)), vec![0]).await;
-    let fresh = DirectLink::new(Arc::downgrade(&handler));
+    abandon_call(&gated, &link_to(&handler), vec![0]).await;
+    let fresh = link_to(&handler);
     let next = fresh.call(reset(vec![0]), None);
     tokio::pin!(next);
     assert!(waits(next.as_mut()).await);

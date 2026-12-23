@@ -20,7 +20,7 @@ use crate::{Error, Result};
 
 const START_BARRIER_TIMEOUT: Duration = Duration::from_secs(180);
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 
 const RETRY_BACKOFF: Duration = Duration::from_millis(100);
 const MAX_BACKOFF: Duration = Duration::from_secs(2);
@@ -155,7 +155,7 @@ fn run_sync(routes: Vec<(Driven<'_>, Route<'_>)>) -> Vec<Result<RunResult>> {
                     .spawn_scoped(scope, move || {
                         let _finished = finished;
                         IN_ROUTE.with(|cell| cell.set(true));
-                        drive::run_sync(run_one(model, route, Mode::Sync, arrival))
+                        drive::run_sync(run_one(model, route, arrival))
                     })
             })
             .collect();
@@ -187,12 +187,7 @@ impl Drop for Finished<'_> {
     }
 }
 
-async fn run_one(
-    model: Driven<'_>,
-    route: Route<'_>,
-    mode: Mode,
-    arrival: Arrival,
-) -> Result<RunResult> {
+async fn run_one(model: Driven<'_>, route: Route<'_>, arrival: Arrival) -> Result<RunResult> {
     let Route {
         env,
         options,
@@ -203,12 +198,9 @@ async fn run_one(
         model,
         env,
         options,
-        mode,
+        Mode::Sync,
         RouteSpec {
-            start: Some(RouteStart {
-                arrival,
-                connect_timeout: CONNECT_TIMEOUT,
-            }),
+            start: Some(arrival),
             base_seed,
             seed_key,
         },
@@ -218,14 +210,9 @@ async fn run_one(
 
 #[derive(Default)]
 pub(crate) struct RouteSpec {
-    pub(crate) start: Option<RouteStart>,
+    pub(crate) start: Option<Arrival>,
     pub(crate) base_seed: Option<i64>,
     pub(crate) seed_key: Option<String>,
-}
-
-pub(crate) struct RouteStart {
-    pub(crate) arrival: Arrival,
-    pub(crate) connect_timeout: Duration,
 }
 
 pub(crate) struct Arrival(Option<Arc<StartBarrier>>);
