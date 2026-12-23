@@ -898,8 +898,7 @@ def test_background_server_survives_unrelated_sigint() -> None:
             remote = rlmesh.RemoteEnv(server.address)
             remote.close()
 
-            # Not os.kill: a thread that starts right then may take a signal for the whole
-            # process, and Python wakes no main thread for it.
+            # Not os.kill: a starting thread may take the signal, and Python then wakes no main thread.
             signal_module.raise_signal(signal_module.SIGINT)
             assert handled.wait(10), "the SIGINT never reached its handler"
 

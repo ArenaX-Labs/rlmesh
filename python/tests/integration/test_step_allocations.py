@@ -13,10 +13,8 @@ import pytest
 BENCH = Path(__file__).resolve().parents[2] / "bench"
 WARMUP, STEPS, ATTEMPTS = 10, 60, 3
 
-# Bytes a step may allocate in each process: (server, client), each the highest of ten quiet runs
-# plus twice its rise over their median, at least 1 KiB. A ratchet: lower a budget when a change
-# saves bytes; raising one is a decision. The cameras and vector budgets carry the pair channel's
-# fixed per-call cost: the request kept for a retry and the call's cancellation registration.
+# Bytes a step (server, client): the highest of ten quiet runs plus twice its rise over their median,
+# at least 1 KiB. A ratchet: lower a budget when a change saves bytes; raising one is a decision.
 BUDGETS = {
     "small": (16_407, 13_169),
     "image_640x480": (941_492, 1_863_360),
@@ -93,8 +91,7 @@ def test_a_step_allocates_within_its_budget_on_each_side(
 ) -> None:
     server_budget, client_budget = BUDGETS[workload]
     server, client = 1 << 62, 1 << 62
-    # A busy machine only adds bytes and a copy is in every attempt, so the least of a few
-    # attempts is the figure.
+    # A busy machine only adds bytes, so the least of a few attempts is the figure.
     for _ in range(ATTEMPTS):
         result = stepped(workload, counter, tmp_path)
         assert result["server_bytes"] >= 0 and result["client_bytes"] >= 0, (

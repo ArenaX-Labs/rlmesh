@@ -1,5 +1,3 @@
-"""A run plays a served env's ticks in chunks only where no hook can tell the difference."""
-
 from __future__ import annotations
 
 from typing import Any, ClassVar
@@ -15,8 +13,6 @@ SEEDS = [5, 9, 2]
 
 
 class Counter(gym.Env[np.ndarray, np.ndarray]):
-    """Its render is its step count, so a frame shows which tick the env is on."""
-
     metadata: ClassVar[dict[str, Any]] = {"render_modes": ["rgb_array"]}
     render_mode = "rgb_array"
 
@@ -60,9 +56,6 @@ class Steering(Model):
 
 
 class Reads(rlmesh.RunHooks):
-    """Logs every tick in order; with `env`, reads the live env and its render at each one; with
-    `end`, ends the episode of that index at that step."""
-
     def __init__(self, env: Counter | None = None, end: tuple[int, int] | None = None):
         self.env, self.end = env, end
         self.shifts = False

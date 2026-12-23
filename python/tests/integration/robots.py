@@ -26,7 +26,6 @@ def connect(
 def driving(
     robot: str, action: list[float], *actuators: Actuator, **run: Any
 ) -> Iterator[Future[rlmesh.RunResult]]:
-    """A model that keeps sending ``action`` to the robot at ``robot``, until the block ends."""
     ended = threading.Event()
 
     class Until(rlmesh.RunHooks):

@@ -1,6 +1,3 @@
-"""This tree, the last release and the one that froze the pair: each drives what the other serves, or, across a revision
-change, a side that can tell says so, naming both."""
-
 from __future__ import annotations
 
 import os
@@ -63,7 +60,6 @@ else:
     print("CONNECTED", flush=True)
 """
 
-# Steps the env itself, then drives it by the served model.
 PLAY = """
 import sys
 import rlmesh
@@ -155,7 +151,6 @@ def _at_tag(tag: str, pattern: re.Pattern[str], constant: str) -> int | None:
 
 
 def _releases() -> list[str]:
-    """The last release and, once there is one, the release that froze the pair."""
     last = _git("describe", "--tags", "--abbrev=0", "--match", "v*").strip()
     registry = tomllib.loads((ROOT / "registry.toml").read_text(encoding="utf-8"))
     froze = [entry.get("frozen_in", last) for entry in registry["protocols"].values()]
@@ -204,7 +199,6 @@ def _tried(
     dial: str = DIAL,
     connect_timeout: float = 20,
 ) -> tuple[str, str]:
-    """What `dial` printed in `client` against `serve` in `host`, and the server's log."""
     env = {**os.environ, "RLMESH_RUNTIME_DIR": str(runtime), "RLMESH_STALE_CHECK": "0"}
     host_env = {**env, "RUST_LOG": "warn,zenoh=off"}
     server = subprocess.Popen(
@@ -265,8 +259,7 @@ def test_a_previous_release_and_this_tree_play_on_the_pair_or_name_both_revision
         outcome, _ = _tried(old, sys.executable, tmp_path)
         assert outcome.startswith("REFUSED"), outcome
         _names_both(outcome, "revision", released.wire, current.wire)
-        # A release from before the pair waits for a session host and cannot say why; the
-        # server it dialled says so, naming its own revision and the last one before the pair.
+        # A release from before the pair cannot say why it waits; the server it dialled can.
         assert current.pair_since is not None and released.wire < current.pair_since
         outcome, log = _tried(sys.executable, old, tmp_path, connect_timeout=5)
         assert outcome.startswith("REFUSED"), outcome

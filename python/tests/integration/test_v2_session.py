@@ -647,7 +647,7 @@ WHEEL = {
 
 
 def spin(robot: rlmesh.numpy.Robot, wheel: parts.Part[Any]) -> None:
-    """Leave the wheel at a tick that gave it a velocity, with nobody ticking it after."""
+    # Nobody ticks the wheel after this, so it is left at a tick that gave it a velocity.
     robot.arm()
     with driving(robot.address, [3.0], SPIN):
         wait_until("the wheel driven", lambda: wheel.due() is not None)

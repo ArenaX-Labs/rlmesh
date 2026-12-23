@@ -1,5 +1,3 @@
-"""An integer space keeps the dtype that Gymnasium gives it, on both sides of a served env."""
-
 from __future__ import annotations
 
 import re

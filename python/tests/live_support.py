@@ -1,5 +1,3 @@
-"""Waiting on a condition, and serving a model at a loopback port of its own."""
-
 from __future__ import annotations
 
 import socket
@@ -20,7 +18,6 @@ def wait_until(
     timeout: float = WAIT,
     interval: float = 0.01,
 ) -> None:
-    """Return once ``done()`` is truthy; fail naming ``what`` after ``timeout`` seconds."""
     deadline = time.monotonic() + timeout
     while not done():
         if time.monotonic() > deadline:
@@ -31,25 +28,15 @@ def wait_until(
 
 
 def participant(session: str, name: str) -> str:
-    """The address of participant ``name`` in the session at ``session``, key dropped.
-
-    A loopback host keeps its key in the runtime directory, so a dial on this
-    machine needs none.
-    """
+    # Without the key: a loopback host keeps it in the runtime directory, where a dial finds it.
     return f"{session.partition('#')[0].rstrip('/')}/{name}"
 
 
 def session_of(address: str) -> str:
-    """The session part of the participant address ``address``, key kept."""
     return address.rsplit("/", 1)[0]
 
 
 def free_base() -> str:
-    """A loopback ``host:port`` nothing listens on yet.
-
-    A server listening there keeps its key in the runtime directory, so a dial
-    on this machine needs none.
-    """
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         return f"127.0.0.1:{probe.getsockname()[1]}"
@@ -57,7 +44,6 @@ def free_base() -> str:
 
 @contextmanager
 def served_model(model: Any, name: str = "policy", **options: Any) -> Iterator[str]:
-    """Serve ``model`` as ``name`` at a loopback port of its own, and yield its address."""
     base = free_base()
     thread = threading.Thread(
         target=model.serve, args=(base,), kwargs={"name": name, **options}

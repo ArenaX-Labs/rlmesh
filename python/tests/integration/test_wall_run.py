@@ -1,7 +1,4 @@
-"""``Model.run`` on ``Clock.wall()`` against a robot that keeps publishing.
-
-Every wait is on an event or a condition; nothing asserts on how long anything took.
-"""
+# Every wait is on an event or a condition; nothing asserts on how long anything took.
 
 from __future__ import annotations
 
@@ -83,8 +80,6 @@ class Policy(rlmesh.numpy.Model):
 
 
 class Arm:
-    """A robot with two cameras, a pose, a gripper and an instruction, and its control loop."""
-
     def __init__(self, host: rlmesh.Host) -> None:
         self.robot = rlmesh.numpy.Robot("arm", session=host)
         camera = parts.Camera(hz=30, width=8, height=6)
@@ -158,8 +153,6 @@ def arm() -> Iterator[Arm]:
 
 
 class Record(rlmesh.RunHooks):
-    """Notes each callback, and stops the run after ``steps`` predicts."""
-
     def __init__(self, steps: int = 3) -> None:
         self.steps = steps
         self.calls: list[str] = []
@@ -439,7 +432,6 @@ def test_ctrl_c_still_reaches_a_program_that_served_an_env_during_a_run(
 
 
 def test_a_model_runs_by_the_spec_it_has_when_the_run_starts(arm: Arm) -> None:
-    """A spec corrected after a refused run is the one checked and the one adapted by."""
     arm.robot.arm()
     silent = adapt.Actuator(adapt.ACTION_GRIPPER, dim=1)
     closes = adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0, 1), polarity="close")
@@ -500,8 +492,6 @@ def test_a_role_no_part_gives_names_the_parts_a_custom_input_reads() -> None:
 
 
 class Two(rlmesh.RunHooks):
-    """Stops the run at its second predict, and keeps what the model was given."""
-
     def __init__(self) -> None:
         self.observations: list[Any] = []
 

@@ -516,8 +516,6 @@ def test_the_wall_clock_is_experimental() -> None:
 
 
 class _Ticks(_Env):
-    """A 16-step episode that records the action played on each tick."""
-
     def __init__(self) -> None:
         super().__init__()
         self.played: list[int] = []
@@ -528,8 +526,6 @@ class _Ticks(_Env):
 
 
 class _Observing(Model):
-    """Chunk ``k`` of an episode is 16 actions of ``k % 2``, computed from tick ``observed[k]``."""
-
     native_chunk = 16
 
     def __init__(self, execution_horizon: int | None = None) -> None:

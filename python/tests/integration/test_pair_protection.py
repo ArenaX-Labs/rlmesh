@@ -1,5 +1,3 @@
-"""The payload protection a served env or model offers, and the least a driver accepts."""
-
 from __future__ import annotations
 
 import pytest

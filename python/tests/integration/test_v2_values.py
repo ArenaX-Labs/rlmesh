@@ -248,8 +248,6 @@ def test_a_backend_hands_out_and_takes_its_own_arrays(name: str) -> None:
 
 
 class Seen:
-    """What the robot at ``address`` publishes, as a shadow run's model reads it."""
-
     def __init__(self, address: str) -> None:
         self.observations: list[Any] = []
         self._ended = threading.Event()
@@ -290,8 +288,6 @@ class Seen:
 
 @dataclass(frozen=True)
 class Loopback:
-    """A robot that keeps publishing ``samples``, and what a model reads of them."""
-
     parts: dict[str, Any]
     samples: dict[str, Any]
     seen: Seen
@@ -336,7 +332,7 @@ def _bytes(value: Any) -> dict[str, bytes]:
 
 
 def _observe(loopback: Loopback, path: str, sample: Mapping[str, Any]) -> Any:
-    """``sample`` of part ``path`` as a model reads it, after it read the part's blank."""
+    # The blank first, so that an older reading is not taken for the new one.
     observations, blank = loopback.seen.observations, _bytes(BLANK[path])
 
     def reads_blank() -> bool:

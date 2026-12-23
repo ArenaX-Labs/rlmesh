@@ -1,5 +1,3 @@
-"""The names an author would give their own attributes are free on a model."""
-
 from __future__ import annotations
 
 import re
@@ -91,7 +89,7 @@ def test_a_subclass_may_set_the_usual_names(
 
 
 def test_a_model_takes_no_new_single_word_name() -> None:
-    """Such as ``_random``: an author picks it too. Name an attribute with two words or more."""
+    # An author picks such a name too, so a new attribute takes two words or more.
     model = _SetsTheUsualNames()
     ours = {name for name in vars(model) if name.startswith("_")}
     for cls in Model.__mro__:

@@ -125,7 +125,6 @@ DRIVER = textwrap.dedent(
 
 
 def served_at(lines: list[str]) -> str:
-    """The ``host:port`` a serving line names."""
     line = next(line for line in lines if "RLMesh serving" in line)
     return line.split(" on ", 1)[1].split("#", 1)[0]
 
@@ -209,7 +208,6 @@ class Served:
         return any(int(mask, 16) >> (signum - 1) & 1 for mask in masks)
 
     def stop(self, signum: int, times: int = 1) -> int:
-        """Send ``signum`` ``times`` times, each once the last was delivered."""
         for sent in range(times):
             if sent:
                 # A signal counts once the server's handler has run, which nothing outside shows.

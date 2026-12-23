@@ -1,5 +1,3 @@
-"""A render the env fails is a frame missing from the recording, not a failed run."""
-
 from __future__ import annotations
 
 from typing import Any, ClassVar
@@ -12,8 +10,6 @@ from rlmesh.numpy import Model
 
 
 class Flaky(gym.Env[np.ndarray, np.ndarray]):
-    """Renders a frame on odd ticks and raises on even ones; each episode is six ticks."""
-
     metadata: ClassVar[dict[str, Any]] = {"render_modes": ["rgb_array"]}
     render_mode = "rgb_array"
 

@@ -1,5 +1,3 @@
-"""Once a server was told to stop, its env finishes the step it is in and gets no other."""
-
 from __future__ import annotations
 
 import threading

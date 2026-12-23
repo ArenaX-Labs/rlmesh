@@ -1,5 +1,3 @@
-"""A Box of shape ``()`` is what Gymnasium makes of it, on every side of a run."""
-
 from __future__ import annotations
 
 from typing import Any

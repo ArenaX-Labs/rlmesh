@@ -1,5 +1,3 @@
-"""A model, with its weights, goes when the last reference to it goes."""
-
 from __future__ import annotations
 
 import gc
@@ -100,7 +98,7 @@ class _Policy:
 
 @pytest.fixture(autouse=True)
 def _no_collector() -> Iterator[None]:
-    """Freed means by the last reference, not by a collection that happens to run."""
+    # Freed means by the last reference, not by a collection that happens to run.
     gc.collect()
     gc.disable()
     yield

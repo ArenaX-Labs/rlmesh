@@ -1,5 +1,3 @@
-"""An environment whose step holds the interpreter lock, served by the lane tests."""
-
 from __future__ import annotations
 
 import os
@@ -81,8 +79,6 @@ class Factory(rlmesh.EnvFactory):
 
 
 class Filmed(Busy):
-    """Its frame is its seed, its step and its last action."""
-
     def __init__(self) -> None:
         super().__init__(0)
         self.shown = (0, 0, 0)
@@ -108,11 +104,7 @@ class FilmedFactory(rlmesh.EnvFactory):
 
 
 class DiesBeforeServing(Factory):
-    """A lane's process is killed while the server lists the variants, before it listens.
-
-    Every lane writes its pid to a FIFO and holds it open, so its end is the end of all lanes.
-    """
-
+    # Every lane holds the FIFO open, so its end is the end of all lanes.
     def make(self, work: int = 0, fail: bool = False) -> Busy:
         self.alive = os.open(os.environ["LANE_TOY_ALIVE"], os.O_RDWR)
         os.write(self.alive, f"{os.getpid()}\n".encode())

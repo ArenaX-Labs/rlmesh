@@ -288,7 +288,7 @@ def test_close_stops_a_running_serve_which_then_returns(
     def serve() -> None:
         try:
             model.serve(":0", name="model")
-        except BaseException as error:  # pragma: no cover - surfaced below
+        except BaseException as error:
             errors.append(error)
 
     ready = tmp_path / "ready.json"

@@ -1,5 +1,3 @@
-"""An env that chunks itself, shaped like a world model: 16 ticks per call, a 520-step cap."""
-
 from __future__ import annotations
 
 import threading
@@ -16,9 +14,7 @@ CAP = 520
 
 
 class WorldModel(gym.Env[np.ndarray, np.ndarray]):
-    """Generates a chunk's frames in one call to `plan`, then plays them one per step. Frame k
-    of call c is worth `100 * c + k`, plus the actions' sum, so results depend on the plan."""
-
+    # Frame k of call c is worth 100 * c + k plus the actions' sum, so results depend on the plan.
     metadata: ClassVar[dict[str, Any]] = {
         "render_modes": [],
         rlmesh.ENV_CHUNK_KEY: CHUNK,

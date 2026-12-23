@@ -1,5 +1,3 @@
-"""A Python run follows the cadence Rust decides (see ``run::tests::cadence``)."""
-
 from __future__ import annotations
 
 import contextlib

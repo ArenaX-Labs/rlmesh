@@ -1,5 +1,3 @@
-"""A value whose shape is not its space's is converted, when it is a tagged image, or refused."""
-
 from __future__ import annotations
 
 import re
@@ -21,8 +19,6 @@ ACTION = adapt.Action(adapt.Actuator(adapt.JOINT_POS, dim=2))
 
 
 class Env(gym.Env[Any, Any]):
-    """Returns ``observation`` from ``reset`` and ``step``, or ``later`` from ``step``."""
-
     def __init__(self, image: Any, observation: Any, later: Any = None) -> None:
         self.observation_space = gym.spaces.Dict({"camera": image, "state": FLOATS})
         self.action_space = gym.spaces.Box(-9, 9, (2,), np.float32)
@@ -329,7 +325,6 @@ def refused(path: str, got: str, declared: str) -> str:
 
 @pytest.fixture(params=["neutral", "numpy", "torch", "jax"])
 def client(request: pytest.FixtureRequest) -> tuple[Any, Callable[[Any], Any]]:
-    """A flavor of the package, and how its user makes an array."""
     name = request.param
     if name == "neutral":
         return rlmesh, np.asarray

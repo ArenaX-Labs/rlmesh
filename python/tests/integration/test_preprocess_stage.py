@@ -28,8 +28,6 @@ def _spec() -> Any:
 
 
 class Drift:
-    """A vector env whose observation is the running sum of its actions."""
-
     def __init__(self, lanes: int = NUM_ENVS) -> None:
         self.num_envs = lanes
         self.single_observation_space = gym.spaces.Dict(

@@ -74,8 +74,6 @@ def test_env_server_hosts_a_list_of_envs_as_independently_reset_lanes() -> None:
 
 
 class SeedFrame(gym.Env[int, int]):
-    """Its frame is its seed."""
-
     metadata: ClassVar[dict[str, Any]] = {"render_modes": ["rgb_array"]}
     render_mode = "rgb_array"
 
@@ -96,8 +94,6 @@ class SeedFrame(gym.Env[int, int]):
 
 
 class Renders(gym.vector.SyncVectorEnv):
-    """Renders what `shown` makes of its sub-environments' frames."""
-
     def __init__(self, shown: Any) -> None:
         super().__init__([SeedFrame] * 3)
         self.shown = shown
