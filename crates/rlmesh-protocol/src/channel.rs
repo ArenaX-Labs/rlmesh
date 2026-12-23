@@ -115,7 +115,7 @@ const WIDEST_ID: usize = 11;
 pub fn call_len(operation: &Operation) -> usize {
     let request = ChannelRequest::new(1, ChannelOp::Call(operation.clone()));
     counted_len(
-        Plain::new(codec::ChannelMessage::request(&request)).len(),
+        PlainMessage::new(codec::ChannelMessage::request(&request)).len(),
         1,
     )
 }
@@ -241,23 +241,23 @@ pub(crate) fn read<R>(msg: &dyn Received, f: impl FnOnce(&SegmentBuf<'_>) -> R) 
 /// A small message is encoded once; a larger one stays in its wire form, so keeping or resending it
 /// copies no large slab.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Plain {
-    body: PlainBody,
+pub(crate) struct PlainMessage {
+    body: PlainBytes,
     len: usize,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-enum PlainBody {
+enum PlainBytes {
     Encoded(Bytes),
     Message(codec::ChannelMessage),
     Segments(Arc<[Bytes]>),
 }
 
-impl Plain {
+impl PlainMessage {
     fn segments(segments: Vec<Bytes>) -> Self {
         Self {
             len: segments.iter().map(Bytes::len).sum(),
-            body: PlainBody::Segments(segments.into()),
+            body: PlainBytes::Segments(segments.into()),
         }
     }
 
@@ -265,11 +265,11 @@ impl Plain {
         match wire {
             codec::ChannelWire::Encoded(bytes) => Self {
                 len: bytes.len(),
-                body: PlainBody::Encoded(Bytes::from(bytes)),
+                body: PlainBytes::Encoded(Bytes::from(bytes)),
             },
             codec::ChannelWire::Message(message) => Self {
                 len: message.encoded_len(),
-                body: PlainBody::Message(message),
+                body: PlainBytes::Message(message),
             },
         }
     }
@@ -280,9 +280,9 @@ impl Plain {
 
     fn write(&self, out: &mut Segments) {
         match &self.body {
-            PlainBody::Encoded(bytes) => out.put(bytes.clone()),
-            PlainBody::Message(message) => message.encode_into(out),
-            PlainBody::Segments(segments) => {
+            PlainBytes::Encoded(bytes) => out.put(bytes.clone()),
+            PlainBytes::Message(message) => message.encode_into(out),
+            PlainBytes::Segments(segments) => {
                 segments.iter().for_each(|segment| out.put(segment.clone()));
             }
         }
@@ -293,12 +293,12 @@ impl Plain {
 pub struct Outgoing {
     sealing: Sealing,
     keyexpr: Arc<str>,
-    plain: Plain,
+    plain: PlainMessage,
     wanted: Option<Weak<()>>,
 }
 
 impl Outgoing {
-    pub(crate) fn new(sealing: Sealing, keyexpr: &Arc<str>, plain: Plain) -> Self {
+    pub(crate) fn new(sealing: Sealing, keyexpr: &Arc<str>, plain: PlainMessage) -> Self {
         Self {
             sealing,
             keyexpr: keyexpr.clone(),

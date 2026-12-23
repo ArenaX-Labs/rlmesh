@@ -6,8 +6,8 @@ use super::window::{ReplyWindow, Stored};
 use super::{
     Address, DEFAULT_CANDIDATES, DEFAULT_HANDSHAKE_TIMEOUT_NS, DEFAULT_LIMITS, DEFAULT_MAX_SHARED,
     DEFAULT_REPLY_WINDOW_BYTES, DEFAULT_SECURITY, EVICTED_REMEMBERED, MAX_CANDIDATES,
-    MAX_HANDSHAKE_REQUEST_BYTES, MIN_IDLE_TIMEOUT_MS, Outgoing, Plain, Received, read, reply_kind,
-    request_kind, retry_hint,
+    MAX_HANDSHAKE_REQUEST_BYTES, MIN_IDLE_TIMEOUT_MS, Outgoing, PlainMessage, Received, read,
+    reply_kind, request_kind, retry_hint,
 };
 use crate::crypto::handshake::IkResponder;
 use crate::crypto::replay::ReplayWindow;
@@ -249,9 +249,9 @@ struct Connection {
     up_key_id: u32,
     up: SealReceiver,
     down: SealSender,
-    last_heard_ns: u64,
+    heard_ns: u64,
     /// Link motion holds the connection only so long past it.
-    last_message_ns: u64,
+    authenticated_ns: u64,
     /// Calls run in id order (an env), otherwise within the replay window's reach.
     ordered: bool,
     calls: ReplayWindow,
@@ -264,18 +264,18 @@ struct Connection {
     retained: usize,
     done: ReplyWindow,
     /// A part handed over to send is wanted while its request's entry lives.
-    parted: BTreeMap<u64, Arc<()>>,
+    unsent_parts: BTreeMap<u64, Arc<()>>,
 }
 
-fn wanted(parted: &mut BTreeMap<u64, Arc<()>>, id: u64) -> Weak<()> {
-    parted.retain(|_, unsent| Arc::weak_count(unsent) > 0);
-    Arc::downgrade(parted.entry(id).or_default())
+fn wanted(unsent_parts: &mut BTreeMap<u64, Arc<()>>, id: u64) -> Weak<()> {
+    unsent_parts.retain(|_, unsent| Arc::weak_count(unsent) > 0);
+    Arc::downgrade(unsent_parts.entry(id).or_default())
 }
 
 /// A retry sends every part again, so those still waiting go unsent.
-fn wanted_again(parted: &mut BTreeMap<u64, Arc<()>>, id: u64) -> Weak<()> {
-    parted.remove(&id);
-    wanted(parted, id)
+fn wanted_again(unsent_parts: &mut BTreeMap<u64, Arc<()>>, id: u64) -> Weak<()> {
+    unsent_parts.remove(&id);
+    wanted(unsent_parts, id)
 }
 
 impl Connection {
@@ -300,7 +300,7 @@ impl Connection {
                 format!("cancel {id} names request {target}, not an earlier one"),
             ));
         }
-        self.parted.remove(&target);
+        self.unsent_parts.remove(&target);
         if let Some(running) = self.running.remove(&target) {
             self.retained -= running.bytes;
             out.push(ServerEvent::Cancel {
@@ -539,7 +539,7 @@ fn oversized(len: usize, max: u32) -> CtlError {
 fn stored(reply: &ChannelReply) -> Stored {
     Stored {
         kind: reply_kind(reply.is_answer()),
-        plain: Plain::new(codec::ChannelMessage::reply(reply)),
+        plain: PlainMessage::new(codec::ChannelMessage::reply(reply)),
     }
 }
 
@@ -931,7 +931,7 @@ impl ChannelServer {
         while let Some(at) = self
             .live
             .iter()
-            .position(|c| now_ns.saturating_sub(c.last_heard_ns) >= idle)
+            .position(|c| now_ns.saturating_sub(c.heard_ns) >= idle)
         {
             self.end(at, EndReason::Idle, out);
         }
@@ -1141,8 +1141,8 @@ impl ChannelServer {
             up_key_id: candidate.up_key_id,
             up: candidate.up,
             down: candidate.down,
-            last_heard_ns: now_ns,
-            last_message_ns: now_ns,
+            heard_ns: now_ns,
+            authenticated_ns: now_ns,
             ordered: self.config.address.kind == ServerKind::Env,
             calls,
             controls: ReplayWindow::new(),
@@ -1154,7 +1154,7 @@ impl ChannelServer {
                 self.config.limits.reply_window as usize,
                 self.config.reply_window_bytes,
             ),
-            parted: BTreeMap::new(),
+            unsent_parts: BTreeMap::new(),
         };
         out.push(ServerEvent::Opened {
             generation: connection.generation,
@@ -1256,8 +1256,8 @@ impl ChannelServer {
         let max_in_flight = self.config.limits.max_in_flight as usize;
         let connection = &mut self.live[at];
         if opened.is_ok() {
-            connection.last_heard_ns = connection.last_heard_ns.max(now_ns);
-            connection.last_message_ns = now_ns;
+            connection.heard_ns = connection.heard_ns.max(now_ns);
+            connection.authenticated_ns = now_ns;
         }
         let (request, seq) = match opened {
             Ok(Decoded::Request { request, seq }) => (request, seq),
@@ -1333,7 +1333,7 @@ impl ChannelServer {
                 let old = core::mem::replace(&mut running.query, query);
                 running.seq = seq;
                 out.push(ServerEvent::Finish { query: old });
-                let wanted = wanted_again(&mut connection.parted, id);
+                let wanted = wanted_again(&mut connection.unsent_parts, id);
                 return send_all(
                     &mut connection.down,
                     key,
@@ -1359,7 +1359,7 @@ impl ChannelServer {
                 return refuse(connection, stale(), false, out);
             }
             let replies = replies.to_vec();
-            let wanted = wanted_again(&mut connection.parted, id);
+            let wanted = wanted_again(&mut connection.unsent_parts, id);
             let down = &mut connection.down;
             return send_all(down, key, query, &replies, true, Some(&wanted), out);
         }
@@ -1485,7 +1485,7 @@ impl ChannelServer {
         let (mut cut, mut wants) = (Vec::new(), None);
         if count > 1 {
             cut = parts::cut(&whole.plain, request_id, index, last);
-            wants = Some(wanted(&mut connection.parted, request_id));
+            wants = Some(wanted(&mut connection.unsent_parts, request_id));
         }
         let replies = if cut.is_empty() {
             core::slice::from_ref(&whole)
@@ -1577,7 +1577,7 @@ impl ChannelServer {
         let period = self.working_ns();
         let candidates = self.candidates.iter().map(|c| c.expires_ns);
         let connections = self.live.iter().flat_map(|c| {
-            core::iter::once(c.last_heard_ns.checked_add(idle))
+            core::iter::once(c.heard_ns.checked_add(idle))
                 .chain(
                     c.running
                         .values()
@@ -1598,14 +1598,14 @@ impl ChannelServer {
             .iter_mut()
             .filter_map(|connection| {
                 let from = seen.partition_point(|(g, _)| *g < connection.generation);
-                let held = connection.last_message_ns.saturating_add(hold_ns);
+                let held = connection.authenticated_ns.saturating_add(hold_ns);
                 for (_, at) in seen[from..]
                     .iter()
                     .take_while(|(g, _)| *g == connection.generation)
                 {
-                    connection.last_heard_ns = connection.last_heard_ns.max((*at).min(held));
+                    connection.heard_ns = connection.heard_ns.max((*at).min(held));
                 }
-                connection.last_heard_ns.checked_add(idle)
+                connection.heard_ns.checked_add(idle)
             })
             .min()
     }
