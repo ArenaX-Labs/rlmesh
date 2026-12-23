@@ -141,6 +141,9 @@ public sealed class EnvServer : IDisposable
     /// <exception cref="RLMeshException">The environment failed to close.</exception>
     public void Shutdown() => handle.Shutdown();
 
+    /// <summary>Starts what <see cref="Shutdown"/> waits for.</summary>
+    internal void Ask() => handle.Ask();
+
     /// <summary>Does what <see cref="Shutdown"/> does and releases the server and its address. It never throws, also when called again.</summary>
     public void Dispose()
     {

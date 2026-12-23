@@ -17,8 +17,14 @@ namespace RLMesh.Unity
         internal static int Waiting { get { lock (calls) return calls.Count; } }
         internal static void Claim() { id = Thread.CurrentThread.ManagedThreadId; }
 
-        /// <summary>Waits until <see cref="Pump"/> has run the call.</summary>
-        internal static T Run<T>(Env env, Func<T> call)
+        /// <summary>What the library calls a refusal of a server that was told to stop.</summary>
+        private const string Stopped = "the env stopped serving";
+
+        /// <summary>
+        /// Waits until <see cref="Pump"/> has run the call. It is dropped when its server was told to stop by then, unless it is
+        /// the <paramref name="last"/>.
+        /// </summary>
+        internal static T Run<T>(Env env, Func<T> call, bool last = false)
         {
             if (Thread.CurrentThread.ManagedThreadId == id) return call();
             var done = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -27,7 +33,7 @@ namespace RLMesh.Unity
                 // Stopping a server from here would wait for this call, as it would on RLMesh's thread.
                 var outer = Callbacks.Lent;
                 Callbacks.Lent = env;
-                try { done.SetResult(call()); }
+                try { done.SetResult(env.Stopping == null || last ? call() : throw new RLMeshException(Stopped)); }
                 catch (Exception error) { done.SetException(error); }
                 finally { Callbacks.Lent = outer; }
             });
@@ -51,6 +57,8 @@ namespace RLMesh.Unity
         internal static bool Stop(EnvServer server)
         {
             if (Callbacks.Inside) { server.Shutdown(); return false; }
+            // Before the pump below, so that it drops the call that waits.
+            server.Ask();
             if (!PumpUntilDone(() =>
             {
                 try { server.Shutdown(); }

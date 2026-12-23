@@ -79,14 +79,14 @@ public sealed class MainThreadTests
     }
 
     [Fact]
-    public void StoppingWaitsForTheCallThatNeedsTheMainThread()
+    public void StoppingDropsTheCallThatStillWaitsForTheMainThread()
     {
         var scene = new Scene();
         var server = Serve(scene);
         var client = Client(server);
         Assert.True(SpinWait.SpinUntil(() => MainThread.Waiting > 0, Deadline));
         MainThread.Stop(server);
-        Assert.Equal((1, 1, false), (scene.Resets, scene.Closes, scene.Strayed));
+        Assert.Equal((0, 1, false), (scene.Resets, scene.Closes, scene.Strayed));
         MainThread.Stop(new EnvServer(new MainThreadEnv(new Scene()), server.Address[..server.Address.IndexOf('#')]));
         client.Join(Deadline);
     }
@@ -118,6 +118,31 @@ public sealed class MainThreadTests
         Assert.Equal((1, false), (scene.Steps, scene.Strayed));
         MainThread.Stop(server);
         client.Join(Deadline);
+    }
+
+    [Fact]
+    public void ACallThatWaitsForTheMainThreadIsDroppedWhenAnotherCopyStopsTheServer()
+    {
+        MainThread.Claim();
+        EnvServer server = null;
+        var scenes = Enumerable.Range(0, 2).Select(_ => new Scene { OnStep = () => server.Shutdown() }).ToArray();
+        var copies = new Queue<Env>(scenes.Select(scene => new MainThreadEnv(scene)));
+        server = new EnvServer(copies.Dequeue, 2);
+        server.Start();
+        string address = server.Address;
+        Exception failure = null;
+        var client = new Thread(() => failure = Record.Exception(() => NativeClient.Run(address, 2))) { IsBackground = true };
+        client.Start();
+        // Each copy's reset, then each copy's step.
+        for (int round = 0; round < 2; round++)
+        {
+            Assert.True(SpinWait.SpinUntil(() => MainThread.Waiting == 2, Deadline));
+            MainThread.Pump();
+        }
+        PumpUntil(() => !client.IsAlive);
+        MainThread.Stop(server);
+        Assert.Equal((1, 2, 2), (scenes.Sum(scene => scene.Steps), scenes.Sum(scene => scene.Resets), scenes.Sum(scene => scene.Closes)));
+        Assert.Contains("told to stop", failure.Message);
     }
 
     [Fact]
