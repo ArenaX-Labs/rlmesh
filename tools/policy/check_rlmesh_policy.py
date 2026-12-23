@@ -823,23 +823,6 @@ def _registry_at(repo_root: Path, tag: str, tracked: str) -> str | None:
     return None
 
 
-def _int_expr(expr: str) -> int | None:
-    def value(node: ast.expr) -> int | None:
-        if isinstance(node, ast.Constant) and type(node.value) is int:
-            return node.value
-        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult | ast.Add):
-            left, right = value(node.left), value(node.right)
-            if left is None or right is None:
-                return None
-            return left * right if isinstance(node.op, ast.Mult) else left + right
-        return None
-
-    try:
-        return value(ast.parse(expr.strip(), mode="eval").body)
-    except SyntaxError:
-        return None
-
-
 def _git_output(repo_root: Path, args: list[str]) -> str | None:
     try:
         result = subprocess.run(
@@ -946,21 +929,13 @@ def _workspace_dependencies(path: Path, errors: list[str]) -> dict[str, str]:
     return dependencies
 
 
-def _pep440(version: str) -> str:
-    for tag, short in (("-alpha.", "a"), ("-beta.", "b"), ("-rc.", "rc")):
-        if tag in version:
-            base, suffix = version.split(tag, 1)
-            return f"{base}{short}{suffix}"
-    return version
-
-
 def _validate_doc_versions(
     registry: Registry, workspace_version: str | None
 ) -> list[str]:
     """Stable versions are allowed: prose may name earlier and later ones."""
     if workspace_version is None:
         return []
-    allowed = {workspace_version, _pep440(workspace_version)}
+    allowed = {workspace_version, registry_module.pep440(workspace_version)}
     errors: list[str] = []
     repo_root = registry.root
     for path in registry.prose_files():
