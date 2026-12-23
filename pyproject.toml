@@ -102,7 +102,6 @@ ignore = ["RUF059", "E501", "D105", "D107"]
 "tools/**" = ["B017", "D"]
 "python/tools/**" = ["D"]
 "python/bench/**" = ["D", "RUF012"]
-"python/examples/**" = ["F405", "D"]
 "python/src/rlmesh/_cli/**" = ["D"]
 "python/src/rlmesh/__main__.py" = ["D"]
 
