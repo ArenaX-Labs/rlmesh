@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 from .._value_conversion import (
     ValueBridge,
-    are_actions,
     holds_lanes,
     identity_bridge,
     part_space,
@@ -221,15 +220,11 @@ def _first_frame(chunk: object, space: Any = None) -> object:
     if isinstance(chunk, (list, tuple)):
         seq = cast("Sequence[object]", chunk)
         if seq and _is_tuple_space(space):
-            tuples = isinstance(chunk, list) and all(
-                isinstance(item, tuple) for item in seq
-            )
-            if tuples and are_actions(seq, space):
+            if holds_lanes(seq, len(seq), space):
                 return seq[0]
-            if not holds_lanes(seq, len(seq), space):
-                parts = zip(seq, tuple_spaces(space, len(seq)), strict=True)
-                return tuple(_first_of_part(part, child) for part, child in parts)
-        if isinstance(chunk, tuple) and not _is_tuple_space(space):
+            parts = zip(seq, tuple_spaces(space, len(seq)), strict=True)
+            return tuple(_first_of_part(part, child) for part, child in parts)
+        if isinstance(chunk, tuple):
             return seq
         return _first_of(seq, len(seq))
     if getattr(chunk, "ndim", 0) >= 1:

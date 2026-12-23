@@ -671,10 +671,7 @@ class ModelBase(Generic[ObsT, ActT]):
         """Map one observation to an action. Override it, as a plain method or ``async`` (see ``concurrency``).
 
         On a vector env, a model with neither a spec nor :meth:`predict_batch` gets the whole batch
-        here, and answers as :meth:`predict_batch` does. For a ``Tuple`` action space a tuple is the
-        parts: from N actions return ``tuple(zip(*actions))``, or ``list(actions)`` for one per lane,
-        but never ``tuple(actions)``, which with as many actions as parts is read as the parts. A part
-        that is itself a ``Tuple`` needs the same turn, and a list that can mean either is refused.
+        here, and answers as :meth:`predict_batch` does.
 
         On a model you did not subclass it works only from the ``predict`` of another model that holds
         it as an attribute and has no spec: it then answers that model's current episode, in the
@@ -722,10 +719,10 @@ class ModelBase(Generic[ObsT, ActT]):
         asks again. A decoder that can stop early may take ``execution_horizon: int = 1`` as second
         or keyword-only parameter: how many actions the runtime needs.
 
-        For a ``Tuple`` action space a tuple is the parts: return ``tuple(zip(*actions))``, or
-        ``list(actions)`` for one per step, but never ``tuple(actions)``, which with as many actions as
-        parts is read as the parts. A part that is itself a ``Tuple`` needs the same turn, and a list
-        that can mean either is refused.
+        For a ``Tuple`` action space return a list of one tuple for each step, as ``list(actions)``
+        is, or a tuple of the parts, each a chunk. ``tuple(actions)`` is read as the parts. A part that
+        is itself a ``Tuple`` follows the same rule. ``tuple(zip(*actions))`` gives the parts only when
+        none of them is a ``Tuple`` or a ``Dict``.
         """
         raise NotImplementedError(
             "this model does not emit action chunks; override predict_chunk() to "
@@ -739,10 +736,10 @@ class ModelBase(Generic[ObsT, ActT]):
         return a list of N actions. A text leaf is a list of N strings. Plain ``rlmesh.Model`` gets
         and returns a list of N observations instead.
 
-        For a ``Tuple`` action space a tuple is the parts: return ``tuple(zip(*actions))``, or
-        ``list(actions)`` for one per lane, but never ``tuple(actions)``, which with as many actions as
-        parts is read as the parts. A part that is itself a ``Tuple`` needs the same turn, and a list
-        that can mean either is refused.
+        For a ``Tuple`` action space return a list of one tuple for each lane, as ``list(actions)``
+        is, or a tuple of the parts, each batched. ``tuple(actions)`` is read as the parts. A part that
+        is itself a ``Tuple`` follows the same rule. ``tuple(zip(*actions))`` gives the parts only when
+        none of them is a ``Tuple`` or a ``Dict``.
         """
         raise NotImplementedError(
             "this model does not define predict_batch(): on a vector env, a model with "
