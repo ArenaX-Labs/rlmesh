@@ -280,16 +280,14 @@ pub extern "C" fn rlmesh_tensor_repr(
     out: *mut RLMeshBytes,
 ) -> RLMeshStatus {
     guard(|| {
-        if out.is_null() {
-            return Err(CapiError::invalid_arg("null out"));
-        }
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(
-                out,
-                RLMeshBytes::from_vec(tensor_ref(tensor)?.to_string().into_bytes()),
-            )
-        }
+        crate::ffi::bytes(
+            out,
+            unsafe {
+                // SAFETY: the FFI contract supplies live handles and writable output storage.
+                tensor_ref(tensor)
+            }?
+            .to_string(),
+        )
     })
 }
 

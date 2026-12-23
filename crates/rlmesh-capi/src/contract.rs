@@ -2,6 +2,7 @@
 
 use crate::abi::status::{CapiError, RLMeshStatus, guard, guard_ptr, guard_value};
 use crate::codec::RLMeshBytes;
+use crate::ffi;
 use crate::spaces::RLMeshSpaceSpec;
 use crate::value::handle::{RLMeshValue, into_handle, value_ref, write_out};
 use rlmesh::{EnvContract, Value};
@@ -41,15 +42,6 @@ unsafe fn require<'a>(
     contract: *const RLMeshEnvContract,
 ) -> Result<&'a RLMeshEnvContract, CapiError> {
     unsafe { contract.as_ref() }.ok_or_else(|| CapiError::invalid_arg("null contract"))
-}
-fn bytes(out: *mut RLMeshBytes, text: &str) -> Result<(), CapiError> {
-    if out.is_null() {
-        return Err(CapiError::invalid_arg("null out"));
-    }
-    unsafe {
-        /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-        write_out(out, RLMeshBytes::from_vec(text.as_bytes().to_vec()))
-    }
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_env_contract_autoreset_mode(contract: *const RLMeshEnvContract) -> i32 {
@@ -95,14 +87,15 @@ pub extern "C" fn rlmesh_env_contract_id(
     out: *mut RLMeshBytes,
 ) -> RLMeshStatus {
     guard(|| {
-        bytes(
+        ffi::bytes(
             out,
             unsafe {
                 // SAFETY: the FFI contract supplies live handles and writable output storage.
                 require(contract)
             }?
             .facade()?
-            .id(),
+            .id()
+            .to_owned(),
         )
     })
 }
@@ -152,7 +145,7 @@ pub extern "C" fn rlmesh_env_contract_render_mode(
             /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
             write_out(out_has, mode.is_some())
         }?;
-        bytes(out, mode.unwrap_or_default())
+        ffi::bytes(out, mode.unwrap_or_default().to_owned())
     })
 }
 #[unsafe(no_mangle)]
@@ -193,9 +186,9 @@ pub extern "C" fn rlmesh_env_contract_repr(
     out: *mut RLMeshBytes,
 ) -> RLMeshStatus {
     guard(|| {
-        bytes(
+        ffi::bytes(
             out,
-            &unsafe {
+            unsafe {
                 // SAFETY: the FFI contract supplies live handles and writable output storage.
                 require(contract)
             }?

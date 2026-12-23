@@ -172,20 +172,7 @@ pub unsafe extern "C" fn rlmesh_frame_sources_render_label(
     out: *mut RLMeshBytes,
     has: *mut bool,
 ) -> RLMeshStatus {
-    guard(|| {
-        if out.is_null() || has.is_null() {
-            return Err(CapiError::invalid_arg("null out"));
-        }
-        let inner = sources(p)?;
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(has, inner.render_label.is_some())
-        }?;
-        if let Some(label) = &inner.render_label {
-            ffi::bytes(out, label.clone())?;
-        }
-        Ok(())
-    })
+    guard(|| ffi::optional_bytes(has, out, sources(p)?.render_label.as_deref()))
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_frame_sources_render(

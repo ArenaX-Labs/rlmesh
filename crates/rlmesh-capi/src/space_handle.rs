@@ -230,13 +230,6 @@ fn bounds_kind_to_c(kind: BoundsKind) -> i32 {
         .map_or(0, |index| index as i32 + 1)
 }
 
-fn repr_bytes(out: *mut RLMeshBytes, text: String) -> Result<(), CapiError> {
-    unsafe {
-        /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-        write_out(out, RLMeshBytes::from_vec(text.into_bytes()))
-    }
-}
-
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_space_kind_str(kind: i32) -> *const c_char {
     ALL_KINDS
@@ -316,7 +309,7 @@ pub extern "C" fn rlmesh_space_spec_repr(
     out: *mut RLMeshBytes,
 ) -> RLMeshStatus {
     guard(|| {
-        repr_bytes(
+        crate::ffi::bytes(
             out,
             unsafe {
                 // SAFETY: the FFI contract supplies live handles and writable output storage.
@@ -470,7 +463,7 @@ pub extern "C" fn rlmesh_space_repr(
     out: *mut RLMeshBytes,
 ) -> RLMeshStatus {
     guard(|| {
-        repr_bytes(
+        crate::ffi::bytes(
             out,
             unsafe {
                 // SAFETY: the FFI contract supplies live handles and writable output storage.
