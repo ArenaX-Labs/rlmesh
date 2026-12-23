@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import gc
 import time
+import weakref
 from pathlib import Path
 from typing import Any, cast
 
@@ -1195,6 +1197,10 @@ class _Signals(_Recorder):
         super().on_step(event)
         self._signal("on_step", event.episode, event.step)
 
+    def on_episode_end(self, result: rlmesh.EpisodeResult) -> None:
+        super().on_episode_end(result)
+        self._signal("on_episode_end", result.index, 0)
+
     def transform_observation(
         self, observation: Any, *, episode: int, step: int
     ) -> Any:
@@ -1253,15 +1259,85 @@ def test_a_transform_raises_a_signal_for_its_lane(
     assert result.stop_reason == stop_reason
 
 
-def test_the_first_listed_hook_to_signal_decides() -> None:
+@pytest.mark.parametrize(
+    ("hook", "expected"),
+    [
+        ("on_episode_start", [(0, True, "enough")]),
+        ("on_step", [(1, True, "enough")]),
+        ("on_episode_end", [(3, False, None)]),
+    ],
+)
+def test_every_listed_hook_gets_the_event_that_stops_the_run(
+    hook: str, expected: list[Any]
+) -> None:
+    ends = _Signals(**{hook: (0, 0, rlmesh.EndEpisode("later"))})
+    stops = _Signals(**{hook: (0, 0, rlmesh.StopRun("enough"))})
+    also = _Signals(**{hook: (0, 0, rlmesh.StopRun("too late"))})
+    last = _Recorder()
+    hooks = [ends, stops, also, last]
+    result = _model().run(CountEnv(episode_len=3), episodes=2, hooks=hooks)
+    assert _outcomes(result) == expected
+    assert result.stop_reason == "enough"
+    assert last.calls[-1] == ("run_end", 1)
+    assert ends.calls == stops.calls == also.calls == last.calls
+    assert last.episode_results == list(result.episodes)
+
+
+def test_the_first_listed_hook_to_end_an_episode_gives_the_reason() -> None:
     first = _Signals(on_step=(0, 0, rlmesh.EndEpisode("first")))
-    second = _Signals(on_step=(0, 0, rlmesh.StopRun("second")))
+    second = _Signals(on_step=(0, 0, rlmesh.EndEpisode("second")))
     result = _model().run(CountEnv(episode_len=3), episodes=2, hooks=[first, second])
     assert _outcomes(result) == [(1, True, "first"), (3, False, None)]
     assert result.stop_reason is None
-    assert ("step", 0, 0) not in second.calls
-    assert second.episode_results == list(result.episodes)
-    assert second.run_results == [result]
+    assert first.calls == second.calls
+
+
+@pytest.mark.parametrize("error", [ValueError("broken"), KeyboardInterrupt()])
+def test_an_error_is_raised_at_once_also_after_a_signal(error: BaseException) -> None:
+    stops = _Signals(on_step=(0, 0, rlmesh.StopRun("enough")))
+    broken = _Signals(on_step=(0, 0, error))
+    last = _Recorder()
+    raised = rlmesh.Interrupted if isinstance(error, KeyboardInterrupt) else ValueError
+    with pytest.raises(raised):
+        _model().run(CountEnv(episode_len=3), hooks=[stops, broken, last])
+    assert ("step", 0, 0) in broken.calls
+    assert ("step", 0, 0) not in last.calls
+
+
+def test_a_signal_of_a_listed_hook_keeps_nothing_of_its_run_alive() -> None:
+    events: list[weakref.ref[rlmesh.StepEvent]] = []
+
+    class Sees(rlmesh.RunHooks):
+        def on_step(self, event: rlmesh.StepEvent) -> None:
+            events.append(weakref.ref(event))
+
+    class Ends(rlmesh.RunHooks):
+        def on_step(self, event: rlmesh.StepEvent) -> None:
+            raise rlmesh.StopRun if event.episode else rlmesh.EndEpisode
+
+    model = _model()
+    kept = weakref.ref(model)
+    gc.disable()
+    try:
+        model.run(CountEnv(episode_len=3), episodes=3, hooks=[Sees(), Ends()])
+        del model
+        assert kept() is None
+        assert [event() for event in events] == [None, None]
+    finally:
+        gc.enable()
+
+
+def test_every_listed_hook_of_a_binding_gets_the_step_that_ends_its_episode() -> None:
+    ends = _Signals(on_step=(0, 1, rlmesh.EndEpisode("unsafe")))
+    stops = _Signals(on_step=(0, 1, rlmesh.StopRun("enough")))
+    last = _Recorder()
+    with _model().bind(CountEnv(episode_len=3), hooks=[ends, stops, last]) as binding:
+        _by_hand(binding, [1, 2])
+    result = last.run_results[-1]
+    assert _outcomes(result) == [(2, True, "enough"), (3, False, None)]
+    assert result.stop_reason == "enough"
+    assert ends.calls == stops.calls == last.calls
+    assert ("step", 0, 1) in last.calls
 
 
 def test_a_signal_ends_a_bindings_episode_and_leaves_it_open() -> None:
