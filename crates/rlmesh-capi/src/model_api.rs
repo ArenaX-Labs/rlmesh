@@ -595,8 +595,6 @@ struct Info {
     _policy_owner: Arc<Owner>,
     _hook_owner: Option<Arc<Owner>>,
 }
-/// A model this process runs (a vtable's), or one served elsewhere and
-/// reached by its address.
 #[derive(Clone)]
 pub struct RLMeshModel {
     held: Held,

@@ -152,7 +152,6 @@ unsafe fn event(p: *const RLMeshStepEvent) -> Result<StepEvent, CapiError> {
         },
     })
 }
-/// What a hook asks of its run.
 pub struct RLMeshFlow(Flow);
 macro_rules! ask {
     ($name:ident, $flow:ident) => {
@@ -406,7 +405,7 @@ pub unsafe extern "C" fn rlmesh_run_hooks_free(p: *mut RLMeshRunHooks) {
 fn require(p: *const RLMeshRunHooks) -> Result<Arc<Mutex<Hooks>>, CapiError> {
     unsafe { hold(p) }.ok_or_else(|| CapiError::invalid_arg("null hooks"))
 }
-/// Runs one hook for a caller that drives them itself, leaving what it asks in `out`.
+/// For a caller that drives its hooks itself.
 unsafe fn drive(
     p: *mut RLMeshRunHooks,
     out: *mut RLMeshFlow,

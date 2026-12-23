@@ -120,7 +120,7 @@ pub(crate) unsafe fn options(
     }
     Ok(r)
 }
-/// The model a target names, held for as long as the run or binding lives; `None` is random.
+/// Held for as long as the run or binding lives; `None` is random.
 pub(crate) unsafe fn model(t: RLMeshModelTarget) -> Result<Option<Box<RLMeshModel>>, CapiError> {
     match t.kind {
         1 => Ok(Some(Box::new(unsafe { require(t.handle.cast()) }?.clone()))),

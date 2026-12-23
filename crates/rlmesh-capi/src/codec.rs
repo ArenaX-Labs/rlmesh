@@ -1,19 +1,15 @@
 #![allow(unsafe_code)]
 
-/// An owned byte buffer produced by the capi. Free with `rlmesh_bytes_free`.
 #[repr(C)]
 pub struct RLMeshBytes {
-    /// Buffer start, or NULL when empty.
     pub data: *mut u8,
     pub len: usize,
-    /// Allocation capacity (do not modify).
     pub cap: usize,
 }
 
 impl RLMeshBytes {
     pub(crate) fn from_vec(mut bytes: Vec<u8>) -> Self {
-        // An empty Vec's as_mut_ptr() is a dangling non-null sentinel; report the
-        // documented NULL/empty form so a consumer can branch on `data` not `len`.
+        // An empty `Vec`'s pointer is dangling, and C is promised NULL.
         if bytes.is_empty() {
             return Self {
                 data: std::ptr::null_mut(),
@@ -30,9 +26,7 @@ impl RLMeshBytes {
         out
     }
     pub(crate) unsafe fn into_vec(self) -> Vec<u8> {
-        // A capi buffer always satisfies cap >= len > 0; a foreign or corrupted
-        // buffer (cap < len, or empty) would make Vec::from_raw_parts UB, so it is
-        // leaked rather than reclaimed into an invalid Vec.
+        // Not a buffer of ours: `Vec::from_raw_parts` on it would be undefined behaviour, so it leaks.
         if self.data.is_null() || self.cap == 0 || self.cap < self.len {
             Vec::new()
         } else {
@@ -41,8 +35,6 @@ impl RLMeshBytes {
     }
 }
 
-/// Free a buffer produced by the capi.
-///
 /// # Safety
 /// `bytes` must be a buffer this thread owns and has not freed.
 #[unsafe(no_mangle)]

@@ -1,6 +1,5 @@
-//! Experimental C ABI for RLMesh — a thin `extern "C"` projection of the core
-//! model/environment runtime. Errors travel by value to the caller's return
-//! thread (the thread-local last-error slot is the final hop only).
+//! C ABI for RLMesh. Errors travel by value to the thread that called in; its last-error slot is
+//! only the final hop.
 
 mod abi;
 mod adapters;

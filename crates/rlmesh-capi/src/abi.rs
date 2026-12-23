@@ -24,11 +24,8 @@ pub(crate) fn ignore_sigpipe() {
     }
 }
 
-/// Binary ABI generation, independent of the package semver.
 pub const RLMESH_ABI_VERSION: u32 = 7;
 
-/// The linked library's ABI generation (see [`RLMESH_ABI_VERSION`]). A consumer
-/// compares this against the `RLMESH_ABI_VERSION` macro it compiled against.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_abi_version() -> u32 {
     RLMESH_ABI_VERSION

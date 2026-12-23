@@ -155,7 +155,6 @@ static RLMeshStatus silent_hook_failure(void* user, int64_t episode, const int64
   return RLMESH_ERR_MODEL;
 }
 typedef enum Ask { ASK_NOTHING, ASK_END, ASK_STOP } Ask;
-/* An env that runs for six steps, a model that answers chunks, and hooks that ask for flows. */
 typedef struct Script {
   int steps, resets, plans, chunks;
   size_t planned;

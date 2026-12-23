@@ -90,7 +90,6 @@ static void payload_ownership(void) {
     CHECK(!payload && !release && !tag && state.frees == 1);
   }
 }
-/* Doubles an observation in preprocess, and answers it as the action. */
 typedef struct Stage {
   int rows, batches, spaces;
   bool fail, empty;

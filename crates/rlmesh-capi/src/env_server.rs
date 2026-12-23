@@ -95,8 +95,7 @@ unsafe fn options(
     let ext = unsafe { sizing::read(o.ext, "RLMeshExtEnvServerOptions") }?;
     let ext = ext
         .map(|e| -> Result<_, CapiError> {
-            // The publication's host declaration is applied by the C binding
-            // after the facade has validated and constructed the server.
+            // The C binding applies the host declaration once the facade has validated the server.
             Ok((
                 rlmesh::ext::EnvServerOptions {
                     publish_describe: e.publish_describe,
@@ -200,8 +199,8 @@ pub(crate) fn factory_output(
     let contract = match rlmesh::binding::env_contract_to_wire(server.env_contract()) {
         Ok(contract) => RLMeshEnvContract::new(contract),
         Err(error) => {
-            // Stop/join serving and any timed-out actor before the independent
-            // C drain closes its envs. Rust Drop itself remains bounded.
+            // Before the C drain below closes the envs: it waits for the actors that Rust's bounded
+            // `Drop` leaves behind.
             let _ = server.shutdown();
             rlmesh::binding::env_server_join_abandoned(&server);
             drop(server);

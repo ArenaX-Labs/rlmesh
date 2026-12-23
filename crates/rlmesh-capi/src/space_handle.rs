@@ -13,12 +13,10 @@ use crate::spaces::{RLMeshSpaceSpec, slice_arg, spec_ref};
 use crate::value::dtype::{DTYPE_OTHER, dtype_from_c, dtype_to_c, static_str};
 use crate::value::handle::{RLMeshValue, into_handle, write_out};
 
-/// A space handle: a spec plus its sampler. Clones share the sampler.
+/// Clones share the sampler.
 #[repr(transparent)]
 pub struct RLMeshSpace(pub(crate) Space);
 
-/// Length-bearing UTF-8 text (`RLMeshStr`): `data` may be NULL only when `len`
-/// is 0; outputs are borrowed and not NUL-terminated.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct RLMeshStr {
@@ -50,7 +48,6 @@ pub union RLMeshBoundValue {
     pub f: f64,
 }
 
-/// One typed Box bound (`RLMeshBound`).
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct RLMeshBound {
@@ -92,7 +89,6 @@ impl RLMeshBound {
     }
 }
 
-/// `Box`'s options (`RLMeshBoxOptions`).
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct RLMeshBoxOptions {
@@ -101,7 +97,6 @@ pub struct RLMeshBoxOptions {
     pub _reserved: u32,
 }
 
-/// `Discrete`'s options (`RLMeshDiscreteOptions`).
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct RLMeshDiscreteOptions {
@@ -251,7 +246,6 @@ fn repr_bytes(out: *mut RLMeshBytes, text: String) -> Result<(), CapiError> {
     }
 }
 
-/// Python's spelling of a space kind (static storage), NULL for an unknown value.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_space_kind_str(kind: i32) -> *const c_char {
     ALL_KINDS
@@ -260,7 +254,6 @@ pub extern "C" fn rlmesh_space_kind_str(kind: i32) -> *const c_char {
         .map_or(std::ptr::null(), |k| static_str(k.as_str()))
 }
 
-/// Python's spelling of a bounds kind, NULL for `INVALID` or an unknown value.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_bounds_kind_str(kind: i32) -> *const c_char {
     ALL_BOUNDS_KINDS
@@ -269,7 +262,6 @@ pub extern "C" fn rlmesh_bounds_kind_str(kind: i32) -> *const c_char {
         .map_or(std::ptr::null(), |k| static_str(k.as_str()))
 }
 
-/// A new owned copy of `spec` (NULL for NULL), freed with `rlmesh_space_spec_free`.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_space_spec_clone(spec: *const RLMeshSpaceSpec) -> *mut RLMeshSpaceSpec {
     guard_value(std::ptr::null_mut(), || {
@@ -279,7 +271,6 @@ pub extern "C" fn rlmesh_space_spec_clone(spec: *const RLMeshSpaceSpec) -> *mut 
     })
 }
 
-/// The spec's kind; `UNKNOWN` (0) for NULL or a spec with no payload.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_space_spec_kind(spec: *const RLMeshSpaceSpec) -> i32 {
     guard_value(0, || {
@@ -289,7 +280,6 @@ pub extern "C" fn rlmesh_space_spec_kind(spec: *const RLMeshSpaceSpec) -> i32 {
     })
 }
 
-/// The spec's shape.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_space_spec_shape(
     spec: *const RLMeshSpaceSpec,
@@ -303,7 +293,6 @@ pub extern "C" fn rlmesh_space_spec_shape(
     })
 }
 
-/// The spec's dtype (`RLMeshDType`); a Dict reads `FLOAT32`; `INVALID` for NULL.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_space_spec_dtype(spec: *const RLMeshSpaceSpec) -> i32 {
     guard_value(0, || {
@@ -313,7 +302,6 @@ pub extern "C" fn rlmesh_space_spec_dtype(spec: *const RLMeshSpaceSpec) -> i32 {
     })
 }
 
-/// A fresh space (own sampler) for `spec`; accepts every kind.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_space_spec_to_space(
     spec: *const RLMeshSpaceSpec,
@@ -331,7 +319,6 @@ pub extern "C" fn rlmesh_space_spec_to_space(
     })
 }
 
-/// The spec's Gymnasium-style text (Python's `repr`), as owned bytes.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_space_spec_repr(
     spec: *const RLMeshSpaceSpec,
@@ -349,7 +336,6 @@ pub extern "C" fn rlmesh_space_spec_repr(
     })
 }
 
-/// `Space(spec)`: never fails for a valid spec.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_space_new(
     spec: *const RLMeshSpaceSpec,
@@ -366,7 +352,6 @@ pub extern "C" fn rlmesh_space_new(
     })
 }
 
-/// A new handle sharing `space`'s sampler (NULL for NULL).
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_space_clone(space: *const RLMeshSpace) -> *mut RLMeshSpace {
     guard_ptr(
@@ -374,11 +359,8 @@ pub extern "C" fn rlmesh_space_clone(space: *const RLMeshSpace) -> *mut RLMeshSp
     )
 }
 
-/// Free an owned Space handle. Specs use rlmesh_space_spec_free. Not for a
-/// borrowed child. NULL is a no-op.
-///
 /// # Safety
-/// `space` is NULL or an owned handle not yet freed.
+/// `space` is NULL or an owned handle not yet freed, never a borrowed child.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_space_free(space: *mut RLMeshSpace) {
     guard_value((), || {
@@ -389,8 +371,6 @@ pub unsafe extern "C" fn rlmesh_space_free(space: *mut RLMeshSpace) {
     });
 }
 
-/// The space's spec, borrowed for as long as any handle sharing the space
-/// lives; NULL for NULL.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_space_spec(space: *const RLMeshSpace) -> *const RLMeshSpaceSpec {
     guard_value(std::ptr::null(), || {
@@ -402,7 +382,6 @@ pub extern "C" fn rlmesh_space_spec(space: *const RLMeshSpace) -> *const RLMeshS
     })
 }
 
-/// The space's kind; `UNKNOWN` for NULL.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_space_kind(space: *const RLMeshSpace) -> i32 {
     guard_value(0, || {
@@ -410,7 +389,6 @@ pub extern "C" fn rlmesh_space_kind(space: *const RLMeshSpace) -> i32 {
     })
 }
 
-/// The space's shape.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_space_shape(
     space: *const RLMeshSpace,
@@ -432,9 +410,6 @@ pub extern "C" fn rlmesh_space_shape(
     })
 }
 
-/// `seed(seed)`: `seed == NULL` draws one from OS entropy. The seed applied
-/// goes to `*out_seed` (may be NULL).
-///
 /// # Safety
 /// `seed` is NULL or readable.
 #[unsafe(no_mangle)]
@@ -459,7 +434,6 @@ pub unsafe extern "C" fn rlmesh_space_seed(
     })
 }
 
-/// Draw a value (an owned `RLMeshValue`, freed with `rlmesh_value_free`).
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_space_sample(
     space: *const RLMeshSpace,
@@ -481,7 +455,6 @@ pub extern "C" fn rlmesh_space_sample(
     })
 }
 
-/// Whether `value` is a member of `space`; false for NULL.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_space_contains(
     space: *const RLMeshSpace,
@@ -497,7 +470,6 @@ pub extern "C" fn rlmesh_space_contains(
     })
 }
 
-/// Python's `==` on spaces (normalized spec comparison); false for NULL.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_space_equals(a: *const RLMeshSpace, b: *const RLMeshSpace) -> bool {
     guard_value(false, || match (space_ref(a), space_ref(b)) {
@@ -506,7 +478,6 @@ pub extern "C" fn rlmesh_space_equals(a: *const RLMeshSpace, b: *const RLMeshSpa
     })
 }
 
-/// The space's Gymnasium-style text (Python's `repr`), as owned bytes.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_space_repr(
     space: *const RLMeshSpace,
@@ -538,8 +509,6 @@ unsafe fn box_options(options: *const RLMeshBoxOptions) -> Result<BoxOptions, Ca
     )
 }
 
-/// `Box(low, high, shape, dtype)`.
-///
 /// # Safety
 /// `shape` holds `ndim` entries; `options` is NULL or a sized struct.
 #[unsafe(no_mangle)]
@@ -559,9 +528,6 @@ pub unsafe extern "C" fn rlmesh_box_new(
     })
 }
 
-/// Per-element `Box`: `low` and `high` hold
-/// `bounds_len` entries, the shape's element count.
-///
 /// # Safety
 /// `low`/`high` hold `bounds_len` entries; `shape` holds `ndim`.
 #[unsafe(no_mangle)]
@@ -596,8 +562,6 @@ fn box_bound_entries(bound: Option<BoxBound>) -> Vec<RLMeshBound> {
     }
 }
 
-/// The lower bound's entries: 0 when unbounded, 1 when
-/// uniform, one per element otherwise; read `rlmesh_box_bounds_kind` for which.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_box_low(
     space: *const RLMeshSpace,
@@ -611,7 +575,6 @@ pub extern "C" fn rlmesh_box_low(
     })
 }
 
-/// The upper bound's entries; as `rlmesh_box_low`.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_box_high(
     space: *const RLMeshSpace,
@@ -625,7 +588,6 @@ pub extern "C" fn rlmesh_box_high(
     })
 }
 
-/// How the bounds are stored: `*out_has` false when the spec has none.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_box_bounds_kind(
     space: *const RLMeshSpace,
@@ -646,8 +608,6 @@ pub extern "C" fn rlmesh_box_bounds_kind(
     })
 }
 
-/// `Discrete(n, start, dtype)`.
-///
 /// # Safety
 /// `options` is NULL or a sized struct.
 #[unsafe(no_mangle)]
@@ -670,7 +630,6 @@ pub unsafe extern "C" fn rlmesh_discrete_new(
     })
 }
 
-/// `n`.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_discrete_n(space: *const RLMeshSpace, out: *mut i64) -> RLMeshStatus {
     guard(|| unsafe {
@@ -679,7 +638,6 @@ pub extern "C" fn rlmesh_discrete_n(space: *const RLMeshSpace, out: *mut i64) ->
     })
 }
 
-/// `start`.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_discrete_start(space: *const RLMeshSpace, out: *mut i64) -> RLMeshStatus {
     guard(|| unsafe {
@@ -688,9 +646,6 @@ pub extern "C" fn rlmesh_discrete_start(space: *const RLMeshSpace, out: *mut i64
     })
 }
 
-/// `Dict(spaces)`: copies each spec; keys sort at construction. A duplicate or
-/// empty key is `RLMESH_ERR_INVALID_ARGUMENT`.
-///
 /// # Safety
 /// `keys` and `specs` hold `n` entries.
 #[unsafe(no_mangle)]
@@ -715,7 +670,6 @@ pub unsafe extern "C" fn rlmesh_dict_new(
     })
 }
 
-/// `len(d)`.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_dict_len(space: *const RLMeshSpace, out: *mut usize) -> RLMeshStatus {
     guard(|| unsafe {
@@ -724,8 +678,6 @@ pub extern "C" fn rlmesh_dict_len(space: *const RLMeshSpace, out: *mut usize) ->
     })
 }
 
-/// The `i`-th key in declaration order, borrowed from the Dict; past the end
-/// reads as absent (`RLMESH_OK`, `{NULL, 0}`).
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_dict_key_at(
     space: *const RLMeshSpace,
@@ -748,8 +700,6 @@ pub extern "C" fn rlmesh_dict_key_at(
     })
 }
 
-/// The `i`-th child space in declaration order, borrowed from the Dict; past
-/// the end reads as absent (`RLMESH_OK`, `*out = NULL`).
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_dict_value_at(
     space: *const RLMeshSpace,
@@ -769,8 +719,6 @@ pub extern "C" fn rlmesh_dict_value_at(
     })
 }
 
-/// `d[key]`, borrowed; `*out = NULL` (and OK) when absent.
-///
 /// # Safety
 /// `key` holds `key.len` readable bytes.
 #[unsafe(no_mangle)]

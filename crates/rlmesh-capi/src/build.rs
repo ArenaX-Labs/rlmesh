@@ -5,7 +5,6 @@ use std::sync::LazyLock;
 
 use crate::abi::status::{CapiError, RLMeshStatus, callback_message, guard, guard_value};
 
-/// `RLMeshBuildSource`.
 #[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RLMeshBuildSource {
@@ -26,7 +25,6 @@ impl RLMeshBuildSource {
     }
 }
 
-/// `RLMeshBuildInfo`.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct RLMeshBuildInfo {
@@ -62,9 +60,6 @@ static INFO: LazyLock<StaticInfo> = LazyLock::new(|| {
     }
 });
 
-/// Fill `out` with this library's build identity. `out->struct_size` must be
-/// set (`RLMESH_BUILD_INFO_INIT`); only the whole fields it covers are
-/// written. Every string is static: nothing to free.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_build_info(out: *mut RLMeshBuildInfo) -> RLMeshStatus {
     guard(|| {
@@ -107,8 +102,6 @@ pub unsafe extern "C" fn rlmesh_build_info(out: *mut RLMeshBuildInfo) -> RLMeshS
     })
 }
 
-/// Python's spelling of a build source (`"release"`), static; NULL for
-/// INVALID or an unknown value.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_build_source_str(source: i32) -> *const c_char {
     match source {
@@ -119,7 +112,6 @@ pub extern "C" fn rlmesh_build_source_str(source: i32) -> *const c_char {
     }
 }
 
-/// The newest bare `YYYY.MM` workflow edition this build knows, static.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_current_workflow_edition() -> *const c_char {
     static EDITION: LazyLock<CString> =
@@ -127,7 +119,6 @@ pub extern "C" fn rlmesh_current_workflow_edition() -> *const c_char {
     EDITION.as_ptr()
 }
 
-/// `RLMeshWarningCategory`.
 #[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RLMeshWarningCategory {
@@ -157,8 +148,6 @@ impl RLMeshWarningCategory {
     }
 }
 
-/// Python's class name of a warning category, static; NULL for INVALID or an
-/// unknown value.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_warning_category_name(category: i32) -> *const c_char {
     match RLMeshWarningCategory::to_rust(category) {
@@ -169,8 +158,6 @@ pub extern "C" fn rlmesh_warning_category_name(category: i32) -> *const c_char {
     }
 }
 
-/// Python's `issubclass(cls, base)` on warning categories; false for INVALID
-/// or an unknown value.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_warning_category_is_subclass(cls: i32, base: i32) -> bool {
     match (
@@ -229,12 +216,6 @@ impl CHandler {
     }
 }
 
-/// Install the process-wide warning handler. A NULL `handler`
-/// restores the default (stderr, each distinct warning once); a NULL
-/// `handler` with a non-NULL `user_data` or `free_user_data` is
-/// RLMESH_ERR_INVALID_ARGUMENT and keeps the installed handler. On RLMESH_OK
-/// the library owns `user_data` and calls `free_user_data` once, after the
-/// handler is replaced and every call of it has returned.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_set_warning_handler(
     handler: Option<WarningHandlerFn>,

@@ -2,7 +2,6 @@
 use crate::abi::status::{CapiError, guard_value};
 use rlmesh_spaces::SpaceSpec;
 
-/// An opaque space specification.
 #[repr(transparent)]
 pub struct RLMeshSpaceSpec(pub(crate) SpaceSpec);
 
@@ -24,7 +23,6 @@ pub(crate) unsafe fn slice_arg<'a, T>(
     Ok(unsafe { std::slice::from_raw_parts(ptr, len) })
 }
 
-///
 /// # Safety
 /// `spec` is NULL or an owned handle this thread has not freed.
 #[unsafe(no_mangle)]

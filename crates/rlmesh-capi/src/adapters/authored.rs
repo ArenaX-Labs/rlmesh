@@ -1,5 +1,4 @@
-//! Env tags and model specs described as C structs. A struct is written as the JSON form of its
-//! declaration, so the one parser checks it.
+//! A struct is written as the JSON form of its declaration, so the one parser checks it.
 
 use std::ffi::{c_char, c_void};
 use std::marker::PhantomData;
@@ -15,7 +14,7 @@ use crate::value::{dtype::dtype_from_c, handle::write_out};
 
 type Result<T> = std::result::Result<T, CapiError>;
 
-/// A struct field, with its length where the header has one. `None` is an unset field.
+/// `None` is an unset field.
 trait Member {
     unsafe fn json(&self) -> Result<Option<Json>>;
 }
@@ -224,7 +223,6 @@ unsafe fn put_extra(out: &mut Map<String, Json>, extra: *const c_char) -> Result
     Ok(())
 }
 
-/// A leaf that is read into `T`'s JSON form.
 trait Leaf: SizedInput {
     const NAME: &'static str;
     unsafe fn fields(&self) -> Result<Map<String, Json>>;
@@ -236,8 +234,7 @@ trait Leaf: SizedInput {
     }
 }
 
-/// Every field of the declaration type is listed, or this does not compile: the pattern has no
-/// `..`.
+/// The pattern has no `..`: a declaration field that is not listed does not compile.
 macro_rules! leaves {
     ($($name:ident for $native:ident $(($($unwritten:ident),+))? {
         $($field:ident: $member:ty,)+
@@ -433,7 +430,7 @@ pub struct RLMeshNodeEntry {
     key: *const c_char,
     node: RLMeshNode,
 }
-/// The levels a tree may have: room for the leaves below what the JSON parser takes.
+/// Leaves room for the leaves below the depth the JSON parser takes.
 const MAX_DEPTH: usize = 100;
 
 impl Member for RLMeshNode {

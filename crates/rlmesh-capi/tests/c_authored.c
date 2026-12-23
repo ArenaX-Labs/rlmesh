@@ -31,7 +31,6 @@ static void check_json(RLMeshBytes json, const char* expected) {
   }
   rlmesh_bytes_free(json);
 }
-/* The description must be the declaration `json` is. */
 static void check_tags(const RLMeshEnvTagsDesc* desc, const char* json) {
   RLMeshEnvTags *tags = NULL, *parsed = NULL;
   RLMeshBytes got = {0}, want = {0};
@@ -290,7 +289,6 @@ static void arrays(void) {
 }
 
 static void values_print(void) {
-  /* The array of owned values serves both the constructor and the cleanup. */
   RLMeshValue *items[2] = {NULL}, *observation = NULL;
   const RLMeshStr keys[] = {rlmesh_str("pos"), rlmesh_str("goal")};
   CHECK(rlmesh_value_float(0.5, &items[0]) == RLMESH_OK);

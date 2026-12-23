@@ -24,7 +24,7 @@ pub(crate) fn lent_text(text: &str) -> CString {
     let end = text.find('\0').unwrap_or(text.len());
     CString::new(&text[..end]).expect("cut at the first NUL")
 }
-/// An optional text's `out_has` and owned bytes; `out` is written only when it is present.
+/// `out` is written only when the text is present.
 pub(crate) fn optional_bytes(
     out_has: *mut bool,
     out: *mut RLMeshBytes,
@@ -41,7 +41,7 @@ pub(crate) fn optional_bytes(
         write_out(out_has, text.is_some())
     }
 }
-/// The crypto suites `names` lists; NULL is none given.
+/// NULL is none given.
 pub(crate) unsafe fn suites(
     names: *const *const c_char,
     len: usize,

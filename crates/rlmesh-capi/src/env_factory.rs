@@ -259,9 +259,8 @@ impl EnvFactory for Factory {
             Some(unsafe { Box::from_raw(vector) })
         };
         if (error.is_some() || (env.is_some() && vector.is_some())) && start_gates().is_some() {
-            // Only background start promises close-on-rejected-output. Existing
-            // foreground/binding behaviour is unchanged, and a leased env is
-            // owned by another operation and must never be closed here.
+            // Only a background start closes on a rejected output, and never a leased env, which another
+            // operation owns.
             if let Some(env) = &env
                 && !env.leased.load(Ordering::Acquire)
             {
@@ -595,9 +594,8 @@ impl FactoryBorrow {
     pub(crate) fn scope(&self) -> Scope {
         Scope::new(Arc::clone(&self.data))
     }
-    // Only the factory field is lent for the binding's lifetime; scope() reads
-    // separate data. The C binding drops its facade Binding before this
-    // allocation.
+    // Lends the factory field alone for the binding's lifetime, while `scope` reads separate data.
+    // The C binding drops its facade `Binding` before this allocation.
     pub(crate) unsafe fn scope_static(ptr: *const Self) -> Scope {
         Scope::new(Arc::clone(unsafe { &(*ptr).data }))
     }

@@ -33,8 +33,7 @@ fn kind(has: bool, k: i32) -> Result<Option<rlmesh::DescribeKind>, CapiError> {
         _ => Err(CapiError::invalid_arg("invalid DescribeKind")),
     }
 }
-// A served view reads attributes only and never invokes reset/step/close. The
-// lease and try-lock refuse concurrent/reentrant use instead of deadlocking.
+// Reads attributes only, and refuses concurrent or reentrant use instead of deadlocking.
 unsafe fn with_served<R>(
     o: Option<RLMeshDescribeJsonOptions>,
     f: impl FnOnce(Option<rlmesh::ServedEnv<'_>>) -> Result<R, CapiError>,

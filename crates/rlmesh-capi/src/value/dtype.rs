@@ -15,8 +15,6 @@ pub(crate) fn dtype_from_c(value: i32) -> Option<rlmesh::DType> {
     rlmesh::DType::parse(core.name())
 }
 
-/// Python's spelling of `dtype` (static storage), or NULL for `INVALID`,
-/// `RLMESH_DTYPE_OTHER` or an unknown value.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_dtype_str(dtype: i32) -> *const std::ffi::c_char {
     dtype_from_c(dtype).map_or(std::ptr::null(), |dtype| static_str(dtype.as_str()))

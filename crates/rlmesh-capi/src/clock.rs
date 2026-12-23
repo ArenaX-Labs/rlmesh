@@ -17,7 +17,7 @@ const PLAYS: i32 = 1;
 const PER_TICK: i32 = 2;
 const MIXED: i32 = 3;
 
-/// The reasons in `RLMeshPerTickReason` order, whose values start at 1.
+/// In `RLMeshPerTickReason` order, whose values start at 1.
 const REASONS: [(PerTickReason, &CStr); 8] = [
     (PerTickReason::Switch, c"switch"),
     (PerTickReason::EnvCannotPlay, c"env_cannot_play"),
