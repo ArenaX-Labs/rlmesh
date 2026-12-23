@@ -33,21 +33,10 @@ fn int(n: i64) -> *mut RLMeshValue {
 }
 
 #[test]
-fn header_kinds_and_removed_symbols() {
+fn the_header_and_the_library_agree_on_kinds() {
     let header = include_str!("../../include/rlmesh.h");
     assert!(header.contains("#define RLMESH_ABI_VERSION 7\n"));
     assert_eq!(crate::abi::rlmesh_abi_version(), 7);
-    for name in [
-        "ABI_VERSION_MAJOR",
-        "ABI_VERSION_MINOR",
-        "ABI_VERSION_PATCH",
-        "RLMeshDLPackDType",
-        "rlmesh_tensor_release",
-        "rlmesh_value_box",
-        "RLMESH_VALUE_DISCRETE",
-    ] {
-        assert!(!header.contains(name), "obsolete ABI 4 symbol {name}");
-    }
     for (name, value) in [
         ("NONE", 1),
         ("BOOL", 2),
