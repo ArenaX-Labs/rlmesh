@@ -8,7 +8,6 @@ mod launch;
 mod lifecycle;
 mod model;
 mod nested;
-mod peer_info;
 mod sandbox;
 mod server;
 mod session;
@@ -175,7 +174,6 @@ pub fn rlmesh(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(model::model_describe, m)?)?;
     m.add_function(wrap_pyfunction!(model::check_execution_horizon, m)?)?;
     m.add_function(wrap_pyfunction!(nested::nested_predict, m)?)?;
-    m.add_function(wrap_pyfunction!(peer_info::set_python_peer_info, m)?)?;
     m.add_function(wrap_pyfunction!(sandbox::sandbox_start_env, m)?)?;
     m.add_function(wrap_pyfunction!(sandbox::sandbox_stop_env, m)?)?;
     m.add_function(wrap_pyfunction!(sandbox::sandbox_reap_orphans, m)?)?;

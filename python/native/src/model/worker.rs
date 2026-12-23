@@ -217,15 +217,10 @@ impl PyModel {
         } else {
             format!("{}/{name}", address.trim().trim_end_matches('/'))
         };
-        let describe = envelope.map(str::to_owned).unwrap_or_else(|| {
-            rlmesh::binding::peer_info_override()
-                .and_then(|info| info.extra.get(rlmesh::DESCRIBE_METADATA_KEY).cloned())
-                .unwrap_or_default()
-        });
         let service = Arc::new(
             rlmesh::lockstep::ModelService::new(
                 self.build_handler(&LastPyError::default()),
-                describe,
+                envelope.unwrap_or_default().to_owned(),
             )
             .declaring(workflow_edition)
             .and_then(|service| service.batching(batching))

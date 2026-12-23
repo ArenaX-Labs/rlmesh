@@ -172,7 +172,6 @@ mod lock;
 #[doc(hidden)]
 pub mod lockstep;
 mod model;
-mod peer_info;
 pub mod prelude;
 mod ready;
 pub mod recorder;

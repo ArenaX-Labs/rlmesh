@@ -1,4 +1,4 @@
-"""What this Python runtime says of itself in a handshake. Best effort: nothing here raises."""
+"""What this Python runtime says of itself in a description. Best effort: nothing here raises."""
 
 from __future__ import annotations
 
@@ -86,30 +86,4 @@ def collect_peer_info() -> PeerInfoDict:
     )
 
 
-def register_python_peer_info(extra: dict[str, str] | None = None) -> None:
-    """Each call replaces the one before, so ``extra`` holds everything to add."""
-    try:
-        from ._rlmesh import _set_python_peer_info  # type: ignore[attr-defined]
-    except Exception:
-        return
-
-    try:
-        info = collect_peer_info()
-        _set_python_peer_info(
-            language=info["language"],
-            language_version=info["language_version"],
-            package_version=info["package_version"],
-            os=info["os"],
-            os_version=info["os_version"],
-            arch=info["arch"],
-            framework_versions=info["framework_versions"],
-            extra=dict(extra or {}),
-        )
-    except Exception:
-        return
-
-
-__all__ = [
-    "collect_peer_info",
-    "register_python_peer_info",
-]
+__all__ = ["collect_peer_info"]
