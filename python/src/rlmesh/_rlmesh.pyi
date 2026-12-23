@@ -236,93 +236,74 @@ class SandboxBuildInfo(TypedDict):
 @typing.final
 class AdapterPlan:
     r"""
-    A resolved adapter plan handle backed by the `rlmesh-adapters` core.
+    How an adapter turns one env's values into one model's, and back.
     """
     def describe(self) -> builtins.str:
         r"""
-        Human-readable summary of the resolved transformations.
+        A summary of the transformations, for people.
         """
     def advisories(self) -> builtins.list[Advisory]:
         r"""
-        Per-env data-loss / fabrication notes (zero-filled camera, aspect crop):
-        the "warn" subset of `describe`, empty when nothing noteworthy happened.
-        Each note carries a severity tier (`"info"` / `"caution"`).
+        What the adapter lost or made up for this env; empty when nothing.
         """
     def referenced_obs_keys(self) -> builtins.list[builtins.str]:
         r"""
-        The top-level observation keys this adapter reads. Encode only these before
-        `transform_obs`, so an unused, possibly unencodable key never aborts a step.
+        The top-level observation keys this adapter reads: encode only these, as an
+        unused one may not be encodable.
         """
     def custom_inputs(self) -> builtins.list[tuple[builtins.list[builtins.str | builtins.int], builtins.str]]:
         r"""
-        `(segments, transform)` pairs for custom-input holes, plan order.
-        
-        `segments` is the leaf's placement path: each step a `str` (`Dict` key) or `int`
-        (`Tuple` index); an empty list is the root.
+        ``(path, transform)`` per custom input. A path step is a ``Dict`` key or a
+        ``Tuple`` index; an empty path is the root.
         """
     def state_layouts(self) -> builtins.list[tuple[builtins.list[builtins.str | builtins.int], builtins.list[builtins.int], builtins.int]]:
         r"""
-        `(segments, part_widths, width)` per resolved state input, plan order.
-        
-        `segments` is the leaf's placement path (as in `custom_inputs`), `part_widths` the
-        width each declared part contributes in order, and `width` the assembled leaf's width
-        (its `pad_to` when it pads). A part's offset is the sum of the widths before it. A
-        state whose widths are not all statically known is omitted.
+        ``(path, part_widths, width)`` per state input; ``width`` is ``pad_to`` when it
+        pads. A state with a width that is not known statically is left out.
         """
     def transform_obs(self, raw_obs: typing.Any) -> typing.Any:
         r"""
-        Apply the observation plans to a canonical value-tree observation map.
-        
-        Returns the assembled payload as a nested dict/list/leaf value tree in the model
-        spec's input shape. Custom inputs are omitted; the caller fills them from the raw
-        observation.
+        The model input for an observation, in the spec's shape. The caller fills the
+        custom inputs, which are left out.
         """
     def history_keys(self) -> builtins.list[builtins.str]:
         r"""
-        Canonical placement strings of the inputs that hold per-episode history:
-        a frame window, or a part reading the model's previous action. Empty means a step that
-        predicts nothing has no state to advance, so `transform_history` can be skipped.
+        The inputs that hold per-episode history. When empty, a step that predicts
+        nothing can skip `transform_history`.
         """
     def history_windows(self) -> builtins.list[tuple[builtins.str, builtins.int, builtins.int]]:
         r"""
-        `(key, span, frame_bytes)` per frame window held per live episode; `frame_bytes` is `0` when
-        the env camera resolution was not derivable.
+        ``(key, span, frame_bytes)`` per frame window; ``frame_bytes`` is 0 when the
+        camera's resolution is not known.
         """
     def transform_history(self, raw_obs: typing.Any) -> None:
         r"""
-        Advance the frame windows from a raw observation, assembling nothing. Call it for a
-        step that replays a queued action: the frame still goes in the window, and the local
-        step counter advances.
+        Take in the observation of a step that replays an action: its frame still counts.
         """
     def reset_history(self) -> None:
         r"""
-        Drop the in-process frame windows (and the local step counter) at an
-        episode boundary.
+        Forget the frames and the step count, at an episode's end.
         """
     def transform_action(self, raw_action: typing.Any) -> typing.Any:
         r"""
-        Apply the action plan to a canonical value-tree model action, recording it as the
-        action executed at the last ticked step when a state part reads the previous action.
+        The env action for a model action, kept for a state part that reads the previous one.
         """
 
 @typing.final
 class Advisory:
     r"""
-    One non-fatal adapter advisory: a message plus a severity tier.
-    
-    `severity` is `"info"` for a benign hint and `"caution"` when the adapter substituted or
-    fabricated model-visible data (a role-rebound camera, a zero-filled frame).
-    `str(advisory)` is the message.
+    One adapter advisory that stopped nothing: ``str()`` is the message.
     """
     @property
     def severity(self) -> typing.Literal["info", "caution"]:
         r"""
-        The severity tier: `"info"` or `"caution"`.
+        ``"info"``, or ``"caution"`` when the adapter substituted or made up data the
+        model sees (another camera, a zero-filled frame).
         """
     @property
     def message(self) -> builtins.str:
         r"""
-        The human-readable note.
+        What the adapter did.
         """
     def __eq__(self, other: builtins.object, /) -> builtins.bool: ...
     def __hash__(self) -> builtins.int: ...
@@ -332,46 +313,39 @@ class Advisory:
 @typing.final
 class BuildInfo:
     r"""
-    The identity of this build of the native core: package version, protocol
-    generation, the workflow edition it advertises, and how that edition was
-    spelled. Every field is fixed at compile time.
+    This build of the native core.
     """
     @property
     def version(self) -> builtins.str:
         r"""
-        The `rlmesh` package version the native core was built as.
+        The package version.
         """
     @property
     def protocol_generation(self) -> builtins.str:
         r"""
-        The wire protocol generation this build speaks (`rlmesh-realtime-v1`).
+        The wire protocol generation (`rlmesh-realtime-v1`).
         """
     @property
     def session_wire_revision(self) -> builtins.int:
         r"""
-        The session wire revision this build speaks. A 0.2 pre-release's wire
-        may break before 0.2.0 freezes it: two builds on different revisions
-        cannot talk, and `rlmesh check-image` compares an image's with this.
+        The session wire revision: two builds with different ones cannot talk. It may change
+        until 0.2.0.
         """
     @property
     def workflow_edition(self) -> builtins.str:
         r"""
-        The newest `YYYY.MM` workflow edition this build knows; what
-        `current_workflow_edition()` returns, on a release, prerelease and source
-        build alike.
+        The newest `YYYY.MM` workflow edition this build knows.
         """
     @property
     def build_source(self) -> builtins.str:
         r"""
-        How the build was made: `release` (a release build), `package` (a
-        published crate or a checkout without git), or `git` (a source build
-        stamped from its commit).
+        `release`, `package` (a published crate or a checkout without git) or `git` (a source
+        build).
         """
     @property
     def git(self) -> typing.Optional[builtins.str]:
         r"""
-        The short commit a source build was stamped from, or `None` when the
-        build was not stamped from git.
+        The short commit of a source build.
         """
     def __repr__(self) -> builtins.str: ...
 
@@ -379,23 +353,17 @@ class BuildInfo:
 class Clock:
     r"""
     Who advances a run's ticks, how often the model replans, and what lateness
-    costs. Pass one to :meth:`Model.run` as ``clock=``.
+    costs: the ``clock=`` of :meth:`Model.run`.
     
-    ``Clock.stepped()``: the runner advances the ticks and the world waits for
-    the model, so nothing is ever late. ``Clock.wall()``: the world advances the
-    ticks whether or not the model has answered. Each takes only the settings
-    its clock gives a meaning to.
+    On ``Clock.stepped()`` the world waits for the model, so nothing is late. On
+    ``Clock.wall()`` (experimental) it does not: :meth:`Model.run` drives a robot
+    on it, at the robot's address.
     
-    ``replan_every`` and ``latency`` take ticks (an ``int``) or a time (a
-    string such as ``"100ms"`` or ``"0.1s"``, or a ``datetime.timedelta``).
-    Ticks always work. A time is turned into ticks at the env's tick rate, its
-    step rate: the env declares it as ``metadata[rlmesh.ENV_TICK_HZ_KEY]``
-    (``tick_hz`` on an :class:`~rlmesh.EnvFactory`), or the clock gives it as
-    ``tick_hz`` for an env that declares none. A display rate such as
-    Gymnasium's ``render_fps`` is not it.
-    
-    ``Clock.wall`` is experimental: :meth:`Model.run` drives a robot on it, at
-    the robot's address.
+    ``replan_every`` and ``latency`` take ticks (an ``int``) or a time
+    (``"100ms"``, ``"0.1s"`` or a ``datetime.timedelta``). A time needs the env's
+    step rate: ``metadata[rlmesh.ENV_TICK_HZ_KEY]`` (``tick_hz`` on an
+    :class:`~rlmesh.EnvFactory`), else the clock's ``tick_hz``. Gymnasium's
+    ``render_fps`` is a display rate and does not count.
     """
     @property
     def name(self) -> builtins.str:
@@ -407,92 +375,81 @@ class Clock:
     @staticmethod
     def stepped(*, replan_every: int | str | datetime.timedelta | None = None, latency: int | str | datetime.timedelta | None = None, tick_hz: typing.Optional[builtins.float] = None) -> Clock:
         r"""
-        The stepped clock: the runner advances the ticks and the world waits
-        for the model.
+        The stepped clock: the world waits for the model.
         
-        ``replan_every`` is how many ticks run from each chunk before the
-        model is asked again; unset, the model's own cadence (the one its
-        ``load()`` chose, else its spec's ``timing.execution``), else 1.
-        ``latency`` charges each chunk after an episode's first that many
-        ticks: it is computed from the observation that many ticks before it
-        takes effect, while the chunk before it plays. Unset, 0. It starts
-        with the action meant for the tick it starts on, as on the wall
-        clock: its first ``latency`` actions are dropped, because the chunk
-        before it played those ticks. So a chunk needs ``latency +
-        replan_every`` actions. A declared ``native_chunk`` that is shorter
-        is refused; an undeclared one replans early. A model that
-        returns one action at a time has none for a later tick, so that
-        action plays late. A latency may not exceed ``replan_every``, nor
-        equal it for a model that reads observation history. A run with a
-        latency is not comparable to one without. ``tick_hz`` is the env's
-        step rate, in steps per second, for an env that declares none: a run
-        refuses one that contradicts the env's.
+        ``replan_every`` is how many ticks run from each chunk before the model is
+        asked again. Unset, it is the model's own cadence (the one its ``load()``
+        chose, else its spec's ``timing.execution``), else 1.
+        
+        ``latency`` charges each chunk after an episode's first that many ticks: it
+        is computed from the observation that many ticks earlier, and its first
+        ``latency`` actions are dropped, because the chunk before it played those
+        ticks. So a chunk needs ``latency + replan_every`` actions: a shorter
+        declared ``native_chunk`` is refused, an undeclared one replans early, and
+        a model that returns one action at a time plays it late. It may not exceed
+        ``replan_every``, nor equal it for a model that reads observation history.
+        A run with a latency is not comparable to one without.
+        
+        ``tick_hz`` is the step rate, in steps per second, of an env that declares
+        none: a run refuses one that contradicts the env's.
         """
     @staticmethod
     def wall(*, replan_every: int | str | datetime.timedelta | None = None, tick_hz: typing.Optional[builtins.float] = None, max_age: str | datetime.timedelta | None = None) -> Clock:
         r"""
-        The wall clock: the world advances the ticks whether or not the model
-        has answered, so latency is real and a chunk that arrives late loses
-        its elapsed head. :meth:`Model.run` drives a robot on it, at the
-        robot's address.
+        The wall clock: the world does not wait, and a chunk that arrives late
+        loses its elapsed head. :meth:`Model.run` drives a robot on it, at the
+        robot's address. Experimental.
         
         ``tick_hz`` is the rate the model was trained to act at, in actions per
-        second: each chunk's actions are that far apart. Unset, ``tick_hz`` in
-        the :class:`~rlmesh.adapters.Timing` of the model's spec. A run with
-        neither is refused. ``replan_every`` is how often a chunk starts, in ticks or a time; unset, the model's own
-        cadence, else every tick. ``max_age`` is the oldest input a start
-        takes: a start with an older one among the inputs the model reads is
-        skipped and counted as ``stale_input``. A part that
-        declares a shorter bound of its own keeps it. Unset, each part's own
-        bound, else three of its sample periods. A text never goes stale. A
-        start before an input's first sample is skipped and counted as
-        ``waiting_for``, with or without a bound.
+        second. Unset, ``tick_hz`` in the :class:`~rlmesh.adapters.Timing` of the
+        model's spec; a run with neither is refused. ``replan_every`` is how often a
+        chunk starts, in ticks or a time; unset, the model's own cadence, else every
+        tick.
         
-        Experimental.
+        ``max_age`` is the oldest input a start takes: a start with an older one
+        among the inputs the model reads is skipped and counted as ``stale_input``.
+        A part that declares a shorter bound keeps it. Unset, each part's own bound,
+        else three of its sample periods. A text never goes stale. A start before an
+        input's first sample is skipped and counted as ``waiting_for``.
         """
     def __repr__(self) -> builtins.str: ...
 
 @typing.final
 class ClockSummary:
     r"""
-    The clock a run followed, resolved against its env and model:
-    ``print(result.clock)`` shows its tick rate, replan cadence, latency and
-    what lateness costs.
+    The clock a run followed, resolved against its env and model. ``str()`` gives
+    a line for people.
     """
     @property
     def kind(self) -> builtins.str:
         r"""
-        Which clock the run followed: ``"stepped"`` or ``"wall"``.
+        ``"stepped"`` or ``"wall"``.
         """
     @property
     def tick_hz(self) -> typing.Optional[builtins.float]:
         r"""
-        The tick rate in ticks per second, or ``None`` when the env declares
-        none and the clock gives none.
+        Ticks per second; ``None`` when nothing gives the rate.
         """
     @property
     def tick_hz_given(self) -> builtins.bool:
         r"""
-        ``True`` when the clock gave the tick rate (``tick_hz``), rather than
-        the env or the model's spec.
+        Whether the clock gave the tick rate, not the env or the model's spec.
         """
     @property
     def note(self) -> typing.Optional[builtins.str]:
         r"""
-        Why the run followed other settings than the clock asked for (a model
-        with no ``predict_chunk`` replans every tick), or how merged runs'
-        clocks differ; ``None`` otherwise.
+        Why the run followed other settings than the clock asked for (a model with
+        no ``predict_chunk`` replans every tick), or how merged runs' clocks differ.
         """
     @property
     def replan_every(self) -> builtins.int:
         r"""
-        Ticks between replans, as the run followed them: the actions run from
-        each chunk.
+        Ticks between replans, as the run followed them.
         """
     @property
     def model_chunk(self) -> typing.Optional[builtins.int]:
         r"""
-        The model's declared chunk length, or ``None`` when it declares none.
+        The chunk length the model declares, if any.
         """
     @property
     def env_chunk(self) -> builtins.int:
@@ -502,14 +459,12 @@ class ClockSummary:
     @property
     def latency(self) -> builtins.int:
         r"""
-        Ticks each chunk after an episode's first was charged, as the run
-        followed them.
+        Ticks charged to each chunk after an episode's first.
         """
     @property
     def transport(self) -> typing.Optional[EnvTransport]:
         r"""
-        How the env took the run's ticks (:class:`EnvTransport`); ``None``
-        when the run never reached its first reset.
+        How the env took the run's ticks; ``None`` when the run never reached a reset.
         """
     def __str__(self) -> builtins.str: ...
     def __repr__(self) -> builtins.str: ...
@@ -530,9 +485,8 @@ class EnvContract:
     @property
     def autoreset_mode(self) -> builtins.str:
         r"""
-        How the server restarts a finished lane: `"NextStep"`, `"SameStep"` or
-        `"Disabled"`, the values of Gymnasium's `AutoresetMode`. A served list
-        of environments is `"Disabled"`: reset a finished lane yourself.
+        How the server restarts a finished lane: ``"NextStep"``, ``"SameStep"`` or ``"Disabled"``,
+        as Gymnasium's ``AutoresetMode``. A served list is ``"Disabled"``: reset its lanes yourself.
         """
     @property
     def metadata(self) -> dict[str, object] | None: ...
@@ -546,16 +500,14 @@ class EnvContract:
 @typing.final
 class EnvTransport:
     r"""
-    How a run's routes took their env's ticks: whether they could play
-    chunks of them and, if not, why; and what they did. ``str()`` gives a
-    line for people.
+    How a run's routes took their env's ticks: whether they could play chunks,
+    if not why, and what they did. ``str()`` gives a line for people.
     """
     @property
     def kind(self) -> builtins.str:
         r"""
-        ``"plays"`` when the routes could play chunks, ``"per_tick"`` when
-        they took one request per tick (see :attr:`reason`), ``"mixed"`` when
-        merged routes went different ways.
+        ``"plays"`` when the routes could play chunks, ``"per_tick"`` when they took
+        one request per tick, ``"mixed"`` when merged routes differ.
         """
     @property
     def reason(self) -> typing.Optional[builtins.str]:
@@ -568,17 +520,17 @@ class EnvTransport:
     @property
     def plays(self) -> builtins.int:
         r"""
-        The plays sent.
+        The plays sent: requests that carry several ticks.
         """
     @property
     def played_ticks(self) -> builtins.int:
         r"""
-        The ticks plays carried that the run applied.
+        The ticks of those plays that the run applied.
         """
     @property
     def stepped_ticks(self) -> builtins.int:
         r"""
-        The ticks sent one request each.
+        The ticks sent as one request each.
         """
     def __str__(self) -> builtins.str: ...
     def __repr__(self) -> builtins.str: ...
@@ -619,61 +571,52 @@ class PyEnvClient:
 @typing.final
 class PyEnvServer:
     r"""
-    Python wrapper for the RLMesh EnvService server.
+    Serves one env, or a list of them as the lanes of one endpoint.
     """
     @property
     def env_contract(self) -> EnvContract:
         r"""
-        Get the environment contract served by this endpoint.
+        The contract it serves.
         """
     @property
     def spec(self) -> EnvContract:
         r"""
-        Alias for env_contract.
+        Alias of ``env_contract``.
         """
     def __new__(cls, env: typing.Any, address: typing.Optional[builtins.str] = None, *, options: typing.Optional[ServeOptions] = None, native_values: builtins.bool = ..., close_env_on_shutdown: builtins.bool = ..., announce: builtins.bool = ..., workflow_edition: typing.Optional[builtins.str] = None) -> PyEnvServer:
         r"""
-        Create a new RLMesh environment server.
-        # Arguments
-        * `env` - Python gymnasium.Env object, or a list of them to serve as the
-          lanes of one endpoint (`num_envs = len(list)`)
-        * `address` - Optional bind address shortcut
+        ``env`` is a ``gymnasium.Env``, or a list of them to serve as lanes.
         """
     def address(self) -> builtins.str:
         r"""
-        Get the server address.
+        The address it serves at.
         """
     def serve(self) -> None:
         r"""
-        Start serving (blocking).
-        Releases the GIL while running so other Python threads can execute.
-        The env stays on this thread: every reset/step/render/close runs here,
-        so an env built on the main thread is driven from it.
+        Serve until stopped. Every call of the env runs on this thread, where a simulator made on
+        the main thread needs it. Python's lock is free in between, for other threads.
         """
     def start(self) -> None:
         r"""
-        Start serving on a background thread.
+        Serve on a background thread.
         """
     def wait(self, timeout: typing.Optional[builtins.float] = None) -> builtins.bool:
         r"""
-        Wait for a background server to stop.
+        Wait for a background server to stop; ``False`` when ``timeout`` passed first.
         """
     def shutdown(self) -> None:
         r"""
-        Shutdown the server.
+        Stop the server.
         """
 
 @typing.final
 class PyEpisodeArtifacts:
     r"""
-    The Python recorder's handle on a workload's per-episode artifact tree (`episodes/epNNNNNN/`).
-    A run feeds it the loop's events; the recorder reads back each closed episode's record to
-    bundle its files.
+    The files of each episode of a workload (``episodes/epNNNNNN/``).
     """
     def __new__(cls, root: builtins.str, record: builtins.str, task_id: builtins.str, workload_id: builtins.str, quality: builtins.int = ..., codec: builtins.str = ..., ffmpeg: typing.Optional[builtins.str] = None) -> PyEpisodeArtifacts:
         r"""
-        `record` is the `record` block as JSON; the ids land in each
-        `episode.json`.
+        ``record`` is the plan's ``record`` block as JSON; the ids go into each ``episode.json``.
         """
     def set_episode_offset(self, offset: builtins.int) -> None:
         r"""
@@ -681,7 +624,7 @@ class PyEpisodeArtifacts:
         """
     def take_finished(self) -> typing.Optional[builtins.str]:
         r"""
-        The oldest closed episode's `episode.json` not yet taken, or `None`.
+        The oldest closed episode's ``episode.json`` not yet taken.
         """
     def phases(self) -> builtins.str:
         r"""
@@ -690,7 +633,7 @@ class PyEpisodeArtifacts:
     @staticmethod
     def stamp() -> builtins.str:
         r"""
-        This machine's hardware stamp as JSON (shells out to nvidia-smi).
+        This machine's hardware as JSON (runs nvidia-smi).
         """
 
 @typing.final
@@ -731,10 +674,7 @@ class PyVectorEnvServer:
     def spec(self) -> EnvContract: ...
     def __new__(cls, env: typing.Any, address: typing.Optional[builtins.str] = None, *, options: typing.Optional[ServeOptions] = None, native_values: builtins.bool = ..., close_env_on_shutdown: builtins.bool = ..., announce: builtins.bool = ..., workflow_edition: typing.Optional[builtins.str] = None) -> PyVectorEnvServer:
         r"""
-        Create a new vectorized RLMesh environment server.
-        # Arguments
-        * `env` - Python gymnasium.vector.VectorEnv object
-        * `address` - Optional bind address shortcut
+        ``env`` is a ``gymnasium.vector.VectorEnv``.
         """
     def address(self) -> builtins.str: ...
     def serve(self) -> None: ...
@@ -745,79 +685,65 @@ class PyVectorEnvServer:
 @typing.final
 class PyVideoWriter:
     r"""
-    Native video recorder: encodes HWC uint8 frames to an `.mp4` on a
-    dedicated encoder thread (AV1 in process, or H.264 through the user's
-    ffmpeg), built by the Python recorder and fed one camera's frames per
-    step. `write_frame` only copies the frame and queues it, so the eval loop
-    overlaps env stepping with encoding.
+    Encodes HWC uint8 frames to an ``.mp4`` on a thread of its own (AV1, or H.264 through ffmpeg).
     """
     def __new__(cls, path: builtins.str, width: builtins.int, height: builtins.int, fps: builtins.int = ..., quality: builtins.int = ..., codec: builtins.str = ..., ffmpeg: typing.Optional[builtins.str] = None) -> PyVideoWriter: ...
     @staticmethod
     def check_codec(codec: builtins.str, ffmpeg: typing.Optional[builtins.str] = None) -> None:
         r"""
-        Raise unless `codec` can record here: H.264 needs an `ffmpeg` with
-        libx264 (checked once per process).
+        Raise unless ``codec`` can record here: H.264 needs an ``ffmpeg`` with libx264.
         """
     def write_frame(self, buf: builtins.bytes | builtins.bytearray | builtins.memoryview, width: builtins.int, height: builtins.int, channels: builtins.int) -> None:
         r"""
-        Queue one contiguous HWC uint8 frame (`channels` = 1/3/4) for encoding.
-        
-        `buf` is any C-contiguous uint8 buffer. An encode failure is raised on a later call or
-        at `finish`.
+        Queue a copy of one contiguous HWC uint8 frame of 1, 3 or 4 channels, so that the env steps
+        while it is encoded. A later call or ``finish`` raises a failure to encode it.
         """
     def finish(self) -> tuple[builtins.int, builtins.int, builtins.int]:
         r"""
-        Drain the encoder and finalize the file; returns `(frame_count, width, height)`.
+        Finish the file; returns ``(frame_count, width, height)``.
         """
 
 @typing.final
 class PyViewer:
     r"""
-    Native debug viewer, built by the Python `Session` when `view=` is set and fed
-    one decoded HWC uint8 frame (the selected camera) per step.
+    The live viewer behind ``view=``, fed one HWC uint8 frame per step.
     """
     def __new__(cls, terminal: builtins.bool = ..., http_port: typing.Optional[builtins.int] = None, fps: builtins.int = ..., format: typing.Optional[builtins.str] = None, quality: builtins.int = ...) -> PyViewer: ...
     def set_sources(self, sources: typing.Sequence[builtins.str], default: builtins.int) -> None:
         r"""
-        Declare the selectable camera labels and the initial selection index.
+        The camera labels to choose from, and the first one.
         """
     def selected_source(self) -> typing.Optional[builtins.str]:
         r"""
-        The currently-selected source label (key thread or browser), or `None`.
+        The label chosen in the terminal or the browser.
         """
     def wants_frame(self) -> builtins.bool:
         r"""
-        Whether the throttle would draw now — gate an expensive frame fetch on this.
+        Whether it would draw now: ask before an expensive frame.
         """
     def feed_frame(self, buf: typing.Sequence[builtins.int], width: builtins.int, height: builtins.int, channels: builtins.int) -> None:
         r"""
-        Feed one contiguous HWC uint8 frame for the selected source.
+        Feed one contiguous HWC uint8 frame.
         """
     def feed_hud(self, step: builtins.int, reward: builtins.float, outcome: builtins.str, *, model_ms: builtins.float = ..., env_ms: builtins.float = ..., sps: builtins.float = ..., elapsed_s: builtins.float = ..., episode: builtins.int = ..., episodes: builtins.int = ..., seed: builtins.int = ..., width: builtins.int = ..., height: builtins.int = ..., chunk_pos: builtins.int = ..., chunk_len: builtins.int = ...) -> None:
         r"""
-        Update the HUD: step, cumulative reward and outcome, plus optional debug metrics
-        (model and env step time, throughput, episode elapsed time, episode index and seed,
-        frame size, chunk replay position). Each metric defaults to a "not applicable"
-        sentinel; the viewer measures its own draw rate.
+        Update the figures it shows. Those left out are not shown.
         """
     def should_quit(self) -> builtins.bool:
         r"""
-        Whether the user asked to quit via the terminal (q / Esc / Ctrl-C). The eval
-        polls this each step and stops, since raw mode swallows the real SIGINT.
+        Whether the user quit in the terminal, whose raw mode swallows the real SIGINT.
         """
     def take_skip(self) -> builtins.bool:
         r"""
-        Take (and clear) a pending "end this episode early" request (the `n` key or the
-        `/skip` route). The eval polls this each step and truncates the episode -- a
-        soft, non-failure advance, distinct from `should_quit` stopping the whole run.
+        Take a request to end only this episode (the ``n`` key or ``/skip``).
         """
     def warnings(self) -> builtins.list[builtins.str]:
         r"""
-        Setup warnings (a backend that failed to come up), surfaced once by Python.
+        What failed to come up.
         """
     def close(self) -> None:
         r"""
-        Tear down the viewer (restores the terminal / stops the HTTP server).
+        Restore the terminal and stop the HTTP server.
         """
 
 @typing.final
@@ -825,11 +751,10 @@ class ServeOptions:
     r"""
     How an env or a model is served.
     
-    `protection` is how a served env or model protects its drivers' requests and its
-    answers: `"integrity"` (nobody can alter or forge them) or `"encrypted"` (nobody on the
-    network can read observations and actions either, at about twice the cost on payloads
-    of a megabyte and more). `None` follows `RLMESH_PAIR_PROTECTION`, else integrity when
-    the server listens on loopback and encrypted on any other address.
+    `protection` is `"integrity"` (nobody can alter or forge requests and answers) or
+    `"encrypted"` (nobody on the network can read them either, at about twice the cost on
+    payloads of a megabyte and more). `None` follows `RLMESH_PAIR_PROTECTION`, else integrity
+    on loopback and encrypted on any other address.
     
     `close_timeout_seconds` bounds the close: `None` is 5 s for an env and 30 s for a model.
     """
@@ -870,8 +795,7 @@ class SpaceSpec:
     def _to_dict(self) -> dict[str, object]: ...
     def _to_json(self) -> builtins.str:
         r"""
-        The describe-envelope JSON form of `_to_dict()` (non-finite bounds as
-        `null`), rendered by the same Rust function a native host uses.
+        ``_to_dict()`` as the describe envelope has it: a bound that is not finite is ``null``.
         """
     def to_space(self) -> Space: ...
     def to_gym_space(self) -> object: ...
@@ -897,7 +821,7 @@ class Tensor:
     @property
     def device(self) -> builtins.str:
         r"""
-        Device holding the tensor data. Always `"cpu"`.
+        Always ``"cpu"``.
         """
     @property
     def buffer(self) -> memoryview: ...
@@ -905,37 +829,34 @@ class Tensor:
     def __new__(cls, buffer: object, shape: typing.Sequence[builtins.int], dtype: builtins.str) -> Tensor: ...
     def is_contiguous(self) -> builtins.bool:
         r"""
-        Whether the elements are laid out C-contiguously.
+        Whether the elements are C-contiguous.
         """
     def reshape(self, shape: typing.Sequence[builtins.int]) -> Tensor:
         r"""
-        A tensor with the same elements and a new shape. One dimension may
-        be ``-1`` to infer its size from the element count. Shares the
-        underlying data when this tensor is contiguous.
+        The same elements in a new shape; one dimension may be ``-1``. Shares the
+        data when this tensor is contiguous.
         """
     def copy(self) -> Tensor:
         r"""
-        A deep copy backed by fresh storage.
+        A copy with storage of its own.
         """
     def __dlpack__(self, *, stream: object | None = None, max_version: typing.Optional[tuple[builtins.int, builtins.int]] = None, dl_device: typing.Optional[tuple[builtins.int, builtins.int]] = None, copy: typing.Optional[builtins.bool] = None) -> object:
         r"""
-        Export the tensor as a DLPack capsule.
+        Export as a DLPack capsule.
         
-        With `max_version` of `(1, 0)` or newer the capsule is a read-only DLPack 1.0
-        `DLManagedTensorVersioned`; otherwise a legacy `DLManagedTensor`. `copy=True` exports a
-        fresh writable buffer. Only `stream=None` and a CPU `dl_device` are accepted.
+        A read-only versioned one with `max_version` of `(1, 0)` or newer, else a legacy one.
+        `copy=True` exports a fresh writable buffer. Only `stream=None` and a CPU `dl_device` are
+        accepted.
         """
     def __dlpack_device__(self) -> tuple[builtins.int, builtins.int]:
         r"""
-        DLPack device of the tensor data: `(kDLCPU, 0)`.
+        ``(kDLCPU, 0)``.
         """
     @staticmethod
     def from_dlpack(obj: object) -> Tensor:
         r"""
-        Import a tensor from a DLPack capsule or any object implementing
-        `__dlpack__`. Accepts both legacy and versioned capsules; the
-        elements are always copied into fresh storage and the source
-        capsule is consumed.
+        Import a DLPack capsule, legacy or versioned, or an object with
+        ``__dlpack__``. The elements are copied and the capsule is consumed.
         """
     def tobytes(self) -> bytes: ...
     def __repr__(self) -> builtins.str: ...
@@ -948,7 +869,7 @@ class V2Due:
     @property
     def path(self) -> builtins.str:
         r"""
-        The part the tick concerns.
+        The part it concerns.
         """
     @property
     def mode(self) -> builtins.str:
@@ -958,22 +879,22 @@ class V2Due:
     @property
     def safe(self) -> typing.Optional[builtins.str]:
         r"""
-        The declared safe behaviour to run now, or `None`.
+        The safe behaviour to run now, if any.
         """
     @property
     def handover(self) -> typing.Optional[tuple[builtins.str, builtins.str, builtins.str]]:
         r"""
-        `(group, from_path, to_path)` on the tick a handover starts.
+        ``(group, from_path, to_path)`` on the tick a handover starts.
         """
     @property
     def lease_token(self) -> typing.Optional[builtins.int]:
         r"""
-        The lease token of the chunk the command came from.
+        The lease token of the command's chunk.
         """
     @property
     def chunk_seq(self) -> typing.Optional[builtins.int]:
         r"""
-        That chunk's seq under its token.
+        That chunk's seq.
         """
     @property
     def index(self) -> typing.Optional[builtins.int]:
@@ -983,88 +904,71 @@ class V2Due:
     @property
     def received_ns(self) -> typing.Optional[builtins.int]:
         r"""
-        When the edge received the chunk (this robot's clock).
+        When the edge received the chunk, on this robot's clock.
         """
     @property
     def slot_ns(self) -> typing.Optional[builtins.int]:
         r"""
-        When this command's slot starts (this robot's clock).
+        When this command's slot starts, on this robot's clock.
         """
     @property
     def based_on(self) -> builtins.list[tuple[builtins.str, builtins.int, builtins.int]]:
         r"""
-        The inputs the chunk was computed from: `(path, seq_first,
-        seq_last)`, with this robot's paths.
+        The inputs the chunk came from: ``(path, seq_first, seq_last)``.
         """
     @property
     def fields(self) -> builtins.dict[builtins.str, Tensor] | None:
         r"""
-        The command fields by name (validated and clamped), or `None`.
+        The command by field, validated and clamped.
         """
 
 @typing.final
 class V2Host:
     r"""
-    A session host in this process, on a local TCP port.
+    A session host in this process.
     """
     @property
     def address(self) -> builtins.str:
         r"""
-        `{ip}:{port}[/{session}]#{key}`: what participants connect to. The
-        key is a credential (its holder attaches as device `local`).
+        What participants connect to. The key in it is a credential.
         """
     def __new__(cls, address: builtins.str = ..., lease_grace_ms: builtins.int = ..., insecure: builtins.bool = ..., board_data: typing.Optional[builtins.str] = None) -> V2Host:
         r"""
-        Places the session `address` names (`":0"`: hosted here on an
-        OS-assigned port). It listens on loopback only unless `insecure`.
-        A session hosted here carries boards' realtime parts as
-        `board_data` says (`tcp`, `udp`, `udp-only`; `None`:
-        `RLMESH_BOARD_DATA`, else `udp`).
+        Host the session ``address`` names (``":0"``: a port the system picks), on loopback only
+        unless ``insecure``. ``board_data`` is ``tcp``, ``udp`` or ``udp-only`` (``None``:
+        ``RLMESH_BOARD_DATA``, else ``udp``).
         """
     def close(self) -> None:
         r"""
-        Stops the host (participants see it leave).
+        Stop the host.
         """
     def health(self) -> builtins.list[builtins.dict[builtins.str, typing.Any]]:
         r"""
-        Each participant's link as the host measured it, as of its last
-        health interval (about a second): dicts of `participant`,
-        `heartbeats`, `rtt_ms`, `last_heartbeat_ms`, `data_path` (a robot's
-        realtime parts: `"tcp"` or `"udp"`), `chunks_accepted`,
-        `chunk_timing` (per commanded part: `received`, `accepted`, `lost`,
-        `late_ms`, `late_max_ms`, `gap_max_ms`), `datagram_board`,
-        `datagram_host` (each end of a robot's datagram path, or `None`),
-        `path_time` (a robot offered the path: `udp_s`, `tcp_s` since it
-        attached, and the host's `fallbacks` and `returns` between them, or
-        `None`) and `datagram_relay` (how long the host took to relay its
-        chunks, subscriber to socket: `ms`, counts in buckets `[0, 1)`,
-        `[1, 2)`, ... `[64, inf)` ms, and `max_ms`; or `None`).
+        Each participant's link over the last health interval (about a second), one dict each.
+        ``datagram_relay`` counts ``ms`` in the buckets ``[0, 1)``, ``[1, 2)``, ... ``[64, inf)``.
         """
 
 @typing.final
 class V2Rate:
     r"""
-    A fixed-rate loop timer on `time.monotonic_ns()`: `sleep()` waits for
-    the next period (coarse sleep, then a short spin) with the GIL
-    released. A tick more than a period late skips the missed ones rather
-    than bursting.
+    A fixed-rate loop timer on ``time.monotonic_ns()``. More than a period late, it skips the
+    missed ones rather than bursting.
     """
     @property
     def missed(self) -> builtins.int:
         r"""
-        Periods skipped because a call came more than a period late.
+        Periods skipped.
         """
     def __new__(cls, hz: builtins.float) -> V2Rate: ...
     def sleep(self) -> builtins.int:
         r"""
-        Waits until the next period starts; returns how late this call was
-        for it, in ns.
+        Wait, without Python's lock, for the next period; returns how late this call was, in ns.
         """
 
 @typing.final
 class V2Recorder:
     r"""
-    An MCAP recording of a session, as an observer participant.
+    An MCAP recording of a session, made by an observer.
     """
     @property
     def path(self) -> builtins.str:
@@ -1073,78 +977,61 @@ class V2Recorder:
         """
     def __new__(cls, address: builtins.str, path: builtins.str, name: builtins.str = ..., timeout_s: builtins.float = ...) -> V2Recorder:
         r"""
-        Attaches as observer `name` and starts recording every stream,
-        chunk and authority change of the session into a new MCAP file at
-        `path`.
+        Record every stream, chunk and authority change of the session into a new file at ``path``.
         """
     def close(self) -> builtins.dict[builtins.str, typing.Any] | None:
         r"""
-        Stops recording and finishes the file: `messages`, `channels`,
-        `bytes`, `log_time_clamped`. `None` when already closed.
+        Finish the file and return its counts; ``None`` when already closed.
         """
     @staticmethod
     def read(path: builtins.str) -> builtins.dict[builtins.str, typing.Any]:
         r"""
-        Reads a recording back: `messages`, `metadata` (record names),
-        `topics` (per topic: `schema`, `channels`, `messages`,
-        `first_log_ns`, `last_log_ns`, `log_time_monotonic`,
-        `publish_time_monotonic`, `undecodable`) and `leases` (the lease
-        timeline: `log_ns`, `part`, `holder`, `priority`, `token`).
+        A recording's ``messages``, ``metadata``, ``topics`` and ``leases`` (the lease timeline).
         """
     @staticmethod
     def samples(path: builtins.str, images: builtins.bool = ...) -> V2Samples:
         r"""
-        Every sample of a recording (an MCAP file, or a directory of them)
-        split into its declared fields, one at a time (one file's messages
-        held, each camera frame decoded as it is taken): `(topic, log_ns,
-        capture_ns, fields)`, each field `(name, dtype, shape, bytes)`, in
-        log-time order within a file. `capture_ns` is the capture time in
-        session time. Topics are `{robot}/{path}` and `{robot}/{path}/_applied`
-        (no fields: the edge dispatched nothing); camera frames come as raw
-        RGB, or with no bytes under `images=False` (a pass that only needs
-        each stream's shape).
+        Every sample of a recording (a file, or a directory of them) as ``(topic, log_ns,
+        capture_ns, fields)``, each field ``(name, dtype, shape, bytes)``, in log-time order
+        within a file. ``capture_ns`` is session time. ``{robot}/{path}/_applied`` has no fields
+        where the edge dispatched nothing. A camera frame is raw RGB, or has no bytes with
+        ``images=False``.
         """
 
 @typing.final
 class V2Robot:
     r"""
-    A robot: its map declared, a publisher per part and an edge per command
-    group.
+    A robot in a session: a publisher per part and an edge per command group.
     """
     @property
     def name(self) -> builtins.str:
         r"""
-        The robot's participant id.
+        Its participant id.
         """
     @property
     def address(self) -> builtins.str:
         r"""
-        The robot's participant address, `{ip}:{port}[/{session}]#{key}/{name}`.
+        Its participant address, key included.
         """
     @property
     def mode(self) -> builtins.str:
         r"""
-        The session mode this robot sees (`disarmed`, `armed`, `active`,
-        `safe`, `estop`).
+        The session mode: ``disarmed``, ``armed``, ``active``, ``safe`` or ``estop``.
         """
     @property
     def mode_reason(self) -> builtins.str:
         r"""
-        Why the session mode is what it is (`robot_lost`, `estop_local`, ...;
-        `unspecified` before any change).
+        Why it is in that mode; ``unspecified`` before any change.
         """
     @property
     def held(self) -> builtins.list[builtins.dict[builtins.str, typing.Any]]:
         r"""
-        Every robot held until re-armed by name, as dicts with `robot`,
-        `reason`, `detail`, `at_ns` (session time) and `message`.
+        Every robot held until re-armed by name; ``at_ns`` is session time.
         """
     def __new__(cls, address: builtins.str, name: builtins.str, robot_json: builtins.str, timeout_s: builtins.float = ...) -> V2Robot:
         r"""
-        Attaches as `name` (the robot's participant id), declares
-        `robot_json` (the authored map) and starts its publishers and
-        edges. When the host drops it (a network gap past its presence
-        grace) it joins again on its own.
+        Declare the map ``robot_json`` as ``name``, and start its publishers and edges. When the
+        host drops it, it joins again on its own.
         """
     def parts(self) -> builtins.list[builtins.dict[builtins.str, typing.Any]]:
         r"""
@@ -1152,46 +1039,38 @@ class V2Robot:
         """
     def publish(self, path: builtins.str, fields: collections.abc.Sequence[typing.Any], capture_ns: typing.Optional[builtins.int] = None) -> typing.Optional[builtins.int]:
         r"""
-        Publishes one sample of `path` from its fields' values in declaration
-        order (a `str` for text; an array for any other field, cast to its
-        dtype when NumPy's `same_kind` rule allows), captured at `capture_ns`
-        (`time.monotonic_ns()`; now by default). The values are copied before
-        this returns. Returns the sample's seq, or `None` when coalesced (or
-        handed to an image encoder).
+        Publish one sample of ``path``: its fields' values in declaration order, copied before
+        this returns. Returns the sample's seq, or ``None`` when coalesced or handed to an image
+        encoder.
         """
     def publish_jpeg(self, path: builtins.str, jpeg: builtins.bytes | builtins.bytearray | memoryview, capture_ns: typing.Optional[builtins.int] = None) -> None:
         r"""
-        Publishes one frame of the camera `path` already encoded as JPEG
-        (a C-contiguous bytes-like), sent as it is: for a part declared
-        `encoding: jpeg`, at its declared size. Captured at `capture_ns`
-        (now by default); copied before this returns.
+        Publish a frame already encoded as JPEG, for a part declared ``encoding: jpeg``, at its
+        declared size. Copied before this returns.
         """
     def due(self, path: builtins.str) -> typing.Optional[V2Due]:
         r"""
-        One control tick of the edge serving `path` and its command group:
-        what to dispatch now, or `None`. Call it once per tick per group. A
-        group a command drove answers with its safe behaviour first after the
-        robot joined again, and once after `close`.
+        What the command group of ``path`` does this control tick: call it once per tick per group.
+        A group a command drove answers with its safe behaviour first after the robot joined again,
+        and once after ``close``.
         """
     def standing(self) -> builtins.list[builtins.str]:
         r"""
-        The parts whose last command still stands: no safe behaviour has
-        followed it, on a closed robot too.
+        The parts whose last command still stands: no safe behaviour followed it. Also once closed.
         """
     def handover_done(self, path: builtins.str) -> None:
         r"""
-        The robot switched control modes after a handover of `path`'s
-        group: the group may dispatch again. Nothing on a closed robot.
+        The robot has switched control modes after a handover: the group may dispatch again.
+        Nothing once closed.
         """
     def arm(self) -> None:
         r"""
-        DISARMED or SAFE to ARMED, in a fresh epoch; nothing when already
-        armed. It clears no robot's hold.
+        DISARMED or SAFE to ARMED, in a fresh epoch; nothing when already armed. It clears no
+        robot's hold.
         """
     def rearm(self, robot: builtins.str) -> None:
         r"""
-        Lets `robot`, stopped on its own, take leases again, in a session
-        already armed.
+        Let ``robot``, stopped on its own, take leases again in an armed session.
         """
     def disarm(self) -> None:
         r"""
@@ -1199,37 +1078,32 @@ class V2Robot:
         """
     def keep(self, label: builtins.str) -> None:
         r"""
-        Asks the host to keep its recent recording as an incident named
-        `label`.
+        Ask the host to keep its recent recording as an incident named ``label``.
         """
     def estop(self, reason: builtins.str) -> None:
         r"""
-        Emergency stop, latched locally with no network (any thread): the
-        next `due` purges every queue and returns `estop`, and the host is
-        told in the background. Latched until `clear_estop`, then disarm and
-        arm.
+        Emergency stop, latched here with no network, from any thread: the next ``due`` purges
+        every queue and returns ``estop``, and the host is told in the background. It lasts until
+        ``clear_estop``, then disarm and arm.
         """
     def clear_estop(self, timeout_s: builtins.float = ...) -> builtins.bool:
         r"""
-        Clears the local e-stop latch and tells the host `Clear` (after any
-        unsent e-stop): the session stays ESTOP, unlatched, until disarm and
-        arm. Waits up to `timeout_s` for the host's answer: true when it
-        cleared, false when it has not answered; a refusal raises.
+        Clear the latch here and tell the host, after any e-stop not sent yet: the session stays
+        ESTOP until disarm and arm. ``False`` when the host has not answered within ``timeout_s``;
+        a refusal raises.
         """
     def report_safe(self, reason: builtins.str) -> None:
         r"""
-        Tells the host the robot fell back on its own account (a device
-        watchdog fired): the session goes SAFE. Never blocks.
+        Tell the host a device watchdog fired: the session goes SAFE. Never blocks.
         """
     def now_ns(self) -> builtins.int:
         r"""
-        Now on this robot's clock (`time.monotonic_ns()`).
+        Now on this robot's clock (``time.monotonic_ns()``).
         """
     def health(self, wait: builtins.bool = ..., timeout_s: builtins.float = ...) -> builtins.dict[builtins.str, typing.Any]:
         r"""
-        The session's live link health as the host last published it (once
-        a second); with `wait`, the next publication. The first call
-        subscribes and waits for one. See `Robot.health` for the fields.
+        The session's link health as the host last published it (once a second); with ``wait``,
+        the next publication. The first call waits for one.
         """
     def edge_stats(self, path: builtins.str) -> builtins.dict[builtins.str, typing.Any]:
         r"""
@@ -1237,7 +1111,7 @@ class V2Robot:
         """
     def close(self) -> None:
         r"""
-        Detaches: the edges and publishers go, the host drops the parts.
+        Detach: the host drops the parts.
         """
 
 @typing.final
@@ -1264,33 +1138,29 @@ def adapters_unknown_word(field: str, word: str) -> str | None: ...
 
 def ask_thread(ident: builtins.int, ask: typing.Optional[typing.Any] = None) -> None:
     r"""
-    Have the main thread, `ident`, call `ask` as soon as it runs Python code,
-    and raise what that raises. With no `ask`, only interrupt the system call
-    it waits in.
+    Have the main thread, `ident`, call `ask` when it next runs Python code, and raise what
+    that raises. With no `ask`, only interrupt the system call it waits in.
     """
 
 def box_space_spec(low: int | float, high: int | float, shape: list[int], dtype: str | None = None) -> SpaceSpec: ...
 
 def build_info() -> BuildInfo:
     r"""
-    This build's identity: the package version, the protocol generation and
-    session wire revision it speaks, and its workflow edition.
+    This build's versions.
     """
 
 def current_workflow_edition() -> builtins.str:
     r"""
-    The newest `YYYY.MM` workflow edition this build knows: the value to paste
-    into a declaration, the same on every build of a release line. A participant
-    that declares none runs at the oldest edition this build knows instead.
+    The newest `YYYY.MM` workflow edition this build knows, to paste into a declaration. A
+    participant that declares none runs at the oldest one instead.
     """
 
 def describe_envelope_normalize(kind: str, pieces_json: str, generated_at: str | None = None) -> str: ...
 
 def described_driver_defaults(edition: builtins.str, env: typing.Any) -> typing.Optional[builtins.str]:
     r"""
-    The `driver_defaults` JSON a describe envelope carries for `env` at `edition`:
-    what a driver assumes for it when a run does not say otherwise. `None` for an
-    edition this build does not know.
+    What a driver assumes for ``env`` at ``edition`` when a run does not say, as JSON. `None`
+    for an edition this build does not know.
     """
 
 def dict_space_spec(entries: dict[str, object]) -> SpaceSpec: ...
@@ -1315,8 +1185,8 @@ def eval_report(paths: list[str]) -> tuple[str, str]: ...
 
 def hold_signals(held: builtins.bool) -> None:
     r"""
-    Leave the signals to the program, whose robot loop makes its parts safe
-    first, instead of to a foreground serve in another thread.
+    Leave the signals to the program, whose robot loop makes its parts safe first, not to a
+    foreground serve in another thread.
     """
 
 def identity_key(identity: str) -> str: ...
@@ -1331,8 +1201,7 @@ def load_run_result(paths: list[str]) -> dict[str, typing.Any]: ...
 
 def merge_clocks(clocks: typing.Sequence[typing.Optional[ClockSummary]]) -> typing.Optional[ClockSummary]:
     r"""
-    The clock of several results merged into one: theirs when every result
-    followed the same clock, else the first's with a note naming each.
+    The clock several results share, else the first's with a note that names each.
     """
 
 def merge_telemetry(rows: list[dict[str, typing.Any]]) -> list[dict[str, typing.Any]]: ...
@@ -1351,17 +1220,14 @@ def nested_predict(key: int, observation: typing.Any) -> typing.Any: ...
 
 def normalize_connect_address(address: typing.Optional[builtins.str] = None) -> builtins.str:
     r"""
-    Python's `normalize_connect_address` over the facade's one
-    implementation (every language shares its rules and texts); the caller
-    has checked `port`'s type and range and `transport`'s spelling.
+    The participant address ``address`` stands for.
     """
 
 def pair_suites(names: typing.Optional[typing.Sequence[builtins.str]] = None) -> builtins.list[builtins.str]:
     r"""
-    The crypto suites a server allows: those `names` lists, refused with `ValueError` for an
-    unknown name or an empty or oversized list, or without `names` the ones a server in this
-    process allows (as `RLMESH_PAIR_SUITES` names, else `["classical"]`; empty when the variable
-    names an unknown suite).
+    The crypto suites `names` lists, or without it those a server in this process allows
+    (`RLMESH_PAIR_SUITES`, else `["classical"]`; empty when the variable names an unknown one).
+    Raises `ValueError` for an unknown name or an empty or oversized list.
     """
 
 def parse_address(text: str, session: bool = False) -> dict[str, typing.Any]: ...
@@ -1370,8 +1236,8 @@ def predict_seed(episode_seed: int, predict_index: int) -> int: ...
 
 def raise_at_poll(error: typing.Any) -> None:
     r"""
-    Have the RLMesh call this thread is in raise `error` at its next poll,
-    and not the program's code that the call runs.
+    Have the RLMesh call this thread is in raise `error` at its next poll, not the program's
+    code that the call runs.
     """
 
 def redact_secrets(text: str) -> str: ...
@@ -1380,8 +1246,7 @@ def resolve_execution_horizon(explicit: typing.Optional[builtins.int] = None, lo
 
 def resolve_workflow_edition(declared: typing.Optional[builtins.str] = None) -> builtins.str:
     r"""
-    The workflow edition a participant runs at: its declaration `declared`,
-    else the oldest edition this build knows; validated and trimmed.
+    The edition ``declared``, else the oldest one this build knows.
     """
 
 def run_cli(args: list[str]) -> int: ...
@@ -1400,9 +1265,8 @@ def sandbox_stop_env(*, container_id: str, kill: bool = False) -> None: ...
 
 def set_ready_hook(hook: typing.Optional[typing.Any]) -> None:
     r"""
-    Call `hook` with `{kind, participant, address, port, pid}` as each env or
-    model this process serves becomes able to answer (`None` clears it). The
-    address is redacted; `python -m rlmesh.serve` prints its serving line here.
+    Call `hook` with `{kind, participant, address, port, pid}` as each env or model of this
+    process becomes able to answer. The address holds no key. `None` clears it.
     """
 
 def space_spec_from_gym_space(space: object) -> SpaceSpec: ...
@@ -1419,8 +1283,7 @@ def take_signal(signum: builtins.int) -> None:
 
 def taken_signal() -> typing.Optional[builtins.int]:
     r"""
-    The signal that came since the last call while the signals are held and
-    the program handles it not.
+    The signal that came since the last call while held, if the program does not handle it.
     """
 
 def text_space_spec(max_length: int, min_length: int = 1, charset: str | None = None) -> SpaceSpec: ...
@@ -1429,8 +1292,7 @@ def tuple_space_spec(spaces: list[object]) -> SpaceSpec: ...
 
 def validate_workflow_edition(edition: builtins.str) -> builtins.str:
     r"""
-    Refuse a workflow edition this build does not know, naming it, the editions
-    this build knows, and the remedy; return it trimmed otherwise.
+    The edition, trimmed; raises for one this build does not know.
     """
 
 def waits_for_poll() -> builtins.bool:
