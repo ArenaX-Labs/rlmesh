@@ -1,8 +1,3 @@
-//! The model engine plumbing the in-repo bindings drive: the async
-//! `ModelHandler` seam, the `PredictFn` holes of the adapter engine, the
-//! worker that runs a handler, and the facade `Model`'s erased
-//! construction for runtime corner declarations.
-
 use std::sync::Arc;
 
 pub use crate::lockstep::robot_env::Drives;
@@ -24,13 +19,10 @@ pub use crate::model::{DynPolicy, PolicyDecl};
 
 use crate::{Corners, Error, Kwargs, Model, ModelOptions, Result};
 
-/// The engine handler that runs `model`: what a binding serves or drives.
 pub fn model_handler(model: &Model) -> AdaptedModelHandler {
     crate::model::bridge::engine_handler(Arc::clone(model.shared()))
 }
 
-/// The [`Corners`] for C's `RLMESH_CORNER_*` bits; a bit outside the four
-/// corners is the TypeError class.
 pub fn corners_from_bits(bits: u32) -> Result<Corners> {
     if bits & !0b1111 != 0 {
         return Err(Error::Type(format!(
@@ -40,9 +32,6 @@ pub fn corners_from_bits(bits: u32) -> Result<Corners> {
     Ok(Corners::from_bits(bits))
 }
 
-/// A [`Model`] over a binding's policy with runtime declarations, built in
-/// the native construction order (declarations, config keys, `load`, the
-/// loaded native chunk). `config` is `Some` for `from_config`.
 pub fn new_model(
     policy: Box<dyn DynPolicy>,
     decl: PolicyDecl,
@@ -52,9 +41,6 @@ pub fn new_model(
     crate::model::construct(policy, decl, options, config)
 }
 
-/// A model served elsewhere, reached by its participant address
-/// (`"lab:7447/openpi"`), as Python's `Model(address)` takes it: a v1
-/// endpoint or an address naming no model is the ValueError class.
 pub fn served_model(address: &str) -> Result<crate::RemoteModel> {
     // The address may carry a key: errors show it without.
     let shown = crate::address::redact(address);
@@ -75,14 +61,11 @@ pub fn served_model(address: &str) -> Result<crate::RemoteModel> {
     crate::RemoteModel::new(crate::RemoteModelOptions::default().address(address))
 }
 
-/// Runs closures, a binding's hooks and signal checks, on the thread that
-/// called a sync run.
+/// Runs closures on the thread that called a sync run.
 #[derive(Clone)]
 pub struct CallerJobs(crate::drive::CallerPort);
 
 impl CallerJobs {
-    /// Run `f` on the caller's thread and await its result; fails with the
-    /// `RuntimeError` class once the caller has stopped driving.
     pub async fn run<R: Send + 'static>(
         &self,
         f: impl FnOnce() -> R + Send + 'static,
@@ -91,9 +74,7 @@ impl CallerJobs {
     }
 }
 
-/// Drive `model` in-process against a remote env until the run's episode
-/// budget is spent: the binding's run path until `run` lands. The run
-/// borrows the model and never closes it.
+/// The run borrows the model and never closes it.
 pub async fn run_model_local_async(
     model: &Model,
     options: RunLocalOptions,
@@ -103,7 +84,6 @@ pub async fn run_model_local_async(
     crate::model::run_local(model, options, cancellation, hooks).await
 }
 
-/// The blocking form of [`run_model_local_async`], on a private runtime.
 pub fn run_model_local(
     model: &Model,
     options: RunLocalOptions,
@@ -125,7 +105,6 @@ pub fn run_model_local(
     ))
 }
 
-/// Serve a binding's model with explicit control over process signal handlers.
 pub fn serve_model(
     model: &Model,
     address: &str,
@@ -135,7 +114,6 @@ pub fn serve_model(
     model.serve_host(address, options, foreground)
 }
 
-/// An already-loaded language handler entering the shared facade orchestration.
 pub struct PreparedModel {
     pub handler: Box<dyn ModelHandler>,
     pub presentation: Option<Box<dyn Presentation>>,
@@ -146,7 +124,6 @@ pub struct PreparedModel {
     pub has_chunk: Option<bool>,
 }
 
-/// Drive an already-loaded binding handler through the same facade as Model.
 pub fn run_prepared(
     model: PreparedModel,
     env: crate::EnvTarget<'_>,
@@ -155,7 +132,6 @@ pub fn run_prepared(
     crate::run::run_prepared(model, env, options)
 }
 
-/// Bind an already-loaded language handler through the shared facade.
 pub fn bind_prepared<'a>(
     model: PreparedModel,
     env: crate::EnvTarget<'a>,
@@ -164,14 +140,12 @@ pub fn bind_prepared<'a>(
     crate::run::bind_prepared(model, env, options)
 }
 
-/// Language resource conversion for targets the facade cannot construct itself
-/// (for example a Python env server or a lent Docker session).
+/// For targets the facade cannot build itself, such as a Python env server.
 pub trait EnvAdapter: Send {
     fn open(&mut self, caller: CallerJobs) -> Result<AdaptedEnv>;
     fn release(&mut self, close_env: bool) -> Result<()>;
     fn owns_env(&self) -> bool;
-    /// The address the target names, when it is one rather than an object to serve: what a
-    /// wall-clock run, which only dials, reaches.
+    /// `None` for an object to serve: a wall-clock run only dials.
     fn address(&self) -> Option<String> {
         None
     }
@@ -180,13 +154,12 @@ pub trait EnvAdapter: Send {
 pub struct AdaptedEnv {
     pub address: String,
     pub close_over_wire: bool,
-    /// The env is an object in the caller's process, served on a loopback address: hooks and
-    /// viewers can reach it other than through the run's events.
+    /// An object in the caller's process: hooks and viewers reach it other than through the run's
+    /// events.
     pub local: bool,
 }
 
-/// An owned target conversion; the core, rather than the host, decides when
-/// it is opened and released, including zero budgets and connection failures.
+/// The core opens and releases it, also with no budget and after a failed connection.
 pub fn adapted_env(adapter: Box<dyn EnvAdapter>) -> crate::EnvTarget<'static> {
     crate::run::adapted_env(adapter)
 }
@@ -223,29 +196,22 @@ impl Drop for OwnedTarget {
     }
 }
 
-/// Poll language signals on the caller between facade driver segments. The
-/// binding decides how a signal maps to its cancellation token and exception.
 pub fn with_caller_poll<R>(poll: Arc<dyn Fn() + Send + Sync>, call: impl FnOnce() -> R) -> R {
     crate::drive::with_caller_poll(poll, call)
 }
 
-/// Presentation frames at the facade's binding seam.
 pub use crate::run::RunFrame;
 
-/// Preserve tensor ownership and scalar/metadata types when crossing an
-/// existing language adapter's neutral-value codec.
 pub fn adapter_value(value: &crate::Value) -> Result<rlmesh_adapters::v1::Value> {
     crate::model::bridge::to_adapter(value)
 }
 
-/// The facade value of a language adapter's neutral value.
 pub fn facade_value(value: rlmesh_adapters::v1::Value) -> Result<crate::Value> {
     crate::model::bridge::from_adapter(value)
 }
 
 pub use crate::model::facade::RunSlot as RunLease;
 
-/// Retain run admission through a language binding's exception conversion.
 pub fn claim_run(gate: Arc<std::sync::atomic::AtomicBool>) -> Result<Arc<RunLease>> {
     RunLease::claim(gate).map(Arc::new)
 }
@@ -254,7 +220,6 @@ pub(crate) fn caller_port(port: crate::drive::CallerPort) -> CallerJobs {
     CallerJobs(port)
 }
 
-/// Attach an owned host observer to a manual binding.
 pub fn observe_binding(
     binding: &mut crate::Binding<'_>,
     hooks: Box<dyn crate::RunHooks>,
@@ -263,36 +228,30 @@ pub fn observe_binding(
     binding.observe(hooks, presentation)
 }
 
-/// The next manual operation's signal cancellation.
 pub fn binding_cancellation(
     binding: &mut crate::Binding<'_>,
 ) -> tokio_util::sync::CancellationToken {
     binding.cancellation()
 }
 
-/// Read episode status from callbacks without borrowing the mutable binding.
 pub fn binding_done_flag(binding: &crate::Binding<'_>) -> Arc<std::sync::atomic::AtomicBool> {
     binding.done_flag()
 }
 
-/// A render callback usable while a manual binding is dispatching a hook.
 pub fn binding_renderer(
     binding: &crate::Binding<'_>,
 ) -> Result<Arc<dyn Fn() -> Result<crate::Value> + Send + Sync>> {
     binding.renderer()
 }
 
-/// A language's drawing observer, paired with its ordinary RunHooks. The
-/// shared core supplies accounting and applies its truncation/quit requests.
 pub trait Presentation: Send {
     fn on_frame(&mut self, frame: &RunFrame<'_>) -> Result<()>;
     fn directive(&mut self) -> Result<crate::Flow>;
-    /// Whether the language's interrupt (Python's `KeyboardInterrupt`) was raised inside one
-    /// of the run's callbacks, which ends a wall-clock run rather than failing it.
+    /// Ends a wall-clock run rather than failing it.
     fn interrupted(&self) -> bool {
         false
     }
-    /// Whether a live viewer watches the run, which a wall-clock run refuses.
+    /// A wall-clock run refuses a live viewer.
     fn views(&self) -> bool {
         false
     }

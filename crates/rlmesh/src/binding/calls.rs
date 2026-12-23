@@ -1,7 +1,6 @@
-//! Native single-call entry points. Admission and subscriptions belong to the facade.
+//! Admission and subscriptions belong to the facade.
 use crate::ext::CancelToken;
 use crate::{InfoDict, RemoteEnv, RemoteVectorEnv, Result, Value, VectorSeed};
-/// Reset with an optional borrowed per-operation token.
 pub fn remote_env_reset(
     handle: &mut RemoteEnv,
     seed: Option<i64>,
@@ -10,7 +9,6 @@ pub fn remote_env_reset(
 ) -> Result<(Value, InfoDict)> {
     handle.reset_cancel(seed, options, cancel.cloned())
 }
-/// Step with an optional borrowed per-operation token.
 #[allow(clippy::type_complexity)]
 pub fn remote_env_step(
     handle: &mut RemoteEnv,
@@ -19,7 +17,6 @@ pub fn remote_env_step(
 ) -> Result<(Value, f64, bool, bool, InfoDict)> {
     handle.step_cancel(action, cancel.cloned())
 }
-/// Reset with an optional borrowed per-operation token.
 pub fn remote_vector_env_reset(
     handle: &mut RemoteVectorEnv,
     seed: Option<VectorSeed>,
@@ -28,7 +25,6 @@ pub fn remote_vector_env_reset(
 ) -> Result<(Value, InfoDict)> {
     handle.reset_cancel(seed, options, cancel.cloned())
 }
-/// Step with an optional borrowed per-operation token.
 #[allow(clippy::type_complexity)]
 pub fn remote_vector_env_step(
     handle: &mut RemoteVectorEnv,

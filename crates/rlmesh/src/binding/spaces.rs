@@ -1,6 +1,3 @@
-//! The wire space system ([`rlmesh_spaces`]): specs as public-field structs,
-//! payloads, builders, values and the core tensor.
-
 pub use rlmesh_spaces::{dtype, errors, meta, scalar, spaces, tensor, types};
 
 pub use rlmesh_spaces::errors::SpaceError;
