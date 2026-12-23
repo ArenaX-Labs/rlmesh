@@ -59,7 +59,7 @@ class FakeDocker:
         return self.on_path
 
     def run(
-        self, cmd: list[str], *, timeout: float, env: Mapping[str, str] | None
+        self, cmd: list[str], *, timeout: float
     ) -> subprocess.CompletedProcess[str]:
         self.runs.append(cmd)
         for prefix in sorted(self.replies, key=len, reverse=True):
@@ -74,7 +74,7 @@ class FakeDocker:
         self, cmd: list[str], *, name: str, timeout: float, env: Mapping[str, str]
     ) -> subprocess.CompletedProcess[str]:
         assert cmd[cmd.index("--name") + 1] == name
-        return self.run(cmd, timeout=timeout, env=env)
+        return self.run(cmd, timeout=timeout)
 
     def start_build(self, source: str, **options: object) -> dict[str, str]:
         self.started.append({"source": source, **options})

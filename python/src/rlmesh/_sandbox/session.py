@@ -12,7 +12,7 @@ import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, fields
 from os import PathLike, fspath
-from typing import TYPE_CHECKING, Any, TypedDict, cast
+from typing import TYPE_CHECKING, Any
 
 from .._client._endpoint import redact_address
 from .._rlmesh import names_revision_mismatch as _names_revision_mismatch
@@ -104,13 +104,6 @@ class SandboxInfo:
             f"address={redact_address(self.address)!r}, "
             f"container_id={self.container_id!r})"
         )
-
-
-class _SandboxStartInfo(TypedDict):
-    requested_source: str
-    resolved_source: str
-    address: str
-    container_id: str
 
 
 _TRANSIENT_DIAL_ERRORS = (ConnectionError, TimeoutError, OSError)
@@ -240,13 +233,10 @@ def container_stopped(container_id: str) -> bool:
     return state is not None and not state.running
 
 
-CONTAINER_LOG_TAIL = 40
-
-
-def _container_logs(container_id: str, tail: int = CONTAINER_LOG_TAIL) -> str:
+def _container_logs(container_id: str) -> str:
     """For error messages: a placeholder instead of raising, and no secrets."""
     try:
-        proc = run_docker(["docker", "logs", "--tail", str(tail), container_id])
+        proc = run_docker(["docker", "logs", "--tail", "40", container_id])
     except RuntimeError as exc:
         return f"<no logs: {exc}>"
     return _redact_secrets((proc.stdout + proc.stderr).strip())
@@ -703,21 +693,18 @@ def _start_build(
         fspath(build.rlmesh_package) if build.rlmesh_package is not None else None
     )
     kwargs_json = binding_json(binding) if binding else None
-    started = cast(
-        _SandboxStartInfo,
-        _docker.DOCKER.start_build(
-            source,
-            base_image=build.base_image,
-            rlmesh_package=rlmesh_package,
-            packages=string_sequence("packages", build.packages),
-            imports=string_sequence("imports", build.imports),
-            kwargs_json=kwargs_json,
-            num_envs=num_envs,
-            vectorization_mode=vectorization_mode,
-            trust_remote_code=build.trust_remote_code,
-            allow_unpinned_hf=build.allow_unpinned_hf,
-            build_memory=build.build_memory,
-        ),
+    started = _docker.DOCKER.start_build(
+        source,
+        base_image=build.base_image,
+        rlmesh_package=rlmesh_package,
+        packages=string_sequence("packages", build.packages),
+        imports=string_sequence("imports", build.imports),
+        kwargs_json=kwargs_json,
+        num_envs=num_envs,
+        vectorization_mode=vectorization_mode,
+        trust_remote_code=build.trust_remote_code,
+        allow_unpinned_hf=build.allow_unpinned_hf,
+        build_memory=build.build_memory,
     )
     return SandboxInfo(**started)
 

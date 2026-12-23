@@ -7,7 +7,6 @@ import shlex
 import subprocess
 import sys
 import warnings
-from collections.abc import Mapping
 from typing import Literal
 
 from . import _docker
@@ -23,14 +22,10 @@ DOCKER_PULL_TIMEOUT_SECONDS = 1800.0
 
 
 def run_docker(
-    cmd: list[str],
-    *,
-    timeout: float = DOCKER_TIMEOUT_SECONDS,
-    env: Mapping[str, str] | None = None,
+    cmd: list[str], *, timeout: float = DOCKER_TIMEOUT_SECONDS
 ) -> subprocess.CompletedProcess[str]:
-    """``env`` holds what ``-e NAME`` passes on, so that a secret stays out of argv."""
     try:
-        return _docker.DOCKER.run(cmd, timeout=timeout, env=env)
+        return _docker.DOCKER.run(cmd, timeout=timeout)
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(
             f"waited {timeout:.0f}s for {shlex.join(cmd)!r}, and Docker has not "

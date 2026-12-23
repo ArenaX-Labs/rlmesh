@@ -59,7 +59,7 @@ class Docker:
         return shutil.which("docker") is not None
 
     def run(
-        self, cmd: list[str], *, timeout: float, env: Mapping[str, str] | None
+        self, cmd: list[str], *, timeout: float
     ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             cmd,
@@ -67,7 +67,6 @@ class Docker:
             text=True,
             check=False,
             timeout=timeout,
-            env=None if env is None else {**os.environ, **env},
         )
 
     def start(
