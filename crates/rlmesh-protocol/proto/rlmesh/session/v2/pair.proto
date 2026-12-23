@@ -1,8 +1,8 @@
 // The pair channel: what a client and one env or model server say to each other. 0.2.0 freezes
 // this file; what only a robot session sends is in session.proto, which imports it.
 //
-// Each side sends something on the link at least every 10 s, if only the transport's keep-alive:
-// a link that brings nothing for that long is cut.
+// Each side sends something on the link at least every 5 s, if only the transport's keep-alive:
+// a link that brings nothing for 10 s may be cut.
 syntax = "proto3";
 
 package rlmesh.session.v2;
