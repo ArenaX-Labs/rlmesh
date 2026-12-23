@@ -56,28 +56,20 @@ def edition_declared_by(source: object) -> str | None:
 def declared_on(holder: object, *, owned: bool = True) -> str | None:
     """The edition ``holder`` itself sets, ignoring what it inherits."""
     attrs = cast("dict[str, object]", getattr(holder, "__dict__", {}))
-    edition = _set_value(attrs.get("edition"))
-    if edition is not None and not owned and not _EDITION_SHAPE.fullmatch(edition):
-        edition = None
-    other = _set_value(attrs.get("workflow_edition"))
-    if edition is not None and other is not None and edition.strip() != other.strip():
+    if "workflow_edition" in attrs:
         name = (
             holder.__qualname__
             if isinstance(holder, type)
             else f"this {type(holder).__qualname__}"
         )
-        raise ValueError(
-            f"{name} sets edition = {edition!r} and workflow_edition = {other!r}, "
-            "which declare different editions; set one"
-        )
-    return edition if edition is not None else other
+        raise ValueError(f"{name} sets workflow_edition, which is now called edition")
+    edition = attrs.get("edition")
+    if not isinstance(edition, str) or not edition.strip():
+        return None
+    return edition if owned or _EDITION_SHAPE.fullmatch(edition) else None
 
 
 _EDITION_SHAPE = re.compile(r"\s*\d{4}\.\d{2}\s*")
-
-
-def _set_value(value: object) -> str | None:
-    return value if isinstance(value, str) and value.strip() else None
 
 
 def _is_rlmesh_type(cls: type) -> bool:

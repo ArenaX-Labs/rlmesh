@@ -155,11 +155,7 @@ pub(crate) async fn run_route(
         ),
         Driven::Local(model) => {
             let decl = &model.shared().decl;
-            (
-                decl.cadence(),
-                Some(decl.has_chunk()),
-                decl.workflow_edition.clone(),
-            )
+            (decl.cadence(), Some(decl.has_chunk()), decl.edition.clone())
         }
         Driven::Served(_) => (Default::default(), None, None),
         Driven::Random => (Default::default(), Some(false), None),

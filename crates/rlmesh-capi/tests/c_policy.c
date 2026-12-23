@@ -264,7 +264,7 @@ int main(void) {
   vt.close = close_model;
   vt.free_user_data = free_model;
   vt.loaded_native_chunk = loaded;
-  vt.workflow_edition = rlmesh_current_workflow_edition();
+  vt.edition = rlmesh_current_workflow_edition();
   RLMeshModel* model = NULL;
   vt.context_corners = RLMESH_CORNER_PREDICT_BATCH;
   CHECK(rlmesh_model_new(&vt, &state, NULL, &model) == RLMESH_ERR_TYPE && model == NULL);

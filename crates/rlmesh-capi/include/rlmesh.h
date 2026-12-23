@@ -543,7 +543,7 @@ struct RLMeshBytes; /* defined below */
 
 /* The newest bare YYYY.MM workflow edition this build knows (static): the value to
  * declare. A served model or factory env runs at its declaration (the vtable's or
- * factory attributes' workflow_edition), else at the oldest edition this build
+ * factory attributes' edition), else at the oldest edition this build
  * knows; a plain env declares nothing. An edition this build does not know is
  * RLMESH_ERR_INVALID_ARGUMENT. */
 RLMESH_API const char* rlmesh_current_workflow_edition(void);
@@ -1829,8 +1829,8 @@ typedef struct RLMeshEnvFactoryAttributes { /* deep-copied at rlmesh_env_factory
   const RLMeshTagParam* const* tag_params;
   size_t tag_params_len; /* () */
   const char* const* reset_options;
-  size_t reset_options_len;     /* () */
-  const char* workflow_edition; /* NULL = None */
+  size_t reset_options_len; /* () */
+  const char* edition;      /* NULL = None */
 } RLMeshEnvFactoryAttributes;
 #define RLMESH_ENV_FACTORY_ATTRIBUTES_INIT \
   {sizeof(RLMeshEnvFactoryAttributes), NULL, NULL, 0, NULL, 0, NULL}
@@ -1998,7 +1998,7 @@ typedef struct RLMeshModelVtable {
   bool has_native_chunk; /* false */
   uint8_t _reserved1[2];
   uint32_t native_chunk; /* static K for describe; 0 with has_native_chunk: ValueError class */
-  const char* workflow_edition;   /* NULL = None */
+  const char* edition;   /* NULL = None */
   const RLMeshLoadKey* load_keys; /* NULL = None: every key reaches load */
   size_t
       load_keys_len; /* entries, deep-copied; non-NULL with 0 = []; NULL with >0: RLMESH_ERR_TYPE */

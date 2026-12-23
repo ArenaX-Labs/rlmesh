@@ -58,6 +58,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
   - `RLMESH_LOCKSTEP_RECORD` is gone: setting it records nothing. Keep an evaluation's episodes with `rlmesh.recorder.Recorder`.
   - A stepped run or a `RemoteEnv` pointed at a robot's address raises `ValueError` at once and says to use the wall clock.
 
+- **An edition is declared as `edition`, and `workflow_edition` is gone.** Before: Python and Rust took both names for one declaration, and C and C++ only the old one. 0.2.0-alpha.6 said that both would stay; this release takes that back. After: `edition` on a Python `EnvFactory` or `Model`, `fn edition()` on a Rust `EnvFactory` or `Policy`, `edition` in C's `RLMeshEnvFactoryAttributes` and `RLMeshModelVtable`, and a static `edition()` in C++. Rust's `Model::workflow_edition()` is `Model::edition()`. A Python class that sets the old name raises `ValueError`: `MyEnv sets workflow_edition, which is now called edition`. A C++ type that has it does not compile, with the same words, and Rust and C refuse it as unknown. Migration: rename it. Nothing changes on the wire: the describe label and the handshake still carry `workflow_edition`, `rlmesh.current_workflow_edition()` and `build_info().workflow_edition` keep their names, and published images are read as before.
+
 ### Added
 
 - **A `Box` may have the shape `()`, as in Gymnasium.** An env with `Box(0, 1, shape=())` can be served and run. The env and the model get a value of shape `()` with its dtype: a NumPy, torch or jax array, an `rlmesh.Tensor`, or a `Tensor` in the other languages. JavaScript gives a list of one number. `contains(0.5)` is true. A dimension of 0 is still refused.

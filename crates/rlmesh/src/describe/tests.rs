@@ -22,7 +22,7 @@ impl Policy for Planner {
         Some(crate::ext::model_spec_from_json(SPEC).unwrap().into())
     }
 
-    fn workflow_edition() -> Option<String> {
+    fn edition() -> Option<String> {
         Some(crate::current_workflow_edition().to_string())
     }
 
@@ -382,21 +382,6 @@ fn a_served_envelope_carries_the_driver_defaults_of_its_shape() {
 }
 
 #[derive(Default)]
-struct DeclaresTwice;
-
-impl EnvFactory for DeclaresTwice {
-    fn edition() -> Option<String> {
-        Some("2026.12".into())
-    }
-    fn workflow_edition() -> Option<String> {
-        Some("2027.06".into())
-    }
-    fn make(&mut self, _: &Kwargs) -> Result<MadeEnv> {
-        Ok(MadeEnv::env(Sized { size: 2 }))
-    }
-}
-
-#[derive(Default)]
 struct DeclaresEdition;
 
 impl EnvFactory for DeclaresEdition {
@@ -409,7 +394,7 @@ impl EnvFactory for DeclaresEdition {
 }
 
 #[test]
-fn a_factory_declares_its_edition_as_edition_and_two_disagreeing_names_are_refused() {
+fn a_factory_declares_its_edition() {
     let envelope = json(
         &describe_json(
             Describable::env_factory::<DeclaresEdition>(),
@@ -418,34 +403,6 @@ fn a_factory_declares_its_edition_as_edition_and_two_disagreeing_names_are_refus
         .unwrap(),
     );
     assert_eq!(envelope["runtime"]["workflow_edition"], "2026.12");
-    for (row, described, text) in [
-        (
-            "a factory",
-            Describable::env_factory::<DeclaresTwice>(),
-            "workflow_edition = \"2027.06\"",
-        ),
-        (
-            "a policy",
-            Describable::model::<TwiceDeclaredPolicy>(),
-            "edition = \"2026.12\"",
-        ),
-    ] {
-        let err = describe_json(described, Default::default()).unwrap_err();
-        assert_eq!(err.class(), ErrorClass::ValueError, "{row}");
-        assert!(err.to_string().contains(text), "{row}: {err}");
-    }
-}
-
-#[derive(Default)]
-struct TwiceDeclaredPolicy;
-
-impl Policy for TwiceDeclaredPolicy {
-    fn edition() -> Option<String> {
-        Some("2026.12".into())
-    }
-    fn workflow_edition() -> Option<String> {
-        Some("2027.06".into())
-    }
 }
 
 #[derive(Default)]
@@ -469,17 +426,8 @@ impl Policy for PolicyDeclaresUnknownEdition {
     }
 }
 
-#[derive(Default)]
-struct PolicyDeclaresOtherName;
-
-impl Policy for PolicyDeclaresOtherName {
-    fn workflow_edition() -> Option<String> {
-        Some("2099.01".into())
-    }
-}
-
 #[test]
-fn an_unknown_edition_under_either_name_is_refused() {
+fn an_unknown_edition_is_refused() {
     for (row, described) in [
         (
             "a factory's edition",
@@ -488,10 +436,6 @@ fn an_unknown_edition_under_either_name_is_refused() {
         (
             "a policy's edition",
             Describable::model::<PolicyDeclaresUnknownEdition>(),
-        ),
-        (
-            "a policy's workflow_edition",
-            Describable::model::<PolicyDeclaresOtherName>(),
         ),
     ] {
         let err = describe_json(described, Default::default()).unwrap_err();

@@ -296,7 +296,7 @@ def test_a_wrapped_policy_declarations_are_the_models() -> None:
     class Policy:
         native_chunk = 2
         allow_fusion = False
-        workflow_edition = "2026.01"
+        edition = "2026.01"
 
         def predict(self, observation: Any) -> Any:
             return 0
@@ -307,9 +307,9 @@ def test_a_wrapped_policy_declarations_are_the_models() -> None:
     model = rlmesh.Model(Policy())
     assert model.native_chunk == 2
     assert model.allow_fusion is False
-    assert model.workflow_edition == "2026.01"
+    assert model.edition == "2026.01"
     bare = rlmesh.Model(lambda obs: 0)
-    assert (bare.native_chunk, bare.allow_fusion, bare.workflow_edition) == (
+    assert (bare.native_chunk, bare.allow_fusion, bare.edition) == (
         None,
         True,
         None,

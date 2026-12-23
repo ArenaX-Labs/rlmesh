@@ -153,7 +153,7 @@ static RLMeshEnvFactory* factory(State* s) {
   RLMeshEnvFactoryAttributes attrs = RLMESH_ENV_FACTORY_ATTRIBUTES_INIT;
   attrs.tag_params = params;
   attrs.tag_params_len = 1;
-  attrs.workflow_edition = rlmesh_current_workflow_edition();
+  attrs.edition = rlmesh_current_workflow_edition();
   RLMeshEnvFactory* f = NULL;
   CHECK(rlmesh_env_factory_new(&vt, s, &attrs, &f) == RLMESH_OK);
   rlmesh_value_free(one);
@@ -614,7 +614,7 @@ int main(int argc, char** argv) {
       const char* served_at = argv[2];
       RLMeshModelVtable vt = RLMESH_MODEL_VTABLE_INIT;
       vt.predict = predict;
-      vt.workflow_edition = rlmesh_current_workflow_edition();
+      vt.edition = rlmesh_current_workflow_edition();
       RLMeshModel* model = NULL;
       CHECK(rlmesh_model_new(&vt, NULL, NULL, &model) == RLMESH_OK);
       RLMeshModelServeOptions opts = RLMESH_MODEL_SERVE_OPTIONS_INIT;

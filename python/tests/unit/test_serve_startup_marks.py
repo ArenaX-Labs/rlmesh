@@ -174,7 +174,7 @@ def test_an_undescribable_target_still_serves(
 
 
 class _Declared(rlmesh.Model):
-    workflow_edition = rlmesh.current_workflow_edition()
+    edition = rlmesh.current_workflow_edition()
 
     def predict(self, observation: object) -> int:
         return 0

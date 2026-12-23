@@ -1458,7 +1458,7 @@ namespace RLMesh.Interop
         public UIntPtr reset_options_len;
 
         [NativeTypeName("const char *")]
-        public sbyte* workflow_edition;
+        public sbyte* edition;
     }
 
     internal partial struct RLMeshEnvFactoryVtable
@@ -1619,7 +1619,7 @@ namespace RLMesh.Interop
         public uint native_chunk;
 
         [NativeTypeName("const char *")]
-        public sbyte* workflow_edition;
+        public sbyte* edition;
 
         [NativeTypeName("const RLMeshLoadKey *")]
         public RLMeshLoadKey* load_keys;

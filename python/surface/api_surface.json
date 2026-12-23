@@ -397,13 +397,6 @@
             "kind": "attribute",
             "signature": "tick_hz: float | None",
             "stability": "Experimental"
-          },
-          "workflow_edition": {
-            "capability": [
-              "env.factory.edition"
-            ],
-            "kind": "attribute",
-            "signature": "workflow_edition: str | None"
           }
         },
         "stability": "Stable"
@@ -723,10 +716,6 @@
           "spec": {
             "kind": "attribute",
             "signature": "spec: object | None"
-          },
-          "workflow_edition": {
-            "kind": "attribute",
-            "signature": "workflow_edition: str | None"
           }
         },
         "signature": "Model(source: Callable[..., object] | object | None = None, *, spec: object | None = None, on_episode_end: LifecycleCallback | None = None, on_close: LifecycleCallback | None = None, trust_entrypoints: bool = False, concurrency: int | None = None) -> None",
@@ -3208,10 +3197,6 @@
           "tick_hz": {
             "kind": "attribute",
             "signature": "tick_hz: float | None"
-          },
-          "workflow_edition": {
-            "kind": "attribute",
-            "signature": "workflow_edition: str | None"
           }
         },
         "stability": "Experimental"
@@ -3323,10 +3308,6 @@
           "spec": {
             "kind": "attribute",
             "signature": "spec: object | None"
-          },
-          "workflow_edition": {
-            "kind": "attribute",
-            "signature": "workflow_edition: str | None"
           }
         },
         "signature": "Model(source: Callable[..., object] | object | None = None, *, spec: object | None = None, on_episode_end: LifecycleCallback | None = None, on_close: LifecycleCallback | None = None, trust_entrypoints: bool = False, concurrency: int | None = None) -> None",
@@ -4093,13 +4074,6 @@
             "kind": "attribute",
             "signature": "tick_hz: float | None",
             "stability": "Experimental"
-          },
-          "workflow_edition": {
-            "capability": [
-              "env.factory.edition"
-            ],
-            "kind": "attribute",
-            "signature": "workflow_edition: str | None"
           }
         },
         "stability": "Stable"
@@ -4208,10 +4182,6 @@
           "spec": {
             "kind": "attribute",
             "signature": "spec: object | None"
-          },
-          "workflow_edition": {
-            "kind": "attribute",
-            "signature": "workflow_edition: str | None"
           }
         },
         "signature": "Model(source: Callable[..., object] | object | None = None, *, spec: object | None = None, on_episode_end: LifecycleCallback | None = None, on_close: LifecycleCallback | None = None, trust_entrypoints: bool = False, concurrency: int | None = None) -> None",
@@ -7010,10 +6980,6 @@
           "tick_hz": {
             "kind": "attribute",
             "signature": "tick_hz: float | None"
-          },
-          "workflow_edition": {
-            "kind": "attribute",
-            "signature": "workflow_edition: str | None"
           }
         },
         "stability": "Experimental"
@@ -7120,10 +7086,6 @@
           "spec": {
             "kind": "attribute",
             "signature": "spec: object | None"
-          },
-          "workflow_edition": {
-            "kind": "attribute",
-            "signature": "workflow_edition: str | None"
           }
         },
         "signature": "Model(source: Callable[..., object] | object | None = None, *, spec: object | None = None, on_episode_end: LifecycleCallback | None = None, on_close: LifecycleCallback | None = None, trust_entrypoints: bool = False, concurrency: int | None = None) -> None",

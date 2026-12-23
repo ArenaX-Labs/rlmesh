@@ -187,7 +187,7 @@ pub(crate) fn construct(
         native_chunk,
         allow_fusion,
         spec,
-        workflow_edition: decl.workflow_edition,
+        edition: decl.edition,
         type_name: decl.type_name,
         load_keys: decl.load_keys,
         trust_entrypoints,
@@ -260,8 +260,8 @@ impl Model {
     }
 
     /// The policy's workflow edition declaration.
-    pub fn workflow_edition(&self) -> Option<&str> {
-        self.shared().decl.workflow_edition.as_deref()
+    pub fn edition(&self) -> Option<&str> {
+        self.shared().decl.edition.as_deref()
     }
 
     /// Release the model: stop every serve still running on it (drain), wait for queued

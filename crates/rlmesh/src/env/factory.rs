@@ -83,12 +83,6 @@ pub trait EnvFactory: Sized {
         None
     }
 
-    /// Another name for [`edition`](Self::edition). Declaring both with different
-    /// editions is an error naming both.
-    fn workflow_edition() -> Option<String> {
-        None
-    }
-
     /// The tags of one discriminant binding (default [`tags`](Self::tags)).
     fn tags_for(params: &Kwargs) -> Result<Option<EnvTags>> {
         let _ = params;
@@ -255,8 +249,7 @@ pub(crate) fn prepare_serve<F: EnvFactory>(
     check_branch_table::<F>()?;
     factory.prepare()?;
     let num_envs = options.num_envs.max(1);
-    let declared = crate::editions::declared_edition(F::edition(), F::workflow_edition())?;
-    let edition = crate::editions::resolve_workflow_edition(declared.as_deref())?;
+    let edition = crate::editions::resolve_workflow_edition(F::edition().as_deref())?;
     let server_options = EnvServerOptions {
         address: Some(address.to_string()),
         options: Some(ServeOptions::default()),

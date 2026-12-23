@@ -320,7 +320,7 @@ def test_native_chunk_comes_from_the_type_and_must_be_valid() -> None:
 
 
 class _WrappedPolicy:
-    workflow_edition = rlmesh.current_workflow_edition()
+    edition = rlmesh.current_workflow_edition()
 
     def load(self, checkpoint: str = "best") -> None:
         _ = checkpoint
@@ -594,14 +594,14 @@ def test_runtime_carries_the_resolved_edition() -> None:
         assert gone not in runtime
 
     class Declared(_TinyModel):
-        workflow_edition = rlmesh.current_workflow_edition()
+        edition = rlmesh.current_workflow_edition()
 
     runtime = rlmesh.describe(Declared)["runtime"]
     assert runtime["workflow_edition"] == rlmesh.current_workflow_edition()
     assert rlmesh.describe_json(Declared) == rlmesh.describe_json(Declared)
 
     class Impossible(_TinyModel):
-        workflow_edition = "1999.01"
+        edition = "1999.01"
 
     with pytest.raises(ValueError, match=r"1999\.01"):
         _ = rlmesh.describe(Impossible)
@@ -610,7 +610,7 @@ def test_runtime_carries_the_resolved_edition() -> None:
     def act(observation: object) -> object:
         return observation
 
-    act.workflow_edition = "1999.01"  # type: ignore[attr-defined]
+    act.edition = "1999.01"  # type: ignore[attr-defined]
     with pytest.raises(ValueError, match=r"1999\.01"):
         _ = rlmesh.describe(Model(act))
 
@@ -677,7 +677,7 @@ def test_check_target_buckets(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) ->
     assert any("env_spec: RuntimeError" in m for m in report.failed), report
 
     class Impossible(_SpeccedModel):
-        workflow_edition = "1999.01"
+        edition = "1999.01"
 
     report = check_target(Impossible)
     assert any("workflow edition" in m for m in report.failed), report
