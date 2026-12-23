@@ -28,7 +28,7 @@ use crate::auth::{Device, Pin};
 use crate::error::SessionError;
 use crate::host::{HostConfig, SessionHost, token_declared};
 #[cfg(feature = "record")]
-use crate::participant::{Participant, ParticipantConfig};
+use crate::participant::{LIVE_WAIT, Participant, ParticipantConfig};
 #[cfg(feature = "record")]
 use crate::record::{Recorder, Rolling};
 use crate::transport::Transport;
@@ -222,6 +222,12 @@ impl SessionServer {
             let recorders = recorders.clone();
             let control = control.clone();
             async move {
+                let start_claim_limit = |session| {
+                    unclaimed
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert(session, std::time::Instant::now());
+                };
                 let mut present: HashMap<SessionId, HashSet<String>> = HashMap::new();
                 while let Some((joined, session, key)) = changes.next().await {
                     let members = present.entry(session).or_default();
@@ -259,10 +265,7 @@ impl SessionServer {
                             Ok(host) => {
                                 info!(%session, "session started for its first participant");
                                 hosts.insert(session, host);
-                                unclaimed
-                                    .lock()
-                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                    .insert(session, std::time::Instant::now());
+                                start_claim_limit(session);
                                 #[cfg(feature = "record")]
                                 if let Some(started) = record(session) {
                                     recorders.lock().await.insert(session, started);
@@ -270,17 +273,24 @@ impl SessionServer {
                             }
                             Err(err) => warn!(%session, %err, "session did not start"),
                         }
-                    // Someone queued behind the last one to leave may already be shaking hands.
-                    } else if empty
-                        && !joined
-                        && !stopped
-                        && !changes.arrival_queued(session)
-                        && let Some(host) = hosts.remove(&session)
-                    {
-                        info!(%session, "session stopped: its last participant left");
+                    } else if empty && !joined && !stopped && hosts.contains_key(&session) {
+                        // Someone queued behind the last one to leave may already be shaking hands.
+                        #[cfg_attr(not(feature = "record"), allow(unused_mut))]
+                        let mut kept = changes.arrival_queued(session);
                         #[cfg(feature = "record")]
-                        finish_recorder(&recorders, session).await;
-                        host.shutdown().await;
+                        if !kept {
+                            finish_recorder(&recorders, session).await;
+                            kept = changes.arrival_queued(session);
+                            if kept && let Some(started) = record(session) {
+                                recorders.lock().await.insert(session, started);
+                            }
+                        }
+                        if kept {
+                            start_claim_limit(session);
+                        } else if let Some(host) = hosts.remove(&session) {
+                            info!(%session, "session stopped: its last participant left");
+                            host.shutdown().await;
+                        }
                     }
                 }
             }
@@ -498,9 +508,12 @@ async fn finish_recorder(recorders: &Recorders, session: SessionId) {
     let started = recorders.lock().await.remove(&session);
     if let Some(started) = started
         && let Ok(Some(recorder)) = started.await
-        && let Err(err) = recorder.finish().await
     {
-        warn!(%session, %err, "recording did not finish cleanly");
+        let participant = recorder.participant().clone();
+        if let Err(err) = recorder.finish().await {
+            warn!(%session, %err, "recording did not finish cleanly");
+        }
+        participant.free_name(LIVE_WAIT).await;
     }
 }
 
@@ -511,189 +524,4 @@ impl Drop for SessionServer {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::net::{IpAddr, Ipv4Addr};
-
-    use super::*;
-    use crate::transport::open_local_listener;
-    use crate::wire::{ParticipantId, SessionKeys};
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_late_delete_of_a_rejoined_members_old_token_keeps_it_beside_others() {
-        let (transport, _) = open_local_listener(IpAddr::from(Ipv4Addr::LOCALHOST))
-            .await
-            .expect("transport");
-        let control = transport.control();
-        let (a, b) = ("rlmesh/test/members/a", "rlmesh/test/members/b");
-        let token = control.liveliness().declare_token(a).await.expect("token");
-        let mut members: HashSet<String> = [a.to_string(), b.to_string()].into();
-        assert!(!member_left(&mut members, a, control).await);
-        assert!(members.contains(a), "a rejoined member stays tracked");
-        assert!(member_left(&mut members, b, control).await);
-        assert_eq!(members, HashSet::from([a.to_string()]));
-        token.undeclare().await.expect("undeclare");
-        assert!(member_left(&mut members, a, control).await);
-        assert!(members.is_empty(), "{members:?}");
-        transport.close().await.expect("close");
-    }
-
-    #[test]
-    fn a_change_is_a_member_of_the_tenant_joining_or_leaving_its_session() {
-        let session = SessionId::new();
-        let arm = format!("rlmesh/v2/cell/s/{session}/p/arm");
-        let recorder = format!("rlmesh/v2/cell/s/{session}/p/{RECORDER}");
-        for (key, tenant, recording, member) in [
-            (&arm, "cell", true, true),
-            (&arm, "other", false, false),
-            (&recorder, "cell", false, true),
-            (&recorder, "cell", true, false),
-        ] {
-            let change = member.then(|| (true, session, key.clone()));
-            assert_eq!(member_change(true, key, tenant, recording), change, "{key}");
-        }
-        assert_eq!(
-            member_change(true, "rlmesh/v2/cell/server", "cell", true),
-            None
-        );
-    }
-
-    #[tokio::test]
-    async fn only_a_later_arrival_in_its_own_session_counts_as_joining_it() {
-        let (changed, arriving) = mpsc::unbounded_channel();
-        let mut changes = Changes {
-            arriving,
-            queued: VecDeque::new(),
-        };
-        let (arm, other) = (SessionId::new(), SessionId::new());
-        let sent = [
-            (true, arm, "one"),
-            (false, arm, "one"),
-            (true, other, "three"),
-            (false, arm, "zero"),
-            (true, arm, "two"),
-            (false, arm, "two"),
-        ]
-        .map(|(joined, session, key)| (joined, session, key.to_string()));
-        for change in &sent {
-            changed.send(change.clone()).expect("sent");
-        }
-        drop(changed);
-        let mut taken = Vec::new();
-        let mut arrivals = Vec::new();
-        while let Some(change) = changes.next().await {
-            taken.push(change);
-            arrivals.push(changes.arrival_queued(arm));
-        }
-        assert_eq!(taken, sent, "looking ahead changes no order");
-        assert_eq!(arrivals, [true, true, true, true, false, false]);
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_session_goes_on_when_someone_joins_behind_the_last_one_to_leave() {
-        let (transport, _) = open_local_listener(IpAddr::from(Ipv4Addr::LOCALHOST))
-            .await
-            .expect("transport");
-        let tenant = crate::wire::TenantId::new("joiner").expect("tenant");
-        let session = SessionId::new();
-        let keys = SessionKeys::new(&tenant, session);
-        let host = keys.host_liveliness();
-        let [one, two] =
-            ["one", "two"].map(|name| keys.participant(&ParticipantId::new(name).expect("id")));
-        let server =
-            SessionServer::start(transport.clone(), HostConfig::new(tenant.clone(), session))
-                .await
-                .expect("server");
-        let control = transport.control();
-        let tokens = control
-            .liveliness()
-            .declare_subscriber(format!("rlmesh/v2/{tenant}/s/**"))
-            .history(true)
-            .await
-            .expect("subscriber");
-        let next = async |kind: SampleKind, wanted: &str| {
-            loop {
-                let sample = tokens.recv_async().await.expect("a token");
-                let key = sample.key_expr().as_str();
-                if (sample.kind(), key) == (kind, wanted) {
-                    return;
-                }
-                assert_ne!((sample.kind(), key), (SampleKind::Delete, host.as_str()));
-            }
-        };
-        let token = async |key: String| {
-            control
-                .liveliness()
-                .declare_token(key)
-                .await
-                .expect("token")
-        };
-        next(SampleKind::Put, &host).await;
-
-        let held = server.hosts.lock().await;
-        let one = token(one).await;
-        one.undeclare().await.expect("undeclare");
-        let two = token(two).await;
-        let last = SessionKeys::new(&tenant, SessionId::new());
-        let marker = last.participant(&ParticipantId::new("marker").expect("id"));
-        let _marker = token(marker.clone()).await;
-        next(SampleKind::Put, &marker).await;
-        drop(held);
-        next(SampleKind::Put, &last.host_liveliness()).await;
-
-        two.undeclare().await.expect("undeclare");
-        next(SampleKind::Delete, &host).await;
-        server.shutdown().await;
-        transport.close().await.expect("close");
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_token_alone_keeps_no_session_and_sessions_stop_at_the_limit() {
-        let (transport, _) = open_local_listener(IpAddr::from(Ipv4Addr::LOCALHOST))
-            .await
-            .expect("transport");
-        let tenant = crate::wire::TenantId::new("limits").expect("tenant");
-        let config = HostConfig::new(tenant.clone(), SessionId::new());
-        let server = SessionServer::start(transport.clone(), config)
-            .await
-            .expect("server");
-        server.stop_unclaimed_after(std::time::Duration::from_millis(300));
-        let token = |session: SessionId| {
-            let control = transport.control().clone();
-            let key = format!("rlmesh/v2/{tenant}/s/{session}/p/stranger");
-            async move {
-                control
-                    .liveliness()
-                    .declare_token(key)
-                    .await
-                    .expect("token")
-            }
-        };
-        let wait_for = |want: usize| {
-            let server = &server;
-            async move {
-                for _ in 0..200 {
-                    if server.sessions().await.len() == want {
-                        return true;
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                }
-                false
-            }
-        };
-        let stranger = SessionId::new();
-        let _token = token(stranger).await;
-        assert!(wait_for(2).await, "a token starts its session");
-        assert!(wait_for(1).await, "no participant attached: it stops");
-
-        server.limit_sessions(1);
-        let _other = token(SessionId::new()).await;
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        assert_eq!(
-            server.sessions().await.len(),
-            1,
-            "at the limit, none starts"
-        );
-        server.shutdown().await;
-        transport.close().await.expect("close");
-    }
-}
+mod tests;
