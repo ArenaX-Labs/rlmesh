@@ -2522,21 +2522,20 @@ template <class T>
 using tag_params_expression = decltype((void)T::tag_params());
 template <class T>
 using spec_expression = decltype((void)T::spec());
-// `Member` is the type of `&T::name`: a pointer to an object only for static data.
-template <class Member>
-using static_data =
-    std::enable_if_t<std::is_pointer_v<Member> && std::is_object_v<std::remove_pointer_t<Member>>>;
+// Takes `&T::name` of static data alone: a function or a member of an object does not fit.
+template <class D, std::enable_if_t<std::is_object_v<D>, int> = 0>
+void static_data(const D*);
 template <class T>
 using allow_fusion_expression =
-    std::void_t<static_data<decltype(&T::allow_fusion)>, decltype(bool{T::allow_fusion})>;
+    decltype(static_data(&T::allow_fusion), (void)static_cast<bool>(T::allow_fusion));
 template <class T>
 using native_chunk_expression =
-    std::void_t<static_data<decltype(&T::native_chunk)>, decltype(T::native_chunk.has_value()),
-                decltype(static_cast<uint32_t>(*T::native_chunk))>;
+    decltype(static_data(&T::native_chunk), (void)T::native_chunk.has_value(),
+             (void)static_cast<uint32_t>(*T::native_chunk));
 template <class T>
 using load_keys_expression =
-    std::void_t<static_data<decltype(&T::load_keys)>, decltype(std::begin(T::load_keys)->name),
-                decltype(std::begin(T::load_keys)->required)>;
+    decltype(static_data(&T::load_keys), (void)std::begin(T::load_keys)->name,
+             (void)std::begin(T::load_keys)->required);
 template <class T>
 using reset_member_expression = decltype(&T::reset);
 template <class T>
@@ -2669,24 +2668,25 @@ struct OptionalAttributes {
   OptionalAttributes& operator=(const OptionalAttributes&) = delete;
 };
 template <class E>
-E& shared_object(void* u) {
-  return **static_cast<std::shared_ptr<E>*>(u);
-}
-/// The callbacks of an env's optional members, on the object `Object` finds behind the user data.
-template <class E, E& (*Object)(void*), class Vtable>
+struct SharedObject {
+  static E& of(void* u) { return **static_cast<std::shared_ptr<E>*>(u); }
+};
+/// The callbacks of an env's optional members, on the object `Owner::of` finds behind the user
+/// data.
+template <class E, class Owner, class Vtable>
 void optional_slots(Vtable& vt) {
   if constexpr (is_detected<render_expression, E>)
     vt.render = [](void* u, RLMeshValue** out) noexcept {
       return callback(
           [&] {
-            auto v = Object(u).render();
+            auto v = Owner::of(u).render();
             if (v) *out = v->clone_raw();
           },
           RLMESH_ERR_ENVIRONMENT);
     };
   if constexpr (is_detected<close_expression, E>)
     vt.close = [](void* u) noexcept {
-      return callback([&] { Object(u).close(); }, RLMESH_ERR_ENVIRONMENT);
+      return callback([&] { Owner::of(u).close(); }, RLMESH_ERR_ENVIRONMENT);
     };
 }
 inline std::vector<Value> copies_of(const RLMeshValue* const* values, size_t count) {
@@ -2766,7 +2766,7 @@ class Env {
             },
             RLMESH_ERR_ENVIRONMENT);
       };
-    detail::optional_slots<E, detail::shared_object<E>>(vt);
+    detail::optional_slots<E, detail::SharedObject<E>>(vt);
     vt.free_user_data = detail::delete_state<std::shared_ptr<E>>;
     RLMeshEnv* p = nullptr;
     detail::check_status(rlmesh_env_new(&vt, state.get(), &attrs, &p));
@@ -2849,7 +2849,7 @@ class VectorEnv {
           },
           RLMESH_ERR_ENVIRONMENT);
     };
-    detail::optional_slots<E, State::of>(vt);
+    detail::optional_slots<E, State>(vt);
     vt.free_user_data = detail::delete_state<State>;
     RLMeshVectorEnv* p = nullptr;
     detail::check_status(rlmesh_vector_env_new(&vt, state.get(), &attrs, &p));
