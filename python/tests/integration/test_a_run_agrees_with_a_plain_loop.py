@@ -749,7 +749,7 @@ def test_the_recorders_files(
             tuple(one[key] for key in ("seed", "steps", "reward", "success"))
             for one in workload["episodes"]
         ]
-        assert kept == [(e.seed, e.steps, e.reward, e.success) for e in finished]
+        assert kept == [(e.seed, e.steps, e.reward, e.success) for e in ordered]
         for one in workload["episodes"]:
             videos = [root / media["path"] for media in one.get("media", [])]
             named = [str(one["seed"])] if one["steps"] else []
