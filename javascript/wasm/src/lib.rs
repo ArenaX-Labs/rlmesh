@@ -166,13 +166,8 @@ impl Streams {
         set(&o, "ageMs", now_ms - captured);
         set(&o, "format", format);
         if format == "numbers" {
-            let mut values = Vec::new();
-            decl::unpack_f64(
-                &stream.spec.fields,
-                &stream.spec.layout,
-                &sample.payload,
-                &mut values,
-            );
+            let values =
+                decl::unpack_f64(&stream.spec.fields, &stream.spec.layout, &sample.payload);
             set(&o, "data", Float64Array::from(&values[..]));
         } else {
             set(&o, "data", Uint8Array::from(&sample.payload[..]));
@@ -191,7 +186,7 @@ impl Streams {
             set(&o, "height", height);
         }
         if let Some(applied) = sample.applied {
-            set(&o, "mode", decl::edge_mode_name(applied.mode));
+            set(&o, "mode", applied.mode.to_string());
         }
         Ok(o.into())
     }
@@ -269,7 +264,11 @@ impl ControlSession {
         {
             let mine = self.me.as_ref().and_then(|me| snapshot.binding(me));
             set(event, "changed", true);
-            set(event, "mode", decl::mode_name(snapshot.mode));
+            set(
+                event,
+                "mode",
+                snapshot.mode.to_string().to_ascii_lowercase(),
+            );
             set(
                 event,
                 "modeReason",
