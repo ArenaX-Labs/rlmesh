@@ -6,15 +6,11 @@ use super::{body, core, manipulation};
 
 pub const KINDS: [&str; 5] = ["image/", "proprio/", "text/", "action/", "command/"];
 
-pub fn is_known_kind(role: &str) -> bool {
-    match role.split_once('/') {
-        Some((kind, _)) => kind == "x" || KINDS.contains(&format!("{kind}/").as_str()),
-        None => true,
-    }
-}
-
 pub fn check_role(role: &str) -> Result<(), String> {
-    if !is_known_kind(role) {
+    let known = role
+        .split_once('/')
+        .is_none_or(|(kind, _)| kind == "x" || KINDS.contains(&format!("{kind}/").as_str()));
+    if !known {
         return Err(format!(
             "role {role:?} carries a kind this core does not define; the kinds are {KINDS:?}. \
              Use one of them, or prefix a deliberately non-standard role with the x/ escape \
@@ -24,13 +20,9 @@ pub fn check_role(role: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Still accepted, as older specs declare such roles.
-pub fn is_kindless(role: &str) -> bool {
-    !role.contains('/')
-}
-
+/// A role without a kind is still accepted, as older specs declare such roles.
 pub fn kindless_hint(role: &str) -> Option<String> {
-    is_kindless(role).then(|| {
+    (!role.contains('/')).then(|| {
         format!(
             "{role:?} names no kind, so the closed-kind check never sees it: prefix it with \
              one of {KINDS:?}, or with the x/ escape if it is deliberately non-standard \
@@ -67,13 +59,9 @@ pub fn is_known_role(name: &str) -> bool {
     role_def(name).is_some()
 }
 
-/// Deliberately outside the registry. Such a role binds only to the identical string.
-pub fn is_escape_role(name: &str) -> bool {
-    name.starts_with("x/")
-}
-
+/// An `x/` role is outside the registry on purpose, and binds only to the identical string.
 pub fn is_sanctioned_role(name: &str) -> bool {
-    is_escape_role(name) || is_known_role(name)
+    name.starts_with("x/") || is_known_role(name)
 }
 
 #[cfg(test)]
