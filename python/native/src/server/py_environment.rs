@@ -468,18 +468,12 @@ pub fn derive_env_contract(env_ref: &Bound<'_, PyAny>) -> PyResult<(EnvContract,
     let observation_space = crate::spaces::parse_space(&obs_space_py)?;
     let action_space = crate::spaces::parse_space(&action_space_py)?;
 
-    let env_id = if env_ref.hasattr("spec")? {
-        let spec = env_ref.getattr("spec")?;
-        if !spec.is_none() && spec.hasattr("id")? {
-            spec.getattr("id")?
-                .extract::<String>()
-                .unwrap_or_else(|_| String::from("UnknownEnv-v1"))
-        } else {
-            String::from("UnknownEnv-v1")
-        }
-    } else {
-        String::from("UnknownEnv-v1")
-    };
+    let spec = env_ref.getattr_opt("spec")?.filter(|spec| !spec.is_none());
+    let env_id = match spec {
+        Some(spec) if spec.hasattr("id")? => spec.getattr("id")?.extract::<String>().ok(),
+        _ => None,
+    }
+    .unwrap_or_else(|| rlmesh::binding::env::UNKNOWN_ENV_ID.to_owned());
 
     let env_contract = EnvContract {
         id: env_id,
