@@ -432,6 +432,13 @@ def test_a_wrong_batch_is_refused_alike_by_every_client(client: Any) -> None:
             "expected 2 batched values, got 3",
         ),
         ([{"arm": array(STATE)}] * 2, TypeError, ""),
+        ({"arm": None}, TypeError, ""),
+        ({"arm": 1.0}, ValueError, "expected 2 batched values, got one number"),
+        (
+            {"arm": np.float32(1)},
+            ValueError,
+            "expected 2 batched values, got one number",
+        ),
     ]
     envs = [Keyed(ARM), Keyed(ARM)]
     server = rlmesh.EnvServer(envs, "127.0.0.1:0")
