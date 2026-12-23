@@ -243,7 +243,7 @@ fn reserve_session_port() -> (u16, tokio::net::TcpSocket) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_driver_waits_for_a_model_not_up_yet_and_never_hosts_its_session() {
+async fn a_driver_waits_for_a_model_not_up_yet() {
     let (port, reserved) = reserve_session_port();
     let address = format!("127.0.0.1:{port}/echo");
     let connecting = tokio::spawn({
