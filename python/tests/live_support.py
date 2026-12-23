@@ -37,10 +37,6 @@ def participant(session: str, name: str) -> str:
     return f"{session.partition('#')[0].rstrip('/')}/{name}"
 
 
-def session_of(address: str) -> str:
-    return address.rsplit("/", 1)[0]
-
-
 def free_host_port() -> str:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
