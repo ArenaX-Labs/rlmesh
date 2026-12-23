@@ -179,8 +179,8 @@ mod link;
 mod single;
 mod vector;
 
-pub use client_core::{CoreConnect, EnvClientCore};
-pub(crate) use client_core::{decode_render_frame, decode_render_png};
+pub(crate) use client_core::decode_render_png;
+pub use client_core::{CoreConnect, EnvClientCore, decode_render_frame};
 pub(crate) use link::{ENV_HELD, lockstep_error, no_env_at};
 pub use single::RemoteEnv;
 pub use vector::RemoteVectorEnv;
@@ -242,7 +242,8 @@ impl RemoteEnvOptions {
     }
 }
 
-pub(crate) fn normalize_connect_address(address: Option<&str>) -> Result<String> {
+#[doc(hidden)]
+pub fn normalize_connect_address(address: Option<&str>) -> Result<String> {
     let address = address.ok_or_else(|| Error::invalid_argument("address is required"))?;
     Ok(ConnectAddress::env(address)?.as_str())
 }
@@ -251,7 +252,8 @@ pub(crate) fn normalize_timeout(timeout: Option<Duration>) -> Option<Duration> {
     timeout.filter(|timeout| !timeout.is_zero())
 }
 
-pub(crate) fn timeout_from_secs(value: Option<f64>, field: &str) -> Result<Option<Duration>> {
+#[doc(hidden)]
+pub fn timeout_from_secs(value: Option<f64>, field: &str) -> Result<Option<Duration>> {
     match value {
         None => Ok(None),
         Some(seconds) => Duration::try_from_secs_f64(seconds)

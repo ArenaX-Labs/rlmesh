@@ -31,7 +31,7 @@ pub use rlmesh_session::wire::version::PROTOCOL_GENERATION;
 
 pub use crate::ready::{Announce, Ready, set_ready_hook};
 
-use crate::{Error, Metadata, Result, Tensor, Value};
+use crate::{Error, Result, Tensor, Value};
 
 pub type AdvisoryHook = Box<dyn Fn(&str) + Send + Sync>;
 pub static ADVISORY_HOOK: std::sync::OnceLock<AdvisoryHook> = std::sync::OnceLock::new();
@@ -88,29 +88,11 @@ pub fn box_uniform(
     crate::spaces::Box::from_spec(spec)
 }
 
-pub fn value_from_space(
-    spec: &rlmesh_spaces::SpaceSpec,
-    value: rlmesh_spaces::SpaceValue,
-) -> Result<Value> {
-    crate::value::space_codec::value_from_space(spec, value)
-}
-
-pub fn value_to_space(
-    spec: &rlmesh_spaces::SpaceSpec,
-    value: &Value,
-) -> Result<rlmesh_spaces::SpaceValue> {
-    crate::value::space_codec::value_to_space(spec, value)
-}
+pub use crate::value::space_codec::{value_from_space, value_to_space};
 
 pub use crate::value::place::{Edge, Fit, Place, range};
 
-pub fn metadata_to_wire(map: &Metadata) -> Result<rlmesh_spaces::MetaMap> {
-    crate::value::meta_codec::metadata_to_wire(map)
-}
-
-pub fn metadata_from_wire(map: rlmesh_spaces::MetaMap) -> Metadata {
-    crate::value::meta_codec::metadata_from_wire(map)
-}
+pub use crate::value::meta_codec::{metadata_from_wire, metadata_to_wire};
 
 pub fn json_to_value(json: serde_json::Value) -> Value {
     crate::specs::json_to_value(json)
@@ -268,9 +250,7 @@ impl AttachedError {
     }
 }
 
-pub fn check_model_call() -> Result<()> {
-    crate::warnings::check_cancelled()
-}
+pub use crate::warnings::check_cancelled as check_model_call;
 
 impl PartialEq for AttachedError {
     fn eq(&self, other: &Self) -> bool {
@@ -312,9 +292,7 @@ pub fn env_server_join_abandoned(server: &crate::EnvServer) {
     server.join_abandoned();
 }
 
-pub fn env_factory_check<F: crate::EnvFactory>() -> Result<()> {
-    crate::env::factory::check_branch_table::<F>()
-}
+pub use crate::env::factory::check_branch_table as env_factory_check;
 
 pub fn describe_native_json<'a>(
     obj: impl Into<crate::Describable<'a>>,

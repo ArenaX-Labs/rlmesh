@@ -28,18 +28,9 @@ pub fn check_env_chunk(contract: &rlmesh_spaces::EnvContract) -> crate::Result<(
         .map_err(crate::Error::invalid_argument)
 }
 
-pub fn normalize_connect_address(address: Option<&str>) -> crate::Result<String> {
-    crate::env::client::normalize_connect_address(address)
-}
+pub use crate::env::client::normalize_connect_address;
 
 /// `None` and zero are no timeout.
-pub fn client_timeout_from_secs(
-    value: Option<f64>,
-    field: &str,
-) -> crate::Result<Option<std::time::Duration>> {
-    crate::env::client::timeout_from_secs(value, field)
-}
+pub use crate::env::client::timeout_from_secs as client_timeout_from_secs;
 
-pub fn decode_render_frame(png: &[u8]) -> crate::Result<(Vec<usize>, Vec<u8>)> {
-    crate::env::client::decode_render_frame(png)
-}
+pub use crate::env::client::decode_render_frame;

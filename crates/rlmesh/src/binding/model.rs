@@ -13,7 +13,7 @@ pub use crate::model::types::{EpisodeInfo, HistoryFrame, ModelObservation, Model
 pub use crate::model::{DynPolicy, PolicyDecl};
 
 use crate::model::facade::RunSlot;
-use crate::{Corners, Error, Kwargs, Model, ModelOptions, Result};
+use crate::{Corners, Error, Model, Result};
 
 pub fn model_handler(model: &Model) -> AdaptedModelHandler {
     crate::model::bridge::engine_handler(Arc::clone(model.shared()))
@@ -28,14 +28,7 @@ pub fn corners_from_bits(bits: u32) -> Result<Corners> {
     Ok(Corners::from_bits(bits))
 }
 
-pub fn new_model(
-    policy: Box<dyn DynPolicy>,
-    decl: PolicyDecl,
-    options: ModelOptions,
-    config: Option<Kwargs>,
-) -> Result<Model> {
-    crate::model::construct(policy, decl, options, config)
-}
+pub use crate::model::facade::construct as new_model;
 
 pub fn served_model(address: &str) -> Result<crate::RemoteModel> {
     // The address may carry a key: errors show it without.
@@ -86,21 +79,7 @@ pub struct PreparedModel {
     pub has_chunk: Option<bool>,
 }
 
-pub fn run_prepared(
-    model: PreparedModel,
-    env: crate::EnvTarget<'_>,
-    options: crate::RunOptions<'_>,
-) -> Result<crate::RunResult> {
-    crate::run::run_prepared(model, env, options)
-}
-
-pub fn bind_prepared<'a>(
-    model: PreparedModel,
-    env: crate::EnvTarget<'a>,
-    options: crate::BindOptions<'a>,
-) -> Result<crate::Binding<'a>> {
-    crate::run::bind_prepared(model, env, options)
-}
+pub use crate::run::{adapted_env, bind_prepared, run_prepared};
 
 /// For targets the facade cannot build itself, such as a Python env server.
 pub trait EnvAdapter: Send {
@@ -119,11 +98,6 @@ pub struct AdaptedEnv {
     /// An object in the caller's process: hooks and viewers reach it other than through the run's
     /// events.
     pub local: bool,
-}
-
-/// The core opens and releases it, also with no budget and after a failed connection.
-pub fn adapted_env(adapter: Box<dyn EnvAdapter>) -> crate::EnvTarget<'static> {
-    crate::run::adapted_env(adapter)
 }
 
 pub(crate) struct OwnedTarget {
@@ -158,19 +132,11 @@ impl Drop for OwnedTarget {
     }
 }
 
-pub fn with_caller_poll<R>(poll: Arc<dyn Fn() + Send + Sync>, call: impl FnOnce() -> R) -> R {
-    crate::drive::with_caller_poll(poll, call)
-}
+pub use crate::drive::with_caller_poll;
 
 pub use crate::run::RunFrame;
 
-pub fn adapter_value(value: &crate::Value) -> Result<rlmesh_adapters::v1::Value> {
-    crate::model::bridge::to_adapter(value)
-}
-
-pub fn facade_value(value: rlmesh_adapters::v1::Value) -> Result<crate::Value> {
-    crate::model::bridge::from_adapter(value)
-}
+pub use crate::model::bridge::{from_adapter as facade_value, to_adapter as adapter_value};
 
 pub fn claim_run(gate: Arc<std::sync::atomic::AtomicBool>) -> Result<Arc<RunSlot>> {
     RunSlot::claim(gate).map(Arc::new)

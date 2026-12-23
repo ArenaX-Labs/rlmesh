@@ -1,3 +1,5 @@
+#![allow(missing_docs)]
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -52,7 +54,7 @@ pub(crate) fn engine_handler_configured(
     )
 }
 
-pub(crate) fn to_adapter(value: &Value) -> Result<AdapterValue> {
+pub fn to_adapter(value: &Value) -> Result<AdapterValue> {
     Ok(match value {
         Value::Tensor(tensor) => AdapterValue::Tensor(tensor.core().clone()),
         Value::Text(text) => AdapterValue::Text(text.clone()),
@@ -77,7 +79,7 @@ pub(crate) fn to_adapter(value: &Value) -> Result<AdapterValue> {
     })
 }
 
-pub(crate) fn from_adapter(value: AdapterValue) -> Result<Value> {
+pub fn from_adapter(value: AdapterValue) -> Result<Value> {
     Ok(match value {
         AdapterValue::None => Value::None,
         AdapterValue::Bool(b) => Value::Bool(b),

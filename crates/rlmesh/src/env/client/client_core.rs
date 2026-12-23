@@ -489,7 +489,7 @@ impl EnvClientCore {
     }
 }
 
-pub(crate) fn decode_render_frame(png: &[u8]) -> Result<(Vec<usize>, Vec<u8>)> {
+pub fn decode_render_frame(png: &[u8]) -> Result<(Vec<usize>, Vec<u8>)> {
     use image::{DynamicImage, ImageFormat};
 
     let image = image::load_from_memory_with_format(png, ImageFormat::Png)

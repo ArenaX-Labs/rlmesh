@@ -14,7 +14,6 @@ pub(crate) mod types;
 
 pub use context::{BatchPredictContext, EpisodeState, PredictContext};
 pub(crate) use facade::check_native_chunk;
-pub(crate) use facade::construct;
 pub use facade::{DynPolicy, Model, ModelOptions, ModelServeOptions, PolicyDecl};
 pub use policy::{
     Corners, LoadKey, NO_ADAPTER, Policy, Preprocess, SpecArg, WithContext, with_context,
