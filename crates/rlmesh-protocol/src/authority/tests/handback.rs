@@ -169,6 +169,25 @@ fn a_lease_that_only_ran_out_still_goes_back_to_whom_it_was_taken_from() {
 }
 
 #[test]
+fn a_robot_that_stopped_on_its_own_ends_the_memory_of_whom_its_part_was_taken_from() {
+    let mut f = armed();
+    f.grant("model", "cmd1", 1).expect("model");
+    f.grant("operator", "cmd1", 2).expect("operator preempts");
+    let stopped = Command::EnterSafe {
+        reason: "lease lapsed by the edge clock".into(),
+        code: ReasonCode::EdgeLeaseLapsed,
+    };
+    f.run("robot", stopped, 3).expect("reported");
+    let robot = pid("robot");
+    f.run("operator", Command::Rearm { robot }, 4)
+        .expect("re-armed");
+    let again = f.grant("operator", "cmd1", 5).expect("free again");
+    let (status, why) = refusal(hand_back(&mut f, &again, "model"));
+    assert_eq!(status, CtlStatus::InvalidRequest);
+    assert!(why.contains("took it from nobody"), "{why}");
+}
+
+#[test]
 fn a_hand_back_is_still_told_once_the_giver_has_left() {
     let mut f = armed();
     f.grant("model", "cmd1", 1).expect("model");

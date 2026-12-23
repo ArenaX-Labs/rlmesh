@@ -1854,11 +1854,26 @@ async fn hands_back_though_a_lease_ran_out(whose: PriorityClass) {
         model.participant().set_heartbeats_enabled(true);
     }
     let handed = operator.hand_back().await.expect("handed back");
-    assert_eq!(handed.not_to, []);
-    if whose == PriorityClass::Operator {
-        assert_eq!(handed.to, [model.participant().id().clone()]);
+    // The robot may notice before the host that the lease ran out. It then stopped on its own,
+    // and nobody is handed anything.
+    let ended = world.host.snapshot().ended;
+    let stopped = ended.iter().any(|e| {
+        &e.lease.holder == operator.participant().id() && e.reason.code == ReasonCode::VoidedBySafe
+    });
+    let to_model = [model.participant().id().clone()];
+    if whose == PriorityClass::Operator && stopped {
+        assert_eq!(
+            (&handed.to[..], &handed.not_to[..]),
+            (&[][..], &to_model[..])
+        );
+        assert_eq!(model.parked().len(), 1);
+    } else {
+        assert_eq!(handed.not_to, []);
+        if whose == PriorityClass::Operator {
+            assert_eq!(handed.to, to_model);
+        }
+        wait_until("the model driving again", || driven_to(&log, 1.0)).await;
     }
-    wait_until("the model driving again", || driven_to(&log, 1.0)).await;
     model.stop();
     run.join().expect("run thread").0.expect("clean stop");
     stop.store(true, Ordering::Relaxed);
