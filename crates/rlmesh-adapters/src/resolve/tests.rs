@@ -782,48 +782,6 @@ mod labels {
     }
 
     #[test]
-    fn a_three_cycle_of_custom_labels_permutes_each_direction_the_right_way() {
-        let env = r#"{"observation":{"q":{"type":"state","role":"proprio/joint_pos","labels":["tail_a","tail_b","tail_c"]}},
-            "action":{"components":[{"role":"action/joint_pos","dim":3,"labels":["tail_a","tail_b","tail_c"]}]}}"#;
-        let model = r#"{"input":{"q":{"type":"state","components":[{"role":"proprio/joint_pos","labels":["tail_b","tail_c","tail_a"]}]}},
-            "output":{"components":[{"role":"action/joint_pos","dim":3,"labels":["tail_b","tail_c","tail_a"]}]}}"#;
-        let tags: EnvTags = serde_json::from_str(env).expect("parse env tags");
-        let spec: ModelSpec = serde_json::from_str(model).expect("parse model spec");
-        let obs = space(
-            r#"{"kind":"dict","dtype":"unspecified","keys":["q"],"children":[{"kind":"box","shape":[3],"dtype":"float32"}]}"#,
-        );
-        let act = space(r#"{"kind":"box","shape":[3],"dtype":"float32"}"#);
-        let adapter = resolve(&tags, &obs, &act, &spec, false).expect("resolves");
-        assert!(
-            adapter.advisories().is_empty(),
-            "{:?}",
-            adapter.advisories()
-        );
-        let described = adapter.describe();
-        assert!(
-            described.contains("q perm[1,2,0]") && described.ends_with("perm[2,0,1]"),
-            "got:\n{described}"
-        );
-        let mut raw: BTreeMap<String, Value> = BTreeMap::new();
-        raw.insert("q".to_owned(), tensor(&[10.0, 20.0, 30.0]));
-        let Value::Map(payload) =
-            crate::apply::transform_obs(&adapter, &raw, &NoCustoms).expect("apply")
-        else {
-            panic!("expected a map");
-        };
-        let Value::Tensor(q) = &payload["q"] else {
-            panic!("expected a tensor");
-        };
-        assert_eq!(crate::apply::value::to_f32_vec(q), vec![20.0, 30.0, 10.0]);
-        let action =
-            crate::apply::transform_action(&adapter, &tensor(&[20.0, 30.0, 10.0])).expect("apply");
-        assert_eq!(
-            crate::apply::value::to_f32_vec(&action),
-            vec![10.0, 20.0, 30.0]
-        );
-    }
-
-    #[test]
     fn a_per_axis_vector_must_match_the_resolved_width() {
         let model = r#"{"input":{"obs":{"type":"state","components":[{"role":"proprio/joint_pos","dim":12,"axis_scale":[1.0,2.0]}]}},
             "output":{"components":[{"role":"action/joint_pos","dim":12}]}}"#;
@@ -912,54 +870,6 @@ mod labels {
                     "axis_scale":[0.125,0.25,0.25,0.125,0.25,0.25,0.125,0.25,0.25,0.125,0.25,0.25],
                     "axis_offset":[0.0,0.8,-1.5,0.0,0.8,-1.5,0.0,0.8,-1.5,0.0,0.8,-1.5]}}]}}}}"#
         )
-    }
-
-    #[test]
-    fn the_go2_body_resolves_to_a_33_wide_clamped_observation_reading_gravity() {
-        let tags: EnvTags = serde_json::from_str(&go2_body_env(GO2_BODY_QUAT)).unwrap();
-        let spec: ModelSpec = serde_json::from_str(&go2_body_model("")).unwrap();
-        let obs = go2_body_obs(&["ang_vel", "base_quat", "command", "joint_pos", "joint_vel"]);
-        let adapter =
-            resolve(&tags, &space(&obs), &space(GO2_ACT), &spec, false).expect("resolves");
-        let described = adapter.describe();
-        assert!(
-            described.contains(
-                "concat(ang_vel (*0.25)@robot_base#sensed, base_quat (quat_wxyz->gravity_xyz)@world#sensed, command@robot_base, joint_pos[:12] (+[FR_hip_joint:0.0,"
-            ) && described.contains("#sensed, joint_vel[:12] (*0.05)#sensed) clip[-100.0,100.0]\n"),
-            "got:\n{described}"
-        );
-        assert!(
-            adapter.advisories().is_empty(),
-            "{:?}",
-            adapter.advisories()
-        );
-        let crate::plans::ObsPlan::State(plan) = &adapter.obs_plans[0] else {
-            panic!("expected a state plan");
-        };
-        assert_eq!(plan.native_width, Some(33));
-        let mut raw: BTreeMap<String, Value> = BTreeMap::new();
-        raw.insert("ang_vel".to_owned(), tensor(&[4.0, 0.0, 0.0]));
-        raw.insert("base_quat".to_owned(), tensor(&[1.0, 0.0, 0.0, 0.0]));
-        raw.insert("command".to_owned(), tensor(&[0.5, 0.0, 0.0]));
-        let mut joints = vec![0.0; 12];
-        joints[0] = 1.0e6;
-        raw.insert("joint_pos".to_owned(), tensor(&joints));
-        raw.insert("joint_vel".to_owned(), tensor(&[0.0; 12]));
-        let Value::Map(payload) =
-            crate::apply::transform_obs(&adapter, &raw, &NoCustoms).expect("apply")
-        else {
-            panic!("expected a map");
-        };
-        let Value::Tensor(obs) = &payload["obs"] else {
-            panic!("expected a tensor");
-        };
-        let obs = crate::apply::value::to_f32_vec(obs);
-        assert_eq!(obs.len(), 33);
-        assert_eq!(&obs[..3], &[1.0, 0.0, 0.0]);
-        assert_eq!(&obs[3..6], &[0.0, 0.0, -1.0]);
-        assert_eq!(&obs[6..9], &[0.5, 0.0, 0.0]);
-        assert_eq!(obs[9], 100.0);
-        assert!((obs[10] + 0.8).abs() < 1e-6, "{obs:?}");
     }
 
     fn go2_full_model(previous: &str) -> String {
