@@ -8,7 +8,7 @@ the measured pose, then let the model drive.
     uv run python examples/python/robots/shadow_first.py
     uv run python examples/python/robots/shadow_first.py --drive
 
-README.md has the steps to take on a real robot.
+docs/guides/drive-a-robot.md has the steps to take on a real robot.
 """
 
 from __future__ import annotations

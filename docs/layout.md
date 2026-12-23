@@ -16,7 +16,7 @@ RLMesh is one Rust core with a binding per language. This page says where each p
 | `conformance/`                   | The conformance catalogue, driver, Python program and binding files                                |
 | `tests/parity/`, `tests/system/` | Tests that span languages: the generated defaults check and the installed-wheel harness            |
 | `tools/`                         | Scripts that serve the whole repo: `dev/`, `release/`, `policy/` and `registry.py`                 |
-| `docs/`                          | Maintainer docs, specs and editions                                                                |
+| `docs/`                          | Maintainer docs, specs and editions, and `docs/guides/` for users                                  |
 
 ## A language directory
 

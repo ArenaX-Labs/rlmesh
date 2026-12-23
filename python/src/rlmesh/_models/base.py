@@ -1345,164 +1345,97 @@ class ModelBase(Generic[ObsT, ActT]):
         priority: Literal["scripted", "model", "operator"] | None = None,
         resume: Literal["manual", "auto"] | None = None,
     ) -> RunResult:
-        """Drive this model against an env on the native runtime loop, or a robot on the wall clock.
+        """Run this model on an environment for whole episodes, or on a robot for a time.
 
-        One loop for every env shape: a single env and a vectorized
-        (``num_envs > 1``) one run through the same native runtime the served
-        path uses -- the route resolves at connect (adapter, per-episode frame
-        buffers), the engine dispatches the most specific predict corner
-        (:meth:`predict_batch` / :meth:`predict_chunk_batch` for a vectorized
-        route), and the run follows ``clock``, a :class:`~rlmesh.Clock`.
-        ``None`` is ``Clock.stepped()``: the world waits for the model, which
-        replans at its own cadence with no latency.
-        ``Clock.stepped(replan_every=8)`` runs 8 actions of each predicted
-        chunk before replanning (needs :meth:`predict_chunk`), and
-        ``latency=2`` charges each chunk after an episode's first 2 ticks: it
-        is computed from the observation 2 ticks before it takes effect,
-        predicted while the chunk before it still plays, so the result is not
-        comparable to a run without one. Either takes ticks or a time
-        (``"100ms"``) when the env declares its tick rate. A lane whose episode
-        ends mid-chunk drops its own buffered actions and the chunk in
-        inference, and no other lane's. ``Clock.wall()`` drives a robot
-        instead; see below. :attr:`RunResult.clock <rlmesh.RunResult.clock>`
-        says what the clock resolved to.
+        **Before you run it on a real robot, read**
+        https://github.com/ArenaX-Labs/rlmesh/blob/main/docs/guides/drive-a-robot.md.
 
-        ``env_or_address`` is a bare address string the loop dials, an object
-        with an ``address`` (:class:`~rlmesh.EnvServer`; an open ``RemoteEnv``
-        is refused, as it holds its env's lease, while a
-        :class:`~rlmesh.SandboxEnv` lends its container to the run and attaches
-        again after), or a local env object -- served
-        in this process for
-        the duration of the run, in a session on a served model's own host,
-        which that model reaches wherever it runs (tag it via
-        :func:`rlmesh.adapters.tag` for a spec'd model). Both the model and a
-        caller's env are borrowed: the run releases what it created (the
-        in-process server, a factory-built env, the runtime session) and leaves
-        them usable, on success, failure, or interrupt alike; ``close_env``
-        opts a caller's env into shutdown, and :meth:`close` is the model's own
-        release.
+        On an environment the world waits for the model. On a robot, with
+        ``Clock.wall()``, nothing waits: the robot moves as soon as it is
+        armed, and again by itself when it is armed again or an operator's run
+        ends. Driving a robot is Experimental.
 
-        **On a robot.** ``Clock.wall()`` drives one robot, at its address
-        (``session/robot``), until ``duration`` passes. The robot keeps its own
-        time, so a late action is a dropped one. Experimental.
+        Args:
+            env_or_address: A local env object, the address of a served env or
+                a robot, or an object with an ``address`` such as an
+                :class:`~rlmesh.EnvServer` or a :class:`~rlmesh.SandboxEnv`. An
+                open ``RemoteEnv`` is refused: it holds its env. A model with a
+                spec needs an env tagged by :func:`rlmesh.adapters.tag`.
+            clock: A :class:`~rlmesh.Clock`. ``None`` is ``Clock.stepped()``.
+                ``Clock.stepped(replan_every=8)`` runs 8 actions of each chunk,
+                and ``latency=2`` delays each chunk by 2 ticks.
+                ``Clock.wall()`` drives a robot.
+            close_env: Env only. Close your own env object after the run.
+            trust_entrypoints: Overrides the model's setting for this run.
+            hooks: A :class:`~rlmesh.RunHooks` or a list of them, called in
+                order. ``raise rlmesh.StopRun`` in one ends the run.
 
-        - The model's :class:`~rlmesh.adapters.ModelSpec` binds to the robot's
-          parts by role. The run commands only the parts the spec's outputs
-          name, so two runs can drive two parts of one robot.
-          :attr:`RunResult.advisories <rlmesh.RunResult.advisories>` lists the
-          part behind each role. A model with ``spec=NO_ADAPTER`` drives every
-          commandable part with the values it answers.
-        - Two arms under one model are one robot, with a part for each such
-          as ``left_arm`` and ``right_arm``, which the spec tells apart by
-          ``part=LEFT_ARM`` and ``part=RIGHT_ARM``. One model cannot drive two
-          robot programs at once.
-        - What the spec and the robot say of a value must agree: its ``unit``,
-          a gripper's ``polarity`` and ``range``, the order of joints
-          (``labels``), a pose's ``frame`` and ``reference``. What only one of
-          them says is refused before the run takes the robot, with the lines
-          to add to the spec. So is a spec whose ``unit``, ``scale``,
-          ``range`` and ``threshold`` together do not give what each one says,
-          with the lines that say it once.
-        - A value with a ``unit`` is converted by it alone. Its ``range`` is
-          not mapped onto the robot's limits.
-        - What nothing can check is in :attr:`RunResult.advisories
-          <rlmesh.RunResult.advisories>` and in the log, with what to do about
-          it: where a joint's zero is, which way it turns, which point of the
-          arm a pose moves, that each action of a delta chunk is one step, and
-          which commanded parts declare no limits.
-        - A first target goes out at once, however far it is from where the
-          part is.
-        - The model's rate is ``Clock.wall(tick_hz=)``, else ``tick_hz`` in the
-          spec's :class:`~rlmesh.adapters.Timing`. A run with neither is
-          refused, and so is one where the two differ, unless the spec allows
-          ``"change_rate"``: at twice the rate the robot goes through its
-          actions twice as fast.
-        - ``duration`` is a time: seconds, or ``"90s"``. Unset, the run goes on
-          until a hook raises :class:`~rlmesh.StopRun` or it is interrupted.
-        - ``mode`` is ``"command"`` (the default) or ``"shadow"``, which
-          predicts and checks the actions, and never takes the robot or sends
-          it a command, armed or not.
-        - ``priority`` is ``"scripted"``, ``"model"`` (the default) or
-          ``"operator"``: a run takes the parts it drives from one of a lower
-          class, which then stops commanding all of its own. A person at the
-          controls is a model at ``"operator"`` whose ``predict`` reads their
-          device. A run whose parts someone of its class or a higher one holds
-          is refused.
-        - Ending an operator's run gives the parts back, and the model's run
-          moves the robot again at once. A run that failed gives nothing back:
-          the model's run stays stopped, unless its ``resume`` is ``"auto"``,
-          which takes the robot again once it is free. A run whose parts
-          someone else took meanwhile ends.
-        - Ctrl-C, SIGTERM or SIGHUP ends every run on ``Clock.wall()`` in the
-          program and gives their parts back at once, even while ``predict``
-          hangs. A second one ends the program.
-        - A run waits for a robot that is not armed, that an e-stop holds, or
-          that left, and warns once saying what for. Arming the robot sets any
-          run that is still up moving.
+            episodes: Env only. How many episodes the result holds. Default: one,
+                or one for each seed. ``0`` gives an empty result.
+            seeds: Env only. One reset seed for each episode.
+            max_episode_steps: Env only. Truncates an episode. Without a cap,
+                the runtime truncates one at 100,000 steps.
+            max_episode_seconds: Env only. Truncates an episode by time.
+            trial_index_base: Env only. Episode ``i`` gets this plus ``i`` as
+                ``reset(options={"trial_index": ...})`` when the env declares
+                that option. It is on :attr:`EpisodeResult.trial
+                <rlmesh.EpisodeResult.trial>` either way.
+            instruction: Replaces the text input of a model with a spec.
+            view: Env only. Shows the run live: ``True``, a backend's name or a
+                :class:`~rlmesh.View`. Skipping in it truncates the episodes in
+                flight. Quitting it returns the partial result.
+            suites: Env only, reached by address. The crypto suites the dial may
+                run. ``None`` follows ``RLMESH_PAIR_SUITES``, else classical only.
+            post_quantum_integrity: Env only, reached by address. Dial even when
+                every suite is post-quantum and the payloads are not encrypted.
 
-        The result has no episodes. It holds :attr:`RunResult.wall
-        <rlmesh.RunResult.wall>`: a duration, counters, and what the run waited
-        for if it never predicted. Each clock refuses the other's settings by
-        name.
+            duration: Robot only. Seconds, or ``"90s"``. ``None`` runs until a
+                hook or an interrupt ends it.
+            mode: Robot only. ``"command"`` (the default), or ``"shadow"``, which
+                predicts and never takes the robot or sends it a command.
+            priority: Robot only. ``"scripted"``, ``"model"`` (the default) or
+                ``"operator"``. A run takes its parts from one of a lower class,
+                and is refused when its own class or a higher one holds them.
+            resume: Robot only. ``"manual"`` (the default), or ``"auto"``, which
+                takes the robot again after an operator's run that failed.
 
-        ``episodes`` is the exact number of episodes the result holds: one by
-        default, the length of ``seeds`` when only seeds are given (one reset
-        seed per episode), and the two must agree when both are; ``0`` returns
-        an empty result. On a vectorized env the budget bounds episode
-        *starts*, so the scored set is fixed by the budget alone -- a lane the
-        env rolls past it (``NEXT_STEP`` autoreset steps the whole vector in
-        lockstep, so that lane cannot be paused) runs unscored: never counted,
-        reported, or seen by ``hooks``. ``max_episode_steps`` /
-        ``max_episode_seconds`` truncate an episode at a step / wall-clock cap,
-        and a non-terminating env is bounded regardless: without an explicit
-        cap the runtime truncates any episode at 100,000 steps (an
-        autoresetting vector env owns its episodes, so there an episode that
-        reaches it fails the run instead). Explicit
-        seeds and caps need the runtime to own resets, so they are refused
-        before any episode starts on an autoresetting vector env (drive it
-        with ``episodes``; on a driver-reset vector env seeds are consumed one
-        per episode start, in any count). Every episode walks a trial
-        ordinal, ``trial_index_base + i`` for episode ``i``: the runtime
-        delivers it as ``reset(options={"trial_index": ...})`` to an env that
-        declared the key in :attr:`EnvFactory.reset_options
-        <rlmesh.EnvFactory.reset_options>` (an env that did not never sees
-        it) and reports it on :attr:`EpisodeResult.trial
-        <rlmesh.EpisodeResult.trial>`, so a local eval walks the same states
-        across runs given the same base (a non-zero base needs the
-        runtime to own resets, like ``seeds``). A per-call
-        ``trust_entrypoints`` override applies to this run only. On the
-        result, each episode's ``predict_ms`` / ``step_ms`` are that episode's
-        own per-step means (the runtime times every predict and env step it
-        issues; see :class:`~rlmesh.StepEvent` for how chunk replay and
-        a clock's latency are charged), and ``RunResult.telemetry`` carries the run-wide
-        aggregate -- every measured op/metric series with count and avg/p50/p95/p99
-        (``print(result.format_telemetry())`` for a table) -- so a slow run can
-        be attributed to the model forward, the env step, serialization, or
-        queueing without a profiler.
+        Returns:
+            A :class:`~rlmesh.RunResult`. ``print(result.format_telemetry())``
+            says where the time went. After a robot it has no episodes:
+            :attr:`~rlmesh.RunResult.wall` counts what was sent, dropped and
+            refused, and :attr:`~rlmesh.RunResult.advisories` holds what nothing
+            could check. **Read those.**
 
-        ``hooks`` observes the loop: a :class:`~rlmesh.RunHooks` (or a list of
-        them, each called in order) receives the
-        runtime's own events -- episode starts, every step as a
-        :class:`~rlmesh.StepEvent` with the terminal flags the runtime knows at
-        that step, and episode ends -- in the same per-episode order as a
-        :class:`~rlmesh.Binding`, with
-        :meth:`RunHooks.on_run_start <rlmesh.RunHooks.on_run_start>` receiving a
-        :class:`~rlmesh.RunContext` for role reads and frame discovery. Hooks
-        never change the result: it is the runtime's report either way, and
-        the :class:`~rlmesh.EpisodeResult` handed to ``on_episode_end`` is the
-        same record the result holds. On a vectorized env episodes
-        interleave. ``instruction`` overrides the text input of a spec'd model
-        in its declared shape, exactly as on the session loop.
+        Raises:
+            ValueError: A setting that does not fit the clock or the target.
+            rlmesh.adapters.AdapterResolutionError: The spec does not fit. For a
+                robot this comes before the run takes it, with the lines to add.
+            TimeoutError: The env or the robot never answered.
+            ConnectionError: The connection was lost, the robot's heartbeats
+                stopped, or somebody else holds the robot.
+            RuntimeError: The robot took none of the run's actions.
+            rlmesh.EnvironmentException: The env failed.
+            rlmesh.Interrupted: Ctrl-C, with the result so far.
 
-        ``view`` watches the run live (``True``, a backend name, or a
-        :class:`~rlmesh.View`), the first lane of a vectorized env: skipping
-        truncates the episodes in flight and the run goes on, and quitting
-        truncates them and returns the partial result.
+        What ``predict`` or a hook raises comes out as it is.
 
-        ``suites`` and ``post_quantum_integrity``, for an env reached by address,
-        choose the crypto suites the run's dial may run (``None`` follows
-        ``RLMESH_PAIR_SUITES``, else classical only), and dial even when every one
-        has a post-quantum key exchange while integrity-only payloads are accepted.
+        What may surprise you:
+
+        - On a robot, Ctrl-C, SIGTERM and SIGHUP end every run in the program
+          and give the robot back at once, even while ``predict`` hangs. A
+          second one ends the program.
+        - A run on a robot that is not armed, that was e-stopped or that stopped
+          on its own waits, and says so. It does not fail.
+        - Your model and your env stay usable after the run, however it ends.
+          The run closes only what it made. :meth:`close` ends the model.
+        - An env that ends and resets its episodes by itself takes ``episodes``,
+          and refuses seeds, caps and a ``trial_index_base``. An episode of it
+          that reaches 100,000 steps fails the run.
+        - On a vectorized env ``episodes`` limits how many start. A lane that
+          the env rolls past that number is not scored, and no hook sees it.
+          When an episode ends within a chunk, the rest of the chunk is dropped
+          for that lane alone.
+        - A result with ``latency`` cannot be compared with one without it.
         """
         from ._eval import Interrupted, NativeRunContext, as_hooks
         from ._facade import EnvTarget, FacadeHookRelay, result_from_native
