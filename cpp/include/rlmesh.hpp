@@ -401,9 +401,6 @@ struct [[gnu::visibility("hidden")]] ExceptionPayload {
 #else
 struct ExceptionPayload {
 #endif
-  static constexpr uint64_t MAGIC = 0x524c4d4350503230ULL;
-  uint64_t magic = MAGIC;
-  const void* tag = &exception_payload_tag;
   std::exception_ptr exception;
   explicit ExceptionPayload(std::exception_ptr e) noexcept : exception(std::move(e)) {}
 };
@@ -440,9 +437,7 @@ inline void check_status(RLMeshStatus status) {
     // than this envelope. Their originating owner's deleter handles disposal.
     if (payload && tag == &exception_payload_tag) {
       const auto* envelope = static_cast<const ExceptionPayload*>(payload);
-      if (envelope->magic == ExceptionPayload::MAGIC && envelope->tag == &exception_payload_tag &&
-          envelope->exception)
-        std::rethrow_exception(envelope->exception);
+      if (envelope->exception) std::rethrow_exception(envelope->exception);
     }
   }
   switch (cls) {
