@@ -239,9 +239,7 @@ pub unsafe extern "C" fn rlmesh_adapter_advisories_get(
             .notes
             .get(i)
             .ok_or_else(|| CapiError::invalid_arg("advisory index out of range"))?;
-        let mut arena = Arena::default();
-        let mut v = view_advisory(&mut arena, n);
-        v.message = state.messages[i].as_ptr();
+        let v = view_advisory(n, &state.messages[i]);
         unsafe { out_struct(out, v, "RLMeshAdvisory") }
     })
 }

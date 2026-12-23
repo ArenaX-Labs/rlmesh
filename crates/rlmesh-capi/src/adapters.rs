@@ -11,7 +11,7 @@ use crate::value::handle::{RLMeshValue, into_handle, value_ref, write_out};
 use rlmesh::adapters::SpecMetadata;
 use rlmesh::{Value, adapters as a};
 
-use std::ffi::{c_char, c_void};
+use std::ffi::{CStr, c_char, c_void};
 use std::sync::{Arc, Mutex};
 pub(crate) struct RLMeshObsTransform(pub(crate) a::ObsTransform);
 #[derive(Clone)]
@@ -112,7 +112,8 @@ unsafe fn parse_resolve_options(
         check_inverse: v.check_inverse,
     })
 }
-pub(crate) fn view_advisory(arena: &mut Arena, f: &a::Advisory) -> RLMeshAdvisory {
+/// `message` is the caller's storage for the advisory's text, lent to C.
+pub(crate) fn view_advisory(f: &a::Advisory, message: &CStr) -> RLMeshAdvisory {
     RLMeshAdvisory {
         struct_size: std::mem::size_of::<RLMeshAdvisory>(),
         severity: match f.severity {
@@ -120,21 +121,10 @@ pub(crate) fn view_advisory(arena: &mut Arena, f: &a::Advisory) -> RLMeshAdvisor
             a::AdvisorySeverity::Caution => 2,
         },
         _reserved: 0,
-        message: arena.text(&f.message),
+        message: message.as_ptr(),
     }
 }
 
-#[derive(Default)]
-pub(crate) struct Arena(Vec<Box<dyn std::any::Any>>);
-impl Arena {
-    fn text(&mut self, text: &str) -> *const c_char {
-        let mut bytes = text.as_bytes().to_vec();
-        bytes.push(0);
-        let ptr = bytes.as_ptr();
-        self.0.push(Box::new(bytes));
-        ptr.cast()
-    }
-}
 macro_rules! value_api {
     ($ty:ident,$native:ident,$clone:ident,$free:ident,$eq:ident,$dict:ident,$json:ident,$fromdict:ident,$fromjson:ident) => {
         #[unsafe(no_mangle)]

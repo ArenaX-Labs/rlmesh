@@ -400,9 +400,7 @@ pub unsafe extern "C" fn rlmesh_run_result_advisories_get(
             h.0.advisories
                 .get(i)
                 .ok_or_else(|| CapiError::invalid_arg("advisory index out of range"))?;
-        let mut arena = crate::adapters::Arena::default();
-        let mut view = crate::adapters::view_advisory(&mut arena, note);
-        view.message = h.1.advisories[i].as_ptr();
+        let view = crate::adapters::view_advisory(note, &h.1.advisories[i]);
         unsafe { crate::adapters::out_struct(out, view, "RLMeshAdvisory") }
     })
 }
