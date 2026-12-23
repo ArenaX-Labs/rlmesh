@@ -1,6 +1,7 @@
 #![allow(missing_docs)]
 
-use crate::env::error::{EnvError, EnvErrorCode, EnvRuntimeError};
+use crate::env::error::EnvRuntimeError;
+use crate::{EnvironmentError, ErrorCode};
 
 use super::lanes::{LaneEnv, LaneReply, batch_infos, fold_phases};
 use super::request::{self, RenderRequest, RenderResult};
@@ -76,17 +77,14 @@ impl Conformance {
         kind: &str,
         lane: usize,
         warnings: &mut Vec<ConformanceWarning>,
-    ) -> Result<(), EnvError> {
+    ) -> Result<(), EnvironmentError> {
         match self.policy.check(space, value) {
             PolicyOutcome::Accept => Ok(()),
-            PolicyOutcome::Reject(err) => {
-                let code = if kind == "action" {
-                    EnvErrorCode::InvalidAction
-                } else {
-                    EnvErrorCode::Internal
-                };
-                Err(EnvError::new(code, err.to_string()))
-            }
+            PolicyOutcome::Reject(err) => Err(if kind == "action" {
+                EnvironmentError::invalid_action(err.to_string())
+            } else {
+                EnvironmentError::internal(err.to_string())
+            }),
             PolicyOutcome::Warn(err) => {
                 let path = err.path().to_string();
                 let first_time = self
@@ -113,7 +111,7 @@ impl Conformance {
         kind: &str,
         lanes: &[usize],
         warnings: &mut Vec<ConformanceWarning>,
-    ) -> Result<(), EnvError> {
+    ) -> Result<(), EnvironmentError> {
         for (pos, value) in values.iter().enumerate() {
             let lane = lanes.get(pos).copied().unwrap_or(0);
             self.enforce(space, value, kind, lane, warnings)?;
@@ -129,7 +127,7 @@ fn finish_step(
     width: usize,
     lanes: &[usize],
     mut warnings: Vec<ConformanceWarning>,
-) -> Result<super::types::StepResult, EnvError> {
+) -> Result<super::types::StepResult, EnvironmentError> {
     validate_count(&result.observations, width, "observations")?;
     validate_count(&result.terminated, width, "terminated values")?;
     validate_count(&result.truncated, width, "truncated values")?;
@@ -151,7 +149,7 @@ fn finish_reset(
     mut result: VectorResetResult,
     width: usize,
     lanes: &[usize],
-) -> Result<VectorResetResult, EnvError> {
+) -> Result<VectorResetResult, EnvironmentError> {
     validate_count(&result.observations, width, "observations")?;
     let mut warnings = Vec::new();
     conformance.enforce_all(
@@ -172,7 +170,7 @@ fn check_actions(
     width: usize,
     lanes: &[usize],
     warnings: &mut Vec<ConformanceWarning>,
-) -> Result<(), EnvError> {
+) -> Result<(), EnvironmentError> {
     validate_action_count(actions, width)?;
     conformance.enforce_all(action_space, actions, "action", lanes, warnings)
 }
@@ -222,7 +220,7 @@ impl<E: VectorEnv> WireEnvAdapter<E> {
         lanes: &[u32],
         seeds: Vec<i64>,
         options: Option<spaces::MetaMap>,
-    ) -> Result<(VectorResetResult, EndpointPhases), EnvError> {
+    ) -> Result<(VectorResetResult, EndpointPhases), EnvironmentError> {
         let request = VectorResetRequest {
             seeds,
             options,
@@ -242,7 +240,7 @@ impl<E: VectorEnv> WireEnvAdapter<E> {
         } else {
             env.reset_subset(request).await
         }
-        .map_err(gym_error_to_env_error)?;
+        .map_err(EnvironmentError::from)?;
         let call_ns = elapsed_ns(call_started);
         let inner = env.take_last_phases();
         drop(env);
@@ -268,12 +266,13 @@ impl<E: VectorEnv> WireEnvAdapter<E> {
         &self,
         lanes: &[u32],
         actions: Vec<spaces::SpaceValue>,
-    ) -> Result<(super::types::StepResult, EndpointPhases), EnvError> {
+    ) -> Result<(super::types::StepResult, EndpointPhases), EnvironmentError> {
         if !lanes.is_empty() {
-            return Err(EnvError::new(
-                EnvErrorCode::Unsupported,
+            return Err(EnvironmentError::of(
+                ErrorCode::Unsupported,
                 "this environment steps its whole vector in lockstep; a step naming lanes \
                  (StepRequest.env_indices) needs a lane endpoint",
+                true,
             ));
         }
         let mut warnings = Vec::new();
@@ -292,7 +291,7 @@ impl<E: VectorEnv> WireEnvAdapter<E> {
         let result = env
             .step(VectorStepRequest { actions })
             .await
-            .map_err(gym_error_to_env_error)?;
+            .map_err(EnvironmentError::from)?;
         let call_ns = elapsed_ns(call_started);
         let inner = env.take_last_phases();
         drop(env);
@@ -318,7 +317,7 @@ impl<E: VectorEnv> WireEnvAdapter<E> {
     async fn render_native(
         &self,
         lane: Option<usize>,
-    ) -> Result<(RenderResult, EndpointPhases), EnvError> {
+    ) -> Result<(RenderResult, EndpointPhases), EnvironmentError> {
         let lock_started = Instant::now();
         let mut env = self.inner.lock().await;
         let queue_ns = elapsed_ns(lock_started);
@@ -326,7 +325,7 @@ impl<E: VectorEnv> WireEnvAdapter<E> {
         let result = env
             .render(RenderRequest { env_index: lane })
             .await
-            .map_err(gym_error_to_env_error)?;
+            .map_err(EnvironmentError::from)?;
         let call_ns = elapsed_ns(call_started);
         let inner = env.take_last_phases();
         Ok((
@@ -340,13 +339,13 @@ impl<E: VectorEnv> WireEnvAdapter<E> {
         ))
     }
 
-    async fn close_native(&self) -> Result<(), EnvError> {
+    async fn close_native(&self) -> Result<(), EnvironmentError> {
         self.inner
             .lock()
             .await
             .close()
             .await
-            .map_err(gym_error_to_env_error)
+            .map_err(EnvironmentError::from)
     }
 }
 
@@ -382,11 +381,11 @@ impl WireLaneAdapter {
         lanes: &[u32],
         seeds: Vec<i64>,
         options: Option<spaces::MetaMap>,
-    ) -> Result<(VectorResetResult, EndpointPhases), EnvError> {
+    ) -> Result<(VectorResetResult, EndpointPhases), EnvironmentError> {
         let lanes = self.lanes_for(lanes);
         let lane_options = (0..lanes.len())
             .map(|pos| lane_reset_options(options.as_ref(), pos, lanes.len()))
-            .collect::<Result<Vec<_>, EnvError>>()?;
+            .collect::<Result<Vec<_>, EnvironmentError>>()?;
 
         let call_started = Instant::now();
         let results = all_or_fatal(lanes.iter().enumerate().map(|(pos, &lane)| {
@@ -432,7 +431,7 @@ impl WireLaneAdapter {
         &self,
         lanes: &[u32],
         actions: Vec<spaces::SpaceValue>,
-    ) -> Result<(super::types::StepResult, EndpointPhases), EnvError> {
+    ) -> Result<(super::types::StepResult, EndpointPhases), EnvironmentError> {
         let lanes = self.lanes_for(lanes);
         let mut warnings = Vec::new();
         check_actions(
@@ -493,7 +492,7 @@ impl WireLaneAdapter {
         &self,
         lanes: &[u32],
         actions: Vec<Vec<spaces::SpaceValue>>,
-    ) -> Result<(), EnvError> {
+    ) -> Result<(), EnvironmentError> {
         let lanes = self.lanes_for(lanes);
         let mut per_lane: Vec<Vec<spaces::SpaceValue>> = vec![Vec::new(); lanes.len()];
         for tick in actions {
@@ -513,7 +512,10 @@ impl WireLaneAdapter {
         gather_lane_results(results?, &lanes, "plan").map(|_| ())
     }
 
-    async fn render_native(&self, lane: usize) -> Result<(RenderResult, EndpointPhases), EnvError> {
+    async fn render_native(
+        &self,
+        lane: usize,
+    ) -> Result<(RenderResult, EndpointPhases), EnvironmentError> {
         // The lane's env is a single env, which has no other index to render.
         let request = RenderRequest { env_index: None };
         let call_started = Instant::now();
@@ -521,7 +523,7 @@ impl WireLaneAdapter {
             .lanes
             .render(lane, request)
             .await
-            .map_err(gym_error_to_env_error)?;
+            .map_err(EnvironmentError::from)?;
         Ok((
             result,
             Call {
@@ -533,26 +535,18 @@ impl WireLaneAdapter {
         ))
     }
 
-    async fn close_native(&self) -> Result<(), EnvError> {
-        self.lanes.close().await.map_err(gym_error_to_env_error)
+    async fn close_native(&self) -> Result<(), EnvironmentError> {
+        self.lanes.close().await.map_err(EnvironmentError::from)
     }
 }
 
 mod served {
     use async_trait::async_trait;
 
-    use super::{EnvError, VectorEnv, WireEnvAdapter, WireLaneAdapter};
+    use super::{VectorEnv, WireEnvAdapter, WireLaneAdapter};
     use crate::EnvironmentError;
     use crate::binding::spaces;
     use crate::lockstep::{Reset, Served, Step};
-
-    fn failure(error: EnvError) -> EnvironmentError {
-        let class = error.debug_info.clone();
-        EnvironmentError {
-            class,
-            ..EnvironmentError::from_wire(error)
-        }
-    }
 
     fn frame(result: super::RenderResult) -> Option<Vec<u8>> {
         result.frame.map(|frame| frame.frame)
@@ -585,10 +579,7 @@ mod served {
             seeds: Vec<i64>,
             options: Option<spaces::MetaMap>,
         ) -> Result<Reset, EnvironmentError> {
-            let (result, _) = self
-                .reset_native(lanes, seeds, options)
-                .await
-                .map_err(failure)?;
+            let (result, _) = self.reset_native(lanes, seeds, options).await?;
             Ok(result)
         }
 
@@ -597,20 +588,17 @@ mod served {
             lanes: &[u32],
             actions: Vec<spaces::SpaceValue>,
         ) -> Result<Step, EnvironmentError> {
-            let (result, _) = self.step_native(lanes, actions).await.map_err(failure)?;
+            let (result, _) = self.step_native(lanes, actions).await?;
             Ok(result)
         }
 
         async fn render(&self, lane: u32) -> Result<Option<Vec<u8>>, EnvironmentError> {
-            let (result, _) = self
-                .render_native(Some(lane as usize))
-                .await
-                .map_err(failure)?;
+            let (result, _) = self.render_native(Some(lane as usize)).await?;
             Ok(frame(result))
         }
 
         async fn close(&self) -> Result<(), EnvironmentError> {
-            self.close_native().await.map_err(failure)
+            self.close_native().await
         }
     }
 
@@ -638,10 +626,7 @@ mod served {
             seeds: Vec<i64>,
             options: Option<spaces::MetaMap>,
         ) -> Result<Reset, EnvironmentError> {
-            let (result, _) = self
-                .reset_native(lanes, seeds, options)
-                .await
-                .map_err(failure)?;
+            let (result, _) = self.reset_native(lanes, seeds, options).await?;
             Ok(result)
         }
 
@@ -650,12 +635,12 @@ mod served {
             lanes: &[u32],
             actions: Vec<spaces::SpaceValue>,
         ) -> Result<Step, EnvironmentError> {
-            let (result, _) = self.step_native(lanes, actions).await.map_err(failure)?;
+            let (result, _) = self.step_native(lanes, actions).await?;
             Ok(result)
         }
 
         async fn render(&self, lane: u32) -> Result<Option<Vec<u8>>, EnvironmentError> {
-            let (result, _) = self.render_native(lane as usize).await.map_err(failure)?;
+            let (result, _) = self.render_native(lane as usize).await?;
             Ok(frame(result))
         }
 
@@ -664,11 +649,11 @@ mod served {
             lanes: &[u32],
             actions: Vec<Vec<spaces::SpaceValue>>,
         ) -> Result<(), EnvironmentError> {
-            self.plan_native(lanes, actions).await.map_err(failure)
+            self.plan_native(lanes, actions).await
         }
 
         async fn close(&self) -> Result<(), EnvironmentError> {
-            self.close_native().await.map_err(failure)
+            self.close_native().await
         }
     }
 }
@@ -677,22 +662,22 @@ mod served {
 /// outlast a stopping server and lose the reason.
 fn all_or_fatal<T>(
     calls: impl IntoIterator<Item = impl Future<Output = LaneReply<T>>>,
-) -> impl Future<Output = Result<Vec<LaneStep<T>>, EnvError>> {
+) -> impl Future<Output = Result<Vec<LaneStep<T>>, EnvironmentError>> {
     futures::future::try_join_all(calls.into_iter().map(|call| {
-        call.map(|result| match result.map_err(gym_error_to_env_error) {
+        call.map(|result| match result.map_err(EnvironmentError::from) {
             Err(error) if !error.is_recoverable => Err(error),
             result => Ok(result),
         })
     }))
 }
 
-type LaneStep<T> = Result<(T, EndpointPhases), EnvError>;
+type LaneStep<T> = Result<(T, EndpointPhases), EnvironmentError>;
 
 fn gather_lane_results<T>(
     results: Vec<LaneStep<T>>,
     lanes: &[usize],
     op: &str,
-) -> Result<Vec<(T, EndpointPhases)>, EnvError> {
+) -> Result<Vec<(T, EndpointPhases)>, EnvironmentError> {
     if results.iter().all(Result::is_ok) {
         return Ok(results.into_iter().filter_map(Result::ok).collect());
     }
@@ -708,37 +693,12 @@ fn gather_lane_results<T>(
     if moved.is_empty() {
         return Err(first);
     }
-    Err(EnvError::new(
-        EnvErrorCode::Internal,
-        format!(
-            "lane {lane} {op} failed with a recoverable error ({}) while lanes {moved:?} \
+    Err(EnvironmentError::internal(format!(
+        "lane {lane} {op} failed with a recoverable error ({}) while lanes {moved:?} \
              completed theirs; a partly applied lane batch cannot be retried, so the session \
              ends",
-            first.message
-        ),
-    ))
-}
-
-fn gym_error_to_env_error(error: EnvRuntimeError) -> EnvError {
-    match error {
-        EnvRuntimeError::InvalidSpace(message) | EnvRuntimeError::InvalidValue(message) => {
-            EnvError::new(EnvErrorCode::InvalidAction, message)
-        }
-        EnvRuntimeError::Runtime(message) => EnvError::new(EnvErrorCode::Internal, message),
-        EnvRuntimeError::Recoverable(message) => EnvError {
-            is_recoverable: true,
-            ..EnvError::new(EnvErrorCode::Internal, message)
-        },
-        EnvRuntimeError::Raised {
-            class,
-            message,
-            recoverable,
-        } => EnvError {
-            is_recoverable: recoverable,
-            debug_info: Some(class),
-            ..EnvError::new(EnvErrorCode::Internal, message)
-        },
-    }
+        first.message
+    )))
 }
 
 fn lane_indices_to_native(env_indices: &[u32]) -> Vec<i32> {
@@ -751,35 +711,35 @@ fn lane_indices_to_native(env_indices: &[u32]) -> Vec<i32> {
 pub(super) fn validate_action_count(
     actions: &[spaces::SpaceValue],
     num_envs: usize,
-) -> std::result::Result<(), EnvError> {
+) -> std::result::Result<(), EnvironmentError> {
     if actions.len() == num_envs {
         return Ok(());
     }
-    Err(EnvError::new(
-        EnvErrorCode::InvalidAction,
-        format!("expected {num_envs} actions, got {}", actions.len()),
-    ))
+    Err(EnvironmentError::invalid_action(format!(
+        "expected {num_envs} actions, got {}",
+        actions.len()
+    )))
 }
 
 pub(super) fn validate_count<T>(
     values: &[T],
     num_envs: usize,
     label: &str,
-) -> std::result::Result<(), EnvError> {
+) -> std::result::Result<(), EnvironmentError> {
     if values.len() == num_envs {
         return Ok(());
     }
-    Err(EnvError::new(
-        EnvErrorCode::Internal,
-        format!("env returned {} {label} for {num_envs} envs", values.len()),
-    ))
+    Err(EnvironmentError::internal(format!(
+        "env returned {} {label} for {num_envs} envs",
+        values.len()
+    )))
 }
 
 fn lane_reset_options(
     options: Option<&spaces::MetaMap>,
     pos: usize,
     lanes: usize,
-) -> Result<Option<spaces::MetaMap>, EnvError> {
+) -> Result<Option<spaces::MetaMap>, EnvironmentError> {
     let Some(options) = options else {
         return Ok(None);
     };
@@ -789,15 +749,12 @@ fn lane_reset_options(
         return Ok(Some(options.clone()));
     };
     let Some(trial) = trials.get(pos) else {
-        return Err(EnvError::new(
-            EnvErrorCode::InvalidAction,
-            format!(
-                "reset option `{}` is a list of {} entries but this reset covers {lanes} lanes; \
+        return Err(EnvironmentError::invalid_action(format!(
+            "reset option `{}` is a list of {} entries but this reset covers {lanes} lanes; \
                  send one ordinal per lane, in lane order",
-                crate::run::runtime::TRIAL_INDEX_OPTION,
-                trials.len(),
-            ),
-        ));
+            crate::run::runtime::TRIAL_INDEX_OPTION,
+            trials.len(),
+        )));
     };
     let mut sliced = options.clone();
     sliced.insert(
@@ -844,10 +801,10 @@ mod tests {
         let actions = [spaces::SpaceValue::Discrete(0)];
         assert!(validate_action_count(&actions, 1).is_ok());
         let error = validate_action_count(&actions, 2).unwrap_err();
-        assert_eq!(error.code, EnvErrorCode::InvalidAction);
+        assert_eq!(error.code, ErrorCode::InvalidAction);
         assert_eq!(error.message, "expected 2 actions, got 1");
         let error = validate_count(&[(); 3], 2, "observations").unwrap_err();
-        assert_eq!(error.code, EnvErrorCode::Internal);
+        assert_eq!(error.code, ErrorCode::Internal);
         assert_eq!(error.message, "env returned 3 observations for 2 envs");
     }
 
@@ -885,7 +842,7 @@ mod tests {
                 let error = conformance
                     .enforce_all(&space, &[action], "action", &[0], &mut Vec::new())
                     .unwrap_err();
-                assert_eq!(error.code, EnvErrorCode::InvalidAction);
+                assert_eq!(error.code, ErrorCode::InvalidAction);
                 assert!(error.is_recoverable);
                 assert_eq!(error.message, text);
             }

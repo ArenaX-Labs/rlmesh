@@ -21,7 +21,7 @@ use crate::env::types::{
 };
 use crate::env::wire::{validate_action_count, validate_count};
 use crate::value::{meta_codec, space_codec};
-use crate::{ConnectAddress, EnvironmentError, Error, InfoDict, Result, Value, binding::spaces};
+use crate::{ConnectAddress, Error, InfoDict, Result, Value, binding::spaces};
 
 #[derive(Clone, Debug, Default)]
 pub struct CoreConnect {
@@ -320,8 +320,7 @@ impl EnvClientCore {
             inner.reset(env_indices, seeds, options, ids.clone(), timeout),
         )
         .await?;
-        validate_count(&observations, lanes.len(), "observations")
-            .map_err(|error| Error::Environment(EnvironmentError::from_wire(error)))?;
+        validate_count(&observations, lanes.len(), "observations").map_err(Error::Environment)?;
         for (lane, id) in lanes.into_iter().zip(ids) {
             self.episode_ids[lane] = id;
             self.unsettled[lane] = false;
@@ -347,8 +346,7 @@ impl EnvClientCore {
     pub async fn step(&mut self, req: VectorStepRequest) -> Result<VectorStepResult> {
         self.check_open()?;
         let timeout = self.request_timeout;
-        validate_action_count(&req.actions, self.num_envs)
-            .map_err(|error| Error::Environment(EnvironmentError::from_wire(error)))?;
+        validate_action_count(&req.actions, self.num_envs).map_err(Error::Environment)?;
         if self.unsettled.contains(&true) {
             return Err(Error::Runtime(format!(
                 "{} needs a reset before it can step: it has not reset the env on this \
@@ -381,7 +379,7 @@ impl EnvClientCore {
             validate_count(&result.truncated, env_count, "truncated values"),
             validate_count(&result.rewards, env_count, "rewards values"),
         ] {
-            check.map_err(|error| Error::Environment(EnvironmentError::from_wire(error)))?;
+            check.map_err(Error::Environment)?;
         }
 
         let mut info = result.info.take().unwrap_or_default();

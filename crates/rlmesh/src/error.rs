@@ -2,7 +2,7 @@ use std::fmt;
 use std::time::Duration;
 
 use crate::adapters::AdapterResolutionError;
-use crate::env::error::{EnvError, EnvErrorCode};
+use crate::env::error::EnvRuntimeError;
 
 /// The result type used throughout this crate: `Result<T, `[`Error`]`>`.
 pub type Result<T> = std::result::Result<T, Error>;
@@ -504,21 +504,41 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-fn map_env_error_code(code: EnvErrorCode) -> ErrorCode {
-    match code {
-        EnvErrorCode::InvalidAction => ErrorCode::InvalidAction,
-        EnvErrorCode::Unsupported => ErrorCode::Unsupported,
-        EnvErrorCode::Internal => ErrorCode::Internal,
+impl EnvironmentError {
+    pub(crate) fn invalid_action(message: impl Into<String>) -> Self {
+        Self::of(ErrorCode::InvalidAction, message, true)
+    }
+
+    pub(crate) fn internal(message: impl Into<String>) -> Self {
+        Self::of(ErrorCode::Internal, message, false)
+    }
+
+    pub(crate) fn of(code: ErrorCode, message: impl Into<String>, is_recoverable: bool) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            is_recoverable,
+            class: None,
+        }
     }
 }
 
-impl EnvironmentError {
-    pub(crate) fn from_wire(value: EnvError) -> Self {
-        Self {
-            code: map_env_error_code(value.code),
-            message: value.message,
-            is_recoverable: value.is_recoverable,
-            class: None,
+impl From<EnvRuntimeError> for EnvironmentError {
+    fn from(error: EnvRuntimeError) -> Self {
+        match error {
+            EnvRuntimeError::InvalidSpace(message) | EnvRuntimeError::InvalidValue(message) => {
+                Self::invalid_action(message)
+            }
+            EnvRuntimeError::Runtime(message) => Self::internal(message),
+            EnvRuntimeError::Recoverable(message) => Self::of(ErrorCode::Internal, message, true),
+            EnvRuntimeError::Raised {
+                class,
+                message,
+                recoverable,
+            } => Self {
+                class: Some(class),
+                ..Self::of(ErrorCode::Internal, message, recoverable)
+            },
         }
     }
 }
@@ -528,11 +548,52 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unsupported_env_code_survives_the_wire_mapping() {
-        let wire = EnvError::new(EnvErrorCode::Unsupported, "no render");
-        let error = EnvironmentError::from_wire(wire);
-        assert_eq!(error.code, ErrorCode::Unsupported);
-        assert_eq!(error.code.as_str(), "UNSUPPORTED");
+    fn an_envs_failure_keeps_its_text_class_and_recoverability() {
+        let raised = |recoverable| EnvRuntimeError::Raised {
+            class: "ValueError".into(),
+            message: "why".into(),
+            recoverable,
+        };
+        for (error, code, recoverable, class) in [
+            (
+                EnvRuntimeError::InvalidSpace("why".into()),
+                ErrorCode::InvalidAction,
+                true,
+                None,
+            ),
+            (
+                EnvRuntimeError::InvalidValue("why".into()),
+                ErrorCode::InvalidAction,
+                true,
+                None,
+            ),
+            (
+                EnvRuntimeError::Runtime("why".into()),
+                ErrorCode::Internal,
+                false,
+                None,
+            ),
+            (
+                EnvRuntimeError::Recoverable("why".into()),
+                ErrorCode::Internal,
+                true,
+                None,
+            ),
+            (raised(true), ErrorCode::Internal, true, Some("ValueError")),
+            (
+                raised(false),
+                ErrorCode::Internal,
+                false,
+                Some("ValueError"),
+            ),
+        ] {
+            let error = EnvironmentError::from(error);
+            assert_eq!(
+                (error.code, error.message.as_str(), error.is_recoverable),
+                (code, "why", recoverable)
+            );
+            assert_eq!(error.class.as_deref(), class);
+        }
     }
 
     #[test]

@@ -1,4 +1,4 @@
-pub use crate::env::error::{EnvError, EnvErrorCode, EnvRuntimeError};
+pub use crate::env::error::EnvRuntimeError;
 pub use crate::env::lanes::call_stop;
 pub use crate::env::request::{
     RenderFrame, RenderRequest, RenderResult, ResetRequest, ResetResult, StepRequest, StepResult,

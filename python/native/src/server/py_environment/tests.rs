@@ -54,9 +54,7 @@ env = Env()
                 })
                 .await
                 .unwrap_err();
-            assert_eq!(err.code, EnvErrorCode::InvalidAction);
-            assert!(err.is_recoverable);
-            assert_eq!(err.message, text);
+            assert!(matches!(err, EnvRuntimeError::InvalidValue(ref message) if message == text));
             let err = env
                 .step_vector(EnvStepRequest {
                     actions: vec![action],

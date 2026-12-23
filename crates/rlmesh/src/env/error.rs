@@ -1,43 +1,6 @@
 #![allow(missing_docs)]
 use thiserror::Error;
 
-#[derive(Debug, Error)]
-pub struct EnvError {
-    pub code: EnvErrorCode,
-    pub message: String,
-    pub is_recoverable: bool,
-    pub debug_info: Option<String>,
-}
-
-impl std::fmt::Display for EnvError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "[{:?}] {}", self.code, self.message)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum EnvErrorCode {
-    InvalidAction,
-    Unsupported,
-    Internal,
-}
-
-impl EnvError {
-    pub fn new(code: EnvErrorCode, message: impl Into<String>) -> Self {
-        let is_recoverable = matches!(
-            code,
-            EnvErrorCode::InvalidAction | EnvErrorCode::Unsupported
-        );
-        Self {
-            code,
-            message: message.into(),
-            is_recoverable,
-            debug_info: None,
-        }
-    }
-}
-
 #[derive(Error, Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum EnvRuntimeError {
