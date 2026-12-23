@@ -14,7 +14,7 @@ use rlmesh_spaces::{EnvContract, MetaMap, SpaceSpec, SpaceValue};
 use tokio_util::sync::CancellationToken;
 
 use crate::lockstep::error::{GymError, STOPPED_SERVING};
-use crate::lockstep::exchange::{LockstepHandler, Request, TickOut};
+use crate::lockstep::exchange::{LockstepHandler, Request, TickOut, panic_text};
 use crate::lockstep::map::{self, GymMap, Side};
 use crate::lockstep::meta_json;
 use crate::{EnvironmentError, ErrorCode};
@@ -199,14 +199,6 @@ fn lost(why: String) -> EnvironmentError {
         is_recoverable: false,
         class: None,
     }
-}
-
-fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
-    panic
-        .downcast_ref::<&str>()
-        .map(|text| (*text).to_string())
-        .or_else(|| panic.downcast_ref::<String>().cloned())
-        .unwrap_or_default()
 }
 
 const HOLD: std::time::Duration = std::time::Duration::from_millis(10);
@@ -444,22 +436,21 @@ impl GymEnv {
         self.ticks().get(first).map_or(0, |lane| lane.episode)
     }
 
+    fn decoded(&self, commands: &[PartValues], rows: usize) -> Result<Vec<SpaceValue>, GymError> {
+        let side = &self.map.action;
+        let leaves = map::unpack(side, &ordered(side, commands)?, rows)?;
+        let space = Self::space(&self.map.info.contract.action_space)?;
+        decode_leaf_slab(&leaves, space, rows)
+            .map_err(|e| GymError::env(ErrorCode::InvalidAction, e.to_string(), true))
+    }
+
     fn actions(
         &self,
         commands: &[PartValues],
         count: usize,
         lanes: usize,
     ) -> Result<Vec<Vec<SpaceValue>>, GymError> {
-        let rows = count * lanes;
-        let leaves = map::unpack(
-            &self.map.action,
-            &ordered(&self.map.action, commands)?,
-            rows,
-        )?;
-        let space = Self::space(&self.map.info.contract.action_space)?;
-        let mut values = decode_leaf_slab(&leaves, space, rows)
-            .map_err(|e| GymError::env(ErrorCode::InvalidAction, e.to_string(), true))?
-            .into_iter();
+        let mut values = self.decoded(commands, count * lanes)?.into_iter();
         Ok((0..count)
             .map(|_| values.by_ref().take(lanes).collect())
             .collect())
@@ -737,14 +728,7 @@ impl GymEnv {
     async fn step(&self, step: &LockstepStep) -> Result<LockstepReply, GymError> {
         let lanes = self.width("subset step", &step.lanes, 0)?;
         let decoded = std::time::Instant::now();
-        let leaves = map::unpack(
-            &self.map.action,
-            &ordered(&self.map.action, &step.commands)?,
-            lanes,
-        )?;
-        let space = Self::space(&self.map.info.contract.action_space)?;
-        let actions = decode_leaf_slab(&leaves, space, lanes)
-            .map_err(|e| GymError::env(ErrorCode::InvalidAction, e.to_string(), true))?;
+        let actions = self.decoded(&step.commands, lanes)?;
         let decode_ns = ns(decoded.elapsed());
         self.refuse_stopped()?;
         let called = std::time::Instant::now();
@@ -753,13 +737,7 @@ impl GymEnv {
             .step(&step.lanes, actions)
             .await
             .map_err(|err| self.failed(err))?;
-        let done: Vec<bool> = ok
-            .terminated
-            .iter()
-            .zip(&ok.truncated)
-            .map(|(terminated, truncated)| *terminated || *truncated)
-            .collect();
-        self.note_step(&step.lanes, &done);
+        self.note_step(&step.lanes, &done_rows(&ok, lanes));
         let user_ns = ns(called.elapsed());
         let encoded = std::time::Instant::now();
         let slabs = self.observations(&ok.observations, lanes)?;

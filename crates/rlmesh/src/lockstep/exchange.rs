@@ -167,13 +167,12 @@ fn panicked(why: String) -> GymError {
     ))
 }
 
-fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
-    let text = panic
+pub(crate) fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
+    panic
         .downcast_ref::<&str>()
         .map(|text| (*text).to_string())
         .or_else(|| panic.downcast_ref::<String>().cloned())
-        .unwrap_or_default();
-    format!("it panicked: {text}")
+        .unwrap_or_default()
 }
 
 /// Work that panicked or was dropped leaves the barrier, which fails every later call on its lanes.
@@ -231,7 +230,7 @@ impl<T: Send + 'static> Admitted<T> {
                 result
             }
             Err(panic) => {
-                let why = panic_text(panic.as_ref());
+                let why = format!("it panicked: {}", panic_text(panic.as_ref()));
                 done.finish(Err(why.clone()));
                 Err(panicked(why))
             }
@@ -255,7 +254,7 @@ impl<T: Send + 'static> std::future::Future for Inline<T> {
         let result = match polled {
             Ok(std::task::Poll::Pending) => return std::task::Poll::Pending,
             Ok(std::task::Poll::Ready(result)) => Ok(result),
-            Err(panic) => Err(panic_text(panic.as_ref())),
+            Err(panic) => Err(format!("it panicked: {}", panic_text(panic.as_ref()))),
         };
         let Admitted { done, .. } = self.0.take().expect("polled after it ended");
         std::task::Poll::Ready(match result {
