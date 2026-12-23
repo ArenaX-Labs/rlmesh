@@ -103,7 +103,7 @@ async fn refresh_session(
     // Discovery runs before the lock so the critical section is exactly one request.
     let endpoints = discover_sign_in_endpoints(client, profile).await?;
     let _lock = acquire_session_lock(&profiles.lock_path(&profile.name)).await?;
-    // Another process may have rotated the session while this one waited for the lock.
+    // The refresh token is single use: another process may have spent it while this one waited.
     let credentials = stored_credentials(profiles, profile, true)?;
     if refresh == Refresh::IfStale && is_fresh_at(&credentials.access_token, SystemTime::now()) {
         return Ok(Session::from_credentials(credentials));

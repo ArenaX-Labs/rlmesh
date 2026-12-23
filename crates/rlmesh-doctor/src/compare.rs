@@ -512,17 +512,8 @@ pub(super) fn action_range(space: &SpaceSpec) -> Option<f64> {
                 DType::Unspecified => DType::Float32,
                 dtype => dtype,
             };
-            let typed = |bytes: &[u8]| -> Option<Vec<f64>> {
-                let scalars = decode_scalars(bytes, dtype).ok()?;
-                Some(scalars.into_iter().map(|s| s.to_f64(dtype)).collect())
-            };
-            let (low, high) = match spec.bounds.as_ref()? {
-                BoxBounds::Uniform(bounds) => (vec![bounds.low], vec![bounds.high]),
-                BoxBounds::Elementwise(bounds) => (bounds.low.clone(), bounds.high.clone()),
-                BoxBounds::TypedUniform(bounds) => (typed(&bounds.low)?, typed(&bounds.high)?),
-                BoxBounds::TypedElementwise(bounds) => (typed(&bounds.low)?, typed(&bounds.high)?),
-                BoxBounds::Unbounded => return None,
-            };
+            let numel = space.shape.iter().product::<i64>().max(0) as usize;
+            let (low, high) = box_bounds(spec, numel, dtype);
             low.iter()
                 .zip(&high)
                 .map(|(low, high)| high - low)

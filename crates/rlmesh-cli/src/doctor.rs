@@ -257,16 +257,9 @@ fn describe_label(config: &ImageConfig) -> Option<serde_json::Value> {
 }
 
 fn image_kind(config: &ImageConfig) -> ProbeKind {
-    let labelled = config
-        .labels
-        .get(DESCRIBE_LABEL)
-        .and_then(|raw| image_check::parse_describe_label(raw).ok())
-        .and_then(|label| label.kind);
-    match labelled {
+    match config.kind() {
         Some(Kind::Env) => ProbeKind::Env,
-        Some(Kind::Model) => ProbeKind::Model,
-        None if image_check::parse_serve_command(config).env => ProbeKind::Env,
-        None => ProbeKind::Model,
+        _ => ProbeKind::Model,
     }
 }
 

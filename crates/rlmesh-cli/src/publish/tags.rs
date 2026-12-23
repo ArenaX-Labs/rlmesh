@@ -83,19 +83,13 @@ pub(crate) enum TagState {
     Moves(String),
 }
 
-pub(crate) fn same_index(existing: &Value, index: &Value) -> bool {
-    existing == index
-}
-
 pub(crate) fn tag_states(existing: &[Existing], index: &Value) -> Vec<TagState> {
     existing
         .iter()
         .map(|existing| match existing {
             Existing::Absent => TagState::New,
             Existing::Unreadable(reason) => TagState::Unreadable(reason.clone()),
-            Existing::Found { digest, raw } if same_index(raw, index) => {
-                TagState::Unchanged(digest.clone())
-            }
+            Existing::Found { digest, raw } if raw == index => TagState::Unchanged(digest.clone()),
             Existing::Found { digest, .. } => TagState::Moves(digest.clone()),
         })
         .collect()

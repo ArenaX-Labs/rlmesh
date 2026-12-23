@@ -8,7 +8,7 @@ maintainers = [{ name = "Josh Blayone", email = "josh@arenaxlabs.com" }]
 dependencies = ["rlmesh"]
 
 [dependency-groups]
-csharp = ["rlmesh[gymnasium,numpy]", "pytest==8.4.2", "pytest-timeout==2.4.0", "pyyaml==6.0.3"]
+csharp = ["rlmesh[gymnasium,numpy]", "pytest==8.4.2", "pytest-timeout==2.4.0"]
 dev = [
   "basedpyright==1.36.1",
   "ruff==0.14.9",
@@ -23,7 +23,7 @@ dev = [
   "rlmesh-system-fixtures",
   "scipy",
 ]
-mujoco = ["rlmesh[numpy]", "mujoco==3.16.0", "mcap==1.6.0", "imageio>=2.38.0"]
+mujoco = ["rlmesh[numpy]", "mujoco==3.16.0", "imageio>=2.38.0"]
 
 [tool.basedpyright]
 include = [
@@ -102,7 +102,6 @@ ignore = ["RUF059", "E501", "D105", "D107"]
 "tools/**" = ["B017", "D"]
 "python/tools/**" = ["D"]
 "python/bench/**" = ["D", "RUF012"]
-"python/examples/**" = ["F405", "D"]
 "python/src/rlmesh/_cli/**" = ["D"]
 "python/src/rlmesh/__main__.py" = ["D"]
 

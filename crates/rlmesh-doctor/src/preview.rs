@@ -142,7 +142,7 @@ impl PreviewCapture {
         if self.done() {
             return;
         }
-        let Some((mut image, _)) = frame_at(observation, space, &self.camera.path) else {
+        let Some(mut image) = frame_at(observation, space, &self.camera.path) else {
             return;
         };
         if self.camera.upside_down {
@@ -206,7 +206,7 @@ impl PreviewCapture {
     }
 }
 
-fn frame_at(value: &SpaceValue, space: &SpaceSpec, path: &[String]) -> Option<(RgbImage, u32)> {
+fn frame_at(value: &SpaceValue, space: &SpaceSpec, path: &[String]) -> Option<RgbImage> {
     let (mut value, mut space) = (value, space);
     for key in path {
         match (space.spec.as_ref()?, value) {
@@ -248,7 +248,7 @@ fn frame_at(value: &SpaceValue, space: &SpaceSpec, path: &[String]) -> Option<(R
     } else {
         bytes.into_owned()
     };
-    Some((rgb_from_hwc(&hwc, width, height, channels)?, channels))
+    rgb_from_hwc(&hwc, width, height, channels)
 }
 
 #[cfg(test)]

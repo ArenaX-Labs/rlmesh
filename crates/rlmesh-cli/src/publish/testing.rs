@@ -21,8 +21,8 @@ pub(super) struct FakeRegistry {
     pub(super) configs: BTreeMap<String, String>,
     pub(super) created: RefCell<Vec<Vec<String>>>,
     /// Applied to each index before it is stored, as a registry that loses part of it would.
-    pub(super) mangle: Cell<Option<fn(&mut Value)>>,
-    pub(super) failing: RefCell<Vec<String>>,
+    pub(super) lose_on_store: Cell<Option<fn(&mut Value)>>,
+    pub(super) failing_tags: RefCell<Vec<String>>,
 }
 
 fn assembled(registry: &FakeRegistry, args: &[String]) -> (Vec<String>, Value) {
@@ -93,7 +93,10 @@ impl Imagetools for FakeRegistry {
         if args.iter().any(|a| a == "--dry-run") {
             return Ok(format!("{}\n", serde_json::to_string_pretty(&index)?));
         }
-        if let Some(tag) = tags.iter().find(|tag| self.failing.borrow().contains(tag)) {
+        if let Some(tag) = tags
+            .iter()
+            .find(|tag| self.failing_tags.borrow().contains(tag))
+        {
             return Err(anyhow!(
                 "ERROR: failed to push {tag}: 503 Service Unavailable"
             ));
@@ -120,8 +123,8 @@ impl Imagetools for FakeRegistry {
         let raw = match copied {
             Some(raw) => raw,
             None => {
-                if let Some(mangle) = self.mangle.get() {
-                    mangle(&mut index);
+                if let Some(lose) = self.lose_on_store.get() {
+                    lose(&mut index);
                 }
                 serde_json::to_string_pretty(&index)?
             }

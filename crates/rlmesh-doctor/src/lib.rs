@@ -1,7 +1,5 @@
 //! `rlmesh doctor` and `rlmesh bench`: checks and benchmarks against a served env or model.
 
-#![allow(missing_docs)]
-
 mod bench;
 mod compare;
 mod env;
