@@ -292,7 +292,8 @@ where
                         }
                         let gone = self.gone_with.take();
                         return Err(gone.unwrap_or_else(|| {
-                            RuntimeError::Protocol(super::GONE.into())
+                            let gone = crate::Error::Connection(super::GONE.into());
+                            RuntimeError::env_rpc("env.step", 0, gone)
                         }));
                     }
                     for gid in 0..groups.len() {

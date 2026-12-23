@@ -941,7 +941,7 @@ where
     /// Forgets the group's play once the env is back and no tick of it is awaited, recording
     /// the play's round trip and bytes.
     pub(super) fn retire_play(
-        &self,
+        &mut self,
         gid: usize,
         groups: &mut [Group<E>],
         telemetry: &Arc<Mutex<Aggregator>>,
@@ -957,6 +957,11 @@ where
         let Some(play) = group.play.take() else {
             return;
         };
+        if let Some(Err(error)) = play.done
+            && error.is_env_gone()
+        {
+            self.gone_with.get_or_insert(error);
+        }
         record_op(
             telemetry,
             SRC_PLAY,

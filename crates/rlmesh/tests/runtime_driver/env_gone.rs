@@ -21,6 +21,13 @@ struct Leaving {
     stuck: bool,
     /// Lane 0's play fails by itself once lane 1 has left.
     jams: bool,
+    /// Lane 0's play finds the server gone after this many ticks, which it sends together.
+    stops_after: Option<u32>,
+}
+
+fn gone() -> RuntimeError {
+    let gone = rlmesh::Error::Connection("the served env went away: it was told to stop".into());
+    RuntimeError::env_rpc("env.step", 0, gone)
 }
 
 impl Leaving {
@@ -33,6 +40,7 @@ impl Leaving {
             left: None,
             stuck: false,
             jams: false,
+            stops_after: None,
         }
     }
 
@@ -50,8 +58,7 @@ impl Leaving {
         if let Some(left) = &self.left {
             left.notify_one();
         }
-        let gone = rlmesh::Error::Connection("the served env went away".into());
-        Err(RuntimeError::env_rpc("env.step", 0, gone))
+        Err(gone())
     }
 
     /// A run with one lane names none.
@@ -104,6 +111,7 @@ impl RuntimeEnv for Leaving {
             left.notified().await;
         }
         let (mut played, mut stop) = (0, PlayStop::Count);
+        let mut together = Vec::new();
         for action in request.actions {
             let env_indices = env_indices.clone();
             let step = self
@@ -114,16 +122,24 @@ impl RuntimeEnv for Leaving {
                 })
                 .await?;
             let ended = step.terminated[0];
-            let _ = ticks.send(RuntimeEnvTick {
+            let tick = RuntimeEnvTick {
                 offset: played,
                 step,
                 observed: true,
                 renders: Vec::new(),
-            });
+            };
+            match self.stops_after {
+                Some(_) => together.push(tick),
+                None => drop(ticks.send(tick)),
+            }
             if self.stuck {
                 std::future::pending::<()>().await;
             }
             played += 1;
+            if self.stops_after == Some(played) {
+                together.into_iter().for_each(|tick| drop(ticks.send(tick)));
+                return Err(gone());
+            }
             if ended {
                 stop = PlayStop::EpisodeEnd;
                 break;
@@ -145,6 +161,8 @@ struct Watching {
     /// How long it takes over a step, on a paused clock.
     takes: Option<Duration>,
     cancels: Option<tokio_util::sync::CancellationToken>,
+    /// The step it ends every episode at.
+    ends_at: Option<usize>,
     steps: AtomicUsize,
     completed: AtomicUsize,
     warnings: Mutex<Vec<String>>,
@@ -158,6 +176,7 @@ impl Watching {
             renders,
             takes: None,
             cancels: None,
+            ends_at: None,
             steps: AtomicUsize::new(0),
             completed: AtomicUsize::new(0),
             warnings: Mutex::default(),
@@ -188,7 +207,15 @@ impl RuntimeHooks for Watching {
     fn stream_needs(&self, _route: &RuntimeEnvContext) -> StreamNeeds {
         let mut needs = StreamNeeds::none();
         needs.renders = self.renders;
+        needs.ends_episodes = self.ends_at.is_some();
         needs
+    }
+
+    fn directive(&self, episode_id: Option<&str>) -> rlmesh::Flow {
+        match episode_id {
+            Some(_) if self.ends_at == Some(self.heard().0) => rlmesh::Flow::EndEpisode(None),
+            _ => rlmesh::Flow::Continue,
+        }
     }
 
     async fn step_completed(&self, _event: StepCompletedEvent) -> Result<(), HookError> {
@@ -234,8 +261,20 @@ async fn run(
 }
 
 fn went_away(result: Result<RuntimeReport, RuntimeError>) {
-    let error = result.expect_err("the env went away").to_string();
-    assert!(error.contains("went away"), "{error}");
+    let error = result.expect_err("the env went away");
+    assert!(error.to_string().contains("told to stop"), "{error}");
+    let RuntimeError::EnvRpc {
+        source: Some(source),
+        ..
+    } = error
+    else {
+        panic!("a failed call of the env: {error}")
+    };
+    let source = source.downcast_ref();
+    assert!(
+        matches!(source, Some(rlmesh::Error::Connection(_))),
+        "{source:?}"
+    );
 }
 
 fn at_the_end() -> RenderNeeds {
@@ -364,6 +403,23 @@ async fn an_env_s_own_error_after_the_env_is_gone_is_logged() {
     let told: Vec<_> = log.lines().filter(|l| l.contains("jammed")).collect();
     assert_eq!(told.len(), 1, "{log}");
     assert!(told[0].contains("WARN"), "{log}");
+}
+
+#[tokio::test]
+async fn a_hook_that_ends_the_episode_inside_a_cut_play_leaves_the_run_its_reason() {
+    for at in [1, 2, 3] {
+        let mut env = Leaving::new(&[9], Duration::ZERO);
+        env.stops_after = Some(3);
+        let mut hooks = Watching::new(None);
+        hooks.ends_at = Some(at);
+        let hooks = Arc::new(hooks);
+
+        let spec = lane_spec(1, 2, vec![1, 2]);
+        went_away(run(spec, &env, &hooks, Default::default()).await);
+
+        assert_eq!(hooks.heard(), (at, 1));
+        assert_eq!(env.asked(), ["reset 0", "play 0"]);
+    }
 }
 
 #[tokio::test(start_paused = true)]

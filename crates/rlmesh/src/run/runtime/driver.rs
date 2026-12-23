@@ -218,7 +218,7 @@ struct Prediction {
 
 const DEFAULT_CANCELLATION_REASON: &str = "cancelled by caller";
 
-const GONE: &str = "the env went away";
+const GONE: &str = "the served env went away before it answered";
 
 /// Drives one ready model/env session through its `reset -> predict -> step`
 /// loop. Inert until a `run*` method is awaited.
