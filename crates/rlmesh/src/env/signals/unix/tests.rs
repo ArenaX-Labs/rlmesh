@@ -573,6 +573,25 @@ fn a_run_that_ends_beside_a_robot_loop_leaves_its_signal_to_the_loop() {
 }
 
 #[test]
+fn a_run_that_begins_as_a_signal_waits_for_the_handler_to_go_back_sends_it_no_second_time() {
+    sigaction(libc::SIGTERM, &action(programs()));
+    without_a_watcher();
+    let [first, second] = [robot().0, robot().0];
+    raise(libc::SIGTERM);
+    act();
+    drop(first);
+    let (later, heard) = robot();
+    assert!(heard.reason().is_some());
+    hold(true);
+    until_the_program_had(1);
+    drop(second);
+    drop(later);
+    hold(false);
+    assert_eq!(PROGRAMS.load(Ordering::SeqCst), 1);
+    sigaction(libc::SIGTERM, &action(libc::SIG_DFL));
+}
+
+#[test]
 fn a_sigterm_that_did_not_stop_the_serve_is_sent_on() {
     let ends = |before: Option<&'static str>| {
         ended_by(move || {

@@ -71,6 +71,16 @@ def _handled(handler: Callable[..., object], *args: object) -> None:
     handler(*args)
 
 
+def _in_a_call(frame: FrameType | None) -> bool:
+    """Whether that is in an RLMesh call which keeps the errors of its callbacks: a robot's keep none."""
+    while frame is not None:
+        file = frame.f_code.co_filename
+        if file.startswith(_PACKAGE) and not file.startswith(_ROBOTS):
+            return True
+        frame = frame.f_back
+    return False
+
+
 def _run_handlers() -> None:
     """Run the handler of every signal that came.
 
@@ -156,6 +166,12 @@ class _Signals:
                         "no control loop starts: a signal is ending the program"
                     )
                     raise SystemExit(self.status)
+                elif not (main or threading.main_thread().is_alive()):
+                    if _was_interrupted():
+                        _log.warning(
+                            "no control loop starts: a Ctrl-C ended the program"
+                        )
+                        raise SystemExit(128 + signal.SIGINT)
                 if main and control not in self._open:
                     # First, or a signal in between would have no loop to hand it on.
                     self._open.append(control)
@@ -320,12 +336,7 @@ class _Signals:
 
         In an RLMesh call it may be in a callback, whose errors the call keeps.
         """
-        frame, called = sys._getframe().f_back, False  # pyright: ignore[reportPrivateUsage]
-        while frame is not None:
-            file = frame.f_code.co_filename
-            # A robot's own calls keep no error of a callback's.
-            called |= file.startswith(_PACKAGE) and not file.startswith(_ROBOTS)
-            frame = frame.f_back
+        called = _in_a_call(sys._getframe())  # pyright: ignore[reportPrivateUsage]
         if not called or callable((self._handlers[signum] or [None])[-1]):
             self._forward(signum)
             return
@@ -422,7 +433,7 @@ class _Signals:
         self._forward(signum, frame)
 
     def _forward(self, signum: int, frame: FrameType | None = None) -> None:
-        handlers = self._handlers[signum]
+        handlers = self._handlers.setdefault(signum, [])
         handler = handlers.pop() if handlers else signal.SIG_DFL
         outer = self._running.get(signum)
         self._running[signum] = handler
@@ -538,12 +549,12 @@ class _Signals:
             return
         self.told.set()
         frame = sys._getframe().f_back  # pyright: ignore[reportPrivateUsage]
-        while frame is not None:
-            if frame.f_code.co_filename.startswith(_PACKAGE):
-                raise_at_poll(SystemExit(status))
-                return
-            frame = frame.f_back
-        raise SystemExit(status)
+        if self._delivers(frame):
+            self._pending.append(status - 128)
+        elif _in_a_call(frame):
+            raise_at_poll(SystemExit(status))
+        else:
+            raise SystemExit(status)
 
 
 _signals = _Signals()
@@ -682,7 +693,6 @@ class Control:
 
         At once, for the program may close its drivers when it has the error.
         """
-        told = len(self._unsafe)
         try:
             if self._thread is threading.main_thread():
                 _signals.take(self)
@@ -694,9 +704,11 @@ class Control:
                 self._stop_standing()
                 self._out.set()
                 out = self._give_back(error)
-        if len(self._unsafe) > told:
-            self._raise_unsafe(out or error)
-        if out is not error and out is not None:
+        if out is None or (out is error and isinstance(error, UnsafeError)):
+            return
+        if self._unsafe:
+            self._raise_unsafe(out)
+        if out is not error:
             raise out
 
     def _give_back(self, error: BaseException | None) -> BaseException | None:
@@ -712,7 +724,8 @@ class Control:
         with self._turn:
             if not self._stopped:
                 self._over.set()
-                self._make_safe({*self._native.standing()} - self._unsafe.keys())
+                standing = {*self._native.standing(), *self._still.errors}
+                self._make_safe(standing - self._unsafe.keys())
                 self._stopped = True
 
     def __iter__(self) -> Self:
@@ -744,15 +757,20 @@ class Control:
         main = threading.current_thread() is threading.main_thread()
         if main:
             _signals.take(self)
+        came = exc
         try:
-            self._finish(again=not self._idle)
+            try:
+                self._finish(again=not self._idle)
+            finally:
+                # Does nothing, unless something was raised into the first.
+                self._finish(again=False)
+        except BaseException as raised:
+            came = _what_ends(exc, raised)
         finally:
-            # Does nothing, unless something was raised into the first.
-            self._finish(again=False)
-        self._out.set()
+            self._out.set()
         if not main:
             _signals.look()
-        out = self._give_back(exc)
+        out = self._give_back(came)
         if len(self._unsafe) > self._told:
             self._raise_unsafe(out or next(iter(self._unsafe.values())))
         if out is not exc and out is not None:
@@ -973,6 +991,9 @@ class Control:
                     f"the program ends, and waits up to {_CLOSE_S:g} s for its control loop, "
                     "which does not come back"
                 )
+            if not self._out.is_set():
+                with self._turn:
+                    self._stop_late()
             time.sleep(0.01)
 
     def _watch(self, over: threading.Event) -> None:
@@ -985,31 +1006,43 @@ class Control:
                 _signals.give_back(self)
                 self._warn("the program ended inside its control loop")
                 return
-            _signals.look()
-            known = bool(self._late), len(self._unsafe)
-            with self._turn:
-                late = [p for p in self._native.standing() if self._overdue_s(p) >= 0]
-                if late and not over.is_set():
-                    # Again and again: whatever the loop still does may command the part.
-                    self._make_safe(late)
-                    self._late.update(dict.fromkeys(late, time.monotonic()))
-                ahead = [-by for p in self._hold if (by := self._overdue_s(p)) < 0]
-            if late and known != (True, len(self._unsafe)):
-                self._warn(f"the control loop is late: {', '.join(late)} was made safe")
-            wait = min([_LOOK_S, *ahead])
+            wait = self._look_after(over)
         # The loop may still be at its stops, and Python waits for no daemon thread.
         self._leave()
-        main = threading.main_thread()
-        # A loop that somebody else ended still holds the signals until it is back.
+        main, wait = threading.main_thread(), 0.0
+        # A loop that somebody else ended still holds the signals, and may command a part, until
+        # it is back.
         while main.is_alive() and self._thread.is_alive():
-            if self._out.wait(_LOOK_S):
+            if self._out.wait(wait):
                 break
-            _signals.look()
+            wait = self._look_after(self._out)
         if not self._out.is_set():
+            with self._turn:
+                self._make_safe(self._native.standing())
             _signals.look()
             _signals.give_back(self)
         if self._unsafe and self._thread.daemon and not main.is_alive():
             self._warn("the program ended with its control loop", _LIMIT_S)
+
+    def _look_after(self, over: threading.Event) -> float:
+        """Make safe what the loop left alone for too long, unless it is over, and say when to look again."""
+        _signals.look()
+        known = bool(self._late), len(self._unsafe)
+        with self._turn:
+            late = [] if over.is_set() else self._stop_late()
+            ahead = [-by for p in self._hold if (by := self._overdue_s(p)) < 0]
+        if late and known != (True, len(self._unsafe)):
+            self._warn(f"the control loop is late: {', '.join(late)} was made safe")
+        return min([_LOOK_S, *ahead])
+
+    def _stop_late(self) -> list[str]:
+        """Stop what the loop has left alone for too long, and say which parts."""
+        late = [p for p in self._native.standing() if self._overdue_s(p) >= 0]
+        if late:
+            # Again and again: whatever the loop still does may command the part.
+            self._make_safe(late)
+            self._late.update(dict.fromkeys(late, time.monotonic()))
+        return late
 
     def _overdue_s(self, path: str) -> float:
         since = max(self._expected, self._late.get(path, 0.0))

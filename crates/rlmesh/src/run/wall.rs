@@ -560,7 +560,8 @@ fn drive(bound: Bound<'_, '_>, name: String) -> Ended {
     let ran = controller.run(&mut predictor, config);
     let elapsed = began.elapsed();
     let stop_reason = predictor.stop_reason.take();
-    let interrupted = predictor.interrupted();
+    // The signal stops the controller, which may be through before `cancelled` is.
+    let interrupted = predictor.interrupted() || signals.trigger.reason().is_some();
     let episode = predictor.episode_id();
     let outcome = match ran {
         Err(error) => Err(run_error(error)),

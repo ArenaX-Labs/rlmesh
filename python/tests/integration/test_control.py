@@ -2021,6 +2021,33 @@ while True: time.sleep(0.01)
     assert cart.end() in (143, -TERM), cart.errors
 
 
+def test_a_thread_that_opens_block_after_block_ends_with_a_program_that_ctrl_c_ended(
+    program: Callable[..., Program],
+) -> None:
+    run = """
+def again_and_again():
+    global turns
+    l, r = Motor("left"), Motor("right")
+    while True:
+        turns = 0
+        with cart.control({"right": r.stop, "left": l.stop}) as ticks:
+            for commands in ticks:
+                play(commands, {"left": l, "right": r})
+                if turns >= 4:
+                    say("here"); break
+cart.connect().arm()
+threading.Thread(target=again_and_again).start()
+while True: time.sleep(0.01)
+"""
+    cart = program("pass", run=run)
+    cart.until("here", 2)
+    cart.process.send_signal(INT)
+    assert cart.end() == -INT, cart.errors
+    assert "no control loop starts: a Ctrl-C ended the program" in cart.errors
+    last = {line.split()[0]: line for line in cart.lines if line != "here"}
+    assert last == {"right": "right stop", "left": "left stop"}, cart.lines[-9:]
+
+
 #: A loop in a second thread that is away in its driver, and safe functions that take a while.
 #: The first of them sends ``SENT`` to the program itself.
 AWAY = """
@@ -2093,6 +2120,76 @@ def test_a_signal_cuts_no_stop_short_while_the_robot_is_closed(
         assert status == (0 if "caught" in cart.lines else -INT), cart.errors
     else:
         assert status in (128 + TERM, -TERM), cart.errors
+
+
+#: A loop whose write to "left" hangs until the robot is closed, lands then, and hangs again.
+HANGS_TWICE = """
+WHEEL["hold_max_ms"] = 100
+lands, landed, stopped, ends = [threading.Event() for _ in range(4)]
+away = threading.Event()
+def STOPPING(name):
+    if name == "left" and landed.is_set(): stopped.set()
+def loop():
+    l, r = Motor("left"), Motor("right")
+    with cart.control({"right": r.stop, "left": l.stop}) as ticks:
+        for commands in ticks:
+            play(commands, {"left": l, "right": r})
+            if turns >= 10:
+                away.set(); lands.wait(); l.turn(3.0); landed.set(); ends.wait()
+"""
+
+
+@pytest.mark.parametrize(
+    ("daemon", "then"),
+    [
+        (False, "stopped.wait(); ends.set()"),
+        (True, "stopped.wait(); ends.set()"),
+        (True, "say('main ends')"),
+    ],
+    ids=["an ordinary thread", "a daemon", "a daemon, and the program ends"],
+)
+def test_what_a_loop_that_hangs_does_after_the_robot_was_closed_is_stopped_too(
+    program: Callable[..., Program], daemon: bool, then: str
+) -> None:
+    run = f"""
+cart.connect().arm()
+threading.Thread(target=loop, daemon={daemon}).start()
+away.wait(); cart.close(); lands.set(); landed.wait()
+{then}
+"""
+    cart = program("pass", setup=HANGS_TWICE, run=run)
+    cart.hung = True
+    assert cart.end() == 0, cart.errors
+    assert "left stop" in cart.after_the_last_turn(), cart.lines[-9:]
+
+
+@pytest.mark.parametrize("at", ["before", "in"])
+def test_a_sigterm_around_the_robots_close_ends_the_program_as_it_returns(
+    program: Callable[..., Program], at: str
+) -> None:
+    run = f"""
+sent = threading.Event()
+def STOPPING(name):
+    if {at!r} == "in" and not sent.is_set():
+        sent.set(); os.kill(os.getpid(), signal.SIGTERM)
+cart.connect().arm()
+threading.Thread(target=main_again).start()
+while turns < 10: time.sleep(0.001)
+if {at!r} == "before": os.kill(os.getpid(), signal.SIGTERM)
+cart.close()
+for step in range(50): time.sleep(0.01)
+say("goes on")
+"""
+    setup = """
+def main_again():
+    l, r = Motor("left"), Motor("right")
+    with cart.control({"right": r.stop, "left": l.stop}) as ticks:
+        for commands in ticks: play(commands, {"left": l, "right": r})
+threading.excepthook = lambda error: None
+"""
+    cart = program("pass", setup=setup, run=run)
+    assert cart.end() in (143, -TERM), cart.errors
+    assert "goes on" not in cart.lines
 
 
 def test_the_robot_is_closed_once_the_stops_that_a_signal_began_are_done(
@@ -2168,6 +2265,25 @@ def test_a_ctrl_c_that_an_unsafe_part_hid_comes_out_of_the_next_block(
     cart = program("pass", setup=setup, run=AGAIN)
     assert cart.end() == -INT, cart.errors
     assert "drove again" not in cart.lines
+
+
+def test_a_ctrl_c_as_a_part_fails_again_does_not_hide_the_part(
+    program: Callable[..., Program],
+) -> None:
+    setup = HEEDS_LITTLE.replace("SENT", "()").replace("FAILS", "(name == 'right')")
+    run = """
+cart.connect().arm()
+try: drive()
+except rlmesh.UnsafeError: STOPPED_BEFORE = STOPPING
+def STOPPING(name):
+    os.kill(os.getpid(), signal.SIGINT); STOPPED_BEFORE(name)
+try: drive()
+except KeyboardInterrupt: say("interrupted")
+except rlmesh.UnsafeError as error: say(type(error.__cause__).__name__, error)
+"""
+    cart = program("pass", setup=setup, run=run)
+    assert cart.end() == 0, cart.errors
+    assert cart.lines[-1].startswith("KeyboardInterrupt right may still be moving")
 
 
 def test_a_second_ctrl_c_cuts_no_stop_short_of_a_block_that_did_not_start(
