@@ -1127,7 +1127,10 @@ mod play {
         description.chunk_ticks = 16;
         let old = vec![version::PAIR_ENV_DESCRIBE.to_string()];
         let why = runnable(&description, &robot, &old).unwrap_err();
-        assert!(why.contains("16 at a time"), "{why}");
+        assert!(
+            why.contains("16 at a time") && why.contains("cannot hand them over"),
+            "{why}"
+        );
         let this = version::pair_server_features(ServerKind::Env);
         assert!(runnable(&description, &robot, &this).is_ok());
         let plays_only = vec![version::PAIR_ENV_PLAY.to_string()];
