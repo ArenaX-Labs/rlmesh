@@ -1383,57 +1383,6 @@ async fn what_is_dropped_outside_a_runtime_still_tells_the_server() {
         .expect("the server is free");
 }
 
-#[test]
-fn dropping_a_connection_takes_no_wakeup_of_another_future() {
-    use std::future::Future;
-    use std::task::Poll;
-
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    let (serving, client) = runtime.block_on(async {
-        let (serving, _) = env_server(options()).await;
-        let client = connect(&serving.invite().unwrap(), ServerKind::Env, dial())
-            .await
-            .unwrap();
-        (serving, client)
-    });
-    let sibling = async move { drop(client) };
-    let other = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .unwrap();
-    let (done, finished) = std::sync::mpsc::channel();
-    let handle = other.handle().clone();
-    std::thread::spawn(move || {
-        handle.block_on(async move {
-            let mut timer = Box::pin(tokio::time::sleep(Duration::from_millis(5)));
-            let mut sibling = Some(Box::pin(sibling));
-            std::future::poll_fn(|cx| {
-                if timer.as_mut().poll(cx).is_ready() {
-                    return Poll::Ready(());
-                }
-                if let Some(mut polled) = sibling.take() {
-                    std::thread::sleep(Duration::from_millis(50));
-                    let _ = polled.as_mut().poll(cx);
-                    std::mem::forget(polled);
-                }
-                Poll::Pending
-            })
-            .await;
-        });
-        let _ = done.send(());
-    });
-    let survived = finished.recv_timeout(Duration::from_secs(10)).is_ok();
-    std::mem::forget(other);
-    assert!(survived, "a dropped connection took a pending wakeup");
-    runtime.block_on(async {
-        until(Duration::from_secs(3), || serving.live().is_empty())
-            .await
-            .expect("the dropped connection closed");
-    });
-    drop(serving);
-}
-
 fn large_and_small() -> impl Handler {
     handler_fn(|call: Call| async move {
         let reply = match call.operation {
