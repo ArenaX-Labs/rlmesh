@@ -5,6 +5,7 @@ import json
 import subprocess
 import sys
 import threading
+import warnings
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -552,6 +553,82 @@ def test_an_episode_a_failed_run_did_not_report_takes_no_later_one_s_files(
     assert kept == [e["seed"] for e in workload["episodes"]] == [0, 10, 11]
 
 
+@pytest.mark.parametrize(
+    ("given", "recorded"), [({"seeds": [41, 42]}, [41, 42]), ({"episodes": 2}, [7, 7])]
+)
+def test_an_episode_is_recorded_under_the_run_s_seed_before_the_env_s(
+    tmp_path: Path, given: dict[str, Any], recorded: list[int]
+) -> None:
+    from rlmesh.numpy import Model
+
+    class _Env(gym.Env[Any, Any]):
+        observation_space = gym.spaces.Box(-1.0, 1.0, (1,), np.float32)
+        action_space = gym.spaces.Discrete(2)
+
+        def reset(self, *, seed: Any = None, options: Any = None) -> Any:
+            return np.zeros(1, np.float32), {"seed": 7}
+
+        def step(self, action: object) -> Any:
+            return np.zeros(1, np.float32), 1.0, True, False, {"seed": 8}
+
+    rec = Recorder()
+    Model(lambda _: 0).run(_Env(), hooks=rec.record(model="m", env="e"), **given)
+    out = rec.export(tmp_path / "bundle")
+    workload = json.loads((out / "result.json").read_text())["workloads"][0]
+    records = sorted((out / workload["artifactRoot"]).glob("episodes/*/episode.json"))
+    assert [json.loads(path.read_text())["seed"] for path in records] == recorded
+    assert [episode["seed"] for episode in workload["episodes"]] == recorded
+
+
+def test_a_bundle_numbers_the_episodes_as_the_run_does(tmp_path: Path) -> None:
+    from rlmesh.numpy import Model
+
+    others_ended = threading.Event()
+
+    class _Env(gym.Env[Any, Any]):
+        observation_space = gym.spaces.Box(-1.0, 1.0, (1,), np.float32)
+        action_space = gym.spaces.Discrete(2)
+
+        def reset(self, *, seed: Any = None, options: Any = None) -> Any:
+            self._seed = seed
+            if seed == 12:
+                others_ended.set()
+            return np.zeros(1, np.float32), {}
+
+        def step(self, action: object) -> Any:
+            if self._seed == 10:
+                assert others_ended.wait(30)
+            return np.zeros(1, np.float32), 1.0, True, False, {}
+
+    ended: list[int | None] = []
+
+    class _Ended(rlmesh.RunHooks):
+        def on_episode_end(self, result: EpisodeResult) -> None:
+            ended.append(result.seed)
+
+    rec = Recorder()
+    record = rec.record(model="m", env="e")
+    hooks = [_Ended(), record, rec.capture(model="m", env="e", cameras=[])]
+    for seeds in ([10, 11, 12], [20, 21, 22]):
+        server = rlmesh.EnvServer([_Env(), _Env()], "127.0.0.1:0/env")
+        server.start()
+        try:
+            Model(lambda _: 0).run(server.address, seeds=seeds, hooks=hooks)
+        finally:
+            server.shutdown()
+
+    assert ended[0] == 11
+    out = rec.export(tmp_path / "bundle")
+    recorded, captured = json.loads((out / "result.json").read_text())["workloads"]
+    expected = list(enumerate([10, 11, 12, 20, 21, 22]))
+    for workload in (recorded, captured):
+        assert [(e["index"], e["seed"]) for e in workload["episodes"]] == expected
+    tree = out / recorded["artifactRoot"] / "episodes"
+    for index, seed in expected:
+        episode = json.loads((tree / f"ep{index + 1:06}" / "episode.json").read_text())
+        assert episode["seed"] == seed
+
+
 def test_another_thread_reads_the_document_while_the_recorder_warns() -> None:
     program = """
 import threading, warnings
@@ -798,6 +875,71 @@ def test_env_videos_of_overlapping_episodes_stay_with_their_own(
         for episode in rec.workloads[0].episodes
     ]
     assert videos == [["of 0"], ["of 1"], [], []]
+
+
+def test_each_run_of_one_capture_records_its_own_env() -> None:
+    from rlmesh.numpy import Model
+
+    class _Env(gym.Env[Any, Any]):
+        observation_space = gym.spaces.Box(-1.0, 1.0, (1,), np.float32)
+        action_space = gym.spaces.Discrete(2)
+
+        def __init__(self, render_mode: str | None) -> None:
+            self.render_mode = render_mode
+            self.renders = 0
+
+        def reset(self, *, seed: Any = None, options: Any = None) -> Any:
+            return np.zeros(1, np.float32), {}
+
+        def step(self, action: object) -> Any:
+            return np.zeros(1, np.float32), 1.0, True, False, {}
+
+        def render(self) -> Any:
+            self.renders += 1
+            return np.zeros((32, 32, 3), np.uint8)
+
+    rec = Recorder()
+    hooks = rec.capture(model="m", env="e")
+    envs = [_Env("rgb_array"), _Env(None), _Env("rgb_array")]
+    with warnings.catch_warnings(record=True) as raised:
+        warnings.simplefilter("always")
+        for env in envs:
+            Model(lambda _: 0).run(env, seeds=[0], hooks=hooks)
+    assert ["no render()" in str(warning.message) for warning in raised] == [True]
+    assert [env.renders for env in envs] == [1, 0, 1]
+    media = [episode.media for episode in rec.workloads[0].episodes]
+    assert [[m.camera for m in each] for each in media] == [["render"], [], ["render"]]
+
+
+def test_a_capture_listed_after_a_hook_that_stops_the_start_still_records() -> None:
+    from rlmesh.numpy import Model
+
+    class _Env(gym.Env[Any, Any]):
+        observation_space = gym.spaces.Box(-1.0, 1.0, (1,), np.float32)
+        action_space = gym.spaces.Discrete(2)
+        render_mode = "rgb_array"
+
+        def reset(self, *, seed: Any = None, options: Any = None) -> Any:
+            return np.zeros(1, np.float32), {}
+
+        def step(self, action: object) -> Any:
+            return np.zeros(1, np.float32), 1.0, True, False, {}
+
+        def render(self) -> Any:
+            return np.zeros((32, 32, 3), np.uint8)
+
+    class _Stops(rlmesh.RunHooks):
+        def on_run_start(self, context: object) -> None:
+            raise rlmesh.StopRun("before the first")
+
+    rec = Recorder()
+    hooks = [_Stops(), rec.capture(model="m", env="e")]
+    with Model(lambda _: 0).bind(_Env(), hooks=hooks) as binding:
+        binding.reset(seed=1)
+        binding.step()
+    workload = rec.workloads[0]
+    assert workload.stop_reason == "before the first"
+    assert [[m.camera for m in e.media] for e in workload.episodes] == [["render"]]
 
 
 def test_capture_defers_camera_discovery_to_first_step() -> None:

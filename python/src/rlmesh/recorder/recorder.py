@@ -20,7 +20,7 @@ from .export import write_bundle
 from .frames import sanitize_part
 from .hooks import CaptureHooks
 from .media import MediaStager
-from .schema import EpisodeRecord, ResultSet, WorkloadRecord
+from .schema import EpisodeRecord, ResultSet, WorkloadRecord, free_index, insert
 
 if TYPE_CHECKING:
     from .._models import RunContext, RunHooks, RunResult, TelemetryRow
@@ -35,8 +35,8 @@ class Recorder:
     """Records runs and exports them as one bundle.
 
     Each :meth:`add` or :meth:`capture` starts a workload: one model on one task of an env. Several
-    runs with the same ``capture`` hooks go into one workload. ``capture`` numbers episodes as they
-    finish, ``add`` as the result lists them: pair the episodes of two bundles by seed, not by number.
+    runs with the same ``capture`` hooks go into one workload. Both number an episode as the run
+    does; a second run goes on after the highest number used.
 
     Example, results only::
 
@@ -135,12 +135,13 @@ class Recorder:
         workload.stop_reason = result.stop_reason
         self._telemetry[id(workload)] = list(result.telemetry)
         for episode in result.episodes:
-            workload.episodes.append(
+            insert(
+                workload.episodes,
                 EpisodeRecord.from_result(
                     episode,
-                    index=len(workload.episodes),
+                    index=free_index(workload.episodes, episode.index),
                     included_in_metrics=included_in_metrics,
-                )
+                ),
             )
         return workload
 

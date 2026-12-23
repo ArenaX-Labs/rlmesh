@@ -210,6 +210,17 @@ pub struct WorkloadRecord {
     pub stop_reason: Option<String>,
 }
 impl WorkloadRecord {
+    /// `index`, or the one after the last where an episode has it already.
+    pub(super) fn free_index(&self, index: i64) -> i64 {
+        match self.episodes.binary_search_by_key(&index, |e| e.index) {
+            Ok(_) => self.episodes.last().map_or(0, |last| last.index + 1),
+            Err(_) => index,
+        }
+    }
+    pub(super) fn insert(&mut self, episode: EpisodeRecord) {
+        let at = self.episodes.partition_point(|e| e.index <= episode.index);
+        self.episodes.insert(at, episode);
+    }
     /// Mean reward of metric-counted episodes, or zero.
     pub fn mean_reward(&self) -> f64 {
         let counted: Vec<_> = self

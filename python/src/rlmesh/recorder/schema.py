@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left, insort
 from dataclasses import dataclass, field
+from operator import attrgetter
 from typing import TYPE_CHECKING, Any
 
 from .._models._eval import success_rate
@@ -105,6 +107,19 @@ class EpisodeRecord:
         if self.media:
             out["media"] = [m.to_dict() for m in self.media]
         return out
+
+
+def free_index(episodes: list[EpisodeRecord], index: int) -> int:
+    """``index``, or the one after the last where an episode has it already."""
+    at = bisect_left(episodes, index, key=attrgetter("index"))
+    if at < len(episodes) and episodes[at].index == index:
+        return episodes[-1].index + 1
+    return index
+
+
+def insert(episodes: list[EpisodeRecord], episode: EpisodeRecord) -> None:
+    """Puts ``episode`` in its place by index."""
+    insort(episodes, episode, key=attrgetter("index"))
 
 
 @dataclass
