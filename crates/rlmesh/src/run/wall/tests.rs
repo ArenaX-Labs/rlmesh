@@ -254,7 +254,6 @@ fn a_run_names_the_observed_parts_no_role_covers() {
     assert_eq!(uncovered(&contract, &parts), ["skin (tactile)"]);
 }
 
-/// What a run says of `spec` on `robot` before it takes it, or why it is refused.
 fn agreed(robot: &str, spec: Option<&str>) -> std::result::Result<Vec<String>, String> {
     let spec: Option<ModelSpec> = spec.map(|spec| serde_json::from_str(spec).unwrap());
     let id = rlmesh_session::wire::ParticipantId::new("arm").unwrap();
@@ -394,7 +393,6 @@ fn joints_a_robot_does_not_name_are_in_one_order_or_the_run_is_refused() {
     assert!(refused.contains("in two orders"), "{refused}");
 }
 
-/// The machine's clock, moved on by a test.
 struct Moved(std::sync::atomic::AtomicI64);
 
 impl rlmesh_session::Clock for Moved {
@@ -404,7 +402,6 @@ impl rlmesh_session::Clock for Moved {
     }
 }
 
-/// Moves the run's clock on by an hour at its second predict.
 struct AnHourLater(Arc<Moved>);
 
 impl RunHooks for AnHourLater {
@@ -469,7 +466,6 @@ fn a_run_ends_at_its_duration_on_the_session_s_clock() {
     rt.block_on(host.close()).unwrap();
 }
 
-/// A model that only says its spec.
 struct Says(ModelSpec);
 
 #[async_trait::async_trait]

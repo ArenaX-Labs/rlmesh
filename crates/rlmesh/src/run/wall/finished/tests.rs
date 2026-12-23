@@ -9,7 +9,6 @@ use crate::lockstep::robot_env::tests::parts;
 const DEG: f64 = 0.017453292519943295;
 const PI: f64 = std::f64::consts::PI;
 
-/// The `Actuator` or `State` a printed line builds, as JSON.
 fn pasted(line: &str) -> (bool, Json) {
     let (call, args) = line
         .trim()
@@ -43,7 +42,6 @@ fn pasted(line: &str) -> (bool, Json) {
     (call == "Actuator", leaf)
 }
 
-/// A spec of one output, or of one state read beside a gripper's command.
 fn spec(leaf: &Json, allow: &[String]) -> Json {
     let grip = json!({"role": "action/gripper", "dim": 1, "polarity": "open", "range": [0, 1]});
     match leaf["role"].as_str().unwrap().starts_with("proprio") {
@@ -53,7 +51,6 @@ fn spec(leaf: &Json, allow: &[String]) -> Json {
     }
 }
 
-/// What `values` arrive as once the run's checks let `spec` pass, and what the run warns of.
 fn run(robot: &str, spec: &Json, values: &[f32]) -> Result<(Vec<f64>, Vec<String>), String> {
     let arm = ParticipantId::new("arm").unwrap();
     let spec: ModelSpec =
@@ -86,8 +83,6 @@ fn close(got: &[f64], want: &[f64]) -> bool {
     got.len() == want.len() && got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-4)
 }
 
-/// Runs `leaf` until nothing refuses it, pasting what each refusal prints, and gives what `values`
-/// arrive as with every refusal met.
 fn followed(robot: &str, leaf: &Json, allow: &[&str], values: &[f32]) -> (Vec<f64>, Vec<String>) {
     let (mut leaf, mut met) = (leaf.clone(), Vec::new());
     let mut allow: Vec<String> = allow.iter().map(|a| (*a).to_string()).collect();
@@ -123,7 +118,6 @@ fn joints(more: &str) -> String {
     )
 }
 
-/// `role` with `more` keys, as an output of two joints.
 fn leaf(role: &str, more: Json) -> Json {
     let mut leaf = json!({"role": role});
     if role == "action/joint_pos" {
@@ -158,11 +152,8 @@ fn a_robot_s_limits_never_change_what_it_is_told() {
     }
 }
 
-/// A leaf's role and other keys, the values one side gives, what they mean at the other, and how
-/// many refusals come first.
 type Given = (&'static str, Json, Vec<f32>, Vec<f64>, usize);
 
-/// What the spec says of each value is what arrives: at once, or once each refusal is followed.
 #[test]
 fn a_spec_that_is_true_moves_the_robot_as_it_says_or_is_refused_with_lines_that_do() {
     let (joint, reads) = ("action/joint_pos", "proprio/joint_pos");
@@ -454,8 +445,6 @@ fn a_spec_that_is_true_moves_the_robot_as_it_says_or_is_refused_with_lines_that_
     }
 }
 
-/// A leaf that leaves a key out is refused with a line that runs, and that moves the robot as the
-/// spec did without it.
 #[test]
 fn a_line_that_fills_in_what_is_unsaid_changes_nothing() {
     let rows: Vec<(&str, Json, Vec<f32>, Vec<f64>)> = vec![
@@ -537,7 +526,6 @@ fn a_dial_s_range_runs_when_it_is_the_robot_s_and_else_is_written_as_scale_and_o
     );
 }
 
-/// What a run says of a leaf on a robot, the lines about the model's own numbers.
 fn pictured(robot: &str, leaf: &Json, allow: &[&str]) -> String {
     let allow: Vec<String> = allow.iter().map(|a| (*a).to_string()).collect();
     let width = leaf["dim"].as_u64().unwrap_or(2) as usize;
@@ -654,7 +642,6 @@ const ENCODINGS: [&str; 6] = [
     "euler_xyz",
 ];
 
-/// A spec that reads a pose or commands one, its rotation in `own` with `more` keys.
 fn turned(own: &str, more: &Json, commands: bool) -> Json {
     let role = if commands {
         "action/eef"
@@ -702,7 +689,6 @@ fn pose(its: &str) -> String {
     )
 }
 
-/// How far apart two rotations of an encoding are, as quaternions.
 fn apart(a: &[f64], b: &[f64], encoding: &str) -> f64 {
     let quat = |v: &[f64]| convert_rotation(v, encoding, "quat_wxyz").unwrap();
     let (a, b) = (quat(a), quat(b));
@@ -777,7 +763,6 @@ fn a_fixed_turn_one_axis_and_a_scaled_reading_of_a_rotation_run_and_a_scaled_com
     assert!(why.contains("converted only from radians"), "{why}");
 }
 
-/// The plan of `spec` on `robot`, with `err` planted in it, and whether the check finds it.
 fn found(robot: &str, spec: &Json, err: impl Fn(&mut ResolvedAdapter)) -> bool {
     let arm = ParticipantId::new("arm").unwrap();
     let spec: ModelSpec = serde_json::from_value(spec.clone()).unwrap();
@@ -936,7 +921,6 @@ fn what_a_spec_states_and_the_part_does_not_is_refused_and_not_dropped() {
     assert!(close(&told, &[30.0]), "{told:?}");
 }
 
-/// What proves a field on a robot.
 enum Proof {
     /// Refused by name when the robot does not mean the same, or states no such thing.
     Refused(&'static str),

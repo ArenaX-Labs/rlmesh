@@ -1,6 +1,4 @@
-//! A wall-clock run's cadence, and the controller spec it binds the robot's parts with: every
-//! part the model reads, by its exact path, at its latest sample, and every commanded part on
-//! one action grid.
+//! A wall-clock run's cadence, and the controller spec it binds the robot's parts with.
 
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -13,29 +11,20 @@ use serde_json::{Map, Value as Json, json};
 use crate::clock::Wall;
 use crate::{Error, Result};
 
-/// How a wall-clock run paces its model.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Cadence {
-    /// The action grid's rate: ticks per second.
     pub(crate) tick_hz: f64,
-    /// Whether the clock gave the rate, rather than the spec.
     pub(crate) tick_hz_given: bool,
-    /// Ticks between starts.
     pub(crate) replan_every: u32,
-    /// Actions in each chunk the run sends.
     pub(crate) chunk: u32,
 }
 
 impl Cadence {
-    /// Starts per second.
     pub(crate) fn replan_hz(&self) -> f64 {
         self.tick_hz / f64::from(self.replan_every)
     }
 }
 
-/// The action grid's rate, and what to say of it: the clock's `tick_hz`, else the rate the
-/// spec's `timing` says the model was trained at. Two that differ are refused unless `change`
-/// allows it. A robot's own rate is not the model's.
 pub(crate) fn tick_rate(
     wall: &Wall,
     timing: Option<f64>,
@@ -82,10 +71,6 @@ pub(crate) fn tick_rate(
     )))
 }
 
-/// What of `commanded` cannot be driven at `cadence`: refused when a part has no action to play
-/// for part of every chunk and cannot hold its target, or when the robot is certain to stop
-/// itself between chunks. In a `shadow` run nothing moves, so there the second is returned, to
-/// be said.
 pub(crate) fn paced(
     robot: &ParticipantId,
     commanded: &[&PartSpec],
@@ -142,8 +127,6 @@ pub(crate) fn paced(
     Ok(said)
 }
 
-/// The names a run gives its inputs and actions: each part's path with `/` as `_`, else
-/// `prefix` and its place.
 fn entry_names(prefix: &str, paths: &[&str]) -> Vec<String> {
     let mut taken = BTreeSet::new();
     paths
@@ -162,7 +145,6 @@ fn entry_names(prefix: &str, paths: &[&str]) -> Vec<String> {
         .collect()
 }
 
-/// The field schema a custom kind (`ns/name`) binds with: `{name: [dtype, shape]}`.
 fn schema(fields: &[FieldSpec]) -> Json {
     let fields = fields
         .iter()
@@ -170,16 +152,12 @@ fn schema(fields: &[FieldSpec]) -> Json {
     Json::Object(fields.collect())
 }
 
-/// Where an observed entry's value comes from: a controller input, which reads a part of
-/// these fields.
 pub(crate) struct Source {
     pub(crate) entry: String,
     pub(crate) input: String,
     pub(crate) fields: Vec<FieldSpec>,
 }
 
-/// A wall-clock run's controller spec and bind options, each observed entry's source, and the
-/// name of each commanded part's action, in the parts' order.
 pub(crate) struct Controlled {
     pub(crate) spec: ControllerSpec,
     pub(crate) options: RunOptions,
@@ -187,8 +165,6 @@ pub(crate) struct Controlled {
     pub(crate) actions: Vec<String>,
 }
 
-/// The controller spec that reads `read` (each part by its contract entry) at its latest
-/// sample, no older than `max_age`, and commands `commanded` on `cadence`'s grid.
 pub(crate) fn controlled(
     name: &str,
     robot: &ParticipantId,

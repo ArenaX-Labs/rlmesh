@@ -1,11 +1,5 @@
-//! The finished conversion, checked before any lease: values put through the plan the model's
-//! adapter built, against what the spec says of the model's own numbers. The meaning is worked out
-//! here from the spec alone, so a mistake in the plan is not repeated in the check.
-//!
-//! - A value's `unit` is on the robot's side of the spec's own scale and offset: a command is
-//!   `unit * (scale * value + offset)` of the robot's SI measure, and a reading is
-//!   `scale * (measure / unit) + offset`.
-//! - A gripper's means closed at one end of the range the spec states and open at the other.
+//! The finished conversion, checked before any lease. What a value means is worked out from the
+//! spec alone, so a mistake in the adapter's plan is not repeated in its check.
 
 use std::f64::consts::FRAC_PI_2;
 
@@ -15,7 +9,6 @@ use rlmesh_adapters::v1::{
 };
 use serde_json::{Map, Value as Json, json};
 
-/// The keys a leaf is written with, in the order an author writes them.
 const KEYS: [&str; 10] = [
     "part",
     "dim",
@@ -32,12 +25,10 @@ const KEYS: [&str; 10] = [
 pub(super) const CONVERT_UNITS: &str = "convert_units";
 pub(super) const FLIP_GRIPPER: &str = "flip_gripper";
 
-/// One leaf of a spec that reads or commands a role: an `Actuator` or a `State`.
 #[derive(Clone)]
 pub(super) struct Leaf {
     pub(super) call: &'static str,
     pub(super) json: Map<String, Json>,
-    /// Its place in the model's action, or its state input's plan and its piece in that.
     at: At,
 }
 
@@ -47,7 +38,6 @@ enum At {
     State(usize, usize),
 }
 
-/// `slope * value + zero`, for each element.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Affine {
     pub(super) slope: Vec<f64>,
@@ -69,12 +59,10 @@ pub(super) fn pair(value: Option<&Json>) -> Option<(f64, f64)> {
     Some((value.first()?.as_f64()?, value.get(1)?.as_f64()?))
 }
 
-/// `value` to ten significant digits.
 fn tidy(value: f64) -> f64 {
     format!("{value:.9e}").parse().unwrap_or(value) + 0.0
 }
 
-/// `value` as a sentence shows it.
 pub(super) fn shown(value: f64) -> String {
     let text: f64 = format!("{value:.3e}").parse().unwrap_or(value);
     format!("{}", text + 0.0)
@@ -96,7 +84,6 @@ impl Leaf {
         matches!(self.at, At::Action(_))
     }
 
-    /// How many of the model's own elements it is, where `sent` are given and `order` arrive.
     pub(super) fn width(&self, order: &[usize], sent: usize) -> usize {
         if self.commands() { sent } else { order.len() }
     }
@@ -122,7 +109,6 @@ impl Leaf {
         Some(labels.iter().filter_map(Json::as_str).collect())
     }
 
-    /// The spec's own scale and offset of each of `width` elements, `invert` a change of sign.
     pub(super) fn own(&self, width: usize) -> Affine {
         let list = |key: &str| -> Vec<f64> {
             let list = self.get(key).and_then(Json::as_array);
@@ -145,7 +131,6 @@ impl Leaf {
         }
     }
 
-    /// The keys that change its numbers, as an author writes them.
     pub(super) fn corrections(&self) -> Vec<&str> {
         let keys = [
             "scale",
@@ -163,8 +148,7 @@ impl Leaf {
             .collect()
     }
 
-    /// What a value means: the robot's SI value of the model's for a command, the model's of the
-    /// robot's for a reading.
+    /// A command is `unit * (scale * v + offset)`, and a reading `scale * (v / unit) + offset`.
     pub(super) fn measured(&self, width: usize) -> Affine {
         let own = self.own(width);
         let unit = self.number("unit").unwrap_or(1.0);
@@ -180,8 +164,6 @@ impl Leaf {
         }
     }
 
-    /// The rotation encoding of the model's own numbers, for a robot that speaks `its`: a reading
-    /// may accept several, and a packing of the spec's own is what it unpacks to.
     pub(super) fn encoding(&self, its: Option<&str>) -> Option<&str> {
         match self.get("encoding")? {
             Json::Array(accepted) => {
@@ -193,7 +175,6 @@ impl Leaf {
         }
     }
 
-    /// The fixed turn it adds to a reading.
     fn turned(&self) -> Option<Quat> {
         let turn = self.get("post_rotate")?;
         let values = turn.get("value")?.as_array()?.iter();
@@ -202,7 +183,6 @@ impl Leaf {
         quat.ok()?.try_into().ok()
     }
 
-    /// The name of the function of the spec's own that packs its rotation.
     pub(super) fn packed_by(&self) -> Option<&str> {
         self.get("encoding")?.get("name")?.as_str()
     }
@@ -219,7 +199,6 @@ impl Leaf {
         };
     }
 
-    /// The leaf with `affine` as its scale and offset, and neither a range nor an `invert`.
     fn with(&self, affine: Affine) -> Self {
         let mut leaf = self.clone();
         leaf.json.remove("range");
@@ -229,7 +208,6 @@ impl Leaf {
         leaf
     }
 
-    /// The leaf with what maps nothing left out: a range, and a unit the part has none of.
     pub(super) fn unmapped(&self, measures: bool) -> Self {
         let mut leaf = self.clone();
         leaf.json.remove("range");
@@ -239,7 +217,6 @@ impl Leaf {
         leaf
     }
 
-    /// Where a binary gripper's value splits, in the model's own numbers.
     pub(super) fn split(&self) -> Option<f64> {
         if !self.is("binary") {
             return None;
@@ -253,8 +230,6 @@ impl Leaf {
         }
     }
 
-    /// Takes the range out from beside a threshold and gives the threshold in the model's own
-    /// numbers, when the two can be read in two ways: `None` when they cannot.
     pub(super) fn threshold_alone(&mut self) -> Option<(f64, (f64, f64))> {
         let threshold = self.number("threshold").filter(|_| self.is("binary"))?;
         let range = pair(self.get("range")).filter(|range| *range != (0.0, 1.0))?;
@@ -269,15 +244,12 @@ impl Leaf {
         Some((threshold, range))
     }
 
-    /// States its unit as `unit`.
     pub(super) fn in_units_of(&self, unit: f64) -> Self {
         let mut leaf = self.clone();
         leaf.json.insert("unit".into(), json!(unit));
         leaf
     }
 
-    /// The leaf that says the same of a gripper once: its range and polarity, with the
-    /// threshold in the units it is applied in.
     pub(super) fn gripper_once(&self) -> Self {
         let own = self.own(1);
         let (slope, mut zero) = (own.slope[0], own.zero[0]);
@@ -315,7 +287,6 @@ impl Leaf {
         leaf
     }
 
-    /// The word of the spec's `allow` it needs, when `allow` lacks it.
     pub(super) fn wants(&self, allow: &[String]) -> Option<&'static str> {
         let unit = self.number("unit").is_some_and(|unit| !near(unit, 1.0));
         let word = match self.text("polarity") {
@@ -327,7 +298,6 @@ impl Leaf {
         (!allow.iter().any(|a| a == word)).then_some(word)
     }
 
-    /// The leaf as its author writes it.
     pub(super) fn written(&self) -> String {
         let shown = |key: &str| {
             let value = self.json.get(key)?;
@@ -371,7 +341,6 @@ pub(super) fn literal(key: &str, value: &Json) -> String {
     }
 }
 
-/// The spec's leaves that name a role a robot gives or takes: its outputs, then its states.
 pub(super) fn leaves(spec: &ModelSpec) -> Vec<Leaf> {
     let mut start = 0;
     let mut out: Vec<Leaf> = Vec::new();
@@ -392,14 +361,12 @@ pub(super) fn leaves(spec: &ModelSpec) -> Vec<Leaf> {
     out
 }
 
-/// One leaf's conversion, out of the finished plan.
 pub(super) enum Built<'p> {
     Command(&'p ActionPlan, &'p ActionSegment),
     Reading(&'p StatePlan, &'p StatePiece),
 }
 
 impl<'p> Built<'p> {
-    /// `leaf`'s conversion in `plan`; `None` for one that reads nothing of the robot's.
     pub(super) fn of(plan: &'p ResolvedAdapter, leaf: &Leaf) -> Option<Self> {
         match leaf.at {
             At::Action(start) => {
@@ -417,7 +384,6 @@ impl<'p> Built<'p> {
         }
     }
 
-    /// The word of `allow` this conversion used.
     pub(super) fn used(&self) -> Option<&'static str> {
         let (unit, flip) = match self {
             Self::Command(_, s) => (s.unit_factor, s.flip),
@@ -426,7 +392,6 @@ impl<'p> Built<'p> {
         unit.map(|_| CONVERT_UNITS).or(flip.map(|_| FLIP_GRIPPER))
     }
 
-    /// What `values` arrive as.
     fn put(&self, values: &[f64]) -> Vec<f64> {
         let values: Vec<f32> = values.iter().map(|v| *v as f32).collect();
         match self {
@@ -462,17 +427,14 @@ impl<'p> Built<'p> {
     }
 }
 
-/// A value that arrives as something else than the spec says it means.
 #[derive(Debug)]
 pub(super) struct Astray {
-    /// The element it is, in the order it arrives in.
     pub(super) element: usize,
     pub(super) value: f64,
     pub(super) arrives: f64,
     pub(super) means: f64,
 }
 
-/// Compares what `values` arrive as with `means`, each with the rounding to allow it.
 fn compare(
     built: &Built<'_>,
     values: &[f64],
@@ -496,15 +458,11 @@ fn compare(
     })
 }
 
-/// What one element means with the rounding of the terms it is the sum of.
 fn meant(line: &Affine, i: usize, value: f64) -> (f64, f64) {
     let size = (line.slope[i] * value).abs() + line.zero[i].abs();
     (line.at(i, value), 1e-6 * size)
 }
 
-/// The values a check puts through for a sender of `n`, one row at a time: nothing, one unit and
-/// three and a half (past a half turn) of each element alone, either way, and every element at
-/// once with a value of its own.
 fn rows(n: usize) -> Vec<Vec<f64>> {
     let mut rows = vec![vec![0.0; n]];
     for element in 0..n {
@@ -524,8 +482,6 @@ fn rows(n: usize) -> Vec<Vec<f64>> {
     rows
 }
 
-/// Checks a value. `its` is the robot's rotation encoding, `order` gives, for each element that
-/// arrives, the one it comes from, and `sent` is how many the sender gives.
 pub(super) fn measured(
     built: &Built<'_>,
     leaf: &Leaf,
@@ -558,7 +514,7 @@ pub(super) fn measured(
     })
 }
 
-/// A rotation as a quaternion, its real part first.
+/// Its real part first.
 type Quat = [f64; 4];
 
 fn quat(turn: [f64; 3]) -> Quat {
@@ -572,7 +528,7 @@ fn quat(turn: [f64; 3]) -> Quat {
     [(angle / 2.0).cos(), x, y, z]
 }
 
-/// The rotation `b` and then `a` give: `R(a) @ R(b)`.
+/// `R(a) @ R(b)`.
 fn product([aw, ax, ay, az]: Quat, [bw, bx, by, bz]: Quat) -> Quat {
     [
         aw * bw - ax * bx - ay * by - az * bz,
@@ -582,7 +538,6 @@ fn product([aw, ax, ay, az]: Quat, [bw, bx, by, bz]: Quat) -> Quat {
     ]
 }
 
-/// Which way is down for a body turned by a rotation.
 fn down([w, x, y, z]: Quat) -> [f64; 3] {
     [
         2.0 * (w * y - x * z),
@@ -591,9 +546,7 @@ fn down([w, x, y, z]: Quat) -> [f64; 3] {
     ]
 }
 
-/// The turns a rotation is tried at, as angles about x, y and z: none, half a radian either way
-/// about each axis, a turn about all three; then where an encoding wraps or two of its angles
-/// become one: beside a half turn about each axis and about none, and a quarter turn about y.
+/// Angles about x, y and z; from the ninth on, beside where an encoding wraps.
 const TURNS: [[f64; 3]; 15] = [
     [0.0, 0.0, 0.0],
     [0.5, 0.0, 0.0],
@@ -611,10 +564,8 @@ const TURNS: [[f64; 3]; 15] = [
     [0.0, FRAC_PI_2 - 1e-4, 0.0],
     [0.2, 1e-4 - FRAC_PI_2, 0.1],
 ];
-/// How many of them are away from every wrap.
 const TAME: usize = 8;
 
-/// Checks a rotation that is converted from one encoding into another, or turned.
 fn rotated(built: &Built<'_>, leaf: &Leaf, from: &str, to: &str) -> Option<Astray> {
     let turned = match leaf.get("post_rotate") {
         Some(_) => leaf.turned().unwrap_or([f64::NAN; 4]),
@@ -682,9 +633,6 @@ fn rotated(built: &Built<'_>, leaf: &Leaf, from: &str, to: &str) -> Option<Astra
     })
 }
 
-/// Checks a gripper of `width` elements: the ends of the range its spec states are the robot's 0
-/// closed and 1 open, and what is between them is as far between; a binary one is at one end or
-/// the other from just beside where the spec splits it.
 pub(super) fn gripper(built: &Built<'_>, leaf: &Leaf, width: usize) -> Option<Astray> {
     let opens = leaf.text("polarity") != Some("close");
     let split = leaf.split();
@@ -723,7 +671,6 @@ pub(super) fn gripper(built: &Built<'_>, leaf: &Leaf, width: usize) -> Option<As
     })
 }
 
-/// The leaf that maps a value with no unit as `built` does, without its range.
 pub(super) fn unranged(built: &Built<'_>, leaf: &Leaf, order: &[usize], sent: usize) -> Leaf {
     let mut line = leaf.own(leaf.width(order, sent));
     let zeros = built.put(&vec![0.0; sent]);

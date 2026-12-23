@@ -1,10 +1,8 @@
-//! What each number a robot's part carries can mean differently to a model, and what a run does
+//! What each number of a robot's part can mean differently to a model, and what a run does
 //! about it.
-#![doc = include_str!("meaning.md")]
 
 use Rule::{Fixed, IfStated, None as No, Ordered, Proven, Said};
 
-/// What two sides can mean differently by one number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Aspect {
     Unit,
@@ -21,7 +19,6 @@ pub(super) enum Aspect {
 }
 
 impl Aspect {
-    /// Every aspect, in the order a [`Row`] answers them.
     pub(super) const ALL: [Self; 11] = [
         Self::Unit,
         Self::Zero,
@@ -37,42 +34,31 @@ impl Aspect {
     ];
 }
 
-/// What a run does about one aspect of a number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Rule {
-    /// The robot states it, and the run is refused unless the spec does too and they agree or
-    /// convert.
+    /// Both sides state it, and it is equal or converts, or the run is refused.
     Proven,
-    /// As [`Proven`](Self::Proven), for a spec that states one.
+    /// As `Proven`, for a spec that states it.
     IfStated,
     /// The part's kind gives it one meaning on every robot.
     Fixed,
-    /// The part's kind names its values in an order of its own. A spec that names them is put in
-    /// that order, and one that does not is told it.
+    /// The part's kind names its values in an order of its own, which `labels` may change.
     Ordered,
-    /// The number has none.
     None,
     /// Nothing can check it, so it is said before the run takes the robot.
     Said(Gap),
 }
 
-/// What nothing can check, and what the user can do about it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Gap {
-    /// Completes "nothing checks ...".
     pub(super) what: &'static str,
-    /// What to do.
     pub(super) remedy: &'static str,
 }
 
-/// Some of a part kind's numbers, and what a run does about each [`Aspect`] of them.
 #[derive(Clone, Copy)]
 pub(super) struct Row {
-    /// The part's kind; empty for a custom one.
     pub(super) kind: &'static str,
-    /// Its fields; empty for whatever a custom part declares.
     pub(super) fields: &'static [&'static str],
-    /// The command mode the numbers are sent in; `None` for a reading.
     pub(super) mode: Option<&'static str>,
     pub(super) rules: [Rule; Aspect::ALL.len()],
 }
@@ -82,13 +68,11 @@ impl Row {
         self.rules[aspect as usize]
     }
 
-    /// Whether it holds numbers a model reads or a robot plays.
     pub(super) fn counts(&self) -> bool {
         self.rules != UNREACHED
     }
 }
 
-/// The row of `field` of a part of `kind`, read or commanded in `mode`.
 pub(super) fn row(kind: &str, field: &str, mode: Option<&str>) -> Option<&'static Row> {
     row_of(TABLE, kind, field, mode)
 }
@@ -118,7 +102,6 @@ const PUSH: Rule = Said(Gap {
     what: "whether a force is what the arm feels or what it applies",
     remedy: "push on the arm along one axis, and put a reversed sign into the spec's scale as -1",
 });
-/// The rule on a pose's point: the text names the part's own `child` before it.
 const POINT: Rule = Said(Gap {
     what: "that the model means the same point of the arm",
     remedy: "measure from the training robot's point to this one, and move the poses by it in the \
@@ -137,19 +120,16 @@ const OWN: Rule = Said(Gap {
     remedy: "command a small value and measure what the part does",
 });
 
-/// Of a chunk of deltas.
 pub(super) const STEPS: Gap = Gap {
     what: "that each action of a chunk is one step, added to the one before it",
     remedy: "if the model measures a chunk from the pose it began at, have it take the differences \
              first, or the robot goes many times too far",
 };
 const STEP: Rule = Said(STEPS);
-/// The rules of numbers that never reach a model or a robot.
 const UNREACHED: [Rule; 11] = [No; 11];
 
 const READ: Option<&str> = None;
 
-/// Every number of every part kind.
 #[rustfmt::skip]
 pub(super) static TABLE: &[Row] = &[
     // The rules answer: unit, zero, sign, range, frame, reference, order, encoding, point, rate, step.

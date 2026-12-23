@@ -1,6 +1,4 @@
-//! The steps of a delta a robot was never given: a delta moves the robot by what arrives, so a
-//! step lost to a gap between chunks, a late chunk or a slow robot loop is distance lost. They
-//! are counted from what the robot itself reports it applied.
+//! The steps of a delta a robot was never given: each one is distance it did not go.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -10,7 +8,6 @@ use rlmesh_session::Participant;
 use rlmesh_session::sample::{SampleSubscriber, SubscribeOptions};
 use rlmesh_session::wire::{EdgeMode, LeaseToken, PartSpec, Sample};
 
-/// Steps under one lease, with no stop between them.
 #[derive(Debug)]
 struct Stretch {
     token: LeaseToken,
@@ -19,7 +16,6 @@ struct Stretch {
     given: u64,
 }
 
-/// One delta part's count.
 #[derive(Debug, Default)]
 struct Count {
     period_ns: i64,
@@ -29,7 +25,6 @@ struct Count {
 }
 
 impl Count {
-    /// Counts what the robot applied on one tick; `ours` tells the run's own leases.
     fn on(&mut self, sample: &Sample, ours: impl Fn(LeaseToken) -> bool) {
         // Past a report that was lost nothing is known.
         if sample.seq != self.seq + 1 {
@@ -74,15 +69,12 @@ impl Count {
     }
 }
 
-/// The count of every delta part a run commands.
 pub(super) struct Steps {
     counts: Vec<Arc<Mutex<Count>>>,
     _reports: Vec<SampleSubscriber>,
 }
 
 impl Steps {
-    /// Follows what `commanded`'s delta parts apply at `tick_hz`: `None` when there are none, or
-    /// the robot does not let the run read it.
     pub(super) async fn follow(
         participant: &Arc<Participant>,
         commanded: &[PartSpec],
@@ -153,7 +145,6 @@ mod tests {
 
     const MS: i64 = 1_000_000;
 
-    /// What a robot reports each `every` ms, given a step of a 50 ms grid on each of `slots`.
     fn reported(slots: &[i64], mode: EdgeMode, token: u64) -> Vec<Sample> {
         let last = slots.iter().max().unwrap() + 1;
         let ticks = (0..last * 5).map(|tick| {

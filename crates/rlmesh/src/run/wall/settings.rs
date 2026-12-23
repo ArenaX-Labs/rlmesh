@@ -93,8 +93,6 @@ impl fmt::Display for WallRun {
     }
 }
 
-/// Refuses a run setting its clock gives no meaning to: `stepped` and `wall` are the settings
-/// of each clock, by their names in `Model.run`, and whether each was set.
 pub(crate) fn check_clock_settings(
     clock: &Clock,
     stepped: &[(&str, bool)],

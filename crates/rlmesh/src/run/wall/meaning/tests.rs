@@ -21,7 +21,6 @@ fn modes(kind: &str) -> &'static [&'static str] {
     }
 }
 
-/// A part of `kind`, at the path its roles expect, publishing every field it can.
 fn declared(kind: &str, mode: Option<&str>) -> (&'static str, Json) {
     let (path, mut part) = match kind {
         "camera" => ("scene/cam", json!({"width": 4, "height": 3, "hz": 30})),
@@ -111,7 +110,6 @@ fn every_number_of_every_part_has_a_row_and_every_row_a_number() {
     assert!(stale.is_empty(), "rows no part has: {stale:?}");
 }
 
-/// The kinds whose optional fields a robot leaves out one by one are read whole here.
 #[test]
 fn every_optional_field_of_a_kind_is_in_its_sample() {
     for kind in Kind::CORE {
@@ -128,7 +126,6 @@ fn arm() -> ParticipantId {
     ParticipantId::new("arm").unwrap()
 }
 
-/// Whether a run's checks let `spec` drive `robot`, the adapter's among them.
 fn checked(robot: &[PartSpec], spec: &Json) -> Result<Vec<String>, String> {
     let text = spec.to_string();
     let parsed: ModelSpec = serde_json::from_str(&text).map_err(|e| format!("{e}: {text}"))?;
@@ -156,7 +153,6 @@ fn checked(robot: &[PartSpec], spec: &Json) -> Result<Vec<String>, String> {
     ))
 }
 
-/// The leaf a spec that says all `at` says would hold.
 fn honest(at: &PartRole) -> Json {
     let keys = [
         "role",
@@ -178,8 +174,6 @@ fn honest(at: &PartRole) -> Json {
     Json::Object(said.map(|(k, v)| (k.clone(), v.clone())).collect())
 }
 
-/// A spec of `robot`'s own words for every role it gives or takes, with `edit` applied to the
-/// leaves of the part at `path`.
 fn spec_of(
     robot: &[PartSpec],
     path: &str,
@@ -215,7 +209,6 @@ fn spec_of(
     json!({"input": input, "output": {"components": output}, "allow": allow})
 }
 
-/// The key a spec states `aspect` under, and another value for it.
 fn stated(aspect: Aspect, at: &PartRole) -> Option<(&'static str, Json)> {
     Some(match aspect {
         Aspect::Unit => ("unit", json!(0.0174533)),
@@ -230,7 +223,6 @@ fn stated(aspect: Aspect, at: &PartRole) -> Option<(&'static str, Json)> {
     .filter(|(key, _)| at.states.get(*key).is_some_and(|v| !v.is_null()) || *key == "range")
 }
 
-/// Whether two sides that state `aspect` differently still meet, once the spec allows it.
 fn converts(aspect: Aspect) -> Option<&'static str> {
     match aspect {
         Aspect::Unit => Some("convert_units"),
@@ -399,7 +391,6 @@ fn every_rule_does_what_the_table_says_of_it() {
     assert!(walked > 300, "{walked}");
 }
 
-/// What `row` leaves unproven of what `part` states for `role`, or says nothing of.
 fn weak(row: &Row, role: &PartRole, part: &PartSpec) -> Vec<String> {
     let mut weak = Vec::new();
     for (key, value) in role.states.as_object().expect("a tag") {
@@ -468,7 +459,7 @@ fn whatever_a_part_states_for_a_role_is_proven_and_a_place_has_a_zero() {
     };
     assert_eq!(check(TABLE), [""; 0]);
 
-    // Each of these passed every other test when it was weakened, with the document written again.
+    // Each of these passed every other test when it was weakened.
     for (kind, field, mode, aspect) in [
         ("velocity", "angular", None, Aspect::Frame),
         ("joints", "pos", Some("position"), Aspect::Zero),
@@ -536,8 +527,6 @@ fn a_model_meets_every_unit_a_part_may_declare_in_si() {
     assert!(walked.len() > 50, "{walked:#?}");
 }
 
-/// The robot's own value for one SI unit of `field`, as the run's bound controller delivers or
-/// packs it.
 fn through(robot: &[PartSpec], mode: Option<&str>, field: &str) -> Result<f64, String> {
     use rlmesh_session::spec::apply::{Tensor, Value, encode, unpack_actions};
     use rlmesh_session::wire::Layout;
@@ -646,76 +635,4 @@ fn a_part_that_cannot_say_what_a_spec_can_is_named_with_what_to_do() {
             .any(|line| line.contains("names none of its joints"));
         assert!(none, "{said:?}");
     }
-}
-
-fn mark(row: &Row, aspect: Aspect) -> String {
-    match row.rule(aspect) {
-        Rule::Proven => "**proven**".into(),
-        Rule::IfStated => "if stated".into(),
-        Rule::Fixed => "fixed".into(),
-        Rule::Ordered => "ordered".into(),
-        Rule::None => String::new(),
-        Rule::Said(_) => "said".into(),
-    }
-}
-
-fn rendered() -> String {
-    let mut out = String::from(include_str!("head.md"));
-    let names: Vec<String> = Aspect::ALL
-        .iter()
-        .map(|a| format!("{a:?}").to_lowercase())
-        .collect();
-    out.push_str(&format!("\n| Part | {} |\n", names.join(" | ")));
-    out.push_str(&format!("|---|{}\n", "---|".repeat(names.len())));
-    let mut gaps: Vec<Gap> = Vec::new();
-    for row in TABLE {
-        let kind = if row.kind.is_empty() {
-            "a kind of its own"
-        } else {
-            row.kind
-        };
-        let fields = row.fields.join(", ");
-        let how = match row.mode {
-            None => "read".to_string(),
-            Some("*") => "commanded".to_string(),
-            Some(mode) => format!("commanded, {mode}"),
-        };
-        let place = format!("{kind} {fields}").trim().to_string();
-        let marks: Vec<String> = Aspect::ALL.iter().map(|a| mark(row, *a)).collect();
-        out.push_str(&format!("| {place} ({how}) | {} |\n", marks.join(" | ")));
-        for rule in row.rules {
-            if let Rule::Said(gap) = rule
-                && !gaps.contains(&gap)
-            {
-                gaps.push(gap);
-            }
-        }
-    }
-    out.push_str(
-        "\nWhat is said, and what the user can do:\n\n| Nothing checks | What to do |\n|---|---|\n",
-    );
-    for gap in gaps {
-        out.push_str(&format!("| {} | {} |\n", gap.what, gap.remedy));
-    }
-    out
-}
-
-#[test]
-fn the_table_the_docs_show_is_the_one_the_run_reads() {
-    let rendered = rendered();
-    if std::env::var_os("RLMESH_WRITE_MEANING").is_some() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/run/wall/meaning.md");
-        std::fs::write(path, &rendered).unwrap();
-        return;
-    }
-    // The repository's formatter pads the table's columns.
-    let words = |text: &str| {
-        let kept = text.chars().filter(|c| !c.is_whitespace() && *c != '-');
-        kept.collect::<String>()
-    };
-    assert_eq!(
-        words(&rendered),
-        words(include_str!("../meaning.md")),
-        "write it again with RLMESH_WRITE_MEANING=1"
-    );
 }

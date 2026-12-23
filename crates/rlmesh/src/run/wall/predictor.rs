@@ -1,5 +1,4 @@
-//! The model behind a wall-clock run's controller loop: a start's observation becomes the
-//! model's, its adapter and chunk predict run, and the flat actions split per commanded part.
+//! The model behind a wall-clock run's controller loop.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -21,23 +20,15 @@ use crate::run::{Flow, RunContext, RunHooks, StepEvent};
 use crate::value::space_codec;
 use crate::{Error, Result, Value};
 
-/// Where a start's observation and actions go, for the run's predictor.
 pub(crate) struct Route {
-    /// The robot's contract.
     pub(crate) contract: Arc<RobotContract>,
-    /// Each observed entry, and where its value comes from.
     pub(crate) entries: Vec<Source>,
-    /// The name of each commanded part's action, in the contract's order.
     pub(crate) actions: Vec<String>,
-    /// Actions in each chunk the run sends.
     pub(crate) chunk: u32,
-    /// The run's route identity, for the model.
     pub(crate) env_id: String,
-    /// The run's id, for the model.
     pub(crate) session_id: String,
 }
 
-/// The last start, kept for the hooks that see it once it completes.
 struct Started {
     observation: Value,
     action: Value,
@@ -45,25 +36,19 @@ struct Started {
     read: crate::run::ReadFn,
 }
 
-/// The model behind a wall-clock run (see the module docs).
 pub(crate) struct WallPredictor<'a, 'h> {
     pub(crate) handler: &'a mut dyn ModelHandler,
     pub(crate) route: Route,
     pub(crate) hooks: Option<&'a mut (dyn RunHooks + 'h)>,
     pub(crate) context: Arc<LibraryContext>,
-    /// Called when a hook stops the run.
     pub(crate) stop: &'a (dyn Fn() + Sync),
     pub(crate) cancelled: &'a CancellationToken,
-    /// Why a hook stopped the run.
     pub(crate) stop_reason: Option<String>,
     pub(crate) starts: i64,
-    /// Gripper values out of 0 to 1.
     pub(crate) clamped: u64,
-    /// Told of each chunk that may go out, before it does.
     pub(crate) sent: Option<Arc<AtomicU64>>,
     episode: EpisodeInfo,
     started: Option<Started>,
-    /// A hook stopped the run on an action it saw, so that start's chunk was never sent.
     withheld: bool,
 }
 
@@ -98,13 +83,10 @@ impl<'a, 'h> WallPredictor<'a, 'h> {
         }
     }
 
-    /// Whether the caller ended the run: a cancel, or the language's interrupt raised inside
-    /// the model or a hook.
     pub(crate) fn interrupted(&self) -> bool {
         self.cancelled.is_cancelled() || self.context.interrupted()
     }
 
-    /// The one episode the model sees the run as.
     pub(crate) fn episode_id(&self) -> String {
         self.episode.episode_id.clone()
     }
@@ -150,8 +132,6 @@ impl<'a, 'h> WallPredictor<'a, 'h> {
         observation_value(parts).map_err(crate::env::client::lockstep_error)
     }
 
-    /// One action frame (a value of the action space) after the hooks' `transform_action`, as
-    /// the flat vector's elements.
     fn frame(&mut self, frame: SpaceValue, first: bool) -> Result<(Vec<f64>, Option<Value>)> {
         let space = self.action_space()?.clone();
         let mut frame = frame;
@@ -186,9 +166,7 @@ impl<'a, 'h> WallPredictor<'a, 'h> {
         Ok((floats(&tensor)?, shown))
     }
 
-    /// `vector` with each rotation as one a robot can take: a network's quaternion is never of
-    /// length 1, nor its columns square to each other. One with no direction left is not finite,
-    /// so the loop drops the chunk.
+    /// One with no direction left becomes infinite, so that the loop drops the chunk.
     fn turn(&self, mut vector: Vec<f64>) -> Vec<f64> {
         let fields = self.route.contract.commands.iter().flat_map(|c| &c.fields);
         for field in fields {
@@ -208,7 +186,6 @@ impl<'a, 'h> WallPredictor<'a, 'h> {
         vector
     }
 
-    /// `vector` with each gripper's value in 0 closed to 1 open, the only ones its kind has.
     fn clamp(&mut self, mut vector: Vec<f64>) -> Vec<f64> {
         let contract = &self.route.contract;
         let gripper = |entry: &str| {
@@ -227,7 +204,6 @@ impl<'a, 'h> WallPredictor<'a, 'h> {
         vector
     }
 
-    /// The observation after the hooks' `transform_observation`, and as they see it.
     fn seen(&mut self, observation: SpaceValue) -> Result<(SpaceValue, Option<Value>)> {
         let space = self.observation_space()?.clone();
         let Some(hooks) = self.hooks.as_deref_mut() else {
@@ -245,7 +221,6 @@ impl<'a, 'h> WallPredictor<'a, 'h> {
         Ok(seen)
     }
 
-    /// Ends the start, sending nothing, when a transform asked to end the run.
     fn asked(&mut self) -> Result<()> {
         let flow = self
             .hooks
@@ -259,7 +234,6 @@ impl<'a, 'h> WallPredictor<'a, 'h> {
         Err(Error::Cancelled)
     }
 
-    /// Ends the run when a hook asked to end it, or its episode: the run is the only one.
     fn flow(&mut self, flow: Flow) {
         if flow == Flow::Continue {
             return;
@@ -390,8 +364,6 @@ impl Predictor for WallPredictor<'_, '_> {
     }
 }
 
-/// A delivered value in its part's field layout: an input of several fields arrives as one
-/// array, its fields' elements in order.
 fn by_field(value: PartValue, fields: &[rlmesh_session::wire::FieldSpec]) -> Result<PartValue> {
     let (PartValue::Tensor(tensor), [_, _, ..]) = (&value, fields) else {
         return Ok(value);
@@ -487,7 +459,6 @@ mod tests {
         parts.iter().map(|p| (dotted(p.path.as_str()), p)).collect()
     }
 
-    /// One sample of `part` as its robot packs it, each float element its place plus `salt`.
     fn sample(part: &PartSpec, salt: usize) -> Vec<u8> {
         let layout = rlmesh_session::wire::Layout::of(&part.fields).unwrap();
         let mut out = vec![0; layout.stride().unwrap()];

@@ -1,7 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
-//! What keeps a robot from moving when it should not: one test for each rule of the table in
-//! `src/run/wall.rs`, by its name. Every wait is on a condition.
+//! What keeps a robot from moving when it should not. Every wait is on a condition.
 
 mod common;
 

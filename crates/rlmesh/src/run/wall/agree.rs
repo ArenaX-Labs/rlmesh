@@ -1,6 +1,4 @@
-//! Whether a model's spec and a robot's parts mean the same by their values, by the rows of
-//! [`meaning`](super::meaning). What only one of them states is refused, for a command and for a
-//! reading alike: the policy steers the robot by both.
+//! Whether a model's spec and a robot's parts mean the same by their values.
 
 use rlmesh_adapters::v1::{FRAMES, ModelLeaf, ModelSpec, SpaceView};
 use rlmesh_session::spec::Projection;
@@ -14,21 +12,15 @@ use crate::lockstep::part_roles::TCP;
 use crate::lockstep::robot_env::{FRAME_HELP, PartRole, RobotContract};
 use crate::{Error, Result};
 
-/// A leaf of the spec and the robot's part it reads or commands.
 pub(super) struct Bound<'a> {
     pub(super) leaf: Leaf,
     pub(super) at: &'a PartRole,
     pub(super) part: &'a PartSpec,
-    /// The names of the part's values, in its order, when they have any.
     names: Vec<String>,
-    /// How many values the sender gives at once.
     sent: usize,
-    /// For each value that arrives, the one of the sender's it comes from.
     order: Vec<usize>,
 }
 
-/// The names of the values `at` reads or commands: the robot's own of its joints, and for a kind
-/// with an order of its own, the names of that.
 fn names(at: &PartRole, part: &PartSpec) -> Vec<String> {
     let stated = at.states.get("labels").and_then(Json::as_array);
     match stated {
@@ -40,12 +32,10 @@ fn names(at: &PartRole, part: &PartSpec) -> Vec<String> {
     }
 }
 
-/// Whether the robot names the values of a part of `kind`, rather than the kind itself.
 fn jointed(kind: &str) -> bool {
     matches!(kind, "joints" | "hand")
 }
 
-/// Each leaf of `spec` that binds to one of `parts`.
 fn bindings<'a>(
     spec: &ModelSpec,
     contract: &'a RobotContract,
@@ -80,17 +70,14 @@ fn bindings<'a>(
 }
 
 impl Bound<'_> {
-    /// What the robot states under `key`.
     fn robot(&self, key: &str) -> Option<&Json> {
         self.at.states.get(key).filter(|value| !value.is_null())
     }
 
-    /// How many of the model's own elements the leaf is.
     fn width(&self) -> usize {
         self.leaf.width(&self.order, self.sent)
     }
 
-    /// The name of the `i`th value on `side`: the robot's (`true`) or the model's own.
     fn name(&self, i: usize, robot: bool) -> String {
         let own = self.leaf.labels().filter(|_| !robot);
         let name = match own {
@@ -100,7 +87,6 @@ impl Bound<'_> {
         name.unwrap_or(format!("element {i}"))
     }
 
-    /// Which of several values the `i`th on `side` is, for a sentence; see [`Self::name`].
     fn of(&self, i: usize, robot: bool) -> String {
         match self.width() {
             1 => String::new(),
@@ -108,12 +94,10 @@ impl Bound<'_> {
         }
     }
 
-    /// Whether it reads less than the whole part, which `labels` cannot say.
     fn partial(&self) -> bool {
         self.leaf.get("index").is_some() || !self.leaf.commands() && self.order.len() < self.sent
     }
 
-    /// The leaf with what it says of its numbers said once.
     fn once(&self) -> Leaf {
         match self.part.kind.as_str() {
             "gripper" => self.leaf.gripper_once(),
@@ -121,8 +105,6 @@ impl Bound<'_> {
         }
     }
 
-    /// Puts values through its finished conversion, and gives the first that arrives as something
-    /// else than the spec says it means.
     fn tried(&self, built: &Built<'_>) -> Option<finished::Astray> {
         if self.part.kind == "gripper" {
             return finished::gripper(built, &self.leaf, self.width());
@@ -136,12 +118,10 @@ impl Bound<'_> {
         finished::measured(built, leaf, self.encoding(), &self.order, self.sent)
     }
 
-    /// The robot's rotation encoding.
     fn encoding(&self) -> Option<&str> {
         self.robot("encoding").and_then(Json::as_str)
     }
 
-    /// What one of the model's elements measures: the field of the part's it reaches.
     fn field(&self, element: usize) -> Option<&FieldSpec> {
         let mut at = self.order.iter().position(|from| *from == element)?;
         let named = fields(self.at, self.part);
@@ -157,8 +137,6 @@ impl Bound<'_> {
         })
     }
 
-    /// How far 1.0 from the model goes, when no robot is told that far at once: a commanded
-    /// position or step of more than one turn, or of more than ten metres.
     fn too_far(&self) -> Option<(usize, f64, &'static str)> {
         let mode = self.at.mode.as_deref()?;
         if !matches!(mode, "position" | "absolute" | "delta") || self.part.kind == "gripper" {
@@ -175,8 +153,6 @@ impl Bound<'_> {
         })
     }
 
-    /// The leaf in the unit its scale gives when it was copied from a robot in degrees or in
-    /// millimetres, when that makes sense of it.
     fn copied(&self) -> Option<Leaf> {
         let (_, _, unit) = self.too_far()?;
         let own = self.leaf.own(self.width());
@@ -197,7 +173,6 @@ impl Bound<'_> {
 
 const DEGREE: f64 = 0.0174533;
 
-/// The unit a model meets a field's values in: SI for what is measured, else the part's own.
 fn given<'p>(part: &PartSpec, field: &'p FieldSpec) -> &'p str {
     use rlmesh_session::spec::{Kind, kinds};
     if !field.rotation.is_empty() {
@@ -212,12 +187,10 @@ fn given<'p>(part: &PartSpec, field: &'p FieldSpec) -> &'p str {
     si.filter(|si| !si.is_empty()).unwrap_or(&field.unit)
 }
 
-/// Whether a rotation in `encoding` is angles, which have a unit.
 fn has_angles(encoding: &str) -> bool {
     matches!(encoding, "axis_angle" | "euler_xyz")
 }
 
-/// The SI name of what `role`'s values measure, for a refusal.
 fn unit_name(at: &PartRole, part: &PartSpec) -> String {
     let named = fields(at, part);
     let read = fields_of(at, part).iter();
@@ -237,18 +210,14 @@ fn unit_name(at: &PartRole, part: &PartSpec) -> String {
     words.collect::<Vec<_>>().join(" and ")
 }
 
-/// What is open about one leaf: keys the spec leaves unsaid, and what is wrong with those it
-/// states.
 struct Open<'a> {
     bound: Bound<'a>,
     unsaid: Vec<String>,
     wrong: Vec<String>,
-    /// Whether the leaf was changed to say what is wrong rightly, for the line to print.
     righted: bool,
 }
 
 impl Open<'_> {
-    /// Notes that the spec does not state `key`, and fills it in with the robot's `value`.
     fn unsaid(&mut self, key: &str, value: Json, means: &str) {
         self.unsaid.push(format!("{key} ({means})"));
         self.bound.leaf.json.insert(key.into(), value);
@@ -262,8 +231,7 @@ impl Open<'_> {
             Aspect::Frame => self.frame(),
             Aspect::Reference => self.reference(),
             Aspect::Order => self.order(),
-            // The adapter refuses a rotation only one side names, or that does not convert, and
-            // the clock or the spec's timing gives every run its rate.
+            // The adapter compares encodings, and the clock or the spec's timing gives the rate.
             Aspect::Encoding | Aspect::Rate | Aspect::Zero | Aspect::Point | Aspect::Step => {}
         }
     }
@@ -340,8 +308,6 @@ impl Open<'_> {
         self.unsaid.push(range);
     }
 
-    /// What the spec states and the robot says nothing of, on a part whose kind gives it no
-    /// such thing: nothing would compare it.
     fn unmatched(&mut self) {
         let kind = self.bound.part.kind.clone();
         let unit = self.bound.leaf.number("unit");
@@ -480,8 +446,6 @@ fn fields_of<'p>(at: &PartRole, part: &'p PartSpec) -> &'p [FieldSpec] {
     command.map_or(&part.fields, |command| &command.fields)
 }
 
-/// For each value that arrives, the one of the sender's `sent` it comes from, on a part whose
-/// elements are `names`.
 fn order(leaf: &Leaf, names: &[String], sent: usize) -> Vec<usize> {
     let robot: Vec<&str> = names.iter().map(String::as_str).collect();
     let labels = leaf
@@ -513,7 +477,6 @@ fn order(leaf: &Leaf, names: &[String], sent: usize) -> Vec<usize> {
     order
 }
 
-/// What a frame's axes are, for the reader of a refusal.
 fn frame_axes(frame: &str) -> &'static str {
     match frame {
         "robot_base" => ", at the robot's base: x forward, y left, z up",
@@ -523,7 +486,6 @@ fn frame_axes(frame: &str) -> &'static str {
     }
 }
 
-/// The field of `part` a role reads or commands, as the table names it.
 pub(super) fn fields<'p>(at: &'p PartRole, part: &'p PartSpec) -> Vec<&'p str> {
     let all = fields_of(at, part);
     let named = match at.role.as_str() {
@@ -537,7 +499,6 @@ pub(super) fn fields<'p>(at: &'p PartRole, part: &'p PartSpec) -> Vec<&'p str> {
     }
 }
 
-/// The SI size of a unit by its name, when it has one.
 fn size_of(unit: &str) -> Option<f64> {
     use rlmesh_session::spec::units::{Quantity, to_si};
     let quantities = [
@@ -553,14 +514,11 @@ fn size_of(unit: &str) -> Option<f64> {
     known.find_map(|q| to_si(q, unit, 1.0))
 }
 
-/// The first field of `part` a role reads or commands.
 fn field_of<'p>(at: &PartRole, part: &'p PartSpec) -> Option<&'p FieldSpec> {
     let first = *fields(at, part).first()?;
     fields_of(at, part).iter().find(|field| field.name == first)
 }
 
-/// `parts` with the spec's joint names on the joints the robot does not name, so that a spec that
-/// names its joints runs as one that does not. That nothing checks the order is said later.
 pub(super) fn named(
     parts: &[PartSpec],
     contract: &RobotContract,
@@ -593,7 +551,6 @@ pub(super) fn named(
     Ok(named)
 }
 
-/// Everything open between a spec and a robot, and the spec's lines that would close it.
 #[derive(Default)]
 struct Refusal {
     open: Vec<String>,
@@ -602,7 +559,6 @@ struct Refusal {
 }
 
 impl Refusal {
-    /// Adds a leaf's line, with the word of `allow` it needs.
     fn line(&mut self, line: &Leaf, allow: &[String]) {
         self.lines.push(line.written());
         let word = line.wants(allow);
@@ -636,9 +592,6 @@ impl Refusal {
     }
 }
 
-/// Refuses a model whose values the robot's `parts` cannot be shown to read, or be read, as it
-/// means them, naming everything open at once: what one side leaves unsaid first, then what the
-/// finished conversion makes of the spec's numbers. The parts it runs with, and their contract.
 pub(super) fn agree(
     robot: &ParticipantId,
     parts: &[PartSpec],
@@ -659,7 +612,6 @@ pub(super) fn agree(
     Ok((named, whole))
 }
 
-/// Refuses what only one of the two sides says.
 fn said(
     robot: &ParticipantId,
     parts: &[PartSpec],
@@ -741,8 +693,6 @@ fn said(
     )
 }
 
-/// Refuses what arrives as something else than the spec says it means, by putting values through
-/// the plan the model's adapter builds, every conversion allowed.
 fn arrives(
     robot: &ParticipantId,
     parts: &[PartSpec],
@@ -866,8 +816,6 @@ fn arrives(
     refusal.error(robot, "The spec's lines would read", "")
 }
 
-/// What nothing checks of the parts a run reads or commands, one line a part, to warn of before
-/// the run takes the robot. `reads` is `None` when the model reads every part.
 pub(super) fn unproven(
     robot: &ParticipantId,
     parts: &[PartSpec],
@@ -892,8 +840,7 @@ pub(super) fn unproven(
         )];
     };
     let bound = bindings(spec, contract, parts);
-    // What the model's own numbers come to is first: nothing else catches a scale that is wrong
-    // and looks right.
+    // First, because nothing else catches a scale that is wrong and looks right.
     let mut lines: Vec<String> = bound.iter().filter_map(|b| b.pictured(robot, hz)).collect();
     let mut functions = spec.input.leaves().into_iter();
     let functions = functions.any(|(_, leaf)| matches!(leaf, ModelLeaf::Custom(_)));
@@ -923,8 +870,7 @@ pub(super) fn unproven(
                 }
             }
         }
-        // A field no role reads reaches only a function of the model's own, and one of the spec's
-        // may take any.
+        // Only a function of the model's own meets a field that no role reads.
         let own = part.fields.iter().filter(|field| {
             let of = (part.fields.len() > 1).then_some(field.name.as_str());
             let covered = roles
@@ -1003,7 +949,6 @@ pub(super) fn unproven(
     lines
 }
 
-/// `value` of a unit in words a person can picture.
 fn pictured(value: f64, unit: &str) -> String {
     match unit {
         "" => shown(value),
@@ -1026,8 +971,6 @@ fn tenth(value: f64) -> f64 {
 }
 
 impl Bound<'_> {
-    /// What the spec makes of the model's own numbers for a commanded part, in one line: `None`
-    /// when they are the robot's as they are.
     fn pictured(&self, robot: &ParticipantId, hz: f64) -> Option<String> {
         let mode = self.at.mode.as_deref()?;
         let place = format!("{robot}:{} ({}, {mode})", self.at.path, self.part.kind);
@@ -1109,8 +1052,6 @@ impl Bound<'_> {
         (!said.is_empty()).then(|| format!("{place}: {}.", said.join("; ")))
     }
 
-    /// The order the model's numbers are taken in, when the spec names none and they are not
-    /// simply x, y and z.
     fn unordered(&self) -> Option<String> {
         let named = self.leaf.get("labels").is_some();
         if jointed(&self.part.kind) || self.names.len() < 2 || plain(&self.names) || named {
@@ -1123,7 +1064,7 @@ impl Bound<'_> {
     }
 }
 
-/// Whether `names` are the x, y and z of one thing: `vx, vy, vz`, and not `vx, vy, wz`.
+/// `vx, vy, vz`, and not `vx, vy, wz`.
 pub(super) fn plain<N: AsRef<str>>(names: &[N]) -> bool {
     let of = names.first().and_then(|n| n.as_ref().strip_suffix('x'));
     let axes = ["x", "y", "z"].iter();
@@ -1134,7 +1075,6 @@ pub(super) fn plain<N: AsRef<str>>(names: &[N]) -> bool {
             .all(|(name, axis)| of.is_some() && name.as_ref().strip_suffix(axis) == of)
 }
 
-/// That a function of the spec's own packs a rotation, which nothing tries.
 fn packed(place: &str, bound: &Bound<'_>) -> Option<String> {
     let own = bound.leaf.packed_by()?;
     let role = bound.leaf.text("role").unwrap_or_default();
@@ -1144,7 +1084,6 @@ fn packed(place: &str, bound: &Bound<'_>) -> Option<String> {
     ))
 }
 
-/// The commanded fields of `part` nothing bounds, and that a target is sent at once.
 fn unlimited(place: &str, part: &PartSpec) -> Vec<String> {
     let Some(command) = &part.command else {
         return Vec::new();
@@ -1189,7 +1128,6 @@ fn sentence(text: &str) -> String {
         .collect()
 }
 
-/// Whether anything in `plan` arrives as something else than `spec` says it means.
 #[cfg(test)]
 pub(super) fn astray(
     spec: &ModelSpec,

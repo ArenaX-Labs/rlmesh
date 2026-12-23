@@ -1,48 +1,6 @@
 //! `Model::run` on the wall clock: one robot, reached on the robot session at its address.
-//!
-//! - The run joins the robot's session as a controller at its priority class, waits for the
-//!   robot's parts, and builds the model's env contract from them
-//!   ([`RobotContract::from_parts`]): their roles come from the table in
-//!   [`part_roles`](crate::lockstep::part_roles).
-//! - The model's adapter resolves against that contract through the model's own route
-//!   setup, as on the stepped clock. The parts it reads become the controller's inputs, each
-//!   at its latest sample and no older than the clock's `max_age`, and the only parts in the
-//!   observation the model and the hooks see.
-//! - The parts it commands share one grid at the clock's tick rate, and a chunk of the model's
-//!   native length.
-//! - The session's controller loop runs it.
-//!
-//! # What keeps a robot from moving when it should not
-//!
-//! Whatever decides where the robot moves, or how fast, is shown to match or the run is refused
-//! before it takes a lease. Each rule has a test of its name in `tests/wall_safety.rs`, but for
-//! those that say where theirs is.
-//!
-//! | Rule | What the run does | Where |
-//! |---|---|---|
-//! | `shadow` | A shadow run takes no lease and sends nothing, whatever the robot's state and whoever else runs | session `controller/run.rs` |
-//! | `meaning` | What a number means on both sides is proven aspect by aspect, by the table in [`meaning`], or the run is refused with everything that is open and the lines that would close it | `agree` |
-//! | `arrives` | Values put through the finished conversion arrive as what the spec says they mean, whatever limits the robot declares (`run/wall/finished/tests.rs`) | [`finished`] |
-//! | `units` | A unit the spec does not state is refused | `agree` |
-//! | `frame` | A pose frame that differs, or that a spec has no word for, is refused with what the robot's driver has to convert | `agree` |
-//! | `split` | A binary gripper splits at the middle of the range its spec states, and is only ever given one of the two levels | [`finished`], the adapter |
-//! | `one spec` | The run reads the model's spec once and checks, adapts and splits by that one (`python/tests/integration/test_wall_run.py`) | the binding's worker |
-//! | `rate` | The clock or the spec says how many actions a second the model gives, and never the robot; two that differ are refused | `spec::tick_rate` |
-//! | `settled` | A robot whose parts are not as they were checked is refused as the run binds, and gets no command after it (`run/wall/tests.rs`) | session `controller/{bind,send}.rs` |
-//! | `changed` | A robot that comes back with its parts declared differently ends the run | session `controller/rebind.rs` |
-//! | `lease` | A chunk goes out only under the leases held before its observation was read; after a stop or a change of hands it is dropped | session `controller/run.rs` |
-//! | `held` | A part someone of the same or a higher class holds refuses the run by name; it never waits its turn, and a run a person parked ends once someone else has a part of its | session `controller/run.rs` |
-//! | `hand back` | As the run ends, each part goes back to whoever it was taken from, and the others are free | session `controller/parking.rs` |
-//! | `all or none` | A start needs the lease of every part the run commands; one taken by a higher class stops it on all | session `controller/leases.rs` |
-//! | `gripper` | A gripper is sent 0 to 1, whatever the model answers, and what was out of it is counted (`run/wall/predictor.rs`) | `WallPredictor::clamp` |
-//! | `turn` | A rotation is made a proper one before it is sent, and one with no direction left is dropped | `WallPredictor::turn` |
-//! | `taken` | What the robot refuses is counted by reason and said at once, and a run whose robot took nothing fails | [`taken`] |
-//! | `finite` | A NaN or an infinity anywhere in an action, before or after its conversion to the robot's units, drops the chunk for every part | session `controller/run.rs` |
-//! | `class` | A run is never of the `safety` class | `run_route` |
-//! | `seen` | The hooks see only what the model reads | `Settling::settle` |
-//! | `interrupt` | The first Ctrl-C gives the parts back at once, whatever `predict` does, and a second ends the program (`python/tests/integration/test_wall_run.py`) | `Release` |
-//!
-//! What nothing can check is said before the lease, a line for each part, with what to do about it.
+//! `tests/wall_safety.rs` has a test for each rule that keeps it from moving a robot when it should
+//! not.
 
 mod agree;
 mod finished;
@@ -89,13 +47,10 @@ pub(crate) use settings::check_clock_settings;
 use predictor::{Route, WallPredictor};
 use spec::Controlled;
 
-/// How long a wall-clock run waits for its robot's session, its parts and its binding.
 const WAIT: Duration = Duration::from_secs(10);
 
-/// How often a wait checks for a signal or a cancel.
 const SIGNAL_POLL: Duration = Duration::from_millis(10);
 
-/// The settings of a wall-clock run.
 #[derive(Clone, Copy)]
 pub(crate) struct WallSettings {
     pub(crate) wall: Wall,
@@ -105,7 +60,6 @@ pub(crate) struct WallSettings {
     pub(crate) resume: Resume,
 }
 
-/// What a wall-clock run is given.
 pub(crate) struct WallCall<'c, 'h> {
     pub(crate) settings: WallSettings,
     pub(crate) hooks: Option<&'c mut (dyn RunHooks + 'h)>,
@@ -116,7 +70,6 @@ pub(crate) struct WallCall<'c, 'h> {
     pub(crate) context: Arc<LibraryContext>,
 }
 
-/// The refusal of an env's address on the wall clock.
 pub(crate) fn env_refusal(address: &str) -> Error {
     Error::invalid_argument(format!(
         "{} serves an env, and the wall clock drives a robot: run an env on the stepped clock",
@@ -131,7 +84,6 @@ fn lockstep_refusal(error: GymError, address: &str) -> Error {
     }
 }
 
-/// The robot at an address, its session joined and its parts declared.
 struct Reached {
     placed: Placed,
     participant: rlmesh_session::Participant,
@@ -204,8 +156,6 @@ async fn reach(address: &str, name: &str, priority: Priority) -> Result<Reached>
     })
 }
 
-/// Which part gives each role the model reads, and which part each action role commands: one
-/// line each. `reads` is `None` when the model reads every part.
 fn binding_lines(
     robot: &ParticipantId,
     contract: &RobotContract,
@@ -230,7 +180,6 @@ fn binding_lines(
     lines.collect()
 }
 
-/// Whether `reads` holds the observation entry `entry`, or its `field`; `None` reads everything.
 fn read_at(reads: Option<&[Vec<String>]>, entry: &str, field: Option<&str>) -> bool {
     reads.is_none_or(|reads| {
         reads.iter().any(|path| {
@@ -241,7 +190,6 @@ fn read_at(reads: Option<&[Vec<String>]>, entry: &str, field: Option<&str>) -> b
     })
 }
 
-/// The robot's observed parts no role covers, for the refusal of a spec that asks for a role.
 fn uncovered(contract: &RobotContract, parts: &[PartSpec]) -> Vec<String> {
     let gives = |p: &&PartSpec| {
         let mut roles = contract.roles.iter();
@@ -318,8 +266,6 @@ fn release(setup: Option<&Arc<dyn ModelRouteSetup>>, env_id: &str) {
     }
 }
 
-/// Drives `future` on the calling thread, polling the caller's signals: `Err(Cancelled)` once
-/// the run is cancelled, with the future dropped.
 pub(crate) fn wait<T>(
     cancelled: &CancellationToken,
     future: impl Future<Output = Result<T>>,
@@ -341,8 +287,7 @@ pub(crate) fn wait<T>(
     })
 }
 
-/// Gives the robot's parts back at the first signal, from the library's own thread: a `predict`
-/// that never returns holds nothing up.
+/// On the library's own thread: a `predict` that never returns holds nothing up.
 struct Release {
     trigger: ShutdownTrigger,
     scope: SignalScope,
@@ -383,7 +328,6 @@ impl Release {
         }
     }
 
-    /// Waits for the parts to be back when a signal came, and keeps hold of the signals.
     async fn end(self) -> Signals {
         match self.trigger.reason() {
             Some(_) => drop(self.watch.await),
@@ -396,8 +340,7 @@ impl Release {
     }
 }
 
-/// The signals a run took. Dropping it, once the caller's last hook ran, lets go of them and sends
-/// one that came on to whoever handled it before.
+/// Dropped only after the caller's last hook: that passes on a signal that came.
 pub(crate) struct Signals {
     trigger: ShutdownTrigger,
     scope: Option<SignalScope>,
@@ -419,11 +362,8 @@ async fn close(controller: Arc<Controller>, mut placed: Placed) {
     let _ = placed.close().await;
 }
 
-/// What a run counted, how it ended, and the signals it still holds.
 type Ended = (RunResult, Result<()>, Option<Signals>);
 
-/// Runs `call`'s model against the robot at `address` (see the module docs): what the run
-/// counted, and how it ended. Blocks the calling thread.
 pub(crate) fn run(call: WallCall<'_, '_>, address: &str) -> Ended {
     let name = format!("model-{}", crate::lockstep::session::uuid_suffix());
     let reached = match wait(
@@ -439,14 +379,12 @@ pub(crate) fn run(call: WallCall<'_, '_>, address: &str) -> Ended {
     }
 }
 
-/// A model bound to its robot, no lease taken yet.
 struct Bound<'c, 'h> {
     call: WallCall<'c, 'h>,
     prepared: Prepared,
     controller: Controller,
     placed: Placed,
     advisories: Vec<Advisory>,
-    /// What the robot makes of the run's chunks; a shadow run sends none.
     taken: Option<taken::Taken>,
 }
 
@@ -680,14 +618,11 @@ fn drive(bound: Bound<'_, '_>, name: String) -> Ended {
     (result, outcome, Some(signals))
 }
 
-/// What a wall-clock run settles before it binds.
 struct Prepared {
     contract: RobotContract,
     cadence: spec::Cadence,
-    /// The most actions one predict returns, when the model says.
     native_chunk: Option<u32>,
     needs: RouteNeeds,
-    /// What nothing can check, to say before the run takes the robot.
     unchecked: Vec<String>,
     controlled: Controlled,
     commanded: Vec<PartSpec>,
@@ -807,7 +742,6 @@ fn prepare(
     })
 }
 
-/// What [`settle`](Self::settle) resolves a model's adapter with.
 struct Settling<'a> {
     robot: &'a ParticipantId,
     parts: &'a [PartSpec],
@@ -843,11 +777,6 @@ impl Settling<'_> {
         }
     }
 
-    /// Resolves the model's adapter against `whole`: what the route needs, the ticks between
-    /// starts and the actions in a chunk. The model is asked for its whole native chunk, so the
-    /// robot still has actions to play while the next chunk is predicted. The contract comes
-    /// back with only the parts the adapter reads, so nothing sees a part whose sample is not
-    /// there.
     fn settle(
         &self,
         whole: RobotContract,
@@ -885,7 +814,6 @@ impl Settling<'_> {
     }
 }
 
-/// Whether a route reads the observation entry `entry`.
 fn read_by(needs: &RouteNeeds, entry: &str) -> bool {
     needs
         .reads
@@ -893,7 +821,6 @@ fn read_by(needs: &RouteNeeds, entry: &str) -> bool {
         .is_none_or(|reads| reads.iter().any(|p| p.first().is_some_and(|e| e == entry)))
 }
 
-/// A refused resolve, with the robot's parts no role covers when it is a role that is missing.
 fn hinted(
     err: Error,
     robot: &ParticipantId,

@@ -1,6 +1,4 @@
-//! What a robot makes of the chunks a run sends it, as it reports to its session's host: how many
-//! it took, and how many it refused and why. A robot that refuses every one stands still, and
-//! nothing on the run's own side shows it.
+//! What a robot made of the chunks a run sent it, as it reports to its session's host.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -15,7 +13,6 @@ use tokio::sync::Notify;
 /// Longer than the host's reports are apart.
 const REPORT: Duration = Duration::from_millis(2500);
 
-/// A robot's counts since it joined its session.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Counts {
     took: u64,
@@ -30,7 +27,6 @@ impl Counts {
 
 #[derive(Default)]
 struct Seen {
-    /// The robot's counts before the run sent it anything.
     before: Option<Counts>,
     now: Counts,
     /// The first report came after the run's first chunk and may count some of them.
@@ -40,7 +36,6 @@ struct Seen {
 }
 
 impl Seen {
-    /// What the robot took and refused of the run's.
     fn since(&self) -> Counts {
         let before = self.before.clone().unwrap_or_default();
         let refused = self.now.refused.iter().filter_map(|(why, n)| {
@@ -53,8 +48,6 @@ impl Seen {
         }
     }
 
-    /// Takes in a report made when at most `sent` chunks were out, and gives what to say of the
-    /// first refusal.
     fn on(&mut self, counts: Counts, sent: u64) -> Option<String> {
         let all_ours = sent > 0 && counts.total() <= sent;
         if self.before.is_none() {
@@ -75,7 +68,6 @@ impl Seen {
     }
 }
 
-/// `refused` in words: how many, and why.
 pub(super) fn words(refused: &BTreeMap<String, u64>) -> String {
     let each = refused.iter().map(|(why, n)| {
         let means = match why.as_str() {
@@ -92,17 +84,14 @@ pub(super) fn words(refused: &BTreeMap<String, u64>) -> String {
     each.collect::<Vec<_>>().join(", ")
 }
 
-/// Follows a robot's reports for one run.
 pub(super) struct Taken {
     seen: Arc<Mutex<Seen>>,
-    /// The most chunks the run can have sent so far.
     sent: Arc<AtomicU64>,
     reported: Arc<Notify>,
     _reports: HealthSubscription,
 }
 
 impl Taken {
-    /// Starts following `robot`. `None` when the session gives no reports.
     pub(super) async fn follow(participant: &Participant, robot: &ParticipantId) -> Option<Self> {
         let seen: Arc<Mutex<Seen>> = Arc::default();
         let (reported, sent) = (Arc::new(Notify::new()), Arc::new(AtomicU64::new(0)));
@@ -141,8 +130,6 @@ impl Taken {
         Arc::clone(&self.sent)
     }
 
-    /// What the robot took of the run's chunks, and refused by reason: at once when it took some
-    /// and refused none, else once the last chunk is reported. `None` when that is not known.
     pub(super) async fn end(&self) -> Option<(u64, BTreeMap<String, u64>)> {
         let asked = lock(&self.seen).reports;
         loop {
