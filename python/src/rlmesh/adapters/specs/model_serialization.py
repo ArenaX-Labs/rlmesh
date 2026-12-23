@@ -112,13 +112,14 @@ def model_leaf_to_dict(item: ModelLeaf) -> dict[str, Any]:
     )
 
 
-def _is_model_leaf(node: object) -> bool:
+def is_model_leaf(node: object) -> bool:
+    """Whether ``node`` is one input, not a container of them."""
     return isinstance(node, (Image, State, Concat, Text, Custom))
 
 
 def model_input_to_dict(node: InputNode) -> Any:
     """Return the structural wire form of a model input tree node."""
-    return encode_node(node, model_leaf_to_dict, _is_model_leaf, "model input")
+    return encode_node(node, model_leaf_to_dict, is_model_leaf, "model input")
 
 
 def _part_from_dict(item: object) -> ConcatPart:
@@ -175,6 +176,7 @@ def model_input_from_dict(node: object) -> InputNode:
 __all__ = [
     "decode_node",
     "encode_node",
+    "is_model_leaf",
     "model_input_from_dict",
     "model_input_to_dict",
     "model_leaf_from_dict",
