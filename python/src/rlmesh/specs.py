@@ -1,4 +1,4 @@
-"""Public RLMesh-native spec classes backed by the Rust extension."""
+"""Native space and env specs."""
 
 from __future__ import annotations
 

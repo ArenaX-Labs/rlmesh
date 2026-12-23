@@ -22,53 +22,37 @@ else:
 
 @final
 class RemoteEnv(RemoteEnvBase[Value, Value]):
-    """Dependency-free client for one remote environment endpoint.
-
-    Observations and actions stay RLMesh-native values; see
-    :class:`rlmesh.numpy.RemoteEnv` for NumPy leaves.
-    """
+    """Client for one environment, in RLMesh's own values; :class:`rlmesh.numpy.RemoteEnv` gives NumPy."""
 
     _bridge: ClassVar[ValueBridge] = identity_bridge
 
 
 @final
 class RemoteVectorEnv(RemoteVectorEnvBase[Value, Value]):
-    """Dependency-free client for a remote vector-environment endpoint.
+    """Client for a vector environment, in RLMesh's own values.
 
-    Observations and actions stay RLMesh-native values; see
-    :class:`rlmesh.numpy.RemoteVectorEnv` for NumPy leaves.
+    :class:`rlmesh.numpy.RemoteVectorEnv` gives NumPy.
     """
 
     _bridge: ClassVar[ValueBridge] = identity_bridge
 
 
 class Model(ModelBase[_ObsT, _ActT]):
-    """Dependency-free model over RLMesh-native values.
-
-    Wrap a prediction function, or subclass it and implement one predict corner.
-    """
+    """Model over RLMesh's own values: wrap a predict callable, or subclass it."""
 
     _bridge: ClassVar[ValueBridge] = identity_bridge
 
 
 @final
 class SandboxEnv(SandboxEnvBase[Value, Value]):
-    """Owned Docker-backed session for one environment (experimental).
-
-    Builds or pulls the image, connects a :class:`RemoteEnv`, and stops the
-    container on close.
-    """
+    """One environment in a Docker container of its own, stopped on close (experimental)."""
 
     _bridge: ClassVar[ValueBridge] = identity_bridge
 
 
 @final
 class SandboxVectorEnv(SandboxVectorEnvBase[Value, Value]):
-    """Owned Docker-backed session for a vector environment (experimental).
-
-    Builds or pulls the image, connects a :class:`RemoteVectorEnv`, and stops
-    the container on close.
-    """
+    """A vector environment in a Docker container of its own, stopped on close (experimental)."""
 
     _bridge: ClassVar[ValueBridge] = identity_bridge
 

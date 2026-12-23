@@ -29,7 +29,6 @@ VectorServerEnvLike = VectorEnvLike[Any, Any, Any]
 
 
 def _bridge_wraps(bridge: ValueBridge | None) -> bool:
-    """Whether ``bridge`` needs the native ``BridgedEnv`` wrapper."""
     return bridge is not None and bridge.name not in ("numpy", "rlmesh")
 
 
@@ -41,7 +40,7 @@ def _is_vector_env(env: object) -> bool:
     )
 
 
-#: Seconds a finalizer waits for a running server to stop; must outlast the serve loop's 5 s drain and close.
+#: Must outlast the serve loop's 5 s drain and close.
 _FINALIZE_JOIN_SECONDS = 15.0
 
 
@@ -52,12 +51,11 @@ def _stop_server(server: PyEnvServer | PyVectorEnvServer, process: int) -> None:
     server.wait(_FINALIZE_JOIN_SECONDS)
 
 
-#: Set while a run stands up its own server in front of a local env; that server announces nothing.
+#: Set while a run serves a local env itself; that server announces nothing.
 loopback: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "rlmesh_env_server_loopback", default=False
 )
 
-#: Env var naming the contract branch the platform expects, as JSON discriminant bindings.
 EXPECTED_ENV_BRANCH_VAR = "RLMESH_EXPECTED_ENV_BRANCH"
 
 
@@ -96,40 +94,27 @@ def _check_expected_branch(env: object) -> None:
 
 
 class EnvServer:
-    """Serves an RLMesh-compatible environment.
+    """Serves an environment.
+
+    One driver holds the env at a time. When its process ends, the env is free at once. When its
+    machine or link vanishes without closing, the env is free after 10 to 12 s: until then another
+    driver tries again for 1 s and then raises ``ConnectionError``. A driver and its env survive a
+    gap in their link of about 5 s, or of under 2 s while an answer of several MB is on its way.
 
     Args:
-        env: Environment satisfying the RLMesh protocols, or a list of scalar
-            environments to serve as the lanes of one endpoint. Lanes are
-            stepped independently (a runtime keeps one request per lane in
-            flight), so a slow lane never holds the others; a single env is the
-            one-lane case of the same server. A natively vectorized env (the
-            ``VectorEnvLike`` shape) is served by the vector server instead.
-        address: The env's participant address in a session:
-            ``"host:port/name"``, ``":0/name"`` (an OS-assigned local port) or
-            ``"session/name"``; a bare ``"host:port"`` is short for
-            ``"host:port/env"``. Defaults to ``":0/env"``. A v1 endpoint
-            (``"tcp://..."`` or ``"unix://..."``) raises a ``ValueError``
-            naming the session form.
-        options: Optional serve lifecycle options (the close timeout).
-        tags: Optional adapter env tags
-            (:class:`rlmesh.adapters.EnvTags`) to publish for this env.
-            They are validated against the env's spaces and merged into its
-            metadata, so a model client can resolve an adapter from the
-            contract alone (see :func:`rlmesh.adapters.resolve_from_contract`).
-        framework: The framework the env's ``step`` requires its *action* as --
-            ``"torch"``, ``"jax"``, ``"numpy"`` (default), or a pre-resolved
-            value-bridge object (advanced). Only needed for a
-            framework-strict env (one whose ``step`` does e.g. ``action.to(...)``);
-            a tolerant env can omit it. *Observations* need no declaration -- a
-            torch/jax obs (GPU included) is auto-detected and encoded either way.
-            The wire stays framework-neutral, so the env's action framework is
-            independent of any consuming model's framework. ``render()`` is not
-            bridged: frames pass through as-is and the native layer imports CPU
-            arrays only, so a framework env should return numpy/CPU frames.
-        device: Device to place the incoming action on (torch/jax only), e.g.
-            ``"cuda:0"`` or a ``torch.device``. Requires ``framework=``; rejected
-            for numpy/the default.
+        env: An environment, a vectorized one, or a list of environments, which become lanes that
+            step independently.
+        address: Where to serve: ``"host:port/name"``, ``":0/name"`` for a free port, or
+            ``"session/name"``. ``"host:port"`` is short for ``"host:port/env"``.
+        options: Optional serve options.
+        tags: The env's :class:`rlmesh.adapters.EnvTags`, checked against its spaces.
+        framework: What the env's ``step`` takes: ``"numpy"`` (the default), ``"torch"`` or
+            ``"jax"``. Observations need no declaration. ``render()`` must return NumPy or CPU
+            frames.
+        device: Where incoming actions go, such as ``"cuda:0"`` (torch and jax only).
+        close_env_on_shutdown: ``False`` leaves the env's ``close()`` to you.
+
+    With ``RLMESH_READY_FILE`` set, that file exists while the env can answer.
 
     Examples:
         >>> from rlmesh import EnvServer, spaces
@@ -148,21 +133,6 @@ class EnvServer:
         ...         return None
         >>> server = EnvServer(TinyEnv(), "localhost:5555/tiny")  # doctest: +SKIP
         >>> server.serve()  # doctest: +SKIP
-
-    With ``RLMESH_READY_FILE`` set, the server writes that file once the env
-    can answer and removes it when it stops (see ``python -m rlmesh.serve
-    --help``).
-
-    One driver holds the env at a time. When its process ends, the env is free at
-    once. When its machine or link vanishes without closing, the env is free after
-    10 to 12 s: until then another driver tries again for 1 s and then raises
-    ``ConnectionError``, saying the env is held by another driver. A driver and its
-    env survive a gap in their link of about 5 s, or of under 2 s while an answer of
-    several MB is on its way.
-
-    ``close_env_on_shutdown`` (default ``True``) calls the env's ``close()`` when
-    the server stops; pass ``False`` for a server standing in front of an env
-    its caller owns, whose ``close()`` stays the caller's.
     """
 
     def __init__(
@@ -176,7 +146,6 @@ class EnvServer:
         device: object | None = None,
         close_env_on_shutdown: bool = True,
     ) -> None:
-        # Detect vectorization on the raw env, before any wrapping.
         lanes: list[Any] | None = (
             list(cast("Sequence[Any]", env)) if isinstance(env, (list, tuple)) else None
         )
@@ -199,7 +168,6 @@ class EnvServer:
 
                 env, is_vector = SingleLaneEnv(env), False
 
-        # torch/jax wrap the env in a Python bridge; the wire stays framework-neutral.
         bridge = resolve_bridge(framework) if framework is not None else None
         native_values = _bridge_wraps(bridge)
         if device is not None and not (
@@ -216,7 +184,7 @@ class EnvServer:
 
                 one = tag(one, tags)
             else:
-                # Factory stamps use validate=False; validate an env's published tags now to fail at startup.
+                # A factory adds its tags unchecked: check them now, at startup.
                 from collections.abc import Mapping
 
                 metadata = getattr(one, "metadata", None)
@@ -254,32 +222,27 @@ class EnvServer:
             announce=not loopback.get(),
             workflow_edition=declared_edition(),
         )
-        # A server still running at CPython finalization is fatal (its threads call into a tearing-down
-        # interpreter); stop it from a finalizer.
+        # A server still running at finalization is fatal: its threads call into a dying interpreter.
         self._finalizer = weakref.finalize(
             self, _stop_server, self._server, os.getpid()
         )
 
     @property
     def address(self) -> str:
-        """Get the bound server address."""
+        """The address it is served at, port and key included."""
         return self._server.address()
 
     @property
     def env_contract(self) -> EnvContract:
-        """Environment contract served by this endpoint."""
+        """What the env declares to its drivers."""
         return self._server.env_contract
 
     def serve(self) -> None:
-        """Start serving the environment (blocking).
+        """Serve the environment on this thread (blocking).
 
-        The env keeps this thread: every ``reset``/``step``/``render``/``close``
-        runs here, so an env built on the main thread (a simulator that only
-        works from the thread that created it) is driven from it. On the main
-        thread, Ctrl-C asks the server to stop, which drains and closes the env,
-        and :class:`KeyboardInterrupt` is raised here afterwards rather than
-        inside an env call; a second Ctrl-C interrupts an env call that will not
-        return (Python code, not a call stuck inside a native library).
+        Every env call runs here, for a simulator that works only on the thread that made it. On the main
+        thread, Ctrl-C lets the env call finish, closes the env and then raises
+        :class:`KeyboardInterrupt`; a second one interrupts the call.
         """
         if threading.current_thread() is not threading.main_thread():
             self._server.serve()
@@ -302,25 +265,18 @@ class EnvServer:
             raise KeyboardInterrupt
 
     def start(self) -> None:
-        """Start serving the environment on a background thread."""
+        """Serve the environment on a background thread."""
         self._server.start()
 
     def wait(self, timeout: float | None = None) -> bool:
-        """Wait for a background server to stop.
-
-        Args:
-            timeout: Optional timeout in seconds. ``None`` waits indefinitely.
-
-        Returns:
-            ``True`` if the server has stopped, or ``False`` if the timeout elapsed.
-        """
+        """Wait for a background server to stop; ``False`` when ``timeout`` seconds passed first."""
         return self._server.wait(timeout)
 
     def shutdown(self) -> None:
         """Stop the server if it is running.
 
-        The env finishes the reset or step it is in and gets no other, also when that
-        step made this call.
+        The env finishes the reset or step it is in and gets no other, also when that step made this
+        call.
         """
         self._finalizer.detach()
         self._server.shutdown()

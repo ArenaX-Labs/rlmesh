@@ -11,11 +11,7 @@ _R = TypeVar("_R")
 
 
 def refuse_v1_address(where: str, address: str) -> None:
-    """Refuse ``address`` when it is a v1 endpoint (0.2 uses session addresses).
-
-    A bare ``host:port`` is an env's address (short for ``host:port/env``):
-    callers expand it first (``_client._endpoint.env_address``).
-    """
+    """Callers expand a bare ``host:port`` first, which is an env's address."""
     from ._client._endpoint import redact_address
     from ._rlmesh import is_v2_address
 
@@ -36,15 +32,12 @@ def refuse_v1_address(where: str, address: str) -> None:
 
 
 def removed(old: str, new: str) -> NoReturn:
-    """Refuse the 0.1 call ``old``, naming ``new``."""
     raise TypeError(f"{old} is gone in rlmesh 0.2: {new}")
 
 
 def removed_keyword(
     old: str, new: str
 ) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
-    """Refuse the 0.1 keyword ``old`` on the decorated call, naming ``new``."""
-
     def decorate(call: Callable[_P, _R]) -> Callable[_P, _R]:
         @functools.wraps(call)
         def refusing(*args: _P.args, **kwargs: _P.kwargs) -> _R:
@@ -65,7 +58,7 @@ PREFETCH_LEAD = (
 
 
 def Session(*args: object, **kwargs: object) -> NoReturn:  # noqa: N802
-    """Removed in 0.2: ``model.bind(target)`` returns a :class:`Binding`."""
+    """Removed in 0.2: use ``model.bind(target)``."""
     _ = args, kwargs
     removed(
         "Session",
@@ -75,7 +68,7 @@ def Session(*args: object, **kwargs: object) -> NoReturn:  # noqa: N802
 
 
 def session(*args: object, **kwargs: object) -> NoReturn:
-    """Removed in 0.2: ``model.bind(target)`` drives a model on one env by hand."""
+    """Removed in 0.2: use ``model.bind(target)``."""
     _ = args, kwargs
     removed(
         "rlmesh.session(model, env)",
@@ -85,7 +78,7 @@ def session(*args: object, **kwargs: object) -> NoReturn:
 
 
 def model_session(self: object, *args: object, **kwargs: object) -> NoReturn:
-    """Removed in 0.2: ``model.bind(target)`` drives a model on one env by hand."""
+    """Removed in 0.2: use ``model.bind(target)``."""
     _ = self, args, kwargs
     removed(
         "Model.session(env)",
@@ -95,7 +88,7 @@ def model_session(self: object, *args: object, **kwargs: object) -> NoReturn:
 
 
 def RemoteModel(*args: object, **kwargs: object) -> NoReturn:  # noqa: N802
-    """Removed in 0.2: ``Model(address)`` wraps a model served elsewhere."""
+    """Removed in 0.2: use ``Model(address)``."""
     _ = args, kwargs
     removed(
         "RemoteModel(...)",

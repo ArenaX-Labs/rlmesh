@@ -1,5 +1,3 @@
-"""The Gymnasium face of the remote clients."""
-
 from __future__ import annotations
 
 import math
@@ -42,7 +40,6 @@ Convert = Callable[[Any], Any]
 
 
 def gym_space(spec: SpaceSpec) -> Any:
-    """The env's original Gymnasium space, rebuilt from its contract."""
     return to_gymnasium_space(spec)
 
 
@@ -112,10 +109,7 @@ def _cast(value: Any, dtype: Any, where: str) -> Any:
 def action_converter(
     space: Any, spec: SpaceSpec, batch: int | None = None, where: str = "$"
 ) -> Convert:
-    """Gymnasium actions to arrays; the native codec checks shapes, keys and integers.
-
-    ``batch`` is the leading lane count of a vector env's actions.
-    """
+    """Checks what an array conversion would lose; the native codec checks shapes and keys."""
     if gym is None:
         return _identity
     import numpy as np

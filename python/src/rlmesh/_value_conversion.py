@@ -13,7 +13,7 @@ ValueT = TypeVar("ValueT")
 
 class ValueBridge(Protocol):
     name: str
-    #: Whether ``tree_stack`` builds one array from the rows, so they must share a shape.
+    #: Whether rows are stacked into one array, so that they must share a shape.
     stacks: bool
 
     def ensure_available(self) -> None: ...
@@ -49,7 +49,6 @@ class IdentityBridge:
         return cast(Value, value)
 
     def tree_stack(self, trees: Sequence[object]) -> object:
-        # Opaque native Values can't be fused into a batched tensor.
         return list(trees)
 
     def tree_unstack(
@@ -123,14 +122,7 @@ def encode_tree(value: object, leaf_encoder: Callable[[object], object]) -> Valu
 def tree_stack(
     trees: Sequence[object], stack_leaf: Callable[[list[object]], object]
 ) -> object:
-    """Fuse N identically-shaped decoded trees into one with batched leaves.
-
-    Containers (dict/list/tuple) recurse structurally; aligned leaves across the N
-    trees are handed to ``stack_leaf`` (the framework's stack op), which gives each
-    leaf a new leading batch axis. A Dict observation therefore fuses to
-    ``{key: array[N, ...]}`` -- the "keys get batched" shape every RL/VLA runtime
-    hands a policy. Lanes share an observation space, so structures align.
-    """
+    """N lanes' trees as one whose leaves have a leading batch axis."""
     first = trees[0]
     if isinstance(first, dict):
         maps = [cast("Mapping[str, object]", t) for t in trees]
@@ -168,7 +160,6 @@ def _is_text(item: object) -> bool:
 
 
 def _text_rows(rows: list[object], *, chunks: bool) -> bool:
-    """Whether ``rows`` is a text leaf's per-lane list: strings, or string chunks."""
     if not rows:
         return False
     if all(_is_text(row) for row in rows):
@@ -188,14 +179,10 @@ def tree_unstack(
     *,
     chunks: bool = False,
 ) -> list[object]:
-    """Split one batched tree back into N per-lane trees (inverse of tree_stack).
+    """The inverse of :func:`tree_stack`.
 
-    Containers recurse; each batched leaf is split on its leading axis by
-    ``unstack_leaf``. A batched action ``array[N, ...]`` becomes N ``array[...]``;
-    a batched chunk ``array[N, horizon, ...]`` splits the batch axis only, leaving
-    each lane's chunk (``horizon``) axis intact. A text leaf batches as the
-    per-lane ``list`` of strings ``tree_stack`` builds, so such a list is a leaf;
-    with ``chunks``, so is a list of per-lane string chunks.
+    A text leaf is batched as a list of strings, so such a list is a leaf; with ``chunks`` also a list
+    of string lists.
     """
     if isinstance(value, list):
         rows = cast("list[object]", value)
@@ -220,7 +207,6 @@ def tree_unstack(
 
 
 def tree_map(value: object, leaf_fn: Callable[[object], object]) -> object:
-    """Apply ``leaf_fn`` to every leaf of a tree, preserving its container shape."""
     if isinstance(value, dict):
         mapping = cast("Mapping[str, object]", value)
         return {key: tree_map(item, leaf_fn) for key, item in mapping.items()}
@@ -239,12 +225,10 @@ def _bridge_or_identity(bridge: ValueBridge | None) -> ValueBridge:
 
 
 def to_value(value: object, bridge: ValueBridge | None = None) -> Value:
-    """Encode a backend/native Python payload into the canonical Value tree."""
     return _bridge_or_identity(bridge).encode(value)
 
 
 def from_value(value: Value | None, bridge: ValueBridge | None = None) -> object:
-    """Decode a canonical Value tree into the requested backend."""
     return _bridge_or_identity(bridge).decode(value)
 
 
@@ -255,18 +239,9 @@ def encode_framework_array_batch(
     space: SpaceSpec,
     num_envs: int,
 ) -> object:
-    """Encode a single framework array batch for the native batched codec.
+    """A batch in one array as one Tensor, which the native codec splits.
 
-    Vector environment APIs commonly pass one array shaped
-    ``(num_envs, *action_shape)`` for leaf array spaces. A batch whose lanes
-    are arrays encodes once, as one Tensor the native codec splits on its
-    leading axis; a batch of scalar lanes becomes the list of Python scalars
-    each lane's ``item()`` gives. Either way the lanes match encoding each
-    one on its own, which is what an array batch of any other kind still does.
-
-    Non-array batches, composite spaces, text spaces, identity/native values, and
-    count mismatches pass through unchanged so the native batched codec remains
-    the final authority.
+    Whatever is not such a batch passes through: the native codec decides.
     """
     active_bridge = _bridge_or_identity(bridge)
     if active_bridge.name == identity_bridge.name:
@@ -294,7 +269,6 @@ def encode_framework_array_batch(
 
 
 def _is_framework_array_batch(value: object) -> bool:
-    """Return true for a single framework array batch, not a container batch."""
     if isinstance(value, (str, bytes, bytearray, Mapping)):
         return False
     if isinstance(value, (list, tuple)):
@@ -305,15 +279,6 @@ def _is_framework_array_batch(value: object) -> bool:
 
 
 class FrameworkBridge:
-    """Tree-walking value conversion for one array framework.
-
-    Implements the internal ``ValueBridge`` protocol. Tensor leaves decode
-    through ``decode_leaf``; arbitrary leaves encode through ``encode_leaf``,
-    which returns ``UNHANDLED`` to pass a value through unchanged.
-    Availability is checked on first use and the success is cached, keeping
-    repeated ``decode``/``encode``/``stack`` calls off the check.
-    """
-
     stacks: bool = True
 
     def __init__(
@@ -339,7 +304,6 @@ class FrameworkBridge:
         self._to_host_leaf = to_host_leaf
 
     def ensure_available(self) -> None:
-        """Run the framework availability check, caching the first success."""
         if self._available:
             return
         self._ensure_available()
@@ -367,34 +331,18 @@ class FrameworkBridge:
         return self._to_device_leaf is not None
 
     def to_device(self, value: object, device: object) -> object:
-        """Move every framework tensor leaf of ``value`` onto ``device``.
-
-        A no-op when this framework has no device concept or ``device`` is None;
-        non-tensor leaves (e.g. a Discrete action's int) pass through unchanged.
-        """
         if self._to_device_leaf is None or device is None:
             return value
         leaf = self._to_device_leaf
         return tree_map(value, lambda item: leaf(item, device))
 
     def to_host(self, value: object) -> object:
-        """Coerce a reward/terminated/truncated leaf back to a host scalar/list.
-
-        Keeps a per-element device sync off the hot path for a GPU-resident
-        reward/done tensor; a plain Python scalar passes through unchanged.
-        """
         if self._to_host_leaf is None:
             return value
         return self._to_host_leaf(value)
 
 
 def resolve_bridge(framework: str | ValueBridge) -> ValueBridge:
-    """Resolve a framework name (or a bridge) to its :class:`ValueBridge` singleton.
-
-    Accepts ``"numpy"``/``"torch"``/``"jax"`` (lazy-imported so the resolver does
-    not pull in a framework that isn't asked for) or a ready ``ValueBridge``,
-    which passes through. Unknown names raise ``ValueError`` at the call site.
-    """
     if not isinstance(framework, str):
         return framework
     name = framework.strip().lower()

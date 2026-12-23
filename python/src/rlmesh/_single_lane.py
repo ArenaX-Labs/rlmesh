@@ -13,7 +13,6 @@ def _mode_name(mode: object) -> str:
 
 
 def _check_autoreset_mode(mode: object) -> None:
-    """Hold a present ``autoreset_mode`` to the rule every served env follows."""
     if mode is None:
         raise ValueError(
             'metadata["autoreset_mode"] is present but None; set it to a gymnasium '
@@ -40,13 +39,7 @@ def _check_autoreset_mode(mode: object) -> None:
 
 
 class SingleLaneEnv:
-    """A scalar view of a vectorized env with ``num_envs == 1``.
-
-    Every leaf loses (observations, info) or gains (actions) its leading batch
-    axis. The runtime owns resets: after an episode ends it calls ``reset()``,
-    which also clears a NEXT_STEP env's pending autoreset, so the lane is never
-    reset twice.
-    """
+    """The runtime owns resets, and ``reset()`` clears a pending autoreset, so no lane is reset twice."""
 
     def __init__(self, env: Any):
         metadata: dict[str, Any] = dict(getattr(env, "metadata", None) or {})

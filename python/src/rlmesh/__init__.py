@@ -2,8 +2,6 @@
 
 import sys as _sys
 
-# Wire encoding is little-endian; native-endian frombuffer on a big-endian host
-# would byteswap every tensor leaf.
 if _sys.byteorder != "little":
     raise RuntimeError(
         "rlmesh requires a little-endian host: the wire value encoding is "

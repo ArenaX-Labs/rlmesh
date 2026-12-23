@@ -1,4 +1,4 @@
-"""Public structural protocols and shared value aliases."""
+"""Structural protocols and value aliases."""
 
 from __future__ import annotations
 
@@ -54,35 +54,19 @@ types as ``object``."""
 
 
 class PredictContext(TypedDict):
-    """What a predict corner is told about the episode it is predicting for.
+    """What a predict method is told about the episode, if it declares a trailing ``context``.
 
-    Delivered as a trailing ``context`` argument, and only to a corner whose
-    signature declares one -- so it is additive. A model that interleaves
-    episodes keys everything it remembers by ``episode_id``; ``state`` is the
-    slot to keep it in, so it does not need its own bookkeeping.
+    Episodes interleave: keep what the model remembers in ``state``, or key it by ``episode_id``.
 
     Attributes:
-        episode_id: The runtime-minted id of this episode (UUIDv7, never
-            repeats). ``""`` for an anonymous lane with no identity.
-        episode_seed: The seed this episode was reset with, or ``None`` when it
-            was not explicitly seeded.
-        predict_index: How many times this episode has been predicted for
-            already -- 0 on its first predict. The re-plan ordinal, not the env
-            step count (a chunked model re-plans once per chunk).
-        predict_seed: A reproducible per-predict seed mixed from
-            ``episode_seed`` and ``predict_index``; ``None`` when the episode
-            carries no seed. Seed a stochastic head with this rather than once
-            per episode: interleaved episodes advance the same global
-            generators, so seeding once cannot reproduce.
-        state: A dict that lives as long as the episode does, for whatever the
-            model wants to carry across its predicts. Dropped when the episode
-            ends.
-        observation_space: The observation space of the env this episode runs
-            in, as its ``observation_space`` reads in the model's framework.
-            ``None`` when no env is known (a direct ``predict`` call).
-        action_space: That env's action space, likewise: what a model with
-            ``spec = NO_ADAPTER`` answers in, since no adapter converts its
-            actions.
+        episode_id: The episode's unique id; ``""`` for a lane that has none.
+        episode_seed: The seed it was reset with, or ``None``.
+        predict_index: How many predicts it had before this one. Not the env step.
+        predict_seed: A seed for this predict, from the two above; ``None`` without a seed. Seed a
+            random head with it on every predict: other episodes use the same generators.
+        state: A dict that lives as long as the episode.
+        observation_space: The env's observation space, in the model's framework, or ``None``.
+        action_space: Its action space: what a model with ``spec = NO_ADAPTER`` answers in.
     """
 
     episode_id: str
@@ -123,7 +107,7 @@ else:
 
 
 class HasAddress(Protocol):
-    """Anything exposing a dialable endpoint ``address`` (e.g. a server handle)."""
+    """Anything with an ``address`` to dial."""
 
     @property
     def address(self) -> str:
@@ -132,7 +116,7 @@ class HasAddress(Protocol):
 
 
 class HasEnvContract(Protocol):
-    """An env client exposing a published ``env_contract`` (e.g. a served-env handle)."""
+    """Anything with an ``env_contract``."""
 
     @property
     def env_contract(self) -> _EnvContract:
@@ -141,7 +125,7 @@ class HasEnvContract(Protocol):
 
 
 class SupportsResetStep(Protocol):
-    """A live env object: anything with ``reset`` and ``step`` callables."""
+    """An env: anything with ``reset`` and ``step``."""
 
     @property
     def reset(self) -> Callable[..., Any]:
@@ -155,7 +139,7 @@ class SupportsResetStep(Protocol):
 
 
 class SupportsMake(Protocol):
-    """An env factory: anything with a ``make`` callable (e.g. :class:`~rlmesh.EnvFactory`)."""
+    """A factory: anything with ``make``."""
 
     @property
     def make(self) -> Callable[..., Any]:
@@ -187,7 +171,7 @@ ViewArg: TypeAlias = Union["_View", str, bool, None]
 
 
 class SpaceLike(Protocol[SpaceT]):
-    """Structural protocol for RLMesh-compatible spaces."""
+    """What rlmesh needs of a space."""
 
     def sample(self) -> SpaceT:
         """Return one valid sample from the space."""
@@ -203,7 +187,7 @@ class SpaceLike(Protocol[SpaceT]):
 
 
 class EnvLike(Protocol[EnvObsT, EnvActT]):
-    """Structural protocol for a single environment."""
+    """What rlmesh needs of an environment, as in Gymnasium."""
 
     @property
     def observation_space(self) -> SpaceLike[EnvObsT]:
@@ -241,7 +225,7 @@ if TYPE_CHECKING:
     class VectorEnvLike(
         Protocol[BatchActionT, VectorObsT, VectorActT, BatchObsT, BatchArrayT]
     ):
-        """Structural protocol for vectorized environments."""
+        """What rlmesh needs of a vectorized environment, as in ``gymnasium.vector``."""
 
         @property
         def num_envs(self) -> int:
@@ -281,7 +265,7 @@ if TYPE_CHECKING:
 else:
 
     class VectorEnvLike(Protocol[BatchActionT, VectorObsT, VectorActT]):
-        """Structural protocol for vectorized environments."""
+        """What rlmesh needs of a vectorized environment, as in ``gymnasium.vector``."""
 
         @property
         def num_envs(self) -> int:
@@ -319,8 +303,7 @@ else:
             ...
 
 
-# What a robot's and a host's calls return: plain dicts at run time, durations in
-# milliseconds unless a key says otherwise.
+# Plain dicts at run time, durations in milliseconds unless a key says otherwise.
 
 
 class ChunkTiming(TypedDict):
@@ -328,7 +311,6 @@ class ChunkTiming(TypedDict):
 
     #: Chunks received, whatever became of them.
     received: int
-    #: Chunks the edge accepted.
     accepted: int
     #: Gaps in their seqs under one lease.
     lost: int
@@ -394,7 +376,6 @@ class ClockRefusal(TypedDict):
 
     #: ``robot:path``.
     part: str
-    #: Whose clock.
     participant: str
     error_ms: float
     bound_ms: float
@@ -412,7 +393,6 @@ class LinkRun(TypedDict):
 
     starts: int
     completions: int
-    #: Skipped starts, by reason.
     skipped: dict[str, int]
     chunks_sent: int
     #: The inference in flight's age (``None``: none).
@@ -426,7 +406,6 @@ class Link(TypedDict):
     """One participant's link, as the host measures it and publishes it."""
 
     heartbeats: int
-    #: The latest heartbeat round trip (``None`` before one).
     rtt_ms: float | None
     jitter_ms: float
     heartbeat_gap_max_ms: float
@@ -448,7 +427,6 @@ class Link(TypedDict):
     clock_refused: list[ClockRefusal]
     #: Per part it publishes, ``robot:path``.
     published: dict[str, Published]
-    #: A model run's counters, else ``None``.
     run: LinkRun | None
     #: The newest seq it received per part it reads.
     last_seq_seen: dict[str, int]
@@ -460,7 +438,6 @@ class Health(TypedDict):
     epoch: int
     #: The host's clock when it published.
     host_ns: int
-    #: Each attached participant's link, by its name.
     links: dict[str, Link]
 
 
@@ -470,7 +447,7 @@ class Held(TypedDict):
     robot: str
     reason: str
     detail: str
-    #: Since when, session time.
+    #: Session time.
     at_ns: int
     message: str
 

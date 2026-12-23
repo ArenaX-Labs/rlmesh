@@ -1,12 +1,9 @@
-"""Helpers for RLMesh checkout-only CLI fallback."""
-
 from __future__ import annotations
 
 from pathlib import Path
 
 
 def find_repo_root() -> Path | None:
-    """Resolve the workspace root when running from an editable checkout."""
     current_file = safe_resolve(Path(__file__))
     if current_file is None:
         return None
@@ -24,7 +21,6 @@ def find_repo_root() -> Path | None:
 
 
 def safe_resolve(path: Path) -> Path | None:
-    """Resolve a path if possible."""
     try:
         return path.resolve()
     except OSError:

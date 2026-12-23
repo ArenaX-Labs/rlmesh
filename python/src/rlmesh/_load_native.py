@@ -1,5 +1,3 @@
-"""Single point for importing symbols from the compiled ``rlmesh._rlmesh`` core."""
-
 from __future__ import annotations
 
 import os
@@ -17,11 +15,7 @@ _stale_checked = False
 
 
 def load_native(name: str) -> Any:
-    """Return symbol ``name`` from the native ``rlmesh._rlmesh`` module.
-
-    Raises a uniform :class:`ImportError` when the compiled extension is not
-    importable (e.g. the wheel was installed without the built core).
-    """
+    """Warns once when an editable build is older than the checkout it is in."""
     try:
         import rlmesh._rlmesh as native
     except ImportError as e:  # pragma: no cover
@@ -31,7 +25,6 @@ def load_native(name: str) -> Any:
 
 
 def _warn_if_stale(native: Any) -> None:
-    """Warn once per process when an editable build lags the checkout's HEAD."""
     global _stale_checked
     if _stale_checked:
         return

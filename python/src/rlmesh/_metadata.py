@@ -13,27 +13,14 @@ class _UnsupportedError(Exception):
 
 
 def sanitize_metadata(info: Mapping[str, Any]) -> dict[str, Any]:
-    """Coerce an info/metadata mapping into what RLMesh metadata accepts.
+    """Turn an ``info`` or metadata mapping into what RLMesh metadata accepts.
 
-    Lossy by design: simulator handles and other rich objects (for example a
-    ``sapien.Pose``) become their ``str()`` form rather than failing the serve
-    path. Accepted values pass through unchanged: ``None``, ``bool``, ``int``,
-    ``float``, ``str``, ``bytes``, and nested mappings/lists/tuples of them
-    (tuples become lists, as in the codec). NumPy scalars/arrays and namedtuples
-    are unwrapped the way the codec does (``_asdict`` / ``tolist`` / ``item``),
-    enums resolve to their ``value`` with a ``name`` fallback, and non-string
-    keys are stringified.
-
-    Args:
-        info: The mapping to sanitize (e.g. a Gymnasium ``info`` dict).
-
-    Returns:
-        A plain ``dict`` the native metadata codec accepts verbatim.
+    What it accepts passes unchanged. NumPy values become lists and numbers, enums their value,
+    tuples lists, keys strings, and anything else its ``str()``.
 
     Raises:
-        TypeError: If ``info`` is not a mapping.
-        ValueError: If ``info`` contains a reference cycle (the error names the
-            key path).
+        TypeError: ``info`` is not a mapping.
+        ValueError: ``info`` contains itself; the error names the key path.
     """
     unwrapped = _unwrap(info)
     if not isinstance(unwrapped, Mapping):
@@ -59,7 +46,6 @@ def _unwrap(value: Any) -> Any:
     return value
 
 
-#: ``struct`` codes of the tensor dtypes, little-endian.
 _STRUCT_CODES = {
     "bool": "?",
     "uint8": "B",
@@ -104,7 +90,6 @@ def _tensor_tolist(tensor: Any) -> Any:
 def _sanitize(
     value: Any, path: tuple[str, ...], seen: frozenset[int], *, strict: bool
 ) -> Any:
-    """Sanitize one value; ``strict`` raises :class:`_UnsupportedError` instead of str()."""
     value = _unwrap(value)
     if value is None or isinstance(value, bool):
         return value

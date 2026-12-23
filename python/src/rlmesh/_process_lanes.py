@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 
 T = TypeVar("T")
 
-#: Each workflow edition's lane mode when none is set; every edition this build knows has one.
+#: Every edition this build knows needs one.
 LANE_DEFAULT = {"2026.12": "process"}
 LANE_MODE_VAR = "RLMESH_LANE_MODE"
 LANE_MODES = ("thread", "process")
@@ -110,7 +110,6 @@ def _same(sent: object, received: object) -> bool:
 
 
 def _survives_json(make_kwargs: Mapping[str, object]) -> bool:
-    """Whether the make arguments reach a child as the same values of the same types."""
     try:
         return _same(dict(make_kwargs), json.loads(json.dumps(dict(make_kwargs))))
     except (TypeError, ValueError):
@@ -128,12 +127,7 @@ def choose_lane_mode(
     entrypoint: str | None = None,
     device: object | None = None,
 ) -> str | None:
-    """The target to start one process per lane from, or ``None`` for threads.
-
-    ``entrypoint`` is the ``module:attr`` text the source was resolved from,
-    when there is one. Prints which mode it chose and why; raises
-    :class:`LaneModeError` when ``lane_mode="process"`` cannot be met.
-    """
+    """The target to start one process per lane from, or ``None`` for threads."""
     lanes = f"{num_envs} lanes"
     if lane_mode != "process" and vectorization_mode is not None:
         _say(
@@ -200,8 +194,6 @@ class _Child:
 
 
 class _Lane:
-    """One served lane, answered by an environment in a child process."""
-
     def __init__(self, child: _Child, client: Any) -> None:
         from .spaces import space_from_spec
 
@@ -282,8 +274,6 @@ def _as_raised(exc: Exception, phase: str) -> Exception:
 
 
 class ProcessLanes:
-    """The child processes behind one endpoint's lanes, one environment each."""
-
     def __init__(self) -> None:
         self.children: list[_Child] = []
         self.lanes: list[_Lane] = []
@@ -302,7 +292,6 @@ class ProcessLanes:
         framework: str | None,
         device: object | None,
     ) -> list[_Lane]:
-        """Start one child per lane at once and connect to each once it is ready."""
         from .launch import launch_identity, launched_address
 
         base = {k: v for k, v in os.environ.items() if k not in _NOT_INHERITED}
@@ -408,8 +397,8 @@ class ProcessLanes:
         child.ended.set()
         if self._stopping or child.closing.is_set():
             return
-        # A clean exit while the server is shutting down (a supervisor signalling every process)
-        # is not a failure: the server closes this lane as its own shutdown reaches it.
+        # A supervisor signals every process, so a clean exit while the server shuts down is no failure:
+        # the server closes this lane as its own shutdown reaches it.
         if status == 0 and child.closing.wait(_FINALIZE_JOIN_SECONDS):
             return
         if self.failure is None:
@@ -420,7 +409,6 @@ class ProcessLanes:
             self._server.shutdown()
 
     def stop(self) -> None:
-        """Ask every child to stop, wait for them, then kill the ones still running."""
         self._stopping = True
         for child in self.children:
             child.closing.set()
@@ -443,7 +431,6 @@ _orphaned = threading.Event()
 
 
 def _remove_ready_dir() -> None:
-    """Remove this child's ready file and, once it is the last, the parent's directory."""
     ready = os.environ.get("RLMESH_READY_FILE")
     if ready:
         with contextlib.suppress(OSError):
@@ -505,7 +492,6 @@ def _no_describe(*_args: object) -> None:
 
 
 def run_child(argv: list[str]) -> int:
-    """Serve one lane: the entry a lane process starts in."""
     fd, target, parent = int(argv[0]), argv[1], int(argv[2])
     _die_with_parent_on_linux(parent)
     threading.Thread(
@@ -515,7 +501,6 @@ def run_child(argv: list[str]) -> int:
 
     # The parent announces the endpoint; a child's own serving line would read as the endpoint's.
     serve._print_serving_line = lambda _ready: None  # pyright: ignore[reportPrivateUsage]
-    # The parent describes the endpoint; no one reads a lane's own envelope.
     serve._handshake_describe = _no_describe  # pyright: ignore[reportPrivateUsage]
     try:
         return serve.main(["--env", target])

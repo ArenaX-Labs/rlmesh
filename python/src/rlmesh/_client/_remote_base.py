@@ -1,5 +1,3 @@
-"""Shared remote-client base for single- and vector-environment clients."""
-
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -22,15 +20,7 @@ ActionT = TypeVar("ActionT")
 
 
 class RemoteClientBase(Generic[ValueT, ActionT]):
-    """Connection, handshake, and lifecycle shared by remote env clients.
-
-    Backend modules such as ``rlmesh.numpy`` and ``rlmesh.torch`` configure the
-    value bridge on the concrete subclass. User code should instantiate those
-    concrete backends, never this base.
-    """
-
     _bridge: ClassVar[ValueBridge]
-    #: Whether this client is a Gymnasium env.
     _gym: ClassVar[bool] = False
     _address: str
     _client: Any
@@ -87,33 +77,28 @@ class RemoteClientBase(Generic[ValueT, ActionT]):
         return self._address
 
     def __repr__(self) -> str:
-        # The address may carry the session's key; the repr omits it.
         address = getattr(self, "_address", None)
         shown = "<unconnected>" if address is None else redact_address(address)
         return f"{type(self).__name__}(address={shown!r})"
 
     @property
     def env_id(self) -> str:
-        """This connection's container id (UUIDv7).
-
-        A stable correlation identity, distinct from the human env name
-        (`env_contract.id`).
-        """
+        """The id of this connection (UUIDv7), not the env's name (``env_contract.id``)."""
         return self._env_id
 
     @property
     def env_contract(self) -> EnvContract:
-        """Environment contract returned by the endpoint handshake."""
+        """What the env declared when this client connected."""
         return self._env_contract
 
     @property
     def render_mode(self) -> str | None:
-        """Configured render mode reported by the endpoint."""
+        """The env's render mode."""
         return self._env_contract.render_mode
 
     @property
     def metadata(self) -> Metadata:
-        """Endpoint metadata reported by the environment contract."""
+        """The env's metadata."""
         metadata = self._env_contract.metadata
         if metadata is None:
             return self._adapt_metadata(EMPTY_METADATA)
@@ -122,11 +107,9 @@ class RemoteClientBase(Generic[ValueT, ActionT]):
 
     @property
     def spec(self) -> Any:
-        """The served Gymnasium env's ``EnvSpec``, or the one assigned to this client.
+        """The served Gymnasium env's ``EnvSpec``, or the one ``gymnasium.make`` gave this client.
 
-        ``gymnasium.make`` assigns the spec it was called with, so an env id
-        registered with a remote env as its entry point reports that id.
-        ``None`` when the env has no spec or Gymnasium is not installed.
+        ``None`` without either, or without Gymnasium.
         """
         if self._assigned_spec is not _UNASSIGNED:
             return self._assigned_spec
@@ -145,25 +128,20 @@ class RemoteClientBase(Generic[ValueT, ActionT]):
 
     @property
     def observation_space_spec(self) -> SpaceSpec:
-        """Native observation space spec reported by the endpoint."""
+        """The native spec of the observation space."""
         return self._space_spec("observation")
 
     @property
     def action_space_spec(self) -> SpaceSpec:
-        """Native action space spec reported by the endpoint."""
+        """The native spec of the action space."""
         return self._space_spec("action")
 
     def render(self, *, env_index: int = 0) -> ValueT | None:
-        """Render a frame from the remote environment.
+        """A frame of the env, or ``None`` when it has none.
 
         Args:
-            env_index: Environment index to render. Single environments use ``0``.
-                A vector environment that renders one frame for all its
-                sub-environments gives it for ``0`` and raises ``ValueError``
-                for any other.
-
-        Returns:
-            A decoded render frame, or ``None`` when the environment has no frame.
+            env_index: The lane of a vector env. One that renders all lanes in one frame gives it for
+                ``0`` and raises ``ValueError`` for any other.
         """
         return cast(
             "ValueT | None",
@@ -171,7 +149,7 @@ class RemoteClientBase(Generic[ValueT, ActionT]):
         )
 
     def close(self) -> None:
-        """Detach this client from the remote endpoint."""
+        """Let go of the env."""
         self._client.close()
 
     def _space_spec(self, kind: Literal["observation", "action"]) -> SpaceSpec:
