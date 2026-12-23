@@ -1,6 +1,5 @@
 //! A board that takes the view decodes it without the full state's decoder.
 
-#[allow(unused_imports)]
 use crate::prelude::*;
 
 use core::time::Duration;

@@ -12,15 +12,14 @@ pub mod sealed;
 pub mod signed;
 pub mod suite;
 
-pub use handshake::{HandshakeError, HostKeys, IkInitiator, IkResponder, ParticipantKeys};
-pub use lp::{LpTooLong, lp};
-pub use pairing::{PairLink, PairingError, Sas};
+pub use handshake::{HandshakeError, IkInitiator, IkResponder};
+pub use pairing::{PairLink, Sas};
 pub use replay::ReplayWindow;
 pub use sealed::{
     Body, Envelope, Kind, KindSet, OpenError, Opened, Opening, SealError, SealReceiver, SealSender,
     Sealing, Security,
 };
-pub use signed::{SignError, SignedError, SignedKind, SignedReceiver, SignedSender};
+pub use signed::{SignedError, SignedKind, SignedReceiver, SignedSender};
 pub use suite::{Stability, Suite, SuiteError, Suites};
 
 pub trait Rng {

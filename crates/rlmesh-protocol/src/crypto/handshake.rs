@@ -7,12 +7,7 @@ use super::suite::Suite;
 use super::{Key, Rng, StaticKeypair};
 use crate::prelude::*;
 
-pub const PATTERN: &str = Suite::Classical.noise();
 pub const PROLOGUE_LABEL: &[u8] = b"rlmesh/v2 handshake";
-/// `e, es, s, ss` with an empty payload.
-pub const MSG1_LEN: usize = Suite::Classical.msg1_len();
-/// Over its payload: `e, ee, se` and the payload's tag.
-pub const MSG2_OVERHEAD: usize = Suite::Classical.msg2_overhead();
 
 /// `lp("rlmesh/v2 handshake") ‖ lp(tenant) ‖ lp(session) ‖ u64 host_instance ‖ lp(participant)`.
 pub fn prologue(

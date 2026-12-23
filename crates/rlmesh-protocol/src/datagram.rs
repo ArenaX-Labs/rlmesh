@@ -2,7 +2,6 @@
 //! latest-wins at every layer above rides it. The host sends a robot nothing until it opened a
 //! probe from it.
 
-#[allow(unused_imports)]
 use crate::prelude::*;
 
 use bytes::Bytes;
@@ -230,67 +229,22 @@ impl Arrivals {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Learned<A> {
     at: Option<A>,
-    /// After the first.
-    pub moves: u32,
 }
 
 impl<A> Default for Learned<A> {
     fn default() -> Self {
-        Self { at: None, moves: 0 }
+        Self { at: None }
     }
 }
 
 impl<A: PartialEq + Copy> Learned<A> {
     /// Whether it moved.
     pub fn opened(&mut self, from: A) -> bool {
-        match self.at {
-            Some(at) if at == from => false,
-            Some(_) => {
-                self.at = Some(from);
-                self.moves = self.moves.saturating_add(1);
-                true
-            }
-            None => {
-                self.at = Some(from);
-                true
-            }
-        }
+        self.at.replace(from) != Some(from)
     }
 
     pub fn get(&self) -> Option<A> {
         self.at
-    }
-}
-
-/// A newer one replaces it, so a path that cannot keep up sends the latest instead of a backlog.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Latest<T> {
-    waiting: Option<T>,
-    pub replaced: u64,
-}
-
-impl<T> Default for Latest<T> {
-    fn default() -> Self {
-        Self {
-            waiting: None,
-            replaced: 0,
-        }
-    }
-}
-
-impl<T> Latest<T> {
-    pub fn put(&mut self, datagram: T) {
-        if self.waiting.replace(datagram).is_some() {
-            self.replaced += 1;
-        }
-    }
-
-    pub fn take(&mut self) -> Option<T> {
-        self.waiting.take()
-    }
-
-    pub fn is_waiting(&self) -> bool {
-        self.waiting.is_some()
     }
 }
 
@@ -315,10 +269,6 @@ impl RouteIds {
 
     pub fn give_back(&mut self, id: u16) {
         self.held.remove(&id);
-    }
-
-    pub fn held(&self) -> usize {
-        self.held.len()
     }
 }
 
@@ -382,18 +332,7 @@ mod tests {
         assert!(!learned.opened(1));
         assert_eq!(learned.get(), Some(1));
         assert!(learned.opened(2), "a robot whose address changed");
-        assert_eq!((learned.get(), learned.moves), (Some(2), 1));
-    }
-
-    #[test]
-    fn the_newest_datagram_replaces_the_one_waiting() {
-        let mut slot = Latest::default();
-        slot.put(1);
-        slot.put(2);
-        slot.put(3);
-        assert_eq!((slot.take(), slot.replaced), (Some(3), 2));
-        assert!(!slot.is_waiting());
-        assert_eq!(slot.take(), None);
+        assert_eq!(learned.get(), Some(2));
     }
 
     #[test]
@@ -403,7 +342,7 @@ mod tests {
         let b = ids.take().expect("id");
         assert!(a != 0 && b != 0 && a != b);
         ids.give_back(a);
-        assert_eq!(ids.held(), 1);
+        assert_eq!(ids.held.len(), 1);
         let mut all = RouteIds::default();
         for _ in 0..u16::MAX {
             all.take().expect("an id");

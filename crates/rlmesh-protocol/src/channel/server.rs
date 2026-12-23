@@ -6,14 +6,14 @@ use super::window::{ReplyWindow, Stored};
 use super::{
     Address, DEFAULT_CANDIDATES, DEFAULT_HANDSHAKE_TIMEOUT_NS, DEFAULT_LIMITS, DEFAULT_MAX_SHARED,
     DEFAULT_REPLY_WINDOW_BYTES, DEFAULT_SECURITY, EVICTED_REMEMBERED, MAX_CANDIDATES,
-    MAX_HANDSHAKE_REQUEST_BYTES, MIN_IDLE_TIMEOUT_MS, Outgoing, Plain, Received, read, reply_kind,
-    request_kind, retry_hint,
+    MAX_HANDSHAKE_REQUEST_BYTES, MIN_IDLE_TIMEOUT_MS, Outgoing, PlainMessage, Received, read,
+    reply_kind, request_kind, retry_hint,
 };
 use crate::crypto::handshake::IkResponder;
 use crate::crypto::replay::ReplayWindow;
 use crate::crypto::sealed::{Body, Header, Opening};
 use crate::crypto::suite::{self, Suite, Suites};
-use crate::crypto::{Kind, Rng, SealReceiver, SealSender, Security, StaticKeypair};
+use crate::crypto::{Kind, OpenError, Rng, SealReceiver, SealSender, Security, StaticKeypair};
 use crate::prelude::*;
 use crate::wire::channel::{
     Answer, ChannelAccept, ChannelBody, ChannelLimits, ChannelOp, ChannelReply, ChannelRequest,
@@ -24,7 +24,7 @@ use crate::wire::error::WireError;
 use crate::wire::version::{
     PAIR_PARTS, PAIR_REVISION, WIRE_REVISION, missing_features, pair_revision_mismatch,
 };
-use crate::wire::{CtlError, CtlStatus, Epoch, LeaseToken, LockstepOp, ParticipantId};
+use crate::wire::{CtlError, CtlStatus, ParticipantId};
 
 /// Answered through `ServerEvent::Send`, and ended by its `last` or by `ServerEvent::Finish`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -249,9 +249,9 @@ struct Connection {
     up_key_id: u32,
     up: SealReceiver,
     down: SealSender,
-    last_heard_ns: u64,
+    heard_ns: u64,
     /// Link motion holds the connection only so long past it.
-    last_message_ns: u64,
+    authenticated_ns: u64,
     /// Calls run in id order (an env), otherwise within the replay window's reach.
     ordered: bool,
     calls: ReplayWindow,
@@ -264,18 +264,18 @@ struct Connection {
     retained: usize,
     done: ReplyWindow,
     /// A part handed over to send is wanted while its request's entry lives.
-    parted: BTreeMap<u64, Arc<()>>,
+    unsent_parts: BTreeMap<u64, Arc<()>>,
 }
 
-fn wanted(parted: &mut BTreeMap<u64, Arc<()>>, id: u64) -> Weak<()> {
-    parted.retain(|_, unsent| Arc::weak_count(unsent) > 0);
-    Arc::downgrade(parted.entry(id).or_default())
+fn wanted(unsent_parts: &mut BTreeMap<u64, Arc<()>>, id: u64) -> Weak<()> {
+    unsent_parts.retain(|_, unsent| Arc::weak_count(unsent) > 0);
+    Arc::downgrade(unsent_parts.entry(id).or_default())
 }
 
 /// A retry sends every part again, so those still waiting go unsent.
-fn wanted_again(parted: &mut BTreeMap<u64, Arc<()>>, id: u64) -> Weak<()> {
-    parted.remove(&id);
-    wanted(parted, id)
+fn wanted_again(unsent_parts: &mut BTreeMap<u64, Arc<()>>, id: u64) -> Weak<()> {
+    unsent_parts.remove(&id);
+    wanted(unsent_parts, id)
 }
 
 impl Connection {
@@ -300,7 +300,7 @@ impl Connection {
                 format!("cancel {id} names request {target}, not an earlier one"),
             ));
         }
-        self.parted.remove(&target);
+        self.unsent_parts.remove(&target);
         if let Some(running) = self.running.remove(&target) {
             self.retained -= running.bytes;
             out.push(ServerEvent::Cancel {
@@ -508,19 +508,16 @@ impl Inbound {
             return self;
         };
         let header = *opening.header();
-        let step = read(msg.as_ref(), |msg| {
-            match opening.finish_segments(&keyexpr, msg) {
-                Ok(Body::Clear(body)) => Step::Opened {
-                    header,
-                    decoded: decode(header, body, max_body),
-                },
-                Ok(Body::Decrypted(body)) => Step::Opened {
-                    header,
-                    decoded: decode(header, body, max_body),
-                },
-                Err(_) => Step::Unauthenticated,
-            }
+        let decoded = read(msg.as_ref(), |msg| {
+            Ok::<_, OpenError>(match opening.finish_segments(&keyexpr, msg)? {
+                Body::Clear(body) => decode(header, body, max_body),
+                Body::Decrypted(body) => decode(header, body, max_body),
+            })
         });
+        let step = match decoded {
+            Ok(decoded) => Step::Opened { header, decoded },
+            Err(_) => Step::Unauthenticated,
+        };
         Self { step }
     }
 }
@@ -530,27 +527,6 @@ fn undecodable(why: &WireError) -> CtlError {
         CtlStatus::Unsupported,
         format!("a request this server does not read: {why}"),
     )
-}
-
-/// A pair ignores the session's authority fields: a handler must not act on them.
-fn strip_authority(operation: &mut Operation) {
-    if let Operation::Env(env) = operation {
-        env.request_id = 0;
-        match &mut env.op {
-            LockstepOp::Step(step) => {
-                step.epoch = Epoch(0);
-                step.lease_token = LeaseToken(0);
-            }
-            LockstepOp::Reset(reset) => {
-                reset.epoch = Epoch(0);
-                reset.lease_token = LeaseToken(0);
-            }
-            LockstepOp::Render(_)
-            | LockstepOp::Probe
-            | LockstepOp::Play(_)
-            | LockstepOp::Plan(_) => {}
-        }
-    }
 }
 
 fn oversized(len: usize, max: u32) -> CtlError {
@@ -563,7 +539,7 @@ fn oversized(len: usize, max: u32) -> CtlError {
 fn stored(reply: &ChannelReply) -> Stored {
     Stored {
         kind: reply_kind(reply.is_answer()),
-        plain: Plain::new(codec::ChannelMessage::reply(reply)),
+        plain: PlainMessage::new(codec::ChannelMessage::reply(reply)),
     }
 }
 
@@ -955,7 +931,7 @@ impl ChannelServer {
         while let Some(at) = self
             .live
             .iter()
-            .position(|c| now_ns.saturating_sub(c.last_heard_ns) >= idle)
+            .position(|c| now_ns.saturating_sub(c.heard_ns) >= idle)
         {
             self.end(at, EndReason::Idle, out);
         }
@@ -970,11 +946,9 @@ impl ChannelServer {
 
     /// A hello under a dropped candidate gets the hint to redial, once; anything else is dropped
     /// unanswered.
-    fn unknown(&mut self, header: Option<Header>, query: QueryId, out: &mut Vec<ServerEvent>) {
-        let evicted = header
-            .filter(|header| header.kind == Kind::ChannelControl)
-            .and_then(|header| self.evicted.iter().position(|id| *id == header.key_id));
-        let Some(at) = evicted else {
+    fn unknown(&mut self, header: Header, query: QueryId, out: &mut Vec<ServerEvent>) {
+        let evicted = self.evicted.iter().position(|id| *id == header.key_id);
+        let Some(at) = evicted.filter(|_| header.kind == Kind::ChannelControl) else {
             self.counters.unknown_key += 1;
             out.push(ServerEvent::Finish { query });
             return;
@@ -1037,18 +1011,8 @@ impl ChannelServer {
         now_ns: u64,
         out: &mut Vec<ServerEvent>,
     ) {
-        *out = self.receive_into(query, inbound, now_ns, core::mem::take(out));
-    }
-
-    fn receive_into(
-        &mut self,
-        query: QueryId,
-        inbound: Inbound,
-        now_ns: u64,
-        mut out: Vec<ServerEvent>,
-    ) -> Vec<ServerEvent> {
         self.expire(now_ns);
-        self.expire_idle(now_ns, &mut out);
+        self.expire_idle(now_ns, out);
         let (header, decoded) = match inbound.open().step {
             Step::Opened { header, decoded } => (header, decoded),
             Step::Malformed => return self.drop_query(Dropped::Malformed, query, out),
@@ -1056,8 +1020,7 @@ impl ChannelServer {
                 return self.drop_query(Dropped::Unauthenticated, query, out);
             }
             Step::UnknownKey(header) => {
-                self.unknown(Some(header), query, &mut out);
-                return out;
+                return self.unknown(header, query, out);
             }
         };
         let id = header.key_id;
@@ -1065,27 +1028,20 @@ impl ChannelServer {
             if self.live[at].up.commit(&header).is_err() {
                 return self.drop_query(Dropped::Unauthenticated, query, out);
             }
-            self.on_live(at, query, decoded, now_ns, &mut out);
+            self.on_live(at, query, decoded, now_ns, out);
         } else if let Some(at) = self.candidates.iter().position(|c| c.up_key_id == id) {
             if self.candidates[at].up.commit(&header).is_err() {
                 return self.drop_query(Dropped::Unauthenticated, query, out);
             }
-            self.on_candidate(at, query, decoded, now_ns, &mut out);
+            self.on_candidate(at, query, decoded, now_ns, out);
         } else {
-            self.unknown(Some(header), query, &mut out);
+            self.unknown(header, query, out);
         }
-        out
     }
 
-    fn drop_query(
-        &mut self,
-        dropped: Dropped,
-        query: QueryId,
-        mut out: Vec<ServerEvent>,
-    ) -> Vec<ServerEvent> {
+    fn drop_query(&mut self, dropped: Dropped, query: QueryId, out: &mut Vec<ServerEvent>) {
         self.count(dropped);
         out.push(ServerEvent::Finish { query });
-        out
     }
 
     fn count(&mut self, dropped: Dropped) {
@@ -1179,8 +1135,8 @@ impl ChannelServer {
             up_key_id: candidate.up_key_id,
             up: candidate.up,
             down: candidate.down,
-            last_heard_ns: now_ns,
-            last_message_ns: now_ns,
+            heard_ns: now_ns,
+            authenticated_ns: now_ns,
             ordered: self.config.address.kind == ServerKind::Env,
             calls,
             controls: ReplayWindow::new(),
@@ -1192,7 +1148,7 @@ impl ChannelServer {
                 self.config.limits.reply_window as usize,
                 self.config.reply_window_bytes,
             ),
-            parted: BTreeMap::new(),
+            unsent_parts: BTreeMap::new(),
         };
         out.push(ServerEvent::Opened {
             generation: connection.generation,
@@ -1294,8 +1250,8 @@ impl ChannelServer {
         let max_in_flight = self.config.limits.max_in_flight as usize;
         let connection = &mut self.live[at];
         if opened.is_ok() {
-            connection.last_heard_ns = connection.last_heard_ns.max(now_ns);
-            connection.last_message_ns = now_ns;
+            connection.heard_ns = connection.heard_ns.max(now_ns);
+            connection.authenticated_ns = now_ns;
         }
         let (request, seq) = match opened {
             Ok(Decoded::Request { request, seq }) => (request, seq),
@@ -1371,7 +1327,7 @@ impl ChannelServer {
                 let old = core::mem::replace(&mut running.query, query);
                 running.seq = seq;
                 out.push(ServerEvent::Finish { query: old });
-                let wanted = wanted_again(&mut connection.parted, id);
+                let wanted = wanted_again(&mut connection.unsent_parts, id);
                 return send_all(
                     &mut connection.down,
                     key,
@@ -1397,7 +1353,7 @@ impl ChannelServer {
                 return refuse(connection, stale(), false, out);
             }
             let replies = replies.to_vec();
-            let wanted = wanted_again(&mut connection.parted, id);
+            let wanted = wanted_again(&mut connection.unsent_parts, id);
             let down = &mut connection.down;
             return send_all(down, key, query, &replies, true, Some(&wanted), out);
         }
@@ -1437,7 +1393,9 @@ impl ChannelServer {
         let (Some(mut operation), None) = (operation, &refusal) else {
             return refusal.is_none_or(|err| refuse(connection, err, true, out));
         };
-        strip_authority(&mut operation);
+        if let Operation::Env(env) = &mut operation {
+            env.request_id = 0;
+        }
         connection.running.insert(
             id,
             Running {
@@ -1468,14 +1426,9 @@ impl ChannelServer {
         last: bool,
         now_ns: u64,
     ) -> Vec<ServerEvent> {
-        self.reply_to(
-            generation,
-            request_id,
-            result,
-            last,
-            now_ns,
-            Vec::with_capacity(1),
-        )
+        let mut out = Vec::new();
+        self.reply_into(generation, request_id, result, last, now_ns, &mut out);
+        out
     }
 
     /// A caller that keeps `out` allocates nothing for the events.
@@ -1488,28 +1441,15 @@ impl ChannelServer {
         now_ns: u64,
         out: &mut Vec<ServerEvent>,
     ) {
-        let events = core::mem::take(out);
-        *out = self.reply_to(generation, request_id, result, last, now_ns, events);
-    }
-
-    fn reply_to(
-        &mut self,
-        generation: u32,
-        request_id: u64,
-        result: Result<Answer, CtlError>,
-        last: bool,
-        now_ns: u64,
-        mut out: Vec<ServerEvent>,
-    ) -> Vec<ServerEvent> {
-        self.expire_idle(now_ns, &mut out);
+        self.expire_idle(now_ns, out);
         let key = &self.request_key;
         let budget = self.config.reply_window_bytes;
         let Some(at) = self.live.iter().position(|c| c.generation == generation) else {
-            return out;
+            return;
         };
         let connection = &mut self.live[at];
         let Some(running) = connection.running.get_mut(&request_id) else {
-            return out;
+            return;
         };
         let index = running.next_index;
         let mut last = last || result.is_err();
@@ -1539,7 +1479,7 @@ impl ChannelServer {
         let (mut cut, mut wants) = (Vec::new(), None);
         if count > 1 {
             cut = parts::cut(&whole.plain, request_id, index, last);
-            wants = Some(wanted(&mut connection.parted, request_id));
+            wants = Some(wanted(&mut connection.unsent_parts, request_id));
         }
         let replies = if cut.is_empty() {
             core::slice::from_ref(&whole)
@@ -1549,9 +1489,9 @@ impl ChannelServer {
         let size: usize = replies.iter().map(|reply| reply.plain.len()).sum();
         let query = running.query;
         let down = &mut connection.down;
-        if !send_all(down, key, query, replies, last, wants.as_ref(), &mut out) {
-            self.exhausted(at, query, &mut out);
-            return out;
+        if !send_all(down, key, query, replies, last, wants.as_ref(), out) {
+            self.exhausted(at, query, out);
+            return;
         }
         if full {
             out.push(ServerEvent::Cancel {
@@ -1583,7 +1523,6 @@ impl ChannelServer {
             connection.retained -= done.bytes;
             connection.done.insert(request_id, done.answers);
         }
-        out
     }
 
     pub fn tick(&mut self, now_ns: u64) -> Vec<ServerEvent> {
@@ -1632,7 +1571,7 @@ impl ChannelServer {
         let period = self.working_ns();
         let candidates = self.candidates.iter().map(|c| c.expires_ns);
         let connections = self.live.iter().flat_map(|c| {
-            core::iter::once(c.last_heard_ns.checked_add(idle))
+            core::iter::once(c.heard_ns.checked_add(idle))
                 .chain(
                     c.running
                         .values()
@@ -1653,14 +1592,14 @@ impl ChannelServer {
             .iter_mut()
             .filter_map(|connection| {
                 let from = seen.partition_point(|(g, _)| *g < connection.generation);
-                let held = connection.last_message_ns.saturating_add(hold_ns);
+                let held = connection.authenticated_ns.saturating_add(hold_ns);
                 for (_, at) in seen[from..]
                     .iter()
                     .take_while(|(g, _)| *g == connection.generation)
                 {
-                    connection.last_heard_ns = connection.last_heard_ns.max((*at).min(held));
+                    connection.heard_ns = connection.heard_ns.max((*at).min(held));
                 }
-                connection.last_heard_ns.checked_add(idle)
+                connection.heard_ns.checked_add(idle)
             })
             .min()
     }

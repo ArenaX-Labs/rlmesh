@@ -628,7 +628,7 @@ fn a_call_counts_its_request_with_its_id_at_its_widest() {
     ];
     for (kind, operation) in calls {
         let request = |id| ChannelRequest::new(id, ChannelOp::Call(operation.clone()));
-        let len = |id| Plain::new(codec::ChannelMessage::request(&request(id))).len();
+        let len = |id| PlainMessage::new(codec::ChannelMessage::request(&request(id))).len();
         let widest = len(u64::MAX);
         assert_eq!(call_len(&operation), widest, "{operation:?}");
         for id in [1, 5, 300, u64::MAX - 1] {

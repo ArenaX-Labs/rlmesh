@@ -406,9 +406,11 @@ fn a_server_holds_at_most_its_bound_of_candidates_and_states_bounded_features() 
     config.candidates = 5000;
     let server = ChannelServer::new(keypair(1), config.clone());
     assert_eq!(server.config().candidates, MAX_CANDIDATES);
-    config.supports = (0..=MAX_FEATURES).map(|i| format!("f{i}")).collect();
+    config.supports = (0..=server::MAX_FEATURES)
+        .map(|i| format!("f{i}"))
+        .collect();
     assert!(config.check().unwrap_err().contains("at most 32"));
-    config.supports = vec!["x".repeat(MAX_FEATURE_BYTES + 1)];
+    config.supports = vec!["x".repeat(server::MAX_FEATURE_BYTES + 1)];
     assert!(config.check().unwrap_err().contains("at most 128"));
     let mut rig = Rig::with(config);
     let request = crafted(&rig, (1, &[1]), (1, &[1]), None);

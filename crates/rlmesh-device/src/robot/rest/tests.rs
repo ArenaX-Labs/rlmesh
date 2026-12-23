@@ -2,12 +2,12 @@ use alloc::boxed::Box;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+use rlmesh_protocol::authority::{Authority, AuthorityConfig};
 use rlmesh_protocol::wire::version::{PROTOCOL_MINOR, SPEC_VERSION};
 use rlmesh_protocol::wire::{
     ActionChunk, AuthoritySnapshot, ChannelId, ClockMapping, Command, DeviceView, EdgeMode, Epoch,
     Fingerprint, InputRange, Lease, Mode, ParticipantId, PriorityClass, Request, Role,
 };
-use rlmesh_protocol::{Authority, AuthorityConfig};
 
 use super::super::tests::{attached_with, robot_with};
 use super::super::{Fault, HOST_LOST_MS, Phase, Robot, Tick, ns};

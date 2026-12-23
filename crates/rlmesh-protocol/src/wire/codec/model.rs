@@ -2,10 +2,7 @@ use super::lockstep::{endpoint_timing_from_pb, endpoint_timing_to_pb};
 use super::pb;
 use crate::prelude::*;
 
-use bytes::{Buf, Bytes};
-use prost::Message as _;
-
-use crate::segments::Segments;
+use bytes::Bytes;
 
 use crate::wire::error::WireError;
 use crate::wire::model::{
@@ -58,15 +55,6 @@ fn fault_from_pb(fault: pb::ModelFault) -> ModelFault {
         message: fault.message,
         recoverable: fault.recoverable,
     }
-}
-
-pub fn encode_model_request(request: &ModelRequest) -> Vec<u8> {
-    model_request_to_pb(request).encode_to_vec()
-}
-
-/// A large slab is shared with the request, not copied.
-pub fn encode_model_request_into(request: &ModelRequest, out: &mut Segments) {
-    model_request_to_pb(request).encode_raw(out);
 }
 
 pub(super) fn model_request_to_pb(request: &ModelRequest) -> pb::ModelRequest {
@@ -126,11 +114,6 @@ pub(super) fn model_request_to_pb(request: &ModelRequest) -> pb::ModelRequest {
         }),
     };
     pb::ModelRequest { kind: Some(kind) }
-}
-
-/// Slabs slice a `buf` that is `Bytes`, and are copied once out of any other buffer.
-pub fn decode_model_request(buf: impl Buf) -> Result<ModelRequest, WireError> {
-    model_request_from_pb(pb::ModelRequest::decode(buf)?)
 }
 
 pub(super) fn model_request_from_pb(request: pb::ModelRequest) -> Result<ModelRequest, WireError> {
@@ -204,10 +187,6 @@ pub(super) fn model_request_from_pb(request: pb::ModelRequest) -> Result<ModelRe
     })
 }
 
-pub fn encode_model_reply(reply: &ModelReply, timing: Option<&EndpointTiming>) -> Vec<u8> {
-    model_reply_to_pb(reply, timing).encode_to_vec()
-}
-
 pub(super) fn model_reply_to_pb(
     reply: &ModelReply,
     timing: Option<&EndpointTiming>,
@@ -255,10 +234,6 @@ pub(super) fn model_reply_to_pb(
         kind: Some(kind),
         timing: timing.map(endpoint_timing_to_pb),
     }
-}
-
-pub fn decode_model_reply(buf: Bytes) -> Result<(ModelReply, Option<EndpointTiming>), WireError> {
-    model_reply_from_pb(pb::ModelReply::decode(buf)?)
 }
 
 pub(super) fn model_reply_from_pb(

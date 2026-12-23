@@ -1,7 +1,5 @@
 use crate::prelude::*;
 
-pub const LP_MAX: usize = u16::MAX as usize;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("a length-prefixed field is over 65535 bytes")]
 pub struct LpTooLong;
@@ -13,12 +11,6 @@ pub fn lp_prefix(x: &[u8]) -> Result<[u8; 2], LpTooLong> {
 }
 
 /// `u16` little-endian length ‖ `x`.
-pub fn lp(x: &[u8]) -> Result<Vec<u8>, LpTooLong> {
-    let mut out = Vec::with_capacity(2 + x.len());
-    push_lp(&mut out, x)?;
-    Ok(out)
-}
-
 pub fn push_lp(out: &mut Vec<u8>, x: &[u8]) -> Result<(), LpTooLong> {
     out.extend_from_slice(&lp_prefix(x)?);
     out.extend_from_slice(x);
@@ -57,18 +49,17 @@ mod tests {
 
     #[test]
     fn lp_prefixes_the_little_endian_length() {
-        assert_eq!(lp(b"abc").unwrap(), [3, 0, b'a', b'b', b'c']);
-        assert_eq!(lp(b"").unwrap(), [0, 0]);
-        let long = vec![7u8; 0x0102];
-        assert_eq!(lp(&long).unwrap()[..2], [0x02, 0x01]);
+        let mut out = Vec::new();
+        push_lp(&mut out, b"abc").unwrap();
+        push_lp(&mut out, b"").unwrap();
+        assert_eq!(out, [3, 0, b'a', b'b', b'c', 0, 0]);
+        assert_eq!(lp_prefix(&[7; 0x0102]), Ok([0x02, 0x01]));
     }
 
     #[test]
     fn lp_takes_65535_bytes_and_rejects_more() {
-        let max = vec![0u8; LP_MAX];
-        assert_eq!(lp(&max).unwrap()[..2], [0xff, 0xff]);
-        let over = vec![0u8; LP_MAX + 1];
-        assert_eq!(lp(&over), Err(LpTooLong));
+        assert_eq!(lp_prefix(&[0; 65_535]), Ok([0xff, 0xff]));
+        let over = [0; 65_536];
         let mut out = vec![1];
         assert_eq!(push_lp(&mut out, &over), Err(LpTooLong));
         assert_eq!(out, [1], "never truncates or writes a partial field");

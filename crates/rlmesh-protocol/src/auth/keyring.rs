@@ -24,7 +24,7 @@ pub const UNSEEN_TTL_NS: i64 = 4_000_000_000;
 
 pub fn kinds(purpose: KeyPurpose) -> KindSet {
     match purpose {
-        KeyPurpose::Command => KindSet::of(&[Kind::ActionChunk, Kind::LockstepRequest]),
+        KeyPurpose::Command => KindSet::of(&[Kind::ActionChunk]),
         KeyPurpose::Stream => KindSet::of(&[Kind::Sample, Kind::Applied]),
         KeyPurpose::Estop => KindSet::of(&[Kind::EstopSignal]),
     }
@@ -146,11 +146,11 @@ pub struct Keyring {
     generation: u32,
     held: BTreeMap<u32, Box<Held>>,
     marks: BTreeMap<Slot, Mark>,
-    // Fixed keys dropped: never installed again, so a late delivery or recovery reply cannot
+    // Never installed again, so a late delivery or recovery reply cannot
     // restart their counters (a reused nonce) or replay windows.
     // TODO: grows by a few ids per lease for the life of a generation;
     // bound it if boards run sessions long enough to feel it.
-    gone: BTreeSet<u32>,
+    dropped_fixed: BTreeSet<u32>,
     observed: Option<(u64, i64)>,
 }
 
@@ -196,7 +196,7 @@ impl Keyring {
         if key.send && (key.sender != self.me || key.generation != self.generation) {
             return None;
         }
-        if !key.purpose.rotates() && self.gone.contains(&key.key_id) {
+        if !key.purpose.rotates() && self.dropped_fixed.contains(&key.key_id) {
             return None;
         }
         if let Some(held) = self.held.get_mut(&key.key_id) {
@@ -249,7 +249,7 @@ impl Keyring {
             return;
         };
         if !held.scope.purpose.rotates() {
-            self.gone.insert(key_id);
+            self.dropped_fixed.insert(key_id);
         }
         if held.scope.purpose.rotates() {
             let slot = held.scope.slot();
@@ -272,8 +272,8 @@ impl Keyring {
         if let Some(me) = &self.me
             && snapshot.generation(me).is_some_and(|g| g > self.generation)
         {
-            let gone = &mut self.gone;
-            gone.extend(
+            let dropped = &mut self.dropped_fixed;
+            dropped.extend(
                 self.held
                     .iter()
                     .filter(|(_, h)| !h.scope.purpose.rotates())
@@ -283,7 +283,7 @@ impl Keyring {
             return;
         }
         let leases = snapshot.leases();
-        let gone = &mut self.gone;
+        let dropped = &mut self.dropped_fixed;
         self.held.retain(|id, held| {
             if held.scope.purpose.rotates() {
                 return true;
@@ -302,7 +302,7 @@ impl Keyring {
             }
             let keep = !held.live && now_ns.saturating_sub(held.installed_ns) < UNSEEN_TTL_NS;
             if !keep {
-                gone.insert(*id);
+                dropped.insert(*id);
             }
             keep
         });

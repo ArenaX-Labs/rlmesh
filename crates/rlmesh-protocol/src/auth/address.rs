@@ -22,7 +22,25 @@ impl fmt::Debug for AddressKey {
 const BASE32: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
 
 pub fn base32(bytes: &[u8; 32]) -> String {
-    let mut out = String::with_capacity(52);
+    encode(bytes)
+}
+
+/// Takes either case.
+pub fn unbase32(text: &str) -> Option<[u8; 32]> {
+    if text.len() != 52 {
+        return None;
+    }
+    let mut out = [0_u8; 32];
+    let mut slots = out.iter_mut();
+    decode(text.bytes().map(|c| c.to_ascii_lowercase()), |byte| {
+        *slots.next()? = byte;
+        Some(())
+    })?;
+    Some(out)
+}
+
+fn encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len().div_ceil(5) * 8);
     let (mut acc, mut bits) = (0_u32, 0_u32);
     for &b in bytes {
         acc = (acc << 8) | u32::from(b);
@@ -38,24 +56,19 @@ pub fn base32(bytes: &[u8; 32]) -> String {
     out
 }
 
-/// Takes either case.
-pub fn unbase32(text: &str) -> Option<[u8; 32]> {
-    if text.len() != 52 {
-        return None;
-    }
-    let mut out = [0_u8; 32];
-    let (mut acc, mut bits, mut at) = (0_u32, 0_u32, 0);
-    for c in text.bytes() {
-        let value = BASE32.iter().position(|&b| b == c.to_ascii_lowercase())?;
+/// Hands each byte to `put` rather than to a buffer: what is decoded may be a secret.
+fn decode(text: impl Iterator<Item = u8>, mut put: impl FnMut(u8) -> Option<()>) -> Option<()> {
+    let (mut acc, mut bits) = (0_u32, 0_u32);
+    for c in text {
+        let value = BASE32.iter().position(|&b| b == c)?;
         acc = (acc << 5) | u32::try_from(value).ok()?;
         bits += 5;
         if bits >= 8 {
             bits -= 8;
-            *out.get_mut(at)? = (acc >> bits) as u8;
-            at += 1;
+            put((acc >> bits) as u8)?;
         }
     }
-    (at == 32 && acc & ((1 << bits) - 1) == 0).then_some(out)
+    (acc & ((1 << bits) - 1) == 0).then_some(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -139,7 +152,7 @@ impl Extension {
             return Err(bad("its value is over 256 characters"));
         }
         decode_value(value)
-            .filter(|decoded| encode_value(decoded) == value)
+            .filter(|decoded| encode(decoded) == value)
             .ok_or_else(|| bad("its value is not lowercase unpadded base32"))?;
         Ok(Self {
             critical,
@@ -149,36 +162,13 @@ impl Extension {
     }
 }
 
-fn encode_value(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len().div_ceil(5) * 8);
-    let (mut acc, mut bits) = (0_u32, 0_u32);
-    for &b in bytes {
-        acc = (acc << 8) | u32::from(b);
-        bits += 8;
-        while bits >= 5 {
-            bits -= 5;
-            out.push(char::from(BASE32[((acc >> bits) & 31) as usize]));
-        }
-    }
-    if bits > 0 {
-        out.push(char::from(BASE32[((acc << (5 - bits)) & 31) as usize]));
-    }
-    out
-}
-
 fn decode_value(text: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(text.len() * 5 / 8);
-    let (mut acc, mut bits) = (0_u32, 0_u32);
-    for c in text.bytes() {
-        let value = BASE32.iter().position(|&b| b == c)?;
-        acc = ((acc << 5) | u32::try_from(value).ok()?) & 0xffff;
-        bits += 5;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((acc >> bits) as u8);
-        }
-    }
-    (acc & ((1 << bits) - 1) == 0).then_some(out)
+    decode(text.bytes(), |byte| {
+        out.push(byte);
+        Some(())
+    })?;
+    Some(out)
 }
 
 /// Only in the spelling `base32` prints.

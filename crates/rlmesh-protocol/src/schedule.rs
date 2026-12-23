@@ -2,7 +2,6 @@
 //! never queued or replayed. Nothing here renegotiates: rates, chunk lengths and contracts never
 //! change because something got slow.
 
-#[allow(unused_imports)]
 use crate::prelude::*;
 
 use alloc::collections::VecDeque;
@@ -275,15 +274,6 @@ impl StartSchedule {
             latency_max: 0,
             stats: RunStats::default(),
         }
-    }
-
-    pub fn period(&self) -> Duration {
-        Duration::from_nanos(self.period_ns.unsigned_abs())
-    }
-
-    /// `max(1 s, 4 / R)`.
-    pub fn window(&self) -> Duration {
-        Duration::from_nanos(self.window_ns.unsigned_abs())
     }
 
     /// The first call anchors the grid at `now_ns`.

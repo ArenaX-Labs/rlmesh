@@ -1,7 +1,6 @@
 //! Counters are cumulative since attach, so a lost report loses nothing. Nothing in the session
 //! acts on a report.
 
-#[allow(unused_imports)]
 use crate::prelude::*;
 
 use crate::wire::ids::{ChannelId, Epoch, ParticipantId};
@@ -24,12 +23,6 @@ pub struct PublisherCounters {
     pub published: u64,
     /// By the publication plan or the `send` ceiling.
     pub coalesced: u64,
-}
-
-impl PublisherCounters {
-    pub fn produced(&self) -> u64 {
-        self.published.saturating_add(self.coalesced)
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -214,10 +214,6 @@ impl SignedReceiver {
         })
     }
 
-    pub fn last(&self, kind: SignedKind) -> Option<u64> {
-        self.last[kind.index()]
-    }
-
     pub fn verify<'m>(
         &mut self,
         keyexpr: &str,

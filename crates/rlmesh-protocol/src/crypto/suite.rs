@@ -1,5 +1,7 @@
-//! Ids are never reused. A reserved or unknown id is never offered, accepted, ranked or aliased to
-//! a known suite, and 0 (unset) is never read as classical.
+//! Ids are never reused. 2 is held for the final hybrid, 3 for a pre-shared key from the address
+//! secret, 4 for a CNSA-shaped suite, and 5 and up for post-quantum authentication. A reserved or
+//! unknown id is never offered, accepted, ranked or aliased to a known suite, and 0 (unset) is
+//! never read as classical.
 
 use core::fmt;
 
@@ -9,9 +11,6 @@ use crate::prelude::*;
 pub const CLASSICAL_ID: u32 = 1;
 /// Outside the stable range, and never frozen.
 pub const HYBRID_EXPERIMENTAL_ID: u32 = 0x8000_0001;
-/// The final hybrid, a pre-shared key from the address secret, and a CNSA-shaped suite; 5 and up
-/// are held for post-quantum authentication.
-pub const RESERVED: [u32; 3] = [2, 3, 4];
 const HYBRID_EXPERIMENTAL_NAME: &str = "x25519-mlkem768-hfs-experimental";
 const HYBRID_EXPERIMENTAL_NOISE: &str = "Noise_IKhfs_25519+MLKEM768_ChaChaPoly_BLAKE2s";
 pub const MAX_SUITES: usize = 8;

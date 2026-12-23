@@ -83,8 +83,7 @@ pub enum Kind {
     Sample = 8,
     Applied = 9,
     HistoryPage = 10,
-    LockstepRequest = 11,
-    // 12 was a lockstep reply under a lease: it is not used again.
+    // 11 and 12 were a lockstep request and its reply under a lease: neither is used again.
     EstopSignal = 13,
     HistoryQuery = 15,
     PairCommit = 16,
@@ -137,7 +136,6 @@ impl Kind {
             8 => Sample,
             9 => Applied,
             10 => HistoryPage,
-            11 => LockstepRequest,
             13 => EstopSignal,
             15 => HistoryQuery,
             16 => PairCommit,
@@ -165,7 +163,7 @@ impl Kind {
             | HistoryPage | HistoryQuery | PairCommit | PairNonce | PairReveal | PairWait
             | DeviceView | DatagramProbe | ChannelControl | ChannelNotice => Protection::Encrypted,
             EstopSignal => Protection::IntegrityOnly,
-            ActionChunk | Sample | Applied | LockstepRequest | ChannelRequest | ChannelReply => {
+            ActionChunk | Sample | Applied | ChannelRequest | ChannelReply => {
                 Protection::Configured
             }
         }
@@ -187,7 +185,7 @@ impl Kind {
 const KINDS: usize = 27;
 
 const fn names_kind(byte: u8) -> bool {
-    matches!(byte, 1..=11 | 13 | 15..=21 | 24..=27)
+    matches!(byte, 1..=10 | 13 | 15..=21 | 24..=27)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -195,7 +193,7 @@ pub struct KindSet(u32);
 
 impl KindSet {
     pub const ALL: Self = Self::of_const(&[
-        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 16, 17, 18, 19, 20, 21, 24, 25, 26, 27,
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16, 17, 18, 19, 20, 21, 24, 25, 26, 27,
     ]);
     #[cfg(test)]
     pub(crate) const PAIRING: Self = Self::of_const(&[16, 17, 18, 19]);
@@ -445,7 +443,7 @@ impl SealSender {
         out: &mut Vec<u8>,
     ) -> Result<(), SealError> {
         let sealing = self.peek(kind)?;
-        let next = sealing.seq.wrapping_add(1);
+        let next = sealing.header.seq.wrapping_add(1);
         sealing.finish_to(keyexpr, body, out)?;
         self.next[kind.index()] = next;
         Ok(())
@@ -455,7 +453,7 @@ impl SealSender {
     /// under.
     pub fn begin(&mut self, kind: Kind) -> Result<Sealing, SealError> {
         let sealing = self.peek(kind)?;
-        self.next[kind.index()] = sealing.seq.wrapping_add(1);
+        self.next[kind.index()] = sealing.header.seq.wrapping_add(1);
         Ok(sealing)
     }
 
@@ -477,7 +475,6 @@ impl SealSender {
             aead: self.aead.clone(),
             key: self.key.clone(),
             header,
-            seq,
         })
     }
 
@@ -491,7 +488,6 @@ pub struct Sealing {
     aead: Aead,
     key: Zeroizing<[u8; 32]>,
     header: Header,
-    seq: u64,
 }
 
 impl core::fmt::Debug for Sealing {
@@ -514,7 +510,6 @@ impl Sealing {
             aead: self.aead.clone(),
             key: self.key.clone(),
             header: self.header,
-            seq: self.seq,
         }
     }
 
@@ -573,7 +568,7 @@ impl Sealing {
     }
 
     fn encrypt(&self, keyexpr: &str, body: &mut [u8]) -> Result<[u8; TAG_LEN], SealError> {
-        let nonce = nonce(self.header.kind, self.seq);
+        let nonce = nonce(self.header.kind, self.header.seq);
         match with_aad(&self.header.to_bytes(), keyexpr, |aad| {
             self.aead.encrypt(&nonce, aad, body)
         }) {

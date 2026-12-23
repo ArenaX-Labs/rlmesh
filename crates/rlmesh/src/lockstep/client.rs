@@ -5,8 +5,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use bytes::Bytes;
 use rlmesh_session::wire::{
-    EndpointTiming, Epoch, LeaseToken, LockstepPlan, LockstepPlay, LockstepReset, LockstepStep,
-    LockstepTicks, PartValues, PlayEnd, PlayStop, TickLanes,
+    EndpointTiming, LockstepPlan, LockstepPlay, LockstepReset, LockstepStep, LockstepTicks,
+    PartValues, PlayEnd, PlayStop, TickLanes,
 };
 use rlmesh_spaces::leaves::{decode_leaf_slab_views, encode_leaf_slab};
 use rlmesh_spaces::{MetaMap, SpaceSpec, SpaceValue};
@@ -206,12 +206,10 @@ impl LockstepClient {
         let width = self.lanes(lanes);
         let first = d.episodes.fetch_add(width as u64, Ordering::Relaxed) + 1;
         let reset = LockstepReset {
-            epoch: Epoch(0),
             lanes: lanes.to_vec(),
             seeds: seeds.iter().map(|s| *s as u64).collect(),
             options_json: meta_json::optional_to_json(options),
             episode_ids: (first..first + width as u64).collect(),
-            lease_token: LeaseToken(0),
         };
         let reply = d.link.call(Request::Reset(reset), timeout).await?;
         self.timed(reply.timing);
@@ -250,9 +248,7 @@ impl LockstepClient {
         let width = self.lanes(lanes);
         let commands = tagged(&d.map.action, map::pack(&d.map.action, leaves, width)?);
         let step = LockstepStep {
-            epoch: Epoch(0),
             step: d.step.fetch_add(1, Ordering::Relaxed) + 1,
-            lease_token: LeaseToken(0),
             lanes: lanes.to_vec(),
             commands,
         };

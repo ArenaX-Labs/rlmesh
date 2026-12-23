@@ -1,6 +1,6 @@
 use alloc::collections::VecDeque;
 
-use super::Plain;
+use super::PlainMessage;
 use crate::crypto::Kind;
 use crate::prelude::*;
 
@@ -8,7 +8,7 @@ use crate::prelude::*;
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Stored {
     pub(super) kind: Kind,
-    pub(super) plain: Plain,
+    pub(super) plain: PlainMessage,
 }
 
 #[derive(Debug)]
@@ -67,7 +67,7 @@ mod tests {
     use super::*;
 
     fn reply(len: usize) -> Vec<Stored> {
-        let mut plain = Plain::new(crate::wire::codec::ChannelMessage::reply(
+        let mut plain = PlainMessage::new(crate::wire::codec::ChannelMessage::reply(
             &crate::wire::channel::ChannelReply {
                 request_id: 1,
                 result: Ok(None),

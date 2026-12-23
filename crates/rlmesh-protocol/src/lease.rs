@@ -6,7 +6,6 @@
 //!
 //! `now_ns` is on the holder's clock, `expires_ns` in session time.
 
-#[allow(unused_imports)]
 use crate::prelude::*;
 
 use core::fmt;

@@ -3,7 +3,6 @@
 //! `utf8` field is the only field of its part and cannot be batched. An encoded image is the sole
 //! payload of its sample.
 
-#[allow(unused_imports)]
 use crate::prelude::*;
 
 use alloc::borrow::Cow;
@@ -418,12 +417,6 @@ impl ChannelPriority {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum MergePolicy {
-    /// Keep committed actions before `replace_from`, replace from there on.
-    Replace,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct FieldLimit {
     pub field: String,
@@ -449,7 +442,6 @@ pub struct CommandSpec {
     pub max_action_age: Duration,
     /// The largest error, on either end's clock mapping, the edge takes chunks under.
     pub max_clock_error: Duration,
-    pub merge: MergePolicy,
     /// `current` or `target` (delta modes).
     pub reference: String,
     pub group: Option<String>,

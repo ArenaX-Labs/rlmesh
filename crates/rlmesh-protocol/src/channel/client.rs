@@ -4,7 +4,7 @@ use alloc::sync::Arc;
 use super::parts::{Data, Joined, Joining, fits, malformed};
 use super::{
     Address, ChannelError, DEFAULT_SECURITY, MAX_HANDSHAKE_REPLY_BYTES, MIN_IDLE_TIMEOUT_MS,
-    Outgoing, Plain, at_least, level_name, reply_kind, request_kind,
+    Outgoing, PlainMessage, at_least, level_name, reply_kind, request_kind,
 };
 use super::{Received, read};
 use crate::crypto::handshake::IkInitiator;
@@ -326,7 +326,7 @@ impl ClientHandshake {
             next_id: 1,
             last_sent_ns: now_ns,
             heard_ns: now_ns,
-            replied_ns: now_ns,
+            authenticated_ns: now_ns,
             pending: BTreeMap::new(),
         })
     }
@@ -451,7 +451,7 @@ enum What {
 struct Pending {
     what: What,
     kind: Kind,
-    plain: Plain,
+    plain: PlainMessage,
     next_index: u32,
     joining: Option<Joining>,
     deadline_ns: Option<u64>,
@@ -471,7 +471,7 @@ pub struct ChannelClient {
     last_sent_ns: u64,
     heard_ns: u64,
     /// Link motion holds the connection only so long past it.
-    replied_ns: u64,
+    authenticated_ns: u64,
     pending: BTreeMap<u64, Pending>,
 }
 
@@ -556,7 +556,7 @@ impl ChannelClient {
             return Err(SealError::SeqExhausted(kind).into());
         }
         let request = ChannelRequest::new(request_id, op);
-        let plain = Plain::new(codec::ChannelMessage::request(&request));
+        let plain = PlainMessage::new(codec::ChannelMessage::request(&request));
         let counted = super::counted_len(plain.len(), request_id);
         let sealing = self.up.begin(kind)?;
         let message = Outgoing::new(sealing, &self.keyexpr, plain.clone());
@@ -745,7 +745,7 @@ impl ChannelClient {
         };
         self.down.commit(&header)?;
         self.heard_ns = self.heard_ns.max(now_ns);
-        self.replied_ns = self.replied_ns.max(now_ns);
+        self.authenticated_ns = self.authenticated_ns.max(now_ns);
         let (reply, data) = reply?;
         let kind = header.kind;
         if reply_kind(reply.is_answer()) != kind {
@@ -915,7 +915,7 @@ impl ChannelClient {
     /// link moves but which answers nothing still falls silent.
     pub fn peer_active(&mut self, at_ns: u64, hold_ns: u64) {
         if self.state == State::Open {
-            let at = at_ns.min(self.replied_ns.saturating_add(hold_ns));
+            let at = at_ns.min(self.authenticated_ns.saturating_add(hold_ns));
             self.heard_ns = self.heard_ns.max(at);
         }
     }

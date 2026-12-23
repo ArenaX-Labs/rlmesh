@@ -1,4 +1,3 @@
-#[allow(unused_imports)]
 use crate::prelude::*;
 
 use bytes::Bytes;
@@ -119,22 +118,12 @@ impl ChannelOp {
 pub struct ChannelRequest {
     /// Rises per connection; a retry reuses it.
     pub request_id: u64,
-    /// This, `lease_token` and `tick` are the session's: 0 in a pair.
-    pub epoch: u64,
-    pub lease_token: u64,
-    pub tick: u64,
     pub op: ChannelOp,
 }
 
 impl ChannelRequest {
     pub fn new(request_id: u64, op: ChannelOp) -> Self {
-        Self {
-            request_id,
-            epoch: 0,
-            lease_token: 0,
-            tick: 0,
-            op,
-        }
+        Self { request_id, op }
     }
 }
 

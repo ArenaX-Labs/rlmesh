@@ -8,7 +8,6 @@
 //!   fails its one call. An unknown envelope kind or version is never answered, so a new one needs
 //!   a feature.
 
-#[allow(unused_imports)]
 use crate::prelude::*;
 
 pub const PROTOCOL_GENERATION: &str = "rlmesh-realtime-v1";
@@ -124,9 +123,6 @@ pub const LINK_DATAGRAM: &str = "link.datagram";
 /// A release may name the participant its lease preempted, which takes the parts again. The host
 /// refuses a hand-back to a participant that does not list this.
 pub const LEASE_HANDBACK: &str = "lease.handback";
-
-/// A robot that does not list it is on the wall clock. It is not a host feature.
-pub const CLOCK_LOCKSTEP: &str = "clock.lockstep";
 
 /// The env server answers a describe.
 pub const PAIR_ENV_DESCRIBE: &str = "env.describe";

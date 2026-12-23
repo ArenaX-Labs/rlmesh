@@ -1732,7 +1732,7 @@ async fn publishers_and_controllers_report_their_counters_to_observers() {
                 && r.run.is_none()
                 && r.streams
                     .iter()
-                    .any(|s| s.channel == ft_channel && s.produced() == 5)
+                    .any(|s| s.channel == ft_channel && s.published + s.coalesced == 5)
         });
         let from_controller = reports.iter().any(|r| {
             r.participant.as_str() == "controller"

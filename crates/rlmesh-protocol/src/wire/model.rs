@@ -1,7 +1,6 @@
 //! A predict carries any number of routes' rows, so one caller's envs can share one forward pass;
 //! each group gets its own outcome.
 
-#[allow(unused_imports)]
 use crate::prelude::*;
 
 use bytes::Bytes;

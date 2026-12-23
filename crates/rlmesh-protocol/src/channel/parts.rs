@@ -4,7 +4,7 @@ use core::ops::Range;
 use bytes::Bytes;
 
 use super::window::Stored;
-use super::{MAX_ANSWER_BYTES, PART_BYTES, Plain, Received};
+use super::{MAX_ANSWER_BYTES, PART_BYTES, PlainMessage, Received};
 use crate::crypto::Kind;
 use crate::prelude::*;
 use crate::segments::{SegmentBuf, Segments};
@@ -24,7 +24,7 @@ pub(super) fn count(len: usize) -> usize {
     len.div_ceil(PART_BYTES).max(1)
 }
 
-pub(super) fn cut(whole: &Plain, request_id: u64, index: u32, last: bool) -> Vec<Stored> {
+pub(super) fn cut(whole: &PlainMessage, request_id: u64, index: u32, last: bool) -> Vec<Stored> {
     let mut out = Segments::new();
     whole.write(&mut out);
     let mut rest = VecDeque::from(out.finish());
@@ -37,7 +37,7 @@ pub(super) fn cut(whole: &Plain, request_id: u64, index: u32, last: bool) -> Vec
             let data = take(&mut rest, PART_BYTES);
             Stored {
                 kind: Kind::ChannelReply,
-                plain: Plain::segments(codec::encode_channel_part(
+                plain: PlainMessage::segments(codec::encode_channel_part(
                     request_id,
                     index,
                     last && !more,

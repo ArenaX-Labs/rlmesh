@@ -5,7 +5,6 @@
 //! effect `latency` ticks after it starts with action `latency`. One chunk is in inference at a
 //! time, so the latency never exceeds `replan_every`.
 
-#[allow(unused_imports)]
 use crate::prelude::*;
 
 pub const MAX_REPLAN_EVERY: u32 = 1024;
@@ -19,21 +18,6 @@ pub struct ChunkPlan {
 impl ChunkPlan {
     pub fn delay(&self) -> u64 {
         self.start - self.observed
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ChunkTiming {
-    pub requested: u64,
-    pub observed: u64,
-    pub effective: u64,
-    /// The chunk before it played their ticks.
-    pub head_dropped: u32,
-}
-
-impl ChunkTiming {
-    pub fn latency(&self) -> u64 {
-        self.effective - self.observed
     }
 }
 
@@ -342,28 +326,6 @@ impl ChunkSchedule {
 
     pub fn model_chunk(&self) -> Option<u32> {
         self.model_chunk
-    }
-
-    /// `None` when its tick is beyond the last a `u64` counts.
-    pub fn chunk(&self, index: u64) -> Option<ChunkTiming> {
-        let effective = index.checked_mul(u64::from(self.replan_every))?;
-        let latency = if index == 0 {
-            0
-        } else {
-            u64::from(self.latency)
-        };
-        let observed = effective - latency;
-        let head_dropped = match self.model_chunk {
-            Some(1) => 0,
-            _ if index == 0 => 0,
-            _ => self.latency,
-        };
-        Some(ChunkTiming {
-            requested: observed,
-            observed,
-            effective,
-            head_dropped,
-        })
     }
 
     pub fn actions_needed(&self) -> u32 {

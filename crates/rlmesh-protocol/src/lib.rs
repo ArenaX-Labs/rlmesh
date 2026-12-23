@@ -98,10 +98,3 @@ pub mod segments;
 pub mod spec;
 pub mod stream;
 pub mod wire;
-
-pub use authority::{Authority, AuthorityConfig, AuthorityEvent, DetachReason, Identity};
-pub use cache::{Cached, InputCache, InputSnapshot, Skip, Snapshot};
-pub use clock::{OffsetEstimate, OffsetEstimator, OffsetEstimatorConfig};
-pub use lease::{LeaseChange, LeaseClient, LeaseError, LeaseGroup, LeaseState};
-pub use schedule::{InputStats, PhaseAlign, RunEvent, RunStats, SkipReason, StartSchedule};
-pub use stream::SampleStats;

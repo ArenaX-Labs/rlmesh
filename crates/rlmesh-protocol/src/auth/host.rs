@@ -194,10 +194,6 @@ impl HostAuth {
         }
     }
 
-    pub fn host_instance(&self) -> u64 {
-        self.host_instance
-    }
-
     pub fn handshake(
         &mut self,
         rng: &mut dyn Rng,

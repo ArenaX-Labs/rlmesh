@@ -208,7 +208,6 @@ mod tests {
             max_clock_error: CommandSpec::default_max_clock_error(
                 CommandSpec::DEFAULT_MAX_ACTION_AGE,
             ),
-            merge: rlmesh_protocol::wire::MergePolicy::Replace,
             reference: String::new(),
             group: None,
             binary: false,
