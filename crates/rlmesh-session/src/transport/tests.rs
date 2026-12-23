@@ -116,15 +116,10 @@ fn every_class_dials_the_one_port_the_host_listens_on() {
         panic!("one session");
     };
     assert_eq!(endpoints.listen, vec!["tcp/0.0.0.0:7447"]);
-    let joiner = TransportConfig::per_class_tcp("10.0.0.1:7500".parse().expect("addr"));
+    let host = "10.0.0.1:7500".parse().expect("addr");
+    let joiner = TransportConfig::per_class_tcp(host);
     assert!(joiner.tuning.client);
-    let Layout::PerClass(classes) = joiner.layout else {
-        panic!("per class");
-    };
-    for class in &classes {
-        assert_eq!(class.connect, vec!["tcp/10.0.0.1:7500"]);
-        assert!(class.listen.is_empty());
-    }
+    assert_eq!(joiner.layout, Layout::PerClass(host));
     assert_eq!(TrafficClass::of(ChannelPriority::Bulk), TrafficClass::Bulk);
     assert_eq!(
         TrafficClass::of(ChannelPriority::Control),

@@ -142,7 +142,8 @@ pub struct Endpoints {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Layout {
     Shared(Endpoints),
-    PerClass([Endpoints; 4]),
+    /// Each a client of the one port the host listens on.
+    PerClass(SocketAddr),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -229,10 +230,7 @@ impl TransportConfig {
 
     pub fn per_class_tcp(host: SocketAddr) -> Self {
         Self {
-            layout: Layout::PerClass(std::array::from_fn(|_| Endpoints {
-                listen: Vec::new(),
-                connect: vec![tcp(host)],
-            })),
+            layout: Layout::PerClass(host),
             tuning: TransportTuning {
                 client: true,
                 ..TransportTuning::default()
@@ -450,26 +448,28 @@ impl Transport {
                 };
                 let opened = Self::from_sessions(sessions);
                 debug!(zid = %opened.control().zid(), "transport open (shared)");
-                let guard = guard(std::slice::from_ref(opened.control()), config).await;
+                let guard = guard(opened.control(), endpoints, &config.tuning).await;
                 Ok(Self {
                     guard,
                     dialed: first_dialed(endpoints),
                     ..opened
                 })
             }
-            Layout::PerClass(classes) => {
+            Layout::PerClass(host) => {
+                let endpoints = Endpoints {
+                    listen: Vec::new(),
+                    connect: vec![tcp(*host)],
+                };
                 let tuning = TransportTuning {
-                    client: config.tuning.client
-                        || classes.iter().all(|class| class.listen.is_empty()),
+                    client: true,
                     ..config.tuning.clone()
                 };
                 let mut opened = Vec::with_capacity(4);
-                for (class, endpoints) in TrafficClass::ALL.iter().zip(classes) {
-                    let session = zenoh::open(zenoh_config(endpoints, &tuning)?).await?;
+                for class in TrafficClass::ALL {
+                    let session = zenoh::open(zenoh_config(&endpoints, &tuning)?).await?;
                     debug!(class = class.name(), zid = %session.zid(), "transport open");
                     opened.push(session);
                 }
-                let guard = guard(&opened, config).await;
                 let sessions: [zenoh::Session; 4] = opened
                     .try_into()
                     .map_err(|_| SessionError::Config("four class sessions".into()))?;
@@ -477,8 +477,8 @@ impl Transport {
                     sessions: Arc::new(Sessions::of(sessions, None)),
                     shared: false,
                     in_process: false,
-                    guard,
-                    dialed: first_dialed(&classes[TrafficClass::Control.index()]),
+                    guard: None,
+                    dialed: first_dialed(&endpoints),
                 })
             }
         }
@@ -793,25 +793,23 @@ fn refuse_if_forked(opened_in: &OnceLock<u32>, pid: u32) -> Result<(), SessionEr
     }
 }
 
-async fn guard(sessions: &[zenoh::Session], config: &TransportConfig) -> Option<Arc<LinkGuard>> {
-    let listens = match &config.layout {
-        Layout::Shared(endpoints) => !endpoints.listen.is_empty(),
-        Layout::PerClass(classes) => classes.iter().any(|c| !c.listen.is_empty()),
-    };
-    if config.tuning.client || !listens {
+async fn guard(
+    session: &zenoh::Session,
+    endpoints: &Endpoints,
+    tuning: &TransportTuning,
+) -> Option<Arc<LinkGuard>> {
+    if tuning.client || endpoints.listen.is_empty() {
         return None;
     }
     let mut ports = Vec::new();
-    for session in sessions {
-        for locator in session.info().locators().await {
-            if locator.protocol().as_str() == "tcp"
-                && let Ok(addr) = locator.address().as_str().parse::<SocketAddr>()
-            {
-                ports.push(addr.port());
-            }
+    for locator in session.info().locators().await {
+        if locator.protocol().as_str() == "tcp"
+            && let Ok(addr) = locator.address().as_str().parse::<SocketAddr>()
+        {
+            ports.push(addr.port());
         }
     }
-    LinkGuard::start(ports, config.tuning.guard).map(Arc::new)
+    LinkGuard::start(ports, tuning.guard).map(Arc::new)
 }
 
 /// They are released before Zenoh binds them, so another process could take one.
