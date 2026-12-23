@@ -670,7 +670,6 @@ struct ChunkPolicy {
     return Value::list(std::vector<Value>(horizon, 0));
   }
 };
-/// Six steps, and it keeps the plans it was handed.
 struct LongEnv {
   int count = 0;
   std::vector<std::vector<int64_t>> plans{};

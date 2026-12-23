@@ -1,6 +1,4 @@
 // RLMesh C++17 API. Header-only projection of the C ABI.
-// RLMesh uses the same nouns and constructs in every language, following each
-// language's conventions.
 // Copies of shared handles refer to the same library object. Call close() to
 // observe cleanup errors; destructors release ownership without throwing.
 #ifndef RLMESH_HPP
@@ -11,10 +9,9 @@
 #if !defined(__cpp_exceptions) && !defined(_CPPUNWIND)
 #error "rlmesh.hpp requires exceptions"
 #endif
-// Host headers (Unreal, X11, Windows) may define these common macro names.
-// Save and undefine them through our includes and declarations, then restore
-// them below. Callers must undefine object-like macros such as None or Bool
-// themselves before spelling the matching scoped enumerators in their code.
+// Host headers (Unreal, X11, Windows) may define these common macro names, which are restored
+// at the end. Undefine object-like macros such as None or Bool yourself before you spell the
+// matching scoped enumerators.
 #pragma push_macro("check")
 #undef check
 #pragma push_macro("verify")
@@ -246,7 +243,6 @@ class EnvironmentException : public RLMeshException {
   bool is_recoverable() const { return recoverable_; }
 
  protected:
-  /// An authored exception: code `INTERNAL`, text `[INTERNAL] message`.
   EnvironmentException(std::string message, bool is_recoverable, detail::FromLibrary)
       : RLMeshException("[INTERNAL] " + message),
         code_(ErrorCode::Internal),
@@ -271,9 +267,8 @@ class RecoverableEnvironmentException : public EnvironmentException {
       : EnvironmentException(message, std::move(text), code, true, tag) {}
 };
 
-/// `ModelException`: the model reported a failure. Throw `ModelException(msg,
-/// true)` from predict to fail one request as recoverable (code `INTERNAL`);
-/// its `what()` is
+/// `ModelException`: the model reported a failure. Throw `ModelException(msg, true)` from
+/// predict to fail one request as recoverable (code `INTERNAL`). Its `what()` is
 /// `[INTERNAL] msg`.
 class ModelException : public RLMeshException {
  public:
@@ -611,7 +606,7 @@ struct BuildInfo {
   std::string_view workflow_edition{};  ///< the newest bare YYYY.MM edition this build knows
   BuildSource build_source = BuildSource::Package;
   std::optional<std::string_view> git{};
-  uint32_t session_wire_revision = 0;  ///< 0 from a library built before the field
+  uint32_t session_wire_revision = 0;  ///< builds on different revisions cannot talk
 };
 
 /// This library's build identity (`rlmesh.build_info()`).
@@ -629,8 +624,8 @@ inline BuildInfo build_info() {
   return info;
 }
 
-/// The build's text representation (`BuildInfo(version="0.1.0", ...)`), as the
-/// library spells it. `info` is a `build_info()` result.
+/// The build's text representation (`BuildInfo(version="0.1.0", ...)`), from a `build_info()`
+/// result.
 inline std::string to_string(const BuildInfo& info) {
   std::ostringstream out;
   out << "BuildInfo(version=" << std::quoted(std::string(info.version))
@@ -1782,8 +1777,7 @@ class Tuple : public Space {
 
 namespace ext {
 
-/// A Box with one bound pair per element (C++-only extra over
-/// `rlmesh_ext_box_elementwise_new`).
+/// A Box with one bound pair per element.
 inline spaces::Box box_elementwise(const std::vector<spaces::Bound>& low,
                                    const std::vector<spaces::Bound>& high,
                                    const std::vector<int64_t>& shape,
@@ -2674,7 +2668,7 @@ using on_episode_end_expression = decltype((void)std::declval<T&>().on_episode_e
 template <class T>
 using on_episode_end_id_expression =
     decltype((void)std::declval<T&>().on_episode_end(std::string_view{}));
-// Validation used a named lvalue; dispatch below deliberately tests a prvalue.
+// Validation tries an lvalue too; dispatch passes a prvalue.
 template <class T>
 using on_episode_end_lvalue_expression =
     decltype((void)std::declval<T&>().on_episode_end(std::declval<std::string_view&>()));
@@ -4218,7 +4212,6 @@ struct Clock {
 
   /// The stepped clock: the runner advances the ticks and the world waits for the model.
   static Clock stepped() { return {}; }
-  /// `"stepped"`.
   std::string_view name() const { return to_string(kind); }
   RLMeshClock raw() const {
     RLMeshClock c = RLMESH_CLOCK_INIT;
