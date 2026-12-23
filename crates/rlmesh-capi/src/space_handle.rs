@@ -176,12 +176,10 @@ const ALL_KINDS: [SpaceKind; 8] = [
     SpaceKind::Tuple,
 ];
 
-const ALL_BOUNDS_KINDS: [BoundsKind; 5] = [
+const ALL_BOUNDS_KINDS: [BoundsKind; 3] = [
     BoundsKind::Unbounded,
     BoundsKind::Uniform,
     BoundsKind::Elementwise,
-    BoundsKind::TypedUniform,
-    BoundsKind::TypedElementwise,
 ];
 
 fn bounds_kind_to_c(kind: BoundsKind) -> i32 {
@@ -737,7 +735,8 @@ mod tests {
         assert_eq!(text(rlmesh_space_kind_str(3)), "multi_binary");
         assert_eq!(text(rlmesh_space_kind_str(0)), "unknown");
         assert!(rlmesh_space_kind_str(7).is_null());
-        assert_eq!(text(rlmesh_bounds_kind_str(4)), "typed_uniform");
+        assert_eq!(text(rlmesh_bounds_kind_str(3)), "elementwise");
+        assert!(rlmesh_bounds_kind_str(4).is_null());
         assert!(rlmesh_bounds_kind_str(0).is_null());
     }
 }

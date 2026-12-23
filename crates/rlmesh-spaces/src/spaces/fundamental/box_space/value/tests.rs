@@ -47,16 +47,13 @@ fn test_box_contains_rejects_nan_even_when_unbounded() {
 
 #[test]
 fn test_box_contains_rejects_mismatched_elementwise_bounds() {
-    use crate::{BoxSpec, ElementwiseBounds};
+    use crate::BoxSpec;
 
     let space = SpaceSpec {
         shape: vec![3],
         dtype: DType::Float32,
         spec: Some(SpaceKind::Box(BoxSpec {
-            bounds: Some(BoxBounds::Elementwise(ElementwiseBounds {
-                low: vec![0.0],
-                high: vec![1.0],
-            })),
+            bounds: Some(BoxBounds::elementwise(&[0.0], &[1.0], DType::Float32).expect("bounds")),
         })),
     };
 
@@ -326,16 +323,16 @@ fn test_box_rejects_fractional_float_bound_on_int_dtype() {
 
 #[test]
 fn test_validate_rejects_typed_bounds_byte_length_mismatch() {
-    use crate::{BoxSpec, TypedUniformBounds};
+    use crate::BoxSpec;
 
     let space = SpaceSpec {
         shape: vec![1],
         dtype: DType::Uint64,
         spec: Some(SpaceKind::Box(BoxSpec {
-            bounds: Some(BoxBounds::TypedUniform(TypedUniformBounds {
+            bounds: Some(BoxBounds::Uniform {
                 low: vec![0u8; 4],
                 high: vec![0u8; 8],
-            })),
+            }),
         })),
     };
     assert!(crate::spaces::validate_space(&space).is_err());

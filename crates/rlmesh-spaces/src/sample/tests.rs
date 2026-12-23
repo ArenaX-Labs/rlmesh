@@ -1,18 +1,18 @@
 use super::*;
+use crate::encode_i64_scalars;
 use crate::spaces::{
     BoxSpaceBuilder, DictSpaceBuilder, DiscreteBuilder, MultiBinaryBuilder, MultiDiscreteBuilder,
     TextBuilder, TupleSpaceBuilder, contains,
 };
 use crate::types::{BoxSpec, DiscreteSpec};
-use crate::{ElementwiseBounds, TypedElementwiseBounds, TypedUniformBounds, encode_i64_scalars};
 use rand::SeedableRng;
 
-fn typed_uniform_spec(low: i64, high: i64, dtype: DType) -> BoxSpec {
+fn uniform_spec(low: i64, high: i64, dtype: DType) -> BoxSpec {
     BoxSpec {
-        bounds: Some(BoxBounds::TypedUniform(TypedUniformBounds {
+        bounds: Some(BoxBounds::Uniform {
             low: encode_i64_scalars(&[low], dtype).expect("encode low"),
             high: encode_i64_scalars(&[high], dtype).expect("encode high"),
-        })),
+        }),
     }
 }
 
@@ -331,8 +331,11 @@ fn box_sample_storage_is_aligned() {
 
 #[test]
 fn uint64_max_bound_decodes_to_positive_for_sampling() {
-    let spec = typed_uniform_spec(0, -1, DType::Uint64);
-    let (low, high) = integer_box_bounds(&spec, 1, DType::Uint64).unwrap();
+    let spec = uniform_spec(0, -1, DType::Uint64);
+    let (low, high) = box_bounds(&spec, 1, DType::Uint64, (None, None), |edge| {
+        Some(scalar_to_int_edge(edge, DType::Uint64))
+    })
+    .unwrap();
     assert_eq!(low.at(0), Some(0));
     assert_eq!(
         high.at(0),
@@ -411,22 +414,15 @@ fn scalar_to_f64_matches_dtype() {
 #[test]
 fn bounds_that_do_not_cover_the_shape_are_refused_not_sampled_as_unbounded() {
     let two = |dtype| encode_i64_scalars(&[0, 1], dtype).expect("encode");
-    let short = [
-        BoxBounds::Elementwise(ElementwiseBounds {
-            low: vec![0.0; 2],
-            high: vec![1.0; 2],
-        }),
-        BoxBounds::TypedElementwise(TypedElementwiseBounds {
-            low: two(DType::Int32),
-            high: two(DType::Int32),
-        }),
-        BoxBounds::TypedUniform(TypedUniformBounds {
-            low: two(DType::Int32),
-            high: two(DType::Int32),
-        }),
-    ];
-    for bounds in short {
-        for dtype in [DType::Int32, DType::Float32] {
+    for dtype in [DType::Int32, DType::Float32] {
+        let (low, high) = (two(dtype), two(dtype));
+        for bounds in [
+            BoxBounds::Uniform {
+                low: low.clone(),
+                high: high.clone(),
+            },
+            BoxBounds::Elementwise { low, high },
+        ] {
             let spec = SpaceSpec {
                 shape: vec![3],
                 dtype,
@@ -441,7 +437,10 @@ fn bounds_that_do_not_cover_the_shape_are_refused_not_sampled_as_unbounded() {
         shape: vec![0],
         dtype: DType::Float32,
         spec: Some(SpaceKind::Box(BoxSpec {
-            bounds: Some(BoxBounds::Elementwise(ElementwiseBounds::default())),
+            bounds: Some(BoxBounds::Elementwise {
+                low: Vec::new(),
+                high: Vec::new(),
+            }),
         })),
     };
     assert!(

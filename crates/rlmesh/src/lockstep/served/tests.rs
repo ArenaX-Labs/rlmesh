@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use rlmesh_session::wire::{ParticipantId, TickLanes};
 use rlmesh_spaces::leaves::encode_leaf_slab;
-use rlmesh_spaces::{AutoresetMode, BoxBounds, BoxSpec, DType, SpaceKind, Tensor, UniformBounds};
+use rlmesh_spaces::{AutoresetMode, BoxBounds, BoxSpec, DType, SpaceKind, Tensor};
 
 use super::*;
 use crate::lockstep::map::GymEnvInfo;
@@ -14,10 +14,7 @@ pub(crate) fn space() -> SpaceSpec {
         shape: vec![2],
         dtype: DType::Float32,
         spec: Some(SpaceKind::Box(BoxSpec {
-            bounds: Some(BoxBounds::Uniform(UniformBounds {
-                low: -1e6,
-                high: 1e6,
-            })),
+            bounds: Some(BoxBounds::uniform(-1e6, 1e6, DType::Float32).expect("bounds")),
         })),
     }
 }

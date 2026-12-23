@@ -62,23 +62,13 @@ fn box_bounds_f64(
 ) -> (Option<Vec<f64>>, Option<Vec<f64>>) {
     match bounds {
         None | Some(BoxBounds::Unbounded) => (None, None),
-        Some(BoxBounds::Uniform(uniform)) => (Some(vec![uniform.low]), Some(vec![uniform.high])),
-        Some(BoxBounds::Elementwise(elementwise)) => (
-            Some(elementwise.low.clone()),
-            Some(elementwise.high.clone()),
-        ),
-        Some(BoxBounds::TypedUniform(typed)) => (
-            decode_typed(&typed.low, dtype),
-            decode_typed(&typed.high, dtype),
-        ),
-        Some(BoxBounds::TypedElementwise(typed)) => (
-            decode_typed(&typed.low, dtype),
-            decode_typed(&typed.high, dtype),
-        ),
+        Some(BoxBounds::Uniform { low, high } | BoxBounds::Elementwise { low, high }) => {
+            (decode(low, dtype), decode(high, dtype))
+        }
     }
 }
 
-fn decode_typed(bytes: &[u8], dtype: DType) -> Option<Vec<f64>> {
+fn decode(bytes: &[u8], dtype: DType) -> Option<Vec<f64>> {
     decode_scalars(bytes, dtype)
         .ok()
         .map(|scalars| scalars.iter().map(|scalar| scalar.to_f64(dtype)).collect())
@@ -125,7 +115,7 @@ impl From<&SpaceSpec> for SpaceView {
 
 #[cfg(test)]
 mod tests {
-    use rlmesh_spaces::{BoxSpec, DictSpec, TypedUniformBounds, UniformBounds};
+    use rlmesh_spaces::{BoxSpec, DictSpec};
 
     use super::*;
 
@@ -142,10 +132,7 @@ mod tests {
         let spec = box_spec(
             vec![3],
             DType::Float32,
-            Some(BoxBounds::Uniform(UniformBounds {
-                low: -1.0,
-                high: 1.0,
-            })),
+            Some(BoxBounds::uniform(-1.0, 1.0, DType::Float32).expect("bounds")),
         );
         let view = SpaceView::from(&spec);
         assert_eq!(view.kind, SpaceViewKind::Box);
@@ -170,10 +157,10 @@ mod tests {
         let spec = box_spec(
             vec![1],
             DType::Uint8,
-            Some(BoxBounds::TypedUniform(TypedUniformBounds {
+            Some(BoxBounds::Uniform {
                 low: vec![0],
                 high: vec![255],
-            })),
+            }),
         );
         let view = SpaceView::from(&spec);
         assert_eq!(view.low, Some(vec![0.0]));

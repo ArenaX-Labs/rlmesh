@@ -12,23 +12,20 @@ fn boxed(dtype: DType, shape: &[i64], bounds: BoxBounds) -> SpaceSpec {
     }
 }
 
-fn uniform(low: f64, high: f64) -> BoxBounds {
-    BoxBounds::Uniform(UniformBounds { low, high })
+fn uniform(low: f64, high: f64, dtype: DType) -> BoxBounds {
+    BoxBounds::uniform(low, high, dtype).expect("bounds")
 }
 
-fn each(low: &[f64], high: &[f64]) -> BoxBounds {
-    BoxBounds::Elementwise(ElementwiseBounds {
-        low: low.to_vec(),
-        high: high.to_vec(),
-    })
+fn each(low: &[f64], high: &[f64], dtype: DType) -> BoxBounds {
+    BoxBounds::elementwise(low, high, dtype).expect("bounds")
 }
 
 fn ints(low: &[i64], high: &[i64], dtype: DType) -> BoxBounds {
     let bytes = |edge| rlmesh_spaces::encode_i64_scalars(edge, dtype).expect("integers");
-    BoxBounds::TypedElementwise(TypedElementwiseBounds {
+    BoxBounds::Elementwise {
         low: bytes(low),
         high: bytes(high),
-    })
+    }
 }
 
 fn from_json(space: &Value) -> Result<SpaceSpec, String> {
@@ -47,11 +44,17 @@ fn details(space: &SpaceSpec) -> Value {
 
 #[test]
 fn a_box_of_no_dimensions_is_bounded_by_one_number_a_side() {
-    for bounds in [uniform(-1.0, 0.5), each(&[-1.0], &[0.5])] {
+    for bounds in [
+        uniform(-1.0, 0.5, DType::Float32),
+        each(&[-1.0], &[0.5], DType::Float32),
+    ] {
         let space = boxed(DType::Float32, &[], bounds);
         assert_eq!(details(&space), json!({"low": -1.0, "high": 0.5}));
         let back = from_json(&to_json(&space)).expect("a space");
-        assert_eq!(back, boxed(DType::Float32, &[], uniform(-1.0, 0.5)));
+        assert_eq!(
+            back,
+            boxed(DType::Float32, &[], uniform(-1.0, 0.5, DType::Float32))
+        );
     }
 }
 
@@ -64,17 +67,21 @@ fn equal_bounds_are_equal_however_they_were_declared() {
             DType::Float32,
             vec![
                 BoxBounds::Unbounded,
-                uniform(-INF, INF),
-                each(&[-INF; 6], &[INF; 6]),
+                uniform(-INF, INF, DType::Float32),
+                each(&[-INF; 6], &[INF; 6], DType::Float32),
             ],
             json!({"low": "-inf", "high": "inf"}),
         ),
         (
             DType::Float32,
             vec![
-                uniform(0.0, 0.1),
-                uniform(0.0, one.into()),
-                each(&[0.0; 6], &[0.1, one.into(), 0.1, 0.1, 0.1, 0.1]),
+                uniform(0.0, 0.1, DType::Float32),
+                uniform(0.0, one.into(), DType::Float32),
+                each(
+                    &[0.0; 6],
+                    &[0.1, one.into(), 0.1, 0.1, 0.1, 0.1],
+                    DType::Float32,
+                ),
             ],
             json!({"low": 0.0, "high": f64::from(one)}),
         ),
@@ -82,13 +89,13 @@ fn equal_bounds_are_equal_however_they_were_declared() {
             DType::Uint8,
             vec![
                 BoxBounds::Unbounded,
-                uniform(0.0, 255.0),
-                uniform(-7.0, 300.0),
+                uniform(0.0, 255.0, DType::Uint8),
+                uniform(-7.0, 300.0, DType::Uint8),
                 ints(&[0; 6], &[255; 6], DType::Uint8),
-                BoxBounds::TypedUniform(TypedUniformBounds {
+                BoxBounds::Uniform {
                     low: vec![0],
                     high: vec![255],
-                }),
+                },
             ],
             json!({"low": 0, "high": 255}),
         ),
@@ -109,18 +116,22 @@ fn equal_bounds_are_equal_however_they_were_declared() {
             DType::Bool,
             vec![
                 BoxBounds::Unbounded,
-                uniform(0.0, 1.0),
+                uniform(0.0, 1.0, DType::Bool),
                 ints(&[0; 6], &[1; 6], DType::Bool),
-                BoxBounds::TypedElementwise(TypedElementwiseBounds {
+                BoxBounds::Elementwise {
                     low: vec![0; 6],
                     high: vec![1, 2, 255, 1, 1, 1],
-                }),
+                },
             ],
             json!({"low": false, "high": true}),
         ),
         (
             DType::Float64,
-            vec![each(&[1.0, 2.0, 3.0, 1.0, 2.0, 3.0], &[INF; 6])],
+            vec![each(
+                &[1.0, 2.0, 3.0, 1.0, 2.0, 3.0],
+                &[INF; 6],
+                DType::Float64,
+            )],
             json!({"low": {"shape": [3], "values": [1.0, 2.0, 3.0]}, "high": "inf"}),
         ),
         (
@@ -130,6 +141,7 @@ fn equal_bounds_are_equal_however_they_were_declared() {
                 each(
                     &[-1.0, -1.0, -1.0, 4.0, 4.0, 4.0],
                     &[9.0, 8.0, 7.0, 6.0, 5.0, 4.0],
+                    DType::Int16,
                 ),
             ],
             json!({"low": {"shape": [2, 1], "values": [-1, 4]},
@@ -155,7 +167,11 @@ fn an_edge_keeps_the_axes_it_varies_along_and_comes_back_whole() {
                     .into()
             })
             .collect();
-        let space = boxed(DType::Float32, &shape, each(&low, &[1e6; 24]));
+        let space = boxed(
+            DType::Float32,
+            &shape,
+            each(&low, &[1e6; 24], DType::Float32),
+        );
         let kept: Vec<i64> = (0..4)
             .map(|axis| {
                 if axes >> axis & 1 == 1 {
@@ -173,8 +189,8 @@ fn an_edge_keeps_the_axes_it_varies_along_and_comes_back_whole() {
         }
         let back = from_json(&to_json(&space)).expect("a space");
         let expected = match kept.is_empty() {
-            true => uniform(0.0, 1e6),
-            false => each(&low, &[1e6; 24]),
+            true => uniform(0.0, 1e6, DType::Float32),
+            false => each(&low, &[1e6; 24], DType::Float32),
         };
         assert_eq!(back, boxed(DType::Float32, &shape, expected));
     }
@@ -209,12 +225,18 @@ fn an_edge_that_does_not_broadcast_is_refused_by_name() {
 
 #[test]
 fn a_box_of_no_dimensions_has_one_low_and_one_high() {
-    for bounds in [uniform(-1.0, 2.0), each(&[-1.0], &[2.0])] {
+    for bounds in [
+        uniform(-1.0, 2.0, DType::Float32),
+        each(&[-1.0], &[2.0], DType::Float32),
+    ] {
         let json = to_json(&boxed(DType::Float32, &[], bounds));
         assert_eq!(json["shape"], json!([]));
         assert_eq!(json["details"], json!({"low": -1.0, "high": 2.0}));
         let back = from_json(&json).expect("a space");
-        assert_eq!(back, boxed(DType::Float32, &[], uniform(-1.0, 2.0)));
+        assert_eq!(
+            back,
+            boxed(DType::Float32, &[], uniform(-1.0, 2.0, DType::Float32))
+        );
     }
 }
 

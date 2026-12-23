@@ -15,7 +15,7 @@ use rlmesh_spaces::leaves::{decode_leaf_slab, encode_leaf_slab};
 use rlmesh_spaces::{
     AutoresetMode, BoxBounds, BoxSpec, DType, DictSpec, DiscreteSpec, EnvContract, MetaMap,
     MetaValue, MultiBinarySpec, MultiDiscreteSpec, SpaceKind, SpaceSpec, SpaceValue, Tensor,
-    TextSpec, TupleSpec, UniformBounds,
+    TextSpec, TupleSpec,
 };
 
 pub fn boxed(dtype: DType, shape: &[i64]) -> SpaceSpec {
@@ -39,7 +39,7 @@ pub fn bounded(dtype: DType, shape: &[i64], low: f64, high: f64) -> SpaceSpec {
         shape: shape.to_vec(),
         dtype,
         spec: Some(SpaceKind::Box(BoxSpec {
-            bounds: Some(BoxBounds::Uniform(UniformBounds { low, high })),
+            bounds: Some(BoxBounds::uniform(low, high, dtype).expect("bounds")),
         })),
     }
 }

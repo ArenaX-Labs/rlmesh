@@ -30,7 +30,6 @@ pub use tensor::{
     dtype_from_dlpack,
 };
 pub use types::{
-    AutoresetMode, BoxBounds, BoxSpec, DictSpec, DiscreteSpec, ElementwiseBounds, EnvContract,
-    MultiBinarySpec, MultiDiscreteSpec, SpaceKind, SpaceSpec, SpaceType, TextSpec, TupleSpec,
-    TypedElementwiseBounds, TypedUniformBounds, UniformBounds, UnknownAutoresetMode,
+    AutoresetMode, BoxBounds, BoxSpec, DictSpec, DiscreteSpec, EnvContract, MultiBinarySpec,
+    MultiDiscreteSpec, SpaceKind, SpaceSpec, SpaceType, TextSpec, TupleSpec, UnknownAutoresetMode,
 };

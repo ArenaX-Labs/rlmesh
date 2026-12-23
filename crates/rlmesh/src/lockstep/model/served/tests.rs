@@ -136,7 +136,7 @@ mod counted {
     use rlmesh_session::channel::core::DEFAULT_LIMITS;
     use rlmesh_session::wire::ChannelLimits;
     use rlmesh_spaces::{
-        AutoresetMode, BoxBounds, BoxSpec, DType, EnvContract, SpaceKind, SpaceSpec, UniformBounds,
+        AutoresetMode, BoxBounds, BoxSpec, DType, EnvContract, SpaceKind, SpaceSpec,
     };
 
     use super::limits::serve;
@@ -151,10 +151,7 @@ mod counted {
             shape: vec![4],
             dtype: DType::Uint8,
             spec: Some(SpaceKind::Box(BoxSpec {
-                bounds: Some(BoxBounds::Uniform(UniformBounds {
-                    low: 0.0,
-                    high: 255.0,
-                })),
+                bounds: Some(BoxBounds::uniform(0.0, 255.0, DType::Uint8).expect("bounds")),
             })),
         };
         EnvContract {

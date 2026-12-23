@@ -14,15 +14,12 @@ fn numpy(py: Python<'_>) -> pyo3::Bound<'_, pyo3::types::PyModule> {
 
 fn box_spec(shape: Vec<i64>) -> rlmesh_spaces::spaces::SpaceSpec {
     use rlmesh_spaces::spaces::{SpaceKind, SpaceSpec};
-    use rlmesh_spaces::{BoxBounds, BoxSpec, DType, UniformBounds};
+    use rlmesh_spaces::{BoxBounds, BoxSpec, DType};
     SpaceSpec {
         shape,
         dtype: DType::Float32,
         spec: Some(SpaceKind::Box(BoxSpec {
-            bounds: Some(BoxBounds::Uniform(UniformBounds {
-                low: -1.0,
-                high: 1.0,
-            })),
+            bounds: Some(BoxBounds::uniform(-1.0, 1.0, DType::Float32).expect("bounds")),
         })),
     }
 }

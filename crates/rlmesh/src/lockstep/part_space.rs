@@ -2,10 +2,7 @@ use std::collections::BTreeMap;
 
 use rlmesh_session::spec::normalise::attrs;
 use rlmesh_session::wire::{DType, FieldSpec, PartSpec};
-use rlmesh_spaces::{
-    BoxBounds, BoxSpec, DictSpec, Scalar, SpaceKind, SpaceSpec, TextSpec, TypedUniformBounds,
-    UniformBounds,
-};
+use rlmesh_spaces::{BoxBounds, BoxSpec, DictSpec, SpaceKind, SpaceSpec, TextSpec};
 use serde_json::Value as Json;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -99,32 +96,9 @@ pub fn ranges(part: &PartSpec) -> BTreeMap<String, (f64, f64)> {
 fn array_space(dtype: DType, shape: &[u32], bounds: Option<(f64, f64)>) -> SpaceSpec {
     let native = rlmesh_spaces::DType::from_name(dtype.name()).unwrap_or_default();
     let declared = bounds.filter(|_| matches!(dtype, DType::F32 | DType::F64));
-    let typed = |low: Scalar, high: Scalar| {
-        let bytes = |s| rlmesh_spaces::encode_scalars(&[s], native).unwrap_or_default();
-        BoxBounds::TypedUniform(TypedUniformBounds {
-            low: bytes(low),
-            high: bytes(high),
-        })
-    };
-    let bounds = match (declared, dtype) {
-        (Some((low, high)), _) => BoxBounds::Uniform(UniformBounds { low, high }),
-        (None, DType::F16 | DType::F32 | DType::F64) => BoxBounds::Uniform(UniformBounds {
-            low: f64::NEG_INFINITY,
-            high: f64::INFINITY,
-        }),
-        (None, DType::Bool) => typed(Scalar::Bool(false), Scalar::Bool(true)),
-        (None, DType::U64) => typed(Scalar::Int(0), Scalar::Int(-1)),
-        (None, _) => {
-            let bits = dtype.size() * 8;
-            let signed = matches!(dtype, DType::I8 | DType::I16 | DType::I32 | DType::I64);
-            let (low, high) = if signed {
-                (-(1_i128 << (bits - 1)), (1_i128 << (bits - 1)) - 1)
-            } else {
-                (0, (1_i128 << bits) - 1)
-            };
-            typed(Scalar::Int(low as i64), Scalar::Int(high as i64))
-        }
-    };
+    let bounds = declared
+        .and_then(|(low, high)| BoxBounds::uniform(low, high, native).ok())
+        .unwrap_or_else(|| BoxBounds::full_range(native));
     SpaceSpec {
         shape: shape.iter().map(|d| i64::from(*d)).collect(),
         dtype: native,

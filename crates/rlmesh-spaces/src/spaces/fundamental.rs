@@ -4,7 +4,7 @@ mod multi_binary;
 mod multi_discrete;
 mod text;
 
-pub use box_space::BoxSpaceBuilder;
+pub use box_space::{BoundSide, BoxSpaceBuilder, bound_scalar};
 pub(crate) use box_space::{conform_box, validate_box_at};
 pub use discrete::DiscreteBuilder;
 pub(crate) use discrete::{contains_discrete, validate_discrete_at};

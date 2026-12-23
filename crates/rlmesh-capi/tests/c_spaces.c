@@ -140,8 +140,8 @@ int main(void) {
   bool has = false;
   RLMeshBoundsKind kind = RLMESH_BOUNDS_KIND_INVALID;
   CHECK(rlmesh_box_bounds_kind(u, &has, &kind) == RLMESH_OK && has &&
-        kind == RLMESH_BOUNDS_KIND_TYPED_UNIFORM);
-  CHECK(strcmp(rlmesh_bounds_kind_str(kind), "typed_uniform") == 0);
+        kind == RLMESH_BOUNDS_KIND_UNIFORM);
+  CHECK(strcmp(rlmesh_bounds_kind_str(kind), "uniform") == 0);
   size_t n = 0;
   CHECK(rlmesh_box_high(u, NULL, 0, &n) == RLMESH_OK && n == 1);
   RLMeshBound high;

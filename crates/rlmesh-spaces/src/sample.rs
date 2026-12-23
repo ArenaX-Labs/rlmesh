@@ -70,7 +70,9 @@ fn sample_box<R: rand::Rng + ?Sized>(
         Ok(())
     };
     if space.dtype.is_integer() {
-        let (low, high) = integer_box_bounds(spec, numel, space.dtype)?;
+        let (low, high) = box_bounds(spec, numel, dtype, (None, None), |edge| {
+            Some(scalar_to_int_edge(edge, dtype))
+        })?;
         for index in 0..numel {
             let scalar =
                 sample_integer_box_scalar(rng, low.at(index), high.at(index), space.dtype)?;
@@ -80,7 +82,8 @@ fn sample_box<R: rand::Rng + ?Sized>(
             }
         }
     } else {
-        let (low, high) = box_bounds(spec, numel, space.dtype)?;
+        let open = (f64::NEG_INFINITY, f64::INFINITY);
+        let (low, high) = box_bounds(spec, numel, dtype, open, |edge| edge.to_f64(dtype))?;
         for index in 0..numel {
             let scalar = sample_box_scalar(rng, low.at(index), high.at(index), space.dtype)?;
             block.push(scalar);
@@ -139,64 +142,23 @@ fn typed_one(bytes: &[u8], dtype: DType) -> Result<Scalar, SpaceError> {
     }
 }
 
-fn box_bounds(spec: &BoxSpec, numel: usize, dtype: DType) -> Bounds<f64> {
-    let float = |s: Scalar| s.to_f64(dtype);
+fn box_bounds<T>(
+    spec: &BoxSpec,
+    numel: usize,
+    dtype: DType,
+    open: (T, T),
+    of: impl Fn(Scalar) -> T,
+) -> Bounds<T> {
+    let one = |bytes: &[u8]| typed_one(bytes, dtype).map(|edge| Edges::All(of(edge)));
+    let many = |bytes: &[u8]| each(typed(bytes, dtype)?.into_iter().map(&of).collect(), numel);
     Ok(match &spec.bounds {
-        Some(BoxBounds::Uniform(bounds)) => (Edges::All(bounds.low), Edges::All(bounds.high)),
-        Some(BoxBounds::Elementwise(bounds)) => (
-            each(bounds.low.clone(), numel)?,
-            each(bounds.high.clone(), numel)?,
-        ),
-        Some(BoxBounds::TypedUniform(bounds)) => (
-            Edges::All(float(typed_one(&bounds.low, dtype)?)),
-            Edges::All(float(typed_one(&bounds.high, dtype)?)),
-        ),
-        Some(BoxBounds::TypedElementwise(bounds)) => {
-            let floats = |bytes| Ok(typed(bytes, dtype)?.into_iter().map(float).collect());
-            (
-                each(floats(&bounds.low)?, numel)?,
-                each(floats(&bounds.high)?, numel)?,
-            )
-        }
-        Some(BoxBounds::Unbounded) | None => {
-            (Edges::All(f64::NEG_INFINITY), Edges::All(f64::INFINITY))
-        }
+        Some(BoxBounds::Uniform { low, high }) => (one(low)?, one(high)?),
+        Some(BoxBounds::Elementwise { low, high }) => (many(low)?, many(high)?),
+        Some(BoxBounds::Unbounded) | None => (Edges::All(open.0), Edges::All(open.1)),
     })
 }
 
 type IntEdge = Option<i128>;
-
-fn integer_box_bounds(spec: &BoxSpec, numel: usize, dtype: DType) -> Bounds<IntEdge> {
-    fn float_low(low: f64) -> IntEdge {
-        low.is_finite().then(|| low.ceil() as i128)
-    }
-    fn float_high(high: f64) -> IntEdge {
-        high.is_finite().then(|| high.floor() as i128)
-    }
-    let int = |s: Scalar| Some(scalar_to_int_edge(s, dtype));
-    Ok(match &spec.bounds {
-        Some(BoxBounds::Uniform(bounds)) => (
-            Edges::All(float_low(bounds.low)),
-            Edges::All(float_high(bounds.high)),
-        ),
-        Some(BoxBounds::Elementwise(bounds)) => (
-            each(bounds.low.iter().copied().map(float_low).collect(), numel)?,
-            each(bounds.high.iter().copied().map(float_high).collect(), numel)?,
-        ),
-        Some(BoxBounds::TypedUniform(bounds)) => (
-            Edges::All(int(typed_one(&bounds.low, dtype)?)),
-            Edges::All(int(typed_one(&bounds.high, dtype)?)),
-        ),
-        Some(BoxBounds::TypedElementwise(bounds)) => {
-            let ints = |bytes| Ok(typed(bytes, dtype)?.into_iter().map(int).collect());
-            (
-                each(ints(&bounds.low)?, numel)?,
-                each(ints(&bounds.high)?, numel)?,
-            )
-        }
-        Some(BoxBounds::Unbounded) | None => (Edges::All(None), Edges::All(None)),
-    })
-}
 
 fn scalar_to_int_edge(scalar: Scalar, dtype: DType) -> i128 {
     match scalar {

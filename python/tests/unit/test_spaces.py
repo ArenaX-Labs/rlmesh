@@ -202,7 +202,20 @@ def test_box_integer_bounds_are_exact_to_the_full_64_bit_range() -> None:
     assert spaces.Box(0, 2**53 + 1, shape=[1], dtype="int64").high == 2**53 + 1
 
 
-def test_box_float_bounds_are_unchanged() -> None:
+@pytest.mark.parametrize("bound", [0.1, 0.2, 0.3, 0.05, 3.14159])
+def test_a_float_box_contains_its_own_bounds(bound: float) -> None:
+    from rlmesh import spaces
+
+    box = spaces.Box(-bound, bound, (1,), dtype="float32")
+    held = np.float32(bound)
+    assert box.contains(np.array([held]))
+    assert box.contains(np.array([-held]))
+    assert not box.contains(np.array([np.nextafter(held, np.float32(4))]))
+    assert box.high == float(held)
+    assert repr(box) == f"Box(-{bound}, {bound}, (1,), float32)"
+
+
+def test_box_bounds_that_the_dtype_holds_are_unchanged() -> None:
     from rlmesh import spaces
 
     box = spaces.Box(-1.5, 1.5, shape=[2], dtype="float32")
@@ -258,15 +271,15 @@ def test_from_spec_refuses_a_spec_of_another_kind(cls: str, spec_kind: str) -> N
         getattr(spaces, cls)(spec)
 
 
-def test_typed_uniform_box_bounds_read_as_scalars() -> None:
+def test_uniform_box_bounds_read_as_scalars() -> None:
     from rlmesh import spaces
 
     box = spaces.Box(0, 255, shape=[2, 2], dtype="uint8")
-    assert box.bounds_kind == "typed_uniform"
+    assert box.bounds_kind == "uniform"
     assert box.low == 0
     assert box.high == 255
     details = cast(dict[str, object], box.spec._to_dict()["details"])
-    assert details["low"] == [0]
+    assert details["low"] == 0
 
 
 def test_box_contains_requires_the_exact_shape() -> None:

@@ -5,10 +5,7 @@ use crate::dtype::{DType, dtype_size};
 use crate::scalar::{Scalar, encode_scalars};
 use crate::spaces::{Conformance, SpaceKind, SpaceSpec, SpaceValue};
 use crate::tensor::Tensor;
-use crate::{
-    BoxBounds, BoxSpec, ElementwiseBounds, TypedElementwiseBounds, TypedUniformBounds,
-    UniformBounds,
-};
+use crate::{BoxBounds, BoxSpec};
 
 mod reference {
     use std::cmp::Ordering;
@@ -98,37 +95,14 @@ mod reference {
             _ => return err_space!(path, "space is not Box"),
         };
         Ok(match &spec.bounds {
-            Some(BoxBounds::Uniform(bounds)) => {
-                let bound = (finite_float(bounds.low), finite_float(bounds.high));
-                vec![bound; numel]
-            }
-            Some(BoxBounds::Elementwise(bounds)) => {
-                if bounds.low.len() != numel || bounds.high.len() != numel {
-                    return err_space!(
-                        path,
-                        format!(
-                            "Box elementwise bounds length mismatch: expected {numel} \
-                             elements, got low={}, high={}",
-                            bounds.low.len(),
-                            bounds.high.len()
-                        )
-                    );
-                }
-                bounds
-                    .low
-                    .iter()
-                    .zip(bounds.high.iter())
-                    .map(|(lo, hi)| (finite_float(*lo), finite_float(*hi)))
-                    .collect()
-            }
-            Some(BoxBounds::TypedUniform(bounds)) => {
-                let low = decode_typed_bounds(&bounds.low, 1, dtype, path)?;
-                let high = decode_typed_bounds(&bounds.high, 1, dtype, path)?;
+            Some(BoxBounds::Uniform { low, high }) => {
+                let low = decode_bounds(low, 1, dtype, path)?;
+                let high = decode_bounds(high, 1, dtype, path)?;
                 vec![(Some(low[0]), Some(high[0])); numel]
             }
-            Some(BoxBounds::TypedElementwise(bounds)) => {
-                let low = decode_typed_bounds(&bounds.low, numel, dtype, path)?;
-                let high = decode_typed_bounds(&bounds.high, numel, dtype, path)?;
+            Some(BoxBounds::Elementwise { low, high }) => {
+                let low = decode_bounds(low, numel, dtype, path)?;
+                let high = decode_bounds(high, numel, dtype, path)?;
                 low.into_iter()
                     .zip(high)
                     .map(|(lo, hi)| (Some(lo), Some(hi)))
@@ -138,11 +112,7 @@ mod reference {
         })
     }
 
-    fn finite_float(value: f64) -> Option<Scalar> {
-        value.is_finite().then_some(Scalar::Float(value))
-    }
-
-    fn decode_typed_bounds(
+    fn decode_bounds(
         bytes: &[u8],
         count: usize,
         dtype: DType,
@@ -150,13 +120,13 @@ mod reference {
     ) -> Result<Vec<Scalar>, SpaceError> {
         let scalars = decode_scalars(bytes, dtype).map_err(|err| SpaceError::Invalid {
             path: path.to_string(),
-            msg: format!("cannot decode typed Box bounds: {err}"),
+            msg: format!("cannot decode Box bounds: {err}"),
         })?;
         if scalars.len() != count {
             return err_space!(
                 path,
                 format!(
-                    "Box typed bounds length mismatch: expected {count} elements, got {}",
+                    "Box bounds length mismatch: expected {count} elements, got {}",
                     scalars.len()
                 )
             );
@@ -241,28 +211,7 @@ fn element(dtype: DType) -> impl Strategy<Value = Vec<u8>> {
     ]
 }
 
-fn double_bound() -> impl Strategy<Value = f64> {
-    prop_oneof![
-        8 => (-4i64..=13).prop_map(|v| v as f64),
-        2 => -4.0f64..13.0,
-        1 => prop::sample::select(vec![
-            f64::NAN,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-            0.0,
-            255.0,
-            256.0,
-            -129.0,
-            9.3e18,
-            -9.3e18,
-            1.9e19,
-            1e300,
-            -1e300,
-        ]),
-    ]
-}
-
-fn typed_bound(dtype: DType, count: usize) -> impl Strategy<Value = Vec<u8>> {
+fn edge(dtype: DType, count: usize) -> impl Strategy<Value = Vec<u8>> {
     prop_oneof![
         12 => prop::collection::vec(element(dtype), count).prop_map(|parts| parts.concat()),
         1 => prop::collection::vec(any::<u8>(), 0..=3 * dtype_size(dtype) + 1),
@@ -274,19 +223,10 @@ fn bounds(dtype: DType, numel: usize) -> BoxedStrategy<Option<BoxBounds>> {
     prop_oneof![
         1 => Just(None),
         1 => Just(Some(BoxBounds::Unbounded)),
-        4 => (double_bound(), double_bound())
-            .prop_map(|(low, high)| Some(BoxBounds::Uniform(UniformBounds { low, high }))),
-        2 => (
-            prop::collection::vec(double_bound(), per_element),
-            prop::collection::vec(double_bound(), per_element),
-        )
-            .prop_map(|(low, high)| Some(BoxBounds::Elementwise(ElementwiseBounds { low, high }))),
-        4 => (typed_bound(dtype, 1), typed_bound(dtype, 1)).prop_map(|(low, high)| {
-            Some(BoxBounds::TypedUniform(TypedUniformBounds { low, high }))
-        }),
-        2 => (typed_bound(dtype, per_element), typed_bound(dtype, per_element)).prop_map(
-            |(low, high)| Some(BoxBounds::TypedElementwise(TypedElementwiseBounds { low, high }))
-        ),
+        4 => (edge(dtype, 1), edge(dtype, 1))
+            .prop_map(|(low, high)| Some(BoxBounds::Uniform { low, high })),
+        2 => (edge(dtype, per_element), edge(dtype, per_element))
+            .prop_map(|(low, high)| Some(BoxBounds::Elementwise { low, high })),
     ]
     .boxed()
 }
@@ -359,17 +299,17 @@ fn full_range_integer_bounds_accept_every_value() {
         let size = dtype_size(dtype);
         let le = |v: i128| v.to_le_bytes()[..size].to_vec();
         let data = [le(min), le(max), le(min), le(max)].concat();
-        let full = Some(BoxBounds::TypedUniform(TypedUniformBounds {
+        let full = Some(BoxBounds::Uniform {
             low: le(min),
             high: le(max),
-        }));
+        });
         let (space, value) = box_case(dtype, full, data.clone());
         assert_eq!(assert_agrees(&space, &value), "Ok", "{dtype:?}");
 
-        let inner = Some(BoxBounds::TypedUniform(TypedUniformBounds {
+        let inner = Some(BoxBounds::Uniform {
             low: le(min),
             high: le(max - 1),
-        }));
+        });
         let (space, value) = box_case(dtype, inner, data);
         let verdict = assert_agrees(&space, &value);
         assert!(
@@ -386,10 +326,7 @@ fn nan_after_range_deviation_across_blocks_is_structural() {
         values[3] = Scalar::Float(2.0);
         values[9_001] = Scalar::Float(f64::NAN);
         values[9_500] = Scalar::Float(f64::NAN);
-        let uniform = Some(BoxBounds::Uniform(UniformBounds {
-            low: 0.0,
-            high: 1.0,
-        }));
+        let uniform = Some(BoxBounds::uniform(0.0, 1.0, dtype).unwrap());
         let (space, value) = box_case(dtype, uniform, encode(dtype, &values));
         let verdict = assert_agrees(&space, &value);
         assert!(
@@ -404,20 +341,14 @@ fn first_range_deviation_and_infinite_bounds() {
     for dtype in [DType::Float16, DType::Float32, DType::Float64] {
         let mut values = vec![Scalar::Float(f64::INFINITY); 9_000];
         values[0] = Scalar::Float(f64::NEG_INFINITY);
-        let unbounded = Some(BoxBounds::Uniform(UniformBounds {
-            low: f64::NEG_INFINITY,
-            high: f64::INFINITY,
-        }));
+        let unbounded = Some(BoxBounds::uniform(f64::NEG_INFINITY, f64::INFINITY, dtype).unwrap());
         let (space, value) = box_case(dtype, unbounded, encode(dtype, &values));
         assert_eq!(assert_agrees(&space, &value), "Ok");
 
         let mut values = vec![Scalar::Float(0.0); 9_000];
         values[8_999] = Scalar::Float(-1.0);
         values[8_998] = Scalar::Float(5.0);
-        let bounded = Some(BoxBounds::Uniform(UniformBounds {
-            low: 0.0,
-            high: 1.0,
-        }));
+        let bounded = Some(BoxBounds::uniform(0.0, 1.0, dtype).unwrap());
         let (space, value) = box_case(dtype, bounded, encode(dtype, &values));
         let verdict = assert_agrees(&space, &value);
         assert!(
@@ -428,10 +359,7 @@ fn first_range_deviation_and_infinite_bounds() {
     for dtype in [DType::Uint8, DType::Int32, DType::Uint64] {
         let mut values = vec![Scalar::Int(3); 9_000];
         values[4_096] = Scalar::Int(0);
-        let bounded = Some(BoxBounds::Uniform(UniformBounds {
-            low: 1.0,
-            high: 7.0,
-        }));
+        let bounded = Some(BoxBounds::uniform(1.0, 7.0, dtype).unwrap());
         let (space, value) = box_case(dtype, bounded, encode(dtype, &values));
         let verdict = assert_agrees(&space, &value);
         assert!(
@@ -444,33 +372,28 @@ fn first_range_deviation_and_infinite_bounds() {
 #[test]
 fn integer_bounds_beyond_the_dtype() {
     let data = encode(DType::Uint8, &[Scalar::Int(0), Scalar::Int(255)]);
-    for (low, high) in [
-        (256.0, 300.0),
-        (-10.0, -1.0),
-        (0.5, 254.5),
-        (-1e300, 1e300),
-        (300.0, -300.0),
-    ] {
-        let uniform = Some(BoxBounds::Uniform(UniformBounds { low, high }));
-        let (space, value) = box_case(DType::Uint8, uniform, data.clone());
-        assert_agrees(&space, &value);
+    let bounds = Some(BoxBounds::uniform(-10.0, 1e300, DType::Uint8).unwrap());
+    let (space, value) = box_case(DType::Uint8, bounds, data);
+    assert_eq!(assert_agrees(&space, &value), "Ok");
+    for (low, high) in [(256.0, 300.0), (-10.0, -1.0), (0.5, 254.5)] {
+        assert!(BoxBounds::uniform(low, high, DType::Uint8).is_err());
     }
 }
 
 #[test]
 fn empty_tensors() {
     for dtype in DType::ALL.into_iter().filter(|&d| d != DType::Unspecified) {
-        let typed = Some(BoxBounds::TypedUniform(TypedUniformBounds {
+        let typed = Some(BoxBounds::Uniform {
             low: encode(dtype, &[Scalar::Int(5)]),
             high: encode(dtype, &[Scalar::Int(1)]),
-        }));
+        });
         let (space, value) = box_case(dtype, typed, Vec::new());
         assert_eq!(assert_agrees(&space, &value), "Ok", "{dtype:?}");
 
-        let corrupt = Some(BoxBounds::TypedUniform(TypedUniformBounds {
+        let corrupt = Some(BoxBounds::Uniform {
             low: Vec::new(),
             high: Vec::new(),
-        }));
+        });
         let (space, value) = box_case(dtype, corrupt, Vec::new());
         assert!(assert_agrees(&space, &value).starts_with("Structural"));
     }

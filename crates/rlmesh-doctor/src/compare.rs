@@ -466,7 +466,7 @@ fn neutral_scalar(low: f64, high: f64, dtype: DType) -> Scalar {
 }
 
 fn box_bounds(spec: &BoxSpec, numel: usize, dtype: DType) -> (Vec<f64>, Vec<f64>) {
-    let typed = |bytes: &[u8], fill: f64| -> Vec<f64> {
+    let edge = |bytes: &[u8], fill: f64| -> Vec<f64> {
         match decode_scalars(bytes, dtype) {
             Ok(scalars) if scalars.len() == numel => {
                 scalars.into_iter().map(|s| s.to_f64(dtype)).collect()
@@ -475,27 +475,10 @@ fn box_bounds(spec: &BoxSpec, numel: usize, dtype: DType) -> (Vec<f64>, Vec<f64>
             _ => vec![fill; numel],
         }
     };
-    let spread = |values: &[f64], fill: f64| -> Vec<f64> {
-        if values.len() == numel {
-            values.to_vec()
-        } else {
-            vec![fill; numel]
-        }
-    };
     match spec.bounds.as_ref() {
-        Some(BoxBounds::Uniform(bounds)) => (vec![bounds.low; numel], vec![bounds.high; numel]),
-        Some(BoxBounds::Elementwise(bounds)) => (
-            spread(&bounds.low, f64::NEG_INFINITY),
-            spread(&bounds.high, f64::INFINITY),
-        ),
-        Some(BoxBounds::TypedUniform(bounds)) => (
-            typed(&bounds.low, f64::NEG_INFINITY),
-            typed(&bounds.high, f64::INFINITY),
-        ),
-        Some(BoxBounds::TypedElementwise(bounds)) => (
-            typed(&bounds.low, f64::NEG_INFINITY),
-            typed(&bounds.high, f64::INFINITY),
-        ),
+        Some(BoxBounds::Uniform { low, high } | BoxBounds::Elementwise { low, high }) => {
+            (edge(low, f64::NEG_INFINITY), edge(high, f64::INFINITY))
+        }
         Some(BoxBounds::Unbounded) | None => {
             (vec![f64::NEG_INFINITY; numel], vec![f64::INFINITY; numel])
         }

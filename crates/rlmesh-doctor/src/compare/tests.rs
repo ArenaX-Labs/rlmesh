@@ -51,10 +51,10 @@ fn typed_bounds_broadcast_their_first_scalar_like_the_sampler() {
         .expect("encode bounds")
     };
     let spec = BoxSpec {
-        bounds: Some(BoxBounds::TypedUniform(rlmesh_spaces::TypedUniformBounds {
+        bounds: Some(BoxBounds::Uniform {
             low: pair(2.0),
             high: pair(5.0),
-        })),
+        }),
     };
     assert_eq!(
         box_bounds(&spec, 3, DType::Float64),

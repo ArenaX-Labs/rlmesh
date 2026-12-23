@@ -1,41 +1,16 @@
 use crate::dtype::DType;
 
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct UniformBounds {
-    pub low: f64,
-    pub high: f64,
-}
-
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct ElementwiseBounds {
-    pub low: Vec<f64>,
-    pub high: Vec<f64>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct TypedUniformBounds {
-    pub low: Vec<u8>,
-    pub high: Vec<u8>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct TypedElementwiseBounds {
-    pub low: Vec<u8>,
-    pub high: Vec<u8>,
-}
-
-#[derive(Debug, Clone, PartialEq, Default)]
 pub struct BoxSpec {
     pub bounds: Option<BoxBounds>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+/// `low` and `high` are little-endian values of the space's dtype.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BoxBounds {
     Unbounded,
-    Uniform(UniformBounds),
-    Elementwise(ElementwiseBounds),
-    TypedUniform(TypedUniformBounds),
-    TypedElementwise(TypedElementwiseBounds),
+    Uniform { low: Vec<u8>, high: Vec<u8> },
+    Elementwise { low: Vec<u8>, high: Vec<u8> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
