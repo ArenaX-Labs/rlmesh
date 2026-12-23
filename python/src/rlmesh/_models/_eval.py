@@ -159,6 +159,8 @@ class TelemetryRow:
 class RunResult:
     """The result of a :meth:`Model.run` eval."""
 
+    #: The completed episodes by :attr:`~EpisodeResult.index`, which is the order of the seeds.
+    #: With several lanes they may finish in another order, and :class:`RunHooks` see that one.
     episodes: tuple[EpisodeResult, ...] = ()
     #: The run's aggregated timing/size telemetry, one :class:`TelemetryRow`
     #: per measured series: every series the run's peers stamp. A binding's

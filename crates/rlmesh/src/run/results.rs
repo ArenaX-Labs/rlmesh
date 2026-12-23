@@ -127,7 +127,8 @@ impl fmt::Display for TelemetryRow {
 /// The result of a run.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RunResult {
-    /// Every completed episode.
+    /// Every completed episode, by [`index`](EpisodeResult::index): the order of the run's seeds,
+    /// whichever lane finished first.
     pub episodes: Vec<EpisodeResult>,
     /// The run's aggregated telemetry, one row per measured series.
     pub telemetry: Vec<TelemetryRow>,
@@ -376,10 +377,15 @@ impl fmt::Display for StepEvent {
     }
 }
 
+pub(crate) fn by_index(mut episodes: Vec<EpisodeResult>) -> Vec<EpisodeResult> {
+    episodes.sort_by_key(|episode| episode.index);
+    episodes
+}
+
 pub(crate) fn from_report(report: &crate::run::runtime::RuntimeReport) -> RunResult {
     RunResult {
         advisories: report.advisories.clone(),
-        episodes: report.episodes.iter().map(episode_from_summary).collect(),
+        episodes: by_index(report.episodes.iter().map(episode_from_summary).collect()),
         telemetry: telemetry_rows(&report.telemetry),
         stop_reason: None,
         clock: report.clock.clone(),

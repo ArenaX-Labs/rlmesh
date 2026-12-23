@@ -756,7 +756,7 @@ impl HookRelay {
     }
 
     fn results(&self) -> Vec<EpisodeResult> {
-        std::mem::take(&mut lock(&self.state).results)
+        results::by_index(std::mem::take(&mut lock(&self.state).results))
     }
 
     fn fail(&self, err: Error) {
