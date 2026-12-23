@@ -3,6 +3,7 @@ from __future__ import annotations
 import _thread
 import threading
 import time
+from pathlib import Path
 from typing import Any, ClassVar
 
 import pytest
@@ -50,47 +51,44 @@ def test_ctrl_c_keeps_the_episodes_that_finished() -> None:
 
 
 def test_ctrl_c_in_run_routes_keeps_the_routes_that_finished() -> None:
-    ended = threading.Event()
+    routes: list[int] = []
 
     class Ends(_TwoStepEnv):
-        def step(self, action: object) -> tuple[int, float, bool, bool, dict]:
-            result = super().step(action)
-            if result[2]:
-                ended.set()
-            return result
+        def close(self) -> None:
+            routes.append(threading.get_native_id())
+
+    def finished_route_has_its_result() -> bool:
+        # The run closes its env on the route's own thread, which ends with the result.
+        return bool(routes) and not Path(f"/proc/self/task/{routes[0]}").exists()
 
     class Interrupts(_TwoStepEnv):
         def __init__(self) -> None:
             super().__init__()
-            self.calls = 0
+            self.interrupted = False
 
         def step(self, action: object) -> tuple[int, float, bool, bool, dict]:
-            self.calls += 1
-            if self.calls == 20:
-                ended.wait(30)
+            time.sleep(0.01)
+            if not self.interrupted and finished_route_has_its_result():
+                self.interrupted = True
                 _thread.interrupt_main()
-            if self.calls >= 20:
-                time.sleep(0.01)
             return 0, 1.0, False, False, {}
 
     interrupts = Interrupts()
-    servers = [
-        rlmesh.EnvServer(env, f":0/interrupted-{i}")
-        for i, env in enumerate([Ends(), interrupts])
-    ]
-    for server in servers:
-        server.start()
+    server = rlmesh.EnvServer(interrupts, ":0/interrupted")
+    server.start()
     model = rlmesh.Model(rlmesh.RANDOM_SAMPLE)
     try:
         (finished, cut), interrupt = model._run_routes(  # pyright: ignore[reportPrivateUsage]
-            [(server, {"episodes": 1}) for server in servers]
+            [
+                (Ends(), {"episodes": 1, "close_env": True}),
+                (server, {"episodes": 1}),
+            ]
         )
-        interrupts.calls = 0
+        interrupts.interrupted = False
         with pytest.raises(KeyboardInterrupt) as caught:
-            model.run_routes(servers[1:])
+            model.run_routes([server])
     finally:
-        for server in servers:
-            server.shutdown()
+        server.shutdown()
 
     assert isinstance(finished, rlmesh.RunResult) and finished.num_episodes == 1
     assert type(cut) is KeyboardInterrupt and type(interrupt) is KeyboardInterrupt
