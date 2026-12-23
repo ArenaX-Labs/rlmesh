@@ -59,6 +59,7 @@ __all__ = [
     "LEFT_ARM",
     "LEFT_LEG",
     "MODEL_METADATA_KEY",
+    "PAIR_REVISION",
     "PARTS",
     "PrimitiveValue",
     "PyBinding",
@@ -186,6 +187,7 @@ JOINT_VEL: builtins.str
 LEFT_ARM: builtins.str
 LEFT_LEG: builtins.str
 MODEL_METADATA_KEY: builtins.str
+PAIR_REVISION: builtins.int
 PARTS: builtins.list[builtins.str]
 RESAMPLES: builtins.list[builtins.str]
 RIGHT_ARM: builtins.str
