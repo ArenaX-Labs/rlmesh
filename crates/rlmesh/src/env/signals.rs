@@ -16,9 +16,9 @@
 //! Windows nothing is installed.
 //!
 //! A run on a robot takes both signals from any handler too while it drives, and SIGHUP unless it
-//! is ignored, so that the first one gives the robot's parts back from a thread of the library's, whatever the model's `predict` is
-//! doing, and the second ends the process. It then sends the signal on ([`pass_on`]), unless a
-//! robot loop had it first and sees to that.
+//! is ignored, so that the first one gives the robot's parts back from a thread of the library's,
+//! whatever the model's `predict` is doing, and the second ends the process. It then sends the
+//! signal on ([`pass_on`]), unless a robot loop had it first and sees to that.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -201,6 +201,9 @@ mod unix {
     static TERMINATIONS: AtomicUsize = AtomicUsize::new(0);
     static SIGHUPS: AtomicUsize = AtomicUsize::new(0);
     static HANGUPS: AtomicUsize = AtomicUsize::new(0);
+    static UNDER_INT: AtomicUsize = AtomicUsize::new(libc::SIG_DFL);
+    static UNDER_TERM: AtomicUsize = AtomicUsize::new(libc::SIG_DFL);
+    static UNDER_HUP: AtomicUsize = AtomicUsize::new(libc::SIG_DFL);
     /// [`Registry::held`], for the handler.
     static HELD: AtomicBool = AtomicBool::new(false);
 
@@ -212,6 +215,8 @@ mod unix {
         sighup: bool,
     }
 
+    const AT_REST: usize = usize::MAX / 2;
+
     /// One signal's handler while a registration needs it.
     struct Taken {
         signal: libc::c_int,
@@ -219,8 +224,10 @@ mod unix {
         /// The count when the watcher last looked, or when it was taken.
         acted: usize,
         /// The signals since it was taken; from the second on, the handler gives up to the
-        /// default. It rests at one, for a program that puts our handler back later.
+        /// default. [`AT_REST`] and more while nothing takes it.
         seen: &'static AtomicUsize,
+        /// The program's handler, once another was put over ours, which then calls ours.
+        under: &'static AtomicUsize,
         saved: Option<libc::sigaction>,
     }
 
@@ -252,7 +259,7 @@ mod unix {
                 Some(_) => {
                     self.saved.get_or_insert_with(|| action(libc::SIG_DFL));
                 }
-                None if self.saved.is_none() => self.seen.store(1, Ordering::SeqCst),
+                None if self.saved.is_none() => self.seen.store(AT_REST, Ordering::SeqCst),
                 None => {}
             }
             previous.is_some()
@@ -267,8 +274,11 @@ mod unix {
         /// The signal, when one came that nothing acted on: it is for the handler that is back.
         fn give_back(&mut self) -> Option<libc::c_int> {
             let saved = self.saved.take()?;
-            replace(self.signal, &saved, |current| current == ours());
-            self.seen.store(1, Ordering::SeqCst);
+            let back = replace(self.signal, &saved, |current| current == ours());
+            if back.is_none() && saved.sa_flags & libc::SA_SIGINFO == 0 {
+                self.under.store(saved.sa_sigaction, Ordering::SeqCst);
+            }
+            self.seen.store(AT_REST, Ordering::SeqCst);
             self.arrived().then_some(self.signal)
         }
     }
@@ -287,19 +297,20 @@ mod unix {
 
     impl Default for Registry {
         fn default() -> Self {
-            let taken = |signal, count, seen| Taken {
+            let taken = |signal, count, seen, under| Taken {
                 signal,
                 count,
                 acted: 0,
                 seen,
+                under,
                 saved: None,
             };
             Self {
                 next_id: 0,
                 servers: HashMap::new(),
-                int: taken(libc::SIGINT, &SIGINTS, &INTERRUPTS),
-                term: taken(libc::SIGTERM, &SIGTERMS, &TERMINATIONS),
-                hup: taken(libc::SIGHUP, &SIGHUPS, &HANGUPS),
+                int: taken(libc::SIGINT, &SIGINTS, &INTERRUPTS, &UNDER_INT),
+                term: taken(libc::SIGTERM, &SIGTERMS, &TERMINATIONS, &UNDER_TERM),
+                hup: taken(libc::SIGHUP, &SIGHUPS, &HANGUPS, &UNDER_HUP),
                 held: false,
                 held_int: false,
                 stop_watcher: None,
@@ -335,13 +346,23 @@ mod unix {
     static STATE: Mutex<Option<Registry>> = Mutex::new(None);
 
     extern "C" fn on_signal(signal: libc::c_int) {
-        let (count, seen) = match signal {
-            libc::SIGINT => (&SIGINTS, &INTERRUPTS),
-            libc::SIGTERM => (&SIGTERMS, &TERMINATIONS),
-            _ => (&SIGHUPS, &HANGUPS),
+        let (count, seen, under) = match signal {
+            libc::SIGINT => (&SIGINTS, &INTERRUPTS, &UNDER_INT),
+            libc::SIGTERM => (&SIGTERMS, &TERMINATIONS, &UNDER_TERM),
+            _ => (&SIGHUPS, &HANGUPS, &UNDER_HUP),
         };
         count.fetch_add(1, Ordering::SeqCst);
-        if seen.fetch_add(1, Ordering::SeqCst) >= 1 && !HELD.load(Ordering::SeqCst) {
+        let before = seen.fetch_add(1, Ordering::SeqCst);
+        if before >= AT_REST && sigaction(signal, std::ptr::null()).sa_sigaction != ours() {
+            let under = under.load(Ordering::SeqCst);
+            if ![libc::SIG_DFL, libc::SIG_IGN].contains(&under) {
+                // SAFETY: the address of a handler that takes the signal alone, as it was installed.
+                let under: extern "C" fn(libc::c_int) = unsafe { std::mem::transmute(under) };
+                under(signal);
+            }
+            return;
+        }
+        if before >= 1 && !HELD.load(Ordering::SeqCst) {
             // SAFETY: async-signal-safe calls only (`signal`, `raise`).
             unsafe {
                 libc::signal(signal, libc::SIG_DFL);

@@ -375,6 +375,68 @@ def test_ctrl_c_gives_the_robot_back_at_once_and_a_second_ends_the_program(
             run.result(WAIT)
 
 
+SERVES_DURING_A_RUN = """
+import sys, threading, time
+import gymnasium
+import numpy as np
+import rlmesh, rlmesh.numpy
+from rlmesh.adapters import Action, Actuator, ModelSpec
+
+
+class Env(gymnasium.Env):
+    observation_space = action_space = gymnasium.spaces.Discrete(2)
+
+
+def serve():
+    up = threading.Event()
+    rlmesh._rlmesh.set_ready_hook(lambda _: up.set())
+    server = rlmesh.EnvServer(Env(), ":0")
+    serving = threading.Thread(target=server.serve)
+    serving.start()
+    up.wait()
+    server.shutdown()
+    serving.join()
+
+
+class Once(rlmesh.RunHooks):
+    def on_step(self, event):
+        serve()
+        raise rlmesh.StopRun
+
+
+grip = Actuator("action/gripper", dim=1, range=(0, 1), polarity="open")
+model = rlmesh.numpy.Model(
+    lambda obs: np.array([1.0], np.float32), spec=ModelSpec({}, Action(grip))
+)
+model.run(sys.argv[1], clock=rlmesh.Clock.wall(tick_hz=20), hooks=Once())
+try:
+    print("over", flush=True)
+    time.sleep(60)
+except KeyboardInterrupt:
+    print("interrupted", flush=True)
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+def test_ctrl_c_still_reaches_a_program_that_served_an_env_during_a_run(
+    arm: Arm,
+) -> None:
+    arm.robot.arm()
+    with subprocess.Popen(
+        [sys.executable, "-c", SERVES_DURING_A_RUN, arm.robot.address],
+        stdout=subprocess.PIPE,
+        text=True,
+    ) as program:
+        try:
+            assert program.stdout is not None
+            assert program.stdout.readline() == "over\n"
+            program.send_signal(signal.SIGINT)
+            assert program.stdout.readline() == "interrupted\n"
+            assert program.wait(WAIT) == 0
+        finally:
+            program.kill()
+
+
 def test_a_model_runs_by_the_spec_it_has_when_the_run_starts(arm: Arm) -> None:
     """A spec corrected after a refused run is the one checked and the one adapted by."""
     arm.robot.arm()

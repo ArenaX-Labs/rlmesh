@@ -744,7 +744,8 @@ def test_a_signal_cuts_no_stop_short_while_python_shuts_down(
         cart.process.send_signal(signal.SIGINT)
         cart.process.send_signal(signal.SIGTERM)
         cart.go_on()
-    assert cart.end() == 0, cart.errors
+    # Once every part is safe, a signal ends the program as it does without a loop.
+    assert cart.end() in (0, -signal.SIGTERM), cart.errors
     assert cart.after_the_last_turn() == STOPPED
 
 
@@ -967,7 +968,7 @@ class Policy(Zero):
 def serve_a_model():
     Policy().serve(":0", name="policy")
 def another_robots_block(name="other"):
-    other = realtime.Robot(name, session=sys.argv[1])
+    other = rlmesh.Robot(name, session=sys.argv[1])
     other.add("wheel", WHEEL)
     return other.connect().control({"wheel": lambda: None})
 def beside_the_loop():
