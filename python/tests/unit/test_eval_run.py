@@ -239,11 +239,13 @@ def test_eval_run_gives_a_shard_without_a_trial_index_its_plan_seeds(
 
 
 @pytest.mark.parametrize(
-    ("replan", "own", "every", "says"),
+    ("replan", "own", "chunk", "every", "says"),
     [
-        ({"every": 4, "from": "its package label"}, 2, 4, None),
-        (None, 2, 2, "2 steps"),
-        (None, None, 1, "step"),
+        ({"every": 4, "from": "its package label"}, 2, 1, 4, None),
+        (None, 2, 1, 2, "2 steps (its own cadence;"),
+        (None, 8, 4, 8, "8 steps (its own cadence;"),
+        (None, None, 4, 4, "4 steps on env (the env's chunk;"),
+        (None, None, 1, 1, "step (neither the model nor the env asks for a longer"),
     ],
 )
 def test_eval_run_replans_as_planned_else_as_the_model_and_says_so_once(
@@ -252,6 +254,7 @@ def test_eval_run_replans_as_planned_else_as_the_model_and_says_so_once(
     capsys: pytest.CaptureFixture[str],
     replan: dict[str, Any] | None,
     own: int | None,
+    chunk: int,
     every: int,
     says: str | None,
 ) -> None:
@@ -260,8 +263,12 @@ def test_eval_run_replans_as_planned_else_as_the_model_and_says_so_once(
     class Sim:
         observation_space = rlmesh.spaces.Discrete(2)
         action_space = rlmesh.spaces.Discrete(2)
+        metadata = {rlmesh.ENV_CHUNK_KEY: chunk} if chunk > 1 else {}
 
         def __init__(self, image: object, **kwargs: object) -> None:
+            pass
+
+        def plan(self, actions: object) -> None:
             pass
 
         def reset(self, **_: object) -> tuple[int, dict[str, Any]]:
@@ -313,9 +320,10 @@ def test_eval_run_replans_as_planned_else_as_the_model_and_says_so_once(
     assert _eval_run.main() == 0
     assert ran == [every] * 3
     told = [x for x in capsys.readouterr().err.splitlines() if "replans" in x]
-    assert [x.split(" (")[0] for x in told] == (
-        [f"eval run: model pi/libero replans every {says}"] if says else []
-    )
+    assert len(told) == (says is not None)
+    if says:
+        assert told[0].startswith(f"eval run: model pi/libero replans every {says}")
+        assert told[0].endswith("; its package label sets no interval above 1)")
 
 
 def _job(tmp_path: Path, pending: list[str], max_envs: int = 2) -> dict[str, Any]:

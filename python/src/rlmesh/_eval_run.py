@@ -78,7 +78,7 @@ def _run_model(
     ) as served:
         served.serve()
         cap = max(1, job.get("maxEnvs") or MAX_ENVS)
-        told: set[int] = set()
+        told: set[str] = set()
         for first in range(0, len(workloads), cap):
             _run_wave(
                 plan,
@@ -102,7 +102,7 @@ def _run_wave(
     out: Path,
     report: Any,
     job: dict[str, Any],
-    told: set[int],
+    told: set[str],
 ) -> None:
     import rlmesh
 
@@ -161,7 +161,7 @@ def _run_wave(
             with contextlib.suppress(Exception):
                 env.close()
     if replan is None:
-        _tell_cadence(model, results, told)
+        _tell_cadence(model, envs, results, told)
     try:
         _persist(model, envs, results, out, report)
     finally:
@@ -170,20 +170,34 @@ def _run_wave(
             raise interrupt
 
 
-def _tell_cadence(model: dict[str, Any], results: list[Any], told: set[int]) -> None:
-    for result in results:
+def _tell_cadence(
+    model: dict[str, Any],
+    envs: list[tuple[dict[str, Any], Any]],
+    results: list[Any],
+    told: set[str],
+) -> None:
+    for (workload, _), result in zip(envs, results, strict=True):
         clock = getattr(result, "clock", None)
-        if clock is None or clock.replan_every in told:
+        if clock is None:
             continue
-        told.add(clock.replan_every)
-        steps = clock.replan_every
-        print(
+        every, against = clock.replan_every, ""
+        if clock.note:
+            why = clock.note
+        elif every != clock.env_chunk:
+            why = "its own cadence"
+        elif every > 1:
+            why = "the env's chunk"
+            against = f" on {workload['env'].removeprefix('prebuilt/')}"
+        else:
+            why = "neither the model nor the env asks for a longer interval"
+        line = (
             f"eval run: model {model['label'].removeprefix('prebuilt/')} replans every "
-            f"{'step' if steps == 1 else f'{steps} steps'} (its package label sets no "
-            "interval: the model's own, else the env's chunk)",
-            file=sys.stderr,
-            flush=True,
+            f"{'step' if every == 1 else f'{every} steps'}{against} ({why}; its package "
+            "label sets no interval above 1)"
         )
+        if line not in told:
+            told.add(line)
+            print(line, file=sys.stderr, flush=True)
 
 
 def _persist(

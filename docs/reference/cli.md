@@ -168,15 +168,20 @@ Each model runs in one `SandboxModel` container, one model at a time. Each of it
 The steps between a model's replans come from the first of these that gives them, as on the platform:
 
 1. `--replan-every`, or the request's `replanEvery`.
-2. The model's `dev.rlmesh.package` label: `capabilities.checkpointActionHorizon` for the checkpoint it runs, else `capabilities.actionHorizon`. A value of 1 or less gives nothing. One longer than the `native_chunk` in the image's describe label is cut to it, with a warning.
+2. The model's `dev.rlmesh.package` label: `capabilities.checkpointActionHorizon` for the checkpoint it runs, else `capabilities.actionHorizon`. A value of 1 or less counts as not given, a checkpoint's as well. One longer than the `native_chunk` in the image's describe label is cut to it, with a warning. A label with another `schemaVersion` than 1, or an interval that is not a whole number, gives no interval, with a warning.
 3. The model's own `execution_horizon` or `timing.execution`.
 4. The environment's chunk, or every step for an environment without one.
 
-A label goes before what the model itself declares. The run prints the interval of each model and where it comes from, for 1 and 2 before it starts, for 3 and 4 after its first episodes:
+A label goes before what the model itself declares. For 1 and 2 the run prints what each model is asked for, before it starts. For 3 and 4 it prints the interval that ran and which of the two gave it, after its first wave of environments:
 
 ```text
-eval run: model smolvla/libero replans every 10 steps (its package label)
+eval run: model smolvla/libero is asked to replan every 10 steps (its package label)
+eval run: model pi/libero replans every 4 steps on libero (the env's chunk; its package label sets no interval above 1)
 ```
+
+A model without `predict_chunk` replans every step whatever it is asked, with a warning. An interval and an `inferenceDelay` that together need more actions than the describe label's `native_chunk` are refused before a container starts. An interval that is not a multiple of the environment's chunk is refused when that environment connects.
+
+Capabilities that only an image index's annotation holds (`rlmesh registry publish --index-package`) count on the platform, but a local run does not see them.
 
 ### Names
 
@@ -205,7 +210,7 @@ The label's `name` is the catalog name with `/` as `-`: `smolvla-libero` for `sm
 - **Refused fields.** Fields only the platform can honour are refused by name before anything starts: `projectId`, `managed`, `resources`, `residentKeepAliveSeconds`, `timeoutSeconds`, `maxAttempts`, `maxBatchSize`, `batchWindowMs`, `maxInFlightBatches`, `clientsPerServer`, `record`, `models[].variant`, `models[].resources`, `tasks[].record`, `tasks[].perturbation`, `tasks[].variant`, `pairing: "transfer"`, a checkpoint URI, and any `envVars` key besides `RLMESH_MAKE_KWARGS`. `asyncPrefetchLead` is refused naming `inferenceDelay`, and `maxActionChunk` naming `replanEvery`. `replanEvery`, `inferenceDelay`, `metadata` and `tags` are honoured or kept in the index.
 - **GPUs and mounts.** An image whose package declares `resourceClass: gpu` runs with `--gpus all` when Docker on this machine has the `nvidia` runtime or an NVIDIA CDI device. Without either, the run stops before it starts. `--gpus` overrides this with a `docker run --gpus` value. `--volume` mounts into every container, such as a checkpoint store at the path the package label's checkpoints name.
 - **Progress.** The run prints one line per workload as it finishes, with its successes or its error, then the `eval report` table.
-- **Output.** `<out>/index.json` holds the request, the plan, each image's id and each workload's status; `<out>/workloads/<id>` is each finished workload's `rlmesh.result.v1` bundle, its task the request's `taskId` and its `config` carrying `suite` (the scenario's group), the seed key, slot offset and shard. `--resume` reruns only the workloads whose bundles do not hold their planned episodes; a workload is the unit it resumes. Each image reference resolves to its image id once, when the run starts, and every container (each wave's model and envs included) runs by that id, so a tag moved mid-run changes nothing. A different request in the same `--out` is refused, and so is a resume whose plan or image ids changed (an image rebuilt or retagged since), so one report never mixes two models' weights. An `index.json` written before runs recorded image ids is refused too, as one whose images cannot be verified: start it again in another `--out`.
+- **Output.** `<out>/index.json` holds the request, the plan, each image's id and each workload's status; `<out>/workloads/<id>` is each finished workload's `rlmesh.result.v1` bundle, its task the request's `taskId` and its `config` carrying `suite` (the scenario's group), the seed key, slot offset and shard. `--resume` reruns only the workloads whose bundles do not hold their planned episodes; a workload is the unit it resumes. Each image reference resolves to its image id once, when the run starts, and every container (each wave's model and envs included) runs by that id, so a tag moved mid-run changes nothing. A different request in the same `--out` is refused, and so is a resume whose plan, replan interval or image ids changed (an image rebuilt or retagged since, or a run of an earlier rlmesh), so one report never mixes two models' weights. An `index.json` written before runs recorded image ids is refused too, as one whose images cannot be verified: start it again in another `--out`.
 
 ## Platform contract
 
