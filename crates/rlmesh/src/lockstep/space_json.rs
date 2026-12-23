@@ -222,7 +222,7 @@ fn edges(bounds: &BoxBounds, dtype: DType) -> [Vec<u8>; 2] {
             .collect()
     };
     match bounds {
-        BoxBounds::Unbounded(_) => [float(&[f64::NEG_INFINITY]), float(&[f64::INFINITY])],
+        BoxBounds::Unbounded => [float(&[f64::NEG_INFINITY]), float(&[f64::INFINITY])],
         BoxBounds::Uniform(b) => [float(&[b.low]), float(&[b.high])],
         BoxBounds::Elementwise(b) => [float(&b.low), float(&b.high)],
         BoxBounds::TypedUniform(b) => [typed(&b.low), typed(&b.high)],
@@ -369,7 +369,7 @@ fn whole(low: Vec<u8>, high: Vec<u8>, dtype: DType) -> BoxBounds {
             .collect()
     });
     match (low.as_slice(), high.as_slice()) {
-        ([f64::NEG_INFINITY], [f64::INFINITY]) => BoxBounds::Unbounded(true),
+        ([f64::NEG_INFINITY], [f64::INFINITY]) => BoxBounds::Unbounded,
         ([low], [high]) => BoxBounds::Uniform(UniformBounds {
             low: *low,
             high: *high,

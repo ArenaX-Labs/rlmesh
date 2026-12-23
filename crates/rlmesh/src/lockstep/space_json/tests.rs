@@ -64,7 +64,7 @@ fn equal_bounds_are_equal_however_they_were_declared() {
         (
             DType::Float32,
             vec![
-                BoxBounds::Unbounded(true),
+                BoxBounds::Unbounded,
                 uniform(-INF, INF),
                 each(&[-INF; 6], &[INF; 6]),
             ],
@@ -82,7 +82,7 @@ fn equal_bounds_are_equal_however_they_were_declared() {
         (
             DType::Uint8,
             vec![
-                BoxBounds::Unbounded(true),
+                BoxBounds::Unbounded,
                 uniform(0.0, 255.0),
                 uniform(-7.0, 300.0),
                 ints(&[0; 6], &[255; 6], DType::Uint8),
@@ -95,16 +95,13 @@ fn equal_bounds_are_equal_however_they_were_declared() {
         ),
         (
             DType::Uint64,
-            vec![
-                BoxBounds::Unbounded(true),
-                ints(&[0; 6], &[-1; 6], DType::Uint64),
-            ],
+            vec![BoxBounds::Unbounded, ints(&[0; 6], &[-1; 6], DType::Uint64)],
             json!({"low": 0, "high": u64::MAX}),
         ),
         (
             DType::Int64,
             vec![
-                BoxBounds::Unbounded(true),
+                BoxBounds::Unbounded,
                 ints(&[i64::MIN; 6], &[i64::MAX; 6], DType::Int64),
             ],
             json!({"low": i64::MIN, "high": i64::MAX}),
@@ -112,7 +109,7 @@ fn equal_bounds_are_equal_however_they_were_declared() {
         (
             DType::Bool,
             vec![
-                BoxBounds::Unbounded(true),
+                BoxBounds::Unbounded,
                 uniform(0.0, 1.0),
                 ints(&[0; 6], &[1; 6], DType::Bool),
                 BoxBounds::TypedElementwise(TypedElementwiseBounds {

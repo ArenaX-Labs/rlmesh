@@ -227,7 +227,7 @@ fn corner_cases() -> Vec<(&'static str, EnvContract)> {
                 dict(vec![
                     (
                         "unbounded",
-                        bounds(DType::Float32, &[2], BoxBounds::Unbounded(true)),
+                        bounds(DType::Float32, &[2], BoxBounds::Unbounded),
                     ),
                     (
                         "each",
@@ -508,7 +508,7 @@ fn bounded_cases() -> Vec<(&'static str, EnvContract)> {
                         same(
                             DType::Float32,
                             vec![
-                                BoxBounds::Unbounded(true),
+                                BoxBounds::Unbounded,
                                 uniform(-inf, inf),
                                 elementwise([-inf; 2], [inf; 2]),
                             ],
@@ -530,7 +530,7 @@ fn bounded_cases() -> Vec<(&'static str, EnvContract)> {
                         same(
                             DType::Uint8,
                             vec![
-                                BoxBounds::Unbounded(true),
+                                BoxBounds::Unbounded,
                                 uniform(0.0, 255.0),
                                 elementwise([0.0; 2], [255.0; 2]),
                                 typed(0, 255),
@@ -543,7 +543,7 @@ fn bounded_cases() -> Vec<(&'static str, EnvContract)> {
                         same(
                             DType::Bool,
                             vec![
-                                BoxBounds::Unbounded(true),
+                                BoxBounds::Unbounded,
                                 uniform(0.0, 1.0),
                                 typed(0, 1),
                                 typed_each(0, 1),
@@ -555,16 +555,13 @@ fn bounded_cases() -> Vec<(&'static str, EnvContract)> {
                         same(
                             DType::Int8,
                             vec![
-                                BoxBounds::Unbounded(true),
+                                BoxBounds::Unbounded,
                                 uniform(-128.0, 127.0),
                                 typed(0x80, 0x7f),
                             ],
                         ),
                     ),
-                    (
-                        "beyond",
-                        same(DType::Uint64, vec![BoxBounds::Unbounded(true)]),
-                    ),
+                    ("beyond", same(DType::Uint64, vec![BoxBounds::Unbounded])),
                 ]),
                 floats(DType::Float32, 1),
             ),

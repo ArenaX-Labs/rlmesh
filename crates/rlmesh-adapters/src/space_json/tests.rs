@@ -48,7 +48,7 @@ fn box_bounds_render_per_kind() {
         render(&half),
         r#"{"details":{"bounds_kind":"elementwise","high":[2.5,null],"low":[null,0.0]},"dtype":"float64","kind":"box","shape":[2]}"#
     );
-    let unbounded = boxed(&[1], DType::Unspecified, BoxBounds::Unbounded(true));
+    let unbounded = boxed(&[1], DType::Unspecified, BoxBounds::Unbounded);
     assert_eq!(
         render(&unbounded),
         r#"{"details":{"bounds_kind":"unbounded"},"dtype":"float32","kind":"box","shape":[1]}"#
@@ -141,7 +141,7 @@ fn every_rendered_space_reads_back_exactly() {
                 high: 2.5,
             }),
         ),
-        boxed(&[1], DType::Float32, BoxBounds::Unbounded(true)),
+        boxed(&[1], DType::Float32, BoxBounds::Unbounded),
         space(
             &[2, 2],
             DType::Int64,

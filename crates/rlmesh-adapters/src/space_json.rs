@@ -193,7 +193,7 @@ fn box_bounds(details: &Value, dtype: DType) -> Result<Option<BoxBounds>, SpaceJ
     };
     let (low, high) = (f64::NEG_INFINITY, f64::INFINITY);
     Ok(Some(match kind {
-        "unbounded" => BoxBounds::Unbounded(true),
+        "unbounded" => BoxBounds::Unbounded,
         "uniform" => BoxBounds::Uniform(UniformBounds {
             low: uniform("low", low)?,
             high: uniform("high", high)?,
@@ -291,7 +291,7 @@ fn box_details(
     dtype: DType,
 ) -> Result<(), SpaceJsonError> {
     let (kind, low, high) = match &spec.bounds {
-        Some(BoxBounds::Unbounded(_)) => ("unbounded", None, None),
+        Some(BoxBounds::Unbounded) => ("unbounded", None, None),
         Some(BoxBounds::Uniform(bounds)) => (
             "uniform",
             Some(Value::from(bounds.low)),

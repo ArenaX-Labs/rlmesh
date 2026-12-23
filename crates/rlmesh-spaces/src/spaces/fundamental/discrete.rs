@@ -69,7 +69,6 @@ pub(crate) fn validate_discrete_at(space: &SpaceSpec, path: &str) -> Result<(), 
         return err_space!(path, "Discrete", "n must be > 0");
     }
 
-    // The whole range [start, start + n - 1] must fit the wire dtype.
     let max = d
         .start
         .checked_add(d.n - 1)
@@ -105,7 +104,7 @@ pub(crate) fn contains_discrete(
         _ => return err_space!(path, "space is not Discrete"),
     };
 
-    // Offset in the unsigned domain so a range ending at i64::MAX does not overflow.
+    // Unsigned, so a range that ends at `i64::MAX` does not overflow.
     let in_range = val >= d.start && (val.wrapping_sub(d.start) as u64) < d.n as u64;
     if !in_range {
         let end = match d.start.checked_add(d.n) {

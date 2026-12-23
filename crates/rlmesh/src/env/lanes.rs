@@ -11,26 +11,28 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::oneshot;
 
+use super::error::EnvRuntimeError;
+use super::request::{self, CloseRequest, RenderRequest, RenderResult};
 use super::traits::Env;
-use crate::binding::spaces::{self, CloseRequest, MetaMap, MetaValue, RenderRequest, RenderResult};
+use crate::binding::spaces::{self, MetaMap, MetaValue};
 use crate::timing::{EndpointPhases, elapsed_ns};
 
-pub(super) type LaneReply<T> = Result<(T, EndpointPhases), spaces::EnvRuntimeError>;
+pub(super) type LaneReply<T> = Result<(T, EndpointPhases), EnvRuntimeError>;
 
 enum Job {
     Reset(
-        spaces::request::ResetRequest,
-        oneshot::Sender<LaneReply<spaces::request::ResetResult>>,
+        request::ResetRequest,
+        oneshot::Sender<LaneReply<request::ResetResult>>,
     ),
     Step(
-        spaces::request::StepRequest,
-        oneshot::Sender<LaneReply<spaces::request::StepResult>>,
+        request::StepRequest,
+        oneshot::Sender<LaneReply<request::StepResult>>,
     ),
     Render(RenderRequest, oneshot::Sender<LaneReply<RenderResult>>),
     Plan(Vec<spaces::SpaceValue>, oneshot::Sender<LaneReply<()>>),
     Close(
         CloseRequest,
-        oneshot::Sender<LaneReply<spaces::request::CloseResult>>,
+        oneshot::Sender<LaneReply<request::CloseResult>>,
     ),
 }
 
@@ -66,19 +68,19 @@ impl LaneEnv {
     /// same contract (spaces, metadata, tags).
     ///
     /// # Errors
-    /// [`EnvRuntimeError::Runtime`](spaces::EnvRuntimeError::Runtime) when a lane's
+    /// [`EnvRuntimeError::Runtime`] when a lane's
     /// contract differs from lane 0's.
     ///
     /// # Panics
     /// Panics on an empty `envs`.
-    pub fn new<E: Env + 'static>(envs: Vec<E>) -> Result<Self, spaces::EnvRuntimeError> {
+    pub fn new<E: Env + 'static>(envs: Vec<E>) -> Result<Self, EnvRuntimeError> {
         let first = envs.first().expect("LaneEnv needs at least one lane");
         let observation_space = first.observation_space().clone();
         let action_space = first.action_space().clone();
         let mut env_contract = first.env_contract().clone();
         for (index, env) in envs.iter().enumerate().skip(1) {
             if env.env_contract() != &env_contract {
-                return Err(spaces::EnvRuntimeError::Runtime(format!(
+                return Err(EnvRuntimeError::Runtime(format!(
                     "lane {index} disagrees with lane 0 on the env contract (spaces, metadata, \
                      tags): every lane of one endpoint must be the same make()"
                 )));
@@ -130,9 +132,9 @@ impl LaneEnv {
         &self.env_contract
     }
 
-    fn lane(&self, index: usize) -> Result<&LaneActor, spaces::EnvRuntimeError> {
+    fn lane(&self, index: usize) -> Result<&LaneActor, EnvRuntimeError> {
         self.lanes.get(index).ok_or_else(|| {
-            spaces::EnvRuntimeError::Runtime(format!(
+            EnvRuntimeError::Runtime(format!(
                 "lane {index} out of range for {} lanes",
                 self.lanes.len()
             ))
@@ -143,8 +145,8 @@ impl LaneEnv {
     pub async fn reset(
         &self,
         lane: usize,
-        req: spaces::request::ResetRequest,
-    ) -> LaneReply<spaces::request::ResetResult> {
+        req: request::ResetRequest,
+    ) -> LaneReply<request::ResetResult> {
         let (tx, rx) = oneshot::channel();
         self.lane(lane)?.send(Job::Reset(req, tx), lane)?;
         await_reply(rx, lane).await
@@ -154,8 +156,8 @@ impl LaneEnv {
     pub async fn step(
         &self,
         lane: usize,
-        req: spaces::request::StepRequest,
-    ) -> LaneReply<spaces::request::StepResult> {
+        req: request::StepRequest,
+    ) -> LaneReply<request::StepResult> {
         let (tx, rx) = oneshot::channel();
         self.lane(lane)?.send(Job::Step(req, tx), lane)?;
         await_reply(rx, lane).await
@@ -176,7 +178,7 @@ impl LaneEnv {
     }
 
     /// Close every lane, side by side: the first failure in lane order, once all have closed.
-    pub async fn close(&self, req: CloseRequest) -> Result<(), spaces::EnvRuntimeError> {
+    pub async fn close(&self, req: CloseRequest) -> Result<(), EnvRuntimeError> {
         let closing = self.lanes.iter().enumerate().map(|(lane, actor)| {
             let (tx, rx) = oneshot::channel();
             let sent = actor.send(Job::Close(req.clone(), tx), lane);
@@ -280,21 +282,19 @@ impl LaneActor {
         Self { tx, thread }
     }
 
-    fn send(&self, job: Job, lane: usize) -> Result<(), spaces::EnvRuntimeError> {
+    fn send(&self, job: Job, lane: usize) -> Result<(), EnvRuntimeError> {
         self.tx
             .send(Envelope {
                 job,
                 enqueued: Instant::now(),
             })
-            .map_err(|_| {
-                spaces::EnvRuntimeError::Runtime(format!("lane {lane} is no longer running"))
-            })
+            .map_err(|_| EnvRuntimeError::Runtime(format!("lane {lane} is no longer running")))
     }
 }
 
 async fn await_reply<T>(rx: oneshot::Receiver<LaneReply<T>>, lane: usize) -> LaneReply<T> {
     rx.await.unwrap_or_else(|_| {
-        Err(spaces::EnvRuntimeError::Runtime(format!(
+        Err(EnvRuntimeError::Runtime(format!(
             "lane {lane} stopped before answering (its thread panicked?)"
         )))
     })

@@ -9,7 +9,6 @@ pub struct MultiBinaryBuilder {
 }
 
 impl MultiBinaryBuilder {
-    /// `MultiBinary(n: int)` sets shape to `[n]`.
     pub fn scalar(n: i64) -> Self {
         Self {
             shape: vec![n],
@@ -17,7 +16,6 @@ impl MultiBinaryBuilder {
         }
     }
 
-    /// `MultiBinary(shape: [d0, d1, ...])`.
     pub fn shape(shape: impl Into<Vec<i64>>) -> Self {
         Self {
             shape: shape.into(),
@@ -49,7 +47,7 @@ pub(crate) fn validate_multibinary_at(spec: &SpaceSpec, path: &str) -> Result<()
     if spec.dtype == DType::Unspecified {
         return err_space!(path, "MultiBinary", "dtype must be set");
     }
-    // One byte per bit on the wire: a wider dtype would desync the leaf byte count from the stride.
+    // One byte per bit on the wire.
     if crate::dtype_size(spec.dtype) != 1 {
         return err_space!(
             path,
@@ -74,11 +72,6 @@ pub(crate) fn validate_multibinary_at(spec: &SpaceSpec, path: &str) -> Result<()
     Ok(())
 }
 
-/// The bits of a MultiBinary value from its elements in C order.
-///
-/// # Errors
-///
-/// An element other than 0 or 1, naming its position and value.
 pub fn multi_binary_bits(elements: impl IntoIterator<Item = i64>) -> Result<Vec<bool>, SpaceError> {
     elements
         .into_iter()

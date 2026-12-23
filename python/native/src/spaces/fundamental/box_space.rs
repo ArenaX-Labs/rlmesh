@@ -28,7 +28,7 @@ pub fn make_box<'py>(
     let dtype = dtype_to_py(py, spec.dtype)?;
 
     let (low_obj, high_obj) = match &b.bounds {
-        Some(BoxBounds::Unbounded(_)) => {
+        Some(BoxBounds::Unbounded) => {
             let inf = np.getattr("inf")?;
             let low = np.getattr("full")?.call1((
                 &shape,
@@ -158,7 +158,7 @@ fn build_box_bounds<'py>(
         .all(|x| x.is_infinite() && x.is_sign_positive());
     if all_neg_inf && all_pos_inf {
         return Ok(BoxSpec {
-            bounds: Some(BoxBounds::Unbounded(true)),
+            bounds: Some(BoxBounds::Unbounded),
         });
     }
 

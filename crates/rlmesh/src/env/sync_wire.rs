@@ -7,10 +7,14 @@ use std::sync::{Arc, mpsc};
 
 use async_trait::async_trait;
 use rlmesh_spaces::AutoresetMode;
-use rlmesh_spaces::errors::EnvRuntimeError;
 use tokio::sync::oneshot;
 
 use super::batch::{encode_frame, lane_frame, split_lanes, stack_lanes};
+use super::error::EnvRuntimeError;
+use super::request::{
+    CloseRequest, CloseResult, RenderFrame, RenderRequest, RenderResult, ResetRequest, ResetResult,
+    StepRequest, StepResult,
+};
 use super::traits;
 use super::types::{
     CloseResult as VectorCloseResult, ResetRequest as VectorResetRequest,
@@ -18,10 +22,7 @@ use super::types::{
     StepResult as VectorStepResult,
 };
 use super::{Env, VectorEnv, VectorSeed};
-use crate::binding::spaces::{
-    self, CloseRequest, RenderFrame, RenderRequest, RenderResult,
-    request::{CloseResult, ResetRequest, ResetResult, StepRequest, StepResult},
-};
+use crate::binding::spaces;
 use crate::specs::EnvContract;
 use crate::value::place::{Edge, Place};
 use crate::value::{meta_codec, space_codec};

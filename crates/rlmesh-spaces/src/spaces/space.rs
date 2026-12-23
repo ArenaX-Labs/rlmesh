@@ -3,7 +3,6 @@ use crate::spaces::composite::*;
 use crate::spaces::fundamental::*;
 use crate::{SpaceSpec, SpaceType};
 
-/// Validate a space spec and its children.
 pub fn validate_space(spec: &SpaceSpec) -> Result<(), SpaceError> {
     validate_space_at(spec, "$")
 }

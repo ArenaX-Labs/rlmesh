@@ -7,6 +7,7 @@ pub(crate) mod envelope;
 pub(crate) mod error;
 pub(crate) mod factory;
 pub(crate) mod lanes;
+pub(crate) mod request;
 pub(crate) mod served;
 pub(crate) mod server;
 pub(crate) mod signals;

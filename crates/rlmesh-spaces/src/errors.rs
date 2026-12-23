@@ -8,7 +8,6 @@ pub enum SpaceError {
 }
 
 impl SpaceError {
-    /// Build an [`SpaceError::Invalid`] at `path` with `msg`.
     pub(crate) fn invalid(path: impl Into<String>, msg: impl Into<String>) -> Self {
         SpaceError::Invalid {
             path: path.into(),
@@ -16,49 +15,10 @@ impl SpaceError {
         }
     }
 
-    /// The value path this error is anchored at (advisory; used to dedup
-    /// conformance warnings per path).
     #[must_use]
     pub fn path(&self) -> &str {
         match self {
             SpaceError::Invalid { path, .. } => path,
-        }
-    }
-}
-
-#[derive(Error, Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum EnvRuntimeError {
-    #[error("invalid space: {0}")]
-    InvalidSpace(String),
-    #[error("invalid value: {0}")]
-    InvalidValue(String),
-    #[error("runtime error: {0}")]
-    Runtime(String),
-    /// A runtime failure the env survives: the request fails but the session stays
-    /// usable for further requests (unlike [`Self::Runtime`], which ends it).
-    #[error("recoverable runtime error: {0}")]
-    Recoverable(String),
-    /// A runtime failure the env raised as a builtin exception class
-    /// (`ValueError`), kept so a client can raise the same class.
-    #[error("{class}: {message}")]
-    Raised {
-        class: String,
-        message: String,
-        recoverable: bool,
-    },
-}
-
-impl EnvRuntimeError {
-    /// Whether the session stays usable after this error.
-    #[must_use]
-    pub fn is_recoverable(&self) -> bool {
-        match self {
-            Self::Raised { recoverable, .. } => *recoverable,
-            other => matches!(
-                other,
-                Self::InvalidSpace(_) | Self::InvalidValue(_) | Self::Recoverable(_)
-            ),
         }
     }
 }

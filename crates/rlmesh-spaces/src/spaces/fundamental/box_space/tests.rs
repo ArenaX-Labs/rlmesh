@@ -1,5 +1,3 @@
-//! Box conformance against the reference implementation it replaced.
-
 use proptest::prelude::*;
 
 use super::value::conform_box;
@@ -136,7 +134,7 @@ mod reference {
                     .map(|(lo, hi)| (Some(lo), Some(hi)))
                     .collect()
             }
-            Some(BoxBounds::Unbounded(_)) | None => vec![(None, None); numel],
+            Some(BoxBounds::Unbounded) | None => vec![(None, None); numel],
         })
     }
 
@@ -275,7 +273,7 @@ fn bounds(dtype: DType, numel: usize) -> BoxedStrategy<Option<BoxBounds>> {
     let per_element = numel.min(64);
     prop_oneof![
         1 => Just(None),
-        1 => any::<bool>().prop_map(|flag| Some(BoxBounds::Unbounded(flag))),
+        1 => Just(Some(BoxBounds::Unbounded)),
         4 => (double_bound(), double_bound())
             .prop_map(|(low, high)| Some(BoxBounds::Uniform(UniformBounds { low, high }))),
         2 => (

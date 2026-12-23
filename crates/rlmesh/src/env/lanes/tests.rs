@@ -78,13 +78,13 @@ impl Env for SleepyEnv {
 
     async fn reset(
         &mut self,
-        _req: spaces::request::ResetRequest,
-    ) -> std::result::Result<spaces::request::ResetResult, spaces::EnvRuntimeError> {
+        _req: request::ResetRequest,
+    ) -> std::result::Result<request::ResetResult, EnvRuntimeError> {
         self.threads
             .lock()
             .unwrap()
             .push(std::thread::current().id());
-        Ok(spaces::request::ResetResult {
+        Ok(request::ResetResult {
             observation: Some(Self::obs()),
             info: None,
             episode_id: None,
@@ -93,8 +93,8 @@ impl Env for SleepyEnv {
 
     async fn step(
         &mut self,
-        _req: spaces::request::StepRequest,
-    ) -> std::result::Result<spaces::request::StepResult, spaces::EnvRuntimeError> {
+        _req: request::StepRequest,
+    ) -> std::result::Result<request::StepResult, EnvRuntimeError> {
         self.threads
             .lock()
             .unwrap()
@@ -110,7 +110,7 @@ impl Env for SleepyEnv {
                 .expect("a client's runtime")
                 .block_on(tokio::time::sleep(Duration::from_millis(1)));
         }
-        Ok(spaces::request::StepResult {
+        Ok(request::StepResult {
             observation: Some(Self::obs()),
             reward: 1.0,
             terminated: false,
@@ -122,7 +122,7 @@ impl Env for SleepyEnv {
     async fn plan(
         &mut self,
         actions: Vec<spaces::SpaceValue>,
-    ) -> std::result::Result<(), spaces::EnvRuntimeError> {
+    ) -> std::result::Result<(), EnvRuntimeError> {
         self.threads
             .lock()
             .unwrap()
@@ -134,15 +134,15 @@ impl Env for SleepyEnv {
     async fn render(
         &mut self,
         _req: RenderRequest,
-    ) -> std::result::Result<RenderResult, spaces::EnvRuntimeError> {
+    ) -> std::result::Result<RenderResult, EnvRuntimeError> {
         Ok(RenderResult::default())
     }
 
     async fn close(
         &mut self,
         _req: CloseRequest,
-    ) -> std::result::Result<spaces::request::CloseResult, spaces::EnvRuntimeError> {
-        Ok(spaces::request::CloseResult)
+    ) -> std::result::Result<request::CloseResult, EnvRuntimeError> {
+        Ok(request::CloseResult)
     }
 }
 
@@ -212,7 +212,7 @@ async fn a_lane_call_may_block_in_place() {
     env.blocks_in_place = true;
     let lanes = LaneEnv::new(vec![env]).expect("one lane");
     let (result, _) = lanes
-        .step(0, spaces::request::StepRequest::default())
+        .step(0, request::StepRequest::default())
         .await
         .expect("step");
     assert_eq!(result.reward, 1.0);
@@ -225,7 +225,7 @@ async fn a_lane_call_may_run_a_runtime_of_its_own() {
     env.blocks_on_a_runtime = true;
     let lanes = LaneEnv::new(vec![env]).expect("one lane");
     let (result, _) = lanes
-        .step(0, spaces::request::StepRequest::default())
+        .step(0, request::StepRequest::default())
         .await
         .expect("step");
     assert_eq!(result.reward, 1.0);
@@ -244,7 +244,7 @@ async fn a_lanes_plan_runs_on_its_thread_in_order_with_its_steps() {
     lanes
         .step(
             0,
-            spaces::request::StepRequest {
+            request::StepRequest {
                 action: Some(SleepyEnv::obs()),
                 timeout_ms: 0,
             },

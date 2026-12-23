@@ -500,7 +500,7 @@ fn box_bounds(spec: &BoxSpec, numel: usize, dtype: DType) -> (Vec<f64>, Vec<f64>
             typed(&bounds.low, f64::NEG_INFINITY),
             typed(&bounds.high, f64::INFINITY),
         ),
-        Some(BoxBounds::Unbounded(_)) | None => {
+        Some(BoxBounds::Unbounded) | None => {
             (vec![f64::NEG_INFINITY; numel], vec![f64::INFINITY; numel])
         }
     }
@@ -525,7 +525,7 @@ pub(super) fn action_range(space: &SpaceSpec) -> Option<f64> {
                 BoxBounds::Elementwise(bounds) => (bounds.low.clone(), bounds.high.clone()),
                 BoxBounds::TypedUniform(bounds) => (typed(&bounds.low)?, typed(&bounds.high)?),
                 BoxBounds::TypedElementwise(bounds) => (typed(&bounds.low)?, typed(&bounds.high)?),
-                BoxBounds::Unbounded(_) => return None,
+                BoxBounds::Unbounded => return None,
             };
             low.iter()
                 .zip(&high)
