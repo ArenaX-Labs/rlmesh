@@ -4,10 +4,16 @@ from __future__ import annotations
 
 import functools
 import inspect
-from collections.abc import Callable, Coroutine, Mapping
+from collections.abc import Callable, Coroutine, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal, cast
 
-from .._value_conversion import ValueBridge, identity_bridge, tree_map
+from .._value_conversion import (
+    ValueBridge,
+    holds_lanes,
+    identity_bridge,
+    part_space,
+    tuple_spaces,
+)
 
 if TYPE_CHECKING:
     from ..types import Value
@@ -15,6 +21,8 @@ if TYPE_CHECKING:
     from ._episodes import EpisodeStore
 
 Corner = Callable[..., object]
+#: The space of the action a corner answers for these contexts; ``None`` when it is not known.
+ActionSpace = Callable[["Sequence[Any] | None"], object]
 
 
 class Split:
@@ -101,15 +109,38 @@ def _refusing_coroutines(predict: Corner, owner: str) -> Corner:  # pyright: ign
     return checked
 
 
+def split_lanes(
+    bridge: ValueBridge,
+    value: object,
+    n: int,
+    space_of: ActionSpace,
+    contexts: Sequence[Any] | None,
+    *,
+    chunks: bool = False,
+) -> list[object]:
+    """A batched corner's answer, one item for each of its ``n`` lanes."""
+    nested = isinstance(value, (dict, list, tuple))
+    space = space_of(contexts) if nested else None
+    return bridge.tree_unstack(value, n, chunks=chunks, space=space)
+
+
 def _debatch(
-    bridge: ValueBridge, batched_fn: Corner, *, arity: Literal[1, 2]
+    bridge: ValueBridge,
+    batched_fn: Corner,
+    space_of: ActionSpace,
+    *,
+    arity: Literal[1, 2],
 ) -> Corner:
     """A single-lane corner from a batched one; the lane's context goes down as a list of one."""
     takes_context = accepts_context(batched_fn, arity)
     if isinstance(batched_fn, Split):
         return _debatch_split(
-            bridge, batched_fn, arity=arity, takes_context=takes_context
+            bridge, batched_fn, space_of, arity=arity, takes_context=takes_context
         )
+
+    def lone(answer: object, context: object) -> object:
+        contexts = None if context is None else [context]
+        return split_lanes(bridge, answer, 1, space_of, contexts, chunks=arity == 2)[0]
 
     if arity == 1:
 
@@ -120,7 +151,7 @@ def _debatch(
                 if takes_context and context is not None
                 else (fused,)
             )
-            return bridge.tree_unstack(batched_fn(*args), 1)[0]
+            return lone(batched_fn(*args), context)
 
         return derived_predict
 
@@ -133,19 +164,28 @@ def _debatch(
             if takes_context and context is not None
             else (fused, horizon)
         )
-        return bridge.tree_unstack(batched_fn(*args), 1, chunks=True)[0]
+        return lone(batched_fn(*args), context)
 
     return derived_predict_chunk
 
 
 def _debatch_split(
-    bridge: ValueBridge, batched: Split, *, arity: Literal[1, 2], takes_context: bool
+    bridge: ValueBridge,
+    batched: Split,
+    space_of: ActionSpace,
+    *,
+    arity: Literal[1, 2],
+    takes_context: bool,
 ) -> Split:
     preprocess_batch = batched.preprocess
     forward = batched.forward
 
     def preprocess_one(observation: object) -> object:
         return preprocess_batch(bridge.tree_stack([observation]))
+
+    def lone(answer: object, context: object) -> object:
+        contexts = None if context is None else [context]
+        return split_lanes(bridge, answer, 1, space_of, contexts, chunks=arity == 2)[0]
 
     if arity == 1:
 
@@ -155,7 +195,7 @@ def _debatch_split(
                 if takes_context and context is not None
                 else (preprocessed,)
             )
-            return bridge.tree_unstack(forward(*args), 1)[0]
+            return lone(forward(*args), context)
 
         return Split(preprocess_one, forward_one)
 
@@ -167,7 +207,7 @@ def _debatch_split(
             if takes_context and context is not None
             else (preprocessed, horizon)
         )
-        return bridge.tree_unstack(forward(*args), 1, chunks=True)[0]
+        return lone(forward(*args), context)
 
     return Split(preprocess_one, forward_chunk_one)
 
@@ -213,15 +253,72 @@ def _chunk_len(chunk: object, *, batched: bool) -> int | None:
     return None
 
 
+def _batched_first_frames(chunk: object, n: int, space: object) -> object:
+    """The first action of each lane in a batched chunk, whose arrays are ``[n, horizon, ...]``."""
+    if isinstance(chunk, Mapping):
+        items = cast("Mapping[Any, Any]", chunk)
+        return {
+            key: _batched_first_frames(value, n, part_space(space, key))
+            for key, value in items.items()
+        }
+    if isinstance(chunk, (list, tuple)):
+        seq = cast("Sequence[object]", chunk)
+        if holds_lanes(seq, n, space, chunks=True):
+            return [_first_frame(lane) for lane in seq]
+        frames = [
+            _batched_first_frames(value, n, part)
+            for value, part in zip(seq, tuple_spaces(space, len(seq)), strict=True)
+        ]
+        return tuple(frames) if isinstance(chunk, tuple) else frames
+    return cast("Any", chunk)[:, 0] if getattr(chunk, "ndim", 0) >= 2 else chunk
+
+
+def _rows(observation: object) -> int:
+    """The lanes of a fused observation."""
+    while isinstance(observation, (Mapping, tuple)) and observation:
+        items = cast("Mapping[Any, object] | tuple[object, ...]", observation)
+        observation = next(
+            iter(items.values() if isinstance(items, Mapping) else items)
+        )
+    try:
+        return len(cast("Any", observation))
+    except TypeError:
+        return 1
+
+
+def _lanes_of(
+    chunk: object, observation: object, context: object, space_of: ActionSpace
+) -> tuple[int, object, bool]:
+    """The lanes of a batched chunk, the space of an action, and whether it is a list of lanes."""
+    if not isinstance(chunk, (Mapping, list, tuple)):
+        return 0, None, False
+    contexts = cast("Sequence[Any] | None", context)
+    rows = _rows(observation) if contexts is None else len(contexts)
+    space = space_of(contexts)
+    lanes = not isinstance(chunk, Mapping) and holds_lanes(
+        cast("Sequence[object]", chunk), rows, space, chunks=True
+    )
+    return rows, space, lanes
+
+
 def _dechunk(
-    chunk_fn: Corner, *, batched: bool, native_chunk: Callable[[], int | None]
+    chunk_fn: Corner,
+    *,
+    batched: bool,
+    native_chunk: Callable[[], int | None],
+    space_of: ActionSpace = lambda _: None,
 ) -> Corner:
     """A single-action corner from a chunk one: ask for one action and take the first."""
     takes_context = accepts_context(chunk_fn, 2)
     if isinstance(chunk_fn, Split):
         return Split(
             chunk_fn.preprocess,
-            _dechunk(chunk_fn.forward, batched=batched, native_chunk=native_chunk),
+            _dechunk(
+                chunk_fn.forward,
+                batched=batched,
+                native_chunk=native_chunk,
+                space_of=space_of,
+            ),
         )
 
     def derived(observation: object, context: object = None) -> object:
@@ -231,9 +328,18 @@ def _dechunk(
             else (observation, 1)
         )
         chunk = chunk_fn(*args)
+        rows, space, lanes = (
+            _lanes_of(chunk, observation, context, space_of)
+            if batched
+            else (0, None, False)
+        )
         declared = native_chunk()
         if declared is not None:
-            got = _chunk_len(chunk, batched=batched)
+            got = (
+                _chunk_len(cast("Sequence[object]", chunk)[0], batched=False)
+                if lanes
+                else _chunk_len(chunk, batched=batched)
+            )
             if got is not None and got != declared:
                 raise ValueError(
                     f"the model declares native_chunk={declared} but its chunk corner "
@@ -242,12 +348,7 @@ def _dechunk(
                 )
         if not batched:
             return _first_frame(chunk)
-        return tree_map(
-            chunk,
-            lambda leaf: cast("Any", leaf)[:, 0]
-            if getattr(leaf, "ndim", 0) >= 2
-            else leaf,
-        )
+        return _batched_first_frames(chunk, rows, space)
 
     return derived
 
@@ -307,6 +408,7 @@ def _synthesize_corners(  # pyright: ignore[reportUnusedFunction]
     predict_batch: Corner | None,
     predict_chunk_batch: Corner | None,
     native_chunk: Callable[[], int | None] = lambda: None,
+    space_of: ActionSpace = lambda _: None,
 ) -> tuple[Corner | None, Corner | None, Corner | None, Corner | None]:
     """Derive the missing corners from the more general ones; a chunk corner is never made up.
 
@@ -317,12 +419,14 @@ def _synthesize_corners(  # pyright: ignore[reportUnusedFunction]
 
     if pcb is not None:
         if pc is None:
-            pc = _debatch(bridge, pcb, arity=2)
+            pc = _debatch(bridge, pcb, space_of, arity=2)
         if pb is None and can_dechunk:
-            pb = _dechunk(pcb, batched=True, native_chunk=native_chunk)
+            pb = _dechunk(
+                pcb, batched=True, native_chunk=native_chunk, space_of=space_of
+            )
     if p is None:
         if pb is not None:
-            p = _debatch(bridge, pb, arity=1)
+            p = _debatch(bridge, pb, space_of, arity=1)
         elif pc is not None and can_dechunk:
             p = _dechunk(pc, batched=False, native_chunk=native_chunk)
     return p, pc, pb, pcb

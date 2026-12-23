@@ -4,6 +4,8 @@ from typing import Any, cast
 
 import numpy as np
 import pytest
+import rlmesh
+import rlmesh.spaces
 from rlmesh.numpy import _numpy_bridge as bridge
 
 
@@ -63,8 +65,10 @@ def test_a_text_leaf_returns_as_its_per_lane_list() -> None:
         bridge.tree_unstack(["a", "b"], 3)
     chunks = [["a0", "a1"], ["b0", "b1"]]
     assert bridge.tree_unstack(chunks, 2, chunks=True) == chunks
-    fields = cast(Any, bridge.tree_unstack(chunks, 2))
-    assert fields == [["a0", "b0"], ["a1", "b1"]]
+    text = rlmesh.spaces.Text(4).spec
+    pair = rlmesh.spaces.Tuple([text, text]).spec
+    fields = cast(Any, bridge.tree_unstack(tuple(chunks), 2, space=pair))
+    assert fields == [("a0", "b0"), ("a1", "b1")]
 
 
 def test_unstack_rejects_wrong_leading_axis() -> None:
