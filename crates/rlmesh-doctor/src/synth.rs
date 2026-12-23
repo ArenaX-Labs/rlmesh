@@ -158,9 +158,7 @@ fn collect_leaves(node: &InputNode, out: &mut Vec<SynthLeaf>, unsupported: &mut 
 fn observation_leaf(leaf: &SynthLeaf) -> Option<(WireSpec, ObsLeaf)> {
     match leaf {
         SynthLeaf::Image(image) => image_leaf(image),
-        SynthLeaf::State(part, state) => {
-            state_leaf(part, state_dim(part)?, &state.dtype, Some((-1.0, 1.0)))
-        }
+        SynthLeaf::State(part, state) => state_leaf(part, state_dim(part)?, &state.dtype),
         SynthLeaf::Text(text) => text_leaf(text),
     }
 }
@@ -183,18 +181,11 @@ fn image_leaf(image: &Image) -> Option<(WireSpec, ObsLeaf)> {
     Some((space, tag))
 }
 
-fn state_leaf(
-    part: &ConcatPart,
-    dim: u32,
-    dtype: &str,
-    bounds: Option<(f64, f64)>,
-) -> Option<(WireSpec, ObsLeaf)> {
-    let shape = vec![i64::from(dim)];
-    let builder = match bounds {
-        Some((low, high)) => BoxSpaceBuilder::scalar(low, high, shape),
-        None => BoxSpaceBuilder::unbounded(shape),
-    };
-    let space = builder.dtype(dtype_of(dtype)).build().ok()?;
+fn state_leaf(part: &ConcatPart, dim: u32, dtype: &str) -> Option<(WireSpec, ObsLeaf)> {
+    let space = BoxSpaceBuilder::scalar(-1.0, 1.0, vec![i64::from(dim)])
+        .dtype(dtype_of(dtype))
+        .build()
+        .ok()?;
     let tag = ObsLeaf::State(StateTag {
         role: part.role.clone()?,
         encoding: part.encoding.as_ref().map(|encoding| encoding.accept_set()),
