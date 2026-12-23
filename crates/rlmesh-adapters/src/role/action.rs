@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::advisory::Advisory;
-use crate::role::bind::{LeafKey, Projections, Result, check_geometry, err, index_by_key, seek};
+use crate::role::bind::{
+    LeafKey, Projections, Result, check_geometry, err, find_leaf, index_by_key,
+};
 use crate::role::error::ErrorCode;
 use crate::role::fmt::{missing_role_hint, quoted, quoted_encoding, quoted_leaf_keys};
 use crate::role::frames::Attr;
@@ -259,7 +261,7 @@ pub(super) fn plan_action(
                 },
             ));
         }
-        let bound = seek(
+        let bound = find_leaf(
             offsets,
             role,
             env_component.part.as_deref(),

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use crate::advisory::Advisory;
 use crate::apply::RESAMPLES;
-use crate::role::bind::{LeafKey, Projections, Result, dtype, err, seek};
+use crate::role::bind::{LeafKey, Projections, Result, dtype, err, find_leaf};
 use crate::role::error::ErrorCode;
 use crate::role::fmt::{quoted, quoted_leaf_keys};
 use crate::role::path::NodePath;
@@ -102,7 +102,7 @@ pub(super) fn plan_image(
     projections: &mut Projections,
 ) -> Result<ImagePlan> {
     let at = quoted(&placement.to_string());
-    let bound = seek(
+    let bound = find_leaf(
         images_by_role,
         &model_input.role,
         model_input.part.as_deref(),

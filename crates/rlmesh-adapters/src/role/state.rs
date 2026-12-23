@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use crate::advisory::Advisory;
 use crate::role::action::{ModelOutputs, refuse_double_conversion, six_digits};
 use crate::role::bind::{
-    LeafKey, Projections, Result, check_geometry, check_provenance, err, seek,
+    LeafKey, Projections, Result, check_geometry, check_provenance, err, find_leaf,
 };
 use crate::role::error::ErrorCode;
 use crate::role::fmt::{
@@ -77,7 +77,7 @@ fn previous_action_piece(
     outputs: &ModelOutputs<'_>,
     advisories: &mut Vec<Advisory>,
 ) -> Result<StatePiece> {
-    let bound = seek(
+    let bound = find_leaf(
         &outputs.by_key,
         role,
         component.part.as_deref(),
@@ -346,7 +346,7 @@ pub(super) fn plan_state(
             ));
         }
         let locus = format!("model input {at}: state role {}", quoted(role));
-        let bound = seek(
+        let bound = find_leaf(
             states_by_role,
             role,
             component.part.as_deref(),

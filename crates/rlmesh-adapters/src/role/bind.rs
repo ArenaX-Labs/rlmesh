@@ -218,7 +218,7 @@ pub(super) struct Bound<'a, T> {
     reason = "the seeker's identity (role, part, provenance) plus the three message words; \
               a struct for the words would name nothing the call sites do not already say"
 )]
-pub(super) fn seek<'a, T>(
+pub(super) fn find_leaf<'a, T>(
     by_key: &'a BTreeMap<LeafKey, T>,
     role: &str,
     part: Option<&str>,
