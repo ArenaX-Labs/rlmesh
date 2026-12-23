@@ -6,11 +6,7 @@ use crate::spec::RotationEncoding;
 
 const ORTHONORMAL_TOL: f64 = 1e-4;
 
-/// A fixed rotation authored on a model state part's `post_rotate`.
-///
-/// Applied as `R_out = R_in @ R(post_rotate)` after the env's rotation is decoded and before it
-/// is re-encoded. The value must be a rotation: it is validated orthonormal (`|det - 1| <= 1e-4`)
-/// at deserialization, not re-orthonormalized.
+/// Must already be a rotation: it is checked, not re-orthonormalised.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "RotationLiteralWire")]
 pub struct RotationLiteral {
@@ -25,8 +21,6 @@ struct RotationLiteralWire {
     value: Vec<f64>,
 }
 
-/// Why `matrix` is not a rotation, within `|M^T M - I|` and `|det - 1|` of 1e-4 per entry, or
-/// `None` when it is one. The text continues a sentence naming the value.
 pub(crate) fn rotation_fault(matrix: &Matrix) -> Option<String> {
     let entry = |row: usize, col: usize| matrix[row][col];
     for left in 0..3 {
@@ -63,7 +57,6 @@ fn from_columns(c0: [f64; 3], c1: [f64; 3]) -> Matrix {
 }
 
 impl RotationLiteral {
-    /// The 3x3 rotation this literal denotes.
     pub(crate) fn matrix(&self) -> Matrix {
         let value = &self.value;
         match self.encoding {

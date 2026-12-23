@@ -1,11 +1,3 @@
-//! Run a binding's plans on host values: the observation and action [`Value`] trees, Gym
-//! spaces, the JPEG codec and the host-language holes.
-//!
-//! The binder ([`crate::role`]) decides and converts; this module reads each
-//! plan's sources out of the raw observation and places what comes back into the payload tree.
-//! Custom inputs are host-language holes: provide a [`CustomTransform`] to fill them, or use
-//! [`NoCustoms`] when the specs are fully declarative.
-
 mod jpeg;
 pub(crate) mod lookup;
 pub(crate) mod obs;
@@ -23,9 +15,8 @@ pub use value::Value;
 
 use crate::plans::Binding as ResolvedAdapter;
 
-/// The resample algorithms an `Image` input may name. Un-suffixed names have cv2/torch
-/// semantics, `_aa` names PIL's; bare `bicubic` and `lanczos3` are absent so a spec naming one
-/// fails resolution rather than getting the other library's kernel.
+/// Un-suffixed names are cv2's and torch's kernels, `_aa` names PIL's. Bare `bicubic` and
+/// `lanczos3` are left out: the two libraries' kernels differ.
 pub const RESAMPLES: [&str; 5] = [
     "bilinear",
     "bilinear_aa",
@@ -34,7 +25,6 @@ pub const RESAMPLES: [&str; 5] = [
     "area",
 ];
 
-/// Host-language hook materializing custom-input transforms.
 pub trait CustomTransform {
     fn apply(
         &self,
@@ -44,7 +34,6 @@ pub trait CustomTransform {
     ) -> Result<Option<Value>, ApplyError>;
 }
 
-/// Rejects all custom inputs; use when specs are fully declarative.
 pub struct NoCustoms;
 
 impl CustomTransform for NoCustoms {
@@ -61,7 +50,7 @@ impl CustomTransform for NoCustoms {
     }
 }
 
-/// Omits custom inputs from the payload; the host fills them afterwards.
+/// Leaves custom inputs out of the payload, for the host to fill.
 pub struct SkipCustoms;
 
 impl CustomTransform for SkipCustoms {
@@ -75,11 +64,7 @@ impl CustomTransform for SkipCustoms {
     }
 }
 
-/// Convert a raw env observation into the model input payload `Value` tree.
-///
-/// The stateless half: a frame-stacked input yields its single frame and an action-source part
-/// its `fill`. The per-episode windows live behind
-/// [`assemble_obs`](crate::stateful::assemble_obs).
+/// Stateless: a stacked input gives its one frame, a previous-action part its `fill`.
 pub fn transform_obs(
     adapter: &ResolvedAdapter,
     raw_obs: &BTreeMap<String, Value>,
@@ -88,7 +73,6 @@ pub fn transform_obs(
     obs::transform_obs(&adapter.obs_plans, raw_obs, customs, None)
 }
 
-/// Convert a model action output into the env action vector (float32).
 pub fn transform_action(
     adapter: &ResolvedAdapter,
     raw_action: &Value,

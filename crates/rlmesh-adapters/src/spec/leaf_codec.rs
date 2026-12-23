@@ -1,9 +1,5 @@
-//! The tolerant-reader serde codec shared by [`ObsLeaf`](super::env_tags::ObsLeaf)
-//! and [`ModelLeaf`](super::model::ModelLeaf): internally-tagged known variants
-//! plus an `Unknown` arm that keeps an unrecognized `type` verbatim for
-//! round-trip. The `type` discriminant must be stripped before each variant's
-//! `#[serde(flatten)]` capture sees it, and a non-string `type` is a
-//! reserved-key error.
+//! `type` is taken out before the payload is read: its `#[serde(flatten)]` capture would keep it as
+//! an unknown field.
 
 macro_rules! leaf_codec {
     (@unknown yes, $leaf:ident, $kind:expr, $value:expr) => {{

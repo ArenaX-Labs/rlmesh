@@ -89,11 +89,6 @@ fn child<N: TreeNode, E: serde::de::Error>(step: String, node: serde_json::Value
     N::deserialize(node).map_err(|error| E::custom(parse::under(step, error)))
 }
 
-/// One input *leaf* expected by a model, tagged by the kind of payload it is.
-///
-/// A recognized `type` parses strictly. Any other `type` becomes
-/// [`Unknown`](ModelLeaf::Unknown), kept verbatim for round-trip; a model input of an unknown
-/// kind fails at resolve with `UnsupportedKind`, named by its placement.
 #[derive(Debug, Clone, PartialEq)]
 #[allow(
     clippy::large_enum_variant,
@@ -105,7 +100,6 @@ pub enum ModelLeaf {
     State(State),
     Text(Text),
     Custom(Custom),
-    /// A model input kind this core does not define.
     Unknown {
         kind: String,
         raw: serde_json::Value,
@@ -125,12 +119,7 @@ leaf_codec! {
     }
 }
 
-/// A node in the recursive model input tree: a leaf, a `Dict` of named
-/// sub-nodes, or a `Tuple` of positional sub-nodes.
-///
-/// The container written here is the payload container `predict` receives. On the wire a
-/// JSON array is a `Tuple`, an object whose `"type"` is a string is a `Leaf`, and any other
-/// object is a `Dict`; `"type"` is therefore reserved and may not name a `Dict` child.
+/// The containers written here are the ones `predict` receives.
 #[derive(Debug, Clone, PartialEq)]
 #[allow(
     clippy::large_enum_variant,
@@ -168,8 +157,7 @@ macro_rules! model_leaf_from {
 model_leaf_from!(Image, State, Text, Custom);
 
 impl InputNode {
-    /// Every leaf with its placement, in document order: dict keys sorted, tuple entries by
-    /// position.
+    /// Dict keys sorted, tuple entries by position.
     pub fn leaves(&self) -> Vec<(NodePath, &ModelLeaf)> {
         fn walk<'a>(
             node: &'a InputNode,
@@ -226,26 +214,18 @@ impl<'de> Deserialize<'de> for InputNode {
     }
 }
 
-/// Declarative description of a model's input payload tree and action output.
-///
-/// A role may be reused across leaves (one env camera can feed several inputs); placement in
-/// the tree keeps each leaf unique.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelSpec {
     pub input: InputNode,
     pub output: Action,
-    /// Named projections (lossy fits) the model accepts, by name
-    /// (`drop_action`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allow: Vec<String>,
-    /// How the model paces its actions (see [`Timing`]).
     #[serde(default, skip_serializing_if = "Timing::is_unset")]
     pub timing: Timing,
 }
 
 impl ModelSpec {
-    /// A spec of `input` and `output` that allows no projection and declares no timing.
     pub fn new(input: impl Into<InputNode>, output: Action) -> Self {
         Self {
             input: input.into(),
@@ -256,11 +236,8 @@ impl ModelSpec {
     }
 }
 
-/// How a model paces its actions. `execution` is how many actions of each predicted chunk
-/// a run executes before re-planning when neither the run nor the model's `load()` names one
-/// (`1..=1024`). `tick_hz` is the rate the model was trained to act at, in actions per second: a
-/// run on the wall clock takes it when its clock gives none, and a stepped run does not read it.
-/// Both are omitted when unset.
+/// `execution` applies when neither the run nor `load()` names one. `tick_hz` is the rate the model
+/// was trained to act at: only a run on the wall clock reads it, when its clock gives none.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Timing {
@@ -275,12 +252,10 @@ pub struct Timing {
 }
 
 impl Timing {
-    /// Whether nothing is declared (the field is then omitted from the wire).
     pub fn is_unset(&self) -> bool {
         self.execution.is_none() && self.tick_hz.is_none()
     }
 
-    /// Refuse an `execution` outside `1..=1024`, or a `tick_hz` that is no rate.
     pub fn check(&self) -> Result<(), String> {
         if let Some(hz) = self.tick_hz.filter(|hz| !(hz.is_finite() && *hz > 0.0)) {
             return Err(format!(
@@ -301,12 +276,7 @@ impl Timing {
     }
 }
 
-/// The camera resolutions this model's image inputs assert, in document order.
-///
-/// One `(role, (height, width))` per [`Image`] leaf that declares a `render`; a reused role
-/// appears once per leaf. Document order is dict keys sorted, tuple entries by position, so two
-/// walks of one spec agree. Feed them to the environment's camera dial before a run;
-/// [`resolve`](crate::v1::resolve) asserts each against the camera it binds.
+/// The caller sets the env's cameras from these before a run; resolve only checks them.
 pub fn render_requests(spec: &ModelSpec) -> Vec<(String, (u32, u32))> {
     fn walk(node: &InputNode, out: &mut Vec<(String, (u32, u32))>) {
         match node {

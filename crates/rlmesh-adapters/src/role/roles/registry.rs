@@ -1,23 +1,12 @@
-//! The role registry: the framework-owned mechanism over the domain-owned vocabulary.
-//!
-//! Each domain module ships a [`ROLES`](core::ROLES) table; the registry is their union. It only
-//! validates the dim an author declares, never supplies one.
-//!
-//! - **Raw quantities.** A role names a raw sensed or commanded quantity. A function of one (a
-//!   projected gravity, a previous action) is an encoding or transform, not a role.
-//! - **Closed kinds.** A role is `<kind>/<name>` with the kind one of [`KINDS`]; any other prefix
-//!   is refused. `x/` is the escape. A role with no `/` stays ad-hoc.
-//! - **Parts, not suffixes.** A repeated role carries a `part` on the leaf
-//!   ([`parts`](super::parts)); the name never repeats.
+//! A role names a raw quantity, sensed or commanded; what is computed from one is an encoding or a
+//! transform. A role that repeats on a body carries a `part`, never a suffix. The strings are wire
+//! format: a released one is never renamed.
 
 use super::{body, core, manipulation};
 use crate::role::frames::{FrameLaw, ReferenceLaw};
 
-/// The closed set of feature kinds a role's prefix may name.
 pub const KINDS: [&str; 5] = ["image/", "proprio/", "text/", "action/", "command/"];
 
-/// Whether `role` carries a kind this core defines, or is an `x/` escape, or
-/// names no kind at all (no `/`).
 pub fn is_known_kind(role: &str) -> bool {
     match role.split_once('/') {
         Some((kind, _)) => kind == "x" || KINDS.contains(&format!("{kind}/").as_str()),
@@ -25,9 +14,6 @@ pub fn is_known_kind(role: &str) -> bool {
     }
 }
 
-/// Validate the role a leaf declares: the kind prefix must be one this core
-/// defines (or the `x/` escape). The message reads as the reason alone;
-/// callers prefix the locus.
 pub fn check_role(role: &str) -> Result<(), String> {
     if !is_known_kind(role) {
         return Err(format!(
@@ -39,15 +25,11 @@ pub fn check_role(role: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether `role` names no kind at all (no `/`). Such a role still passes
-/// [`check_role`] -- older specs declare them -- but it sidesteps the kind
-/// check, so it draws [`kindless_hint`] wherever an ad-hoc role is nudged.
+/// Still accepted, as older specs declare such roles.
 pub fn is_kindless(role: &str) -> bool {
     !role.contains('/')
 }
 
-/// The advisory clause for a kind-less role, or `None` when `role` names a
-/// kind. Reads as a sentence on its own; callers append it to their message.
 pub fn kindless_hint(role: &str) -> Option<String> {
     is_kindless(role).then(|| {
         format!(
@@ -58,39 +40,24 @@ pub fn kindless_hint(role: &str) -> Option<String> {
     })
 }
 
-/// How a registered role constrains the dim of the leaf that declares it.
-///
-/// Validation only: the author always writes `dim=` explicitly; these variants
-/// say how (or whether) that declared dim is checked. Nothing here fills a dim.
+/// Checked against the `dim` an author declares, never filled in for them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DimLaw {
-    /// Fixed by the role's semantics; a declared dim that differs is a hard error.
     Fixed(u32),
-    /// Fixed by the rotation encoding, validated by the encoding check.
     ByEncoding,
-    /// Varies by embodiment or carries no numeric dim; no check beyond env and model agreement.
     Variable,
 }
 
-/// A blessed role: a stable published name plus its validation metadata.
 pub struct RoleDef {
-    /// The wire role string, e.g. `"action/delta_eef_pos"`.
     pub name: &'static str,
-    /// How the declared dim is validated.
     pub dim: DimLaw,
-    /// One-line human description (for docs / `describe`).
     pub doc: &'static str,
-    /// Whether the role's values are expressed in a reference frame. Mutually
-    /// exclusive with [`reference`](Self::reference) -- a pose has a frame, a
-    /// delta has a reference (pinned by `no_role_is_both_framed_and_referenced`).
     pub frame: FrameLaw,
-    /// Whether the role is a delta integrated against a reference pose.
     pub reference: ReferenceLaw,
 }
 
 const DOMAINS: &[&[RoleDef]] = &[core::ROLES, manipulation::ROLES, body::ROLES];
 
-/// The registry entry for `name`, or `None` for an ad-hoc (unregistered) role.
 pub fn role_def(name: &str) -> Option<&'static RoleDef> {
     DOMAINS
         .iter()
@@ -99,28 +66,15 @@ pub fn role_def(name: &str) -> Option<&'static RoleDef> {
         .find(|role| role.name == name)
 }
 
-/// Whether `name` is a registered (blessed, published) role.
 pub fn is_known_role(name: &str) -> bool {
     role_def(name).is_some()
 }
 
-/// Whether `name` is in the reserved `x/` escape namespace. A role under `x/` is
-/// *intentionally* outside the registry -- the pressure valve so the closed
-/// vocabulary is never a hard gate for a not-yet-blessed domain or local
-/// experimentation. Escape roles are never nudged (no advisory) and pass the
-/// `Strict` publish gate; only `Forbid`, which admits registered roles alone,
-/// rejects them. They declare "I know this isn't standard": an `x/` state or
-/// action role binds only to the identical string, so it is a contract between
-/// an env and the models written against it, not a shared one. (A required,
-/// unparted camera is the one exception: it may bind an env's lone camera under
-/// another role, with a caution.)
+/// Deliberately outside the registry. Such a role binds only to the identical string.
 pub fn is_escape_role(name: &str) -> bool {
     name.starts_with("x/")
 }
 
-/// Whether `name` needs no blessing: either a registered role or an `x/` escape.
-/// An unsanctioned role is ad-hoc -- it resolves only on exact-string agreement,
-/// so it earns the authoring nudge and the publish-gate `Forbid` rejection.
 pub fn is_sanctioned_role(name: &str) -> bool {
     is_escape_role(name) || is_known_role(name)
 }

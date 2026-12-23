@@ -1,18 +1,6 @@
-//! v1 spec types.
-//!
-//! The serde codec is a tolerant reader: every growable leaf carries a flattened capture map for
-//! unrecognized fields, and an unrecognized leaf `type` parses into an `Unknown` arm, so any
-//! structurally valid spec round-trips without loss. Strictness is a separate post-parse pass,
-//! [`reject_unknowns_env`] and [`reject_unknowns_model`] (see [`strict`]): publishing runs it,
-//! reading does not, so an unsupported feature surfaces only at resolve when a model input
-//! references it. The envelope wire structs and fixed containers (`EnvTags`, `ModelSpec`,
-//! `Action`) still deny unknown fields ([`read_peer_tags`] takes them out of a peer's tags), and every value guard (`dim >= 1`, a non-reversed `range`)
-//! is a hard parse error.
-//!
-//! Both specs are recursive trees (`ObsNode`, `InputNode`) whose container type is the runtime
-//! container type. The node discriminant is structural (an array is a Tuple, an object with a leaf
-//! `"type"` is a Leaf, one with an unknown string `"type"` an `Unknown` leaf, else a Dict), so
-//! `"type"` is a reserved Dict key.
+//! Reading is tolerant, so that a spec survives an older build unchanged: unknown fields and leaf
+//! types are kept. What must be refused is refused in [`strict`], when a spec is published or
+//! resolved.
 
 mod accept_set;
 mod action;

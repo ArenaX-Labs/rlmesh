@@ -1,6 +1,3 @@
-//! What a Gym binding does: the resolved, already-validated plan of every
-//! model input and of the action vector.
-
 mod action;
 mod custom;
 mod image;
@@ -17,13 +14,9 @@ use rlmesh_protocol::spec::projection::Projection;
 
 pub use action::{ActionPlan, ActionSegment};
 
-/// The reserved raw-obs envelope key for a root/empty or Tuple-rooted source —
-/// the single top-level entry that holds the whole observation `Value`.
 pub const OBS_ROOT_KEY: &str = "<obs>";
 
-/// The top-level raw-obs envelope entry a `source` path lives under: the first
-/// segment's key for a Dict-rooted source, else the reserved root key (an empty
-/// or Tuple-rooted source whose whole `Value` is the single envelope entry).
+/// A source that does not start with a Dict key reads the whole observation.
 pub fn envelope_key(source: &NodePath) -> String {
     match source.first() {
         Some(PathSeg::Key(key)) => key.clone(),
@@ -35,7 +28,6 @@ pub use image::{CropPlan, ImagePlan};
 pub use state::{PreviousAction, StatePiece, StatePlan};
 pub use text::TextPlan;
 
-/// Resolved instructions for one model input.
 #[derive(Debug, Clone, PartialEq)]
 #[allow(
     clippy::large_enum_variant,
@@ -44,63 +36,38 @@ pub use text::TextPlan;
               a few hundred bytes that are allocated a handful of times per route"
 )]
 pub enum ObsPlan {
-    /// A camera input.
     Image(ImagePlan),
-    /// A state vector.
     State(StatePlan),
-    /// A text input.
     Text(TextPlan),
-    /// A host-language hole.
     Custom(CustomPlan),
 }
 
-/// One frame-stacked placement, precomputed at resolve time.
-///
-/// `key` is `placement.to_string()`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StackedPlacement {
-    /// Where the stacked tensor lands.
     pub placement: NodePath,
-    /// `placement.to_string()`, the window's key.
     pub key: String,
-    /// How many frames the stacked tensor carries (`offsets.len()`, else
-    /// `stack`).
     pub depth: u32,
-    /// Index of this input's plan in `obs_plans`, so the observe path can apply
-    /// exactly the stacked images without re-walking (or scattering) the rest.
     pub plan_index: usize,
-    /// The window's gather offsets, or `None` for a contiguous stack.
     pub offsets: Option<Vec<i32>>,
-    /// Consecutive frames the window holds to reach its oldest offset:
-    /// `1 - offsets[0]`, and `depth` for a contiguous stack.
+    /// Consecutive frames held to reach the oldest offset.
     pub span: u32,
-    /// What fills the window at the start of an episode.
     pub stack_pad: StackPad,
-    /// Bytes of one processed frame, from the plan (`0` when unknown).
     pub frame_bytes: u64,
 }
 
-/// One frame window this adapter needs held per live episode: what a caller
-/// sizes an admission-control budget from before a route ever runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryWindow {
-    /// The canonical placement string the window is keyed by.
     pub key: String,
-    /// Consecutive frames held (`1 - offsets[0]`, or the stack depth).
     pub span: u32,
-    /// Bytes of one processed frame (`0` when the env's resolution was not
-    /// derivable, so a budget cannot be computed from it).
+    /// `0` when the env's camera size is unknown.
     pub frame_bytes: u64,
 }
 
-/// A model bound to a Gym env by role: build one with [`resolve`](crate::v1::resolve).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Binding {
-    /// One plan per model input leaf, in tree order.
     pub obs_plans: Vec<ObsPlan>,
-    /// The action vector's plan.
     pub action_plan: ActionPlan,
-    /// Derived from `obs_plans` by [`Binding::new`]; stale if `obs_plans` is mutated afterward.
+    /// Computed from `obs_plans` by [`Binding::new`]: stale if those change.
     stacked: Vec<StackedPlacement>,
     previous: Vec<String>,
     resolve_advisories: Vec<Advisory>,
@@ -108,12 +75,9 @@ pub struct Binding {
     projections: Vec<AppliedProjection>,
 }
 
-/// A named projection a resolve applied, and what it applied to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppliedProjection {
-    /// The projection.
     pub projection: Projection,
-    /// What it discarded or fabricated, for describe and the run record.
     pub target: String,
 }
 
@@ -172,15 +136,11 @@ impl Binding {
         self
     }
 
-    /// The named projections the resolve applied (empty for a lossless one).
     pub fn projections(&self) -> &[AppliedProjection] {
         &self.projections
     }
 
-    /// Human-readable summary of the resolved transformations, ending with a `dropped:` section for
-    /// any env modality this core ignored.
-    ///
-    /// The wording is not a stable cross-language contract.
+    /// For people: the wording may change.
     pub fn describe(&self) -> String {
         let mut summary = describe::describe_binding(self);
         if !self.projections.is_empty() {
@@ -199,8 +159,6 @@ impl Binding {
         summary
     }
 
-    /// Per-env data-loss and fabrication notes (a zero-filled camera, an aspect crop or letterbox, a
-    /// dropped modality): the warning subset of [`describe`](Self::describe).
     pub fn advisories(&self) -> Vec<Advisory> {
         let mut all = self.resolve_advisories.clone();
         all.extend(self.projections.iter().map(|applied| {
@@ -214,8 +172,7 @@ impl Binding {
         all
     }
 
-    /// The observation keys this adapter reads, so a caller can decode only those leaves. Custom
-    /// inputs are excluded: they resolve against the raw host observation.
+    /// Without the custom inputs, which read the raw observation.
     pub fn referenced_obs_keys(&self) -> BTreeSet<String> {
         let mut keys = BTreeSet::new();
         for plan in &self.obs_plans {
@@ -243,7 +200,6 @@ impl Binding {
         keys
     }
 
-    /// Frame-stack depths the model wants, keyed by canonical placement string; only depths above 1 appear.
     pub fn stacks(&self) -> BTreeMap<String, u32> {
         self.stacked
             .iter()
@@ -251,11 +207,7 @@ impl Binding {
             .collect()
     }
 
-    /// Canonical placement strings of the inputs that hold per-episode history: a frame window
-    /// (`stack > 1`) or a previous-action part.
-    ///
-    /// Empty means a step that predicts nothing has no state to advance. A runtime that
-    /// replays chunks must deliver every step to a route with any of these.
+    /// A runtime that replays chunks must deliver every step to a route with any of these.
     pub fn history_keys(&self) -> Vec<String> {
         self.stacked
             .iter()
@@ -264,9 +216,7 @@ impl Binding {
             .collect()
     }
 
-    /// The raw-observation paths the plans read, each once, in plan order: `None` when a
-    /// custom input reads the whole observation. A filled image, state piece or text reads
-    /// nothing.
+    /// `None` when a custom input reads the whole observation.
     pub fn sources(&self) -> Option<Vec<NodePath>> {
         let mut sources: Vec<NodePath> = Vec::new();
         let mut add = |source: &NodePath| {
@@ -285,20 +235,14 @@ impl Binding {
         Some(sources)
     }
 
-    /// Whether any input holds per-episode history (see
-    /// [`history_keys`](Self::history_keys)), without allocating the list.
     pub fn holds_history(&self) -> bool {
         !self.stacked.is_empty() || !self.previous.is_empty()
     }
 
-    /// Whether any state input reads the model's own previous action, so the
-    /// stateful seam has to record every executed action under its step.
     pub fn reads_previous_action(&self) -> bool {
         !self.previous.is_empty()
     }
 
-    /// The frame windows this adapter holds per live episode, for an
-    /// admission-control budget: `num_envs x sum(span x frame_bytes)`.
     pub fn history_windows(&self) -> Vec<HistoryWindow> {
         self.stacked
             .iter()
@@ -310,7 +254,6 @@ impl Binding {
             .collect()
     }
 
-    /// The precomputed frame-stacked placements.
     pub fn stacked_placements(&self) -> &[StackedPlacement] {
         &self.stacked
     }

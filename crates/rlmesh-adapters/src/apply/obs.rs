@@ -81,13 +81,7 @@ pub(crate) fn apply_state(
     Ok(Value::Tensor(state))
 }
 
-/// Convert a raw env observation into the model input payload `Value` tree.
-///
-/// Each plan produces one leaf [`Value`], placed at its `placement` in the tree (creating
-/// `Value::Map`/`Value::List` containers as needed); an empty placement makes that value the
-/// whole payload. Plans may share a role and read the same env source into several positions.
-/// `previous` is the raw action executed at the previous step, read by action-source state
-/// parts; `None` uses their fill.
+/// `previous` is the raw action of the step before; without one its parts read their `fill`.
 pub fn transform_obs(
     plans: &[ObsPlan],
     raw_obs: &BTreeMap<String, Value>,
@@ -149,8 +143,6 @@ pub(crate) fn observe_obs(
 }
 
 struct NodeBuilder {
-    /// `None` until the first placement; the bare-tensor (root) case sets it
-    /// directly, every keyed/indexed case grows a Map/List from an empty Map.
     root: Option<Value>,
 }
 

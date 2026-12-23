@@ -1,50 +1,27 @@
-//! The check-only attributes a state leaf can carry: `frame`, `reference` and `provenance`.
-//!
-//! - **`frame`** qualifies an absolute pose (`proprio/eef_*`, `action/eef_*`): the coordinate frame
-//!   its components are expressed in.
-//! - **`reference`** qualifies a delta command (`action/delta_eef_*`): the pose the controller
-//!   integrates it against, the measured pose (`current`) or the last commanded target (`target`).
-//!   A delta may also carry a `frame`; declared frames must agree.
-//! - **`provenance`** says where a number came from: `sensed`, `estimated` or `privileged`
-//!   (simulator truth). It stops a checkpoint trained on privileged state binding an estimate.
-//!   An env declares one value per leaf; a model declares one, or the set it accepts.
-//!
-//! The three share one mechanism ([`Attr`]). A value outside a vocabulary parses and round-trips
-//! verbatim but is rejected at resolve.
+//! Checked for agreement, never converted. A value outside a vocabulary survives reading and is
+//! refused at resolve.
 
 use serde::{Deserialize, Serialize};
 
-/// The recognized reference frames: the `Frame` vocabulary
-/// (`Literal["world", "robot_base", "tool"]` on the Python side). `tool` is
-/// the frame attached to the end effector (the flange or TCP), where a
-/// wrist-mounted force/torque sensor reads.
+/// `tool` is attached to the end effector (flange or TCP), where a wrist force sensor reads.
 pub const FRAMES: [&str; 3] = ["world", "robot_base", "tool"];
 
-/// The recognized delta references: what an env's Cartesian controller
-/// integrates a delta against, and what a policy was trained against.
+/// What a controller adds a delta to: the measured pose, or the last commanded target.
 pub const REFERENCES: [&str; 2] = ["current", "target"];
 
-/// The recognized provenances: where a state leaf's numbers come from.
 pub const PROVENANCES: [&str; 3] = ["sensed", "estimated", "privileged"];
 
-/// A provenance value, closed: the model side declares an
-/// `AcceptSet` of these (a bare string when one), so an
-/// unknown value round-trips and fails at resolve like an unknown encoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Provenance {
-    /// A physical sensor, or its simulated equivalent.
     Sensed,
-    /// A state estimator's output.
     Estimated,
-    /// Simulator truth with no hardware counterpart.
+    /// Simulator truth with no counterpart in hardware.
     Privileged,
 }
 
 impl Provenance {
-    /// Every value, for consumers exporting the vocabulary.
     pub const ALL: [Self; 3] = [Self::Sensed, Self::Estimated, Self::Privileged];
 
-    /// Wire/display name.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Sensed => "sensed",
@@ -55,19 +32,16 @@ impl Provenance {
 }
 
 impl Provenance {
-    /// The provenance `name` names.
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|value| value.as_str() == name)
     }
 }
 
-/// A declared geometry value, held as a tolerant string (see the module docs).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct FrameRef(String);
 
 impl FrameRef {
-    /// The declared value, verbatim.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -85,21 +59,14 @@ impl core::fmt::Display for FrameRef {
     }
 }
 
-/// Which attribute a rule is about — the only axis on which `frame`,
-/// `reference` and `provenance` differ. The rules themselves are one
-/// implementation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Attr {
-    /// The frame an absolute pose is expressed in.
     Frame,
-    /// The pose a delta is integrated against.
     Reference,
-    /// Where a state leaf's numbers come from.
     Provenance,
 }
 
 impl Attr {
-    /// The wire/field name, used verbatim in every message.
     pub fn name(self) -> &'static str {
         match self {
             Attr::Frame => "frame",
@@ -108,7 +75,6 @@ impl Attr {
         }
     }
 
-    /// The recognized values for this attribute.
     pub fn vocabulary(self) -> &'static [&'static str] {
         match self {
             Attr::Frame => &FRAMES,
@@ -117,8 +83,6 @@ impl Attr {
         }
     }
 
-    /// The `describe` sigil: `@robot_base` for a frame, `~target` for a
-    /// reference, `#sensed` for a provenance (after any `#part`).
     pub fn sigil(self) -> char {
         match self {
             Attr::Frame => '@',
@@ -127,31 +91,20 @@ impl Attr {
         }
     }
 
-    /// Whether `value` is in this attribute's vocabulary.
     pub fn recognizes(self, value: &FrameRef) -> bool {
         self.vocabulary().contains(&value.as_str())
     }
 }
 
-/// Whether a registered role's values are expressed in a reference frame.
-///
-/// Descriptive only: nothing here requires or supplies a frame, and a role that is
-/// `Frameless` still has any declared `frame` checked for agreement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameLaw {
-    /// No frame applies: a scalar, a joint vector, or a delta (qualified by [`ReferenceLaw`]).
     Frameless,
-    /// An absolute Cartesian pose: its numbers mean nothing without their frame.
     Framed,
 }
 
-/// Whether a registered role is a delta integrated against a reference pose —
-/// the delta-role mirror of [`FrameLaw`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReferenceLaw {
-    /// Not a delta: nothing is integrated, so there is no reference pose.
     Unreferenced,
-    /// A per-step delta, qualified by the reference pose the controller adds it to.
     Referenced,
 }
 

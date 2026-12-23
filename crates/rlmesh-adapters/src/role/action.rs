@@ -280,7 +280,7 @@ pub(super) fn plan_action(
         };
         let env_key: LeafKey = (role.clone(), env_component.part.clone(), None);
         if seen_env.insert(env_key.clone(), ()).is_some() {
-            // A repeated role would resolve every copy against the same model slice.
+            // A repeated role would drive every copy from the same model slice.
             return Err(err(
                 ErrorCode::Duplicate,
                 match &env_key.1 {
@@ -502,7 +502,6 @@ pub(super) fn plan_action(
     })
 }
 
-/// Warns when a thresholded binary command decides the same for every value in its working range.
 fn stuck_binary_advisory(role: &str, segment: &ActionSegment, advisories: &mut Vec<Advisory>) {
     let Some((low, high)) = segment.working_range else {
         return;
@@ -662,9 +661,8 @@ fn check_unit(
     Ok(Some(factor))
 }
 
-/// Refuses a model whose own scale already is the `factor` between its unit and the one `delivered`.
-/// The unit is on the env's side of the scale, so the two together would convert twice, and either
-/// may be the one that was meant. `means` says what the model's values are at a scale.
+/// The unit is on the env's side of the scale, so a scale that already is the `factor` would
+/// convert twice, and either may be the one that was meant.
 pub(super) fn twice(
     of: &str,
     (scale, axis_scale): (Option<f64>, Option<&[f64]>),
@@ -695,7 +693,6 @@ pub(super) fn twice(
     ))
 }
 
-/// `value` to six significant digits.
 pub(super) fn tidy(value: f64) -> f64 {
     format!("{value:.5e}").parse().unwrap_or(value)
 }

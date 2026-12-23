@@ -1,10 +1,5 @@
-//! An ordered preference list of a frozen vocabulary value, tolerant of unknown entries.
-//!
-//! An [`AcceptSet`] is a bare string on the wire when it holds one value and a list when a side
-//! accepts several (`["rot6d", "quat_xyzw"]`); the resolver reads it in preference order. Unknown
-//! strings parse and round-trip but are skipped by [`AcceptSet::known`], so a reader degrades
-//! gracefully: the recognized subset still negotiates, and a wholly unrecognized declaration is a
-//! typed error at resolve, never at parse.
+//! Unknown entries are kept and skipped, so an older build still negotiates over the ones it knows.
+//! A set with none of those is refused at resolve, not when read.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -14,8 +9,6 @@ use serde::de::{self, SeqAccess, Visitor};
 use serde::ser::SerializeSeq;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-/// A closed wire vocabulary: a value with a canonical wire string, parseable
-/// back from one.
 pub trait WireVocab: Copy + Eq + Sized {
     fn from_wire(name: &str) -> Option<Self>;
     fn as_wire(self) -> &'static str;
@@ -43,26 +36,19 @@ impl<T: WireVocab> Entry<T> {
     }
 }
 
-/// An ordered, non-empty preference list of a frozen vocabulary value.
-///
-/// Entries are de-duplicated by wire string, keeping first-seen order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AcceptSet<T> {
-    // Invariant: non-empty. Enforced by the deserializer (a list must name at
-    // least one encoding) and by `single`.
+    // Never empty.
     entries: Vec<Entry<T>>,
 }
 
 impl<T: WireVocab> AcceptSet<T> {
-    /// A single recognized value — the common (pre-accept-set) declaration.
     pub fn single(value: T) -> Self {
         AcceptSet {
             entries: vec![Entry::Known(value)],
         }
     }
 
-    /// The recognized `values` in preference order, repeats dropped; `None` when there are
-    /// none.
     pub fn of(values: impl IntoIterator<Item = T>) -> Option<Self> {
         let mut entries: Vec<Entry<T>> = Vec::new();
         for value in values {
@@ -73,8 +59,6 @@ impl<T: WireVocab> AcceptSet<T> {
         (!entries.is_empty()).then_some(AcceptSet { entries })
     }
 
-    /// The recognized values, in declared preference order (unknown entries
-    /// skipped).
     pub fn known(&self) -> impl Iterator<Item = T> + '_ {
         self.entries.iter().filter_map(|entry| match entry {
             Entry::Known(value) => Some(*value),
@@ -82,17 +66,14 @@ impl<T: WireVocab> AcceptSet<T> {
         })
     }
 
-    /// The first recognized value, if any.
     pub fn first_known(&self) -> Option<T> {
         self.known().next()
     }
 
-    /// Whether `value` appears among the recognized entries.
     pub fn accepts(&self, value: T) -> bool {
         self.known().any(|known| known == value)
     }
 
-    /// The declared entries as wire strings (known and unknown), for messages.
     pub fn wire_names(&self) -> Vec<&str> {
         self.entries.iter().map(Entry::wire).collect()
     }
@@ -100,8 +81,7 @@ impl<T: WireVocab> AcceptSet<T> {
 
 impl<T: WireVocab> Serialize for AcceptSet<T> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        // A single entry serializes as a bare string so single-value wire forms stay byte-identical;
-        // a list appears only when more than one encoding is declared.
+        // One entry is a bare string: that is how a single value was always written.
         if let [only] = self.entries.as_slice() {
             return serializer.serialize_str(only.wire());
         }

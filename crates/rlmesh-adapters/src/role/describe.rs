@@ -426,7 +426,7 @@ fn describe_state(plan: &StatePlan) -> String {
         if let Some(index) = piece.index {
             let _ = write!(note, "[{index}]");
         } else if let Some(dim) = piece.dim {
-            // Note a model-side truncation only when it narrows the env slice further.
+            // Only a cut that narrows the env's slice further.
             if piece.src_dim != Some(dim) && piece.gather.is_none() {
                 let _ = write!(note, "[:{dim}]");
             }

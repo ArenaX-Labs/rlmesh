@@ -14,16 +14,13 @@ fn is_default_fill(fill: &f64) -> bool {
     *fill == 0.0
 }
 
-/// Where a [`ConcatPart`] reads its value from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PartSource {
-    /// An env state feature matched by role (the default, omitted on the wire).
     #[default]
     Observation,
-    /// The model's own output actuator of the same `(role, part)`: the raw
-    /// action it emitted at the previous step, in model order, before any
-    /// affine; `fill` before the episode's first action.
+    /// What the model itself emitted for this role at the previous step, before the actuator's
+    /// scale and offset; `fill` before the first action.
     Action,
 }
 
@@ -31,89 +28,60 @@ fn is_observation(source: &PartSource) -> bool {
     *source == PartSource::Observation
 }
 
-/// One part of a [`State`] concat, sourced from an env state feature.
-///
-/// Deserializes from a bare string (a role-only part) or an object with the full field set; a
-/// role-only part serializes back to a bare string. A part with no `role` is a constant that
-/// contributes `dim` copies of `fill`. A part with `source: "action"` reads the model's own
-/// previous output for the role and carries only `part`, `labels`, `dim` and `fill`.
+/// A part with only a role is written as a bare string. One without a role is a constant: `dim`
+/// times `fill`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ConcatPart {
-    /// The env state feature this part reads, or `None` for a constant part.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
-    /// Where the value comes from: the env (default) or the model's own
-    /// previous action for the role.
     #[serde(default, skip_serializing_if = "is_observation")]
     pub source: PartSource,
-    /// Rotation encoding(s) the model accepts for this part, in preference order. The env's
-    /// native encoding is used when listed, else it is converted into the first entry. A
-    /// custom-encoding object (`{base, ...}`) resolves as its `base`.
+    /// In preference order: the env's own encoding when it is listed, else the first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encoding: Option<StateEncoding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dim: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub index: Option<u32>,
-    /// Target value range. Values are mapped affinely from the env feature's source range into
-    /// this one; with no source range on the env side this is a no-op, not a clamp.
+    /// Maps the env's range onto this one. Without a range on the env's side it does nothing: it
+    /// does not clamp.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub range: Option<(f64, f64)>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub optional: bool,
-    /// The value this part contributes when it has no env source: the constant
-    /// of a role-less part, or the fill of an `optional` role the env lacks.
     #[serde(default, skip_serializing_if = "is_default_fill")]
     pub fill: f64,
-    /// A fixed rotation right-multiplied onto the env's rotation
-    /// (`R_out = R_in @ R(post_rotate)`) before it is re-encoded -- the rigid
-    /// re-frame a checkpoint was trained against.
+    /// `R_out = R_in @ post_rotate`, before the value is re-encoded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub post_rotate: Option<RotationLiteral>,
-    /// Model-side affine, applied after the range map: `value * scale + offset`.
+    /// `value * scale + offset`, after the range map.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset: Option<f64>,
-    /// The per-axis forms of `scale`/`offset`, one value per axis in this
-    /// part's own label order (the resolved width otherwise).
+    /// One value per axis, in this part's own label order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub axis_scale: Option<Vec<f64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub axis_offset: Option<Vec<f64>>,
-    /// The coordinate frame the checkpoint was trained to read this part in,
-    /// when the role is an absolute pose.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<FrameRef>,
-    /// Where the checkpoint expects this part's numbers to come from: one
-    /// provenance, or the set it accepts (a bare string on the wire when
-    /// one). Against an env that publishes the role under several, the set
-    /// picks the leaf; a value the env contradicts is a resolve error.
+    /// Also picks the leaf where an env publishes the role under several.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provenance: Option<AcceptSet<Provenance>>,
-    /// The body part this part reads, when the role repeats across a body
-    /// (`left_arm`, ...): an identity key the resolver matches on. `None`
-    /// binds the env's only leaf of the role; a constant part may not carry one.
+    /// For a role that repeats on a body. `None` takes the env's only leaf of the role.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub part: Option<String>,
-    /// The axis names this part reads, in the order the checkpoint was
-    /// trained on. Fixes `dim`; must name the same set as the env leaf's
-    /// labels, and a differing order is a permutation. A constant part may
-    /// not carry them.
+    /// In the checkpoint's order: the env's axes are reordered by these names, and both sides must
+    /// name the same set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub labels: Option<Vec<String>>,
-    /// The gripper polarity the checkpoint reads (`proprio/gripper`):
-    /// openness (`open`) or closedness (`close`); see
-    /// `Polarity`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub polarity: Option<crate::spec::Polarity>,
-    /// The SI size of one unit of this reading (0.0174533 for degrees), on the env's or robot's
-    /// side of this part's own `scale` and `offset`: of what they take. An env that declares
-    /// another one is refused unless the spec allows `convert_units`.
+    /// The SI size of one unit (0.0174533 for degrees), on the env's side of this part's own
+    /// `scale` and `offset`: of what they take.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit: Option<f64>,
-    /// Unrecognized additive fields, retained for round-trip and surfaced to the
-    /// publish-door `reject_unknowns` guard.
     #[serde(flatten)]
     pub unknown: BTreeMap<String, serde_json::Value>,
 }
@@ -146,7 +114,6 @@ impl Default for ConcatPart {
 }
 
 impl ConcatPart {
-    /// A part reading the whole env state feature `role`.
     pub fn new(role: impl Into<String>) -> Self {
         Self {
             role: Some(role.into()),
@@ -429,7 +396,6 @@ impl Serialize for PartWrapper<'_> {
     }
 }
 
-/// Container kind for a resolved state value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum StateContainer {
@@ -438,10 +404,6 @@ pub enum StateContainer {
     List,
 }
 
-/// A numeric state input expected by a model.
-///
-/// `components` must be non-empty; a single role is one role-only part. Placement is the tree
-/// position the leaf sits at.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "StateWire")]
 pub struct State {
@@ -455,18 +417,14 @@ pub struct State {
     pub reshape: Option<Vec<i64>>,
     #[serde(default, skip_serializing_if = "is_default_container")]
     pub container: StateContainer,
-    /// Clamp the assembled vector to `(low, high)`, after every part's own
-    /// transforms and before `pad_to` (legged_gym's `clip_obs`).
+    /// After every part's own transforms and before the pad, as legged_gym's `clip_obs`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clip: Option<(f64, f64)>,
-    /// Unrecognized additive fields, retained for round-trip and surfaced to the
-    /// publish-door `reject_unknowns` guard.
     #[serde(flatten)]
     pub unknown: BTreeMap<String, serde_json::Value>,
 }
 
 impl State {
-    /// A state input concatenating `components`, delivered as a `float32` array.
     pub fn new(components: impl IntoIterator<Item = ConcatPart>) -> Self {
         Self {
             components: components.into_iter().collect(),

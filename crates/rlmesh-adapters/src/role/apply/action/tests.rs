@@ -404,7 +404,6 @@ fn a_polarity_flip_sends_what_invert_sends_on_any_range() {
                 env.offset = on(4).then_some(0.1);
                 env.binary = on(5);
                 env.threshold = (on(5) && on(6)).then_some(-0.5);
-                // The bridge flips when the delivered polarity disagrees with the env's.
                 let reversed = on(0) ^ on(3);
                 let mut flipped = (model.clone(), env.clone());
                 flipped.0.polarity = Some(Polarity::Open);

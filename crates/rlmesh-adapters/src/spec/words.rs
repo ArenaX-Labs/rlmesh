@@ -1,5 +1,5 @@
-//! The open vocabularies of a declaration. A reader keeps a word it does not know, so a newer
-//! declaration survives it; an author's misspelling reads the same, so the author is warned.
+//! A reader keeps a word it does not know, for it may come from a newer build. An author's
+//! misspelling looks the same, so the author is warned.
 
 use serde_json::Value;
 
@@ -9,8 +9,6 @@ use super::{
 use crate::apply::RESAMPLES;
 use rlmesh_protocol::spec::Projection;
 
-/// What to tell the author who wrote `word` in `field`, or `None` when this build knows the word
-/// or the field takes no open vocabulary.
 pub fn unknown_word(field: &str, word: &str) -> Option<String> {
     let known = match field {
         "encoding" => RotationEncoding::ALL.map(RotationEncoding::as_str).to_vec(),
@@ -32,7 +30,6 @@ pub fn unknown_word(field: &str, word: &str) -> Option<String> {
     })
 }
 
-/// [`unknown_word`] over a declaration's JSON form, each word once.
 pub fn unknown_words(declaration: &Value) -> Vec<String> {
     fn walk(field: &str, value: &Value, found: &mut Vec<String>) {
         match value {
@@ -60,7 +57,6 @@ mod tests {
     fn each_unknown_word_is_named_once_beside_the_known_ones() {
         let words = unknown_words(&serde_json::json!({
             "input": {
-                // A dict node may be named like a field.
                 "frame": {"type": "state", "components": [
                     {"role": "proprio/eef_rot", "encoding": ["quat", "rot6d"], "frame": "tool"},
                     {"role": "proprio/eef_rot", "part": "left", "encoding": "quat"}]},

@@ -1,38 +1,25 @@
 use rlmesh_protocol::spec::rotation::Rotation;
 use serde::{Deserialize, Serialize};
 
-/// Rotation representation of a state feature or action component.
-///
-/// The vocabulary is closed on both sides. On the observation side an unknown value parses,
-/// round-trips and fails at resolve naming it; on the action side
-/// [`ActionEncoding`](super::ActionEncoding) rejects an unknown value at parse.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RotationEncoding {
     QuatXyzw,
     QuatWxyz,
     AxisAngle,
-    /// The standard 6D rotation (Zhou et al. 2019): the rotation matrix's first
-    /// two columns concatenated, `[m00, m10, m20, m01, m11, m21]`.
+    /// The matrix's first two columns, one after the other: `[m00, m10, m20, m01, m11, m21]` (Zhou
+    /// et al. 2019).
     Rot6d,
     #[serde(rename = "rot6d_rowmajor")]
     Rot6dRowMajor,
-    /// Roll-pitch-yaw `[roll, pitch, yaw]` (radians), extrinsic XYZ:
-    /// `R = Rz(yaw) * Ry(pitch) * Rx(roll)` (the ROS / scipy lowercase
-    /// `'xyz'` convention; pitch is recovered in `[-pi/2, pi/2]`).
+    /// Extrinsic roll, pitch, yaw: `R = Rz(yaw) * Ry(pitch) * Rx(roll)`, scipy's lowercase `'xyz'`.
     EulerXyz,
-    /// Projected gravity: the gravity direction expressed in the body frame,
-    /// `R_world_from_base^T · (0, 0, -1)`, the 3-vector every locomotion
-    /// checkpoint reads instead of an orientation. An identity orientation yields `(0, 0, -1)`.
-    ///
-    /// A sink, not a rotation: any encoding converts into it, but it carries only a direction,
-    /// so nothing converts out of it. A `gravity_xyz` source binds only a reader that wants
-    /// `gravity_xyz`, a `post_rotate` cannot decode it, and no action component can use it.
+    /// The direction of gravity in the body frame, `R_world_from_base^T * (0, 0, -1)`. It has no
+    /// yaw, so any encoding converts into it and none out of it.
     GravityXyz,
 }
 
 impl RotationEncoding {
-    /// Every encoding, for consumers exporting the vocabulary.
     pub const ALL: [Self; 7] = [
         Self::QuatXyzw,
         Self::QuatWxyz,
@@ -43,7 +30,6 @@ impl RotationEncoding {
         Self::GravityXyz,
     ];
 
-    /// Definitional width of this encoding (the `ROTATION_DIMS` law).
     pub const fn dims(self) -> u32 {
         match self {
             Self::QuatXyzw | Self::QuatWxyz => 4,
@@ -52,13 +38,10 @@ impl RotationEncoding {
         }
     }
 
-    /// Whether this encoding is a sink: a direction a rotation projects to,
-    /// which nothing decodes back into a rotation (the direction law).
     pub const fn is_sink(self) -> bool {
         matches!(self, Self::GravityXyz)
     }
 
-    /// Wire/display name (matches the JSON form).
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::QuatXyzw => "quat_xyzw",

@@ -2,8 +2,7 @@ use crate::role::apply::Codec;
 use rlmesh_protocol::spec::apply::ApplyError;
 use rlmesh_protocol::spec::image::Image;
 
-/// The JPEG codec: `jpeg-encoder` (pinned exactly) to encode, the `image`
-/// crate's reader to decode, so only one codec is vendored.
+/// The encoder is pinned to one exact version: another may write other bytes than the vectors.
 pub struct Jpeg;
 
 impl Codec for Jpeg {

@@ -1,11 +1,6 @@
-//! The strict-v1 gate, a post-parse pass separate from the always-tolerant serde codec.
-//!
-//! - An unknown *bare* field on a recognized kind is must-understand and fails, at both
-//!   publish and read. A field in the reserved `x-`/`ext.` namespace is safe to ignore and
-//!   passes.
-//! - An unknown *kind* fails at publish only. Read keeps it for relay and the resolver
-//!   decides: ignored with an advisory unless a model input references it, then
-//!   `UnsupportedKind`.
+//! An unknown field on a known kind is refused when published and when read: a default in its place
+//! would be a silent error. One marked `x-` or `ext.` may be ignored. An unknown kind is refused
+//! only when published; the resolver ignores it unless a model input asks for it.
 
 use std::collections::BTreeMap;
 
@@ -17,15 +12,12 @@ use super::action::Action;
 use super::env_tags::{EnvTags, ObsLeaf, ObsNode};
 use super::model::{InputNode, ModelLeaf, ModelSpec};
 
-/// Reject any bare unknown field **or** unknown leaf kind in an env spec (the
-/// PUBLISH gate: an author's own core must understand every kind and bare field).
 pub fn reject_unknowns_env(tags: &EnvTags) -> Result<(), String> {
     walk_obs(&tags.observation, &NodePath::root(), true)?;
     reject_action(&tags.action, "action")?;
     reject_unsanctioned_roles_env(tags, RolePolicy::Passthrough)
 }
 
-/// Reject any bare unknown field **or** unknown leaf kind in a model spec.
 pub fn reject_unknowns_model(spec: &ModelSpec) -> Result<(), String> {
     spec.timing.check()?;
     walk_input(&spec.input, &NodePath::root(), true)?;
@@ -33,31 +25,22 @@ pub fn reject_unknowns_model(spec: &ModelSpec) -> Result<(), String> {
     reject_unsanctioned_roles_model(spec, RolePolicy::Passthrough)
 }
 
-/// Reject only *bare* unknown fields in an env spec, tolerating unknown kinds
-/// (the READ taint: a peer's bare additive field is fail-closed, but an unknown
-/// *kind* is the resolver's to ignore-or-fail, not this pass's).
 pub fn reject_bare_fields_env(tags: &EnvTags) -> Result<(), String> {
     walk_obs(&tags.observation, &NodePath::root(), false)?;
     reject_action(&tags.action, "action")
 }
 
-/// Reject only *bare* unknown fields in a model spec (the READ taint).
 pub fn reject_bare_fields_model(spec: &ModelSpec) -> Result<(), String> {
     walk_input(&spec.input, &NodePath::root(), false)?;
     reject_action(&spec.output, "output")
 }
 
-/// The publish-gate policy for ad-hoc (unregistered) roles, from most to
-/// least permissive.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RolePolicy {
-    /// Every role passes -- the open vocabulary (an authoring nudge only).
     Passthrough,
-    /// Ad-hoc roles are rejected, but the `x/` escape is allowed: registered roles
-    /// or explicit escapes, no *accidental* ad-hoc.
+    /// Registered roles and the `x/` escape.
     Strict,
-    /// Every unregistered role is rejected, even the `x/` escape: a registered-only
-    /// lockdown, the absolute tier.
+    /// Registered roles only.
     Forbid,
 }
 
@@ -89,13 +72,11 @@ fn reject_role(role: &str, locus: &str, policy: RolePolicy) -> Result<(), String
     Ok(())
 }
 
-/// Reject any role an env spec declares that `policy` disallows.
 pub fn reject_unsanctioned_roles_env(tags: &EnvTags, policy: RolePolicy) -> Result<(), String> {
     walk_obs_roles(&tags.observation, &NodePath::root(), policy)?;
     reject_action_roles(&tags.action, "action", policy)
 }
 
-/// Reject any role a model spec declares that `policy` disallows.
 pub fn reject_unsanctioned_roles_model(spec: &ModelSpec, policy: RolePolicy) -> Result<(), String> {
     walk_input_roles(&spec.input, &NodePath::root(), policy)?;
     reject_action_roles(&spec.output, "output", policy)
@@ -244,7 +225,6 @@ fn model_leaf(leaf: &ModelLeaf, path: &NodePath, reject_kinds: bool) -> Result<(
     }
 }
 
-/// `path` below the spec's field `root`: `observation.camera`, `input[0]`.
 fn at(root: &str, path: &NodePath) -> String {
     let below = path.to_string();
     if path == &NodePath::root() {

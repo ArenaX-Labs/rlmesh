@@ -7,8 +7,6 @@ use rlmesh_spaces::{
 };
 use serde_json::{Map, Value, json};
 
-/// A space that cannot be rendered (no spec at all, or typed Box bounds whose
-/// bytes do not decode in the space's dtype), or JSON that is no space.
 #[derive(Debug, thiserror::Error)]
 pub enum SpaceJsonError {
     #[error("space spec is missing")]
@@ -19,7 +17,6 @@ pub enum SpaceJsonError {
     Json(String),
 }
 
-/// The canonical kind name (`"box"`, `"multi_discrete"`, ...).
 pub fn space_kind_name(space: &SpaceSpec) -> &'static str {
     match space.spec.as_ref() {
         Some(SpaceKind::Box(_)) => "box",
@@ -33,7 +30,6 @@ pub fn space_kind_name(space: &SpaceSpec) -> &'static str {
     }
 }
 
-/// The dtype's display name; an unspecified dtype surfaces as `float32`.
 pub fn space_dtype_name(dtype: DType) -> &'static str {
     match dtype {
         DType::Unspecified => "float32",
@@ -41,8 +37,6 @@ pub fn space_dtype_name(dtype: DType) -> &'static str {
     }
 }
 
-/// Render a space as `{"kind", "shape", "dtype", "details"}`, nested spaces
-/// recursively in the same form.
 pub fn space_spec_to_json(space: &SpaceSpec) -> Result<Value, SpaceJsonError> {
     Ok(json!({
         "kind": space_kind_name(space),
@@ -52,11 +46,8 @@ pub fn space_spec_to_json(space: &SpaceSpec) -> Result<Value, SpaceJsonError> {
     }))
 }
 
-/// The inverse of [`space_spec_to_json`], exact for every valid spec it
-/// renders: integer bounds keep their dtype's bytes, float bounds their bits,
-/// and a `null` bound is that edge's infinity. A composite's dtype is
-/// unspecified. A Dict takes its key order from `details.keys` when present,
-/// else from the object.
+/// Exact for every valid space: integer bounds keep their dtype's bytes, float bounds their bits,
+/// and `null` is that edge's infinity. A Dict's order comes from `details.keys` when it is there.
 pub fn space_spec_from_json(value: &Value) -> Result<SpaceSpec, SpaceJsonError> {
     let field = |name: &str| value.get(name).ok_or_else(|| json_error(name));
     let kind = field("kind")?.as_str().ok_or_else(|| json_error("kind"))?;
@@ -337,7 +328,7 @@ fn typed(bytes: &[u8], dtype: DType) -> Result<Value, SpaceJsonError> {
             .into_iter()
             .map(|scalar| match scalar {
                 Scalar::Bool(value) => Value::from(value),
-                // `Uint64` decodes into a wrapped i64; reinterpret so values above i64::MAX stay positive.
+                // A `Uint64` decodes into a wrapped i64.
                 Scalar::Int(_) if dtype == DType::Uint64 => Value::from(scalar.as_u64()),
                 Scalar::Int(value) => Value::from(value),
                 Scalar::Float(value) => Value::from(value),

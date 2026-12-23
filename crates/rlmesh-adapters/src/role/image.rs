@@ -18,19 +18,14 @@ use rlmesh_protocol::wire::part::DType;
 
 const MAX_STACK_SPAN: i32 = 128;
 
-/// A model's training-time center crop.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Crop {
-    /// Side fraction kept on each axis.
     fraction: f64,
-    /// The area fraction, when the spec declared it that way.
     area: Option<f64>,
-    /// An integer cut before the resize (`slice`), rather than the box the resize samples
-    /// through (`zoom`).
+    /// Cut to whole pixels before the resize (`slice`), or sampled through by it (`zoom`).
     slice: bool,
 }
 
-/// What an image declaration's names and crop resolve to.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Checked {
     resample: Resample,

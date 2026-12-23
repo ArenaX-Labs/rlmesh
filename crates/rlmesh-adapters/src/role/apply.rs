@@ -1,11 +1,5 @@
-//! Running a Gym binding's plans: one env camera frame to a model image, a model state's
-//! sources to its vector, and a model action to the env's.
-//!
-//! Values are carried in `f32` between steps, each step computed in `f64` (rotations, affines)
-//! or `f32` (range maps). Casts are NumPy `astype`, with integer targets refusing
-//! non-integral or out-of-range values.
-//!
-//! The JPEG round trip is the host's ([`Codec`]): this crate carries no image codec.
+//! Values are `f32` between the steps; rotations and affines are computed in `f64`, range maps in
+//! `f32`.
 
 mod action;
 mod geometry;
@@ -18,15 +12,10 @@ use rlmesh_protocol::wire::part::DType;
 pub(in crate::role) use action::{stuck_splits, with_threshold};
 pub use image::Codec;
 
-/// A dense little-endian, C-contiguous array the host reads out of its
-/// observation.
 #[derive(Clone, Copy, Debug)]
 pub struct Array<'a> {
-    /// Its element type.
     pub dtype: DType,
-    /// Its shape.
     pub shape: &'a [usize],
-    /// `product(shape) × dtype size` bytes.
     pub data: &'a [u8],
 }
 

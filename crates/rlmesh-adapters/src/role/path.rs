@@ -1,58 +1,42 @@
-//! Structured paths into a (possibly nested) observation or payload tree.
-//!
-//! A path is an ordered list of [`PathSeg`] steps; an empty path is the root. A `Key` segment is a
-//! `Dict` descent and an `Index` segment a `Tuple` descent, so a literal key containing a dot is
-//! one segment.
-//!
-//! The same type is a source (env side: where a feature is read from) and a placement (model
-//! side: where a produced tensor lands).
+//! A `Key` is one step whatever it contains, so a key with a dot in it is not two. Its text form
+//! does not tell the two apart.
 
 use core::fmt;
 
-/// One step into a nested tree: a `Dict` key or a `Tuple` index.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PathSeg {
-    /// A `Dict` key.
     Key(String),
-    /// A `Tuple` position.
     Index(usize),
 }
 
-/// An ordered path into an observation or payload tree. Empty = the root.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct NodePath(pub Vec<PathSeg>);
 
 impl NodePath {
-    /// The root path (empty) — the whole single-leaf space / bare payload.
     pub fn root() -> Self {
         NodePath(Vec::new())
     }
 
-    /// Whether this is the root (empty) path.
     pub fn is_root(&self) -> bool {
         self.0.is_empty()
     }
 
-    /// This path extended by a `Dict` key.
     pub fn push_key(&self, key: impl Into<String>) -> Self {
         let mut segments = self.0.clone();
         segments.push(PathSeg::Key(key.into()));
         NodePath(segments)
     }
 
-    /// This path extended by a `Tuple` index.
     pub fn push_index(&self, index: usize) -> Self {
         let mut segments = self.0.clone();
         segments.push(PathSeg::Index(index));
         NodePath(segments)
     }
 
-    /// The first segment, if any: the top-level observation entry a source lives under.
     pub fn first(&self) -> Option<&PathSeg> {
         self.0.first()
     }
 
-    /// The segments after the first, as a borrowed slice.
     pub fn rest(&self) -> &[PathSeg] {
         self.0.get(1..).unwrap_or(&[])
     }

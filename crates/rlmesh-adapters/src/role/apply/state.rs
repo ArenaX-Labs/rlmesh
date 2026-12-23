@@ -16,7 +16,7 @@ fn reshape(shape_spec: &[i64], len: usize) -> Result<Vec<usize>, ApplyError> {
         } else if dim < 0 {
             return Err(err(format!("invalid reshape dimension {dim}")));
         } else {
-            // checked: reshape elements are uncapped on the wire, so the product can overflow usize.
+            // The wire does not cap these, so their product can overflow.
             known = known
                 .checked_mul(dim as usize)
                 .ok_or_else(|| err(format!("reshape dimensions {shape_spec:?} overflow")))?;
@@ -70,7 +70,7 @@ pub(super) fn apply_affine(
     let sign = if invert { -1.0 } else { 1.0 };
     for (i, entry) in value.iter_mut().enumerate() {
         let s = sign * scale.unwrap_or(1.0) * axis(axis_scale, i, 1.0);
-        // `invert` reflects about the range's centre: `reflect - value`, with `reflect` its `low + high`.
+        // `invert` mirrors about the range's centre; `reflect` is its `low + high`.
         let o = sign * (offset.unwrap_or(0.0) + axis(axis_offset, i, 0.0))
             + if invert { reflect } else { 0.0 }
             - threshold.unwrap_or(0.0);
@@ -79,11 +79,8 @@ pub(super) fn apply_affine(
 }
 
 impl StatePlan {
-    /// The state vector: `read` gives an env-sourced piece's raw value as a
-    /// flat `f32` vector, and `previous` is the raw action the model executed
-    /// at the previous step (in model order, the action plan's width), read
-    /// by any action-source piece; `None` is the episode's first step, where
-    /// such a piece reads its `fill`.
+    /// `previous` is the raw action of the step before, in the model's order; `None` at the first
+    /// step, where such a piece reads its `fill`.
     pub fn apply(
         &self,
         read: &mut dyn FnMut(&StatePiece) -> Result<Vec<f32>, ApplyError>,
@@ -208,7 +205,8 @@ impl StatePlan {
             );
             state.extend(value);
         }
-        // The container clamp sits after every part's transforms and before the pad, so a pad slot is never clamped to non-zero.
+        // After every part's own transforms and before the pad, so a pad slot is never clamped to
+        // something else than zero.
         if let Some((low, high)) = plan.clip {
             let (low, high) = (low as f32, high as f32);
             for entry in &mut state {

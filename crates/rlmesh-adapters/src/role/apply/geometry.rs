@@ -21,8 +21,7 @@ fn check_source(value: &[f32], source: Rotation) -> Result<(), ApplyError> {
     Ok(())
 }
 
-/// Convert a flat rotation vector between encodings, right-multiplying a fixed
-/// `post` rotation onto it first (`R_out = R_in @ post`).
+/// `R_out = R_in @ post`.
 pub fn convert_rotation_with(
     value: &[f32],
     source: Rotation,

@@ -53,11 +53,7 @@ macro_rules! resolve_walk {
     }};
 }
 
-/// Resolve a [`NodePath`] source against the raw-obs *envelope*: the top-level
-/// `BTreeMap` whose entries are keyed by the first path segment (a Dict-rooted
-/// source) or by the reserved root key (an empty or Tuple-rooted source whose
-/// whole `Value` is one envelope entry — see `envelope_key`), then walk the
-/// remaining segments with [`resolve_source`].
+/// An observation that is no Dict sits whole under `OBS_ROOT_KEY`.
 pub fn resolve_in_obs<'obs>(
     raw_obs: &'obs BTreeMap<String, Value>,
     source: &NodePath,
@@ -78,11 +74,6 @@ pub fn resolve_in_obs<'obs>(
     resolve_source(entry, remaining)
 }
 
-/// Resolve a structured path into a (possibly nested) value tree.
-///
-/// An empty path returns the value itself, a `Key` step descends a
-/// [`Value::Map`] and an `Index` step a [`Value::List`]; a shape that cannot
-/// take the next step is an error, never a silent miss.
 pub fn resolve_source<'obs>(
     root: &'obs Value,
     path: &[PathSeg],
@@ -120,9 +111,6 @@ pub fn resolve_source<'obs>(
     )
 }
 
-/// Mutable variant of [`resolve_source`]: walk a [`NodePath`] into a `Value`
-/// tree, returning a mutable reference to the addressed node (the whole tree for
-/// the root/empty path).
 pub fn resolve_source_mut<'obs>(
     root: &'obs mut Value,
     path: &NodePath,
@@ -167,7 +155,6 @@ fn value_kind(value: &Value) -> &'static str {
     }
 }
 
-/// Return a flat float32 vector from a raw numeric value.
 pub fn numeric_vector(value: &Value) -> Result<Vec<f32>, ApplyError> {
     match value {
         Value::None => Err(ApplyError::new("expected a numeric value, got None")),

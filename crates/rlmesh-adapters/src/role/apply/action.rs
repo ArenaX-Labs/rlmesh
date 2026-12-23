@@ -6,7 +6,6 @@ use rlmesh_protocol::spec::apply::ApplyError;
 use rlmesh_protocol::spec::rotation::proper;
 
 impl ActionPlan {
-    /// The env action vector for one model action (`f32`, in model order).
     pub fn apply(&self, action: &[f32]) -> Result<Vec<f32>, ApplyError> {
         let plan = self;
         if action.len() != plan.in_dim as usize {
@@ -57,9 +56,9 @@ impl ActionPlan {
             let mapped = piece;
             let mut piece = corrected(segment, &mapped, reflect, true);
             if segment.binarize {
-                // The decision keeps `invert` a sign change, so a declared `threshold` splits where it
-                // always has; with none, the split is the working range's middle, carried through
-                // the same signs and scales (zero for a range symmetric about zero).
+                // In the decision `invert` stays a sign change, so a declared `threshold` splits
+                // where it always has. Without one the split is the range's middle, carried through
+                // the same signs and scales.
                 let mut decision = corrected(segment, &mapped, 0.0, true);
                 let thresholded = segment.threshold.is_some() || segment.model_threshold.is_some();
                 if !thresholded && reflect != 0.0 {
@@ -76,7 +75,7 @@ impl ActionPlan {
                 }
                 let (low, high) = segment.binary_levels;
                 for (entry, decided) in piece.iter_mut().zip(decision) {
-                    // TODO: verify intended binary-gripper behavior at raw 0.0. A robot is only
+                    // TODO: a value exactly on the split passes through unsnapped; a robot is only
                     // ever given one of the two levels.
                     if thresholded || decided != 0.0 || plan.drops_nonfinite {
                         *entry = if decided >= 0.0 { high } else { low } as f32;
@@ -101,21 +100,17 @@ impl ActionPlan {
     }
 }
 
-/// An element of a thresholded binary command that decides the same for every value in its
-/// working range.
 pub(in crate::role) struct StuckSplit {
     pub(in crate::role) element: usize,
-    /// Where the decision changes, in the working range's units; `None` when it never does.
+    /// In the working range's units; `None` when the decision never changes.
     pub(in crate::role) split: Option<f64>,
-    /// The split is on the edge of the working range, which decides as the rest of it does.
+    /// The edge itself decides as the rest of the range does.
     pub(in crate::role) at_edge: bool,
     pub(in crate::role) open: bool,
-    /// The threshold that splits the working range in the middle, on the side that declares one
-    /// (the env's when both do).
+    /// On the side that declares one, the env's when both do.
     pub(in crate::role) threshold: Option<f64>,
 }
 
-/// `segment` with `threshold` on the side that declares one (the env's when both do).
 pub(in crate::role) fn with_threshold(
     segment: &crate::role::plan::ActionSegment,
     threshold: f64,
@@ -128,8 +123,6 @@ pub(in crate::role) fn with_threshold(
     segment
 }
 
-/// The elements of a thresholded binary command whose decision is the same at both ends of the
-/// working range, and so throughout it.
 pub(in crate::role) fn stuck_splits(segment: &crate::role::plan::ActionSegment) -> Vec<StuckSplit> {
     let (Some((low, high)), Some(declared), true) = (
         segment.working_range,
@@ -179,9 +172,9 @@ pub(in crate::role) fn stuck_splits(segment: &crate::role::plan::ActionSegment) 
         .collect()
 }
 
-/// The model-side corrections, the unit and polarity bridges, the reorder onto the env's axes,
-/// then the env-side corrections. `invert` and the polarity flip reflect about `reflect / 2`
-/// (zero is a sign change); `thresholds` false leaves both sides' `threshold` out.
+/// Each side corrects in its own convention and axis order: the model's scale, offset and invert,
+/// then unit and polarity between the two, the reorder by labels, then the env's. `reflect` is
+/// twice the centre `invert` mirrors about, so zero is a sign change.
 pub(in crate::role) fn corrected(
     segment: &crate::role::plan::ActionSegment,
     mapped: &[f32],

@@ -1,10 +1,3 @@
-//! Derive the internal [`EnvFeatures`] from sparse [`EnvTags`] layered over a gymnasium
-//! space.
-//!
-//! The same rules run at authoring time (when an env publishes tags) and at resolve time
-//! (from the untrusted handshake contract). Every failure names which side disagreed: the
-//! tag or the space.
-
 use crate::advisory::Advisory;
 use crate::path::NodePath;
 use crate::space_view::{SpaceView, SpaceViewKind};
@@ -17,7 +10,6 @@ fn quoted(value: &str) -> String {
     format!("{value:?}")
 }
 
-/// A validation failure while joining tags against a space.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum JoinError {
     #[error("observation key {key:?} does not resolve to a leaf of the observation space")]
@@ -61,16 +53,10 @@ pub enum JoinError {
         labels: usize,
         width: u32,
     },
-    /// The role names a kind prefix this core does not define.
     #[error("{key:?}: {reason}")]
     InvalidRole { key: String, reason: String },
-    /// A whole-leaf tag's labels break the codec rule a `Field` is held to:
-    /// at least one, none repeated.
     #[error("{key:?}: {reason}")]
     InvalidLabels { key: String, reason: String },
-    /// An observation tag under the `action/` kind: a command is an actuator's
-    /// to carry, and a model reads its own previous command with
-    /// `source="action"` (`Previous`), never from an env observation.
     #[error(
         "observation {key:?} declares role {role:?}, an action kind; a command is carried by an \
          actuator, and a model reads its previous action with source=\"action\" (Previous), not \
@@ -162,8 +148,8 @@ fn check_observation_role(role: &str, key: &str) -> Result<()> {
 
 type Result<T> = std::result::Result<T, JoinError>;
 
-/// [`join`], refusing an image tag that contradicts its space, which [`join`] only notes so that an
-/// env already published with one still runs.
+/// [`join`] only notes an image tag that contradicts its space, so that an env already published
+/// with one still runs.
 pub fn join_for_author(
     tags: &EnvTags,
     obs_space: &SpaceView,
@@ -185,7 +171,6 @@ pub fn join_for_author(
     Ok(features)
 }
 
-/// Join the env observation tree and action layout against their spaces.
 pub fn join(
     tags: &EnvTags,
     obs_space: &SpaceView,
@@ -332,8 +317,7 @@ fn join_feature(
 ) -> Result<Vec<EnvFeature>> {
     let path = source.to_string();
     match leaf_tag {
-        // Unknown leaves are intercepted in `join_node` (recorded, not joined);
-        // this arm is unreachable but keeps the match total without a panic.
+        // `join_node` has taken these.
         ObsLeaf::Unknown { .. } => Ok(Vec::new()),
         ObsLeaf::Image(image) => {
             if leaf.kind != SpaceViewKind::Box || leaf.shape.len() != 3 {
@@ -457,8 +441,7 @@ fn join_split(
         });
     }
     let mut features = Vec::new();
-    // Keyed by `(role, part, provenance)`: one role may repeat across parts or
-    // provenances, never within one key.
+    // One role may repeat across parts or provenances, never within one key.
     let mut seen: Vec<(&str, Option<&str>, Option<&str>)> = Vec::new();
     let mut offset: u32 = 0;
     for field in &layout.fields {

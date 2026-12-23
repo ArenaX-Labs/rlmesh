@@ -2,10 +2,6 @@ use rlmesh_protocol::spec::controller::ImageLayout as Layout;
 use rlmesh_protocol::spec::plan::Fit;
 use serde::{Deserialize, Serialize};
 
-/// Axis layout of an image value.
-///
-/// A closed vocabulary, like [`RotationEncoding`](crate::spec::RotationEncoding): a new layout
-/// is a breaking spec change, not an additive value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ImageLayout {
@@ -15,10 +11,8 @@ pub enum ImageLayout {
 }
 
 impl ImageLayout {
-    /// Every layout, for consumers exporting the vocabulary.
     pub const ALL: [Self; 2] = [Self::Hwc, Self::Chw];
 
-    /// Wire/display name (matches the JSON form).
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Hwc => "hwc",
@@ -36,26 +30,17 @@ impl From<ImageLayout> for Layout {
     }
 }
 
-/// How a resize reconciles a target whose aspect ratio differs from the source.
-///
-/// A model may declare a preference list ([`AcceptSet`](crate::spec::AcceptSet)); per env, the
-/// resolver picks the first mode that needs no disallowed upscale, falling back to `Stretch`.
-/// When the aspects already match, every mode is the same uniform scale.
+/// With equal aspect ratios all three are the same scale.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FitMode {
-    /// Resize each axis independently to the target (distorts aspect).
     Stretch,
-    /// Uniformly scale to cover the target, then center-crop (drops edges).
     Crop,
-    /// Uniformly scale to fit within the target, then center-pad with zeros.
     Pad,
 }
 
 impl FitMode {
-    /// Every fit mode, in the natural preference order (least surprising first).
     pub const ALL: [Self; 3] = [Self::Stretch, Self::Crop, Self::Pad];
 
-    /// Wire/display name (matches the JSON form).
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Stretch => "stretch",

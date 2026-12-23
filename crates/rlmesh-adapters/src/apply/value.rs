@@ -1,10 +1,3 @@
-//! The host value model a binding's plans are run on.
-//!
-//! Dense arrays are [`rlmesh_spaces::Tensor`]; the free functions here give typed
-//! (`f32`/`f64`) views and `astype`-style casts through the shared
-//! [`scalar`](rlmesh_spaces::scalar) byte codec. [`Value`] is a model-IO payload, not a
-//! [`rlmesh_spaces::SpaceValue`]: a model input can be a list of scalars or a bare number.
-
 use std::collections::BTreeMap;
 
 use rlmesh_spaces::scalar::{Scalar, check_int_in_dtype_range, decode_scalars, encode_scalars};
@@ -12,16 +5,12 @@ use rlmesh_spaces::{DType, Tensor};
 
 use crate::error::ApplyError;
 
-/// A value flowing through the apply engine.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
-    /// A null host value, retained by custom inputs.
     None,
-    /// A boolean host value, retained without coercion to a float.
     Bool(bool),
-    /// An exact signed integer host value.
     Int(i64),
-    /// A host tuple; unlike a list, it is one chunk frame.
+    /// One frame of a chunk, where a `List` is the chunk itself.
     Tuple(Vec<Value>),
     Tensor(Tensor),
     Text(String),
@@ -31,7 +20,6 @@ pub enum Value {
     Map(BTreeMap<String, Value>),
 }
 
-/// Decode a tensor's elements into `f64` (dtype-aware, exact within `f64`).
 pub fn to_f64_vec(tensor: &Tensor) -> Vec<f64> {
     let dtype = tensor.dtype();
     let bytes = tensor.to_contiguous_bytes();
@@ -42,9 +30,6 @@ pub fn to_f64_vec(tensor: &Tensor) -> Vec<f64> {
         .collect()
 }
 
-/// Flat `f32` view of a tensor (NumPy `astype(float32).reshape(-1)`).
-///
-/// Integer magnitudes beyond `f32`'s exact range lose precision.
 pub fn to_f32_vec(tensor: &Tensor) -> Vec<f32> {
     let dtype = tensor.dtype();
     let bytes = tensor.to_contiguous_bytes();
@@ -55,7 +40,6 @@ pub fn to_f32_vec(tensor: &Tensor) -> Vec<f32> {
         .collect()
 }
 
-/// Build a float32 tensor from `f32` data (little-endian, repo convention).
 pub fn tensor_from_f32(shape: Vec<i64>, data: &[f32]) -> Tensor {
     let bytes: Vec<u8> = data.iter().flat_map(|value| value.to_le_bytes()).collect();
     Tensor::from_vec(bytes, shape, DType::Float32).expect("f32 byte length matches shape")
@@ -76,7 +60,6 @@ fn is_integer(dtype: DType) -> bool {
     )
 }
 
-/// Cast a tensor to `target` (NumPy `astype` for floats).
 pub fn cast(tensor: &Tensor, target: DType) -> Result<Tensor, ApplyError> {
     if tensor.dtype() == target {
         return Ok(tensor.clone());
@@ -84,9 +67,7 @@ pub fn cast(tensor: &Tensor, target: DType) -> Result<Tensor, ApplyError> {
     encode_f64_to(to_f64_vec(tensor), tensor.shape().to_vec(), target)
 }
 
-/// Encode already-decoded `f64` values into a tensor of `target`, applying the
-/// same NumPy-`astype` semantics as [`cast`]: integer targets reject
-/// non-integral or out-of-range values rather than truncating or wrapping.
+/// An integer target refuses a fraction or an overflow rather than wrapping.
 pub fn encode_f64_to(
     values: Vec<f64>,
     shape: Vec<i64>,
@@ -114,7 +95,6 @@ pub fn encode_f64_to(
     Tensor::from_vec(bytes, shape, target).map_err(|err| ApplyError::new(err.to_string()))
 }
 
-/// Convert a tensor's shape to `usize` (for indexing arithmetic).
 pub fn shape_usize(tensor: &Tensor) -> Vec<usize> {
     tensor
         .shape()

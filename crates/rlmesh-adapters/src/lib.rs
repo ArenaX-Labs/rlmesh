@@ -1,21 +1,6 @@
-//! Declarative env/model IO specs for RLMesh: the v1 declarations, and the
-//! host side of binding them.
-//!
-//! Environments and models describe their IO formats once as versioned,
-//! pure-data specs ([`v1::EnvTags`], [`v1::ModelSpec`]): recursive trees
-//! (`ObsNode`, `InputNode`) whose containers mirror the runtime's, addressed
-//! by structured paths (`NodePath`). [`v1::resolve`] joins an env's tags
-//! against its spaces and binds both declarations by role, part and
-//! provenance: the Gym binder decides every conversion and runs it with the
-//! conversion code of [`rlmesh_protocol::spec`], and the rest of the crate walks
-//! the host values (observation trees, Gym spaces, frame windows) around it.
-//! No code is ever evaluated from spec data: custom transforms resolve to
-//! host-language callbacks that bindings materialize.
-//!
-//! The JSON wire format and resolution semantics are pinned per version by the
-//! conformance vectors under this crate's `conformance/` directory; every
-//! implementation and binding must pass them. Within a version the format
-//! evolves additively only (new optional fields with defaults).
+//! The adapter specs an env and a model declare, and the binder that turns a pair of them into
+//! plans. Within `v1` the JSON only gains optional fields, and the vectors in `conformance/` pin
+//! it.
 
 mod apply;
 mod envelope;
@@ -34,7 +19,6 @@ pub use crate::role::roles;
 use crate::role::{path, plan as plans};
 use rlmesh_spaces::advisory;
 
-/// Version 1 of the adapter spec format and resolution semantics.
 pub mod v1 {
     pub use crate::roles;
 

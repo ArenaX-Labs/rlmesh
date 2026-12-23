@@ -22,8 +22,8 @@ pub(super) fn err(code: ErrorCode, message: String) -> Error {
     Error::new(code, message)
 }
 
-/// Fails with [`ErrorCode::UnsupportedKind`] instead of `MissingRole` when the env declares `role`
-/// only as an unrecognized observation kind. Call before any fallback.
+/// Call before any fallback: a fill would hide that the env has the role in a kind this build
+/// cannot read.
 pub(super) fn reject_referenced_unknown(
     role: &str,
     placement: &NodePath,
@@ -44,9 +44,6 @@ pub(super) fn reject_referenced_unknown(
     Ok(())
 }
 
-/// The `frame` and `reference` geometry rules: returns the agreed value to record on the plan and
-/// pushes at most one advisory. Differing declarations, or an unrecognized value, are an
-/// [`ErrorCode::FrameMismatch`].
 pub(super) fn check_geometry(
     attr: Attr,
     role: &str,
@@ -211,18 +208,11 @@ pub(super) fn has_role<T>(by_key: &BTreeMap<LeafKey, T>, role: &str) -> bool {
 
 pub(super) struct Bound<'a, T> {
     pub feature: &'a T,
-    /// The part the leaf was bound under.
     pub part: Option<String>,
 }
 
-/// The `part` and `provenance` identity rules shared by every planner: a named part binds only
-/// that leaf; otherwise the part-less leaf, else the only leaf of the role under any part.
-/// Ambiguity is never guessed through.
-///
-/// Among the leaves under that `(role, part)`, a seeker that accepts provenances binds the first
-/// of them the offerer declares; with no match, a single leaf binds and [`check_provenance`]
-/// reports the disagreement, while several are a `ProvenanceMismatch`. A seeker that pins none
-/// binds the only leaf; several are `Ambiguous`.
+/// Never guesses: without a `part` it takes the leaf that has none, else the only one of the role.
+/// A lone leaf binds even under another provenance, for [`check_provenance`] to report.
 #[allow(
     clippy::too_many_arguments,
     reason = "the seeker's identity (role, part, provenance) plus the three message words; \
@@ -410,7 +400,6 @@ fn project(
     Ok(())
 }
 
-/// A model input leaf whose declaration holds on its own, with what its names resolve to.
 enum Leaf<'a> {
     Image(&'a Image, image::Checked),
     State(&'a State, DType),
@@ -418,17 +407,12 @@ enum Leaf<'a> {
     Custom(&'a Custom),
 }
 
-/// A model spec whose declarations hold on their own: its input leaves in tree order, its
-/// action layout and the projections it allows.
 pub struct Declared<'a> {
     leaves: Vec<(NodePath, Leaf<'a>)>,
     output: &'a [Actuator],
     allow: Vec<Projection>,
 }
 
-/// Checks what `spec` alone can get wrong, before it meets an env: an unknown projection, kind,
-/// role, resample, crop mode, channel order or dtype, a contradictory crop or fill, and a clip
-/// on the model's action.
 pub fn declare(spec: &ModelSpec) -> Result<Declared<'_>> {
     let allow = spec
         .allow
@@ -522,10 +506,6 @@ pub(super) fn dtype(name: &str, at: &str) -> Result<DType> {
         })
 }
 
-/// Binds `model` to `env` by role: every model input leaf to the env
-/// feature it reads (or its fill), every env actuator to the model output
-/// that drives it (or its fill), refusing the first pairing that cannot be
-/// made. Custom inputs need `trust_entrypoints`.
 pub fn bind(model: &Declared<'_>, env: &EnvFeatures, trust_entrypoints: bool) -> Result<Binding> {
     let mut projections = Projections {
         allowed: model.allow.clone(),

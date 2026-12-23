@@ -5,19 +5,13 @@ use rlmesh_protocol::spec::controller::ImageLayout;
 use rlmesh_protocol::spec::image::{Image, crop_cut, fit_resize, normalise_table};
 use rlmesh_protocol::wire::part::DType;
 
-/// The host's JPEG codec, for `jpeg_quality`: encode an HWC 8-bit RGB frame at `quality` and
-/// decode it back.
-///
-/// The profile is part of the v1 contract: baseline sequential, 4:2:0 chroma subsampling with
-/// box-averaged chroma, the standard IJG quantization and Huffman tables scaled by `quality`.
+/// The profile is part of the v1 contract: baseline sequential, 4:2:0 with box-averaged chroma, the
+/// standard IJG quantization and Huffman tables scaled by `quality`.
 pub trait Codec {
-    /// The frame after a JPEG round trip.
     fn jpeg(&self, image: &Image<u8>, quality: u8) -> Result<Image<u8>, ApplyError>;
 }
 
 impl ImagePlan {
-    /// One frame through the plan: `frame` is the env camera's value (`None`
-    /// for a zero-filled input, which has no source).
     pub fn apply(&self, frame: Option<Array<'_>>, codec: &dyn Codec) -> Result<Tensor, ApplyError> {
         if let Some((height, width, channels)) = self.zero_fill {
             let (height, width, channels) = (height as usize, width as usize, channels as usize);
@@ -33,7 +27,7 @@ impl ImagePlan {
         if self.flip {
             image = image.rotate180();
         }
-        // Before the crop and resize: a pipeline that stored JPEGs encoded the camera frame, then cropped the decoded result.
+        // Before the crop and resize: a pipeline that stored JPEGs encoded the whole camera frame.
         if let Some(quality) = self.jpeg_quality {
             if image.channels != 3 {
                 return Err(err(format!(
@@ -78,9 +72,6 @@ impl ImagePlan {
         self.finalize(image)
     }
 
-    /// The tail a real frame and a zero fill share: map the HWC uint8 frame
-    /// into the model's dtype/range, transpose to the model's layout, and
-    /// prepend any leading axes.
     fn finalize(&self, image: Image<u8>) -> Result<Tensor, ApplyError> {
         let image = if self.swap_rb {
             if image.channels != 3 {
@@ -97,7 +88,7 @@ impl ImagePlan {
             .map(|d| d as u32)
             .to_vec();
         let mut tensor = match self.normalize {
-            // One table lookup per element; the table holds `low + (v / 255) * (high - low)` in f32, so the bytes match the generic path.
+            // The table is computed in f32 as below, so both ways give the same bytes.
             Some((low, high)) if self.dtype == DType::F32 => {
                 let table = normalise_table(low, high);
                 let values: Vec<f32> = image.data.iter().map(|v| table[usize::from(*v)]).collect();
@@ -227,7 +218,6 @@ mod tests {
         }
     }
 
-    /// A pass-through plan of `dtype`, normalised into `normalize`.
     fn plan(dtype: DType, normalize: Option<(f64, f64)>) -> ImagePlan {
         ImagePlan {
             placement: NodePath::root().push_key("image"),

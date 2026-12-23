@@ -1,12 +1,6 @@
-//! A compact, serializable projection of a gymnasium space: only the structure
-//! role resolution and validation need (keys, widths, dtypes, bounds), derived
-//! from [`rlmesh_spaces::SpaceSpec`] via [`From`]. Bounds are projected to
-//! `f64` once here, so downstream code never re-derives them.
-
 use rlmesh_spaces::{BoxBounds, DType, SpaceKind, SpaceSpec, decode_scalars};
 use serde::{Deserialize, Serialize};
 
-/// The space family of a [`SpaceView`] node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SpaceViewKind {
@@ -20,30 +14,23 @@ pub enum SpaceViewKind {
     Unspecified,
 }
 
-/// A structural view of one space (possibly nested via `Dict`/`Tuple`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SpaceView {
     pub kind: SpaceViewKind,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shape: Vec<i64>,
     pub dtype: String,
-    /// Finite-or-infinite lower bounds in row-major order; `None` when the
-    /// space declares no bounds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub low: Option<Vec<f64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub high: Option<Vec<f64>>,
-    /// `Dict` child keys, parallel to `children`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keys: Vec<String>,
-    /// `Dict` values (parallel to `keys`) or `Tuple` items.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<SpaceView>,
 }
 
 impl SpaceView {
-    /// Number of scalar elements in this node's own shape (`1` for a scalar
-    /// shape `[]`).
     pub fn numel(&self) -> usize {
         self.shape
             .iter()
@@ -51,7 +38,6 @@ impl SpaceView {
             .product()
     }
 
-    /// The `Dict` child registered under `key`, if any.
     pub fn child(&self, key: &str) -> Option<&SpaceView> {
         if self.kind != SpaceViewKind::Dict {
             return None;
@@ -62,8 +48,6 @@ impl SpaceView {
             .and_then(|index| self.children.get(index))
     }
 
-    /// The `Tuple` child at positional `index`, if any: `Tuple` children carry
-    /// no keys, so they are addressed by order.
     pub fn child_at(&self, index: usize) -> Option<&SpaceView> {
         if self.kind != SpaceViewKind::Tuple {
             return None;

@@ -1,11 +1,7 @@
-//! Reads a declaration so that a refusal names the path of the value it is about.
-
 use std::fmt::Display;
 
 use serde::de::DeserializeOwned;
 
-/// A declaration (`EnvTags`, `ModelSpec`) from its JSON form. A refused value is named by its path
-/// (``action.components[0]: missing field `dim` ``), malformed JSON by its line and column.
 pub fn parse<T: DeserializeOwned>(json: &str) -> Result<T, String> {
     let mut deserializer = serde_json::Deserializer::from_str(json);
     let value = serde_path_to_error::deserialize(&mut deserializer).map_err(|error| {
@@ -20,7 +16,6 @@ pub fn parse<T: DeserializeOwned>(json: &str) -> Result<T, String> {
     Ok(value)
 }
 
-/// As [`parse`], of parsed JSON.
 pub fn parse_value<T: DeserializeOwned>(json: serde_json::Value) -> Result<T, String> {
     serde_path_to_error::deserialize(json).map_err(located)
 }
@@ -36,8 +31,8 @@ fn located(error: serde_path_to_error::Error<serde_json::Error>) -> String {
     }
 }
 
-/// `message` under one more step of the path. A message that begins with `.` or `[` already
-/// carries the rest of the path: a tree reads its nodes from buffers, and each level adds its own.
+/// A message that begins with `.` or `[` already carries the rest of the path: a tree reads its
+/// nodes from buffers, and each level adds its own.
 pub(super) fn under(step: impl Display, message: impl Display) -> String {
     let message = message.to_string();
     let joint = if message.starts_with(['.', '[']) {
@@ -48,8 +43,7 @@ pub(super) fn under(step: impl Display, message: impl Display) -> String {
     format!("{step}{joint}{message}")
 }
 
-/// The payload of a tagged leaf, its refusal begun as [`under`] reads it. The tag goes first, so
-/// the payload's capture of unknown fields does not take it.
+/// The tag goes first, so that the capture of unknown fields does not take it.
 pub(super) fn payload<T: DeserializeOwned>(mut leaf: serde_json::Value) -> Result<T, String> {
     if let Some(fields) = leaf.as_object_mut() {
         fields.remove("type");
@@ -60,7 +54,6 @@ pub(super) fn payload<T: DeserializeOwned>(mut leaf: serde_json::Value) -> Resul
     })
 }
 
-/// The step to a dict node's child.
 pub(super) fn key(key: &str) -> String {
     if key
         .chars()
