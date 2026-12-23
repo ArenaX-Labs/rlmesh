@@ -138,7 +138,7 @@ fn space_ref<'a>(space: *const RLMeshSpace) -> Option<&'a Space> {
     unsafe { space.cast::<Space>().as_ref() }
 }
 
-unsafe fn require_space<'a>(space: *const RLMeshSpace) -> Result<&'a Space, CapiError> {
+pub(crate) unsafe fn require_space<'a>(space: *const RLMeshSpace) -> Result<&'a Space, CapiError> {
     space_ref(space).ok_or_else(|| CapiError::invalid_arg("null space"))
 }
 

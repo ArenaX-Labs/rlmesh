@@ -82,10 +82,6 @@ unsafe fn json(
     o: *const RLMeshDescribeJsonOptions,
     out: *mut RLMeshBytes,
 ) -> Result<(), CapiError> {
-    unsafe {
-        /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-        write_out(out, RLMeshBytes::from_vec(Vec::new()))
-    }?;
     let o = unsafe { sizing::read(o, "RLMeshDescribeJsonOptions") }?;
     let mut opts = rlmesh::DescribeJsonOptions::default();
     if let Some(o) = o {

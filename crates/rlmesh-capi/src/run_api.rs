@@ -14,7 +14,7 @@ use crate::run_results::{self, RLMeshRunResult};
 use crate::value::handle::write_out;
 use std::ffi::{c_char, c_void};
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 #[repr(C)]
@@ -86,10 +86,12 @@ pub struct RLMeshRunOptions {
     pub suites: *const *const c_char,
     pub suites_len: usize,
 }
-pub(crate) unsafe fn options(
+type HeldHooks = Arc<Mutex<run_hooks::Hooks>>;
+unsafe fn options(
     p: *const RLMeshRunOptions,
-) -> Result<rlmesh::RunOptions<'static>, CapiError> {
+) -> Result<(rlmesh::RunOptions<'static>, Option<HeldHooks>), CapiError> {
     let mut r = rlmesh::RunOptions::default();
+    let mut hooks = None;
     if let Some(o) = unsafe { sizing::read(p, "RLMeshRunOptions") }? {
         if o._reserved != [0; 1] {
             return Err(CapiError::type_error(
@@ -117,8 +119,9 @@ pub(crate) unsafe fn options(
         r.instruction = unsafe { ffi::text(o.instruction) }?;
         r.trial_index_base = o.trial_index_base;
         r.cancel = unsafe { o.cancel.as_ref() }.map(|c| c.0.clone());
+        hooks = unsafe { run_hooks::hold(o.hooks) };
     }
-    Ok(r)
+    Ok((r, hooks))
 }
 /// Held for as long as the run or binding lives; `None` is random.
 pub(crate) unsafe fn model(t: RLMeshModelTarget) -> Result<Option<Box<RLMeshModel>>, CapiError> {
@@ -196,18 +199,13 @@ pub unsafe extern "C" fn rlmesh_run(
             write_out(out, std::ptr::null_mut())
         }?;
         let held = unsafe { model(model_target) }?;
-        let opts = unsafe { options(p) }?;
-        let raw = unsafe { sizing::read(p, "RLMeshRunOptions") }?;
-        let hooks = raw.and_then(|o| unsafe { run_hooks::hold(o.hooks) });
+        let (opts, hooks) = unsafe { options(p) }?;
+        let token = opts.cancel.clone().unwrap_or_default();
         let mut hooks = hooks.as_deref().map(run_hooks::lock).transpose()?;
         let options = rlmesh::RunOptions {
             hooks: hooks.as_deref_mut().map(|h| h as &mut dyn rlmesh::RunHooks),
-            ..opts
-        };
-        let token = options.cancel.clone().unwrap_or_default();
-        let options = rlmesh::RunOptions {
             cancel: Some(token.clone()),
-            ..options
+            ..opts
         };
         let result = rlmesh::binding::interruptible(&token, || unsafe {
             with_env(env, |e| Ok(rlmesh::run(target(&held), e, options)?))

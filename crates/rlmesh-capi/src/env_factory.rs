@@ -452,25 +452,22 @@ pub unsafe extern "C" fn rlmesh_env_factory_serve(
         let _scope = Scope::new(Arc::clone(&f.data));
         let address =
             unsafe { ffi::text(address) }?.ok_or_else(|| CapiError::invalid_arg("null address"))?;
-        let o = unsafe { sizing::read(options, "RLMeshEnvFactoryServeOptions") }?;
-        let host = factory_host(o.as_ref())?;
-        let opts = match o {
-            None => rlmesh::EnvFactoryServeOptions::default(),
-            Some(o) => rlmesh::EnvFactoryServeOptions {
-                num_envs: o.num_envs,
-                make_kwargs: ffi::dict(o.make_kwargs)?.unwrap_or_default(),
-                cancel: unsafe { o.cancel.as_ref() }.map(|t| t.0.clone()),
-            },
-        };
+        let (opts, host) = unsafe { serve_options(options) }?;
         let _drain = ServeDrain::new(Arc::clone(&f.data));
         rlmesh::binding::env_factory_native_serve(&mut Factory, &address, opts, host)?;
         Ok(())
     })
 }
-fn factory_host(
-    options: Option<&RLMeshEnvFactoryServeOptions>,
-) -> Result<serde_json::Map<String, serde_json::Value>, CapiError> {
-    let Some(o) = options else {
+unsafe fn serve_options(
+    options: *const RLMeshEnvFactoryServeOptions,
+) -> Result<
+    (
+        rlmesh::EnvFactoryServeOptions,
+        serde_json::Map<String, serde_json::Value>,
+    ),
+    CapiError,
+> {
+    let Some(o) = unsafe { sizing::read(options, "RLMeshEnvFactoryServeOptions") }? else {
         return Ok(Default::default());
     };
     if o._reserved != 0 {
@@ -478,18 +475,22 @@ fn factory_host(
             "RLMeshEnvFactoryServeOptions._reserved must be zero",
         ));
     }
-    // SAFETY: options and its extension are caller-provided sized input structs.
-    let ext = unsafe { sizing::read(o.ext, "RLMeshExtEnvFactoryServeOptions") }?;
-    let host = ext
+    let host = unsafe { sizing::read(o.ext, "RLMeshExtEnvFactoryServeOptions") }?
         .map(|e| unsafe { ffi::text(e.host_runtime_json) })
         .transpose()?
         .flatten();
-    Ok(host
+    let host = host
         .as_deref()
         .map(crate::describe::host_runtime)
         .transpose()?
         .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default())
+        .unwrap_or_default();
+    let options = rlmesh::EnvFactoryServeOptions {
+        num_envs: o.num_envs,
+        make_kwargs: ffi::dict(o.make_kwargs)?.unwrap_or_default(),
+        cancel: unsafe { o.cancel.as_ref() }.map(|t| t.0.clone()),
+    };
+    Ok((options, host))
 }
 
 #[unsafe(no_mangle)]
@@ -508,16 +509,7 @@ pub unsafe extern "C" fn rlmesh_ext_env_factory_start(
         let _scope = Scope::with_gates(Arc::clone(&f.data), Arc::clone(&drain.gates));
         let address =
             unsafe { ffi::text(address) }?.ok_or_else(|| CapiError::invalid_arg("null address"))?;
-        let o = unsafe { sizing::read(options, "RLMeshEnvFactoryServeOptions") }?;
-        let host = factory_host(o.as_ref())?;
-        let opts = match o {
-            None => rlmesh::EnvFactoryServeOptions::default(),
-            Some(o) => rlmesh::EnvFactoryServeOptions {
-                num_envs: o.num_envs,
-                make_kwargs: ffi::dict(o.make_kwargs)?.unwrap_or_default(),
-                cancel: unsafe { o.cancel.as_ref() }.map(|t| t.0.clone()),
-            },
-        };
+        let (opts, host) = unsafe { serve_options(options) }?;
         let server = rlmesh::binding::env_factory_native_start(&mut Factory, &address, opts, host)?;
         crate::env_server::factory_output(server, drain, out)
     })

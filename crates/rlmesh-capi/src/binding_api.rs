@@ -151,9 +151,6 @@ fn require(p: *const RLMeshBinding) -> Result<Arc<Bound>, CapiError> {
         .map(|binding| Arc::clone(&binding.0))
         .ok_or_else(|| CapiError::invalid_arg("null binding"))
 }
-fn runtime(message: &str) -> CapiError {
-    rlmesh::Error::Runtime(message.into()).into()
-}
 fn with<R>(
     p: *const RLMeshBinding,
     f: impl FnOnce(&mut rlmesh::Binding<'static>) -> Result<R, CapiError>,
@@ -165,13 +162,13 @@ fn with<R>(
         result
     })
 }
-fn with_state<R>(
+fn with_state<R, E: From<rlmesh::Error>>(
     state: &Mutex<State>,
-    f: impl FnOnce(&mut rlmesh::Binding<'static>) -> Result<R, CapiError>,
-) -> Result<R, CapiError> {
+    f: impl FnOnce(&mut rlmesh::Binding<'static>) -> Result<R, E>,
+) -> Result<R, E> {
     let mut state = state
         .try_lock()
-        .map_err(|_| runtime("a binding operation is already active"))?;
+        .map_err(|_| rlmesh::Error::Runtime("a binding operation is already active".into()))?;
     let _scope = state.backing.scope();
     f(state
         .binding
@@ -185,15 +182,7 @@ impl BindingRender {
             .0
             .upgrade()
             .ok_or_else(|| rlmesh::Error::Runtime("the binding has been freed".into()))?;
-        let mut state = state
-            .try_lock()
-            .map_err(|_| rlmesh::Error::Runtime("a binding operation is already active".into()))?;
-        let _scope = state.backing.scope();
-        state
-            .binding
-            .as_mut()
-            .expect("a live C binding owns its facade")
-            .render()
+        with_state(&state, rlmesh::Binding::render)
     }
 }
 pub(crate) fn render_source(p: *const RLMeshBinding) -> Result<BindingRender, CapiError> {

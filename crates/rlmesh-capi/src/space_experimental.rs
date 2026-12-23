@@ -1,6 +1,6 @@
 #![allow(unsafe_code)]
 use crate::abi::status::{CapiError, RLMeshStatus, guard};
-use crate::space_handle::{RLMeshSpace, RLMeshStr, write_space};
+use crate::space_handle::{RLMeshSpace, RLMeshStr, require_space, write_space};
 use crate::spaces::{RLMeshSpaceSpec, slice_arg, spec_ref};
 use crate::value::handle::write_out;
 use rlmesh_spaces::spaces::{
@@ -8,6 +8,10 @@ use rlmesh_spaces::spaces::{
 };
 use rlmesh_spaces::{SpaceKind, SpaceSpec};
 
+fn spec_of<'a>(space: *const RLMeshSpace) -> Result<&'a SpaceSpec, CapiError> {
+    let space = unsafe { require_space(space) }?;
+    Ok(rlmesh::binding::space_spec_wire(space.spec()))
+}
 fn built(
     spec: Result<SpaceSpec, rlmesh_spaces::errors::SpaceError>,
     out: *mut *mut RLMeshSpace,
@@ -92,8 +96,7 @@ pub unsafe extern "C" fn rlmesh_multi_discrete_nvec(
     len: *mut usize,
 ) -> RLMeshStatus {
     guard(|| {
-        let spec = spec_ref(crate::space_handle::rlmesh_space_spec(space))
-            .ok_or_else(|| CapiError::invalid_arg("null space"))?;
+        let spec = spec_of(space)?;
         let Some(SpaceKind::MultiDiscrete(v)) = &spec.spec else {
             return Err(CapiError::type_error("not MultiDiscrete"));
         };
@@ -119,8 +122,7 @@ pub unsafe extern "C" fn rlmesh_text_limits(
     charset: *mut RLMeshStr,
 ) -> RLMeshStatus {
     guard(|| {
-        let spec = spec_ref(crate::space_handle::rlmesh_space_spec(space))
-            .ok_or_else(|| CapiError::invalid_arg("null space"))?;
+        let spec = spec_of(space)?;
         let Some(SpaceKind::Text(v)) = &spec.spec else {
             return Err(CapiError::type_error("not Text"));
         };
@@ -138,8 +140,7 @@ pub unsafe extern "C" fn rlmesh_tuple_len(
     out: *mut usize,
 ) -> RLMeshStatus {
     guard(|| {
-        let spec = spec_ref(crate::space_handle::rlmesh_space_spec(space))
-            .ok_or_else(|| CapiError::invalid_arg("null space"))?;
+        let spec = spec_of(space)?;
         let Some(SpaceKind::Tuple(v)) = &spec.spec else {
             return Err(CapiError::type_error("not Tuple"));
         };
@@ -154,8 +155,7 @@ pub unsafe extern "C" fn rlmesh_tuple_get(
     out: *mut *mut RLMeshSpace,
 ) -> RLMeshStatus {
     guard(|| {
-        let spec = spec_ref(crate::space_handle::rlmesh_space_spec(space))
-            .ok_or_else(|| CapiError::invalid_arg("null space"))?;
+        let spec = spec_of(space)?;
         let Some(SpaceKind::Tuple(v)) = &spec.spec else {
             return Err(CapiError::type_error("not Tuple"));
         };
