@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import ClassVar, Generic, TypeVar, cast
 
 from .._rlmesh import Space as _SpaceHandle
-from .._value_conversion import ValueBridge
+from .._value_conversion import ValueBridge, identity_bridge
 from ..specs import SpaceSpec
 from ..types import Value
 from ._internals import spec_to_dict
@@ -20,7 +20,7 @@ class Space(Generic[OutputT]):
     def __init__(self, spec: SpaceSpec) -> None:
         self._spec: SpaceSpec = spec
         self._native: _SpaceHandle | None = None
-        self._bridge: ValueBridge = _native_value_bridge()
+        self._bridge: ValueBridge = identity_bridge
 
     @property
     def spec(self) -> SpaceSpec:
@@ -93,7 +93,8 @@ class Space(Generic[OutputT]):
         )
 
 
-def _native_value_bridge() -> ValueBridge:
-    from ._internals import NATIVE_VALUE_BRIDGE
+def native_space(spec: SpaceSpec) -> Space[Value]:
+    # The registry imports the kinds that hold children.
+    from ._registry import space_from_spec
 
-    return NATIVE_VALUE_BRIDGE
+    return space_from_spec(spec)

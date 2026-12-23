@@ -2,15 +2,9 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from types import MappingProxyType
 from typing import Any, cast
 
-from .._value_conversion import ValueBridge, identity_bridge
 from ..specs import SpaceSpec
-
-NATIVE_VALUE_BRIDGE: ValueBridge = identity_bridge
-
-EMPTY_SPACE_MAPPING: Mapping[str, object] = MappingProxyType({})
 
 
 def space_shape(value: object) -> list[int]:
