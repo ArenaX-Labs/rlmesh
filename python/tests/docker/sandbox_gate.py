@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import hashlib
 import os
-import platform
 import re
 import shutil
 import subprocess
 import tempfile
+import zipfile
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -76,21 +77,12 @@ class GateImages:
 
 
 def _wheel() -> Path:
-    if explicit := os.environ.get("RLMESH_DOCKER_GATE_WHEEL"):
-        return Path(explicit)
-    arch = {"amd64": "x86_64", "arm64": "aarch64"}.get(
-        platform.machine().lower(), platform.machine().lower()
+    if wheel := os.environ.get("RLMESH_DOCKER_GATE_WHEEL"):
+        return Path(wheel)
+    pytest.fail(
+        "RLMESH_DOCKER_GATE_WHEEL names no wheel: run `mise run test:sandbox:docker`, "
+        "which builds one from this tree"
     )
-    found = list(
-        (ROOT / "python/dist").glob(f"rlmesh-*-cp311-abi3-manylinux*{arch}*.whl")
-    )
-    if not found:
-        pytest.fail(
-            f"no cp311-abi3 manylinux {arch} wheel in python/dist: run "
-            "`mise run build:python:docker` (the gate task does)"
-        )
-    # The one just built: `mise run ci` leaves another here, with a later name.
-    return max(found, key=lambda wheel: wheel.stat().st_mtime)
 
 
 def _image_exists(tag: str) -> bool:
@@ -147,13 +139,15 @@ def build_images(run: str) -> GateImages:
 
 
 def check_same_build(images: GateImages) -> None:
+    """The containers run the wheel under test, and it speaks as this host does."""
     from rlmesh._rlmesh import build_info
 
     probe = (
-        "from rlmesh._rlmesh import build_info; i = build_info(); "
-        "print(f'{i.version} wire {i.session_wire_revision}')"
+        "import hashlib, pathlib, rlmesh._rlmesh as native; i = native.build_info(); "
+        "print(f'{i.version} wire {i.session_wire_revision}'); "
+        "print(hashlib.sha256(pathlib.Path(native.__file__).read_bytes()).hexdigest())"
     )
-    inside = docker(
+    inside, extension = docker(
         "run",
         "--rm",
         "--label",
@@ -163,12 +157,16 @@ def check_same_build(images: GateImages) -> None:
         images.env,
         "-c",
         probe,
-    )
+    ).splitlines()
+    wheel = _wheel()
+    with zipfile.ZipFile(wheel) as archive:
+        built = hashlib.sha256(archive.read("rlmesh/_rlmesh.abi3.so")).hexdigest()
+    if extension != built:
+        pytest.fail(f"the gate's images do not run {wheel}: another wheel is in them")
     info = build_info()
     here = f"{info.version} wire {info.session_wire_revision}"
     if inside != here:
         pytest.fail(
-            f"the gate's images run rlmesh build {inside!r} and this host runs "
-            f"{here!r}; rebuild the wheel from this tree "
-            "(`mise run test:sandbox:docker --rebuild`)"
+            f"{wheel} is rlmesh build {inside!r} and this host runs {here!r}; rebuild "
+            "the wheel from this tree (`mise run test:sandbox:docker --rebuild`)"
         )
