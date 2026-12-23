@@ -446,10 +446,7 @@ impl rlmesh::binding::model::Presentation for PyFacadeHooks {
         })
     }
     fn interrupted(&self) -> bool {
-        let raised = self.error.lock().unwrap_or_else(|e| e.into_inner());
-        raised.as_ref().is_some_and(|err| {
-            Python::attach(|py| err.is_instance_of::<pyo3::exceptions::PyKeyboardInterrupt>(py))
-        })
+        Python::attach(|py| self.error.interrupt(py).is_some())
     }
     fn views(&self) -> bool {
         let mut views = false;

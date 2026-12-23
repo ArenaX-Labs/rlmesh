@@ -7,6 +7,7 @@ use bytes::Bytes;
 use rlmesh_session::wire::timing::ns;
 use rlmesh_session::wire::{
     LockstepPlan, LockstepPlay, LockstepReply, LockstepReset, LockstepStep, LockstepTicks,
+    ParticipantId,
 };
 use tokio_util::sync::CancellationToken;
 

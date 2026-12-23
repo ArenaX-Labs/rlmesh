@@ -304,8 +304,8 @@ impl LaneActor {
     }
 }
 
-fn stopped_serving() -> spaces::EnvRuntimeError {
-    spaces::EnvRuntimeError::Runtime(crate::lockstep::GymError::Stopped.to_string())
+fn stopped_serving() -> EnvRuntimeError {
+    EnvRuntimeError::Runtime(crate::lockstep::GymError::Stopped.to_string())
 }
 
 async fn await_reply<T>(rx: oneshot::Receiver<LaneReply<T>>, lane: usize) -> LaneReply<T> {

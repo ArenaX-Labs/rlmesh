@@ -260,7 +260,7 @@ async fn a_lanes_plan_runs_on_its_thread_in_order_with_its_steps() {
 
 #[tokio::test]
 async fn a_lane_s_own_call_that_waited_for_its_thread_past_the_stop_never_reaches_the_env() {
-    let step = spaces::request::StepRequest::default;
+    let step = request::StepRequest::default;
     let threads = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let env = SleepyEnv::new(Duration::ZERO, std::sync::Arc::clone(&threads));
     let lanes = LaneEnv::new(vec![env]).unwrap();
