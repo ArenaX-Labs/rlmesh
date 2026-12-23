@@ -122,12 +122,7 @@ fn rejects_a_configured_kind_at_the_wrong_security() {
     let mut seal = SealSender::new(1, key(), KindSet::ALL, Security::Seal);
     let mut want_seal = SealReceiver::new(1, key(), KindSet::ALL, Security::Seal);
     let mut want_sign = SealReceiver::new(1, key(), KindSet::ALL, Security::Mac);
-    for kind in [
-        Kind::ActionChunk,
-        Kind::Sample,
-        Kind::Applied,
-        Kind::LockstepRequest,
-    ] {
+    for kind in [Kind::ActionChunk, Kind::Sample, Kind::Applied] {
         let mut clear = sign.seal(kind, KEYEXPR, b"x").unwrap();
         assert_eq!(
             want_seal.open(KEYEXPR, &mut clear),

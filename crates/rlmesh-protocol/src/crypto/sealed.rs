@@ -83,8 +83,7 @@ pub enum Kind {
     Sample = 8,
     Applied = 9,
     HistoryPage = 10,
-    LockstepRequest = 11,
-    // 12 was a lockstep reply under a lease: it is not used again.
+    // 11 and 12 were a lockstep request and its reply under a lease: neither is used again.
     EstopSignal = 13,
     HistoryQuery = 15,
     PairCommit = 16,
@@ -137,7 +136,6 @@ impl Kind {
             8 => Sample,
             9 => Applied,
             10 => HistoryPage,
-            11 => LockstepRequest,
             13 => EstopSignal,
             15 => HistoryQuery,
             16 => PairCommit,
@@ -165,7 +163,7 @@ impl Kind {
             | HistoryPage | HistoryQuery | PairCommit | PairNonce | PairReveal | PairWait
             | DeviceView | DatagramProbe | ChannelControl | ChannelNotice => Protection::Encrypted,
             EstopSignal => Protection::IntegrityOnly,
-            ActionChunk | Sample | Applied | LockstepRequest | ChannelRequest | ChannelReply => {
+            ActionChunk | Sample | Applied | ChannelRequest | ChannelReply => {
                 Protection::Configured
             }
         }
@@ -187,7 +185,7 @@ impl Kind {
 const KINDS: usize = 27;
 
 const fn names_kind(byte: u8) -> bool {
-    matches!(byte, 1..=11 | 13 | 15..=21 | 24..=27)
+    matches!(byte, 1..=10 | 13 | 15..=21 | 24..=27)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -195,7 +193,7 @@ pub struct KindSet(u32);
 
 impl KindSet {
     pub const ALL: Self = Self::of_const(&[
-        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 16, 17, 18, 19, 20, 21, 24, 25, 26, 27,
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16, 17, 18, 19, 20, 21, 24, 25, 26, 27,
     ]);
     #[cfg(test)]
     pub(crate) const PAIRING: Self = Self::of_const(&[16, 17, 18, 19]);

@@ -124,9 +124,6 @@ pub const LINK_DATAGRAM: &str = "link.datagram";
 /// refuses a hand-back to a participant that does not list this.
 pub const LEASE_HANDBACK: &str = "lease.handback";
 
-/// A robot that does not list it is on the wall clock. It is not a host feature.
-pub const CLOCK_LOCKSTEP: &str = "clock.lockstep";
-
 /// The env server answers a describe.
 pub const PAIR_ENV_DESCRIBE: &str = "env.describe";
 

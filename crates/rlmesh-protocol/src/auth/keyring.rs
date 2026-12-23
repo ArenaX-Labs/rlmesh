@@ -24,7 +24,7 @@ pub const UNSEEN_TTL_NS: i64 = 4_000_000_000;
 
 pub fn kinds(purpose: KeyPurpose) -> KindSet {
     match purpose {
-        KeyPurpose::Command => KindSet::of(&[Kind::ActionChunk, Kind::LockstepRequest]),
+        KeyPurpose::Command => KindSet::of(&[Kind::ActionChunk]),
         KeyPurpose::Stream => KindSet::of(&[Kind::Sample, Kind::Applied]),
         KeyPurpose::Estop => KindSet::of(&[Kind::EstopSignal]),
     }
