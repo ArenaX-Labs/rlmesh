@@ -90,16 +90,12 @@ class CaptureHooks(RunHooks):
         self._prefix = prefix
         self._cameras = tuple(cameras) if cameras is not None else ()
         self._binding = binding
+        self._binding_given = binding is not None
         self._video_keys = video_keys
         self._included = included_in_metrics
-        self._resolved = cameras is not None
         self._explicit = cameras is not None
-        self._render: Callable[[], object] | None = None
-        self._render_resolved = False
-        self._render_camera: str | None = RENDER_CAMERA if cameras is not None else None
         self._writers: dict[str, _Cam] = {}
-        self._disabled: set[str] = set()
-        self._captured: set[str] = set()
+        self._forget_sources()
         self._video_paths: dict[int, str] = {}
         self._render_warned = False
 
@@ -107,13 +103,24 @@ class CaptureHooks(RunHooks):
         """Take the run's context, unless ``capture`` was given one."""
         if getattr(getattr(context, "_core", None), "on_wall_clock", False):
             raise ValueError(NO_EPISODES)
-        if self._binding is None:
+        if not self._binding_given:
             self._binding = context
+            self._forget_sources()
         if self._tree is not None:
             tap, root, _ = self._tree
             while tap.take_finished() is not None:  # left by a run that failed
                 pass
             tap.set_episode_offset(_last_episode(root))
+
+    def _forget_sources(self) -> None:
+        if not self._explicit:
+            self._cameras = ()
+        self._resolved = self._explicit
+        self._render: Callable[[], object] | None = None
+        self._render_resolved = False
+        self._render_camera: str | None = RENDER_CAMERA if self._explicit else None
+        self._disabled: set[str] = set()
+        self._captured: set[str] = set()
 
     def on_episode_start(self, *, episode: int, seed: int | None) -> None:
         """Reset the per-episode writers, env-video path and render warning."""

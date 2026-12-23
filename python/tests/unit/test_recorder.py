@@ -6,6 +6,7 @@ import subprocess
 import sys
 import threading
 import time
+import warnings
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -798,6 +799,40 @@ def test_env_videos_of_overlapping_episodes_stay_with_their_own(
         for episode in rec.workloads[0].episodes
     ]
     assert videos == [["of 0"], ["of 1"], [], []]
+
+
+def test_each_run_of_one_capture_records_its_own_env() -> None:
+    from rlmesh.numpy import Model
+
+    class _Env(gym.Env[Any, Any]):
+        observation_space = gym.spaces.Box(-1.0, 1.0, (1,), np.float32)
+        action_space = gym.spaces.Discrete(2)
+
+        def __init__(self, render_mode: str | None) -> None:
+            self.render_mode = render_mode
+            self.renders = 0
+
+        def reset(self, *, seed: Any = None, options: Any = None) -> Any:
+            return np.zeros(1, np.float32), {}
+
+        def step(self, action: object) -> Any:
+            return np.zeros(1, np.float32), 1.0, True, False, {}
+
+        def render(self) -> Any:
+            self.renders += 1
+            return np.zeros((32, 32, 3), np.uint8)
+
+    rec = Recorder()
+    hooks = rec.capture(model="m", env="e")
+    envs = [_Env("rgb_array"), _Env(None), _Env("rgb_array")]
+    with warnings.catch_warnings(record=True) as raised:
+        warnings.simplefilter("always")
+        for env in envs:
+            Model(lambda _: 0).run(env, seeds=[0], hooks=hooks)
+    assert ["no render()" in str(warning.message) for warning in raised] == [True]
+    assert [env.renders for env in envs] == [1, 0, 1]
+    media = [episode.media for episode in rec.workloads[0].episodes]
+    assert [[m.camera for m in each] for each in media] == [["render"], [], ["render"]]
 
 
 def test_capture_defers_camera_discovery_to_first_step() -> None:

@@ -230,6 +230,49 @@ fn capture_render_media_with_stable_episode_indices_across_runs() {
     );
     assert!(!after.exists());
 }
+struct Unrendered;
+impl Env for Unrendered {
+    fn observation_space(&self) -> Space {
+        Discrete::new(2, Default::default()).unwrap().into()
+    }
+    fn action_space(&self) -> Space {
+        self.observation_space()
+    }
+    fn reset(&mut self, _: Option<i64>, _: Option<&InfoDict>) -> Result<(Value, InfoDict)> {
+        Ok((Value::Int(0), InfoDict::new()))
+    }
+    fn step(&mut self, _: Option<Value>) -> Result<(Value, f64, bool, bool, InfoDict)> {
+        Ok((Value::Int(1), 2., true, false, InfoDict::new()))
+    }
+}
+#[test]
+fn each_run_of_one_capture_records_its_own_env() {
+    let mut rec = recorder();
+    let mut capture = rec.capture("m", "e", Default::default()).unwrap();
+    let model = model();
+    let mut rendered = VideoEnv {
+        renders: Arc::default(),
+        fail: false,
+    };
+    for renders in [false, true, false] {
+        let options = RunOptions {
+            hooks: Some(&mut *capture),
+            ..Default::default()
+        };
+        if renders {
+            model.run(&mut rendered, options).unwrap();
+        } else {
+            model.run(&mut Unrendered, options).unwrap();
+        }
+    }
+    let workloads = rec.workloads();
+    let recorded: Vec<_> = workloads[0]
+        .episodes
+        .iter()
+        .map(|episode| episode.media.len())
+        .collect();
+    assert_eq!(recorded, [0, 1, 0]);
+}
 #[test]
 fn capture_survives_recorder_drop_and_metrics_opt_out() {
     let mut capture = {

@@ -241,6 +241,12 @@ impl RunHooks for Capture {
         }
         if !self.explicit_context {
             self.context = Some(context);
+            if !self.explicit {
+                self.cameras = None;
+                self.render_camera = None;
+            }
+            self.disabled.clear();
+            self.captured.clear();
         }
         if let Some(tap) = &self.tap {
             let recorded = lock(&self.state).workloads[self.index].episodes.len();
