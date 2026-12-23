@@ -32,6 +32,13 @@ class ManagedError(RuntimeError):
         self.status = status
 
 
+def _variable(name: str) -> str | None:
+    value = os.environ.get(name)
+    if value is not None and any("\ud800" <= char <= "\udfff" for char in value):
+        raise ValueError(f"{name} is not valid Unicode")
+    return value
+
+
 class Client:
     """A thin client over the platform's ``/v1`` HTTP API.
 
@@ -49,8 +56,8 @@ class Client:
         token: str | None = None,
     ) -> None:
         self._profile = profile
-        self._token = token or os.environ.get("RLMESH_API_KEY")
-        self._url = url or os.environ.get("RLMESH_PLATFORM_URL")
+        self._token = token or _variable("RLMESH_API_KEY")
+        self._url = url or _variable("RLMESH_PLATFORM_URL")
         if self._url is None and self._token is None:
             self._refresh_from_cli()
         if self._url is None:
@@ -180,7 +187,7 @@ class Client:
         return json.loads(raw) if raw else None
 
     def _refresh_from_cli(self) -> bool:
-        if os.environ.get("RLMESH_API_KEY"):
+        if _variable("RLMESH_API_KEY"):
             return False
         argv = [sys.executable, "-m", "rlmesh", "token", "--json"]
         if self._profile:

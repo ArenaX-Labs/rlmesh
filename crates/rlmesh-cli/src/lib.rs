@@ -41,7 +41,7 @@ pub async fn run_cli(
     stderr_is_terminal: bool,
 ) -> Result<i32> {
     run_cli_in(
-        Settings::from_env(),
+        Settings::from_env()?,
         argv,
         stdout,
         stderr,

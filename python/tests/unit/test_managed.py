@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+import sys
 import urllib.request
 
 import pytest
@@ -69,3 +70,14 @@ def test_client_sends_bearer_and_repeatable_query(
         == "https://example.test/v1/evaluations?limit=1&tag=experiment%3Ax"
     )
     assert "cursor=c2" in seen[1].full_url
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX environment bytes")
+@pytest.mark.parametrize("name", ["RLMESH_API_KEY", "RLMESH_PLATFORM_URL"])
+def test_a_variable_that_is_not_unicode_is_refused_without_its_value(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    monkeypatch.setenv(name, "secret\udcff")
+    with pytest.raises(ValueError, match=f"{name} is not valid Unicode") as refused:
+        managed.Client(url=None, token=None)
+    assert "secret" not in str(refused.value)

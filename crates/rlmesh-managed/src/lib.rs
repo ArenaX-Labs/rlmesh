@@ -246,7 +246,7 @@ impl Client {
     /// Connects as `options` says, refreshing a profile session that is
     /// about to expire. Reads the `RLMESH_*` environment the CLI reads.
     pub async fn connect(options: ClientOptions) -> Result<Self> {
-        let settings = Settings::from_env();
+        let settings = Settings::from_env()?;
         match source(options, &settings).map_err(Error)? {
             Source::Token { url, token } => Self::with_token(url, token),
             Source::Profile(profile) => {
