@@ -3699,9 +3699,6 @@ class Model {
       : Model(std::shared_ptr<P>(std::move(source)), std::move(options)) {}
   template <class P, std::enable_if_t<Policy<P>, int> = 0>
   explicit Model(std::shared_ptr<P> source, ModelOptions options = {}) {
-    static_assert(Policy<P>,
-                  "rlmesh::Model: the policy type has none of "
-                  "predict/predict_batch/predict_chunk/predict_chunk_batch");
     if (!source) throw TypeError("policy must not be null");
     auto state = std::make_unique<std::shared_ptr<P>>(std::move(source));
     detail::PolicyTable<P> vt;
