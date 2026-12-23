@@ -274,6 +274,72 @@ fn each_run_of_one_capture_records_its_own_env() {
     assert_eq!(recorded, [0, 1, 0]);
 }
 #[test]
+fn env_videos_of_overlapping_episodes_stay_with_their_own() {
+    let videos = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let mut rec = recorder();
+    let mut capture = rec
+        .capture(
+            "m",
+            "e",
+            RecorderCaptureOptions {
+                cameras: Some(vec![]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let step = |episode: i64, text: &str| {
+        let path = videos.path().join(format!("{text}.mp4"));
+        std::fs::write(&path, text).unwrap();
+        crate::StepEvent {
+            episode,
+            seed: None,
+            step: 0,
+            observation: Value::None,
+            action: Value::None,
+            reward: 0.,
+            terminated: false,
+            truncated: false,
+            info: [("video_url", Value::Text(path.display().to_string()))]
+                .into_iter()
+                .collect(),
+            predict_ms: 0.,
+            step_ms: 0.,
+            final_observation: None,
+            read: Arc::new(|_| Ok(Value::None)),
+        }
+    };
+    let ended = |index| crate::EpisodeResult {
+        index,
+        ..result().episodes[0].clone()
+    };
+    capture.on_episode_start(0, None).unwrap();
+    capture.on_episode_start(1, None).unwrap();
+    capture.on_step(&step(0, "of 0")).unwrap();
+    capture.on_step(&step(1, "of 1")).unwrap();
+    capture.on_episode_end(&ended(0)).unwrap();
+    capture.on_episode_start(2, None).unwrap();
+    capture.on_episode_end(&ended(1)).unwrap();
+    capture.on_episode_end(&ended(2)).unwrap();
+    capture.on_episode_start(3, None).unwrap();
+    capture.on_step(&step(3, "of a run that failed")).unwrap();
+    capture.on_episode_start(3, None).unwrap();
+    capture.on_episode_end(&ended(3)).unwrap();
+
+    let out = tempfile::tempdir().unwrap();
+    let bundle = rec
+        .export_(out.path().join("bundle"), Default::default())
+        .unwrap();
+    let recorded: Vec<Vec<String>> = rec.workloads()[0]
+        .episodes
+        .iter()
+        .map(|episode| {
+            let read = |media: &MediaRef| std::fs::read_to_string(bundle.join(&media.path));
+            episode.media.iter().map(|m| read(m).unwrap()).collect()
+        })
+        .collect();
+    assert_eq!(recorded, [vec!["of 0"], vec!["of 1"], vec![], vec![]]);
+}
+#[test]
 fn capture_survives_recorder_drop_and_metrics_opt_out() {
     let mut capture = {
         let mut rec = recorder();

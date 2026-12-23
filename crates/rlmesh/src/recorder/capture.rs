@@ -5,7 +5,7 @@ use crate::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
@@ -28,6 +28,18 @@ pub(super) fn sanitize(part: &str) -> String {
         out.into()
     }
 }
+/// The highest number an episode's folder under `root` has; 0 for none.
+fn last_episode(root: &Path) -> u32 {
+    std::fs::read_dir(root.join("episodes"))
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.ok()?.file_name();
+            name.to_str()?.strip_prefix("ep")?.parse().ok()
+        })
+        .max()
+        .unwrap_or(0)
+}
 fn warn(message: impl Into<String>) {
     let _ = crate::warnings::warn(crate::WarningCategory::UserWarning, message);
 }
@@ -49,7 +61,7 @@ pub(super) struct Capture {
     writers: BTreeMap<String, Camera>,
     disabled: BTreeSet<String>,
     captured: BTreeSet<String>,
-    video_path: Option<String>,
+    video_paths: BTreeMap<i64, String>,
     tap: Option<super::ArtifactTap>,
     render_warned: bool,
 }
@@ -74,7 +86,7 @@ impl Capture {
             writers: BTreeMap::new(),
             disabled: BTreeSet::new(),
             captured: BTreeSet::new(),
-            video_path: None,
+            video_paths: BTreeMap::new(),
             render_warned: false,
             options,
         }
@@ -249,15 +261,18 @@ impl RunHooks for Capture {
             self.captured.clear();
         }
         if let Some(tap) = &self.tap {
-            let recorded = lock(&self.state).workloads[self.index].episodes.len();
-            lock(tap).set_episode_offset(u32::try_from(recorded).unwrap_or(u32::MAX));
+            let mut tap = lock(tap);
+            // Left by a run that failed.
+            while tap.take_finished().is_some() {}
+            let last = last_episode(tap.root());
+            tap.set_episode_offset(last);
         }
         Ok(())
     }
     fn artifacts(&mut self) -> Option<super::ArtifactTap> {
         self.tap.clone()
     }
-    fn on_episode_start(&mut self, _episode: i64, _seed: Option<i64>) -> Result<Flow> {
+    fn on_episode_start(&mut self, episode: i64, _seed: Option<i64>) -> Result<Flow> {
         if (self.cameras.as_ref().is_none_or(|c| !c.is_empty()))
             && let Some(ctx) = &self.context
             && ctx.num_envs()? > 1
@@ -267,7 +282,7 @@ impl RunHooks for Capture {
             ));
         }
         self.writers.clear();
-        self.video_path = None;
+        self.video_paths.remove(&episode);
         self.render_warned = false;
         Ok(Flow::Continue)
     }
@@ -277,7 +292,7 @@ impl RunHooks for Capture {
             if let Some(Value::Text(path)) = event.info.get(key)
                 && !path.is_empty()
             {
-                self.video_path = Some(path.clone());
+                self.video_paths.insert(event.episode, path.clone());
                 break;
             }
         }
@@ -341,7 +356,7 @@ impl RunHooks for Capture {
                 )),
             }
         }
-        if let Some(path) = self.video_path.take() {
+        if let Some(path) = self.video_paths.remove(&result.index) {
             match self.carry(&path, index) {
                 Ok(Some(reference)) => media.push(reference),
                 Ok(None) => warn(format!(
