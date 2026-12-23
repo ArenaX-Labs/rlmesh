@@ -48,16 +48,6 @@ class TinySpecEnv(TinyEnv):
         self.spec = SimpleNamespace(id="TinySpecEnv-v0")
 
 
-class SlowStepEnv(TinyEnv):
-    def __init__(self, step_delay: float) -> None:
-        super().__init__()
-        self._step_delay = step_delay
-
-    def step(self, action: object):
-        time.sleep(self._step_delay)
-        return super().step(action)
-
-
 class FailingStepEnv(TinyEnv):
     def __init__(self) -> None:
         super().__init__()
@@ -461,7 +451,7 @@ def test_client_logs_a_shadowed_runtime_info_key_to_stderr(
 def test_client_constructor_default_timeout_applies() -> None:
     from rlmesh._rlmesh import PyEnvClient
 
-    env = SlowStepEnv(step_delay=3.0)
+    env = BlockingStepEnv()
     server = env_server(env)
     server.start()
     try:
@@ -473,6 +463,7 @@ def test_client_constructor_default_timeout_applies() -> None:
             ):
                 client.step(0)
         finally:
+            env.release.set()
             client.close()
     finally:
         server.shutdown()
