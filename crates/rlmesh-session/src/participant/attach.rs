@@ -1,5 +1,3 @@
-//! Attaching: the handshake, waiting for a host, and leaving again.
-
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -140,8 +138,7 @@ async fn handshake_with(
     })
 }
 
-/// Who is attached as `config.id`, by the host's signed state: `None` while nobody heartbeats
-/// under it, or when the host did not answer.
+/// `None` while nobody heartbeats under it, or when the host did not answer.
 async fn holder(
     control: &zenoh::Session,
     keys: &SessionKeys,
@@ -157,7 +154,6 @@ async fn holder(
     seat_in(&mut attached, &key, &signed, &config.id)
 }
 
-/// The seat `id` has in a state that `attached`'s host signed.
 fn seat_in(
     attached: &mut auth::Attached,
     key: &str,
@@ -169,21 +165,17 @@ fn seat_in(
     Some((attached.accept.host_instance, holder.generation))
 }
 
-/// Whether `holder` attached after the seat this program last held. A generation it never held
-/// is not enough: a recorded state still verifies, and names an earlier holder.
+/// A generation it never held is not enough: a recorded state still verifies.
 fn taken_by(own: &[Seat], holder: Seat) -> bool {
     let after = |held: &Seat| held.0 != holder.0 || held.1 < holder.1;
     !own.contains(&holder) && own.first().is_none_or(after)
 }
 
-/// Counts the refusals of a name by a presence under it or by the host, to say so once. The
-/// first may come from the program's own last presence, which takes a moment to go. Nobody signs a
-/// refusal, so it proves no takeover.
+/// The first may come from its own last presence. Nobody signs a refusal, so it proves no takeover.
 #[derive(Default)]
 pub(crate) struct NameRefusals(u32);
 
 impl NameRefusals {
-    /// Whether `err` makes it time to say so.
     pub(crate) fn say(&mut self, err: &SessionError) -> bool {
         let refused = matches!(err, SessionError::Config(_))
             || err
@@ -268,7 +260,6 @@ pub(crate) async fn host_seen(
     }
 }
 
-/// How long a presence query waits for an answer.
 pub(crate) const LIVE_WAIT: Duration = Duration::from_millis(500);
 
 async fn live(control: &zenoh::Session, key: String, wait: Duration) -> bool {
@@ -317,8 +308,6 @@ async fn not_served(
 }
 
 impl Participant {
-    /// Announces presence, waits for the host, subscribes to authority
-    /// updates, attaches through `ctl` and starts heartbeating.
     pub async fn attach(
         transport: Transport,
         config: ParticipantConfig,
@@ -473,9 +462,7 @@ impl Participant {
             )));
         }
         let liveliness = control.liveliness().declare_token(key).await?;
-        // The host declares its queryables before its liveliness token, and Zenoh
-        // keeps declaration order per link, so once the token is seen the first
-        // `ctl` query cannot miss the host.
+        // Zenoh keeps the order on a link and the host declares its token last: once seen, `ctl` is there.
         let seen = host_seen(&control, keys.host_liveliness(), &shared.host_present);
         tokio::select! {
             found = tokio::time::timeout(config.host_timeout, seen) => {
@@ -571,9 +558,6 @@ impl Participant {
         Ok(participant)
     }
 
-    /// Withdraws its liveliness token: the host and everyone else see it
-    /// leave, and a new process may join under its id (a robot rejoining
-    /// after its host dropped it). It stops heartbeating too.
     pub fn withdraw(&self) {
         self.set_heartbeats_enabled(false);
         if let Some(token) = self.take_presence() {
@@ -588,9 +572,7 @@ impl Participant {
             .take()
     }
 
-    /// Withdraws its presence and waits, up to `wait`, until the host's end of the link has:
-    /// Zenoh keeps the order on a link, so the answer to a query sent after the withdrawal
-    /// comes after it.
+    /// Zenoh keeps the order on a link, so an answer shows that the withdrawal arrived.
     pub(crate) async fn free_name(&self, wait: Duration) {
         self.set_heartbeats_enabled(false);
         let Some(token) = self.take_presence() else {
@@ -603,8 +585,6 @@ impl Participant {
         }
     }
 
-    /// Detaches through `ctl` (releasing leases and removing owned
-    /// channels), then closes.
     pub async fn detach(self) -> Result<(), SessionError> {
         let result = self.shared.ctl(Command::Detach).await.map(|_| ());
         // A host that did not answer that is not asked again for as long.
@@ -616,10 +596,7 @@ impl Participant {
         result
     }
 
-    /// Stops heartbeats and withdraws presence without detaching: the host
-    /// sees liveliness loss (leases lapse, channels stay for a reconnect).
-    /// When it returns, its name is free for the next process to join under, unless the host
-    /// did not answer within `ctl_timeout`.
+    /// Leases lapse, and channels stay for a reconnect.
     pub async fn close(self) {
         let wait = self.shared.ctl_timeout;
         self.end(wait).await;

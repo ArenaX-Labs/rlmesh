@@ -1,19 +1,4 @@
-//! Who may open a gateway WebSocket, and what one connection may do.
-//!
-//! - **Bind:** loopback (127.0.0.1) by default.
-//! - **Token:** every socket needs one, carried in the WebSocket subprotocol list as
-//!   `rlmesh.token.<token>` next to `rlmesh.v2`, never in the URL. The gateway answers with
-//!   `rlmesh.v2` only, never echoes the token, and keeps only token hashes
-//!   ([`token_hash`]). A token is either this machine's page token
-//!   (`RLMESH_GATEWAY_TOKEN` or `--token-file`; the page gets it in its URL fragment), whose
-//!   browser attaches with the gateway's own credential at `--max-priority` at most, or a
-//!   browser token paired with the host (`rlmesh pair HOST --browser`), a device of its own
-//!   whose cap, parts and verbs the host applies and which can be revoked alone.
-//! - **Origin:** an allowlist, by default the origins this gateway serves its page from,
-//!   computed from the bind address and port, never from the request's `Host` header, so DNS
-//!   rebinding does not pass. A request without `Origin` is allowed; the token still applies.
-//! - **Limits per connection:** a maximum inbound message and frame size, and a cap on stream
-//!   subscriptions. Over-cap and duplicate subscriptions are ignored and logged.
+//! Allowed origins come from the bind address, never from the request's `Host`: no DNS rebinding.
 
 use axum::extract::ws::{CloseFrame, Message, WebSocketUpgrade};
 use axum::extract::{FromRequestParts, Request, State};
@@ -29,68 +14,44 @@ use crate::auth::Credential;
 use crate::crypto::Key;
 use crate::gateway::{BrowserToken, token_hash};
 
-/// The subprotocol the gateway selects: the session protocol generation.
 pub const SUBPROTOCOL: &str = "rlmesh.v2";
-/// The prefix of the token subprotocol.
 pub const TOKEN_PREFIX: &str = "rlmesh.token.";
-/// The default cap on one inbound message (and frame).
 pub const DEFAULT_MAX_MESSAGE_BYTES: usize = 64 * 1024;
-/// The default cap on subscriptions per data connection.
 pub const DEFAULT_MAX_SUBSCRIPTIONS: usize = 32;
 
-/// Which page origins may open a socket.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Origins {
-    /// `--allow-origin '*'`: any origin (still subject to the token).
     Any,
-    /// Exactly these (normalised) origins.
     List(Vec<String>),
 }
 
-/// The checks every upgrade and connection gets.
 #[derive(Debug, Clone)]
 pub struct Policy {
-    /// The hash of this machine's page token ([`token_hash`]), if
-    /// it has one.
     pub page: Option<[u8; 32]>,
-    /// The browser tokens paired on this machine ([`BrowserToken`]), read
-    /// at every upgrade.
+    /// Read at every upgrade.
     pub browsers: Option<PathBuf>,
-    /// The Origin allowlist.
     pub origins: Origins,
-    /// The largest inbound message (and frame).
     pub max_message_bytes: usize,
-    /// The most subscriptions one data connection may hold.
     pub max_subscriptions: usize,
 }
 
-/// Whose token an upgrade presented: what its browser attaches with.
 #[derive(Debug, Clone)]
 pub enum Bearer {
-    /// This machine's page token: the gateway's own credential.
     Page,
-    /// A paired browser token: its device's.
     Browser {
-        /// The device id.
         device: String,
-        /// Its key and the host's.
         credential: Credential,
     },
 }
 
-/// Why an upgrade was refused.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Reject {
-    /// No `rlmesh.token.<token>` subprotocol was offered.
     MissingToken,
-    /// The token does not match.
     BadToken,
-    /// The page origin is not allowed.
     BadOrigin(String),
 }
 
 impl Reject {
-    /// The HTTP status: 401 for the token, 403 for the origin.
     pub fn status(&self) -> StatusCode {
         match self {
             Reject::MissingToken | Reject::BadToken => StatusCode::UNAUTHORIZED,
@@ -98,8 +59,6 @@ impl Reject {
         }
     }
 
-    /// The WebSocket close code: 4401 for the token, 4403 for the origin
-    /// (a browser cannot read the status of a refused upgrade).
     pub fn close_code(&self) -> u16 {
         4000 + self.status().as_u16()
     }
@@ -118,12 +77,10 @@ impl std::fmt::Display for Reject {
     }
 }
 
-/// `scheme://host[:port]`, lowercased, no trailing slash: the form browsers send in `Origin`.
 pub fn normalize_origin(o: &str) -> String {
     o.trim().trim_end_matches('/').to_ascii_lowercase()
 }
 
-/// The origins the gateway's own page is served from, for a given bind address.
 pub fn default_origins(bind: IpAddr, port: u16, tls: bool) -> Vec<String> {
     let scheme = if tls { "https" } else { "http" };
     let mut hosts: Vec<String> = vec![];
@@ -153,7 +110,7 @@ pub fn default_origins(bind: IpAddr, port: u16, tls: bool) -> Vec<String> {
         .collect()
 }
 
-/// Token rules: RFC 7230 token characters only (it rides in a header list), at least 16 long.
+/// RFC 7230 token characters: it rides in a header list.
 pub fn validate_token(t: &str) -> Result<(), String> {
     if t.len() < 16 {
         return Err("token must be at least 16 characters".into());
@@ -176,8 +133,6 @@ fn offered_protocols(h: &HeaderMap) -> impl Iterator<Item = &str> {
 }
 
 impl Policy {
-    /// Checks the Origin and the token of an upgrade request: whose token it
-    /// is.
     pub fn check(&self, h: &HeaderMap) -> Result<Bearer, Reject> {
         if let Some(o) = h.get(header::ORIGIN) {
             let o = normalize_origin(o.to_str().unwrap_or(""));
@@ -213,8 +168,6 @@ impl Policy {
     }
 }
 
-/// Middleware for the WebSocket routes: rejects before the upgrade, with 401 or 403, and hands
-/// the route the [`Bearer`].
 pub async fn guard(State(policy): State<Arc<Policy>>, mut req: Request, next: Next) -> Response {
     let r = match policy.check(req.headers()) {
         Ok(bearer) => {
@@ -231,8 +184,7 @@ pub async fn guard(State(policy): State<Arc<Policy>>, mut req: Request, next: Ne
         .to_string();
     warn!(path = %req.uri().path(), origin = %peer, "rejected: {r}");
     let (mut parts, _) = req.into_parts();
-    // A browser cannot read the status of a refused upgrade, so the WebSocket is accepted and
-    // closed with the reason (4401, 4403) for the page to report.
+    // A browser cannot read a refused upgrade's status, so it is accepted and closed.
     match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
         Ok(ws) => {
             let (code, reason) = (r.close_code(), r.to_string());
@@ -251,7 +203,6 @@ pub async fn guard(State(policy): State<Arc<Policy>>, mut req: Request, next: Ne
     }
 }
 
-/// Apply the per-connection limits and select `rlmesh.v2` on an upgrade.
 pub fn limit<F>(
     ws: axum::extract::ws::WebSocketUpgrade<F>,
     p: &Policy,
@@ -261,31 +212,24 @@ pub fn limit<F>(
         .protocols([SUBPROTOCOL])
 }
 
-/// The paths one data connection subscribed to, capped.
 #[derive(Debug)]
 pub struct SubscriptionSet {
     paths: Vec<String>,
     cap: usize,
 }
 
-/// What [`SubscriptionSet::add`] did.
 #[derive(Debug, PartialEq)]
 pub enum SubAdd {
-    /// A new path.
     New,
-    /// Already subscribed: ignored.
     Duplicate,
-    /// Over the cap: ignored.
     OverCap,
 }
 
 impl SubscriptionSet {
-    /// An empty set of at most `cap` paths.
     pub fn new(cap: usize) -> Self {
         Self { paths: vec![], cap }
     }
 
-    /// Adds `path` unless it is a duplicate or over the cap.
     pub fn add(&mut self, path: &str) -> SubAdd {
         if self.paths.iter().any(|p| p == path) {
             SubAdd::Duplicate
@@ -296,17 +240,14 @@ impl SubscriptionSet {
             SubAdd::New
         }
     }
-    /// Removes `path`.
     pub fn remove(&mut self, path: &str) {
         self.paths.retain(|p| p != path);
     }
 
-    /// Paths held.
     pub fn len(&self) -> usize {
         self.paths.len()
     }
 
-    /// Whether none is held.
     pub fn is_empty(&self) -> bool {
         self.paths.is_empty()
     }

@@ -132,7 +132,6 @@ async fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
-/// Has the controller take its leases, as a run does.
 async fn take_leases(controller: &Controller) {
     controller.want_leases();
     wait_until("the leases", || controller.holds()).await;

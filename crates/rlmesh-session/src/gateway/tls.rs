@@ -1,5 +1,3 @@
-//! Optional TLS (`wss://`, `https://`) with rustls (aws-lc-rs provider), as an axum `Listener`.
-
 use rustls::ServerConfig;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -14,10 +12,8 @@ use tokio_rustls::TlsAcceptor;
 use tokio_rustls::server::TlsStream;
 use tracing::{debug, warn};
 
-/// How long one client may take to finish its TLS handshake.
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Load a PEM certificate chain and private key into a rustls server config (TLS 1.2 and 1.3).
 pub fn load_config(cert: &Path, key: &Path) -> Result<Arc<ServerConfig>, String> {
     let certs = CertificateDer::pem_file_iter(cert)
         .map_err(|e| format!("{}: {e}", cert.display()))?
@@ -38,15 +34,12 @@ pub fn load_config(cert: &Path, key: &Path) -> Result<Arc<ServerConfig>, String>
     Ok(Arc::new(cfg))
 }
 
-/// TLS on a TCP listener, as an axum `Listener`.
 pub struct TlsListener {
     rx: mpsc::Receiver<(TlsStream<TcpStream>, SocketAddr)>,
     local: SocketAddr,
 }
 
 impl TlsListener {
-    /// Accepts on `tcp` and handshakes with `cfg`, each client in its own
-    /// task.
     pub fn new(tcp: TcpListener, cfg: Arc<ServerConfig>) -> io::Result<Self> {
         let local = tcp.local_addr()?;
         let (tx, rx) = mpsc::channel(64);

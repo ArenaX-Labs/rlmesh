@@ -1,5 +1,3 @@
-//! The [`Sealer`]: sealing and opening under the keys the participant holds.
-
 #[cfg(test)]
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -15,8 +13,6 @@ use crate::error::SessionError;
 use crate::participant::lock;
 use crate::participant::shared::{KeyWork, SharedLink};
 
-/// A participant's delivered keys, for its publishers, subscribers and edges:
-/// seals and opens under what its link holds.
 #[derive(Clone)]
 pub struct Sealer {
     pub(super) link: SharedLink,
@@ -69,11 +65,6 @@ impl Sealer {
         self.with(|link| link.open_chunk(keyexpr, msg))
     }
 
-    /// Seals one of this robot's samples (an `_applied` entry when
-    /// `applied`) on its data key `keyexpr`.
-    ///
-    /// # Errors
-    /// [`SessionError::Key`] before the stream's key arrived.
     pub fn seal_sample(
         &self,
         keyexpr: &str,

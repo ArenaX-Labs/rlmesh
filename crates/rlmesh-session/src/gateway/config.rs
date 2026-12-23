@@ -1,19 +1,4 @@
-//! The gateway's command line and the configuration it resolves to.
-//!
-//! Every socket needs a token ([`security`]). This machine's page token comes from
-//! `RLMESH_GATEWAY_TOKEN` or `--token-file`, never from argv (which is world-readable); paired
-//! browser tokens from `--browsers` (written by `rlmesh pair HOST --browser`). The gateway
-//! refuses to start with neither. A non-loopback `--bind` refuses to start without TLS unless
-//! `--insecure-http` says so. Without `--allow-origin` only the origins this gateway serves its
-//! own page from are allowed (`'*'` allows any). Browsers attach at `model` at most unless
-//! `--max-priority` raises it.
-//!
-//! The session is the address its host prints (`127.0.0.1:7447/<session>#<key>`), or `--connect`
-//! with `--session` or `--session-file`, either `<session>#<key>` or the bare session of a host on
-//! this machine that left its key for this user (or that this machine paired with). The key is a
-//! credential, so it never comes from argv either: an address with its key comes from
-//! `RLMESH_GATEWAY_ADDRESS` or `--address-file`, a session with its key from `--session-file`;
-//! `--address` and `--session` refuse a `#`.
+//! The session's key never comes from argv, which anyone on the machine can read.
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
@@ -127,7 +112,6 @@ impl std::fmt::Debug for Args {
     }
 }
 
-/// The variable a keyed session address comes from (or `--address-file`).
 pub const ADDRESS_VAR: &str = "RLMESH_GATEWAY_ADDRESS";
 
 const TOKEN_VAR: &str = "RLMESH_GATEWAY_TOKEN";
@@ -139,26 +123,17 @@ fn key_on_argv(flag: &str, instead: &str) -> String {
     )
 }
 
-/// A resolved configuration.
 #[derive(Clone, Debug)]
 pub struct Config {
-    /// The session, with its key when the address carries one.
     pub address: SessionAddress,
-    /// Where to serve.
     pub bind: IpAddr,
-    /// The port.
     pub port: u16,
-    /// The static directory.
     pub static_dir: Option<PathBuf>,
-    /// Who may connect and what a connection may do.
     pub policy: Policy,
-    /// The highest class a browser may attach at.
     pub max_priority: PriorityClass,
-    /// The certificate chain and key, for TLS.
     pub tls: Option<(PathBuf, PathBuf)>,
 }
 
-/// A lease class by its lowercase name.
 pub fn parse_priority(name: &str) -> Result<PriorityClass, String> {
     match name {
         "scripted" => Ok(PriorityClass::Scripted),
@@ -172,22 +147,15 @@ pub fn parse_priority(name: &str) -> Result<PriorityClass, String> {
 }
 
 impl Config {
-    /// Resolves `args`, with the page token and the session's address from this process's
-    /// environment.
     pub fn from_env(args: Args) -> Result<Self, String> {
         let var = |name| crate::channel::env_text(name).map_err(|err| err.to_string());
         Self::from_args_and_env(args, var(TOKEN_VAR)?, var(ADDRESS_VAR)?)
     }
 
-    /// Resolves `args`, with the page token from the environment
-    /// (`env_token`) unless `--token-file` names one.
     pub fn from_args(args: Args, env_token: Option<String>) -> Result<Self, String> {
         Self::from_args_and_env(args, env_token, None)
     }
 
-    /// [`Self::from_args`], with the session's address from the
-    /// environment ([`ADDRESS_VAR`]: `env_address`) when no flag names the
-    /// session.
     pub fn from_args_and_env(
         args: Args,
         env_token: Option<String>,

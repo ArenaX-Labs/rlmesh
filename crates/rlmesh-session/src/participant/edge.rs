@@ -1,6 +1,3 @@
-//! What an edge runtime needs from its participant: the authority view, the
-//! edge report, the local e-stop latch and the ordered stop queue.
-
 use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -17,36 +14,28 @@ use crate::edge::{EdgeCore, Rejection};
 use crate::error::SessionError;
 use crate::participant::{Participant, Shared, lock};
 
-/// What an edge reports in its participant's heartbeats.
 #[derive(Debug, Default)]
 pub struct EdgeReport {
     last_accepted: AtomicU64,
     last_applied: AtomicU64,
     queue_depth: AtomicU32,
-    /// Chunks refused, by reason in [`Rejection::ALL`] order, over every
-    /// edge of the robot.
+    /// In `Rejection::ALL` order.
     rejected: [AtomicU64; Rejection::ALL.len()],
-    /// One per edge whose newest clock judgement refused a chunk.
     clock_refused: Mutex<Vec<ClockRefusal>>,
-    /// Chunks accepted, over every edge of the robot.
     accepted: AtomicU64,
-    /// How each commanded part's chunks arrived, over every edge.
     timing: Mutex<Vec<ChunkTiming>>,
 }
 
 impl EdgeReport {
-    /// A chunk accepted, with `seq`: the newest.
     pub fn set_accepted(&self, seq: u64) {
         self.last_accepted.store(seq, Ordering::Relaxed);
         self.accepted.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Chunks accepted so far.
     pub fn accepted(&self) -> u64 {
         self.accepted.load(Ordering::Relaxed)
     }
 
-    /// Records how `edge`'s members' chunks arrived.
     pub fn set_timing(&self, edge: &EdgeCore) {
         let mut timing = lock(&self.timing);
         for member in edge.timing() {
@@ -57,28 +46,23 @@ impl EdgeReport {
         }
     }
 
-    /// How each commanded part's chunks arrived so far.
     pub fn timing(&self) -> Vec<ChunkTiming> {
         lock(&self.timing).clone()
     }
 
-    /// The newest applied chunk's seq.
     pub fn set_applied(&self, seq: u64) {
         self.last_applied.store(seq, Ordering::Relaxed);
     }
 
-    /// Queued actions.
     pub fn set_queue_depth(&self, depth: usize) {
         self.queue_depth
             .store(u32::try_from(depth).unwrap_or(u32::MAX), Ordering::Relaxed);
     }
 
-    /// One chunk refused for `reason`.
     pub fn count_rejection(&self, reason: Rejection) {
         self.rejected[reason.index()].fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Chunks refused so far, by reason (nonzero only).
     pub fn rejected(&self) -> Vec<(Rejection, u64)> {
         Rejection::ALL
             .iter()
@@ -87,19 +71,17 @@ impl EdgeReport {
             .collect()
     }
 
-    /// Records `edge`'s newest clock judgement.
     pub fn set_clock_refused(&self, edge: &EdgeCore) {
         let mut refused = lock(&self.clock_refused);
         refused.retain(|r| !edge.parts().any(|p| p.channel == r.channel));
         refused.extend(edge.clock_refused().cloned());
     }
 
-    /// One per edge whose newest clock judgement refused a chunk.
     pub fn clock_refused(&self) -> Vec<ClockRefusal> {
         lock(&self.clock_refused).clone()
     }
 
-    /// `(last accepted, last applied, queue depth)`.
+    /// Last accepted, last applied, queue depth.
     pub fn get(&self) -> (u64, u64, u32) {
         (
             self.last_accepted.load(Ordering::Relaxed),
@@ -109,8 +91,6 @@ impl EdgeReport {
     }
 }
 
-/// A participant's live view of the authority state, for code that runs off
-/// the async path (an edge's control loop). Cheap to clone.
 #[derive(Clone, Debug)]
 pub struct AuthorityView {
     pub(super) rx: watch::Receiver<Option<AuthoritySnapshot>>,
@@ -119,32 +99,26 @@ pub struct AuthorityView {
 }
 
 impl AuthorityView {
-    /// Runs `f` on the newest snapshot without cloning it.
     pub fn with<R>(&self, f: impl FnOnce(Option<&AuthoritySnapshot>) -> R) -> R {
         f(self.rx.borrow().as_ref())
     }
 
-    /// A copy of the newest snapshot.
     pub fn current(&self) -> Option<AuthoritySnapshot> {
         self.rx.borrow().clone()
     }
 
-    /// This participant's clock when it took the newest snapshot.
     pub fn observed_local_ns(&self) -> i64 {
         self.observed_local_ns.load(Ordering::Relaxed)
     }
 
-    /// The newest snapshot's epoch (0 before the first).
     pub fn epoch(&self) -> Epoch {
         Epoch(self.epoch.load(Ordering::Relaxed))
     }
 
-    /// A receiver that wakes on every new snapshot.
     pub fn subscribe(&self) -> watch::Receiver<Option<AuthoritySnapshot>> {
         self.rx.clone()
     }
 
-    /// A view fed by hand (tests and sans-IO users).
     pub fn manual() -> (ManualView, Self) {
         let (tx, rx) = watch::channel(None);
         let observed_local_ns = Arc::new(AtomicI64::new(0));
@@ -164,7 +138,6 @@ impl AuthorityView {
     }
 }
 
-/// The feeding end of [`AuthorityView::manual`].
 #[derive(Debug)]
 pub struct ManualView {
     tx: watch::Sender<Option<AuthoritySnapshot>>,
@@ -173,7 +146,6 @@ pub struct ManualView {
 }
 
 impl ManualView {
-    /// Publishes `snapshot`, observed at `local_ns`.
     pub fn set(&self, snapshot: AuthoritySnapshot, local_ns: i64) {
         self.observed_local_ns.store(local_ns, Ordering::Relaxed);
         self.epoch.store(snapshot.epoch.0, Ordering::Relaxed);
@@ -205,8 +177,7 @@ impl Stops {
     }
 }
 
-/// What stops a robot: its program's own stop (`ESTOP_LOCAL`), which goes with it to any
-/// session, and that of a session's members (`ESTOP_SIGNAL`), which stays in the session.
+/// The program's own stop goes with it into any session; a member's stays in its session.
 #[derive(Debug, Default)]
 pub(crate) struct LocalLatch(Mutex<Stops>);
 
@@ -217,7 +188,6 @@ impl LocalLatch {
         stops.latches
     }
 
-    /// The program's own stop, while it is latched.
     pub(crate) fn own(&self) -> Option<Reason> {
         lock(&self.0).own.clone()
     }
@@ -248,32 +218,28 @@ impl LocalLatch {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Report {
-    /// It fell back on its own account in `epoch`: the session goes SAFE.
+    /// The robot fell back on its own.
     Safe {
         epoch: Epoch,
         code: ReasonCode,
         reason: String,
     },
-    /// It latched an e-stop, its `seq`th: its own (`ESTOP_LOCAL`), or a
-    /// member's signal (`ESTOP_SIGNAL`, from `origin`).
+    /// Its `seq`th; `origin` is the member whose signal it was.
     Estop {
         reason: String,
         seq: u64,
         code: ReasonCode,
         origin: Option<ParticipantId>,
-        /// When it latched, on this process's clock.
+        /// On this process's clock.
         at_ns: i64,
     },
-    /// It cleared the latch, after `after` latches, the last for
-    /// `reason`: its `id`th clear.
+    /// After `after` latches, the last for `reason`: its `id`th clear.
     Clear { after: u64, reason: Reason, id: u64 },
 }
 
-/// The host's answer to the newest clear it answered, and that clear's id. `Err(None)`: the
-/// host forgot this participant first.
+/// The newest clear answered. `Err(None)`: the host forgot this participant first.
 pub(super) type Cleared = Option<(u64, Result<(), Option<CtlError>>)>;
 
-/// The host's answer to a [`Participant::clear_estop`], for a caller that wants it.
 #[derive(Debug)]
 pub struct ClearAnswer {
     id: u64,
@@ -281,13 +247,7 @@ pub struct ClearAnswer {
 }
 
 impl ClearAnswer {
-    /// Waits for it. The host may refuse: another participant latched the stop, and only that
-    /// one or a robot on the host's own machine clears it. A host with no stop to clear counts
-    /// as cleared. It waits as long as the host is silent: give it a timeout.
-    ///
-    /// # Errors
-    /// [`SessionError::Rejected`] when the host refused; [`SessionError::Closed`] when this
-    /// participant closed, or the host forgot it, first.
+    /// Waits as long as the host is silent: give it a timeout. No stop to clear counts as cleared.
     pub async fn wait(mut self) -> Result<(), SessionError> {
         let answered = |a: &Cleared| a.as_ref().is_some_and(|(id, _)| *id >= self.id);
         let answer = self.answers.wait_for(answered).await;
@@ -316,7 +276,7 @@ impl Report {
 
 #[derive(Debug, Default)]
 struct StopOrder {
-    /// The latches the host knows of: at the attach, and then those an `Estop` went out for.
+    /// The latches the host knows of.
     estops: u64,
 }
 
@@ -354,11 +314,11 @@ impl StopOrder {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Attempt {
-    /// The host answered (or refused it, authenticated): next report.
+    /// The host answered, or refused it, authenticated.
     Done,
-    /// Send it again under the same request id.
+    /// Under the same request id.
     Retry,
-    /// Its outcome is unknown (`EXPIRED`): send it again, anew.
+    /// Its outcome is unknown: under a new request id.
     Anew,
 }
 
@@ -373,16 +333,12 @@ impl Attempt {
     }
 }
 
-/// A handle that tells the host an edge fell back on its own account, for
-/// code off the async path. Cheap to clone; see
-/// [`Participant::report_safe`].
 #[derive(Clone, Debug)]
 pub struct SafeReporter {
     tx: mpsc::UnboundedSender<Report>,
 }
 
 impl SafeReporter {
-    /// Queues an `EnterSafe` for a fault in `epoch`; never blocks.
     pub fn report(&self, epoch: Epoch, code: ReasonCode, reason: impl Into<String>) {
         let _ = self.tx.send(Report::Safe {
             epoch,
@@ -393,24 +349,16 @@ impl SafeReporter {
 }
 
 impl Participant {
-    /// The report an edge on this participant updates; heartbeats carry it.
     pub fn edge_report(&self) -> Arc<EdgeReport> {
         self.shared.edge.clone()
     }
 
-    /// Tells the host that this embodiment fell back on its own account
-    /// (an edge's queue ran dry past `hold_max`, a lease lapsed by its
-    /// clock, a device watchdog fired in `epoch`), so the session goes SAFE.
-    /// Never blocks: a background task sends `EnterSafe`, retrying every 100 ms,
-    /// until the host is SAFE or ESTOP at an epoch at or after `epoch`.
+    /// Never blocks: sent every 100 ms until the host is SAFE or ESTOP at `epoch` or later.
     pub fn report_safe(&self, epoch: Epoch, code: ReasonCode, reason: impl Into<String>) {
         self.safe_reporter().report(epoch, code, reason);
     }
 
-    /// Latches this robot process's local e-stop, from any thread and with no
-    /// network. Every edge of this process refuses
-    /// chunks and runs Estop from its next tick. A background task reports
-    /// `Estop{ESTOP_LOCAL}` to the host, retrying, in order with the other reports.
+    /// From any thread, with no network: every edge of this process stops at its next tick.
     pub fn latch_estop(&self, reason: impl Into<String>) {
         self.shared.latch(Reason {
             code: ReasonCode::EstopLocal,
@@ -421,11 +369,7 @@ impl Participant {
         });
     }
 
-    /// Clears the local e-stop latch: the only way to, since no wire path
-    /// clears it. `Clear` is queued behind any unsent `Estop`, so the host
-    /// ends in ESTOP, unlatched, and leaving it still needs disarm and arm.
-    /// The host may refuse the clear and stay latched: the answer says so to
-    /// a caller that waits for it, and a refusal is logged either way.
+    /// Nothing on the wire clears it. The session stays in ESTOP until it is disarmed and armed.
     pub fn clear_estop(&self) -> ClearAnswer {
         let (after, reason) = self.shared.estop.clear();
         let answers = self.shared.cleared.subscribe();
@@ -440,13 +384,11 @@ impl Participant {
         ClearAnswer { id, answers }
     }
 
-    /// Whether the local e-stop is latched.
     pub fn estop_latched(&self) -> bool {
         self.shared.estop.now().1
     }
 
-    /// Latches here what the program stopped an earlier robot with, which keeps it only while it
-    /// is still open.
+    /// Takes what the program stopped `earlier` with, which keeps it only while it is still open.
     pub(crate) fn take_over_stop(&self, earlier: &LocalLatch, open: bool) {
         if std::ptr::eq(earlier, &*self.shared.estop) {
             // One pressed on the earlier robot since this one attached went out under its keys.
@@ -469,7 +411,6 @@ impl Participant {
         self.shared.estop.clone()
     }
 
-    /// A handle for [`Participant::report_safe`] that outlives borrows.
     pub fn safe_reporter(&self) -> SafeReporter {
         SafeReporter {
             tx: self.shared.reports.clone(),

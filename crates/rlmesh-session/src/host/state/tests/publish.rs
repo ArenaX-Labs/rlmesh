@@ -5,7 +5,6 @@ use crate::wire::version::{VIEW_DEVICE_LEAN, VIEW_DEVICE_SEALED};
 const BOARD_STATE: usize = 4096 - 512;
 const QUARTER: i64 = GRACE / 4;
 
-/// A host whose state carries a binding table of `len` bytes, and its answer to a state query.
 fn state_reply(len: usize) -> (Host, QueryId, Vec<Output>) {
     let (mut host, _) = Host::new();
     let mut controller = host.attach(T0, "controller", Role::Controller);

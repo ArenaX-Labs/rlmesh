@@ -1,5 +1,3 @@
-//! Grants that mint a token: prepared, held until the robots acknowledge their keys, then committed.
-
 use std::collections::BTreeMap;
 
 use crate::wire::{ChannelId, CtlError, CtlStatus, IssuedKey, Lease};

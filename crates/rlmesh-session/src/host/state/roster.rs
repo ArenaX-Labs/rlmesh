@@ -1,5 +1,3 @@
-//! The participant generations the host core knows: candidates and the ones in effect.
-
 use std::collections::HashMap;
 
 use rlmesh_protocol::auth::RequestWindow;
@@ -16,15 +14,13 @@ pub(super) struct Peer {
     pub(super) report: Option<ParticipantReport>,
 }
 
-/// Every generation by its up key id, and the one in effect per participant.
 #[derive(Default)]
 pub(super) struct Roster {
     pub(super) by_key: HashMap<u32, Peer>,
     pub(super) current: HashMap<ParticipantId, u32>,
 }
 
-/// The generation a request was sealed under. Up key ids are never reused within a host
-/// instance, so its key names it.
+/// Up key ids are never reused within a host instance, so its key names it.
 #[derive(Clone)]
 pub(super) struct Speaker {
     pub(super) key: u32,
@@ -39,7 +35,6 @@ impl Speaker {
 }
 
 impl Roster {
-    /// Adds a candidate, first forgetting the candidates older than `ttl` that never took effect.
     pub(super) fn candidate(&mut self, peer: Peer, now: i64, ttl: i64) {
         let Self { by_key, current } = self;
         by_key.retain(|key, p| {
@@ -68,14 +63,12 @@ impl Roster {
         self.by_key.get_mut(self.current.get(id)?)
     }
 
-    /// The speaker's request window, unless its generation was forgotten.
     pub(super) fn requests(&mut self, speaker: &Speaker) -> Option<&mut RequestWindow<Vec<u8>>> {
         self.by_key
             .get_mut(&speaker.key)
             .map(|peer| &mut peer.requests)
     }
 
-    /// Puts the speaker's generation in effect, forgetting its participant's older ones.
     pub(super) fn take_effect(&mut self, speaker: &Speaker) {
         let participant = speaker.participant();
         let generation = speaker.identity.generation;
@@ -85,7 +78,6 @@ impl Roster {
         self.current.insert(participant.clone(), speaker.key);
     }
 
-    /// Forgets `id`'s generation in effect: its generation, if it had one.
     pub(super) fn remove_current(&mut self, id: &ParticipantId) -> Option<u32> {
         let key = self.current.remove(id)?;
         self.by_key

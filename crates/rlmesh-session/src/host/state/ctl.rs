@@ -1,5 +1,3 @@
-//! `ctl` requests: opening, dispatching and executing a verb, and its reply.
-
 use core::time::Duration;
 use std::collections::BTreeMap;
 

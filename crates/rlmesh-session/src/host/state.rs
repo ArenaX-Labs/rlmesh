@@ -1,7 +1,4 @@
-//! The host's decisions, apart from its IO. [`HostState`] takes one [`Input`] at a time, stamped
-//! with the host clock's nanoseconds, and returns what the IO half must do, in order, as
-//! [`Output`]s. It never awaits, sends, spawns or reads a clock; the two decisions that wait on
-//! IO (a kept recording's place, the datagram path's routes) ask it through [`Io`].
+//! It never awaits, sends, spawns or reads a clock.
 
 mod access;
 mod ctl;
@@ -43,7 +40,6 @@ use crate::wire::{
     SessionId, SessionKeys, StreamSpec, TenantId,
 };
 
-/// What the decision half runs on: the plain values of a [`crate::HostConfig`].
 #[derive(Clone)]
 pub(in crate::host) struct Settings {
     pub(in crate::host) tenant: TenantId,
@@ -51,9 +47,7 @@ pub(in crate::host) struct Settings {
     pub(in crate::host) identity: Arc<HostIdentity>,
     pub(in crate::host) lease_grace: Duration,
     pub(in crate::host) presence_grace: Duration,
-    /// The expiry tick's period: what a stall is measured against.
     pub(in crate::host) tick: Duration,
-    /// Log every link's health at each health wake-up.
     pub(in crate::host) health_log: bool,
     pub(in crate::host) offset: OffsetEstimatorConfig,
     pub(in crate::host) supports: Vec<String>,
@@ -61,152 +55,105 @@ pub(in crate::host) struct Settings {
     pub(in crate::host) devices: Vec<Device>,
     pub(in crate::host) pins: BTreeMap<ParticipantId, Pin>,
     pub(in crate::host) rearm_robots: bool,
-    /// Histories are kept; `Some(true)` keeps bulk streams too.
+    /// `Some(true)` keeps bulk streams too.
     pub(in crate::host) history: Option<bool>,
-    /// `Keep` is answered.
     pub(in crate::host) keep: bool,
-    /// What the handshake offers of the datagram path, when the host has one.
     pub(in crate::host) datagram: Option<DatagramOffer>,
     pub(in crate::host) datagram_strict: bool,
 }
 
-/// A query the IO half holds until the decision half answers or drops it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(in crate::host) struct QueryId(pub(in crate::host) u64);
 
-/// The streams the history store records, by robot and path.
 pub(in crate::host) type Wanted = BTreeMap<(ParticipantId, String), StreamSpec>;
 
-/// One thing the host heard or one wake-up.
 #[derive(Debug)]
 pub(in crate::host) enum Input {
-    /// Msg 1 of a handshake on `hs`.
     Handshake {
         query: QueryId,
         payload: Option<Vec<u8>>,
     },
-    /// A sealed `ctl` request.
     Ctl { query: QueryId, payload: Vec<u8> },
-    /// A query of `host/state`.
     StateQuery { query: QueryId },
-    /// A query of `host/view/{robot}`, on `key`.
     ViewQuery { query: QueryId, key: String },
-    /// A heartbeat the callback opened, received at `t2_ns`.
     Heartbeat {
         from: ParticipantId,
         heartbeat: Heartbeat,
         t2_ns: i64,
     },
-    /// A report the callback opened under `from`'s generation `generation`.
     Report {
         from: ParticipantId,
         generation: u32,
         report: ParticipantReport,
     },
-    /// A participant's liveliness token on `key` was declared or withdrawn.
     Presence { key: String, deleted: bool },
-    /// A runtime change of the device table or a pin.
     Access(Change),
-    /// The expiry tick, with the heartbeats queued before it.
     Tick {
         heartbeats: Vec<(ParticipantId, Heartbeat, i64)>,
     },
-    /// The periodic snapshot republish.
     Republish,
-    /// The signed `host/health` publish.
     HealthOut,
-    /// The health watch update and log.
     Health,
 }
 
-/// Where a publish goes, which fixes its QoS.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::host) enum Topic {
-    /// `host/state` on its declared publisher: control priority, dropped when congested, express.
     HostState,
-    /// A robot's signed `host/view/{robot}`: control priority, dropped when congested, express.
     HostView(ParticipantId),
-    /// A robot's view sealed under its `k_down`, on its participant view key; QoS as above.
     ParticipantView(ParticipantId),
-    /// A key delivery sealed under the participant's `k_down`; QoS as above.
     Keys(ParticipantId),
-    /// `host/health` on its declared publisher: dropped when congested.
     HostHealth,
 }
 
-/// What the IO half must do, in the order the decision half returned it.
+/// Carried out in order.
 #[derive(Debug)]
 pub(in crate::host) enum Output {
-    /// Answer the query with one reply.
     Reply { query: QueryId, payload: Vec<u8> },
-    /// Answer a `host/state` query with the signed state, timestamped, then its signed header
-    /// alone (or log why the header could not be signed).
+    /// The signed state, then its signed header alone.
     StateReply {
         query: QueryId,
         state: Vec<u8>,
         header: Result<Vec<u8>, String>,
     },
-    /// Drop the query unanswered.
     Discard { query: QueryId },
-    /// Publish `payload` on `topic`.
     Publish { topic: Topic, payload: Vec<u8> },
-    /// Declare the heartbeat-echo publisher of this participant generation, unless declared.
     DeclareEcho {
         participant: ParticipantId,
         generation: u32,
     },
-    /// Undeclare this participant generation's echo publisher.
     DropEcho {
         participant: ParticipantId,
         generation: u32,
     },
-    /// This participant generation took effect: the hot paths open and seal with it.
     Peer(PeerSeal),
-    /// This participant generation is no longer in effect.
     PeerGone {
         participant: ParticipantId,
         generation: u32,
     },
-    /// The new snapshot for the watch.
     Snapshot(AuthoritySnapshot),
-    /// The new health rows for the watch.
     Health(Vec<ParticipantHealth>),
-    /// An authority event for subscribers.
     Event(AuthorityEvent),
-    /// The epoch echoes and history rings stamp.
     Epoch(Epoch),
-    /// The device table the history store checks reads against.
     HistoryAccess(Access),
-    /// The streams the history store records.
     HistoryWanted(Wanted),
-    /// The result of the [`Input::Access`] change.
     Changed(Result<(), SessionError>),
 }
 
-/// The IO a decision waits on before it can go on.
 pub(in crate::host) trait Io {
-    /// Keeps the session's recent recording as `label`: where it went, or why not.
     fn keep(&mut self, label: &str) -> Result<String, String>;
 
-    /// The datagram path's routes, when the host offers one.
     fn paths(&mut self) -> Option<&mut dyn Paths>;
 }
 
 pub(super) struct Link {
-    /// The generation it measures: a new process starts a new link.
+    /// A new process starts a new link.
     generation: u32,
     estimator: OffsetEstimator,
     stats: LinkStats,
-    /// Edges: chunks refused since attach, by reason (its latest heartbeat).
     rejected: Vec<(Rejection, u64)>,
-    /// Edges: why the clocks are refusing chunks (its latest heartbeat).
     clock_refused: Vec<ClockRefusal>,
-    /// Edges: how each commanded part's chunks arrived, and how many were
-    /// accepted (its latest heartbeat).
     chunk_timing: Vec<ChunkTiming>,
     chunks_accepted: u64,
-    /// A board on the datagram path: its end's counters (its latest
-    /// heartbeat).
     datagram: Option<DatagramStats>,
 }
 
@@ -219,11 +166,10 @@ pub(super) struct Waiting {
 }
 
 enum Outcome {
-    /// Answer it now.
     Reply(Result<(), CtlError>, Vec<Lease>, Vec<IssuedKey>),
-    /// A candidate sent something other than `Attach`: dropped unanswered.
+    /// A candidate sent something other than `Attach`.
     Drop,
-    /// A grant waiting for its robots: answered once they acknowledged.
+    /// Answered once its robots acknowledged their keys.
     Deferred(GrantId),
 }
 
@@ -254,8 +200,7 @@ impl Heard {
         self.listening_until.is_some()
     }
 
-    // The first tick after a stall, and any within the grace, only listen: heartbeats sent meanwhile
-    // are still in flight, and judging then would lapse the leases of healthy holders.
+    // After a stall it listens for a grace: judged at once, a healthy holder lapses, its heartbeats in flight.
     fn judge(&mut self, now_ns: i64) -> bool {
         let gap = elapsed(now_ns, self.last);
         self.last = now_ns;
@@ -275,53 +220,32 @@ impl Heard {
     }
 }
 
-/// The host's decision state: the single writer of the [`Authority`], its keys and grants.
 pub(in crate::host) struct HostState {
     config: Settings,
     keys: SessionKeys,
     auth: HostAuth,
-    /// Signs `host/state`, `host/view/*` and `host/health`: one publication
-    /// counter.
+    /// One publication counter for all it signs.
     signer: SignedSender,
-    /// The device view last published to each robot that asked for one.
     views: BTreeMap<ParticipantId, DeviceView>,
-    /// Host clock at the last snapshot publish.
     last_publish_ns: i64,
     authority: Authority,
     links: BTreeMap<ParticipantId, Link>,
-    /// Candidates and the generations in effect: the hot paths see the latter through
-    /// [`Output::Peer`] and [`Output::PeerGone`].
     roster: Roster,
-    /// The host's own receivers of every stream key: what the history
-    /// store and the datagram relay open samples with.
     host_keys: Arc<Mutex<Keyring>>,
-    /// Grants waiting for their robots' keys.
     waiting: HashMap<GrantId, Waiting>,
-    /// Grants a participant's end failed, still to answer.
     failed: Vec<GrantId>,
-    /// Host clock at the last Keep.
     last_keep: Option<i64>,
-    /// Warnings held back while their subject's last one is recent.
     quiet: Quiet,
-    /// Participants a lease has bound (holders and their robots): losing one
-    /// stops motion, so it warns; any other leaving is a lockstep peer's
-    /// normal end.
+    /// Losing one of these stops motion, so it warns.
     leased: HashSet<ParticipantId>,
-    /// Its robots on the host's datagram path, when it offers one.
     paths: BTreeMap<ParticipantId, datagram::Robot>,
     heard: Heard,
-    /// Every key, nonce and id the host draws.
     rng: Box<dyn Rng + Send + Sync>,
-    /// The current input's time.
     now: i64,
     out: Vec<Output>,
 }
 
 impl HostState {
-    /// A host that has heard nothing yet, at `now_ns`. Draws its instance from `rng` first.
-    ///
-    /// # Errors
-    /// [`SessionError::Config`] when `rng` fails.
     pub(in crate::host) fn new(
         config: Settings,
         mut rng: Box<dyn Rng + Send + Sync>,
@@ -402,7 +326,7 @@ impl HostState {
         self.authority.epoch()
     }
 
-    /// The first publish, at `now_ns`: expiry judging counts from here.
+    /// Expiry is judged from here on.
     pub(in crate::host) fn start(&mut self, now_ns: i64) -> Vec<Output> {
         self.now = now_ns;
         self.heard = Heard::new(now_ns, self.config.tick, self.config.lease_grace);
@@ -410,8 +334,6 @@ impl HostState {
         std::mem::take(&mut self.out)
     }
 
-    /// Decides `input` at `now_ns`, then delivers what keys are due and answers what grants
-    /// are decided.
     pub(in crate::host) fn step(
         &mut self,
         now_ns: i64,

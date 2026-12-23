@@ -1,5 +1,3 @@
-//! Reading a recording back: its messages, a summary, and decoded samples.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -11,58 +9,36 @@ use crate::wire::{
 use bytes::Bytes;
 use tracing::{debug, warn};
 
-/// One topic of a recording.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TopicSummary {
-    /// The topic.
     pub topic: String,
-    /// Its schema name.
     pub schema: String,
-    /// MCAP channels on it (more than one after a schema change).
     pub channels: u32,
-    /// Messages on it.
     pub messages: u64,
-    /// First and last `log_time`.
     pub first_log_ns: u64,
-    /// See `first_log_ns`.
     pub last_log_ns: u64,
-    /// Whether `log_time` never decreases within each MCAP channel.
     pub log_time_monotonic: bool,
-    /// Whether `publish_time` never decreases within each MCAP channel.
     pub publish_time_monotonic: bool,
-    /// Messages whose envelope does not decode as the schema.
     pub undecodable: u64,
 }
 
-/// One lease change in the authority timeline.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LeaseChange {
-    /// When the recorder saw it (session time).
     pub log_ns: u64,
-    /// The part, as `{robot}/{path}`.
     pub part: String,
-    /// The new holder, `None` when the lease went away.
     pub holder: Option<String>,
-    /// Its priority class (`operator`, `model`, ...).
     pub priority: Option<String>,
-    /// Its lease token.
     pub token: Option<u64>,
 }
 
-/// What [`summarize`] found.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Summary {
-    /// Every topic, by name.
     pub topics: Vec<TopicSummary>,
-    /// Messages in the file.
     pub messages: u64,
-    /// Metadata record names.
     pub metadata: Vec<String>,
-    /// Lease changes, in order.
     pub leases: Vec<LeaseChange>,
 }
 
-/// Reads a recording back (the whole file, in memory).
 pub fn summarize(path: impl AsRef<Path>) -> Result<Summary, RecordError> {
     let path = path.as_ref();
     let bytes = std::fs::read(path).map_err(|source| RecordError::Io {
@@ -130,35 +106,22 @@ pub fn summarize(path: impl AsRef<Path>) -> Result<Summary, RecordError> {
     Ok(summary)
 }
 
-/// A decoded recorded envelope.
 #[derive(Clone, Debug)]
 pub enum Recorded {
-    /// A sample of a part's stream or of an `_applied` stream.
     Sample(Sample),
-    /// An action chunk on its way to an edge.
     Chunk(ActionChunk),
-    /// An authority snapshot (it carries the bindings too).
     Authority(Box<AuthoritySnapshot>),
-    /// The host's health message: every link, edge and observer report.
     Health(Box<HostHealth>),
 }
 
-/// One recorded message with its MCAP times, both session time.
 #[derive(Clone, Debug)]
 pub struct RecordedMessage {
-    /// When the recorder received it.
     pub log_ns: i64,
-    /// Its capture (or send) time.
     pub publish_ns: i64,
-    /// The envelope.
     pub message: Recorded,
 }
 
-/// Every sample, chunk, authority snapshot and health message of a recording
-/// (one MCAP file, or a directory of them), ordered by log time (stable, so
-/// each channel keeps its recorded order). Binding records are skipped (the
-/// snapshots carry them), as are envelopes that do not decode ([`summarize`]
-/// counts those). A file cut short yields what was written before the cut.
+/// Skips what does not decode. A file cut short yields what was written before the cut.
 pub fn read(path: impl AsRef<Path>) -> Result<Vec<RecordedMessage>, RecordError> {
     let path = path.as_ref();
     let mut out = Vec::new();
@@ -175,7 +138,6 @@ pub fn read(path: impl AsRef<Path>) -> Result<Vec<RecordedMessage>, RecordError>
     Ok(out)
 }
 
-/// `path` itself, or the `*.mcap` files in it, in name (opening) order.
 fn mcap_files(path: &Path) -> Result<Vec<PathBuf>, RecordError> {
     if !path.is_dir() {
         return Ok(vec![path.to_path_buf()]);
@@ -214,8 +176,7 @@ fn check_format(path: &Path, bytes: &[u8]) -> Result<(), RecordError> {
 }
 
 fn read_file(path: &Path) -> Result<Vec<RecordedMessage>, RecordError> {
-    // TODO: reads the whole file into memory; stream it chunk by chunk when
-    // recordings outgrow RAM (long camera sessions, rolling segments).
+    // TODO: stream it chunk by chunk when recordings outgrow RAM.
     let bytes = std::fs::read(path).map_err(|source| RecordError::Io {
         path: path.to_path_buf(),
         source,
@@ -255,55 +216,36 @@ fn read_file(path: &Path) -> Result<Vec<RecordedMessage>, RecordError> {
     Ok(out)
 }
 
-/// One field of a [`DecodedSample`]: little-endian values, or UTF-8 text.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Field {
-    /// Its declared name.
     pub name: String,
-    /// Its element type.
     pub dtype: DType,
-    /// Its shape (`[H, W, 3]` for a camera frame).
     pub shape: Vec<u32>,
-    /// Its bytes.
     pub bytes: Vec<u8>,
 }
 
-/// A recorded sample split into its declared fields.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DecodedSample {
-    /// `{robot}/{path}`, or `{robot}/{path}/_applied` for what an edge
-    /// dispatched.
     pub topic: String,
-    /// When the recorder received it (session time).
     pub log_ns: i64,
-    /// When it was captured, mapped to session time (the MCAP
-    /// `publish_time`): what frames align on.
+    /// In session time: what frames align on.
     pub capture_ns: i64,
-    /// Its fields, in declared order; a JPEG frame decoded to raw RGB.
     pub fields: Vec<Field>,
 }
 
-/// Every sample of `messages` (as [`read`] returns them) split into its
-/// fields, through the parts the authority snapshots before it declare.
 pub fn decode_samples(messages: &[RecordedMessage]) -> Vec<DecodedSample> {
     let mut decoder = SampleDecoder::default();
     messages.iter().filter_map(|m| decoder.decode(m)).collect()
 }
 
-/// Splits recorded samples into their fields, one message at a time, through
-/// the parts the authority snapshots before them declare.
 #[derive(Clone, Debug, Default)]
 pub struct SampleDecoder {
     streams: BTreeMap<ChannelId, StreamSpec>,
-    /// Leave camera frames encoded: their field comes with its shape and no
-    /// bytes.
+    /// Their field comes with its shape and no bytes.
     pub skip_images: bool,
 }
 
 impl SampleDecoder {
-    /// Takes `m` in log-time order: an authority snapshot declares parts, a
-    /// sample decodes. `None` for anything else, a sample of a channel not
-    /// declared yet, or one that does not decode.
     pub fn decode(&mut self, m: &RecordedMessage) -> Option<DecodedSample> {
         let sample = match &m.message {
             Recorded::Authority(snapshot) => {
@@ -362,11 +304,7 @@ impl SampleDecoder {
     }
 }
 
-/// Every sample of a recording (one MCAP file, or a directory of them) split
-/// into its fields, one at a time: only one file's messages, still encoded,
-/// are held at once, and each camera frame is decoded as it is taken. Within a
-/// file samples come in log-time order; files in name order. A segment still
-/// being written that holds no finished chunk is skipped, as [`read`] does.
+/// Holds one file's messages at a time. A segment with no finished chunk yet is skipped.
 pub struct Samples {
     files: std::collections::VecDeque<PathBuf>,
     messages: std::vec::IntoIter<RecordedMessage>,
@@ -374,10 +312,6 @@ pub struct Samples {
     dir: bool,
 }
 
-/// [`Samples`] over the recording at `path`.
-///
-/// # Errors
-/// [`RecordError::Io`] when `path` can't be listed.
 pub fn samples(path: impl AsRef<Path>) -> Result<Samples, RecordError> {
     let path = path.as_ref();
     Ok(Samples {
@@ -389,8 +323,6 @@ pub fn samples(path: impl AsRef<Path>) -> Result<Samples, RecordError> {
 }
 
 impl Samples {
-    /// Leaves camera frames encoded: each comes with its shape and no bytes
-    /// (a pass that only needs to know the streams).
     #[must_use]
     pub fn skip_images(mut self) -> Self {
         self.decoder.skip_images = true;

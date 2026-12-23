@@ -211,7 +211,6 @@ async fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
-/// Has the controller take its leases, as a run does.
 async fn take_leases(controller: &Controller) {
     controller.want_leases();
     wait_until("the leases", || controller.holds()).await;
@@ -473,7 +472,6 @@ async fn an_operator_run_that_hands_back_gives_the_parked_model_its_parts_when_i
     robot_loop.join().expect("robot loop");
 }
 
-/// Drives until told to break, then fails its predict.
 #[derive(Clone, Default)]
 struct Breaks(Counter, Arc<AtomicBool>, bool);
 

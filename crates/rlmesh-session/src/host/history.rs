@@ -1,12 +1,3 @@
-//! The host's history store: a bounded ring per declared stream, current
-//! epoch only, served on `h/{robot}/{path}` for a controller to catch up on
-//! attach, standby swap or a gap.
-//!
-//! A query names the epoch, an exclusive `after_seq`, an inclusive `until_seq` and a limit; the
-//! reply is one or more [`SampleBatch`] pages, the first carrying `truncated` (retention ran out
-//! before the range) and the known gaps. A query must be sealed under the requester's `k_up`, and
-//! its pages are sealed under its `k_down` with the query's request id.
-
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, mpsc};
@@ -45,7 +36,7 @@ struct Stored {
 
 struct RingState {
     epoch: Epoch,
-    /// The first seq seen in this epoch: anything older was never here.
+    /// Anything older was never here.
     first_seq: u64,
     samples: VecDeque<Stored>,
     gaps: VecDeque<SeqRange>,
@@ -54,9 +45,8 @@ struct RingState {
 pub(super) struct Ring {
     spec: StreamSpec,
     state: Mutex<RingState>,
-    /// The session's epoch: the only one a sample is kept in.
+    /// The only epoch a sample is kept in.
     epoch: Arc<AtomicU64>,
-    /// Samples kept.
     depth: usize,
 }
 

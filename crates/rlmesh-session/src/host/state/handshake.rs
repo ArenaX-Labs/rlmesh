@@ -1,5 +1,3 @@
-//! Handshakes: a candidate's keys, and the generation taking effect on its `Attach`.
-
 use core::time::Duration;
 
 use crate::wire::codec;

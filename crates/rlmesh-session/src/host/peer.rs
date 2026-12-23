@@ -1,5 +1,4 @@
-//! Each participant generation's keys, and the heartbeat and report
-//! callbacks that open them off the host task.
+//! Echoes leave from the callback, not the host task, so queueing never counts as round trip.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -15,7 +14,6 @@ use zenoh::Wait;
 use crate::clock::Clock;
 use crate::host::state::PeerSeal;
 
-/// The participant generations in effect, as the host core last published them.
 #[derive(Clone, Default)]
 pub(super) struct Seals(Arc<RwLock<InEffect>>);
 
@@ -64,7 +62,6 @@ impl Seals {
     }
 }
 
-/// Each participant's heartbeat-echo publisher, with the generation it was declared for.
 pub(super) type Echoes =
     Arc<RwLock<HashMap<ParticipantId, (u32, Arc<zenoh::pubsub::Publisher<'static>>)>>>;
 
@@ -107,7 +104,6 @@ pub(super) fn on_report_sample(
 
 type HeartbeatTx = mpsc::Sender<(ParticipantId, crate::wire::Heartbeat, i64)>;
 
-/// What the heartbeat callback opens heartbeats with, echoes them on and queues them to.
 pub(super) struct HeartbeatSink {
     pub(super) keys: SessionKeys,
     pub(super) clock: Arc<dyn Clock>,
@@ -167,7 +163,7 @@ pub(super) fn on_heartbeat_sample(sink: &HeartbeatSink, sample: &zenoh::sample::
                         seq: heartbeat.seq,
                         t1_ns: heartbeat.t1_ns,
                         t2_ns: t2,
-                        // t3 is read under the lock: waiting for it is the host's hold time, never network time.
+                        // Under the lock: waiting for it is never network time.
                         t3_ns: clock.now_ns(),
                         epoch: Epoch(epoch.load(Ordering::Relaxed)),
                     })

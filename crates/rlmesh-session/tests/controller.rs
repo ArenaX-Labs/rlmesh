@@ -241,7 +241,6 @@ async fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
-/// Has the controller take its leases, as a run does.
 async fn take_leases(controller: &Controller) {
     controller.want_leases();
     wait_until("the leases", || controller.holds()).await;
@@ -1107,8 +1106,7 @@ fn command_values() -> Vec<(String, Value)> {
     vec![("arm".into(), Value::Tensor(tensor))]
 }
 
-/// [`COMMAND_ONLY`] with chunks that live 500 ms, so a loaded machine's transit and clock error
-/// cannot expire one on its way.
+/// Chunks that live 500 ms: a loaded machine's transit cannot expire one on its way.
 const LONG_CHUNKS: &str = r#"{
     "hz": 50,
     "actions": {"arm": {"kind": "joints", "at": "arm", "command": "position",

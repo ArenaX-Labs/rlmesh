@@ -2,7 +2,6 @@ use super::*;
 use crate::authority::DeviceAccess;
 use crate::wire::ReasonCode;
 
-/// A host enrolling `laptop` (seed 21) and knowing `spare` (seed 22) only by its credential.
 fn with_laptop() -> (Host, Credential, Device, Credential) {
     let identity = Arc::new(HostIdentity::generate(&mut Counter(7)).expect("identity"));
     let access = DeviceAccess::new(Some(PriorityClass::Operator));

@@ -20,7 +20,6 @@ const CART: &str = r#"{
     "lift": {"kind": "joints", "count": 1, "fields": ["pos"], "hz": 50,
         "command": "velocity", "safe": "stop", "max_action_age_ms": 60000}}"#;
 
-/// Asks `done` every few milliseconds until it is true.
 async fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
     let mut poll = tokio::time::interval(Duration::from_millis(5));
     let asked = async {
@@ -63,7 +62,6 @@ struct Cart {
 }
 
 impl Cart {
-    /// A cart whose wheel was just given a velocity that holds for a minute.
     async fn driven() -> Self {
         let (host, address, identity) = new_host().await;
         let robot = sdk::connect_robot(&address, "cart", CART, WAIT)
@@ -103,7 +101,6 @@ impl Cart {
         self.command_until(driven).await;
     }
 
-    /// Arms, takes a lease on the wheel and sends it a velocity until `done`.
     async fn command_until(&self, mut done: impl FnMut() -> bool) {
         let robot = self.robot();
         let me = robot.participant().id().clone();
@@ -146,7 +143,6 @@ impl Cart {
         .await;
     }
 
-    /// The robot rejoins while nothing ticks it: the host heard no heartbeat and dropped it.
     async fn dropped_and_back(&self) {
         let before = self.robot();
         before.participant().set_heartbeats_enabled(false);
@@ -158,7 +154,6 @@ impl Cart {
         wait_until("the cart joined again", again).await;
     }
 
-    /// An e-stop set and cleared between two ticks: it brakes, and stops the session.
     async fn stop_and_clear(&self) {
         let robot = self.robot();
         robot.estop("pin");

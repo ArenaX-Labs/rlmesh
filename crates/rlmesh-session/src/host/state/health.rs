@@ -1,5 +1,3 @@
-//! Heartbeats, presence and link health, and which echo publishers to declare.
-
 use crate::wire::codec;
 use crate::wire::{HostHealth, LinkHealth, ParticipantId, ParticipantReport};
 use rlmesh_protocol::crypto::SignedKind;
@@ -57,6 +55,7 @@ impl HostState {
         let Some(id) = self.keys.participant_of(key) else {
             return;
         };
+        // Presence is heartbeats only: a withdrawn token has them checked sooner.
         if deleted {
             debug!(%id, "participant liveliness withdrawn: checking its heartbeats");
             self.authority.presence_hint(&id, self.now());

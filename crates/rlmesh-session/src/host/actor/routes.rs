@@ -1,5 +1,3 @@
-//! This session's routes on the datagram relay: what [`Paths`] asks for, made and dropped.
-
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 

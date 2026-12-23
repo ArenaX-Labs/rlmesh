@@ -1,7 +1,3 @@
-//! The browser tokens a gateway serves: `rlmesh pair HOST --browser`
-//! pairs one as a device of its own, and this machine keeps its key and
-//! the token's hash in [`browsers_path`].
-
 use std::path::{Path, PathBuf};
 
 use rlmesh_protocol::auth::Credential;
@@ -15,23 +11,17 @@ use crate::error::SessionError;
 use crate::host::OsRng;
 use crate::pairing::{Paired, hosts_dir};
 
-/// Where a gateway on this machine finds the browser tokens paired here
-/// (`rlmesh pair HOST --browser`): `rlmesh/browsers.toml` beside
-/// [`hosts_dir`].
 pub fn browsers_path() -> Option<PathBuf> {
     Some(hosts_dir()?.with_file_name("browsers.toml"))
 }
 
 const TOKEN_LABEL: &[u8] = b"rlmesh/v2 browser token";
 
-/// What a gateway keeps of a browser token instead of the token itself.
 pub fn token_hash(token: &str) -> [u8; 32] {
     kdf(&[0; 32], TOKEN_LABEL, &[token.as_bytes()])
         .unwrap_or_else(|_| unreachable!("a short label"))
 }
 
-/// A new browser token: 32 random bytes, base32 (52 characters a
-/// WebSocket subprotocol can carry).
 pub fn new_token() -> Result<String, SessionError> {
     let mut bytes = Zeroizing::new([0_u8; 32]);
     OsRng
@@ -40,23 +30,9 @@ pub fn new_token() -> Result<String, SessionError> {
     Ok(base32(&bytes))
 }
 
-/// A browser token paired with a host, as the gateway that serves the
-/// browser keeps it (`[browsers.{device}]` in [`browsers_path`], 0600):
-/// the device rlmeshd enrolled it as, the host's id and static key, the
-/// token's hash ([`token_hash`]), never the token, and the device's key,
-/// which the gateway attaches the browser with.
-///
-/// ```toml
-/// [browsers.web-josh]
-/// host_id = "rlm-3f9a2c"
-/// host_key = "…"      # base32
-/// token = "…"         # the token's hash, base32
-/// device_key = "…"    # base32, a secret
-/// ```
+/// The token itself is never stored.
 pub struct BrowserToken {
-    /// Its device id on the host.
     pub device: String,
-    /// The host id.
     pub host_id: String,
     host_key: [u8; 32],
     hash: [u8; 32],
@@ -73,7 +49,6 @@ impl std::fmt::Debug for BrowserToken {
 }
 
 impl BrowserToken {
-    /// What a gateway keeps of `token`, which `paired` enrolled.
     pub fn new(paired: &Paired, token: &str) -> Self {
         let mut device_key = Zeroizing::new([0_u8; 32]);
         paired.device.write_private(&mut device_key);
@@ -86,14 +61,11 @@ impl BrowserToken {
         }
     }
 
-    /// The credential the gateway attaches its browser with.
     pub fn credential(&self) -> Credential {
         let mut private = self.device_key.clone();
         Credential::new(StaticKeypair::from_private(&mut private), self.host_key)
     }
 
-    /// Adds it to the file at `path` (made 0600 if new), replacing an entry
-    /// of the same device.
     pub fn add(&self, path: &Path) -> Result<(), SessionError> {
         let mut table = read_browsers(path)?;
         let mut entry = toml::Table::new();
@@ -114,7 +86,6 @@ impl BrowserToken {
         Ok(())
     }
 
-    /// The entry of the file at `path` whose hash is `token`'s, if any.
     pub fn find(path: &Path, token: &str) -> Result<Option<Self>, SessionError> {
         let want = Key::from_bytes(token_hash(token));
         let bad = |device: &str| {

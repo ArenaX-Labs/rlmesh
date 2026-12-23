@@ -5,7 +5,6 @@ use crate::wire::{KeyPurpose, Request};
 
 const KEEP_EVERY: i64 = 5_000 * MS;
 
-/// A participant's handshake keys with no [`Link`] over them: it seals any body as anyone.
 struct Bare {
     attached: Attached,
     ctl: String,
@@ -291,8 +290,7 @@ fn an_attach_carries_the_participants_estop_key_and_get_keys_its_current_keys() 
 
 type Expected = Result<(), (CtlStatus, &'static str)>;
 
-/// A Keep: when, its label, what the callback answers from then on, the reply, and whether the
-/// callback was asked.
+/// When, its label, the callback's answer, the reply, and whether the callback was asked.
 type KeepCase<'a> = (
     &'a str,
     i64,

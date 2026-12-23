@@ -1,11 +1,3 @@
-//! Sending action chunks: the controller side of a commandable part.
-//!
-//! A controller holding a lease sends timed chunks through a [`ChunkPublisher`], which stamps the
-//! lease token, the lease's binding, the epoch, its own id as the source and a seq (increasing per
-//! token), checks the actions against the part's command layout, and seals the chunk under the
-//! lease's `k_cmd`, which only the holder and the robot have. The embodiment's
-//! [`edge`](crate::edge) opens, fences, validates, splices and applies it.
-
 use std::sync::{Arc, Mutex};
 
 use crate::wire::codec;
@@ -22,28 +14,19 @@ use crate::error::SessionError;
 use crate::participant::Sealer;
 use crate::transport::{TrafficClass, Transport, declare_publisher, stream_qos};
 
-/// What a controller fills in; the [`ChunkPublisher`] adds the rest. Times
-/// are session time.
+/// Times are session time.
 #[derive(Clone, Debug, Default)]
 pub struct ChunkDraft {
-    /// The inputs it was computed from (`based_on`).
     pub based_on: Vec<InputRange>,
-    /// Session time of the first action's slot.
     pub t0_ns: i64,
-    /// The action period; zero takes the action grid of the lease's
-    /// binding (else the part's control period).
+    /// Zero takes the action grid of the lease's binding, else the part's control period.
     pub dt_ns: u64,
-    /// Keep committed actions before this; replace from here.
     pub replace_from_ns: i64,
-    /// The whole chunk is void at and after this.
     pub valid_until_ns: i64,
-    /// The actions, packed back to back at the command stride.
     pub actions: Bytes,
-    /// The virtual or lockstep tick it was decided on; 0 in wall mode.
     pub tick: u64,
 }
 
-/// Sends chunks for one commandable part under one lease.
 pub struct ChunkPublisher {
     publisher: zenoh::pubsub::Publisher<'static>,
     key: String,
@@ -54,7 +37,7 @@ pub struct ChunkPublisher {
     token: LeaseToken,
     binding: Fingerprint,
     epoch: Epoch,
-    // The last seq; held across a chunk's seq, seal and send, so chunks leave in order.
+    // Held across a chunk's seq, seal and send, so chunks leave in order.
     seq: Mutex<u64>,
     clock: Arc<dyn Clock>,
 }
@@ -107,27 +90,18 @@ impl ChunkPublisher {
         })
     }
 
-    /// The lease token every chunk carries.
     pub fn token(&self) -> LeaseToken {
         self.token
     }
 
-    /// The commandable part.
     pub fn spec(&self) -> &PartSpec {
         &self.spec
     }
 
-    /// One action's packed size.
     pub fn stride(&self) -> usize {
         self.stride
     }
 
-    /// Checks the actions against the command layout, then stamps, seals
-    /// and sends the chunk; returns its seq.
-    ///
-    /// # Errors
-    /// [`SessionError::Key`] without the lease's key (never granted, or
-    /// ended).
     pub fn send(&self, draft: ChunkDraft) -> Result<u64, SessionError> {
         let invalid = |reason: String| SessionError::InvalidValue {
             part: self.spec.qualified(),

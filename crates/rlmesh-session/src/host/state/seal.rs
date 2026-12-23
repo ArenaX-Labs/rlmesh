@@ -77,7 +77,7 @@ impl PeerSeal {
         lock(&self.0.down).seal(kind, keyexpr, body)
     }
 
-    /// Builds, seals and sends under `k_down`'s lock: one kind's seq reaches the wire in order.
+    /// Under `k_down`'s lock: one kind's seq reaches the wire in order.
     pub(in crate::host) fn seal_send<R>(
         &self,
         kind: Kind,

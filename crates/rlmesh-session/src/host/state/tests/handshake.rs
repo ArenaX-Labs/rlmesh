@@ -226,7 +226,6 @@ fn an_older_candidate_attaching_after_a_newer_generation_took_effect_is_refused(
     );
 }
 
-/// Each generation `outputs` put in effect or took out of it, in order.
 fn seals(outputs: &[Output]) -> Vec<String> {
     outputs
         .iter()

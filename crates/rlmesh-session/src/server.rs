@@ -1,20 +1,4 @@
-//! A multi-session host: one [`SessionHost`] per session of a tenant,
-//! started when its first participant appears and stopped when its last
-//! one leaves.
-//!
-//! The server watches every participant's liveliness token in its tenant
-//! (`{tenant}/s/*/p/*`) and starts that session's host on the same transport,
-//! so a participant finds it as it would a host started ahead of it. The
-//! server's queryable (`{tenant}/server`) tells a participant a host here will
-//! serve its session, so one that finds only other sessions' hosts fails at
-//! once.
-//!
-//! A session stopped with [`SessionServer::stop`] is never started again for
-//! a straggler.
-//!
-//! With recording on ([`SessionServer::start_recording`]), each session also
-//! gets a recorder that joins as the observer [`RECORDER`]. It never counts as
-//! a member: the session still stops when its last other participant leaves.
+//! The recorder is no member: a session still stops when its last other participant leaves.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -44,7 +28,6 @@ type Stopped = Arc<std::sync::Mutex<HashSet<SessionId>>>;
 
 type Table = Arc<std::sync::Mutex<(Vec<Device>, BTreeMap<ParticipantId, Pin>)>>;
 
-/// The id the server's own recorder joins each session as.
 pub const RECORDER: &str = "_recorder";
 
 #[cfg(feature = "record")]
@@ -81,12 +64,9 @@ impl Changes {
     }
 }
 
-/// A running multi-session host. Dropping it stops its sessions; prefer
-/// [`SessionServer::shutdown`], which waits for them.
 pub struct SessionServer {
     hosts: Hosts,
     stopped: Stopped,
-    /// Shut down: no participant starts a session any more.
     closed: Arc<AtomicBool>,
     table: Table,
     #[cfg(feature = "record")]
@@ -112,8 +92,6 @@ async fn member_left(members: &mut HashSet<String>, key: &str, control: &zenoh::
 }
 
 impl SessionServer {
-    /// Serves every session of `config.tenant` on `transport`, each with
-    /// `config` (its `session` replaced), starting `config.session` at once.
     pub async fn start(transport: Transport, config: HostConfig) -> Result<Self, SessionError> {
         Self::serve(
             transport,
@@ -124,8 +102,6 @@ impl SessionServer {
         .await
     }
 
-    /// [`Self::start`], recording every session it hosts into `rolling`
-    /// ([`Recorder::start_rolling`]).
     #[cfg(feature = "record")]
     pub async fn start_recording(
         transport: Transport,
@@ -385,15 +361,10 @@ impl SessionServer {
         })
     }
 
-    /// Hosts at most `max` sessions: a participant naming another session past
-    /// it finds no host. A session started for a participant's token stops
-    /// within 10 s unless a participant attached to it.
     pub fn limit_sessions(&self, max: usize) {
         self.limit.store(max.max(1), Ordering::Relaxed);
     }
 
-    /// How long a session started for a participant's token waits for a
-    /// participant to attach before it stops (default 10 s).
     pub fn stop_unclaimed_after(&self, after: std::time::Duration) {
         self.unclaimed_ns.store(
             u64::try_from(after.as_nanos()).unwrap_or(u64::MAX),
@@ -401,13 +372,10 @@ impl SessionServer {
         );
     }
 
-    /// The sessions it hosts.
     pub async fn sessions(&self) -> Vec<SessionId> {
         self.hosts.lock().await.keys().copied().collect()
     }
 
-    /// Every session's participants' link health, as of each host's last
-    /// health interval.
     pub async fn health(&self) -> Vec<(SessionId, Vec<crate::ParticipantHealth>)> {
         self.hosts
             .lock()
@@ -417,7 +385,6 @@ impl SessionServer {
             .collect()
     }
 
-    /// Every session's latest authority snapshot.
     pub async fn snapshots(&self) -> Vec<AuthoritySnapshot> {
         self.hosts
             .lock()
@@ -427,10 +394,6 @@ impl SessionServer {
             .collect()
     }
 
-    /// Replaces the devices and pins every session accepts, now and from
-    /// now on (rlmeshd's `devices.toml`): a device gone is
-    /// revoked, a new one admitted, a changed entry or pin applied (see
-    /// [`SessionHost`]'s `set_access`, `admit`, `revoke` and `pin`).
     pub async fn set_devices(&self, devices: Vec<Device>, pins: BTreeMap<ParticipantId, Pin>) {
         let hosts = self.hosts.lock().await;
         let (old, old_pins) = std::mem::replace(
@@ -447,7 +410,7 @@ impl SessionServer {
         }
     }
 
-    /// Stops `session` (participants see its host leave).
+    /// It is never started again for a straggler.
     pub async fn stop(&self, session: SessionId) {
         self.stopped
             .lock()
@@ -462,7 +425,6 @@ impl SessionServer {
         }
     }
 
-    /// Stops every session (participants see their hosts leave).
     pub async fn shutdown(&self) {
         self.reaper.abort();
         #[cfg(feature = "record")]

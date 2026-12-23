@@ -1,6 +1,3 @@
-//! When a robot's realtime parts leave the datagram path and when they go back:
-//! the judgment alone, on the host clock's nanoseconds.
-
 use core::time::Duration;
 
 use crate::clock::{elapsed, nanos};
@@ -15,51 +12,37 @@ const RETRY_MAX: Duration = Duration::from_secs(120);
 const STABLE: Duration = Duration::from_secs(60);
 const PROBING: Duration = Duration::from_secs(3);
 
-/// What the host sees of one robot's path at a check.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Seen {
-    /// The path carries its realtime parts.
     pub(super) active: bool,
-    /// Its heartbeats arrive.
     pub(super) healthy: bool,
     pub(super) host: PathCounts,
-    /// The board's end, as its latest heartbeat said.
     pub(super) board: Option<DatagramStats>,
-    /// How long ago its newest probe arrived.
     pub(super) probe_age: Option<Duration>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Verdict {
     Stay,
-    /// Its probes arrive again: back on the path.
     Return(PathTime),
-    /// Its parts ride the session's links.
     FallBack(Fall),
-    /// Broken, but a strict session keeps it on the path.
     Strict(&'static str),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Fall {
     pub(super) why: &'static str,
-    /// The board gave the path up itself.
     pub(super) by_board: bool,
-    /// When the path is tried again, from now.
     pub(super) retry: Duration,
     pub(super) time: PathTime,
 }
 
 pub(super) struct Fallback {
-    /// The board's own fallbacks, as its heartbeats last said (a board
-    /// built before the host judged the path gives it up itself).
+    /// A board built before the host judged the path gives it up itself.
     board_fallbacks: u32,
-    /// Each way's judgment: the counts when the receiving end last opened
-    /// one, and since when.
     down: Mark,
     up: Mark,
     time: Times,
-    /// When the path is tried again, after the parts were moved back.
     retry_at: Option<i64>,
     retry_after: Duration,
 }
@@ -76,8 +59,6 @@ impl Fallback {
         }
     }
 
-    /// Its routes were made again: judging starts over, and with any route
-    /// its parts are on the path.
     pub(super) fn routed(
         &mut self,
         now_ns: i64,
@@ -171,7 +152,7 @@ struct Mark {
     at: i64,
     sent: u64,
     opened: u64,
-    /// Probes that opened then (up: the board's sends count its probes).
+    /// The board's sends count its probes.
     probes: u64,
 }
 
@@ -195,7 +176,6 @@ impl Mark {
     }
 }
 
-/// Its parts' time on each path and the moves between them.
 #[derive(Clone, Copy, Debug)]
 struct Times {
     on_datagram: bool,

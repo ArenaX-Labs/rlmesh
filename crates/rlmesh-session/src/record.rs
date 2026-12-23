@@ -1,27 +1,4 @@
-//! MCAP recording of a real-time RLMesh session.
-//!
-//! A [`Recorder`] is an observer participant that writes each envelope unchanged into an MCAP
-//! file:
-//!
-//! | Topic | Schema | One message per |
-//! |---|---|---|
-//! | `/{robot}/{path}` | `rlmesh.session.v2.Sample` | sample (a batch is split) |
-//! | `/{robot}/{path}/_applied` | `rlmesh.session.v2.Sample` | edge control tick |
-//! | `/{robot}/{path}/_chunks` | `rlmesh.session.v2.ActionChunk` | chunk sent to the edge |
-//! | `/_session/authority` | `rlmesh.session.v2.AuthorityState` | authority change |
-//! | `/_session/bindings` | `rlmesh.session.v2.BindingRecord` | new or changed binding |
-//! | `/_session/health` | `rlmesh.session.v2.HostHealth` | host health message (about 1 Hz) |
-//!
-//! A new MCAP channel opens for every session channel id. `publish_time` is the capture (or
-//! send) time in session time, `log_time` session time at the recorder, and the MCAP sequence
-//! the low 32 bits of the envelope's seq. Streams are recorded at the rate the session
-//! publishes them; `_applied` and chunks are recorded in full.
-//!
-//! Always-on capture ([`Recorder::start_rolling`]) keeps incidents: an e-stop, safe mode, a
-//! lease preemption or a burst of missed edge deadlines links the recent segments, and those
-//! written for a while after, into `incidents/{session}/{unix_ms}-{label}/`, out of reach of
-//! the rolling purge. [`keep`] does the same on request. [`read`] decodes a recording in
-//! log-time order; [`summarize`] checks one.
+//! In session time, `publish_time` is the capture or send and `log_time` the receipt.
 
 mod capture;
 mod reader;
@@ -39,68 +16,43 @@ use std::path::PathBuf;
 
 use crate::SessionError;
 
-/// What can go wrong recording or reading a recording.
 #[derive(Debug, thiserror::Error)]
 pub enum RecordError {
-    /// The file could not be created, written or read.
     #[error("recording {path}: {source}")]
     Io {
-        /// The file.
         path: PathBuf,
-        /// Why.
         source: std::io::Error,
     },
-    /// The MCAP writer or reader failed.
     #[error("mcap: {0}")]
     Mcap(#[from] mcap::McapError),
-    /// The session refused a subscription.
     #[error(transparent)]
     Session(#[from] SessionError),
-    /// The writer thread is gone.
     #[error("the recording writer stopped: {0}")]
     Writer(String),
-    /// A recording in a newer format than this build reads.
     #[error(
         "recording {path} is in format {format}; this rlmesh reads format {RECORDING_FORMAT} \
          (upgrade rlmesh)"
     )]
     Format {
-        /// The file.
         path: PathBuf,
-        /// Its format.
         format: String,
     },
 }
 
-/// The recording format this build writes and reads: an `rlmesh.recording`
-/// metadata record at the start of every file carries it, with the protocol
-/// generation and minor. A reader refuses a newer format; a file without
-/// one is format 1.
+/// A file without a format record is format 1.
 pub const RECORDING_FORMAT: u32 = 1;
 
-/// The name of the metadata record that carries [`RECORDING_FORMAT`].
 pub const RECORDING_METADATA: &str = "rlmesh.recording";
 
-/// What a finished recording holds.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RecordStats {
-    /// The file (rolling: the last segment).
     pub path: PathBuf,
-    /// Files written (rolling: segments).
     pub segments: u32,
-    /// Messages not written while rolling capture was paused for disk
-    /// space.
     pub paused_drops: u64,
-    /// Messages dropped because the disk fell [`QUEUE_BYTES`] behind.
     pub overflow_drops: u64,
-    /// MCAP messages written.
     pub messages: u64,
-    /// MCAP channels opened.
     pub channels: u32,
-    /// Payload bytes written (envelopes).
     pub bytes: u64,
-    /// Messages whose `log_time` was raised to their channel's previous one
-    /// (the recorder's session clock stepped back on a remapping) or to the
-    /// file's first.
+    /// Raised when the recorder's session clock steps back, or a message precedes the file's first.
     pub log_time_clamped: u64,
 }

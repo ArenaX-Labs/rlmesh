@@ -1,5 +1,3 @@
-//! The participant's background tasks: keys, retries, heartbeats, demands and stream reports.
-
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 use std::time::Duration;

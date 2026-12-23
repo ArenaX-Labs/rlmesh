@@ -1,5 +1,3 @@
-//! Stream keys: keeping them in step with the parts, and delivering them until acknowledged.
-
 use crate::wire::codec;
 use crate::wire::{CtlError, CtlStatus};
 use rlmesh_protocol::auth::issuer::StreamSlot;

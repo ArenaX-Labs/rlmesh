@@ -1,5 +1,3 @@
-//! `ctl` verbs, and what the participant's heartbeats carry.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -52,11 +50,11 @@ fn names_itself(
     )))
 }
 
+/// A robot whose loop takes about a second for a turn stops, but says so too late.
 const STOP_WITHIN: Duration = Duration::from_secs(2);
 
 type Parts = BTreeSet<(ParticipantId, String)>;
 
-/// A stop that is on its way to the robots.
 pub(crate) struct Stopping {
     view: AuthorityView,
     left: watch::Receiver<Parts>,
@@ -91,7 +89,7 @@ impl Stopping {
     }
 }
 
-/// How long the host has not heard `robot`, by the newest snapshot, which is all on its clock.
+/// By the newest snapshot, which is all on the host's clock.
 fn unreachable_for(view: &AuthoritySnapshot, robot: &ParticipantId) -> Option<Duration> {
     let absent = view.participant(robot).filter(|r| !r.present)?;
     let since_ns = absent.left.as_ref().map_or(view.host_ns, |why| why.at_ns);
@@ -100,31 +98,23 @@ fn unreachable_for(view: &AuthoritySnapshot, robot: &ParticipantId) -> Option<Du
 }
 
 impl Participant {
-    /// Relays another clock's heartbeats (a gateway's browser): this
-    /// participant's own heartbeats stop, [`Self::send_heartbeat`] seals and
-    /// sends each relayed one, and the host's echoes of them, opened, go to
-    /// `echoes`.
+    /// Its own heartbeats stop: a lease lives only while the relayed clock's owner does.
     #[cfg(feature = "gateway")]
     pub fn relay_heartbeats(&self, echoes: mpsc::UnboundedSender<HeartbeatEcho>) {
         *lock(&self.shared.relay) = Some(echoes);
     }
 
-    /// Seals and sends one heartbeat under this participant's keys (a
-    /// relayed one: see [`Self::relay_heartbeats`]).
     #[cfg(feature = "gateway")]
     pub async fn send_heartbeat(&self, heartbeat: &Heartbeat) -> Result<(), SessionError> {
         self.shared.send_heartbeat(heartbeat.clone(), false).await
     }
 
-    /// DISARMED or SAFE to ARMED, in a fresh epoch; nothing when already
-    /// armed. It clears no robot's hold: see [`Self::rearm`].
+    /// It clears no robot's hold: see `rearm`.
     pub async fn arm(&self) -> Result<AuthoritySnapshot, SessionError> {
         Ok(self.shared.ctl(Command::Arm).await?.0)
     }
 
-    /// Lets `robot`, stopped on its own (a fault, a restart, or commandable
-    /// parts declared while armed), take leases again. The session must be
-    /// armed; a robot that is not held is left as it is.
+    /// For a robot stopped on its own: a fault, a restart, or parts declared while armed.
     pub async fn rearm(&self, robot: &ParticipantId) -> Result<AuthoritySnapshot, SessionError> {
         let command = Command::Rearm {
             robot: robot.clone(),
@@ -132,28 +122,13 @@ impl Participant {
         Ok(self.shared.ctl(command).await?.0)
     }
 
-    /// Back to DISARMED.
     pub async fn disarm(&self) -> Result<AuthoritySnapshot, SessionError> {
         Ok(self.shared.ctl(Command::Disarm).await?.0)
     }
 
-    /// Emergency stop, for every robot of the session: returns once each one
-    /// has applied it on every part it takes commands for, its loop back from
-    /// stopping them, or fails after 2 s with the robots that have not said
-    /// so. One the host lost is named too, until it joins again: it may still
-    /// be on its last command. One that closed is not.
-    ///
-    /// The stop itself goes out at once: the robots latch this member's
-    /// signal directly, and the host is told in the background. A robot
-    /// applies it in its control loop, so a loop that calls this for its own
-    /// robot waits for itself: use [`Self::latch_estop`] there. A robot that
-    /// did stop is named too when its loop takes about a second for a turn, or
-    /// ended with the stop.
-    ///
-    /// # Errors
-    /// [`SessionError::NotStopped`]; [`SessionError::Key`] once this process
-    /// is no longer attached (its key ended): only the robot's own stop is
-    /// left.
+    /// Returns once every robot applied it on every part, or fails after 2 s with those left.
+    /// One the host lost is among them until it joins again: it may be on its last command.
+    /// A loop that calls this for its own robot waits for itself: use `latch_estop` there.
     pub async fn estop(&self, reason: impl Into<String>) -> Result<(), SessionError> {
         self.start_estop(reason.into()).await?.applied().await
     }
@@ -230,10 +205,6 @@ impl Participant {
         })
     }
 
-    /// Asks the host to keep its recent recording of this session as an
-    /// incident named `label`, out of the rolling purge's reach. Whoever
-    /// may arm may keep, at most every 5 s; a host that records nothing
-    /// refuses it (`UNSUPPORTED`).
     pub async fn keep(&self, label: &str) -> Result<(), SessionError> {
         self.shared
             .ctl(Command::Keep {
@@ -243,13 +214,7 @@ impl Participant {
             .map(|_| ())
     }
 
-    /// Declares this embodiment's robot map (the authored JSON): the
-    /// host normalises it and assigns channel ids. Re-declaring identically
-    /// is a no-op; the parts are part of the authority snapshot.
-    ///
-    /// Returns once the host's keys for every part reached this process (or
-    /// after `ctl_timeout`, with a warning); samples published before then are
-    /// dropped unsent.
+    /// Samples published before the host's keys arrived are dropped unsent.
     pub async fn declare_parts(&self, robot_json: &str) -> Result<AuthoritySnapshot, SessionError> {
         let seal = crate::spec::normalise(&self.shared.id, SPEC_VERSION, robot_json)
             .map(|parts| parts.iter().map(|p| p.path.to_string()).collect())
@@ -291,10 +256,7 @@ impl Participant {
         Ok(snapshot)
     }
 
-    /// Declares an identity binding for this controller: the parts it will
-    /// command, a table and a fingerprint, without delivery contracts or
-    /// action grids (a controller that commands paths directly). A new
-    /// fingerprint re-issues this controller's leases under a fresh token.
+    /// A new fingerprint re-issues this controller's leases under a fresh token.
     pub async fn declare_binding(
         &self,
         fingerprint: Fingerprint,
@@ -318,8 +280,6 @@ impl Participant {
             .0)
     }
 
-    /// Binds `spec` against every part in this participant's view: the
-    /// binding table, or the refusal listing every problem.
     pub fn bind(&self, spec: &ControllerSpec, options: &RunOptions) -> Result<Binding, BindError> {
         if let Some(refusal) = names_itself(spec, options, &self.shared.id) {
             return Err(refusal);
@@ -348,11 +308,7 @@ impl Participant {
         }
     }
 
-    /// Declares a binding the binder produced: its fingerprint, its table,
-    /// the parts it commands, its delivery contracts and its action grids. A
-    /// lease under it is granted once every stream it reads has installed a
-    /// publication plan that includes its contract (`NOT_READY` until
-    /// then).
+    /// `NOT_READY` until every stream it reads has a publication plan with its contract.
     pub async fn declare_bound(
         &self,
         binding: &Binding,
@@ -373,10 +329,7 @@ impl Participant {
             .0)
     }
 
-    /// Requests (or renews) leases on commandable parts, all or none, under
-    /// this controller's current binding, releasing `release` in the same
-    /// revision (a switch within a command group). `ttl` defaults to the
-    /// session's lease grace.
+    /// All or none; `release` goes in the same revision.
     pub async fn grant_leases(
         &self,
         channels: Vec<ChannelId>,
@@ -397,20 +350,18 @@ impl Participant {
         Ok(leases)
     }
 
-    /// The fingerprint of this participant's declared binding (zero: none).
+    /// Zero: none.
     pub fn binding_fingerprint(&self) -> Fingerprint {
         self.authority()
             .and_then(|view| view.binding(&self.shared.id).map(|b| b.fingerprint))
             .unwrap_or_default()
     }
 
-    /// Sends one verb and returns the host's reply, a refusal included (as
-    /// its `result`); the reply's snapshot updates the view either way.
+    /// A refusal comes as the reply's `result`.
     pub async fn command(&self, command: Command) -> Result<CtlReply, SessionError> {
         self.shared.ctl_reply(command).await
     }
 
-    /// [`Self::grant_leases`] for one part.
     pub async fn grant_lease(
         &self,
         channel: ChannelId,
@@ -427,12 +378,10 @@ impl Participant {
             })
     }
 
-    /// Gives a lease back.
     pub async fn release_lease(&self, lease: &Lease) -> Result<AuthoritySnapshot, SessionError> {
         self.release_leases(vec![lease.channel], lease.token).await
     }
 
-    /// Gives leases held under one token back.
     pub async fn release_leases(
         &self,
         channels: Vec<ChannelId>,
@@ -449,24 +398,19 @@ impl Participant {
             .0)
     }
 
-    /// Reports a bound controller's run counters to observers ([`crate::report`]); the
-    /// [`Controller`](crate::Controller) installs
-    /// its own. `None` stops them.
     pub fn set_run_source(&self, source: Option<RunSource>) {
         if let Ok(mut run) = self.shared.run.lock() {
             *run = source;
         }
     }
 
-    /// The health this participant reports in its heartbeats.
     pub fn set_health(&self, health: Health) {
         self.shared
             .health
             .store(health_code(health), Ordering::Relaxed);
     }
 
-    /// Fault injection for tests and demos: stop (or resume) heartbeats while
-    /// staying present, as a hung controller would.
+    /// Fault injection: present but silent, as a hung controller is.
     pub fn set_heartbeats_enabled(&self, enabled: bool) {
         self.shared
             .heartbeats_enabled

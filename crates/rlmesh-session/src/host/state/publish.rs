@@ -1,5 +1,3 @@
-//! What the host publishes: the signed state, device views and lease renewals.
-
 use crate::wire::codec;
 use crate::wire::version::{VIEW_DEVICE, VIEW_DEVICE_LEAN, VIEW_DEVICE_SEALED};
 use crate::wire::{AuthoritySnapshot, DeviceView, Lease, ParticipantId, Role};
@@ -18,8 +16,7 @@ impl HostState {
         let Some(signed) = self.sign_state(&snapshot) else {
             return self.discard(query);
         };
-        // A board drops a state larger than BOARD_MESSAGE unseen and would never join, so a larger
-        // state is followed by its header alone.
+        // A board drops a larger state unseen and would never join, so its header follows alone.
         if signed.len() + REPLY_ENVELOPE <= BOARD_MESSAGE {
             return self.reply(query, signed);
         }
@@ -149,6 +146,7 @@ impl HostState {
         self.authority.snapshot(clocks, now)
     }
 
+    /// A quarter, so edges see a renewed expiry in time.
     fn refine_ns(&self) -> i64 {
         i64::try_from(self.config.lease_grace.as_nanos() / 4).unwrap_or(i64::MAX)
     }
@@ -199,8 +197,7 @@ impl HostState {
         }
     }
 
-    /// `robot`'s view did not go out: the next publish sends it again, in the same form. A
-    /// robot that asks for sealed views reads no other.
+    /// It goes out again in the same form: a robot that asks for sealed views reads no other.
     pub(in crate::host) fn view_unsent(&mut self, robot: &ParticipantId) {
         self.views.remove(robot);
     }

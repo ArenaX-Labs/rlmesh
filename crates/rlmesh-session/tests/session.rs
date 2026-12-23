@@ -938,7 +938,7 @@ async fn a_second_participant_under_a_live_id_is_refused_until_the_first_leaves(
         .expect("the id is free again");
 }
 
-/// A TCP proxy to `target`, whose way there stops while `held`.
+/// Its way to `target` stops while `held`.
 fn proxy(target: std::net::SocketAddr, held: watch::Receiver<bool>) -> std::net::SocketAddr {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     listener.set_nonblocking(true).expect("nonblocking");

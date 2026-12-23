@@ -1,9 +1,3 @@
-//! What every language binding shares (Python's extension, the Node addon):
-//! the embedded host, joining as a robot, recording, closing them, a robot's
-//! published fields, a due command's fields, the loop timer, link health and
-//! the names errors and statuses carry. A binding only converts values to and from its
-//! language.
-
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
@@ -19,21 +13,15 @@ use crate::participant::{LIVE_WAIT, LocalLatch, NameRefusals, OwnSeats};
 use crate::spec::apply::Tensor;
 use crate::wire::{CtlStatus, PriorityClass, ReasonCode, Role, SessionId, TenantId};
 
-/// How a binding reports a [`SessionError`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ErrorKind {
-    /// The host refused a verb: its status (`LEASE_BUSY`).
     Refused(String),
-    /// Nothing answered in time.
     Timeout,
-    /// The value or the part named is wrong.
     Value,
-    /// Anything else.
     Session,
 }
 
 impl ErrorKind {
-    /// The kind of `err`.
     pub fn of(err: &SessionError) -> Self {
         match err {
             SessionError::Rejected(refusal) | SessionError::Unverified(refusal) => {
@@ -65,17 +53,14 @@ fn snake(camel: &str, upper: bool) -> String {
     out
 }
 
-/// A refusal's status as bindings name it (`LEASE_BUSY`).
 pub fn status_name(status: CtlStatus) -> String {
     snake(&format!("{status:?}"), true)
 }
 
-/// An edge rejection's reason as bindings name it (`too_old`).
 pub fn rejection_name(reason: Rejection) -> String {
     snake(&format!("{reason:?}"), false)
 }
 
-/// An edge mode's name (`driving`).
 pub fn mode_name(mode: EdgeMode) -> &'static str {
     match mode {
         EdgeMode::Idle => "idle",
@@ -86,12 +71,10 @@ pub fn mode_name(mode: EdgeMode) -> &'static str {
     }
 }
 
-/// A reason code as bindings name it (`robot_lost`).
 pub fn reason_name(code: ReasonCode) -> String {
     code.name().to_ascii_lowercase()
 }
 
-/// Every edge mode, in ladder order.
 pub const EDGE_MODES: [EdgeMode; 5] = [
     EdgeMode::Idle,
     EdgeMode::Driving,
@@ -100,24 +83,16 @@ pub const EDGE_MODES: [EdgeMode; 5] = [
     EdgeMode::Estop,
 ];
 
-/// A session placed by the hosting rule (`address::place`): hosted in
-/// this process, on a local TCP port and this process's
-/// `CLOCK_MONOTONIC`, or joined when another process holds it.
 pub struct EmbeddedHost {
     address: SessionAddress,
     placed: tokio::sync::Mutex<Option<Placed>>,
 }
 
 impl EmbeddedHost {
-    /// Places the session `address` names (`":0"`: hosted here on an
-    /// OS-assigned port); leases in a session hosted here lapse
-    /// `lease_grace` after their holder's last heartbeat.
     pub async fn start(address: &Address, lease_grace: Duration) -> Result<Self, SessionError> {
         Self::start_with(address, lease_grace, &HostingOptions::default()).await
     }
 
-    /// [`Self::start`], a session hosted here run with `options` (its board
-    /// data path).
     pub async fn start_with(
         address: &Address,
         lease_grace: Duration,
@@ -130,13 +105,10 @@ impl EmbeddedHost {
         })
     }
 
-    /// What participants join.
     pub fn address(&self) -> &SessionAddress {
         &self.address
     }
 
-    /// Its participants' link health, when this process hosts the session
-    /// (empty otherwise): as of the host's last health interval.
     pub async fn health(&self) -> Vec<crate::ParticipantHealth> {
         match self.placed.lock().await.as_ref() {
             Some(placed) => placed.health().await,
@@ -144,7 +116,6 @@ impl EmbeddedHost {
         }
     }
 
-    /// Stops the host, if this process runs it (participants see it leave).
     pub async fn close(&self) -> Result<(), SessionError> {
         if let Some(mut placed) = self.placed.lock().await.take() {
             placed.close().await?;
@@ -153,11 +124,7 @@ impl EmbeddedHost {
     }
 }
 
-/// Joins as robot `name` and declares `robot_json` (the authored map). Every
-/// robot `name` starts with the e-stop an earlier one of this process latched
-/// itself and has not cleared, in whatever session. A stop from a member of a
-/// session stays in that session, and so does one that the program sets on the
-/// earlier robot once this has returned.
+/// A stop this process set and has not cleared goes with `name` into any session.
 pub async fn connect_robot(
     address: &SessionAddress,
     name: &str,
@@ -167,7 +134,6 @@ pub async fn connect_robot(
     join_robot(address, name, robot_json, timeout, None).await
 }
 
-/// The robot that `keep_joined` joins again: its seats, and what stops it.
 struct Before {
     own: OwnSeats,
     latch: Arc<LocalLatch>,
@@ -216,18 +182,14 @@ async fn join_robot(
     Ok(robot)
 }
 
-/// The robot a binding drives: read on every call, swapped by
-/// [`keep_joined`] when it rejoins, emptied when it closes.
 pub type RobotSlot = Arc<std::sync::Mutex<Option<Arc<Robot>>>>;
 
 const REJOIN_ATTACH: Duration = Duration::from_secs(5);
 const PRESENCE_CHECK: Duration = Duration::from_millis(250);
-/// A host unheard for this long is gone. One that restarted between two checks shows no other
-/// sign, since nothing it sends verifies any more.
+/// A host that restarted between two checks shows no other sign: what it sends no longer verifies.
 const HOST_SILENT: Duration = Duration::from_secs(5);
 
-/// How long a host has been silent, counted only while this process ran: one that was frozen
-/// heard nothing either, and wakes to look again before it judges.
+/// Counted only while this process ran: one that was frozen looks again before it judges.
 #[derive(Default)]
 struct Silence {
     heard_ns: i64,
@@ -236,7 +198,6 @@ struct Silence {
 }
 
 impl Silence {
-    /// One check, every [`PRESENCE_CHECK`]: whether the host, last heard at `heard_ns`, is gone.
     fn gone(&mut self, now_ns: i64, heard_ns: i64) -> bool {
         let since = now_ns.saturating_sub(self.checked_ns);
         let since = Duration::from_nanos(u64::try_from(since).unwrap_or(0));
@@ -272,13 +233,7 @@ fn dropped(robot: &Robot, silence: &mut Silence) -> Option<bool> {
     })
 }
 
-/// Keeps the robot in `slot` joined to the session at `address`: when the host
-/// drops it or goes away and comes back, it joins again as `name`, declares
-/// `robot_json` and is swapped into `slot`, so the binding's next call uses it. A
-/// command group the old robot drove answers its first `due` on the new one with
-/// its safe behaviour ([`Robot::follow`]). Runs until the slot empties or another
-/// process takes the name over, seen in the session or when this one joins again: the
-/// robot in the slot then gives up, and its next calls say so ([`Robot::give_up`]).
+/// A group the old robot drove first answers with its safe behaviour on the new one.
 pub fn keep_joined(
     slot: RobotSlot,
     address: SessionAddress,
@@ -320,8 +275,6 @@ fn taken_over(robot: &Robot, name: &str) {
     robot.give_up();
 }
 
-/// Joins again until it has, and swaps the new robot into `slot`: `false` when the slot emptied
-/// or another process has the name.
 async fn rejoin(slot: &RobotSlot, address: &SessionAddress, name: &str, robot_json: &str) -> bool {
     let Some(robot) = current(slot) else {
         return false;
@@ -392,8 +345,7 @@ fn process_latch(address: &SessionAddress, host: [u8; 32], name: &str) -> Arc<Lo
     sessions.entry(session).or_default().clone()
 }
 
-/// Calls `f` with what stops each robot `name` of this process in another session than `mine`'s,
-/// and whether that robot is still open.
+/// `f` gets each stop, and whether its robot is still open.
 fn each_other_latch(name: &str, mine: &Arc<LocalLatch>, mut f: impl FnMut(&LocalLatch, bool)) {
     let latches = latches();
     for other in latches.get(name).into_iter().flat_map(HashMap::values) {
@@ -403,9 +355,6 @@ fn each_other_latch(name: &str, mine: &Arc<LocalLatch>, mut f: impl FnMut(&Local
     }
 }
 
-/// Publishes one sample from its fields' bytes, in declaration order: a
-/// lone field already packed (a multiple of 8 bytes) is sent without a
-/// further copy.
 pub fn publish(
     robot: &Published,
     path: &str,
@@ -424,7 +373,6 @@ pub fn publish(
     }
 }
 
-/// A due command's fields by name, or `None` without a command.
 pub fn due_fields(robot: &Robot, due: &Due) -> Result<Option<Vec<(String, Tensor)>>, String> {
     let (Some(action), Some(command)) = (
         &due.action,
@@ -452,8 +400,7 @@ pub fn due_fields(robot: &Robot, due: &Due) -> Result<Option<Vec<(String, Tensor
     Ok(Some(fields))
 }
 
-/// The inputs a due command's chunk was computed from: `(path, seq_first,
-/// seq_last)`, with the robot's paths.
+/// Path, first seq, last seq.
 pub fn due_based_on(robot: &Robot, due: &Due) -> Vec<(String, u64, u64)> {
     due.action
         .iter()
@@ -467,13 +414,12 @@ pub fn due_based_on(robot: &Robot, due: &Due) -> Vec<(String, u64, u64)> {
         .collect()
 }
 
-/// What a closed robot still owes its control loop: each command group a command drove answers
-/// one more `due` with its safe behaviour, and then the robot is closed to it.
+/// What a closed robot still owes its loop: one safe behaviour per group a command drove.
 #[derive(Debug, Default)]
 pub struct Parting(std::sync::Mutex<Vec<(Vec<String>, Due)>>);
 
 impl Parting {
-    /// Empties `slot` and keeps what its robot owes: whoever finds the slot empty finds it here.
+    /// Whoever finds the slot empty finds here what its robot owes.
     pub fn close(&self, slot: &RobotSlot) -> Option<Arc<Robot>> {
         let mut held = slot
             .lock()
@@ -483,13 +429,11 @@ impl Parting {
         Some(robot)
     }
 
-    /// The parts whose safe behaviour is still owed ([`Robot::standing`] of a closed robot).
     pub fn standing(&self) -> Vec<String> {
         let owed = self.owed();
         owed.iter().map(|(_, due)| due.path.clone()).collect()
     }
 
-    /// The safe behaviour `path`'s group still owes, once.
     pub fn due(&self, path: &str) -> Option<Due> {
         let mut owed = self.owed();
         let at = owed
@@ -505,8 +449,7 @@ impl Parting {
     }
 }
 
-/// Detaches a robot no other call holds, and its name is free when this returns;
-/// one still shared is dropped (its presence withdrawn) when the last call returns.
+/// One still shared is dropped when its last call returns.
 pub async fn close_robot(robot: Arc<Robot>) -> Result<(), SessionError> {
     match Arc::try_unwrap(robot) {
         Ok(robot) => robot.detach().await,
@@ -514,9 +457,7 @@ pub async fn close_robot(robot: Arc<Robot>) -> Result<(), SessionError> {
     }
 }
 
-/// Stops a controller's run, gives its leases back and detaches, once no other
-/// call holds it (a `run` returns within one idle slice; after half a
-/// second it is left to drop).
+/// A run that holds it for more than half a second is left to drop.
 pub async fn close_controller(controller: Arc<Controller>) -> Result<(), SessionError> {
     controller.stop();
     let mut controller = controller;
@@ -538,9 +479,7 @@ pub async fn close_controller(controller: Arc<Controller>) -> Result<(), Session
     Ok(())
 }
 
-/// A fixed-rate loop timer on `CLOCK_MONOTONIC`: [`Self::next`] says until
-/// when to sleep. A tick more than a period late skips the missed ones
-/// rather than bursting.
+/// A late tick skips the missed ones rather than bursting.
 pub struct Rate {
     period_ns: i64,
     next_ns: AtomicU64,
@@ -548,7 +487,6 @@ pub struct Rate {
 }
 
 impl Rate {
-    /// A timer at `hz`.
     pub fn new(hz: f64) -> Result<Self, String> {
         if !(hz.is_finite() && hz > 0.0) {
             return Err(format!("rate {hz} Hz is not positive"));
@@ -560,8 +498,6 @@ impl Rate {
         })
     }
 
-    /// The start of the next period, at `now_ns`, and how late this call is
-    /// for it.
     pub fn next(&self, now_ns: i64) -> (i64, i64) {
         let mut next = i64::try_from(self.next_ns.load(Ordering::Relaxed)).unwrap_or(0);
         if next == 0 {
@@ -580,14 +516,11 @@ impl Rate {
         (next, (now_ns - next).max(0))
     }
 
-    /// Periods skipped because a call came more than a period late.
     pub fn missed(&self) -> u64 {
         self.missed.load(Ordering::Relaxed)
     }
 }
 
-/// Joins as observer `name` and records the session into a new MCAP file
-/// at `path`.
 #[cfg(feature = "record")]
 pub async fn start_recorder(
     address: &SessionAddress,
@@ -601,7 +534,6 @@ pub async fn start_recorder(
     crate::record::Recorder::start(Arc::new(participant), path).await
 }
 
-/// Finishes a recording and detaches its observer.
 #[cfg(feature = "record")]
 pub async fn finish_recorder(
     recorder: crate::record::Recorder,
@@ -620,8 +552,6 @@ mod tests {
 
     const CHECK_NS: i64 = PRESENCE_CHECK.as_nanos() as i64;
 
-    /// Whether the host is given up, and when, over a minute of checks of one last heard at
-    /// `heard(now)`.
     fn given_up(silence: &mut Silence, from: i64, heard: impl Fn(i64) -> i64) -> Option<i64> {
         (0..240)
             .map(|i| from + i * CHECK_NS)
@@ -678,7 +608,6 @@ mod tests {
     const CART: &str = r#"{"wheel": {"kind": "joints", "count": 1, "fields": ["pos"], "hz": 50,
         "command": "velocity", "safe": "brake"}}"#;
 
-    /// A session, and the robot `cart` in it.
     async fn cart() -> (crate::SessionHost, SessionAddress, Arc<Robot>) {
         let (transport, base) =
             crate::transport::open_local_listener("127.0.0.1".parse().expect("ip"))
@@ -752,79 +681,45 @@ mod tests {
     }
 }
 
-/// One participant's link in the host's health
-/// ([`Participant::health`](crate::participant::Participant::health)),
-/// as bindings show it: durations in ms, parts by name (`robot:path`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct HealthLink {
-    /// Whose link.
     pub participant: String,
-    /// Heartbeats the host received from it.
     pub heartbeats: u64,
-    /// The latest heartbeat round trip (`None`: none measured yet).
     pub rtt_ms: Option<f64>,
-    /// Smoothed round-trip jitter.
     pub jitter_ms: f64,
-    /// The largest gap between its heartbeats in the host's window.
     pub heartbeat_gap_max_ms: f64,
-    /// Since its last heartbeat, when the host published.
     pub last_heartbeat_age_ms: f64,
-    /// Its clock mapping, host minus participant, and the mapping's error
-    /// bound (`None`: not mapped yet).
+    /// Host minus participant, and the error bound.
     pub offset_ms: Option<(f64, f64)>,
-    /// Its self-reported health: `ok`, `degraded`, `unhealthy` or `unknown`.
     pub health: &'static str,
-    /// Edges: the newest chunk seq accepted (0: none).
     pub last_chunk_accepted: u64,
-    /// Edges: the newest chunk seq applied (0: none).
     pub last_chunk_applied: u64,
-    /// Edges: the actions queued.
     pub queue_depth: u32,
-    /// Edges: chunks refused since it attached, by reason (nonzero only).
     pub rejected_by: Vec<(String, u64)>,
-    /// Edges: each part whose edge refuses chunks for a clock error.
     pub clock_refused: Vec<HealthClockRefusal>,
-    /// Each stream it publishes: the part, samples published and samples
-    /// its publication plan coalesced.
+    /// The part, samples published, samples coalesced.
     pub published: Vec<(String, u64, u64)>,
-    /// A bound controller's run counters, from its latest report.
     pub run: Option<HealthRun>,
-    /// The newest seq it received per part it subscribes to.
     pub last_seq_seen: Vec<(String, u64)>,
 }
 
-/// A part whose edge refuses chunks for a clock error.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HealthClockRefusal {
-    /// The part, `robot:path`.
     pub part: String,
-    /// Whose clock mapping is over the bound.
     pub participant: String,
-    /// The mapping's error.
     pub error_ms: f64,
-    /// The bound the edge holds it to.
     pub bound_ms: f64,
 }
 
-/// A controller's run counters as its latest report gave them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HealthRun {
-    /// `predict` calls started.
     pub starts: u64,
-    /// `predict` calls completed.
     pub completions: u64,
-    /// Skipped starts by reason (`busy_skip`, `waiting_for`, `stale_input`,
-    /// `window_gap`, `decode`, `no_lease`).
     pub skipped: Vec<(&'static str, u64)>,
-    /// Chunks sent.
     pub chunks_sent: u64,
-    /// The inference in flight's age (`None`: none).
     pub pending_ms: Option<f64>,
-    /// Completion latency, median (`None`: none yet).
     pub latency_p50_ms: Option<f64>,
-    /// Completion latency, 99th percentile (`None`: none yet).
     pub latency_p99_ms: Option<f64>,
-    /// The completion rate is drifting (`rate_drift`).
     pub drifting: bool,
 }
 
@@ -832,8 +727,6 @@ fn ms(ns: u64) -> f64 {
     ns as f64 * 1e-6
 }
 
-/// The links of `health`, by participant, with the parts `participant`'s
-/// authority view names.
 pub fn health_links(
     participant: &crate::participant::Participant,
     health: &crate::wire::HostHealth,

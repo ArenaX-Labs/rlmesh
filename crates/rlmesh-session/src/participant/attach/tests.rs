@@ -8,7 +8,6 @@ use crate::{HostConfig, SessionHost};
 
 const WAIT: Duration = Duration::from_secs(20);
 
-/// A session that also knows `devices`, and its address.
 async fn session(devices: Vec<Device>) -> (SessionHost, SessionAddress) {
     let (transport, base) = crate::transport::open_local_listener("127.0.0.1".parse().expect("ip"))
         .await

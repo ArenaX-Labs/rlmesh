@@ -1,19 +1,3 @@
-//! Image parts: JPEG encoding, a bitrate budget and newest-wins skipping.
-//!
-//! An [`ImagePublisher`] wraps a [`SamplePublisher`] for a part whose single field is a uint8
-//! `[H, W, 3]` image. Each [`ImagePublisher::offer`] of a captured frame:
-//!
-//! 1. is skipped before any encoding when the stream's publication plan (or its `send` rate
-//!    ceiling) would coalesce it, or while the bitrate budget (`send: latest(max_mbps=…)`) is
-//!    spent. The budget is a token bucket holding the larger of 100 ms of budget and one
-//!    maximum-size frame; a frame is admitted while it is positive and its actual bytes are then
-//!    subtracted;
-//! 2. is encoded as the part declares (`jpeg` at its quality, or `raw`);
-//! 3. lands in a one-frame mailbox that a sender thread drains: while the link is congested a
-//!    new frame replaces the unsent one, so no queue of stale frames builds up.
-//!
-//! Subscribers decode with [`decode_image`].
-
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
@@ -29,46 +13,27 @@ use crate::sample::SamplePublisher;
 
 const BUCKET_NS: i64 = 100_000_000;
 
-/// What happened to one offered frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Offer {
-    /// Encoded and handed to the sender.
     Queued {
-        /// The encoded size.
         bytes: usize,
     },
-    /// Over the bitrate budget: not encoded, not sent.
     OverBudget,
-    /// Coalesced by the publication plan or the rate ceiling: not encoded,
-    /// not sent.
     Coalesced,
 }
 
-/// Counts for one image publisher.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MediaStats {
-    /// Frames offered.
     pub offered: u64,
-    /// Skipped before encoding: over the bitrate budget.
     pub skipped_over_budget: u64,
-    /// Skipped before encoding: the publication plan coalesced it.
     pub coalesced: u64,
-    /// Frames encoded.
     pub encoded: u64,
-    /// Frames offered already encoded ([`ImagePublisher::offer_jpeg`]),
-    /// passed through without decoding.
     pub passed_through: u64,
-    /// Encoded, then replaced by a newer frame before the sender got to it.
     pub superseded: u64,
-    /// Frames sent.
     pub sent: u64,
-    /// Encoded bytes sent.
     pub bytes_sent: u64,
-    /// Sends that failed.
     pub send_errors: u64,
-    /// Total encode time.
     pub encode_ns_total: u64,
-    /// Longest encode.
     pub encode_ns_max: u64,
 }
 
@@ -123,7 +88,6 @@ struct Frame {
     bytes: Bytes,
 }
 
-/// The one-frame mailbox between `offer` and the sender thread.
 #[derive(Default)]
 struct Mailbox {
     slot: Mutex<Option<Frame>>,
@@ -132,7 +96,6 @@ struct Mailbox {
 }
 
 impl Mailbox {
-    /// Puts `frame` in the slot, returning the unsent frame it replaced.
     fn put(&self, frame: Frame) -> Option<Frame> {
         let replaced = self
             .slot
@@ -144,7 +107,6 @@ impl Mailbox {
         replaced
     }
 
-    /// The next frame, waiting for one; `None` once stopped.
     fn take(&self) -> Option<Frame> {
         let mut slot = self.slot.lock().ok()?;
         loop {
@@ -159,8 +121,7 @@ impl Mailbox {
     }
 
     fn stop(&self) {
-        // Under the slot lock: `take` checks the flag under it before it waits, so the
-        // wakeup cannot fall between its check and its wait.
+        // Under the slot's lock, or `take` could miss it between its check and its wait.
         let slot = self.slot.lock();
         self.stop.store(true, Ordering::Relaxed);
         drop(slot);
@@ -192,8 +153,7 @@ impl Inner {
     fn send_loop(&self) {
         while let Some(frame) = self.mailbox.take() {
             let len = frame.bytes.len() as u64;
-            // A BLOCK channel waits here while the link is congested; newer
-            // frames meanwhile replace each other in the slot.
+            // A congested link blocks here; newer frames meanwhile replace each other in the slot.
             match self.publisher.publish(frame.capture_ns, frame.bytes) {
                 Ok(Some(_)) => self.bump(|s| {
                     s.sent += 1;
@@ -210,15 +170,12 @@ impl Inner {
     }
 }
 
-/// Publishes frames of one image channel. Dropping it stops its sender.
 pub struct ImagePublisher {
     inner: Arc<Inner>,
     sender: Option<JoinHandle<()>>,
 }
 
 impl ImagePublisher {
-    /// Wraps the publisher of a uint8 `[H, W, 3]` image part, with its
-    /// bitrate budget (`None`: no budget).
     pub fn new(
         publisher: SamplePublisher,
         max_bitrate_bps: Option<u64>,
@@ -248,18 +205,14 @@ impl ImagePublisher {
         })
     }
 
-    /// The stream.
     pub fn spec(&self) -> &StreamSpec {
         self.inner.publisher.spec()
     }
 
-    /// The counters so far.
     pub fn stats(&self) -> MediaStats {
         self.inner.stats.lock().map(|s| *s).unwrap_or_default()
     }
 
-    /// Offers one frame captured at `capture_ns` (this participant's clock),
-    /// as `H * W * 3` row-major RGB bytes. Never blocks on the link.
     pub fn offer(&self, capture_ns: i64, rgb: &[u8]) -> Result<Offer, SessionError> {
         let inner = &self.inner;
         let expected = usize::from(inner.width) * usize::from(inner.height) * 3;
@@ -291,10 +244,6 @@ impl ImagePublisher {
         Ok(Offer::Queued { bytes: len })
     }
 
-    /// Offers one frame captured at `capture_ns` already encoded as JPEG (a
-    /// camera's MJPEG output, say), sent as it is: for a part declared
-    /// `encoding: jpeg`. Its header must give the declared width and
-    /// height, in 1 (grey) or 3 components. Never blocks on the link.
     pub fn offer_jpeg(&self, capture_ns: i64, jpeg: Bytes) -> Result<Offer, SessionError> {
         let inner = &self.inner;
         if !matches!(self.spec().encoding, Encoding::Jpeg { .. }) {
@@ -449,8 +398,6 @@ fn image_dims(spec: &StreamSpec) -> Result<(u16, u16), SessionError> {
     })
 }
 
-/// A baseline 4:2:0 JPEG of `rgb` (the subsampling every mainstream encoder
-/// uses at every quality).
 pub fn encode_jpeg(
     rgb: &[u8],
     width: u16,
@@ -466,14 +413,10 @@ pub fn encode_jpeg(
     Ok(encoded)
 }
 
-/// A received image sample as `H * W * 3` RGB bytes: decoded from JPEG, or
-/// the raw payload as is. Checks the declared dimensions (a mismatch is the
-/// spec's `decode_mismatch`).
 pub fn decode_image(spec: &StreamSpec, sample: &Sample) -> Result<Vec<u8>, SessionError> {
     decode_payload(spec, &sample.payload)
 }
 
-/// [`decode_image`] on a payload.
 pub fn decode_payload(spec: &StreamSpec, leaf: &[u8]) -> Result<Vec<u8>, SessionError> {
     let (height, width) = image_dims(spec)?;
     let pixels = match spec.encoding {
@@ -504,9 +447,6 @@ pub fn decode_payload(spec: &StreamSpec, leaf: &[u8]) -> Result<Vec<u8>, Session
     Ok(pixels)
 }
 
-/// A synthetic camera frame with the statistics of a real one (smooth
-/// gradients, edges that move with `t`, and sensor noise), so encoded sizes
-/// are realistic. For tests, demos and the benchmark.
 pub fn synthetic_frame(width: usize, height: usize, t: u32, out: &mut Vec<u8>) {
     out.clear();
     out.reserve(width * height * 3);

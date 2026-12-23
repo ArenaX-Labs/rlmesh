@@ -1,5 +1,3 @@
-//! Endpoints by robot and path: publishers, subscribers, history and host health.
-
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -19,13 +17,10 @@ use crate::sample::{
 };
 
 impl Participant {
-    /// Seals and opens under this participant's delivered keys (a lockstep
-    /// link's requests and replies).
     pub fn sealer(&self) -> Sealer {
         self.shared.sealer()
     }
 
-    /// A publisher for one of this embodiment's own parts.
     pub async fn publisher(&self, path: &str) -> Result<SamplePublisher, SessionError> {
         let part = self.own_part(path)?;
         let stream = part.stream().map_err(|reason| SessionError::WrongChannel {
@@ -35,8 +30,6 @@ impl Participant {
         self.stream_publisher(stream).await
     }
 
-    /// A publisher for one of this embodiment's streams (a part's, or a
-    /// commandable part's `_applied`).
     pub async fn stream_publisher(
         &self,
         stream: StreamSpec,
@@ -82,15 +75,12 @@ impl Participant {
         Ok(publisher)
     }
 
-    /// An image publisher for one of this embodiment's image parts, with the
-    /// bitrate budget its `send` declares.
     pub async fn image_publisher(&self, path: &str) -> Result<ImagePublisher, SessionError> {
         let part = self.own_part(path)?;
         let budget = part.send_policy().max_mbps.map(|mbps| (mbps * 1e6) as u64);
         ImagePublisher::new(self.publisher(path).await?, budget)
     }
 
-    /// Subscribes to a part of `robot`.
     pub async fn subscribe(
         &self,
         robot: &ParticipantId,
@@ -105,8 +95,6 @@ impl Participant {
         self.subscribe_stream(stream, options).await
     }
 
-    /// Subscribes to what the edge dispatched to a commandable part of
-    /// `robot` (its `_applied` stream).
     pub async fn subscribe_applied(
         &self,
         robot: &ParticipantId,
@@ -127,7 +115,6 @@ impl Participant {
         self.subscribe_stream(stream, options).await
     }
 
-    /// Subscribes to a stream.
     pub async fn subscribe_stream(
         &self,
         stream: StreamSpec,
@@ -147,8 +134,6 @@ impl Participant {
         SampleSubscriber::declare(&self.shared.transport, ctx, options).await
     }
 
-    /// Queries the host's history store for a stream (attach, swap and
-    /// recovery only): every page of the reply, in seq order.
     pub async fn query_history(
         &self,
         stream: &StreamSpec,
@@ -165,8 +150,7 @@ impl Participant {
         .await
     }
 
-    /// A chunk sender for a commandable part under `lease`, fenced to the
-    /// view's current epoch.
+    /// Fenced to the view's current epoch.
     pub async fn chunk_publisher(&self, lease: &Lease) -> Result<ChunkPublisher, SessionError> {
         let part = self.part_by_id(lease.channel)?;
         let key = self.shared.keys.commands(&part.owner, part.path.as_str());
@@ -185,10 +169,7 @@ impl Participant {
         .await
     }
 
-    /// Calls `on_health` with each of the host's health messages
-    /// (`host/health`, about once a second) on the transport's callback thread.
-    /// Messages not signed by the host, or not newer than the last, are ignored.
-    /// The subscription lasts as long as the returned handle.
+    /// On the transport's callback thread. What the host did not sign is dropped.
     pub async fn host_health(
         &self,
         on_health: impl Fn(HostHealth) + Send + Sync + 'static,
@@ -214,8 +195,6 @@ impl Participant {
     }
 }
 
-/// A subscription to the host's health ([`Participant::host_health`]);
-/// dropping it ends the subscription.
 pub struct HealthSubscription {
     _subscriber: zenoh::pubsub::Subscriber<()>,
 }
@@ -226,13 +205,7 @@ pub(crate) struct HealthWatch {
 }
 
 impl Participant {
-    /// The session's live link health as the host last published it (once a
-    /// second): every attached participant's link, edge counters and latest
-    /// report. Times are ns. Any participant can read it, an observer too.
-    ///
-    /// The first call subscribes (nothing is received before it) and waits up to
-    /// `timeout` for the host's first publication; later calls return the newest
-    /// at once.
+    /// The first call subscribes, and waits for the host's first publication.
     pub async fn health(&self, timeout: Duration) -> Result<Arc<HostHealth>, SessionError> {
         let mut latest = self.health_watch().await?.latest.clone();
         let current = latest.borrow_and_update().clone();
@@ -242,8 +215,6 @@ impl Participant {
         self.wait_health(&mut latest, timeout).await
     }
 
-    /// The host's next health publication after this call (see
-    /// [`Self::health`]), waiting up to `timeout` for it.
     pub async fn next_health(&self, timeout: Duration) -> Result<Arc<HostHealth>, SessionError> {
         let mut latest = self.health_watch().await?.latest.clone();
         latest.mark_unchanged();
