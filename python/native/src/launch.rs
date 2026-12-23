@@ -4,15 +4,7 @@ use pyo3::prelude::*;
 use pyo3_stub_gen::derive::gen_stub_pyfunction;
 
 /// A fresh ``RLMESH_HOST_IDENTITY`` value (a secret) and the address key participants join by.
-#[cfg_attr(
-    feature = "stub-gen",
-    gen_stub_pyfunction(
-        module = "rlmesh._rlmesh",
-        python = r#"
-def launch_identity() -> tuple[str, str]: ...
-"#
-    )
-)]
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
 pub fn launch_identity() -> PyResult<(String, String)> {
     let (identity, key) = rlmesh_session::address::launch_identity()
@@ -21,45 +13,21 @@ pub fn launch_identity() -> PyResult<(String, String)> {
 }
 
 /// ``text`` with every address key and host identity in it left out.
-#[cfg_attr(
-    feature = "stub-gen",
-    gen_stub_pyfunction(
-        module = "rlmesh._rlmesh",
-        python = r#"
-def redact_secrets(text: str) -> str: ...
-"#
-    )
-)]
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
 pub fn redact_secrets(text: &str) -> String {
     rlmesh_session::address::redact_text(text)
 }
 
 /// Whether a refusal says the peer is of another release, which waiting cannot change.
-#[cfg_attr(
-    feature = "stub-gen",
-    gen_stub_pyfunction(
-        module = "rlmesh._rlmesh",
-        python = r#"
-def names_revision_mismatch(text: str) -> bool: ...
-"#
-    )
-)]
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
 pub fn names_revision_mismatch(text: &str) -> bool {
     rlmesh_session::wire::version::names_revision_mismatch(text)
 }
 
 /// The address key of a host identity.
-#[cfg_attr(
-    feature = "stub-gen",
-    gen_stub_pyfunction(
-        module = "rlmesh._rlmesh",
-        python = r#"
-def identity_key(identity: str) -> str: ...
-"#
-    )
-)]
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
 pub fn identity_key(identity: &str) -> PyResult<String> {
     rlmesh_session::address::identity_key(identity)
@@ -69,15 +37,7 @@ pub fn identity_key(identity: &str) -> PyResult<String> {
 
 /// The keyed address of ``session`` (``host:port[/session]``) on a host run under ``identity``,
 /// or of ``participant`` in it.
-#[cfg_attr(
-    feature = "stub-gen",
-    gen_stub_pyfunction(
-        module = "rlmesh._rlmesh",
-        python = r#"
-def launched_address(identity: str, session: str, participant: str | None = None) -> str: ...
-"#
-    )
-)]
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
 #[pyo3(signature = (identity, session, participant=None))]
 pub fn launched_address(

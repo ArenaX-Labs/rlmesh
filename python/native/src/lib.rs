@@ -46,15 +46,7 @@ Value: TypeAlias = PrimitiveValue | Tensor | list["Value"] | tuple["Value", ...]
 
 /// Run the ``rlmesh`` CLI.
 #[cfg(feature = "cli")]
-#[cfg_attr(
-    feature = "stub-gen",
-    gen_stub_pyfunction(
-        module = "rlmesh._rlmesh",
-        python = r#"
-def run_cli(args: list[str]) -> int: ...
-"#
-    )
-)]
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
 fn run_cli(py: Python<'_>, args: Vec<String>) -> PyResult<i32> {
     let sys = py.import("sys")?;

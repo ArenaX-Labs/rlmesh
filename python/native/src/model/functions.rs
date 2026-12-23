@@ -8,15 +8,7 @@ use crate::types::to_py_err;
 
 /// The sampling seed of an episode's ``predict_index``-th replan, as in
 /// ``context["predict_seed"]``, for a sampler that takes a generator.
-#[cfg_attr(
-    feature = "stub-gen",
-    gen_stub_pyfunction(
-        module = "rlmesh._rlmesh",
-        python = r#"
-def predict_seed(episode_seed: int, predict_index: int) -> int: ...
-"#
-    )
-)]
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
 pub fn predict_seed(episode_seed: i64, predict_index: u64) -> i64 {
     rlmesh::predict_seed(episode_seed, predict_index)
@@ -30,15 +22,7 @@ pub fn episode_capacity() -> PyResult<usize> {
 }
 
 /// The reset seed of episode ``slot``, the same for every model under one base.
-#[cfg_attr(
-    feature = "stub-gen",
-    gen_stub_pyfunction(
-        module = "rlmesh._rlmesh",
-        python = r#"
-def episode_seed(base_seed: int, seed_key: str, slot: int) -> int: ...
-"#
-    )
-)]
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
 pub fn episode_seed(base_seed: i64, seed_key: &str, slot: u64) -> i64 {
     rlmesh::binding::runtime::episode_seed(base_seed, seed_key, slot)
@@ -46,15 +30,7 @@ pub fn episode_seed(base_seed: i64, seed_key: &str, slot: u64) -> i64 {
 
 /// Wait for the model at ``address`` to answer. Raises ``ConnectionError`` or
 /// ``TimeoutError`` when it does not yet, ``ProtocolException`` when it refused for good.
-#[cfg_attr(
-    feature = "stub-gen",
-    gen_stub_pyfunction(
-        module = "rlmesh._rlmesh",
-        python = r#"
-def model_answers(address: str, timeout_s: float) -> None: ...
-"#
-    )
-)]
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
 pub fn model_answers(py: Python<'_>, address: &str, timeout_s: f64) -> PyResult<()> {
     let timeout = crate::session::timeout(timeout_s)?;
@@ -79,15 +55,7 @@ pub fn model_answers(py: Python<'_>, address: &str, timeout_s: f64) -> PyResult<
 }
 
 /// The describe envelope of the model at ``address``, as JSON; empty when it has none.
-#[cfg_attr(
-    feature = "stub-gen",
-    gen_stub_pyfunction(
-        module = "rlmesh._rlmesh",
-        python = r#"
-def model_describe(address: str, timeout_s: float) -> str: ...
-"#
-    )
-)]
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
 pub fn model_describe(py: Python<'_>, address: &str, timeout_s: f64) -> PyResult<String> {
     let timeout = crate::session::timeout(timeout_s)?;

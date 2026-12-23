@@ -786,15 +786,7 @@ pub fn adapters_convert_rotation<'py>(
 
 /// The canonical JSON of an ``"env"`` or ``"model"`` spec. ``allow_custom=False`` refuses a
 /// custom input with an entrypoint, which may not be published.
-#[cfg_attr(
-    feature = "stub-gen",
-    gen_stub_pyfunction(
-        module = "rlmesh._rlmesh",
-        python = r#"
-def adapters_spec_normalize(side: str, spec_json: str, allow_custom: bool, role_policy: str = "passthrough") -> str: ...
-"#
-    )
-)]
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
 #[pyo3(signature = (side, spec_json, allow_custom, role_policy = "passthrough"))]
 pub fn adapters_spec_normalize(
@@ -856,15 +848,7 @@ pub fn adapters_spec_normalize(
 
 /// The canonical describe envelope for ``"env"`` or ``"model"``, the same bytes from every
 /// language: keep them as they are. ``generated_at`` is RFC 3339, left out unless given.
-#[cfg_attr(
-    feature = "stub-gen",
-    gen_stub_pyfunction(
-        module = "rlmesh._rlmesh",
-        python = r#"
-def describe_envelope_normalize(kind: str, pieces_json: str, generated_at: str | None = None) -> str: ...
-"#
-    )
-)]
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
 #[pyo3(signature = (kind, pieces_json, generated_at=None))]
 pub fn describe_envelope_normalize(
@@ -877,15 +861,7 @@ pub fn describe_envelope_normalize(
 }
 
 /// What to tell the author who wrote ``word`` in ``field``; ``None`` when this build knows it.
-#[cfg_attr(
-    feature = "stub-gen",
-    gen_stub_pyfunction(
-        module = "rlmesh._rlmesh",
-        python = r#"
-def adapters_unknown_word(field: str, word: str) -> str | None: ...
-"#
-    )
-)]
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
 pub fn adapters_unknown_word(field: &str, word: &str) -> Option<String> {
     unknown_word(field, word)
@@ -893,15 +869,7 @@ pub fn adapters_unknown_word(field: &str, word: &str) -> Option<String> {
 
 /// The camera size a model spec asks for, as ``(height, width)``. Raises ``ValueError``
 /// when its image inputs ask for different ones.
-#[cfg_attr(
-    feature = "stub-gen",
-    gen_stub_pyfunction(
-        module = "rlmesh._rlmesh",
-        python = r#"
-def adapters_render_size(spec_json: str) -> tuple[int, int] | None: ...
-"#
-    )
-)]
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
 pub fn adapters_render_size(spec_json: &str) -> PyResult<Option<(u32, u32)>> {
     let spec: ModelSpec = de_spec("model spec", spec_json)?;

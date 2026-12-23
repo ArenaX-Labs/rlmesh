@@ -1105,13 +1105,24 @@ def adapters_convert_rotation(values: bytes, from_encoding: str, to_encoding: st
 
 def adapters_join_check(env_tags_json: str, observation_space: object, action_space: object) -> list[Advisory]: ...
 
-def adapters_render_size(spec_json: str) -> tuple[int, int] | None: ...
+def adapters_render_size(spec_json: builtins.str) -> typing.Optional[tuple[builtins.int, builtins.int]]:
+    r"""
+    The camera size a model spec asks for, as ``(height, width)``. Raises ``ValueError``
+    when its image inputs ask for different ones.
+    """
 
 def adapters_resolve(env_tags_json: str, observation_space: object, action_space: object, model_spec_json: str) -> AdapterPlan: ...
 
-def adapters_spec_normalize(side: str, spec_json: str, allow_custom: bool, role_policy: str = 'passthrough') -> str: ...
+def adapters_spec_normalize(side: builtins.str, spec_json: builtins.str, allow_custom: builtins.bool, role_policy: builtins.str = ...) -> builtins.str:
+    r"""
+    The canonical JSON of an ``"env"`` or ``"model"`` spec. ``allow_custom=False`` refuses a
+    custom input with an entrypoint, which may not be published.
+    """
 
-def adapters_unknown_word(field: str, word: str) -> str | None: ...
+def adapters_unknown_word(field: builtins.str, word: builtins.str) -> typing.Optional[builtins.str]:
+    r"""
+    What to tell the author who wrote ``word`` in ``field``; ``None`` when this build knows it.
+    """
 
 def ask_thread(ident: builtins.int, ask: typing.Optional[typing.Any] = None) -> None:
     r"""
@@ -1140,7 +1151,11 @@ def current_workflow_edition() -> builtins.str:
     participant that declares none runs at the oldest one instead.
     """
 
-def describe_envelope_normalize(kind: str, pieces_json: str, generated_at: str | None = None) -> str: ...
+def describe_envelope_normalize(kind: builtins.str, pieces_json: builtins.str, generated_at: typing.Optional[builtins.str] = None) -> builtins.str:
+    r"""
+    The canonical describe envelope for ``"env"`` or ``"model"``, the same bytes from every
+    language: keep them as they are. ``generated_at`` is RFC 3339, left out unless given.
+    """
 
 def described_driver_defaults(edition: builtins.str, env: typing.Any) -> typing.Optional[builtins.str]:
     r"""
@@ -1150,7 +1165,7 @@ def described_driver_defaults(edition: builtins.str, env: typing.Any) -> typing.
 
 def dict_space_spec(entries: dict[str, object]) -> SpaceSpec: ...
 
-def discrete_space_spec(n: int, start: int = 0, dtype: str | None = None) -> SpaceSpec: ...
+def discrete_space_spec(n: builtins.int, start: builtins.int = ..., dtype: typing.Optional[builtins.str] = None) -> SpaceSpec: ...
 
 def end_at_next_signal() -> None:
     r"""
@@ -1169,7 +1184,10 @@ def episode_capacity() -> builtins.int:
     The live episodes one model tracks before it refuses a new one.
     """
 
-def episode_seed(base_seed: int, seed_key: str, slot: int) -> int: ...
+def episode_seed(base_seed: builtins.int, seed_key: builtins.str, slot: builtins.int) -> builtins.int:
+    r"""
+    The reset seed of episode ``slot``, the same for every model under one base.
+    """
 
 def eval_report(paths: list[str]) -> tuple[str, str]: ...
 
@@ -1179,11 +1197,21 @@ def hold_signals(held: builtins.bool) -> None:
     foreground serve in another thread.
     """
 
-def identity_key(identity: str) -> str: ...
+def identity_key(identity: builtins.str) -> builtins.str:
+    r"""
+    The address key of a host identity.
+    """
 
-def launch_identity() -> tuple[str, str]: ...
+def launch_identity() -> tuple[builtins.str, builtins.str]:
+    r"""
+    A fresh ``RLMESH_HOST_IDENTITY`` value (a secret) and the address key participants join by.
+    """
 
-def launched_address(identity: str, session: str, participant: str | None = None) -> str: ...
+def launched_address(identity: builtins.str, session: builtins.str, participant: typing.Optional[builtins.str] = None) -> builtins.str:
+    r"""
+    The keyed address of ``session`` (``host:port[/session]``) on a host run under ``identity``,
+    or of ``participant`` in it.
+    """
 
 def load_run_result(paths: list[str]) -> dict[str, typing.Any]: ...
 
@@ -1194,15 +1222,25 @@ def merge_clocks(clocks: typing.Sequence[typing.Optional[ClockSummary]]) -> typi
 
 def merge_telemetry(rows: list[dict[str, typing.Any]]) -> list[dict[str, typing.Any]]: ...
 
-def model_answers(address: str, timeout_s: float) -> None: ...
+def model_answers(address: builtins.str, timeout_s: builtins.float) -> None:
+    r"""
+    Wait for the model at ``address`` to answer. Raises ``ConnectionError`` or
+    ``TimeoutError`` when it does not yet, ``ProtocolException`` when it refused for good.
+    """
 
-def model_describe(address: str, timeout_s: float) -> str: ...
+def model_describe(address: builtins.str, timeout_s: builtins.float) -> builtins.str:
+    r"""
+    The describe envelope of the model at ``address``, as JSON; empty when it has none.
+    """
 
-def multi_binary_space_spec(shape: list[int], dtype: str | None = None) -> SpaceSpec: ...
+def multi_binary_space_spec(shape: typing.Sequence[builtins.int], dtype: typing.Optional[builtins.str] = None) -> SpaceSpec: ...
 
-def multi_discrete_space_spec(nvec: list[int], dtype: str | None = None) -> SpaceSpec: ...
+def multi_discrete_space_spec(nvec: typing.Sequence[builtins.int], dtype: typing.Optional[builtins.str] = None) -> SpaceSpec: ...
 
-def names_revision_mismatch(text: str) -> bool: ...
+def names_revision_mismatch(text: builtins.str) -> builtins.bool:
+    r"""
+    Whether a refusal says the peer is of another release, which waiting cannot change.
+    """
 
 def nested_predict(key: int, observation: typing.Any) -> typing.Any: ...
 
@@ -1220,7 +1258,11 @@ def pair_suites(names: typing.Optional[typing.Sequence[builtins.str]] = None) ->
 
 def parse_address(text: str, session: bool = False) -> dict[str, typing.Any]: ...
 
-def predict_seed(episode_seed: int, predict_index: int) -> int: ...
+def predict_seed(episode_seed: builtins.int, predict_index: builtins.int) -> builtins.int:
+    r"""
+    The sampling seed of an episode's ``predict_index``-th replan, as in
+    ``context["predict_seed"]``, for a sampler that takes a generator.
+    """
 
 def raise_at_poll(error: typing.Any) -> None:
     r"""
@@ -1228,7 +1270,10 @@ def raise_at_poll(error: typing.Any) -> None:
     code that the call runs.
     """
 
-def redact_secrets(text: str) -> str: ...
+def redact_secrets(text: builtins.str) -> builtins.str:
+    r"""
+    ``text`` with every address key and host identity in it left out.
+    """
 
 def refused_address(text: str, name: str) -> str | None: ...
 
@@ -1237,17 +1282,26 @@ def resolve_workflow_edition(declared: typing.Optional[builtins.str] = None) -> 
     The edition ``declared``, else the oldest one this build knows.
     """
 
-def run_cli(args: list[str]) -> int: ...
+def run_cli(args: typing.Sequence[builtins.str]) -> builtins.int:
+    r"""
+    Run the ``rlmesh`` CLI.
+    """
 
 def run_session(model: str | None = None) -> str: ...
 
 def sandbox_reap_orphans() -> None: ...
 
-def sandbox_session_port() -> int: ...
+def sandbox_session_port() -> builtins.int:
+    r"""
+    A free port on 127.0.0.1 for a container's session host.
+    """
 
 def sandbox_start_env(source: str, *, base_image: str | None = None, rlmesh_package: str | None = None, packages: list[str] | None = None, imports: list[str] | None = None, kwargs_json: str | None = None, num_envs: int = 1, vectorization_mode: str | None = None, trust_remote_code: bool = False, allow_unpinned_hf: bool = False, build_memory: str | None = None) -> SandboxRunInfo: ...
 
-def sandbox_stop_env(*, container_id: str, kill: bool = False) -> None: ...
+def sandbox_stop_env(*, container_id: builtins.str, kill: builtins.bool = ...) -> None:
+    r"""
+    Stops and removes a sandbox container; ``kill`` skips the grace period.
+    """
 
 def set_ready_hook(hook: typing.Optional[typing.Any]) -> None:
     r"""
@@ -1272,7 +1326,7 @@ def taken_signal() -> typing.Optional[builtins.int]:
     The signal that came since the last call while held, if the program does not handle it.
     """
 
-def text_space_spec(max_length: int, min_length: int = 1, charset: str | None = None) -> SpaceSpec: ...
+def text_space_spec(max_length: builtins.int, min_length: builtins.int = ..., charset: typing.Optional[builtins.str] = None) -> SpaceSpec: ...
 
 def threads_inside() -> builtins.list[builtins.int]:
     r"""

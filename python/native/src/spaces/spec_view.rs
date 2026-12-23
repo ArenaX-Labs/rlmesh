@@ -458,15 +458,7 @@ fn box_bound(value: &Bound<'_, PyAny>) -> PyResult<Result<rlmesh::spaces::Bound,
     Ok(Ok(rlmesh::spaces::Bound::Float(as_float)))
 }
 
-#[cfg_attr(
-    feature = "stub-gen",
-    gen_stub_pyfunction(
-        module = "rlmesh._rlmesh",
-        python = r#"
-def discrete_space_spec(n: int, start: int = 0, dtype: str | None = None) -> SpaceSpec: ...
-"#
-    )
-)]
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
 #[pyo3(signature = (n, start=0, dtype=None))]
 fn discrete_space_spec(n: i64, start: i64, dtype: Option<&str>) -> PyResult<PySpaceSpec> {
@@ -478,15 +470,7 @@ fn discrete_space_spec(n: i64, start: i64, dtype: Option<&str>) -> PyResult<PySp
     )
 }
 
-#[cfg_attr(
-    feature = "stub-gen",
-    gen_stub_pyfunction(
-        module = "rlmesh._rlmesh",
-        python = r#"
-def multi_binary_space_spec(shape: list[int], dtype: str | None = None) -> SpaceSpec: ...
-"#
-    )
-)]
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
 #[pyo3(signature = (shape, dtype=None))]
 fn multi_binary_space_spec(shape: Vec<i64>, dtype: Option<&str>) -> PyResult<PySpaceSpec> {
@@ -497,15 +481,7 @@ fn multi_binary_space_spec(shape: Vec<i64>, dtype: Option<&str>) -> PyResult<PyS
     )
 }
 
-#[cfg_attr(
-    feature = "stub-gen",
-    gen_stub_pyfunction(
-        module = "rlmesh._rlmesh",
-        python = r#"
-def multi_discrete_space_spec(nvec: list[int], dtype: str | None = None) -> SpaceSpec: ...
-"#
-    )
-)]
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
 #[pyo3(signature = (nvec, dtype=None))]
 fn multi_discrete_space_spec(nvec: Vec<i64>, dtype: Option<&str>) -> PyResult<PySpaceSpec> {
@@ -516,15 +492,7 @@ fn multi_discrete_space_spec(nvec: Vec<i64>, dtype: Option<&str>) -> PyResult<Py
     )
 }
 
-#[cfg_attr(
-    feature = "stub-gen",
-    gen_stub_pyfunction(
-        module = "rlmesh._rlmesh",
-        python = r#"
-def text_space_spec(max_length: int, min_length: int = 1, charset: str | None = None) -> SpaceSpec: ...
-"#
-    )
-)]
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
 #[pyo3(signature = (max_length, min_length=1, charset=None))]
 fn text_space_spec(

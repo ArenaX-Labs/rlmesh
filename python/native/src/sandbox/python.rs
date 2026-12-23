@@ -88,15 +88,7 @@ pub fn sandbox_start_env(
     })
 }
 
-#[cfg_attr(
-    feature = "stub-gen",
-    gen_stub_pyfunction(
-        module = "rlmesh._rlmesh",
-        python = r#"
-def sandbox_stop_env(*, container_id: str, kill: bool = False) -> None: ...
-"#
-    )
-)]
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
 #[pyo3(signature = (*, container_id, kill=false))]
 /// Stops and removes a sandbox container; ``kill`` skips the grace period.
@@ -112,15 +104,7 @@ pub fn sandbox_stop_env(py: Python<'_>, container_id: &str, kill: bool) -> PyRes
     .map_err(|err| PyRuntimeError::new_err(err.to_string()))
 }
 
-#[cfg_attr(
-    feature = "stub-gen",
-    gen_stub_pyfunction(
-        module = "rlmesh._rlmesh",
-        python = r#"
-def sandbox_reap_orphans() -> None: ...
-"#
-    )
-)]
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
 #[pyo3(signature = ())]
 pub fn sandbox_reap_orphans(py: Python<'_>) -> PyResult<()> {
@@ -132,15 +116,7 @@ pub fn sandbox_reap_orphans(py: Python<'_>) -> PyResult<()> {
 }
 
 /// A free port on 127.0.0.1 for a container's session host.
-#[cfg_attr(
-    feature = "stub-gen",
-    gen_stub_pyfunction(
-        module = "rlmesh._rlmesh",
-        python = r#"
-def sandbox_session_port() -> int: ...
-"#
-    )
-)]
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
 pub fn sandbox_session_port() -> PyResult<u16> {
     docker::free_session_port().map_err(|err| PyRuntimeError::new_err(err.to_string()))
