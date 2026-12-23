@@ -15,7 +15,7 @@ from ._literals import Bound, FloatDTypeLike
 
 
 def _bound(value: Bound | None, name: str) -> float:
-    """Validate one Box bound, keeping an exact Python ``int`` exact."""
+    """An ``int`` stays exact."""
     if isinstance(value, int):
         return value
     return require_float(value, name)
@@ -23,13 +23,13 @@ def _bound(value: Bound | None, name: str) -> float:
 
 @final
 class Box(Space[Value]):
-    """Continuous box space.
+    """Numbers within bounds.
 
     Args:
-        low: Lower bound, or an existing native ``SpaceSpec``.
-        high: Upper bound when constructing a new spec.
-        shape: Box shape when constructing a new spec.
-        dtype: Element dtype name.
+        low: Lower bound, or a native spec.
+        high: Upper bound.
+        shape: The shape of a value.
+        dtype: Element dtype.
     """
 
     __slots__ = ("bounds_kind", "high", "low")

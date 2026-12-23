@@ -1,4 +1,4 @@
-"""Named RLMesh-native spaces and optional Gymnasium conversions."""
+"""Observation and action spaces, and their conversion to and from Gymnasium's."""
 
 from __future__ import annotations
 

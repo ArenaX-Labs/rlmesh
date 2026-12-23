@@ -13,7 +13,7 @@ NewOutputT = TypeVar("NewOutputT")
 
 
 class Space(Generic[OutputT]):
-    """Base wrapper for an RLMesh-native space."""
+    """Base of every space."""
 
     __slots__: ClassVar[tuple[str, ...]] = ("_bridge", "_native", "_spec")
 
@@ -24,44 +24,40 @@ class Space(Generic[OutputT]):
 
     @property
     def spec(self) -> SpaceSpec:
-        """Native space specification backing this wrapper."""
+        """The native spec behind it."""
         return self._spec
 
     @property
     def kind(self) -> str:
-        """Native RLMesh space kind."""
+        """Its kind, such as ``box``."""
         return self._spec.kind
 
     @property
     def shape(self) -> list[int]:
-        """Native shape for tensor-like spaces."""
+        """The shape of a value, for a space of tensors."""
         return self._spec.shape
 
     @property
     def dtype(self) -> str:
-        """Element dtype reported by the native spec."""
+        """The element dtype."""
         return self._spec.dtype
 
     def seed(self, seed: int | None = None) -> int:
-        """Seed this space's sampler and return the seed used.
-
-        ``seed=None`` draws a fresh seed from OS entropy, applies it and
-        returns it; an explicit seed restarts the sample stream.
-        """
+        """Restart the samples from ``seed``, or from a fresh one, which is returned."""
         return self._native_space().seed(seed)
 
     def sample(self) -> OutputT:
-        """Sample a value from this space."""
+        """Draw a value."""
         return cast(
             OutputT, self._bridge.decode(cast("Value", self._native_space().sample()))
         )
 
     def contains(self, value: object) -> bool:
-        """Return whether a value is contained in this space."""
+        """Whether ``value`` belongs to this space."""
         return self._native_space().contains(self._bridge.encode(value))
 
     def to_gymnasium_space(self) -> object:
-        """Convert this wrapper into a Gymnasium space."""
+        """This space as a Gymnasium space."""
         from ._conversion import to_gymnasium_space
 
         return to_gymnasium_space(self)
@@ -87,7 +83,7 @@ class Space(Generic[OutputT]):
         return repr(self._spec)
 
     def __getattr__(self, name: str) -> object:
-        # Dunder probes (copy/pickle/inspect) must read as a clean miss, so an underscore name raises plain AttributeError.
+        # copy, pickle and inspect probe for these.
         if name.startswith("_"):
             raise AttributeError(name)
         raise AttributeError(

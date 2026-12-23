@@ -1,5 +1,3 @@
-"""Gymnasium <-> RLMesh space schema conversion."""
-
 from __future__ import annotations
 
 import importlib
@@ -25,14 +23,7 @@ _GYMNASIUM_DEFAULT_TEXT_CHARSET = frozenset(string.ascii_letters + string.digits
 
 
 def from_gymnasium_space(space: object) -> Space[Value]:
-    """Convert a Gymnasium space into an RLMesh space wrapper.
-
-    Args:
-        space: Gymnasium or legacy Gym space.
-
-    Returns:
-        Matching RLMesh space wrapper.
-    """
+    """Convert a Gymnasium or Gym space."""
     gym_spaces = _gym_spaces()
     gym_space = cast(Any, space)
 
@@ -68,17 +59,11 @@ def from_gymnasium_space(space: object) -> Space[Value]:
 
 
 def to_gymnasium_space(space: Space[Any] | SpaceSpec) -> object:
-    """Convert an RLMesh space or native spec into a Gymnasium space.
+    """Convert a space or a native spec into a Gymnasium space.
 
-    A ``Text`` of Gymnasium's default characters, letters and digits, comes back
-    with every printable ASCII character: RLMesh reads the default as "any text",
-    since an instruction such as "pick the cube" has spaces.
-
-    Args:
-        space: RLMesh space wrapper or native space specification.
-
-    Returns:
-        Gymnasium space object.
+    A ``Text`` of Gymnasium's default characters, letters and digits, comes back with every printable
+    ASCII character: RLMesh reads the default as "any text", since an instruction such as "pick the
+    cube" has spaces.
     """
     spec = space.spec if isinstance(space, Space) else space
     gym_spaces = _gym_spaces()

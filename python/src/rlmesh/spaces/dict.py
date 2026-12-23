@@ -16,17 +16,10 @@ from ._internals import EMPTY_SPACE_MAPPING, require_spec_kind, spec_details
 
 @final
 class Dict(Space[Value]):
-    """Mapping of named child spaces.
-
-    Exposes read-only mapping access over its children, mirroring
-    ``gymnasium.spaces.Dict``: index a child by name (``space["obs"]``), iterate
-    names (``for name in space``), test membership (``"obs" in space``), take
-    ``len(space)``, and read ``keys()`` / ``values()`` / ``items()``. The
-    children are immutable (a ``MappingProxyType``); build a new ``Dict`` to
-    change them.
+    """Named child spaces, readable as a mapping (``space["obs"]``) and never changed.
 
     Args:
-        spaces: Mapping of child spaces, or an existing native ``SpaceSpec``.
+        spaces: The children by name, or a native spec.
     """
 
     __slots__ = ("spaces",)

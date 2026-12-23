@@ -14,12 +14,12 @@ from ._literals import IntDTypeLike
 
 @final
 class Discrete(Space[Value]):
-    """Discrete integer space.
+    """One of ``n`` integers.
 
     Args:
-        n: Number of values, or an existing native ``SpaceSpec``.
-        start: First integer value in the space.
-        dtype: Integer dtype name, such as ``"int64"`` or ``"int32"``.
+        n: How many, or a native spec.
+        start: The first one.
+        dtype: Integer dtype.
     """
 
     __slots__ = ("n", "start")

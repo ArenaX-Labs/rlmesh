@@ -15,10 +15,10 @@ from ._internals import require_spec_kind, spec_details
 
 @final
 class Tuple(Space[Value]):
-    """Ordered tuple of child spaces.
+    """Child spaces in order.
 
     Args:
-        spaces: Iterable of child spaces, or an existing native ``SpaceSpec``.
+        spaces: The children, or a native spec.
     """
 
     __slots__ = ("spaces",)

@@ -39,15 +39,7 @@ def space_from_spec(
     *,
     bridge: ValueBridge | None = None,
 ) -> Space[OutputT] | Space[Value]:
-    """Create the named RLMesh space wrapper for a native spec.
-
-    Args:
-        spec: Native space specification.
-        bridge: Optional backend value bridge for sample/contains values.
-
-    Returns:
-        Matching RLMesh space wrapper.
-    """
+    """The space of a native spec, with values in ``bridge``'s framework."""
     kind = spec.kind
     cls = _SPACE_BY_KIND.get(kind)
     if cls is None:
