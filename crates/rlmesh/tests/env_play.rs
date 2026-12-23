@@ -2283,47 +2283,6 @@ impl rlmesh::Env for Counted {
     }
 }
 
-struct PlannedToy {
-    toy: toy::Toy,
-    plans: Arc<Mutex<Vec<usize>>>,
-}
-
-impl rlmesh::Env for PlannedToy {
-    fn observation_space(&self) -> rlmesh::spaces::Space {
-        self.toy.observation_space()
-    }
-
-    fn action_space(&self) -> rlmesh::spaces::Space {
-        self.toy.action_space()
-    }
-
-    fn metadata(&self) -> Option<rlmesh::Metadata> {
-        let mut metadata = rlmesh::Metadata::new();
-        metadata.insert(rlmesh::ENV_CHUNK_KEY, rlmesh::Value::Int(2));
-        Some(metadata)
-    }
-
-    fn reset(
-        &mut self,
-        seed: Option<i64>,
-        options: Option<&rlmesh::InfoDict>,
-    ) -> rlmesh::Result<(rlmesh::Value, rlmesh::InfoDict)> {
-        self.toy.reset(seed, options)
-    }
-
-    fn step(
-        &mut self,
-        action: Option<rlmesh::Value>,
-    ) -> rlmesh::Result<(rlmesh::Value, f64, bool, bool, rlmesh::InfoDict)> {
-        self.toy.step(action)
-    }
-
-    fn plan(&mut self, actions: &[rlmesh::Value]) -> rlmesh::Result<()> {
-        self.plans.lock().unwrap().push(actions.len());
-        Ok(())
-    }
-}
-
 #[test]
 fn a_chunking_env_runs_with_a_rust_hook_that_overrides_nothing_local_and_served() {
     use rlmesh::{EnvServer, EnvServerOptions, Model, ModelOptions, RunOptions};
@@ -2338,9 +2297,10 @@ fn a_chunking_env_runs_with_a_rust_hook_that_overrides_nothing_local_and_served(
         }
     }
     let plans = Arc::new(Mutex::new(Vec::new()));
-    let mut env = PlannedToy {
-        toy: toy::Toy::new(),
+    let mut env = toy::Declaring {
+        chunk: Some(2),
         plans: Arc::clone(&plans),
+        ..Default::default()
     };
     let mut local = SafeSteps::default();
     let ran = model.run(&mut env, options(&mut local)).unwrap();
@@ -2353,9 +2313,10 @@ fn a_chunking_env_runs_with_a_rust_hook_that_overrides_nothing_local_and_served(
 
     let served = Arc::new(Mutex::new(Vec::new()));
     let server = EnvServer::new(
-        PlannedToy {
-            toy: toy::Toy::new(),
+        toy::Declaring {
+            chunk: Some(2),
             plans: Arc::clone(&served),
+            ..Default::default()
         },
         EnvServerOptions {
             address: Some("127.0.0.1:0/planned".into()),
@@ -2462,9 +2423,10 @@ async fn a_worker_whose_handler_reports_chunks_runs_a_chunking_env() {
     let _env = lock();
     let plans = Arc::new(Mutex::new(Vec::new()));
     let server = EnvServer::new(
-        PlannedToy {
-            toy: toy::Toy::new(),
+        toy::Declaring {
+            chunk: Some(2),
             plans: Arc::clone(&plans),
+            ..Default::default()
         },
         EnvServerOptions {
             address: Some("127.0.0.1:0/planned-worker".into()),

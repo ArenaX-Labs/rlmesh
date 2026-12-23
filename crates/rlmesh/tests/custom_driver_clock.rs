@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use common::toy::Toy;
+use common::toy::Declaring;
 use rlmesh::binding::CadenceDecl;
 use rlmesh::binding::model::{
     HistoryNeeds, LockstepEnv, ModelHandler, ModelObservation, ModelRouteSetup, PreparedModel,
@@ -25,62 +25,12 @@ use rlmesh_spaces::{EnvContract, SpaceValue};
 
 const SEEDS: [i64; 3] = [3, 11, 4];
 
-struct Declaring {
-    toy: Toy,
-    chunk: Option<i64>,
-    tick_hz: Option<f64>,
-}
-
-impl rlmesh::Env for Declaring {
-    fn observation_space(&self) -> rlmesh::spaces::Space {
-        self.toy.observation_space()
-    }
-
-    fn action_space(&self) -> rlmesh::spaces::Space {
-        self.toy.action_space()
-    }
-
-    fn id(&self) -> Option<String> {
-        self.toy.id()
-    }
-
-    fn metadata(&self) -> Option<rlmesh::Metadata> {
-        let mut metadata = rlmesh::Metadata::new();
-        if let Some(chunk) = self.chunk {
-            metadata.insert(rlmesh::ENV_CHUNK_KEY, rlmesh::Value::Int(chunk));
-        }
-        if let Some(tick_hz) = self.tick_hz {
-            metadata.insert(rlmesh::ENV_TICK_HZ_KEY, rlmesh::Value::Float(tick_hz));
-        }
-        Some(metadata)
-    }
-
-    fn reset(
-        &mut self,
-        seed: Option<i64>,
-        options: Option<&rlmesh::InfoDict>,
-    ) -> rlmesh::Result<(rlmesh::Value, rlmesh::InfoDict)> {
-        self.toy.reset(seed, options)
-    }
-
-    fn step(
-        &mut self,
-        action: Option<rlmesh::Value>,
-    ) -> rlmesh::Result<(rlmesh::Value, f64, bool, bool, rlmesh::InfoDict)> {
-        self.toy.step(action)
-    }
-
-    fn plan(&mut self, _actions: &[rlmesh::Value]) -> rlmesh::Result<()> {
-        Ok(())
-    }
-}
-
 fn serve_env(chunk: Option<i64>, tick_hz: Option<f64>) -> EnvServer {
     let server = EnvServer::new(
         Declaring {
-            toy: Toy::new(),
             chunk,
             tick_hz,
+            ..Declaring::default()
         },
         EnvServerOptions {
             address: Some("127.0.0.1:0/declaring".into()),

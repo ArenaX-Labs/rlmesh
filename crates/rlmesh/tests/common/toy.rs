@@ -1,8 +1,11 @@
 //! The model acts on the observation alone, so a run is a function of its seeds.
 
-use rlmesh::spaces::{Discrete, DiscreteOptions, Space};
-use rlmesh::{Env, Flow, InfoDict, Model, ModelOptions, RunHooks, StepEvent, Value};
+use std::sync::{Arc, Mutex};
 
+use rlmesh::spaces::{Discrete, DiscreteOptions, Space};
+use rlmesh::{Env, Flow, InfoDict, Metadata, Model, ModelOptions, RunHooks, StepEvent, Value};
+
+#[derive(Default)]
 pub struct Toy {
     seed: i64,
     t: i64,
@@ -10,7 +13,7 @@ pub struct Toy {
 
 impl Toy {
     pub fn new() -> Self {
-        Self { seed: 0, t: 0 }
+        Self::default()
     }
 
     fn observation(&self) -> Value {
@@ -64,6 +67,60 @@ impl Env for Toy {
             false,
             info,
         ))
+    }
+}
+
+/// Declares its chunk and tick rate, and notes the length of each plan it is handed.
+#[derive(Default)]
+pub struct Declaring {
+    pub toy: Toy,
+    pub chunk: Option<i64>,
+    pub tick_hz: Option<f64>,
+    pub plans: Arc<Mutex<Vec<usize>>>,
+}
+
+impl Env for Declaring {
+    fn observation_space(&self) -> Space {
+        self.toy.observation_space()
+    }
+
+    fn action_space(&self) -> Space {
+        self.toy.action_space()
+    }
+
+    fn id(&self) -> Option<String> {
+        self.toy.id()
+    }
+
+    fn metadata(&self) -> Option<Metadata> {
+        let mut metadata = Metadata::new();
+        if let Some(chunk) = self.chunk {
+            metadata.insert(rlmesh::ENV_CHUNK_KEY, Value::Int(chunk));
+        }
+        if let Some(tick_hz) = self.tick_hz {
+            metadata.insert(rlmesh::ENV_TICK_HZ_KEY, Value::Float(tick_hz));
+        }
+        Some(metadata)
+    }
+
+    fn reset(
+        &mut self,
+        seed: Option<i64>,
+        options: Option<&InfoDict>,
+    ) -> rlmesh::Result<(Value, InfoDict)> {
+        self.toy.reset(seed, options)
+    }
+
+    fn step(
+        &mut self,
+        action: Option<Value>,
+    ) -> rlmesh::Result<(Value, f64, bool, bool, InfoDict)> {
+        self.toy.step(action)
+    }
+
+    fn plan(&mut self, actions: &[Value]) -> rlmesh::Result<()> {
+        self.plans.lock().unwrap().push(actions.len());
+        Ok(())
     }
 }
 
