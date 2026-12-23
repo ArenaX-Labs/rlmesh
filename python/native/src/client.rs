@@ -33,7 +33,8 @@ type Deferred = (std::thread::ThreadId, PyErr);
 
 static DEFERRED_INTERRUPT: std::sync::Mutex<Option<Deferred>> = std::sync::Mutex::new(None);
 
-/// For a callback native code cannot fail: this thread's next [`check_signals`] raises it.
+/// Python raises a SIGINT in whatever code of its own runs next, here a callback that cannot fail:
+/// this thread's next [`check_signals`] raises it instead.
 pub(crate) fn defer_interrupt(interrupt: PyErr) {
     let interrupt = (std::thread::current().id(), interrupt);
     let mut deferred = DEFERRED_INTERRUPT

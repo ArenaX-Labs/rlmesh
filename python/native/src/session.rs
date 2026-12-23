@@ -1,4 +1,5 @@
-//! Python's lock is released around every wait and network call; edge ticks never take it.
+//! Python's lock is released around every wait and network call. Edge ticks and transport
+//! callbacks never take it.
 
 use std::time::Duration;
 

@@ -354,8 +354,8 @@ impl PyModel {
         *self.inners.lock().expect("inner models lock poisoned") = inners;
     }
 
-    /// A policy may keep a model of its own method. No `__clear__`: every such cycle passes
-    /// through a Python object.
+    /// So that a policy that keeps a model of its own method is collected with it. No `__clear__`:
+    /// every such cycle passes through a Python object.
     fn __traverse__(&self, visit: pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
         visit.call(&self.predict_fn)?;
         let callbacks = [

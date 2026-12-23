@@ -235,7 +235,8 @@ impl PyEnvServer {
         env_contract_to_py(py, &self.env_contract)
     }
 
-    /// Serve until stopped. Every call of the env runs on this thread.
+    /// Serve until stopped. Every call of the env runs on this thread, where a simulator made on
+    /// the main thread needs it. Python's lock is free in between, for other threads.
     fn serve(&self, py: Python<'_>) -> PyResult<()> {
         self.refuse_inherited()?;
         let resources = take_resources(&self.state, "serve", ServerState::RunningForeground)?;
@@ -378,7 +379,7 @@ impl PyEnvServer {
         result
     }
 
-    /// A forked child has none of the threads that serve and close it.
+    /// A forked child has none of the threads that serve and close it: it must not wait for them.
     fn inherited(&self) -> bool {
         self.process != std::process::id()
     }

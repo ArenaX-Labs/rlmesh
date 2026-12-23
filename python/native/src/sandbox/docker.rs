@@ -164,6 +164,7 @@ pub fn reap_orphaned_containers() -> Result<Vec<String>> {
     let self_pid_namespace = current_pid_namespace_id();
     let mut reaped = Vec::new();
     for candidate in candidates {
+        // Never our own, even when the check below cannot tell.
         if candidate.owner_pid == Some(self_pid) {
             continue;
         }

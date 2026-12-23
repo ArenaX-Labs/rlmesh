@@ -284,7 +284,7 @@ pub fn set_ready_hook(hook: Option<Py<PyAny>>) {
                     Ok(())
                 };
                 let Err(err) = call() else { return };
-                // Python can raise a SIGINT inside the hook: the serve's poll takes it.
+                // The hook is on the serve's main thread, where Python raises a SIGINT: the poll takes it.
                 if err.is_instance_of::<PyKeyboardInterrupt>(py) {
                     crate::client::defer_interrupt(err);
                 } else {

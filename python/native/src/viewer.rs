@@ -181,8 +181,8 @@ impl PyVideoWriter {
         encoding(codec, 60, ffmpeg).map(drop)
     }
 
-    /// Queue one contiguous HWC uint8 frame of 1, 3 or 4 channels. A later call or ``finish``
-    /// raises a failure to encode it.
+    /// Queue a copy of one contiguous HWC uint8 frame of 1, 3 or 4 channels, so that the env steps
+    /// while it is encoded. A later call or ``finish`` raises a failure to encode it.
     fn write_frame(
         &self,
         py: Python<'_>,

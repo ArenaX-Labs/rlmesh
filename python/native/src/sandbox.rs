@@ -290,6 +290,7 @@ fn resolve_source(source: &EnvironmentSourceRef) -> Result<source::ResolvedEnvir
     }
 }
 
+/// Panics inside a Tokio runtime, as it makes one of its own.
 pub fn start_env(
     source: EnvironmentSourceRef,
     options: SandboxOptions,

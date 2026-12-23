@@ -24,7 +24,7 @@ impl PyRate {
         })
     }
 
-    /// Wait for the next period; returns how late this call was, in ns.
+    /// Wait, without Python's lock, for the next period; returns how late this call was, in ns.
     fn sleep(&self, py: Python<'_>) -> i64 {
         let clock = SystemMonotonicClock;
         let (next, late) = self.rate.next(clock.now_ns());

@@ -175,13 +175,15 @@ impl PyRobot {
     }
 
     /// The robot has switched control modes after a handover: the group may dispatch again.
+    /// Nothing once closed.
     fn handover_done(&self, path: &str) -> PyResult<()> {
         self.robot().map_or(Ok(()), |robot| {
             robot.handover_done(path).map_err(session_err)
         })
     }
 
-    /// DISARMED or SAFE to ARMED, in a fresh epoch; nothing when already armed. It clears no hold.
+    /// DISARMED or SAFE to ARMED, in a fresh epoch; nothing when already armed. It clears no
+    /// robot's hold.
     fn arm(&self, py: Python<'_>) -> PyResult<()> {
         let robot = self.robot()?;
         block_on(py, async move {
@@ -299,7 +301,7 @@ impl PyRobot {
     }
 
     /// The session's link health as the host last published it (once a second); with ``wait``,
-    /// the next publication.
+    /// the next publication. The first call waits for one.
     #[pyo3(signature = (wait=false, timeout_s=10.0))]
     #[gen_stub(override_return_type(type_repr = "builtins.dict[builtins.str, typing.Any]", imports = ("builtins", "typing")))]
     fn health<'py>(
