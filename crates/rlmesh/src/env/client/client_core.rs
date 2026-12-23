@@ -64,7 +64,6 @@ pub struct EnvClientCore {
     num_envs: usize,
     env_id: String,
     episode_ids: Vec<String>,
-    workflow_edition: String,
     request_timeout: Option<Duration>,
     closed: bool,
     /// The lanes that may be somewhere this client does not know: until a reset of theirs
@@ -87,10 +86,6 @@ impl std::fmt::Debug for EnvClientCore {
 }
 
 impl EnvClientCore {
-    pub async fn connect(address: &str) -> Result<Self> {
-        Self::connect_with(address, CoreConnect::default()).await
-    }
-
     /// Never takes longer than `connect_timeout`.
     pub async fn connect_with(address: &str, options: CoreConnect) -> Result<Self> {
         rlmesh_session::transport::refuse_forked_child()
@@ -124,7 +119,7 @@ impl EnvClientCore {
         suites: Option<crate::PairSuites>,
         post_quantum_integrity: bool,
     ) -> Result<Self> {
-        let (inner, env_contract, spaces, num_envs, workflow_edition) = match address {
+        let (inner, env_contract, spaces, num_envs) = match address {
             ConnectAddress::Lockstep(address) => {
                 let mut options = crate::lockstep::ConnectOptions {
                     suites,
@@ -137,9 +132,7 @@ impl EnvClientCore {
                 let client = crate::lockstep::connect(&address, options)
                     .await
                     .map_err(lockstep_error)?;
-                let info = client.info();
-                let workflow_edition = info.workflow_edition.clone();
-                let env_contract = info.contract.clone();
+                let env_contract = client.info().contract.clone();
                 let spaces = spaces_of(&env_contract)?;
                 let num_envs = (env_contract.num_envs as usize).max(1);
                 let link = Link {
@@ -147,7 +140,7 @@ impl EnvClientCore {
                     address,
                     episodes: Episodes::new(num_envs),
                 };
-                (link, env_contract, spaces, num_envs, workflow_edition)
+                (link, env_contract, spaces, num_envs)
             }
         };
         Ok(Self {
@@ -159,7 +152,6 @@ impl EnvClientCore {
             num_envs,
             env_id: crate::mint_id(),
             episode_ids: vec![String::new(); num_envs],
-            workflow_edition,
             request_timeout: None,
             closed: false,
             warned_shadowed_info_key: false,
@@ -216,16 +208,8 @@ impl EnvClientCore {
         self.num_envs
     }
 
-    pub fn request_timeout(&self) -> Option<Duration> {
-        self.request_timeout
-    }
-
     pub fn is_closed(&self) -> bool {
         self.closed
-    }
-
-    pub fn workflow_edition(&self) -> &str {
-        &self.workflow_edition
     }
 
     /// As the env produced it, without the runtime's reserved keys.
