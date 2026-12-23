@@ -1,6 +1,5 @@
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::sync::{Arc, Weak};
-use bytes::Bytes;
 
 use super::parts;
 use super::window::{ReplyWindow, Stored};
@@ -12,9 +11,9 @@ use super::{
 };
 use crate::crypto::handshake::IkResponder;
 use crate::crypto::replay::ReplayWindow;
-use crate::crypto::sealed::{Body, HEADER_LEN, Header, Opening, TAG_LEN};
+use crate::crypto::sealed::{Body, Header, Opening};
 use crate::crypto::suite::{self, Suite, Suites};
-use crate::crypto::{Kind, Rng, SealReceiver, SealSender, Security, StaticKeypair};
+use crate::crypto::{Kind, OpenError, Rng, SealReceiver, SealSender, Security, StaticKeypair};
 use crate::prelude::*;
 use crate::wire::channel::{
     Answer, ChannelAccept, ChannelBody, ChannelLimits, ChannelOp, ChannelReply, ChannelRequest,
@@ -417,38 +416,7 @@ enum Decoded {
     },
 }
 
-fn decode(header: Header, msg: Vec<u8>, max_body: u32) -> Result<Decoded, Dropped> {
-    let len = msg.len();
-    let body = &msg[HEADER_LEN..len - TAG_LEN];
-    if u64::try_from(body.len()).map_or(true, |n| n > u64::from(max_body)) {
-        return match codec::peek_channel_request_id(body) {
-            Some(request_id) if request_id != 0 => Ok(Decoded::Oversized {
-                request_id,
-                len: body.len(),
-            }),
-            _ => Err(Dropped::Malformed),
-        };
-    }
-    let body = Bytes::from(msg).slice(HEADER_LEN..len - TAG_LEN);
-    let request = match codec::decode_channel_request(body.clone()) {
-        Ok(request) => request,
-        Err(why) => {
-            return match codec::peek_channel_request_id(&body) {
-                Some(request_id) if request_id != 0 => Ok(Decoded::Undecodable { request_id, why }),
-                _ => Err(Dropped::Malformed),
-            };
-        }
-    };
-    if request_kind(request.op.is_call()) != header.kind {
-        return Err(Dropped::Malformed);
-    }
-    Ok(Decoded::Request {
-        request,
-        seq: header.seq,
-    })
-}
-
-fn decode_received<B: bytes::Buf + Clone>(
+fn decode<B: bytes::Buf + Clone>(
     header: Header,
     body: B,
     max_body: u32,
@@ -483,7 +451,7 @@ fn decode_received<B: bytes::Buf + Clone>(
     })
 }
 
-/// `open` it without the server's lock, then hand it to `receive_inbound`.
+/// `open` it without the server's lock, then hand it to `receive_inbound_into`.
 pub struct Inbound {
     step: Step,
 }
@@ -493,12 +461,6 @@ enum Step {
     UnknownKey(Header),
     Unauthenticated,
     Opening {
-        msg: Vec<u8>,
-        opening: Opening,
-        keyexpr: Arc<str>,
-        max_body: u32,
-    },
-    OpeningReceived {
         msg: Box<dyn Received>,
         opening: Opening,
         keyexpr: Arc<str>,
@@ -516,7 +478,7 @@ impl core::fmt::Debug for Inbound {
             Step::Malformed => "malformed",
             Step::UnknownKey(_) => "unknown key",
             Step::Unauthenticated => "unauthenticated",
-            Step::Opening { .. } | Step::OpeningReceived { .. } => "opening",
+            Step::Opening { .. } => "opening",
             Step::Opened { .. } => "opened",
         };
         f.debug_struct("Inbound").field("step", &step).finish()
@@ -527,9 +489,7 @@ impl Inbound {
     /// Each key and kind is admitted in its own order.
     pub fn lane(&self) -> Option<(u32, Kind)> {
         match &self.step {
-            Step::Opening { opening, .. } | Step::OpeningReceived { opening, .. } => {
-                Some((opening.header().key_id, opening.header().kind))
-            }
+            Step::Opening { opening, .. } => Some((opening.header().key_id, opening.header().kind)),
             Step::Opened { header, .. } => Some((header.key_id, header.kind)),
             Step::Malformed | Step::UnknownKey(_) | Step::Unauthenticated => None,
         }
@@ -538,45 +498,24 @@ impl Inbound {
     /// The pass over the whole body, which needs no access to the server.
     #[must_use]
     pub fn open(self) -> Self {
-        let (mut msg, opening, keyexpr, max_body) = match self.step {
-            Step::Opening {
-                msg,
-                opening,
-                keyexpr,
-                max_body,
-            } => (msg, opening, keyexpr, max_body),
-            Step::OpeningReceived {
-                msg,
-                opening,
-                keyexpr,
-                max_body,
-            } => {
-                let header = *opening.header();
-                let step = read(msg.as_ref(), |msg| {
-                    match opening.finish_segments(&keyexpr, msg) {
-                        Ok(Body::Clear(body)) => Step::Opened {
-                            header,
-                            decoded: decode_received(header, body, max_body),
-                        },
-                        Ok(Body::Decrypted(body)) => Step::Opened {
-                            header,
-                            decoded: decode_received(header, body, max_body),
-                        },
-                        Err(_) => Step::Unauthenticated,
-                    }
-                });
-                return Self { step };
-            }
-            step => return Self { step },
+        let Step::Opening {
+            msg,
+            opening,
+            keyexpr,
+            max_body,
+        } = self.step
+        else {
+            return self;
         };
-        let step = match opening.finish(&keyexpr, &mut msg) {
-            Ok(opened) => {
-                let header = opened.header;
-                Step::Opened {
-                    header,
-                    decoded: decode(header, msg, max_body),
-                }
-            }
+        let header = *opening.header();
+        let decoded = read(msg.as_ref(), |msg| {
+            Ok::<_, OpenError>(match opening.finish_segments(&keyexpr, msg)? {
+                Body::Clear(body) => decode(header, body, max_body),
+                Body::Decrypted(body) => decode(header, body, max_body),
+            })
+        });
+        let step = match decoded {
+            Ok(decoded) => Step::Opened { header, decoded },
             Err(_) => Step::Unauthenticated,
         };
         Self { step }
@@ -1052,13 +991,16 @@ impl ChannelServer {
     /// Every query ends in exactly one `Send { last: true }` or `Finish`, from this call or a later
     /// one.
     pub fn receive(&mut self, query: QueryId, msg: Vec<u8>, now_ns: u64) -> Vec<ServerEvent> {
-        let inbound = self.inbound(msg).open();
-        self.receive_inbound(query, inbound, now_ns)
+        let inbound = self.inbound_received(Box::new(msg)).open();
+        let mut out = Vec::new();
+        self.receive_inbound_into(query, inbound, now_ns, &mut out);
+        out
     }
 
-    /// Checks the header and the replay window only; `open` it next, outside the server's lock.
-    pub fn inbound(&self, msg: Vec<u8>) -> Inbound {
-        let Ok(header) = Header::parse(&msg) else {
+    /// Checks the header and the replay window only; `open` it next, outside the server's lock. An
+    /// integrity-only request is verified in the buffers it arrived in.
+    pub fn inbound_received(&self, msg: Box<dyn Received>) -> Inbound {
+        let Ok(header) = read(msg.as_ref(), Header::parse_segments) else {
             return Inbound {
                 step: Step::Malformed,
             };
@@ -1087,48 +1029,8 @@ impl ChannelServer {
         Inbound { step }
     }
 
-    /// An integrity-only request is verified in the buffers it arrived in.
-    pub fn inbound_received(&self, msg: Box<dyn Received>) -> Inbound {
-        let Ok(header) = read(msg.as_ref(), Header::parse_segments) else {
-            return Inbound {
-                step: Step::Malformed,
-            };
-        };
-        let up = self
-            .live
-            .iter()
-            .find(|c| c.up_key_id == header.key_id)
-            .map(|c| &c.up)
-            .or_else(|| {
-                self.candidates
-                    .iter()
-                    .find(|c| c.up_key_id == header.key_id)
-                    .map(|c| &c.up)
-            });
-        let step = match up.map(|up| up.begin_parsed(header)) {
-            None => Step::UnknownKey(header),
-            Some(Err(_)) => Step::Unauthenticated,
-            Some(Ok(opening)) => Step::OpeningReceived {
-                msg,
-                opening,
-                keyexpr: self.request_key.clone(),
-                max_body: self.config.limits.max_message_bytes,
-            },
-        };
-        Inbound { step }
-    }
-
-    /// A connection that ended meanwhile drops it, counted as an unknown key.
-    pub fn receive_inbound(
-        &mut self,
-        query: QueryId,
-        inbound: Inbound,
-        now_ns: u64,
-    ) -> Vec<ServerEvent> {
-        self.receive_into(query, inbound, now_ns, Vec::with_capacity(1))
-    }
-
-    /// A caller that keeps `out` allocates nothing for the events.
+    /// A connection that ended meanwhile drops it, counted as an unknown key. A caller that keeps
+    /// `out` allocates nothing for the events.
     pub fn receive_inbound_into(
         &mut self,
         query: QueryId,
@@ -1136,27 +1038,16 @@ impl ChannelServer {
         now_ns: u64,
         out: &mut Vec<ServerEvent>,
     ) {
-        *out = self.receive_into(query, inbound, now_ns, core::mem::take(out));
-    }
-
-    fn receive_into(
-        &mut self,
-        query: QueryId,
-        inbound: Inbound,
-        now_ns: u64,
-        mut out: Vec<ServerEvent>,
-    ) -> Vec<ServerEvent> {
         self.expire(now_ns);
-        self.expire_idle(now_ns, &mut out);
+        self.expire_idle(now_ns, out);
         let (header, decoded) = match inbound.open().step {
             Step::Opened { header, decoded } => (header, decoded),
             Step::Malformed => return self.drop_query(Dropped::Malformed, query, out),
-            Step::Unauthenticated | Step::Opening { .. } | Step::OpeningReceived { .. } => {
+            Step::Unauthenticated | Step::Opening { .. } => {
                 return self.drop_query(Dropped::Unauthenticated, query, out);
             }
             Step::UnknownKey(header) => {
-                self.unknown(header, query, &mut out);
-                return out;
+                return self.unknown(header, query, out);
             }
         };
         let id = header.key_id;
@@ -1164,27 +1055,20 @@ impl ChannelServer {
             if self.live[at].up.commit(&header).is_err() {
                 return self.drop_query(Dropped::Unauthenticated, query, out);
             }
-            self.on_live(at, query, decoded, now_ns, &mut out);
+            self.on_live(at, query, decoded, now_ns, out);
         } else if let Some(at) = self.candidates.iter().position(|c| c.up_key_id == id) {
             if self.candidates[at].up.commit(&header).is_err() {
                 return self.drop_query(Dropped::Unauthenticated, query, out);
             }
-            self.on_candidate(at, query, decoded, now_ns, &mut out);
+            self.on_candidate(at, query, decoded, now_ns, out);
         } else {
-            self.unknown(header, query, &mut out);
+            self.unknown(header, query, out);
         }
-        out
     }
 
-    fn drop_query(
-        &mut self,
-        dropped: Dropped,
-        query: QueryId,
-        mut out: Vec<ServerEvent>,
-    ) -> Vec<ServerEvent> {
+    fn drop_query(&mut self, dropped: Dropped, query: QueryId, out: &mut Vec<ServerEvent>) {
         self.count(dropped);
         out.push(ServerEvent::Finish { query });
-        out
     }
 
     fn count(&mut self, dropped: Dropped) {
@@ -1567,14 +1451,9 @@ impl ChannelServer {
         last: bool,
         now_ns: u64,
     ) -> Vec<ServerEvent> {
-        self.reply_to(
-            generation,
-            request_id,
-            result,
-            last,
-            now_ns,
-            Vec::with_capacity(1),
-        )
+        let mut out = Vec::new();
+        self.reply_into(generation, request_id, result, last, now_ns, &mut out);
+        out
     }
 
     /// A caller that keeps `out` allocates nothing for the events.
@@ -1587,28 +1466,15 @@ impl ChannelServer {
         now_ns: u64,
         out: &mut Vec<ServerEvent>,
     ) {
-        let events = core::mem::take(out);
-        *out = self.reply_to(generation, request_id, result, last, now_ns, events);
-    }
-
-    fn reply_to(
-        &mut self,
-        generation: u32,
-        request_id: u64,
-        result: Result<Answer, CtlError>,
-        last: bool,
-        now_ns: u64,
-        mut out: Vec<ServerEvent>,
-    ) -> Vec<ServerEvent> {
-        self.expire_idle(now_ns, &mut out);
+        self.expire_idle(now_ns, out);
         let key = &self.request_key;
         let budget = self.config.reply_window_bytes;
         let Some(at) = self.live.iter().position(|c| c.generation == generation) else {
-            return out;
+            return;
         };
         let connection = &mut self.live[at];
         let Some(running) = connection.running.get_mut(&request_id) else {
-            return out;
+            return;
         };
         let index = running.next_index;
         let mut last = last || result.is_err();
@@ -1648,9 +1514,9 @@ impl ChannelServer {
         let size: usize = replies.iter().map(|reply| reply.plain.len()).sum();
         let query = running.query;
         let down = &mut connection.down;
-        if !send_all(down, key, query, replies, last, wants.as_ref(), &mut out) {
-            self.exhausted(at, query, &mut out);
-            return out;
+        if !send_all(down, key, query, replies, last, wants.as_ref(), out) {
+            self.exhausted(at, query, out);
+            return;
         }
         if full {
             out.push(ServerEvent::Cancel {
@@ -1682,7 +1548,6 @@ impl ChannelServer {
             connection.retained -= done.bytes;
             connection.done.insert(request_id, done.answers);
         }
-        out
     }
 
     pub fn tick(&mut self, now_ns: u64) -> Vec<ServerEvent> {

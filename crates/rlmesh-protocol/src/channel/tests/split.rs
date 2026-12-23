@@ -87,8 +87,11 @@ fn a_request_is_opened_outside_the_server_and_taken_once() {
     let first = client
         .request(Operation::Model(ModelRequest::Describe), rig.now)
         .expect("request");
-    let pending = rig.server.inbound(first.message.clone());
-    let copy = rig.server.inbound(first.message.clone()).open();
+    let pending = rig.server.inbound_received(Box::new(first.message.clone()));
+    let copy = rig
+        .server
+        .inbound_received(Box::new(first.message.clone()))
+        .open();
     let second = client
         .request(Operation::Model(ModelRequest::Describe), rig.now)
         .expect("request");
@@ -96,9 +99,9 @@ fn a_request_is_opened_outside_the_server_and_taken_once() {
     assert_eq!(runs(&events), vec![(1, second.request_id)]);
 
     let opened = pending.open();
-    let events = rig.server.receive_inbound(QueryId(90), opened, rig.now);
+    let events = rig.receive(QueryId(90), opened);
     assert_eq!(runs(&events), vec![(1, first.request_id)]);
-    let events = rig.server.receive_inbound(QueryId(91), copy, rig.now);
+    let events = rig.receive(QueryId(91), copy);
     assert_eq!(events, vec![ServerEvent::Finish { query: QueryId(91) }]);
     assert_eq!(
         rig.server.counters().unauthenticated,
@@ -109,9 +112,9 @@ fn a_request_is_opened_outside_the_server_and_taken_once() {
     let late = client
         .request(Operation::Model(ModelRequest::Describe), rig.now)
         .expect("request");
-    let opened = rig.server.inbound(late.message).open();
+    let opened = rig.server.inbound_received(Box::new(late.message)).open();
     rig.server.peer_lost(1);
-    let events = rig.server.receive_inbound(QueryId(92), opened, rig.now);
+    let events = rig.receive(QueryId(92), opened);
     assert_eq!(events, vec![ServerEvent::Finish { query: QueryId(92) }]);
     assert_eq!(rig.server.counters().unknown_key, 1);
 }
@@ -131,7 +134,7 @@ fn a_client_seals_and_opens_outside_its_state() {
         .server
         .reply(1, prepared.request_id, Ok(frame(2)), true, rig.now);
     let reply = outgoing(&events, query).seal().expect("seal");
-    let inbound = client.inbound(reply).open();
+    let inbound = client.inbound_received(Box::new(reply)).open();
     assert_eq!(
         client.take(inbound, rig.now).expect("takes"),
         Incoming::Reply {
@@ -251,9 +254,7 @@ fn a_request_opened_from_its_segments_runs_as_the_request() {
         .expect("request");
     let sealed = prepared.message.seal_segments().expect("seal");
     let inbound = rig.server.inbound_received(Box::new(pieces(&sealed, 4096)));
-    let events = rig
-        .server
-        .receive_inbound(QueryId(rig.next_query + 1), inbound.open(), rig.now);
+    let events = rig.receive(QueryId(rig.next_query + 1), inbound.open());
     let [ServerEvent::Run { operation: ran, .. }] = &events[..] else {
         panic!("not run: {events:?}");
     };

@@ -155,6 +155,13 @@ impl Rig {
         (events, got)
     }
 
+    fn receive(&mut self, query: QueryId, inbound: Inbound) -> Vec<ServerEvent> {
+        let mut events = Vec::new();
+        self.server
+            .receive_inbound_into(query, inbound, self.now, &mut events);
+        events
+    }
+
     fn take(&self, client: &mut ChannelClient, got: &Answered) -> Vec<Incoming> {
         got.messages
             .iter()

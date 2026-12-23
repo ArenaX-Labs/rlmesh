@@ -1,6 +1,5 @@
 use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
-use bytes::Bytes;
 
 use super::parts::{Data, Joined, Joining, fits, malformed};
 use super::{
@@ -9,7 +8,7 @@ use super::{
 };
 use super::{Received, read};
 use crate::crypto::handshake::IkInitiator;
-use crate::crypto::sealed::{Body, HEADER_LEN, Header, Opening, TAG_LEN};
+use crate::crypto::sealed::{Body, HEADER_LEN, Header, Opening};
 use crate::crypto::suite::{self, Suite, Suites};
 use crate::crypto::{
     Kind, OpenError, Rng, SealError, SealReceiver, SealSender, Security, StaticKeypair,
@@ -142,11 +141,6 @@ pub struct InboundReply {
 enum ReplyStep {
     Failed(ChannelError),
     Opening {
-        msg: Vec<u8>,
-        opening: Opening,
-        keyexpr: Arc<str>,
-    },
-    OpeningReceived {
         msg: Box<dyn Received>,
         opening: Opening,
         keyexpr: Arc<str>,
@@ -161,7 +155,7 @@ impl core::fmt::Debug for InboundReply {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let step = match &self.step {
             ReplyStep::Failed(_) => "failed",
-            ReplyStep::Opening { .. } | ReplyStep::OpeningReceived { .. } => "opening",
+            ReplyStep::Opening { .. } => "opening",
             ReplyStep::Opened { .. } => "opened",
         };
         f.debug_struct("InboundReply").field("step", &step).finish()
@@ -172,9 +166,7 @@ impl InboundReply {
     /// Each kind is admitted in its own order.
     pub fn kind(&self) -> Option<Kind> {
         match &self.step {
-            ReplyStep::Opening { opening, .. } | ReplyStep::OpeningReceived { opening, .. } => {
-                Some(opening.header().kind)
-            }
+            ReplyStep::Opening { opening, .. } => Some(opening.header().kind),
             ReplyStep::Opened { header, .. } => Some(header.kind),
             ReplyStep::Failed(_) => None,
         }
@@ -183,38 +175,17 @@ impl InboundReply {
     /// The pass over the whole body, which needs no access to the client.
     #[must_use]
     pub fn open(self) -> Self {
-        let (mut msg, opening, keyexpr) = match self.step {
-            ReplyStep::Opening {
-                msg,
-                opening,
-                keyexpr,
-            } => (msg, opening, keyexpr),
-            ReplyStep::OpeningReceived {
-                msg,
-                opening,
-                keyexpr,
-            } => return Self::open_received(msg, &opening, &keyexpr),
-            step => return Self { step },
+        let ReplyStep::Opening {
+            msg,
+            opening,
+            keyexpr,
+        } = self.step
+        else {
+            return self;
         };
-        let step = match opening.finish(&keyexpr, &mut msg) {
-            Ok(opened) => {
-                let header = opened.header;
-                let len = msg.len();
-                let body = Bytes::from(msg).slice(HEADER_LEN..len - TAG_LEN);
-                ReplyStep::Opened {
-                    header,
-                    reply: codec::decode_channel_reply(body).map(|reply| (reply, None)),
-                }
-            }
-            Err(err) => ReplyStep::Failed(err.into()),
-        };
-        Self { step }
-    }
-
-    fn open_received(msg: Box<dyn Received>, opening: &Opening, keyexpr: &str) -> Self {
         let header = *opening.header();
         let opened: Result<_, OpenError> = read(msg.as_ref(), |msg| {
-            Ok(match opening.finish_segments(keyexpr, msg)? {
+            Ok(match opening.finish_segments(&keyexpr, msg)? {
                 Body::Clear(body) => (codec::decode_channel_reply_in_place(body), None),
                 Body::Decrypted(body) => {
                     let reply = codec::decode_channel_reply_in_place(body.clone());
@@ -671,8 +642,8 @@ impl ChannelClient {
     pub(super) fn open_raw(&mut self, mut msg: Vec<u8>) -> crate::wire::channel::ChannelReply {
         let len = msg.len();
         self.down.open(&self.keyexpr, &mut msg).expect("opens");
-        codec::decode_channel_reply(Bytes::from(msg).slice(HEADER_LEN..len - TAG_LEN))
-            .expect("decodes")
+        let body = HEADER_LEN..len - crate::crypto::sealed::TAG_LEN;
+        codec::decode_channel_reply(bytes::Bytes::from(msg).slice(body)).expect("decodes")
     }
 
     fn ensure_open(&self) -> Result<(), ChannelError> {
@@ -745,28 +716,16 @@ impl ChannelClient {
     }
 
     pub fn open(&mut self, msg: Vec<u8>, now_ns: u64) -> Result<Incoming, ChannelError> {
-        let inbound = self.inbound(msg).open();
+        let inbound = self.inbound_received(Box::new(msg)).open();
         self.take(inbound, now_ns)
     }
 
-    /// Checks the header and the replay window only; `open` it next, outside the client's lock.
-    pub fn inbound(&self, msg: Vec<u8>) -> InboundReply {
-        let step = match self.down.begin(&msg) {
-            Ok(opening) => ReplyStep::Opening {
-                msg,
-                opening,
-                keyexpr: self.keyexpr.clone(),
-            },
-            Err(err) => ReplyStep::Failed(err.into()),
-        };
-        InboundReply { step }
-    }
-
-    /// An integrity-only reply is verified in the buffers it arrived in.
+    /// Checks the header and the replay window only; `open` it next, outside the client's lock. An
+    /// integrity-only reply is verified in the buffers it arrived in.
     pub fn inbound_received(&self, msg: Box<dyn Received>) -> InboundReply {
         let header = read(msg.as_ref(), Header::parse_segments);
         let step = match header.and_then(|header| self.down.begin_parsed(header)) {
-            Ok(opening) => ReplyStep::OpeningReceived {
+            Ok(opening) => ReplyStep::Opening {
                 msg,
                 opening,
                 keyexpr: self.keyexpr.clone(),
@@ -784,9 +743,7 @@ impl ChannelClient {
         let (header, reply) = match inbound.open().step {
             ReplyStep::Opened { header, reply } => (header, reply),
             ReplyStep::Failed(err) => return Err(err),
-            ReplyStep::Opening { .. } | ReplyStep::OpeningReceived { .. } => {
-                return Err(OpenError::Auth.into());
-            }
+            ReplyStep::Opening { .. } => return Err(OpenError::Auth.into()),
         };
         self.down.commit(&header)?;
         self.heard_ns = self.heard_ns.max(now_ns);
