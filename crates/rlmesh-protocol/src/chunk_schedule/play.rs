@@ -22,8 +22,6 @@ pub struct PlayPlan {
     pub count: u32,
     /// Ascending. The last tick always carries an observation as well.
     pub observe_at: Vec<u32>,
-    /// 0: none.
-    pub plan_every: u32,
 }
 
 /// `None` when a lane has nothing queued, the next tick is not on the env's chunk boundary, or a
@@ -38,7 +36,6 @@ pub fn plan_play(lanes: &[LaneView], max_ticks: u32, env_chunk: u32) -> Option<P
         return Some(PlayPlan {
             count: 1,
             observe_at: Vec::new(),
-            plan_every: 0,
         });
     }
     let to_cap = lanes
@@ -49,7 +46,6 @@ pub fn plan_play(lanes: &[LaneView], max_ticks: u32, env_chunk: u32) -> Option<P
     if let Some(left) = to_cap {
         count = count.min(u32::try_from(left).unwrap_or(u32::MAX));
     }
-    let mut plan_every = 0;
     if env_chunk > 1 {
         if !first.step.is_multiple_of(u64::from(env_chunk))
             || lanes.iter().any(|lane| lane.step != first.step)
@@ -59,7 +55,6 @@ pub fn plan_play(lanes: &[LaneView], max_ticks: u32, env_chunk: u32) -> Option<P
         if !capped {
             count -= count % env_chunk;
         }
-        plan_every = env_chunk;
     }
     if count == 0 {
         return None;
@@ -73,11 +68,7 @@ pub fn plan_play(lanes: &[LaneView], max_ticks: u32, env_chunk: u32) -> Option<P
         .collect();
     observe_at.sort_unstable();
     observe_at.dedup();
-    Some(PlayPlan {
-        count,
-        observe_at,
-        plan_every,
-    })
+    Some(PlayPlan { count, observe_at })
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
