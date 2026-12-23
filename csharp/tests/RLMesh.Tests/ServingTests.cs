@@ -168,6 +168,30 @@ public sealed class ServingTests
     }
 
     [Fact]
+    public void AStepThatStopsItsServerIsTheLastAndTheEnvironmentCanBeServedAgain()
+    {
+        var env = new Stopping();
+        for (int served = 1; served <= 2; served++)
+        {
+            using var server = new EnvServer(env);
+            env.Server = server;
+            server.Start();
+            Assert.ThrowsAny<Exception>(() => NativeClient.Run(server.Address));
+            Assert.True(server.Wait());
+            Assert.Equal(served, env.Steps);
+        }
+    }
+    private sealed class Stopping : Env
+    {
+        internal EnvServer? Server;
+        internal int Steps;
+        public override EnvSpace ObservationSpace { get; } = new DiscreteSpace(1);
+        public override EnvSpace ActionSpace { get; } = new DiscreteSpace(1);
+        public override ResetResult Reset(long? seed, IReadOnlyDictionary<string, Value> options) => new(0);
+        public override StepResult Step(Value action) { Steps++; Server!.Shutdown(); return new(0, 0); }
+    }
+
+    [Fact]
     public void ABadCallIsRefusedAndTheKeyStaysOutOfToString()
     {
         using var server = new EnvServer(new Counter(), ":0");

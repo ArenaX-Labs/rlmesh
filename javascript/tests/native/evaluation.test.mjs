@@ -444,6 +444,18 @@ test("a server whose step never settles still closes, and closes its environment
   assert.equal(closed, 1);
 });
 
+test("a step that closes its server is its environment's last, also within a chunk", async () => {
+  const calls = [];
+  const step = () => (calls.push("step"), void server.close(), here);
+  const server = await serve(still(step, { close: () => void calls.push("close") }), FREE);
+  const mind = defineModel({ ...POINT, chunk: 4, predict: () => Array(4).fill([0, 0]) });
+  await assert.rejects(run(mind, server.address, { maxEpisodeSteps: 8 }), {
+    code: "DISCONNECTED",
+  });
+  await server.closed;
+  assert.deepEqual(calls, ["step", "close"]);
+});
+
 test("a served environment's key is in its address, never in what inspecting shows", async () => {
   await using server = await serve(still(), FREE);
   const key = server.address.split("#")[1].split("/")[0];

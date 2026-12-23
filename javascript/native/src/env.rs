@@ -3,7 +3,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use napi::Result;
+use napi::bindgen_prelude::PromiseRaw;
+use napi::{Env, Result};
 use napi_derive::napi;
 use rlmesh::adapters::TagOptions;
 use rlmesh::binding::space_spec_from_wire;
@@ -213,12 +214,15 @@ impl NativeEnvServer {
         stopped.map(drop).map_err(|err| core_err(&err))
     }
 
+    /// The server knows of the stop before this returns, so a step that asks for it is the last.
     #[napi]
-    pub async fn close(&self) -> Result<()> {
+    pub fn close<'env>(&self, env: &'env Env) -> Result<PromiseRaw<'env, ()>> {
+        rlmesh::binding::env_server_ask_to_stop(&self.server);
         self.stop.cancel();
-        self.server
-            .shutdown_async()
-            .await
-            .map_err(|err| core_err(&err))
+        let server = Arc::clone(&self.server);
+        env.spawn_future(async move {
+            let stopped = server.shutdown_async().await;
+            stopped.map_err(|err| core_err(&err))
+        })
     }
 }

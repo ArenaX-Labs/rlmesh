@@ -350,6 +350,11 @@ pub fn interruptible<R>(token: &crate::ext::CancelToken, run: impl FnOnce() -> R
     run()
 }
 
+/// Tells `server` to stop, and does not wait for it.
+pub fn env_server_ask_to_stop(server: &crate::EnvServer) {
+    server.shutdown_handle().trigger("local shutdown");
+}
+
 /// C free joins threads abandoned by bounded Rust shutdown, after finish().
 pub fn env_server_join_abandoned(server: &crate::EnvServer) {
     server.join_abandoned();
