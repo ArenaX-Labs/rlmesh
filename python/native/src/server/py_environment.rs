@@ -29,6 +29,7 @@ use crate::spaces::{
     values_at_edge,
 };
 use crate::telemetry::ProfileCollector;
+use crate::types::if_there;
 use crate::types::payload_bytes;
 
 struct ConformanceWarning {
@@ -75,22 +76,19 @@ pub struct PyEnvironment {
     server_id: u64,
 }
 
-fn env_name(env: &Bound<'_, PyAny>) -> String {
+fn env_name(env: &Bound<'_, PyAny>) -> PyResult<String> {
+    let py = env.py();
     let id = env
         .getattr("spec")
         .and_then(|spec| spec.getattr("id"))
         .and_then(|id| id.extract::<String>());
-    if let Ok(id) = id
-        && !id.is_empty()
-    {
-        return id;
+    if let Some(id) = if_there(py, id)?.filter(|id| !id.is_empty()) {
+        return Ok(id);
     }
-    let inner = env.getattr("unwrapped").unwrap_or_else(|_| env.clone());
-    inner
-        .get_type()
-        .qualname()
-        .and_then(|name| name.extract::<String>())
-        .unwrap_or_else(|_| "env".to_owned())
+    let inner = if_there(py, env.getattr("unwrapped"))?.unwrap_or_else(|| env.clone());
+    let name = inner.get_type().qualname();
+    let name = name.and_then(|name| name.extract::<String>());
+    Ok(name.unwrap_or_else(|_| "env".to_owned()))
 }
 
 struct Outgoing {
@@ -240,7 +238,8 @@ pub enum Dispatch {
         crate::model::LastPyError,
     ),
     /// The calling one, which is the lane's own: OSMesa and Vulkan contexts belong to a thread.
-    Pinned,
+    /// What ends the program is kept there for the caller that asked for it.
+    Pinned(Option<crate::model::LastPyError>),
     Foreground(std::sync::mpsc::Sender<ForegroundJob>),
 }
 
@@ -282,6 +281,17 @@ impl PyServerEnv {
             PyServerEnv::Vector(env) => &mut env.0,
         };
         env.dispatch = Dispatch::Foreground(jobs);
+    }
+
+    /// Has the lanes, whose calls run on this thread, keep in it what ends the program.
+    pub fn keep_ending(&mut self, error: &crate::model::LastPyError) {
+        if let PyServerEnv::Lanes(lanes) = self {
+            for lane in lanes {
+                if let Dispatch::Pinned(kept) = &mut lane.0.dispatch {
+                    *kept = Some(error.clone());
+                }
+            }
+        }
     }
 
     pub fn set_server_id(&mut self, id: u64) {
@@ -360,7 +370,7 @@ impl PyEnvironment {
             let (env_contract, uses_vector_api) = derive_env_contract(env_ref)?;
             let num_envs = env_contract.num_envs as usize;
             let outgoing = Arc::new(Outgoing {
-                env: env_name(env_ref),
+                env: env_name(env_ref)?,
                 space: env_contract.observation_space.clone().unwrap_or_default(),
                 edge: Edge::of_env(&env_contract),
             });
@@ -494,7 +504,7 @@ pub fn build_lane_server_env(envs: Vec<Py<PyAny>>, native_values: bool) -> PyRes
     for env in envs {
         let mut env = PyEnvironment::new(env, native_values)?;
         if !matches!(env.dispatch, Dispatch::Facade(..)) {
-            env.dispatch = Dispatch::Pinned;
+            env.dispatch = Dispatch::Pinned(None);
         }
         if !env.uses_single_env_api() {
             return Err(PyErr::new::<pyo3::exceptions::PyTypeError, _>(
@@ -572,7 +582,13 @@ where
     };
     let result = match dispatch {
         // In place, as the call may start a runtime: a lane's close can be an RLMesh client's.
-        Dispatch::Pinned => tokio::task::block_in_place(|| crate::gate::attach(work)),
+        Dispatch::Pinned(error) => {
+            let result = tokio::task::block_in_place(|| crate::gate::attach(work));
+            if let (Some(error), Err(err)) = (error, &result) {
+                error.keep_ending(err);
+            }
+            result
+        }
         Dispatch::Facade(caller, error) => caller
             .run(move || {
                 let result = crate::gate::attach(work);
@@ -1187,7 +1203,7 @@ impl RLMeshVectorEnv for PyVectorEnv {
     }
 
     fn steps_off_runtime(&self) -> bool {
-        !matches!(self.0.dispatch, Dispatch::Pinned)
+        !matches!(self.0.dispatch, Dispatch::Pinned(_))
     }
 
     fn action_space(&self) -> &SpaceSpec {

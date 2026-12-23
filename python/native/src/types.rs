@@ -251,6 +251,15 @@ pub(crate) fn ends_program(py: Python<'_>, err: &PyErr) -> bool {
     !err.is_instance_of::<pyo3::exceptions::PyException>(py)
 }
 
+/// What was read, or `None` where it failed. An error that [ends the program](ends_program) stays
+/// one: a Ctrl-C comes out of whatever Python code runs next.
+pub(crate) fn if_there<T>(py: Python<'_>, read: PyResult<T>) -> PyResult<Option<T>> {
+    match read {
+        Err(err) if ends_program(py, &err) => Err(err),
+        read => Ok(read.ok()),
+    }
+}
+
 /// `raised`, unless it is a refused resolve that `error` says more about.
 pub(crate) fn said_more(py: Python<'_>, raised: PyErr, error: Error) -> PyErr {
     if ends_program(py, &raised) {

@@ -18,7 +18,7 @@ from functools import partial
 from types import CodeType, FrameType, TracebackType
 from typing import TYPE_CHECKING, Any
 
-from ._exit import raise_after_fork
+from ._exit import raise_after_hook
 from ._rlmesh import (
     RLMeshException,
     SessionException,
@@ -625,7 +625,7 @@ if hasattr(os, "register_at_fork"):
             signal.pthread_sigmask(signal.SIG_SETMASK, _held.mask)
         except BaseException as raised:
             # What a handler raised, for one that came during the fork.
-            raise_after_fork(raised)
+            raise_after_hook(raised)
 
     def _forget() -> None:
         _signals.forget()

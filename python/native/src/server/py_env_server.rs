@@ -167,15 +167,9 @@ impl PyEnvServer {
         *state = ServerState::Stopped;
         drop(state);
 
-        let result = result.map_err(serve_failed);
         // What the poll or the env raised while the server drained.
-        crate::client::check_signals().inspect_err(|raised| {
-            let failed = result.as_ref().err().map(|failed| failed.clone_ref(py));
-            if failed.is_some() && raised.cause(py).is_none() {
-                raised.set_cause(py, failed);
-            }
-        })?;
-        result
+        let raised = crate::client::check_signals().err();
+        raise_first(py, raised, result.map_err(serve_failed))
     }
 
     /// Serve on a background thread.
@@ -273,10 +267,9 @@ impl PyEnvServer {
 
         match action {
             ShutdownAction::None => Ok(()),
-            ShutdownAction::Cleanup(resources) => self.finish(
-                crate::gate::detach(py, || cleanup_ready_resources(*resources))
-                    .map_err(serve_failed),
-            ),
+            ShutdownAction::Cleanup(resources) => self.finish(crate::gate::detach(py, || {
+                cleanup_ready_resources(*resources)
+            })),
             ShutdownAction::Join(handle) => {
                 self.finish(crate::gate::detach(py, || join_background_server(handle)))
             }
@@ -341,7 +334,17 @@ impl Drop for PyEnvServer {
 
             if let ServerState::Ready(resources) = previous {
                 crate::gate::attach(|py| {
-                    let _ = crate::gate::detach(py, || cleanup_ready_resources(*resources));
+                    // Python also drops a server while it raises an error, which closing would clear.
+                    let raised = PyErr::take(py);
+                    let closed = crate::gate::detach(py, || cleanup_ready_resources(*resources));
+                    if let Err(err) = closed
+                        && crate::types::ends_program(py, &err)
+                    {
+                        crate::lifecycle::raise_in_main(py, err);
+                    }
+                    if let Some(raised) = raised {
+                        raised.restore(py);
+                    }
                 });
             }
         }
@@ -614,7 +617,20 @@ where
         .map_err(|err| err.message)
 }
 
-fn cleanup_ready_resources(resources: ServerResources) -> Result<(), String> {
+/// `raised` if there is one, caused by what failed, else `result`.
+fn raise_first(py: Python<'_>, raised: Option<PyErr>, result: PyResult<()>) -> PyResult<()> {
+    let Some(raised) = raised else {
+        return result;
+    };
+    if let Err(failed) = result
+        && raised.cause(py).is_none()
+    {
+        raised.set_cause(py, Some(failed));
+    }
+    Err(raised)
+}
+
+fn cleanup_ready_resources(resources: ServerResources) -> PyResult<()> {
     let ServerResources {
         mut env,
         runtime,
@@ -625,12 +641,15 @@ fn cleanup_ready_resources(resources: ServerResources) -> Result<(), String> {
     } = resources;
 
     runtime.block_on(binding.close());
-
+    // Taken here, as the env's `close` would raise it and leave the env open.
+    let raised = crate::client::check_signals().err();
     if !close_env_on_shutdown {
-        return Ok(());
+        return raised.map_or(Ok(()), Err);
     }
     let close_timeout = Some(options.close_timeout.unwrap_or(DEFAULT_SHUTDOWN_GRACE));
-    runtime.block_on(async move {
+    let ends = crate::model::LastPyError::default();
+    env.keep_ending(&ends);
+    let closed = runtime.block_on(async move {
         await_close_with_timeout(env.close(), close_timeout)
             .await
             .map_err(|timeout| format!("close timed out after {}ms", timeout.as_millis()))?
@@ -641,7 +660,9 @@ fn cleanup_ready_resources(resources: ServerResources) -> Result<(), String> {
                 | rlmesh::binding::env::EnvRuntimeError::InvalidSpace(message) => message,
                 other => other.to_string(),
             })
-    })
+    });
+    let raised = raised.or_else(|| ends.take_ending());
+    crate::gate::attach(|py| raise_first(py, raised, closed.map_err(serve_failed)))
 }
 
 fn join_background_server(handle: JoinHandle<ServeResult>) -> PyResult<()> {
