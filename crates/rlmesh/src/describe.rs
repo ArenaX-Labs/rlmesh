@@ -244,7 +244,7 @@ fn served_mode(vector: Option<&dyn crate::VectorEnv>) -> Option<rlmesh_spaces::A
 }
 fn native_id(id: Option<String>) -> String {
     id.filter(|id| !id.is_empty())
-        .unwrap_or_else(|| "UnknownEnv-v1".into())
+        .unwrap_or_else(|| crate::env::sync_wire::UNKNOWN_ENV_ID.into())
 }
 
 fn build_spec<F: EnvFactory>(factory: &mut F, branch: &Kwargs, native: bool) -> BuiltSpec {
