@@ -127,7 +127,7 @@ try
 		},
 		[scene](const rlmesh::Value& Action)
 		{
-			return scene->Step(std::move(Action));
+			return scene->Step(Action);
 		});
 	parts.Render = [scene]
 	{
