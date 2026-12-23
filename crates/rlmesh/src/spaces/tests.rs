@@ -312,9 +312,18 @@ fn contains_takes_the_values_python_accepts() {
     assert!(!id.contains(&Value::from("2")));
 
     let obs = Dict::new([("id", SpaceSpec::from(&id))]).unwrap();
-    let extra: crate::Metadata = [("id", Value::Int(1)), ("other", Value::None)]
-        .into_iter()
-        .collect();
-    assert!(obs.contains(&Value::Dict(extra)));
-    assert!(!obs.contains(&Value::Dict(crate::Metadata::new())));
+    let dict = |items: &[(&str, Value)]| {
+        let items = items.iter().map(|(key, value)| (*key, value.clone()));
+        Value::Dict(items.collect::<crate::Metadata>())
+    };
+    let exact = dict(&[("id", Value::Int(1))]);
+    let extra = dict(&[("id", Value::Int(1)), ("other", Value::None)]);
+    let tuple = rlmesh_spaces::spaces::TupleSpaceBuilder::new();
+    let tuple = tuple.with(SpaceSpec::from(&obs).wire().clone());
+    let deep = Dict::new([("in", SpaceSpec::from_wire(tuple.build().unwrap()))]).unwrap();
+    let inside = |value: &Value| dict(&[("in", Value::Tuple(vec![value.clone()]))]);
+    assert!(obs.contains(&exact) && deep.contains(&inside(&exact)));
+    assert!(!obs.contains(&extra) && !obs.contains(&dict(&[])));
+    let why = deep.contains_detail(&inside(&extra)).unwrap_err();
+    assert_eq!(why.to_string(), "$.in[0]: unexpected key 'other'");
 }
