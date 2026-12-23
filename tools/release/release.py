@@ -39,11 +39,10 @@ import tomllib
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import registry
-from registry import pep440
+from registry import SEMVER, pep440
 
 ROOT = Path(__file__).resolve().parents[2]
 CHANGELOG = ROOT / "CHANGELOG.md"
-SEMVER = re.compile(r"^\d+\.\d+\.\d+(-(?:alpha|beta|rc)\.\d+)?$")
 
 
 def run(*cmd: str) -> None:
