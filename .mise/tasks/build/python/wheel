@@ -50,6 +50,14 @@ if [ "$zig" = 1 ]; then
   export ZIG_GLOBAL_CACHE_DIR="$repo_root/target/zig-cache"
   mkdir -p "$ZIG_GLOBAL_CACHE_DIR"
 fi
+standin=""
+case "$triple" in *-linux-gnu)
+  standin="$repo_root/target/libgcc-standin/$triple"
+  python python/tools/libgcc_standin.py build "$triple" "$standin"
+  rustflags="CARGO_TARGET_$(tr 'a-z-' 'A-Z_' <<<"$triple")_RUSTFLAGS"
+  export "$rustflags=${!rustflags:+${!rustflags} }-L native=$standin -l dylib:+verbatim=libgcc_s.so.1"
+  ;;
+esac
 if [ "$target" = windows ]; then
   if [ -d /opt/homebrew/opt/llvm/bin ]; then
     export PATH="/opt/homebrew/opt/llvm/bin:$PATH"
@@ -77,4 +85,7 @@ cd python
 status=0
 mise exec python@3.10 -- maturin "${maturin_args[@]}" -i python3.10 || status=1
 maturin "${maturin_args[@]}" -i python3.11 || status=1
+if [ -n "$standin" ]; then
+  python tools/libgcc_standin.py check dist/rlmesh-"$version"-cp31*-$plat_glob.whl || status=1
+fi
 exit $status
