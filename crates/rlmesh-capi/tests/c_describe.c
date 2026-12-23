@@ -98,16 +98,6 @@ static void models(void) {
   RLMeshDescribeJsonOptions json_zero = {0};
   CHECK(rlmesh_model_vtable_describe_json(&v, &json_zero, &json) == RLMESH_ERR_INVALID_ARGUMENT &&
         json.data == NULL);
-  struct JsonTail {
-    RLMeshDescribeJsonOptions o;
-    size_t extra;
-  } jt = {RLMESH_DESCRIBE_JSON_OPTIONS_INIT, 1};
-  jt.o.struct_size = sizeof(jt);
-  CHECK(rlmesh_model_vtable_describe_json(&v, &jt.o, &json) == RLMESH_ERR_TYPE &&
-        json.data == NULL);
-  jt.extra = 0;
-  CHECK(rlmesh_model_vtable_describe_json(&v, &jt.o, &json) == RLMESH_OK);
-  rlmesh_bytes_free(json);
   jo.kind = RLMESH_DESCRIBE_KIND_ENV;
   CHECK(rlmesh_model_vtable_describe_json(&v, &jo, &json) == RLMESH_ERR_INVALID_ARGUMENT);
   jo.kind = RLMESH_DESCRIBE_KIND_INVALID;

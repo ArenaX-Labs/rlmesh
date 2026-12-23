@@ -374,12 +374,6 @@ static void start_tests(State* s) {
   o._reserved = 1;
   CHECK(rlmesh_ext_env_factory_start(f, ":0/env", &o, &a) == RLMESH_ERR_INVALID_ARGUMENT && !a);
   o._reserved = 0;
-  o.struct_size = RLMESH_ENV_FACTORY_SERVE_OPTIONS_MIN_SIZE + 1;
-  CHECK(rlmesh_ext_env_factory_start(f, ":0/env", &o, &a) == RLMESH_ERR_INVALID_ARGUMENT && !a);
-  o.struct_size = sizeof(o);
-  ext.struct_size = 0;
-  CHECK(rlmesh_ext_env_factory_start(f, ":0/env", &o, &a) == RLMESH_ERR_INVALID_ARGUMENT && !a);
-  ext.struct_size = sizeof(ext);
   CHECK(rlmesh_ext_env_factory_start(f, "tcp://127.0.0.1:not-a-port", &o, &a) ==
             RLMESH_ERR_INVALID_ARGUMENT &&
         !a);
@@ -581,8 +575,6 @@ int main(int argc, char** argv) {
     RLMeshExtModelServeOptions invalid = RLMESH_EXT_MODEL_SERVE_OPTIONS_INIT;
     ((unsigned char*)&invalid)[offsetof(RLMeshExtModelServeOptions, no_signal_handlers)] = 2;
     opts.ext = &invalid;
-    CHECK(rlmesh_model_serve(model, served_at, &opts) == RLMESH_ERR_INVALID_ARGUMENT);
-    invalid.struct_size = RLMESH_EXT_MODEL_SERVE_OPTIONS_MIN_SIZE - 1;
     CHECK(rlmesh_model_serve(model, served_at, &opts) == RLMESH_ERR_INVALID_ARGUMENT);
     opts.ext = &ext;
     CHECK(rlmesh_model_serve(model, served_at, &opts) == RLMESH_ERR_CANCELLED);

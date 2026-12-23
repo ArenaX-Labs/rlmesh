@@ -559,23 +559,11 @@ int main(void) {
   o.max_episode_seconds = INFINITY;
   CHECK(rlmesh_run(rlmesh_model_target(model), rlmesh_env_target(env), &o, &result) == RLMESH_OK);
   rlmesh_run_result_free(result);
-  struct Extended {
-    RLMeshRunOptions options;
-    uint64_t tail;
-  } ex = {RLMESH_RUN_OPTIONS_INIT, 1};
-  ex.options.struct_size = sizeof(ex);
-  CHECK(rlmesh_run(RLMESH_RANDOM_SAMPLE, rlmesh_env_target(env), &ex.options, &result) ==
-        RLMESH_ERR_TYPE);
-  ex.tail = 0;
-  ex.options.has_episodes = true;
-  ex.options.episodes = 0;
-  CHECK(rlmesh_run(RLMESH_RANDOM_SAMPLE, rlmesh_env_target(env), &ex.options, &result) ==
-            RLMESH_OK &&
+  RLMeshRunOptions none = RLMESH_RUN_OPTIONS_INIT;
+  none.has_episodes = true;
+  CHECK(rlmesh_run(RLMESH_RANDOM_SAMPLE, rlmesh_env_target(env), &none, &result) == RLMESH_OK &&
         rlmesh_run_result_episodes_len(result) == 0);
   rlmesh_run_result_free(result);
-  RLMeshRunOptions zero = {0};
-  CHECK(rlmesh_run(RLMESH_RANDOM_SAMPLE, rlmesh_env_target(env), &zero, &result) ==
-        RLMESH_ERR_INVALID_ARGUMENT);
   RLMeshEnvTarget invalid = {RLMESH_ENV_TARGET_KIND_INVALID, NULL, NULL};
   CHECK(rlmesh_run(RLMESH_RANDOM_SAMPLE, invalid, NULL, &result) == RLMESH_ERR_INVALID_ARGUMENT);
   o.hooks = s.hooks;

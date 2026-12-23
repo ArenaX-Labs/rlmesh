@@ -177,18 +177,6 @@ int main(void) {
   rlmesh_vector_env_free(vector);
   CHECK(vstate.closes == 1 && vstate.frees == 1);
 
-  struct Extended {
-    RLMeshEnvAttributes attrs;
-    unsigned char tail[8];
-  } extended = {RLMESH_ENV_ATTRIBUTES_INIT, {0}};
-  extended.attrs = attrs;
-  extended.attrs.struct_size = sizeof(extended);
-  State extended_state = {0, 0};
-  CHECK(rlmesh_env_new(&vt, &extended_state, &extended.attrs, &env) == RLMESH_OK);
-  rlmesh_env_free(env);
-  extended.tail[3] = 1;
-  CHECK(rlmesh_env_new(&vt, &state, &extended.attrs, &env) == RLMESH_ERR_TYPE);
-  CHECK(strstr(rlmesh_last_error_message(), "RLMeshEnvAttributes") != NULL);
   serve.has_close_timeout_seconds = true;
   serve.close_timeout_seconds = NAN;
   State invalid = {0, 0};

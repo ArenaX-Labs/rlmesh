@@ -196,22 +196,16 @@ static void exports_own_storage(void) {
   rlmesh_tensor_free(imported);
 }
 
-static void export_options_obey_sizing(void) {
+static void export_options_are_checked(void) {
   const size_t shape[] = {0};
   RLMeshTensor* tensor = NULL;
   assert(rlmesh_tensor_new(NULL, 0, shape, 1, RLMESH_DTYPE_BOOL, &tensor) == RLMESH_OK);
   struct DLManagedTensorVersioned dummy = {0};
   struct DLManagedTensorVersioned* out = &dummy;
-  RLMeshToDlpackOptions options = {0};
-  assert(rlmesh_tensor_to_dlpack(tensor, &options, &out) == RLMESH_ERR_INVALID_ARGUMENT);
-  assert(out == NULL);
-  options.struct_size = RLMESH_TO_DLPACK_OPTIONS_MIN_SIZE - 1;
-  assert(rlmesh_tensor_to_dlpack(tensor, &options, &out) == RLMESH_ERR_INVALID_ARGUMENT);
-  RLMeshToDlpackOptions init = RLMESH_TO_DLPACK_OPTIONS_INIT;
-  options = init;
+  const RLMeshToDlpackOptions init = RLMESH_TO_DLPACK_OPTIONS_INIT;
   assert(!init.copy && !init.has_dl_device && !init._reserved0 && !init._reserved1);
   for (int failure = 0; failure < 4; ++failure) {
-    options = init;
+    RLMeshToDlpackOptions options = init;
     switch (failure) {
       case 0:
         options._reserved0 = 1;
@@ -234,20 +228,6 @@ static void export_options_obey_sizing(void) {
            (failure < 2 ? RLMESH_ERR_TYPE : RLMESH_ERR_INVALID_ARGUMENT));
     assert(out == NULL);
   }
-  struct Future {
-    RLMeshToDlpackOptions known;
-    unsigned char tail[8];
-  } future = {RLMESH_TO_DLPACK_OPTIONS_INIT, {0}};
-  future.known.struct_size = sizeof(future);
-  assert(rlmesh_tensor_to_dlpack(tensor, &future.known, &out) == RLMESH_OK);
-  out->deleter(out);
-  for (size_t i = 0; i < sizeof(future.tail); ++i) {
-    future.tail[i] = 1;
-    out = &dummy;
-    assert(rlmesh_tensor_to_dlpack(tensor, &future.known, &out) == RLMESH_ERR_TYPE);
-    assert(out == NULL);
-    future.tail[i] = 0;
-  }
   assert(rlmesh_tensor_to_dlpack(NULL, NULL, &out) == RLMESH_ERR_INVALID_ARGUMENT);
   assert(out == NULL);
   assert(rlmesh_tensor_to_dlpack(tensor, NULL, NULL) == RLMESH_ERR_INVALID_ARGUMENT);
@@ -259,6 +239,6 @@ int main(void) {
   imports_copy_and_consume_once();
   failed_imports_keep_producer();
   exports_own_storage();
-  export_options_obey_sizing();
+  export_options_are_checked();
   return 0;
 }

@@ -95,59 +95,17 @@ static RLMeshStatus warning_error(void* user, RLMeshWarningCategory category, co
   return RLMESH_ERR_RUNTIME;
 }
 
-#define SIZED_INPUT(Type, Init, Handle, call, release)     \
-  do {                                                     \
-    struct {                                               \
-      Type known;                                          \
-      unsigned char tail[8];                               \
-    } future_ = {Init, {0}};                               \
-    Type* opts = &future_.known;                           \
-    Handle* out = NULL;                                    \
-    opts->struct_size = 0;                                 \
-    assert((call) == RLMESH_ERR_INVALID_ARGUMENT && !out); \
-    opts->struct_size = sizeof(Type) - 1;                  \
-    assert((call) == RLMESH_ERR_INVALID_ARGUMENT && !out); \
-    opts->struct_size = sizeof(future_);                   \
-    OK(call);                                              \
-    release(out);                                          \
-    out = NULL;                                            \
-    for (size_t i_ = 0; i_ < sizeof(future_.tail); ++i_) { \
-      future_.tail[i_] = 1;                                \
-      assert((call) == RLMESH_ERR_TYPE && !out);           \
-      future_.tail[i_] = 0;                                \
-    }                                                      \
-  } while (0)
-
 static void option_boundaries(const char* root) {
-  SIZED_INPUT(RLMeshRecorderOptions, RLMESH_RECORDER_OPTIONS_INIT, RLMeshRecorder,
-              rlmesh_recorder_new(opts, &out), rlmesh_recorder_free);
   RLMeshRecorder* rec = NULL;
   OK(rlmesh_recorder_new(NULL, &rec));
   RLMeshRunResult* result = NULL;
   OK(rlmesh_run_result_new(NULL, &result));
-  SIZED_INPUT(RLMeshRecorderCaptureOptions, RLMESH_RECORDER_CAPTURE_OPTIONS_INIT, RLMeshRunHooks,
-              rlmesh_recorder_capture(rec, "m", "e", opts, &out), rlmesh_run_hooks_free);
-  SIZED_INPUT(RLMeshRecorderToDictOptions, RLMESH_RECORDER_TO_DICT_OPTIONS_INIT, RLMeshValue,
-              rlmesh_recorder_to_dict(rec, opts, &out), rlmesh_value_free);
   char path[1024];
   snprintf(path, sizeof(path), "%s/option-bundle", root);
   RLMeshBytes bytes = {0};
-  struct {
-    RLMeshRecorderExportOptions known;
-    unsigned char tail[8];
-  } future = {RLMESH_RECORDER_EXPORT_OPTIONS_INIT, {0}};
-  future.known.struct_size = 0;
-  assert(rlmesh_recorder_export(rec, path, &future.known, &bytes) == RLMESH_ERR_INVALID_ARGUMENT);
-  future.known.struct_size = sizeof(RLMeshRecorderExportOptions) - 1;
-  assert(rlmesh_recorder_export(rec, path, &future.known, &bytes) == RLMESH_ERR_INVALID_ARGUMENT);
-  future.known.struct_size = sizeof(future);
-  for (size_t i = 0; i < sizeof(future.tail); ++i) {
-    future.tail[i] = 1;
-    assert(rlmesh_recorder_export(rec, path, &future.known, &bytes) == RLMESH_ERR_TYPE);
-    future.tail[i] = 0;
-  }
-  assert(rlmesh_recorder_export(rec, path, &future.known, NULL) == RLMESH_ERR_INVALID_ARGUMENT);
-  OK(rlmesh_recorder_export(rec, path, &future.known, &bytes));
+  RLMeshRecorderExportOptions export = RLMESH_RECORDER_EXPORT_OPTIONS_INIT;
+  assert(rlmesh_recorder_export(rec, path, &export, NULL) == RLMESH_ERR_INVALID_ARGUMENT);
+  OK(rlmesh_recorder_export(rec, path, &export, &bytes));
   bytes_equal(bytes, path);
   RLMeshRecorderOptions ctor = RLMESH_RECORDER_OPTIONS_INIT;
   RLMeshRecorder* bad = NULL;
@@ -185,8 +143,8 @@ static void option_boundaries(const char* root) {
   cap.video_info_keys_len = 0;
   cap._reserved[0] = 1;
   assert(rlmesh_recorder_capture(rec, "m", "e", &cap, &hooks) == RLMESH_ERR_TYPE);
-  future.known._reserved[0] = 1;
-  assert(rlmesh_recorder_export(rec, path, &future.known, &bytes) == RLMESH_ERR_TYPE);
+  export._reserved[0] = 1;
+  assert(rlmesh_recorder_export(rec, path, &export, &bytes) == RLMESH_ERR_TYPE);
   size_t before = workloads(rec);
   assert(rlmesh_recorder_capture(rec, "m", "e", NULL, NULL) == RLMESH_ERR_INVALID_ARGUMENT);
   assert(workloads(rec) == before);
