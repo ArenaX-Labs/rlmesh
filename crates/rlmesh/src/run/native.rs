@@ -79,6 +79,8 @@ pub(crate) async fn run_route(
     mode: Mode,
     route: RouteSpec,
 ) -> Result<RunResult> {
+    // One of several routes: its caller keeps the results of those that finished.
+    let one_of_several = route.start.is_some();
     let presentation = match &mut model {
         Driven::Prepared(model) => model.presentation.take(),
         _ => None,
@@ -229,15 +231,18 @@ pub(crate) async fn run_route(
         )
         .await;
         match (outcome, hooks) {
-            (Ok(result), Some(hooks)) if !ended.load(std::sync::atomic::Ordering::SeqCst) => mode
-                .call(|| hooks.on_run_end(&result))
-                .inspect_err(|error| {
-                    if let Some(relay) = &relay {
-                        relay.fail(error.clone());
-                    }
-                })
-                .map(|()| result),
-            (Ok(result), _) => Ok(result),
+            (Ok((result, closed)), Some(hooks))
+                if !ended.load(std::sync::atomic::Ordering::SeqCst) =>
+            {
+                mode.call(|| hooks.on_run_end(&result))
+                    .inspect_err(|error| {
+                        if let Some(relay) = &relay {
+                            relay.fail(error.clone());
+                        }
+                    })
+                    .map(|()| (result, closed))
+            }
+            (Ok(ended), _) => Ok(ended),
             (Err(err), Some(hooks)) if !ended.load(std::sync::atomic::Ordering::SeqCst) => {
                 let partial = RunResult {
                     stop_reason: None,
@@ -259,11 +264,17 @@ pub(crate) async fn run_route(
     let fired = watch.finish(Ok(())).is_err();
     context.set_presentation(None);
     if let Some(error) = relay.as_ref().and_then(|relay| relay.take_error()) {
-        Err(error)
-    } else if fired {
-        Err(Error::Cancelled)
-    } else {
-        outcome
+        return Err(error);
+    }
+    match outcome {
+        Ok((result, closed)) if fired && one_of_several => {
+            if let Err(error) = closed {
+                tracing::warn!(%error, "the env of a finished route did not close cleanly");
+            }
+            Ok(result)
+        }
+        _ if fired => Err(Error::Cancelled),
+        outcome => outcome.and_then(|(result, closed)| closed.map(|()| result)),
     }
 }
 
@@ -334,19 +345,20 @@ async fn run_body(
     relay: Option<Arc<HookRelay>>,
     driver: CancellationToken,
     mode: Mode,
-) -> Result<RunResult> {
+) -> Result<(RunResult, Result<()>)> {
     if let Some(hooks) = hooks.as_deref_mut() {
         let context: Arc<dyn super::RunContext> = context.clone();
         mode.call(|| hooks.on_run_start(context))?;
         if let flow @ Flow::Stop(_) = hooks.take_flow() {
-            return Ok(RunResult {
+            let result = RunResult {
                 stop_reason: flow.hook_reason(),
                 ..RunResult::default()
-            });
+            };
+            return Ok((result, Ok(())));
         }
     }
     if plan.budget == 0 {
-        return Ok(RunResult::default());
+        return Ok((RunResult::default(), Ok(())));
     }
     let (port, mut queue) = caller_channel();
     let mut env = env.0;
@@ -545,22 +557,20 @@ async fn run_body(
     if let Some(target) = &mut adapted {
         release = release.and(mode.call(|| target.release()));
     }
-    let outcome = report.and_then(|report| {
-        release.map(|()| {
-            let mut result = results::from_report(&report);
-            if let Some(relay) = &relay {
-                relay.annotate(&mut result);
-            }
-            let local = context.advisories();
-            if !local.is_empty() {
-                result.advisories = local;
-            }
-            result
-        })
+    let finished = report.map(|report| {
+        let mut result = results::from_report(&report);
+        if let Some(relay) = &relay {
+            relay.annotate(&mut result);
+        }
+        let local = context.advisories();
+        if !local.is_empty() {
+            result.advisories = local;
+        }
+        result
     });
     if side.hooks.is_some() {
         plan.ended.store(true, std::sync::atomic::Ordering::SeqCst);
-        let partial = match &outcome {
+        let told = match &finished {
             Ok(result) => result.clone(),
             Err(_) => RunResult {
                 episodes: relay.as_ref().map(|r| r.results()).unwrap_or_default(),
@@ -568,21 +578,16 @@ async fn run_body(
                 ..Default::default()
             },
         };
-        let callback = mode.call(|| side.hook(context.id, |hooks| hooks.on_run_end(&partial)));
-        match outcome {
-            Ok(result) => {
-                callback.inspect_err(|error| {
-                    if let Some(relay) = &relay {
-                        relay.fail(error.clone());
-                    }
-                })?;
-                Ok(result)
-            }
-            Err(error) => Err(error),
+        let callback = mode.call(|| side.hook(context.id, |hooks| hooks.on_run_end(&told)));
+        if finished.is_ok() && release.is_ok() {
+            callback.inspect_err(|error| {
+                if let Some(relay) = &relay {
+                    relay.fail(error.clone());
+                }
+            })?;
         }
-    } else {
-        outcome
     }
+    finished.map(|result| (result, release))
 }
 
 struct Episode {
