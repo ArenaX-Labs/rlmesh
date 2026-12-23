@@ -1,9 +1,8 @@
 """Run a model on a robot, in shadow first.
 
-The robot is a two-joint arm with no physics: a commanded joint is a measured
-one. It keeps its own time, so the model runs on the wall clock. In shadow the
-model reads the robot and answers, and nothing is sent. Read each action beside
-the measured pose, then let the model drive.
+The arm has no physics: a commanded joint is a measured one. In shadow the model
+reads the robot and answers, and nothing is sent. Compare each action with the
+measured pose, then let the model drive.
 
     uv run python examples/python/robots/shadow_first.py
     uv run python examples/python/robots/shadow_first.py --drive
@@ -36,8 +35,6 @@ JOINTS = ["shoulder", "elbow"]
 
 
 class Reach(rlmesh.numpy.Model):
-    """Moves both joints toward 0.3 rad, 0.01 rad an action."""
-
     # Say what the model was trained on: radians, in this order, 10 actions a second.
     spec = ModelSpec(
         input={"q": State(JOINT_POS, dim=2, labels=JOINTS, unit=1)},
@@ -53,19 +50,13 @@ class Reach(rlmesh.numpy.Model):
 
 
 class Compare(rlmesh.RunHooks):
-    """Prints each chunk's first action beside the pose it was predicted from."""
-
     def on_step(self, event: rlmesh.StepEvent) -> None:
         measured = np.round(event.observation["arm"], 3)
         print(f"measured {measured}  model says {np.round(event.action, 3)}")
 
 
 class Motors:
-    """Stands in for the arm's own driver.
-
-    `hold` may be called while another thread is inside `move`, as a safe
-    function must be.
-    """
+    """Stands in for the arm's own driver: `hold` may be called while `move` runs, as a safe function must be."""
 
     def __init__(self) -> None:
         self.q = np.zeros(2)

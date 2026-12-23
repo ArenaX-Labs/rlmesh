@@ -1,26 +1,11 @@
-"""Python in the loop: the bench2 T1/T2 shape through ``rlmesh.numpy``.
-
-Python on both sides: an embodiment process (the session host,
-a Python robot publishing force/torque at 1 kHz and an optional 640x480 raw
-camera at 20 Hz, ticking its edge every 1 ms) and a controller process (a
-Python model replanning every 10 ms with chunks of 1 ms actions, through
-``Model.run`` on the wall clock). Every timestamp is ``CLOCK_MONOTONIC``, shared by both
-processes.
+"""A Python robot at 1 kHz and a Python model that replans every 10 ms, on one machine.
 
     python examples/python/robots/session_bench.py both --camera raw --duration-s 30
 
-The result is one JSON object:
-
-- ``control_per_s``, ``miss_pct``: Driving ticks per second at the robot,
-  and ticks not Driving, in the measurement window;
-- ``chunk_age_ms``: chunk receipt at the edge minus the capture of the
-  newest ft sample it was computed from (p50/p99/p99.9/max), split into
-  ``snapshot_age_ms`` (that sample's age at the controller's snapshot: the
-  contract's sampling) and ``transit_ms`` (snapshot to receipt: inference,
-  packing and the link);
-- ``tick_work_us``: the robot's Python work per tick (two publishes and due);
-- ``late_ticks_over_1ms``, ``missed_periods``: robot loop jitter;
-- ``controller``: the run's counters.
+It prints one JSON object. ``chunk_age_ms`` runs from the capture of the newest ft
+sample a chunk was computed from to the chunk's receipt at the robot:
+``snapshot_age_ms`` until the model reads the sample, then ``transit_ms`` for
+inference, packing and the link.
 """
 
 from __future__ import annotations
@@ -209,8 +194,6 @@ def embodiment(args: argparse.Namespace, host: rlmesh.Host | str) -> dict[str, A
 
 
 class Echo(rlmesh.numpy.Model):
-    """Answers every start with the first six forces it reads."""
-
     spec = rlmesh.NO_ADAPTER
 
     def __init__(self, chunk: int) -> None:
