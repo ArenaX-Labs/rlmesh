@@ -1,26 +1,5 @@
-//! Delivery contracts, freshness and publication plans: the
-//! rules the binder applies when it states a contract and the host applies
-//! again when it admits one, so neither trusts the other.
-//!
-//! - **Mode.** An input without `history` is `latest@D`; with `history`,
-//!   `history@D`; when D is at or above the source rate S (or the stream is
-//!   an event), `every`.
-//! - **Delivery.** An input's delivery rate D is the replan rate, unless its declared freshness
-//!   bound is shorter than the time between starts: then twice per bound, so that a start finds
-//!   a sample well inside it.
-//! - **Freshness.** The stricter of an explicit controller `max_age_ms` and an
-//!   explicit robot `max_age_ms`; otherwise `max(3000 / min(S, D), 5)` ms.
-//! - **Admission.** A window needs every sample, so `history` is refused on a
-//!   part whose `send` ceiling decimates. An explicit bound below the
-//!   contract's sample interval cannot be met and is refused: `1 / S` for a
-//!   window (each sample is published as it is measured), `1 / min(S, D)`
-//!   otherwise. A window spans at most 10 s; a controller's rings hold at
-//!   most 512 MiB.
-//! - **Plan.** One per stream, from every admitted contract on it: any
-//!   `every` or `history` publishes each sample at once (the subscriber's
-//!   cache builds the window); else the newest sample at `max D`, on the
-//!   source's grid so that a reader at D finds a new one each tick. The plan
-//!   never exceeds the `send` ceiling.
+//! The binder states a contract by these rules and the host admits it by the same ones: neither
+//! trusts the other.
 
 #[allow(unused_imports)]
 use crate::prelude::*;
@@ -30,23 +9,18 @@ use core::time::Duration;
 use crate::wire::part::{PartSpec, SendPolicy};
 use crate::wire::{ContractMode, Plan, StreamContract};
 
-/// The longest window, in samples.
 pub const MAX_HISTORY: u32 = 1024;
-/// The longest window, in time.
 pub const MAX_HISTORY_SPAN: Duration = Duration::from_secs(10);
-/// The most ring memory one controller's windows hold.
 pub const MAX_RING_BYTES: u64 = 512 << 20;
-/// How long beyond its window a publisher retains samples, for recovery.
+/// Kept beyond the window, so that a reader can recover what it lost.
 pub const RECOVERY: Duration = Duration::from_secs(1);
 const MIN_FRESHNESS: Duration = Duration::from_millis(5);
 
-/// The source rate of `part`'s stream: its `hz`, or for its applied stream
-/// the edge control rate (one applied sample per control tick).
+/// An applied stream has one sample per control tick.
 pub fn source_hz(part: &PartSpec, applied: bool) -> f64 {
     if applied { part.control_hz } else { part.hz }
 }
 
-/// The contract mode for an input on a stream at source rate `source_hz`.
 pub fn mode(part: &PartSpec, source_hz: f64, delivery_hz: f64, history: u32) -> ContractMode {
     if part.event || delivery_hz >= source_hz {
         ContractMode::Every
@@ -57,7 +31,6 @@ pub fn mode(part: &PartSpec, source_hz: f64, delivery_hz: f64, history: u32) -> 
     }
 }
 
-/// The interval between new samples a contract can deliver: `1 / min(S, D)`.
 pub fn sample_interval(source_hz: f64, delivery_hz: f64) -> Duration {
     let hz = source_hz.min(delivery_hz);
     if hz > 0.0 {
@@ -67,8 +40,8 @@ pub fn sample_interval(source_hz: f64, delivery_hz: f64) -> Duration {
     }
 }
 
-/// The delivery rate of an input without a window read at `replan_hz` starts per second, whose
-/// declared freshness bound is `bound`.
+/// Twice per declared freshness bound where that is shorter than the time between starts, so that
+/// a start finds a sample well inside it.
 pub fn delivery_hz(replan_hz: f64, source_hz: f64, bound: Option<Duration>) -> f64 {
     match bound {
         Some(bound) if bound < sample_interval(source_hz, replan_hz) => {
@@ -78,8 +51,6 @@ pub fn delivery_hz(replan_hz: f64, source_hz: f64, bound: Option<Duration>) -> f
     }
 }
 
-/// An input's freshness bound and whether it was declared. Events
-/// have none.
 pub fn freshness(
     part: &PartSpec,
     applied: bool,
@@ -100,7 +71,6 @@ pub fn freshness(
     }
 }
 
-/// The sample size a window holds, raw.
 pub fn sample_bytes(part: &PartSpec, applied: bool) -> u64 {
     let fields = match (&part.command, applied) {
         (Some(command), true) => &command.fields,
@@ -112,8 +82,6 @@ pub fn sample_bytes(part: &PartSpec, applied: bool) -> u64 {
         .sum()
 }
 
-/// Why `contract` cannot be admitted on `part`'s stream (`applied`: its
-/// `_applied` stream), or `Ok`.
 pub fn admit(contract: &StreamContract, part: &PartSpec, applied: bool) -> Result<(), String> {
     let path = if applied {
         format!("{}:{}", part.owner, part.path.applied())
@@ -154,6 +122,7 @@ pub fn admit(contract: &StreamContract, part: &PartSpec, applied: bool) -> Resul
     if contract.max_age_explicit
         && let Some(bound) = contract.max_age
     {
+        // Each sample of a window is published as it is measured.
         let interval = if contract.mode == ContractMode::History {
             sample_interval(s, s)
         } else {
@@ -172,7 +141,6 @@ pub fn admit(contract: &StreamContract, part: &PartSpec, applied: bool) -> Resul
     Ok(())
 }
 
-/// The ring memory a set of contracts holds, for the 512 MiB cap.
 pub fn ring_bytes<'a>(
     contracts: impl IntoIterator<Item = (&'a StreamContract, &'a PartSpec, bool)>,
 ) -> u64 {
@@ -182,7 +150,6 @@ pub fn ring_bytes<'a>(
         .fold(0, u64::saturating_add)
 }
 
-/// A contract as tables show it: `latest@20`, `history@20`, `every`.
 pub fn label(contract: &StreamContract) -> String {
     match contract.mode {
         ContractMode::Every => "every".into(),
@@ -194,7 +161,6 @@ pub fn label(contract: &StreamContract) -> String {
     }
 }
 
-/// A contract mode's name (`latest`, `history`, `every`).
 pub fn mode_name(mode: ContractMode) -> &'static str {
     match mode {
         ContractMode::Latest => "latest",
@@ -203,8 +169,7 @@ pub fn mode_name(mode: ContractMode) -> &'static str {
     }
 }
 
-/// The rate that publishes the newest sample at `delivery_hz` from a source at `source_hz`:
-/// every k-th sample, k the most that leaves no gap longer than `1 / delivery_hz`.
+/// Every k-th sample, k the most that leaves no gap longer than `1 / delivery_hz`.
 fn latest_rate(source_hz: f64, delivery_hz: f64) -> f64 {
     if !(delivery_hz > 0.0 && source_hz > delivery_hz) {
         return delivery_hz;
@@ -218,8 +183,6 @@ fn latest_rate(source_hz: f64, delivery_hz: f64) -> f64 {
     }
 }
 
-/// The publication plan for a stream from its admitted contracts, and the
-/// ring retention it needs; `None` without contracts.
 pub fn plan<'a>(
     contracts: impl IntoIterator<Item = &'a StreamContract>,
     part: &PartSpec,
@@ -236,6 +199,7 @@ pub fn plan<'a>(
         .filter(|c| c.history > 1)
         .map(|c| Duration::from_secs_f64(f64::from(c.history) / s.max(f64::MIN_POSITIVE)))
         .max();
+    // A window is built by its reader, which needs every sample as it is published.
     let plan = if contracts
         .iter()
         .any(|c| matches!(c.mode, ContractMode::Every | ContractMode::History))

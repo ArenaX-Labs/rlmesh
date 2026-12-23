@@ -1,13 +1,4 @@
-//! Canonical JSON (RFC 8785, the JSON Canonicalization Scheme) and the
-//! fingerprints taken over it.
-//!
-//! A fingerprint is the first 8 bytes of BLAKE3 over the canonical bytes.
-//! Only Rust computes fingerprints, so every language agrees on them.
-//!
-//! RFC 8785 sorts object members by their UTF-16 code units and writes
-//! numbers the way ECMAScript's `Number.prototype.toString` does. Order that
-//! matters (a part's fields, which are its payload order) is therefore never
-//! carried in an object: the normalised forms use arrays for it.
+//! RFC 8785. It sorts an object's members, so whatever has an order is an array, never an object.
 
 #[allow(unused_imports)]
 use crate::prelude::*;
@@ -15,14 +6,13 @@ use crate::prelude::*;
 use crate::wire::Fingerprint;
 use serde_json::Value;
 
-/// `value` as RFC 8785 canonical JSON.
 pub fn to_string(value: &Value) -> String {
     let mut out = String::new();
     write_value(value, &mut out);
     out
 }
 
-/// The first 8 bytes of BLAKE3 over `value`'s canonical JSON.
+/// Only Rust computes these, so that every language agrees on them.
 pub fn fingerprint(value: &Value) -> Fingerprint {
     let hash = blake3::hash(to_string(value).as_bytes());
     let mut bytes = [0_u8; 8];
@@ -84,10 +74,7 @@ fn write_string(s: &str, out: &mut String) {
     out.push('"');
 }
 
-/// A finite double the way ECMAScript's `Number.prototype.toString` writes
-/// it: the shortest digits that round-trip, in fixed notation for decimal
-/// exponents in (-7, 21], exponential otherwise. Non-finite values cannot
-/// occur in JSON; they write as `null`.
+/// As ECMAScript's `Number.prototype.toString` writes it.
 pub fn number(x: f64) -> String {
     if !x.is_finite() {
         return "null".into();

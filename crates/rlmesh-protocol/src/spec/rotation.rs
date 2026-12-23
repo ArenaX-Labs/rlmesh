@@ -1,10 +1,3 @@
-//! Rotation encodings and the one codec between them.
-//!
-//! `quat_xyzw` is canonical. `quat_xyzw ↔ quat_wxyz` is a sign-preserving component permutation
-//! and is automatic; every other re-encoding needs `allow: rotation`. `gravity_xyz` is a target
-//! only: it discards yaw, so nothing converts from it. [`convert`] states the sign conventions;
-//! [`axis_angle_to_quat`] is the exact inverse of its quaternion-to-`axis_angle` direction.
-
 #[allow(unused_imports)]
 use crate::prelude::*;
 
@@ -12,30 +5,23 @@ use core::fmt;
 
 use crate::math;
 
-/// A rotation encoding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Rotation {
-    /// Unit quaternion, scalar last (canonical).
     QuatXyzw,
-    /// Unit quaternion, scalar first (MuJoCo, Isaac, Unitree).
     QuatWxyz,
-    /// Rotation vector: axis × angle (rad). Canonical for deltas. Norm at most
-    /// π, except converted from a quaternion with w < 0 (see [`convert`]).
     AxisAngle,
-    /// The first two rotation-matrix columns, column-major.
+    /// The first two columns, column-major.
     Rot6d,
     /// The same block, row-major.
     Rot6dRowMajor,
-    /// Row-major 3×3.
     Matrix,
-    /// Roll, pitch, yaw in rad, extrinsic XYZ.
+    /// Extrinsic: roll, then pitch, then yaw, in rad.
     EulerXyz,
-    /// `Rᵀ · (0, 0, -1)` for an orientation `R`. Target only.
+    /// `Rᵀ · (0, 0, -1)`. It discards yaw, so nothing converts from it.
     GravityXyz,
 }
 
 impl Rotation {
-    /// Every encoding.
     pub const ALL: [Self; 8] = [
         Self::QuatXyzw,
         Self::QuatWxyz,
@@ -47,7 +33,6 @@ impl Rotation {
         Self::GravityXyz,
     ];
 
-    /// Its name in declarations and on the wire.
     pub fn name(self) -> &'static str {
         match self {
             Self::QuatXyzw => "quat_xyzw",
@@ -61,12 +46,10 @@ impl Rotation {
         }
     }
 
-    /// The encoding `name` names.
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|r| r.name() == name)
     }
 
-    /// Elements per rotation.
     pub fn width(self) -> u32 {
         match self {
             Self::QuatXyzw | Self::QuatWxyz => 4,
@@ -76,12 +59,10 @@ impl Rotation {
         }
     }
 
-    /// Whether it is a quaternion.
     pub fn is_quaternion(self) -> bool {
         matches!(self, Self::QuatXyzw | Self::QuatWxyz)
     }
 
-    /// Whether a source may publish it (everything but `gravity_xyz`).
     pub fn is_source(self) -> bool {
         self != Self::GravityXyz
     }
@@ -93,20 +74,14 @@ impl fmt::Display for Rotation {
     }
 }
 
-/// How one encoding becomes another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RotationChange {
-    /// The same encoding.
     Same,
-    /// Quaternion component order: automatic.
     Auto,
-    /// Any other re-encoding: needs `allow: rotation`.
     Allowed,
-    /// Nothing converts from `gravity_xyz`.
     Incompatible,
 }
 
-/// The change from `from` to `to`.
 pub fn change(from: Rotation, to: Rotation) -> RotationChange {
     if from == to {
         RotationChange::Same
@@ -119,13 +94,11 @@ pub fn change(from: Rotation, to: Rotation) -> RotationChange {
     }
 }
 
-/// A 3×3 rotation matrix, row-major.
 pub type Matrix = [[f64; 3]; 3];
 
 const EPS: f64 = 1e-8;
 const GIMBAL_EPS: f64 = 1e-4;
 
-/// The identity rotation.
 pub fn identity() -> Matrix {
     [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
 }
@@ -152,8 +125,7 @@ fn quat_to_axis_angle(q: [f64; 4]) -> [f64; 3] {
     [x * k, y * k, z * k]
 }
 
-/// `value` (one rotation in `from`) as a matrix. `gravity_xyz` is no source
-/// ([`Rotation::is_source`]); it reads as the identity.
+/// `gravity_xyz` is no source: it reads as the identity.
 pub fn to_matrix(value: &[f64], from: Rotation) -> Matrix {
     match from {
         Rotation::QuatXyzw | Rotation::QuatWxyz => {
@@ -200,7 +172,7 @@ pub fn to_matrix(value: &[f64], from: Rotation) -> Matrix {
             ]
         }
         Rotation::Rot6d | Rotation::Rot6dRowMajor => {
-            // Column-major: [a1, a2] are the first two columns; row-major stores the 3×2 block by rows.
+            // Row-major stores the 3×2 block by rows.
             let (a1, a2) = if from == Rotation::Rot6d {
                 (
                     [value[0], value[1], value[2]],
@@ -223,8 +195,8 @@ pub fn to_matrix(value: &[f64], from: Rotation) -> Matrix {
             let (sr, cr) = math::sin_cos(value[0]);
             let (sp, cp) = math::sin_cos(value[1]);
             let (sy, cy) = math::sin_cos(value[2]);
-            // Extrinsic XYZ: R = Rz(yaw) · Ry(pitch) · Rx(roll).
             [
+                // R = Rz(yaw) · Ry(pitch) · Rx(roll).
                 [cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr],
                 [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr],
                 [-sp, cp * sr, cp * cr],
@@ -234,14 +206,10 @@ pub fn to_matrix(value: &[f64], from: Rotation) -> Matrix {
     }
 }
 
-/// Below this a quaternion or a column has no direction, and two columns no plane, that a network
-/// can have meant.
+/// A network can't have meant a direction by anything fainter.
 const FAINT: f64 = 0.1;
 
-/// `value` (one rotation in `from`) as the nearest thing that is one, as each encoding defines it:
-/// a quaternion over its norm, the columns of a 6D rotation through Gram-Schmidt. Every other
-/// encoding is kept. `None` for one with no direction left: near zero, its two columns nearly
-/// parallel, or not finite.
+/// The nearest rotation, or `None` when no direction is left to go by.
 pub fn proper(value: &[f64], from: Rotation) -> Option<Vec<f64>> {
     let norm = |v: &[f64]| v.iter().map(|x| x * x).sum::<f64>().sqrt();
     if value.iter().any(|v| !v.is_finite()) {
@@ -363,14 +331,14 @@ fn from_matrix(m: &Matrix, to: Rotation, out: &mut Vec<f64>) {
         }
         Rotation::Matrix => out.extend(m.iter().flatten()),
         Rotation::EulerXyz => {
-            // cos(pitch) comes from the entries roll and yaw are read from, not sqrt(1 - sin²), which is ~3e-4 at an f32 gimbal lock.
+            // Not from sqrt(1 - sin²) for cos(pitch), which is ~3e-4 at an f32 gimbal lock.
             let sin_pitch = (-m[2][0]).clamp(-1.0, 1.0);
             let cos_pitch = math::hypot(m[2][1], m[2][2]);
             let pitch = math::atan2(sin_pitch, cos_pitch);
             let (roll, yaw) = if cos_pitch > GIMBAL_EPS {
                 (math::atan2(m[2][1], m[2][2]), math::atan2(m[1][0], m[0][0]))
             } else {
-                // Gimbal lock: yaw is 0 (scipy's and transforms3d's choice) and roll carries the coupled angle.
+                // Gimbal lock: yaw is 0, as in scipy, and roll carries the coupled angle.
                 (math::atan2(sin_pitch * m[0][1], m[1][1]), 0.0)
             };
             out.extend([roll, pitch, yaw]);
@@ -389,26 +357,14 @@ fn mat_mul(left: &Matrix, right: &Matrix) -> Matrix {
     out
 }
 
-/// Re-encodes a run of rotations in `from` (a whole number of them) into
-/// `to`, appending to `out`.
-///
-/// The sign conventions, one rule each:
-///
-/// - The other quaternion order is a permutation: it keeps the sign (and the
-///   norm). A quaternion from any other encoding has the sign the
-///   largest-diagonal method gives, as in 0.1.
-/// - `axis_angle` from a quaternion is that quaternion's own rotation vector
-///   (robosuite's `quat2axisangle`, which LIBERO checkpoints read): its
-///   hemisphere is kept, so the norm may exceed π. From any other encoding
-///   the norm is at most π.
-/// - `euler_xyz` at gimbal lock has yaw 0.
+/// A quaternion keeps its sign in the other order; made from any other encoding it has the sign the
+/// largest diagonal gives. An `axis_angle` from a quaternion keeps its hemisphere, so its norm may
+/// exceed π: LIBERO checkpoints read it so.
 pub fn convert(values: &[f64], from: Rotation, to: Rotation, out: &mut Vec<f64>) {
     convert_with(values, from, to, None, out);
 }
 
-/// [`convert`] with a fixed rotation right-multiplied onto each value first
-/// (`R_out = R_in · post`). With a `post` every value goes through the
-/// matrix, including a conversion to its own encoding.
+/// With `R_out = R_in · post`.
 pub fn convert_with(
     values: &[f64],
     from: Rotation,
@@ -432,11 +388,8 @@ pub fn convert_with(
     }
 }
 
-/// Re-encodes a run of `axis_angle` rotations as the quaternions (`to`, either order) whose own
-/// rotation vectors they are: `[axis · sin(θ/2), cos(θ/2)]`. Converting one back to `axis_angle`
-/// with [`convert`] returns the input for any angle below 2π, so an angle past π keeps its
-/// negative scalar part. [`convert`] goes through the matrix for this pair instead, which folds an
-/// angle past π and gives some angles above 2π/3 the other sign; the adapters keep that.
+/// [`convert`] undoes it exactly, as an angle past π keeps its negative scalar part. [`convert`]
+/// itself folds that angle from this encoding, going through the matrix; the adapters keep to it.
 pub fn axis_angle_to_quat(values: &[f64], to: Rotation, out: &mut Vec<f64>) {
     let (rotvecs, _) = values.as_chunks::<3>();
     for value in rotvecs {

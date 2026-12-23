@@ -1,25 +1,3 @@
-//! The controller spec and run-time options, parsed and
-//! normalised: shorthands expanded, defaults that do not depend on a
-//! candidate filled in, `allow` merged, caps checked.
-//!
-//! ```json
-//! {
-//!   "hz": 15,
-//!   "inputs": {
-//!     "image": {"kind": "camera", "at": "/scene/cam", "size": [224, 224]},
-//!     "state": {"kind": "joints", "at": "arm", "fields": ["pos"]},
-//!     "prompt": "text"
-//!   },
-//!   "actions": {
-//!     "arm": {"kind": "joints", "at": "arm", "command": "position", "chunk": 10}
-//!   },
-//!   "allow": ["resize", "pad"]
-//! }
-//! ```
-//!
-//! `size` is `[height, width]`. Ranges are `[low, high]`; `scale` and
-//! `offset` are a number or one number per element.
-
 #[allow(unused_imports)]
 use crate::prelude::*;
 
@@ -44,45 +22,29 @@ const MAX_HZ: f64 = 10_000.0;
 const MAX_MS: f64 = 60_000.0;
 const MAX_IMAGE_SIDE: u32 = 8192;
 
-/// A conversion a controller may allow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Allow {
-    /// Resample an image to the target size.
     Resize,
-    /// Let `resize` enlarge.
     Upscale,
-    /// Aspect fit by cover and center crop.
     Crop,
-    /// Aspect fit by letterboxing.
     Pad,
-    /// Aspect fit by distortion.
     Stretch,
-    /// Swap R and B.
     Bgr,
-    /// Rotate an image 180°.
     Rotate180,
-    /// An inexact cast.
     Dtype,
-    /// A non-angular unit conversion.
+    /// Angles convert without it.
     Units,
-    /// A rotation re-encoding other than quaternion order.
+    /// Quaternions reorder without it.
     Rotation,
-    /// Take the model's joints out of a larger set.
     Select,
-    /// A linear map between declared ranges.
     Rescale,
-    /// Deliver a stale sample, flagged.
     Hold,
-    /// Pad a window at episode start.
     Warmup,
-    /// Bind an absent optional input to a constant.
     Blank,
-    /// Discard an output the robot has no part for.
     Drop,
 }
 
 impl Allow {
-    /// Every conversion.
     pub const ALL: [Self; 16] = [
         Self::Resize,
         Self::Upscale,
@@ -102,7 +64,6 @@ impl Allow {
         Self::Drop,
     ];
 
-    /// Its name in `allow`.
     pub fn name(self) -> &'static str {
         match self {
             Self::Resize => "resize",
@@ -124,7 +85,6 @@ impl Allow {
         }
     }
 
-    /// The conversion `name` names.
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|a| a.name() == name)
     }
@@ -136,22 +96,18 @@ impl fmt::Display for Allow {
     }
 }
 
-/// A set of allowed conversions.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Allows(u32);
 
 impl Allows {
-    /// Whether `allow` is in the set.
     pub fn has(self, allow: Allow) -> bool {
         self.0 & (1 << allow as u32) != 0
     }
 
-    /// The set with `allow` added.
     pub fn with(self, allow: Allow) -> Self {
         Self(self.0 | 1 << allow as u32)
     }
 
-    /// The union.
     pub fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)
     }
@@ -165,29 +121,22 @@ impl Allows {
     }
 }
 
-/// How an entry's joint names are matched.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Names {
-    /// No names: take the robot's order and count (`count` checks it).
+    /// No names: the robot's own order and count.
     Robot,
-    /// The model's names, in its order.
     List(Vec<String>),
-    /// By index: element i is the robot's element i.
     Positional,
 }
 
-/// Image layout.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ImageLayout {
-    /// Height, width, channels.
     #[default]
     Hwc,
-    /// Channels, height, width.
     Chw,
 }
 
 impl ImageLayout {
-    /// Its name.
     pub fn name(self) -> &'static str {
         match self {
             Self::Hwc => "hwc",
@@ -196,20 +145,15 @@ impl ImageLayout {
     }
 }
 
-/// Image pixel format.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ImageFormat {
-    /// RGB.
     #[default]
     Rgb8,
-    /// BGR.
     Bgr8,
-    /// One channel.
     Mono8,
 }
 
 impl ImageFormat {
-    /// Its name.
     pub fn name(self) -> &'static str {
         match self {
             Self::Rgb8 => "rgb8",
@@ -219,26 +163,20 @@ impl ImageFormat {
     }
 }
 
-/// A resize kernel (v1 semantics).
+/// An `_aa` kernel is PIL's antialiased one, the rest are cv2's and torch's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Resample {
-    /// The 4-tap half-pixel-center sampler (cv2/torch).
     #[default]
     Bilinear,
-    /// PIL's antialiased triangle filter.
     BilinearAa,
-    /// PIL's antialiased cubic filter (a = -0.5).
     BicubicAa,
-    /// PIL's antialiased Lanczos-3 filter.
     Lanczos3Aa,
-    /// cv2's `INTER_AREA`.
     Area,
-    /// Nearest neighbour: depth images, always.
+    /// Depth's, never declared.
     Nearest,
 }
 
 impl Resample {
-    /// Its name.
     pub fn name(self) -> &'static str {
         match self {
             Self::Bilinear => "bilinear",
@@ -250,7 +188,6 @@ impl Resample {
         }
     }
 
-    /// The pixel kernel `name` names (`nearest` is depth's, never declared).
     pub fn parse(name: &str) -> Option<Self> {
         [
             Self::Bilinear,
@@ -264,18 +201,14 @@ impl Resample {
     }
 }
 
-/// Where an input's samples come from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Source {
-    /// The part's own stream.
     #[default]
     Published,
-    /// What the edge dispatched to it (`{path}/_applied`).
     Applied,
 }
 
 impl Source {
-    /// Its name.
     pub fn name(self) -> &'static str {
         match self {
             Self::Published => "published",
@@ -284,18 +217,14 @@ impl Source {
     }
 }
 
-/// When a chunk starts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ChunkStart {
-    /// At the observation instant.
     #[default]
     Snapshot,
-    /// When it is sent.
     Send,
 }
 
 impl ChunkStart {
-    /// Its name in `t0`.
     pub fn name(self) -> &'static str {
         match self {
             Self::Snapshot => "snapshot",
@@ -304,112 +233,69 @@ impl ChunkStart {
     }
 }
 
-/// What inputs and actions share.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
-    /// Its name in `predict`'s dicts.
     pub name: String,
-    /// The wanted kind.
     pub kind: Kind,
-    /// The kind as written (a custom kind's full name).
     pub kind_name: String,
-    /// Its selector; `None` searches every part of the kind below the scope
-    /// root.
+    /// `None` searches every part of the kind below the scope.
     pub at: Option<Selector>,
-    /// May stay unbound (with `blank` or `drop` allowed).
     pub optional: bool,
-    /// How joint names match.
     pub names: Names,
-    /// The expected joint count.
     pub count: Option<u32>,
-    /// The model's rotation encoding.
     pub rotation: Option<Rotation>,
-    /// Required frame identities.
     pub frame: Option<String>,
-    /// Pose: the required child frame.
     pub child: Option<String>,
-    /// Target units per field.
     pub units: Vec<(String, String)>,
-    /// The controller's `allow` and the entry's own, merged.
     pub allow: Allows,
-    /// Declared affine scale (scalar or per element).
     pub scale: Option<Vec<f64>>,
-    /// Declared affine offset.
     pub offset: Option<Vec<f64>>,
-    /// The model's range: an image's normalisation target, or the range
-    /// `rescale` maps.
+    /// What an image is normalised into, or what `rescale` maps, in the entry's own unit.
     pub range: Option<(f64, f64)>,
-    /// A custom kind's explicit field schema.
     pub schema: Option<Vec<FieldSpec>>,
 }
 
-/// An input entry.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Input {
-    /// The common keys.
     pub entry: Entry,
-    /// Fields to deliver, in this order (`None`: all published).
     pub fields: Option<Vec<String>>,
-    /// Expected per-field shape.
     pub shape: Option<Vec<u32>>,
-    /// Target dtype.
     pub dtype: Option<DType>,
-    /// Target image size, `(height, width)`.
+    /// `(height, width)`.
     pub size: Option<(u32, u32)>,
-    /// Image layout.
     pub layout: ImageLayout,
-    /// Pixel format.
     pub format: ImageFormat,
-    /// Resize kernel.
     pub resample: Resample,
-    /// Training-time center crop, side fraction.
+    /// The side fraction of the centre crop the model was trained with.
     pub crop: Option<f64>,
-    /// Trained on 180°-rotated frames.
     pub upside_down: bool,
-    /// Wrench: the required reference point.
     pub point: Option<String>,
-    /// Window length (1: no time axis).
     pub history: u32,
-    /// The rate the window was trained at.
     pub history_hz: Option<f64>,
-    /// Freshness bound at the controller tick.
     pub max_age: Option<Duration>,
-    /// Published or applied.
     pub source: Source,
 }
 
-/// An action entry.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Action {
-    /// The common keys.
     pub entry: Entry,
-    /// Command mode; must equal the part's.
     pub command: Option<String>,
-    /// Pose delta reference; must equal the part's.
     pub reference: Option<String>,
-    /// The action grid rate (`None`: the controller rate).
+    /// `None`: the controller's rate.
     pub hz: Option<f64>,
-    /// Actions per chunk.
     pub chunk: u32,
-    /// Gripper: the model's value for open, in the entry's unit (`None`: 1; in metres both ends
-    /// are given).
+    /// In the entry's unit. `None` is 1, but in metres both ends are given.
     pub open: Option<f64>,
-    /// Gripper: the model's value for closed, as `open` (`None`: 0).
+    /// As `open`; `None` is 0.
     pub closed: Option<f64>,
-    /// When a chunk starts.
     pub t0: ChunkStart,
-    /// A cap on a chunk's life.
     pub ttl: Option<Duration>,
 }
 
-/// A parsed controller spec.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ControllerSpec {
-    /// The replan rate R.
     pub hz: f64,
-    /// Inputs, in authored order.
     pub inputs: Vec<Input>,
-    /// Actions, in authored order.
     pub actions: Vec<Action>,
 }
 
@@ -877,7 +763,7 @@ fn action(name: &str, value: Value, controller_allow: Allows) -> Result<Action, 
     if let Some(key) = decl
         .set_keys()
         .into_iter()
-        // A custom action's `fields` schema is not an input key; skip it without ending the search.
+        // A custom action's `fields` schema is no input key; skip it without ending the search.
         .filter(|k| !(*k == "fields" && matches!(decl.fields, Some(EntryFields::Schema(_)))))
         .find(|k| INPUT_ONLY.contains(k) || *k == "max_age_ms")
     {
@@ -940,7 +826,6 @@ fn action(name: &str, value: Value, controller_allow: Allows) -> Result<Action, 
 }
 
 impl ControllerSpec {
-    /// Parses and normalises a controller spec.
     pub fn parse(json: &str) -> Result<Self, String> {
         let mut de = serde_json::Deserializer::from_str(json);
         let decl: ControllerSpecDecl = serde_path_to_error::deserialize(&mut de)
@@ -973,27 +858,18 @@ impl ControllerSpec {
     }
 }
 
-/// How a controller is bound: the overrides `Controller.bind(...)` takes.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RunOptions {
-    /// The controller's name, for the table and refusals.
     pub name: String,
-    /// The robot the actions target (needed when several are declared).
     pub robot: Option<ParticipantId>,
-    /// The scope root.
     pub under: Option<PartPath>,
-    /// Literal paths from the robot root, per entry.
     pub at: BTreeMap<String, PartPath>,
-    /// Entries bound positionally.
     pub positional: Vec<String>,
-    /// Extra conversions, for every entry.
     pub allow: Vec<Allow>,
-    /// Capture values.
     pub captures: BTreeMap<String, String>,
 }
 
 impl RunOptions {
-    /// Options for a controller named `name`.
     pub fn named(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
@@ -1001,13 +877,11 @@ impl RunOptions {
         }
     }
 
-    /// Scoped under `path`.
     pub fn under(mut self, path: &str) -> Result<Self, String> {
         self.under = Some(PartPath::new(path).map_err(|e| e.to_string())?);
         Ok(self)
     }
 
-    /// With a capture value.
     pub fn capture(mut self, name: &str, value: &str) -> Result<Self, String> {
         if !is_identifier(name, 32) || RUN_OPTIONS.contains(&name) {
             return Err(format!("capture name {name:?}"));
@@ -1020,7 +894,6 @@ impl RunOptions {
         Ok(self)
     }
 
-    /// With an `at=` override.
     pub fn at(mut self, entry: &str, path: &str) -> Result<Self, String> {
         self.at.insert(
             entry.to_string(),
@@ -1029,19 +902,16 @@ impl RunOptions {
         Ok(self)
     }
 
-    /// With `names={entry: "positional"}`.
     pub fn positional(mut self, entry: &str) -> Self {
         self.positional.push(entry.to_string());
         self
     }
 
-    /// With extra conversions.
     pub fn allow(mut self, allow: Allow) -> Self {
         self.allow.push(allow);
         self
     }
 
-    /// For the robot `robot`.
     pub fn robot(mut self, robot: &str) -> Result<Self, String> {
         self.robot = Some(ParticipantId::new(robot).map_err(|e| e.to_string())?);
         Ok(self)

@@ -1,25 +1,3 @@
-//! What people read: refusals and binding tables.
-//!
-//! Every refusal names the code, the entry, what was found and a fix:
-//!
-//! ```text
-//! binding refused: my_vla on ur10e (2 problems)
-//!
-//!   [ambiguous] input "image" (kind camera, at "*/cam") matches 2 parts:
-//!       wrist/cam   camera 640x480 @30 Hz
-//!       scene/cam   camera 1280x720 @15 Hz
-//!     fix: controller.bind(at={"image": "scene/cam"})
-//! ```
-//!
-//! A binding table has one row per entry (direction, part, status, plan and
-//! what `predict` sees), then each input's delivery contract, source and
-//! delivery rates and freshness bound, then each action's grid, chunk,
-//! validity, edge control rate and action-age cap, each marked when it was
-//! defaulted or derived rather than declared.
-//!
-//! Numbers read at three significant digits, never exponential, trailing
-//! zeros trimmed (`66.7`, `1000`, `0.25`).
-
 #[allow(unused_imports)]
 use crate::prelude::*;
 
@@ -31,7 +9,7 @@ use crate::wire::part::{CommandSpec, PartSpec};
 use crate::spec::bind::{Binding, Dir, NamesClash, Problem, Refusal, Status};
 use crate::spec::contract;
 
-/// `x` to three significant digits (integers above 100 kept whole).
+/// Three significant digits, never exponential.
 pub fn num(x: f64) -> String {
     if !x.is_finite() {
         return x.to_string();
@@ -55,17 +33,14 @@ pub fn num(x: f64) -> String {
     if text == "-0" { "0".into() } else { text }
 }
 
-/// A rate in Hz, as a number.
 pub fn hz(x: f64) -> String {
     num(x)
 }
 
-/// A duration in milliseconds, as a number.
 pub fn ms(d: Duration) -> String {
     num(d.as_secs_f64() * 1e3)
 }
 
-/// A duration in seconds, as a number.
 pub fn seconds(d: Duration) -> String {
     num(d.as_secs_f64())
 }
@@ -222,7 +197,6 @@ fn edge_rate(command: Option<&CommandSpec>, hz: f64, control_hz: f64) -> String 
 }
 
 impl Binding {
-    /// The human-readable table.
     pub fn table(&self) -> String {
         let count = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
         let mut out = format!(

@@ -1,21 +1,5 @@
-//! Applying a binding's plans: a bound input's samples to what
-//! `predict` receives, and what `predict` returns to a part's packed
-//! command values.
-//!
-//! - [`InputRow::apply`] takes the input's samples, oldest first (one, or
-//!   the window the cache assembled), as packed payloads **after transport
-//!   decoding** (a JPEG part's payload is its decoded `u8 [H, W, 3]` image;
-//!   the session's subscriber decodes it, so this crate needs no codec), and
-//!   returns a [`Value`]: one array, 1-D fields of one dtype concatenated,
-//!   a dict keyed by field name, or text.
-//! - [`ActionRow::pack`] takes the model's chunk (`[chunk, ...]`) and
-//!   returns `chunk` actions packed at the part's command stride, ready for
-//!   an `ActionChunk`. The edge then validates and clamps.
-//!
-//! Arithmetic runs in `f64`. A field no arithmetic step touches keeps its
-//! bytes, so integer fields of any width pass through exactly; casts to an
-//! integer round half away from zero and saturate, float narrowing rounds to
-//! nearest (`dtype`).
+//! Arithmetic runs in `f64`. A field no step touches keeps its bytes, so an integer of any width
+//! passes through exactly.
 
 #[allow(unused_imports)]
 use crate::prelude::*;
@@ -31,24 +15,18 @@ use crate::spec::kinds::Kind;
 use crate::spec::plan::{Delivered, Delivery, Order, Step};
 use crate::spec::rotation::{self, Rotation};
 
-/// A dense little-endian, C-contiguous array.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tensor {
-    /// Its element type.
     pub dtype: DType,
-    /// Its shape.
     pub shape: Vec<u32>,
-    /// `product(shape) × dtype size` bytes.
     pub data: Vec<u8>,
 }
 
 impl Tensor {
-    /// The elements as `f64`.
     pub fn to_f64(&self) -> Vec<f64> {
         decode(self.dtype, &self.data)
     }
 
-    /// A tensor of `values` cast to `dtype`.
     pub fn from_f64(dtype: DType, shape: Vec<u32>, values: &[f64]) -> Self {
         Self {
             dtype,
@@ -58,18 +36,13 @@ impl Tensor {
     }
 }
 
-/// What `predict` receives for an input, or returns for an action.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
-    /// One array.
     Tensor(Tensor),
-    /// Arrays by field name, in delivery order.
     Dict(Vec<(String, Tensor)>),
-    /// A `str`.
     Text(String),
 }
 
-/// A value that does not fit its plan.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApplyError(pub String);
 
@@ -97,7 +70,7 @@ fn f16_to_f64(bits: u16) -> f64 {
     }
 }
 
-/// Round to nearest even through `f32` rounded to odd, so the double rounding equals a direct one.
+/// Through `f32` rounded to odd, so that rounding twice equals rounding once.
 fn f64_to_f16(value: f64) -> u16 {
     let nearest = value as f32;
     let odd = if f64::from(nearest) == value || value.is_nan() {
@@ -137,7 +110,6 @@ fn f64_to_f16(value: f64) -> u16 {
     sign | round(((e as u32) << 23) | mant, 13) as u16
 }
 
-/// Little-endian `bytes` of `dtype` as numbers, one per element; a text dtype has none.
 pub fn decode(dtype: DType, bytes: &[u8]) -> Vec<f64> {
     macro_rules! each {
         ($n:literal, $f:expr) => {
@@ -172,7 +144,7 @@ fn int(value: f64, low: f64, high: f64) -> f64 {
     }
 }
 
-/// `values` as little-endian bytes of `dtype`: integers round and saturate, and NaN becomes zero.
+/// Integers round half away from zero and saturate; NaN becomes zero.
 pub fn encode(dtype: DType, values: &[f64]) -> Vec<u8> {
     let mut out = Vec::with_capacity(values.len() * dtype.size() as usize);
     for &v in values {
@@ -306,7 +278,6 @@ fn rescale(values: &mut [f64], from: (f64, f64), to: (f64, f64)) {
     }
 }
 
-/// Metres over `width` to normalised, or back.
 fn gripper_width(fields: &mut [Field], to_normalized: bool, width: (f64, f64)) {
     let (from, to) = if to_normalized {
         (width, (0.0, 1.0))
@@ -371,9 +342,7 @@ fn deliver(delivers: &Delivery, samples: Vec<Vec<Field>>) -> Value {
 }
 
 impl InputRow {
-    /// Applies the plan to the input's samples (oldest first; one, or the
-    /// window), given as transport-decoded packed payloads. A blank input
-    /// takes none.
+    /// Samples are oldest first and already decoded: a JPEG part's payload is its pixels.
     pub fn apply(&self, samples: &[&[u8]]) -> Result<Value, ApplyError> {
         let Some(part) = &self.part else {
             return Ok(self.blank_value());
@@ -636,7 +605,6 @@ impl InputRow {
     }
 }
 
-/// `shape` with a leading chunk axis.
 pub fn lead(chunk: u32, shape: &[u32]) -> Vec<u32> {
     core::iter::once(chunk)
         .chain(shape.iter().copied())
@@ -644,8 +612,6 @@ pub fn lead(chunk: u32, shape: &[u32]) -> Vec<u32> {
 }
 
 impl ActionRow {
-    /// Packs a model's chunk (`[chunk, ...]`, as [`Self::delivers`]
-    /// describes, or arrays by command field) into `chunk` actions at the part's command stride.
     pub fn pack(&self, value: &Value) -> Result<Vec<u8>, ApplyError> {
         let Some(part) = &self.part else {
             return Err(err(format!(
@@ -816,9 +782,6 @@ impl ActionRow {
     }
 }
 
-/// Splits actions [`ActionRow::pack`] produced for a part whose command
-/// declares `fields` into one array per field, `[chunk, ...]`: the actions
-/// as the part's edge would receive them.
 pub fn unpack_actions(fields: &[FieldSpec], packed: &[u8]) -> Result<Value, ApplyError> {
     let layout = Layout::of(fields).map_err(err)?;
     let stride = layout.stride().ok_or_else(|| err("a text command"))?;

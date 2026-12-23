@@ -256,6 +256,8 @@ impl<'a> Binder<'a> {
                 .map(|i| found[*i].0.iter().filter(|c| c.fits(assignment)).count())
                 .collect()
         };
+        // One assignment that fits every required entry binds, several are ambiguous, and none is
+        // explained under the one that fits most.
         let survivors: Vec<&Vec<(String, String)>> = assignments
             .iter()
             .filter(|a| tally(a).iter().all(|n| *n == 1))
@@ -266,8 +268,8 @@ impl<'a> Binder<'a> {
                 .iter()
                 .max_by_key(|a| {
                     let ones = tally(a).iter().filter(|n| **n == 1).count();
-                    // max_by_key keeps the last maximum; prefer the first.
                     (
+                        // max_by_key keeps the last maximum; prefer the first.
                         ones,
                         core::cmp::Reverse(assignments.iter().position(|b| b == *a)),
                     )

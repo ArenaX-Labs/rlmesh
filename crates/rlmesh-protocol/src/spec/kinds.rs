@@ -1,24 +1,3 @@
-//! The kind table: what each core kind publishes and accepts.
-//!
-//! | Kind | Published fields | Command modes → command fields | Default send | Class |
-//! |---|---|---|---|---|
-//! | `camera` | `image: u8 [H, W, 3]` (`mono8`: `[H, W, 1]`) | none | `latest(hz=hz)` | bulk |
-//! | `depth` | `depth: f32 [H, W] m` or `u16 [H, W] mm` | none | `latest(hz=hz)` | bulk |
-//! | `joints`, `hand` | `pos [N] rad`, `vel [N] rad/s`, `effort [N] N*m` (prismatic: m, m/s, N) | `position` → `pos`, `velocity` → `vel`, `torque` → `effort` | `every` | realtime |
-//! | `wrench` | `force [3] N`, `torque [3] N*m` | `wrench` → both | `every` | realtime |
-//! | `imu` | `orientation [R]`, `ang_vel [3] rad/s`, `lin_acc [3] m/s^2`, `gravity [3]` | none | `every` | realtime |
-//! | `pose` | `pos [3] m`, `rot [R]` | `absolute` → `pos`, `rot`; `delta` → `pos [3] m`, `rot [3]` axis-angle | `every` | realtime |
-//! | `gripper` | `pos [1]`, 0 closed … 1 open | `position` → `pos` | `every` | realtime |
-//! | `switch` | `on: bool []` | `set` → `on` | `every` | realtime |
-//! | `value` | `value: f32 []`, in its declared `unit` | `set` → `value` | `every` | realtime |
-//! | `velocity` | planar `linear [2] m/s`, `angular [1] rad/s`; spatial `[3]`, `[3]` | `velocity` → both | `every` | realtime |
-//! | `tactile` | `values [shape]` normalized | none | `every` | data |
-//! | `text`, `reward`, `success` | `text: utf8`, `reward: f32 []`, `success: bool []` | none | event | data |
-//! | `ns/name` | declared | declared | `every` (≤ 4 kB), else `latest(hz)` | data or bulk |
-//!
-//! Float fields are `float32` unless the part declares `float64`. Shapes
-//! have no batch or time axis.
-
 #[allow(unused_imports)]
 use crate::prelude::*;
 
@@ -30,46 +9,28 @@ use crate::spec::units::Quantity;
 
 const MAX_KIND_LEN: usize = 32;
 
-/// A part kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
-    /// An RGB (or mono) image.
     Camera,
-    /// A depth image.
     Depth,
-    /// A set of joints, all revolute or all prismatic.
     Joints,
-    /// A hand's joints: `joints` under another kind, so a hand controller cannot
-    /// bind an arm.
+    /// Its own kind, so that a hand controller never binds an arm.
     Hand,
-    /// A force/torque sensor.
     Wrench,
-    /// An inertial measurement unit.
     Imu,
-    /// A pose of `child` in `frame`.
     Pose,
-    /// A gripper opening.
     Gripper,
-    /// An on/off output or input: an LED, a relay, a button.
     Switch,
-    /// One number: a thermometer, a dimmer.
     Value,
-    /// A base twist.
     Velocity,
-    /// Taxels.
     Tactile,
-    /// Text (an event).
     Text,
-    /// A reward (an event).
     Reward,
-    /// An outcome (an event).
     Success,
-    /// A namespaced custom kind (`ns/name`).
     Custom,
 }
 
 impl Kind {
-    /// The core kinds.
     pub const CORE: [Self; 15] = [
         Self::Camera,
         Self::Depth,
@@ -88,8 +49,6 @@ impl Kind {
         Self::Success,
     ];
 
-    /// Parses a kind: a core kind, or `ns/name` with `ns` other than
-    /// `rlmesh` (both `[a-z][a-z0-9_]*`).
     pub fn parse(kind: &str) -> Result<Self, String> {
         match kind.split_once('/') {
             None => Self::CORE
@@ -110,8 +69,7 @@ impl Kind {
         }
     }
 
-    /// The core kind's name (`""` for custom kinds, whose name is the
-    /// part's).
+    /// Empty for a custom kind, whose name is the part's.
     pub fn name(self) -> &'static str {
         match self {
             Self::Camera => "camera",
@@ -133,23 +91,18 @@ impl Kind {
         }
     }
 
-    /// An event kind: a bounded queue, reliable, never decimated.
     pub fn is_event(self) -> bool {
         matches!(self, Self::Text | Self::Reward | Self::Success)
     }
 
-    /// An image kind (camera or depth): the aspect-fit and resize
-    /// conversions apply.
     pub fn is_image(self) -> bool {
         matches!(self, Self::Camera | Self::Depth)
     }
 
-    /// A joint-set kind: names reorder and select.
     pub fn is_joint_set(self) -> bool {
         matches!(self, Self::Joints | Self::Hand)
     }
 
-    /// The command modes a core kind accepts (custom kinds accept any).
     pub fn command_modes(self) -> &'static [&'static str] {
         match self {
             Self::Joints | Self::Hand => &["position", "velocity", "torque"],
@@ -162,8 +115,7 @@ impl Kind {
         }
     }
 
-    /// Whether Hold may repeat the last dispatched target in `mode`
-    /// (position-type modes).
+    /// Whether Hold may repeat the last target: never a velocity, a torque or a delta.
     pub fn holds_target(self, mode: &str) -> bool {
         matches!(
             (self, mode),
@@ -173,7 +125,7 @@ impl Kind {
         )
     }
 
-    /// The optional fields a joint set or IMU may publish, in payload order.
+    /// In payload order.
     pub fn optional_fields(self) -> &'static [&'static str] {
         match self {
             Self::Joints | Self::Hand => &["pos", "vel", "effort"],
@@ -182,8 +134,6 @@ impl Kind {
         }
     }
 
-    /// What a controller needs from a part of this kind, for refusals ("this
-    /// controller needs a force/torque sensor").
     pub fn need(self) -> &'static str {
         match self {
             Self::Camera => "a camera",
@@ -205,7 +155,6 @@ impl Kind {
         }
     }
 
-    /// The plural noun for values of this kind ("base-frame wrenches").
     pub fn values_noun(self) -> &'static str {
         match self {
             Self::Wrench => "wrenches",
@@ -218,7 +167,6 @@ impl Kind {
         }
     }
 
-    /// The singular noun ("publish the wrench in tool0").
     pub fn value_noun(self) -> &'static str {
         match self {
             Self::Wrench => "wrench",
@@ -242,9 +190,7 @@ impl fmt::Display for Kind {
     }
 }
 
-/// The quantity of field `field` of a part of `kind`, published in `unit`.
-/// Joint fields are angular or linear by their unit (a prismatic set
-/// publishes metres).
+/// A joint's field is angular or linear by its unit: a prismatic set publishes metres.
 pub fn quantity(kind: Kind, field: &str, unit: &str) -> Quantity {
     let linear = matches!(unit, "m" | "mm" | "m/s" | "mm/s" | "N");
     match (kind, field) {
@@ -269,7 +215,6 @@ pub fn quantity(kind: Kind, field: &str, unit: &str) -> Quantity {
     }
 }
 
-/// The quantity a joint field has, revolute or prismatic.
 pub fn joint_quantity(field: &str, prismatic: bool) -> Quantity {
     match (field, prismatic) {
         ("pos", false) => Quantity::Angle,

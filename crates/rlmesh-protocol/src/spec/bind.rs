@@ -1,33 +1,5 @@
-//! Binding: a controller spec against the robot maps in a session, to a
-//! binding table or the full list of refusals.
-//!
-//! 1. **Normalise** the controller ([`ControllerSpec::parse`]).
-//! 2. **Selectors**, with run-time `at=` overrides.
-//! 3. **Structural candidates**: parts whose path matches and whose kind
-//!    equals the entry's (custom kinds by exact name); other parts of the
-//!    kind are kept for diagnostics.
-//! 4. **Captures**: domains from the required entries' candidates,
-//!    intersected; the assignments (at most 4096) under which every required
-//!    entry has exactly one candidate survive. One binds; none reports each
-//!    entry with no candidate (`unbound`) or several (`ambiguous`) under the
-//!    assignment that satisfies most; several is `ambiguous_capture`.
-//! 5. **Optional entries** under the chosen assignment: absent binds `blank`
-//!    (inputs) or `drop` (actions) when allowed.
-//! 6. **Compatibility** against the one candidate: each difference is
-//!    automatic, allowed, or refused (`not_allowed`, naming the
-//!    conversion, or `incompatible`).
-//! 7. **Duplicate targets**: two actions on one part, or on two members of
-//!    one command group.
-//! 8. **Emit** the table, its delivery contracts, its action grids and
-//!    its fingerprint (BLAKE3 over the canonical table).
-//!
-//! Lease availability is not part of binding.
-//!
-//! In a session of several robots, a run that names no robot binds against
-//! the view ([`crate::spec::view`]): selectors resolve from the view root, a
-//! qualified selector (`gimbal-1:servos`) in that robot's own map, and actions
-//! may target any of its robots, aligned by `t0` only. Lockstep sessions keep
-//! every action on one robot.
+//! Binds a controller to a session's parts, or refuses with every problem at once. Whether a lease
+//! is free is not part of it.
 
 #[allow(unused_imports)]
 use crate::prelude::*;
@@ -53,7 +25,6 @@ pub use problem::{BindError, Code, Problem, Refusal};
 pub(crate) use problem::{NamesClash, RunCall};
 pub use table::{ActionRow, Binding, Dir, InputRow, Status};
 
-/// The most capture assignments the binder enumerates.
 pub const MAX_ASSIGNMENTS: usize = 4096;
 
 struct Slot<'a> {
@@ -212,7 +183,6 @@ struct Binder<'a> {
     options: &'a RunOptions,
     robot: ParticipantId,
     parts: &'a [PartSpec],
-    /// The view's parts under their view paths, when binding a view.
     view: Option<&'a [PartSpec]>,
     places: &'a [Place],
     roster: &'a [ParticipantInfo],
@@ -246,18 +216,14 @@ impl<'a> Binder<'a> {
     }
 }
 
-/// What a controller binds against: every robot's parts and who is present.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Target<'a> {
-    /// Every declared part.
     pub parts: &'a [PartSpec],
-    /// Who is in the session (empty: unknown, every robot counts as
-    /// present).
+    /// Empty: unknown, and every robot counts as present.
     pub roster: &'a [ParticipantInfo],
 }
 
 impl<'a> Target<'a> {
-    /// What `state` offers a binder.
     pub fn of(state: &'a AuthoritySnapshot) -> Self {
         Self {
             parts: &state.parts,
@@ -266,8 +232,6 @@ impl<'a> Target<'a> {
     }
 }
 
-/// Binds `spec` against the session's `parts` (every robot's), with the
-/// run-time `options`.
 pub fn bind(
     spec: &ControllerSpec,
     parts: &[PartSpec],
@@ -283,13 +247,8 @@ pub fn bind(
     )
 }
 
-/// The refusals `spec` gets with `options` whatever robots the session
-/// holds: an `optional` entry that nothing allows to stay unbound (`blank`
-/// for an input, `drop` for an action). A caller about to wait for robots
-/// checks this first, since no robot could make such a binding stand.
-///
-/// # Errors
-/// [`BindError::Refused`], naming each such entry and its fix.
+/// What no robot could make stand: an optional entry that nothing allows to stay unbound. Checked
+/// before waiting for robots.
 pub fn refuse_regardless(spec: &ControllerSpec, options: &RunOptions) -> Result<(), BindError> {
     let robot = match &options.robot {
         Some(robot) => robot.clone(),
@@ -298,11 +257,7 @@ pub fn refuse_regardless(spec: &ControllerSpec, options: &RunOptions) -> Result<
     Binder::new(spec, options, robot).check_optionals()
 }
 
-/// What a bind of `spec` with `options` waits for while no robot has
-/// declared parts, in [`BindError::waiting_for`]'s words: the robots its
-/// required entries name, when `options` names no robot and every one of
-/// those entries names its robot. `None` otherwise (an entry that names no
-/// robot may be served by whichever robot comes).
+/// `None` when a required entry names no robot: whichever comes may serve it.
 pub fn waiting_before_any(spec: &ControllerSpec, options: &RunOptions) -> Option<String> {
     if options.robot.is_some() {
         return None;
@@ -314,9 +269,7 @@ pub fn waiting_before_any(spec: &ControllerSpec, options: &RunOptions) -> Option
         .and_then(|err| err.waiting_for())
 }
 
-/// Binds `spec` against `target` with the run-time `options`: against
-/// its view ([`view`](mod@view)) when it has several robots and `options`
-/// names none, else against one robot.
+/// Against the view of every robot when there are several and `options` names none.
 pub fn bind_in(
     spec: &ControllerSpec,
     target: &Target<'_>,

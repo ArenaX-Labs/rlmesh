@@ -1,38 +1,4 @@
-//! The shared normaliser: an embodiment's authored robot map (JSON) to
-//! [`PartSpec`]s, with validation, the kind table's defaults
-//! expanded, and the declaration fingerprint.
-//!
-//! The participant sends only the authored map; the host normalises it, so
-//! every peer sees one canonical declaration. Channel ids are left at zero
-//! here; the host's authority assigns them.
-//!
-//! ```json
-//! {
-//!   "arm":       {"kind": "joints", "names": ["shoulder_pan_joint", "..."],
-//!                 "fields": ["pos", "vel", "effort"], "hz": 500,
-//!                 "command": "position", "safe": "stop",
-//!                 "limits": {"pos": [-6.283, 6.283]}},
-//!   "wrist/cam": {"kind": "camera", "width": 640, "height": 480, "hz": 30,
-//!                 "encoding": "jpeg"},
-//!   "feet/force": {"kind": "unitree/foot_force", "hz": 500,
-//!                  "fields": {"force": ["int16", [4]]}, "units": {"force": "raw"}},
-//!   "task":      {"kind": "text"}
-//! }
-//! ```
-//!
-//! A core kind's fields come from the kind table ([`crate::spec::kinds`]); its
-//! `fields` key, where it has one (joints, hand, imu), lists which optional
-//! fields it publishes, and they are packed in the table's order. A custom
-//! kind declares its fields as an object of `name: [dtype, shape]`, in
-//! payload order (an order-keeping parse; duplicate keys are refused).
-//!
-//! # Canonical form and fingerprint
-//!
-//! [`canonical()`] is the normalised map (defaults expanded, host-assigned
-//! fields omitted, units normalised) as JSON: an array of parts in
-//! authored order, each part's fields an array in payload order. RFC 8785
-//! sorts object members, so nothing whose order matters is an object.
-//! [`fingerprint`] is BLAKE3 over its RFC 8785 bytes, first 8 bytes.
+//! The host normalises the map a robot authored, so that every peer sees one declaration.
 
 #[allow(unused_imports)]
 use crate::prelude::*;
@@ -62,44 +28,27 @@ const MAX_HZ: f64 = 10_000.0;
 const MAX_MS: f64 = 60_000.0;
 const MAX_DOC_LEN: usize = 4096;
 
-/// Attribute keys the normaliser writes into [`PartSpec::attrs`]; the binder
-/// reads them.
 pub mod attrs {
-    /// Pose: the child frame.
     pub const CHILD: &str = "child";
-    /// Wrench: the frame the torque is taken about, when not `frame`.
+    /// The frame a wrench's torque is taken about, when not `frame`.
     pub const POINT: &str = "point";
-    /// Gripper: `[low, high]` physical span in metres (JSON).
+    /// A gripper's closed and open widths, in metres.
     pub const WIDTH_M: &str = "width_m";
-    /// Camera: `upside_down` when mounted rotated 180°.
     pub const MOUNT: &str = "mount";
-    /// Per-field measurement ranges: `{"field": [low, high]}` (JSON).
+    /// By field, in the part's own unit.
     pub const RANGE: &str = "range";
-    /// Camera, depth: the field of view in degrees.
     pub const FOV_DEG: &str = "fov_deg";
-    /// Camera, depth: `[fx, fy, cx, cy]` (JSON).
     pub const INTRINSICS: &str = "intrinsics";
-    /// Joints, hand: controller gains, informational (JSON).
     pub const GAINS: &str = "gains";
-    /// Tactile: what the taxels are.
     pub const LAYOUT: &str = "layout";
-    /// Free text describing the part.
     pub const DOC: &str = "doc";
-    /// Gym compatibility: the v1 EnvTags tag of the part's leaves (JSON).
     pub const ENV_TAGS: &str = "env_tags";
-    /// Gym compatibility: the original Dict/Tuple keys of each leaf (JSON).
     pub const GYM_KEY: &str = "gym_key";
-    /// Gym compatibility: the whole v1 env contract and handshake (JSON), on
-    /// the robot's first part.
     pub const GYM_ENV: &str = "gym_env";
-    /// The pass-through keys any part may carry (beyond `x_*`), recorded
-    /// verbatim as canonical JSON.
     pub const PASS_THROUGH: [&str; 3] = [ENV_TAGS, GYM_KEY, GYM_ENV];
 }
 
-/// The authored map's top-level paths, in authored order. Duplicate keys
-/// are refused, as [`normalise`] refuses them. Keys are not validated as
-/// part paths, nor values as parts: [`normalise`] does that.
+/// Only the keys, unchecked: [`normalise`] validates them.
 pub fn authored_paths(robot_json: &str) -> Result<Vec<String>, CtlError> {
     let mut de = serde_json::Deserializer::from_str(robot_json);
     let map: Ordered<serde::de::IgnoredAny> = serde_path_to_error::deserialize(&mut de)
@@ -127,8 +76,7 @@ fn check_spec_version(declared: u32, own: u32) -> Result<(), CtlError> {
     Ok(())
 }
 
-/// Normalises `robot`'s authored map. Every part comes back with channel id
-/// zero, in authored order.
+/// Channel ids stay zero: the authority assigns them.
 pub fn normalise(
     robot: &ParticipantId,
     spec_version: u32,
@@ -137,7 +85,6 @@ pub fn normalise(
     normalise_within(robot, spec_version, robot_json, &PartLimits::ROBOT)
 }
 
-/// [`normalise()`] under `limits`.
 pub fn normalise_within(
     robot: &ParticipantId,
     spec_version: u32,
@@ -206,8 +153,6 @@ fn ms(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1e3
 }
 
-/// One normalised part as canonical-form JSON: everything but the
-/// host-assigned channel ids and owner.
 pub fn part_json(part: &PartSpec) -> Value {
     let command = part.command.as_ref().map(|c| {
         json!({
@@ -255,14 +200,10 @@ pub fn part_json(part: &PartSpec) -> Value {
     })
 }
 
-/// A robot's normalised map as canonical-form JSON: its parts in authored
-/// order.
 pub fn canonical(parts: &[PartSpec]) -> Value {
     Value::Array(parts.iter().map(part_json).collect())
 }
 
-/// The declaration fingerprint: BLAKE3 over the RFC 8785 bytes of
-/// [`canonical()`], first 8 bytes.
 pub fn fingerprint(parts: &[PartSpec]) -> Fingerprint {
     canonical::fingerprint(&canonical(parts))
 }

@@ -16,9 +16,8 @@ use crate::spec::projection::Projection;
 use crate::spec::rotation::Rotation;
 use crate::spec::units::{NORMALIZED, Quantity};
 
-/// The model's values of a closed and an open gripper, in the entry's `unit`, on a part that is
-/// `part` closed and open. One left out is the part's own, but never in metres: the model's hand
-/// is not the part's.
+/// `(closed, open)` in `unit`. An end left out is the part's own, but never in metres: the model's
+/// hand is not the part's.
 fn gripper_ends(action: &Action, unit: &str, part: (f64, f64)) -> Result<(f64, f64), String> {
     let ends = (action.closed, action.open);
     if unit != NORMALIZED {
@@ -359,8 +358,8 @@ impl<'a> Binder<'a> {
         }
         let span = dt * action.chunk;
         let valid = action.ttl.map_or(span, |ttl| ttl.min(span));
-        // A part that can't hold its target (a velocity, a torque) runs its safe behaviour whenever
-        // no action is due, so each chunk must outlast the replan period.
+        // What can't hold its target (a velocity, a torque) runs its safe behaviour when no action
+        // is due, so each chunk must outlast the replan period.
         let period = Duration::from_secs_f64(1.0 / replan);
         if !command.hold_last && !command.is_delta() && valid <= period {
             let needed = period.as_nanos() / dt.as_nanos().max(1) + 2;

@@ -1,7 +1,4 @@
-//! A session's view: its robots' parts in one path tree, which a
-//! controller binds against when the run names no robot and the session has
-//! more than one. Each robot's parts appear under its own name and keep their
-//! robot, channel and frame.
+//! Several robots' parts in one path tree, for a run that names no robot.
 
 #[allow(unused_imports)]
 use crate::prelude::*;
@@ -9,21 +6,15 @@ use crate::prelude::*;
 use crate::wire::path::MAX_SEGMENT_LEN;
 use crate::wire::{PartPath, PartSpec, ParticipantId};
 
-/// The view's name: a binding against it targets `scene`.
 pub const VIEW: &str = "scene";
 
-/// One robot's place in the view: its parts appear under `at`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Place {
-    /// The robot.
     pub robot: ParticipantId,
-    /// Where its parts appear in the view.
     pub at: String,
 }
 
-/// Each robot at its own name (`gimbal-1` at `gimbal_1`: a path segment is
-/// `[a-z][a-z0-9_]*`). Selectors name the robot (`gimbal-1:servos`); two
-/// names that read alike get a numbered suffix.
+/// Two names that read alike get a numbered suffix.
 pub fn each_at_its_name(robots: &[&ParticipantId]) -> Vec<Place> {
     let mut places: Vec<Place> = Vec::with_capacity(robots.len());
     for robot in robots {
@@ -53,11 +44,6 @@ pub fn each_at_its_name(robots: &[&ParticipantId]) -> Vec<Place> {
     places
 }
 
-/// The view's parts: every placed robot's parts, renamed to their view
-/// paths. Channel ids, robots and frames stay.
-///
-/// # Errors
-/// A view path exceeding the length or depth limits, naming the part.
 pub fn parts(parts: &[PartSpec], places: &[Place]) -> Result<Vec<PartSpec>, String> {
     let mut view: Vec<PartSpec> = Vec::new();
     for place in places {

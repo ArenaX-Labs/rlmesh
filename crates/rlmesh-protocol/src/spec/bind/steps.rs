@@ -19,7 +19,7 @@ fn width_m(part: &PartSpec) -> Option<(f64, f64)> {
     Some((value.get(0)?.as_f64()?, value.get(1)?.as_f64()?))
 }
 
-/// The range `part` declares for `field`, in `unit`.
+/// In `unit`, whatever unit the part declares it in.
 pub(super) fn field_range(
     part: &PartSpec,
     kind: Kind,
@@ -43,7 +43,7 @@ pub(super) fn field_range(
     Some((r.get(0)?.as_f64()? * factor, r.get(1)?.as_f64()? * factor))
 }
 
-/// The one range `fields` declare, each in the unit beside it, or why there is none.
+/// One range for all of them, each in the unit beside it, or why there is none.
 pub(super) fn shared_range(
     part: &PartSpec,
     kind: Kind,
@@ -68,7 +68,7 @@ pub(super) fn shared_range(
 }
 
 impl Slot<'_> {
-    /// The unit the entry is in for `field`: the one it names, else SI, else the part's own.
+    /// The unit the entry names, else SI, else the part's own.
     pub(super) fn unit(&self, kind: Kind, field: &FieldSpec) -> String {
         let named = self.entry.units.iter().find(|(n, _)| n == &field.name);
         match (named, quantity(kind, &field.name, &field.unit)) {
@@ -80,8 +80,7 @@ impl Slot<'_> {
 }
 
 impl<'a> Binder<'a> {
-    /// Refuses a unit the entry names for a field that is not there, as `absent` says, or that has
-    /// none.
+    /// Refuses a unit named for a field that is absent, or that has none.
     pub(super) fn united(
         &mut self,
         slot: &Slot<'_>,
