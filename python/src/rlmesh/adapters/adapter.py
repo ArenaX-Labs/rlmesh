@@ -210,17 +210,7 @@ class Adapter(AdapterBase[NumpyArray]):
         payload = cast(
             "Value", self._plan.transform_obs(to_value(selected, input_bridge))
         )
-        numpy_bridge = _numpy_value_bridge()
-        for shim in self._obs_enc_shims:
-            if _tree_contains(payload, shim.segments):
-                repacked = to_value(
-                    self._apply_obs_enc(
-                        shim,
-                        from_value(_tree_get(payload, shim.segments), numpy_bridge),
-                    ),
-                    numpy_bridge,
-                )
-                payload = _tree_set(payload, shim.segments, repacked)
+        payload = self._repack_obs(payload)
         for segments, transform in self._customs.items():
             value = to_value(transform(obs), custom_bridge)
             payload = _tree_set(payload, segments, value)
@@ -385,13 +375,13 @@ class Adapter(AdapterBase[NumpyArray]):
         return {
             "plan": self._plan,
             "customs": customs,
-            "obs_encodings": self._serve_obs_encodings if self._obs_enc_shims else None,
+            "obs_encodings": self._repack_obs if self._obs_enc_shims else None,
             "action_encodings": (
-                self._serve_action_encodings if self._action_enc_shims else None
+                self._repack_action if self._action_enc_shims else None
             ),
         }
 
-    def _serve_obs_encodings(self, payload: Value) -> Value:
+    def _repack_obs(self, payload: Value) -> Value:
         numpy_bridge = _numpy_value_bridge()
         result: Value = payload
         for shim in self._obs_enc_shims:
@@ -405,7 +395,7 @@ class Adapter(AdapterBase[NumpyArray]):
                 result = _tree_set(result, shim.segments, repacked)
         return result
 
-    def _serve_action_encodings(self, action: Value) -> Value:
+    def _repack_action(self, action: Value) -> Value:
         numpy_bridge = _numpy_value_bridge()
         raw = self._apply_action_enc(from_value(action, numpy_bridge))
         return to_value(raw, numpy_bridge)
