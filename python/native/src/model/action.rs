@@ -4,6 +4,7 @@ use rlmesh::binding::model::ModelObservation;
 use rlmesh_spaces::SpaceValue;
 
 use super::PyPredict;
+use super::parts::{by_parts, chunk_len};
 use crate::spaces::{ValueBackend, value_at_edge, values_at_edge};
 
 impl PyPredict {
@@ -94,16 +95,18 @@ impl PyPredict {
         horizon: usize,
         warn_key: &str,
     ) -> rlmesh::Result<Vec<SpaceValue>> {
-        let frames_len = leading_axis_len(chunk).unwrap_or(horizon);
-        let frames = values_at_edge(
-            py,
-            chunk,
-            action_space,
-            frames_len,
-            ValueBackend::Native,
-            Some(&self.edge),
-        )
-        .map_err(|err| self.misfit("an action chunk", action_space, &err))?;
+        let frames = by_parts(chunk, action_space)
+            .and_then(|chunk| {
+                values_at_edge(
+                    py,
+                    &chunk,
+                    action_space,
+                    chunk_len(&chunk, action_space).unwrap_or(horizon),
+                    ValueBackend::Native,
+                    Some(&self.edge),
+                )
+            })
+            .map_err(|err| self.misfit("an action chunk", action_space, &err))?;
         let frames = self.told(py, frames)?;
         if let Some(native) = self.native_chunk
             && frames.len() != native as usize
@@ -132,25 +135,6 @@ impl PyPredict {
         }
         Ok(frames.into_iter().take(horizon).collect())
     }
-}
-
-fn leading_axis_len(value: &Bound<'_, PyAny>) -> Option<usize> {
-    if let Ok(shape) = value.getattr("shape")
-        && let Ok(first) = shape.get_item(0)
-        && let Ok(len) = first.extract::<usize>()
-    {
-        return Some(len);
-    }
-    if let Ok(dict) = value.cast::<pyo3::types::PyDict>() {
-        let (_, first) = dict.iter().next()?;
-        return leading_axis_len(&first);
-    }
-    if value.is_instance_of::<pyo3::types::PyList>()
-        || value.is_instance_of::<pyo3::types::PyTuple>()
-    {
-        return value.len().ok();
-    }
-    None
 }
 
 pub(super) fn short_chunk_key(observation: &ModelObservation, lane: usize) -> String {

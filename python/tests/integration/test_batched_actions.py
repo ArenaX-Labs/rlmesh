@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 from collections.abc import Callable
 from typing import Any
@@ -151,8 +152,16 @@ def parts(lanes: int) -> list[tuple[Any, int]]:
     return [(np.float32([lane * 10, lane * 10 + 1]), lane) for lane in range(lanes)]
 
 
-@pytest.mark.parametrize("lanes", [1, 2, 3])
-def test_a_tuple_for_a_tuple_space_holds_its_batched_parts(lanes: int) -> None:
+CORNERS = [
+    *[("predict_batch", lanes) for lanes in (1, 2, 3)],
+    *[("predict", lanes) for lanes in (2, 3)],
+]
+
+
+@pytest.mark.parametrize(("corner", "lanes"), CORNERS)
+def test_a_tuple_for_a_tuple_space_holds_its_batched_parts(
+    corner: str, lanes: int
+) -> None:
     left, right = zip(*parts(lanes), strict=True)
     wanted = [[plain(action)] for action in parts(lanes)]
     for answer in (
@@ -160,18 +169,96 @@ def test_a_tuple_for_a_tuple_space_holds_its_batched_parts(lanes: int) -> None:
         (list(left), list(right)),
         [np.stack(left), np.array(right)],
     ):
-        assert taken("numpy", "predict_batch", answer, lanes, PAIR) == wanted
+        assert taken("numpy", corner, answer, lanes, PAIR) == wanted
 
 
-@pytest.mark.parametrize("lanes", [1, 3])
-def test_a_list_of_tuples_for_a_tuple_space_is_the_lanes(lanes: int) -> None:
+@pytest.mark.parametrize(
+    ("corner", "lanes"), [("predict_batch", 1), ("predict_batch", 3), ("predict", 3)]
+)
+def test_a_list_of_tuples_for_a_tuple_space_is_the_lanes(
+    corner: str, lanes: int
+) -> None:
     wanted = [[plain(action)] for action in parts(lanes)]
-    assert taken("numpy", "predict_batch", parts(lanes), lanes, PAIR) == wanted
+    assert taken("numpy", corner, parts(lanes), lanes, PAIR) == wanted
 
 
-def test_a_list_that_may_be_the_lanes_or_the_parts_is_refused() -> None:
-    with pytest.raises(Exception, match="can mean the lanes or the parts"):
-        taken("numpy", "predict_batch", parts(2), 2, PAIR)
+@pytest.mark.parametrize("space", [PAIR, spaces.Dict({"both": PAIR})], ids=["", "in"])
+@pytest.mark.parametrize("corner", ["predict_batch", "predict"])
+def test_a_list_that_may_be_the_lanes_or_the_parts_is_refused(
+    corner: str, space: Any
+) -> None:
+    answer = parts(2) if space is PAIR else {"both": parts(2)}
+    with pytest.raises(Exception, match=r"can mean .* or the parts"):
+        taken("numpy", corner, answer, 2, space)
+
+
+def played(answer: Any, space: Any, steps: int) -> list[Any]:
+    env = Takes(space, steps)
+    policy = type(
+        "Policy", (rlmesh.numpy.Model,), {"predict_chunk": lambda self, _: answer}
+    )()
+    try:
+        policy.run(env, clock=rlmesh.Clock.stepped(replan_every=steps))
+    finally:
+        policy.close()
+    return env.taken
+
+
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("length", [1, 2, 3])
+def test_a_chunk_of_a_tuple_space_plays_its_actions(length: int, nested: bool) -> None:
+    space: Any = spaces.Dict({"both": PAIR}) if nested else PAIR
+    left, right = zip(*parts(length), strict=True)
+    columns = (np.stack(left), np.array(right))
+    wanted = [plain(action) for action in parts(length)]
+    if nested:
+        wanted = [{"both": action} for action in wanted]
+    for answer in (columns, parts(length)):
+        given = {"both": answer} if nested else answer
+        if isinstance(answer, list) and length == 2:
+            with pytest.raises(Exception, match=r"can mean .* or the parts"):
+                played(given, space, length)
+        else:
+            assert played(given, space, length) == wanted
+
+
+@pytest.mark.parametrize("vectorized", [False, True])
+@pytest.mark.parametrize(
+    "actions",
+    [
+        (np.array([10, 20]), np.array([11, 21])),
+        [(10, 11), (20, 21)],
+        ((10, 11), (20, 21)),
+    ],
+    ids=["parts", "list", "tuple"],
+)
+def test_a_remote_vector_env_reads_a_tuple_action_as_gymnasium_does(
+    actions: Any, vectorized: bool
+) -> None:
+    space = spaces.Tuple((spaces.Discrete(99), spaces.Discrete(99)))
+
+    def lanes() -> list[Takes]:
+        return [Takes(space, 9), Takes(space, 9)]
+
+    def vector(envs: list[Takes]) -> Any:
+        return SyncVectorEnv(
+            [lambda env=env: env for env in envs],
+            autoreset_mode=AutoresetMode.NEXT_STEP,
+        )
+
+    local, served = lanes(), lanes()
+    with contextlib.closing(vector(local)) as env:
+        env.reset()
+        env.step(actions)
+    server = rlmesh.EnvServer(vector(served) if vectorized else served, "127.0.0.1:0")
+    server.start()
+    try:
+        with contextlib.closing(rlmesh.numpy.RemoteVectorEnv(server.address)) as env:
+            env.reset()
+            env.step(actions)
+    finally:
+        server.shutdown()
+    assert [env.taken for env in served] == [env.taken for env in local]
 
 
 @pytest.mark.parametrize("lanes", [1, 2, 3])
