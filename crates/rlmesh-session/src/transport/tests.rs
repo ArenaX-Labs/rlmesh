@@ -49,7 +49,6 @@ fn tuning_lands_in_the_zenoh_config() {
     let tuning = TransportTuning {
         lease: Duration::from_millis(1500),
         keep_alive: 3,
-        drop_wait: Some(Duration::from_micros(50)),
         client: false,
         connect_timeout: None,
         open_timeout: Some(Duration::from_secs(25)),
@@ -68,10 +67,6 @@ fn tuning_lands_in_the_zenoh_config() {
     let get = |key: &str| config.get_json(key).expect(key);
     assert_eq!(get("transport/link/tx/lease"), "1500");
     assert_eq!(get("transport/link/tx/keep_alive"), "3");
-    assert_eq!(
-        get("transport/link/tx/queue/congestion_control/drop/wait_before_drop"),
-        "50"
-    );
     assert!(get("connect/endpoints").contains("tcp/10.0.0.1:7447"));
     assert_eq!(get("scouting/multicast/enabled"), "false");
     assert_eq!(get("mode"), "\"peer\"");

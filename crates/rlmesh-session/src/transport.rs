@@ -151,8 +151,6 @@ pub struct TransportTuning {
     /// keeps a peer. A robot session's heartbeats say who lives, so it is short there.
     pub lease: Duration,
     pub keep_alive: u32,
-    /// Zenoh's default of 1 ms stalls a 1 kHz publisher on a congested link.
-    pub drop_wait: Option<Duration>,
     /// Listen nowhere and reach everyone through the host dialed.
     pub client: bool,
     /// `None` fails at once when the host does not listen yet.
@@ -191,7 +189,6 @@ impl Default for TransportTuning {
         Self {
             lease: Duration::from_secs(1),
             keep_alive: 4,
-            drop_wait: None,
             client: false,
             connect_timeout: None,
             open_timeout: None,
@@ -358,13 +355,6 @@ pub fn zenoh_config(
         ),
         REALTIME_QUEUE_BATCHES.to_string(),
     )?;
-    if let Some(wait) = tuning.drop_wait {
-        set(
-            &mut config,
-            "transport/link/tx/queue/congestion_control/drop/wait_before_drop",
-            wait.as_micros().to_string(),
-        )?;
-    }
     if let Some(wait) = tuning.block_wait {
         set(
             &mut config,
