@@ -209,8 +209,8 @@ impl Space {
     /// Whether `value` is a member of this space; never fails. A Box takes a
     /// `Tensor` of its dtype or a number or nested list of numbers of its
     /// exact shape; a Discrete an `Int`, a `Bool`, an integral `Float` or a
-    /// one-element `Tensor`; a Dict a dict holding every key (others are
-    /// ignored); a Tuple a tuple or list.
+    /// one-element `Tensor`; a Dict a dict with exactly its keys; a Tuple a
+    /// tuple or list.
     pub fn contains(&self, value: &Value) -> bool {
         space_codec::space_contains(self.0.spec.wire(), value)
     }
