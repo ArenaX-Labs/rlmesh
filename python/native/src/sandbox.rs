@@ -1,7 +1,6 @@
 //! Runs an env in a Docker container built around it.
 
 mod docker;
-mod error;
 mod hf;
 mod python;
 mod source;
@@ -9,11 +8,10 @@ mod wheel;
 
 use std::collections::BTreeMap;
 
-use anyhow::Result;
+use anyhow::{Result, anyhow, bail};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-pub use error::SandboxError;
 pub(crate) use python::{
     sandbox_host_identity, sandbox_reap_orphans, sandbox_session_port, sandbox_start_env,
     sandbox_stop_env,
@@ -65,13 +63,13 @@ pub enum VectorizationMode {
 }
 
 impl VectorizationMode {
-    pub fn parse(value: Option<&str>) -> std::result::Result<Self, SandboxError> {
+    pub fn parse(value: Option<&str>) -> Result<Self> {
         match value.unwrap_or("sync").trim() {
             "sync" => Ok(Self::Sync),
             "async" => Ok(Self::Async),
-            other => Err(SandboxError::invalid_option(format!(
-                "vectorization_mode must be 'sync' or 'async', got '{other}'"
-            ))),
+            other => bail!(
+                "invalid sandbox option: vectorization_mode must be 'sync' or 'async', got '{other}'"
+            ),
         }
     }
 
@@ -118,25 +116,13 @@ impl SandboxOptions {
     }
 }
 
-#[derive(Clone)]
-#[must_use = "dropping a RunResult without its container_id leaks the started container"]
-#[non_exhaustive]
-pub struct RunResult {
+/// A started container. Not `Debug`: the address holds its key.
+#[must_use = "dropping this without stopping `container_id` leaks the container"]
+pub struct Started {
     pub requested_source: String,
     pub resolved_source: String,
     pub address: String,
     pub container_id: String,
-}
-
-impl std::fmt::Debug for RunResult {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RunResult")
-            .field("requested_source", &self.requested_source)
-            .field("resolved_source", &self.resolved_source)
-            .field("address", &rlmesh_session::address::redact(&self.address))
-            .field("container_id", &self.container_id)
-            .finish()
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -155,31 +141,30 @@ pub(crate) struct EffectiveSandboxSpec {
 }
 
 impl EffectiveSandboxSpec {
-    fn resolve(
-        source: EnvironmentSourceRef,
-        options: SandboxOptions,
-    ) -> std::result::Result<Self, SandboxError> {
+    fn resolve(source: EnvironmentSourceRef, options: SandboxOptions) -> Result<Self> {
         let build_memory = options.resolved_build_memory();
 
         let base_image = validate_nonempty("base_image", options.resolved_base_image())
-            .map_err(SandboxError::invalid_option)?;
+            .map_err(failed("invalid sandbox option"))?;
         let rlmesh_package = options
             .resolved_rlmesh_package(&base_image)
-            .map_err(SandboxError::wheel)?;
-        let packages =
-            validate_specs("packages", options.packages).map_err(SandboxError::invalid_option)?;
+            .map_err(failed("rlmesh wheel resolution failed"))?;
+        let packages = validate_specs("packages", options.packages)
+            .map_err(failed("invalid sandbox option"))?;
         let imports =
-            validate_specs("imports", options.imports).map_err(SandboxError::invalid_option)?;
+            validate_specs("imports", options.imports).map_err(failed("invalid sandbox option"))?;
         validate_source_trust(
             &source,
             options.trust_remote_code,
             options.allow_unpinned_hf,
         )
-        .map_err(SandboxError::huggingface_policy)?;
+        .map_err(failed("hugging face source policy violation"))?;
         let kwargs = options.kwargs;
-        let num_envs = validate_num_envs(options.num_envs).map_err(SandboxError::invalid_option)?;
+        let num_envs =
+            validate_num_envs(options.num_envs).map_err(failed("invalid sandbox option"))?;
         let vectorization_mode = options.vectorization_mode;
-        let resolved_source = resolve_source(&source).map_err(SandboxError::source_resolution)?;
+        let resolved_source =
+            resolve_source(&source).map_err(failed("failed to resolve hugging face source"))?;
 
         let build_hash = build_hash(&BuildHashInput {
             schema_version: BOOTSTRAP_SCHEMA_VERSION,
@@ -189,7 +174,7 @@ impl EffectiveSandboxSpec {
             packages: &packages,
             imports: &imports,
         })
-        .map_err(SandboxError::invalid_option)?;
+        .map_err(failed("invalid sandbox option"))?;
 
         Ok(Self {
             requested_source: source,
@@ -216,14 +201,6 @@ impl EffectiveSandboxSpec {
             self.slug(),
             &self.build_hash[..12.min(self.build_hash.len())]
         )
-    }
-
-    pub(crate) fn requested_display(&self) -> String {
-        self.requested_source.to_string()
-    }
-
-    pub(crate) fn resolved_display(&self) -> String {
-        self.resolved_source.to_string()
     }
 }
 
@@ -288,55 +265,43 @@ fn resolve_source(source: &EnvironmentSourceRef) -> Result<source::ResolvedEnvir
 }
 
 /// Panics inside a Tokio runtime, as it makes one of its own.
-pub fn start_env(
-    source: EnvironmentSourceRef,
-    options: SandboxOptions,
-) -> std::result::Result<RunResult, SandboxError> {
+pub fn start_env(source: EnvironmentSourceRef, options: SandboxOptions) -> Result<Started> {
     let runtime = tokio::runtime::Runtime::new().map_err(|err| {
-        SandboxError::container_startup(format!("failed to create runtime: {err}"))
+        anyhow!("sandbox container failed to start: failed to create runtime: {err}")
     })?;
-    runtime.block_on(start_env_async(source, options))
-}
-
-pub async fn start_env_async(
-    source: EnvironmentSourceRef,
-    options: SandboxOptions,
-) -> std::result::Result<RunResult, SandboxError> {
     let spec = EffectiveSandboxSpec::resolve(source, options)?;
     // A failed reap must not fail the start.
     if let Err(err) = docker::reap_orphaned_containers() {
         tracing::debug!("orphan reap before sandbox start failed: {err:#}");
     }
-    let image_id = docker::ensure_image(&spec).map_err(|err| {
-        SandboxError::from_docker_op(err, |m| SandboxError::ImageBuild { message: m })
-    })?;
-    let started = docker::run_container_async(&spec, &image_id)
-        .await
-        .map_err(|err| {
-            SandboxError::from_docker_op(err, |m| SandboxError::ContainerStartup { message: m })
-        })?;
-
-    Ok(RunResult {
-        requested_source: spec.requested_display(),
-        resolved_source: spec.resolved_display(),
-        address: started.address,
-        container_id: started.container_id,
+    let image_id =
+        docker::ensure_image(&spec).map_err(docker_failed("sandbox image build failed"))?;
+    let (container_id, address) = runtime
+        .block_on(docker::run_container(&spec, &image_id))
+        .map_err(docker_failed("sandbox container failed to start"))?;
+    Ok(Started {
+        requested_source: spec.requested_source.to_string(),
+        resolved_source: spec.resolved_source.to_string(),
+        address,
+        container_id,
     })
 }
 
-pub fn stop_container(container_id: &str) -> std::result::Result<(), SandboxError> {
-    docker::stop_container(container_id)
-        .map_err(|err| SandboxError::from_docker_op(err, |m| SandboxError::Docker { message: m }))
+fn failed(what: &'static str) -> impl Fn(anyhow::Error) -> anyhow::Error {
+    move |err| anyhow!("{what}: {err}")
 }
 
-pub fn discard_container(container_id: &str) -> std::result::Result<(), SandboxError> {
-    docker::discard_container(container_id)
-        .map_err(|err| SandboxError::from_docker_op(err, |m| SandboxError::Docker { message: m }))
-}
-
-pub fn reap_orphaned_containers() -> std::result::Result<(), SandboxError> {
-    docker::reap_orphaned_containers()
-        .map_err(|err| SandboxError::from_docker_op(err, |m| SandboxError::Docker { message: m }))
+/// As [`failed`] with every cause, or that the `docker` command is missing.
+pub(crate) fn docker_failed(what: &'static str) -> impl Fn(anyhow::Error) -> anyhow::Error {
+    move |err| {
+        let io = err
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<std::io::Error>());
+        if io.is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) {
+            return anyhow!("docker command failed: docker CLI not found: {err:#}");
+        }
+        anyhow!("{what}: {err:#}")
+    }
 }
 
 pub fn default_rlmesh_package() -> String {
@@ -408,27 +373,6 @@ pub(crate) fn looks_like_full_git_sha(value: &str) -> bool {
 mod tests {
     use super::*;
 
-    #[test]
-    fn debug_leaves_the_sandbox_key_out() {
-        let (_, key) = rlmesh_session::address::launch_identity().unwrap();
-        let key = key.to_string();
-        let address = format!("127.0.0.1:1#{key}/env");
-        let run = RunResult {
-            requested_source: "gym:CartPole-v1".into(),
-            resolved_source: "gym:CartPole-v1".into(),
-            address: address.clone(),
-            container_id: "c".into(),
-        };
-        let started = docker::StartedContainer {
-            container_id: "c".into(),
-            address,
-        };
-        for shown in [format!("{run:?}"), format!("{started:?}")] {
-            assert!(!shown.contains(&key), "{}", shown.replace(&key, "<KEY>"));
-            assert!(shown.contains("#…"));
-        }
-    }
-
     #[cfg(unix)]
     #[test]
     #[allow(unsafe_code)]
@@ -498,32 +442,56 @@ mod tests {
     }
 
     #[test]
-    fn public_errors_are_typed_and_discriminable() {
-        let err = EffectiveSandboxSpec::resolve(
-            EnvironmentSourceRef::parse("CartPole-v1").unwrap(),
-            SandboxOptions {
-                num_envs: 0,
-                ..SandboxOptions::default()
-            },
-        )
-        .unwrap_err();
-        assert!(matches!(err, SandboxError::InvalidOption { .. }));
+    fn an_error_says_which_part_of_the_request_is_at_fault() {
+        let resolve = |source: &str, options| {
+            EffectiveSandboxSpec::resolve(EnvironmentSourceRef::parse(source).unwrap(), options)
+                .unwrap_err()
+                .to_string()
+        };
+        let no_envs = SandboxOptions {
+            num_envs: 0,
+            ..SandboxOptions::default()
+        };
+        assert_eq!(
+            resolve("CartPole-v1", no_envs),
+            "invalid sandbox option: num_envs must be at least 1"
+        );
+        let trusted = SandboxOptions {
+            trust_remote_code: true,
+            ..SandboxOptions::default()
+        };
+        assert!(
+            resolve("hf://org/repo@main", trusted).starts_with(
+                "hugging face source policy violation: hf:// sandbox revision must be"
+            )
+        );
+        assert_eq!(
+            VectorizationMode::parse(Some("parallel"))
+                .unwrap_err()
+                .to_string(),
+            "invalid sandbox option: vectorization_mode must be 'sync' or 'async', got 'parallel'"
+        );
+        assert_eq!(
+            EnvironmentSourceRef::parse("ftp://nope")
+                .unwrap_err()
+                .to_string(),
+            "invalid sandbox source: unsupported sandbox source 'ftp://nope'"
+        );
+    }
 
-        let err = EffectiveSandboxSpec::resolve(
-            EnvironmentSourceRef::parse("hf://org/repo@main").unwrap(),
-            SandboxOptions {
-                trust_remote_code: true,
-                ..SandboxOptions::default()
-            },
-        )
-        .unwrap_err();
-        assert!(matches!(err, SandboxError::HuggingFacePolicy { .. }));
-
-        let err = VectorizationMode::parse(Some("parallel")).unwrap_err();
-        assert!(matches!(err, SandboxError::InvalidOption { .. }));
-
-        let err = EnvironmentSourceRef::parse("ftp://nope").unwrap_err();
-        assert!(matches!(err, SandboxError::InvalidSource { .. }));
+    #[test]
+    fn a_missing_docker_is_named_whatever_it_was_to_do() {
+        use anyhow::Context;
+        let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
+        let missing = Err::<(), _>(missing)
+            .context("failed to invoke docker build")
+            .unwrap_err();
+        let text = docker_failed("sandbox image build failed")(missing).to_string();
+        assert!(text.starts_with(
+            "docker command failed: docker CLI not found: failed to invoke docker build: "
+        ));
+        let text = docker_failed("sandbox image build failed")(anyhow!("no space")).to_string();
+        assert_eq!(text, "sandbox image build failed: no space");
     }
 
     #[test]
@@ -567,7 +535,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            first.resolved_display(),
+            first.resolved_source.to_string(),
             format!("hf://org/repo@{revision}:suite/0")
         );
         assert_eq!(first.slug(), "org-repo-suite-0");

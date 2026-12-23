@@ -3,8 +3,6 @@ use std::fmt;
 use anyhow::{Result, bail};
 use serde::Serialize;
 
-use crate::sandbox::SandboxError;
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EnvironmentSourceRef {
     Gym(GymSourceRef),
@@ -13,8 +11,8 @@ pub enum EnvironmentSourceRef {
 
 impl EnvironmentSourceRef {
     /// `gym://<id>`, `hf://<repo>` or a bare Gymnasium id.
-    pub fn parse(value: &str) -> std::result::Result<Self, SandboxError> {
-        Self::parse_inner(value).map_err(SandboxError::invalid_source)
+    pub fn parse(value: &str) -> Result<Self> {
+        Self::parse_inner(value).map_err(super::failed("invalid sandbox source"))
     }
 
     fn parse_inner(value: &str) -> Result<Self> {

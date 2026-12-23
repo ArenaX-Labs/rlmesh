@@ -24,21 +24,6 @@ const OWNER_PID_NS_LABEL_KEY: &str = "rlmesh.sandbox.owner-pid-ns";
 
 const REAP_PS_FORMAT: &str = "{{.ID}}|{{.Label \"rlmesh.sandbox.owner-pid\"}}|{{.Label \"rlmesh.sandbox.owner-pid-ns\"}}|{{.State}}";
 
-#[derive(Clone)]
-pub struct StartedContainer {
-    pub container_id: String,
-    pub address: String,
-}
-
-impl std::fmt::Debug for StartedContainer {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("StartedContainer")
-            .field("container_id", &self.container_id)
-            .field("address", &rlmesh_session::address::redact(&self.address))
-            .finish()
-    }
-}
-
 /// The id of the image, built when there is none of this build hash.
 pub fn ensure_image(spec: &EffectiveSandboxSpec) -> Result<String> {
     let image_tag = &spec.image_tag();
@@ -85,10 +70,11 @@ pub fn ensure_image(spec: &EffectiveSandboxSpec) -> Result<String> {
         .ok_or_else(|| anyhow!("docker build completed but image id was not found"))
 }
 
-pub async fn run_container_async(
+/// The container's id and the address of the env in it.
+pub async fn run_container(
     spec: &EffectiveSandboxSpec,
     image_id: &str,
-) -> Result<StartedContainer> {
+) -> Result<(String, String)> {
     let container_name = format!("rlmesh-sandbox-{}-{}", spec.slug(), Uuid::new_v4().simple());
     let bootstrap_json = render_bootstrap_json(spec)?;
     let host_port = free_session_port()?;
@@ -120,10 +106,7 @@ pub async fn run_container_async(
         return Err(report);
     }
 
-    Ok(StartedContainer {
-        container_id,
-        address,
-    })
+    Ok((container_id, address))
 }
 
 /// The terminal's Ctrl-C must not end a command that starts or removes a container.

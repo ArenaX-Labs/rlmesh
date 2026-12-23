@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::{EnvironmentSourceRef, SandboxOptions, VectorizationMode};
+use super::{EnvironmentSourceRef, SandboxOptions, VectorizationMode, docker};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -37,8 +37,8 @@ def sandbox_start_env(source: str, *, base_image: str | None = None, rlmesh_pack
 pub fn sandbox_start_env(
     py: Python<'_>,
     source: &str,
-    base_image: Option<&str>,
-    rlmesh_package: Option<&str>,
+    base_image: Option<String>,
+    rlmesh_package: Option<String>,
     packages: Option<Vec<String>>,
     imports: Option<Vec<String>>,
     kwargs_json: Option<&str>,
@@ -46,28 +46,23 @@ pub fn sandbox_start_env(
     vectorization_mode: Option<&str>,
     trust_remote_code: bool,
     allow_unpinned_hf: bool,
-    build_memory: Option<&str>,
+    build_memory: Option<String>,
 ) -> PyResult<Py<PyAny>> {
-    let source = source.to_string();
-    let base_image = base_image.map(str::to_owned);
-    let rlmesh_package = rlmesh_package.map(str::to_owned);
     let packages = packages.unwrap_or_default();
     let imports = imports.unwrap_or_default();
-    let kwargs_json = kwargs_json.map(str::to_owned);
-    let build_memory = build_memory.map(str::to_owned);
     let vectorization_mode = VectorizationMode::parse(vectorization_mode)
         .map_err(|err| PyValueError::new_err(err.to_string()))?;
 
     let started = crate::gate::detach(py, move || {
-        let source_ref = EnvironmentSourceRef::parse(&source).map_err(|err| err.to_string())?;
-        let run = super::start_env(
+        let source_ref = EnvironmentSourceRef::parse(source).map_err(|err| err.to_string())?;
+        super::start_env(
             source_ref,
             SandboxOptions {
                 base_image,
                 rlmesh_package,
                 packages,
                 imports,
-                kwargs: parse_kwargs_json(kwargs_json.as_deref()).map_err(|err| err.to_string())?,
+                kwargs: parse_kwargs_json(kwargs_json).map_err(|err| err.to_string())?,
                 num_envs,
                 vectorization_mode,
                 trust_remote_code,
@@ -75,18 +70,11 @@ pub fn sandbox_start_env(
                 build_memory,
             },
         )
-        .map_err(|err| err.to_string())?;
-
-        Ok::<SandboxStartResult, String>(SandboxStartResult {
-            requested_source: run.requested_source,
-            resolved_source: run.resolved_source,
-            address: run.address,
-            container_id: run.container_id,
-        })
+        .map_err(|err| err.to_string())
     });
     let started = started.map_err(PyRuntimeError::new_err)?;
     if let Err(interrupt) = py.check_signals() {
-        let _ = crate::gate::detach(py, || super::discard_container(&started.container_id));
+        let _ = crate::gate::detach(py, || docker::discard_container(&started.container_id));
         return Err(interrupt);
     }
 
@@ -100,7 +88,6 @@ pub fn sandbox_start_env(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 #[cfg_attr(
     feature = "stub-gen",
     gen_stub_pyfunction(
@@ -114,20 +101,15 @@ def sandbox_stop_env(*, container_id: str, kill: bool = False) -> None: ...
 #[pyo3(signature = (*, container_id, kill=false))]
 /// Stops and removes a sandbox container; ``kill`` skips the grace period.
 pub fn sandbox_stop_env(py: Python<'_>, container_id: &str, kill: bool) -> PyResult<()> {
-    let container_id = container_id.to_string();
-
-    let result = crate::gate::detach(py, move || {
-        let stopped = if kill {
-            super::discard_container(&container_id)
+    crate::gate::detach(py, || {
+        if kill {
+            docker::discard_container(container_id)
         } else {
-            super::stop_container(&container_id)
-        };
-        stopped.map_err(|err| err.to_string())?;
-        Ok::<(), String>(())
-    });
-    result.map_err(PyRuntimeError::new_err)?;
-
-    Ok(())
+            docker::stop_container(container_id)
+        }
+    })
+    .map_err(super::docker_failed("docker command failed"))
+    .map_err(|err| PyRuntimeError::new_err(err.to_string()))
 }
 
 #[cfg_attr(
@@ -144,7 +126,7 @@ def sandbox_reap_orphans() -> None: ...
 pub fn sandbox_reap_orphans(py: Python<'_>) -> PyResult<()> {
     // A reaper failure must never block a serve start.
     crate::gate::detach(py, || {
-        let _ = super::reap_orphaned_containers();
+        let _ = docker::reap_orphaned_containers();
     });
     Ok(())
 }
@@ -161,7 +143,7 @@ def sandbox_session_port() -> int: ...
 )]
 #[pyfunction]
 pub fn sandbox_session_port() -> PyResult<u16> {
-    super::docker::free_session_port().map_err(|err| PyRuntimeError::new_err(err.to_string()))
+    docker::free_session_port().map_err(|err| PyRuntimeError::new_err(err.to_string()))
 }
 
 /// A fresh ``RLMESH_HOST_IDENTITY`` value (a secret) and the key of its address.
@@ -179,13 +161,6 @@ pub fn sandbox_host_identity() -> PyResult<(String, String)> {
     let (identity, key) = rlmesh_session::address::launch_identity()
         .map_err(|err| PyRuntimeError::new_err(err.to_string()))?;
     Ok((identity.to_string(), key.to_string()))
-}
-
-struct SandboxStartResult {
-    requested_source: String,
-    resolved_source: String,
-    address: String,
-    container_id: String,
 }
 
 fn parse_kwargs_json(raw: Option<&str>) -> PyResult<BTreeMap<String, serde_json::Value>> {
