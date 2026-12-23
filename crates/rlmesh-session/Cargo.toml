@@ -50,12 +50,7 @@ tracing-subscriber = { workspace = true, features = ["env-filter", "fmt"], optio
 # No `transport_multilink` or pubkey auth: both pull `rsa` (RUSTSEC-2023-0071).
 # `unstable` is the only way Zenoh sets per-publisher reliability. `internal`, which may change in
 # any release, is the only way two sessions share one link (`Transport::another_session`).
-zenoh = { workspace = true, features = [
-  "auth_usrpwd",
-  "internal",
-  "transport_tcp",
-  "unstable",
-] }
+zenoh = { workspace = true, features = ["auth_usrpwd", "internal", "transport_tcp", "unstable"] }
 zeroize = { workspace = true }
 
 [dev-dependencies]
