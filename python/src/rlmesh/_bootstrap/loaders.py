@@ -4,7 +4,7 @@ import importlib
 import importlib.util
 import itertools
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, cast
@@ -24,7 +24,6 @@ from .spec_resolution import (
     expect_str_list,
     expect_vectorization_mode,
     mapping_to_kwargs,
-    optional_any_mapping,
     optional_mapping,
     optional_str,
     select_mapping_item,
@@ -32,7 +31,6 @@ from .spec_resolution import (
 )
 
 if TYPE_CHECKING:
-    from rlmesh.numpy import NumpyValue
     from rlmesh.params import ParamSpec
 
 _HF_ENV_MODULE_COUNTER = itertools.count()
@@ -185,11 +183,9 @@ def normalize_hf_env(envs: object, *, suite: str | None, task: str | None) -> ob
             )
         return suite_value
 
-    task_mapping = optional_any_mapping(
-        suite_value, f"task mapping for suite {suite_key!r}"
-    )
-    if task_mapping is not None:
-        task_key, task_value = select_task_item(task_mapping, task, suite_key)
+    if isinstance(suite_value, Mapping):
+        tasks = cast("Mapping[object, object]", suite_value)
+        task_key, task_value = select_task_item(tasks, task, suite_key)
         if looks_like_env(task_value):
             return task_value
         raise TypeError(
@@ -214,11 +210,6 @@ def load_module_from_path(name: str, path: Path) -> ModuleType:
 
 def looks_like_env(value: object) -> bool:
     return hasattr(value, "reset") and hasattr(value, "step")
-
-
-def load_predict(entrypoint: str) -> Callable[[NumpyValue], NumpyValue]:
-    value = resolve_entrypoint(entrypoint, label="model entrypoint")
-    return cast(Callable[[Any], Any], value)
 
 
 def looks_like_policy(value: object) -> bool:
@@ -262,7 +253,7 @@ def construct_authored_model(source: Any, /, **kwargs: object) -> Any:
             "apply them; implement load(**kwargs) to consume the binding"
         )
     model.load(**resolved)
-    model._finish_load()  # pyright: ignore[reportPrivateUsage]
+    model._read_declarations()  # pyright: ignore[reportPrivateUsage]
     return model
 
 

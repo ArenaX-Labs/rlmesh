@@ -112,9 +112,9 @@ def local_edition(source: object) -> str:
 def serve_local(env: object, address: str, workflow_edition: str) -> EnvServer:
     """The server announces nothing and leaves the env's ``close()`` to its caller."""
     from .._editions import declaring
-    from .._server import EnvServer, VectorServerEnvLike, loopback
+    from .._server import EnvServer, VectorServerEnvLike, serving_for_a_run
 
-    token = loopback.set(True)
+    token = serving_for_a_run.set(True)
     try:
         with declaring(workflow_edition):
             server = EnvServer(
@@ -124,7 +124,7 @@ def serve_local(env: object, address: str, workflow_edition: str) -> EnvServer:
                 close_env_on_shutdown=False,
             )
     finally:
-        loopback.reset(token)
+        serving_for_a_run.reset(token)
     server.start()
     return server
 

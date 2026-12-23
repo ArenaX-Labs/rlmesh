@@ -12,8 +12,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .._models import RunContext, RunHooks
-from .._models._view import FrameSources
-from .constants import DEFAULT_CAMERA, NO_EPISODES, RENDER_CAMERA
+from .._models._view import RENDER_SOURCE, FrameSources
+from .constants import DEFAULT_CAMERA, NO_EPISODES
 from .frames import as_frame, read_frame
 from .schema import EpisodeRecord, MediaRef, free_index, insert
 
@@ -125,7 +125,7 @@ class CaptureHooks(RunHooks):
         self._resolved = self._explicit
         self._render: Callable[[], object] | None = None
         self._render_resolved = False
-        self._render_camera: str | None = RENDER_CAMERA if self._explicit else None
+        self._render_camera: str | None = RENDER_SOURCE if self._explicit else None
         self._disabled: set[str] = set()
         self._captured: set[str] = set()
 

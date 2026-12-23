@@ -25,7 +25,14 @@ from .._sandbox import (
 )
 from .._sandbox._model import SandboxModel
 from .._upgrade import RemoteModel
-from .._value_conversion import UNHANDLED, FrameworkBridge, ValueBridge
+from .._value_conversion import (
+    UNHANDLED,
+    FrameworkBridge,
+    ValueBridge,
+    cannot_split,
+    check_lanes,
+    stack_rows,
+)
 from ..spaces import Space
 from ..spaces import space_from_spec as _space_from_spec
 from ..specs import SpaceSpec
@@ -183,44 +190,21 @@ def _encode_leaf(value: object) -> object:
 def _stack_leaf(values: list[object]) -> object:
     import torch
 
-    if any(v is None for v in values):
-        raise ValueError(
-            f"cannot fuse a None observation leaf across {len(values)} lanes; a "
-            "batched predict needs every lane to return a value for every leaf"
-        )
-    if isinstance(values[0], (str, bytes)):
-        return list(values)
-    try:
-        if isinstance(values[0], torch.Tensor):
-            return torch.stack(cast("list[TorchTensor]", values))
-        return torch.as_tensor(values)
-    except (RuntimeError, TypeError, ValueError) as exc:
-        raise ValueError(
-            f"cannot fuse a ragged observation leaf across {len(values)} lanes "
-            "(per-lane shapes differ); a batched predict needs every non-text leaf "
-            "to stack into [N, ...]"
-        ) from exc
+    def stack(rows: list[object]) -> object:
+        if isinstance(rows[0], torch.Tensor):
+            return torch.stack(cast("list[TorchTensor]", rows))
+        return torch.as_tensor(rows)
+
+    return stack_rows(values, stack, (RuntimeError, TypeError, ValueError))
 
 
 def _unstack_leaf(value: object, n: int) -> list[object]:
     import torch
 
-    if isinstance(value, torch.Tensor):
-        if value.dim() >= 1 and value.shape[0] == n:
-            return list(torch.unbind(value, dim=0))
-        raise ValueError(
-            f"a batched predict corner must return leaves with leading batch axis "
-            f"{n}; got a torch tensor of shape {tuple(value.shape)}"
-        )
-    seq = cast("list[object] | tuple[object, ...]", value)
-    if isinstance(value, (list, tuple)) and len(seq) == n:
-        return list(seq)
-    raise ValueError(
-        f"cannot split a batched action leaf of type "
-        f"{type(cast(object, value)).__name__} into "
-        f"{n} lanes; return one batched value (leaves [{n}, ...]) or a "
-        f"per-lane list of {n} actions"
-    )
+    if not isinstance(value, torch.Tensor):
+        raise cannot_split(value, n)
+    check_lanes("torch tensor", value.shape, n)
+    return list(torch.unbind(value, dim=0))
 
 
 def _decode_owned(tensor: Tensor) -> TorchTensor:

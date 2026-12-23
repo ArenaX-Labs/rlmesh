@@ -2,11 +2,10 @@ from __future__ import annotations
 
 from typing import Any, cast, overload
 
-from .._value_conversion import ValueBridge
+from .._value_conversion import ValueBridge, identity_bridge
 from ..specs import SpaceSpec
 from ..types import Value
 from ._base import OutputT, Space
-from ._internals import NATIVE_VALUE_BRIDGE
 from .box import Box
 from .dict import Dict
 from .discrete import Discrete
@@ -46,5 +45,5 @@ def space_from_spec(
         raise ValueError(f"unsupported RLMesh space kind: {kind}")
     space = cast(Any, cls(spec))
     if bridge is None:
-        return cast(Space[Value], space._with_bridge(NATIVE_VALUE_BRIDGE))
+        return cast(Space[Value], space._with_bridge(identity_bridge))
     return cast(Space[OutputT], space._with_bridge(bridge))

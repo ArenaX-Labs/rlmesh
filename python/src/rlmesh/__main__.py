@@ -7,12 +7,27 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Callable, MutableMapping
+from pathlib import Path
 from typing import cast
-
-from ._cli.main import find_repo_root
 
 _DISTRIBUTION_ENV = "RLMESH_CLI_DISTRIBUTION"
 _PYTHON_ENV = "RLMESH_PYTHON"
+_CHECKOUT_FILES = (
+    "Cargo.toml",
+    "python/pyproject.toml",
+    "crates/rlmesh-cli/Cargo.toml",
+)
+
+
+def find_repo_root() -> Path | None:
+    try:
+        module = Path(__file__).resolve()
+    except OSError:
+        return None
+    for parent in module.parents:
+        if all((parent / name).exists() for name in _CHECKOUT_FILES):
+            return parent
+    return None
 
 
 def _load_extension_cli() -> Callable[[list[str]], int]:

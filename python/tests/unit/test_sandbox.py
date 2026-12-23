@@ -625,7 +625,7 @@ def test_an_image_built_with_rlmesh_0_1_is_refused_naming_it(
     thread = threading.Thread(target=v1_server, daemon=True)
     thread.start()
     real = _docker.Docker()
-    fake_docker.accepts = real.accepts
+    fake_docker.is_listening = real.is_listening
     fake_docker.answers_v1 = real.answers_v1
     info = sandbox.SandboxInfo(
         requested_source="old-model:0.1",

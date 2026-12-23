@@ -102,15 +102,6 @@ def optional_mapping(value: object, label: str) -> Mapping[str, object] | None:
     return expect_mapping(value, label)
 
 
-def optional_any_mapping(value: object, label: str) -> Mapping[object, object] | None:
-    _ = label
-    if value is None:
-        return None
-    if not isinstance(value, Mapping):
-        return None
-    return cast(Mapping[object, object], value)
-
-
 def _format_mapping_keys(mapping: Mapping[Any, object]) -> str:
     return ", ".join(sorted(str(key) for key in mapping.keys())) or "<none>"
 

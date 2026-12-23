@@ -44,7 +44,7 @@ from ._construct import accepts_episode_id as accepts_episode_id
 from ._construct import suppress_autoload as suppress_autoload
 from ._corners import (
     Corner,
-    Split,
+    SplitCorner,
     _forward_of,  # pyright: ignore[reportPrivateUsage]
     _normalize_chunk,  # pyright: ignore[reportPrivateUsage]
     _refusing_coroutines,  # pyright: ignore[reportPrivateUsage]
@@ -75,14 +75,13 @@ PredictFn = Callable[[ObsT], ActT]
 
 
 def _split(preprocess: Callable[[Any], Any], corner: Corner | None) -> Corner | None:
-    return None if corner is None else Split(preprocess, corner)
+    return None if corner is None else SplitCorner(preprocess, corner)
 
 
 #: Stands for a subclass that is its own policy: holding itself would be a cycle.
 _ITSELF = object()
 
-_CORNERS = ("predict", "predict_chunk", "predict_batch", "predict_chunk_batch")
-PREDICT_CORNERS = _CORNERS
+PREDICT_CORNERS = ("predict", "predict_chunk", "predict_batch", "predict_chunk_batch")
 _ModelT = TypeVar("_ModelT", bound="ModelBase[Any, Any]")
 
 _NATIVE_CHUNK_WITHOUT_CORNER = (
@@ -92,7 +91,7 @@ _NATIVE_CHUNK_WITHOUT_CORNER = (
 )
 
 
-def _served_handle(model: object) -> bool:
+def _is_sandbox_model(model: object) -> bool:
     return (
         callable(getattr(model, "session", None))
         and not isinstance(model, type)
@@ -179,7 +178,7 @@ class ModelBase(Generic[ObsT, ActT]):
     execution_horizon: int | None = None
     _preprocesses: bool = False
 
-    def _overlap(
+    def _set_up_overlap(
         self,
         predict: Corner | None,
         predict_chunk: Corner | None,
@@ -205,7 +204,7 @@ class ModelBase(Generic[ObsT, ActT]):
             predict_batch is not None or predict_chunk_batch is not None
         )
         self._predict_concurrency: Concurrency | None = None
-        self._row_predict: Corner | None = predict
+        self._authored_predict: Corner | None = predict
         if predict is None:
             if declared is not None and declared > 1:
                 raise TypeError(f"{owner}: concurrency overlaps predict(); define one")
@@ -264,7 +263,7 @@ class ModelBase(Generic[ObsT, ActT]):
 
     def _gated(self, corner: Corner | None) -> Corner | None:
         """``corner`` with its calls through the model's gate; a preprocess stage stays outside it."""
-        if not isinstance(corner, Split):
+        if not isinstance(corner, SplitCorner):
             return self._call_gate.gated(corner)
         preprocess = corner.preprocess
         calls = self._call_gate
@@ -276,7 +275,9 @@ class ModelBase(Generic[ObsT, ActT]):
             with lock:
                 return preprocess(observation)
 
-        return Split(gated_preprocess, cast("Corner", calls.gated(corner.forward)))
+        return SplitCorner(
+            gated_preprocess, cast("Corner", calls.gated(corner.forward))
+        )
 
     def _check_overlap(
         self, owner: str, limit: int | None, *, asynchronous: bool
@@ -367,7 +368,9 @@ class ModelBase(Generic[ObsT, ActT]):
         The keywords are checked against ``load``'s signature and :attr:`params` first, and a wrong
         one raises :class:`~rlmesh.params.ParamError`. A served model is built the same way.
         """
-        if all(getattr(cls, name) is getattr(ModelBase, name) for name in _CORNERS):
+        if all(
+            getattr(cls, name) is getattr(ModelBase, name) for name in PREDICT_CORNERS
+        ):
             raise TypeError(
                 f"{cls.__name__}.from_config() needs an authored Model subclass "
                 "(one that implements predict() or another predict corner); wrap "
@@ -429,7 +432,7 @@ class ModelBase(Generic[ObsT, ActT]):
                 return None
             return cast("Corner", weakly(self, getattr(self, method_name)))
 
-        corners = {name: _overridden(name) for name in _CORNERS}
+        corners = {name: _overridden(name) for name in PREDICT_CORNERS}
         self._served_address: str | None = None
         self._samples_randomly = False
         from ._coerce import RANDOM_SAMPLE
@@ -485,7 +488,7 @@ class ModelBase(Generic[ObsT, ActT]):
             coerced_on_close = coerced.on_close
             policy = coerced.policy
 
-        raw_predict = self._overlap(
+        raw_predict = self._set_up_overlap(
             raw_predict,
             raw_predict_chunk,
             raw_predict_batch,
@@ -591,13 +594,13 @@ class ModelBase(Generic[ObsT, ActT]):
             if autoload:
                 self.load()
             if autoload or policy is not self:
-                self._finish_load()
+                self._read_declarations()
 
     @property
     def _authored_policy(self) -> object | None:
         return self if self._wrapped_policy is _ITSELF else self._wrapped_policy
 
-    def _finish_load(self) -> None:
+    def _read_declarations(self) -> None:
         """Read what ``load()`` may have set, once, and refuse a declaration that cannot hold."""
         policy = self._authored_policy
         native_chunk = (
@@ -795,7 +798,7 @@ class ModelBase(Generic[ObsT, ActT]):
                         del self.__dict__["_constructing"]
                 if outermost and self.__dict__.pop("_load_pending", False):
                     self.load()
-                    self._finish_load()
+                    self._read_declarations()
 
             cls.__init__ = init  # type: ignore[method-assign]
         else:
@@ -849,7 +852,7 @@ class ModelBase(Generic[ObsT, ActT]):
     ) -> Callable[[list[Value], list[Mapping[str, Any]]], list[Value]]:
         """A row whose predict raised holds its exception; with a spec the first one fails the whole call."""
         return overlapping_predicts(
-            cast("Corner", self._row_predict),
+            cast("Corner", self._authored_predict),
             self._bridge,
             self._episode_store,
             concurrency,
@@ -928,7 +931,7 @@ class ModelBase(Generic[ObsT, ActT]):
         def preprocess_of(
             corner: Corner | None, batched: bool
         ) -> Callable[[Any], object] | None:
-            if not isinstance(corner, Split):
+            if not isinstance(corner, SplitCorner):
                 return None
             preprocess = corner.preprocess
             if batched:
@@ -947,7 +950,7 @@ class ModelBase(Generic[ObsT, ActT]):
         }
 
         def forward_of(corner: Corner) -> tuple[Corner, Callable[[Any], Any]]:
-            if isinstance(corner, Split):
+            if isinstance(corner, SplitCorner):
                 return corner.forward, lambda preprocessed: preprocessed
             return corner, observe
 
@@ -987,7 +990,7 @@ class ModelBase(Generic[ObsT, ActT]):
         def batch_input(
             corner: Corner,
         ) -> Callable[[Any, list[Mapping[str, Any]]], tuple[object, int] | None]:
-            if isinstance(corner, Split):
+            if isinstance(corner, SplitCorner):
                 return lambda preprocessed, context: (preprocessed, len(context))
 
             def fused(
@@ -1620,7 +1623,7 @@ def run(
     """
     from ._eval import RANDOM_SAMPLE
 
-    if _served_handle(model):
+    if _is_sandbox_model(model):
         removed(
             "rlmesh.run(SandboxModel(...), env)",
             "SandboxModel(...).run(env), with the sandbox on a session",

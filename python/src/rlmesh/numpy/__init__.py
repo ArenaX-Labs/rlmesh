@@ -21,7 +21,14 @@ from .._sandbox import (
 )
 from .._sandbox._model import SandboxModel
 from .._upgrade import RemoteModel
-from .._value_conversion import UNHANDLED, FrameworkBridge, ValueBridge
+from .._value_conversion import (
+    UNHANDLED,
+    FrameworkBridge,
+    ValueBridge,
+    cannot_split,
+    check_lanes,
+    stack_rows,
+)
 from ..spaces import Space
 from ..spaces import space_from_spec as _space_from_spec
 from ..specs import SpaceSpec
@@ -118,44 +125,17 @@ def _encode_leaf(value: object) -> object:
 def _stack_leaf(values: list[object]) -> object:
     import numpy as np
 
-    # A None leaf would silently become an object array.
-    if any(v is None for v in values):
-        raise ValueError(
-            f"cannot fuse a None observation leaf across {len(values)} lanes; a "
-            "batched predict needs every lane to return a value for every leaf"
-        )
-    if isinstance(values[0], (str, bytes)):
-        return list(values)
-    try:
-        return np.stack([np.asarray(v) for v in values])
-    except (ValueError, TypeError) as exc:
-        raise ValueError(
-            f"cannot fuse a ragged observation leaf across {len(values)} lanes "
-            "(per-lane shapes differ); a batched predict needs every non-text leaf "
-            "to stack into [N, ...]"
-        ) from exc
+    return stack_rows(values, lambda rows: np.stack([np.asarray(v) for v in rows]))
 
 
 def _unstack_leaf(value: object, n: int) -> list[object]:
     import numpy as np
 
-    if isinstance(value, np.ndarray):
-        arr = cast(Any, value)
-        if arr.ndim >= 1 and arr.shape[0] == n:
-            return list(arr)
-        raise ValueError(
-            f"a batched predict corner must return leaves with leading batch axis "
-            f"{n}; got a numpy array of shape {arr.shape}"
-        )
-    seq = cast("list[object] | tuple[object, ...]", value)
-    if isinstance(value, (list, tuple)) and len(seq) == n:
-        return list(seq)
-    raise ValueError(
-        f"cannot split a batched action leaf of type "
-        f"{type(cast(object, value)).__name__} into "
-        f"{n} lanes; return one batched value (leaves [{n}, ...]) or a "
-        f"per-lane list of {n} actions"
-    )
+    if not isinstance(value, np.ndarray):
+        raise cannot_split(value, n)
+    array = cast(Any, value)
+    check_lanes("numpy array", array.shape, n)
+    return list(array)
 
 
 _numpy_bridge: ValueBridge = FrameworkBridge(

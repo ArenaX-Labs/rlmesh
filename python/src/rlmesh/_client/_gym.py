@@ -4,7 +4,6 @@ import math
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, cast
 
-from ..spaces import to_gymnasium_space
 from ..spaces._internals import spec_details
 from ..specs import SpaceSpec
 
@@ -32,15 +31,10 @@ __all__ = [
     "GymEnv",
     "GymVectorEnv",
     "action_converter",
-    "gym_space",
     "observation_converter",
 ]
 
 Convert = Callable[[Any], Any]
-
-
-def gym_space(spec: SpaceSpec) -> Any:
-    return to_gymnasium_space(spec)
 
 
 def _identity(value: Any) -> Any:

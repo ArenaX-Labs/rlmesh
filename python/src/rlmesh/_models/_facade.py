@@ -256,7 +256,7 @@ class EnvTarget:
             if isinstance(payload, SandboxLifecycle):
                 if self.context is not None:
                     self.context.bind_client(payload, local=False)
-                address = self._lent.enter_context(payload._lent())  # pyright: ignore[reportPrivateUsage]
+                address = self._lent.enter_context(payload._lend_to_run())  # pyright: ignore[reportPrivateUsage]
                 return address, False, False
             if self.binding:
                 from .._upgrade import removed

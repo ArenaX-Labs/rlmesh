@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from types import TracebackType
 from typing import TYPE_CHECKING, Any, cast
 
 from .._value_conversion import encode_framework_array_batch
@@ -27,7 +26,7 @@ class RemoteVectorEnvBase(RemoteClientBase[ValueT, ActionT]):
     _single_observation_space: Space[ValueT] | None = None
     _single_action_space: Space[ActionT] | None = None
     _batched_spaces: tuple[Any, Any] | None = None
-    _gym_codecs: tuple[_gym.Convert | None, _gym.Convert] | None = None
+    _native_client = "PyVectorEnvClient"
     #: ``gymnasium.vector.VectorEnv``'s flag: its ``__del__`` closes an open env.
     closed: bool = True
 
@@ -39,21 +38,6 @@ class RemoteVectorEnvBase(RemoteClientBase[ValueT, ActionT]):
         """Let go of the env."""
         super().close()
         self.closed = True
-
-    def _make_client(
-        self,
-        address: str,
-        connect_timeout_seconds: float | None,
-        request_timeout_seconds: float | None,
-    ) -> Any:
-        from .._load_native import load_native
-
-        return load_native("PyVectorEnvClient")(
-            address,
-            connect_timeout_seconds=connect_timeout_seconds,
-            request_timeout_seconds=request_timeout_seconds,
-            **({"runtime_info": False} if self._gym_active else {}),
-        )
 
     def _adapt_metadata(self, metadata: Mapping[str, object]) -> Metadata:
         # A served list reports no mode in its metadata; the contract has the one the server runs.
@@ -70,14 +54,16 @@ class RemoteVectorEnvBase(RemoteClientBase[ValueT, ActionT]):
     def single_observation_space(self) -> Space[ValueT]:
         """The observation space of one lane."""
         if self._single_observation_space is None:
-            self._single_observation_space = self._load_observation_space()
+            self._single_observation_space = self._load_space(
+                self.observation_space_spec
+            )
         return self._single_observation_space
 
     @property
     def single_action_space(self) -> Space[ActionT]:
         """The action space of one lane."""
         if self._single_action_space is None:
-            self._single_action_space = self._load_action_space()
+            self._single_action_space = self._load_space(self.action_space_spec)
         return self._single_action_space
 
     @property
@@ -104,25 +90,13 @@ class RemoteVectorEnvBase(RemoteClientBase[ValueT, ActionT]):
             )
         return self._batched_spaces
 
-    def _codecs(self) -> tuple[_gym.Convert | None, _gym.Convert]:
-        if self._gym_codecs is None:
-            self._gym_codecs = (
-                _gym.observation_converter(self.single_observation_space, batched=True),
-                _gym.action_converter(
-                    self.single_action_space,
-                    self._space_spec("action"),
-                    batch=self.num_envs,
-                ),
-            )
-        return self._gym_codecs
-
-    def _observations(self, wire: object) -> ValueT:
-        obs = self._bridge.decode(cast("Any", wire))
-        if self._gym_values:
-            convert = self._codecs()[0]
-            if convert is not None:
-                obs = convert(obs)
-        return cast("ValueT", obs)
+    def _make_codecs(self) -> tuple[_gym.Convert | None, _gym.Convert]:
+        return (
+            _gym.observation_converter(self.single_observation_space, batched=True),
+            _gym.action_converter(
+                self.single_action_space, self.action_space_spec, batch=self.num_envs
+            ),
+        )
 
     def reset(
         self,
@@ -147,7 +121,7 @@ class RemoteVectorEnvBase(RemoteClientBase[ValueT, ActionT]):
             seeder = gym.Env if issubclass(base, gym.Env) else base
             seeder.reset(self, seed=seed if isinstance(seed, int) else None)
         obs, info = self._client.reset(seeds=seeds, options=options)
-        return self._observations(obs), info
+        return self._decode_observation(obs), info
 
     def step(self, actions: ActionT) -> tuple[ValueT, ValueT, ValueT, ValueT, StepInfo]:
         """Step all lanes with a batch of actions.
@@ -162,7 +136,7 @@ class RemoteVectorEnvBase(RemoteClientBase[ValueT, ActionT]):
             self._encode_actions(cast("ActionT", actions))
         )
         return (
-            self._observations(obs),
+            self._decode_observation(obs),
             cast("ValueT", self._bridge.decode(rewards)),
             cast("ValueT", self._bridge.decode(terminated)),
             cast("ValueT", self._bridge.decode(truncated)),
@@ -173,21 +147,9 @@ class RemoteVectorEnvBase(RemoteClientBase[ValueT, ActionT]):
         return encode_framework_array_batch(
             actions,
             bridge=self._bridge,
-            space=self._space_spec("action"),
+            space=self.action_space_spec,
             num_envs=self.num_envs,
         )
-
-    def __enter__(self) -> RemoteVectorEnvBase[ValueT, ActionT]:
-        return self
-
-    def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_val: BaseException | None,
-        exc_tb: TracebackType | None,
-    ) -> None:
-        _ = exc_type, exc_val, exc_tb
-        self.close()
 
 
 def _normalize_autoreset_mode(metadata: Mapping[str, object]) -> Metadata:
@@ -207,4 +169,4 @@ def _normalize_autoreset_mode(metadata: Mapping[str, object]) -> Metadata:
     return normalized
 
 
-__all__ = ["ActionT", "RemoteVectorEnvBase", "ValueT"]
+__all__ = ["RemoteVectorEnvBase"]

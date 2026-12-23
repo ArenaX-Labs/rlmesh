@@ -10,8 +10,8 @@ from .._rlmesh import dict_space_spec
 from .._value_conversion import ValueBridge
 from ..specs import SpaceSpec
 from ..types import Value
-from ._base import NewOutputT, Space
-from ._internals import EMPTY_SPACE_MAPPING, require_spec_kind, spec_details
+from ._base import NewOutputT, Space, native_space
+from ._internals import require_spec_kind, spec_details
 
 
 @final
@@ -35,11 +35,9 @@ class Dict(Space[Value]):
             spec = dict_space_spec(entries)
         super().__init__(spec)
         details = spec_details(spec)
-        raw_spaces = cast(
-            Mapping[str, SpaceSpec], details.get("spaces", EMPTY_SPACE_MAPPING)
-        )
+        raw_spaces = cast(Mapping[str, SpaceSpec], details.get("spaces", {}))
         self.spaces = MappingProxyType(
-            {key: _space_from_spec(child) for key, child in raw_spaces.items()}
+            {key: native_space(child) for key, child in raw_spaces.items()}
         )
 
     def keys(self) -> KeysView[str]:
@@ -75,9 +73,3 @@ class Dict(Space[Value]):
             }
         )
         return cast(Space[NewOutputT], self)
-
-
-def _space_from_spec(spec: SpaceSpec) -> Space[Value]:
-    from ._registry import space_from_spec
-
-    return space_from_spec(spec)

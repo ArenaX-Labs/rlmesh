@@ -12,11 +12,12 @@ import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, fields
 from os import PathLike, fspath
-from typing import TYPE_CHECKING, Any, TypedDict, cast
+from typing import TYPE_CHECKING, Any
 
 from .._client._endpoint import redact_address
 from .._rlmesh import names_revision_mismatch as _names_revision_mismatch
 from .._rlmesh import redact_secrets as _redact_secrets
+from ..launch import HOST_IDENTITY_VAR
 from . import _docker, _sources
 from ._sources import (
     docker_image_exists,
@@ -28,7 +29,6 @@ from ._sources import (
 #: The container answers only after the env's ``make()`` or the model's ``load()``.
 SANDBOX_REMOTE_CONNECT_TIMEOUT_SECONDS = 30.0
 
-HOST_IDENTITY_VAR = "RLMESH_HOST_IDENTITY"
 
 _READY_ATTEMPT_SECONDS = 1.0
 #: Held from picking free ports until ``docker run`` binds them.
@@ -106,29 +106,22 @@ class SandboxInfo:
         )
 
 
-class _SandboxStartInfo(TypedDict):
-    requested_source: str
-    resolved_source: str
-    address: str
-    container_id: str
-
-
 _TRANSIENT_DIAL_ERRORS = (ConnectionError, TimeoutError, OSError)
 
 
-def _base(address: str) -> tuple[str, int]:
+def _host_and_port(address: str) -> tuple[str, int]:
     host, _, port = address.split("/", 1)[0].split("#", 1)[0].rpartition(":")
     return host, int(port)
 
 
-def _accepts(address: str) -> bool:
+def _is_listening(address: str) -> bool:
     """Until something listens, joining would host the session here instead of in the container."""
-    return _docker.DOCKER.accepts(_base(address))
+    return _docker.DOCKER.is_listening(_host_and_port(address))
 
 
 def _answers_v1(address: str) -> bool:
     """Whether the image was built with rlmesh 0.1, which serves gRPC."""
-    return _docker.DOCKER.answers_v1(_base(address))
+    return _docker.DOCKER.answers_v1(_host_and_port(address))
 
 
 def wait_serving(
@@ -144,7 +137,7 @@ def wait_serving(
     while True:
         attempt = min(_READY_ATTEMPT_SECONDS, max(deadline - time.monotonic(), 0.1))
         try:
-            if not _accepts(sandbox.address):
+            if not _is_listening(sandbox.address):
                 raise ConnectionError(
                     f"nothing listens at {redact_address(sandbox.address)} yet"
                 )
@@ -240,13 +233,10 @@ def container_stopped(container_id: str) -> bool:
     return state is not None and not state.running
 
 
-CONTAINER_LOG_TAIL = 40
-
-
-def _container_logs(container_id: str, tail: int = CONTAINER_LOG_TAIL) -> str:
+def _container_logs(container_id: str) -> str:
     """For error messages: a placeholder instead of raising, and no secrets."""
     try:
-        proc = run_docker(["docker", "logs", "--tail", str(tail), container_id])
+        proc = run_docker(["docker", "logs", "--tail", "40", container_id])
     except RuntimeError as exc:
         return f"<no logs: {exc}>"
     return _redact_secrets((proc.stdout + proc.stderr).strip())
@@ -299,10 +289,10 @@ class SandboxLifecycle:
         ) -> None: ...
 
     def _detach(self) -> None:
-        raise NotImplementedError
+        super().close()  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType]
 
     @contextlib.contextmanager
-    def _lent(self) -> Iterator[str]:
+    def _lend_to_run(self) -> Iterator[str]:
         """Let go of the env for a run and take it back after.
 
         A second loan is refused before anything is let go.
@@ -703,21 +693,18 @@ def _start_build(
         fspath(build.rlmesh_package) if build.rlmesh_package is not None else None
     )
     kwargs_json = binding_json(binding) if binding else None
-    started = cast(
-        _SandboxStartInfo,
-        _docker.DOCKER.start_build(
-            source,
-            base_image=build.base_image,
-            rlmesh_package=rlmesh_package,
-            packages=string_sequence("packages", build.packages),
-            imports=string_sequence("imports", build.imports),
-            kwargs_json=kwargs_json,
-            num_envs=num_envs,
-            vectorization_mode=vectorization_mode,
-            trust_remote_code=build.trust_remote_code,
-            allow_unpinned_hf=build.allow_unpinned_hf,
-            build_memory=build.build_memory,
-        ),
+    started = _docker.DOCKER.start_build(
+        source,
+        base_image=build.base_image,
+        rlmesh_package=rlmesh_package,
+        packages=string_sequence("packages", build.packages),
+        imports=string_sequence("imports", build.imports),
+        kwargs_json=kwargs_json,
+        num_envs=num_envs,
+        vectorization_mode=vectorization_mode,
+        trust_remote_code=build.trust_remote_code,
+        allow_unpinned_hf=build.allow_unpinned_hf,
+        build_memory=build.build_memory,
     )
     return SandboxInfo(**started)
 

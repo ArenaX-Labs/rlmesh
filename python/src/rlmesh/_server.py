@@ -52,7 +52,7 @@ def _stop_server(server: PyEnvServer | PyVectorEnvServer, process: int) -> None:
 
 
 #: Set while a run serves a local env itself; that server announces nothing.
-loopback: contextvars.ContextVar[bool] = contextvars.ContextVar(
+serving_for_a_run: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "rlmesh_env_server_loopback", default=False
 )
 
@@ -234,7 +234,7 @@ class EnvServer:
             options=options,
             native_values=native_values,
             close_env_on_shutdown=close_env_on_shutdown,
-            announce=not loopback.get(),
+            announce=not serving_for_a_run.get(),
             workflow_edition=editions.pop(),
         )
         self._finalizer = weakref.finalize(

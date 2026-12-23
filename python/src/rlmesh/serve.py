@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 from ._authoring import render_binding
 from ._entrypoint import resolve_entrypoint
+from .launch import HOST_IDENTITY_VAR as _HOST_IDENTITY_VAR
 
 _ENTRY = time.monotonic()
 
@@ -133,7 +134,6 @@ if TYPE_CHECKING:
 __all__ = ["main", "serve_env", "serve_model", "startup_marks"]
 
 _ADDRESS = "0.0.0.0:7447"
-_HOST_IDENTITY_VAR = "RLMESH_HOST_IDENTITY"
 _READY_FILE_VAR = "RLMESH_READY_FILE"
 _PROTECTION_VAR = "RLMESH_PAIR_PROTECTION"
 _PROTECTIONS = ("integrity", "encrypted")
@@ -154,7 +154,7 @@ def _lane_mode_refusal(named: str, lane_mode: str | None) -> str | None:
 
 
 #: What a lane's child process can resolve again.
-_entrypoint_text: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+_env_entrypoint: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "rlmesh_serve_entrypoint", default=None
 )
 
@@ -704,7 +704,7 @@ def serve_env(
             edition=resolve_workflow_edition(edition_declared_by(env_source)),
             vectorization_mode=vectorization_mode,
             make_kwargs=make_kwargs,
-            entrypoint=_entrypoint_text.get(),
+            entrypoint=_env_entrypoint.get(),
             device=device,
         )
         if target is not None:
@@ -829,7 +829,7 @@ def _execute(
     try:
         if plan.kind == "env":
             env = resolve(plan.target, label="env entrypoint")
-            _entrypoint_text.set(plan.target)
+            _env_entrypoint.set(plan.target)
             _mark("imports")
             binding = render_binding(env, plan.render_size) | plan.binding
             _refuse_unlaunched_wide_bind(

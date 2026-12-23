@@ -21,26 +21,14 @@ def _reentry_text(what: str) -> str:
     )
 
 
-def _ignore(*_args: object) -> None:
-    return None
-
-
 class ModelCalls:
-    def __init__(
-        self,
-        *,
-        on_admit: Callable[[int], object] = _ignore,
-        on_closing: Callable[[], object] = _ignore,
-    ) -> None:
-        self._on_admit = on_admit
-        self._on_closing = on_closing
+    def __init__(self) -> None:
         self._next_ticket = 0
         self._serving_ticket = 0
         self._state = threading.Condition()
         self._owner: int | None = None
         self._phase: str = "open"
         self._closing_thread: int | None = None
-        self._refuse = False
         self._serves: dict[int, Callable[[], None]] = {}
         self._next_serve = 0
         self._inside: Callable[[], bool] = lambda: False
@@ -58,12 +46,12 @@ class ModelCalls:
 
     def check_open(self, what: str) -> None:
         self.check_not_reentrant(what)
-        if self._phase != "open":
+        if self.closed:
             raise RuntimeError(CLOSED_TEXT)
 
     @property
     def closed(self) -> bool:
-        return self._refuse
+        return self._phase != "open"
 
     def _run(
         self,
@@ -74,13 +62,12 @@ class ModelCalls:
         hook: bool = False,
     ) -> _R | None:
         with self._state:
-            if self._refuse:
+            if self.closed:
                 if hook:
                     return None
                 raise RuntimeError(CLOSED_TEXT)
             ticket = self._next_ticket
             self._next_ticket += 1
-            self._on_admit(ticket)
             self._state.notify_all()
             self._state.wait_for(lambda: self._serving_ticket == ticket)
             self._owner = threading.get_ident()
@@ -94,13 +81,13 @@ class ModelCalls:
 
     def call(self, fn: Callable[..., _R], *args: Any, **kwargs: Any) -> _R:
         self.check_not_reentrant("a corner call")
-        if self._refuse:
+        if self.closed:
             raise RuntimeError(CLOSED_TEXT)
         return self._run(fn, args, kwargs)  # type: ignore[return-value]
 
     def hook(self, fn: Callable[..., object], *args: Any) -> None:
         """Run one episode hook; after ``close()`` it does nothing."""
-        if self._refuse:
+        if self.closed:
             return
         self.check_not_reentrant("a model hook")
         self._run(fn, args, hook=True)
@@ -119,7 +106,7 @@ class ModelCalls:
     def register_serve(self, stop: Callable[[], None]) -> int:
         self.check_open("serve()")
         with self._state:
-            if self._phase != "open":
+            if self.closed:
                 raise RuntimeError(CLOSED_TEXT)
             token = self._next_serve
             self._next_serve += 1
@@ -145,8 +132,6 @@ class ModelCalls:
                 self._state.wait_for(lambda: self._phase == "closed")
                 return False
             self._phase = "closing"
-            self._refuse = True
-            self._on_closing()
             admitted = self._next_ticket
             self._closing_thread = threading.get_ident()
             stops = list(self._serves.values())
@@ -156,7 +141,6 @@ class ModelCalls:
             self._state.wait_for(
                 lambda: not self._serves and self._serving_ticket == admitted
             )
-        self._refuse = True
         return True
 
     def run_close_hook(self, hook: Callable[[], object]) -> None:
@@ -168,7 +152,6 @@ class ModelCalls:
 
     def finish_close(self) -> None:
         with self._state:
-            self._refuse = True
             self._phase = "closed"
             self._closing_thread = None
             self._state.notify_all()

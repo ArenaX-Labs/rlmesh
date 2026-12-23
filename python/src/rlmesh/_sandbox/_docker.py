@@ -59,7 +59,7 @@ class Docker:
         return shutil.which("docker") is not None
 
     def run(
-        self, cmd: list[str], *, timeout: float, env: Mapping[str, str] | None
+        self, cmd: list[str], *, timeout: float
     ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             cmd,
@@ -67,7 +67,6 @@ class Docker:
             text=True,
             check=False,
             timeout=timeout,
-            env=None if env is None else {**os.environ, **env},
         )
 
     def start(
@@ -174,7 +173,7 @@ class Docker:
             **_OUT_OF_REACH,
         )
 
-    def accepts(self, base: tuple[str, int]) -> bool:
+    def is_listening(self, base: tuple[str, int]) -> bool:
         try:
             with socket.create_connection(base, timeout=0.5):
                 return True
