@@ -67,7 +67,6 @@ __all__ = [
     "PyEpisodeArtifacts",
     "PyModel",
     "PyVectorEnvClient",
-    "PyVectorEnvServer",
     "PyVideoWriter",
     "PyViewer",
     "RESAMPLES",
@@ -571,7 +570,7 @@ class PyEnvClient:
 @typing.final
 class PyEnvServer:
     r"""
-    Serves one env, or a list of them as the lanes of one endpoint.
+    Serves one env, a list of them as the lanes of one endpoint, or a vector env.
     """
     @property
     def env_contract(self) -> EnvContract:
@@ -583,9 +582,10 @@ class PyEnvServer:
         r"""
         Alias of ``env_contract``.
         """
-    def __new__(cls, env: typing.Any, address: typing.Optional[builtins.str] = None, *, options: typing.Optional[ServeOptions] = None, native_values: builtins.bool = ..., close_env_on_shutdown: builtins.bool = ..., announce: builtins.bool = ..., workflow_edition: typing.Optional[builtins.str] = None) -> PyEnvServer:
+    def __new__(cls, env: typing.Any, address: typing.Optional[builtins.str] = None, *, vector: builtins.bool = ..., options: typing.Optional[ServeOptions] = None, native_values: builtins.bool = ..., close_env_on_shutdown: builtins.bool = ..., announce: builtins.bool = ..., workflow_edition: typing.Optional[builtins.str] = None) -> PyEnvServer:
         r"""
-        ``env`` is a ``gymnasium.Env``, or a list of them to serve as lanes.
+        ``env`` is a ``gymnasium.Env``, a list of them to serve as lanes, or with ``vector`` a
+        ``gymnasium.vector.VectorEnv``.
         """
     def address(self) -> builtins.str:
         r"""
@@ -661,22 +661,6 @@ class PyVectorEnvClient:
     def step(self, actions: object) -> tuple[Value, Value, Value, Value, StepInfo]: ...
     def render(self, env_index: int = 0) -> Value | None: ...
     def close(self) -> None: ...
-
-@typing.final
-class PyVectorEnvServer:
-    @property
-    def env_contract(self) -> EnvContract: ...
-    @property
-    def spec(self) -> EnvContract: ...
-    def __new__(cls, env: typing.Any, address: typing.Optional[builtins.str] = None, *, options: typing.Optional[ServeOptions] = None, native_values: builtins.bool = ..., close_env_on_shutdown: builtins.bool = ..., announce: builtins.bool = ..., workflow_edition: typing.Optional[builtins.str] = None) -> PyVectorEnvServer:
-        r"""
-        ``env`` is a ``gymnasium.vector.VectorEnv``.
-        """
-    def address(self) -> builtins.str: ...
-    def serve(self) -> None: ...
-    def start(self) -> None: ...
-    def wait(self, timeout: typing.Optional[builtins.float] = None) -> builtins.bool: ...
-    def shutdown(self) -> None: ...
 
 @typing.final
 class PyVideoWriter:
