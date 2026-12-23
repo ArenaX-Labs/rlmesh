@@ -9,8 +9,8 @@ type Transform = dyn Fn(&Value) -> Result<Value> + Send + Sync;
 
 /// A callback a spec names: a custom input, given the raw observation, or one arm of a custom
 /// encoding, given a flat rotation vector. Register it with
-/// [`register_entrypoint`](crate::ext::register_entrypoint) under the name the spec carries.
-/// Clones and equality retain its construction identity.
+/// [`register_entrypoint`](crate::ext::register_entrypoint) under the name the spec carries. Equal
+/// only to its clones.
 #[derive(Clone)]
 pub struct ObsTransform(Arc<Transform>);
 
