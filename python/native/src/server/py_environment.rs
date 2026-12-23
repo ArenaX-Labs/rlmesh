@@ -3,17 +3,14 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use rlmesh::binding::Edge;
 use rlmesh::binding::env::{
-    CloseRequest, CloseRequest as SingleCloseRequest, CloseResult as SingleCloseResult, EnvError,
-    EnvErrorCode, EnvRuntimeError, RenderFrame as NativeRenderFrame, RenderRequest,
-    RenderRequest as SingleRenderRequest, RenderResult, RenderResult as SingleRenderResult,
-    ResetRequest as SingleResetRequest, ResetResult as SingleResetResult,
-    StepRequest as SingleStepRequest, StepResult as SingleStepResult,
+    EndpointPhases, Env as RLMeshEnv, VectorEnv as RLMeshVectorEnv,
+    VectorResetRequest as EnvResetRequest, VectorResetResult as EnvResetResult,
+    VectorStepRequest as EnvStepRequest, VectorStepResult as EnvStepResult,
 };
 use rlmesh::binding::env::{
-    EndpointPhases, Env as RLMeshEnv, VectorCloseResult as EnvCloseResult,
-    VectorEnv as RLMeshVectorEnv, VectorResetRequest as EnvResetRequest,
-    VectorResetResult as EnvResetResult, VectorStepRequest as EnvStepRequest,
-    VectorStepResult as EnvStepResult,
+    EnvError, EnvErrorCode, EnvRuntimeError, RenderFrame as NativeRenderFrame, RenderRequest,
+    RenderResult, ResetRequest as SingleResetRequest, ResetResult as SingleResetResult,
+    StepRequest as SingleStepRequest, StepResult as SingleStepResult,
 };
 use rlmesh_spaces::spaces::{PolicyOutcome, SpaceSpec, ValidationPolicy};
 use rlmesh_spaces::{EnvContract, MetaMap, MetaValue, SpaceValue};
@@ -284,12 +281,12 @@ impl PyServerEnv {
                 // On this thread, where the envs were made, and each whatever the others did.
                 let mut closed = Ok(());
                 for lane in lanes {
-                    let lane = lane.close(CloseRequest).await.map(|_| ());
+                    let lane = lane.close().await;
                     closed = closed.and(lane);
                 }
                 closed
             }
-            PyServerEnv::Vector(env) => env.close(CloseRequest).await.map(|_| ()),
+            PyServerEnv::Vector(env) => env.close().await,
         }
     }
 }
@@ -781,7 +778,6 @@ impl PyEnvironment {
         Ok(SingleResetResult {
             observation: Some(observation),
             info,
-            episode_id: None,
         })
     }
 
@@ -922,10 +918,7 @@ impl PyEnvironment {
     }
 
     #[tracing::instrument(name = "rlmesh.server.render", skip_all, fields(num_envs = self.num_envs))]
-    async fn render_single(
-        &mut self,
-        req: SingleRenderRequest,
-    ) -> Result<SingleRenderResult, EnvError> {
+    async fn render_single(&mut self, req: RenderRequest) -> Result<RenderResult, EnvError> {
         self.ensure_single_env("render")?;
         if matches!(req.env_index, Some(index) if index != 0) {
             return Err(EnvError::new(
@@ -972,16 +965,13 @@ impl PyEnvironment {
         let frame_bytes = result.as_ref().map(|raw| raw.len()).unwrap_or(0);
         let _ = total_guard.finish(frame_bytes);
 
-        Ok(SingleRenderResult {
+        Ok(RenderResult {
             frame: result.map(|raw| NativeRenderFrame { frame: raw }),
         })
     }
 
     #[tracing::instrument(name = "rlmesh.server.close", skip_all, fields(num_envs = self.num_envs))]
-    async fn close_single(
-        &mut self,
-        _req: SingleCloseRequest,
-    ) -> Result<SingleCloseResult, EnvError> {
+    async fn close_single(&mut self) -> Result<(), EnvError> {
         self.ensure_single_env("close")?;
 
         let total_guard = self.profiler.start("server.close.total");
@@ -1005,7 +995,7 @@ impl PyEnvironment {
 
         let _ = total_guard.finish(0);
         self.profiler.log_summary_once();
-        Ok(SingleCloseResult)
+        Ok(())
     }
 
     #[tracing::instrument(name = "rlmesh.server.reset", skip_all, fields(num_envs = self.num_envs))]
@@ -1084,11 +1074,7 @@ impl PyEnvironment {
         }
         inject_conformance_warnings(&mut info, warnings);
 
-        Ok(EnvResetResult {
-            observations,
-            info,
-            episode_ids: vec![],
-        })
+        Ok(EnvResetResult { observations, info })
     }
 
     #[tracing::instrument(name = "rlmesh.server.step", skip_all, fields(num_envs = self.num_envs))]
@@ -1207,8 +1193,6 @@ impl PyEnvironment {
             terminated,
             truncated,
             info,
-            completed_episodes: vec![],
-            episode_ids: vec![],
         })
     }
 
@@ -1257,10 +1241,7 @@ impl PyEnvironment {
     }
 
     #[tracing::instrument(name = "rlmesh.server.close", skip_all, fields(num_envs = self.num_envs))]
-    async fn close_vector(
-        &mut self,
-        _req: CloseRequest,
-    ) -> Result<EnvCloseResult, EnvRuntimeError> {
+    async fn close_vector(&mut self) -> Result<(), EnvRuntimeError> {
         let total_guard = self.profiler.start("server.close.total");
         let env = crate::gate::attach(|py| self.env.clone_ref(py));
         let profiler = Arc::clone(&self.profiler);
@@ -1282,10 +1263,7 @@ impl PyEnvironment {
 
         let _ = total_guard.finish(0);
         self.profiler.log_summary_once();
-
-        Ok(EnvCloseResult {
-            final_episodes: vec![],
-        })
+        Ok(())
     }
 }
 
@@ -1333,22 +1311,16 @@ impl RLMeshEnv for PySingleEnv {
             .map_err(env_error_to_runtime_error)
     }
 
-    async fn render(
-        &mut self,
-        req: SingleRenderRequest,
-    ) -> Result<SingleRenderResult, EnvRuntimeError> {
+    async fn render(&mut self, req: RenderRequest) -> Result<RenderResult, EnvRuntimeError> {
         self.0
             .render_single(req)
             .await
             .map_err(env_error_to_runtime_error)
     }
 
-    async fn close(
-        &mut self,
-        req: SingleCloseRequest,
-    ) -> Result<SingleCloseResult, EnvRuntimeError> {
+    async fn close(&mut self) -> Result<(), EnvRuntimeError> {
         self.0
-            .close_single(req)
+            .close_single()
             .await
             .map_err(env_error_to_runtime_error)
     }
@@ -1392,8 +1364,8 @@ impl RLMeshVectorEnv for PyVectorEnv {
         self.0.render_vector(req).await
     }
 
-    async fn close(&mut self, req: CloseRequest) -> Result<EnvCloseResult, EnvRuntimeError> {
-        self.0.close_vector(req).await
+    async fn close(&mut self) -> Result<(), EnvRuntimeError> {
+        self.0.close_vector().await
     }
 
     fn take_last_phases(&mut self) -> EndpointPhases {

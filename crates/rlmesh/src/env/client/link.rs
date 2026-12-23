@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use rlmesh_spaces::MetaMap;
 
-use super::episodes::Episodes;
-use crate::env::types::StepResult as VectorStepResult;
+use super::episodes::{Ended, Episodes};
+use crate::lockstep::Step;
 use crate::{Error, Result, binding::spaces};
 
 pub(super) fn spaces_of(
@@ -104,7 +104,7 @@ impl Link {
             .reset(&lanes, &seeds, options.as_ref(), timeout)
             .await
             .map_err(lockstep_error)?;
-        self.episodes.reset(&lanes, &seeds, &episode_ids);
+        self.episodes.reset(&lanes, &episode_ids);
         Ok((reset.observations, reset.info))
     }
 
@@ -131,10 +131,10 @@ impl Link {
     pub(super) async fn step(
         &mut self,
         actions: &[spaces::SpaceValue],
-        episode_ids: Vec<String>,
+        episode_ids: &[String],
         timeout: Option<Duration>,
         known: &mut bool,
-    ) -> Result<VectorStepResult> {
+    ) -> Result<(Step, Vec<Ended>)> {
         let step = self
             .client
             .step(&[], actions, timeout)
@@ -143,18 +143,9 @@ impl Link {
                 *known = outcome_known(&error);
                 lockstep_error(error)
             })?;
-        let mut result = VectorStepResult {
-            observations: step.observations,
-            rewards: step.rewards,
-            terminated: step.terminated,
-            truncated: step.truncated,
-            info: step.info,
-            completed_episodes: Vec::new(),
-            episode_ids: Vec::new(),
-        };
         let mode = self.client.info().contract.autoreset_mode;
-        result.completed_episodes = self.episodes.step(&result, &episode_ids, mode);
-        Ok(result)
+        let ended = self.episodes.step(&step, episode_ids, mode);
+        Ok((step, ended))
     }
 
     pub(super) async fn render(

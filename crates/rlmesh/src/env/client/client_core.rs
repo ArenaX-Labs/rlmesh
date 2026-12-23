@@ -6,7 +6,7 @@ use std::time::Duration;
 use rlmesh_spaces::{MetaMap, MetaValue};
 use tokio_util::sync::CancellationToken;
 
-use super::episodes::Episodes;
+use super::episodes::{Ended, Episodes};
 use super::link::{Link, lockstep_error, no_env_at, spaces_of, wire_lane};
 use super::{
     CLOSE_GRACE, RUNTIME_INFO_KEYS, RemoteEnvOptions, bounded, normalize_connect_address,
@@ -267,17 +267,9 @@ impl EnvClientCore {
         )
     }
 
-    fn call_timeout(&self, timeout_ms: i64) -> Option<Duration> {
-        match u64::try_from(timeout_ms) {
-            Ok(ms) if ms > 0 => Some(Duration::from_millis(ms)),
-            _ => self.request_timeout,
-        }
-    }
-
-    /// No `env_indices` means every lane. A nonzero `timeout_ms` replaces the client's own bound.
+    /// No `env_indices` means every lane.
     pub async fn reset(&mut self, req: VectorResetRequest) -> Result<VectorResetResult> {
         self.check_open()?;
-        let timeout = self.call_timeout(req.timeout_ms);
         let env_indices = req
             .env_indices
             .into_iter()
@@ -291,8 +283,7 @@ impl EnvClientCore {
                     .and_then(wire_lane)
             })
             .collect::<Result<Vec<u32>>>()?;
-        self.reset_lanes(req.seeds, req.options, env_indices, timeout)
-            .await
+        self.reset_lanes(req.seeds, req.options, env_indices).await
     }
 
     async fn reset_lanes(
@@ -300,8 +291,8 @@ impl EnvClientCore {
         seeds: Vec<i64>,
         options: Option<MetaMap>,
         env_indices: Vec<u32>,
-        timeout: Option<Duration>,
     ) -> Result<VectorResetResult> {
+        let timeout = self.request_timeout;
         let lanes: Vec<usize> = if env_indices.is_empty() {
             (0..self.num_envs).collect()
         } else {
@@ -341,13 +332,12 @@ impl EnvClientCore {
         Ok(VectorResetResult {
             observations,
             info: Some(info),
-            episode_ids: self.episode_ids.clone(),
         })
     }
 
     pub async fn plan(&mut self, actions: Vec<spaces::SpaceValue>) -> Result<()> {
         self.check_open()?;
-        let timeout = self.call_timeout(0);
+        let timeout = self.request_timeout;
         let inner = &mut self.inner;
         bounded(timeout, inner.plan(&actions, timeout)).await
     }
@@ -356,7 +346,7 @@ impl EnvClientCore {
     /// after a reset that failed and after a step whose outcome is unknown.
     pub async fn step(&mut self, req: VectorStepRequest) -> Result<VectorStepResult> {
         self.check_open()?;
-        let timeout = self.call_timeout(req.timeout_ms);
+        let timeout = self.request_timeout;
         validate_action_count(&req.actions, self.num_envs)
             .map_err(|error| Error::Environment(EnvironmentError::from_wire(error)))?;
         if self.unsettled.contains(&true) {
@@ -367,25 +357,16 @@ impl EnvClientCore {
                 self.name
             )));
         }
-        let pushed_ids = self.episode_ids.clone();
         let inner = &mut self.inner;
         let mut known = false;
         self.unsettled.fill(true);
         let stepped = bounded(
             timeout,
-            inner.step(&req.actions, pushed_ids, timeout, &mut known),
+            inner.step(&req.actions, &self.episode_ids, timeout, &mut known),
         )
         .await;
         self.unsettled.fill(!known && stepped.is_err());
-        let VectorStepResult {
-            observations,
-            rewards,
-            terminated,
-            truncated,
-            info,
-            completed_episodes,
-            ..
-        } = stepped.map_err(|err| {
+        let (mut result, ended) = stepped.map_err(|err| {
             if self.unsettled.contains(&true) {
                 may_have_run(err)
             } else {
@@ -395,25 +376,25 @@ impl EnvClientCore {
 
         let env_count = self.num_envs;
         for check in [
-            validate_count(&observations, env_count, "observations"),
-            validate_count(&terminated, env_count, "terminated values"),
-            validate_count(&truncated, env_count, "truncated values"),
-            validate_count(&rewards, env_count, "rewards values"),
+            validate_count(&result.observations, env_count, "observations"),
+            validate_count(&result.terminated, env_count, "terminated values"),
+            validate_count(&result.truncated, env_count, "truncated values"),
+            validate_count(&result.rewards, env_count, "rewards values"),
         ] {
             check.map_err(|error| Error::Environment(EnvironmentError::from_wire(error)))?;
         }
 
-        let mut info = info.unwrap_or_default();
+        let mut info = result.info.take().unwrap_or_default();
         let ids = self.episode_ids_value();
         self.insert_runtime_info(&mut info, "episode_ids", ids);
         let completed = if self.num_envs == 1 {
             // An episode a reset cut off carries the id that reset replaced.
-            completed_episodes
+            ended
                 .iter()
-                .filter(|ended| ended.episode_id == self.episode_ids[0])
+                .filter(|ended| ended.id == self.episode_ids[0])
                 .count()
         } else {
-            completed_episodes.len()
+            ended.len()
         };
         self.insert_runtime_info(
             &mut info,
@@ -421,20 +402,10 @@ impl EnvClientCore {
             MetaValue::Int(i64::try_from(completed).unwrap_or(i64::MAX)),
         );
 
-        let result = VectorStepResult {
-            observations,
-            rewards,
-            terminated,
-            truncated,
-            info: Some(info),
-            episode_ids: self.episode_ids.clone(),
-            completed_episodes,
-        };
+        result.info = Some(info);
         if self.env_contract.autoreset_mode != spaces::types::AutoresetMode::Disabled {
-            for completed in &result.completed_episodes {
-                if let Some(slot) = self.episode_ids.get_mut(completed.env_index as usize) {
-                    *slot = crate::mint_id();
-                }
+            for Ended { lane, .. } in ended {
+                self.episode_ids[lane] = crate::mint_id();
             }
         }
         Ok(result)
@@ -476,10 +447,7 @@ impl EnvClientCore {
     ) -> Result<(Vec<Value>, InfoDict)> {
         self.check_open()?;
         let options = options.map(meta_codec::metadata_to_wire).transpose()?;
-        let timeout = self.request_timeout;
-        let result = self
-            .reset_lanes(seeds, options, env_indices, timeout)
-            .await?;
+        let result = self.reset_lanes(seeds, options, env_indices).await?;
         let lanes = result
             .observations
             .into_iter()
@@ -500,12 +468,7 @@ impl EnvClientCore {
             .iter()
             .map(|action| space_codec::action_to_space(&self.action_space, action))
             .collect::<Result<Vec<_>>>()?;
-        let result = self
-            .step(VectorStepRequest {
-                actions,
-                timeout_ms: 0,
-            })
-            .await?;
+        let result = self.step(VectorStepRequest { actions }).await?;
         let lanes = result
             .observations
             .into_iter()

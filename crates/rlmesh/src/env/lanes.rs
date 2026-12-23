@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 
 use super::error::EnvRuntimeError;
-use super::request::{self, CloseRequest, RenderRequest, RenderResult};
+use super::request::{self, RenderRequest, RenderResult};
 use super::traits::Env;
 use crate::binding::spaces::{self, MetaMap, MetaValue};
 use crate::timing::{EndpointPhases, elapsed_ns};
@@ -26,10 +26,7 @@ enum Job {
     ),
     Render(RenderRequest, oneshot::Sender<LaneReply<RenderResult>>),
     Plan(Vec<spaces::SpaceValue>, oneshot::Sender<LaneReply<()>>),
-    Close(
-        CloseRequest,
-        oneshot::Sender<LaneReply<request::CloseResult>>,
-    ),
+    Close(oneshot::Sender<LaneReply<()>>),
 }
 
 struct Envelope {
@@ -187,13 +184,13 @@ impl LaneEnv {
     }
 
     /// The first failure in lane order, once all have closed.
-    pub async fn close(&self, req: CloseRequest) -> Result<(), EnvRuntimeError> {
+    pub async fn close(&self) -> Result<(), EnvRuntimeError> {
         let closing = self.lanes.iter().enumerate().map(|(lane, actor)| {
             let (tx, rx) = oneshot::channel();
-            let sent = actor.send(Job::Close(req.clone(), tx), lane, false);
+            let sent = actor.send(Job::Close(tx), lane, false);
             async move {
                 sent?;
-                await_reply(rx, lane).await.map(drop)
+                await_reply(rx, lane).await.map(|((), _)| ())
             }
         });
         let mut first = Ok(());
@@ -296,8 +293,8 @@ impl LaneActor {
                             let phases = stamp(&mut env);
                             let _ = reply.send(result.map(|ok| (ok, phases)));
                         }
-                        Job::Close(req, reply) => {
-                            let result = futures::executor::block_on(env.close(req));
+                        Job::Close(reply) => {
+                            let result = futures::executor::block_on(env.close());
                             let phases = stamp(&mut env);
                             let _ = reply.send(result.map(|ok| (ok, phases)));
                         }

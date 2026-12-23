@@ -3,11 +3,11 @@
 use crate::env::error::{EnvError, EnvErrorCode, EnvRuntimeError};
 
 use super::lanes::{LaneEnv, LaneReply, batch_infos, fold_phases};
-use super::request::{self, RenderResult};
+use super::request::{self, RenderRequest, RenderResult};
 use super::traits::{Env, VectorEnv};
 use super::types::{
-    CloseRequest, RenderRequest, ResetRequest as VectorResetRequest,
-    ResetResult as VectorResetResult, StepRequest as VectorStepRequest,
+    ResetRequest as VectorResetRequest, ResetResult as VectorResetResult,
+    StepRequest as VectorStepRequest,
 };
 use crate::binding::spaces;
 use crate::timing::{EndpointPhases, elapsed_ns};
@@ -222,12 +222,10 @@ impl<E: VectorEnv> WireEnvAdapter<E> {
         lanes: &[u32],
         seeds: Vec<i64>,
         options: Option<spaces::MetaMap>,
-        timeout_ms: i64,
     ) -> Result<(VectorResetResult, EndpointPhases), EnvError> {
         let request = VectorResetRequest {
             seeds,
             options,
-            timeout_ms,
             env_indices: lane_indices_to_native(lanes),
         };
         let width = if lanes.is_empty() {
@@ -270,7 +268,6 @@ impl<E: VectorEnv> WireEnvAdapter<E> {
         &self,
         lanes: &[u32],
         actions: Vec<spaces::SpaceValue>,
-        timeout_ms: i64,
     ) -> Result<(super::types::StepResult, EndpointPhases), EnvError> {
         if !lanes.is_empty() {
             return Err(EnvError::new(
@@ -293,10 +290,7 @@ impl<E: VectorEnv> WireEnvAdapter<E> {
         let queue_ns = elapsed_ns(lock_started);
         let call_started = Instant::now();
         let result = env
-            .step(VectorStepRequest {
-                actions,
-                timeout_ms,
-            })
+            .step(VectorStepRequest { actions })
             .await
             .map_err(gym_error_to_env_error)?;
         let call_ns = elapsed_ns(call_started);
@@ -324,17 +318,13 @@ impl<E: VectorEnv> WireEnvAdapter<E> {
     async fn render_native(
         &self,
         lane: Option<usize>,
-        timeout_ms: i64,
     ) -> Result<(RenderResult, EndpointPhases), EnvError> {
         let lock_started = Instant::now();
         let mut env = self.inner.lock().await;
         let queue_ns = elapsed_ns(lock_started);
         let call_started = Instant::now();
         let result = env
-            .render(RenderRequest {
-                env_index: lane,
-                timeout_ms,
-            })
+            .render(RenderRequest { env_index: lane })
             .await
             .map_err(gym_error_to_env_error)?;
         let call_ns = elapsed_ns(call_started);
@@ -350,11 +340,11 @@ impl<E: VectorEnv> WireEnvAdapter<E> {
         ))
     }
 
-    async fn close_native(&self) -> Result<super::types::CloseResult, EnvError> {
+    async fn close_native(&self) -> Result<(), EnvError> {
         self.inner
             .lock()
             .await
-            .close(CloseRequest)
+            .close()
             .await
             .map_err(gym_error_to_env_error)
     }
@@ -392,7 +382,6 @@ impl WireLaneAdapter {
         lanes: &[u32],
         seeds: Vec<i64>,
         options: Option<spaces::MetaMap>,
-        timeout_ms: i64,
     ) -> Result<(VectorResetResult, EndpointPhases), EnvError> {
         let lanes = self.lanes_for(lanes);
         let lane_options = (0..lanes.len())
@@ -404,7 +393,6 @@ impl WireLaneAdapter {
             let request = request::ResetRequest {
                 seed: seeds.get(pos).copied(),
                 options: lane_options[pos].clone(),
-                timeout_ms,
             };
             self.lanes.reset(lane, request, lanes.len() == 1)
         }))
@@ -424,7 +412,6 @@ impl WireLaneAdapter {
             VectorResetResult {
                 observations,
                 info: batch_infos(infos, None),
-                episode_ids: Vec::new(),
             },
             lanes.len(),
             &lanes,
@@ -445,7 +432,6 @@ impl WireLaneAdapter {
         &self,
         lanes: &[u32],
         actions: Vec<spaces::SpaceValue>,
-        timeout_ms: i64,
     ) -> Result<(super::types::StepResult, EndpointPhases), EnvError> {
         let lanes = self.lanes_for(lanes);
         let mut warnings = Vec::new();
@@ -463,7 +449,6 @@ impl WireLaneAdapter {
                 lane,
                 request::StepRequest {
                     action: Some(action),
-                    timeout_ms,
                 },
                 lanes.len() == 1,
             )
@@ -528,16 +513,9 @@ impl WireLaneAdapter {
         gather_lane_results(results?, &lanes, "plan").map(|_| ())
     }
 
-    async fn render_native(
-        &self,
-        lane: usize,
-        timeout_ms: i64,
-    ) -> Result<(RenderResult, EndpointPhases), EnvError> {
+    async fn render_native(&self, lane: usize) -> Result<(RenderResult, EndpointPhases), EnvError> {
         // The lane's env is a single env, which has no other index to render.
-        let request = RenderRequest {
-            env_index: None,
-            timeout_ms,
-        };
+        let request = RenderRequest { env_index: None };
         let call_started = Instant::now();
         let (result, inner) = self
             .lanes
@@ -556,10 +534,7 @@ impl WireLaneAdapter {
     }
 
     async fn close_native(&self) -> Result<(), EnvError> {
-        self.lanes
-            .close(CloseRequest)
-            .await
-            .map_err(gym_error_to_env_error)
+        self.lanes.close().await.map_err(gym_error_to_env_error)
     }
 }
 
@@ -576,23 +551,6 @@ mod served {
         EnvironmentError {
             class,
             ..EnvironmentError::from_wire(error)
-        }
-    }
-
-    fn reset(result: super::VectorResetResult) -> Reset {
-        Reset {
-            observations: result.observations,
-            info: result.info,
-        }
-    }
-
-    fn step(result: super::super::types::StepResult) -> Step {
-        Step {
-            observations: result.observations,
-            rewards: result.rewards,
-            terminated: result.terminated,
-            truncated: result.truncated,
-            info: result.info,
         }
     }
 
@@ -628,10 +586,10 @@ mod served {
             options: Option<spaces::MetaMap>,
         ) -> Result<Reset, EnvironmentError> {
             let (result, _) = self
-                .reset_native(lanes, seeds, options, 0)
+                .reset_native(lanes, seeds, options)
                 .await
                 .map_err(failure)?;
-            Ok(reset(result))
+            Ok(result)
         }
 
         async fn step(
@@ -639,20 +597,20 @@ mod served {
             lanes: &[u32],
             actions: Vec<spaces::SpaceValue>,
         ) -> Result<Step, EnvironmentError> {
-            let (result, _) = self.step_native(lanes, actions, 0).await.map_err(failure)?;
-            Ok(step(result))
+            let (result, _) = self.step_native(lanes, actions).await.map_err(failure)?;
+            Ok(result)
         }
 
         async fn render(&self, lane: u32) -> Result<Option<Vec<u8>>, EnvironmentError> {
             let (result, _) = self
-                .render_native(Some(lane as usize), 0)
+                .render_native(Some(lane as usize))
                 .await
                 .map_err(failure)?;
             Ok(frame(result))
         }
 
         async fn close(&self) -> Result<(), EnvironmentError> {
-            self.close_native().await.map(|_| ()).map_err(failure)
+            self.close_native().await.map_err(failure)
         }
     }
 
@@ -681,10 +639,10 @@ mod served {
             options: Option<spaces::MetaMap>,
         ) -> Result<Reset, EnvironmentError> {
             let (result, _) = self
-                .reset_native(lanes, seeds, options, 0)
+                .reset_native(lanes, seeds, options)
                 .await
                 .map_err(failure)?;
-            Ok(reset(result))
+            Ok(result)
         }
 
         async fn step(
@@ -692,15 +650,12 @@ mod served {
             lanes: &[u32],
             actions: Vec<spaces::SpaceValue>,
         ) -> Result<Step, EnvironmentError> {
-            let (result, _) = self.step_native(lanes, actions, 0).await.map_err(failure)?;
-            Ok(step(result))
+            let (result, _) = self.step_native(lanes, actions).await.map_err(failure)?;
+            Ok(result)
         }
 
         async fn render(&self, lane: u32) -> Result<Option<Vec<u8>>, EnvironmentError> {
-            let (result, _) = self
-                .render_native(lane as usize, 0)
-                .await
-                .map_err(failure)?;
+            let (result, _) = self.render_native(lane as usize).await.map_err(failure)?;
             Ok(frame(result))
         }
 

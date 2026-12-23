@@ -1,15 +1,13 @@
 pub use crate::env::error::{EnvError, EnvErrorCode, EnvRuntimeError};
 pub use crate::env::lanes::call_stop;
 pub use crate::env::request::{
-    CloseRequest, CloseResult, RenderFrame, RenderRequest, RenderResult, ResetRequest, ResetResult,
-    StepRequest, StepResult,
+    RenderFrame, RenderRequest, RenderResult, ResetRequest, ResetResult, StepRequest, StepResult,
 };
 pub use crate::env::sync_wire::UNKNOWN_ENV_ID;
 pub use crate::env::traits::{Env, VectorEnv};
 pub use crate::env::types::{
-    CloseResult as VectorCloseResult, EpisodeMetadata, ResetRequest as VectorResetRequest,
-    ResetResult as VectorResetResult, StepRequest as VectorStepRequest,
-    StepResult as VectorStepResult,
+    ResetRequest as VectorResetRequest, ResetResult as VectorResetResult,
+    StepRequest as VectorStepRequest, StepResult as VectorStepResult,
 };
 pub use crate::env::wire::{WireEnvAdapter, WireLaneAdapter};
 pub use crate::timing::{EndpointPhases, lane_skew_ns};

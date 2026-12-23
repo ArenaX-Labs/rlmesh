@@ -10,14 +10,12 @@ use tokio::sync::oneshot;
 use super::batch::{encode_frame, lane_frame, split_lanes, stack_lanes};
 use super::error::EnvRuntimeError;
 use super::request::{
-    CloseRequest, CloseResult, RenderFrame, RenderRequest, RenderResult, ResetRequest, ResetResult,
-    StepRequest, StepResult,
+    RenderFrame, RenderRequest, RenderResult, ResetRequest, ResetResult, StepRequest, StepResult,
 };
 use super::traits;
 use super::types::{
-    CloseResult as VectorCloseResult, ResetRequest as VectorResetRequest,
-    ResetResult as VectorResetResult, StepRequest as VectorStepRequest,
-    StepResult as VectorStepResult,
+    ResetRequest as VectorResetRequest, ResetResult as VectorResetResult,
+    StepRequest as VectorStepRequest, StepResult as VectorStepResult,
 };
 use super::{Env, VectorEnv, VectorSeed};
 use crate::binding::spaces;
@@ -361,7 +359,6 @@ impl traits::Env for SyncLane {
             Ok(ResetResult {
                 observation: outgoing.encode_one("reset", observation)?,
                 info: info_to_wire("reset", &info)?,
-                episode_id: None,
             })
         })
         .await
@@ -420,14 +417,9 @@ impl traits::Env for SyncLane {
         .await
     }
 
-    async fn close(
-        &mut self,
-        _req: CloseRequest,
-    ) -> std::result::Result<CloseResult, EnvRuntimeError> {
+    async fn close(&mut self) -> std::result::Result<(), EnvRuntimeError> {
         self.run("close", |env| {
-            env.close()
-                .map(|()| CloseResult)
-                .map_err(|err| authored_failure("close", &err))
+            env.close().map_err(|err| authored_failure("close", &err))
         })
         .await
     }
@@ -518,7 +510,6 @@ impl traits::VectorEnv for SyncVector {
                 Ok(VectorResetResult {
                     observations: vector_observations("reset", &outgoing, observation, num_envs)?,
                     info: info_to_wire("reset", &info)?,
-                    episode_ids: Vec::new(),
                 })
             })
             .await
@@ -550,8 +541,6 @@ impl traits::VectorEnv for SyncVector {
                     terminated,
                     truncated,
                     info: info_to_wire("step", &info)?,
-                    completed_episodes: Vec::new(),
-                    episode_ids: Vec::new(),
                 })
             })
             .await
@@ -576,15 +565,10 @@ impl traits::VectorEnv for SyncVector {
             .await
     }
 
-    async fn close(
-        &mut self,
-        _req: CloseRequest,
-    ) -> std::result::Result<VectorCloseResult, EnvRuntimeError> {
+    async fn close(&mut self) -> std::result::Result<(), EnvRuntimeError> {
         self.actor
             .call("close", |env| {
-                env.close()
-                    .map(|()| VectorCloseResult::default())
-                    .map_err(|err| authored_failure("close", &err))
+                env.close().map_err(|err| authored_failure("close", &err))
             })
             .await
     }
