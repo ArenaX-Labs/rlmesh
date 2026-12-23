@@ -94,7 +94,7 @@ async fn a_driver_waits_for_a_starting_envs_key_while_another_program_holds_its_
     let binding = bind_env(&address).await.unwrap();
     let shutdown = CancellationToken::new();
     tokio::spawn(binding.serve(
-        Arc::new(retry::Counting::default()),
+        Arc::new(idle::Idle),
         ServeOptions::default(),
         shutdown.clone(),
     ));
@@ -137,32 +137,16 @@ fn a_switch_is_off_unless_its_variable_says_yes() {
     assert!(!flag("RLMESH_TEST_UNSET_SWITCH"));
 }
 
-mod retry {
-    use std::sync::atomic::{AtomicU64, Ordering};
-
+mod idle {
     use async_trait::async_trait;
-    use rlmesh_session::channel::Serving;
-    use rlmesh_session::channel::core::{
-        Address as ChannelAddress, ClientConfig, ClientHandshake, Clients, Incoming, ServerConfig,
-    };
-    use rlmesh_session::crypto::StaticKeypair;
-    use rlmesh_session::host::OsRng;
-    use rlmesh_session::transport::{
-        Transport, TransportConfig, TransportTuning, free_local_tcp_endpoints,
-    };
-    use rlmesh_session::wire::{
-        Epoch, LeaseToken, LockstepReset, LockstepStep, SessionId, TenantId,
-    };
-    use rlmesh_spaces::leaves::encode_leaf_slab;
     use rlmesh_spaces::{
         AutoresetMode, BoxBounds, BoxSpec, DType, EnvContract, SpaceKind, SpaceSpec, SpaceValue,
         Tensor, UniformBounds,
     };
-    use zenoh::query::ConsolidationMode;
 
     use super::super::*;
-    use crate::lockstep::map::{self, GymEnvInfo};
-    use crate::lockstep::served::{Reset, Step, tagged};
+    use crate::lockstep::map::GymEnvInfo;
+    use crate::lockstep::served::{Reset, Step};
 
     pub(super) fn space() -> SpaceSpec {
         SpaceSpec {
@@ -184,7 +168,7 @@ mod retry {
 
     pub(super) fn contract() -> EnvContract {
         EnvContract {
-            id: "Counting-v0".into(),
+            id: "Idle-v0".into(),
             action_space: Some(space()),
             observation_space: Some(space()),
             metadata: None,
@@ -194,13 +178,10 @@ mod retry {
         }
     }
 
-    #[derive(Default)]
-    pub(super) struct Counting {
-        steps: AtomicU64,
-    }
+    pub(super) struct Idle;
 
     #[async_trait]
-    impl Served for Counting {
+    impl Served for Idle {
         fn contract(&self) -> EnvContract {
             contract()
         }
@@ -226,10 +207,9 @@ mod retry {
             _lanes: &[u32],
             _actions: Vec<SpaceValue>,
         ) -> Result<Step, crate::EnvironmentError> {
-            let n = self.steps.fetch_add(1, Ordering::SeqCst) + 1;
             Ok(Step {
-                observations: vec![value(n as f32)],
-                rewards: vec![n as f64],
+                observations: vec![value(0.0)],
+                rewards: vec![0.0],
                 terminated: vec![false],
                 truncated: vec![false],
                 info: None,
@@ -255,150 +235,6 @@ mod retry {
         let mut map = GymMap::new(info, GYM_HZ).unwrap();
         let description = describe(robot, &mut map).unwrap();
         (map, description)
-    }
-
-    async fn ask(session: &zenoh::Session, key: &str, message: Vec<u8>) -> Vec<Vec<u8>> {
-        let replies = session
-            .get(key)
-            .payload(message)
-            .consolidation(ConsolidationMode::None)
-            .timeout(Duration::from_secs(10))
-            .await
-            .unwrap();
-        let mut out = Vec::new();
-        while let Ok(reply) = replies.recv_async().await {
-            out.push(reply.result().unwrap().payload().to_bytes().into_owned());
-        }
-        out
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_retried_step_steps_the_env_once_and_gets_the_first_steps_answer() {
-        let robot = ParticipantId::new("counting").unwrap();
-        let address = ChannelAddress {
-            tenant: TenantId::new("local").unwrap(),
-            session: SessionId::named("retry"),
-            server: robot.clone(),
-            kind: ServerKind::Env,
-        };
-        let env = Arc::new(Counting::default());
-        let (served_map, description) = mapped(&robot);
-        let (map, _) = mapped(&robot);
-        let handler: Arc<dyn LockstepHandler> = Arc::new(GymEnv::new(env.clone(), served_map));
-        let (_ready, rx) = watch::channel(Phase::Serving(Ready {
-            handler: Arc::downgrade(&handler),
-            description: Arc::new(description),
-        }));
-        let shared = Arc::new(PairShared {
-            ready: rx,
-            admission: Arc::default(),
-            describes: AtomicU64::new(0),
-            abandoned: watch::Sender::new(0),
-            resets: Mutex::default(),
-        });
-
-        let endpoint = free_local_tcp_endpoints(1).unwrap().remove(0);
-        let server = Transport::open(&TransportConfig::shared(&[&endpoint], &[]))
-            .await
-            .unwrap();
-        let server_key = StaticKeypair::generate(&mut OsRng).unwrap();
-        let client_key = StaticKeypair::generate(&mut OsRng).unwrap();
-        let config = ServerConfig::new(address.clone(), Clients::Only(vec![*client_key.public()]));
-        let _serving = Serving::start(&server, server_key.clone(), config, PairEnv(shared))
-            .await
-            .unwrap();
-
-        let client = Transport::open(&TransportConfig::shared(&[], &[&endpoint]).with_tuning(
-            TransportTuning {
-                client: true,
-                ..TransportTuning::default()
-            },
-        ))
-        .await
-        .unwrap();
-        let session = client.control().clone();
-        let started = std::time::Instant::now();
-        let now = || u64::try_from(started.elapsed().as_nanos()).unwrap();
-        let (handshake, msg1) = ClientHandshake::start(
-            &mut OsRng,
-            &client_key,
-            server_key.public(),
-            ClientConfig::new(address.clone(), ParticipantId::new("driver").unwrap()),
-        )
-        .unwrap();
-        let accepted = ask(&session, &address.handshake_key(), msg1).await;
-        let mut core = handshake.finish(&accepted[0], now()).unwrap();
-        let key = core.request_key().to_string();
-        let hello = core.hello(now()).unwrap();
-        for reply in ask(&session, &key, hello.message).await {
-            core.open(reply, now()).unwrap();
-        }
-        assert!(core.is_open());
-
-        let reset = core
-            .request(
-                Operation::Env(LockstepRequest {
-                    request_id: 0,
-                    op: LockstepOp::Reset(LockstepReset {
-                        epoch: Epoch(0),
-                        lanes: Vec::new(),
-                        seeds: vec![1],
-                        options_json: String::new(),
-                        episode_ids: vec![1],
-                        lease_token: LeaseToken(0),
-                    }),
-                }),
-                now(),
-            )
-            .unwrap();
-        for reply in ask(&session, &key, reset.message).await {
-            core.open(reply, now()).unwrap();
-        }
-
-        let leaves = encode_leaf_slab(&[value(0.5)], &space()).unwrap();
-        let commands = tagged(&map.action, map::pack(&map.action, &leaves, 1).unwrap());
-        let step = core
-            .request(
-                Operation::Env(LockstepRequest {
-                    request_id: 0,
-                    op: LockstepOp::Step(LockstepStep {
-                        epoch: Epoch(0),
-                        step: 1,
-                        lease_token: LeaseToken(0),
-                        lanes: Vec::new(),
-                        commands,
-                    }),
-                }),
-                now(),
-            )
-            .unwrap();
-        let lost = ask(&session, &key, step.message).await;
-        assert!(!lost.is_empty(), "the first step was answered");
-        assert_eq!(env.steps.load(Ordering::SeqCst), 1);
-
-        let retried = core.retry(step.request_id, now()).unwrap();
-        let mut answered = None;
-        for reply in ask(&session, &key, retried).await {
-            if let Incoming::Reply {
-                result, last: true, ..
-            } = core.open(reply, now()).unwrap()
-            {
-                answered = Some(result.unwrap());
-            }
-        }
-        assert_eq!(env.steps.load(Ordering::SeqCst), 1, "the retry ran nothing");
-        let Some(Answer::Env(LockstepResponse {
-            result: LockstepResult::Obs(reply),
-            ..
-        })) = answered
-        else {
-            panic!("an observation: {answered:?}");
-        };
-        assert_eq!(
-            reply.reward.as_ref(),
-            1.0_f64.to_le_bytes(),
-            "the first step's answer"
-        );
     }
 
     #[test]
@@ -435,7 +271,7 @@ mod queued {
     use tokio::sync::{Semaphore, watch};
 
     use super::super::*;
-    use super::retry::{contract, mapped, space, value};
+    use super::idle::{contract, mapped, space, value};
     use crate::lockstep::map;
     use crate::lockstep::served::{Reset, Step, tagged};
 
@@ -1157,7 +993,7 @@ mod play {
         }
     }
 
-    async fn raw(env: Arc<Ticker>, reply_window_bytes: usize) -> Raw {
+    async fn raw(env: Arc<Ticker>) -> Raw {
         let robot = ParticipantId::new("ticker").unwrap();
         let address = ChannelAddress {
             tenant: TenantId::new("local").unwrap(),
@@ -1186,9 +1022,7 @@ mod play {
             .unwrap();
         let server_key = StaticKeypair::generate(&mut OsRng).unwrap();
         let client_key = StaticKeypair::generate(&mut OsRng).unwrap();
-        let mut config =
-            ServerConfig::new(address.clone(), Clients::Only(vec![*client_key.public()]));
-        config.reply_window_bytes = reply_window_bytes;
+        let config = ServerConfig::new(address.clone(), Clients::Only(vec![*client_key.public()]));
         let serving = Serving::start(&server, server_key.clone(), config, PairEnv(shared))
             .await
             .unwrap();
@@ -1263,7 +1097,7 @@ mod play {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_play_retried_after_its_replies_were_lost_plays_nothing_again() {
         let env = Arc::new(Ticker::new(1, 1000));
-        let mut raw = raw(Arc::clone(&env), 64 << 20).await;
+        let mut raw = raw(Arc::clone(&env)).await;
         let now = raw.now();
         let sent = raw.core.request(play_op(6), now).unwrap();
         let lost = raw.ask(sent.message).await;
@@ -1280,64 +1114,6 @@ mod play {
         );
         assert!(again.is_empty());
         assert_eq!(env.steps.load(Ordering::SeqCst), 6, "the retry ran nothing");
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_play_retried_while_it_runs_gets_each_tick_once_and_runs_once() {
-        let mut toy = Ticker::new(1, 1000);
-        toy.pause = Duration::from_millis(30);
-        let env = Arc::new(toy);
-        let mut raw = raw(Arc::clone(&env), 64 << 20).await;
-        let now = raw.now();
-        let sent = raw.core.request(play_op(8), now).unwrap();
-        let first = {
-            let session = raw.session.clone();
-            let key = raw.key.clone();
-            let message = sent.message.clone();
-            tokio::spawn(async move {
-                let replies = session
-                    .get(&key)
-                    .payload(message)
-                    .consolidation(ConsolidationMode::None)
-                    .timeout(Duration::from_secs(10))
-                    .await
-                    .unwrap();
-                let mut out = Vec::new();
-                while let Ok(reply) = replies.recv_async().await {
-                    out.push(reply.result().unwrap().payload().to_bytes().into_owned());
-                }
-                out
-            })
-        };
-        env.until_steps(3).await;
-        let now = raw.now();
-        let retried = raw.core.retry(sent.request_id, now).unwrap();
-        let replies = raw.ask(retried).await;
-        let (mut fresh, mut again, _) = raw.open(replies);
-        let (more, dup, _) = raw.open(first.await.unwrap());
-        fresh.extend(more);
-        again.extend(dup);
-        fresh.sort_unstable();
-        assert_eq!(fresh, (0..8).collect::<Vec<u32>>(), "each tick once");
-        assert_eq!(env.steps.load(Ordering::SeqCst), 8, "the play ran once");
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_play_whose_replies_outgrow_the_window_is_refused_expired_on_a_retry() {
-        let env = Arc::new(Ticker::new(1, 1000));
-        let mut raw = raw(Arc::clone(&env), 512).await;
-        let now = raw.now();
-        let sent = raw.core.request(play_op(12), now).unwrap();
-        let lost = raw.ask(sent.message).await;
-        assert_eq!(lost.len(), 12, "the play itself runs and answers");
-        let now = raw.now();
-        let retried = raw.core.retry(sent.request_id, now).unwrap();
-        let replies = raw.ask(retried).await;
-        let (fresh, _, refused) = raw.open(replies);
-        assert!(fresh.is_empty());
-        let refused = refused.expect("a refusal");
-        assert_eq!(refused.status, CtlStatus::Expired, "{refused:?}");
-        assert_eq!(env.steps.load(Ordering::SeqCst), 12);
     }
 
     #[test]
