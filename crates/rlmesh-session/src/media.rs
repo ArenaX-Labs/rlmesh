@@ -15,9 +15,7 @@ const BUCKET_NS: i64 = 100_000_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Offer {
-    Queued {
-        bytes: usize,
-    },
+    Queued { bytes: usize },
     OverBudget,
     Coalesced,
 }

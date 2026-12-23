@@ -53,15 +53,9 @@ pub enum ObserveError {
     #[error("start skipped: {0:?}")]
     Skipped(Skip),
     #[error("{entry}: {source}")]
-    Decode {
-        entry: String,
-        source: SessionError,
-    },
+    Decode { entry: String, source: SessionError },
     #[error("{entry}: {source}")]
-    Apply {
-        entry: String,
-        source: ApplyError,
-    },
+    Apply { entry: String, source: ApplyError },
 }
 
 pub struct Inputs {

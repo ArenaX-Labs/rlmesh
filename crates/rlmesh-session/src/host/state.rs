@@ -73,9 +73,17 @@ pub(in crate::host) enum Input {
         query: QueryId,
         payload: Option<Vec<u8>>,
     },
-    Ctl { query: QueryId, payload: Vec<u8> },
-    StateQuery { query: QueryId },
-    ViewQuery { query: QueryId, key: String },
+    Ctl {
+        query: QueryId,
+        payload: Vec<u8>,
+    },
+    StateQuery {
+        query: QueryId,
+    },
+    ViewQuery {
+        query: QueryId,
+        key: String,
+    },
     Heartbeat {
         from: ParticipantId,
         heartbeat: Heartbeat,
@@ -86,7 +94,10 @@ pub(in crate::host) enum Input {
         generation: u32,
         report: ParticipantReport,
     },
-    Presence { key: String, deleted: bool },
+    Presence {
+        key: String,
+        deleted: bool,
+    },
     Access(Change),
     Tick {
         heartbeats: Vec<(ParticipantId, Heartbeat, i64)>,
@@ -108,15 +119,23 @@ pub(in crate::host) enum Topic {
 /// Carried out in order.
 #[derive(Debug)]
 pub(in crate::host) enum Output {
-    Reply { query: QueryId, payload: Vec<u8> },
+    Reply {
+        query: QueryId,
+        payload: Vec<u8>,
+    },
     /// The signed state, then its signed header alone.
     StateReply {
         query: QueryId,
         state: Vec<u8>,
         header: Result<Vec<u8>, String>,
     },
-    Discard { query: QueryId },
-    Publish { topic: Topic, payload: Vec<u8> },
+    Discard {
+        query: QueryId,
+    },
+    Publish {
+        topic: Topic,
+        payload: Vec<u8>,
+    },
     DeclareEcho {
         participant: ParticipantId,
         generation: u32,

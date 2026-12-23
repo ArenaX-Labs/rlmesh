@@ -33,10 +33,7 @@ pub enum RecordError {
         "recording {path} is in format {format}; this rlmesh reads format {RECORDING_FORMAT} \
          (upgrade rlmesh)"
     )]
-    Format {
-        path: PathBuf,
-        format: String,
-    },
+    Format { path: PathBuf, format: String },
 }
 
 /// A file without a format record is format 1.
