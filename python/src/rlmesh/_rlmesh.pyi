@@ -577,11 +577,6 @@ class PyEnvServer:
         r"""
         The contract it serves.
         """
-    @property
-    def spec(self) -> EnvContract:
-        r"""
-        Alias of ``env_contract``.
-        """
     def __new__(cls, env: typing.Any, address: typing.Optional[builtins.str] = None, *, vector: builtins.bool = ..., options: typing.Optional[ServeOptions] = None, native_values: builtins.bool = ..., close_env_on_shutdown: builtins.bool = ..., announce: builtins.bool = ..., workflow_edition: typing.Optional[builtins.str] = None) -> PyEnvServer:
         r"""
         ``env`` is a ``gymnasium.Env``, a list of them to serve as lanes, or with ``vector`` a

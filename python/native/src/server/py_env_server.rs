@@ -152,13 +152,6 @@ impl PyEnvServer {
         env_contract_to_py(py, &self.env_contract)
     }
 
-    /// Alias of ``env_contract``.
-    #[getter]
-    #[gen_stub(override_return_type(type_repr = "EnvContract", imports = ()))]
-    fn spec<'py>(&self, py: Python<'py>) -> PyResult<Py<PyAny>> {
-        env_contract_to_py(py, &self.env_contract)
-    }
-
     /// Serve until stopped. Every call of the env runs on this thread, where a simulator made on
     /// the main thread needs it. Python's lock is free in between, for other threads.
     fn serve(&self, py: Python<'_>) -> PyResult<()> {
