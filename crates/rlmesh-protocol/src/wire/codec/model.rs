@@ -1,5 +1,3 @@
-//! Served-model requests and replies.
-
 use super::lockstep::{endpoint_timing_from_pb, endpoint_timing_to_pb};
 use super::pb;
 use crate::prelude::*;
@@ -62,13 +60,11 @@ fn fault_from_pb(fault: pb::ModelFault) -> ModelFault {
     }
 }
 
-/// Encodes a request to a served model.
 pub fn encode_model_request(request: &ModelRequest) -> Vec<u8> {
     model_request_to_pb(request).encode_to_vec()
 }
 
-/// Appends an encoded request to a served model to `out`, the same bytes as
-/// [`encode_model_request`]: a large slab is shared with the request, not copied.
+/// A large slab is shared with the request, not copied.
 pub fn encode_model_request_into(request: &ModelRequest, out: &mut Segments) {
     model_request_to_pb(request).encode_raw(out);
 }
@@ -132,8 +128,7 @@ pub(super) fn model_request_to_pb(request: &ModelRequest) -> pb::ModelRequest {
     pb::ModelRequest { kind: Some(kind) }
 }
 
-/// Decodes a request to a served model. The slabs slice a `buf` that is [`Bytes`] (no copy),
-/// and are copied once out of any other buffer.
+/// Slabs slice a `buf` that is `Bytes`, and are copied once out of any other buffer.
 pub fn decode_model_request(buf: impl Buf) -> Result<ModelRequest, WireError> {
     model_request_from_pb(pb::ModelRequest::decode(buf)?)
 }
@@ -209,7 +204,6 @@ pub(super) fn model_request_from_pb(request: pb::ModelRequest) -> Result<ModelRe
     })
 }
 
-/// Encodes a served model's reply and what the model measured answering.
 pub fn encode_model_reply(reply: &ModelReply, timing: Option<&EndpointTiming>) -> Vec<u8> {
     model_reply_to_pb(reply, timing).encode_to_vec()
 }
@@ -263,8 +257,6 @@ pub(super) fn model_reply_to_pb(
     }
 }
 
-/// Decodes a served model's reply and its timing. The slabs slice `buf`
-/// (no copy).
 pub fn decode_model_reply(buf: Bytes) -> Result<(ModelReply, Option<EndpointTiming>), WireError> {
     model_reply_from_pb(pb::ModelReply::decode(buf)?)
 }

@@ -1,124 +1,95 @@
-//! Heartbeats and clock pings.
-
 #[allow(unused_imports)]
 use crate::prelude::*;
 
 use crate::wire::authority::Mode;
 use crate::wire::ids::{ChannelId, Epoch, ParticipantId};
 
-/// One NTP-style exchange: `t1`/`t4` in the participant's clock, `t2`/`t3` in
-/// the host's.
+/// `t1`/`t4` in the participant's clock, `t2`/`t3` in the host's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TimingSample {
-    /// The heartbeat it belongs to.
     pub seq: u64,
-    /// Participant clock at send.
     pub t1_ns: i64,
-    /// Host clock at receipt.
     pub t2_ns: i64,
-    /// Host clock at the echo's send.
     pub t3_ns: i64,
-    /// Participant clock at the echo's receipt.
     pub t4_ns: i64,
 }
 
 impl TimingSample {
-    /// θ = ((t2 − t1) + (t3 − t4)) / 2: host minus participant, floored.
-    ///
-    /// For any non-negative one-way delays the true offset lies within δ/2
-    /// ([`Self::rtt_ns`]) of this midpoint.
+    /// θ = ((t2 − t1) + (t3 − t4)) / 2, floored: for any non-negative one-way delays the true
+    /// offset lies within δ/2 of it.
     pub fn offset_ns(&self) -> i64 {
         let sum = (i128::from(self.t2_ns) - i128::from(self.t1_ns))
             + (i128::from(self.t3_ns) - i128::from(self.t4_ns));
         i64::try_from(sum.div_euclid(2)).unwrap_or(if sum < 0 { i64::MIN } else { i64::MAX })
     }
 
-    /// δ = (t4 − t1) − (t3 − t2): the round trip less the host's hold time.
+    /// δ = (t4 − t1) − (t3 − t2).
     pub fn rtt_ns(&self) -> i64 {
         let rtt = (i128::from(self.t4_ns) - i128::from(self.t1_ns))
             - (i128::from(self.t3_ns) - i128::from(self.t2_ns));
         i64::try_from(rtt).unwrap_or(if rtt < 0 { i64::MIN } else { i64::MAX })
     }
 
-    /// A sample is usable when both clocks moved forward across it.
+    /// Both clocks moved forward across it.
     pub fn is_valid(&self) -> bool {
         self.t4_ns >= self.t1_ns && self.t3_ns >= self.t2_ns && self.rtt_ns() >= 0
     }
 }
 
-/// A participant's self-reported health.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Health {
-    /// Unknown (an older peer, or not reported).
+    /// An older peer, or not reported.
     #[default]
     Unknown,
-    /// Fine.
     Ok,
-    /// Working, but slow or lossy.
     Degraded,
     /// Should not be trusted with a lease.
     Unhealthy,
 }
 
-/// Participant to host, on the control class.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Heartbeat {
-    /// The sender (must match the key).
+    /// Must match the key.
     pub participant: ParticipantId,
-    /// The sender's view of the epoch.
     pub epoch: Epoch,
-    /// The sender's view of the mode.
     pub mode: Mode,
-    /// Per-sender sequence number.
     pub seq: u64,
-    /// Participant clock at send.
     pub t1_ns: i64,
-    /// The previous exchange, completed with its t4.
+    /// Completed with its t4.
     pub previous: Option<TimingSample>,
-    /// The newest sample seq received per subscribed channel.
+    /// The newest seq received per subscribed channel.
     pub last_seq_seen: Vec<(ChannelId, u64)>,
-    /// Edges: the seq of the newest accepted chunk (zero when none).
+    /// Zero when none.
     pub last_chunk_accepted: u64,
-    /// Edges: the seq of the newest applied chunk (zero when none).
+    /// Zero when none.
     pub last_chunk_applied: u64,
-    /// Edges: queued actions.
     pub queue_depth: u32,
-    /// Self-reported health.
     pub health: Health,
-    /// Edges: chunks refused since attach, by reason (nonzero only).
+    /// Since attach, nonzero only.
     pub rejected: Vec<(crate::edge::Rejection, u64)>,
-    /// Edges: one per edge whose newest clock judgement refused a chunk.
+    /// One per edge whose newest clock judgement refused a chunk.
     pub clock_refused: Vec<ClockRefusal>,
-    /// Edges: how each commanded part's chunks arrived since attach.
     pub chunk_timing: Vec<ChunkTiming>,
-    /// Edges: chunks accepted since attach.
     pub chunks_accepted: u64,
     /// A board on the datagram path: its end's counters.
     pub datagram: Option<DatagramStats>,
 }
 
-/// Lateness buckets of [`ChunkTiming::late_ms`]: `[0, 1)` ms, then
-/// `[2^(i-1), 2^i)` ms for `i` in 1..7, and the last from 64 ms up.
+/// `[0, 1)` ms, then `[2^(i-1), 2^i)` ms for `i` in 1..7, and the last from 64 ms up.
 pub const LATE_BUCKETS: usize = 8;
 
-/// How one commanded part's chunks arrived at its edge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChunkTiming {
-    /// The commandable part.
     pub channel: ChannelId,
-    /// Chunks that reached the edge, whatever became of them.
+    /// Whatever became of them.
     pub received: u64,
-    /// Chunks it accepted.
     pub accepted: u64,
     /// Gaps in the seqs of accepted chunks under one lease token.
     pub lost: u32,
-    /// Accepted chunks by lateness on arrival against their first slot
-    /// ([`LATE_BUCKETS`]).
+    /// Accepted chunks by lateness on arrival against their first slot.
     pub late_ms: [u32; LATE_BUCKETS],
-    /// The latest any accepted chunk arrived, in microseconds.
     pub late_max_us: u32,
-    /// The longest time between two accepted chunks under one lease token,
-    /// in microseconds.
+    /// Between two accepted chunks under one lease token.
     pub gap_max_us: u32,
 }
 
@@ -137,7 +108,6 @@ impl Default for ChunkTiming {
 }
 
 impl ChunkTiming {
-    /// The bucket of a chunk `late_ns` late.
     pub fn bucket(late_ns: i64) -> usize {
         let ms = late_ns.max(0).unsigned_abs() / 1_000_000;
         if ms == 0 {
@@ -147,7 +117,6 @@ impl ChunkTiming {
         }
     }
 
-    /// Counts an accepted chunk `late_ns` late.
     pub fn late(&mut self, late_ns: i64) {
         let slot = &mut self.late_ms[Self::bucket(late_ns)];
         *slot = slot.saturating_add(1);
@@ -155,50 +124,37 @@ impl ChunkTiming {
         self.late_max_us = self.late_max_us.max(us);
     }
 
-    /// Counts `gap_ns` between two accepted chunks.
     pub fn gap(&mut self, gap_ns: i64) {
         let us = u32::try_from(gap_ns.max(0).unsigned_abs() / 1000).unwrap_or(u32::MAX);
         self.gap_max_us = self.gap_max_us.max(us);
     }
 }
 
-/// One end of a robot's datagram path: what it sent, and what it received
-/// by the other end's statistics sequence.
+/// One end's: what it sent, and what it received by the other end's statistics sequence.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DatagramStats {
-    /// The path carries the robot's realtime parts now.
+    /// It carries the robot's realtime parts now.
     pub active: bool,
-    /// Datagrams sent.
     pub sent: u64,
-    /// Datagrams received that opened.
     pub received: u64,
-    /// Gaps in the statistics sequence of those received.
     pub lost: u64,
-    /// Those that arrived after a later one.
     pub reordered: u64,
-    /// Received but unreadable, or failed to open under the route's key.
     pub unopened: u64,
     /// Times this end gave the path up for the session's own.
     pub fallbacks: u32,
 }
 
-/// Why an edge is refusing chunks as
-/// [`Rejection::ClockUncertain`](crate::edge::Rejection::ClockUncertain).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClockRefusal {
-    /// The part whose chunk it refused.
     pub channel: ChannelId,
     /// Whose clock mapping is over the bound.
     pub participant: ParticipantId,
-    /// The mapping's measured error.
     pub error_ns: u64,
-    /// The bound the edge held it to.
     pub bound_ns: u64,
 }
 
 impl ClockRefusal {
-    /// The refusal `clocks` (`(whose, error)`) earn a chunk for `channel` under
-    /// `bound_ns`, naming the worst clock; `None` when every one is within it.
+    /// Names the worst clock; `None` when every one is within `bound_ns`.
     pub fn judge(
         channel: ChannelId,
         bound_ns: u64,
@@ -214,7 +170,6 @@ impl ClockRefusal {
         })
     }
 
-    /// The refusal in words, for `robot`'s part at `path`.
     pub fn explain(&self, robot: &ParticipantId, path: &str) -> String {
         let whose = if self.participant == *robot {
             String::new()
@@ -238,23 +193,16 @@ fn millis_text(ns: u64) -> String {
     }
 }
 
-/// Host to participant, on the control class.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HeartbeatEcho {
-    /// The heartbeat's seq.
     pub seq: u64,
-    /// The heartbeat's t1.
     pub t1_ns: i64,
-    /// Host clock at the heartbeat's receipt.
     pub t2_ns: i64,
-    /// Host clock at the echo's send.
     pub t3_ns: i64,
-    /// The host's epoch.
     pub epoch: Epoch,
 }
 
 impl HeartbeatEcho {
-    /// Completes the exchange with the participant's receive time.
     pub fn complete(&self, t4_ns: i64) -> TimingSample {
         TimingSample {
             seq: self.seq,

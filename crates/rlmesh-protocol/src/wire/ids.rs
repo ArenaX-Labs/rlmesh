@@ -1,6 +1,3 @@
-//! Identifiers: sessions, tenants, participants, channels, epochs, lease
-//! tokens and binding fingerprints.
-
 #[allow(unused_imports)]
 use crate::prelude::*;
 
@@ -11,15 +8,11 @@ use uuid::Uuid;
 
 use crate::wire::error::Unread;
 
-/// An id that cannot be used: it is malformed or would break the key layout.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("invalid {kind} {value:?}: {reason}")]
 pub struct IdError {
-    /// What kind of id it was meant to be.
     pub kind: &'static str,
-    /// The offending value.
     pub value: String,
-    /// Why it was refused.
     pub reason: String,
 }
 
@@ -33,22 +26,19 @@ impl IdError {
     }
 }
 
-/// A session id: a UUIDv7, so fresh ids sort by creation time, or a named
-/// session's UUIDv8 ([`SessionId::named`]).
+/// A UUIDv7, or a named session's UUIDv8.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SessionId(Uuid);
 
 impl SessionId {
-    /// A fresh UUIDv7. Not on wasm32-unknown-unknown, which has no clock or
-    /// RNG of its own: a browser takes the id it is given.
+    /// Not on wasm32-unknown-unknown, which has no clock or RNG of its own.
     #[cfg(not(any(all(target_arch = "wasm32", target_os = "unknown"), target_os = "none")))]
     pub fn new() -> Self {
         Self(Uuid::now_v7())
     }
 
-    /// The session a human name (`bench-3`, `default`) identifies: a UUIDv8 of the
-    /// name's hash, the same in every process, so participants that name a session
-    /// meet in it without exchanging its id.
+    /// A UUIDv8 of the name's hash, so participants that name a session meet in it without
+    /// exchanging its id.
     pub fn named(name: &str) -> Self {
         let hash = blake3::hash(format!("rlmesh.session.v1:{name}").as_bytes());
         let mut bytes = [0_u8; 16];
@@ -87,7 +77,7 @@ impl FromStr for SessionId {
     }
 }
 
-/// The longest id that fits one key chunk.
+/// Fits one key chunk.
 pub const MAX_ID_LEN: usize = 128;
 
 fn validate_key_chunk(kind: &'static str, value: &str) -> Result<(), IdError> {
@@ -107,19 +97,17 @@ fn validate_key_chunk(kind: &'static str, value: &str) -> Result<(), IdError> {
     }
 }
 
-/// A participant id, unique within a session and safe as a key chunk.
+/// Unique within a session and safe as a key chunk.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ParticipantId(String);
 
 impl ParticipantId {
-    /// Validates `id` as a key chunk.
     pub fn new(id: impl Into<String>) -> Result<Self, IdError> {
         let id = id.into();
         validate_key_chunk("participant id", &id)?;
         Ok(Self(id))
     }
 
-    /// The id as a string.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -163,19 +151,17 @@ impl FromStr for ParticipantId {
     }
 }
 
-/// A tenant namespace, safe as a key chunk.
+/// Safe as a key chunk.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TenantId(String);
 
 impl TenantId {
-    /// Validates `id` as a key chunk.
     pub fn new(id: impl Into<String>) -> Result<Self, IdError> {
         let id = id.into();
         validate_key_chunk("tenant id", &id)?;
         Ok(Self(id))
     }
 
-    /// The id as a string.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -195,8 +181,8 @@ impl FromStr for TenantId {
     }
 }
 
-/// A stream, by its in-session id. The host assigns it and never reuses it within the
-/// session, so an id names one immutable schema for the session's life. Zero is "none".
+/// Never reused within the session, so it names one immutable schema for the session's life. Zero
+/// is "none".
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ChannelId(pub u32);
 
@@ -206,16 +192,13 @@ impl fmt::Display for ChannelId {
     }
 }
 
-/// The host's epoch. It only increases; messages from an older one are
-/// dropped. Zero means "unchecked" on the wire, so sessions start at 1.
+/// It only increases; messages from an older one are dropped. Zero means "unchecked" on the wire.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Epoch(pub u64);
 
 impl Epoch {
-    /// The epoch a fresh session starts in.
     pub const FIRST: Self = Self(1);
 
-    /// The next epoch.
     #[must_use]
     pub fn next(self) -> Self {
         Self(self.0.saturating_add(1))
@@ -228,8 +211,8 @@ impl fmt::Display for Epoch {
     }
 }
 
-/// A lease token: unique and increasing within a session, so a preemption
-/// always issues a token the old holder has never seen (a fencing token).
+/// Increasing within a session, so a preemption always issues a token the old holder has never
+/// seen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct LeaseToken(pub u64);
 
@@ -239,18 +222,14 @@ impl fmt::Display for LeaseToken {
     }
 }
 
-/// A binding's 8-byte fingerprint: what a lease is bound to and every chunk
-/// under it carries.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Fingerprint(pub [u8; 8]);
 
 impl Fingerprint {
-    /// The fingerprint as wire bytes.
     pub fn as_bytes(&self) -> &[u8; 8] {
         &self.0
     }
 
-    /// From wire bytes: exactly eight.
     pub fn from_slice(bytes: &[u8]) -> Option<Self> {
         bytes.try_into().ok().map(Self)
     }

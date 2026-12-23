@@ -1,6 +1,3 @@
-//! The authority snapshot and its parts: participants, leases, reasons,
-//! clocks, bindings, contracts and demands.
-
 use super::convert::{
     clock_mode_from_pb, clock_mode_to_pb, collect, fingerprint_from_pb, mode_from_pb, mode_to_pb,
     priority_from_pb, priority_to_pb, role_from_pb, role_to_pb,
@@ -22,22 +19,18 @@ use crate::wire::contract::{ActionGrid, ContractMode, Demand, Plan, StreamContra
 use crate::wire::error::WireError;
 use crate::wire::ids::{ChannelId, Epoch, LeaseToken, ParticipantId};
 
-/// Encodes an authority snapshot.
 pub fn encode_state(state: &AuthoritySnapshot) -> Vec<u8> {
     state_to_pb(state).encode_to_vec()
 }
 
-/// Decodes an authority snapshot.
 pub fn decode_state(buf: &[u8]) -> Result<AuthoritySnapshot, WireError> {
     state_from_pb(pb::AuthorityState::decode(buf)?)
 }
 
-/// Encodes one controller's binding record.
 pub fn encode_binding(binding: &BindingRecord) -> Vec<u8> {
     binding_to_pb(binding).encode_to_vec()
 }
 
-/// Decodes one controller's binding record.
 pub fn decode_binding(buf: &[u8]) -> Result<BindingRecord, WireError> {
     binding_from_pb(pb::BindingRecord::decode(buf)?)
 }

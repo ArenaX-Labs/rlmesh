@@ -1,5 +1,3 @@
-//! Pairing messages.
-
 use super::convert::bytes32;
 use super::ctl::{error_from_pb, error_to_pb};
 use super::pb;
@@ -12,7 +10,6 @@ use crate::wire::authority::CtlError;
 use crate::wire::error::WireError;
 use crate::wire::pair::{PairInfo, PairNonce, PairReply, PairRequest, PairStep};
 
-/// Encodes a pairing packet.
 pub fn encode_pair_request(request: &PairRequest) -> Vec<u8> {
     use pb::pair_request::Step;
     let step = match &request.step {
@@ -27,7 +24,6 @@ pub fn encode_pair_request(request: &PairRequest) -> Vec<u8> {
     .encode_to_vec()
 }
 
-/// Decodes a pairing packet.
 pub fn decode_pair_request(buf: &[u8]) -> Result<PairRequest, WireError> {
     use pb::pair_request::Step;
     let request = pb::PairRequest::decode(buf)?;
@@ -43,7 +39,6 @@ pub fn decode_pair_request(buf: &[u8]) -> Result<PairRequest, WireError> {
     Ok(PairRequest { exchange, step })
 }
 
-/// Encodes rlmeshd's answer to a pairing packet.
 pub fn encode_pair_reply(reply: &PairReply) -> Vec<u8> {
     use pb::pair_reply::Step;
     let step = match reply {
@@ -54,7 +49,6 @@ pub fn encode_pair_reply(reply: &PairReply) -> Vec<u8> {
     pb::PairReply { step: Some(step) }.encode_to_vec()
 }
 
-/// Decodes rlmeshd's answer to a pairing packet.
 pub fn decode_pair_reply(buf: &[u8]) -> Result<PairReply, WireError> {
     use pb::pair_reply::Step;
     match pb::PairReply::decode(buf)?.step {
@@ -65,7 +59,6 @@ pub fn decode_pair_reply(buf: &[u8]) -> Result<PairReply, WireError> {
     }
 }
 
-/// Encodes `PairCommit { c }`.
 pub fn encode_pair_commit(c: &[u8; 32]) -> Vec<u8> {
     pb::PairCommit {
         c: Bytes::copy_from_slice(c),
@@ -73,12 +66,10 @@ pub fn encode_pair_commit(c: &[u8; 32]) -> Vec<u8> {
     .encode_to_vec()
 }
 
-/// Decodes `PairCommit`: `C`.
 pub fn decode_pair_commit(buf: &[u8]) -> Result<[u8; 32], WireError> {
     bytes32("pair commit", "c", &pb::PairCommit::decode(buf)?.c)
 }
 
-/// Encodes `PairNonce`.
 pub fn encode_pair_nonce(nonce: &PairNonce) -> Vec<u8> {
     pb::PairNonce {
         ni: Bytes::copy_from_slice(&nonce.ni),
@@ -88,7 +79,6 @@ pub fn encode_pair_nonce(nonce: &PairNonce) -> Vec<u8> {
     .encode_to_vec()
 }
 
-/// Decodes `PairNonce`.
 pub fn decode_pair_nonce(buf: &[u8]) -> Result<PairNonce, WireError> {
     let nonce = pb::PairNonce::decode(buf)?;
     Ok(PairNonce {
@@ -98,7 +88,6 @@ pub fn decode_pair_nonce(buf: &[u8]) -> Result<PairNonce, WireError> {
     })
 }
 
-/// Encodes `PairReveal { nr }`.
 pub fn encode_pair_reveal(nr: &[u8; 32]) -> Vec<u8> {
     pb::PairReveal {
         nr: Bytes::copy_from_slice(nr),
@@ -106,17 +95,14 @@ pub fn encode_pair_reveal(nr: &[u8; 32]) -> Vec<u8> {
     .encode_to_vec()
 }
 
-/// Decodes `PairReveal`: `Nr`.
 pub fn decode_pair_reveal(buf: &[u8]) -> Result<[u8; 32], WireError> {
     bytes32("pair reveal", "nr", &pb::PairReveal::decode(buf)?.nr)
 }
 
-/// Encodes `PairWait {}`.
 pub fn encode_pair_wait() -> Vec<u8> {
     pb::PairWait {}.encode_to_vec()
 }
 
-/// Encodes `PairResult`: the approved machine's details, or the refusal.
 pub fn encode_pair_result(result: &Result<PairInfo, CtlError>) -> Vec<u8> {
     use pb::pair_result::R;
     let r = match result {
@@ -131,7 +117,6 @@ pub fn encode_pair_result(result: &Result<PairInfo, CtlError>) -> Vec<u8> {
     pb::PairResult { r: Some(r) }.encode_to_vec()
 }
 
-/// Decodes `PairResult`.
 pub fn decode_pair_result(buf: &[u8]) -> Result<Result<PairInfo, CtlError>, WireError> {
     use pb::pair_result::R;
     match pb::PairResult::decode(buf)?.r {

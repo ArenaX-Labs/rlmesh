@@ -1,5 +1,3 @@
-//! Heartbeats, their echoes, participant reports and the host's health.
-
 use super::convert::{mode_from_pb, mode_to_pb};
 use super::pb;
 use crate::prelude::*;
@@ -16,7 +14,6 @@ use crate::wire::heartbeat::{
 use crate::wire::ids::{ChannelId, Epoch, ParticipantId};
 use crate::wire::report::{ParticipantReport, PublisherCounters, RunCounters};
 
-/// Encodes a heartbeat.
 pub fn encode_heartbeat(hb: &Heartbeat) -> Vec<u8> {
     pb::Heartbeat {
         participant: hb.participant.to_string(),
@@ -111,7 +108,6 @@ fn rejected_from_pb(rejected: Vec<pb::RejectionCount>) -> Vec<(Rejection, u64)> 
         .collect()
 }
 
-/// Decodes a heartbeat.
 pub fn decode_heartbeat(buf: &[u8]) -> Result<Heartbeat, WireError> {
     let hb = pb::Heartbeat::decode(buf)?;
     Ok(Heartbeat {
@@ -215,7 +211,6 @@ fn data_path_from_pb(raw: i32) -> DataPath {
     }
 }
 
-/// Encodes a heartbeat echo.
 pub fn encode_echo(echo: &HeartbeatEcho) -> Vec<u8> {
     pb::HeartbeatEcho {
         seq: echo.seq,
@@ -227,7 +222,6 @@ pub fn encode_echo(echo: &HeartbeatEcho) -> Vec<u8> {
     .encode_to_vec()
 }
 
-/// Decodes a heartbeat echo.
 pub fn decode_echo(buf: &[u8]) -> Result<HeartbeatEcho, WireError> {
     let echo = pb::HeartbeatEcho::decode(buf)?;
     Ok(HeartbeatEcho {
@@ -239,7 +233,6 @@ pub fn decode_echo(buf: &[u8]) -> Result<HeartbeatEcho, WireError> {
     })
 }
 
-/// Encodes a participant report.
 pub fn encode_report(report: &ParticipantReport) -> Vec<u8> {
     report_to_pb(report).encode_to_vec()
 }
@@ -276,7 +269,6 @@ fn report_to_pb(report: &ParticipantReport) -> pb::ParticipantReport {
     }
 }
 
-/// Decodes a participant report.
 pub fn decode_report(buf: &[u8]) -> Result<ParticipantReport, WireError> {
     report_from_pb(pb::ParticipantReport::decode(buf)?)
 }
@@ -313,7 +305,6 @@ fn report_from_pb(report: pb::ParticipantReport) -> Result<ParticipantReport, Wi
     })
 }
 
-/// Encodes the host's health message.
 pub fn encode_health(health: &HostHealth) -> Vec<u8> {
     pb::HostHealth {
         epoch: health.epoch.0,
@@ -361,7 +352,6 @@ pub fn encode_health(health: &HostHealth) -> Vec<u8> {
     .encode_to_vec()
 }
 
-/// Decodes the host's health message.
 pub fn decode_health(buf: &[u8]) -> Result<HostHealth, WireError> {
     let health = pb::HostHealth::decode(buf)?;
     Ok(HostHealth {

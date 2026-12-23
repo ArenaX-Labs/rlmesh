@@ -561,8 +561,7 @@ fn a_kept_pair_message_encodes_to_the_codecs_bytes() {
     }
 }
 
-/// Reads a reply as [`decode_channel_reply`] does and as a client does, whole and joined from
-/// parts: all three must agree.
+/// All three must agree.
 fn read_every_way(reply: Bytes) -> Result<ChannelReply, crate::wire::error::WireError> {
     use super::super::channel::{decode_channel_body, decode_channel_reply_in_place};
     let read = decode_channel_reply(reply.clone());
@@ -710,7 +709,6 @@ fn a_description_is_measured_before_it_is_decoded() {
         &field(8, known).repeat(MAX_DESCRIPTION_ENTRIES + 1),
         entries,
     );
-    // Two parts, each with half of them: a command's fields, a part's names and attributes.
     let half = MAX_DESCRIPTION_ENTRIES / 2;
     for inner in [
         field(13, &field(2, &[]).repeat(half)),

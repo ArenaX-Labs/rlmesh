@@ -1,24 +1,6 @@
-//! The byte encoding: protobuf envelopes with raw payloads.
-//!
-//! The only module that knows how messages look on the wire; everything else speaks the
-//! plain types it encodes and decodes. Every payload is one protobuf message of
-//! `rlmesh.session.v2` (`proto/rlmesh/session/v2`: `pair.proto` holds what the pair channel sends,
-//! `session.proto` the rest); the key says which.
-//!
-//! - Control messages ([`Request`], [`CtlReply`], [`AuthoritySnapshot`], [`DeviceView`],
-//!   [`Heartbeat`], [`HeartbeatEcho`], [`ParticipantReport`], [`HistoryQuery`]) encode to one buffer and decode from any byte slice.
-//! - [`Sample`]s, [`SampleBatch`]es and [`ActionChunk`]s carry their values as one packed
-//!   `bytes` payload. [`encode_sample`], [`encode_batch`] and [`encode_chunk`] emit
-//!   [`Encoded`] segments, the payload as its own [`Bytes`] segment, so a transport that
-//!   gathers segments sends it without a copy; the concatenation is ordinary protobuf.
-//!   The decoders take the received buffer as [`Bytes`], and the payload slices it.
-//! - The lockstep, served-model and pair channel messages encode to one buffer.
-//!
-//! Payload contents are not validated here; the layout check is
-//! [`StreamSpec::check_payload`] (samples) and the edge's intake (chunks). Lengths are
-//! bounded here: a chunk's action count and payload size, a batch's sample count.
-//!
-//! [`StreamSpec::check_payload`]: crate::wire::part::StreamSpec::check_payload
+//! The only module that knows the byte encoding: every payload is one protobuf message of
+//! `rlmesh.session.v2`, and the key says which. Lengths are bounded here, contents are not:
+//! `StreamSpec::check_payload` judges samples, and the edge's intake chunks.
 
 #[allow(unused_imports)]
 use crate::prelude::*;
@@ -40,25 +22,16 @@ mod pb {
     include!(concat!(env!("OUT_DIR"), "/rlmesh.session.v2.rs"));
 }
 
-/// The `rlmesh.session.v2` protobuf descriptors (a serialized
-/// `google.protobuf.FileDescriptorSet`): the schema a recording names for each
-/// envelope it stores.
+/// The schema a recording names for each envelope it stores.
 pub const FILE_DESCRIPTOR_SET: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/session_descriptor.bin"));
 
-/// The full protobuf names of the envelopes a session carries, by role.
 pub mod schema {
-    /// A data sample (`d/...` keys, one per MCAP message).
     pub const SAMPLE: &str = "rlmesh.session.v2.Sample";
-    /// An action chunk (`c/...` keys).
     pub const ACTION_CHUNK: &str = "rlmesh.session.v2.ActionChunk";
-    /// The authority snapshot (`host/state`).
     pub const AUTHORITY_STATE: &str = "rlmesh.session.v2.AuthorityState";
-    /// One controller's binding.
     pub const BINDING_RECORD: &str = "rlmesh.session.v2.BindingRecord";
-    /// A participant's heartbeat (`p/{id}/hb`).
     pub const HEARTBEAT: &str = "rlmesh.session.v2.Heartbeat";
-    /// The host's link and edge health (`host/health`).
     pub const HOST_HEALTH: &str = "rlmesh.session.v2.HostHealth";
 }
 

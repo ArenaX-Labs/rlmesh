@@ -1,50 +1,23 @@
-//! The Zenoh key layout of one session.
-//!
-//! ```text
-//! rlmesh/v2/{tenant}/server                                    multi-session host (queryable)
-//! rlmesh/v2/{tenant}/s/{session}/host                          host liveliness
-//! rlmesh/v2/{tenant}/s/{session}/host/state                    authority snapshot (queryable) + updates, signed
-//! rlmesh/v2/{tenant}/s/{session}/host/view/{robot}             a robot's device view (queryable) + updates, signed
-//! rlmesh/v2/{tenant}/s/{session}/host/health                   every link's health, relayed to observers, signed
-//! rlmesh/v2/{tenant}/s/{session}/hs                            the attach handshake (query/reply)
-//! rlmesh/v2/{tenant}/s/{session}/ctl                           control verbs (query/reply, sealed)
-//! rlmesh/v2/{tenant}/s/{session}/p/{participant}               participant liveliness
-//! rlmesh/v2/{tenant}/s/{session}/p/{participant}/hb            heartbeats (participant -> host, sealed)
-//! rlmesh/v2/{tenant}/s/{session}/p/{participant}/hb/echo       heartbeat echoes (host -> participant, sealed)
-//! rlmesh/v2/{tenant}/s/{session}/p/{participant}/report        observer telemetry (participant -> host, sealed)
-//! rlmesh/v2/{tenant}/s/{session}/p/{participant}/keys          key deliveries (host -> participant, sealed)
-//! rlmesh/v2/{tenant}/s/{session}/estop/{participant}           e-stop signals (member -> every edge, sealed, integrity only)
-//! rlmesh/v2/{tenant}/s/{session}/d/{robot}/{path...}           samples
-//! rlmesh/v2/{tenant}/s/{session}/d/{robot}/{path...}/_applied  applied samples
-//! rlmesh/v2/{tenant}/s/{session}/c/{robot}/{path...}           action chunks
-//! rlmesh/v2/{tenant}/s/{session}/h/{robot}/{path...}           history store (queryable, host)
-//! rlmesh/v2/{tenant}/s/{session}/l/{robot}                     lockstep step (queryable)
-//! rlmesh/v2/{tenant}/s/{session}/m/{model}                     served model requests (queryable)
-//! ```
-
 #[allow(unused_imports)]
 use crate::prelude::*;
 
 use crate::wire::ids::{ParticipantId, SessionId, TenantId};
 use crate::wire::version::GENERATION;
 
-/// A multi-session host's queryable: it hosts any session of `tenant` a
-/// participant attaches to.
+/// It hosts any session of `tenant` a participant attaches to.
 pub fn session_server(tenant: &TenantId) -> String {
     format!("rlmesh/v{GENERATION}/{tenant}/server")
 }
 
-/// Every participant's liveliness token in every session of `tenant`.
 pub fn tenant_participants(tenant: &TenantId) -> String {
     format!("rlmesh/v{GENERATION}/{tenant}/s/*/p/*")
 }
 
-/// Every session host's authority snapshot queryable, of any tenant.
+/// Of any tenant.
 pub fn session_hosts() -> String {
     format!("rlmesh/v{GENERATION}/*/s/*/host/state")
 }
 
-/// The tenant and session of a session key (`rlmesh/v2/{tenant}/s/{session}/...`).
 pub fn session_of(key: &str) -> Option<(&str, SessionId)> {
     let mut segments = key.split('/').skip(2);
     let tenant = segments.next()?;
@@ -52,52 +25,45 @@ pub fn session_of(key: &str) -> Option<(&str, SessionId)> {
     Some((tenant, segments.next()?.parse().ok()?))
 }
 
-/// Every key of one session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionKeys {
     prefix: String,
 }
 
 impl SessionKeys {
-    /// The keys of `session` in `tenant`'s namespace.
     pub fn new(tenant: &TenantId, session: SessionId) -> Self {
         Self {
             prefix: format!("rlmesh/v{GENERATION}/{tenant}/s/{session}"),
         }
     }
 
-    /// The common prefix of every key.
     pub fn prefix(&self) -> &str {
         &self.prefix
     }
 
-    /// The host's liveliness token.
     pub fn host_liveliness(&self) -> String {
         format!("{}/host", self.prefix)
     }
 
-    /// The authority snapshot: queryable, and published on every change.
+    /// Queryable, and published on every change, signed.
     pub fn host_state(&self) -> String {
         format!("{}/host/state", self.prefix)
     }
 
-    /// Every participant's link and edge health, published by the host
-    /// (signed) about once a second.
+    /// Signed, about once a second.
     pub fn host_health(&self) -> String {
         format!("{}/host/health", self.prefix)
     }
 
-    /// One robot's device view: queryable, and published when it changes.
+    /// Queryable, and published when it changes, signed.
     pub fn host_view(&self, robot: &ParticipantId) -> String {
         format!("{}/host/view/{robot}", self.prefix)
     }
 
-    /// Every robot's device view (the host's queryable).
     pub fn host_views(&self) -> String {
         format!("{}/host/view/*", self.prefix)
     }
 
-    /// The robot a `host/view/{robot}` key names.
     pub fn view_of(&self, key: &str) -> Option<ParticipantId> {
         let robot = key
             .strip_prefix(&self.prefix)?
@@ -105,118 +71,96 @@ impl SessionKeys {
         ParticipantId::new(robot).ok()
     }
 
-    /// The attach handshake (query/reply): the only request that isn't
-    /// sealed.
+    /// The only request that isn't sealed.
     pub fn handshake(&self) -> String {
         format!("{}/hs", self.prefix)
     }
 
-    /// Control verbs (query/reply).
     pub fn ctl(&self) -> String {
         format!("{}/ctl", self.prefix)
     }
 
-    /// A participant's liveliness token.
     pub fn participant(&self, id: &ParticipantId) -> String {
         format!("{}/p/{id}", self.prefix)
     }
 
-    /// Every participant's liveliness token.
     pub fn participants(&self) -> String {
         format!("{}/p/*", self.prefix)
     }
 
-    /// A participant's heartbeats.
     pub fn heartbeat(&self, id: &ParticipantId) -> String {
         format!("{}/p/{id}/hb", self.prefix)
     }
 
-    /// What a robot's datagram probes are sealed on (their AAD: nothing is
-    /// published there).
+    /// What a robot's datagram probes are sealed on: nothing is published there.
     pub fn datagram_probe(&self, id: &ParticipantId) -> String {
         format!("{}/p/{id}/udp", self.prefix)
     }
 
-    /// Every participant's heartbeats.
     pub fn heartbeats(&self) -> String {
         format!("{}/p/*/hb", self.prefix)
     }
 
-    /// The host's echoes of a participant's heartbeats.
     pub fn heartbeat_echo(&self, id: &ParticipantId) -> String {
         format!("{}/p/{id}/hb/echo", self.prefix)
     }
 
-    /// One robot's device view, sealed under its own `k_down`
-    /// ([`crate::wire::version::VIEW_DEVICE_SEALED`]).
+    /// Sealed under the robot's own `k_down`.
     pub fn participant_view(&self, id: &ParticipantId) -> String {
         format!("{}/p/{id}/view", self.prefix)
     }
 
-    /// Key deliveries from the host to one participant.
     pub fn participant_keys(&self, id: &ParticipantId) -> String {
         format!("{}/p/{id}/keys", self.prefix)
     }
 
-    /// A participant's observer telemetry ([`crate::wire::ParticipantReport`]).
     pub fn report(&self, id: &ParticipantId) -> String {
         format!("{}/p/{id}/report", self.prefix)
     }
 
-    /// Every participant's observer telemetry.
     pub fn reports(&self) -> String {
         format!("{}/p/*/report", self.prefix)
     }
 
-    /// Samples of one stream: `path` is a part path, or a part path with
-    /// `/_applied` for its applied stream.
+    /// `path` may end in `/_applied`.
     pub fn data(&self, robot: &ParticipantId, path: &str) -> String {
         format!("{}/d/{robot}/{path}", self.prefix)
     }
 
-    /// Action chunks for a commandable part, consumed by its robot's edge.
     pub fn commands(&self, robot: &ParticipantId, path: &str) -> String {
         format!("{}/c/{robot}/{path}", self.prefix)
     }
 
-    /// The host's history of one stream.
     pub fn history(&self, robot: &ParticipantId, path: &str) -> String {
         format!("{}/h/{robot}/{path}", self.prefix)
     }
 
-    /// Every history key (the host's queryable).
     pub fn histories(&self) -> String {
         format!("{}/h/**", self.prefix)
     }
 
-    /// A robot's lockstep step (queryable).
     pub fn lockstep(&self, robot: &ParticipantId) -> String {
         format!("{}/l/{robot}", self.prefix)
     }
 
-    /// A served model's requests (queryable).
     pub fn model(&self, model: &ParticipantId) -> String {
         format!("{}/m/{model}", self.prefix)
     }
 
-    /// The participant a `p/{participant}[/...]` key names.
     pub fn participant_of(&self, key: &str) -> Option<ParticipantId> {
         let rest = key.strip_prefix(&self.prefix)?.strip_prefix("/p/")?;
         let id = rest.split('/').next()?;
         ParticipantId::new(id).ok()
     }
 
-    /// A participant's e-stop signals.
     pub fn estop(&self, id: &ParticipantId) -> String {
         format!("{}/estop/{id}", self.prefix)
     }
 
-    /// Every participant's e-stop signals.
     pub fn estops(&self) -> String {
         format!("{}/estop/*", self.prefix)
     }
 
-    /// The robot and stream path a `h/{robot}/{path...}` key names.
     pub fn history_of<'a>(&self, key: &'a str) -> Option<(ParticipantId, &'a str)> {
         let rest = key.strip_prefix(&self.prefix)?.strip_prefix("/h/")?;
         let (robot, path) = rest.split_once('/')?;

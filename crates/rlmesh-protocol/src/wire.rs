@@ -1,32 +1,4 @@
-//! The RLMesh real-time session wire (protocol generation 2).
-//!
-//! What two session peers must agree on byte for byte, and nothing about how they talk:
-//!
-//! - [`ids`], [`path`] and [`keys`]: ids, epochs and lease tokens; part paths, the only
-//!   address of a part; the Zenoh key layout of one session.
-//! - [`version`]: the protocol generation, minor, kind table version and the compatibility
-//!   rule.
-//! - The messages: authority state and control verbs ([`authority`]), heartbeats and clock
-//!   pings ([`heartbeat`]), observer telemetry ([`report`]), parts and payload packing
-//!   ([`part`]), delivery contracts ([`contract`]), samples and history queries ([`sample`]),
-//!   timed action chunks ([`action`]), the lockstep fast path ([`lockstep`]), served models
-//!   ([`model`]), endpoint timing ([`timing`]), machine pairing ([`pair`]), one robot's
-//!   device view ([`view`]) and the pair channel ([`channel`]).
-//! - [`codec`]: the only module that knows the byte encoding.
-//!
-//! # Encoding
-//!
-//! Protobuf envelopes with raw payloads. A sample's payload is its part's fields packed raw,
-//! typed once by the declaration ([`part`]); the encoder emits it as its own
-//! [`bytes::Bytes`] segment between small field headers ([`codec::Encoded`]), and the decoder
-//! slices the received buffer, so a payload is never copied and the concatenated segments are
-//! ordinary protobuf.
-//!
-//! # Versioning
-//!
-//! See [`version`]: the generation is in the key prefix (`rlmesh/v2/...`) and the protobuf
-//! package (`rlmesh.session.v2`), so generations never meet; any protocol minor talks to any
-//! other, and features added in a minor are feature strings checked at attach.
+//! What two session peers must agree on byte for byte, and nothing about how they talk.
 
 #[allow(unused_imports)]
 use crate::prelude::*;

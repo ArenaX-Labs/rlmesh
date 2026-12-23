@@ -1,8 +1,5 @@
-//! What a pair env answers a describe with, and how large it may be.
-//!
-//! A description is the one reply a driver reads before it knows anything of the env. A repeated
-//! field of two bytes on the wire takes hundreds in memory, so it is counted before any of it is
-//! decoded.
+//! A repeated field of two bytes on the wire takes hundreds in memory, so it is counted before any
+//! of it is decoded.
 
 use super::convert::{clock_mode_from_pb, clock_mode_to_pb};
 use super::part::{part_to_pb, part_within};
@@ -18,13 +15,11 @@ use crate::wire::lockstep::LockstepDescription;
 use crate::wire::part::PartLimits;
 use crate::wire::version::{self, ENV_SPEC_VERSION};
 
-/// The largest description, encoded.
 pub const MAX_DESCRIPTION_BYTES: usize = 16 << 20;
-/// The most parts, fields, names, attributes, limits and required features a description lists, all
-/// counted together.
+/// Parts, fields, names, attributes, limits and required features, all counted together.
 pub const MAX_DESCRIPTION_ENTRIES: usize = 1 << 16;
 
-/// The repeated fields of a message, each with those of what it holds.
+/// Each with the repeated fields of what it holds.
 struct Repeated(&'static [(u32, Repeated)]);
 
 const NONE: Repeated = Repeated(&[]);
@@ -67,13 +62,11 @@ fn ignore(_: u32, _: u64) -> Result<(), WireError> {
     Ok(())
 }
 
-/// The start of a name of `len` bytes, for a message.
 fn name(buf: &mut impl Buf, len: usize) -> String {
     String::from_utf8_lossy(&buf.copy_to_bytes(len.min(256))).into_owned()
 }
 
-/// Refuses a description that names something this build lacks: a later table, or a feature it or
-/// one of its parts requires. The rest of it may be of a form this build cannot read.
+/// The rest of the description may be of a form this build cannot read.
 fn check_required<B: Buf>(buf: &mut B, end: usize) -> Result<(), WireError> {
     let supports = version::pair_client_features();
     let required = |feature: String, of: &str| match supports.contains(&feature) {
@@ -136,8 +129,7 @@ fn count<B: Buf>(
     })
 }
 
-/// What of a reply's descriptions was counted so far. Protobuf merges a message that comes twice,
-/// so the limits hold for all of them together.
+/// Protobuf merges a message that comes twice, so the limits hold for all of them together.
 #[derive(Default)]
 struct Size {
     bytes: usize,
@@ -155,12 +147,10 @@ fn check<B: Buf>(buf: &mut B, end: usize, size: &mut Size) -> Result<(), WireErr
     count(buf, end, &DESCRIPTION, &mut size.entries)
 }
 
-/// That [`check_reply`] took the bytes a description was decoded from, which every reader of one
-/// must show.
+/// Proof that `check_reply` took the bytes, which every reader of a description must show.
 pub(super) struct Checked(());
 
-/// Checks the description in the encoded pair reply `buf`, when it holds one: first what it
-/// requires, then its size.
+/// First what the description requires, then its size.
 pub(super) fn check_reply(buf: impl Buf + Clone) -> Result<Checked, WireError> {
     each_description(buf.clone(), &mut check_required)?;
     let mut size = Size::default();
@@ -181,10 +171,7 @@ fn each_description<B: Buf>(
     })
 }
 
-/// Checks a description an env is about to serve as every driver checks it.
-///
-/// # Errors
-/// [`WireError`] naming the limit it is over.
+/// As every driver checks it.
 pub fn check_description(description: &LockstepDescription) -> Result<(), WireError> {
     let encoded = description_to_pb(description).encode_to_vec();
     check(&mut encoded.as_slice(), 0, &mut Size::default())

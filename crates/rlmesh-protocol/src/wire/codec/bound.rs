@@ -1,9 +1,5 @@
-//! What a message a board decodes may hold, checked in place before the
-//! decoder allocates for it.
-//!
-//! A [`Shape`] caps each repeated field's count and each repeated string's length, so the most a
-//! message can make its decoder allocate is known before it runs. A message over a cap is refused
-//! unread.
+//! Caps what a message a board decodes may hold, so the most it can make its decoder allocate is
+//! known before the decoder runs.
 
 use super::reader::{Fields, Value};
 use crate::prelude::*;
@@ -17,14 +13,11 @@ pub(super) struct Shape {
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Field {
-    /// A message field: at most `max` of it (1 for a singular one), each
-    /// held to `shape`.
+    /// At most `max` of it (1 for a singular one), each held to `shape`.
     Message { max: u16, shape: &'static Shape },
-    /// A repeated string or bytes field: at most `max`, each at most `len`
-    /// bytes.
+    /// At most `max`, each at most `len` bytes.
     Text { max: u16, len: u16 },
-    /// A repeated scalar field, packed or not: at most `max` values, each
-    /// `width` bytes when packed (0: varints).
+    /// Packed or not: at most `max` values, each `width` bytes when packed (0: varints).
     Scalars { max: u16, width: u8 },
 }
 

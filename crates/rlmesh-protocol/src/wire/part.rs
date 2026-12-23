@@ -1,18 +1,7 @@
-//! Parts and streams: what the host makes of a robot's
-//! declaration, and the payload layout every sample and action follows.
-//!
-//! The host normalises each authored part to a [`PartSpec`] with host-assigned, never-reused
-//! channel ids. The generic core only sees [`StreamSpec`]s (a channel id, an owner, a key path
-//! and a typed [`Layout`]) and never interprets kinds.
-//!
-//! # Packing
-//!
-//! A sample's fields go in [`FieldSpec`] order, each C-contiguous and little-endian, each
-//! starting at a multiple of 8 bytes from the start of the sample (zero padding). The stride is
-//! the packed size rounded up to a multiple of 8, so every sample of a batch and every action
-//! of a chunk is 8-aligned. `bool` is one byte, 0 or 1. A `utf8` field must be the only field
-//! of its part and cannot be batched. An encoded (JPEG) image is the sole payload of its
-//! sample, at most raw size + 16 KiB.
+//! Fields are packed in order, each C-contiguous and little-endian, starting at a multiple of 8
+//! bytes with zero padding; the stride is rounded up to one too. `bool` is one byte, 0 or 1. A
+//! `utf8` field is the only field of its part and cannot be batched. An encoded image is the sole
+//! payload of its sample.
 
 #[allow(unused_imports)]
 use crate::prelude::*;
@@ -25,48 +14,30 @@ use core::time::Duration;
 use crate::wire::ids::{ChannelId, ParticipantId};
 use crate::wire::path::{MAX_DEPTH, MAX_PATH_LEN, MAX_SEGMENT_LEN, PartPath};
 
-/// The most fields a part has.
 pub const MAX_FIELDS: usize = 16;
-/// The most dimensions a field has.
 pub const MAX_DIMS: usize = 4;
-/// The most elements a field has.
 pub const MAX_FIELD_ELEMENTS: u64 = 1 << 26;
-/// The largest raw sample.
 pub const MAX_SAMPLE_BYTES: usize = 32 << 20;
 /// How much larger than raw an encoded image may be.
 pub const MAX_ENCODED_OVERHEAD: usize = 16 << 10;
-/// The longest text sample.
 pub const MAX_TEXT_BYTES: usize = 4096;
-/// The most parts a robot declares.
 pub const MAX_PARTS: usize = 256;
-/// The most samples one batch carries.
 pub const MAX_BATCH: usize = 256;
-/// The most actions one chunk carries.
 pub const MAX_CHUNK_ACTIONS: usize = 1024;
-/// The largest chunk payload.
 pub const MAX_CHUNK_BYTES: usize = 4 << 20;
-/// How many parts one embodiment declares and how large each may be.
-///
-/// No buffer here is sized by a declared shape, only by the bytes received, so a limit guards
-/// the work a declaration causes and what a caller builds from it, such as a Gymnasium space.
+/// No buffer is sized by a declared shape, only by the bytes received: a limit guards the work a
+/// declaration causes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PartLimits {
-    /// The most parts.
     pub parts: usize,
-    /// The most dimensions of a field.
     pub dims: usize,
-    /// The most elements of a field.
     pub elements: u64,
-    /// The most bytes of one raw value.
     pub sample_bytes: usize,
-    /// The most segments of a part's path.
     pub depth: usize,
-    /// The most bytes of a part's path.
     pub path_bytes: usize,
 }
 
 impl PartLimits {
-    /// A robot's, whose samples share a live session.
     pub const ROBOT: Self = Self {
         parts: MAX_PARTS,
         dims: MAX_DIMS,
@@ -75,7 +46,7 @@ impl PartLimits {
         depth: MAX_DEPTH,
         path_bytes: MAX_PATH_LEN,
     };
-    /// A served env's, whose values answer one request: up to the 1 GiB one message carries.
+    /// Its values answer one request: up to the 1 GiB one message carries.
     pub const ENV: Self = Self {
         parts: 4096,
         dims: 8,
@@ -87,44 +58,29 @@ impl PartLimits {
     };
 }
 
-/// Small state samples ride the realtime class and are sent every sample by
-/// default; larger ones ride bulk and are coalesced (custom kinds).
+/// Smaller state samples ride the realtime class and are sent every one; larger ones ride bulk and
+/// are coalesced.
 pub const SMALL_SAMPLE_BYTES: usize = 4 << 10;
 
-/// An element type. Wire codes are v1's `DType` (`rlmesh-spaces`), with
-/// `utf8 = 32`; there is no `bfloat16` in v0.2.
+/// Wire codes are those of `rlmesh-spaces`' `DType`, with `utf8 = 32`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DType {
-    /// One byte, 0 or 1.
     Bool,
-    /// `u8`.
     U8,
-    /// `u16`.
     U16,
-    /// `u32`.
     U32,
-    /// `u64`.
     U64,
-    /// `i8`.
     I8,
-    /// `i16`.
     I16,
-    /// `i32`.
     I32,
-    /// `i64`.
     I64,
-    /// IEEE binary16.
     F16,
-    /// IEEE binary32.
     F32,
-    /// IEEE binary64.
     F64,
-    /// UTF-8 text: the single field of its part.
     Utf8,
 }
 
 impl DType {
-    /// Every dtype.
     pub const ALL: [Self; 13] = [
         Self::Bool,
         Self::U8,
@@ -141,7 +97,7 @@ impl DType {
         Self::Utf8,
     ];
 
-    /// Bytes per element (0 for `utf8`, which has no fixed size).
+    /// 0 for `utf8`, which has no fixed size.
     pub fn size(self) -> u64 {
         match self {
             Self::Utf8 => 0,
@@ -152,7 +108,6 @@ impl DType {
         }
     }
 
-    /// The wire code.
     pub fn code(self) -> u32 {
         match self {
             Self::Bool => 1,
@@ -171,12 +126,10 @@ impl DType {
         }
     }
 
-    /// The dtype a wire code names.
     pub fn from_code(code: u32) -> Option<Self> {
         Self::ALL.into_iter().find(|d| d.code() == code)
     }
 
-    /// The name a declaration uses (`float32`).
     pub fn name(self) -> &'static str {
         match self {
             Self::Bool => "bool",
@@ -195,12 +148,10 @@ impl DType {
         }
     }
 
-    /// The dtype a declaration names.
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|d| d.name() == name)
     }
 
-    /// Whether it is a float type.
     pub fn is_float(self) -> bool {
         matches!(self, Self::F16 | Self::F32 | Self::F64)
     }
@@ -212,24 +163,19 @@ impl fmt::Display for DType {
     }
 }
 
-/// One field of a sample or an action: a dense little-endian row-major
-/// tensor.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FieldSpec {
-    /// Its name, unique in the part.
     pub name: String,
-    /// The element type.
     pub dtype: DType,
-    /// The shape; empty is a scalar.
+    /// Empty is a scalar.
     pub shape: Vec<u32>,
-    /// Its unit; empty when unitless.
+    /// Empty when unitless.
     pub unit: String,
-    /// The rotation encoding, for rotation fields; empty otherwise.
+    /// Empty unless the field is a rotation.
     pub rotation: String,
 }
 
 impl FieldSpec {
-    /// A field with no unit or rotation.
     pub fn new(name: impl Into<String>, dtype: DType, shape: &[u32]) -> Self {
         Self {
             name: name.into(),
@@ -240,19 +186,19 @@ impl FieldSpec {
         }
     }
 
-    /// Elements, `None` on overflow.
+    /// `None` on overflow.
     pub fn elements(&self) -> Option<u64> {
         self.shape
             .iter()
             .try_fold(1_u64, |n, d| n.checked_mul(u64::from(*d)))
     }
 
-    /// Raw bytes, `None` on overflow (0 for `utf8`).
+    /// `None` on overflow; 0 for `utf8`.
     pub fn byte_len(&self) -> Option<u64> {
         self.elements()?.checked_mul(self.dtype.size())
     }
 
-    /// `(height, width)` when this is a `u8` `[H, W, 3]` image.
+    /// `(height, width)` of a `u8` `[H, W, 3]` image.
     pub fn rgb8_dims(&self) -> Option<(u32, u32)> {
         match (self.dtype, self.shape.as_slice()) {
             (DType::U8, [h, w, 3]) if *h > 0 && *w > 0 => Some((*h, *w)),
@@ -261,20 +207,15 @@ impl FieldSpec {
     }
 }
 
-/// Where each field of a packed value sits.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Layout {
-    /// Fixed-size fields at 8-aligned offsets.
     Packed {
-        /// Byte offset of each field.
         offsets: Vec<usize>,
-        /// Byte length of each field.
         lens: Vec<usize>,
-        /// The value's size, rounded up to a multiple of 8.
+        /// Rounded up to a multiple of 8.
         stride: usize,
     },
-    /// One `utf8` field: the payload is the text, of any length up to
-    /// [`MAX_TEXT_BYTES`].
+    /// The payload is the text, of any length up to `MAX_TEXT_BYTES`.
     Text,
 }
 
@@ -283,12 +224,10 @@ fn round8(n: usize) -> Option<usize> {
 }
 
 impl Layout {
-    /// The layout of a robot's `fields`, checking the caps.
     pub fn of(fields: &[FieldSpec]) -> Result<Self, String> {
         Self::within(fields, &PartLimits::ROBOT)
     }
 
-    /// The layout of `fields`, checking `limits`.
     pub fn within(fields: &[FieldSpec], limits: &PartLimits) -> Result<Self, String> {
         if fields.is_empty() {
             return Err("no fields".into());
@@ -354,7 +293,7 @@ impl Layout {
         })
     }
 
-    /// The stride of a packed layout (`None` for text).
+    /// `None` for text.
     pub fn stride(&self) -> Option<usize> {
         match self {
             Self::Packed { stride, .. } => Some(*stride),
@@ -362,7 +301,6 @@ impl Layout {
         }
     }
 
-    /// The byte range of field `i` in one packed value.
     pub fn field(&self, i: usize) -> Option<core::ops::Range<usize>> {
         match self {
             Self::Packed { offsets, lens, .. } => {
@@ -373,8 +311,7 @@ impl Layout {
         }
     }
 
-    /// Where one packed value's last field ends (`None` for text): the size of a value held
-    /// without the padding the stride puts after it.
+    /// Without the padding the stride puts after the last field; `None` for text.
     pub fn unpadded(&self) -> Option<usize> {
         match self {
             Self::Packed { offsets, lens, .. } => Some(offsets.last()? + lens.last()?),
@@ -382,9 +319,8 @@ impl Layout {
         }
     }
 
-    /// `value` as the wire carries it: one that ends at its last field ([`Self::unpadded`]) gets
-    /// the stride's zero padding, and any other is returned as it is, for
-    /// [`StreamSpec::check_payload`] to judge.
+    /// A value that ends at its last field gets the stride's padding; any other is returned as it
+    /// is, for `check_payload` to judge.
     pub fn pad<'a>(&self, value: &'a [u8]) -> Cow<'a, [u8]> {
         match self.stride() {
             Some(stride) if value.len() < stride && self.unpadded() == Some(value.len()) => {
@@ -397,7 +333,6 @@ impl Layout {
         }
     }
 
-    /// Packs one value from its fields' bytes, in order (zero padding).
     pub fn pack(&self, fields: &[&[u8]]) -> Result<Vec<u8>, String> {
         match self {
             Self::Text => match fields {
@@ -433,20 +368,17 @@ impl Layout {
     }
 }
 
-/// How a part's samples travel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Encoding {
-    /// Packed raw fields.
     Raw,
-    /// One baseline JPEG of a `u8` `[H, W, 3]` image at `quality` (1-100).
+    /// One baseline JPEG of a `u8` `[H, W, 3]` image.
     Jpeg {
-        /// JPEG quality, 1-100.
+        /// 1-100.
         quality: u8,
     },
 }
 
 impl Encoding {
-    /// The name on the wire.
     pub fn wire_name(self) -> &'static str {
         match self {
             Self::Raw => "raw",
@@ -455,8 +387,8 @@ impl Encoding {
     }
 }
 
-/// The traffic class a stream rides. Higher classes are never queued
-/// behind lower ones: the session maps them to separate transport sessions.
+/// A higher class is never queued behind a lower one: the session maps them to separate transport
+/// sessions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ChannelPriority {
     /// Session control, and chunks of `priority: control` parts.
@@ -470,7 +402,6 @@ pub enum ChannelPriority {
 }
 
 impl ChannelPriority {
-    /// The name a declaration uses.
     pub fn name(self) -> &'static str {
         match self {
             Self::Control => "control",
@@ -480,7 +411,6 @@ impl ChannelPriority {
         }
     }
 
-    /// The class a declaration names.
     pub fn from_name(name: &str) -> Option<Self> {
         [Self::Control, Self::Realtime, Self::Data, Self::Bulk]
             .into_iter()
@@ -488,100 +418,79 @@ impl ChannelPriority {
     }
 }
 
-/// How the edge merges a new chunk into its queue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MergePolicy {
     /// Keep committed actions before `replace_from`, replace from there on.
     Replace,
 }
 
-/// Bounds on one command field.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FieldLimit {
-    /// The command field.
     pub field: String,
-    /// Lower bounds: one (broadcast) or one per element; empty with
-    /// `max_norm`.
+    /// One (broadcast) or one per element; empty with `max_norm`.
     pub low: Vec<f64>,
-    /// Upper bounds, as `low`.
     pub high: Vec<f64>,
-    /// A norm bound on a delta translation or rotation vector.
+    /// On a delta translation or rotation vector.
     pub max_norm: Option<f64>,
 }
 
-/// What a commandable part accepts.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CommandSpec {
-    /// The command mode (`position`, `delta`, ...).
     pub mode: String,
-    /// One action's fields.
     pub fields: Vec<FieldSpec>,
-    /// Bounds on command fields; the edge clamps.
+    /// The edge clamps to them.
     pub limits: Vec<FieldLimit>,
-    /// The robot's safe behaviour, as declared: `stop`, `hold`, or any other
-    /// identifier its firmware implements. Passed to the robot uninterpreted.
+    /// `stop`, `hold`, or any other identifier its firmware implements: passed to the robot
+    /// uninterpreted.
     pub safe_behavior: String,
     /// The robot's hold allowance once valid coverage ends.
     pub hold_max: Duration,
     /// The edge's cap on a chunk's life from receipt.
     pub max_action_age: Duration,
-    /// The largest error, on either end's clock mapping, the edge takes
-    /// chunks under.
+    /// The largest error, on either end's clock mapping, the edge takes chunks under.
     pub max_clock_error: Duration,
-    /// How chunks merge: `Replace` only.
     pub merge: MergePolicy,
     /// `current` or `target` (delta modes).
     pub reference: String,
-    /// The command group within the robot.
     pub group: Option<String>,
     /// Commands snap to 0 or 1 at 0.5.
     pub binary: bool,
-    /// During Hold, repeat the last dispatched target (position-type modes);
-    /// otherwise run the safe behaviour.
+    /// During Hold, repeat the last dispatched target (position-type modes); otherwise run the safe
+    /// behaviour.
     pub hold_last: bool,
-    /// While the commanding lease is held, keep applying the last target
-    /// with no age expiry and no wait. Only on a mode that holds its target.
+    /// While the commanding lease is held, keep applying the last target with no age expiry and no
+    /// wait. Only on a mode that holds its target.
     pub latch: bool,
 }
 
 impl CommandSpec {
-    /// The default hold allowance.
     pub const DEFAULT_HOLD_MAX: Duration = Duration::from_millis(100);
-    /// The default open-loop budget.
     pub const DEFAULT_MAX_ACTION_AGE: Duration = Duration::from_millis(200);
-    /// The least clock error bound a part gets without declaring one.
     pub const MIN_DEFAULT_MAX_CLOCK_ERROR: Duration = Duration::from_millis(5);
 
-    /// The clock error bound of a part that declares none: a quarter of its
-    /// `max_action_age`, at least [`Self::MIN_DEFAULT_MAX_CLOCK_ERROR`].
+    /// A quarter of `max_action_age`, at least `MIN_DEFAULT_MAX_CLOCK_ERROR`.
     pub fn default_max_clock_error(max_action_age: Duration) -> Duration {
         (max_action_age / 4).max(Self::MIN_DEFAULT_MAX_CLOCK_ERROR)
     }
 
-    /// Whether this is a delta mode: each action is dispatched at
-    /// most once, and Hold dispatches nothing.
+    /// Each action is dispatched at most once, and Hold dispatches nothing.
     pub fn is_delta(&self) -> bool {
         self.mode == "delta"
     }
 
-    /// One action's layout.
     pub fn layout(&self) -> Result<Layout, String> {
         Layout::of(&self.fields)
     }
 
-    /// The limits of command field `name`.
     pub fn limit(&self, name: &str) -> Option<&FieldLimit> {
         self.limits.iter().find(|l| l.field == name)
     }
 }
 
-/// A publication ceiling, parsed from `PartSpec::send`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SendPolicy {
-    /// At most this many samples per second (newest wins); `None`: every
-    /// sample.
+    /// Newest wins; `None`: every sample.
     pub hz: Option<f64>,
-    /// A bitrate budget in Mbit/s.
     pub max_mbps: Option<f64>,
 }
 
@@ -621,54 +530,43 @@ impl SendPolicy {
     }
 }
 
-/// A part, as the host normalised it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PartSpec {
-    /// Its path within the robot.
     pub path: PartPath,
     /// A core kind or `ns/name`; opaque below the binder.
     pub kind: String,
-    /// Its stream's id, never reused within the session.
+    /// Never reused within the session.
     pub channel: ChannelId,
-    /// Its applied stream's id (commandable parts only).
+    /// Commandable parts only.
     pub applied_channel: Option<ChannelId>,
-    /// The sample layout, in payload order.
     pub fields: Vec<FieldSpec>,
-    /// The source rate; 0 for events.
+    /// 0 for events.
     pub hz: f64,
-    /// The publication ceiling.
     pub send: String,
-    /// The frame values are expressed in.
     pub frame: String,
-    /// Element names (joint names).
+    /// Joint names.
     pub names: Vec<String>,
-    /// How samples travel.
     pub encoding: Encoding,
-    /// The robot-side freshness bound, if declared.
     pub max_age: Option<Duration>,
-    /// What it accepts, when commandable.
     pub command: Option<CommandSpec>,
     /// Everything else the declaration carried (`doc`, `range`, `x_*`).
     pub attrs: BTreeMap<String, String>,
-    /// Its traffic class.
     pub priority: ChannelPriority,
-    /// The robot: the embodiment that declared it.
     pub owner: ParticipantId,
-    /// An event part (text, reward, success): reliable, never decimated.
+    /// Text, reward, success: reliable, never decimated.
     pub event: bool,
-    /// Features a consumer must implement to use it.
+    /// A consumer must implement these to use the part.
     pub requires: Vec<String>,
-    /// The edge control rate (commandable parts).
+    /// Commandable parts only.
     pub control_hz: f64,
 }
 
 impl PartSpec {
-    /// How refusals and logs name it: `robot:path`.
+    /// `robot:path`.
     pub fn qualified(&self) -> String {
         format!("{}:{}", self.owner, self.path)
     }
 
-    /// Its sample stream.
     pub fn stream(&self) -> Result<StreamSpec, String> {
         Ok(StreamSpec {
             channel: self.channel,
@@ -684,8 +582,6 @@ impl PartSpec {
         })
     }
 
-    /// Its applied stream: the command fields, on
-    /// `{path}/_applied`, realtime class.
     pub fn applied_stream(&self) -> Option<Result<StreamSpec, String>> {
         let (command, channel) = (self.command.as_ref()?, self.applied_channel?);
         Some(command.layout().map(|layout| StreamSpec {
@@ -702,7 +598,7 @@ impl PartSpec {
         }))
     }
 
-    /// The edge control period (from `control_hz`), at least 1 ns.
+    /// At least 1 ns.
     pub fn control_period(&self) -> Duration {
         if self.control_hz.is_finite() && self.control_hz > 0.0 {
             Duration::from_secs_f64(1.0 / self.control_hz).max(Duration::from_nanos(1))
@@ -711,7 +607,7 @@ impl PartSpec {
         }
     }
 
-    /// The parsed publication ceiling (`every` when it does not parse).
+    /// `every` when it does not parse.
     pub fn send_policy(&self) -> SendPolicy {
         SendPolicy::parse(&self.send).unwrap_or_default()
     }
@@ -732,44 +628,31 @@ impl fmt::Display for PartSpec {
     }
 }
 
-/// One stream: what a publisher, a subscriber or the history store needs.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StreamSpec {
-    /// Its id.
     pub channel: ChannelId,
-    /// The robot that publishes it.
     pub owner: ParticipantId,
-    /// Its key path under `d/{owner}/` (`arm`, `arm/_applied`).
+    /// Under `d/{owner}/`: `arm`, `arm/_applied`.
     pub path: String,
-    /// Its fields.
     pub fields: Vec<FieldSpec>,
-    /// Their packing.
     pub layout: Layout,
-    /// How samples travel.
     pub encoding: Encoding,
-    /// Its traffic class.
     pub priority: ChannelPriority,
-    /// An event stream.
     pub event: bool,
-    /// The freshness bound, if declared.
     pub max_age: Option<Duration>,
-    /// A derived `_applied` stream.
     pub applied: bool,
 }
 
 impl StreamSpec {
-    /// How refusals and logs name it: `robot:path`.
     pub fn qualified(&self) -> String {
         format!("{}:{}", self.owner, self.path)
     }
 
-    /// Whether several samples can share a batch (raw packed values).
     pub fn batchable(&self) -> bool {
         self.encoding == Encoding::Raw && matches!(self.layout, Layout::Packed { .. })
     }
 
-    /// The check every sample payload gets before any view of it: the length, valid
-    /// booleans and valid UTF-8.
+    /// Every sample payload gets this check before any view of it.
     pub fn check_payload(&self, payload: &[u8]) -> Result<(), String> {
         match (&self.layout, self.encoding) {
             (Layout::Text, _) => {
@@ -801,7 +684,6 @@ impl StreamSpec {
     }
 }
 
-/// Every `bool` element of one packed value is 0 or 1.
 pub fn check_bools(fields: &[FieldSpec], layout: &Layout, value: &[u8]) -> Result<(), String> {
     for (i, field) in fields.iter().enumerate() {
         if field.dtype != DType::Bool {

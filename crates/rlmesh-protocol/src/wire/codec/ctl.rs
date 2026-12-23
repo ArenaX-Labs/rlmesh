@@ -1,6 +1,3 @@
-//! Control messages: verbs, the host's replies (with or without the
-//! state or a device view) and e-stop signal bodies.
-
 use super::bound;
 use super::convert::{
     channels, collect, fingerprint_from_pb, priority_from_pb, priority_to_pb, role_from_pb,
@@ -26,17 +23,14 @@ use crate::wire::ids::{ChannelId, Epoch, LeaseToken, ParticipantId};
 use crate::wire::key::KeysAck;
 use crate::wire::view::{DeviceView, ViewReply};
 
-/// Encodes a control verb.
 pub fn encode_request(request: &Request) -> Vec<u8> {
     request_to_pb(request).encode_to_vec()
 }
 
-/// Decodes a control verb.
 pub fn decode_request(buf: &[u8]) -> Result<Request, WireError> {
     request_from_pb(pb::CtlRequest::decode(buf)?)
 }
 
-/// Encodes the host's answer.
 pub fn encode_reply(reply: &CtlReply) -> Vec<u8> {
     let (status, message) = match &reply.result {
         Ok(()) => (pb::CtlStatus::Ok, String::new()),
@@ -54,8 +48,6 @@ pub fn encode_reply(reply: &CtlReply) -> Vec<u8> {
     .encode_to_vec()
 }
 
-/// Encodes the host's answer to a robot that takes its device view: its
-/// view in `view`, and no `state`.
 pub fn encode_view_reply(reply: &ViewReply) -> Vec<u8> {
     let (status, message) = match &reply.result {
         Ok(()) => (pb::CtlStatus::Ok, String::new()),
@@ -73,11 +65,7 @@ pub fn encode_view_reply(reply: &ViewReply) -> Vec<u8> {
     .encode_to_vec()
 }
 
-/// Decodes any host answer as a robot that takes its device view does:
-/// `state`, if present, is skipped unread.
-///
-/// # Errors
-/// [`WireError`]: what [`decode_view_reply_into`] refuses.
+/// `state` is skipped unread.
 pub fn decode_view_reply(buf: &[u8]) -> Result<ViewReply, WireError> {
     let mut view = DeviceView::empty(ParticipantId::unset());
     let (mut reply, carried) = decode_view_reply_into(buf, &mut view, true)?;
@@ -89,13 +77,8 @@ const MAX_GRANTED: usize = 256;
 const MIN_LEASE: usize = 13;
 const MAX_MESSAGE: usize = 1024;
 
-/// [`decode_view_reply`] with the reply's view decoded into `view`
-/// ([`decode_view_into`], its parts only when `parts`): the reply without it,
-/// and whether it carried one. The `state` is skipped unread; leases and keys are each
-/// capped, and vectors are allocated once and fallibly.
-///
-/// # Errors
-/// [`WireError`]: malformed, or over a cap; `view` is then unspecified.
+/// Leases and keys are capped, and vectors are allocated once and fallibly. After an error `view`
+/// is unspecified.
 pub fn decode_view_reply_into(
     buf: &[u8],
     view: &mut DeviceView,
@@ -141,9 +124,8 @@ pub fn decode_view_reply_into(
     Ok((reply, carried.is_some()))
 }
 
-/// The unsealed `UNAUTHENTICATED` refusal `buf` is, if it is one: only its
-/// status and message are read (at most 256 bytes of it), whatever else it
-/// holds, and nothing is allocated for anything else.
+/// Reads only the status and at most 256 bytes of the message, and allocates nothing for anything
+/// else.
 pub fn decode_unauthenticated(buf: &[u8]) -> Option<CtlError> {
     const M: &str = "ctl reply";
     const MAX_MESSAGE: usize = 256;
@@ -188,7 +170,7 @@ struct ReplyWithoutView {
     keys: Vec<pb::Key>,
 }
 
-/// Decodes the host's answer (a `view`, if present, is skipped unread).
+/// A `view` is skipped unread.
 pub fn decode_reply(buf: &[u8]) -> Result<CtlReply, WireError> {
     let reply = ReplyWithoutView::decode(buf)?;
     let state = reply
@@ -203,7 +185,6 @@ pub fn decode_reply(buf: &[u8]) -> Result<CtlReply, WireError> {
     })
 }
 
-/// Encodes an e-stop signal's body.
 pub fn encode_estop_signal(signal: &EstopSignal) -> Vec<u8> {
     pb::EstopSignal {
         reason: signal.reason.clone(),
@@ -212,7 +193,6 @@ pub fn encode_estop_signal(signal: &EstopSignal) -> Vec<u8> {
     .encode_to_vec()
 }
 
-/// Decodes an e-stop signal's body.
 pub fn decode_estop_signal(buf: &[u8]) -> Result<EstopSignal, WireError> {
     let s = pb::EstopSignal::decode(buf)?;
     Ok(EstopSignal {

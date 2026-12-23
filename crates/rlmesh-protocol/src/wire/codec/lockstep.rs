@@ -1,5 +1,3 @@
-//! Lockstep steps, requests and replies.
-
 use super::pb;
 use crate::prelude::*;
 
@@ -73,7 +71,6 @@ fn values_from_pb(values: Vec<pb::PartValues>) -> Vec<PartValues> {
         .collect()
 }
 
-/// Encodes a lockstep step.
 pub fn encode_lockstep_step(step: &LockstepStep) -> Vec<u8> {
     pb::LockstepStep {
         epoch: step.epoch.0,
@@ -85,7 +82,6 @@ pub fn encode_lockstep_step(step: &LockstepStep) -> Vec<u8> {
     .encode_to_vec()
 }
 
-/// Decodes a lockstep step. The slabs slice `buf` (no copy).
 pub fn decode_lockstep_step(buf: Bytes) -> Result<LockstepStep, WireError> {
     let s = pb::LockstepStep::decode(buf)?;
     Ok(LockstepStep {
@@ -97,7 +93,6 @@ pub fn decode_lockstep_step(buf: Bytes) -> Result<LockstepStep, WireError> {
     })
 }
 
-/// Encodes a lockstep reply.
 pub fn encode_lockstep_reply(reply: &LockstepReply) -> Vec<u8> {
     lockstep_reply_to_pb(reply).encode_to_vec()
 }
@@ -116,7 +111,6 @@ fn lockstep_reply_to_pb(reply: &LockstepReply) -> pb::LockstepReply {
     }
 }
 
-/// Decodes a lockstep reply. The slabs slice `buf` (no copy).
 pub fn decode_lockstep_reply(buf: Bytes) -> Result<LockstepReply, WireError> {
     Ok(lockstep_reply_from_pb(pb::LockstepReply::decode(buf)?))
 }
@@ -135,7 +129,6 @@ fn lockstep_reply_from_pb(r: pb::LockstepReply) -> LockstepReply {
     }
 }
 
-/// Encodes a lockstep request.
 pub fn encode_lockstep_request(request: &LockstepRequest) -> Vec<u8> {
     lockstep_request_to_pb(request).encode_to_vec()
 }
@@ -173,7 +166,6 @@ pub(super) fn lockstep_request_to_pb(request: &LockstepRequest) -> pb::LockstepR
     }
 }
 
-/// Decodes a lockstep request. A step's slabs slice `buf` (no copy).
 pub fn decode_lockstep_request(buf: Bytes) -> Result<LockstepRequest, WireError> {
     lockstep_request_from_pb(pb::LockstepRequest::decode(buf)?)
 }
@@ -228,7 +220,6 @@ pub(super) fn lockstep_request_from_pb(
     })
 }
 
-/// Encodes a lockstep response.
 pub fn encode_lockstep_response(response: &LockstepResponse) -> Vec<u8> {
     lockstep_response_to_pb(response).encode_to_vec()
 }
@@ -248,8 +239,7 @@ pub(super) fn lockstep_response_to_pb(response: &LockstepResponse) -> pb::Lockst
     }
 }
 
-/// Decodes a lockstep response. Slabs and frames slice a `buf` that is [`Bytes`] (no copy),
-/// and are copied once out of any other buffer.
+/// Slabs and frames slice a `buf` that is `Bytes`, and are copied once out of any other buffer.
 pub fn decode_lockstep_response(buf: impl Buf) -> Result<LockstepResponse, WireError> {
     lockstep_response_from_pb(pb::LockstepResponse::decode(buf)?)
 }
@@ -278,7 +268,7 @@ pub(super) fn lockstep_response_from_pb(
     })
 }
 
-/// The most ticks one play may carry: the schedule's longest cadence.
+/// The schedule's longest cadence.
 pub const MAX_PLAY_TICKS: u32 = crate::chunk_schedule::MAX_REPLAN_EVERY;
 
 fn play_to_pb(play: &LockstepPlay) -> pb::LockstepPlay {

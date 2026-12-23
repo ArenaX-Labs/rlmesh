@@ -1,5 +1,3 @@
-//! Part declarations: fields, commands and channel priorities.
-
 use super::convert::{bad_enum, collect};
 use super::pb;
 use crate::prelude::*;

@@ -1,5 +1,3 @@
-//! Key deliveries and the issued keys they carry.
-
 use super::bound;
 use super::convert::{bad_enum, channels};
 use super::pb;
@@ -12,7 +10,6 @@ use crate::wire::error::WireError;
 use crate::wire::ids::{ChannelId, LeaseToken, ParticipantId};
 use crate::wire::key::{IssuedKey, KeyBytes, KeyDelivery, KeyPurpose, Security};
 
-/// Encodes a key delivery.
 pub fn encode_key_delivery(delivery: &KeyDelivery) -> Vec<u8> {
     pb::KeyDelivery {
         keys: delivery.keys.iter().map(key_to_pb).collect(),
@@ -25,11 +22,7 @@ pub(super) const MAX_KEYS: usize = 1024;
 pub(super) const MIN_KEY: usize = 34;
 const MAX_RETIRED: usize = 256;
 
-/// Decodes a key delivery: key by key, each capped (at most 256 parts a
-/// key), into vectors allocated once and fallibly.
-///
-/// # Errors
-/// [`WireError`]: malformed, or over a cap.
+/// At most 256 parts a key, and vectors are allocated once and fallibly.
 pub fn decode_key_delivery(buf: &[u8]) -> Result<KeyDelivery, WireError> {
     const M: &str = "key delivery";
     Ok(KeyDelivery {

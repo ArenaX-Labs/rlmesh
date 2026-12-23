@@ -1,6 +1,3 @@
-//! Conversions every message shares: enums, fingerprints, channel lists
-//! and fixed-size byte fields.
-
 use super::pb;
 use crate::prelude::*;
 
