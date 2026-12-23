@@ -272,10 +272,14 @@ fn describe_segment(segment: &ActionSegment) -> String {
                 String::new()
             };
             let at = stuck.split.map_or("nowhere".to_owned(), number);
+            let state = match (stuck.always, stuck.open) {
+                (false, _) => "unchecked",
+                (true, true) => "always open",
+                (true, false) => "always closed",
+            };
             let _ = write!(
                 note,
-                " (always {}{element}: split at {at} is {} {})",
-                if stuck.open { "open" } else { "closed" },
+                " ({state}{element}: split at {at} is {} {})",
                 if stuck.at_edge {
                     "at the edge of"
                 } else {

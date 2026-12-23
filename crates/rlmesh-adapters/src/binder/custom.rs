@@ -1,8 +1,10 @@
+use crate::advisory::Advisory;
 use crate::binder::bind::{Result, err};
 use crate::binder::error::ErrorCode;
 use crate::binder::fmt::quoted;
 use crate::binder::path::NodePath;
 use crate::binder::plan::CustomPlan;
+use crate::spec::CustomEncoding;
 
 pub(super) fn plan_custom(
     transform: &str,
@@ -26,6 +28,20 @@ pub(super) fn plan_custom(
         placement_key,
         transform: transform.to_owned(),
     })
+}
+
+/// Its functions stay with the author, and two that undo each other can both be the wrong way round.
+pub(super) fn own_packing(of: &str, encoding: &CustomEncoding) -> Advisory {
+    let named = match encoding.name.as_str() {
+        "custom" => String::new(),
+        name => format!(" {}", quoted(name)),
+    };
+    Advisory::info(format!(
+        "{of}: the spec's own encoding{named} repacks {}, and nothing checks that \
+         it is the packing the model was trained on. Put a turn you know through it and \
+         compare",
+        encoding.base.as_str()
+    ))
 }
 
 #[cfg(test)]

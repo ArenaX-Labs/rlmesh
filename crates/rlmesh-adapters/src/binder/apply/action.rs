@@ -100,6 +100,9 @@ pub(in crate::binder) struct StuckSplit {
     /// The edge itself decides as the rest of the range does.
     pub(in crate::binder) at_edge: bool,
     pub(in crate::binder) open: bool,
+    /// No value of the model can change it: the model states the range its values are in, or
+    /// nothing it gives counts.
+    pub(in crate::binder) always: bool,
     /// On the side that declares one, the env's when both do.
     pub(in crate::binder) threshold: Option<f64>,
 }
@@ -126,6 +129,8 @@ pub(in crate::binder) fn stuck_splits(
     ) else {
         return Vec::new();
     };
+    // Else the working range is the env's alone, and the model's values may leave it.
+    let ranged = segment.src_range.is_some() || segment.dst_range.is_none();
     let width = (segment.stop - segment.start) as usize;
     let decision =
         |segment: &_, x: f64| apply_corrections(segment, &vec![x as f32; width], 0.0, true);
@@ -157,6 +162,7 @@ pub(in crate::binder) fn stuck_splits(
                 split: (slope != 0.0).then(|| f64::from((0.0 - f64::from(d0) / slope) as f32)),
                 at_edge: slope != 0.0 && f64::from(at_low.abs().min(at_high.abs())) <= rounding,
                 open: dm >= 0.0,
+                always: ranged || slope == 0.0,
                 threshold: (slope != 0.0 && per_threshold != 0.0).then(|| {
                     let span = (slope * (high - low) / per_threshold).abs();
                     // The decision is in f32: digits this far below the span are its rounding.

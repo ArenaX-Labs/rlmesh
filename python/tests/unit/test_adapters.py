@@ -1536,6 +1536,45 @@ def test_custom_action_encoding_repacks_before_base_conversion():
     np.testing.assert_allclose(custom_out, base_out, atol=1e-6)
 
 
+@pytest.mark.parametrize("name", ["custom", "degrees"])
+def test_a_packing_of_the_spec_s_own_is_said_with_or_without_a_name(name: str) -> None:
+    turned = adapt.CustomEncoding(
+        base="axis_angle",
+        from_base=lambda v: np.asarray(v) / 57.3,
+        to_base=lambda v: np.asarray(v) * 57.3,
+        name=name,
+    )
+    env = Env(
+        tags=adapt.EnvTags(
+            observation={
+                "q": adapt.StateTag(role=adapt.EEF_ROT, encoding="axis_angle")
+            },
+            action=adapt.Action(
+                adapt.Actuator(adapt.ACTION_DELTA_ROT, dim=3, encoding="axis_angle")
+            ),
+        ),
+        obs_space=gym.spaces.Dict({"q": box(3)}),
+        action_space=box(3),
+    )
+    adapter = resolve(
+        env,
+        adapt.ModelSpec(
+            input={"rot": adapt.State(adapt.EEF_ROT, encoding=turned)},
+            output=adapt.Action(
+                adapt.Actuator(adapt.ACTION_DELTA_ROT, dim=3, encoding=turned)
+            ),
+        ),
+    )
+    named = "" if name == "custom" else ' "degrees"'
+    said = [str(note) for note in adapter.advisories() if "own encoding" in str(note)]
+    assert [line.split(", and nothing")[0] for line in said] == [
+        f'action role "action/delta_eef_rot": the spec\'s own encoding{named} '
+        "repacks axis_angle",
+        f'model input "rot": state role "proprio/eef_rot": the spec\'s own encoding{named} '
+        "repacks axis_angle",
+    ]
+
+
 def test_custom_encoding_describe_shows_host_layer():
     env = _rot_obs_env()
     spec = adapt.ModelSpec(

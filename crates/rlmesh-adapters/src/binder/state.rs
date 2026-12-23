@@ -5,6 +5,7 @@ use crate::binder::action::{ModelOutputs, refuse_double_conversion, six_digits};
 use crate::binder::bind::{
     LeafKey, Projections, Result, check_geometry, check_provenance, err, find_leaf,
 };
+use crate::binder::custom::own_packing;
 use crate::binder::error::ErrorCode;
 use crate::binder::fmt::{
     missing_role_hint, quoted, quoted_accept_set, quoted_encoding, quoted_leaf_keys,
@@ -423,6 +424,7 @@ pub(super) fn plan_state(
                     ),
                 ));
             }
+            advisories.push(own_packing(&locus, custom));
         }
         let (src_encoding, dst_encoding) =
             select_state_encoding(role, env_state.encoding.as_ref(), model_set.as_ref())?;
