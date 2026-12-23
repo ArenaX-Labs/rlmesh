@@ -1,6 +1,3 @@
-//! The pair client against a server that loses an answer or never answers: a core driven by
-//! hand behind two Zenoh queryables, over loopback.
-
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::collections::HashMap;
@@ -32,12 +29,10 @@ use zenoh::query::Query;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Fault {
-    /// The first answer of the first call is lost: its query ends without it.
     LoseFirstAnswer,
-    /// Calls run and are never answered, and no working notice is sent; control messages are
-    /// acknowledged.
+    /// Control messages are still acknowledged.
     NeverAnswer,
-    /// After the hello, nothing is answered: the server is stuck.
+    /// After the hello.
     Mute,
 }
 
@@ -295,8 +290,6 @@ async fn a_call_a_live_server_never_answers_ends_at_its_deadline_and_is_cancelle
     );
 }
 
-/// Another answerer on the server's link refuses the handshake in the clear, before the server
-/// answers: the server's authentic answer still joins.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_clear_refusal_from_another_answerer_does_not_discard_the_servers_handshake() {
     let endpoint = free_local_tcp_endpoints(1).unwrap().remove(0);
@@ -351,9 +344,6 @@ async fn a_clear_refusal_from_another_answerer_does_not_discard_the_servers_hand
     assert_eq!(connection.call(step(1)).await.unwrap(), answer(1));
 }
 
-/// An env and a model in one session namespace share `hs`: each dial reaches the server it
-/// names, whichever is dialled first and whichever answer arrives first; the other refuses at
-/// once, naming the mismatch, and a dial to a name nobody serves reads that refusal.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_servers_in_one_namespace_each_accept_only_their_own_handshake() {
     use rlmesh_session::channel::core::{ClientConfig, ClientHandshake};
@@ -487,8 +477,6 @@ async fn two_servers_in_one_namespace_each_accept_only_their_own_handshake() {
     );
 }
 
-/// The guard on post-quantum suites with integrity-only payloads holds at the lowest public
-/// entry points, `Serving::start` and `Connection::open`, against a peer allowing both suites.
 #[cfg(feature = "x25519-mlkem768-experimental")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_hybrid_only_side_started_directly_refuses_integrity_payloads_without_the_override() {
@@ -565,10 +553,6 @@ async fn a_hybrid_only_side_started_directly_refuses_integrity_payloads_without_
     assert_eq!(joined.suite(), Suite::HybridMlKem768Experimental);
 }
 
-/// An env allowing classical only shares `hs` with a model. A client offering both suites and
-/// guessing hybrid hears the model's "not this server" beside the env's refusal over suites, in
-/// whichever order: the env's refusal decides, and the client redials onto classical. With
-/// lists that share nothing, the env's refusal, naming both lists, is the error.
 #[cfg(feature = "x25519-mlkem768-experimental")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_sibling_servers_refusal_hides_neither_the_suite_redial_nor_the_hybrid_refusal() {
@@ -659,9 +643,6 @@ async fn a_sibling_servers_refusal_hides_neither_the_suite_redial_nor_the_hybrid
     assert!(refusal.message.contains("share none"), "{refusal:?}");
 }
 
-/// A busy classical-only env: a client offering both suites and guessing hybrid redials onto
-/// classical once, and a caller dialling again with the same budget keeps that suite instead of
-/// starting over with two handshakes.
 #[cfg(feature = "x25519-mlkem768-experimental")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_busy_hybrid_dial_keeps_its_suite_redial_across_attempts_of_one_budget() {

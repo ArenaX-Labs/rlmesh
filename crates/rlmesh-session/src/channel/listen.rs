@@ -1,12 +1,3 @@
-//! Addresses: a pair server listening at an address of its own, and a client dialling one.
-//!
-//! A server listens as an embedded session host does ([`crate::address::host_at`]): on
-//! loopback unless it is `insecure` or its launcher passed it a host identity
-//! ([`HOST_IDENTITY_VAR`](crate::address::HOST_IDENTITY_VAR)), every link gated by the
-//! password its key derives on loopback and when launched, and its address carries the key.
-//! It admits the `local` device of that key, which every holder of the address attaches as, and
-//! the keys [`ListenOptions::admit`] adds.
-
 use std::collections::{HashMap, HashSet};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Mutex, OnceLock, PoisonError};
@@ -37,38 +28,19 @@ use crate::wire::{ChannelLimits, ParticipantId, ServerKind, SessionKeys, TenantI
 use tracing::warn;
 use zenoh::sample::SampleKind;
 
-/// How a server started by [`listen`] runs. The default listens on loopback and admits only
-/// holders of its address, with the core's defaults.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ListenOptions {
-    /// Listen beyond loopback with no link gate: anyone who can reach the port may try the
-    /// handshake, which still admits only the keys below.
+    /// Beyond loopback with no link gate: anyone who reaches the port may try the handshake.
     pub insecure: bool,
-    /// Client static keys admitted besides the address's `local` device (paired devices).
+    /// Besides the address's `local` device.
     pub admit: Vec<[u8; 32]>,
-    /// The payload level it offers (`None`: as [`PROTECTION_VAR`](super::PROTECTION_VAR) names,
-    /// else as [`default_protection`](super::default_protection) decides for the address it
-    /// binds: integrity on loopback, encrypted elsewhere).
     pub security: Option<Security>,
-    /// The limits it states (`None`: the core's defaults).
     pub limits: Option<ChannelLimits>,
-    /// How many clients it serves at once (`None`: exclusive for an env, shared for a model).
     pub policy: Option<Policy>,
-    /// How many handshakes it holds unconfirmed at once, at most
-    /// [`MAX_CANDIDATES`](super::core::MAX_CANDIDATES) (`None`: as its policy suits, see
-    /// [`Policy::candidates`]). A hello under one dropped for a newer one is answered with the
-    /// hint to dial again.
     pub pending_handshakes: Option<usize>,
-    /// Features it states in its accept; a client that requires one it lacks refuses it.
     pub supports: Vec<String>,
-    /// Features its clients must implement, besides those every pair server requires
-    /// ([`ServerConfig::requires`]); a client lacking one is refused.
     pub requires: Vec<String>,
-    /// The crypto suites it allows (`None`: as [`SUITES_VAR`](super::SUITES_VAR) names, else
-    /// classical only). A client is accepted only on the best suite both allow.
     pub suites: Option<Suites>,
-    /// Run even though every allowed suite has a post-quantum key exchange and payloads are
-    /// integrity-only, which such a key exchange does not protect.
     pub post_quantum_integrity: bool,
 }
 
@@ -119,12 +91,10 @@ impl Drop for Listening {
     }
 }
 
-/// The most session participants a server warns of; past it, it stays silent.
 const MAX_SESSION_WARNINGS: usize = 64;
 
-/// Warns of each participant whose liveliness token appears at this pair server's address: a
-/// pair client declares none, so such a driver dials it as a robot session and waits for a
-/// host that never answers, and its build cannot say why.
+/// A pair client declares no liveliness token: who does is a driver from before the pair, waiting
+/// for a session host that never answers.
 async fn warn_session_participants(
     transport: &Transport,
     address: &ChannelAddress,
@@ -157,10 +127,9 @@ async fn warn_session_participants(
     Ok(subscriber)
 }
 
-/// Room for Zenoh's own framing of a request (its key, source and extensions).
+/// Zenoh's own framing of a request: its key, source and extensions.
 const ZENOH_FRAMING: usize = 64 << 10;
 
-/// The largest message a pair server's link reassembles for a request limit of `limit`.
 fn receive_limit(limit: u32) -> usize {
     (limit as usize).saturating_add(OVERHEAD + ZENOH_FRAMING)
 }
@@ -223,16 +192,6 @@ fn channel_address(
     })
 }
 
-/// Serves `handler` as the pair server `address` names (`[host:port/][session/]name`), as
-/// `kind`, listening on a port of its own: the address's local port (`:0`, or none for an
-/// OS-assigned one), or the well-known port when it names no host.
-///
-/// # Errors
-/// [`Error::Session`] for an address that names another machine or a key, a listener that
-/// cannot bind, a non-loopback address without `insecure` or a launched identity, a
-/// [`PROTECTION_VAR`] that names no level, a [`SUITES_VAR`](super::SUITES_VAR) that names an
-/// unknown suite, or post-quantum suites only with integrity-only payloads
-/// ([`check_suite_policy`](super::check_suite_policy)).
 pub async fn listen<H: Handler>(
     address: &str,
     kind: ServerKind,
@@ -342,18 +301,6 @@ pub async fn listen<H: Handler>(
     Ok(serving)
 }
 
-/// Dials the pair server `address` names (`host:port[/session]/name`, or a server's invite), expecting
-/// `kind`: one link, the handshake and the hello. The key comes from the address, else from a
-/// server this process runs there, else as a session's credential does
-/// ([`crate::address::credential`]).
-///
-/// # Errors
-/// [`Error::Busy`] when an exclusive server serves another client, [`Error::NotChannel`] when a
-/// robot session host answers there, [`Error::NoServer`] when nothing answers in time,
-/// [`Error::Channel`] when the server fails a check or the handshake fails, and
-/// [`Error::Session`] for the address, the credential, the link, a
-/// [`SUITES_VAR`](super::SUITES_VAR) that names an unknown suite, or post-quantum suites only
-/// while accepting integrity-only payloads ([`check_suite_policy`](super::check_suite_policy)).
 pub async fn connect(
     address: &str,
     kind: ServerKind,
@@ -410,7 +357,6 @@ pub async fn connect(
     .await
 }
 
-/// How long [`connect`] waits for a server by default.
 pub const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[cfg(test)]

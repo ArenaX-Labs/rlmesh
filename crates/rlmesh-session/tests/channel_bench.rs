@@ -1,10 +1,3 @@
-//! The protection benchmark: what MAC and SEAL cost per pair message, through the cores alone
-//! and over loopback Zenoh. Ignored; run it optimised:
-//!
-//! ```text
-//! cargo test --release -p rlmesh-session --test channel_bench -- --ignored --nocapture --test-threads 1
-//! ```
-
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::time::{Duration, Instant};
@@ -73,8 +66,6 @@ struct Cores {
     client: ChannelClient,
     now: u64,
     next: u64,
-    /// Time inside the server core's `inbound`, `receive_inbound` and `reply`: what the transport holds its lock
-    /// for.
     locked: Duration,
 }
 
@@ -292,7 +283,6 @@ async fn protection_cost_over_loopback() {
     }
 }
 
-/// A model server's core holding `n` live connections, each its own client.
 fn shared_server(n: u32) -> ChannelServer {
     let address = Address {
         kind: ServerKind::Model,
@@ -327,9 +317,6 @@ fn shared_server(n: u32) -> ChannelServer {
     server
 }
 
-/// What a pair server's look at its connections' link motion costs inside its core, under the
-/// transport's lock, by how many connections it holds: one lookup per connection, the check
-/// that none is due to fall idle, and every connection's motion in one call.
 #[test]
 #[ignore = "a benchmark: run it with --release --ignored"]
 fn link_motion_through_the_server_core_by_connections() {

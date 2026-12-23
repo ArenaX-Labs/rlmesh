@@ -1,6 +1,3 @@
-//! The pair channel over real Zenoh on loopback: a server listening at its own address and
-//! clients dialling it.
-
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::net::SocketAddr;
@@ -119,8 +116,8 @@ fn framed(bytes: Bytes) -> Answer {
     })
 }
 
-/// An env: a step echoes its commands; a render of lane `n` answers `n` one-byte frames, the
-/// last one final; lane 99 waits to be cancelled; lane 7 waits for the test to let it answer.
+/// A render of lane `n` answers `n` frames, lane 99 waits to be cancelled and lane 7 to be
+/// released.
 #[derive(Default)]
 struct Env {
     ran: AtomicUsize,
@@ -529,32 +526,24 @@ async fn a_call_longer_than_the_idle_timeout_is_answered_and_the_connection_stay
     assert_eq!(serving.live(), vec![client.generation()]);
 }
 
-/// One way through a [`Gate`]: what the client sends, or what the server sends back.
 #[derive(Clone, Copy)]
 enum Way {
     Up = 0,
     Down = 1,
 }
 
-/// What one way of a [`Gate`] does with the bytes written into it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Flow {
-    /// Takes nothing more: what the sender writes waits on its own socket.
     Stopped,
-    /// Takes `take` bytes more and hands on nothing; the rest waits on the sender's socket.
+    /// Takes `take` bytes more and hands on nothing.
     Holding { take: usize },
-    /// Takes everything at once and hands on `chunk` bytes every `every`.
     Paced { chunk: usize, every: Duration },
-    /// Takes and hands on everything at once.
     Open,
 }
 
-/// The receive buffer of each socket a [`Gate`] reads, whatever the kernel's defaults: what a
-/// sender writes into a stopped way waits on its own socket.
+/// Small, so what a sender writes into a stopped way waits on its own socket.
 const GATE_BUFFER: u32 = 16 << 10;
 
-/// A TCP proxy to a server that moves each way's bytes only as the test sets: none, a chunk
-/// at a time, or all. What it took and has not handed on waits in its own queue.
 struct Gate {
     address: SocketAddr,
     flows: [tokio::sync::watch::Sender<Flow>; 2],
@@ -563,7 +552,6 @@ struct Gate {
     cut: Arc<Mutex<CancellationToken>>,
 }
 
-/// The bytes one way of one connection took and has not handed on.
 #[derive(Default)]
 struct Held {
     bytes: Mutex<std::collections::VecDeque<u8>>,
@@ -634,17 +622,14 @@ impl Gate {
         self.flows[way as usize].send_replace(flow);
     }
 
-    /// The bytes it has handed on `way`.
     fn moved(&self, way: Way) -> usize {
         self.moved[way as usize].load(Ordering::SeqCst)
     }
 
-    /// The bytes it has taken from `way`'s sender.
     fn taken(&self, way: Way) -> usize {
         self.taken[way as usize].load(Ordering::SeqCst)
     }
 
-    /// Closes every connection it carries now; later ones go through.
     fn cut(&self) {
         let mut cut = self.cut.lock().unwrap();
         cut.cancel();
@@ -660,7 +645,6 @@ impl Gate {
     }
 }
 
-/// Reads one way into `held` as far as its flow lets it take.
 async fn take(
     mut from: tokio::net::tcp::OwnedReadHalf,
     held: Arc<Held>,
@@ -703,8 +687,7 @@ async fn take(
     }
 }
 
-/// Hands on what `held` took as its flow allows, and closes the way once its sender did; what
-/// the far side no longer takes is dropped, so the sender's socket still drains.
+/// What the far side no longer takes is dropped, so the sender's socket still drains.
 async fn hand_on(
     mut to: tokio::net::tcp::OwnedWriteHalf,
     held: Arc<Held>,
@@ -772,8 +755,7 @@ async fn hand_on(
     }
 }
 
-/// A client's own connection through `gate`, on a transport that keeps its link through up to
-/// 30 s of the gate stopping its way to the server, and lets one message take a minute to push.
+/// Its transport keeps the link through 30 s of a stopped gate.
 async fn dial_through(gate: &Gate, serving: &Serving) -> Connection {
     let address = serving.address().unwrap().clone();
     let transport = Transport::open(
@@ -807,9 +789,7 @@ async fn dial_through(gate: &Gate, serving: &Serving) -> Connection {
     .unwrap()
 }
 
-/// A cancel overtakes the rest of a large request queued behind a link that took nothing: it
-/// reaches the server while most of the request still waits behind it, so the request never
-/// runs. One worker runs client and server, so a push waiting on the link holds no worker.
+/// One worker, so a push that waits on the link may hold none.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn a_cancel_overtakes_the_rest_of_a_large_request_queued_behind_a_stopped_link() {
@@ -874,9 +854,6 @@ async fn a_cancel_overtakes_the_rest_of_a_large_request_queued_behind_a_stopped_
     );
 }
 
-/// A client whose link stops taking its bytes once a large request fills it, while the cancels
-/// of several timed-out calls fill its queue of control messages: no send holds the task that
-/// keeps its deadlines and silence, and the connection falls silent by the idle timeout.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_client_whose_control_messages_back_up_on_a_stopped_link_still_falls_silent() {
@@ -921,9 +898,7 @@ async fn a_client_whose_control_messages_back_up_on_a_stopped_link_still_falls_s
     );
 }
 
-/// What a paced way of a [`Gate`] hands on: 64 KiB every 100 ms, ten times what Zenoh's lease
-/// needs to see a whole batch each second, and far more than a link must carry to count as
-/// moving.
+/// Far more than a link must carry to count as moving.
 fn paced() -> Flow {
     Flow::Paced {
         chunk: 64 << 10,
@@ -931,7 +906,6 @@ fn paced() -> Flow {
     }
 }
 
-/// An env whose step 1 answers a frame of `size` bytes, counting up, and any other one byte.
 fn answers_large_first(size: usize) -> impl Handler {
     handler_fn(move |call: Call| async move {
         let Operation::Env(LockstepRequest {
@@ -947,22 +921,16 @@ fn answers_large_first(size: usize) -> impl Handler {
     })
 }
 
-/// The replies handed over and not yet given to Zenoh.
 fn unsent(serving: &Serving) -> u64 {
     let stats = serving.stats();
     stats.replies - stats.delivered
 }
 
-/// An env whose step answers a frame of `size` bytes.
 fn answers_with(size: usize) -> impl Handler {
     handler_fn(move |_call: Call| async move { Ok(framed(Bytes::from(vec![7_u8; size]))) })
 }
 
-/// An answer of almost one part down a link that hands it on a chunk at a time, for longer than
-/// the idle timeout, to a caller that gave up on it: the acknowledgements of the client's keep-alives
-/// wait behind it, so no reply reaches the client, which holds the connection while what it
-/// receives moves. Its keep-alives reach the server all along. One worker runs client and
-/// server, so the server's large send holds no worker.
+/// One worker, so the server's large send may hold none.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn a_large_answer_given_up_on_holds_the_connection_while_it_crosses() {
@@ -1008,9 +976,6 @@ async fn a_large_answer_given_up_on_holds_the_connection_while_it_crosses() {
     );
 }
 
-/// Two clients of one server, the first behind a link that takes nothing: while a part of its
-/// answer waits there, the second one's calls are answered. Once its link moves, it gets its
-/// answer on the same connection.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_client_is_answered_while_a_part_of_another_clients_answer_waits() {
@@ -1055,8 +1020,6 @@ async fn a_client_is_answered_while_a_part_of_another_clients_answer_waits() {
     );
 }
 
-/// A caller that gives up on an answer in parts, most of which its link has not taken yet: the
-/// server sends no more of them, and the next call is answered on the same connection.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_parts_of_an_answer_given_up_on_are_not_sent() {
@@ -1092,10 +1055,6 @@ async fn the_parts_of_an_answer_given_up_on_are_not_sent() {
     assert!(crossed < ANSWER / 2, "{crossed} bytes crossed");
 }
 
-/// A client whose own tasks stop once it has sent a 5 MiB request, which a link takes at once
-/// and hands on a chunk at a time for longer than the idle timeout: nothing from the client
-/// completes at the server, which holds the connection while what its client sends moves, and
-/// runs the request when it arrives.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_server_holds_a_connection_while_a_large_request_crosses() {
@@ -1145,8 +1104,6 @@ async fn a_server_holds_a_connection_while_a_large_request_crosses() {
     assert_eq!(held, (vec![generation], 0));
 }
 
-/// An env whose step echoes, telling the test when the step arrives and answering once the
-/// test lets it.
 fn gated_echo(
     arrived: Arc<tokio::sync::Notify>,
     release: Arc<tokio::sync::Notify>,
@@ -1168,7 +1125,6 @@ fn gated_echo(
     })
 }
 
-/// This process's TCP socket connected to `peer`.
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 fn socket_to(peer: SocketAddr) -> Option<std::os::fd::RawFd> {
@@ -1184,8 +1140,6 @@ fn socket_to(peer: SocketAddr) -> Option<std::os::fd::RawFd> {
         })
 }
 
-/// A client whose own send buffer is `bytes`, whatever the kernel's defaults, on its socket to
-/// `peer`.
 #[cfg(target_os = "linux")]
 fn narrow_send(peer: SocketAddr, bytes: usize) -> std::os::fd::RawFd {
     let socket = socket_to(peer).expect("the client's socket to the link");
@@ -1198,9 +1152,6 @@ fn narrow_send(peer: SocketAddr, bytes: usize) -> std::os::fd::RawFd {
     socket
 }
 
-/// A client whose own tasks stop while its Zenoh keeps the link up: its link carries only
-/// Zenoh's keep-alives, which do not count as the client heard from, and the server's idle
-/// timeout ends the connection.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_client_that_stops_with_its_link_up_is_ended_by_the_idle_timeout() {
     let (serving, _) = env_server(options()).await;
@@ -1238,9 +1189,6 @@ async fn a_client_that_stops_with_its_link_up_is_ended_by_the_idle_timeout() {
     stopped.join().unwrap();
 }
 
-/// A server whose own tasks stop while its Zenoh keeps reading: a call with no deadline waits
-/// while other calls on the connection keep its link moving, and still fails silent once that
-/// motion stops counting, a 1 MiB limit's hold plus the idle timeout after the last reply.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_call_to_a_server_that_stops_with_its_link_up_fails_though_other_calls_move_its_link() {
     const LIMIT: u32 = 1 << 20;
@@ -1309,8 +1257,6 @@ async fn a_call_to_a_server_that_stops_with_its_link_up_fails_though_other_calls
     assert!(!client.is_open());
 }
 
-/// A request over the server's limit is dropped by Zenoh as its fragments arrive: the server's
-/// queryable never sees it, and the next request on the link arrives as usual.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn zenoh_drops_a_request_over_the_limit_before_the_server_sees_it() {
     let serving = listen(
@@ -1403,9 +1349,6 @@ async fn a_listening_server_states_its_features_and_a_client_lacking_one_it_requ
     );
 }
 
-/// Twelve clients dial a model holding two unconfirmed handshakes at once: a client whose
-/// handshake is dropped for a newer one is told so and dials again, so every client joins
-/// within its deadline instead of waiting it out.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn more_clients_dialling_at_once_than_pending_handshakes_all_join_by_dialling_again() {
     const CLIENTS: usize = 12;
@@ -1629,7 +1572,6 @@ fn dropping_a_connection_takes_no_wakeup_of_another_future() {
     drop(serving);
 }
 
-/// A model whose describe answers 8 MiB and whose predict answers at once, side by side.
 fn large_and_small() -> impl Handler {
     handler_fn(|call: Call| async move {
         let reply = match call.operation {
@@ -1641,9 +1583,7 @@ fn large_and_small() -> impl Handler {
     .side_by_side(true)
 }
 
-/// More calls in flight on one connection than the 64-wide replay window, the first answer
-/// large and sealed (and opened) on a blocking thread while the small ones are answered: every
-/// answer is admitted, none is refused as old.
+/// The replay window is 64 wide.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn more_calls_in_flight_than_the_replay_window_all_arrive_around_a_large_answer() {
     let serving = listen(
@@ -1771,8 +1711,6 @@ impl Handler for AnswersThenSignals {
     }
 }
 
-/// A server that stops right after its handler hands over a large final answer still delivers
-/// it when it flushes first.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_server_that_flushes_before_it_stops_delivers_its_last_answer() {
     let answered = Arc::new(tokio::sync::Notify::new());
@@ -1803,9 +1741,6 @@ async fn a_server_that_flushes_before_it_stops_delivers_its_last_answer() {
     assert_eq!(frame(&answer).len(), 4 << 20);
 }
 
-/// A flush waits until the client's link has taken the last answer: a close resets a link its
-/// client sent to after the server stopped reading, and the reset discards what the link had
-/// not sent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_flush_waits_until_the_clients_link_takes_the_last_answer() {
     let answered = Arc::new(tokio::sync::Notify::new());

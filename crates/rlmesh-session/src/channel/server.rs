@@ -1,10 +1,3 @@
-//! The server's network end: the two queryables, the core's events, the handler's calls.
-//!
-//! Requests are admitted in the order they arrive per connection and kind; only the pass over
-//! a large body runs on a blocking thread. Replies leave through one lane per connection, kind
-//! and priority, so each kind reaches Zenoh in sequence order; a large send, or one that may
-//! wait behind a large one on its link, runs on a blocking thread.
-
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
@@ -34,62 +27,38 @@ use crate::host::OsRng;
 use crate::transport::{Transport, segmented_payload};
 use crate::wire::{Answer, CtlError, CtlStatus, Operation, ParticipantId};
 
-/// The most bytes a handshake request may have; a larger one is dropped unread. The core reads
-/// as many and refuses a larger one readably.
 const MAX_HANDSHAKE_BYTES: usize = super::core::MAX_HANDSHAKE_REQUEST_BYTES;
-/// Handshake bytes held from the callback until their answer has gone out, sixteen of the
-/// largest; more are dropped.
 const HANDSHAKE_QUEUE_BYTES: usize = 16 * MAX_HANDSHAKE_BYTES;
-/// Clear replies (handshake answers and hints) on their way out at once; more are dropped
-/// unanswered, so a peer that stops reading cannot fill the blocking pool with them.
+/// A peer that stops reading cannot fill the blocking pool with more.
 const MAX_CLEAR_REPLIES: usize = 16;
 
-/// Transport closes remembered for a hello that arrives after its link is gone.
+/// For a hello that arrives after its link is gone.
 const CLOSED_REMEMBERED: usize = 64;
 
-/// Handshake queries queued before the server; more are dropped.
 const HANDSHAKE_QUEUE: usize = 64;
-/// Request queries queued before the server; more are dropped.
 const REQUEST_QUEUE: usize = 1024;
-/// Request bytes held before the core admits them (queued, or waiting on their pass), in
-/// largest requests; more are dropped.
+/// In largest requests.
 const REQUEST_QUEUE_LARGEST: usize = 4;
 
-/// One operation a [`Handler`] runs.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Call {
-    /// The connection's generation.
     pub generation: u32,
-    /// The request.
     pub request_id: u64,
-    /// The client's name.
     pub client: ParticipantId,
-    /// What to run.
     pub operation: Operation,
 }
 
-/// What runs a server's operations.
-///
-/// A call gets its [`Answers`]: any number of interim answers, then a final one. When the
-/// client cancels the call or its connection ends, the call's token fires and its answers are
-/// dropped; a handler that ignores it runs to its end.
-///
-/// Calls that are not [`concurrent`](Self::concurrent) run one at a time, so a handler that
-/// never returns, cancelled or not, wedges the server until its process restarts: every later
-/// call waits behind it, held by working notices, until its caller's deadline
-/// ([`Connection::request_within`](super::Connection::request_within)) cancels it.
+/// A handler that never returns, cancelled or not, holds up every later call unless it is
+/// [`concurrent`](Self::concurrent).
 pub trait Handler: Send + Sync + 'static {
-    /// Runs `call`, answering through `answers`.
     fn handle(&self, call: Call, answers: Answers) -> impl Future<Output = ()> + Send;
 
-    /// Whether calls may run side by side (a model); otherwise each waits for the one before
-    /// it to return (an env), across every connection.
+    /// Otherwise calls run one at a time, across every connection.
     fn concurrent(&self) -> bool {
         false
     }
 }
 
-/// A [`Handler`] from an async function with one answer per call ([`handler_fn`]).
 pub struct FnHandler<F> {
     run: F,
     concurrent: bool,
@@ -103,7 +72,6 @@ impl<F> std::fmt::Debug for FnHandler<F> {
     }
 }
 
-/// A handler that answers each call with what `run` returns, one call at a time.
 pub fn handler_fn<F, Fut>(run: F) -> FnHandler<F>
 where
     F: Fn(Call) -> Fut + Send + Sync + 'static,
@@ -116,7 +84,6 @@ where
 }
 
 impl<F> FnHandler<F> {
-    /// The same handler, its calls run side by side when `concurrent`.
     #[must_use]
     pub fn side_by_side(mut self, concurrent: bool) -> Self {
         self.concurrent = concurrent;
@@ -139,7 +106,7 @@ where
     }
 }
 
-/// A call's answers. Dropping it without [`finish`](Self::finish) refuses the call.
+/// Dropping it without [`finish`](Self::finish) refuses the call.
 pub struct Answers {
     shared: Arc<Shared>,
     generation: u32,
@@ -159,15 +126,10 @@ impl std::fmt::Debug for Answers {
 }
 
 impl Answers {
-    /// Sends an interim answer; more follow.
-    ///
-    /// # Errors
-    /// [`Error::Cancelled`] once the call is cancelled, [`Error::Closed`] after the final one.
     pub fn send(&mut self, answer: Answer) -> Result<(), Error> {
         self.answer(Ok(answer), false)
     }
 
-    /// Sends the final answer, or refuses the call.
     pub fn finish(mut self, result: Result<Answer, CtlError>) {
         let _ = self.answer(result, true);
     }
@@ -191,17 +153,14 @@ impl Answers {
         Ok(())
     }
 
-    /// Whether the call was cancelled.
     pub fn is_cancelled(&self) -> bool {
         self.token.is_cancelled()
     }
 
-    /// Resolves when the call is cancelled.
     pub async fn cancelled(&self) {
         self.token.cancelled().await;
     }
 
-    /// The call's cancellation token.
     pub fn token(&self) -> CancellationToken {
         self.token.clone()
     }
@@ -222,39 +181,25 @@ impl Drop for Answers {
     }
 }
 
-/// One live connection of a [`Serving`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConnectionInfo {
-    /// Its generation.
     pub generation: u32,
-    /// The client's name.
     pub client: ParticipantId,
-    /// The crypto suite its handshake ran.
     pub suite: crate::crypto::Suite,
-    /// Its payload level.
     pub security: crate::crypto::Security,
 }
 
-/// What a server's transport received and sent.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ServingStats {
-    /// Handshake queries handed to the core.
     pub handshakes: u64,
-    /// Request queries handed to the core.
     pub requests: u64,
-    /// Replies handed to their query, to seal and send.
     pub replies: u64,
-    /// Replies sealed, outside the core's lock, and given to Zenoh.
     pub sealed: u64,
-    /// Replies done with: given to Zenoh, failed, or no longer wanted.
+    /// Given to Zenoh, failed, or no longer wanted.
     pub delivered: u64,
-    /// Queries dropped unread for their size.
     pub oversized: u64,
-    /// Connections ended because their client's link closed.
     pub links_lost: u64,
-    /// Queries dropped unread because the queue before the server was full.
     pub shed: u64,
-    /// Requests dropped because the pass over their body failed (a panic).
     pub faults: u64,
 }
 
@@ -263,23 +208,19 @@ struct Job {
     token: CancellationToken,
 }
 
-/// A query the core holds, and whether it is a call (its replies travel at the call's
-/// priority) or a control message.
 #[derive(Clone)]
 struct Held {
     query: Query,
     call: bool,
 }
 
-/// One reply to send.
 struct Out {
     query: Query,
     message: Outgoing,
 }
 
-/// Which transport each connection's hello came on, so a transport that closes ends exactly
-/// the connections it carried: a client that reconnects under the same Zenoh id gets a new
-/// transport, and the old one's close leaves its new connections alone.
+/// A client that reconnects keeps its Zenoh id but gets a new transport: the old one's close must
+/// not end its new connections.
 #[derive(Default)]
 struct Links {
     epoch: u64,
@@ -295,7 +236,6 @@ impl Links {
         self.closed.retain(|closed| *closed != zid);
     }
 
-    /// The connections the closing transport of `zid` carried.
     fn closed(&mut self, zid: ZenohId) -> Vec<u32> {
         let epoch = self.open.remove(&zid);
         if self.closed.len() >= CLOSED_REMEMBERED {
@@ -314,8 +254,7 @@ impl Links {
         lost
     }
 
-    /// Binds connection `generation` to the transport its hello came on: whether that
-    /// transport already closed.
+    /// Whether that transport already closed.
     fn bind(&mut self, generation: u32, zid: ZenohId) -> bool {
         match self.open.get(&zid) {
             Some(epoch) => {
@@ -341,7 +280,7 @@ struct State {
     links: Links,
     keys: HashMap<u32, u32>,
     lanes: HashMap<LaneKey, mpsc::UnboundedSender<Out>>,
-    /// The core's events, kept so a steady flow allocates no list per message.
+    /// Kept, so a steady flow allocates no list per message.
     events: Vec<ServerEvent>,
     jobs: mpsc::UnboundedSender<Job>,
     stats: ServingStats,
@@ -351,20 +290,15 @@ pub(super) struct Shared {
     state: Mutex<State>,
     clock: Clock,
     request_key: String,
-    /// The request key as Zenoh holds it, shared by every reply.
     reply_key: KeyExpr<'static>,
     shed: AtomicU64,
     oversized: AtomicU64,
     replying: Arc<AtomicUsize>,
-    /// Woken each time a reply is delivered.
     delivered: Notify,
-    /// Woken when a large request is admitted off the serve loop: its deadline may be the next.
+    /// A large request is admitted off the serve loop, and its deadline may be the next.
     admitted: Notify,
-    /// What the serve loop sleeps until.
     #[cfg(test)]
     sleeps_until: Mutex<Option<tokio::time::Instant>>,
-    /// How long past a client's last authenticated message its link moving bytes still counts
-    /// as the client heard.
     hold_ns: u64,
 }
 
@@ -400,9 +334,8 @@ impl Shared {
         state.events = events;
     }
 
-    /// Takes one request query in arrival order: its header and replay check now, the pass
-    /// over its body in `order`. One under a key it holds no keys for, or with no header, has
-    /// nothing to pass over and is admitted at once, so it never waits on a blocking thread.
+    /// A query without keys or a header has nothing to pass over, so it never waits on a blocking
+    /// thread.
     fn arrive(
         self: &Arc<Self>,
         order: &Arc<Sequencer<(u32, Kind), Arrival, Inbound>>,
@@ -449,7 +382,6 @@ impl Shared {
         );
     }
 
-    /// Hands an opened request to the core, in arrival order for its connection and kind.
     fn admit(self: &Arc<Self>, arrival: Arrival, inbound: Option<Inbound>) {
         let mut state = self.lock();
         let Some(inbound) = inbound else {
@@ -475,8 +407,8 @@ impl Shared {
         state.events = events;
     }
 
-    /// Answers a handshake query; its `permit` (its bytes in the intake budget) is held until
-    /// the clear answer has gone out, so the budget covers every handshake still held.
+    /// `permit` is held until the answer has gone out, so the budget covers every handshake still
+    /// held.
     fn handshake(&self, rng: &mut OsRng, query: Query, key: &str, permit: Permit) {
         let Some(payload) = query.payload() else {
             return;
@@ -495,9 +427,7 @@ impl Shared {
         self.reply_clear(query, key.to_string(), reply, Some(permit));
     }
 
-    /// Answers `query` with the clear `reply` under `key` from a blocking thread, so a peer
-    /// that stops reading never holds the serve loop; past [`MAX_CLEAR_REPLIES`] on their way
-    /// out, it drops the query unanswered and counts it shed.
+    /// From a blocking thread: a peer that stops reading must not hold the serve loop.
     fn reply_clear<K>(&self, query: Query, key: K, reply: Vec<u8>, permit: Option<Permit>)
     where
         K: TryInto<KeyExpr<'static>> + Send + 'static,
@@ -515,9 +445,7 @@ impl Shared {
         });
     }
 
-    /// Runs what the core says is due. When a connection is due to fall idle, each connection
-    /// whose link `transport` saw moving first counts as heard then; the links are read outside
-    /// the state lock, and only then.
+    /// The links are read outside the state lock, and only when a connection is due to fall idle.
     fn tick(self: &Arc<Self>, transport: &Transport) {
         let now = self.clock.now_ns();
         let bound: Vec<(u32, ZenohId)> = {
@@ -581,7 +509,6 @@ impl Shared {
     }
 }
 
-/// One of [`MAX_CLEAR_REPLIES`], held while its reply goes out.
 struct ClearSlot(Arc<AtomicUsize>);
 
 impl ClearSlot {
@@ -600,8 +527,6 @@ impl Drop for ClearSlot {
     }
 }
 
-/// A queued query's bytes, counted against its intake budget until the permit is dropped: for
-/// a request, once the core has admitted it.
 pub(super) struct Permit {
     bytes: usize,
     queued: Arc<AtomicUsize>,
@@ -613,7 +538,6 @@ impl Drop for Permit {
     }
 }
 
-/// A request query on its way to the core.
 struct Arrival {
     query: Query,
     source: Option<ZenohId>,
@@ -730,8 +654,7 @@ fn route(
     }
 }
 
-/// Hands `message` to its connection's lane for its kind and priority, or, for a connection
-/// that is not live (a refused hello), sends it on its own.
+/// A connection that is not live, as after a refused hello, has no lane.
 fn send(shared: &Arc<Shared>, state: &mut State, held: Held, message: Outgoing) {
     let key_id = message.key_id();
     let kind = message.kind();
@@ -753,8 +676,8 @@ fn send(shared: &Arc<Shared>, state: &mut State, held: Held, message: Outgoing) 
     let _ = lane.send(out);
 }
 
-/// Sends one lane's replies in the order the core sealed them. A call's notice may wait on the
-/// link behind a large answer at the same priority, so it always goes from a blocking thread.
+/// One at a time, so each kind reaches Zenoh in sequence order. A call's notice may wait behind a
+/// large answer, so it goes from a blocking thread.
 async fn lane(shared: Arc<Shared>, mut replies: mpsc::UnboundedReceiver<Out>, blocking: bool) {
     while let Some(out) = replies.recv().await {
         deliver(&shared, out, blocking).await;
@@ -821,14 +744,11 @@ async fn dispatch<H: Handler>(
     }
 }
 
-/// Handshakes the server answers in one burst, before [`HANDSHAKE_RATE`] paces it.
 const HANDSHAKE_BURST: f64 = 64.0;
-/// Handshakes a second the server answers once a burst is spent; more are dropped unanswered
-/// and counted shed. Every handshake costs Noise work before it authenticates, and Zenoh bounds
-/// a link's reassembly only as a whole, not per key.
+/// Every handshake costs Noise work before it authenticates, and Zenoh bounds what a link
+/// reassembles only as a whole, not for each key.
 const HANDSHAKE_RATE: f64 = 256.0;
 
-/// A token bucket over the handshakes every source sends together.
 struct HandshakeRate {
     tokens: f64,
     last: tokio::time::Instant,
@@ -906,7 +826,6 @@ async fn serve(
     shared.stop();
 }
 
-/// Runs a server task and, should it end on its own (a panic), logs why and states it.
 async fn supervise(
     what: &'static str,
     task: impl Future<Output = ()> + Send + 'static,
@@ -932,7 +851,6 @@ async fn supervise(
     status.send_replace(Some(why));
 }
 
-/// Polls a future, turning a panic in it into an error.
 struct CatchUnwind<P>(P);
 
 impl<P> Future for CatchUnwind<Pin<P>>
@@ -951,8 +869,6 @@ where
     }
 }
 
-/// A pair server on Zenoh: its two queryables and the tasks that drive its core. Dropping it
-/// stops serving (as [`close`](Self::close) does, without waiting).
 pub struct Serving {
     shared: Arc<Shared>,
     cancel: CancellationToken,
@@ -977,15 +893,11 @@ impl std::fmt::Debug for Serving {
     }
 }
 
-/// What a queryable's callback counts as it drops queries.
 struct Dropped<'a> {
     oversized: &'a AtomicU64,
     shed: &'a AtomicU64,
 }
 
-/// Queues `item` (`len` bytes) for the serve loop with its [`Permit`] unless it is over
-/// `limit`, or the queue, or its byte budget (`queued` against `budget`), is full; counts what
-/// it drops.
 fn intake<T>(
     queue: &mpsc::Sender<(T, Permit)>,
     item: T,
@@ -1026,12 +938,6 @@ impl Shared {
 }
 
 impl Serving {
-    /// Serves `config.address` on `transport`'s control session under the static key
-    /// `identity`, running each operation in `handler`. It declares the handshake key and the
-    /// request key, and watches for its clients' links closing.
-    ///
-    /// # Errors
-    /// [`Error::Session`] when Zenoh refuses a declaration.
     pub async fn start<H: Handler>(
         transport: &Transport,
         identity: StaticKeypair,
@@ -1159,17 +1065,14 @@ impl Serving {
         })
     }
 
-    /// The key it answers requests on (`l/{name}` or `m/{name}`).
     pub fn request_key(&self) -> &str {
         &self.shared.request_key
     }
 
-    /// The generations of its live connections, oldest first.
     pub fn live(&self) -> Vec<u32> {
         self.shared.lock().core.live()
     }
 
-    /// The name of live connection `generation`'s client.
     pub fn client(&self, generation: u32) -> Option<ParticipantId> {
         self.shared
             .lock()
@@ -1178,12 +1081,10 @@ impl Serving {
             .map(|(name, _)| name.clone())
     }
 
-    /// What the core dropped without answering.
     pub fn counters(&self) -> ServerCounters {
         self.shared.lock().core.counters()
     }
 
-    /// Its live connections, oldest first: who, under which suite and payload level.
     pub fn connections(&self) -> Vec<ConnectionInfo> {
         let state = self.shared.lock();
         let core = &state.core;
@@ -1202,23 +1103,18 @@ impl Serving {
             .collect()
     }
 
-    /// What its transport received and sent.
     pub fn stats(&self) -> ServingStats {
         self.shared.stats()
     }
 
-    /// Its configuration, as the core holds it (the idle timeout at least the floor).
     pub fn config(&self) -> ServerConfig {
         self.shared.lock().core.config().clone()
     }
 
-    /// Why it stopped answering on its own (a task of it panicked), or `None` while it serves.
     pub fn failure(&self) -> Option<String> {
         self.status.borrow().clone()
     }
 
-    /// Resolves, with why, once it stops answering on its own (a task of it panicked); pending
-    /// while it serves. The future is `Send`, so a spawned task may hold it.
     pub fn failed(&self) -> impl Future<Output = String> + Send + 'static {
         let mut status = self.status.clone();
         async move {
@@ -1233,10 +1129,7 @@ impl Serving {
         }
     }
 
-    /// Waits until every reply handed to it so far has been delivered (given to Zenoh, or
-    /// failed) and, when it listens on an address of its own, until its clients acknowledged
-    /// the bytes its links held, up to `deadline`: whether all were. Call it after the last
-    /// answer and before [`close`](Self::close), so a stop does not drop a final reply.
+    /// Call it before [`close`](Self::close), which drops what has not left.
     pub async fn flush(&self, deadline: tokio::time::Instant) -> bool {
         let handed = self.shared.lock().stats.replies;
         loop {
@@ -1259,18 +1152,15 @@ impl Serving {
         }
     }
 
-    /// Where clients dial it, with the key (a credential), when it listens on an address of its
-    /// own ([`super::listen`]).
+    /// Holds the key: a credential.
     pub fn invite(&self) -> Option<String> {
         self.listening.as_ref().map(Listening::invite)
     }
 
-    /// The session address it listens at, when it listens on one of its own.
     pub fn address(&self) -> Option<&crate::address::SessionAddress> {
         self.listening.as_ref().map(|l| &l.address)
     }
 
-    /// Stops serving: undeclares its keys, cancels running calls and closes its own listener.
     pub async fn close(mut self) {
         self.halt();
         if let Some(listening) = self.listening.take() {

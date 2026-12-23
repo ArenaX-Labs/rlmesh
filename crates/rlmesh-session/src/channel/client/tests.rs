@@ -89,8 +89,7 @@ fn a_dial_budget_spends_one_total_and_its_suite_redial_once() {
     );
 }
 
-/// The queue of calls is held by a request for the whole of its send, so holding it stands
-/// for another request's send that has not finished.
+/// A request holds the queue of calls for the whole of its send.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_calls_deadline_covers_its_wait_behind_another_requests_send() {
     let ran = Arc::new(AtomicUsize::new(0));

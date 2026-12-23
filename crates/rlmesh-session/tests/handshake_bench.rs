@@ -1,11 +1,3 @@
-//! The handshake benchmark: what the hybrid suite costs a pair's join against the classical
-//! one, through the cores alone and over loopback Zenoh. Ignored; run it optimised:
-//!
-//! ```text
-//! cargo test --release -p rlmesh-session --features x25519-mlkem768-experimental \
-//!   --test handshake_bench -- --ignored --nocapture --test-threads 1
-//! ```
-
 #![cfg(feature = "x25519-mlkem768-experimental")]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

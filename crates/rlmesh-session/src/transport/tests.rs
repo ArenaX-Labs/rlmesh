@@ -217,12 +217,6 @@ fn payloads_become_bytes_without_a_copy_when_contiguous() {
     assert!(payload_bytes(&ZBytes::new()).is_empty());
 }
 
-/// What reading which accepted links moved costs a listener, by how many links it holds: what a
-/// pair server pays each time it reads them. Ignored; run it optimised:
-///
-/// ```text
-/// cargo test --release -p rlmesh-session --lib reading_which_links_moved -- --ignored --nocapture
-/// ```
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "a benchmark: run it with --release --ignored"]
 async fn reading_which_links_moved_by_how_many_links_a_listener_holds() {

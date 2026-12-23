@@ -1,6 +1,3 @@
-//! A pair client asks its calls through one Zenoh session after another on its one link: what
-//! that leaves behind, and that nothing about the connection shows it.
-//!
 //! The tests count what the whole process holds, so they run one at a time.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -23,14 +20,12 @@ use rlmesh_session::wire::{
 use tokio::sync::Semaphore;
 use zenoh::internal::runtime::ZRuntime;
 
-/// The calls a client asks through one Zenoh session.
 const PER_SESSION: usize = 1000;
-/// Tasks and files that come and go with the library itself, not with calls.
+/// Tasks and files of the library itself.
 const SLACK: usize = 50;
 
 static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// Tasks alive on every Zenoh runtime, where a query's sleeping task lives.
 fn tasks() -> usize {
     [
         ZRuntime::Application,
@@ -44,8 +39,7 @@ fn tasks() -> usize {
     .sum()
 }
 
-/// The process's open files, and its threads that close Zenoh sessions; 0 where `/proc` is
-/// missing.
+/// 0 where `/proc` is missing.
 fn files_and_closers() -> (usize, usize) {
     let count = |dir: &str, keep: &dyn Fn(&std::path::Path) -> bool| {
         std::fs::read_dir(dir).map_or(0, |entries| {
@@ -61,7 +55,6 @@ fn files_and_closers() -> (usize, usize) {
     )
 }
 
-/// Waits until the process holds no more tasks, files or closing threads than `before`.
 async fn settles_to(before: (usize, usize)) {
     let settled = async {
         loop {
@@ -84,7 +77,7 @@ async fn settles_to(before: (usize, usize)) {
     }
 }
 
-/// Waits until fewer than `most` tasks are alive: a replaced session closes on its own time.
+/// A replaced session closes on its own time.
 async fn falls_below(most: usize, what: &str) {
     let fallen = async {
         while tasks() >= most {
@@ -95,7 +88,6 @@ async fn falls_below(most: usize, what: &str) {
     assert!(fallen.is_ok(), "{what}: {} tasks, not {most}", tasks());
 }
 
-/// An env that keeps the steps it ran in order; a render waits until the test lets it answer.
 #[derive(Clone)]
 struct Env {
     ran: Arc<Mutex<Vec<u64>>>,
@@ -196,7 +188,6 @@ async fn client(serving: &Serving) -> Connection {
         .unwrap()
 }
 
-/// Steps `from..to`, 64 in flight at a time, each with a deadline of ten minutes.
 async fn steps(client: &Connection, from: u64, to: u64) {
     let mut waiting = std::collections::VecDeque::new();
     for n in from..to {
@@ -212,7 +203,6 @@ async fn steps(client: &Connection, from: u64, to: u64) {
     }
 }
 
-/// What the process holds once the library's own runtimes, threads and files exist.
 async fn warm() -> (usize, usize) {
     let env = Env::new(false);
     let serving = serve(&env, Security::Mac).await;
@@ -293,7 +283,6 @@ async fn calls_that_take_long_are_answered_once_through_sessions_long_replaced()
     settles_to(before).await;
 }
 
-/// How a connection ends while calls hold sessions already replaced and another is replaced.
 #[derive(Clone, Copy, Debug)]
 enum End {
     Close,

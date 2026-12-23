@@ -1,46 +1,11 @@
-//! Addresses, the one string form a user writes everywhere:
-//!
 //! ```text
 //! participant address  [rlmesh://][host/][session/]participant
 //! session address      [rlmesh://][host/][session]
 //! ```
 //!
-//! A host is recognisable on its own: it has a port (`lab:7447`, `:7447`), a dot
-//! (`robot-lab.local`, `10.0.0.5`), brackets (`[fe80::1]:7447`), or is `localhost`;
-//! otherwise the first segment is a session. No session is the default session
-//! ([`DEFAULT_SESSION`]); a host without a port is on [`DEFAULT_PORT`]. A session is named
-//! or a UUID, and a name identifies its [`SessionId::named`]. The tenant is fixed
-//! ([`TENANT`]) and never part of an address.
-//!
-//! Where a session is reached follows [`place`]: no host joins the local host on the
-//! well-known port ([`well_known_port`], `RLMESH_PORT` overriding 7447), or hosts the
-//! session in this process when nothing listens there; an explicit port on this machine
-//! hosts in-process on it (`:0` on an OS-assigned port); any other host is joined.
-//!
-//! **The key.** A session hosted in a process draws its own keys, and the address it
-//! hands out carries the credential: `127.0.0.1:7447/bench-3#{local secret}.{host key}`
-//! (each 32 bytes, base32: [`AddressKey`]), with `/{participant}` appended for a
-//! participant address. Holding the address is the invite: its holder attaches as device
-//! `local`. A process joining a host on this machine without the key uses rlmeshd's
-//! ([`LOCAL_KEY`] in [`daemon_dir`], 0600), so one user's scripts meet by name at the
-//! daemon.
-//!
-//! **One spelling.** The secret and the host key are each 52 characters of lowercase unpadded
-//! base32 (`a-z2-7`, the last character's spare bits zero), exactly as printed; an uppercase or
-//! otherwise different spelling of the same bytes is refused.
-//!
-//! **Key extensions.** After the host key, a key may carry up to eight extension fields,
-//! `#{secret}.{host}.{field}…`, so a later release can add to an address that this one still
-//! reads. A field is `{marker}{tag}{value}`: the marker `c` (critical) or `n` (non-critical),
-//! a two-character tag of `a-z2-7`, and a value that is the lowercase unpadded base32 of up to
-//! 160 bytes (at most 256 characters), so a value can hold any bytes, `host:port` and
-//! `[::1]:7447` included, in characters a shell, a URL and an environment variable all pass
-//! unchanged. Tags are distinct and in ascending order, so each key has one text; the whole key
-//! is at most 1,024 characters. A build ignores a non-critical field it does not know and
-//! refuses a key with a critical one it does not know, naming its tag. No extension is defined
-//! yet. Example: `#{secret}.{host}.naanrqweorxgq2do` (tag `aa`, non-critical, value
-//! `lab:7447`). Everything after `#`, extensions included, is a secret: [`redact`] and
-//! [`redact_text`] leave all of it out.
+//! A first segment with a port, a dot or brackets, or `localhost`, is a host. A key may follow
+//! the session, `127.0.0.1:7447/bench-3#{key}/arm`: its holder attaches as device `local`, so
+//! nothing prints it but an invite.
 
 mod credentials;
 mod host_keys;
@@ -75,14 +40,9 @@ use crate::server::SessionServer;
 use crate::transport::{LinkAuth, Transport};
 use crate::wire::{CtlError, CtlStatus, ParticipantId, PriorityClass, Role, SessionId, TenantId};
 
-/// The well-known port a session host listens on, the one port every
-/// traffic class dials, unless [`PORT_VAR`] names another.
 pub const DEFAULT_PORT: u16 = 7447;
-/// The environment variable that overrides the well-known port.
 pub const PORT_VAR: &str = "RLMESH_PORT";
 
-/// The well-known local port: [`PORT_VAR`] when set to a port, else
-/// [`DEFAULT_PORT`].
 pub fn well_known_port() -> Result<u16, SessionError> {
     match std::env::var_os(PORT_VAR) {
         Some(port) => port
@@ -93,22 +53,15 @@ pub fn well_known_port() -> Result<u16, SessionError> {
         None => Ok(DEFAULT_PORT),
     }
 }
-/// The session an address names when it names none.
 pub const DEFAULT_SESSION: &str = "default";
-/// The tenant every local session runs in.
 pub const TENANT: &str = "local";
-/// The optional scheme, for deep links.
 pub const SCHEME: &str = "rlmesh://";
-/// How long a lease in a session a participant hosts outlives its holder's
-/// last heartbeat (the host's default).
 pub const LEASE_GRACE: Duration = Duration::from_millis(250);
 
-/// A host as an address names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostName {
-    /// The name or IP (an IPv6 without its brackets); empty for `:7447`.
+    /// Empty for `:7447`; an IPv6 without its brackets.
     pub name: String,
-    /// The port, if the address gives one.
     pub port: Option<u16>,
 }
 
@@ -126,14 +79,9 @@ impl fmt::Display for HostName {
     }
 }
 
-/// The environment variable a launcher passes the keys of the host it
-/// starts in (a sandbox container) through, as [`launch_identity`] makes
-/// them. [`host_at`] hosts under them.
 pub const HOST_IDENTITY_VAR: &str = "RLMESH_HOST_IDENTITY";
 
-/// Fresh keys for a host another process will run (a container): the text
-/// to pass it in [`HOST_IDENTITY_VAR`] (`{static}.{sign}.{local}`, each
-/// base32; a secret), and the key of the address its participants join by.
+/// The text is `{static}.{sign}.{local}`, each base32: a secret.
 pub fn launch_identity() -> Result<(Zeroizing<String>, AddressKey), SessionError> {
     let mut secrets = Zeroizing::new([[0_u8; 32]; 3]);
     for secret in secrets.iter_mut() {
@@ -146,18 +94,10 @@ pub fn launch_identity() -> Result<(Zeroizing<String>, AddressKey), SessionError
     Ok((text, AddressKey::of(&identity)))
 }
 
-/// The key of the address participants join a host by when it runs under
-/// `identity` ([`launch_identity`]'s text, a secret), for a launcher that
-/// made the identity elsewhere: the key [`launch_identity`] returned with
-/// it.
 pub fn identity_key(identity: &str) -> Result<AddressKey, SessionError> {
     Ok(AddressKey::of(&host_identity(identity)?))
 }
 
-/// The address of the session `session` (`host:port[/session]`) on a host
-/// run under `identity` ([`launch_identity`]'s text), with the host's key:
-/// set its `participant` for a participant's, and print it with
-/// [`Address::invite`] (a credential).
 pub fn launched_address(identity: &str, session: &str) -> Result<Address, SessionError> {
     let mut address = Address::session(session)?;
     if address.host.is_none() {
@@ -199,32 +139,21 @@ fn host_identity(text: &str) -> Result<HostIdentity, SessionError> {
     ))
 }
 
-/// A parsed address: a session address has no participant. Its `Display`
-/// and `Debug` leave the key out (`#…`); [`Address::invite`] has it.
+/// `Display` and `Debug` leave the key out; [`Address::invite`] has it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Address {
-    /// The host (`None`: the local host, by the hosting rule).
     pub host: Option<HostName>,
-    /// The session (`None`: the default session).
     pub session: Option<String>,
-    /// The participant (a session address names none).
     pub participant: Option<String>,
-    /// The key it carries, if any (`#...`).
     pub key: Option<AddressKey>,
-    /// Host it beyond loopback anyway ([`host_at`]); never in its text.
     pub insecure: bool,
 }
 
-/// Where the hosting rule puts a session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Placement {
-    /// No host given: join the local host on [`well_known_port`], else host the
-    /// session in this process there.
+    /// This machine's well-known port: joined when something listens there, else hosted here.
     Local,
-    /// An explicit port on this machine: host in this process on it (port
-    /// 0: an OS-assigned one), or join whoever won the port.
     Host(SocketAddr),
-    /// Join the host on another machine.
     Join(String, u16),
 }
 
@@ -233,8 +162,7 @@ fn invalid(text: &str, why: impl fmt::Display) -> SessionError {
     SessionError::Config(format!("address {text:?}: {why}"))
 }
 
-/// `text` with its key, if any, left out: what logs and errors show. The
-/// key is a credential (it attaches as device `local`).
+/// The key is a credential: logs and errors show this.
 pub fn redact(text: &str) -> String {
     match text.split_once('#') {
         Some((before, rest)) => {
@@ -245,12 +173,7 @@ pub fn redact(text: &str) -> String {
     }
 }
 
-/// Free text (a container's log lines, a traceback) with every secret this
-/// crate makes left out: runs of 52 or more base32 characters, or a dotted
-/// group of them (address keys, [`HOST_IDENTITY_VAR`]'s text, link passwords),
-/// read `…`, as [`redact`] shows an address. A dotted group that starts with an
-/// address key's two parts is left out whole, its extension fields included,
-/// however short.
+/// A key's extensions go with it, however short: by themselves they do not look like a secret.
 pub fn redact_text(text: &str) -> String {
     const SECRET_LEN: usize = 52;
     let secret = |run: &str| {
@@ -344,12 +267,10 @@ fn tenant_upgrade(text: &str, new: String) -> SessionError {
 }
 
 impl Address {
-    /// Parses a participant address, `[rlmesh://][host/][session/]participant`.
     pub fn participant(text: &str) -> Result<Self, SessionError> {
         Self::parse(text, true)
     }
 
-    /// Parses a session address, `[rlmesh://][host/][session]`.
     pub fn session(text: &str) -> Result<Self, SessionError> {
         Self::parse(text, false)
     }
@@ -430,19 +351,14 @@ impl Address {
         })
     }
 
-    /// The session's name ([`DEFAULT_SESSION`] when the address names none).
     pub fn session_name(&self) -> &str {
         self.session.as_deref().unwrap_or(DEFAULT_SESSION)
     }
 
-    /// The session's id: a UUID as given, or the id its name identifies.
     pub fn session_id(&self) -> SessionId {
         session_id(self.session_name())
     }
 
-    /// The session this address names, resolved for joining and never
-    /// hosted here: the local host on [`well_known_port`] when it names
-    /// none.
     pub fn joining(&self) -> Result<SessionAddress, SessionError> {
         let base = match self.placement() {
             Placement::Local => SocketAddr::from((Ipv4Addr::LOCALHOST, well_known_port()?)),
@@ -455,7 +371,6 @@ impl Address {
         })
     }
 
-    /// Where the hosting rule puts the session.
     pub fn placement(&self) -> Placement {
         let Some(host) = &self.host else {
             return Placement::Local;
@@ -475,7 +390,6 @@ impl Address {
     }
 }
 
-/// The id a session name (or UUID) identifies.
 pub fn session_id(name: &str) -> SessionId {
     name.parse().unwrap_or_else(|_| SessionId::named(name))
 }
@@ -502,8 +416,7 @@ impl Address {
         segments.join("/")
     }
 
-    /// The address with its key: the invite one process hands another (a
-    /// credential, since its holder attaches as device `local`).
+    /// With its key: a credential.
     pub fn invite(&self) -> String {
         self.text(true)
     }
@@ -531,10 +444,7 @@ fn split_key(text: &str) -> (String, Option<&str>) {
     }
 }
 
-/// Whether `text` is a v2 address (a session or participant address) rather
-/// than a v1 endpoint (`host:port`, a bare port, or a `scheme://` URL). An
-/// old `lockstep://` address counts as v2, so it meets its upgrade error,
-/// and a keyed `host:port#key` is v2.
+/// An old `lockstep://` address counts as v2, so it meets its upgrade error.
 pub fn is_v2_address(text: &str) -> bool {
     let (text, key) = split_key(text.trim());
     if key.is_some() {
@@ -553,16 +463,10 @@ pub fn is_v2_address(text: &str) -> bool {
     }
 }
 
-/// The participant an env is when its address names none: `host:port` is
-/// short for `host:port/env` wherever an env is served or dialled.
 pub const DEFAULT_ENV: &str = "env";
 
-/// `text` as a participant address of a role whose participant is `name` by
-/// default ([`DEFAULT_ENV`] for an env): a host with a port and nothing after
-/// it (`127.0.0.1:5555`, `:5555`, `[::1]:5555`, keyed or with the `rlmesh://`
-/// scheme) is short for that host's participant `name`; anything else comes
-/// back as given, to be parsed. Only participant addresses read this way: in a
-/// session address, `host:port` is that host's default session.
+/// `host:port` is short for `host:port/{name}`. In a session address it is that host's default
+/// session.
 pub fn defaulting_participant(text: &str, name: &str) -> String {
     let trimmed = text.trim();
     let body = trimmed.strip_prefix(SCHEME).unwrap_or(trimmed);
@@ -580,33 +484,21 @@ pub fn defaulting_participant(text: &str, name: &str) -> String {
     }
 }
 
-/// Where a session's host listens: an address resolved to a socket. Its
-/// `Display` and `Debug` leave the key out (`#…`), for logs, titles and
-/// errors; [`SessionAddress::invite`] has it.
+/// `Display` and `Debug` leave the key out; [`SessionAddress::invite`] has it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SessionAddress {
-    /// The host's listener, which every traffic class dials.
     pub base: SocketAddr,
-    /// The tenant namespace ([`TENANT`]).
     pub tenant: TenantId,
-    /// The session's name (or UUID text), as addresses print it.
     pub name: String,
-    /// The session.
     pub session: SessionId,
-    /// The key its host's address carries (`None`: found at join, for a
-    /// host in this process or one that left its key for this user).
     pub key: Option<AddressKey>,
-    /// What its participants attach with, ahead of the key and any found
-    /// by `base`: a paired machine's device key against the host its host
-    /// file names.
+    /// A paired machine's device key, used before any other.
     pub credential: Option<Credential>,
 }
 
 const LOCAL_HOST_TRY: Duration = Duration::from_millis(500);
 
 impl SessionAddress {
-    /// The session `name` (or UUID) at `base`, in the local tenant, without
-    /// a key.
     pub fn new(base: SocketAddr, name: &str) -> Result<Self, SessionError> {
         Ok(Self {
             base,
@@ -618,8 +510,6 @@ impl SessionAddress {
         })
     }
 
-    /// The credential its participants attach with: its own, else see
-    /// [`credential`].
     pub fn credential(&self) -> Result<Credential, SessionError> {
         if let Some(credential) = self.credential.clone() {
             return Ok(credential);
@@ -627,20 +517,15 @@ impl SessionAddress {
         credential(self.base, self.key.as_ref())
     }
 
-    /// The address with its key: the invite one process hands another (a
-    /// launcher, a sandbox, a printed address). A credential: its holder
-    /// attaches as device `local`.
+    /// With its key: a credential.
     pub fn invite(&self) -> String {
         self.text(true)
     }
 
-    /// What its links to the host present: see [`link_auth`].
     pub fn link_auth(&self) -> Option<LinkAuth> {
         link_auth(self.base, self.key.as_ref())
     }
 
-    /// The participant address of `participant` in this session, with the
-    /// key: an invite, as [`Self::invite`].
     pub fn participant_invite(&self, participant: &str) -> String {
         format!("{}/{participant}", self.invite())
     }
@@ -709,11 +594,7 @@ impl fmt::Debug for SessionAddress {
 }
 
 impl SessionAddress {
-    /// Joins the host as a Zenoh client (riding its transport when this
-    /// process runs it), waiting up to `host_timeout` for it to listen and
-    /// answer, and attaches as `id`, on this process's
-    /// `CLOCK_MONOTONIC` (so capture times line up with other local
-    /// processes').
+    /// On `CLOCK_MONOTONIC`, so capture times line up with this machine's other processes.
     pub async fn join(
         &self,
         id: &str,
@@ -725,8 +606,6 @@ impl SessionAddress {
             .await
     }
 
-    /// [`Self::join`], declaring the workflow edition the participant runs
-    /// at (empty: none) for the roster.
     pub async fn join_declaring(
         &self,
         id: &str,
@@ -755,9 +634,6 @@ impl SessionAddress {
         }
     }
 
-    /// Whether its host answers within `within`: one this process runs, or
-    /// one that accepts a connection at its address. A participant that
-    /// cannot reach the host learns so here rather than at its join's end.
     pub async fn reachable(&self, within: Duration) -> bool {
         if self.hosted_here().is_some() {
             return true;
@@ -805,8 +681,6 @@ impl SessionAddress {
         }
     }
 
-    /// [`Self::join`], its config finished by `finish` (the features it
-    /// declares, say).
     pub async fn join_with(
         &self,
         id: &str,
@@ -883,9 +757,7 @@ impl SessionAddress {
         }
     }
 
-    /// Resolves, once an attach has waited [`hosting::PROBE_AFTER`], only if what answers this
-    /// session's handshake key is a pair channel server, with its refusal of a session's
-    /// handshake.
+    /// Resolves only when a pair server answers here.
     async fn pair_server_refusal(
         &self,
         control: &zenoh::Session,
@@ -927,11 +799,6 @@ impl SessionAddress {
 }
 
 impl SessionAddress {
-    /// A link to the host by `deadline`, as a Zenoh client (riding its
-    /// transport when this process runs it): through the password gate of a
-    /// loopback or launched host with the address's key, and without one to a
-    /// host that gates no link (rlmeshd, an `insecure` host), which the
-    /// handshake alone admits. `waited` names the wait in a timeout error.
     pub async fn link(
         &self,
         deadline: tokio::time::Instant,

@@ -129,13 +129,11 @@ fn a_link_stalls_only_when_its_peer_takes_almost_nothing_for_the_whole_window() 
     assert!(stalled(&mut stall, limit, 10, 0, at(window * 2)));
 }
 
-/// A pair's limits, as its server gives them to its guard.
 fn pair() -> GuardLimits {
     crate::channel::limits::tuning(Duration::ZERO).guard
 }
 
-/// Scans a link every [`SCAN`] for `secs` seconds, its counters (waiting, taken, received) at
-/// each millisecond as `at` says: each time the guard calls it dead, and why.
+/// `at` gives the link's counters (waiting, taken, received) at each millisecond.
 fn scan(
     limits: &GuardLimits,
     secs: u64,
@@ -162,7 +160,6 @@ fn scan(
 }
 
 const KEEP_ALIVE_MS: u64 = 3000;
-/// What a keep-alive adds to a link's count.
 const KEEP_ALIVE: u64 = 5;
 const MIB: u64 = 1 << 20;
 
@@ -235,8 +232,6 @@ fn a_pair_cuts_a_peer_that_sends_keep_alives_and_stops_reading() {
     );
 }
 
-/// A connected pair on loopback, dialled and accepted, and another such pair beside it on the
-/// same listener.
 #[cfg(target_os = "linux")]
 fn links() -> (
     std::net::TcpListener,
@@ -256,8 +251,7 @@ fn links() -> (
     (listener, near, far, [other.0, other.1])
 }
 
-/// `from` sends `n` bytes, which `to` reads and acknowledges with one byte back, so both
-/// kernels have counted them by the time it returns.
+/// The byte back shows that both kernels have counted them.
 #[cfg(target_os = "linux")]
 fn carry(from: &mut std::net::TcpStream, to: &mut std::net::TcpStream, n: u64) {
     use std::io::{Read, Write};

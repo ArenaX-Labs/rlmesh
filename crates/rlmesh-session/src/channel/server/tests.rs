@@ -15,7 +15,6 @@ use crate::wire::{ModelReply, ModelRequest, ServerKind};
 
 static SEAL_GATE: Mutex<Option<Arc<Semaphore>>> = Mutex::new(None);
 
-/// Holds a large reply before it is sealed while a test has closed the gate.
 pub(super) async fn hold_large_seal() {
     let gate = SEAL_GATE
         .lock()
@@ -90,8 +89,6 @@ fn a_connection_unbound_at_its_end_is_not_ended_again() {
     assert!(links.closed(zid(5)).is_empty());
 }
 
-/// A model whose describe answers 8 MiB, telling the test once it has handed that answer
-/// over, and whose predict answers at once.
 struct Large(Arc<tokio::sync::Notify>);
 
 impl Handler for Large {
@@ -166,9 +163,7 @@ async fn another_connections_call_is_answered_while_a_large_answer_waits_to_be_s
     *SEAL_GATE.lock().unwrap() = None;
 }
 
-/// A large request is admitted off the serve loop, after the loop went back to sleep: the loop
-/// must then sleep until the call's first working notice, not until the idle timeout. The idle
-/// timeout is long, so nothing else wakes the loop while the test looks.
+/// The idle timeout is long, so nothing else wakes the loop while the test looks.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_serve_loop_sleeps_until_a_large_requests_working_notice() {
     let answer = Arc::new(tokio::sync::Notify::new());

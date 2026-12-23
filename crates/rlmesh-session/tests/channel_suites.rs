@@ -1,6 +1,3 @@
-//! The pair channel's crypto suites over real Zenoh on loopback: what each side reports, the
-//! handshake bound a newer client meets, and the allow-list from the environment.
-
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::time::Duration;
@@ -63,8 +60,6 @@ fn handshake_key(serving: &Serving) -> String {
     format!("{base}/hs")
 }
 
-/// A request from a client of a later release: a suite this build lacks, chosen from an offer
-/// that also holds classical, with a msg 1 of `noise` bytes.
 fn newer_request(noise: usize) -> Vec<u8> {
     codec::encode_channel_handshake(&ChannelHandshake {
         client: ParticipantId::new("driver").unwrap(),
@@ -225,8 +220,6 @@ async fn a_hybrid_pair_joins_over_loopback_and_a_classical_guess_redials_onto_it
     assert!(err.contains("RLMESH_PAIR_ALLOW_PQ_INTEGRITY"), "{err}");
 }
 
-/// Every error a dial can return formats without the address's key, whatever its extensions,
-/// even when the caller hands `Connection::open` the full invite as the name of what it dialled.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn no_dial_error_shows_the_key_of_the_address_it_dialled() {
     use rlmesh_session::address::{AddressKey, launch_identity};

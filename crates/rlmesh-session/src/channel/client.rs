@@ -1,9 +1,3 @@
-//! The client's network end: one link, the handshake and hello, then requests and their
-//! answers, the keep-alive and silence timer, deadlines, retries, cancel and close.
-//!
-//! Every reply is opened and handed to its request on the thread Zenoh receives it on, in the
-//! order it came off the link; only the pass over a large body runs elsewhere.
-
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
@@ -42,66 +36,36 @@ use crate::wire::{
     Answer, ChannelAccept, ChannelLimits, CtlError, CtlStatus, Operation, ParticipantId,
 };
 
-/// How long one handshake query waits before it is asked again.
 const HANDSHAKE_ASK: Duration = Duration::from_secs(2);
-/// How long a best-effort close waits for its acknowledgement.
 const CLOSE_WAIT: Duration = Duration::from_secs(1);
-/// The wait before the first retry of a request whose replies ended early; doubled after.
 const RETRY_BACKOFF: Duration = Duration::from_millis(50);
-/// How often a client samples its link to the server while it waits on an answer from it.
 const LINK_SAMPLE: Duration = Duration::from_millis(250);
 
-/// How many queries a connection asks through one Zenoh session.
-///
-/// Zenoh (1.10.1) starts a task for each query that sleeps until the query's timeout: the answer
-/// does not end it, only the close of its session does. A call's timeout is ten minutes by
-/// default and a play's seven days, so a driver would keep about 650 bytes of every call that
-/// long. Another session on the same link therefore takes over every so many queries, and the
-/// one before closes once the last call asked through it is over. About 1.3 KiB of each
-/// session stays until the connection closes. Remove [`Asking`] and
-/// [`Transport::another_session`] once Zenoh ends a query's task with the query.
+/// Zenoh 1.10.1 keeps a task of about 650 bytes for each query until its timeout, though it was
+/// answered: only the close of its session ends it. Remove [`Asking`] and
+/// [`Transport::another_session`] once Zenoh ends it with the query. Each session leaves about
+/// 1.3 KiB until the connection closes.
 const QUERIES_PER_SESSION: u32 = 1000;
 
-/// How [`connect`](super::connect) dials.
 #[derive(Clone, Debug)]
 pub struct DialOptions {
-    /// The client's name, bound by the handshake (`None`: `driver-` and a random suffix).
     pub name: Option<ParticipantId>,
-    /// How long to wait for the server to answer the handshake and the hello.
     pub timeout: Duration,
-    /// The lowest payload level it accepts.
     pub min_security: Security,
-    /// Features it implements, besides those of every pair client ([`ClientConfig::supports`]).
     pub supports: Vec<String>,
-    /// Features the server must implement.
     pub requires: Vec<String>,
-    /// Its build, for the server's logs.
     pub build: String,
-    /// A static key of its own (a paired device's) instead of the address's `local` one.
     pub identity: Option<StaticKeypair>,
-    /// Ride a server this process runs on its own Zenoh session (no link) rather than dialling
-    /// it over TCP.
+    /// Uses the Zenoh session of a server in this process instead of a link of its own.
     pub ride: bool,
-    /// How often a request whose replies end without its last is sent again.
     pub retries: u32,
-    /// The crypto suites it allows (`None`: as [`SUITES_VAR`](super::SUITES_VAR) names, else
-    /// classical only): its whole offer.
     pub suites: Option<Suites>,
-    /// The suite it tries first, the best it believes the server allows, such as the one the
-    /// server's description names (`None`: the best of `suites`).
     pub suite: Option<Suite>,
-    /// Dial even though every allowed suite has a post-quantum key exchange and it accepts
-    /// integrity-only payloads, which such a key exchange does not protect.
     pub post_quantum_integrity: bool,
-    /// What a caller that dials again (on `BUSY`, say) shares across its attempts: one budget
-    /// of redials for every reason, the one suite redial, and the suite a refusal pointed to
-    /// (`None`: this dial's own).
+    /// Shared by a caller that dials again, so its redials count together.
     pub budget: Option<Arc<DialBudget>>,
 }
 
-/// The redials one whole dial may make, whatever the reason (a refusal over suites, an
-/// unanswered or dropped hello, a caller's own redial on `BUSY`), and the one suite redial,
-/// which no other redial gives back.
 #[derive(Debug, Default)]
 pub struct DialBudget {
     state: Mutex<BudgetState>,
@@ -115,10 +79,8 @@ struct BudgetState {
 }
 
 impl DialBudget {
-    /// The most redials one dial makes.
     pub const MAX_REDIALS: u32 = 64;
 
-    /// A fresh budget, to share across every attempt of one dial.
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
     }
@@ -127,7 +89,6 @@ impl DialBudget {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Takes one redial: false once the dial has made [`Self::MAX_REDIALS`].
     pub fn spend(&self) -> bool {
         let mut state = self.lock();
         if state.redials >= Self::MAX_REDIALS {
@@ -137,12 +98,10 @@ impl DialBudget {
         true
     }
 
-    /// The redials taken so far.
     pub fn spent(&self) -> u32 {
         self.lock().redials
     }
 
-    /// Takes the one suite redial, onto `suite`: false when it was taken or the budget is spent.
     fn redial_suite(&self, suite: Suite) -> bool {
         let mut state = self.lock();
         if state.suite_redialled || state.redials >= Self::MAX_REDIALS {
@@ -154,7 +113,6 @@ impl DialBudget {
         true
     }
 
-    /// The suite a refusal pointed this dial to, if one did.
     fn suite(&self) -> Option<Suite> {
         self.lock().suite
     }
@@ -180,7 +138,6 @@ impl Default for DialOptions {
     }
 }
 
-/// One answer and whether the channel said it was its request's last.
 type Delivered = (Result<Arrived, Error>, bool);
 
 /// Parts are joined only when the caller takes the answer, so the copy holds up no other reply.
@@ -190,20 +147,15 @@ enum Arrived {
     InParts(Joined),
 }
 
-/// A request's answers on their way to its [`Replies`], in order; closed once the request is
-/// over.
 #[derive(Debug, Default)]
 struct Mailbox {
-    /// The answers not yet taken, each with whether the channel said it was its request's last,
-    /// and whether the mailbox is closed.
+    /// The answers not yet taken, and whether it is closed.
     state: Mutex<(VecDeque<Delivered>, bool)>,
     ready: Notify,
 }
 
-/// The sending end of a [`Mailbox`]: dropping it closes the mailbox.
 struct Sink(Arc<Mailbox>);
 
-/// Finished mailboxes a connection keeps for its next requests.
 const MAILBOXES: usize = 16;
 
 impl Mailbox {
@@ -216,12 +168,10 @@ impl Mailbox {
 }
 
 impl Sink {
-    /// Hands on a failure that ends the request.
     fn fail(&self, error: Error) {
         self.reply(Err(error), true);
     }
 
-    /// Hands on an answer, and whether the channel said it was the request's last.
     fn reply(&self, answer: Result<Arrived, Error>, last: bool) {
         self.0
             .state
@@ -255,20 +205,17 @@ struct State {
     core: ChannelClient,
     requests: HashMap<u64, Request>,
     mailboxes: Vec<Arc<Mailbox>>,
-    /// When it last took an authenticated reply.
     replied_ns: u64,
-    /// What [`keep`] sleeps until at the latest: only an earlier deadline wakes it.
+    /// Only an earlier deadline wakes [`keep`].
     due_ns: u64,
 }
 
-/// What a query's callback hands on, in the order Zenoh delivers it: a reply, with the call
-/// whose query it came on, or the end of a call's query.
 enum Event {
     Reply { call: Option<u64> },
     Ended { request_id: u64, attempt: u32 },
 }
 
-/// Tells the connection when Zenoh drops a call query's callback: its replies are over.
+/// Dropped with the query's callback: its replies are over.
 struct Ends {
     inner: Weak<Inner>,
     request_id: u64,
@@ -290,10 +237,8 @@ impl Drop for Ends {
     }
 }
 
-/// Runs `f` on a connection that still lives, on the thread Zenoh receives on. If the handle
-/// turns out to be the last, it is dropped on the connection's runtime: it holds a handle of a
-/// Zenoh session, and dropping the last of those waits for Zenoh to close the session, even one
-/// already closed. A thread Zenoh receives on must not wait for Zenoh.
+/// The last handle holds a Zenoh session, whose drop waits for Zenoh. A thread Zenoh receives on
+/// must not, so the runtime drops it.
 fn with(inner: &Weak<Inner>, f: impl FnOnce(&Arc<Inner>)) {
     let Some(inner) = inner.upgrade() else { return };
     f(&inner);
@@ -302,9 +247,7 @@ fn with(inner: &Weak<Inner>, f: impl FnOnce(&Arc<Inner>)) {
     }
 }
 
-/// The Zenoh session queries are asked through ([`QUERIES_PER_SESSION`]). Each query's callback
-/// holds the lease, so a session outlives every query asked through it; without one it is the
-/// transport's own.
+/// Each query's callback holds the lease, so a session outlives every query asked through it.
 struct Asking {
     session: zenoh::Session,
     lease: Option<Arc<SessionLease>>,
@@ -325,8 +268,6 @@ impl Asking {
     }
 }
 
-/// Takes a reply off the link: a small one is opened and handed on here, a large one is opened
-/// on a blocking thread.
 fn deliver(inner: &Weak<Inner>, call: Option<u64>, reply: &Reply) {
     let Ok(sample) = reply.result() else { return };
     let payload = sample.payload().clone();
@@ -346,7 +287,6 @@ fn deliver(inner: &Weak<Inner>, call: Option<u64>, reply: &Reply) {
     });
 }
 
-/// A call's query: its id and the attempt.
 struct Asked {
     request_id: u64,
     attempt: u32,
@@ -354,38 +294,30 @@ struct Asked {
 
 struct Inner {
     state: Mutex<State>,
-    /// Held from a call's id being drawn until Zenoh has its query, so calls reach the wire
-    /// in request-id order.
+    /// Held until Zenoh has the query, so calls reach the wire in request-id order.
     calls: tokio::sync::Mutex<()>,
-    /// Admits replies in the order they came, per kind, and each call query's end after every
-    /// reply it carried.
+    /// A call query's end leaves after every reply it carried.
     order: Arc<Sequencer<Kind, Event, InboundReply>>,
     runtime: tokio::runtime::Handle,
-    /// Keep-alives, cancels and closes, sent in order by [`send_controls`].
     controls: mpsc::UnboundedSender<Vec<u8>>,
-    /// Cancels every call query of the connection at once, when it ends.
+    /// Cancels every call query at once.
     queries: Queries,
     asking: Mutex<Asking>,
     wake: Arc<Notify>,
-    /// Its link to the server, where it can be seen.
     probe: Mutex<Option<LinkProbe>>,
     transport: Transport,
     owned: bool,
     key: String,
-    /// The request key as Zenoh holds it, shared by every query.
     query_key: KeyExpr<'static>,
     clock: Clock,
     idle: Duration,
-    /// How long past the last authenticated reply link motion still counts as the server heard.
     hold_ns: u64,
     max_len: usize,
     retries: u32,
 }
 
 impl Inner {
-    /// Releases every call query of a connection that ended: Zenoh drops their callbacks. A
-    /// request given up on alone is released by the server, which ends its query on the cancel,
-    /// or by its query's timeout.
+    /// A request given up on alone is released by the server, or by its query's timeout.
     fn release(&self) {
         let queries = self.queries.clone();
         self.runtime.spawn(async move {
@@ -401,8 +333,7 @@ impl Inner {
         self.asking.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The session to ask the next query through, and its lease. Its successor is opened on a
-    /// blocking thread, so no query waits for it: a few more go through this one meanwhile.
+    /// The successor opens on a blocking thread, so no query waits for it.
     fn ask_through(self: &Arc<Self>) -> (zenoh::Session, Option<Arc<SessionLease>>) {
         let mut asking = self.asking();
         asking.queries = asking.queries.saturating_add(1);
@@ -418,10 +349,8 @@ impl Inner {
         (asking.session.clone(), asking.lease.clone())
     }
 
-    /// Sends `payload` (`len` bytes) as a query whose replies go to [`deliver`]. A large one,
-    /// and every control message, is pushed from a blocking thread: with blocking congestion
-    /// control the push waits on the link for most of a transfer, and a control message waits
-    /// as long when the link holds the control queue's few batches.
+    /// A push waits while the link is full, a control message's too, so those and large messages
+    /// go from a blocking thread.
     async fn ask(
         self: &Arc<Self>,
         payload: ZBytes,
@@ -494,8 +423,6 @@ impl Inner {
         self.lock().requests.contains_key(&request_id)
     }
 
-    /// Ends request `request_id` with `error`: it leaves the flight, and a cancel goes to the
-    /// server, best effort, which ends its query.
     fn give_up(self: &Arc<Self>, request_id: u64, error: Error) {
         let now = self.clock.now_ns();
         let (request, cancel) = {
@@ -527,8 +454,6 @@ impl Inner {
         }
     }
 
-    /// Takes one opened reply, in arrival order for its kind. `call` is the request whose
-    /// query it came on.
     fn take(self: &Arc<Self>, call: Option<u64>, inbound: InboundReply) {
         let now = self.clock.now_ns();
         let mut state = self.lock();
@@ -578,8 +503,6 @@ impl Inner {
         }
     }
 
-    /// Attempt `attempt` of request `request_id` got its last reply, or none: when the
-    /// request is still waiting, it is sent again, or fails once every attempt ended early.
     fn ended(self: &Arc<Self>, request_id: u64, attempt: u32) {
         let state = self.lock();
         let Some(request) = state.requests.get(&request_id) else {
@@ -605,10 +528,7 @@ impl Inner {
         }
     }
 
-    /// When its link to the server is watched from: a quarter of the idle timeout after the
-    /// last authenticated reply, at most [`SILENCE`], when a keep-alive waits for its acknowledgement. A request,
-    /// cancel or keep-alive still crossing the link, its own or one given up on, holds back
-    /// every reply behind it. `None` when the link cannot be seen or the connection is closed.
+    /// From a quarter of the idle timeout on, a keep-alive waits for its acknowledgement.
     fn watched_from(&self) -> Option<u64> {
         if self
             .probe
@@ -627,9 +547,6 @@ impl Inner {
             .then(|| state.replied_ns.saturating_add(quarter))
     }
 
-    /// Samples its link to the server: one seen moving counts as the server heard from then,
-    /// since a large request or answer can hold back every reply on it for longer than the
-    /// idle timeout. One that brought nothing for [`SILENCE`] is reset.
     fn watch_link(&self) {
         let (seen, silent) = {
             let mut probe = self.probe.lock().unwrap_or_else(PoisonError::into_inner);
@@ -650,8 +567,6 @@ impl Inner {
         }
     }
 
-    /// Runs what the core says is due: the keep-alive, deadlines, and silence. What it sends
-    /// goes to [`send_controls`], so no send holds it.
     fn tick(&self) {
         let now = self.clock.now_ns();
         let mut sends = Vec::new();
@@ -808,7 +723,6 @@ impl Inner {
         Ok(())
     }
 
-    /// Keeps a finished request's mailbox for a later request, once nothing else holds it.
     fn recycle(&self, mailbox: &Arc<Mailbox>) {
         if Arc::strong_count(mailbox) != 1 {
             return;
@@ -824,7 +738,6 @@ impl Inner {
         }
     }
 
-    /// The close to send, best effort, after failing every request in flight.
     fn closing(&self) -> Option<Vec<u8>> {
         let now = self.clock.now_ns();
         let mut state = self.lock();
@@ -835,7 +748,6 @@ impl Inner {
         state.core.close(now).ok().map(|out| out.message)
     }
 
-    /// Sends a close, whose query the server ends, or Zenoh after [`CLOSE_WAIT`].
     fn ask_close(&self, message: Vec<u8>) -> Option<FifoChannelHandler<Reply>> {
         self.transport
             .control()
@@ -850,15 +762,14 @@ impl Inner {
     }
 }
 
-/// How long Zenoh keeps a call's query: past its deadline, which ends it first.
+/// Past the deadline, which ends the call first.
 fn query_timeout(deadline: Option<tokio::time::Instant>) -> Duration {
     deadline.map_or(QUERY_TIMEOUT, |at| {
         at.saturating_duration_since(tokio::time::Instant::now()) + CLOSE_WAIT
     })
 }
 
-/// A request whose [`Connection::request`] future was dropped before Zenoh had its query: it
-/// leaves the flight at once, and is cancelled on the server if it may have been sent.
+/// A request whose future was dropped before Zenoh had its query.
 struct Unsent<'a> {
     inner: &'a Arc<Inner>,
     request_id: u64,
@@ -882,7 +793,7 @@ impl Drop for Unsent<'_> {
     }
 }
 
-/// Seals a call outside the core's lock.
+/// Outside the core's lock, which every reply and deadline needs.
 async fn seal(message: Outgoing) -> Result<ZBytes, Error> {
     match bulk(message.sealed_len(), move || message.seal_segments()).await {
         Some(Ok(segments)) => Ok(segmented_payload(segments)),
@@ -891,7 +802,7 @@ async fn seal(message: Outgoing) -> Result<ZBytes, Error> {
     }
 }
 
-/// Sends attempt `attempt + 1` of request `request_id`, after a backoff, under the same id.
+/// Under the same id, so the server never runs it twice.
 async fn retry(inner: Arc<Inner>, request_id: u64, attempt: u32) {
     tokio::time::sleep(RETRY_BACKOFF * 2_u32.pow(attempt - 1)).await;
     let order = inner.calls.lock().await;
@@ -947,8 +858,6 @@ async fn retry(inner: Arc<Inner>, request_id: u64, attempt: u32) {
     drop(order);
 }
 
-/// Sends the keep-alive when it is due, fails calls past their deadline, and ends the
-/// connection when it falls silent.
 async fn keep(inner: Weak<Inner>) {
     loop {
         let Some((at, wake)) = inner.upgrade().and_then(|inner| {
@@ -984,8 +893,7 @@ async fn keep(inner: Weak<Inner>) {
     }
 }
 
-/// Sends a connection's control messages one at a time, in order: a control queue the link
-/// holds full keeps them waiting here, never in the task that keeps its deadlines and silence.
+/// A full control queue waits here, not in the task that keeps the deadlines.
 async fn send_controls(inner: Weak<Inner>, mut messages: mpsc::UnboundedReceiver<Vec<u8>>) {
     while let Some(message) = messages.recv().await {
         let Some(inner) = inner.upgrade() else {
@@ -995,8 +903,7 @@ async fn send_controls(inner: Weak<Inner>, mut messages: mpsc::UnboundedReceiver
     }
 }
 
-/// A client's connection to a pair server. Dropping it closes the connection, best effort,
-/// in the background.
+/// Dropping it closes the connection in the background.
 pub struct Connection {
     inner: Arc<Inner>,
     accept: ChannelAccept,
@@ -1024,12 +931,7 @@ fn client_name(options: &DialOptions) -> Result<ParticipantId, Error> {
     Ok(ParticipantId::new(format!("driver-{suffix}")).map_err(SessionError::from)?)
 }
 
-/// The handshake's answer: the first that carries msg 2, else, once the query ends, the refusal
-/// that speaks most for the named server ([`handshake_reply_rank`]), the first among equals. A
-/// refusal is clear and unauthenticated, so another answerer's never displaces the server's msg
-/// 2, and another server's "not this server" never hides the named server's own refusal.
-///
-/// [`handshake_reply_rank`]: super::core::handshake_reply_rank
+/// Anyone can send a refusal, which is clear, so it never displaces the server's msg 2.
 async fn handshake_reply(replies: FifoChannelHandler<Reply>) -> Option<Vec<u8>> {
     let mut best: Option<(u8, Vec<u8>)> = None;
     while let Ok(reply) = replies.recv_async().await {
@@ -1048,18 +950,12 @@ async fn handshake_reply(replies: FifoChannelHandler<Reply>) -> Option<Vec<u8>> 
     best.map(|(_, bytes)| bytes)
 }
 
-/// How a hello ended.
 enum Hello {
-    /// Welcomed by the server with this Zenoh id, when Zenoh names it.
     Welcomed(Option<ZenohId>),
-    /// Its query ended with no welcome: the server shed it, no longer held its handshake or
-    /// did not answer by the deadline.
     Unanswered,
-    /// The server's clear, unauthenticated hint that it dropped the handshake.
     Redial(CtlError),
 }
 
-/// Sends `core`'s hello and waits for its welcome until `deadline`.
 async fn hello(
     session: &zenoh::Session,
     core: &mut ChannelClient,
@@ -1106,9 +1002,6 @@ async fn hello(
     Ok(Hello::Unanswered)
 }
 
-/// Refuses, before anything is sent, a dial whose suites all have a post-quantum key exchange
-/// while it accepts integrity-only payloads, unless its option or the environment allows it;
-/// otherwise whether it is allowed so.
 pub(super) fn check_dial_policy(options: &DialOptions) -> Result<bool, Error> {
     let suites = super::allowed_suites(options.suites.as_ref())?;
     let allow = options.post_quantum_integrity || super::pq_integrity_from_env()?;
@@ -1116,8 +1009,7 @@ pub(super) fn check_dial_policy(options: &DialOptions) -> Result<bool, Error> {
     Ok(allow)
 }
 
-/// How long a client waits to dial again on the hint: a random 20 to 100 ms, times the redials
-/// so far up to four, so clients dropped together spread out.
+/// Random, so clients dropped together spread out.
 fn redial_pause(redials: u32) -> Duration {
     let mut byte = [0_u8; 1];
     let drawn = crate::crypto::Rng::fill_bytes(&mut OsRng, &mut byte).map_or(0, |()| byte[0]);
@@ -1149,11 +1041,6 @@ async fn session_host_at(
 }
 
 impl Connection {
-    /// Joins the pair server at `address` over `transport` (closed with the connection when
-    /// `owned`) with `credential`, by `deadline`: the handshake on `hs`, then the hello.
-    ///
-    /// # Errors
-    /// As [`connect`](super::connect).
     pub async fn open(
         transport: Transport,
         owned: bool,
@@ -1302,60 +1189,38 @@ impl Connection {
         })
     }
 
-    /// The server's accept.
     pub fn accept(&self) -> &ChannelAccept {
         &self.accept
     }
 
-    /// The connection's limits.
     pub fn limits(&self) -> ChannelLimits {
         self.inner.lock().core.limits()
     }
 
-    /// The connection's generation.
     pub fn generation(&self) -> u32 {
         self.accept.generation
     }
 
-    /// The payload level the server offered.
     pub fn security(&self) -> Option<Security> {
         self.accept.security
     }
 
-    /// The crypto suite the connection's handshake ran.
     pub fn suite(&self) -> Suite {
         self.suite
     }
 
-    /// Whether the server welcomed the connection and it is not closed: closed by
-    /// [`close`](Self::close), or because nothing came from the server for the idle timeout
-    /// ([`Error::Silent`]).
     pub fn is_open(&self) -> bool {
         self.inner.lock().core.is_open()
     }
 
-    /// Sends `operation`: its answers, the last one ending them.
-    ///
-    /// It waits as long as the server shows it is alive. Working notices prove that, not that
-    /// a handler makes progress: bound a call that may hang with
-    /// [`request_within`](Self::request_within).
-    ///
-    /// # Errors
-    /// [`Error::Channel`] for an operation the server's kind does not run,
-    /// [`Error::Closed`] for a closed connection, [`Error::TooLarge`] for one over the
-    /// server's size limit.
+    /// Working notices show that the server lives, not that its handler gets on: bound a call
+    /// that may hang with [`request_within`](Self::request_within).
     pub async fn request(&self, operation: Operation) -> Result<Replies, Error> {
         self.inner.request(operation, None).await
     }
 
-    /// [`request`](Self::request) with a deadline `within` from now, time spent queued behind
-    /// another request's send included: once it passes, the request is cancelled on the server
-    /// and its [`Replies`] end with
-    /// [`ChannelError::TimedOut`](super::core::ChannelError::TimedOut) (as [`Error::Channel`]).
-    /// One still queued then is never sent and fails with that error, request id 0.
-    ///
-    /// # Errors
-    /// As [`request`](Self::request).
+    /// The deadline covers the wait behind another request's send. One that passes there was
+    /// never sent and has request id 0.
     pub async fn request_within(
         &self,
         operation: Operation,
@@ -1364,19 +1229,10 @@ impl Connection {
         self.inner.request(operation, Some(within)).await
     }
 
-    /// Sends `operation` and waits for its last answer.
-    ///
-    /// # Errors
-    /// As [`request`](Self::request), and the request's own failure.
     pub async fn call(&self, operation: Operation) -> Result<Answer, Error> {
         last(self.request(operation).await?).await
     }
 
-    /// [`call`](Self::call) with a deadline `within` from now, as
-    /// [`request_within`](Self::request_within).
-    ///
-    /// # Errors
-    /// As [`request_within`](Self::request_within), and the request's own failure.
     pub async fn call_within(
         &self,
         operation: Operation,
@@ -1385,17 +1241,10 @@ impl Connection {
         last(self.request_within(operation, within).await?).await
     }
 
-    /// Cancels request `request_id`: the server stops running it, and its [`Replies`] end
-    /// with [`Error::Cancelled`].
-    ///
-    /// # Errors
-    /// [`Error::Channel`] when it is not in flight or the connection is not open.
     pub async fn cancel(&self, request_id: u64) -> Result<(), Error> {
         self.inner.cancel(request_id)
     }
 
-    /// Closes the connection: the server frees it at once. Requests in flight end with
-    /// [`Error::Closed`].
     pub async fn close(mut self) {
         if let Some(keeper) = self.keeper.take() {
             keeper.abort();
@@ -1439,8 +1288,7 @@ impl Drop for Connection {
     }
 }
 
-/// A request's answers, in order, ending after its last. Dropping it before the last cancels
-/// the request, best effort.
+/// Dropping it before the last answer cancels the request.
 #[derive(Debug)]
 pub struct Replies {
     request_id: u64,
@@ -1453,18 +1301,14 @@ pub struct Replies {
 }
 
 impl Replies {
-    /// The request's id.
     pub fn request_id(&self) -> u64 {
         self.request_id
     }
 
-    /// The next answer, or `None` after the last one (or the request's failure).
     pub async fn next(&mut self) -> Option<Result<Answer, Error>> {
         self.next_reply().await.map(|(answer, _)| answer)
     }
 
-    /// The next answer and whether the channel said it was the request's last (a failure
-    /// always is), or `None` after the last one.
     pub async fn next_reply(&mut self) -> Option<(Result<Answer, Error>, bool)> {
         loop {
             if let Some((joining, last)) = &mut self.joining {

@@ -1,7 +1,3 @@
-//! A listening pair server and peers on another revision, over real Zenoh on loopback: a pair
-//! client on another pair revision is refused naming both, and a driver from before the pair,
-//! which waits for a session host, is warned of by the server naming both session revisions.
-
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::io::Write;

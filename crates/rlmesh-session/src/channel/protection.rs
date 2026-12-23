@@ -1,5 +1,3 @@
-//! The payload protection level of a pair channel, by name and from the environment.
-
 use std::net::IpAddr;
 
 use crate::crypto::Security;
@@ -7,16 +5,10 @@ use crate::error::SessionError;
 
 use super::suites::env_text;
 
-/// The level a pair server offers when its options name none: `integrity` or `encrypted`
-/// (unset: as [`default_protection`] decides for the address it binds).
 pub const PROTECTION_VAR: &str = "RLMESH_PAIR_PROTECTION";
 
-/// The lowest level a pair client accepts when its options name none: `integrity` or
-/// `encrypted` (unset: integrity).
 pub const MIN_PROTECTION_VAR: &str = "RLMESH_PAIR_MIN_PROTECTION";
 
-/// The name of `level`: `integrity` (nobody can alter or forge a message) or `encrypted`
-/// (nobody on the network can read observations and actions either).
 pub fn protection_name(level: Security) -> &'static str {
     match level {
         Security::Mac => "integrity",
@@ -24,9 +16,6 @@ pub fn protection_name(level: Security) -> &'static str {
     }
 }
 
-/// The level a pair server bound at `ip` offers when neither its options nor
-/// [`PROTECTION_VAR`] name one: integrity on loopback, where only this machine reaches it, and
-/// encrypted on any other address, the unspecified (wildcard) one included.
 pub fn default_protection(ip: IpAddr) -> Security {
     if ip.is_loopback() {
         Security::Mac
@@ -35,10 +24,6 @@ pub fn default_protection(ip: IpAddr) -> Security {
     }
 }
 
-/// The level named `text` (`integrity` or `encrypted`, any case).
-///
-/// # Errors
-/// [`SessionError::Config`] for another word.
 pub fn parse_protection(text: &str) -> Result<Security, SessionError> {
     match text.trim().to_ascii_lowercase().as_str() {
         "integrity" => Ok(Security::Mac),
@@ -49,10 +34,6 @@ pub fn parse_protection(text: &str) -> Result<Security, SessionError> {
     }
 }
 
-/// The level the environment variable `var` names (`None`: unset or empty).
-///
-/// # Errors
-/// [`SessionError::Config`] naming the variable when it names no level or is not Unicode.
 pub fn protection_from_env(var: &str) -> Result<Option<Security>, SessionError> {
     env_text(var)?
         .map(|text| {
