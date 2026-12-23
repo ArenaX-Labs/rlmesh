@@ -133,19 +133,20 @@ A run drives when you leave `mode` out and the robot is armed. The robot's own p
 
 The robot moves again by itself in the rows marked with **moves again**. Keep clear of it while a run is up.
 
-| What happens                                         | The robot                                               | The run                                                                  |
-| ---------------------------------------------------- | ------------------------------------------------------- | ------------------------------------------------------------------------ |
-| `duration` ends, or a hook raises `StopRun`          | Each part does its safe behaviour                       | Returns its result                                                       |
-| Ctrl-C in the run's program                          | Given back at once, even while `predict` hangs          | Every run in the program ends and raises `rlmesh.Interrupted`            |
-| SIGTERM or SIGHUP in the run's program               | Given back at once, even while `predict` hangs          | Every run ends, and then the program does                                |
-| `predict` or a hook raises                           | Each part does its safe behaviour                       | Raises the same exception                                                |
-| The robot is not armed, or somebody disarms it       | Each part does its safe behaviour                       | Waits and warns. After `robot.arm()` it **moves again**                  |
-| Somebody uses the e-stop                             | Each part does its safe behaviour                       | Waits and warns. After the clear, a disarm and an arm it **moves again** |
-| The robot stops on its own, or its computer slept    | Held                                                    | Waits and warns. After `robot.rearm(name)` it **moves again**            |
-| The robot's program closes the robot                 | Stopped by its own program                              | Waits. Once the robot joins again and is re-armed, it **moves again**    |
-| The robot's heartbeats stop, or the host goes away   | Each part does its safe behaviour once its commands end | Raises `ConnectionError`                                                 |
-| The robot takes none of the run's actions            | Stands still                                            | Raises `RuntimeError` with the reason                                    |
-| An action holds NaN, an infinity or no real rotation | Gets nothing from that chunk, on any part               | Goes on. The chunk is counted in `result.wall.dropped`                   |
+| What happens                                          | The robot                                               | The run                                                                  |
+| ----------------------------------------------------- | ------------------------------------------------------- | ------------------------------------------------------------------------ |
+| `duration` ends, or a hook raises `StopRun`           | Each part does its safe behaviour                       | Returns its result                                                       |
+| Ctrl-C in the run's program                           | Given back at once, even while `predict` hangs          | Every run in the program ends and raises `rlmesh.Interrupted`            |
+| SIGTERM or SIGHUP in the run's program                | Given back at once, even while `predict` hangs          | Every run ends, and then the program does                                |
+| `predict` or a hook raises                            | Each part does its safe behaviour                       | Raises the same exception                                                |
+| The robot is not armed, or somebody disarms it        | Each part does its safe behaviour                       | Waits and warns. After `robot.arm()` it **moves again**                  |
+| Somebody uses the e-stop                              | Each part does its safe behaviour                       | Waits and warns. After the clear, a disarm and an arm it **moves again** |
+| The robot stops on its own, or its computer slept     | Held                                                    | Waits and warns. After `robot.rearm(name)` it **moves again**            |
+| The robot's program closes the robot                  | Stopped by its own program                              | Waits. Once the robot joins again and is re-armed, it **moves again**    |
+| The robot's heartbeats stop, or the host goes away    | Each part does its safe behaviour once its commands end | Raises `ConnectionError`                                                 |
+| The run's own program or network stands still for 1 s | Each part does its safe behaviour once its commands end | Raises `ConnectionError`                                                 |
+| The robot takes none of the run's actions             | Stands still                                            | Raises `RuntimeError` with the reason                                    |
+| An action holds NaN, an infinity or no real rotation  | Gets nothing from that chunk, on any part               | Goes on. The chunk is counted in `result.wall.dropped`                   |
 
 A part's safe behaviour is what the robot declares as `safe`. A part that is sent positions first keeps its last target, for up to its `hold_max_ms`.
 
@@ -173,12 +174,12 @@ A program that only stopped for a moment goes on by itself.
 
 A person at the controls is a model too. Its `predict` reads the person's device, and its run has `priority="operator"`.
 
-| What happens                                  | The model's run                                                              |
-| --------------------------------------------- | ---------------------------------------------------------------------------- |
-| An operator's run takes one of its parts      | Stops commanding all of its parts and waits                                  |
-| The operator's run ends, also by Ctrl-C       | Gets the parts back and **moves the robot again at once**                    |
-| The operator's run fails                      | Stays stopped. With `resume="auto"` it takes the robot again once it is free |
-| Somebody else took one of its parts meanwhile | Ends with `ConnectionError`                                                  |
+| What happens                                      | The model's run                                                              |
+| ------------------------------------------------- | ---------------------------------------------------------------------------- |
+| An operator's run takes one of its parts          | Stops commanding all of its parts and waits                                  |
+| The operator's run ends, also by Ctrl-C           | Gets the parts back and **moves the robot again at once**                    |
+| The operator's run fails, or stands still for 1 s | Stays stopped. With `resume="auto"` it takes the robot again once it is free |
+| Somebody else took one of its parts meanwhile     | Ends with `ConnectionError`                                                  |
 
 A model that stays stopped says who took its part, and whether they have left. Start its run again to let it drive.
 

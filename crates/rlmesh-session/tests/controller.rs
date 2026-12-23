@@ -1470,6 +1470,34 @@ async fn a_run_in_an_estop_says_once_who_set_it_though_the_time_since_grows() {
     robot_loop.join().expect("robot loop");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_the_host_dropped_says_so_and_ends() {
+    let world = World::start().await;
+    let robot = world.robot().await;
+    let (stop, log): (_, Log) = (Arc::new(AtomicBool::new(false)), Arc::default());
+    let robot_loop = spin(robot, stop.clone(), log.clone());
+    let model = world.controller("model", PriorityClass::Model).await;
+    let run = run_in_thread(&model, 1.0);
+    wait_until("the model driving", || driven_to(&log, 1.0)).await;
+    let operator = world.controller("operator", PriorityClass::Operator).await;
+    let taken = run_in_thread(&operator, 2.0);
+    wait_until("the operator driving", || driven_to(&log, 2.0)).await;
+
+    operator.participant().set_heartbeats_enabled(false);
+    wait_until("the operator's run over", || taken.is_finished()).await;
+    let ended = taken.join().expect("run thread").0;
+    assert!(
+        matches!(&ended, Err(RunError::Lost(why)) if why.code == ReasonCode::HolderLost),
+        "{ended:?}"
+    );
+    assert_eq!(model.parked().len(), 1);
+
+    model.stop();
+    run.join().expect("run thread").0.expect("a clean stop");
+    stop.store(true, Ordering::Relaxed);
+    robot_loop.join().expect("robot loop");
+}
+
 /// Reads one input and commands nothing.
 struct Reads(Arc<AtomicU64>);
 

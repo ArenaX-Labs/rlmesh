@@ -195,12 +195,16 @@ impl Controller {
         *refused = now.into_iter().map(|(channel, _)| channel).collect();
     }
 
-    /// Why the session is gone for this controller: the host, or its
-    /// robot's roster entry left absent.
+    /// Why the session is gone for this controller: the host is, the host
+    /// dropped it, or its robot's roster entry is left absent.
     pub fn lost(&self) -> Option<Reason> {
         self.participant.host_lost().or_else(|| {
             self.participant.authority_view().with(|view| {
-                let robot = view?.participant(&self.binding().robot)?;
+                let view = view?;
+                if view.participant(self.participant.id()).is_none() {
+                    return Some(Reason::new(ReasonCode::HolderLost));
+                }
+                let robot = view.participant(&self.binding().robot)?;
                 (!robot.present).then(|| robot.left.clone().unwrap_or_default())
             })
         })
