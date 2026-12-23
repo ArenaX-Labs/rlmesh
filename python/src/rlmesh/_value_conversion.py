@@ -35,6 +35,20 @@ class ValueBridge(Protocol):
     def to_host(self, value: object) -> object: ...
 
 
+def _unstack_tensor(value: object, n: int) -> list[object]:
+    if isinstance(value, Tensor) and value.shape[:1] == [n]:
+        data, size = memoryview(value.copy()).cast("B"), value.nbytes // n
+        return [
+            Tensor(data[i * size : (i + 1) * size], value.shape[1:], value.dtype)
+            for i in range(n)
+        ]
+    raise ValueError(
+        f"cannot split a batched action leaf of type {type(value).__name__} into "
+        f"{n} lanes; return one batched value (leaves [{n}, ...]) or a "
+        f"per-lane list of {n} actions"
+    )
+
+
 class IdentityBridge:
     name: str = "rlmesh"
     stacks: bool = False
@@ -54,16 +68,13 @@ class IdentityBridge:
     def tree_unstack(
         self, value: object, n: int, *, chunks: bool = False, space: object = None
     ) -> list[object]:
+        if getattr(space, "kind", None) == "tuple":
+            return tree_unstack(value, n, _unstack_tensor, chunks=chunks, space=space)
         if isinstance(value, (list, tuple)):
             seq = cast("Sequence[object]", value)
             if len(seq) == n:
                 return list(seq)
-        raise ValueError(
-            f"cannot split a batched action leaf of type "
-            f"{type(cast(object, value)).__name__} into "
-            f"{n} lanes; return one batched value (leaves [{n}, ...]) or a "
-            f"per-lane list of {n} actions"
-        )
+        return _unstack_tensor(value, n)
 
     def supports_device(self) -> bool:
         return False
@@ -188,56 +199,58 @@ def holds_lanes(
 ) -> bool:
     """Whether a list or tuple has an item for each of ``n`` lanes, not one for each part of a Tuple.
 
-    ``space`` is that of one lane's value, ``None`` when it is not known.
+    For a Tuple space a tuple is the parts, and a list has a tuple for each lane. ``space`` is that of
+    one lane's value, ``None`` when it is not known.
     """
     size = len(value)
     if space is None:
         return size == n
-    if space.kind != "tuple":
-        if size != n:
-            raise ValueError(
-                f"a batched predict returned a {type(value).__name__} of {size} items for "
-                f"{n} lanes; return one batched value (leaves [{n}, ...]) or a "
-                f"per-lane list of {n} actions"
+    if space.kind == "tuple":
+        parts = len(_parts(space))
+        if isinstance(value, tuple) and size == parts:
+            return False
+        if isinstance(value, tuple) or not all(
+            _is_action(item, space)
+            or (
+                chunks
+                and isinstance(item, list)
+                and _are_actions(cast(object, item), space)
             )
-        return True
-    parts = len(_parts(space))
-    fields = size == parts
-    lanes = size == n and all(
-        _is_action(item, space)
-        or (
-            chunks
-            and isinstance(item, list)
-            and are_actions(cast("Sequence[object]", item), space)
+            for item in value
+        ):
+            raise ValueError(
+                f"for a Tuple space of {parts} parts return a tuple of the parts, each batched, as "
+                "tuple(zip(*actions)) is, or a list of one tuple for each lane or step, as "
+                f"list(actions) is; got a {type(value).__name__} of {size} items that is neither"
+            )
+    if size != n:
+        raise ValueError(
+            f"a batched predict returned a {type(value).__name__} of {size} items for "
+            f"{n} lanes; return one batched value (leaves [{n}, ...]) or a "
+            f"per-lane list of {n} actions"
         )
-        for item in value
-    )
-    if lanes and not fields:
-        return True
-    either = lanes and isinstance(value, list)
-    if fields and (n == 1 or not either):
-        return False
-    raise ValueError(
-        f"a {type(value).__name__} of {size} items for a Tuple space with {parts} parts "
-        + (f"can mean {n} actions or the parts" if either else f"is not {n} actions")
-        + f"; return a tuple of {parts} arrays, one for each part"
-    )
+    return True
 
 
 def _is_action(item: object, space: Any) -> bool:
-    """Whether ``item`` can be one action of a Tuple space, by its nesting alone."""
+    """Whether the nesting of ``item`` is that of one action of a Tuple space."""
+    return isinstance(item, tuple) and _has_parts(cast("Sequence[object]", item), space)
+
+
+def _has_parts(item: Sequence[object], space: Any) -> bool:
     parts = _parts(space)
-    if not isinstance(item, (list, tuple)):
-        return False
-    held = cast("Sequence[object]", item)
-    return len(held) == len(parts) and all(
-        part.kind != "tuple" or _is_action(one, part)
-        for one, part in zip(held, parts, strict=True)
+    return len(item) == len(parts) and all(
+        part.kind != "tuple"
+        or (
+            isinstance(one, (list, tuple))
+            and _has_parts(cast("Sequence[object]", one), part)
+        )
+        for one, part in zip(item, parts, strict=True)
     )
 
 
-def are_actions(items: Sequence[object], space: Any) -> bool:
-    return all(_is_action(item, space) for item in items)
+def _are_actions(items: object, space: Any) -> bool:
+    return all(_is_action(item, space) for item in cast("Sequence[object]", items))
 
 
 def tree_unstack(
