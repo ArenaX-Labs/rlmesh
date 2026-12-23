@@ -9,7 +9,7 @@ use crate::wire::ids::IdError;
 
 #[test]
 fn a_refusal_naming_a_revision_mismatch_is_incompatible_whatever_its_status() {
-    let older = "participant driver-1 speaks session wire revision 4 (a later pre-release); this \
+    let older = "participant driver-1 speaks session wire revision 5 (a later pre-release); this \
                  host speaks revision 2 (declared editions); rebuild both from the same release";
     assert_eq!(crate::wire::codec::pb::CtlStatus::GroupBusy as i32, 13);
     let reply = encode_handshake_reply(&Err(CtlError::new(CtlStatus::GroupBusy, older)));
