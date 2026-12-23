@@ -24,21 +24,17 @@ pub(crate) use suites::env_text;
 pub use client::{Connection, DialBudget, DialOptions, Replies};
 pub use listen::{ListenOptions, connect, listen};
 pub use protection::{
-    MIN_PROTECTION_VAR, PROTECTION_VAR, default_protection, parse_protection, protection_from_env,
-    protection_name,
+    MIN_PROTECTION_VAR, PROTECTION_VAR, parse_protection, protection_from_env, protection_name,
 };
-pub use server::{
-    Answers, Call, ConnectionInfo, FnHandler, Handler, Serving, ServingStats, handler_fn,
-};
+pub use server::{Answers, Call, FnHandler, Handler, Serving, ServingStats, handler_fn};
 pub use suites::{
     PQ_INTEGRITY_VAR, SUITES_VAR, allowed_suites, check_suite_policy, pq_integrity_from_env,
     suites_from_env,
 };
 
-/// A reply travels at its query's priority: Zenoh sets no other.
-pub const CONTROL_PRIORITY: Priority = Priority::RealTime;
-/// Below control, so a keep-alive or a cancel passes a large answer's fragments.
-pub const CALL_PRIORITY: Priority = Priority::InteractiveHigh;
+/// Below control, so a keep-alive or a cancel passes a large answer's fragments. A reply travels at
+/// its query's priority: Zenoh sets no other.
+const CALL_PRIORITY: Priority = Priority::InteractiveHigh;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -90,14 +86,6 @@ impl Error {
     }
 }
 
-fn add_features(own: &mut Vec<String>, more: &[String]) {
-    for feature in more {
-        if !own.contains(feature) {
-            own.push(feature.clone());
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Clock {
     start: tokio::time::Instant,
@@ -124,9 +112,6 @@ impl Clock {
     }
 }
 
-/// Past any call, so a call ends by its answer, its cancel or its connection, never by Zenoh.
-pub(crate) const QUERY_TIMEOUT: Duration = Duration::from_secs(7 * 24 * 3600);
-
 pub(crate) struct Payload(pub(crate) zenoh::bytes::ZBytes);
 
 impl core::Received for Payload {
@@ -138,7 +123,7 @@ impl core::Received for Payload {
 pub(crate) const BULK_INLINE: usize = 256 << 10;
 
 /// `None` if `work` panicked.
-pub(crate) async fn off_thread<T: Send + 'static>(
+pub(crate) async fn guarded_apart<T: Send + 'static>(
     blocking: bool,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Option<T> {
@@ -159,13 +144,6 @@ fn guarded<T>(work: impl FnOnce() -> T) -> Option<T> {
             None
         }
     }
-}
-
-pub(crate) async fn bulk<T: Send + 'static>(
-    len: usize,
-    work: impl FnOnce() -> T + Send + 'static,
-) -> Option<T> {
-    off_thread(len >= BULK_INLINE, work).await
 }
 
 /// Kept empty, so a steady flow allocates no queue per arrival.

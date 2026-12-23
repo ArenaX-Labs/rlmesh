@@ -17,7 +17,7 @@ use crate::error::SessionError;
 use crate::host::{BoardData, HostConfig};
 use crate::server::SessionServer;
 use crate::transport::{
-    LINK_USER, LinkAuth, Transport, TransportConfig, TransportTuning, free_local_base,
+    LINK_USER, LinkAuth, Transport, TransportConfig, TransportTuning, open_on_free_port,
 };
 use crate::wire::TenantId;
 
@@ -271,7 +271,7 @@ pub(crate) fn not_session(base: SocketAddr, foreign: Foreign) -> SessionError {
 }
 
 pub async fn connect(base: SocketAddr, timeout: Duration) -> Result<Transport, SessionError> {
-    open_client(base, None, tokio::time::Instant::now() + timeout, false)
+    open_client(base, None, tokio::time::Instant::now() + timeout)
         .await
         .map_err(|err| match err {
             SessionError::Zenoh(_) => SessionError::Timeout(timeout, format!("a host at {base}")),
@@ -293,9 +293,8 @@ pub(super) async fn open_client(
     base: SocketAddr,
     link: Option<LinkAuth>,
     deadline: tokio::time::Instant,
-    one_link: bool,
 ) -> Result<Transport, SessionError> {
-    open_client_tuned(base, link, deadline, one_link, TransportTuning::default()).await
+    open_client_tuned(base, link, deadline, false, TransportTuning::default()).await
 }
 
 async fn open_client_tuned(
@@ -524,23 +523,10 @@ pub(crate) async fn open_listener_tuned(
             }),
         ..tuning
     };
-    let open = |base| TransportConfig::host_tcp(base).with_tuning(tuning.clone());
     let opened = if base.port() == 0 {
-        let mut last = SessionError::Config("no free local ports".into());
-        let mut found = None;
-        for _ in 0..16 {
-            let free = free_local_base(base.ip())?;
-            match Transport::open(&open(free)).await {
-                Ok(transport) => {
-                    found = Some((transport, free));
-                    break;
-                }
-                Err(err) => last = err,
-            }
-        }
-        found.ok_or(last)
+        open_on_free_port(base.ip(), &tuning).await
     } else {
-        Transport::open(&open(base))
+        Transport::open(&TransportConfig::host_tcp(base).with_tuning(tuning))
             .await
             .map(|transport| (transport, base))
     };

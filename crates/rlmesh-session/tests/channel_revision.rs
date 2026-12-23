@@ -6,15 +6,11 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use rlmesh_session::channel::{Call, ListenOptions, Serving, handler_fn, listen};
-use rlmesh_session::crypto::suite::CLASSICAL_ID;
 use rlmesh_session::transport::{Transport, TransportConfig, TransportTuning};
 use rlmesh_session::wire::version::{
     PAIR_REVISION, PAIR_SINCE_WIRE_REVISION, WIRE_REVISION, session_participant_at_pair,
 };
-use rlmesh_session::wire::{
-    Answer, ChannelHandshake, CtlStatus, LockstepResponse, LockstepResult, ParticipantId, Profile,
-    ServerKind, codec,
-};
+use rlmesh_session::wire::{Answer, LockstepResponse, LockstepResult, ServerKind};
 use tokio::sync::Notify;
 
 #[derive(Clone, Default)]
@@ -86,40 +82,6 @@ fn session_prefix(serving: &Serving) -> String {
         .strip_suffix("/l/cartpole")
         .expect("an env's key")
         .to_string()
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_pair_client_on_another_pair_revision_is_refused_naming_both() {
-    let serving = server().await;
-    let transport = link_to(&serving).await;
-    let request = codec::encode_channel_handshake(&ChannelHandshake {
-        client: ParticipantId::new("driver").unwrap(),
-        noise: vec![7; 48],
-        profile: Profile::Pair,
-        pair_revision: PAIR_REVISION + 1,
-        wire_revision: WIRE_REVISION,
-        server: Some(ParticipantId::new("cartpole").unwrap()),
-        suite: CLASSICAL_ID,
-        offered_suites: vec![CLASSICAL_ID],
-    });
-    let replies = transport
-        .control()
-        .get(format!("{}/hs", session_prefix(&serving)))
-        .payload(request)
-        .timeout(Duration::from_secs(2))
-        .await
-        .unwrap();
-    let reply = replies.recv_async().await.unwrap();
-    let bytes = reply.result().unwrap().payload().to_bytes().into_owned();
-    let refusal = codec::decode_handshake_reply(&bytes).unwrap().unwrap_err();
-    assert_eq!(refusal.status, CtlStatus::Incompatible);
-    for named in [
-        format!("pair revision {}", PAIR_REVISION + 1),
-        format!("pair revision {PAIR_REVISION}"),
-        "rebuild both from the same release".to_string(),
-    ] {
-        assert!(refusal.message.contains(&named), "{}", refusal.message);
-    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

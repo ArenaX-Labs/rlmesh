@@ -16,7 +16,7 @@ pub fn protection_name(level: Security) -> &'static str {
     }
 }
 
-pub fn default_protection(ip: IpAddr) -> Security {
+pub(super) fn default_protection(ip: IpAddr) -> Security {
     if ip.is_loopback() {
         Security::Mac
     } else {

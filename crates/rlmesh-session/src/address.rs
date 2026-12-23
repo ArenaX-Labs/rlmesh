@@ -12,11 +12,12 @@ mod host_keys;
 mod hosting;
 
 pub(crate) use host_keys::KeyFile;
-pub(crate) use hosting::{open_listener_tuned, open_one_link, or_not_session, taken};
+pub(crate) use hosting::{connect, open_listener_tuned, open_one_link, or_not_session, taken};
 
-pub use credentials::{LOCAL_KEY, STATE_DIR_VAR, credential, daemon_dir, link_auth, write_private};
+pub use credentials::{LOCAL_KEY, STATE_DIR_VAR, daemon_dir, write_private};
+use credentials::{credential, link_auth};
 pub use hosting::{
-    HostingOptions, Placed, connect, host_at, host_at_with, open_listener, place, place_with,
+    HostingOptions, Placed, host_at, host_at_with, open_listener, place, place_with,
 };
 
 use std::fmt;
@@ -55,7 +56,7 @@ pub fn well_known_port() -> Result<u16, SessionError> {
 }
 pub const DEFAULT_SESSION: &str = "default";
 pub const TENANT: &str = "local";
-pub const SCHEME: &str = "rlmesh://";
+const SCHEME: &str = "rlmesh://";
 pub const LEASE_GRACE: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -602,22 +603,8 @@ impl SessionAddress {
         priority: PriorityClass,
         host_timeout: Duration,
     ) -> Result<Participant, SessionError> {
-        self.join_declaring(id, roles, priority, host_timeout, String::new())
+        self.join_with(id, roles, priority, host_timeout, |_| {})
             .await
-    }
-
-    pub async fn join_declaring(
-        &self,
-        id: &str,
-        roles: Vec<Role>,
-        priority: PriorityClass,
-        host_timeout: Duration,
-        workflow_edition: String,
-    ) -> Result<Participant, SessionError> {
-        self.join_with(id, roles, priority, host_timeout, |config| {
-            config.workflow_edition = workflow_edition;
-        })
-        .await
     }
 
     fn awaits_host_key(&self) -> bool {
@@ -631,25 +618,6 @@ impl SessionAddress {
         match &self.key {
             Some(key) => local_host_keyed(self.base, key),
             None => local_host(self.base),
-        }
-    }
-
-    pub async fn reachable(&self, within: Duration) -> bool {
-        if self.hosted_here().is_some() {
-            return true;
-        }
-        let deadline = tokio::time::Instant::now() + within;
-        loop {
-            if tokio::time::timeout_at(deadline, listening(self.base))
-                .await
-                .unwrap_or(false)
-            {
-                return true;
-            }
-            if tokio::time::Instant::now() >= deadline {
-                return false;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
 
@@ -814,7 +782,7 @@ impl SessionAddress {
             } else {
                 deadline
             };
-            match open_client(self.base, self.link_auth(), until, false).await {
+            match open_client(self.base, self.link_auth(), until).await {
                 Err(
                     SessionError::Zenoh(_) | SessionError::Rejected(_) | SessionError::Timeout(..),
                 ) if until < deadline => {}

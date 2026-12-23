@@ -142,7 +142,8 @@ pub struct Endpoints {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Layout {
     Shared(Endpoints),
-    PerClass([Endpoints; 4]),
+    /// Each a client of the one port the host listens on.
+    PerClass(SocketAddr),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -151,8 +152,6 @@ pub struct TransportTuning {
     /// keeps a peer. A robot session's heartbeats say who lives, so it is short there.
     pub lease: Duration,
     pub keep_alive: u32,
-    /// Zenoh's default of 1 ms stalls a 1 kHz publisher on a congested link.
-    pub drop_wait: Option<Duration>,
     /// Listen nowhere and reach everyone through the host dialed.
     pub client: bool,
     /// `None` fails at once when the host does not listen yet.
@@ -184,14 +183,13 @@ impl std::fmt::Debug for LinkAuth {
     }
 }
 
-pub const LINK_USER: &str = "rlmesh";
+pub(crate) const LINK_USER: &str = "rlmesh";
 
 impl Default for TransportTuning {
     fn default() -> Self {
         Self {
             lease: Duration::from_secs(1),
             keep_alive: 4,
-            drop_wait: None,
             client: false,
             connect_timeout: None,
             open_timeout: None,
@@ -232,10 +230,7 @@ impl TransportConfig {
 
     pub fn per_class_tcp(host: SocketAddr) -> Self {
         Self {
-            layout: Layout::PerClass(std::array::from_fn(|_| Endpoints {
-                listen: Vec::new(),
-                connect: vec![tcp(host)],
-            })),
+            layout: Layout::PerClass(host),
             tuning: TransportTuning {
                 client: true,
                 ..TransportTuning::default()
@@ -251,7 +246,7 @@ impl TransportConfig {
 }
 
 /// Zenoh's most, so a burst of express samples is not dropped.
-pub const REALTIME_QUEUE_BATCHES: usize = 16;
+const REALTIME_QUEUE_BATCHES: usize = 16;
 
 /// A link over Zenoh's limit is closed without an answer, which a participant cannot tell from a
 /// refused key.
@@ -358,13 +353,6 @@ pub fn zenoh_config(
         ),
         REALTIME_QUEUE_BATCHES.to_string(),
     )?;
-    if let Some(wait) = tuning.drop_wait {
-        set(
-            &mut config,
-            "transport/link/tx/queue/congestion_control/drop/wait_before_drop",
-            wait.as_micros().to_string(),
-        )?;
-    }
     if let Some(wait) = tuning.block_wait {
         set(
             &mut config,
@@ -415,8 +403,6 @@ pub fn zenoh_config(
 pub struct Transport {
     sessions: Arc<Sessions>,
     shared: bool,
-    client: bool,
-    link: Option<LinkAuth>,
     in_process: bool,
     guard: Option<Arc<LinkGuard>>,
     dialed: Option<String>,
@@ -462,54 +448,46 @@ impl Transport {
                 };
                 let opened = Self::from_sessions(sessions);
                 debug!(zid = %opened.control().zid(), "transport open (shared)");
-                let guard = guard(std::slice::from_ref(opened.control()), config).await;
+                let guard = guard(opened.control(), endpoints, &config.tuning).await;
                 Ok(Self {
-                    client: config.tuning.client,
-                    link: config.tuning.link.clone(),
                     guard,
                     dialed: first_dialed(endpoints),
                     ..opened
                 })
             }
-            Layout::PerClass(classes) => {
+            Layout::PerClass(host) => {
+                let endpoints = Endpoints {
+                    listen: Vec::new(),
+                    connect: vec![tcp(*host)],
+                };
                 let tuning = TransportTuning {
-                    client: config.tuning.client
-                        || classes.iter().all(|class| class.listen.is_empty()),
+                    client: true,
                     ..config.tuning.clone()
                 };
                 let mut opened = Vec::with_capacity(4);
-                for (class, endpoints) in TrafficClass::ALL.iter().zip(classes) {
-                    let session = zenoh::open(zenoh_config(endpoints, &tuning)?).await?;
+                for class in TrafficClass::ALL {
+                    let session = zenoh::open(zenoh_config(&endpoints, &tuning)?).await?;
                     debug!(class = class.name(), zid = %session.zid(), "transport open");
                     opened.push(session);
                 }
-                let guard = guard(&opened, config).await;
                 let sessions: [zenoh::Session; 4] = opened
                     .try_into()
                     .map_err(|_| SessionError::Config("four class sessions".into()))?;
                 Ok(Self {
                     sessions: Arc::new(Sessions::of(sessions, None)),
                     shared: false,
-                    client: tuning.client,
-                    link: config.tuning.link.clone(),
                     in_process: false,
-                    guard,
-                    dialed: first_dialed(&classes[TrafficClass::Control.index()]),
+                    guard: None,
+                    dialed: first_dialed(&endpoints),
                 })
             }
         }
-    }
-
-    pub fn from_session(session: zenoh::Session) -> Self {
-        Self::from_sessions(Sessions::shared(session, None))
     }
 
     fn from_sessions(sessions: Sessions) -> Self {
         Self {
             sessions: Arc::new(sessions),
             shared: true,
-            client: false,
-            link: None,
             in_process: false,
             guard: None,
             dialed: None,
@@ -530,14 +508,6 @@ impl Transport {
             in_process: true,
             ..self.clone()
         }
-    }
-
-    pub fn is_client(&self) -> bool {
-        self.client
-    }
-
-    pub fn link(&self) -> Option<&LinkAuth> {
-        self.link.as_ref()
     }
 
     pub(crate) fn dialed(&self) -> Option<&str> {
@@ -823,32 +793,23 @@ fn refuse_if_forked(opened_in: &OnceLock<u32>, pid: u32) -> Result<(), SessionEr
     }
 }
 
-pub async fn open_session(config: zenoh::Config) -> Result<zenoh::Session, SessionError> {
-    refuse_forked_child()?;
-    off_thread(move || zenoh::Wait::wait(zenoh::open(config)))
-        .await?
-        .map_err(SessionError::from)
-}
-
-async fn guard(sessions: &[zenoh::Session], config: &TransportConfig) -> Option<Arc<LinkGuard>> {
-    let listens = match &config.layout {
-        Layout::Shared(endpoints) => !endpoints.listen.is_empty(),
-        Layout::PerClass(classes) => classes.iter().any(|c| !c.listen.is_empty()),
-    };
-    if config.tuning.client || !listens {
+async fn guard(
+    session: &zenoh::Session,
+    endpoints: &Endpoints,
+    tuning: &TransportTuning,
+) -> Option<Arc<LinkGuard>> {
+    if tuning.client || endpoints.listen.is_empty() {
         return None;
     }
     let mut ports = Vec::new();
-    for session in sessions {
-        for locator in session.info().locators().await {
-            if locator.protocol().as_str() == "tcp"
-                && let Ok(addr) = locator.address().as_str().parse::<SocketAddr>()
-            {
-                ports.push(addr.port());
-            }
+    for locator in session.info().locators().await {
+        if locator.protocol().as_str() == "tcp"
+            && let Ok(addr) = locator.address().as_str().parse::<SocketAddr>()
+        {
+            ports.push(addr.port());
         }
     }
-    LinkGuard::start(ports, config.tuning.guard).map(Arc::new)
+    LinkGuard::start(ports, tuning.guard).map(Arc::new)
 }
 
 /// They are released before Zenoh binds them, so another process could take one.
@@ -872,10 +833,18 @@ pub fn free_local_base(ip: IpAddr) -> Result<SocketAddr, SessionError> {
 }
 
 pub async fn open_local_listener(ip: IpAddr) -> Result<(Transport, SocketAddr), SessionError> {
+    open_on_free_port(ip, &TransportTuning::default()).await
+}
+
+pub(crate) async fn open_on_free_port(
+    ip: IpAddr,
+    tuning: &TransportTuning,
+) -> Result<(Transport, SocketAddr), SessionError> {
     let mut last = SessionError::Config("no free local port".into());
     for _ in 0..16 {
         let base = free_local_base(ip)?;
-        match Transport::open(&TransportConfig::host_tcp(base)).await {
+        let config = TransportConfig::host_tcp(base).with_tuning(tuning.clone());
+        match Transport::open(&config).await {
             Ok(transport) => return Ok((transport, base)),
             Err(err) => last = err,
         }

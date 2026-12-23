@@ -49,7 +49,6 @@ fn tuning_lands_in_the_zenoh_config() {
     let tuning = TransportTuning {
         lease: Duration::from_millis(1500),
         keep_alive: 3,
-        drop_wait: Some(Duration::from_micros(50)),
         client: false,
         connect_timeout: None,
         open_timeout: Some(Duration::from_secs(25)),
@@ -68,10 +67,6 @@ fn tuning_lands_in_the_zenoh_config() {
     let get = |key: &str| config.get_json(key).expect(key);
     assert_eq!(get("transport/link/tx/lease"), "1500");
     assert_eq!(get("transport/link/tx/keep_alive"), "3");
-    assert_eq!(
-        get("transport/link/tx/queue/congestion_control/drop/wait_before_drop"),
-        "50"
-    );
     assert!(get("connect/endpoints").contains("tcp/10.0.0.1:7447"));
     assert_eq!(get("scouting/multicast/enabled"), "false");
     assert_eq!(get("mode"), "\"peer\"");
@@ -121,15 +116,10 @@ fn every_class_dials_the_one_port_the_host_listens_on() {
         panic!("one session");
     };
     assert_eq!(endpoints.listen, vec!["tcp/0.0.0.0:7447"]);
-    let joiner = TransportConfig::per_class_tcp("10.0.0.1:7500".parse().expect("addr"));
+    let host = "10.0.0.1:7500".parse().expect("addr");
+    let joiner = TransportConfig::per_class_tcp(host);
     assert!(joiner.tuning.client);
-    let Layout::PerClass(classes) = joiner.layout else {
-        panic!("per class");
-    };
-    for class in &classes {
-        assert_eq!(class.connect, vec!["tcp/10.0.0.1:7500"]);
-        assert!(class.listen.is_empty());
-    }
+    assert_eq!(joiner.layout, Layout::PerClass(host));
     assert_eq!(TrafficClass::of(ChannelPriority::Bulk), TrafficClass::Bulk);
     assert_eq!(
         TrafficClass::of(ChannelPriority::Control),
@@ -215,38 +205,6 @@ fn payloads_become_bytes_without_a_copy_when_contiguous() {
     assert_eq!(gathered.slices().count(), 3, "segments are not merged");
     assert_eq!(&payload_bytes(&gathered)[..], &[1, 2, 3, 4, 5]);
     assert!(payload_bytes(&ZBytes::new()).is_empty());
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "a benchmark: run it with --release --ignored"]
-async fn reading_which_links_moved_by_how_many_links_a_listener_holds() {
-    const READS: u32 = 200;
-    let (listener, base) = open_local_listener(IpAddr::from([127, 0, 0, 1]))
-        .await
-        .expect("listener");
-    let dial =
-        TransportConfig::shared(&[], &[&format!("tcp/{base}")]).with_tuning(TransportTuning {
-            client: true,
-            ..TransportTuning::default()
-        });
-    let mut clients = Vec::new();
-    println!("| links | microseconds per read |");
-    println!("|---|---|");
-    for n in [1_usize, 32, 256] {
-        while clients.len() < n {
-            clients.push(Transport::open(&dial).await.expect("client"));
-        }
-        while listener.control().info().links().await.count() < n {
-            tokio::task::yield_now().await;
-        }
-        let started = std::time::Instant::now();
-        for _ in 0..READS {
-            std::hint::black_box(listener.links_alive());
-        }
-        let each = started.elapsed().as_secs_f64() * 1e6 / f64::from(READS);
-        let held = listener.control().info().links().await.count();
-        println!("| {n} ({held} held) | {each:.1} |");
-    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

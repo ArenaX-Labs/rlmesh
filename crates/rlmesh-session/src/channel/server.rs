@@ -19,7 +19,7 @@ use super::core::{
     ChannelServer, Inbound, Outgoing, QueryId, ServerConfig, ServerCounters, ServerEvent,
 };
 use super::listen::Listening;
-use super::{BULK_INLINE, Clock, Error, Payload, Sequencer, off_thread};
+use super::{BULK_INLINE, Clock, Error, Payload, Sequencer, guarded_apart};
 use crate::crypto::sealed::OVERHEAD;
 use crate::crypto::{Kind, StaticKeypair};
 use crate::error::SessionError;
@@ -37,8 +37,7 @@ const CLOSED_REMEMBERED: usize = 64;
 
 const HANDSHAKE_QUEUE: usize = 64;
 const REQUEST_QUEUE: usize = 1024;
-/// In largest requests.
-const REQUEST_QUEUE_LARGEST: usize = 4;
+const QUEUED_LARGEST_REQUESTS: usize = 4;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Call {
@@ -181,14 +180,6 @@ impl Drop for Answers {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ConnectionInfo {
-    pub generation: u32,
-    pub client: ParticipantId,
-    pub suite: crate::crypto::Suite,
-    pub security: crate::crypto::Security,
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ServingStats {
     pub handshakes: u64,
@@ -289,8 +280,7 @@ struct State {
 pub(super) struct Shared {
     state: Mutex<State>,
     clock: Clock,
-    request_key: String,
-    reply_key: KeyExpr<'static>,
+    request_key: KeyExpr<'static>,
     shed: AtomicU64,
     oversized: AtomicU64,
     replying: Arc<AtomicUsize>,
@@ -347,10 +337,7 @@ impl Shared {
         };
         let len = payload.len();
         let source = query.source_info().map(|info| info.source_id().zid());
-        let inbound = self
-            .lock()
-            .core
-            .inbound_received(Box::new(Payload(payload)));
+        let inbound = self.lock().core.inbound(Box::new(Payload(payload)));
         let Some(lane) = inbound.lane() else {
             let arrival = Arrival {
                 query,
@@ -400,9 +387,7 @@ impl Shared {
         );
         state.stats.requests += 1;
         let mut events = std::mem::take(&mut state.events);
-        state
-            .core
-            .receive_inbound_into(id, inbound, now, &mut events);
+        state.core.receive(id, inbound, now, &mut events);
         route(self, &mut state, &mut events, arrival.source);
         state.events = events;
     }
@@ -571,7 +556,7 @@ fn route(
             }
             ServerEvent::Hint { query, reply } => {
                 if let Some(held) = state.queries.remove(&query) {
-                    shared.reply_clear(held.query, shared.reply_key.clone(), reply, None);
+                    shared.reply_clear(held.query, shared.request_key.clone(), reply, None);
                 }
             }
             ServerEvent::Finish { query } => {
@@ -691,14 +676,14 @@ async fn deliver(shared: &Arc<Shared>, out: Out, blocking: bool) {
         shared.delivered.notify_waiters();
         return;
     }
-    let key = shared.reply_key.clone();
+    let key = shared.request_key.clone();
     let large = message.sealed_len() >= BULK_INLINE;
     #[cfg(test)]
     if large {
         tests::hold_large_seal().await;
     }
     let counted = shared.clone();
-    let sent = off_thread(blocking || large, move || {
+    let sent = guarded_apart(blocking || large, move || {
         let segments = message.seal_segments().map_err(|err| err.to_string())?;
         counted.lock().stats.sealed += 1;
         query
@@ -887,7 +872,7 @@ struct Entities {
 impl std::fmt::Debug for Serving {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Serving")
-            .field("request_key", &self.shared.request_key)
+            .field("request_key", &self.request_key())
             .field("live", &self.live())
             .finish_non_exhaustive()
     }
@@ -954,7 +939,8 @@ impl Serving {
         let limit = config.limits.max_message_bytes as usize + OVERHEAD;
         let hold_ns = super::limits::hold_ns(config.limits.max_message_bytes);
         let core = ChannelServer::new(identity, config);
-        let request_key = core.request_key().to_string();
+        let request_key =
+            KeyExpr::try_from(core.request_key().to_string()).map_err(SessionError::from)?;
         let (jobs, job_rx) = mpsc::unbounded_channel();
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
@@ -971,7 +957,6 @@ impl Serving {
             }),
             clock: Clock::new(),
             request_key: request_key.clone(),
-            reply_key: KeyExpr::try_from(request_key.clone()).map_err(SessionError::from)?,
             shed: AtomicU64::new(0),
             oversized: AtomicU64::new(0),
             replying: Arc::new(AtomicUsize::new(0)),
@@ -1012,7 +997,7 @@ impl Serving {
             .await
             .map_err(SessionError::from)?;
         let (request_tx, requests) = mpsc::channel(REQUEST_QUEUE);
-        let budget = limit.saturating_mul(REQUEST_QUEUE_LARGEST);
+        let budget = limit.saturating_mul(QUEUED_LARGEST_REQUESTS);
         let (gate, request_bytes) = (shared.clone(), Arc::new(AtomicUsize::new(0)));
         let request_queryable = session
             .declare_queryable(&request_key)
@@ -1066,7 +1051,7 @@ impl Serving {
     }
 
     pub fn request_key(&self) -> &str {
-        &self.shared.request_key
+        self.shared.request_key.as_str()
     }
 
     pub fn live(&self) -> Vec<u32> {
@@ -1085,34 +1070,12 @@ impl Serving {
         self.shared.lock().core.counters()
     }
 
-    pub fn connections(&self) -> Vec<ConnectionInfo> {
-        let state = self.shared.lock();
-        let core = &state.core;
-        let security = core.config().security;
-        core.live()
-            .into_iter()
-            .filter_map(|generation| {
-                let (client, _) = core.client(generation)?;
-                Some(ConnectionInfo {
-                    generation,
-                    client: client.clone(),
-                    suite: core.suite(generation)?,
-                    security,
-                })
-            })
-            .collect()
-    }
-
     pub fn stats(&self) -> ServingStats {
         self.shared.stats()
     }
 
     pub fn config(&self) -> ServerConfig {
         self.shared.lock().core.config().clone()
-    }
-
-    pub fn failure(&self) -> Option<String> {
-        self.status.borrow().clone()
     }
 
     pub fn failed(&self) -> impl Future<Output = String> + Send + 'static {

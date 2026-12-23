@@ -1335,7 +1335,6 @@ pub(crate) async fn reach(
             timeout: attempt,
             ride,
             build: format!("rlmesh {}", env!("CARGO_PKG_VERSION")),
-            supports: version::pair_client_features(),
             requires: vec![version::PAIR_ENV_DESCRIBE.to_string()],
             min_security,
             suites: suites.clone(),

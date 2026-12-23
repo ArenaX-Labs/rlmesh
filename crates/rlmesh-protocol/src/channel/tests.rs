@@ -148,9 +148,16 @@ impl Rig {
         QueryId(self.next_query)
     }
 
+    fn receive(&mut self, query: QueryId, inbound: Inbound) -> Vec<ServerEvent> {
+        let mut events = Vec::new();
+        self.server.receive(query, inbound, self.now, &mut events);
+        events
+    }
+
     fn send(&mut self, msg: &[u8]) -> (Vec<ServerEvent>, Answered) {
         let query = self.query();
-        let events = self.server.receive(query, msg.to_vec(), self.now);
+        let inbound = self.server.inbound(Box::new(msg.to_vec())).open();
+        let events = self.receive(query, inbound);
         let got = answered(&events, query);
         (events, got)
     }

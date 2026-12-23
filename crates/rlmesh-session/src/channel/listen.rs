@@ -1,10 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Mutex, OnceLock, PoisonError};
-use std::time::Duration;
 
 use super::Error;
-use super::add_features;
 use super::client::{Connection, DialOptions};
 use super::core::{
     Address as ChannelAddress, Clients, DEFAULT_MAX_MESSAGE_BYTES, Policy, ServerConfig,
@@ -39,7 +37,6 @@ pub struct ListenOptions {
     pub policy: Option<Policy>,
     pub pending_handshakes: Option<usize>,
     pub supports: Vec<String>,
-    pub requires: Vec<String>,
     pub suites: Option<Suites>,
     pub post_quantum_integrity: bool,
 }
@@ -271,8 +268,7 @@ pub async fn listen<H: Handler>(
     if let Some(pending) = options.pending_handshakes {
         config.candidates = pending;
     }
-    add_features(&mut config.supports, &options.supports);
-    add_features(&mut config.requires, &options.requires);
+    config.supports.clone_from(&options.supports);
     config.suites = super::allowed_suites(options.suites.as_ref())?;
     config.post_quantum_integrity = options.post_quantum_integrity;
     let server_name = config.address.server.to_string();
@@ -357,24 +353,63 @@ pub async fn connect(
     .await
 }
 
-pub const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
-
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use crate::channel::handler_fn;
     use crate::wire::{CtlError, CtlStatus};
 
+    async fn serve(address: &str) -> Result<Serving, Error> {
+        let handler = handler_fn(|_| async { Err(CtlError::new(CtlStatus::Unsupported, "no")) });
+        listen(address, ServerKind::Env, handler, ListenOptions::default()).await
+    }
+
+    fn other_key() -> AddressKey {
+        AddressKey::of(&HostIdentity::generate(&mut OsRng).unwrap())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_server_takes_no_address_with_a_key_and_none_beyond_loopback_on_its_own() {
+        let key = other_key().to_string();
+        for (address, why) in [
+            (format!("127.0.0.1:0/eval#{key}/cartpole"), "carries a key"),
+            ("0.0.0.0:0/eval/cartpole".into(), "on loopback only"),
+        ] {
+            let refused = serve(&address).await.expect_err(why).to_string();
+            assert!(refused.contains(why), "{refused}");
+            assert!(!refused.contains(&key), "{refused}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_servers_links_open_only_with_its_key_from_its_own_process_too() {
+        let serving = serve("127.0.0.1:0/eval/cartpole").await.unwrap();
+        let mut address = serving.address().unwrap().clone();
+        let timeout = Duration::from_secs(1);
+        let deadline = tokio::time::Instant::now() + timeout;
+        let bare = open_one_link(address.base, None, deadline, client_tuning()).await;
+        assert!(bare.is_err(), "a link without the password");
+
+        address.key = Some(other_key());
+        let options = DialOptions {
+            timeout,
+            ..DialOptions::default()
+        };
+        assert!(options.ride);
+        let invite = address.participant_invite("cartpole");
+        let refused = connect(&invite, ServerKind::Env, options).await;
+        let refused = refused.expect_err("another key").to_string();
+        assert!(
+            refused.contains("refused this participant's link"),
+            "{refused}"
+        );
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_closing_server_leaves_the_one_that_took_its_port_known() {
-        let mut serving = listen(
-            "127.0.0.1:0/eval/cartpole",
-            ServerKind::Env,
-            handler_fn(|_| async { Err(CtlError::new(CtlStatus::Unsupported, "no")) }),
-            ListenOptions::default(),
-        )
-        .await
-        .unwrap();
+        let mut serving = serve("127.0.0.1:0/eval/cartpole").await.unwrap();
         let listening = serving.listening.take().unwrap();
         let base = listening.address.base;
         let successor = in_process(base).unwrap();
