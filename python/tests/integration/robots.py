@@ -44,7 +44,8 @@ def driving(
     model = Constant()
     clock = rlmesh.Clock.wall(tick_hz=50, replan_every=5)
     with ThreadPoolExecutor(1) as pool, closing(model):
-        driven = pool.submit(model.run, robot, clock=clock, hooks=Until(), **run)
+        limited = {"duration": 60, **run}
+        driven = pool.submit(model.run, robot, clock=clock, hooks=Until(), **limited)
         try:
             yield driven
         finally:
