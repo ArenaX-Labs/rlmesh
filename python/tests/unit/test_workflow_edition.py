@@ -302,3 +302,23 @@ def test_lanes_are_compared_by_the_edition_they_run_at(
     monkeypatch.setattr(rlmesh._server, "resolve_workflow_edition", str)
     with pytest.raises(ValueError, match="lanes run at different editions"):
         rlmesh.EnvServer(lanes, "127.0.0.1:0")
+
+
+def test_an_edition_changed_on_a_wrapped_policy_is_heard() -> None:
+    class Policy:
+        def __init__(self) -> None:
+            self.edition: str | None = UNKNOWN_EDITION
+
+        def predict(self, observation: object) -> int:
+            return 0
+
+    policy = Policy()
+    model = rlmesh.Model(policy)
+    policy.edition = "2098.01"
+    with pytest.raises(ValueError, match=r"this .*Policy sets edition = '2098\.01'"):
+        model.run(_TinyEnv(), episodes=1)
+    for edition in (EDITION, None):
+        policy.edition = edition
+        assert model.run(_TinyEnv(), episodes=1).num_episodes == 1
+    del policy.edition
+    assert model.run(_TinyEnv(), episodes=1).num_episodes == 1
