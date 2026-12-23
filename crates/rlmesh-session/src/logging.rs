@@ -5,7 +5,7 @@
 
 use tracing::{Level, Metadata};
 
-pub const CAPPED_TARGETS: &[&str] = &["zenoh::api::session", "zenoh::api::scouting"];
+const CAPPED_TARGETS: &[&str] = &["zenoh::api::session", "zenoh::api::scouting"];
 
 #[must_use]
 pub fn may_record(metadata: &Metadata<'_>) -> bool {

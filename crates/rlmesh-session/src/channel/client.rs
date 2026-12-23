@@ -20,21 +20,22 @@ use super::core::{
     InboundReply, Incoming, Joined, Outgoing, read_retry_hint,
 };
 use super::limits::SILENCE;
-use super::{
-    BULK_INLINE, CALL_PRIORITY, CONTROL_PRIORITY, Clock, Error, Payload, Sequencer, off_thread,
-};
+use super::{BULK_INLINE, CALL_PRIORITY, Clock, Error, Payload, Sequencer, off_thread};
 use crate::auth::Credential;
 use crate::crypto::suite::{Suite, Suites};
 use crate::crypto::{Kind, Security, StaticKeypair};
 use crate::error::SessionError;
 use crate::host::OsRng;
-use crate::transport::{LinkProbe, SessionLease, Transport, close_apart, segmented_payload};
+use crate::transport::{
+    CONTROL_PRIORITY, LinkProbe, SessionLease, Transport, close_apart, segmented_payload,
+};
 use crate::wire::error::WireError;
 use crate::wire::keys::SessionKeys;
 use crate::wire::{
     Answer, ChannelAccept, ChannelLimits, CtlError, CtlStatus, Operation, ParticipantId,
 };
 
+const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
 const HANDSHAKE_ASK: Duration = Duration::from_secs(2);
 const CLOSE_WAIT: Duration = Duration::from_secs(1);
 const RETRIES: u32 = 2;
@@ -121,7 +122,7 @@ impl Default for DialOptions {
     fn default() -> Self {
         Self {
             name: None,
-            timeout: super::listen::DIAL_TIMEOUT,
+            timeout: DIAL_TIMEOUT,
             min_security: super::core::DEFAULT_SECURITY,
             requires: Vec::new(),
             build: String::new(),

@@ -183,7 +183,7 @@ impl std::fmt::Debug for LinkAuth {
     }
 }
 
-pub const LINK_USER: &str = "rlmesh";
+pub(crate) const LINK_USER: &str = "rlmesh";
 
 impl Default for TransportTuning {
     fn default() -> Self {
@@ -246,7 +246,7 @@ impl TransportConfig {
 }
 
 /// Zenoh's most, so a burst of express samples is not dropped.
-pub const REALTIME_QUEUE_BATCHES: usize = 16;
+const REALTIME_QUEUE_BATCHES: usize = 16;
 
 /// A link over Zenoh's limit is closed without an answer, which a participant cannot tell from a
 /// refused key.

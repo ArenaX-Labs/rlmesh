@@ -24,8 +24,7 @@ pub(crate) use suites::env_text;
 pub use client::{Connection, DialBudget, DialOptions, Replies};
 pub use listen::{ListenOptions, connect, listen};
 pub use protection::{
-    MIN_PROTECTION_VAR, PROTECTION_VAR, default_protection, parse_protection, protection_from_env,
-    protection_name,
+    MIN_PROTECTION_VAR, PROTECTION_VAR, parse_protection, protection_from_env, protection_name,
 };
 pub use server::{Answers, Call, FnHandler, Handler, Serving, ServingStats, handler_fn};
 pub use suites::{
@@ -33,10 +32,9 @@ pub use suites::{
     suites_from_env,
 };
 
-/// A reply travels at its query's priority: Zenoh sets no other.
-pub const CONTROL_PRIORITY: Priority = Priority::RealTime;
-/// Below control, so a keep-alive or a cancel passes a large answer's fragments.
-pub const CALL_PRIORITY: Priority = Priority::InteractiveHigh;
+/// Below control, so a keep-alive or a cancel passes a large answer's fragments. A reply travels at
+/// its query's priority: Zenoh sets no other.
+const CALL_PRIORITY: Priority = Priority::InteractiveHigh;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

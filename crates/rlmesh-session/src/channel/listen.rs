@@ -1,7 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Mutex, OnceLock, PoisonError};
-use std::time::Duration;
 
 use super::Error;
 use super::client::{Connection, DialOptions};
@@ -354,10 +353,10 @@ pub async fn connect(
     .await
 }
 
-pub const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
-
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use crate::channel::handler_fn;
     use crate::wire::{CtlError, CtlStatus};
