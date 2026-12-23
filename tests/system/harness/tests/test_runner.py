@@ -134,13 +134,13 @@ def test_compare_warns_only_for_threshold_regressions(tmp_path: Path) -> None:
         [
             {
                 "environment": "basic-py311",
-                "name": "remote.small.step",
+                "name": "tensor.numpy.copy/1MiB",
                 "median_ms": 1.0,
                 "p95_ms": 1.2,
             },
             {
                 "environment": "basic-py311",
-                "name": "tensor.numpy.asarray/1MiB",
+                "name": "tensor.numpy.readonly/1MiB",
                 "median_ms": 0.10,
                 "p95_ms": 0.12,
             },
@@ -151,13 +151,13 @@ def test_compare_warns_only_for_threshold_regressions(tmp_path: Path) -> None:
         [
             {
                 "environment": "basic-py311",
-                "name": "remote.small.step",
+                "name": "tensor.numpy.copy/1MiB",
                 "median_ms": 1.4,
                 "p95_ms": 1.5,
             },
             {
                 "environment": "basic-py311",
-                "name": "tensor.numpy.asarray/1MiB",
+                "name": "tensor.numpy.readonly/1MiB",
                 "median_ms": 0.12,
                 "p95_ms": 0.13,
             },
@@ -167,8 +167,8 @@ def test_compare_warns_only_for_threshold_regressions(tmp_path: Path) -> None:
     results = compare_reports(baseline, current)
 
     statuses = {(result.measurement, result.status) for result in results}
-    assert ("remote.small.step", "regression") in statuses
-    assert ("tensor.numpy.asarray/1MiB", "ok") in statuses
+    assert ("tensor.numpy.copy/1MiB", "regression") in statuses
+    assert ("tensor.numpy.readonly/1MiB", "ok") in statuses
     assert regression_exit_code(results, fail_on_regression=False) == 0
     assert regression_exit_code(results, fail_on_regression=True) == 1
 
@@ -247,9 +247,7 @@ def test_report_wheel_selection_warns_on_stale_wheel(
         scenarios=(),
         warmups=1,
         samples=1,
-        processes=1,
         timeout_seconds=1,
-        rlmesh={},
     )
 
     runner.report_wheel_selection([environment], wheel_dir, runner.Renderer(plain=True))
