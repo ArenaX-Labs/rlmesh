@@ -571,10 +571,8 @@ class Control:
             if self._stopped and (not again or sys.is_finalizing()):
                 return
             self._over.set()
-            # Not while the loop is away, which may still write its last command, and not for a
-            # block that came after this one.
-            here = self._out.is_set() or threading.current_thread() is self._thread
-            last = here and self._robot._control is self  # pyright: ignore[reportPrivateUsage]
+            # Not for a block that came after this one.
+            last = self._back() and self._robot._control is self  # pyright: ignore[reportPrivateUsage]
             standing = self._native.owed() if last else self._native.standing()
             self._make_safe([*standing, *self._unsafe], back=True)
             if last:
@@ -607,6 +605,14 @@ class Control:
         # The main thread may wait for this one, and would go on.
         _signals.told.wait(_LIMIT_S)
         raise SystemExit(status)
+
+    def _back(self) -> bool:
+        """Whether the loop has nothing under way: a write that hangs may still land after a stop."""
+        return (
+            self._out.is_set()
+            or self._thread is threading.current_thread()
+            or self._thread not in threading.enumerate()
+        )
 
     def _ended(self) -> bool:
         if self._over is None:
@@ -689,7 +695,8 @@ class Control:
                     errors[path] = error
             failed = list(errors)
         for path in paths & self._safe.keys():
-            self._native.made_safe(path, path not in errors)
+            if path in errors or self._back():
+                self._native.made_safe(path, path not in errors)
             if path not in errors:
                 self._still.errors.pop(path, None)
         if not errors:
@@ -764,6 +771,9 @@ class Control:
                     f"the program ends, and waits up to {_CLOSE_S:g} s for its control loop, "
                     "which does not come back"
                 )
+            if not self._out.is_set():
+                with self._turn:
+                    self._stop_late()
             time.sleep(0.01)
 
     def _watch(self, over: threading.Event) -> None:
@@ -779,15 +789,20 @@ class Control:
             _signals.look()
             known = bool(self._late), len(self._unsafe)
             with self._turn:
-                late = [p for p in self._native.standing() if self._overdue_s(p) >= 0]
-                if late and not over.is_set():
-                    # Again and again: whatever the loop still does may command the part.
-                    self._make_safe(late)
-                    self._late.update(dict.fromkeys(late, time.monotonic()))
+                late = [] if over.is_set() else self._stop_late()
                 ahead = [-by for p in self._hold if (by := self._overdue_s(p)) < 0]
             if late and known != (True, len(self._unsafe)):
                 self._warn(f"the control loop is late: {', '.join(late)} was made safe")
             wait = min([_LOOK_S, *ahead])
+
+    def _stop_late(self) -> list[str]:
+        """Stop what the loop has left alone for too long, and say which parts."""
+        late = [p for p in self._native.standing() if self._overdue_s(p) >= 0]
+        if late:
+            # Again and again: whatever the loop still does may command the part.
+            self._make_safe(late)
+            self._late.update(dict.fromkeys(late, time.monotonic()))
+        return late
 
     def _overdue_s(self, path: str) -> float:
         since = max(self._expected, self._late.get(path, 0.0))

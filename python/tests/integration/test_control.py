@@ -1111,6 +1111,63 @@ STOPPING = lambda name: name == "left" and stopped.set()
     assert cart.after_the_last_turn() == [*STOPPED, *CLOSED]
 
 
+def test_a_write_that_lands_while_the_program_ends_is_stopped_too(
+    program: Callable[..., Program],
+) -> None:
+    setup = """
+stopped = threading.Event()
+STOPPING = lambda name: name == "left" and stopped.set()
+WHEEL["hold_max_ms"] = 200
+"""
+    ending = (
+        "say('here'); stopped.wait(); l.turn(3.0); stopped.clear()\n"
+        "say('back' if stopped.wait(4) else 'left alone'); turns = -10**9"
+    )
+    run = "loop = threading.Thread(target=main); loop.start(); loop.join()"
+    cart = program(ending, setup=setup, run=run)
+    cart.hung = True
+    cart.until("here")
+    cart.process.send_signal(signal.SIGTERM)
+    assert cart.end() == 143, cart.errors
+    assert "back" in cart.lines, cart.lines[-12:]
+
+
+def test_a_part_counts_as_moving_until_the_loop_that_drove_it_is_back(
+    host: rlmesh.Host,
+) -> None:
+    def back() -> rlmesh.numpy.Robot:
+        return connect("cart", {"wheel": WHEEL}, session=host)[0]
+
+    robot, told = back(), threading.Event()
+    away, write = threading.Event(), threading.Event()
+
+    def loop() -> None:
+        with contextlib.suppress(rlmesh.RLMeshException):
+            with robot.control({"wheel": told.set}) as ticks:
+                for commands in ticks:
+                    if commands:
+                        away.set()
+                        write.wait()
+
+    robot.arm()
+    looping = threading.Thread(target=loop)
+    with driving(robot.address, [3.0], axle("wheel"), duration=2):
+        looping.start()
+        again: list[str] = []
+        try:
+            assert away.wait(30)
+            assert told.wait(30)
+            robot.close()
+            with (
+                back() as next_robot,
+                next_robot.control({"wheel": lambda: again.append("stop")}),
+            ):
+                assert again == ["stop"]
+        finally:
+            write.set()
+            looping.join()
+
+
 @pytest.mark.parametrize(
     "first",
     [
