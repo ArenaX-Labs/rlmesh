@@ -65,7 +65,6 @@ impl PyModel {
             stacks_batches: self.stacks_batches,
             native_chunk: self.native_chunk,
             on_episode_end: self.on_episode_end.as_ref().map(|cb| cb.clone_ref(py)),
-            on_close: self.on_close.as_ref().map(|cb| cb.clone_ref(py)),
             on_route_drop: self.on_route_drop.as_ref().map(|cb| cb.clone_ref(py)),
             short_warned: Default::default(),
             edge: rlmesh::binding::Edge::of_model(),

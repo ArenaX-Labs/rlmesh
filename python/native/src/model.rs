@@ -43,7 +43,6 @@ struct PyPredict {
     stacks_batches: bool,
     native_chunk: Option<u32>,
     on_episode_end: Option<Py<PyAny>>,
-    on_close: Option<Py<PyAny>>,
     on_route_drop: Option<Py<PyAny>>,
     short_warned: rlmesh::binding::lock::Mutex<std::collections::HashSet<String>>,
     edge: rlmesh::binding::Edge,
@@ -114,7 +113,6 @@ pub struct PyModel {
     configure_fn: Option<Py<PyAny>>,
     spec_fn: Option<Py<PyAny>>,
     on_episode_end: Option<Py<PyAny>>,
-    on_close: Option<Py<PyAny>>,
     on_route_drop: Option<Py<PyAny>>,
     profiler: Arc<ProfileCollector>,
     /// The running serves' shutdown triggers, and whether `stop_serving`

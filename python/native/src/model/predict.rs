@@ -36,15 +36,6 @@ impl PyPredict {
             self.predict_batch_fn.is_some().then_some(1)
         }
     }
-
-    fn fire(callback: &Option<Py<PyAny>>) -> rlmesh::Result<()> {
-        let Some(callback) = callback else {
-            return Ok(());
-        };
-        crate::gate::attach(|py| callback.call0(py))
-            .map(|_| ())
-            .map_err(|err| RLMeshError::Internal(crate::types::py_err_shown(&err)))
-    }
 }
 
 impl PredictFn for PyPredict {
@@ -371,10 +362,6 @@ impl PredictFn for PyPredict {
             .map_err(|err| self.internal(err))
     }
 
-    fn on_close(&self) -> rlmesh::Result<()> {
-        Self::fire(&self.on_close)
-    }
-
     fn on_route_reset(&self, env_id: &str) -> rlmesh::Result<()> {
         let Some(callback) = self.on_route_drop.as_ref() else {
             return Ok(());
@@ -546,7 +533,6 @@ mod tests {
                 stacks_batches: true,
                 native_chunk: None,
                 on_episode_end: None,
-                on_close: None,
                 on_route_drop: None,
                 short_warned: Default::default(),
                 edge: rlmesh::binding::Edge::of_model(),

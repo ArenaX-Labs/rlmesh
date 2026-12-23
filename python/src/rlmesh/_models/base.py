@@ -1084,7 +1084,6 @@ class ModelBase(Generic[ObsT, ActT]):
             reset_options_fn=reset_options,
             configure_fn=configure,
             on_episode_end=self._on_episode_end,
-            on_close=None,
             predict_chunk_fn=predict_chunk_neutral,
             predict_batch_fn=predict_batch_neutral,
             predict_chunk_batch_fn=predict_chunk_batch_neutral,
