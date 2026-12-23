@@ -5,7 +5,6 @@ import json
 import subprocess
 import sys
 import threading
-import time
 import warnings
 import zipfile
 from pathlib import Path
@@ -476,7 +475,7 @@ def test_a_run_after_a_failed_one_keeps_every_episode_already_recorded(
 ) -> None:
     from rlmesh.numpy import Model
 
-    others_ended = threading.Event()
+    others_ended, failing = threading.Event(), threading.Event()
 
     class _Env(gym.Env[Any, Any]):
         observation_space = gym.spaces.Box(-1.0, 1.0, (1,), np.float32)
@@ -491,9 +490,10 @@ def test_a_run_after_a_failed_one_keeps_every_episode_already_recorded(
         def step(self, action: object) -> Any:
             if self._seed == 0:
                 assert others_ended.wait(30)
+                failing.set()
                 raise RuntimeError("boom")
             if self._seed == 3:
-                time.sleep(0.01)
+                assert failing.wait(30)
             ended = self._seed != 3
             return np.zeros(1, np.float32), float(self._seed), ended, False, {}
 
