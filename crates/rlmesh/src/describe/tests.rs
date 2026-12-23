@@ -369,10 +369,8 @@ fn a_served_envelope_carries_the_driver_defaults_of_its_shape() {
         let envelope = json(
             &crate::env::envelope::env_envelope(
                 &contract,
-                None,
-                None,
-                &crate::env::envelope::DescribingHost::rust(),
-                None,
+                &Host::rust(),
+                crate::current_workflow_edition(),
                 vector,
             )
             .unwrap(),
