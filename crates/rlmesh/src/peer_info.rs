@@ -1,4 +1,5 @@
 //! The runtime identity a non-Rust host reports about itself.
+#![allow(missing_docs)]
 
 use std::collections::HashMap;
 use std::sync::RwLock;

@@ -1,5 +1,6 @@
 //! A policy behind one object-safe interface: its declarations
 //! ([`PolicyDecl`]) and [`DynPolicy`], which every [`Policy`] erases to.
+#![allow(missing_docs)]
 
 use crate::model::context::{BatchPredictContext, PredictContext};
 use crate::model::policy::{Corners, LoadKey, Policy, SpecArg};

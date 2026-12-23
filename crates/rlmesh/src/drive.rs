@@ -5,6 +5,7 @@
 //! [`CallerPort`] and awaits. The sync entry points poll the future on the calling thread in
 //! segments and run each job between them, outside any async context, so a hook or env method
 //! may make sync rlmesh calls. The `_async` twins run the jobs inside their own future.
+#![allow(missing_docs)]
 
 use std::cell::Cell;
 use std::future::Future;

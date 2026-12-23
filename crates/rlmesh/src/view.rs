@@ -304,6 +304,7 @@ pub(crate) fn read_frame(read: &crate::ReadFn, camera: &str) -> Option<Frame> {
 ///
 /// `fps` is filled in by the viewer; the caller supplies every other field each step. A
 /// sentinel of `0` (or `-1` for `seed`) means unknown, and the backends omit it.
+#[allow(missing_docs)]
 #[derive(Clone)]
 #[cfg_attr(not(feature = "viewer"), allow(dead_code))]
 pub struct Hud {

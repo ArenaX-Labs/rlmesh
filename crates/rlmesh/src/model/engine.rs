@@ -2,6 +2,7 @@
 //! per-lane drive, episode-keyed frame buffers, and native adapter application
 //! in pure Rust, calling back into a [`PredictFn`] only for the model's predict
 //! and into the custom/encoding holes only where a route declares them.
+#![allow(missing_docs)]
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};

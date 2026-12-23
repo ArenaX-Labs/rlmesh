@@ -1,6 +1,7 @@
 //! The sync Gymnasium envs on the wire: each lane (or vector env) is driven
 //! on one thread for the server's life, and its values cross the wire's
 //! request/result shape here.
+#![allow(missing_docs)]
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, mpsc};

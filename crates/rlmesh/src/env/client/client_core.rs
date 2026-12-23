@@ -1,5 +1,6 @@
 //! The any-arity client core both clients wrap: connect, reset, step, render
 //! and close over a [`Link`], and its teardown.
+#![allow(missing_docs)]
 
 use std::sync::Arc;
 use std::time::Duration;

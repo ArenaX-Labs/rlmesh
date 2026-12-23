@@ -1,4 +1,5 @@
 //! Where an endpoint's time went: the split a response is stamped with.
+#![allow(missing_docs)]
 
 /// The endpoint-local split of `JoinResponse.endpoint_total_ns` (ns), plus the
 /// pre-handler wait and slot depth a pipelining model endpoint reports.

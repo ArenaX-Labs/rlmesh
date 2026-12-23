@@ -1,4 +1,5 @@
 //! The error a served env reports, and its code.
+#![allow(missing_docs)]
 use thiserror::Error;
 
 /// Environment errors (from the environment itself).

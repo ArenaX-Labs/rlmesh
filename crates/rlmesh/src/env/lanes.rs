@@ -4,6 +4,7 @@
 //! and runs its jobs in order, so a lane's reset and step always run on the same OS thread
 //! (as OSMesa and Vulkan contexts expect), and lanes run concurrently with no shared lock.
 //! `N = 1` is the ordinary scalar server.
+#![allow(missing_docs)]
 
 use std::collections::BTreeMap;
 use std::sync::mpsc;

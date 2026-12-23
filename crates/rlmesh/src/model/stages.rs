@@ -1,5 +1,6 @@
 //! A handler's two predict stages: its preprocess stage outside the handler's
 //! lock, then its forward under it, timed.
+#![allow(missing_docs)]
 
 use std::sync::Arc;
 

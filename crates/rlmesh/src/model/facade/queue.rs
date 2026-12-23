@@ -1,5 +1,6 @@
 //! The model's queue and lifecycle: the [`Shared`] internals every handle
 //! holds, the FIFO of jobs its library thread runs, and close.
+#![allow(missing_docs)]
 
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};

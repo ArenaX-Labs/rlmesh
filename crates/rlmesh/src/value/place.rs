@@ -1,4 +1,5 @@
 //! Where a value stands in its space, and whether its shape may stand there.
+#![allow(missing_docs)]
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};

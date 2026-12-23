@@ -1,5 +1,6 @@
 //! The moment a served env or model can answer: the address a peer dials it
 //! at, and `RLMESH_READY_FILE`, the file a launcher waits on.
+#![allow(missing_docs)]
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};

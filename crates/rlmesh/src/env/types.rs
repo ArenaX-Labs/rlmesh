@@ -1,3 +1,5 @@
+#![allow(missing_docs)]
+
 use crate::binding::spaces;
 
 pub use super::request::{CloseRequest, RenderRequest};

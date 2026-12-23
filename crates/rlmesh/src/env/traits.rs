@@ -2,6 +2,7 @@
 //! adapters serve. The Python binding implements it; authors implement the
 //! sync Gymnasium [`crate::Env`] instead, which the server adapts onto this
 //! shape. Reached through [`crate::binding::env`].
+#![allow(missing_docs)]
 
 use async_trait::async_trait;
 

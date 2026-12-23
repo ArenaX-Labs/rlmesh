@@ -1,3 +1,5 @@
+#![allow(missing_docs)]
+
 use crate::editions::Edition;
 use crate::env::error::{EnvError, EnvErrorCode, EnvRuntimeError};
 

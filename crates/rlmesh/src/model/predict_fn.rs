@@ -1,5 +1,6 @@
 //! The language-agnostic predict/resolve holes the served engine calls back
 //! into.
+#![allow(missing_docs)]
 
 use super::types::EpisodeInfo;
 use async_trait::async_trait;

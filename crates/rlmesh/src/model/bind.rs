@@ -1,4 +1,5 @@
 //! A model bound to one env, stepped by hand: `Model.bind(target)`.
+#![allow(missing_docs)]
 
 use std::collections::VecDeque;
 use std::sync::Arc;

@@ -1,5 +1,6 @@
 //! The random baseline (`RANDOM_SAMPLE`) as a model a run or a binding
 //! drives.
+#![allow(missing_docs)]
 
 use std::collections::HashMap;
 

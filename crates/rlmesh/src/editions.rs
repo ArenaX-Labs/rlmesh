@@ -8,6 +8,7 @@
 //! moves a participant that declares none. A plain env declares nothing.
 //!
 //! A blank value declares nothing. An edition this build does not know is the ValueError class.
+#![allow(missing_docs)]
 
 use crate::{Error, Result};
 
