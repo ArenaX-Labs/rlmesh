@@ -200,7 +200,6 @@ fn the_hybrid_handshake_hashes_its_truthful_name_and_no_other() {
     );
 }
 
-/// Hands out `draws` in order, each for a request of its length.
 struct Sequence(VecDeque<Vec<u8>>);
 
 impl Rng for Sequence {

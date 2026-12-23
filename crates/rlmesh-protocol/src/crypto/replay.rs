@@ -1,40 +1,27 @@
-//! A receiver's replay window for one (`key_id`, `kind`) flow.
-
-/// The highest `seq` seen and a 64-entry bitmap of the 64 `seq`s below it.
-///
-/// A `seq` already seen, more than 64 below the highest, or 0 (never sent) is a replay.
-/// [`check`](Self::check) before authenticating and [`insert`](Self::insert) after, so a
-/// forged message never moves the window.
+/// `check` before authenticating and `insert` after, so a forged message never moves the window. A
+/// `seq` of 0 is never sent, so it counts as a replay.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ReplayWindow {
     high: u64,
     below: u64,
 }
 
-/// How many `seq`s below the highest the window remembers.
 pub const WINDOW: u64 = 64;
 
-/// The `seq` was seen before, or is older than the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("replayed: seq {0} was seen or is older than the window")]
 pub struct Replayed(pub u64);
 
 impl ReplayWindow {
-    /// An empty window.
     pub const fn new() -> Self {
         Self { high: 0, below: 0 }
     }
 
-    /// The highest `seq` accepted (0 before the first).
+    /// 0 before the first.
     pub fn high(&self) -> u64 {
         self.high
     }
 
-    /// Whether `seq` would be accepted. Call it before authenticating and
-    /// [`insert`](Self::insert) after, so a forged message never moves the window.
-    ///
-    /// # Errors
-    /// [`Replayed`] if `seq` was seen or is older than the window.
     pub fn check(&self, seq: u64) -> Result<(), Replayed> {
         if seq > self.high {
             return Ok(());
@@ -46,11 +33,6 @@ impl ReplayWindow {
         Ok(())
     }
 
-    /// Record an authenticated `seq`.
-    ///
-    /// # Errors
-    /// [`Replayed`] if `seq` was seen or is older than the window; the
-    /// window is unchanged then.
     pub fn insert(&mut self, seq: u64) -> Result<(), Replayed> {
         self.check(seq)?;
         if seq > self.high {

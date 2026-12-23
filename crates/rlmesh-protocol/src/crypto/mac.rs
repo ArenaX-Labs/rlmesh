@@ -1,5 +1,5 @@
-//! The tag of an integrity-only message held in several buffers: ChaCha20-Poly1305 over an
-//! empty plaintext whose AAD is the buffers in order, without joining them.
+//! ChaCha20-Poly1305 over an empty plaintext whose AAD is the buffers in order, without joining
+//! them.
 
 use chacha20::ChaCha20;
 use chacha20::cipher::{KeyIvInit, StreamCipher};

@@ -1,9 +1,5 @@
-//! The experimental hybrid suite's KEM: ML-KEM-768 (FIPS 203) under snow's `hfs` tokens, with
-//! every draw of randomness taken from the caller's [`Rng`] before the handshake starts.
-//!
-//! The initiator draws its 32-byte ephemeral and the 64-byte ML-KEM seed (`d ‖ z`); the
-//! responder draws its ephemeral and the 32-byte encapsulation message `m`, which its KEM uses
-//! once. snow's `Kem::encapsulate` takes no RNG, hence the carried message.
+//! snow's `Kem::encapsulate` takes no RNG, so every draw is made from the caller's `Rng` before the
+//! handshake starts.
 
 use alloc::collections::VecDeque;
 use core::cell::Cell;
@@ -23,17 +19,14 @@ use crate::crypto::Rng;
 use crate::crypto::handshake::HandshakeError;
 use crate::prelude::*;
 
-/// An ML-KEM-768 encapsulation key's length.
 pub(crate) const PUBLIC_LEN: usize = 1184;
-/// An ML-KEM-768 ciphertext's length.
 pub(crate) const CIPHERTEXT_LEN: usize = 1088;
 const SECRET_LEN: usize = 32;
 
-/// The KEM randomness of one side.
 pub(crate) enum KemCoins {
-    /// The initiator's key-generation seed `d ‖ z`.
+    /// The key-generation seed `d ‖ z`.
     Seed(Zeroizing<[u8; 64]>),
-    /// The responder's encapsulation message `m`.
+    /// The encapsulation message `m`.
     Message(Zeroizing<[u8; 32]>),
 }
 
@@ -53,8 +46,7 @@ impl KemCoins {
     }
 }
 
-/// snow's RNG for one hybrid handshake: the pre-drawn values, each served once and only for a
-/// request of exactly its length.
+/// Each served once, and only for a request of exactly its length.
 struct Draws(VecDeque<Zeroizing<Vec<u8>>>);
 
 impl Random for Draws {
@@ -72,8 +64,7 @@ impl Random for Draws {
     }
 }
 
-/// ML-KEM-768 as snow's [`Kem`]. A failed key generation leaves no decapsulation key, so the
-/// handshake fails when msg 2 arrives; an encapsulation runs at most once.
+/// A failed key generation leaves no decapsulation key, so the handshake fails when msg 2 arrives.
 struct MlKem768 {
     dk: Option<Box<DecapsulationKey>>,
     public: Box<[u8; PUBLIC_LEN]>,
@@ -171,8 +162,8 @@ impl Kem for MlKem768 {
     }
 }
 
-/// The suite's Noise parameters: the name hashed into the handshake is `name`, truthful; the
-/// KEM tag only tells snow to ask the resolver for the suite's KEM.
+/// The name hashed into the handshake is `name`; the KEM tag only makes snow ask the resolver for
+/// the suite's KEM.
 pub(crate) fn params(name: &str) -> Result<NoiseParams, HandshakeError> {
     let handshake: HandshakeChoice = "IKhfs".parse().map_err(|_| HandshakeError::Internal)?;
     Ok(NoiseParams::new(

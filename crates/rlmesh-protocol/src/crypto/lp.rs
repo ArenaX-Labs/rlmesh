@@ -1,39 +1,24 @@
-//! Length-prefixed bytes and `kdf`.
-
 use crate::prelude::*;
 
-/// The longest input `lp` takes: its length must fit a `u16`.
 pub const LP_MAX: usize = u16::MAX as usize;
 
-/// An input to `lp` was over 65,535 bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("a length-prefixed field is over 65535 bytes")]
 pub struct LpTooLong;
 
-/// The two-byte little-endian length prefix of `x`.
-///
-/// # Errors
-/// [`LpTooLong`] if `x` is over 65,535 bytes.
 pub fn lp_prefix(x: &[u8]) -> Result<[u8; 2], LpTooLong> {
     u16::try_from(x.len())
         .map(u16::to_le_bytes)
         .map_err(|_| LpTooLong)
 }
 
-/// `lp(x)` = `u16` little-endian length ‖ `x`.
-///
-/// # Errors
-/// [`LpTooLong`] if `x` is over 65,535 bytes.
+/// `u16` little-endian length ‖ `x`.
 pub fn lp(x: &[u8]) -> Result<Vec<u8>, LpTooLong> {
     let mut out = Vec::with_capacity(2 + x.len());
     push_lp(&mut out, x)?;
     Ok(out)
 }
 
-/// Append `lp(x)` to `out`.
-///
-/// # Errors
-/// [`LpTooLong`] if `x` is over 65,535 bytes.
 pub fn push_lp(out: &mut Vec<u8>, x: &[u8]) -> Result<(), LpTooLong> {
     out.extend_from_slice(&lp_prefix(x)?);
     out.extend_from_slice(x);
@@ -52,10 +37,7 @@ pub(crate) fn hash_labelled(label: &[u8], fields: &[&[u8]]) -> Result<[u8; 32], 
     Ok(hash.finalize().into())
 }
 
-/// `kdf(key, label, fields…)`: BLAKE2s-256 keyed with `key`, over `lp(label) ‖ fields`.
-///
-/// # Errors
-/// [`LpTooLong`] if `label` is over 65,535 bytes.
+/// BLAKE2s-256 keyed with `key`, over `lp(label) ‖ fields`.
 pub fn kdf(key: &[u8; 32], label: &[u8], fields: &[&[u8]]) -> Result<[u8; 32], LpTooLong> {
     use blake2::digest::{KeyInit, Mac};
     let prefix = lp_prefix(label)?;

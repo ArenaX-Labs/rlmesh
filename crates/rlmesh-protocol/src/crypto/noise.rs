@@ -1,7 +1,4 @@
-//! snow, with the caller's randomness and key types that wipe themselves.
-//!
-//! The one ephemeral key per handshake is drawn from the caller's [`Rng`] and served once. The
-//! DH refuses an all-zero result, so a low-order static or ephemeral key fails the handshake.
+//! The DH refuses an all-zero result, so a low-order static or ephemeral key fails the handshake.
 
 use core::cell::Cell;
 
@@ -222,8 +219,7 @@ pub(crate) fn builder(
     Ok(snow::Builder::with_resolver(params, resolver))
 }
 
-/// The randomness one side of a suite's handshake uses, drawn from the caller's [`Rng`] before
-/// the handshake starts, each draw served once.
+/// Drawn before the handshake starts, each draw served once.
 pub(crate) struct Coins {
     ephemeral: Ephemeral,
     #[cfg(feature = "x25519-mlkem768-experimental")]
