@@ -897,7 +897,7 @@ pub(super) fn unproven(
         };
         let place = format!("{robot}:{} ({}{framed})", part.path, part.kind);
         let read = of().filter(|bound| !bound.leaf.commands());
-        lines.extend(read.filter_map(|b| Some(format!("{place}: {}.", b.unordered()?))));
+        lines.extend(read.filter_map(|b| Some(format!("{place}: {}.", b.ordering()?))));
         lines.extend(of().filter_map(|bound| packed(&place, bound)));
         if part.command.is_some() && roles.iter().any(|r| r.mode.is_some()) {
             lines.extend(unlimited(&place, part));
@@ -1048,13 +1048,24 @@ impl Bound<'_> {
         {
             said.push(format!("its {own} rotation is sent as the robot's {its}"));
         }
-        said.extend(self.unordered());
+        said.extend(self.ordering());
         (!said.is_empty()).then(|| format!("{place}: {}.", said.join("; ")))
     }
 
-    fn unordered(&self) -> Option<String> {
-        let named = self.leaf.get("labels").is_some();
-        if jointed(&self.part.kind) || self.names.len() < 2 || plain(&self.names) || named {
+    fn ordering(&self) -> Option<String> {
+        if let Some(own) = self.leaf.labels() {
+            let theirs = self.names.iter().map(String::as_str);
+            let theirs: Vec<&str> = theirs.filter(|name| own.contains(name)).collect();
+            return (!theirs.is_empty() && own != theirs).then(|| {
+                format!(
+                    "its numbers are {}, as the spec's labels say, and the robot's order is {}: \
+                     each goes by its name",
+                    own.join(", "),
+                    self.names.join(", ")
+                )
+            });
+        }
+        if jointed(&self.part.kind) || self.names.len() < 2 || plain(&self.names) {
             return None;
         }
         Some(format!(

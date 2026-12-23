@@ -367,7 +367,13 @@ fn every_rule_does_what_the_table_says_of_it() {
                         "{place}: {said:#?}"
                     );
                     let turned: Vec<Json> = names.iter().rev().cloned().collect();
-                    labelled(json!(turned)).unwrap_or_else(|why| panic!("{place}: {why}"));
+                    let said =
+                        labelled(json!(turned)).unwrap_or_else(|why| panic!("{place}: {why}"));
+                    assert!(
+                        said.iter()
+                            .any(|line| line.contains("each goes by its name")),
+                        "{place}: {said:#?}"
+                    );
                     let mut strange = names;
                     strange[0] = json!("yaw");
                     let why = labelled(json!(strange)).unwrap_err();
