@@ -2,12 +2,12 @@ mod dispatch;
 mod fence;
 mod group;
 
+use crate::authority::{Authority, AuthorityConfig};
 use crate::wire::version::{PROTOCOL_MINOR, SPEC_VERSION};
 use crate::wire::{
     AuthoritySnapshot, ClockMapping, Command, Fingerprint, InputRange, Lease, PriorityClass,
     ReasonCode, Request, Role, SessionId,
 };
-use crate::{Authority, AuthorityConfig};
 
 use super::*;
 
