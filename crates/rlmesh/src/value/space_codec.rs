@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use rlmesh_spaces::spaces::SpaceKind as WireKind;
 use rlmesh_spaces::{
     DType as CoreDType, Scalar, SpaceSpec as WireSpec, SpaceValue, Tensor as CoreTensor,
-    check_int_in_dtype_range, decode_scalars, encode_i64_scalars, f64_to_f16_bits,
+    decode_scalars, encode_i64_scalars, f64_to_f16_bits,
 };
 
 use super::place::{Edge, Place};
@@ -343,7 +343,7 @@ fn array_bytes<'a>(
     flatten(value, &mut flat)?;
     let mut bytes = Vec::with_capacity(flat.len() * size);
     for item in flat {
-        pack(item, dtype, &mut bytes)?;
+        pack(item, dtype, place, &mut bytes)?;
     }
     let shape = input_shape(value).ok_or_else(|| place.ragged(&spec.shape))?;
     let fit = place.fit(shape.iter().copied(), &spec.shape)?;
@@ -369,7 +369,7 @@ fn flatten<'a>(value: &'a Value, out: &mut Vec<&'a Value>) -> Result<()> {
     }
 }
 
-fn pack(value: &Value, dtype: CoreDType, out: &mut Vec<u8>) -> Result<()> {
+fn pack(value: &Value, dtype: CoreDType, place: &Place<'_>, out: &mut Vec<u8>) -> Result<()> {
     let refused = || {
         Error::Type(format!(
             "cannot encode a {:?} value as {}",
@@ -408,12 +408,7 @@ fn pack(value: &Value, dtype: CoreDType, out: &mut Vec<u8>) -> Result<()> {
                 Value::Bool(flag) => i64::from(*flag),
                 _ => return Err(refused()),
             };
-            check_int_in_dtype_range(int, int_dtype)
-                .map_err(|err| Error::invalid_argument(err.to_string()))?;
-            out.extend(
-                encode_i64_scalars(&[int], int_dtype)
-                    .map_err(|err| Error::invalid_argument(err.to_string()))?,
-            );
+            place.packed(int.into(), int_dtype, out)?;
         }
     }
     Ok(())

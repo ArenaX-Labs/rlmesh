@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
+use std::fmt::Display;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -55,6 +56,16 @@ impl Fit {
             }
         }
         Cow::Owned(out)
+    }
+}
+
+/// The lowest and the highest number of an integer dtype, or of `bool`.
+pub fn range(dtype: DType) -> (i128, i128) {
+    let bits = 8 * rlmesh_spaces::dtype_size(dtype) as u32;
+    match dtype {
+        DType::Bool => (0, 1),
+        DType::Uint8 | DType::Uint16 | DType::Uint32 | DType::Uint64 => (0, (1 << bits) - 1),
+        _ => (-(1 << (bits - 1)), (1 << (bits - 1)) - 1),
     }
 }
 
@@ -125,25 +136,45 @@ impl<'a> Place<'a> {
     /// `number` as an integer space of `dtype` takes it: any that the dtype and an `i64` hold.
     ///
     /// # Errors
-    /// The ValueError class for any other, naming it, the range and the path.
+    /// As [`beyond`](Self::beyond), for any other.
     pub fn integer(&self, number: i128, dtype: DType) -> crate::Result<i64> {
-        let bits = 8 * rlmesh_spaces::dtype_size(dtype) as u32;
-        let (low, high) = match dtype {
-            DType::Bool => (0, 1),
-            DType::Uint8 | DType::Uint16 | DType::Uint32 | DType::Uint64 => {
-                (0, ((1_i128 << bits) - 1).min(i64::MAX.into()))
-            }
-            _ => (-(1_i128 << (bits - 1)), (1_i128 << (bits - 1)) - 1),
-        };
+        let (low, high) = range(dtype);
+        let high = high.min(i64::MAX.into());
         i64::try_from(number)
             .ok()
             .filter(|_| (low..=high).contains(&number))
-            .ok_or_else(|| {
-                Error::invalid_argument(format!(
-                    "{}: {number} does not fit the space's {dtype}, which holds {low} to {high}",
-                    self.path()
-                ))
-            })
+            .ok_or_else(|| self.beyond(number, dtype, (low, high)))
+    }
+
+    /// The bytes of `number` in the integer dtype of a Box.
+    ///
+    /// # Errors
+    /// As [`beyond`](Self::beyond), when the dtype does not hold it.
+    pub fn packed(&self, number: i128, dtype: DType, out: &mut Vec<u8>) -> crate::Result<()> {
+        let (low, high) = range(dtype);
+        if !(low..=high).contains(&number) {
+            return Err(self.beyond(number, dtype, (low, high)));
+        }
+        // Little-endian two's complement: a narrower integer is the first bytes of a wider one.
+        out.extend_from_slice(&number.to_le_bytes()[..rlmesh_spaces::dtype_size(dtype)]);
+        Ok(())
+    }
+
+    /// The ValueError for a `number` that is not in `range`, what the space's `dtype` holds.
+    pub fn beyond(&self, number: impl Display, dtype: DType, range: (i128, i128)) -> Error {
+        let (low, high) = range;
+        Error::invalid_argument(format!(
+            "{}: {number} does not fit the space's {dtype}, which holds {low} to {high}",
+            self.path()
+        ))
+    }
+
+    /// The ValueError for a `number` with a fraction, or none at all, where integers go.
+    pub fn fraction(&self, number: impl Display) -> Error {
+        Error::invalid_argument(format!(
+            "{}: {number} is not integral, and the space takes integers",
+            self.path()
+        ))
     }
 
     /// The numbers of `tensor`, of any integer dtype, for an integer space of `dtype` and the
@@ -446,6 +477,37 @@ mod tests {
                     "$: {number} does not fit the space's {dtype}, which holds {low} to {high}"
                 );
                 assert_eq!(err.to_string(), text);
+            }
+        }
+    }
+
+    #[test]
+    fn a_box_packs_the_ends_of_its_dtype_and_nothing_beyond_them() {
+        let place = Place::root(None);
+        for (dtype, low, high) in [
+            (DType::Int8, vec![0x80], vec![0x7f]),
+            (DType::Uint16, vec![0, 0], vec![0xff, 0xff]),
+            (
+                DType::Int32,
+                vec![0, 0, 0, 0x80],
+                vec![0xff, 0xff, 0xff, 0x7f],
+            ),
+            (DType::Uint64, vec![0; 8], vec![0xff; 8]),
+        ] {
+            let ends = range(dtype);
+            for (number, bytes) in [(ends.0, low), (ends.1, high)] {
+                let mut out = Vec::new();
+                place.packed(number, dtype, &mut out).expect("an end");
+                assert_eq!(out, bytes, "{number} as {dtype}");
+            }
+            for number in [ends.0 - 1, ends.1 + 1] {
+                let mut out = Vec::new();
+                let err = place.packed(number, dtype, &mut out);
+                assert_eq!(
+                    err.expect_err("beyond the dtype").to_string(),
+                    place.beyond(number, dtype, ends).to_string()
+                );
+                assert!(out.is_empty());
             }
         }
     }

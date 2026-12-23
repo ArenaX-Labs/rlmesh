@@ -120,7 +120,7 @@ pub fn value_to_space(
     crate::value::space_codec::value_to_space(spec, value)
 }
 
-pub use crate::value::place::{Edge, Fit, Place};
+pub use crate::value::place::{Edge, Fit, Place, range};
 
 /// A [`Metadata`] encoded for the wire.
 pub fn metadata_to_wire(map: &Metadata) -> Result<rlmesh_spaces::MetaMap> {

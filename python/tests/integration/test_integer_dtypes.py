@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import gymnasium as gym
@@ -186,6 +187,123 @@ def test_a_number_the_dtype_does_not_hold_is_refused_and_never_wraps(
         finally:
             server.shutdown()
         assert env.seen == []
+
+
+@FLAVOR
+@pytest.mark.parametrize(
+    ("dtype", "number", "held"),
+    [
+        ("int32", 2**32 + 5, "-2147483648 to 2147483647"),
+        ("int8", 200, "-128 to 127"),
+        ("int16", -40_000, "-32768 to 32767"),
+    ],
+)
+def test_a_number_an_integer_box_does_not_hold_is_refused_and_never_wraps(
+    module: str, array: Any, dtype: str, number: int, held: str
+) -> None:
+    flavor = pytest.importorskip(module)
+    text = f"$.grip: {number} does not fit the space's {dtype}, which holds {held}"
+    space = spaces.Dict({"grip": spaces.Box(0, 9, (2,), np.dtype(dtype))})
+    env = Echo(space)
+    server = rlmesh.EnvServer([env, Echo(space)], "127.0.0.1:0")
+    server.start()
+    try:
+        with flavor.RemoteVectorEnv(server.address) as remote:
+            remote.reset(seed=0)
+            with pytest.raises(ValueError, match=re.escape(text)):
+                remote.step({"grip": [[1, number], [1, 2]]})
+    finally:
+        server.shutdown()
+    with pytest.raises(ValueError, match=re.escape(text)):
+        flavor.Model(lambda _: {"grip": [1, number]}).run(env, episodes=1)
+    wide = np.array([1, number], np.int64)
+    if module == "rlmesh.jax":
+        return  # jax cuts the number itself, before anyone else sees it.
+    for step in ([1, number], array(wide)):
+        server = rlmesh.EnvServer(env, "127.0.0.1:0")
+        server.start()
+        try:
+            with flavor.RemoteEnv(server.address) as remote:
+                remote.reset(seed=0)
+                with pytest.raises((ValueError, TypeError)):
+                    remote.step({"grip": step})
+        finally:
+            server.shutdown()
+    assert env.seen == []
+
+
+def test_the_numpy_client_casts_only_what_stays_the_same_number() -> None:
+    env = Echo(spaces.Box(-9, 9, (2,), np.int8))
+    server = rlmesh.EnvServer(env, "127.0.0.1:0")
+    server.start()
+    try:
+        with rlmesh.numpy.RemoteEnv(server.address) as remote:
+            remote.reset(seed=0)
+            remote.step(np.array([-3, 4]))
+            for number in (200, 2**40):
+                text = f"$: {number} does not fit the space's int8, which holds -128 to 127"
+                with pytest.raises(ValueError, match=re.escape(text)):
+                    remote.step(np.array([1, number]))
+            with pytest.raises(ValueError, match="200 does not fit"):
+                remote.step(np.array([1, 200], np.uint8))
+            for number in (2.7, 2.0, np.nan, np.inf):
+                with pytest.raises(TypeError, match="does not cast"):
+                    remote.step(np.array([1, number]))
+    finally:
+        server.shutdown()
+    assert [seen.tolist() for seen in env.seen] == [[-3, 4]]
+
+
+OBJECTS = np.array([1, 2.5], object)
+
+
+@pytest.mark.parametrize(
+    "space",
+    [spaces.Box(0, 9, (2,), np.uint8), spaces.MultiDiscrete([9, 9], dtype=np.uint8)],
+    ids=str,
+)
+@pytest.mark.parametrize(
+    ("numbers", "text"),
+    [
+        ([1, 300], "$: 300 does not fit the space's uint8, which holds 0 to 255"),
+        ([1, 2.7], "$: 2.7 is not integral, and the space takes integers"),
+        ([1, np.nan], "$: nan is not integral, and the space takes integers"),
+        (OBJECTS, "$: 2.5 is not integral, and the space takes integers"),
+        (np.array([1, 300], object), "$: 300 does not fit the space's uint8"),
+    ],
+)
+def test_an_env_cannot_return_a_number_its_integer_space_changes(
+    space: Any, numbers: Any, text: str
+) -> None:
+    env = Echo(space)
+    env.reset = lambda **_: (np.asarray(numbers), {})  # type: ignore[method-assign]
+    server = rlmesh.EnvServer(env, "127.0.0.1:0")
+    server.start()
+    try:
+        with (
+            rlmesh.numpy.RemoteEnv(server.address) as remote,
+            pytest.raises(ValueError, match=re.escape(text)),
+        ):
+            remote.reset(seed=0)
+    finally:
+        server.shutdown()
+
+
+@pytest.mark.parametrize(
+    "space", [*SPACES[:2], spaces.Box(0, 9, (2,), np.int32)], ids=str
+)
+def test_the_byte_order_of_an_action_changes_nothing(space: Any) -> None:
+    env = Echo(space)
+    action = np.ones(space.shape, ">i4")
+    server = rlmesh.EnvServer(env, "127.0.0.1:0")
+    server.start()
+    try:
+        with rlmesh.numpy.RemoteEnv(server.address) as remote:
+            remote.reset(seed=0)
+            remote.step(action)
+    finally:
+        server.shutdown()
+    assert np.array_equal(env.seen[0], action)
 
 
 def test_an_env_may_return_any_integer_dtype_for_its_space() -> None:

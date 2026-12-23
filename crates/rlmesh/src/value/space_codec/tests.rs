@@ -312,3 +312,23 @@ fn an_integer_space_takes_a_tensor_of_any_integer_dtype_and_no_number_beyond_its
         assert_eq!(err.to_string(), text);
     }
 }
+
+#[test]
+fn a_number_an_integer_box_does_not_hold_is_named_with_the_range() {
+    let grip = rlmesh_spaces::spaces::BoxSpaceBuilder::unbounded([2])
+        .dtype(CoreDType::Uint8)
+        .build()
+        .unwrap();
+    let numbers = |last| Value::List(vec![Value::Int(1), last]);
+    assert!(value_to_space(&grip, &numbers(Value::Int(255))).is_ok());
+    let err = value_to_space(&grip, &numbers(Value::Int(300))).unwrap_err();
+    assert_eq!(err.class(), crate::ErrorClass::ValueError);
+    assert_eq!(
+        err.to_string(),
+        "$: 300 does not fit the space's uint8, which holds 0 to 255"
+    );
+    for float in [2.7, 2.0, f64::NAN] {
+        let err = value_to_space(&grip, &numbers(Value::Float(float))).unwrap_err();
+        assert_eq!(err.class(), crate::ErrorClass::TypeError);
+    }
+}

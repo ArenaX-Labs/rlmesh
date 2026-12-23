@@ -447,9 +447,9 @@ def test_an_integer_observation_arrives_as_the_space_dtype_whatever_its_layout(
 
 
 OUT_OF_RANGE = {
-    "int64_above": (np.full((2, 2), 300, np.int64), "not representable"),
-    "int8_below": (np.full((2, 2), -1, np.int8), "not representable"),
-    "uint16_above": (np.full((2, 2), 256, np.uint16), "not representable"),
+    "int64_above": (np.full((2, 2), 300, np.int64), "does not fit the space's"),
+    "int8_below": (np.full((2, 2), -1, np.int8), "does not fit the space's"),
+    "uint16_above": (np.full((2, 2), 256, np.uint16), "does not fit the space's"),
     "float_fraction": (np.full((2, 2), 1.5), "not integral"),
     "float_nan": (np.full((2, 2), np.nan), "not integral"),
 }
@@ -563,7 +563,7 @@ def test_a_batch_arrives_by_value_whatever_its_layout(layout: str) -> None:
 
 
 REFUSED_LANES = {
-    "int64_above": (np.int64, 300, "not representable"),
+    "int64_above": (np.int64, 300, "does not fit the space's"),
     "float_fraction": (np.float64, 1.5, "not integral"),
     "float_nan": (np.float64, np.nan, "not integral"),
 }
