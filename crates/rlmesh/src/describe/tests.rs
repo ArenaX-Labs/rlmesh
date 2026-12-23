@@ -71,6 +71,10 @@ fn a_model_type_describes_its_declarations_without_constructing() {
         rlmesh_session::wire::version::WIRE_REVISION
     );
     assert_eq!(
+        runtime["pair_revision"],
+        rlmesh_session::wire::version::PAIR_REVISION
+    );
+    assert_eq!(
         runtime["pair_suites"],
         serde_json::json!(crate::pair_suites())
     );

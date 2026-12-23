@@ -83,6 +83,7 @@ constants! {
     "RIGHT_LEG": String = v1::roles::parts::RIGHT_LEG,
     "DESCRIBE_SCHEMA_VERSION": u32 = v1::DESCRIBE_SCHEMA_VERSION,
     "SESSION_WIRE_REVISION": u32 = rlmesh_session::wire::version::WIRE_REVISION,
+    "PAIR_REVISION": u32 = rlmesh_session::wire::version::PAIR_REVISION,
     "PARTS": Vec<String> = v1::roles::parts::PARTS.to_vec(),
     "ROTATION_DIMS": std::collections::HashMap<String, u32> = v1::RotationEncoding::ALL
         .iter()

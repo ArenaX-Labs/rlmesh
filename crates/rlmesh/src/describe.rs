@@ -345,6 +345,7 @@ pub(crate) fn runtime_json(host: &Host, workflow_edition: &str) -> Json {
         "arch": std::env::consts::ARCH,
         "protocol_generation": rlmesh_session::wire::version::PROTOCOL_GENERATION,
         "session_wire_revision": rlmesh_session::wire::version::WIRE_REVISION,
+        "pair_revision": rlmesh_session::wire::version::PAIR_REVISION,
         "pair_suites": crate::pair_suites(),
         "workflow_edition": workflow_edition,
     });

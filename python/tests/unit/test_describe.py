@@ -577,12 +577,13 @@ def test_runtime_names_the_suites_a_server_would_allow(
 
 
 def test_runtime_carries_the_resolved_edition() -> None:
-    from rlmesh._rlmesh import SESSION_WIRE_REVISION, build_info
+    from rlmesh._rlmesh import PAIR_REVISION, SESSION_WIRE_REVISION, build_info
 
     info = build_info()
     runtime = rlmesh.describe(_TinyModel)["runtime"]
     assert runtime["protocol_generation"] == info.protocol_generation
     assert runtime["session_wire_revision"] == SESSION_WIRE_REVISION >= 1
+    assert runtime["pair_revision"] == PAIR_REVISION >= 1
     assert runtime["workflow_edition"] == rlmesh.current_workflow_edition()
     assert runtime["pair_suites"] == ["classical"]
     for gone in (
