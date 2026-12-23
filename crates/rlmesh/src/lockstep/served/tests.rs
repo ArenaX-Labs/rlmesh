@@ -492,7 +492,7 @@ async fn a_cancelled_play_stops_between_ticks() {
 }
 
 #[tokio::test]
-async fn a_stopped_server_s_env_gets_no_reset_step_or_plan() {
+async fn a_stopped_server_s_env_gets_no_reset_step_plan_or_render() {
     let mut toy = Ticker::new(1, 100);
     toy.chunk = Some(1);
     let env = Arc::new(toy);
@@ -519,12 +519,40 @@ async fn a_stopped_server_s_env_gets_no_reset_step_or_plan() {
             .await
             .map(drop),
         gym.plan(plan).await,
+        gym.render(0).await.map(drop),
     ];
     for refused in refused {
         assert!(matches!(refused, Err(GymError::Stopped)), "{refused:?}");
     }
     assert_eq!(*env.state.lock().unwrap(), before);
     assert!(env.plans.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_tick_a_server_is_stopped_in_leaves_without_a_render() {
+    let go = Arc::new(tokio::sync::Semaphore::new(0));
+    let mut toy = Ticker::new(1, 100);
+    toy.held_at = Some((1, Arc::clone(&go)));
+    let env = Arc::new(toy);
+    let stop = CancellationToken::new();
+    let gym = served(Arc::clone(&env)).stopped_by(stop.clone());
+    let mut asked = play(&gym, 0, &[1.0; 3]);
+    asked.renders = vec![TickLanes {
+        tick: 0,
+        lanes: vec![0],
+    }];
+    let mut sent = Sent::default();
+    let cancel = CancellationToken::new();
+    let stopping = async {
+        env.until_steps(1).await;
+        stop.cancel();
+        go.add_permits(1);
+    };
+    let (played, ()) = tokio::join!(gym.play(asked, &mut sent, &cancel), stopping);
+
+    assert!(matches!(played, Err(GymError::Stopped)), "{played:?}");
+    assert_eq!(sent.0.iter().map(|ticks| ticks.count).sum::<u32>(), 1);
+    assert_eq!(env.renders.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test(start_paused = true)]
