@@ -5,7 +5,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyBool, PyBytes, PyDict, PyInt, PyList, PyMapping, PyTuple};
 use rlmesh_spaces::{DType, MetaMap, MetaValue};
 
-use super::normalization::normalize_metadata_value;
+use super::normalization::plain_value;
 use crate::spaces::tensor::extract_tensor;
 
 pub(crate) fn meta_map_to_pydict<'py>(
@@ -20,7 +20,7 @@ pub(crate) fn meta_map_to_pydict<'py>(
 }
 
 pub(crate) fn py_any_to_meta_map(value: &Bound<'_, PyAny>) -> PyResult<MetaMap> {
-    let normalized = normalize_metadata_value(value)?;
+    let normalized = plain_value(value)?;
     if let Ok(dict) = normalized.cast::<PyDict>() {
         return fields(dict, "");
     }
@@ -78,7 +78,7 @@ fn py_any_to_meta_value(value: &Bound<'_, PyAny>, path: &str) -> PyResult<MetaVa
     if let Some(array) = numpy_value(value, path)? {
         return Ok(array);
     }
-    let normalized = normalize_metadata_value(value)?;
+    let normalized = plain_value(value)?;
 
     if normalized.is_none() {
         return Ok(MetaValue::Null);

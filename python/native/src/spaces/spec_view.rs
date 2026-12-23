@@ -317,11 +317,11 @@ fn normalize_contains_input<'py>(
 }
 
 fn normalize_array_input<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    use super::value_codec::normalization::normalize_space_value_input;
+    use super::value_codec::normalization::plain_value;
     if extract_tensor(value)?.is_some() {
         return Ok(value.clone());
     }
-    let value = normalize_space_value_input(value)?;
+    let value = plain_value(value)?;
     if value.is_instance_of::<pyo3::types::PyString>() || value.is_instance_of::<PyDict>() {
         return Ok(value);
     }

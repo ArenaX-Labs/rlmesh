@@ -383,12 +383,12 @@ impl PyTensor {
 
 pub(crate) fn make_tensor<'py>(
     py: Python<'py>,
-    data: Vec<u8>,
+    data: &[u8],
     shape: Vec<usize>,
     dtype: impl Into<String>,
 ) -> PyResult<Bound<'py, PyAny>> {
     Ok(
-        Py::new(py, PyTensor::from_parts(&data, shape, dtype.into())?)?
+        Py::new(py, PyTensor::from_parts(data, shape, dtype.into())?)?
             .into_bound(py)
             .into_any(),
     )

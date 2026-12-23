@@ -10,11 +10,10 @@ use rlmesh::binding::{Edge, Place};
 use super::ValueBackend;
 use super::codec::{
     encode_i64_sequence_bytes, note_undeclared, py_any_to_space_value_unchecked,
-    space_value_to_py_neutral, space_value_to_py_with_backend, tensor_from_shape,
-    validate_received_value,
+    space_value_to_py_neutral, space_value_to_py_with_backend, validate_received_value,
 };
-use super::normalization::normalize_space_value_input;
-use crate::spaces::tensor::{extract_tensor, wrap_native_tensor};
+use super::normalization::plain_value;
+use crate::spaces::tensor::{extract_tensor, make_tensor, wrap_native_tensor};
 use crate::spaces::utils::dtype_name;
 
 pub(crate) fn batched_space_values_to_py_with_backend<'py>(
@@ -141,7 +140,7 @@ fn py_any_to_batched_space_values_unchecked(
 
     match space.spec.as_ref() {
         Some(SpaceKind::Dict(spec)) => {
-            let normalized = normalize_space_value_input(value)?;
+            let normalized = plain_value(value)?;
             let dict = normalized.cast::<PyDict>()?;
             if dict.len() != spec.keys.len() {
                 note_undeclared(dict, &spec.keys, place)?;
@@ -362,7 +361,7 @@ fn batch_array_bytes<'py>(
     }
     let mut shape = vec![values.len()];
     shape.extend(space.shape.iter().map(|dim| *dim as usize));
-    tensor_from_shape(py, bytes, shape, dtype_name(space.dtype))
+    make_tensor(py, &bytes, shape, dtype_name(space.dtype))
 }
 
 fn batch_kind_err(space: &str) -> PyErr {
@@ -423,7 +422,7 @@ fn batched_items<'py>(
             .collect();
     }
 
-    let normalized = normalize_space_value_input(value)?;
+    let normalized = plain_value(value)?;
     if normalized.is_instance_of::<PyString>()
         || normalized.is_instance_of::<PyBytes>()
         || normalized.is_instance_of::<PyDict>()

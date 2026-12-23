@@ -13,8 +13,8 @@ use rlmesh_spaces::spaces::SpaceSpec;
 
 use crate::spaces::{
     ValueBackend, action_misfit, batched_space_values_to_py_neutral, env_contract_to_py,
-    meta_map_to_pydict, py_any_to_batched_space_values_with_backend, py_any_to_meta_map,
-    py_any_to_space_value_with_backend, space_value_to_py_neutral, tensor_from_shape,
+    make_tensor, meta_map_to_pydict, py_any_to_batched_space_values_with_backend,
+    py_any_to_meta_map, py_any_to_space_value_with_backend, space_value_to_py_neutral,
 };
 use crate::telemetry::{ProfileCollector, init_tracing, profiling_enabled};
 use crate::types::{space_value_size, to_py_err};
@@ -607,7 +607,7 @@ fn info_to_pydict<'py>(
 /// Raises `ProtocolException` for a frame that does not decode.
 pub(crate) fn decode_render_frame<'py>(py: Python<'py>, png: &[u8]) -> PyResult<Bound<'py, PyAny>> {
     let (shape, raw) = rlmesh::binding::env::decode_render_frame(png).map_err(to_py_err)?;
-    tensor_from_shape(py, raw, shape, "uint8")
+    make_tensor(py, &raw, shape, "uint8")
 }
 
 fn vector_f64_to_py<'py>(py: Python<'py>, values: &[f64]) -> PyResult<Py<PyAny>> {
@@ -615,7 +615,7 @@ fn vector_f64_to_py<'py>(py: Python<'py>, values: &[f64]) -> PyResult<Py<PyAny>>
     for value in values {
         bytes.extend(value.to_le_bytes());
     }
-    Ok(tensor_from_shape(py, bytes, vec![values.len()], "float64")?.unbind())
+    Ok(make_tensor(py, &bytes, vec![values.len()], "float64")?.unbind())
 }
 
 fn vector_bool_to_py<'py>(py: Python<'py>, values: &[bool]) -> PyResult<Py<PyAny>> {
@@ -623,5 +623,5 @@ fn vector_bool_to_py<'py>(py: Python<'py>, values: &[bool]) -> PyResult<Py<PyAny
         .iter()
         .map(|value| u8::from(*value))
         .collect::<Vec<_>>();
-    Ok(tensor_from_shape(py, bytes, vec![values.len()], "bool")?.unbind())
+    Ok(make_tensor(py, &bytes, vec![values.len()], "bool")?.unbind())
 }
