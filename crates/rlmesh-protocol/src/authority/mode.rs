@@ -1,6 +1,3 @@
-//! The session mode: arming, the e-stop latch, SAFE, robots stopped on their own, and the
-//! reason recorded for each change.
-
 use core::fmt;
 
 use super::{Authority, AuthorityEvent};

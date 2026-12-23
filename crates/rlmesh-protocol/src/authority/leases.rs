@@ -1,6 +1,3 @@
-//! The lease table: tokens, all-or-none grants with preemption and command groups, releases
-//! and the ring of lease endings.
-
 use alloc::collections::BTreeSet;
 
 use super::{Authority, AuthorityEvent, ENDED, Grant};
@@ -28,8 +25,7 @@ impl Authority {
         LeaseToken(self.last_token)
     }
 
-    /// Reserves the next lease token, for a verb whose keys go out before it is applied
-    /// ([`Self::apply_minting`]).
+    /// For a verb whose keys go out before it is applied.
     pub fn reserve_token(&mut self) -> LeaseToken {
         self.last_token += 1;
         LeaseToken(self.last_token)

@@ -1,6 +1,3 @@
-//! Controller bindings and the delivery contracts that come with them: admission, the
-//! per-stream demand and its acknowledgement.
-
 use alloc::collections::{BTreeMap, BTreeSet};
 
 use super::{Authority, AuthorityEvent};
@@ -15,7 +12,7 @@ const MAX_REPLAN_HZ: f64 = 10_000.0;
 
 const MAX_ACTION_DT: core::time::Duration = core::time::Duration::from_secs(60);
 
-/// What a re-declare under the same fingerprint changes; the revision counter may move.
+/// The revision counter may move.
 fn differs(current: &BindingRecord, next: &BindingRecord) -> Option<&'static str> {
     fn by_channel<T>(items: &[T], channel: fn(&T) -> ChannelId) -> BTreeMap<ChannelId, &T> {
         items.iter().map(|i| (channel(i), i)).collect()
@@ -149,8 +146,6 @@ impl Authority {
         })
     }
 
-    /// How a refusal or log names a stream: `robot:path`; a stream the table does not hold
-    /// keeps its id.
     pub fn part_name(&self, channel: ChannelId) -> String {
         self.stream_part(channel).map_or_else(
             || channel.to_string(),

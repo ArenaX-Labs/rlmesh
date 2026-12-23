@@ -1,38 +1,12 @@
-//! Authority state: epoch, roster, mode, e-stop latch, the part table, bindings and the
-//! lease table, with the session host as its single writer.
+//! The session host is the single writer: every method takes its session clock and returns what it
+//! caused.
 //!
-//! [`Authority`] is sans-IO: every method takes the host's session clock (`now_ns`) and returns
-//! what it caused, so the host only has to serialise calls into it.
+//! A holder that lapses, is lost or is replaced loses only its own leases; everything else goes on.
+//! A rebinding re-issues the holder's leases under a fresh token, which fences its chunks in
+//! flight.
 //!
-//! - **Parts** come from an embodiment's map, normalised with [`crate::spec::normalise()`].
-//!   Channel ids are host-assigned and never reused within the session: re-declaring a path with a
-//!   changed schema assigns a new id. A commandable part is not re-declared while ARMED or ACTIVE
-//!   (`INVALID_TRANSITION`); sensor parts can be added at any time.
-//! - **Leases** are per commandable part, granted all or none ([`Command::GrantLease`]) and bound
-//!   to the holder's current binding: chunks carry its fingerprint, and a rebinding re-issues the
-//!   holder's leases under a fresh token, fencing in-flight chunks of the old binding.
-//! - **Delivery contracts** come with a binding, one per bound input stream. The host admits them
-//!   ([`crate::spec::contract::admit`]) and publishes one plan per stream as a [`Demand`]; the
-//!   publisher acknowledges the revision ([`Command::DemandAck`]). A lease is granted only once
-//!   every stream of the requester's binding acknowledged a revision including its contract
-//!   (`NOT_READY`).
-//! - **Priority classes**: `safety > operator > model > scripted`. A higher class preempts a lower
-//!   one and gets a fresh token; an equal or lower class gets `LEASE_BUSY`.
-//! - **Command groups** are scoped `(robot, group)`: at most one member is leased at a time. A
-//!   member held by an equal or higher class, or by the requester without releasing it in the same
-//!   request, is `GROUP_BUSY`; a lower class's member is preempted.
-//! - **TTLs**: every heartbeat from the holder on the current epoch renews its leases. A holder
-//!   that lapses, is lost or is replaced loses only its own leases; those parts go to their safe
-//!   behaviour and everything else goes on.
-//! - **Presence** is heartbeats only: a participant silent for `presence_grace` is lost. A
-//!   liveliness delete is only a hint ([`Authority::presence_hint`]) that loses the participant
-//!   unless a heartbeat arrives within `lease_grace`. A lost robot stays in the roster with
-//!   `left = ROBOT_LOST`, and its leases end with `ROBOT_LOST`.
-//! - **E-stop** is accepted from anyone and latches; only an embodiment's local clear releases it,
-//!   and then a disarm and an arm (a fresh epoch) are needed.
-//! - **Reasons**: every mode change records a [`Reason`], every lease ending goes into a bounded
-//!   ring of [`LeaseEnd`]s, and `last_stop` marks the last entry into SAFE, DISARMED or ESTOP. An
-//!   embodiment's `EnterSafe` ends that robot's leases and holds it until a `Rearm` names it.
+//! An e-stop is accepted from anyone and latches: only an embodiment's local clear releases it, and
+//! then a disarm and an arm, in a fresh epoch, are needed.
 
 #[allow(unused_imports)]
 use crate::prelude::*;
@@ -63,40 +37,30 @@ pub use event::{AuthorityEvent, DetachReason};
 
 const ENDED: usize = 16;
 
-/// The authority's rules.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AuthorityConfig {
-    /// Default lease ttl: how long the holder's heartbeats may stop before its lease lapses.
+    /// How long the holder's heartbeats may stop before its lease lapses.
     pub lease_grace_ns: u64,
-    /// How long any participant's heartbeats may stop before it is lost (at least
-    /// `lease_grace_ns`).
+    /// At least `lease_grace_ns`.
     pub presence_grace_ns: u64,
-    /// The features the session implements (see [`crate::wire::version`]).
     pub supports: Vec<String>,
-    /// The parts whose streams, chunks and lockstep traffic are encrypted; every other part is
-    /// signed.
     pub seal: SealPolicy,
-    /// What each device may do; `local` may do everything.
     pub access: Access,
-    /// Whether a robot that went safe, restarted or came back from a loss may be leased again
-    /// at once. Off by default: it waits for a `Rearm` naming it. Other robots never stop for it.
+    /// Off by default: a robot that went safe, restarted or came back from a loss waits for a
+    /// `Rearm` naming it.
     pub rearm_robots: bool,
 }
 
-/// Which parts a session seals (encrypts) rather than signs.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum SealPolicy {
-    /// Every part is signed: integrity only.
     #[default]
     None,
-    /// Every part is sealed.
     All,
-    /// These parts (`{robot}/{path}`, or `{robot}/*` for every part of the robot) are sealed.
+    /// `{robot}/{path}`, or `{robot}/*` for every part of the robot.
     Parts(Vec<String>),
 }
 
 impl SealPolicy {
-    /// Whether `robot`'s part at `path` is sealed.
     pub fn seals(&self, robot: &ParticipantId, path: &str) -> bool {
         match self {
             Self::None => false,
@@ -125,25 +89,19 @@ impl Default for AuthorityConfig {
     }
 }
 
-/// Who sent a verb, as the host's handshake authenticated it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Identity {
-    /// The sender's device.
     pub device: String,
-    /// The sender's generation: a new one of a known participant replaces the old process.
+    /// A new one of a known participant replaces the old process.
     pub generation: u32,
 }
 
-/// What an accepted verb produced.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Applied {
-    /// The leases granted, for `GrantLease`.
     pub leases: Vec<Lease>,
-    /// What changed.
     pub events: Vec<AuthorityEvent>,
 }
 
-/// The authority state machine.
 #[derive(Clone, Debug)]
 pub struct Authority {
     session: SessionId,
@@ -176,7 +134,6 @@ pub struct Authority {
 }
 
 impl Authority {
-    /// A fresh session: DISARMED in epoch 1.
     pub fn new(session: SessionId, config: AuthorityConfig) -> Self {
         Self {
             session,
@@ -211,82 +168,67 @@ impl Authority {
         }
     }
 
-    /// Why `robot` waits for a `Rearm` before its parts take a lease, if it does.
     pub fn held(&self, robot: &ParticipantId) -> Option<&Reason> {
         self.held.get(robot)
     }
 
-    /// The session.
     pub fn session(&self) -> SessionId {
         self.session
     }
 
-    /// Its rules.
     pub fn config(&self) -> &AuthorityConfig {
         &self.config
     }
 
-    /// The current epoch.
     pub fn epoch(&self) -> Epoch {
         self.epoch
     }
 
-    /// The structural revision.
     pub fn revision(&self) -> u64 {
         self.revision
     }
 
-    /// The mode.
     pub fn mode(&self) -> Mode {
         self.mode
     }
 
-    /// Whether an e-stop is latched.
     pub fn estop_latched(&self) -> bool {
         self.estop_latched
     }
 
-    /// Why the mode is what it is.
     pub fn mode_reason(&self) -> &Reason {
         &self.mode_reason
     }
 
-    /// The last entry into SAFE, DISARMED or ESTOP.
     pub fn last_stop(&self) -> LastStop {
         self.last_stop
     }
 
-    /// The lease on `channel`.
     pub fn lease(&self, channel: ChannelId) -> Option<&Lease> {
         self.leases.get(&channel)
     }
 
-    /// A declared part, by its stream id.
     pub fn part(&self, channel: ChannelId) -> Option<&PartSpec> {
         self.parts.get(&channel)
     }
 
-    /// Every declared part.
     pub fn parts(&self) -> impl Iterator<Item = &PartSpec> {
         self.parts.values()
     }
 
-    /// A controller's binding.
     pub fn binding(&self, id: &ParticipantId) -> Option<&BindingRecord> {
         self.bindings.get(id)
     }
 
-    /// Leases held.
     pub fn lease_count(&self) -> usize {
         self.leases.len()
     }
 
-    /// Whether `id` is in the roster and present.
     pub fn is_attached(&self, id: &ParticipantId) -> bool {
         self.roster.get(id).is_some_and(|p| p.present)
     }
 
-    /// The host-side fence, expiry included.
+    /// With the expiry, which the edges' fence leaves out.
     pub fn check_fence(
         &self,
         channel: ChannelId,
@@ -301,7 +243,6 @@ impl Authority {
         Ok(())
     }
 
-    /// The snapshot at `now_ns`, with the host's clock mappings.
     pub fn snapshot(&self, clocks: Vec<ClockMapping>, now_ns: i64) -> AuthoritySnapshot {
         AuthoritySnapshot {
             session: self.session,
@@ -335,25 +276,20 @@ impl Authority {
         }
     }
 
-    /// Every lease.
     pub fn leases(&self) -> impl Iterator<Item = &Lease> {
         self.leases.values()
     }
 
-    /// Records the id of the `k_cmd` the lease on `channel` was committed with (its
-    /// `Lease.key_id`).
     pub fn set_key_id(&mut self, channel: ChannelId, key_id: u32) {
         if let Some(lease) = self.leases.get_mut(&channel) {
             lease.key_id = key_id;
         }
     }
 
-    /// The participant in the roster under `id`.
     pub fn participant(&self, id: &ParticipantId) -> Option<&ParticipantInfo> {
         self.roster.get(id)
     }
 
-    /// The level of a stream (a part's or its applied stream's).
     pub fn security(&self, channel: ChannelId) -> crate::wire::Security {
         if self.sealed.contains(&channel) {
             crate::wire::Security::Seal

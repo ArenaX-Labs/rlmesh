@@ -1,5 +1,3 @@
-//! The control verbs: [`Authority::apply_from`] checks and applies each one.
-
 use super::{Applied, Authority, AuthorityEvent, DetachReason, Grant, Identity, Seen, Verb};
 use crate::prelude::*;
 use crate::wire::version::{PROTOCOL_MINOR, missing_features};
@@ -9,7 +7,7 @@ use crate::wire::{
 };
 
 impl Authority {
-    /// Applies a verb as device `local`, generation 0: sans-IO tests and simulations.
+    /// As device `local`, generation 0: for tests and simulations.
     pub fn apply(&mut self, request: Request, now_ns: i64) -> Result<Applied, CtlError> {
         let local = Identity {
             device: crate::auth::LOCAL_DEVICE.into(),
@@ -18,7 +16,6 @@ impl Authority {
         self.apply_from(request, &local, now_ns)
     }
 
-    /// Applies a verb from `sender`.
     pub fn apply_from(
         &mut self,
         request: Request,
@@ -146,8 +143,7 @@ impl Authority {
         Ok(applied)
     }
 
-    /// [`Self::apply_from`], minting `token` (from [`Self::reserve_token`]) if the verb mints
-    /// one.
+    /// `token` comes from `reserve_token`.
     pub fn apply_minting(
         &mut self,
         request: Request,

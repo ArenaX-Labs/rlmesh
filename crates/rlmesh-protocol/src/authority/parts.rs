@@ -1,5 +1,3 @@
-//! The part table: declaring a robot's parts, host-assigned channel ids and command groups.
-
 use alloc::collections::{BTreeMap, BTreeSet};
 
 use super::{Authority, AuthorityEvent};
