@@ -23,9 +23,18 @@ runs:
         version: 2026.10.2
         install: false
         cache: false
+        env: false
 
     - name: Install tools
       shell: bash
       env:
         TOOLS: ${{ inputs.tools }}
       run: bash tools/release/install-tools.sh $TOOLS
+
+    # mise.toml's environment names the installed Python, so it can be exported only now.
+    - name: Export their environment to the later steps
+      uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+      with:
+        version: 2026.10.2
+        install: false
+        cache: false
