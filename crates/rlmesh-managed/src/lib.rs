@@ -1,13 +1,5 @@
 //! Submit and read evaluations on a managed RLMesh platform (Experimental).
 //!
-//! [`Client`] is a thin client over the platform's public `/v1` HTTP API, the
-//! same client as Python's `rlmesh.managed.Client`. It shares the `rlmesh` CLI's
-//! profiles: after `rlmesh login`, [`Client::connect`] uses the default
-//! profile's session and refreshes it the way the CLI does, so the two never
-//! race over the single-use refresh token. `RLMESH_API_KEY` (with
-//! `RLMESH_PLATFORM_URL`) bypasses profiles. Requests and responses are the
-//! platform's own JSON shapes, as [`serde_json::Value`].
-//!
 //! ```no_run
 //! use rlmesh_managed::{Client, ClientOptions, WaitOptions};
 //! use serde_json::json;
@@ -33,10 +25,7 @@ pub(crate) mod settings;
 pub(crate) mod sign_in;
 pub(crate) mod store;
 
-/// The managed platform's profile store, session refresh and sign-in
-/// discovery behind [`Client`], for the CLI that signs in,
-/// lists and edits profiles. One store serves both, so `rlmesh login`
-/// signs in the library too.
+/// One store serves the library and the CLI: `rlmesh login` signs in both.
 #[doc(hidden)]
 pub mod cli {
     pub use crate::http::{expect_json, get_json, http_client, require_trusted_endpoint};
@@ -50,23 +39,20 @@ pub mod cli {
     use crate::{Client, Result};
     use std::time::SystemTime;
 
-    /// A client for the CLI: the store's `RLMESH_API_KEY` first, then the
-    /// named (or default) profile's session.
     pub async fn connect(store: ProfileStore, profile: Option<&str>) -> Result<Client> {
         Client::from_store(store, profile).await
     }
 
-    /// A client on `profile`'s session, whatever `RLMESH_API_KEY` says.
+    /// Whatever `RLMESH_API_KEY` says.
     pub async fn connect_profile(store: ProfileStore, profile: ResolvedProfile) -> Result<Client> {
         Client::signed_in(store, profile).await
     }
 
-    /// The bearer credential the client sends.
     pub fn access_token(client: &Client) -> &str {
         client.access_token()
     }
 
-    /// When that credential lapses; `None` for an API key or an opaque token.
+    /// `None` for an API key or an opaque token.
     pub fn expires_at(client: &Client) -> Option<SystemTime> {
         client.expires_at()
     }
@@ -89,26 +75,17 @@ use std::time::{Duration, SystemTime};
 const TERMINAL: [&str; 3] = ["completed", "failed", "cancelled"];
 const NO_QUERY: &[(&str, &str)] = &[];
 
-/// The result of a platform call.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
-/// A failed platform call: an HTTP error status with the server's message,
-/// or a failure before any response (no signed-in profile, a refresh the
-/// identity provider refused, an unreachable platform).
-///
-/// `Display` is the outermost description and [`source`] walks the causes, so
-/// `{:#}` through `anyhow` prints the whole chain.
-///
-/// [`source`]: std::error::Error::source
+/// `Display` is the outermost description; `{:#}` through `anyhow` prints the whole chain.
 pub struct Error(anyhow::Error);
 
 impl Error {
-    /// The HTTP status the platform answered with, when it answered.
+    /// `None` when there was no answer.
     pub fn status(&self) -> Option<u16> {
         self.http().map(|error| error.status.as_u16())
     }
 
-    /// The server's error message for an HTTP error, else the description.
     pub fn message(&self) -> String {
         self.http()
             .map_or_else(|| self.0.to_string(), |error| error.message.clone())
@@ -137,20 +114,12 @@ impl std::error::Error for Error {
     }
 }
 
-/// How [`Client::connect`] authenticates (Python's `Client(...)` keywords).
-///
-/// A `token` (else `RLMESH_API_KEY`) is the bearer credential on `url` (else
-/// `RLMESH_PLATFORM_URL`, else `https://api.rlmesh.dev`). Without one, the CLI
-/// profile `profile` (else the default profile) is used on its own platform,
-/// and setting `url` is an error, so a profile's session never goes to another
-/// host.
+/// Without a `token` or `RLMESH_API_KEY`, the CLI's profile is used on its own platform, and a
+/// `url` is an error: a profile's session never goes to another host.
 #[derive(Clone, Default)]
 pub struct ClientOptions {
-    /// The CLI profile to use; default: the CLI's default profile.
     pub profile: Option<String>,
-    /// The platform base URL for `token`.
     pub url: Option<String>,
-    /// A static bearer credential (an API key), bypassing profiles.
     pub token: Option<String>,
 }
 
@@ -164,16 +133,12 @@ impl fmt::Debug for ClientOptions {
     }
 }
 
-/// Filters for [`Client::evaluations`].
 #[derive(Clone, Debug)]
 pub struct EvaluationsOptions {
-    /// Only evaluations in this status.
     pub status: Option<String>,
-    /// Only evaluations carrying every one of these tags.
+    /// Every one of them.
     pub tags: BTreeMap<String, String>,
-    /// A free-text search.
     pub q: Option<String>,
-    /// The page size. Default 100.
     pub limit: u64,
 }
 
@@ -188,14 +153,12 @@ impl Default for EvaluationsOptions {
     }
 }
 
-/// Polling for [`Client::wait`].
 #[derive(Clone, Debug)]
 pub struct WaitOptions {
-    /// The time between polls. Default 15 s.
     pub poll: Duration,
-    /// Give up after this long. Default `None`: wait indefinitely.
+    /// `None`: no limit.
     pub timeout: Option<Duration>,
-    /// Print a status line to stderr whenever it changes. Default true.
+    /// Print a status line to stderr whenever it changes.
     pub progress: bool,
 }
 
@@ -209,9 +172,7 @@ impl Default for WaitOptions {
     }
 }
 
-/// A client of the platform's `/v1` API, authenticated by a CLI profile or a
-/// static token. A request the platform rejects as unauthorized is retried
-/// once with a forcibly refreshed profile session.
+/// A request the platform rejects as unauthorized is retried once with a refreshed session.
 pub struct Client {
     http: reqwest::Client,
     url: String,
@@ -243,8 +204,6 @@ fn source(options: ClientOptions, settings: &Settings) -> anyhow::Result<Source>
 }
 
 impl Client {
-    /// Connects as `options` says, refreshing a profile session that is
-    /// about to expire. Reads the `RLMESH_*` environment the CLI reads.
     pub async fn connect(options: ClientOptions) -> Result<Self> {
         let settings = Settings::from_env()?;
         match source(options, &settings).map_err(Error)? {
@@ -300,43 +259,36 @@ impl Client {
         self.expires_at
     }
 
-    /// The platform base URL.
     pub fn url(&self) -> &str {
         &self.url
     }
 
-    /// `GET path` (`/v1/...`); `query` keys may repeat.
     pub async fn get(&mut self, path: &str, query: &[(&str, &str)]) -> Result<Value> {
         self.request(Method::GET, path, query, None).await
     }
 
-    /// `POST path` with a JSON body.
     pub async fn post(&mut self, path: &str, body: &Value) -> Result<Value> {
         self.request(Method::POST, path, NO_QUERY, Some(body)).await
     }
 
-    /// `PATCH path` with a JSON body.
     pub async fn patch(&mut self, path: &str, body: &Value) -> Result<Value> {
         self.request(Method::PATCH, path, NO_QUERY, Some(body))
             .await
     }
 
-    /// Validates and sizes a request without launching it.
     pub async fn preview(&mut self, request: &Value) -> Result<Value> {
         self.post("/v1/evaluation-previews", request).await
     }
 
-    /// Launches an evaluation; returns `{"id", "status", "warnings", ...}`.
     pub async fn submit(&mut self, request: &Value) -> Result<Value> {
         self.post("/v1/evaluations", request).await
     }
 
-    /// One evaluation: status, progress, request, and effective config.
     pub async fn evaluation(&mut self, eval_id: &str) -> Result<Value> {
         self.get(&format!("/v1/evaluations/{eval_id}"), &[]).await
     }
 
-    /// Evaluations newest first, following pagination as the stream is read.
+    /// Newest first.
     pub fn evaluations(
         &mut self,
         options: EvaluationsOptions,
@@ -380,8 +332,6 @@ impl Client {
         )
     }
 
-    /// Polls until the evaluation is `completed`, `failed` or `cancelled`
-    /// and returns it.
     #[allow(clippy::print_stderr)]
     pub async fn wait(&mut self, eval_id: &str, options: WaitOptions) -> Result<Value> {
         let deadline = options
@@ -410,7 +360,6 @@ impl Client {
         }
     }
 
-    /// Cancels a running evaluation.
     pub async fn cancel(&mut self, eval_id: &str) -> Result<Value> {
         self.post(
             &format!("/v1/evaluations/{eval_id}/cancellations"),
@@ -419,8 +368,7 @@ impl Client {
         .await
     }
 
-    /// Outcome rollups grouped by `task` (`None`), `scenario`, `benchmark`,
-    /// `perturbation` or `model`.
+    /// Grouped by `task` (`None`), `scenario`, `benchmark`, `perturbation` or `model`.
     pub async fn scores(&mut self, eval_id: &str, group_by: Option<&str>) -> Result<Value> {
         let group_by = group_by.unwrap_or("task");
         self.get(
@@ -430,7 +378,6 @@ impl Client {
         .await
     }
 
-    /// Throughput and timing rollups over every task.
     pub async fn metrics(&mut self, eval_id: &str) -> Result<Value> {
         self.get(&format!("/v1/evaluations/{eval_id}/metrics"), &[])
             .await

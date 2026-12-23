@@ -1,5 +1,3 @@
-//! Access-token lifecycle for a signed-in profile.
-
 use super::sign_in::{discover_sign_in_endpoints, exchange_refresh_token};
 use super::store::{Credentials, ProfileStore, ResolvedProfile, ensure_private_dir};
 
@@ -41,11 +39,9 @@ fn is_fresh_at(jwt: &str, now: SystemTime) -> bool {
     access_token_expires_at(jwt).is_some_and(|expires_at| expires_at > now + REFRESH_LEEWAY)
 }
 
-/// A usable access token for the profile plus when it stops being one.
 pub struct Session {
-    /// The profile's current tokens.
     pub credentials: Credentials,
-    /// When the access token lapses; `None` for an opaque token.
+    /// `None` for an opaque token.
     pub expires_at: Option<SystemTime>,
 }
 
@@ -58,17 +54,14 @@ impl Session {
     }
 }
 
-/// Whether [`ensure_fresh_session`] may reuse a fresh stored token.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Refresh {
-    /// Reuse the stored access token while it is fresh.
     IfStale,
-    /// Exchange the refresh token regardless (the stored token was rejected).
+    /// The stored token was rejected.
     Force,
 }
 
-/// The profile's session with an access token fresh for at least the next
-/// minute, refreshing it (once, under the profile's lock) when needed.
+/// Fresh for at least the next minute.
 pub async fn ensure_fresh_session(
     client: &reqwest::Client,
     profiles: &mut ProfileStore,
@@ -78,8 +71,7 @@ pub async fn ensure_fresh_session(
     refresh_session(client, profiles, profile, refresh, None).await
 }
 
-/// Re-issues the session against another organization the account belongs
-/// to, using the platform's `organization_id` refresh-grant extension.
+/// Uses the platform's `organization_id` extension of the refresh grant.
 pub async fn switch_organization(
     client: &reqwest::Client,
     profiles: &mut ProfileStore,

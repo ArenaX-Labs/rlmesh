@@ -1,25 +1,14 @@
-//! Process-level settings the CLI and [`Client`](super::Client) read once:
-//! where the profile files live, and an API key and its platform that bypass
-//! profiles.
-
 use super::Error;
 use super::http::normalize_base_url;
 
 use std::fmt;
 use std::path::PathBuf;
 
-/// Where the profile store lives and which credential bypasses it, read from
-/// the `RLMESH_*` environment by [`Settings::from_env`].
 #[derive(Clone, Default)]
 pub struct Settings {
-    /// Overrides the config directory (`RLMESH_CONFIG_DIR`).
     pub config_dir: Option<PathBuf>,
-    /// Overrides the data directory holding credentials (`RLMESH_DATA_DIR`).
     pub data_dir: Option<PathBuf>,
-    /// A platform API key (`RLMESH_API_KEY`); `token`, `eval`, and `whoami`
-    /// use it instead of a signed-in profile.
     pub api_key: Option<String>,
-    /// The platform the API key belongs to (`RLMESH_PLATFORM_URL`).
     pub platform_url: Option<String>,
 }
 
@@ -35,11 +24,7 @@ impl fmt::Debug for Settings {
 }
 
 impl Settings {
-    /// Reads `RLMESH_CONFIG_DIR`, `RLMESH_DATA_DIR`, `RLMESH_API_KEY` and
-    /// `RLMESH_PLATFORM_URL`; blank values are unset.
-    ///
-    /// # Errors
-    /// Naming a key or URL variable that is not valid Unicode, never its value.
+    /// Blank values are unset. An error names the variable, never its value.
     pub fn from_env() -> Result<Self, Error> {
         let var = |name: &str| match std::env::var(name) {
             Ok(text) => Ok(Some(text.trim().to_owned()).filter(|text| !text.is_empty())),
@@ -64,8 +49,6 @@ impl Settings {
         })
     }
 
-    /// Settings confined to the given directories, for a test harness or a
-    /// sandboxed CI job.
     pub fn isolated(config_dir: impl Into<PathBuf>, data_dir: impl Into<PathBuf>) -> Self {
         Self {
             config_dir: Some(config_dir.into()),
@@ -74,7 +57,6 @@ impl Settings {
         }
     }
 
-    /// The same settings with `api_key` (and its platform) set.
     pub fn with_api_key(mut self, api_key: &str, platform_url: Option<&str>) -> Self {
         self.api_key = Some(api_key.to_owned());
         self.platform_url = platform_url.map(normalize_base_url);

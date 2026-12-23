@@ -1,7 +1,3 @@
-//! Sign-in discovery and the refresh grant: the platform's advertised OAuth
-//! endpoints and the token exchange a stored session is refreshed with. The
-//! interactive device flow is the CLI's (`rlmesh login`).
-
 use super::http::{get_json, require_pinned_host, require_trusted_endpoint};
 use super::store::{Credentials, ResolvedProfile};
 
@@ -29,18 +25,13 @@ struct AppAuth {
     client_id: String,
 }
 
-/// The advertised, validated endpoints the device and refresh grants go to.
 #[derive(Debug)]
 pub struct SignInEndpoints {
-    /// The CLI's OAuth client id.
     pub client_id: String,
-    /// Where the device grant starts.
     pub device_authorization_endpoint: String,
-    /// Where device codes and refresh tokens are exchanged.
     pub token_endpoint: String,
 }
 
-/// The platform's advertised sign-in endpoints (its `/v1/info` auth block).
 pub async fn fetch_auth_config(
     client: &reqwest::Client,
     platform_url: &str,
@@ -78,8 +69,7 @@ fn sign_in_endpoints(info: PlatformInfo, platform_url: &str) -> Result<SignInEnd
     })
 }
 
-/// The RFC 6749 token response. Only the two standard fields are read;
-/// identity comes from the platform's /v1/me, never from the provider.
+/// Identity comes from the platform's `/v1/me`, never from the provider.
 #[derive(Deserialize)]
 pub struct TokenResponse {
     access_token: String,
@@ -88,7 +78,6 @@ pub struct TokenResponse {
 }
 
 impl TokenResponse {
-    /// The tokens as stored credentials.
     pub fn into_credentials(self) -> Credentials {
         Credentials {
             access_token: self.access_token,
@@ -117,19 +106,15 @@ impl<'a> RefreshTokenRequest<'a> {
     }
 }
 
-/// An RFC 6749 error response from the token endpoint.
 #[derive(Deserialize)]
 pub struct TokenDenial {
-    /// The error code (`authorization_pending`, `slow_down`, ...).
     #[serde(default)]
     pub error: String,
-    /// The provider's human-readable detail.
     #[serde(default)]
     pub error_description: String,
 }
 
 impl TokenDenial {
-    /// The code and detail, capped at 300 characters.
     pub fn detail(&self) -> String {
         let detail = if self.error_description.trim().is_empty() {
             self.error.clone()
