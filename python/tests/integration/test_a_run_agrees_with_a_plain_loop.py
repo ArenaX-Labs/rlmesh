@@ -2,6 +2,8 @@
 
 A failure prints its case and the line that repeats it. ``RLMESH_PLAIN_LOOP=5000:1000`` plays the
 1000 cases from 5000 on in every test, in place of the usual ones.
+
+It does not see the rows in the recorder's ``trajectory.parquet``, which its Rust tests read.
 """
 
 from __future__ import annotations
@@ -110,12 +112,10 @@ def stacked(space: Any, items: Sequence[Any]) -> Any:
     return np.stack(items)
 
 
-def is_flat(space: Any) -> bool:
-    """Whether a list of its values is plain to read: no Dict, and no Tuple in a Tuple."""
+def holds(kind: Any, space: Any) -> bool:
     if isinstance(space, spaces.Tuple):
-        nested = (spaces.Dict, spaces.Tuple)
-        return not any(isinstance(part, nested) for part in space.spaces)
-    return not isinstance(space, spaces.Dict)
+        return any(isinstance(part, kind) or holds(kind, part) for part in space.spaces)
+    return False
 
 
 def random_model(
@@ -128,9 +128,15 @@ def random_model(
         ways = ["array", "list"]
         if not isinstance(actions, spaces.Tuple):
             ways.append("tuple")
-    elif corner != "predict" and is_flat(actions):
+    elif corner != "predict" and not (
+        isinstance(actions, spaces.Dict) or holds(spaces.Dict, actions)
+    ):
         ways = ["array", "list"]
-    if corner != "predict" and is_flat(actions) and isinstance(actions, spaces.Tuple):
+    if (
+        corner != "predict"
+        and isinstance(actions, spaces.Tuple)
+        and not holds((spaces.Dict, spaces.Tuple), actions)
+    ):
         ways.append("zip")
     whole = r.choice(ways)
     print(f"{corner}, written as {whole}: {observations} -> {actions}")
