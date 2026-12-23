@@ -5,9 +5,7 @@ use serde_json::{Map, Value};
 
 use super::media::OCI_INDEX;
 use super::source::Child;
-use crate::image_check::{
-    self, CheckReport, DESCRIBE_LABEL, ImageConfig, Kind, PACKAGE_LABEL, parse_serve_command,
-};
+use crate::image_check::{CheckReport, DESCRIBE_LABEL, Kind, PACKAGE_LABEL};
 use crate::variant::{self, ComputeBlocks, Requires};
 
 #[derive(Debug, Clone)]
@@ -26,15 +24,6 @@ impl VariantImage {
     pub(super) fn selectable(&self) -> bool {
         self.child.selectable()
     }
-}
-
-fn image_kind(config: &ImageConfig) -> Option<Kind> {
-    config
-        .labels
-        .get(DESCRIBE_LABEL)
-        .and_then(|raw| image_check::parse_describe_label(raw).ok())
-        .and_then(|label| label.kind)
-        .or_else(|| parse_serve_command(config).kind())
 }
 
 /// `(variant index, row index)`.
@@ -91,7 +80,7 @@ fn check_child(
             return None;
         }
     };
-    let kind = image_kind(&child.config);
+    let kind = child.config.kind();
     warnings.extend(unknown_kind(&source, kind));
     warnings.extend(excluded_platform(&child));
     Some(variant_image(child, key, kind, blocks))

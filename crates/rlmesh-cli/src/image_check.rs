@@ -142,6 +142,14 @@ impl ImageConfig {
         }
     }
 
+    pub fn kind(&self) -> Option<Kind> {
+        self.labels
+            .get(DESCRIBE_LABEL)
+            .and_then(|raw| parse_describe_label(raw).ok())
+            .and_then(|label| label.kind)
+            .or_else(|| parse_serve_command(self).kind())
+    }
+
     pub fn env_value(&self, key: &str) -> Option<&str> {
         self.env
             .iter()
