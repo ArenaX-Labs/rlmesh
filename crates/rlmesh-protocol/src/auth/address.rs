@@ -67,18 +67,13 @@ pub enum AddressKeyError {
     NotAsPrinted,
     /// Says the reason, never the value.
     #[error("extension field {field} is not canonical: {why}")]
-    Extension {
-        field: usize,
-        why: &'static str,
-    },
+    Extension { field: usize, why: &'static str },
     #[error("the key is over its bounds: {0}")]
     TooLong(&'static str),
     #[error(
         "the address requires extension {tag:?}, which this build does not know; use a newer build"
     )]
-    UnknownCritical {
-        tag: String,
-    },
+    UnknownCritical { tag: String },
 }
 
 pub const MAX_EXTENSIONS: usize = 8;

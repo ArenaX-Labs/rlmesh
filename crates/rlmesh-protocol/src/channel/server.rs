@@ -182,19 +182,11 @@ pub enum ServerEvent {
     },
     /// Clear and unauthenticated: the handshake a hello confirms was dropped, so its client
     /// redials.
-    Hint {
-        query: QueryId,
-        reply: Vec<u8>,
-    },
+    Hint { query: QueryId, reply: Vec<u8> },
     /// No further reply: drop the query.
-    Finish {
-        query: QueryId,
-    },
+    Finish { query: QueryId },
     /// A reply to it is ignored.
-    Cancel {
-        generation: u32,
-        request_id: u64,
-    },
+    Cancel { generation: u32, request_id: u64 },
     /// The queries of `cancelled` are finished.
     Ended {
         generation: u32,

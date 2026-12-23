@@ -18,10 +18,7 @@ pub enum WireError {
     },
     /// By a bounded decoder, which says why without allocating.
     #[error("{message} unread: {why}")]
-    Unread {
-        message: &'static str,
-        why: Unread,
-    },
+    Unread { message: &'static str, why: Unread },
     /// Well formed, of a release later than this one: what this build lacks.
     #[error("{0}")]
     Newer(String),

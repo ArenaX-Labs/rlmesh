@@ -282,10 +282,7 @@ pub enum OfferError {
     #[error("the offered suites {0:?} are not ascending, distinct and nonzero")]
     NotCanonical(Vec<u32>),
     #[error("the chosen suite {chosen} is not among the offered {offer:?}")]
-    NotOffered {
-        chosen: u32,
-        offer: Vec<u32>,
-    },
+    NotOffered { chosen: u32, offer: Vec<u32> },
 }
 
 /// 1 to `MAX_SUITES` ids, ascending, distinct and nonzero. Unknown ids pass: they are bound into

@@ -329,14 +329,9 @@ impl BindingRecord {
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum FenceError {
     #[error("epoch {got} is not the current {current}")]
-    StaleEpoch {
-        current: Epoch,
-        got: Epoch,
-    },
+    StaleEpoch { current: Epoch, got: Epoch },
     #[error("no lease on {channel}")]
-    NoLease {
-        channel: ChannelId,
-    },
+    NoLease { channel: ChannelId },
     #[error("token {got} on {channel} is fenced; the current lease is {current}")]
     StaleToken {
         channel: ChannelId,
@@ -344,9 +339,7 @@ pub enum FenceError {
         got: LeaseToken,
     },
     #[error("the lease on {channel} expired")]
-    Expired {
-        channel: ChannelId,
-    },
+    Expired { channel: ChannelId },
 }
 
 #[derive(Clone, Debug, PartialEq)]
