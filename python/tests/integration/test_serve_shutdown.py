@@ -68,6 +68,40 @@ SERVED = textwrap.dedent(
     """
 )
 
+STOPPED_BY_A_HANDLER = textwrap.dedent(
+    """
+    import os
+    import signal
+
+    import rlmesh
+
+
+    class Env:
+        observation_space = action_space = rlmesh.spaces.Discrete(2)
+
+        def reset(self, *, seed=None, options=None):
+            return 0, {}
+
+        def step(self, action):
+            return 0, 0.0, False, False, {}
+
+        def close(self):
+            print("closed", flush=True)
+
+
+    def stop(*_):
+        server.shutdown()
+        print("waited", server.wait(), flush=True)
+
+
+    server = rlmesh.EnvServer(Env(), ":0/env")
+    signal.signal(signal.SIGUSR1, stop)
+    rlmesh._rlmesh.set_ready_hook(lambda _: os.kill(os.getpid(), signal.SIGUSR1))
+    server.serve()
+    print("served", server.wait(), flush=True)
+    """
+)
+
 DRIVER = textwrap.dedent(
     """
     import sys
@@ -231,3 +265,17 @@ def test_a_second_ctrl_c_ends_a_model_call_that_will_not_return(tmp_path: Path) 
         assert served.stop(signal.SIGINT, times=2) == -signal.SIGINT
     finally:
         served.close()
+
+
+def test_a_signal_handler_that_stops_the_serve_it_interrupts_and_waits_returns() -> (
+    None
+):
+    ended = subprocess.run(
+        [sys.executable, "-c", STOPPED_BY_A_HANDLER],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert ended.returncode == 0, ended.stderr
+    assert ended.stdout.split("\n")[:3] == ["waited True", "closed", "served True"]

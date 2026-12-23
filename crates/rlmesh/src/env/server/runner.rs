@@ -81,7 +81,8 @@ impl BackgroundCancel {
 }
 
 pub(super) fn run(resources: Resources, shared: &Arc<Shared>, foreground: bool) -> Result<()> {
-    run_inner(resources, shared, foreground)
+    // Waiting for the server on a thread that serves it would wait for itself.
+    in_callback(shared.id, || run_inner(resources, shared, foreground))
 }
 
 fn run_inner(resources: Resources, shared: &Arc<Shared>, foreground: bool) -> Result<()> {
@@ -104,6 +105,7 @@ fn run_inner(resources: Resources, shared: &Arc<Shared>, foreground: bool) -> Re
         close_env_on_shutdown,
         shutdown: shared.shutdown.clone(),
         announce,
+        id,
     };
     match served {
         Served::Lanes(lanes) => {
@@ -154,6 +156,7 @@ struct ServeParts {
     close_env_on_shutdown: bool,
     shutdown: ShutdownTrigger,
     announce: Option<crate::binding::Announce>,
+    id: u64,
 }
 
 trait Driven: crate::lockstep::Served {}
@@ -172,6 +175,7 @@ fn drive<E: Driven + Send + Sync + 'static>(
         close_env_on_shutdown,
         shutdown,
         announce,
+        id,
     } = parts;
     let serve = move || -> Result<()> {
         runtime.block_on(async move {
@@ -219,7 +223,7 @@ fn drive<E: Driven + Send + Sync + 'static>(
     }
     let server = std::thread::Builder::new()
         .name("rlmesh-env-server".to_string())
-        .spawn(serve)
+        .spawn(move || in_callback(id, serve))
         .map_err(|err| Error::Internal(format!("failed to spawn server thread: {err}")))?;
     runner.run();
     server.join().unwrap_or_else(|_| {

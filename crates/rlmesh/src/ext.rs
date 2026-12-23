@@ -287,7 +287,8 @@ impl CancelToken {
         Self::default()
     }
 
-    /// Fire every call currently using the token, or the next call when idle.
+    /// Fire every call currently using the token, or the next call when idle. It locks and
+    /// allocates, so never call it inside a POSIX signal handler.
     pub fn cancel(&self) {
         let mut state = self.0.lock().unwrap_or_else(|err| err.into_inner());
         state.generation = state.generation.wrapping_add(1);

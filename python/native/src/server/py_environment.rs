@@ -167,12 +167,12 @@ thread_local! {
     static IN_SERVER_CALLBACK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// Whether this thread is inside an env callback of server `id`.
+/// Whether this thread is inside an env callback of server `id`, or serves it.
 pub fn in_server_callback(id: u64) -> bool {
     id != 0 && IN_SERVER_CALLBACK.with(std::cell::Cell::get) == id
 }
 
-fn as_server_callback<R>(id: u64, work: impl FnOnce() -> R) -> R {
+pub(super) fn as_server_callback<R>(id: u64, work: impl FnOnce() -> R) -> R {
     let previous = IN_SERVER_CALLBACK.with(|cell| cell.replace(id));
     let result = work();
     IN_SERVER_CALLBACK.with(|cell| cell.set(previous));

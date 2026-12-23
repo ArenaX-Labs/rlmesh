@@ -278,9 +278,9 @@ impl PyEnvServer {
         self.refuse_inherited()?;
         let resources = take_resources(&self.state, "serve", ServerState::RunningForeground)?;
         let address = self.address.clone();
-        let shutdown = self.shutdown.clone();
+        let (id, shutdown) = (self.id, self.shutdown.clone());
 
-        let result = py.detach(move || run_server(resources, address, shutdown, true));
+        let result = py.detach(move || run_server(id, resources, address, shutdown, true));
 
         let mut state = self.state.lock().expect("server state mutex poisoned");
         *state = ServerState::Stopped;
@@ -296,11 +296,11 @@ impl PyEnvServer {
         self.refuse_inherited()?;
         let resources = take_resources(&self.state, "start", ServerState::StartingBackground)?;
         let address = self.address.clone();
-        let shutdown = self.shutdown.clone();
+        let (id, shutdown) = (self.id, self.shutdown.clone());
 
         let handle = std::thread::Builder::new()
             .name("rlmesh-env-server".to_string())
-            .spawn(move || run_server(resources, address, shutdown, false))
+            .spawn(move || run_server(id, resources, address, shutdown, false))
             .map_err(|e| {
                 PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(format!(
                     "failed to spawn server thread: {}",
@@ -336,11 +336,11 @@ impl PyEnvServer {
         let timeout = parse_wait_timeout(timeout)?;
         self.refuse_inherited()?;
         if super::py_environment::in_server_callback(self.id) {
-            let state = self.state.lock().expect("server state mutex poisoned");
-            return Ok(matches!(
-                *state,
-                ServerState::Stopping | ServerState::Stopped
-            ));
+            match *self.state.lock().expect("server state mutex poisoned") {
+                ServerState::Stopping => return Ok(true),
+                ServerState::RunningBackground(_) => return Ok(false),
+                _ => {}
+            }
         }
         py.detach(|| wait_background_server(&self.state, timeout))
     }
@@ -566,7 +566,22 @@ fn take_resources(
     }
 }
 
+/// Serves on a thread that counts as one of the server's own: waiting for the server there would
+/// wait for itself.
 fn run_server(
+    id: u64,
+    resources: ServerResources,
+    address: String,
+    shutdown: ShutdownTrigger,
+    foreground: bool,
+) -> ServeResult {
+    super::py_environment::as_server_callback(id, || {
+        run_marked(id, resources, address, shutdown, foreground)
+    })
+}
+
+fn run_marked(
+    id: u64,
     resources: ServerResources,
     address: String,
     shutdown: ShutdownTrigger,
@@ -643,7 +658,7 @@ fn run_server(
     };
     let server = std::thread::Builder::new()
         .name("rlmesh-env-server".to_string())
-        .spawn(serve)
+        .spawn(move || super::py_environment::as_server_callback(id, serve))
         .map_err(|e| format!("failed to spawn server thread: {e}"))?;
     run_foreground(jobs, || {
         if let Err(err) = crate::client::check_signals() {
