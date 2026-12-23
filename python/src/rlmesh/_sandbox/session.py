@@ -174,7 +174,7 @@ def wait_serving(
                 raise
             if state is not None and not state.running:
                 raise RuntimeError(
-                    _exited_during_startup(role, source, sandbox.container_id, state)
+                    _exited(role, source, sandbox.container_id, state, "startup")
                 ) from None
             if not transient:
                 raise
@@ -192,14 +192,14 @@ def wait_serving(
             time.sleep(0.1)
 
 
-def _exited_during_startup(
-    role: str, source: str, container_id: str, state: ContainerState
+def _exited(
+    role: str, source: str, container_id: str, state: ContainerState, during: str
 ) -> str:
     short_id = container_id[:12]
     exited = (
-        f"the {role} container exited with code {state.exit_code} during startup"
+        f"the {role} container exited with code {state.exit_code} during {during}"
         if state.exit_code is not None
-        else f"the {role} container stopped during startup"
+        else f"the {role} container stopped during {during}"
     )
     logs = _container_logs(container_id)
     shown = f"its last log lines:\n{logs}" if logs else "it logged nothing"
@@ -254,10 +254,11 @@ def _container_logs(container_id: str, tail: int = CONTAINER_LOG_TAIL) -> str:
 
 def with_container_logs(exc: BaseException, container_id: str, role: str) -> None:
     """Add the last lines ``role``'s container logged to ``exc``, in place."""
-    logs = _container_logs(container_id)
-    if not logs:
-        return
-    text = f"the {role} container's last log lines:\n{logs}"
+    if logs := _container_logs(container_id):
+        _add_text(exc, f"the {role} container's last log lines:\n{logs}")
+
+
+def _add_text(exc: BaseException, text: str) -> None:
     args = exc.args
     add_note: Callable[[str], None] | None = getattr(exc, "add_note", None)
     if len(args) == 1 and isinstance(args[0], str):
@@ -274,6 +275,7 @@ class SandboxLifecycle:
     _connect_timeout: float
     sandbox: SandboxInfo
     _on_loan: bool = False
+    _death: str | None = None
 
     if TYPE_CHECKING:
 
@@ -305,8 +307,34 @@ class SandboxLifecycle:
             yield self.sandbox.address
         finally:
             self._on_loan = False
+            if self._died() is not None:
+                self._discard()
+                raise RuntimeError(self._death)
             if not self._closed:
                 self._attach(self._connect_timeout)
+
+    def _died(self) -> str | None:
+        """How the container ended, if it did so by itself. Its log goes with it once it is stopped."""
+        if self._death is None and not self._closed:
+            container_id = self.sandbox.container_id
+            with contextlib.suppress(Exception):
+                state = _container_state(container_id)
+                if state is not None and not state.running:
+                    self._death = _exited(
+                        "env", self._source, container_id, state, "use"
+                    )
+        return self._death
+
+    def _explain(self, exc: BaseException) -> None:
+        """Add to ``exc``, the failure of a run on this env, that the container died."""
+        died = self._died()
+        if died is not None and died not in str(exc):
+            _add_text(exc, died)
+
+    def _discard(self) -> None:
+        with contextlib.suppress(BaseException):
+            _docker.DOCKER.stop(container_id=self.sandbox.container_id, kill=True)
+            self._closed = True
 
     def _attach(self, connect_timeout_seconds: float) -> None:
         """Stops the container on a failure; ``_closed`` only once that worked, so a later close tries again."""
@@ -321,12 +349,7 @@ class SandboxLifecycle:
                 ),
             )
         except BaseException:
-            try:
-                _docker.DOCKER.stop(container_id=sandbox.container_id, kill=True)
-            except BaseException:
-                pass
-            else:
-                self._closed = True
+            self._discard()
             raise
 
     @property

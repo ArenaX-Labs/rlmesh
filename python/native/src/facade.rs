@@ -527,7 +527,11 @@ impl rlmesh::binding::model::EnvAdapter for PyEnvTarget {
                 .call_method1(py, "release", (close_env,))
                 .map(drop)
         })
-        .map_err(|err| self.failed(err))
+        // Not kept in the slot: the run's own error comes first, and this one is raised without it.
+        .map_err(|err| {
+            let shown = rlmesh::Error::Internal(err.to_string());
+            rlmesh::binding::AttachedError::attach(shown, err)
+        })
     }
 }
 

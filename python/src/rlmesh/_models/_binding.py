@@ -176,8 +176,10 @@ class Binding(Generic[ObsT, ActT]):
     def _failing(self) -> Iterator[None]:
         try:
             yield
-        except BaseException:
+        except BaseException as exc:
             self._failed = True
+            if isinstance(exc, Exception):
+                self._target.explain(exc)
             raise
 
     def _require_open(self) -> None:

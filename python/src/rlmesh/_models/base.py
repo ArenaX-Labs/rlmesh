@@ -1245,6 +1245,9 @@ class ModelBase(Generic[ObsT, ActT]):
             if isinstance(exc, Interrupted):
                 raise
             raise Interrupted(relay.result) from exc
+        except Exception as exc:
+            target.explain(exc)
+            raise
         finally:
             if viewer is not None:
                 viewer.close(hold=not failed)
@@ -1333,16 +1336,13 @@ class ModelBase(Generic[ObsT, ActT]):
         self._call_gate.check_open("run_routes()")
         self._require_device_support()
         self._workflow_edition()
+        targets = [
+            EnvTarget(self, env, NativeRunContext(trust=bool(self._trust_entrypoints)))
+            for env, _ in routes
+        ]
         native_routes: list[tuple[object, dict[str, Any]]] = [
-            (
-                EnvTarget(
-                    self,
-                    env,
-                    NativeRunContext(trust=bool(self._trust_entrypoints)),
-                ),
-                options,
-            )
-            for env, options in routes
+            (target, options)
+            for target, (_, options) in zip(targets, routes, strict=True)
         ]
         # Each route's target swaps the model's run state on its own thread;
         # the state from before the call stays.
@@ -1351,6 +1351,9 @@ class ModelBase(Generic[ObsT, ActT]):
             reports, interrupt = self._install_worker().run_routes_facade(native_routes)
         finally:
             self._trust_entrypoints, self._run_instruction, self._native_run = previous
+        for target, report in zip(targets, reports, strict=True):
+            if isinstance(report, Exception):
+                target.explain(report)
         return [
             report
             if isinstance(report, BaseException)

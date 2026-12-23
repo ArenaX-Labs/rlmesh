@@ -293,6 +293,13 @@ class EnvTarget:
             self.context.contract = self.server.env_contract
         return self.server.address, False, True
 
+    def explain(self, exc: BaseException) -> None:
+        """Add to ``exc`` what this env knows of its own end."""
+        from .._sandbox.session import SandboxLifecycle
+
+        if isinstance(self.payload, SandboxLifecycle):
+            self.payload._explain(exc)  # pyright: ignore[reportPrivateUsage]
+
     def release(self, close_env: bool) -> None:
         try:
             try:

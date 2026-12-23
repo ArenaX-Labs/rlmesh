@@ -1,8 +1,13 @@
 from __future__ import annotations
 
+import contextlib
+import dataclasses
 import json
+import subprocess
+import sys
 import threading
-from typing import TYPE_CHECKING, cast
+from collections.abc import Callable, Iterator
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 import rlmesh
@@ -294,6 +299,111 @@ class _ManualSession(sandbox.SandboxLifecycle):
 
     def _detach(self) -> None:
         pass
+
+
+DIES = """
+import os, sys
+import gymnasium as gym
+import rlmesh
+
+class Env(gym.Env):
+    observation_space = action_space = gym.spaces.Discrete(3)
+    steps = 0
+    def reset(self, **_):
+        return 0, {}
+    def step(self, action):
+        self.steps += 1
+        if self.steps == 3 and sys.argv[1] == "dies":
+            os._exit(137)
+        return 0, 0.0, False, False, {}
+
+server = rlmesh.EnvServer(Env(), "127.0.0.1:0")
+server.start()
+print(server.address, flush=True)
+sys.stdin.read()
+"""
+
+
+class _LentSession(_ManualSession):
+    """A sandbox whose container is a process of this test."""
+
+    env_contract = object()
+
+    def __init__(self, address: str) -> None:
+        super().__init__()
+        self._connect_timeout = 0.0
+        self.sandbox = dataclasses.replace(self.sandbox, address=address)
+
+    def reset(self) -> None:
+        raise AssertionError("a run dials the address")
+
+    step = reset
+
+
+@contextlib.contextmanager
+def _lent_session(how: str) -> Iterator[_LentSession]:
+    with subprocess.Popen(
+        [sys.executable, "-c", DIES, how],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    ) as served:
+        assert served.stdout is not None
+        yield _LentSession(served.stdout.readline().strip())
+        served.kill()
+
+
+def _step_until_it_fails(model: rlmesh.Model, env: Any) -> Exception:
+    binding = model.bind(env)
+    binding.reset()
+    with pytest.raises(Exception) as failed:
+        while True:
+            binding.step()
+    with contextlib.suppress(Exception):
+        binding.close()
+    return failed.value
+
+
+def _run(model: rlmesh.Model, env: Any) -> Exception:
+    with pytest.raises(Exception) as failed:
+        model.run(env, max_episode_steps=5)
+    return failed.value
+
+
+def _route(model: rlmesh.Model, env: Any) -> Exception:
+    (outcome,) = model.run_routes([env], max_episode_steps=5)
+    assert isinstance(outcome, Exception)
+    return outcome
+
+
+@pytest.mark.parametrize("drive", [_run, _route, _step_until_it_fails])
+def test_an_env_that_dies_in_use_is_the_error_with_its_containers_end(
+    fake_docker: FakeDocker, drive: Callable[[rlmesh.Model, Any], Exception]
+) -> None:
+    fake_docker.reply("docker", "inspect", stdout="false 137\n")
+    fake_docker.reply("docker", "logs", stdout="Killed\n")
+    with _lent_session("dies") as session:
+        text = str(drive(rlmesh.Model(lambda _: 1), session))
+    failure, _, end = text.partition("\n")
+    assert "went away" in failure, text
+    # A binding's caller knows which step it is.
+    assert drive is _step_until_it_fails or "runtime step 3" in failure, text
+    assert end == (
+        "the env container exited with code 137 during use ('img:1', container container-1); "
+        "its last log lines:\nKilled"
+    )
+    assert session._closed
+    assert _stopped(fake_docker) == ["container-1"]
+
+
+def test_an_env_that_cannot_be_taken_back_after_a_good_run_is_an_error(
+    fake_docker: FakeDocker,
+) -> None:
+    fake_docker.reply("docker", "inspect", stdout="true 0\n")
+    fake_docker.reply("docker", "logs", stdout="")
+    with _lent_session("lives") as session:
+        failed = _run(rlmesh.Model(lambda _: 1), session)
+    assert "did not become ready" in str(failed)
 
 
 def test_attach_failure_with_failing_stop_leaves_session_retryable(
