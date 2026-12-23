@@ -86,6 +86,8 @@ pub struct CommandField {
     pub dtype: DType,
     /// Its shape.
     pub shape: Vec<u32>,
+    /// The encoding of a rotation; empty for anything else.
+    pub rotation: String,
     /// Its first element in the vector.
     pub offset: usize,
     /// Its element count.
@@ -220,6 +222,7 @@ impl RobotContract {
                     name: field.name.clone(),
                     dtype: field.dtype,
                     shape: field.shape.clone(),
+                    rotation: field.rotation.clone(),
                     offset: bounds.len(),
                     len,
                 });
@@ -615,7 +618,14 @@ fn observed_leaf(given: &Given<'_>, part: Option<String>) -> Option<ObsLeaf> {
             };
             let frame = (row.framed && FRAMES.contains(&spec.frame.as_str()))
                 .then(|| FrameRef::from(spec.frame.as_str()));
-            let labels = (row.labels && !spec.names.is_empty()).then(|| spec.names.clone());
+            let read = || {
+                let fields = spec.fields.iter();
+                fields.filter(|f| row.fields.contains(&f.name.as_str()))
+            };
+            let labels = match row.labels {
+                true => (!spec.names.is_empty()).then(|| spec.names.clone()),
+                false => own_order(&spec.kind, read()),
+            };
             let gripper = spec.kind == "gripper";
             let declared = part_space::ranges(spec).get(row.fields[0]).copied();
             ObsLeaf::State(StateTag {
@@ -627,16 +637,32 @@ fn observed_leaf(given: &Given<'_>, part: Option<String>) -> Option<ObsLeaf> {
                 part,
                 labels,
                 polarity: gripper.then_some(Polarity::Open),
-                unit: measured(
-                    &spec.kind,
-                    spec.fields
-                        .iter()
-                        .filter(|f| row.fields.contains(&f.name.as_str())),
-                ),
+                unit: measured(&spec.kind, read()),
                 unknown: BTreeMap::new(),
             })
         }
     })
+}
+
+/// The names of the values of `fields`, in their order, for a kind that has one of its own: a base
+/// twist, a wrench, a turning rate and a position. `None` for any other: joints are named by
+/// their robot, and a rotation's values by its encoding.
+fn own_order<'f>(kind: &str, fields: impl Iterator<Item = &'f FieldSpec>) -> Option<Vec<String>> {
+    let named = fields.map(|field| {
+        let names: &[&str] = match (kind, field.name.as_str(), field.elements()?) {
+            ("velocity", "linear", 2) => &["vx", "vy"],
+            ("velocity", "linear", 3) => &["vx", "vy", "vz"],
+            ("velocity", "angular", 1) => &["wz"],
+            ("velocity", "angular", 3) | ("imu", "ang_vel", 3) => &["wx", "wy", "wz"],
+            ("wrench", "force", 3) => &["fx", "fy", "fz"],
+            ("wrench", "torque", 3) => &["tx", "ty", "tz"],
+            ("pose", "pos", 3) => &["x", "y", "z"],
+            _ => return None,
+        };
+        Some(names)
+    });
+    let named = named.collect::<Option<Vec<_>>>()?;
+    Some(named.concat().into_iter().map(String::from).collect())
 }
 
 /// The unit a model meets the values of `fields` in, 1.0 for SI: what the session delivers and
@@ -688,7 +714,10 @@ fn action_components(part: &PartSpec) -> Vec<Component> {
         .map(|f| f.shape.iter().map(|d| *d as usize).product())
         .collect();
     let dim: usize = dims.iter().sum();
-    let labels = (part.names.len() == dim).then_some(&part.names);
+    let labels = match part.names.len() == dim {
+        true => Some(part.names.clone()),
+        false => own_order(&part.kind, command.fields.iter()),
+    };
     let unit = measured(&part.kind, command.fields.iter());
     let component = |json: Json, body: Option<String>| Component {
         json,
@@ -710,7 +739,7 @@ fn action_components(part: &PartSpec) -> Vec<Component> {
         }
         Some((row, body)) => {
             let mut out = json!({"role": row.roles[0], "dim": dim});
-            if let (true, Some(labels)) = (row.kind == "joints", labels) {
+            if let (true, Some(labels)) = (row.kind == "joints", &labels) {
                 out["labels"] = json!(labels);
             }
             if row.kind == "gripper" {
@@ -725,7 +754,7 @@ fn action_components(part: &PartSpec) -> Vec<Component> {
         None => {}
     }
     let mut out = json!({"role": format!("x/{}", part.kind.replace('/', "_")), "dim": dim});
-    if let Some(labels) = labels {
+    if let Some(labels) = &labels {
         out["labels"] = json!(labels);
     }
     if let Some(unit) = unit {
@@ -764,6 +793,9 @@ fn pose_components(part: &PartSpec, dims: &[usize], row: &roles::Commanded) -> O
         .into_iter()
         .map(|(role, dim, encoding)| {
             let mut out = json!({"role": role, "dim": dim, "unit": 1.0});
+            if encoding.is_none() {
+                out["labels"] = json!(own_order(&part.kind, std::iter::once(pos)));
+            }
             for (key, value) in [
                 ("encoding", encoding),
                 ("frame", frame),

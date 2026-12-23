@@ -2,7 +2,7 @@
 //! [`meaning`](super::meaning). What only one of them states is refused, for a command and for a
 //! reading alike: the policy steers the robot by both.
 
-use rlmesh_adapters::v1::{FRAMES, ModelSpec, SpaceView};
+use rlmesh_adapters::v1::{FRAMES, ModelLeaf, ModelSpec, SpaceView};
 use rlmesh_session::spec::Projection;
 use rlmesh_session::spec::normalise::attrs::CHILD;
 use rlmesh_session::wire::{FieldSpec, PartSpec, ParticipantId};
@@ -19,10 +19,30 @@ pub(super) struct Bound<'a> {
     pub(super) leaf: Leaf,
     pub(super) at: &'a PartRole,
     pub(super) part: &'a PartSpec,
+    /// The names of the part's values, in its order, when they have any.
+    names: Vec<String>,
     /// How many values the sender gives at once.
     sent: usize,
     /// For each value that arrives, the one of the sender's it comes from.
     order: Vec<usize>,
+}
+
+/// The names of the values `at` reads or commands: the robot's own of its joints, and for a kind
+/// with an order of its own, the names of that.
+fn names(at: &PartRole, part: &PartSpec) -> Vec<String> {
+    let stated = at.states.get("labels").and_then(Json::as_array);
+    match stated {
+        Some(names) => names
+            .iter()
+            .filter_map(|n| n.as_str().map(String::from))
+            .collect(),
+        None => part.names.clone(),
+    }
+}
+
+/// Whether the robot names the values of a part of `kind`, rather than the kind itself.
+fn jointed(kind: &str) -> bool {
+    matches!(kind, "joints" | "hand")
 }
 
 /// Each leaf of `spec` that binds to one of `parts`.
@@ -45,11 +65,13 @@ fn bindings<'a>(
         let read = fields_of(at, part).iter();
         let read = read.filter(|f| named.contains(&f.name.as_str()));
         let sent = read.filter_map(FieldSpec::elements).sum::<u64>() as usize;
-        let order = order(&leaf, &part.names, sent);
+        let names = names(at, part);
+        let order = order(&leaf, &names, sent);
         Some(Bound {
             leaf,
             at,
             part,
+            names,
             sent,
             order,
         })
@@ -73,9 +95,17 @@ impl Bound<'_> {
         let own = self.leaf.labels().filter(|_| !robot);
         let name = match own {
             Some(own) => own.get(i).map(|name| (*name).to_string()),
-            None => self.part.names.get(i).cloned(),
+            None => self.names.get(i).cloned(),
         };
         name.unwrap_or(format!("element {i}"))
+    }
+
+    /// Which of several values the `i`th on `side` is, for a sentence; see [`Self::name`].
+    fn of(&self, i: usize, robot: bool) -> String {
+        match self.width() {
+            1 => String::new(),
+            _ => format!(" for {}", self.name(i, robot)),
+        }
     }
 
     /// Whether it reads less than the whole part, which `labels` cannot say.
@@ -87,10 +117,99 @@ impl Bound<'_> {
     fn once(&self) -> Leaf {
         match self.part.kind.as_str() {
             "gripper" => self.leaf.gripper_once(),
-            _ if self.robot("unit").is_some() => self.leaf.measured_once(self.width()),
-            _ => self.leaf.clone(),
+            _ => self.leaf.unmapped(self.robot("unit").is_some()),
         }
     }
+
+    /// Puts values through its finished conversion, and gives the first that arrives as something
+    /// else than the spec says it means.
+    fn tried(&self, built: &Built<'_>) -> Option<finished::Astray> {
+        if self.part.kind == "gripper" {
+            return finished::gripper(built, &self.leaf, self.width());
+        }
+        // A part with no measure takes the model's numbers as they are, whatever they count.
+        let counted = self.leaf.in_units_of(1.0);
+        let leaf = match self.robot("unit") {
+            Some(_) => &self.leaf,
+            None => &counted,
+        };
+        finished::measured(built, leaf, self.encoding(), &self.order, self.sent)
+    }
+
+    /// The robot's rotation encoding.
+    fn encoding(&self) -> Option<&str> {
+        self.robot("encoding").and_then(Json::as_str)
+    }
+
+    /// What one of the model's elements measures: the field of the part's it reaches.
+    fn field(&self, element: usize) -> Option<&FieldSpec> {
+        let mut at = self.order.iter().position(|from| *from == element)?;
+        let named = fields(self.at, self.part);
+        let mut each = fields_of(self.at, self.part).iter();
+        each.find(|f| {
+            let of = f.elements().unwrap_or(0) as usize;
+            let here = named.contains(&f.name.as_str());
+            if here && at < of {
+                return true;
+            }
+            at -= if here { of } else { 0 };
+            false
+        })
+    }
+
+    /// How far 1.0 from the model goes, when no robot is told that far at once: a commanded
+    /// position or step of more than one turn, or of more than ten metres.
+    fn too_far(&self) -> Option<(usize, f64, &'static str)> {
+        let mode = self.at.mode.as_deref()?;
+        if !matches!(mode, "position" | "absolute" | "delta") || self.part.kind == "gripper" {
+            return None;
+        }
+        let slopes = self.leaf.measured(self.width()).slope;
+        slopes.into_iter().enumerate().find_map(|(i, slope)| {
+            let (unit, most) = match given(self.part, self.field(i)?) {
+                "rad" => ("rad", std::f64::consts::TAU * 1.001),
+                "m" => ("m", 10.0),
+                _ => return None,
+            };
+            (slope.abs() > most).then_some((i, slope, unit))
+        })
+    }
+
+    /// The leaf in the unit its scale gives when it was copied from a robot in degrees or in
+    /// millimetres, when that makes sense of it.
+    fn copied(&self) -> Option<Leaf> {
+        let (_, _, unit) = self.too_far()?;
+        let own = self.leaf.own(self.width());
+        if own.slope.iter().all(|slope| slope.abs() <= 1.0) {
+            return None;
+        }
+        let small = if unit == "rad" { DEGREE } else { 0.001 };
+        let leaf = self.leaf.in_units_of(small);
+        let slopes = leaf.measured(self.width()).slope;
+        let most = if unit == "rad" {
+            std::f64::consts::TAU
+        } else {
+            10.0
+        };
+        slopes.iter().all(|s| s.abs() <= most).then_some(leaf)
+    }
+}
+
+const DEGREE: f64 = 0.0174533;
+
+/// The unit a model meets a field's values in: SI for what is measured, else the part's own.
+fn given<'p>(part: &PartSpec, field: &'p FieldSpec) -> &'p str {
+    use rlmesh_session::spec::{Kind, kinds};
+    if !field.rotation.is_empty() {
+        return if has_angles(&field.rotation) {
+            "rad"
+        } else {
+            ""
+        };
+    }
+    let kind = Kind::parse(&part.kind).ok();
+    let si = kind.map(|kind| kinds::quantity(kind, &field.name, &field.unit).si());
+    si.filter(|si| !si.is_empty()).unwrap_or(&field.unit)
 }
 
 /// Whether a rotation in `encoding` is angles, which have a unit.
@@ -99,25 +218,23 @@ fn has_angles(encoding: &str) -> bool {
 }
 
 /// The SI name of what `role`'s values measure, for a refusal.
-fn unit_name(at: &PartRole, part: &PartSpec) -> &'static str {
-    use rlmesh_session::spec::{Kind, kinds};
-    if at.role.ends_with("rot") {
-        return "radians";
-    }
-    let quantity = Kind::parse(&part.kind)
-        .ok()
-        .zip(field_of(at, part))
-        .map(|(kind, field)| kinds::quantity(kind, &field.name, &field.unit));
-    match (
-        quantity.map(|q| q.si()).unwrap_or_default(),
-        fields_of(at, part).len(),
-    ) {
-        ("rad", _) => "radians",
-        ("m", _) => "metres",
-        ("m/s", 2) => "m/s and rad/s",
-        ("N", 2) => "N and N*m",
-        (name, _) => name,
-    }
+fn unit_name(at: &PartRole, part: &PartSpec) -> String {
+    let named = fields(at, part);
+    let read = fields_of(at, part).iter();
+    let mut units: Vec<&str> = read
+        .filter(|f| named.contains(&f.name.as_str()))
+        .map(|f| match f.rotation.is_empty() {
+            true => given(part, f),
+            false => "rad",
+        })
+        .collect();
+    units.dedup();
+    let words = units.into_iter().map(|unit| match unit {
+        "rad" => "radians",
+        "m" => "metres",
+        other => other,
+    });
+    words.collect::<Vec<_>>().join(" and ")
 }
 
 /// What is open about one leaf: keys the spec leaves unsaid, and what is wrong with those it
@@ -126,6 +243,8 @@ struct Open<'a> {
     bound: Bound<'a>,
     unsaid: Vec<String>,
     wrong: Vec<String>,
+    /// Whether the leaf was changed to say what is wrong rightly, for the line to print.
+    righted: bool,
 }
 
 impl Open<'_> {
@@ -158,10 +277,12 @@ impl Open<'_> {
             return;
         }
         let name = unit_name(self.bound.at, self.bound.part);
-        let unit = self.bound.leaf.own_unit(self.bound.width());
-        let mut means = match unit == 1.0 {
-            true => format!("1.0 on the robot, {name}"),
-            false => format!("{} through the spec's own scale, in {name}", shown(unit)),
+        let (unit, mut means) = match self.bound.copied().and_then(|leaf| leaf.number("unit")) {
+            Some(unit) => (
+                unit,
+                format!("{unit} if the spec's own scale gives them so; 1.0 on the robot, {name}"),
+            ),
+            None => (1.0, format!("1.0 on the robot, {name}")),
         };
         if self.bound.leaf.get("range").is_some() {
             means.push_str("; its range is not mapped onto the robot's limits");
@@ -185,16 +306,80 @@ impl Open<'_> {
     }
 
     fn range(&mut self) {
-        let split = self.bound.leaf.is("binary") && self.bound.leaf.get("threshold").is_some();
-        if self.bound.part.kind != "gripper" || self.bound.leaf.get("range").is_some() || split {
+        if self.bound.part.kind != "gripper" {
             return;
         }
-        let splits = match self.bound.leaf.is("binary") {
+        if let Some((threshold, (low, high))) = self.bound.leaf.threshold_alone() {
+            self.righted = true;
+            return self.wrong.push(format!(
+                "its threshold {threshold} beside its range ({low}, {high}) can be read as one of \
+                 the model's own values or as a part of the way from closed to open. Leave the \
+                 range out, and the threshold is one of the model's own values: the gripper \
+                 switches there"
+            ));
+        }
+        let binary = self.bound.leaf.is("binary");
+        let ranged = self.bound.leaf.get("range").is_some();
+        let own = self.bound.leaf.corrections();
+        if binary && ranged && own.iter().any(|key| ["scale", "offset"].contains(key)) {
+            self.righted = true;
+            return self.wrong.push(
+                "it is binary and splits at the middle of its range, so its scale and offset \
+                 change nothing: leave them out, or leave the range out and give a threshold"
+                    .into(),
+            );
+        }
+        if ranged || binary && self.bound.leaf.get("threshold").is_some() {
+            return;
+        }
+        let splits = match binary {
             true => "it is binary, and splits at the middle of its own range: ",
             false => "",
         };
         let range = format!("range ({splits}0 closed to 1 open on the robot)");
         self.unsaid.push(range);
+    }
+
+    /// What the spec states and the robot says nothing of, on a part whose kind gives it no
+    /// such thing: nothing would compare it.
+    fn unmatched(&mut self) {
+        let kind = self.bound.part.kind.clone();
+        let unit = self.bound.leaf.number("unit");
+        if let Some(unit) = unit.filter(|_| self.bound.robot("unit").is_none()) {
+            let field = field_of(self.bound.at, self.bound.part);
+            let declared = field.map(|f| f.unit.clone()).unwrap_or_default();
+            let size = size_of(&declared);
+            if !size.is_some_and(|size| finished::near(size, unit)) {
+                self.wrong.push(match size {
+                    Some(size) => format!(
+                        "its unit is {unit} and the part gives {declared} ({}), and nothing \
+                         converts one into the other on a {kind} part: write that as scale",
+                        shown(size)
+                    ),
+                    None if declared.is_empty() => {
+                        format!("its unit is {unit} and the {kind} part has none: leave it out")
+                    }
+                    None => format!(
+                        "its unit is {unit} and the part's is {declared:?}, which a spec has no \
+                         number for: leave it out"
+                    ),
+                });
+            }
+        }
+        for key in ["frame", "reference"] {
+            let stated = self.bound.leaf.text(key).map(String::from);
+            if let Some(own) = stated.filter(|_| self.bound.robot(key).is_none()) {
+                let declared = self.bound.part.frame.as_str();
+                // The rule of a frame says this of a part that must have one.
+                let said = self.wrong.iter().any(|w| w.contains(key));
+                if !said && !(key == "frame" && FRAMES.contains(&declared)) {
+                    self.wrong.push(format!(
+                        "its {key} is {own:?} and the {kind} part states none, so nothing can \
+                         check it: leave it out, or have the robot's part state it"
+                    ));
+                }
+            }
+        }
     }
 
     fn frame(&mut self) {
@@ -259,12 +444,34 @@ impl Open<'_> {
     }
 
     fn order(&mut self) {
-        let names = &self.bound.part.names;
-        if names.is_empty() || self.bound.leaf.get("labels").is_some() || self.bound.partial() {
+        let names = self.bound.names.clone();
+        let robot = jointed(&self.bound.part.kind);
+        let Some(own) = self.bound.leaf.labels() else {
+            if robot && !names.is_empty() && !self.bound.partial() {
+                let means = format!("the robot's order is {}", names.join(", "));
+                self.unsaid("labels", json!(names), &means);
+            }
+            return;
+        };
+        // Joints the robot does not name take the spec's names, which is said later.
+        if robot {
             return;
         }
-        let means = format!("the robot's order is {}", names.join(", "));
-        self.unsaid("labels", json!(names), &means);
+        if names.is_empty() {
+            let why = match self.bound.leaf.encoding(self.bound.encoding()) {
+                Some(encoding) => format!("{encoding} has an order of its own"),
+                None => "the part names none of its values".into(),
+            };
+            return self.wrong.push(format!(
+                "its labels order nothing, because {why}: leave them out"
+            ));
+        }
+        if let Some(unknown) = own.iter().find(|name| !names.iter().any(|n| n == *name)) {
+            self.wrong.push(format!(
+                "its labels name {unknown:?}, and the part's values are {}",
+                names.join(", ")
+            ));
+        }
     }
 }
 
@@ -330,13 +537,29 @@ pub(super) fn fields<'p>(at: &'p PartRole, part: &'p PartSpec) -> Vec<&'p str> {
     }
 }
 
+/// The SI size of a unit by its name, when it has one.
+fn size_of(unit: &str) -> Option<f64> {
+    use rlmesh_session::spec::units::{Quantity, to_si};
+    let quantities = [
+        Quantity::Angle,
+        Quantity::Length,
+        Quantity::AngularVelocity,
+        Quantity::LinearVelocity,
+        Quantity::Acceleration,
+        Quantity::Force,
+        Quantity::Torque,
+    ];
+    let mut known = quantities.into_iter().filter(|q| q.accepts(unit));
+    known.find_map(|q| to_si(q, unit, 1.0))
+}
+
 /// The first field of `part` a role reads or commands.
 fn field_of<'p>(at: &PartRole, part: &'p PartSpec) -> Option<&'p FieldSpec> {
     let first = *fields(at, part).first()?;
     fields_of(at, part).iter().find(|field| field.name == first)
 }
 
-/// `parts` with the spec's joint names on those the robot does not name, so that a spec that
+/// `parts` with the spec's joint names on the joints the robot does not name, so that a spec that
 /// names its joints runs as one that does not. That nothing checks the order is said later.
 pub(super) fn named(
     parts: &[PartSpec],
@@ -348,7 +571,8 @@ pub(super) fn named(
         .map(|spec| bindings(spec, contract, parts))
         .unwrap_or_default()
     {
-        let Some(labels) = bound.leaf.labels().filter(|_| bound.part.names.is_empty()) else {
+        let unnamed = jointed(&bound.part.kind) && bound.part.names.is_empty();
+        let Some(labels) = bound.leaf.labels().filter(|_| unnamed) else {
             continue;
         };
         let path = &bound.part.path;
@@ -450,6 +674,7 @@ fn said(
             bound,
             unsaid: Vec::new(),
             wrong: Vec::new(),
+            righted: false,
         };
         let mut seen = Vec::new();
         for field in fields(at, part) {
@@ -461,13 +686,18 @@ fn said(
                 continue;
             };
             for aspect in Aspect::ALL {
-                let asked = matches!(row.rule(aspect), Rule::Proven | Rule::IfStated);
+                let rule = row.rule(aspect);
+                let asked = matches!(rule, Rule::Proven | Rule::Ordered | Rule::IfStated);
                 if asked && !seen.contains(&aspect) {
                     seen.push(aspect);
                     checked.check(aspect);
                 }
             }
         }
+        if !seen.contains(&Aspect::Order) {
+            checked.check(Aspect::Order);
+        }
+        checked.unmatched();
         if part.kind != "gripper" {
             checked.check(Aspect::Sign);
             if checked.bound.leaf.is("binary") {
@@ -489,10 +719,13 @@ fn said(
             bound,
             unsaid,
             mut wrong,
+            righted,
         } = checked;
+        if !unsaid.is_empty() || righted {
+            refusal.line(&bound.once(), &spec.allow);
+        }
         if !unsaid.is_empty() {
             wrong.insert(0, format!("the spec does not state {}", unsaid.join(", ")));
-            refusal.line(&bound.once(), &spec.allow);
         }
         if !wrong.is_empty() {
             refusal
@@ -544,7 +777,8 @@ fn arrives(
         };
         let place = format!("- {} on {}:{}", at.role, robot, at.path);
         let gripper = bound.part.kind == "gripper";
-        if !gripper && bound.robot("unit").is_none() {
+        let measures = bound.robot("unit").is_some();
+        if !gripper && !measures {
             let its = bound.robot("range");
             if let Some(own) = leaf.get("range").filter(|own| pair(Some(own)) != pair(its)) {
                 refusal.open.push(format!(
@@ -555,19 +789,31 @@ fn arrives(
                 ));
                 let line = finished::unranged(&built, leaf, &bound.order, bound.sent);
                 refusal.line(&line, &spec.allow);
+                continue;
+            }
+        }
+        let name = match gripper {
+            true => ", 0 closed to 1 open".into(),
+            false => match unit_name(at, bound.part) {
+                name if name.is_empty() => name,
+                name => format!(" {name}"),
+            },
+        };
+        let astray = bound.tried(&built);
+        if let Some((element, far, unit)) = bound.too_far() {
+            let of = bound.of(element, false);
+            refusal.open.push(format!(
+                "{place}: 1.0 from the model is {}{of}, and no robot is told that far at once. A \
+                 spec's unit is on the robot's side of its own scale and offset, and the run \
+                 converts to the robot's units itself: a scale that was copied from a robot in \
+                 degrees or millimetres belongs with that unit",
+                pictured(far, unit)
+            ));
+            if let Some(line) = bound.copied() {
+                refusal.line(&line, &spec.allow);
             }
             continue;
         }
-        let (astray, name) = match gripper {
-            true => (
-                finished::gripper(&built, leaf, bound.width()),
-                ", 0 closed to 1 open".into(),
-            ),
-            false => (
-                finished::measured(&built, leaf, &bound.order, bound.sent),
-                format!(" {}", unit_name(at, bound.part)),
-            ),
-        };
         let Some(astray) = astray else {
             let used = built.used();
             if let Some(word) = used.filter(|word| !spec.allow.iter().any(|a| a == word)) {
@@ -587,19 +833,18 @@ fn arrives(
             }
             continue;
         };
-        if let (true, Some((own, its))) = (leaf.commands(), built.converts()) {
+        let its = bound.encoding();
+        if let (Some(own), Some(its)) = (leaf.encoding(its), its)
+            && own != its
+        {
             refusal.open.push(format!(
-                "{place}: the spec's rotation is {own} in units of {} and the robot's is {its}, \
-                 and a rotation is converted only from radians: have the model give radians and \
-                 state unit=1.0, or give the robot's encoding",
-                leaf.number("unit").unwrap_or(1.0),
+                "{place}: the spec's rotation is {own} and the robot's is {its}, and a rotation is \
+                 converted only from radians and with no scale, offset or range of the spec's own: \
+                 have the model give radians with unit=1.0, or give the robot's encoding"
             ));
             continue;
         }
-        let of = match bound.width() {
-            1 => String::new(),
-            _ => format!(" for {}", bound.name(astray.element, leaf.commands())),
-        };
+        let of = bound.of(astray.element, leaf.commands());
         let [value, arrives, means] = [astray.value, astray.arrives, astray.means].map(shown);
         let what = match leaf.commands() {
             true => format!(
@@ -611,13 +856,14 @@ fn arrives(
                  it reads {means}"
             ),
         };
-        refusal.open.push(format!(
-            "{place}: {what}. That comes of its {} together, so say it once",
-            leaf.corrections().join(", ")
-        ));
+        let from = leaf.corrections().join(", ");
+        refusal.open.push(match from.is_empty() {
+            true => format!("{place}: {what}"),
+            false => format!("{place}: {what}. That comes of its {from} together, so say it once"),
+        });
         refusal.line(&bound.once(), &spec.allow);
     }
-    refusal.error(robot, "The spec's lines that say it once read", "")
+    refusal.error(robot, "The spec's lines would read", "")
 }
 
 /// What nothing checks of the parts a run reads or commands, one line a part, to warn of before
@@ -629,6 +875,7 @@ pub(super) fn unproven(
     spec: Option<&ModelSpec>,
     reads: impl Fn(&str, Option<&str>) -> bool,
     chunk: u32,
+    hz: f64,
 ) -> Vec<String> {
     let Some(spec) = spec else {
         let taken = contract.roles.iter().filter_map(|r| {
@@ -645,7 +892,11 @@ pub(super) fn unproven(
         )];
     };
     let bound = bindings(spec, contract, parts);
-    let mut lines = Vec::new();
+    // What the model's own numbers come to is first: nothing else catches a scale that is wrong
+    // and looks right.
+    let mut lines: Vec<String> = bound.iter().filter_map(|b| b.pictured(robot, hz)).collect();
+    let mut functions = spec.input.leaves().into_iter();
+    let functions = functions.any(|(_, leaf)| matches!(leaf, ModelLeaf::Custom(_)));
     for part in parts {
         let entry = crate::lockstep::robot_env::dotted(part.path.as_str());
         let mut gaps: Vec<Gap> = Vec::new();
@@ -672,19 +923,26 @@ pub(super) fn unproven(
                 }
             }
         }
-        // A field no role reads reaches only a function of the model's own.
+        // A field no role reads reaches only a function of the model's own, and one of the spec's
+        // may take any.
         let own = part.fields.iter().filter(|field| {
             let of = (part.fields.len() > 1).then_some(field.name.as_str());
             let covered = roles
                 .iter()
                 .any(|r| r.mode.is_none() && fields(r, part).contains(&field.name.as_str()));
-            !covered && reads(&entry, of)
+            (!covered || functions && part.kind != "camera") && reads(&entry, of)
         });
         let own: Vec<String> = own
             .filter(|f| meaning::row(&part.kind, &f.name, None).is_none_or(meaning::Row::counts))
-            .map(|f| match f.unit.is_empty() {
-                true => f.name.clone(),
-                false => format!("{} in {}", f.name, f.unit),
+            .map(|f| match given(part, f) {
+                "" if f.rotation.is_empty() => f.name.clone(),
+                "" => format!("{} as {}", f.name, f.rotation),
+                unit if unit == f.unit => format!("{} in {unit}", f.name),
+                unit if f.unit.is_empty() => format!("{} in {unit}", f.name),
+                unit => format!(
+                    "{} in {unit}, not in the {} it is published in",
+                    f.name, f.unit
+                ),
             })
             .collect();
         let framed = match (part.kind.contains('/'), part.frame.as_str()) {
@@ -692,7 +950,9 @@ pub(super) fn unproven(
             _ => String::new(),
         };
         let place = format!("{robot}:{} ({}{framed})", part.path, part.kind);
-        lines.extend(of().filter_map(|bound| own_sizes(&place, bound)));
+        let read = of().filter(|bound| !bound.leaf.commands());
+        lines.extend(read.filter_map(|b| Some(format!("{place}: {}.", b.unordered()?))));
+        lines.extend(of().filter_map(|bound| packed(&place, bound)));
         if part.command.is_some() && roles.iter().any(|r| r.mode.is_some()) {
             lines.extend(unlimited(&place, part));
         }
@@ -734,8 +994,8 @@ pub(super) fn unproven(
         }
         if !own.is_empty() {
             lines.push(format!(
-                "{place}: a function of the model's own reads {}, and nothing checks what it takes \
-                 them to mean. Check it against the part's declaration.",
+                "{place}: a function of the model's own is given {}, and nothing checks what it \
+                 takes them to mean. Check that against how the model was trained.",
                 own.join(", ")
             ));
         }
@@ -743,31 +1003,144 @@ pub(super) fn unproven(
     lines
 }
 
-/// What a scale list that gives each element a size of its own makes of one, in the part's unit:
-/// a `unit` does not count it, so nothing proves it.
-fn own_sizes(place: &str, bound: &Bound<'_>) -> Option<String> {
-    let (leaf, at, part) = (&bound.leaf, bound.at, bound.part);
-    let field = field_of(at, part)?;
-    if bound.robot("unit").is_none() || !leaf.sizes_differ(bound.width()) {
-        return None;
+/// `value` of a unit in words a person can picture.
+fn pictured(value: f64, unit: &str) -> String {
+    match unit {
+        "" => shown(value),
+        "rad" => format!(
+            "{} rad ({} degrees)",
+            shown(value),
+            tenth(value.to_degrees())
+        ),
+        "rad/s" => {
+            let turned = tenth(value.to_degrees());
+            format!("{} rad/s ({turned} degrees a second)", shown(value))
+        }
+        "m" if value.abs() < 1.0 => format!("{} m ({} mm)", shown(value), shown(value * 1e3)),
+        _ => format!("{} {unit}", shown(value)),
     }
-    let one = crate::lockstep::part_space::to_si(part, field, 1.0).unwrap_or(1.0);
-    let sizes = leaf.measured(bound.width()).slope.into_iter().enumerate();
-    let sizes = sizes.map(|(i, slope)| {
-        let size = if leaf.commands() { slope } else { 1.0 / slope };
-        let name = bound.name(i, false);
-        format!("{} {} of {name}", shown(size / one), field.unit)
-    });
-    let how = match leaf.commands() {
-        true => "1.0 from the model is",
-        false => "the model reads 1.0 for",
-    };
+}
+
+fn tenth(value: f64) -> f64 {
+    (value * 10.0).round() / 10.0 + 0.0
+}
+
+impl Bound<'_> {
+    /// What the spec makes of the model's own numbers for a commanded part, in one line: `None`
+    /// when they are the robot's as they are.
+    fn pictured(&self, robot: &ParticipantId, hz: f64) -> Option<String> {
+        let mode = self.at.mode.as_deref()?;
+        let place = format!("{robot}:{} ({}, {mode})", self.at.path, self.part.kind);
+        let leaf = &self.leaf;
+        if self.part.kind == "gripper" {
+            let opens = leaf.text("polarity") != Some("close");
+            if let Some(split) = leaf.split() {
+                let way = if opens { "above" } else { "below" };
+                return Some(format!(
+                    "{place}: the gripper opens {way} {} from the model, and closes otherwise.",
+                    shown(split)
+                ));
+            }
+            let (low, high) = pair(leaf.get("range")).filter(|r| *r != (0.0, 1.0) || !opens)?;
+            let (shut, open) = if opens { (low, high) } else { (high, low) };
+            return Some(format!(
+                "{place}: the gripper is closed at {} from the model and open at {}.",
+                shown(shut),
+                shown(open)
+            ));
+        }
+        let mut said = Vec::new();
+        let measures = self.robot("unit").is_some();
+        let line = if measures {
+            leaf.clone()
+        } else {
+            leaf.in_units_of(1.0)
+        };
+        let line = line.measured(self.width());
+        let each = |values: &[f64]| {
+            let words = values.iter().enumerate().map(|(i, value)| {
+                let unit = self.field(i).map_or("", |field| given(self.part, field));
+                pictured(*value, unit)
+            });
+            let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+            for (i, words) in words.enumerate() {
+                let name = self.name(i, false);
+                match groups.iter_mut().find(|(w, _)| *w == words) {
+                    Some((_, names)) => names.push(name),
+                    None => groups.push((words, vec![name])),
+                }
+            }
+            match groups.as_slice() {
+                [(words, _)] => words.clone(),
+                _ => groups
+                    .iter()
+                    .map(|(words, names)| format!("{words} of {}", names.join(" and ")))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            }
+        };
+        let plain = line.slope.iter().all(|slope| finished::near(*slope, 1.0));
+        let offset = line.zero.iter().any(|zero| *zero != 0.0);
+        if !plain || offset {
+            let one: Vec<f64> = (0..line.slope.len())
+                .map(|i| line.slope[i] + line.zero[i])
+                .collect();
+            let mut one = format!("1.0 from the model is {}", each(&one));
+            if offset {
+                one.push_str(&format!(", and 0 from it is {}", each(&line.zero)));
+            }
+            if mode == "delta" {
+                one.push_str(&format!(", and it gives {} such steps a second", shown(hz)));
+            }
+            said.push(one);
+        }
+        if let (true, Some(range)) = (measures, leaf.get("range")) {
+            let range = literal("range", range);
+            said.push(format!(
+                "its range {range} maps nothing, because its unit already says what its values are"
+            ));
+        }
+        if let (Some(own), Some(its)) = (leaf.encoding(self.encoding()), self.encoding())
+            && own != its
+        {
+            said.push(format!("its {own} rotation is sent as the robot's {its}"));
+        }
+        said.extend(self.unordered());
+        (!said.is_empty()).then(|| format!("{place}: {}.", said.join("; ")))
+    }
+
+    /// The order the model's numbers are taken in, when the spec names none and they are not
+    /// simply x, y and z.
+    fn unordered(&self) -> Option<String> {
+        let named = self.leaf.get("labels").is_some();
+        if jointed(&self.part.kind) || self.names.len() < 2 || plain(&self.names) || named {
+            return None;
+        }
+        Some(format!(
+            "its numbers are {}, in that order, unless the spec's labels name another",
+            self.names.join(", ")
+        ))
+    }
+}
+
+/// Whether `names` are the x, y and z of one thing: `vx, vy, vz`, and not `vx, vy, wz`.
+pub(super) fn plain<N: AsRef<str>>(names: &[N]) -> bool {
+    let of = names.first().and_then(|n| n.as_ref().strip_suffix('x'));
+    let axes = ["x", "y", "z"].iter();
+    names.len() == 3
+        && names
+            .iter()
+            .zip(axes)
+            .all(|(name, axis)| of.is_some() && name.as_ref().strip_suffix(axis) == of)
+}
+
+/// That a function of the spec's own packs a rotation, which nothing tries.
+fn packed(place: &str, bound: &Bound<'_>) -> Option<String> {
+    let own = bound.leaf.packed_by()?;
+    let role = bound.leaf.text("role").unwrap_or_default();
     Some(format!(
-        "{place}: {}. By the spec's scale list {}, {how} {}. {}.",
-        meaning::SIZES.what,
-        literal("", leaf.get("axis_scale")?),
-        sizes.collect::<Vec<_>>().join(", "),
-        meaning::SIZES.remedy
+        "{place}: the spec's own {own:?} packs the rotation of {role}, and nothing tries that \
+         function. Put a turn you know through it, both ways, and compare."
     ))
 }
 
@@ -784,7 +1157,9 @@ fn unlimited(place: &str, part: &PartSpec) -> Vec<String> {
     let open = command
         .fields
         .iter()
-        .filter(|f| command.limit(&f.name).is_none());
+        .filter(|f| command.limit(&f.name).is_none())
+        // An absolute orientation has none to declare.
+        .filter(|f| f.rotation.is_empty() || command.is_delta());
     let open: Vec<&str> = open.map(|f| f.name.as_str()).collect();
     if !open.is_empty() {
         lines.push(format!(
@@ -812,4 +1187,17 @@ fn sentence(text: &str) -> String {
         .chain(chars)
         .chain(['.'])
         .collect()
+}
+
+/// Whether anything in `plan` arrives as something else than `spec` says it means.
+#[cfg(test)]
+pub(super) fn astray(
+    spec: &ModelSpec,
+    contract: &RobotContract,
+    parts: &[PartSpec],
+    plan: &rlmesh_adapters::v1::ResolvedAdapter,
+) -> bool {
+    bindings(spec, contract, parts).iter().any(|bound| {
+        Built::of(plan, &bound.leaf).is_some_and(|built| bound.tried(&built).is_some())
+    })
 }

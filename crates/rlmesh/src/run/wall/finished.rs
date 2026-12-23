@@ -1,9 +1,13 @@
 //! The finished conversion, checked before any lease: values put through the plan the model's
-//! adapter built, against what the spec says of the model's own numbers.
+//! adapter built, against what the spec says of the model's own numbers. The meaning is worked out
+//! here from the spec alone, so a mistake in the plan is not repeated in the check.
 //!
-//! - A value with a unit means `unit` of the robot's SI measure for each one. The spec's scale
-//!   gives its sign, and its size too when a list gives each element a size of its own.
+//! - A value's `unit` is on the robot's side of the spec's own scale and offset: a command is
+//!   `unit * (scale * value + offset)` of the robot's SI measure, and a reading is
+//!   `scale * (measure / unit) + offset`.
 //! - A gripper's means closed at one end of the range the spec states and open at the other.
+
+use std::f64::consts::FRAC_PI_2;
 
 use rlmesh_adapters::v1::{
     ActionPlan, ActionSegment, ModelLeaf, ModelSpec, ObsPlan, PartSource, ResolvedAdapter,
@@ -53,13 +57,6 @@ pub(super) struct Affine {
 impl Affine {
     fn at(&self, i: usize, value: f64) -> f64 {
         self.slope[i] * value + self.zero[i]
-    }
-
-    /// The size every slope has, when they share one.
-    fn size(&self) -> Option<f64> {
-        let first = self.slope.first()?.abs();
-        let shared = self.slope.iter().all(|s| near(s.abs(), first));
-        (shared && first > 0.0).then_some(first)
     }
 }
 
@@ -166,38 +163,48 @@ impl Leaf {
             .collect()
     }
 
-    /// Whether its scale list gives each element a size of its own, which its `unit` does not
-    /// count.
-    pub(super) fn sizes_differ(&self, width: usize) -> bool {
-        self.own(width).size().is_none()
-    }
-
-    /// The unit its own scale gives a value that arrives as SI, for a spec that states none.
-    pub(super) fn own_unit(&self, width: usize) -> f64 {
-        let size = self.own(width).size().unwrap_or(1.0);
-        tidy(if self.commands() { size } else { 1.0 / size })
-    }
-
-    /// What a value with a unit means: the robot's SI value of the model's for a command, the
-    /// model's of the robot's for a reading.
+    /// What a value means: the robot's SI value of the model's for a command, the model's of the
+    /// robot's for a reading.
     pub(super) fn measured(&self, width: usize) -> Affine {
         let own = self.own(width);
         let unit = self.number("unit").unwrap_or(1.0);
-        let size = own.size();
-        let slope = own.slope.iter().map(|s| match (self.commands(), size) {
-            (true, Some(_)) => s.signum() * unit,
-            (true, None) => s * unit,
-            (false, Some(_)) => s.signum() / unit,
-            (false, None) => s / unit,
-        });
-        let zero = own.zero.iter().map(|o| match self.commands() {
-            true => o / size.unwrap_or(1.0) * unit,
-            false => *o,
-        });
-        Affine {
-            slope: slope.collect(),
-            zero: zero.collect(),
+        match self.commands() {
+            true => Affine {
+                slope: own.slope.iter().map(|s| s * unit).collect(),
+                zero: own.zero.iter().map(|o| o * unit).collect(),
+            },
+            false => Affine {
+                slope: own.slope.iter().map(|s| s / unit).collect(),
+                zero: own.zero,
+            },
         }
+    }
+
+    /// The rotation encoding of the model's own numbers, for a robot that speaks `its`: a reading
+    /// may accept several, and a packing of the spec's own is what it unpacks to.
+    pub(super) fn encoding(&self, its: Option<&str>) -> Option<&str> {
+        match self.get("encoding")? {
+            Json::Array(accepted) => {
+                let mut names = accepted.iter().filter_map(Json::as_str);
+                let first = names.clone().next();
+                names.find(|name| Some(*name) == its).or(first)
+            }
+            one => one.as_str().or_else(|| one.get("base")?.as_str()),
+        }
+    }
+
+    /// The fixed turn it adds to a reading.
+    fn turned(&self) -> Option<Quat> {
+        let turn = self.get("post_rotate")?;
+        let values = turn.get("value")?.as_array()?.iter();
+        let values: Vec<f64> = values.filter_map(Json::as_f64).collect();
+        let quat = convert_rotation(&values, turn.get("encoding")?.as_str()?, "quat_wxyz");
+        quat.ok()?.try_into().ok()
+    }
+
+    /// The name of the function of the spec's own that packs its rotation.
+    pub(super) fn packed_by(&self) -> Option<&str> {
+        self.get("encoding")?.get("name")?.as_str()
     }
 
     fn set(&mut self, key: &str, each: &str, values: Vec<f64>, default: f64) {
@@ -222,18 +229,51 @@ impl Leaf {
         leaf
     }
 
-    /// The leaf that says the same of a value with a unit once: the size as `unit`, and what is
-    /// left as scale and offset.
-    pub(super) fn measured_once(&self, width: usize) -> Self {
-        let mut means = self.measured(width);
-        let unit = self.number("unit").unwrap_or(1.0);
-        let commands = self.commands();
-        let once = if commands { 1.0 / unit } else { unit };
-        means.slope.iter_mut().for_each(|slope| *slope *= once);
-        if commands {
-            means.zero.iter_mut().for_each(|zero| *zero *= once);
+    /// The leaf with what maps nothing left out: a range, and a unit the part has none of.
+    pub(super) fn unmapped(&self, measures: bool) -> Self {
+        let mut leaf = self.clone();
+        leaf.json.remove("range");
+        if !measures {
+            leaf.json.remove("unit");
         }
-        self.with(means)
+        leaf
+    }
+
+    /// Where a binary gripper's value splits, in the model's own numbers.
+    pub(super) fn split(&self) -> Option<f64> {
+        if !self.is("binary") {
+            return None;
+        }
+        match (self.number("threshold"), pair(self.get("range"))) {
+            (Some(threshold), _) => {
+                let own = self.own(1);
+                Some((threshold - own.zero[0]) / own.slope[0])
+            }
+            (None, range) => range.map(|(low, high)| (low + high) / 2.0),
+        }
+    }
+
+    /// Takes the range out from beside a threshold and gives the threshold in the model's own
+    /// numbers, when the two can be read in two ways: `None` when they cannot.
+    pub(super) fn threshold_alone(&mut self) -> Option<(f64, (f64, f64))> {
+        let threshold = self.number("threshold").filter(|_| self.is("binary"))?;
+        let range = pair(self.get("range")).filter(|range| *range != (0.0, 1.0))?;
+        let (low, high) = (range.0.min(range.1), range.0.max(range.1));
+        // One the model never gives was written as a part of the way from closed to open.
+        let own = match (low..=high).contains(&threshold) {
+            true => threshold,
+            false => low + threshold * (high - low),
+        };
+        self.json.remove("range");
+        self.json.insert("threshold".into(), json!(tidy(own)));
+        Some((threshold, range))
+    }
+
+    /// States its unit as `unit`.
+    pub(super) fn in_units_of(&self, unit: f64) -> Self {
+        let mut leaf = self.clone();
+        leaf.json.insert("unit".into(), json!(unit));
+        leaf
     }
 
     /// The leaf that says the same of a gripper once: its range and polarity, with the
@@ -262,7 +302,7 @@ impl Leaf {
             }
             (split, _) => {
                 leaf.json.insert("range".into(), json!([low, high]));
-                let split = split.map(|split| (split - low) / (high - low));
+                // A threshold counts from closed to open, 0 to 1.
                 if let Some(split) = split.filter(|split| *split > 0.0 && *split < 1.0) {
                     leaf.json.insert("threshold".into(), json!(tidy(split)));
                 }
@@ -308,15 +348,25 @@ impl Leaf {
 }
 
 pub(super) fn literal(key: &str, value: &Json) -> String {
+    let list = |items: &[Json]| {
+        let items: Vec<String> = items.iter().map(|item| literal("", item)).collect();
+        items.join(", ")
+    };
     match value {
         Json::Bool(true) => "True".into(),
-        Json::Array(items) => {
-            let items: Vec<String> = items.iter().map(|item| literal("", item)).collect();
-            match key {
-                "range" => format!("({})", items.join(", ")),
-                _ => format!("[{}]", items.join(", ")),
-            }
-        }
+        Json::Array(items) if key == "range" => format!("({})", list(items)),
+        Json::Array(items) => format!("[{}]", list(items)),
+        // A fixed turn, or a packing of the spec's own, which only the author's code can name.
+        Json::Object(turn) if key == "post_rotate" => format!(
+            "Rotation({}, {})",
+            turn.get("encoding").unwrap_or(&Json::Null),
+            literal("", turn.get("value").unwrap_or(&Json::Null))
+        ),
+        Json::Object(own) => own
+            .get("name")
+            .and_then(Json::as_str)
+            .unwrap_or("...")
+            .into(),
         other => other.to_string(),
     }
 }
@@ -376,15 +426,6 @@ impl<'p> Built<'p> {
         unit.map(|_| CONVERT_UNITS).or(flip.map(|_| FLIP_GRIPPER))
     }
 
-    /// The model's rotation encoding and the robot's, when one is converted into the other.
-    pub(super) fn converts(&self) -> Option<(&'static str, &'static str)> {
-        let (from, to) = match self {
-            Self::Command(_, s) => (s.src_encoding?, s.dst_encoding?),
-            Self::Reading(_, p) => (p.src_encoding?, p.dst_encoding?),
-        };
-        (from != to).then(|| (from.name(), to.name()))
-    }
-
     /// What `values` arrive as.
     fn put(&self, values: &[f64]) -> Vec<f64> {
         let values: Vec<f32> = values.iter().map(|v| *v as f32).collect();
@@ -431,134 +472,254 @@ pub(super) struct Astray {
     pub(super) means: f64,
 }
 
-/// Compares what `values` arrive as with `means`, up to a common sign when `either` (a
-/// quaternion and its negative are one rotation).
+/// Compares what `values` arrive as with `means`, each with the rounding to allow it.
 fn compare(
     built: &Built<'_>,
     values: &[f64],
     shown: impl Fn(usize) -> f64,
-    means: &[f64],
-    either: bool,
+    means: &[(f64, f64)],
 ) -> Option<Astray> {
     let mut arrives = built.put(values);
     // What does not convert arrives as nothing.
     arrives.resize(means.len(), f64::NAN);
-    let differs = |sign: f64| {
-        let mut pairs = arrives.iter().zip(means).enumerate();
-        pairs.find(|(_, (got, want))| !near(sign * **got, **want))
+    let mut pairs = arrives.iter().zip(means).enumerate();
+    let differs = |got: f64, (want, slack): (f64, f64)| {
+        let off = (got - want).abs();
+        !near(got, want) && (off.is_nan() || off > slack)
     };
-    let (element, (got, want)) = differs(1.0)?;
-    (!either || differs(-1.0).is_some()).then(|| Astray {
+    let (element, (got, want)) = pairs.find(|(_, (got, want))| differs(**got, **want))?;
+    Some(Astray {
         element,
         value: shown(element),
         arrives: *got,
-        means: *want,
+        means: want.0,
     })
 }
 
-/// Checks a value with a unit. `order` gives, for each element that arrives, the one it comes
-/// from, and `sent` is how many the sender gives.
+/// What one element means with the rounding of the terms it is the sum of.
+fn meant(line: &Affine, i: usize, value: f64) -> (f64, f64) {
+    let size = (line.slope[i] * value).abs() + line.zero[i].abs();
+    (line.at(i, value), 1e-6 * size)
+}
+
+/// The values a check puts through for a sender of `n`, one row at a time: nothing, one unit and
+/// three and a half (past a half turn) of each element alone, either way, and every element at
+/// once with a value of its own.
+fn rows(n: usize) -> Vec<Vec<f64>> {
+    let mut rows = vec![vec![0.0; n]];
+    for element in 0..n {
+        for value in [1.0, -1.0, 3.5, -3.5] {
+            let mut row = vec![0.0; n];
+            row[element] = value;
+            rows.push(row);
+        }
+    }
+    for (step, sign) in [(0.37, 1.0), (0.61, -1.0)] {
+        let each = (0..n).map(|i| {
+            let turned = if i % 2 == 0 { sign } else { -sign };
+            turned * step * (i + 1) as f64
+        });
+        rows.push(each.collect());
+    }
+    rows
+}
+
+/// Checks a value. `its` is the robot's rotation encoding, `order` gives, for each element that
+/// arrives, the one it comes from, and `sent` is how many the sender gives.
 pub(super) fn measured(
     built: &Built<'_>,
     leaf: &Leaf,
+    its: Option<&str>,
     order: &[usize],
     sent: usize,
 ) -> Option<Astray> {
-    let commands = leaf.commands();
+    if let (Some(own), Some(its)) = (leaf.encoding(its), its)
+        && (own != its || leaf.get("post_rotate").is_some())
+    {
+        return match leaf.commands() {
+            true => rotated(built, leaf, own, its),
+            false => rotated(built, leaf, its, own),
+        };
+    }
     let means = leaf.measured(leaf.width(order, sent));
-    if let Some((from, to)) = built.converts() {
-        if matches!(built, Built::Reading(_, piece) if piece.post_rotate.is_some()) {
-            return None;
+    let commands = leaf.commands();
+    rows(sent).into_iter().find_map(|mut values| {
+        if commands {
+            // As many of the robot's units, whatever one of the model's is.
+            for (value, slope) in values.iter_mut().zip(&means.slope) {
+                *value /= if *slope == 0.0 { 1.0 } else { slope.abs() };
+            }
         }
-        let either = to.starts_with("quat");
-        return turns().find_map(|turn| {
-            let from = convert_rotation(&turn, "axis_angle", from).ok()?;
-            let to = convert_rotation(&turn, "axis_angle", to).ok()?;
-            let (values, want): (Vec<f64>, Vec<f64>) = match commands {
-                true => {
-                    let raw = from.iter().enumerate();
-                    let raw = raw.map(|(i, v)| (v - means.zero[i]) / means.slope[i]);
-                    (raw.collect(), to)
-                }
-                false => {
-                    let read = to.iter().enumerate();
-                    (from, read.map(|(i, v)| means.at(i, *v)).collect())
-                }
-            };
-            compare(built, &values, |_| turn[0], &want, either)
-        });
-    }
-    let mut points = vec![(0, 0.0)];
-    for element in 0..sent {
-        let arriving = order.iter().position(|from| *from == element);
-        let slope = match commands {
-            true => means.slope[element],
-            false => arriving.map_or(1.0, |i| means.slope[i]),
-        };
-        let size = if slope == 0.0 || !commands {
-            1.0
-        } else {
-            1.0 / slope.abs()
-        };
-        points.extend([(element, size), (element, -size)]);
-    }
-    points.into_iter().find_map(|(element, value)| {
-        let mut values = vec![0.0; sent];
-        values[element] = value;
         let arriving = order.iter().enumerate();
-        let want: Vec<f64> = arriving
-            .map(|(i, from)| match commands {
-                true => means.at(*from, values[*from]),
-                false => means.at(i, values[*from]),
-            })
+        let want: Vec<(f64, f64)> = arriving
+            .map(|(i, from)| meant(&means, if commands { *from } else { i }, values[*from]))
             .collect();
-        compare(built, &values, |i| values[order[i]], &want, false)
+        compare(built, &values, |i| values[order[i]], &want)
     })
 }
 
-/// No turn, and one of half a radian either way about each axis.
-fn turns() -> impl Iterator<Item = [f64; 3]> {
-    let about = (0..3).flat_map(|axis| {
-        [0.5, -0.5].map(|angle| {
-            let mut turn = [0.0; 3];
-            turn[axis] = angle;
-            turn
-        })
-    });
-    [[0.0; 3]].into_iter().chain(about)
+/// A rotation as a quaternion, its real part first.
+type Quat = [f64; 4];
+
+fn quat(turn: [f64; 3]) -> Quat {
+    let angle = turn.iter().map(|v| v * v).sum::<f64>().sqrt();
+    let sine = if angle == 0.0 {
+        0.0
+    } else {
+        (angle / 2.0).sin() / angle
+    };
+    let [x, y, z] = turn.map(|v| v * sine);
+    [(angle / 2.0).cos(), x, y, z]
+}
+
+/// The rotation `b` and then `a` give: `R(a) @ R(b)`.
+fn product([aw, ax, ay, az]: Quat, [bw, bx, by, bz]: Quat) -> Quat {
+    [
+        aw * bw - ax * bx - ay * by - az * bz,
+        aw * bx + ax * bw + ay * bz - az * by,
+        aw * by - ax * bz + ay * bw + az * bx,
+        aw * bz + ax * by - ay * bx + az * bw,
+    ]
+}
+
+/// Which way is down for a body turned by a rotation.
+fn down([w, x, y, z]: Quat) -> [f64; 3] {
+    [
+        2.0 * (w * y - x * z),
+        -2.0 * (y * z + w * x),
+        2.0 * (x * x + y * y) - 1.0,
+    ]
+}
+
+/// The turns a rotation is tried at, as angles about x, y and z: none, half a radian either way
+/// about each axis, a turn about all three; then where an encoding wraps or two of its angles
+/// become one: beside a half turn about each axis and about none, and a quarter turn about y.
+const TURNS: [[f64; 3]; 15] = [
+    [0.0, 0.0, 0.0],
+    [0.5, 0.0, 0.0],
+    [-0.5, 0.0, 0.0],
+    [0.0, 0.5, 0.0],
+    [0.0, -0.5, 0.0],
+    [0.0, 0.0, 0.5],
+    [0.0, 0.0, -0.5],
+    [0.3, -0.5, 1.1],
+    [3.1, 0.0, 0.0],
+    [-3.1, 0.0, 0.0],
+    [0.0, 3.1, 0.0],
+    [0.0, 0.0, -3.1],
+    [2.1, -1.5, 1.6],
+    [0.0, FRAC_PI_2 - 1e-4, 0.0],
+    [0.2, 1e-4 - FRAC_PI_2, 0.1],
+];
+/// How many of them are away from every wrap.
+const TAME: usize = 8;
+
+/// Checks a rotation that is converted from one encoding into another, or turned.
+fn rotated(built: &Built<'_>, leaf: &Leaf, from: &str, to: &str) -> Option<Astray> {
+    let turned = match leaf.get("post_rotate") {
+        Some(_) => leaf.turned().unwrap_or([f64::NAN; 4]),
+        None => quat([0.0; 3]),
+    };
+    let count = |key: &str| leaf.number(key).map(|n| n as usize);
+    let astray = |turn: [f64; 3], arrives: f64| Astray {
+        element: 0,
+        value: turn.into_iter().find(|v| *v != 0.0).unwrap_or(0.0),
+        arrives,
+        means: f64::NAN,
+    };
+    TURNS.into_iter().enumerate().find_map(|(at, turn)| {
+        let meant = product(quat(turn), turned);
+        let Ok(sent) = convert_rotation(&turn, "axis_angle", from) else {
+            return Some(astray(turn, f64::NAN));
+        };
+        let whole = |got: Vec<f64>| {
+            let got = convert_rotation(&got, to, "quat_wxyz").ok()?;
+            let off = |sign: f64| {
+                let each = got.iter().zip(meant).map(|(g, m)| (sign * g - m).abs());
+                each.fold(0.0, f64::max)
+            };
+            (off(1.0).min(off(-1.0)) < 1e-3).then_some(())
+        };
+        if leaf.commands() {
+            let means = leaf.measured(sent.len());
+            let raw = sent.iter().enumerate();
+            let raw: Vec<f64> = raw
+                .map(|(i, v)| (v - means.zero[i]) / means.slope[i])
+                .collect();
+            let got = built.put(&raw);
+            let first = got.first().copied().unwrap_or(f64::NAN);
+            return whole(got).is_none().then(|| astray(turn, first));
+        }
+        let got = built.put(&sent);
+        let first = got.first().copied().unwrap_or(f64::NAN);
+        let part = count("index").or(count("dim"));
+        if to != "gravity_xyz" && part.is_none() {
+            let means = leaf.measured(got.len());
+            let own = got.iter().enumerate();
+            let own = own.map(|(i, v)| (v - means.zero[i]) / means.slope[i]);
+            return whole(own.collect()).is_none().then(|| astray(turn, first));
+        }
+        // Some of its elements alone do not make a rotation, and beside a wrap they jump.
+        if to != "gravity_xyz" && at >= TAME {
+            return None;
+        }
+        let mut want = match to {
+            "gravity_xyz" => down(meant).to_vec(),
+            _ => convert_rotation(&meant, "quat_wxyz", to).unwrap_or_default(),
+        };
+        match (count("index"), count("dim")) {
+            (Some(index), _) => want = vec![want.get(index).copied().unwrap_or(f64::NAN)],
+            (None, Some(dim)) => want.truncate(dim),
+            _ => {}
+        }
+        let means = leaf.measured(want.len());
+        let want: Vec<(f64, f64)> = want
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (means.at(i, *v), 1e-4))
+            .collect();
+        compare(built, &sent, |_| turn[0], &want)
+    })
 }
 
 /// Checks a gripper of `width` elements: the ends of the range its spec states are the robot's 0
-/// closed and 1 open, and a binary one's threshold parts them.
+/// closed and 1 open, and what is between them is as far between; a binary one is at one end or
+/// the other from just beside where the spec splits it.
 pub(super) fn gripper(built: &Built<'_>, leaf: &Leaf, width: usize) -> Option<Astray> {
-    let binary = leaf.is("binary");
     let opens = leaf.text("polarity") != Some("close");
-    let range = pair(leaf.get("range"));
-    let (low, high) = match (range, leaf.number("threshold")) {
-        (Some(range), _) => range,
-        (None, Some(threshold)) => {
-            let own = leaf.own(1);
-            let split = (threshold - own.zero[0]) / own.slope[0];
-            let step = 1.0 / own.slope[0].abs();
+    let split = leaf.split();
+    let (low, high) = pair(leaf.get("range")).unwrap_or(match split {
+        Some(split) => {
+            let step = 1.0 / leaf.own(1).slope[0].abs();
             (split - step, split + step)
         }
-        (None, None) => (0.0, 1.0),
+        None => (0.0, 1.0),
+    });
+    let part = |value: f64| (value - low) / (high - low);
+    let open = |way: f64| if opens { way } else { 1.0 - way };
+    let points: Vec<(f64, f64)> = match split {
+        None => [0.0, 0.25, 0.5, 0.75, 1.0]
+            .map(|way| (low + way * (high - low), open(way)))
+            .to_vec(),
+        Some(split) => {
+            // A split at the very end of the range parts nothing.
+            let beside = (high - low) * 1e-3;
+            let (last, first) = (split - beside, split + beside);
+            let inside = |v: &f64| part(*v) > 0.0 && part(*v) < 1.0;
+            let shut = [low + beside, last].into_iter().filter(inside);
+            let full = [high - beside, first].into_iter().filter(inside);
+            shut.map(|v| (v, open(0.0)))
+                .chain(full.map(|v| (v, open(1.0))))
+                .collect()
+        }
     };
-    // A split at the very end of the range parts nothing.
-    let inside = if binary { (high - low) * 1e-3 } else { 0.0 };
-    let (low, high) = (low + inside, high - inside);
-    let ends = if opens { [low, high] } else { [high, low] };
-    let mut points = vec![(ends[0], 0.0), (ends[1], 1.0)];
-    if !binary {
-        points.push(((low + high) / 2.0, 0.5));
-    }
     points.into_iter().find_map(|(models, robots)| {
         let (value, means) = match leaf.commands() {
             true => (models, robots),
             false => (robots, models),
         };
         let values = vec![value; width];
-        compare(built, &values, |_| value, &vec![means; width], false)
+        compare(built, &values, |_| value, &vec![(means, 1e-6); width])
     })
 }
 

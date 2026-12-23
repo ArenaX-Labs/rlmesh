@@ -281,7 +281,8 @@ class Wrench(_Part):
     """A force/torque sensor in ``frame``: ``force [3]`` N, ``torque [3]`` N*m.
 
     ``point`` names the point the wrench is taken at. ``command`` is
-    ``WRENCH``. ``limits`` is by field: ``{"force": (lo, hi)}``.
+    ``WRENCH``. ``limits`` is by field: ``{"force": (lo, hi)}``. A model's spec
+    names the values ``fx, fy, fz, tx, ty, tz``.
     """
 
     _kind: ClassVar[str | None] = "wrench"
@@ -310,7 +311,10 @@ class Wrench(_Part):
 
 @dataclass(frozen=True, kw_only=True, repr=False)
 class Imu(_Part):
-    """An IMU in ``frame`` publishing ``fields``: ``orientation``, ``ang_vel``, ``lin_acc``, ``gravity``."""
+    """An IMU in ``frame`` publishing ``fields``: ``orientation``, ``ang_vel``, ``lin_acc``, ``gravity``.
+
+    A model's spec names the values of ``ang_vel`` ``wx, wy, wz``.
+    """
 
     _kind: ClassVar[str | None] = "imu"
 
@@ -332,7 +336,11 @@ class Pose(_Part):
     """The pose of ``child`` in ``frame``: ``pos [3]`` m and ``rot``.
 
     ``command`` is ``ABSOLUTE``, or ``DELTA`` from the ``reference``.
-    ``limits`` is by field: ``{"pos": {"max_norm": 0.01}}``.
+    ``limits`` is by field. A delta may bound how far each step goes and turns:
+    ``{"pos": {"max_norm": 0.01}, "rot": {"max_norm": 0.05}}``. An absolute one
+    takes ``{"pos": (lo, hi)}`` and no limit on ``rot``: clamping the values of
+    a rotation one by one makes another rotation. A model's spec names the
+    values of ``pos`` ``x, y, z``.
     """
 
     _kind: ClassVar[str | None] = "pose"
@@ -452,7 +460,8 @@ class Value(_Part):
 class Velocity(_Part):
     """A base twist in ``frame``: ``linear`` and ``angular``. ``command`` is ``VELOCITY``.
 
-    ``dof`` is ``planar`` (the default) or ``spatial``.
+    ``dof`` is ``planar`` (the default) or ``spatial``. A model's spec names
+    the values ``vx, vy, wz``, or ``vx, vy, vz, wx, wy, wz`` for a spatial one.
     """
 
     _kind: ClassVar[str | None] = "velocity"

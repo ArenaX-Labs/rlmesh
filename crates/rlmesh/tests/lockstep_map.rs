@@ -430,7 +430,12 @@ fn a_robot_s_parts_give_back_the_tags_its_gym_env_mapped_them_from() {
                     _ => None,
                 };
                 let back = back.unwrap_or_else(|| panic!("{key} lost its tag"));
-                assert_eq!(tag_of(back), tag_of(tagged), "{key}");
+                let (mut back, tagged) = (tag_of(back), tag_of(tagged));
+                // A robot names the axes of a wrench or a base, which this env left out.
+                if tagged.2.is_none() && !["joints", "hand"].contains(&part.kind.as_str()) {
+                    back.2 = None;
+                }
+                assert_eq!(back, tagged, "{key}");
             }
         }
         let ObsNode::Dict(all) = &tags.observation else {

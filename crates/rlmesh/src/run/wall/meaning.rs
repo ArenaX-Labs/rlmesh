@@ -2,7 +2,7 @@
 //! about it.
 #![doc = include_str!("meaning.md")]
 
-use Rule::{Fixed, IfStated, None as No, Proven, Said};
+use Rule::{Fixed, IfStated, None as No, Ordered, Proven, Said};
 
 /// What two sides can mean differently by one number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +47,9 @@ pub(super) enum Rule {
     IfStated,
     /// The part's kind gives it one meaning on every robot.
     Fixed,
+    /// The part's kind names its values in an order of its own. A spec that names them is put in
+    /// that order, and one that does not is told it.
+    Ordered,
     /// The number has none.
     None,
     /// Nothing can check it, so it is said before the run takes the robot.
@@ -141,12 +144,6 @@ pub(super) const STEPS: Gap = Gap {
              first, or the robot goes many times too far",
 };
 const STEP: Rule = Said(STEPS);
-/// Of a scale list that gives each element a size of its own, whatever its unit's row says.
-pub(super) const SIZES: Gap = Gap {
-    what: "the spec gives each element a scale of its own, and nothing checks those numbers",
-    remedy: "Compare each one with how the model was trained",
-};
-
 /// The rules of numbers that never reach a model or a robot.
 const UNREACHED: [Rule; 11] = [No; 11];
 
@@ -161,18 +158,18 @@ pub(super) static TABLE: &[Row] = &[
     role("joints", &["pos"], READ, [Proven, ZERO, TURN, Fixed, No, No, Proven, No, No, Fixed, No]),
     role("joints", &["vel", "effort"], READ, [Proven, No, TURN, Fixed, No, No, Proven, No, No, Fixed, No]),
     own("hand", &["pos", "vel", "effort"]),
-    role("wrench", &["force", "torque"], READ, [Proven, TARE, PUSH, Fixed, Proven, No, Fixed, No, Fixed, Fixed, No]),
+    role("wrench", &["force", "torque"], READ, [Proven, TARE, PUSH, Fixed, Proven, No, Ordered, No, Fixed, Fixed, No]),
     role("imu", &["orientation"], READ, [Proven, Fixed, Fixed, Fixed, Proven, No, Fixed, Proven, No, Fixed, No]),
-    role("imu", &["ang_vel"], READ, [Proven, No, Fixed, Fixed, Proven, No, Fixed, No, No, Fixed, No]),
+    role("imu", &["ang_vel"], READ, [Proven, No, Fixed, Fixed, Proven, No, Ordered, No, No, Fixed, No]),
     role("imu", &["gravity"], READ, [No, No, Fixed, IfStated, Proven, No, Fixed, Proven, No, Fixed, No]),
     own("imu", &["lin_acc"]),
-    role("pose", &["pos"], READ, [Proven, Fixed, Fixed, Fixed, Proven, No, Fixed, No, POINT, Fixed, No]),
+    role("pose", &["pos"], READ, [Proven, Fixed, Fixed, Fixed, Proven, No, Ordered, No, POINT, Fixed, No]),
     role("pose", &["rot"], READ, [Proven, Fixed, Fixed, Fixed, Proven, No, Fixed, Proven, POINT, Fixed, No]),
     role("gripper", &["pos"], READ, [Fixed, Fixed, Proven, Proven, No, No, No, No, No, Fixed, No]),
     own("switch", &["on"]),
     own("value", &["value"]),
     own("velocity", &["linear"]),
-    role("velocity", &["angular"], READ, [Proven, No, Fixed, Fixed, Proven, No, Fixed, No, No, Fixed, No]),
+    role("velocity", &["angular"], READ, [Proven, No, Fixed, Fixed, Proven, No, Ordered, No, No, Fixed, No]),
     own("tactile", &["values"]),
     role("text", &["text"], READ, UNREACHED),
     own("reward", &["reward"]),
@@ -184,15 +181,15 @@ pub(super) static TABLE: &[Row] = &[
     role("hand", &["pos"], Some("position"), [Proven, ZERO, TURN, Fixed, No, No, Proven, No, No, Proven, No]),
     role("hand", &["vel"], Some("velocity"), [Proven, No, TURN, Fixed, No, No, Proven, No, No, Proven, No]),
     role("hand", &["effort"], Some("torque"), [Proven, No, TURN, Fixed, No, No, Proven, No, No, Proven, No]),
-    role("wrench", &["force", "torque"], Some("wrench"), [Proven, No, PUSH, Fixed, Proven, No, Fixed, No, Fixed, Proven, No]),
-    role("pose", &["pos"], Some("absolute"), [Proven, Fixed, Fixed, Fixed, Proven, No, Fixed, No, POINT, Proven, No]),
+    role("wrench", &["force", "torque"], Some("wrench"), [Proven, No, PUSH, Fixed, Proven, No, Ordered, No, Fixed, Proven, No]),
+    role("pose", &["pos"], Some("absolute"), [Proven, Fixed, Fixed, Fixed, Proven, No, Ordered, No, POINT, Proven, No]),
     role("pose", &["rot"], Some("absolute"), [Proven, Fixed, Fixed, Fixed, Proven, No, Fixed, Proven, POINT, Proven, No]),
-    role("pose", &["pos"], Some("delta"), [Proven, No, Fixed, Fixed, Proven, Proven, Fixed, No, POINT, Proven, STEP]),
+    role("pose", &["pos"], Some("delta"), [Proven, No, Fixed, Fixed, Proven, Proven, Ordered, No, POINT, Proven, STEP]),
     role("pose", &["rot"], Some("delta"), [Proven, No, Fixed, Fixed, Proven, Proven, Fixed, Proven, POINT, Proven, STEP]),
     role("gripper", &["pos"], Some("position"), [Fixed, Fixed, Proven, Proven, No, No, No, No, No, Proven, No]),
     Row { kind: "switch", fields: &["on"], mode: Some("set"), rules: UNREACHED },
     role("value", &["value"], Some("set"), [OWN, No, No, IfStated, No, No, No, No, No, Proven, No]),
-    role("velocity", &["linear", "angular"], Some("velocity"), [Proven, No, Fixed, Fixed, Proven, No, Fixed, No, No, Proven, No]),
+    role("velocity", &["linear", "angular"], Some("velocity"), [Proven, No, Fixed, Fixed, Proven, No, Ordered, No, No, Proven, No]),
     role("", &[], Some("*"), [OWN, No, No, IfStated, Proven, No, No, No, No, Proven, No]),
 ];
 

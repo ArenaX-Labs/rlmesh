@@ -152,6 +152,7 @@ fn checked(robot: &[PartSpec], spec: &Json) -> Result<Vec<String>, String> {
         Some(&parsed),
         |_, _| true,
         8,
+        10.0,
     ))
 }
 
@@ -354,12 +355,37 @@ fn every_rule_does_what_the_table_says_of_it() {
                         }
                     }
                 }
+                Rule::Ordered => {
+                    let role = role.unwrap_or_else(|| panic!("{place}: no role"));
+                    let names = role.states["labels"].as_array().expect("an order").clone();
+                    let labelled = |labels: Json| {
+                        let spec = spec_of(&robot, path, mode, &[], |at, leaf| {
+                            if covers(at) {
+                                leaf["labels"] = labels.clone();
+                            }
+                        });
+                        checked(&robot, &spec)
+                    };
+                    let said = labelled(Json::Null).unwrap_or_else(|why| panic!("{place}: {why}"));
+                    let own: Vec<&str> = names.iter().filter_map(Json::as_str).collect();
+                    let plain = super::super::agree::plain(&own);
+                    assert_eq!(
+                        said.iter().any(|line| line.contains("in that order")),
+                        !plain,
+                        "{place}: {said:#?}"
+                    );
+                    let turned: Vec<Json> = names.iter().rev().cloned().collect();
+                    labelled(json!(turned)).unwrap_or_else(|why| panic!("{place}: {why}"));
+                    let mut strange = names;
+                    strange[0] = json!("yaw");
+                    let why = labelled(json!(strange)).unwrap_err();
+                    assert!(why.contains("its labels name \"yaw\""), "{place}: {why}");
+                }
                 Rule::IfStated => {
                     let ranged = |range: Json| {
                         let spec = spec_of(&robot, path, mode, &[], |at, leaf| {
                             if covers(at) {
                                 leaf["range"] = range.clone();
-                                leaf["unit"] = json!(1);
                             }
                         });
                         checked(&robot, &spec)
@@ -393,7 +419,7 @@ fn weak(row: &Row, role: &PartRole, part: &PartSpec) -> Vec<String> {
             other => panic!("a part states {other}: say which aspect of the table it is"),
         };
         let ranged = aspect == Aspect::Range && row.rule(aspect) == Rule::IfStated;
-        if row.rule(aspect) != Rule::Proven && !ranged {
+        if !matches!(row.rule(aspect), Rule::Proven | Rule::Ordered) && !ranged {
             weak.push(format!("{key} is stated and {:?}", row.rule(aspect)));
         }
     }
@@ -627,6 +653,7 @@ fn mark(row: &Row, aspect: Aspect) -> String {
         Rule::Proven => "**proven**".into(),
         Rule::IfStated => "if stated".into(),
         Rule::Fixed => "fixed".into(),
+        Rule::Ordered => "ordered".into(),
         Rule::None => String::new(),
         Rule::Said(_) => "said".into(),
     }
@@ -638,7 +665,7 @@ fn rendered() -> String {
         .iter()
         .map(|a| format!("{a:?}").to_lowercase())
         .collect();
-    out.push_str(&format!("| Part | {} |\n", names.join(" | ")));
+    out.push_str(&format!("\n| Part | {} |\n", names.join(" | ")));
     out.push_str(&format!("|---|{}\n", "---|".repeat(names.len())));
     let mut gaps: Vec<Gap> = Vec::new();
     for row in TABLE {
@@ -664,7 +691,6 @@ fn rendered() -> String {
             }
         }
     }
-    gaps.push(SIZES);
     out.push_str(
         "\nWhat is said, and what the user can do:\n\n| Nothing checks | What to do |\n|---|---|\n",
     );
