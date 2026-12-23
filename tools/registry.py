@@ -15,7 +15,7 @@ import argparse
 import re
 import sys
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -88,12 +88,6 @@ class Registry:
     root: Path
     manifest: dict[str, Any]
     crates: dict[str, Crate]
-    default_members: frozenset[str] = field(default_factory=frozenset)
-
-    @property
-    def version(self) -> str:
-        """In SemVer."""
-        return workspace_version(self.root)
 
     def python_package(self) -> tuple[str, str]:
         path = self.component(PYTHON).path
@@ -347,7 +341,7 @@ def _dependency_names(tables: list[dict[str, Any]]) -> set[str]:
     }
 
 
-def load_crates(root: Path) -> tuple[dict[str, Crate], frozenset[str]]:
+def load_crates(root: Path) -> dict[str, Crate]:
     workspace = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))[
         "workspace"
     ]
@@ -388,17 +382,12 @@ def load_crates(root: Path) -> tuple[dict[str, Crate], frozenset[str]]:
             deps=frozenset(deps & raw.keys()) - {name},
             dev_deps=frozenset(dev_deps & raw.keys()) - {name},
         )
-    by_dir = {crate.dir.as_posix(): crate.name for crate in crates.values()}
-    default_members = frozenset(
-        by_dir[path] for path in workspace.get("default-members", ()) if path in by_dir
-    )
-    return crates, default_members
+    return crates
 
 
 def load(root: Path = ROOT) -> Registry:
     manifest = tomllib.loads((root / FILE).read_text(encoding="utf-8"))
-    crates, default_members = load_crates(root)
-    return Registry(root, manifest, crates, default_members)
+    return Registry(root, manifest, load_crates(root))
 
 
 def main(argv: list[str] | None = None) -> int:

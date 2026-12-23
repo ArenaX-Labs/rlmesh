@@ -92,8 +92,7 @@ def main(argv: list[str] | None = None) -> int:
 def validate_rlmesh_policy(*, repo_root: Path, manifest_path: Path) -> list[str]:
     errors: list[str] = []
     manifest = _read_toml(manifest_path)
-    crates, default_members = registry_module.load_crates(repo_root)
-    registry = Registry(repo_root, manifest, crates, default_members)
+    registry = Registry(repo_root, manifest, registry_module.load_crates(repo_root))
 
     editions = _required_table(manifest, "editions", errors)
     workspace_version = _workspace_version(repo_root / "Cargo.toml", errors)
