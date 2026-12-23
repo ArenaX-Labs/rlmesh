@@ -3,7 +3,7 @@ use crate::prelude::*;
 use bytes::Bytes;
 
 use crate::wire::authority::ClockMode;
-use crate::wire::ids::{ChannelId, Epoch, LeaseToken};
+use crate::wire::ids::ChannelId;
 use crate::wire::part::PartSpec;
 use crate::wire::timing::EndpointTiming;
 
@@ -16,7 +16,6 @@ pub struct PartValues {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LockstepReset {
-    pub epoch: Epoch,
     /// Empty is every lane.
     pub lanes: Vec<u32>,
     /// Aligned with `lanes` when present.
@@ -25,15 +24,11 @@ pub struct LockstepReset {
     pub options_json: String,
     /// Minted by the driver.
     pub episode_ids: Vec<u64>,
-    /// A reset needs the lease, like a step.
-    pub lease_token: LeaseToken,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LockstepStep {
-    pub epoch: Epoch,
     pub step: u64,
-    pub lease_token: LeaseToken,
     /// Empty is every lane.
     pub lanes: Vec<u32>,
     pub commands: Vec<PartValues>,
@@ -41,7 +36,6 @@ pub struct LockstepStep {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LockstepReply {
-    pub epoch: Epoch,
     pub step: u64,
     /// One slab per published part that changed this step.
     pub observations: Vec<PartValues>,

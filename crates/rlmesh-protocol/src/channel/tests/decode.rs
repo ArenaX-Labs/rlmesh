@@ -1,6 +1,5 @@
 use super::*;
 use crate::wire::channel::{ChannelOp, ChannelRequest};
-use crate::wire::{Epoch, LeaseToken};
 
 const IDLE: u64 = DEFAULT_IDLE_TIMEOUT_MS as u64 * 1_000_000;
 
@@ -30,44 +29,31 @@ fn a_request_that_authenticates_but_does_not_decode_is_refused_unsupported_and_c
 }
 
 #[test]
-fn a_pair_ignores_session_authority_fields_and_hands_the_handler_none() {
+fn a_pair_ignores_the_sessions_fields_and_hands_the_handler_none() {
     let mut rig = Rig::new(ServerKind::Env);
     let mut client = rig.join(2, "driver");
-    let authority = |op| Operation::Env(LockstepRequest { request_id: 9, op });
-    let step = LockstepOp::Step(LockstepStep {
-        epoch: Epoch(3),
-        lease_token: LeaseToken(4),
-        step: 1,
-        ..LockstepStep::default()
+    // Epoch, lease token and tick on the request, an id on the env's, epoch and lease token on
+    // its step or reset.
+    let steps = [0x08, 3, 0x10, 1, 0x18, 4];
+    let resets = [0x08, 3, 0x30, 4];
+    let reset = LockstepOp::Reset(crate::wire::LockstepReset::default());
+    let reset = Operation::Env(LockstepRequest {
+        request_id: 0,
+        op: reset,
     });
-    let reset = LockstepOp::Reset(crate::wire::LockstepReset {
-        epoch: Epoch(3),
-        lease_token: LeaseToken(4),
-        ..crate::wire::LockstepReset::default()
-    });
-    for (id, op) in [(2, step), (3, reset)] {
-        let request = ChannelRequest::new(id, ChannelOp::Call(authority(op)));
-        let (events, _) = rig.send(&client.seal_raw(&request));
-        let [
-            ServerEvent::Run {
-                operation: Operation::Env(env),
-                ..
-            },
-        ] = &events[..]
-        else {
+    for (id, arm, body, want) in [
+        (2, 0x12, &steps[..], step(1)),
+        (3, 0x1a, &resets[..], reset),
+    ] {
+        let env = [&[0x08, 9, arm, body.len() as u8], body].concat();
+        let mut request = vec![0x08, id, 0x10, 5, 0x18, 6, 0x28, 7, 0xa2, 0x01];
+        request.push(env.len() as u8);
+        request.extend(env);
+        let (events, _) = rig.send(&client.seal_bytes(Kind::ChannelRequest, &request));
+        let [ServerEvent::Run { operation, .. }] = &events[..] else {
             panic!("{events:?}");
         };
-        assert_eq!(env.request_id, 0);
-        match &env.op {
-            LockstepOp::Step(step) => {
-                assert_eq!((step.epoch, step.lease_token), (Epoch(0), LeaseToken(0)));
-                assert_eq!(step.step, 1);
-            }
-            LockstepOp::Reset(reset) => {
-                assert_eq!((reset.epoch, reset.lease_token), (Epoch(0), LeaseToken(0)));
-            }
-            other => panic!("{other:?}"),
-        }
+        assert_eq!(operation, &want);
     }
 }
 

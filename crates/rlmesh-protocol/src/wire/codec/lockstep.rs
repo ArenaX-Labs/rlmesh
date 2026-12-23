@@ -5,7 +5,7 @@ use bytes::{Buf, Bytes};
 use prost::Message as _;
 
 use crate::wire::error::WireError;
-use crate::wire::ids::{ChannelId, Epoch, LeaseToken};
+use crate::wire::ids::ChannelId;
 use crate::wire::lockstep::{
     LockstepOp, LockstepPlan, LockstepPlay, LockstepReply, LockstepRequest, LockstepReset,
     LockstepResponse, LockstepResult, LockstepStep, LockstepTicks, PartValues, PlayEnd, PlayStop,
@@ -73,9 +73,9 @@ fn values_from_pb(values: Vec<pb::PartValues>) -> Vec<PartValues> {
 
 pub fn encode_lockstep_step(step: &LockstepStep) -> Vec<u8> {
     pb::LockstepStep {
-        epoch: step.epoch.0,
+        epoch: 0,
         step: step.step,
-        lease_token: step.lease_token.0,
+        lease_token: 0,
         lanes: step.lanes.clone(),
         commands: values_to_pb(&step.commands),
     }
@@ -85,9 +85,7 @@ pub fn encode_lockstep_step(step: &LockstepStep) -> Vec<u8> {
 pub fn decode_lockstep_step(buf: Bytes) -> Result<LockstepStep, WireError> {
     let s = pb::LockstepStep::decode(buf)?;
     Ok(LockstepStep {
-        epoch: Epoch(s.epoch),
         step: s.step,
-        lease_token: LeaseToken(s.lease_token),
         lanes: s.lanes,
         commands: values_from_pb(s.commands),
     })
@@ -99,7 +97,7 @@ pub fn encode_lockstep_reply(reply: &LockstepReply) -> Vec<u8> {
 
 fn lockstep_reply_to_pb(reply: &LockstepReply) -> pb::LockstepReply {
     pb::LockstepReply {
-        epoch: reply.epoch.0,
+        epoch: 0,
         step: reply.step,
         observations: values_to_pb(&reply.observations),
         reward: reply.reward.clone(),
@@ -117,7 +115,6 @@ pub fn decode_lockstep_reply(buf: Bytes) -> Result<LockstepReply, WireError> {
 
 fn lockstep_reply_from_pb(r: pb::LockstepReply) -> LockstepReply {
     LockstepReply {
-        epoch: Epoch(r.epoch),
         step: r.step,
         observations: values_from_pb(r.observations),
         reward: r.reward,
@@ -137,19 +134,19 @@ pub(super) fn lockstep_request_to_pb(request: &LockstepRequest) -> pb::LockstepR
     use pb::lockstep_request::Op;
     let op = match &request.op {
         LockstepOp::Step(step) => Op::Step(pb::LockstepStep {
-            epoch: step.epoch.0,
+            epoch: 0,
             step: step.step,
-            lease_token: step.lease_token.0,
+            lease_token: 0,
             lanes: step.lanes.clone(),
             commands: values_to_pb(&step.commands),
         }),
         LockstepOp::Reset(reset) => Op::Reset(pb::LockstepReset {
-            epoch: reset.epoch.0,
+            epoch: 0,
             lanes: reset.lanes.clone(),
             seeds: reset.seeds.clone(),
             options_json: reset.options_json.clone(),
             episode_ids: reset.episode_ids.clone(),
-            lease_token: reset.lease_token.0,
+            lease_token: 0,
         }),
         LockstepOp::Render(lane) => Op::Render(*lane),
         LockstepOp::Probe => Op::Probe(pb::LockstepProbe {}),
@@ -176,9 +173,7 @@ pub(super) fn lockstep_request_from_pb(
     use pb::lockstep_request::Op;
     let op = match r.op {
         Some(Op::Step(s)) => LockstepOp::Step(LockstepStep {
-            epoch: Epoch(s.epoch),
             step: s.step,
-            lease_token: LeaseToken(s.lease_token),
             lanes: s.lanes,
             commands: values_from_pb(s.commands),
         }),
@@ -190,12 +185,10 @@ pub(super) fn lockstep_request_from_pb(
                 ));
             }
             LockstepOp::Reset(LockstepReset {
-                epoch: Epoch(r.epoch),
                 lanes: r.lanes,
                 seeds: r.seeds,
                 options_json: r.options_json,
                 episode_ids: r.episode_ids,
-                lease_token: LeaseToken(r.lease_token),
             })
         }
         Some(Op::Render(lane)) => LockstepOp::Render(lane),

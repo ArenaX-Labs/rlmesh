@@ -13,9 +13,9 @@ use rlmesh_protocol::datagram;
 use rlmesh_protocol::segments::SegmentBuf;
 use rlmesh_protocol::wire::codec;
 use rlmesh_protocol::wire::{
-    ChannelId, CtlError, CtlStatus, DeviceView, Epoch, EstopSignal, IssuedKey, KeyBytes,
-    KeyDelivery, KeyPurpose, LeaseToken, LockstepOp, LockstepRequest, LockstepReset, PairInfo,
-    PairNonce, PairReply, PairRequest, PairStep, ParticipantId, Security, ViewReply, WireError,
+    ChannelId, CtlError, CtlStatus, DeviceView, EstopSignal, IssuedKey, KeyBytes, KeyDelivery,
+    KeyPurpose, LeaseToken, LockstepOp, LockstepRequest, LockstepReset, PairInfo, PairNonce,
+    PairReply, PairRequest, PairStep, ParticipantId, Security, ViewReply, WireError,
 };
 use serde_json::Value;
 
@@ -406,12 +406,10 @@ fn key_delivery() -> KeyDelivery {
 
 fn lockstep_requests() -> Vec<Vec<u8>> {
     let reset = LockstepReset {
-        epoch: Epoch(2),
         lanes: vec![0, 3],
         seeds: vec![11, 12],
         options_json: "{}".into(),
         episode_ids: vec![100, 101],
-        lease_token: LeaseToken(3),
     };
     [
         LockstepOp::Reset(reset),

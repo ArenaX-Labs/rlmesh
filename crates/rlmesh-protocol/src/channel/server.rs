@@ -24,7 +24,7 @@ use crate::wire::error::WireError;
 use crate::wire::version::{
     PAIR_PARTS, PAIR_REVISION, WIRE_REVISION, missing_features, pair_revision_mismatch,
 };
-use crate::wire::{CtlError, CtlStatus, Epoch, LeaseToken, LockstepOp, ParticipantId};
+use crate::wire::{CtlError, CtlStatus, ParticipantId};
 
 /// Answered through `ServerEvent::Send`, and ended by its `last` or by `ServerEvent::Finish`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -527,27 +527,6 @@ fn undecodable(why: &WireError) -> CtlError {
         CtlStatus::Unsupported,
         format!("a request this server does not read: {why}"),
     )
-}
-
-/// A pair ignores the session's authority fields: a handler must not act on them.
-fn strip_authority(operation: &mut Operation) {
-    if let Operation::Env(env) = operation {
-        env.request_id = 0;
-        match &mut env.op {
-            LockstepOp::Step(step) => {
-                step.epoch = Epoch(0);
-                step.lease_token = LeaseToken(0);
-            }
-            LockstepOp::Reset(reset) => {
-                reset.epoch = Epoch(0);
-                reset.lease_token = LeaseToken(0);
-            }
-            LockstepOp::Render(_)
-            | LockstepOp::Probe
-            | LockstepOp::Play(_)
-            | LockstepOp::Plan(_) => {}
-        }
-    }
 }
 
 fn oversized(len: usize, max: u32) -> CtlError {
@@ -1420,7 +1399,9 @@ impl ChannelServer {
         let (Some(mut operation), None) = (operation, &refusal) else {
             return refusal.is_none_or(|err| refuse(connection, err, true, out));
         };
-        strip_authority(&mut operation);
+        if let Operation::Env(env) = &mut operation {
+            env.request_id = 0;
+        }
         connection.running.insert(
             id,
             Running {

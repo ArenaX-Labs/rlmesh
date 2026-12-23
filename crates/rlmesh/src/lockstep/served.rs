@@ -723,7 +723,6 @@ impl GymEnv {
                 encode_ns: ns(encoded.elapsed()),
                 ..EndpointTiming::default()
             }),
-            epoch: reset.epoch,
             step: 0,
             observations: tagged(&self.map.observation, slabs),
             reward: Bytes::new(),
@@ -771,7 +770,6 @@ impl GymEnv {
                 encode_ns: ns(encoded.elapsed()),
                 ..EndpointTiming::default()
             }),
-            epoch: step.epoch,
             step: step.step,
             observations: tagged(&self.map.observation, slabs),
             reward: rewards_bytes(&ok.rewards, lanes),

@@ -150,9 +150,7 @@ mod retry {
     use rlmesh_session::transport::{
         Transport, TransportConfig, TransportTuning, free_local_tcp_endpoints,
     };
-    use rlmesh_session::wire::{
-        Epoch, LeaseToken, LockstepReset, LockstepStep, SessionId, TenantId,
-    };
+    use rlmesh_session::wire::{LockstepReset, LockstepStep, SessionId, TenantId};
     use rlmesh_spaces::leaves::encode_leaf_slab;
     use rlmesh_spaces::{
         AutoresetMode, BoxBounds, BoxSpec, DType, EnvContract, SpaceKind, SpaceSpec, SpaceValue,
@@ -340,12 +338,10 @@ mod retry {
                 Operation::Env(LockstepRequest {
                     request_id: 0,
                     op: LockstepOp::Reset(LockstepReset {
-                        epoch: Epoch(0),
                         lanes: Vec::new(),
                         seeds: vec![1],
                         options_json: String::new(),
                         episode_ids: vec![1],
-                        lease_token: LeaseToken(0),
                     }),
                 }),
                 now(),
@@ -362,9 +358,7 @@ mod retry {
                 Operation::Env(LockstepRequest {
                     request_id: 0,
                     op: LockstepOp::Step(LockstepStep {
-                        epoch: Epoch(0),
                         step: 1,
-                        lease_token: LeaseToken(0),
                         lanes: Vec::new(),
                         commands,
                     }),
@@ -429,7 +423,7 @@ mod retry {
 
 mod queued {
     use async_trait::async_trait;
-    use rlmesh_session::wire::{Epoch, LeaseToken, LockstepReset, LockstepStep};
+    use rlmesh_session::wire::{LockstepReset, LockstepStep};
     use rlmesh_spaces::leaves::encode_leaf_slab;
     use rlmesh_spaces::{EnvContract, SpaceValue};
     use tokio::sync::{Semaphore, watch};
@@ -549,12 +543,10 @@ mod queued {
 
     fn reset() -> Request {
         Request::Reset(LockstepReset {
-            epoch: Epoch(0),
             lanes: Vec::new(),
             seeds: vec![1],
             options_json: String::new(),
             episode_ids: vec![1],
-            lease_token: LeaseToken(0),
         })
     }
 
@@ -563,9 +555,7 @@ mod queued {
         let (map, _) = mapped(&robot);
         let leaves = encode_leaf_slab(&[value(0.5)], &space()).unwrap();
         Request::Step(LockstepStep {
-            epoch: Epoch(0),
             step: n,
-            lease_token: LeaseToken(0),
             lanes: Vec::new(),
             commands: tagged(&map.action, map::pack(&map.action, &leaves, 1).unwrap()),
         })

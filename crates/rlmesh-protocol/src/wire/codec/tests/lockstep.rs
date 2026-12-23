@@ -1,15 +1,14 @@
+use super::super::lockstep::{lockstep_request_to_pb, lockstep_response_to_pb};
 use super::*;
 
 #[test]
 fn lockstep_messages_round_trip() {
     let mut g = Goldens::new("lockstep");
     let reset = LockstepReset {
-        epoch: Epoch(2),
         lanes: vec![0, 3],
         seeds: vec![11, 12],
         options_json: "{}".into(),
         episode_ids: vec![100, 101],
-        lease_token: LeaseToken(3),
     };
     let request = |op| LockstepRequest { request_id: 5, op };
     let round_trip =
@@ -32,16 +31,21 @@ fn lockstep_messages_round_trip() {
         "3 seeds for 2 lanes"
     ));
     let step = LockstepStep {
-        epoch: Epoch(2),
         step: 41,
-        lease_token: LeaseToken(3),
         lanes: Vec::new(),
         commands: vec![PartValues {
             channel: ChannelId(1),
             payload: Bytes::from(vec![1_u8; 32]),
         }],
     };
-    let buf = Bytes::from(encode_lockstep_step(&step));
+    let buf = Bytes::from(
+        pb::LockstepStep {
+            epoch: 2,
+            lease_token: 3,
+            ..pb::LockstepStep::decode(&encode_lockstep_step(&step)[..]).expect("decode")
+        }
+        .encode_to_vec(),
+    );
     g.add("lockstep_step", &buf);
     let decoded = decode_lockstep_step(buf.clone()).expect("decode");
     assert_eq!(decoded, step);
@@ -50,7 +54,6 @@ fn lockstep_messages_round_trip() {
             .contains(&decoded.commands[0].payload.as_ptr())
     );
     let reply = LockstepReply {
-        epoch: Epoch(2),
         step: 41,
         observations: vec![PartValues {
             channel: ChannelId(4),
@@ -67,9 +70,13 @@ fn lockstep_messages_round_trip() {
             ..EndpointTiming::default()
         }),
     };
+    let session_reply = |reply: &LockstepReply| pb::LockstepReply {
+        epoch: 2,
+        ..pb::LockstepReply::decode(&encode_lockstep_reply(reply)[..]).expect("decode")
+    };
     assert_eq!(
         decode_lockstep_reply(Bytes::copy_from_slice(
-            g.add("lockstep_reply", &encode_lockstep_reply(&reply),)
+            g.add("lockstep_reply", &session_reply(&reply).encode_to_vec(),)
         ))
         .expect("decode"),
         reply
@@ -83,12 +90,22 @@ fn lockstep_messages_round_trip() {
             request_id: 5,
             result,
         };
-        let buf = Bytes::from(encode_lockstep_response(&response));
+        let mut sent = lockstep_response_to_pb(&response);
+        if let Some(pb::lockstep_response::Result::Obs(reply)) = &mut sent.result {
+            reply.epoch = 2;
+        }
+        let buf = Bytes::from(sent.encode_to_vec());
         g.add("lockstep_response", &buf);
         assert_eq!(decode_lockstep_response(buf).expect("decode"), response);
     }
     for op in [LockstepOp::Reset(reset), LockstepOp::Probe] {
-        g.add("lockstep_request", &encode_lockstep_request(&request(op)));
+        let mut sent = lockstep_request_to_pb(&request(op.clone()));
+        if let Some(pb::lockstep_request::Op::Reset(reset)) = &mut sent.op {
+            (reset.epoch, reset.lease_token) = (2, 3);
+        }
+        let buf = Bytes::from(sent.encode_to_vec());
+        g.add("lockstep_request", &buf);
+        assert_eq!(decode_lockstep_request(buf).expect("decode"), request(op));
     }
     let probed = LockstepResponse {
         request_id: 5,
