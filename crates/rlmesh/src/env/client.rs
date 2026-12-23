@@ -137,23 +137,6 @@ macro_rules! client_common {
             }
         }
 
-        impl Lendable for $Client {
-            fn remote_address(&self) -> &str {
-                &self.shared.address
-            }
-
-            fn lend(&mut self) -> Result<Box<EnvClientCore>> {
-                let core = self.core.take().ok_or_else(|| {
-                    Error::Runtime(concat!($name, " is in use by a run").to_string())
-                })?;
-                Ok(core)
-            }
-
-            fn give_back(&mut self, core: Box<EnvClientCore>) {
-                self.core = Some(core);
-            }
-        }
-
         impl Drop for $Client {
             fn drop(&mut self) {
                 if let Some(core) = self.core.take() {
@@ -305,10 +288,4 @@ impl Shared {
             contract,
         })
     }
-}
-
-pub(crate) trait Lendable {
-    fn remote_address(&self) -> &str;
-    fn lend(&mut self) -> Result<Box<EnvClientCore>>;
-    fn give_back(&mut self, core: Box<EnvClientCore>);
 }

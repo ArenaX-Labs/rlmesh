@@ -409,7 +409,7 @@ fn wall_target(env: EnvKind<'_>) -> Result<(String, Option<crate::binding::model
             Ok((opened.address, Some(target)))
         }
         EnvKind::Server(server) => Err(super::wall::env_refusal(server.address())),
-        EnvKind::Remote(handle) => Err(super::wall::env_refusal(handle.remote_address())),
+        EnvKind::Remote(address) => Err(super::wall::env_refusal(address)),
         EnvKind::Env(_) | EnvKind::Vector(_) | EnvKind::Factory(_) => Err(object()),
     }
 }
@@ -574,18 +574,13 @@ async fn run_body(
                 shutdown: None,
             })
         }
-        EnvKind::Remote(handle) if crate::address::is_v2(handle.remote_address()) => {
+        EnvKind::Remote(_) => {
             return Err(Error::Type(
                 "run(RemoteEnv(address)) is gone in rlmesh 0.2: an open RemoteEnv holds its \
                  env's lease, so close it and pass the address: run(address)"
                     .into(),
             ));
         }
-        EnvKind::Remote(handle) => Some(Dial {
-            address: handle.remote_address().to_string(),
-            loopback: None,
-            shutdown: None,
-        }),
         _ => None,
     };
     let served = match &env {
@@ -599,13 +594,12 @@ async fn run_body(
         made.0 = Some(mode.call(|| factory.make())?);
     }
     let built = made.0.is_some();
-    let (mut local, remote_handle) = match (&mut env, &mut made.0) {
-        (_, Some(MadeEnv::Env(env))) => (Some(LocalEnv::Env(&mut **env)), None),
-        (_, Some(MadeEnv::Vector(env))) => (Some(LocalEnv::Vector(&mut **env)), None),
-        (EnvKind::Env(env), None) => (Some(LocalEnv::Env(&mut **env)), None),
-        (EnvKind::Vector(env), None) => (Some(LocalEnv::Vector(&mut **env)), None),
-        (EnvKind::Remote(handle), None) => (None, Some(&mut **handle)),
-        _ => (None, None),
+    let mut local = match (&mut env, &mut made.0) {
+        (_, Some(MadeEnv::Env(env))) => Some(LocalEnv::Env(&mut **env)),
+        (_, Some(MadeEnv::Vector(env))) => Some(LocalEnv::Vector(&mut **env)),
+        (EnvKind::Env(env), None) => Some(LocalEnv::Env(&mut **env)),
+        (EnvKind::Vector(env), None) => Some(LocalEnv::Vector(&mut **env)),
+        _ => None,
     };
     let dial = match (remote, &local) {
         (Some(dial), _) => Dial {
@@ -717,22 +711,6 @@ async fn run_body(
         release = release.and(closed);
     }
     made.1 = true;
-    if plan.close_env
-        && let Some(handle) = remote_handle
-    {
-        let shut = match handle.lend() {
-            Ok(mut client) => {
-                let out = match mode {
-                    Mode::Sync => drive::block_on_library(client.close()),
-                    Mode::Async => client.close().await,
-                };
-                handle.give_back(client);
-                out.map(|_| ())
-            }
-            Err(err) => Err(err),
-        };
-        release = release.and(shut);
-    }
     if let Some(target) = &mut adapted {
         release = release.and(mode.call(|| target.release()));
     }
