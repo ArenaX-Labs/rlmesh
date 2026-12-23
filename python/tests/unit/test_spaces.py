@@ -285,6 +285,17 @@ def test_box_contains_requires_the_exact_shape() -> None:
     assert not nested.contains({"pos": [0.5] * 6})
 
 
+def test_box_contains_no_image_in_the_other_layout() -> None:
+    from rlmesh import Tensor, spaces
+
+    image = spaces.Box(0, 255, shape=[4, 5, 3], dtype="uint8")
+    for shape, held in [([4, 5, 3], True), ([3, 4, 5], False)]:
+        frame = Tensor(bytes(60), shape, "uint8")
+        assert image.contains(frame) is held
+        assert spaces.Dict({"cam": image}).contains({"cam": frame}) is held
+        assert spaces.Tuple([image]).contains((frame,)) is held
+
+
 def test_tensor_element_count_overflow_is_a_value_error() -> None:
     from rlmesh import Tensor
 
