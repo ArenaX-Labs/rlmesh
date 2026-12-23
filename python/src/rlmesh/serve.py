@@ -154,7 +154,7 @@ def _lane_mode_refusal(named: str, lane_mode: str | None) -> str | None:
 
 
 #: What a lane's child process can resolve again.
-_entrypoint_text: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+_env_entrypoint: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "rlmesh_serve_entrypoint", default=None
 )
 
@@ -704,7 +704,7 @@ def serve_env(
             edition=resolve_workflow_edition(edition_declared_by(env_source)),
             vectorization_mode=vectorization_mode,
             make_kwargs=make_kwargs,
-            entrypoint=_entrypoint_text.get(),
+            entrypoint=_env_entrypoint.get(),
             device=device,
         )
         if target is not None:
@@ -829,7 +829,7 @@ def _execute(
     try:
         if plan.kind == "env":
             env = resolve(plan.target, label="env entrypoint")
-            _entrypoint_text.set(plan.target)
+            _env_entrypoint.set(plan.target)
             _mark("imports")
             binding = render_binding(env, plan.render_size) | plan.binding
             _refuse_unlaunched_wide_bind(
