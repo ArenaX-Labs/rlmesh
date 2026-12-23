@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from ._client import normalize_bind_address
 from ._client._endpoint import redact_address
-from ._editions import declared_edition
+from ._editions import declared_edition, resolve_workflow_edition
 from ._load_native import load_native
 from ._upgrade import refuse_v1_address
 from ._value_conversion import resolve_bridge
@@ -149,11 +149,11 @@ class EnvServer:
         lanes: list[Any] | None = (
             list(cast("Sequence[Any]", env)) if isinstance(env, (list, tuple)) else None
         )
-        editions = {declared_edition(one) for one in lanes or [env]}
+        editions = {
+            resolve_workflow_edition(declared_edition(one)) for one in lanes or [env]
+        }
         if len(editions) > 1:
-            raise ValueError(
-                f"the lanes declare different editions: {sorted(map(str, editions))}"
-            )
+            raise ValueError(f"the lanes run at different editions: {sorted(editions)}")
         if lanes is not None:
             if not lanes:
                 raise ValueError("EnvServer needs at least one environment")

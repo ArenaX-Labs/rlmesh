@@ -106,7 +106,7 @@ def _gather(
     pieces: dict[str, Any] = {
         "target": _target(obj, entrypoint),
         "params": _describe_params(spec, target),
-        "runtime": {**_collect_peer_info(), **_wire_identity(spec_of, obj)},
+        "runtime": {**_collect_peer_info(), **_wire_identity(obj, spec_of)},
     }
     variants = _variants(enumerate_fn, catalog_fn, spec, target)
     if variants:
@@ -459,12 +459,16 @@ def _collect_peer_info() -> Mapping[str, Any]:
     return collect_peer_info()
 
 
-def _wire_identity(*declaring: object) -> dict[str, Any]:
+def _wire_identity(obj: object, model: object = None) -> dict[str, Any]:
     from ._editions import edition_declared_by, resolve_workflow_edition
     from ._load_native import load_native
+    from ._models.base import ModelBase
 
     info = load_native("build_info")()
-    declared = next(filter(None, map(edition_declared_by, declaring)), None)
+    if _is_model_instance(model, ModelBase):
+        declared = cast("Any", model)._class_workflow_edition()
+    else:
+        declared = edition_declared_by(obj)
     edition = resolve_workflow_edition(declared)
     return {
         "protocol_generation": str(info.protocol_generation),

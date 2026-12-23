@@ -36,40 +36,62 @@ def validate_workflow_edition(edition: str) -> str:
     return str(load_native("validate_workflow_edition")(edition))
 
 
-def edition_declared_by(source: object) -> str | None:
+def edition_declared_by(source: object, *, checked: bool = True) -> str | None:
     """The nearest declaration: the instance, each class in turn, the env inside a Gymnasium wrapper.
 
     On a type that is not rlmesh's, ``edition`` counts only in the ``YYYY.MM`` shape: such a type may
-    use the name for something else.
+    use the name for something else. ``checked`` refuses one that this build does not know.
     """
-    cls = source if isinstance(source, type) else type(source)
-    owned = _is_rlmesh_type(cls)
-    holders: list[object] = [] if isinstance(source, type) else [source]
-    holders.extend(cls.__mro__)
-    for holder in holders:
-        declared = declared_on(holder, owned=owned)
-        if declared is not None:
-            return declared
-    wrapped = getattr(source, "__dict__", {}).get("env")
-    if wrapped is not None and hasattr(cls, "unwrapped"):
-        return edition_declared_by(wrapped)
+    seen: list[object] = []
+    while source is not None and not any(source is one for one in seen):
+        seen.append(source)
+        cls = source if isinstance(source, type) else type(source)
+        owned = _is_rlmesh_type(cls)
+        holders = cls.__mro__ if isinstance(source, type) else (source, *cls.__mro__)
+        for holder in holders:
+            declared = declared_on(holder, owned=owned)
+            if declared is not None:
+                return _known(declared, holder) if checked else declared
+        source = source.__dict__.get("env") if _is_gym_wrapper(source) else None
     return None
+
+
+def _known(edition: str, holder: object) -> str:
+    try:
+        _ = validate_workflow_edition(edition)
+    except ValueError as error:
+        raise ValueError(
+            f"{_name(holder)} sets edition = {edition!r}, which rlmesh reads as its workflow "
+            f"edition; if it means something else, rename it. {error}"
+        ) from None
+    return edition
+
+
+def _is_gym_wrapper(source: object) -> bool:
+    return any(
+        cls.__module__.split(".")[0] == "gymnasium"
+        and cls.__name__ in ("Wrapper", "VectorWrapper", "VectorEnvWrapper")
+        for cls in type(source).__mro__
+    )
+
+
+def _name(holder: object) -> str:
+    if isinstance(holder, type):
+        return holder.__qualname__
+    return f"this {type(holder).__qualname__}"
 
 
 def declared_on(holder: object, *, owned: bool = True) -> str | None:
     """The edition ``holder`` itself sets, ignoring what it inherits."""
     attrs = cast("dict[str, object]", getattr(holder, "__dict__", {}))
     edition = attrs.get("edition")
-    name = (
-        holder.__qualname__
-        if isinstance(holder, type)
-        else f"this {type(holder).__qualname__}"
-    )
     if "workflow_edition" in attrs:
-        raise ValueError(f"{name} sets workflow_edition, which is now called edition")
+        raise ValueError(
+            f"{_name(holder)} sets workflow_edition, which is now called edition"
+        )
     if owned and edition is not None and not isinstance(edition, str):
         raise TypeError(
-            f"{name} sets edition = {edition!r}; it is a string, such as "
+            f"{_name(holder)} sets edition = {edition!r}; it is a string, such as "
             f'edition = "{current_workflow_edition()}"'
         )
     if not isinstance(edition, str) or not edition.strip():

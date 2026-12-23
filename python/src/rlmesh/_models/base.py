@@ -623,7 +623,10 @@ class ModelBase(Generic[ObsT, ActT]):
             self.native_chunk = native_chunk
             self.execution_horizon = loaded
             self.allow_fusion = allow_fusion
-            setattr(self, "edition", self._class_workflow_edition())  # noqa: B010
+            from .._editions import edition_declared_by
+
+            declared = edition_declared_by(policy, checked=False)
+            setattr(self, "edition", declared)  # noqa: B010
 
     def _timing_execution(self) -> object:
         from ..adapters import ModelSpec
@@ -1497,7 +1500,10 @@ class ModelBase(Generic[ObsT, ActT]):
 
         policy = self._authored_policy
         source = self._edition_source if policy is None else policy
-        return edition_declared_by(self) or edition_declared_by(source)
+        own = self.__dict__.get("edition")
+        if own not in (None, edition_declared_by(source, checked=False)):
+            return edition_declared_by(self)
+        return edition_declared_by(source) or edition_declared_by(self)
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}()"

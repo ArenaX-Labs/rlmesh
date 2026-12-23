@@ -33,7 +33,7 @@ Earlier releases called it `workflow_edition`. A Python class that still sets th
 
 The describe label and the handshake carry the resolved edition under `workflow_edition`, because other software reads it by that name.
 
-In Python, a plain environment and a policy that `Model(policy)` wraps declare an edition the same way, with an attribute on their type or on the instance. An environment inside a Gymnasium wrapper, as `gym.make` returns it, is heard too. On a type that is not an `EnvFactory` or `Model`, `edition` counts only when it has the `YYYY.MM` shape, because the type may use that name for something else. In Rust and C, a plain environment declares nothing, and `Model::new` reads the wrapped policy's declaration.
+In Python, a plain environment and a policy that `Model(policy)` wraps declare an edition the same way, with an attribute on their type or on the instance. An environment inside a Gymnasium wrapper, as `gym.make` returns it, is heard too. The environments of a `SyncVectorEnv`, one that a factory makes, and a policy given as a bound method or a `functools.partial` are not. On a type that is not an `EnvFactory` or `Model`, `edition` counts only when it has the `YYYY.MM` shape, because the type may use that name for something else. In Rust and C, a plain environment declares nothing, and `Model::new` reads the wrapped policy's declaration.
 
 A subclass's declaration wins over its base's.
 
