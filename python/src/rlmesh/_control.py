@@ -463,7 +463,7 @@ class Control:
         self._told = 0
         #: Safe functions that did not return in time.
         self._hung: dict[str, threading.Thread] = {}
-        self._done = self._stopped = self._idle = False
+        self._stopped = self._idle = False
         self._over = threading.Event()
         #: Set once the loop has left the block.
         self._out = threading.Event()
@@ -515,7 +515,11 @@ class Control:
         main = threading.current_thread() is threading.main_thread()
         if main:
             _signals.take(self)
-        self._finish(again=not self._idle)
+        try:
+            self._finish(again=not self._idle)
+        finally:
+            # Does nothing, unless something was raised into the first.
+            self._finish(again=False)
         self._out.set()
         if not main:
             _signals.look()
@@ -533,9 +537,8 @@ class Control:
         assert self._over is not None
         with self._turn:
             # At Python's very end no other thread runs, not even one the driver may need.
-            if self._done and (not again or sys.is_finalizing()):
+            if self._stopped and (not again or sys.is_finalizing()):
                 return
-            self._done = True
             self._over.set()
             self._make_safe([*self._native.standing(), *self._unsafe], back=True)
             self._stopped = True
@@ -545,7 +548,7 @@ class Control:
         self._turn = threading.Lock()
         self._over, self._out = threading.Event(), threading.Event()
         self._over.set()
-        self._done = self._stopped = self._idle = True
+        self._stopped = self._idle = True
 
     def _leave(self) -> None:
         """End the loop from another thread. It makes its parts safe itself, if it comes back."""

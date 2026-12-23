@@ -1277,6 +1277,23 @@ def test_no_signal_cuts_a_stop_short_once_the_main_thread_is_over(
     assert cart.after_the_last_turn()[:4] == STOPPED_SLOWLY
 
 
+def test_a_stop_that_something_was_raised_into_is_done_again(
+    program: Callable[..., Program],
+) -> None:
+    setup = """
+import ctypes
+raised = []
+def STOPPING(name):
+    if not raised:
+        raised.append(name)
+        main = ctypes.c_ulong(threading.main_thread().ident)
+        ctypes.pythonapi.PyThreadState_SetAsyncExc(main, ctypes.py_object(SystemExit))
+"""
+    cart = program("break", setup=setup)
+    assert cart.end() == 0, cart.errors
+    assert cart.after_the_last_turn() == ["right stop", *STOPPED, *CLOSED]
+
+
 def test_a_server_that_raises_its_signal_again_cuts_no_stop_short(
     program: Callable[..., Program],
 ) -> None:
