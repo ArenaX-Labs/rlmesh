@@ -9,7 +9,7 @@ pub mod video;
 use crate::lock::Mutex;
 use crate::{Error, Metadata, Result, RunContext, RunHooks, RunResult, TelemetryRow, Value};
 use artifacts::schema::{AttemptStamp, RecordSpec};
-use artifacts::{ArtifactOptions, ArtifactTap, EpisodeArtifacts};
+use artifacts::{ArtifactOptions, ArtifactTap, EpisodeArtifacts, os};
 pub use records::{EpisodeRecord, MediaRef, WorkloadRecord};
 use std::{
     path::{Path, PathBuf},
@@ -229,9 +229,6 @@ impl State {
             self.assets.push((source, rel));
         }
     }
-}
-fn os(err: impl std::fmt::Display) -> Error {
-    Error::Os(err.to_string())
 }
 fn lock<T>(state: &Mutex<T>) -> crate::lock::MutexGuard<'_, T> {
     state.lock().unwrap_or_else(|err| err.into_inner())

@@ -4,8 +4,6 @@ use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
 use image::{ExtendedColorType, ImageEncoder, RgbImage};
 
-pub use crate::recorder::video::rgb_from_hwc;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameFormat {
     Jpeg(u8),
@@ -39,6 +37,7 @@ pub fn encode(img: &RgbImage, format: FrameFormat) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::recorder::video::rgb_from_hwc;
 
     #[test]
     fn rgb_roundtrip_png_is_exact() {

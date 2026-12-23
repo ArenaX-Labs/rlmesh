@@ -1,3 +1,4 @@
+use super::artifacts::warn;
 use super::{EpisodeRecord, MediaRef, RecorderCaptureOptions, State, lock, os};
 use crate::lock::Mutex;
 use crate::value::repr::{py_repr, py_str};
@@ -40,9 +41,6 @@ fn last_episode(root: &Path) -> u32 {
         })
         .max()
         .unwrap_or(0)
-}
-fn warn(message: impl Into<String>) {
-    let _ = crate::warnings::warn(crate::WarningCategory::UserWarning, message);
 }
 struct Camera {
     writer: super::video::VideoWriter,
