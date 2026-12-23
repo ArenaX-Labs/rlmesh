@@ -20,24 +20,22 @@ pub enum Value {
     Map(BTreeMap<String, Value>),
 }
 
-pub fn to_f64_vec(tensor: &Tensor) -> Vec<f64> {
+fn decoded<T>(tensor: &Tensor, read: impl Fn(f64) -> T) -> Vec<T> {
     let dtype = tensor.dtype();
     let bytes = tensor.to_contiguous_bytes();
     decode_scalars(&bytes, dtype)
         .expect("a constructed tensor has a concrete dtype and whole elements")
         .iter()
-        .map(|scalar| scalar.to_f64(dtype))
+        .map(|scalar| read(scalar.to_f64(dtype)))
         .collect()
 }
 
+pub fn to_f64_vec(tensor: &Tensor) -> Vec<f64> {
+    decoded(tensor, |value| value)
+}
+
 pub fn to_f32_vec(tensor: &Tensor) -> Vec<f32> {
-    let dtype = tensor.dtype();
-    let bytes = tensor.to_contiguous_bytes();
-    decode_scalars(&bytes, dtype)
-        .expect("a constructed tensor has a concrete dtype and whole elements")
-        .iter()
-        .map(|scalar| scalar.to_f64(dtype) as f32)
-        .collect()
+    decoded(tensor, |value| value as f32)
 }
 
 pub fn tensor_from_f32(shape: Vec<i64>, data: &[f32]) -> Tensor {
