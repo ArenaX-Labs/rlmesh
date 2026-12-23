@@ -1440,8 +1440,9 @@ mod play {
     ) -> Result<Option<crate::clock::EnvTransport>, String> {
         let contract = map.info.contract.clone();
         let client = crate::lockstep::LockstepClient::new(
-            Arc::new(DirectLink::new(Arc::downgrade(&handler))),
+            Arc::new(crate::lockstep::exchange::tests::link_to(&handler)),
             map,
+            None,
         );
         let spec = crate::run::runtime::RuntimeSessionSpec {
             session_id: "lying".into(),
@@ -1763,8 +1764,9 @@ mod play {
         };
         let handler: Arc<dyn LockstepHandler> = Arc::new(Lying(gym, reply));
         let client = crate::lockstep::LockstepClient::new(
-            Arc::new(DirectLink::new(Arc::downgrade(&handler))),
+            Arc::new(crate::lockstep::exchange::tests::link_to(&handler)),
             map,
+            None,
         );
         let actions: Vec<Vec<Bytes>> = (0..2)
             .map(|_| encode_leaf_slab(&[value(1.0, 0.0)], &space()).unwrap())
@@ -1907,8 +1909,9 @@ mod play {
             let handler: Arc<dyn LockstepHandler> =
                 Arc::new(Lying(served(Arc::new(Ticker::new(1, 100))), reply));
             let client = crate::lockstep::LockstepClient::new(
-                Arc::new(DirectLink::new(Arc::downgrade(&handler))),
+                Arc::new(crate::lockstep::exchange::tests::link_to(&handler)),
                 map.clone(),
+                None,
             );
             let asks = crate::lockstep::PlayAsks {
                 observe_at: if name == "a needed observation" {

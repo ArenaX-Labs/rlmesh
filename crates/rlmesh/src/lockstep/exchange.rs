@@ -35,6 +35,10 @@ pub trait TickOut: Send {
     fn send(&mut self, ticks: LockstepTicks) -> Result<(), GymError>;
 }
 
+pub(crate) fn closed_client() -> GymError {
+    GymError::Closed("the env client is closed".into())
+}
+
 pub(crate) fn no_play(what: &str) -> GymError {
     GymError::env(
         ErrorCode::Unsupported,
@@ -131,8 +135,8 @@ pub(crate) async fn within<T>(
 /// Weak, so a client that outlives the env's server fails as a remote one would.
 pub struct DirectLink {
     handler: Weak<dyn LockstepHandler>,
-    /// Checked after any wait, before the handler.
-    open: Option<Arc<AtomicBool>>,
+    /// Checked before and after any wait: once the hold ends, no clone calls the env.
+    open: Arc<AtomicBool>,
 }
 
 /// `Err` leaves the lanes in an unknown state.
@@ -281,18 +285,9 @@ impl<T: Send + 'static> Drop for Inline<T> {
 }
 
 impl DirectLink {
-    pub fn new(handler: Weak<dyn LockstepHandler>) -> Self {
-        Self {
-            handler,
-            open: None,
-        }
-    }
-
-    pub fn held(handler: Weak<dyn LockstepHandler>, open: Arc<AtomicBool>) -> Self {
-        Self {
-            handler,
-            open: Some(open),
-        }
+    /// Under a hold that ends when `open` goes false.
+    pub fn new(handler: Weak<dyn LockstepHandler>, open: Arc<AtomicBool>) -> Self {
+        Self { handler, open }
     }
 
     fn handler(&self) -> Result<Arc<dyn LockstepHandler>, GymError> {
@@ -311,6 +306,9 @@ impl DirectLink {
         loop {
             let waits: Vec<Finished> = {
                 let mut all = barriers();
+                if !self.open.load(Ordering::Acquire) {
+                    return Err(closed_client());
+                }
                 all.retain(|barrier| {
                     barrier.handler.strong_count() > 0
                         && !matches!(barrier.finished.peek(), Some(Ok(())))
@@ -324,15 +322,6 @@ impl DirectLink {
                     .map(|barrier| barrier.finished.clone())
                     .collect();
                 if waits.is_empty() {
-                    if self
-                        .open
-                        .as_ref()
-                        .is_some_and(|open| !open.load(Ordering::Acquire))
-                    {
-                        return Err(GymError::Closed(
-                            "this driver's hold on the env ended".into(),
-                        ));
-                    }
                     let handler = self.handler()?;
                     let (tx, rx) = tokio::sync::oneshot::channel();
                     let finished: futures::future::BoxFuture<'static, Result<(), String>> =
@@ -491,4 +480,4 @@ pub(crate) async fn timed(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
