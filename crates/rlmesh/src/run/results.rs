@@ -1,6 +1,3 @@
-//! A run's results: `RunResult`, `EpisodeResult`, `TelemetryRow` and the
-//! per-step `StepEvent`.
-
 use std::fmt;
 
 use crate::value::repr::{py_float, py_repr, py_str};
@@ -136,8 +133,7 @@ pub struct RunResult {
     /// Why a hook stopped the run: the reason of its [`Flow::Stop`](crate::Flow),
     /// `"stopped by a run hook"` when it gave none. `None` when the run ran to its end.
     pub stop_reason: Option<String>,
-    /// The clock the run followed, resolved against its env and model; its `Display` is the
-    /// summary `print(result.clock)` shows. `None` for a binding's result.
+    /// The clock the run followed; its `Display` is a summary. `None` for a binding's result.
     pub clock: Option<crate::clock::ClockSummary>,
     /// What a wall-clock run counted; `None` on the stepped clock. A wall-clock run has no
     /// episodes.
@@ -180,13 +176,9 @@ pub(crate) fn success_rate_of(outcomes: impl IntoIterator<Item = Option<bool>>) 
 }
 
 impl RunResult {
-    /// Write this result as an `rlmesh.result.v1` bundle and return its path:
-    /// one workload of `options.model` on `options.env`, a folder, or a zip when
-    /// `path` ends `.zip`. The bundle keeps each episode's outcome, not its trial
-    /// ordinal or latency; the run's telemetry rows are kept beside the workload.
-    ///
-    /// # Errors
-    /// The run was on the wall clock, which has no episodes to keep.
+    /// Write this result as an `rlmesh.result.v1` bundle (a folder, or a zip when `path` ends
+    /// `.zip`) and return its path. The bundle keeps no episode's trial ordinal or latency. A
+    /// wall-clock run has no episodes to keep and is refused.
     pub fn save(
         &self,
         path: impl AsRef<std::path::Path>,
@@ -207,15 +199,11 @@ impl RunResult {
         written
     }
 
-    /// The result the `rlmesh.result.v1` bundle at `path` holds: a bundle (folder
-    /// or zip) of one or several workloads, or a folder of bundles read in name
-    /// order. Counted episodes come back in order, indexed afresh from 0 (one
-    /// excluded from the metrics is dropped), and telemetry is merged per series
-    /// (counts add; `avg` and percentiles are count-weighted means).
+    /// Read the bundle at `path`, or a folder of bundles in name order, as one result.
     ///
-    /// # Errors
-    ///
-    /// Workloads of several models are refused.
+    /// Episodes are indexed afresh from 0, one excluded from the metrics is dropped, and telemetry
+    /// merges per series (counts add; `avg` and percentiles are count-weighted means). Workloads of
+    /// several models are refused.
     pub fn load(path: impl AsRef<std::path::Path>) -> Result<RunResult> {
         super::report::merge(&super::report::read_bundles([path])?)
     }
@@ -242,9 +230,8 @@ impl RunResult {
             / self.episodes.len() as f64
     }
 
-    /// The fraction of episodes the env reported a success, by the managed
-    /// success rule: an episode without the signal counts as a failure,
-    /// and the rate is `None` when no episode reported one.
+    /// The fraction of episodes the env reported a success. An episode without the signal counts as
+    /// a failure; `None` when no episode reported one.
     pub fn success_rate(&self) -> Option<f64> {
         success_rate_of(self.episodes.iter().map(|e| e.success))
     }

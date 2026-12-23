@@ -1,14 +1,6 @@
-//! A custom driver resolves its stepped clock with the steps `Model.run` takes, so the two
-//! follow one set of rules:
-//!
-//! 1. Before it connects, [`ModelClock::new`] reads the model's side.
-//! 2. Once the env is connected, [`ModelClock::for_env`] resolves the clock against the env's
-//!    contract.
-//! 3. The driver resolves the model's adapter for the route with
-//!    [`EnvClock::resolve_options`], then [`EnvClock::for_route`] checks the clock against
-//!    the answer.
-//! 4. [`RuntimeDriver::with_clock`](super::RuntimeDriver::with_clock) takes the result, and
-//!    the run's report carries its summary.
+//! A custom driver resolves its stepped clock with the steps `Model.run` takes:
+//! [`ModelClock::new`], [`ModelClock::for_env`], [`EnvClock::resolve_options`],
+//! [`EnvClock::for_route`], then [`RuntimeDriver::with_clock`](super::RuntimeDriver::with_clock).
 
 use rlmesh_protocol::chunk_schedule::ChunkSchedule;
 
@@ -17,29 +9,14 @@ use crate::model::{ModelHandler, ResolveOptions, RouteNeeds};
 use crate::run::{CadenceDecl, EnvChunk, Replan, replan_cadence};
 use crate::{Error, Result};
 
-/// A stepped clock and the model's side of it, before the env is known.
 #[derive(Clone, Copy, Debug)]
 pub struct ModelClock {
     pub(crate) plan: ClockPlan,
 }
 
 impl ModelClock {
-    /// The clock `stepped` for a model, with the model's side read as `Model.run` reads it.
-    ///
-    /// `declared` and `has_chunk` are what the caller knows of the model's declarations. For
-    /// a model served elsewhere, pass [`CadenceDecl::default()`] and `None`, and pass its
-    /// [`ServedModel`](crate::lockstep::ServedModel) as `handler`, which reports them.
-    /// `has_chunk` is `Some(false)` for a model with no chunked predict. When `stepped` names
-    /// no cadence, `handler` is asked for the one its server reports. When `has_chunk` is
-    /// `None`, `handler` is asked whether the model computes chunks.
-    ///
-    /// Warns, as `Model.run` does, when a cadence above 1 in ticks meets a model with no
-    /// chunked predict.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::InvalidArgument`] with `Model.run`'s wording for a setting already known to
-    /// break the schedule's rules, and the error of a failed probe.
+    /// For a model served elsewhere pass [`CadenceDecl::default()`] and `None`: `handler` is asked.
+    /// `has_chunk` is `Some(false)` for a model with no chunked predict.
     pub async fn new(
         stepped: Stepped,
         declared: CadenceDecl,
@@ -51,7 +28,7 @@ impl ModelClock {
         Ok(clock)
     }
 
-    /// [`new`](Self::new) without its warning, which `Model.run` gives later.
+    /// Without the warning, which `Model.run` gives later.
     pub(crate) async fn derive(
         stepped: Stepped,
         declared: CadenceDecl,
@@ -84,17 +61,6 @@ impl ModelClock {
         Ok(Self { plan })
     }
 
-    /// The clock resolved against the env whose contract is `contract`, at the chunk and tick
-    /// rate it declares. A custom driver passes its env info's
-    /// [`contract`](crate::lockstep::GymEnvInfo::contract).
-    ///
-    /// # Errors
-    ///
-    /// [`Error::InvalidArgument`] with `Model.run`'s wording for:
-    ///
-    /// - a time with no tick rate, or a given rate that contradicts the env's
-    /// - a cadence that is not a multiple of the env's chunk, or a latency above the cadence
-    /// - an env that chunks and a model with no chunked predict
     pub fn for_env(&self, contract: &rlmesh_spaces::EnvContract) -> Result<EnvClock> {
         let (schedule, summary) = self.plan.resolve(contract)?;
         Ok(EnvClock {
@@ -105,7 +71,6 @@ impl ModelClock {
     }
 }
 
-/// A clock resolved against its env, before the model's adapter is resolved for the route.
 #[derive(Clone, Debug)]
 pub struct EnvClock {
     plan: ClockPlan,
@@ -114,9 +79,7 @@ pub struct EnvClock {
 }
 
 impl EnvClock {
-    /// The options to resolve the model's adapter with for the route: the actions one predict
-    /// must return (the cadence, and the latency a late chunk drops), with observation history
-    /// offered.
+    /// One predict must return the cadence and the latency a late chunk drops.
     pub fn resolve_options(&self) -> ResolveOptions {
         ResolveOptions {
             execution_horizon: match self.plan.has_chunk {
@@ -127,23 +90,9 @@ impl EnvClock {
         }
     }
 
-    /// The clock checked against the route. `needs` is what the adapter resolve answered, or
-    /// `None` for a model with no route setup. When the env chunks and neither the model nor
-    /// the route says whether the model computes chunks, `handler` is asked.
-    ///
-    /// This applies the observation history rule: the driver refuses a latency equal to the
-    /// cadence for a route that reads history.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::InvalidArgument`] with `Model.run`'s wording for:
-    ///
-    /// - a route chunk shorter than the cadence and the latency together
-    /// - a latency equal to the cadence for a route that reads observation history
-    /// - an env that chunks and a model that does not compute chunks
-    ///
-    /// Also the error of a failed probe. On an error the caller releases the adapter it
-    /// resolved.
+    /// `needs` is what the adapter resolve answered (`None`: no route setup). A latency equal to
+    /// the cadence is refused for a route that reads observation history. On an error the caller
+    /// releases the adapter it resolved.
     pub async fn for_route(
         self,
         needs: Option<&RouteNeeds>,
@@ -174,9 +123,6 @@ impl EnvClock {
     }
 }
 
-/// A clock resolved for its route, for
-/// [`RuntimeDriver::with_clock`](super::RuntimeDriver::with_clock). It holds the schedule the
-/// driver follows and the summary its report carries.
 #[derive(Clone, Debug)]
 pub struct RouteClock {
     pub(crate) schedule: ChunkSchedule,
@@ -185,17 +131,15 @@ pub struct RouteClock {
 }
 
 impl RouteClock {
-    /// The schedule the driver follows.
     pub fn schedule(&self) -> ChunkSchedule {
         self.schedule
     }
 
-    /// The clock as the run's report gives it, before the transport is known.
+    /// Before the transport is known.
     pub fn summary(&self) -> &ClockSummary {
         &self.summary
     }
 
-    /// Whether the route reads observation history, which the driver then delivers.
     pub fn reads_history(&self) -> bool {
         self.reads_history
     }

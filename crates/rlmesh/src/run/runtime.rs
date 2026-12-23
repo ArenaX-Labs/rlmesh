@@ -1,7 +1,3 @@
-//! The single-session runtime driver: shared `reset -> predict -> step`
-//! semantics for one ready model/environment session. Public to bindings
-//! through `binding::runtime`.
-
 #![allow(missing_docs)]
 
 mod driver;

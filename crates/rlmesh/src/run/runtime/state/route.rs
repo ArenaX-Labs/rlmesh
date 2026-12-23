@@ -1,12 +1,6 @@
-//! [`RouteState`]: the per-route bookkeeping the driver advances each step, and
-//! the model observations it builds from that state.
-//!
-//! Slots are per lane (`env_index`). The driver works on groups of lanes (one
-//! per lane for a lane endpoint, one for the whole vector otherwise), so every
-//! accessor takes the group's slot `positions` and touches only those lanes.
 //! Episode indices and seeds come from the route-global slot counter
-//! ([`claim_slots`](RouteState::claim_slots)), so they depend on start order
-//! alone, never on which group ran the episode.
+//! ([`claim_slots`](RouteState::claim_slots)), so they depend on start order alone, never on which
+//! group ran the episode.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;

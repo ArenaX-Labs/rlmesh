@@ -1,5 +1,3 @@
-//! `Binding<'a>`: a model bound to one env and stepped by hand.
-
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -85,7 +83,6 @@ impl Track<'_> {
         Ok(replaced)
     }
 
-    /// Notes a hook's `flow`: a stop's reason, and the first ask to end the episode.
     fn ask(&mut self, flow: super::Flow) {
         if let super::Flow::Stop(_) = &flow
             && self.stop_reason.is_none()
@@ -97,7 +94,6 @@ impl Track<'_> {
         }
     }
 
-    /// Why a hook asked to end the episode since the last call, taken.
     fn ended(&mut self) -> Option<String> {
         std::mem::take(&mut self.asked).hook_reason()
     }
@@ -409,9 +405,8 @@ impl<'a> Binding<'a> {
         self.inner.take().ok_or_else(closed_error)
     }
 
-    /// Ends the live episode, if any, and starts the next: seeded with
-    /// `seed`, with the model's reset options under `options`. Returns its
-    /// first observation and the reset's info.
+    /// Ends any live episode and starts the next. Returns its first observation and the reset's
+    /// info.
     pub fn reset(
         &mut self,
         seed: Option<i64>,
@@ -564,8 +559,6 @@ impl<'a> Binding<'a> {
         Ok((observation, step.reward, step.terminated, truncated, info))
     }
 
-    /// The hooks' observation in place of `observation`, which the model's
-    /// next predict then sees.
     fn transform_observation(&mut self, observation: Value) -> Result<Value> {
         let Some(track) = &mut self.track else {
             return Ok(observation);
@@ -595,8 +588,6 @@ impl<'a> Binding<'a> {
         replaced.map_err(|error| self.abort(error))
     }
 
-    /// The hooks' action in place of `action`, and, with hooks, that action
-    /// as they see it.
     fn transform_action(
         &mut self,
         action: rlmesh_spaces::SpaceValue,
@@ -623,7 +614,6 @@ impl<'a> Binding<'a> {
         replaced.map_err(|error| self.abort(error))
     }
 
-    /// Ends the live episode without a result, as a failed hook ends a run's.
     fn abort(&mut self, error: Error) -> Error {
         if !self.done.swap(true, std::sync::atomic::Ordering::AcqRel)
             && let Ok(mut inner) = self.engine()
@@ -808,7 +798,6 @@ impl Drop for Binding<'_> {
     }
 }
 
-/// The viewer's word for how a step ended its episode (`""` while it runs).
 pub(crate) fn outcome_word(
     terminated: bool,
     truncated: bool,

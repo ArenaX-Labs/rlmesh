@@ -4,7 +4,6 @@ use super::*;
 use crate::binding::model::ModelObservation;
 use crate::binding::{CadenceDecl, Replan, replan_cadence};
 
-/// A model served elsewhere: it reports `reports` and counts how often it is asked.
 struct Server {
     reports: Option<u32>,
     asked: AtomicUsize,
@@ -30,8 +29,8 @@ fn declares(loaded: Option<i128>, timing: Option<i128>, chunk: Option<u32>) -> C
     }
 }
 
-/// A case: who names the cadence, what the model declares, what a server reports (`None`: not
-/// served), the cadence or the refusal, and whether the server was asked.
+/// `(who names the cadence, what the model declares, what a server reports (None: not served), the
+/// cadence or the refusal, whether the server was asked)`.
 type Row = (
     &'static str,
     Replan,

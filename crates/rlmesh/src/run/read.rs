@@ -1,4 +1,3 @@
-//! Role-addressed readers and render-source discovery.
 use crate::value::repr::py_str;
 use crate::{EnvContract, Error, Metadata, Result, Value, adapters as a};
 use a::AdapterBase;
@@ -15,13 +14,13 @@ use std::{
 #[derive(Clone, Debug, PartialEq)]
 #[allow(clippy::large_enum_variant)]
 pub enum ReadItem {
-    /// Read this role or typed leaf.
+    /// A role, by name.
     Role(String),
-    /// Read this role or typed leaf.
+    /// An image leaf.
     Image(a::Image),
-    /// Read this role or typed leaf.
+    /// A state leaf.
     State(a::State),
-    /// Read this role or typed leaf.
+    /// A text leaf.
     Text(a::Text),
 }
 impl From<&str> for ReadItem {
@@ -51,7 +50,7 @@ impl Reader {
     pub fn roles(&self) -> &[String] {
         &self.roles
     }
-    /// Invoke this callable.
+    /// Extract the reader's roles from `observation`.
     pub fn call(&self, observation: &Value) -> Result<Metadata> {
         self.adapter
             .clone()
@@ -152,26 +151,26 @@ pub(crate) fn image_roles(contract: Option<&EnvContract>) -> Result<Vec<String>>
     }
     Ok(roles)
 }
-/// An observation-bound read callback carried by `StepEvent`.
+/// Reads a role or leaf of a [`StepEvent`](super::StepEvent)'s observation.
 pub type ReadFn = Arc<dyn Fn(&ReadItem) -> Result<Value> + Send + Sync>;
 pub(crate) fn read_fn(context: Arc<dyn super::RunContext>, observation: Value) -> ReadFn {
     Arc::new(move |item| context.read(&observation, item))
 }
 static NEXT_RENDER: AtomicU64 = AtomicU64::new(1);
-/// A borrowed render callable with construction identity.
+/// A borrowed render callback, equal only to itself.
 pub struct RenderFn<'a> {
     id: u64,
     call: Box<dyn FnMut() -> Result<Value> + 'a>,
 }
 impl<'a> RenderFn<'a> {
-    /// Wrap a render callback with a unique identity.
+    /// Wrap a render callback.
     pub fn new(f: impl FnMut() -> Result<Value> + 'a) -> Self {
         Self {
             id: NEXT_RENDER.fetch_add(1, Ordering::Relaxed),
             call: Box::new(f),
         }
     }
-    /// Invoke this callable.
+    /// Render a frame.
     pub fn call(&mut self) -> Result<Value> {
         (self.call)()
     }

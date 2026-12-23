@@ -1,5 +1,3 @@
-//! Running a model against an env: runs, bindings, hooks and results.
-
 pub(crate) mod hooks;
 pub(crate) mod read;
 pub use read::{FrameSources, ReadFn, ReadItem, Reader, RenderFn};
@@ -38,9 +36,8 @@ pub(crate) enum LoopbackEnv {
 }
 
 impl Model {
-    /// Drive this model against `env` on the native runtime loop and return the result.
-    /// The run borrows the model (it stays open) and the env (closed only on `close_env`);
-    /// hooks run on this thread. One run at a time per model.
+    /// Drive this model against `env` and return the result. The model stays open, and the env too
+    /// unless `close_env` is set. Hooks run on this thread. One run at a time per model.
     pub fn run<'e>(
         &self,
         env_or_address: impl Into<EnvTarget<'e>>,
@@ -71,8 +68,8 @@ impl Model {
         .await
     }
 
-    /// Bind this model to `env` and step it by hand, as Python's `Model.bind`: connects
-    /// now, serving a local env in this process for the binding's life.
+    /// Bind this model to `env` and step it by hand. Connects now, serving a local env in this
+    /// process for the binding's life.
     pub fn bind<'a>(
         &'a self,
         target: impl Into<EnvTarget<'a>>,
@@ -82,9 +79,8 @@ impl Model {
     }
 }
 
-/// Drive `model` against `env` to completion on the native loop: a
-/// [`Model`], a model served on a session ([`RemoteModel`](crate::RemoteModel)
-/// at its participant address) or [`RANDOM_SAMPLE`].
+/// Drive `model` against `env`: a [`Model`], a [`RemoteModel`](crate::RemoteModel) at its
+/// participant address or [`RANDOM_SAMPLE`].
 pub fn run<'a>(
     model: impl Into<ModelTarget<'a>>,
     env: impl Into<EnvTarget<'a>>,

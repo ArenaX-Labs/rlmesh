@@ -1,7 +1,3 @@
-//! Event payloads the driver hands to each [`RuntimeHooks`](super::RuntimeHooks)
-//! callback. Each carries its route/session identity inline, since one hooks
-//! instance serves every concurrent route.
-
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -12,9 +8,7 @@ pub struct RuntimeEnvContext {
     pub env_id: String,
     pub env_component_id: String,
     pub model_component_id: String,
-    /// The lane this session drives when the env is lane-driven (one session
-    /// per lane over a shared endpoint); `None` for a whole-env session. Lets
-    /// telemetry and lifecycle events be sliced per lane after the fact.
+    /// `None` for a whole-env session.
     pub lane: Option<u32>,
 }
 
@@ -23,13 +17,10 @@ pub struct SessionStartedEvent {
     pub session_id: String,
     pub route: RuntimeEnvContext,
     pub env_id: String,
-    /// The connected env's contract, so an observer can read roles off the
-    /// observations it is handed whatever the target was (address, handle).
     pub env_contract: Arc<EnvContract>,
-    /// The `info` keys an episode's outcome is read from, as the env published them.
     pub success_info_keys: Vec<String>,
-    /// Whether the driver issues the env's resets. When it does not, the loop cannot end one
-    /// episode and ignores [`Flow::EndEpisode`](crate::Flow).
+    /// When it does not, the loop cannot end one episode and ignores
+    /// [`Flow::EndEpisode`](crate::Flow).
     pub driver_resets: bool,
 }
 
@@ -76,9 +67,7 @@ pub struct EpisodeStartedEvent {
     pub env_index: i32,
     pub started_from_auto_reset: bool,
     pub seed: Option<i64>,
-    /// The trial ordinal this episode walks (`trial_index_base` + its
-    /// episode-start position); `None` only under `NEXT_STEP` autoreset, where
-    /// no ordinal is minted.
+    /// `None` only under `NEXT_STEP` autoreset, where no ordinal is minted.
     pub trial_index: Option<u64>,
 }
 
@@ -96,18 +85,12 @@ pub struct EpisodeCompletedEvent {
     pub truncated: bool,
     pub duration_ms: i64,
     pub final_info: Option<MetaMap>,
-    /// The env-reported task outcome from the final step's info (`is_success`, `success` or
-    /// `task_success`; the first holding a bool or number wins, numbers by truthiness), the
-    /// same value the episode summary carries. `None` when the env emits no such key.
+    /// From the final step's info; `None` when the env emits no such key.
     pub success: Option<bool>,
     pub seed: Option<i64>,
-    /// The trial ordinal this episode walked (`trial_index_base` + its
-    /// episode-start position); `None` only under `NEXT_STEP` autoreset, where
-    /// no ordinal is minted.
+    /// `None` only under `NEXT_STEP` autoreset, where no ordinal is minted.
     pub trial_index: Option<u64>,
-    /// Per-step means over the episode of the predict and env-step wall time
-    /// (see `StepCompletedEvent::predict_ms`), in milliseconds; `None` for an
-    /// episode that completed before its first step.
+    /// Per-step means; `None` for an episode that completed before its first step.
     pub predict_ms: Option<f64>,
     pub step_ms: Option<f64>,
 }
@@ -122,14 +105,10 @@ pub struct ActionReceivedEvent {
     pub episode_record_ids: Vec<String>,
     pub step: i64,
     pub env_index: i32,
-    /// Shared so the per-step, per-hook event fan-out clones an `Arc` pointer
-    /// rather than deep-copying the action space spec on every step.
     pub action_space: Arc<SpaceSpec>,
-    /// The action's leaf slabs, typed by `action_space`: what the env
-    /// receives.
+    /// What the env receives.
     pub action: Option<Vec<Bytes>>,
-    /// The model's action when `transform_action` replaced it; `None` when
-    /// `action` is the model's own.
+    /// The model's action when `transform_action` replaced it.
     pub raw_action: Option<Vec<Bytes>>,
 }
 
@@ -143,36 +122,23 @@ pub struct StepCompletedEvent {
     pub env_index: i32,
     pub rewards: Vec<f64>,
     pub infos: Option<MetaMap>,
-    /// Per lane, aligned with `rewards`: whether this step ended the lane's episode in a
-    /// terminal state / by truncation (env-reported or a runtime cap), known at the step itself.
+    /// Whether this step ended the lane's episode, by the env or by a runtime cap.
     pub terminated: Vec<bool>,
     pub truncated: Vec<bool>,
-    /// Per lane, aligned with `rewards`: true where this response is the lane's `NEXT_STEP`
-    /// autoreset roll, the new episode's reset observation still attributed to the ended id
-    /// rather than a step. Other lanes' entries are real steps. `infos` is `None` when any lane
-    /// rolled.
+    /// True where this response is the lane's `NEXT_STEP` autoreset roll: the new episode's reset
+    /// observation, still attributed to the ended id, and no step.
     pub autoreset_roll: Vec<bool>,
-    /// Wall time, in milliseconds, of the predict(s) that landed since the group's previous
-    /// step (zero for a step served from chunk replay; under a latency, the next chunk's predict
-    /// counts on the step it landed on) and of this step's env round trip. Every lane of the
-    /// group experienced both.
+    /// Of the predicts that landed since the group's previous step, so zero for a step served from
+    /// chunk replay. Under a latency, the next chunk's predict counts on the step it landed on.
     pub predict_ms: f64,
     pub step_ms: f64,
-    /// Shared so the per-step, per-hook event fan-out clones an `Arc` pointer
-    /// rather than deep-copying the observation space spec on every step.
     pub observation_space: Arc<SpaceSpec>,
-    /// The observation this step returned, every lane's, as the env's own leaf
-    /// slabs (no transform applied). For a lane this step ended (`terminated` or
-    /// `truncated`) it is the episode's final observation, which no action
-    /// follows and no `ObservationEmittedEvent` carries when the runtime owns
-    /// resets; for an `autoreset_roll` lane it is the new episode's reset
-    /// observation. `None` when the env returned none.
+    /// The env's own, no transform applied. For a lane this step ended it is the episode's final
+    /// observation, which no `ObservationEmittedEvent` carries when the runtime owns resets; for an
+    /// `autoreset_roll` lane it is the new episode's reset observation.
     pub observation: Option<Vec<Bytes>>,
-    /// PNG frames of lanes, `(env_index, png)`, taken right after this step when the
-    /// observer's [`StreamNeeds::renders`](super::StreamNeeds) asked for this step's, on its
-    /// stride or because the step ended the lane's episode; empty otherwise, and for a lane
-    /// whose env rendered nothing or failed to render (warned once per episode, also to
-    /// [`RuntimeHooks::log`](super::RuntimeHooks::log)).
+    /// PNG frames, `(env_index, png)`, as [`StreamNeeds::renders`](super::StreamNeeds) asked. A
+    /// lane whose env failed to render is left out.
     pub renders: Vec<(u32, Bytes)>,
 }
 
@@ -188,30 +154,18 @@ pub struct ObservationEmittedEvent {
     pub env_index: i32,
     pub is_reset: bool,
     pub num_envs: u32,
-    /// Shared so the per-step, per-hook event fan-out clones an `Arc` pointer
-    /// rather than deep-copying the observation space spec on every step.
     pub observation_space: Arc<SpaceSpec>,
-    /// The observation's leaf slabs, typed by `observation_space`: what the
-    /// model receives.
+    /// What the model receives.
     pub observation: Option<Vec<Bytes>>,
-    /// The env's observation when a transform (instruction or observation)
-    /// replaced it; `None` when `observation` is the env's own.
+    /// The env's observation when a transform replaced it.
     pub raw_observation: Option<Vec<Bytes>>,
-    /// The env's reset infos when `is_reset`; step infos ride on
-    /// `StepCompletedEvent` instead.
+    /// Only when `is_reset`: step infos ride on `StepCompletedEvent`.
     pub infos: Option<MetaMap>,
-    /// PNG frames of lanes, `(env_index, png)`, taken right after the reset or autoreset roll
-    /// whose observation this carries, when the observer's
-    /// [`RenderNeeds::at_reset`](super::RenderNeeds) asked for them; empty otherwise, and for a
-    /// lane whose env rendered nothing or failed to render.
+    /// PNG frames, `(env_index, png)`, when [`RenderNeeds::at_reset`](super::RenderNeeds) asked for
+    /// them.
     pub renders: Vec<(u32, Bytes)>,
 }
 
-/// A live telemetry snapshot tagged with the route/session it belongs to.
-///
-/// One hooks object can serve concurrent routes, so the identity rides on the event; the
-/// snapshot itself stays a pure metrics payload. Use `snapshot.horizon` to tell a window tick
-/// from the cumulative session.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TelemetrySnapshotEvent {
     pub session_id: String,

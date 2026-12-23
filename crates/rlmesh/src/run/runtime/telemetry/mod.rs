@@ -1,9 +1,3 @@
-//! Telemetry — windowed/session aggregation of per-op metrics.
-//!
-//! One ingest path ([`Aggregator::record`]), one shape out ([`Snapshot`]). A metric is identified
-//! by its name in the [`metrics`] catalog; window and session are retention horizons over the
-//! same reservoirs.
-
 mod reservoir;
 mod stats;
 
@@ -11,8 +5,6 @@ use reservoir::ValueReservoir;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-/// What a metric measures — fixes its unit (ms for `Duration`, bytes for
-/// `Bytes`, a dimensionless count for `Count`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     Duration,
@@ -20,7 +12,6 @@ pub enum Kind {
     Count,
 }
 
-/// A metric's identity (`name`) + `kind`. Defined only in the [`metrics`] catalog.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Metric {
     pub name: &'static str,
@@ -48,7 +39,7 @@ impl Metric {
     }
 }
 
-/// The metric catalog — adding a metric is one const here (plus `ALL`).
+/// A new metric also goes into `ALL`.
 pub mod metrics {
     use super::Metric;
 
@@ -56,61 +47,45 @@ pub mod metrics {
     pub const RPC_TOTAL: Metric = Metric::duration("rpc.total");
     pub const REQUEST_BYTES: Metric = Metric::bytes("request.bytes");
     pub const RESPONSE_BYTES: Metric = Metric::bytes("response.bytes");
-    /// The split of [`ENDPOINT_TOTAL`] a peer reports: wire decode, the
-    /// implementation's own work and wire encode. Recorded only for a peer that
-    /// stamps them, so their absence means a peer that doesn't, not a zero cost.
+    /// As a peer reports it, within [`ENDPOINT_TOTAL`]. Absent for a peer that doesn't stamp it,
+    /// which is no zero cost.
     pub const ENDPOINT_DECODE: Metric = Metric::duration("endpoint.decode");
     pub const ENDPOINT_USER: Metric = Metric::duration("endpoint.user");
     pub const ENDPOINT_ENCODE: Metric = Metric::duration("endpoint.encode");
-    /// Wait at the endpoint before the op's handler ran — at a model the
-    /// concurrency permit, route gate, and handler lock; at an env the env
-    /// lock — the queueing cost a client cannot otherwise tell from a slow op.
+    /// The wait before the op's handler ran, which a client cannot otherwise tell from a slow op.
     pub const ENDPOINT_QUEUE: Metric = Metric::duration("endpoint.queue");
-    /// Requests holding a slot at the model endpoint when this predict was
-    /// dispatched to its handler (>= 1): slot occupancy, not parallelism — the
+    /// Requests holding a slot when this predict was dispatched: occupancy, not parallelism, as the
     /// handler lock runs them one at a time.
     pub const PREDICT_IN_FLIGHT: Metric = Metric::count("predict.in_flight");
-    /// Adapter work inside the predict handler's own time (observation assembly
-    /// and action apply); a sub-span of `endpoint.user`, so the model's own forward
-    /// is `endpoint.user` minus this. Zero for a route without a spec.
+    /// Within `endpoint.user`, so the model's own forward is `endpoint.user` minus this.
     pub const PREDICT_ADAPTER: Metric = Metric::duration("predict.adapter");
-    /// The model's preprocess stage, outside its lock: a sub-span of `endpoint.user`.
-    /// Recorded only for a model that has one.
+    /// Outside the model's lock, within `endpoint.user`.
     pub const PREDICT_PREPROCESS: Metric = Metric::duration("predict.preprocess");
-    /// Wait at the model for its stages: for the preprocess stage to be free, then for the
-    /// lock its forward holds. A sub-span of `endpoint.queue`.
+    /// The wait for the preprocess stage and the forward's lock, within `endpoint.queue`.
     pub const PREDICT_LOCK_WAIT: Metric = Metric::duration("predict.lock_wait");
-    /// The model's forward, under its lock: a sub-span of `endpoint.user`.
+    /// Under the model's lock, within `endpoint.user`.
     pub const PREDICT_FORWARD: Metric = Metric::duration("predict.forward");
-    /// Rows (lanes) in the model call this predict rode in.
+    /// Of the model call this predict rode in.
     pub const PREDICT_ROWS: Metric = Metric::count("predict.rows");
-    /// Episodes whose frame-stack windows the model endpoint's adapter engine
-    /// held when the predict was stamped, across all its routes. A measured zero
-    /// is recorded; a handler that keeps no such accounting records nothing.
+    /// Episodes whose frame-stack windows the model's adapter engine held, across all its routes.
     pub const HELD_EPISODES: Metric = Metric::count("held.episodes");
-    /// Bytes those held frame-stack windows occupy.
     pub const HELD_BYTES: Metric = Metric::bytes("held.bytes");
-    /// Lanes fused into the model forward this predict rode in (1 = unfused;
-    /// recorded only when the transport reports it — grouped/coalesced predicts).
+    /// Lanes fused into the forward this predict rode in; 1 is unfused.
     pub const GROUP_SIZE: Metric = Metric::count("group.size");
-    /// How much longer a vector env's slowest lane took than its median lane on
-    /// this op — the straggler cost the whole batch pays, which the `env.step`
-    /// aggregate blurs. One sample per op, recorded (zeros included) only for an
-    /// env that times its own lanes.
+    /// How much longer a vector env's slowest lane took than its median lane, for an env that times
+    /// its own lanes.
     pub const LANE_SKEW: Metric = Metric::duration("lane.skew");
-    /// Replayed env steps delivered as observation-history rows on a predict, for
-    /// a route that negotiated history: one sample per predict that carried any.
+    /// One sample per predict that carried any.
     pub const HISTORY_ROWS: Metric = Metric::count("history.rows");
-    /// Steps between the observation a chunk was computed from and the step it started on, for
-    /// a run with a latency: one sample per lane per chunk, zero for an episode's first.
+    /// Steps between the observation a chunk was computed from and the step it started on: one
+    /// sample per lane per chunk, zero for an episode's first.
     pub const CHUNK_DELAY: Metric = Metric::count("chunk.delay");
-    /// Ticks of one play the driver applied: one sample per play.
+    /// Ticks the driver applied.
     pub const PLAY_TICKS: Metric = Metric::count("play.ticks");
-    /// Ticks the env delivered for one play, counted as they arrived, those the driver gave up
-    /// on included: one sample per play.
+    /// Ticks the env delivered, those the driver gave up on included.
     pub const PLAY_DELIVERED: Metric = Metric::count("play.delivered");
 
-    /// The cardinality allowlist — derived from the catalog, not a second table.
+    /// Also the cardinality allowlist.
     pub const ALL: &[Metric] = &[
         ENDPOINT_TOTAL,
         ENDPOINT_DECODE,
@@ -137,19 +112,16 @@ pub mod metrics {
     ];
 }
 
-/// Who produced a sample: an `operation` on a `component`.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct Source {
     pub op: &'static str,
     pub component: &'static str,
 }
 
-/// One observation — the only thing [`Aggregator::record`] ingests.
 #[derive(Clone, Copy, Debug)]
 pub struct Sample {
     pub source: Source,
     pub metric: Metric,
-    /// ms for a `Duration` metric; raw byte count for a `Bytes` metric.
     pub value: f64,
 }
 
@@ -177,16 +149,14 @@ impl Sample {
     }
 }
 
-/// Retention horizon over the same recorded samples.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Horizon {
-    /// Cleared each `flush_window`.
+    /// Cleared by each `flush_window`.
     Window,
-    /// Whole session.
     Session,
 }
 
-/// One aggregated metric row. `avg`/`p*` are in the metric's unit (ms or bytes).
+/// `avg` and `p*` are in the metric's unit.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     pub source: Source,
@@ -198,7 +168,6 @@ pub struct Row {
     pub p99: f64,
 }
 
-/// A point-in-time aggregate for one horizon — the one shape every consumer sees.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Snapshot {
     pub horizon: Horizon,
@@ -240,14 +209,12 @@ impl Series {
     }
 }
 
-/// Windowed / session metric aggregator. One `record` in, `snapshot` out.
 #[derive(Default)]
 pub struct Aggregator {
     series: BTreeMap<(&'static str, &'static str, &'static str), Series>,
 }
 
 impl Aggregator {
-    /// The one ingest path. Every measurement in the system goes through here.
     pub fn record(&mut self, sample: Sample) {
         debug_assert!(
             metrics::ALL.iter().any(|m| m.name == sample.metric.name),
@@ -267,8 +234,7 @@ impl Aggregator {
         series.session.push(sample.value);
     }
 
-    /// Aggregate one horizon into a snapshot. Series with no samples this horizon
-    /// are omitted (e.g. every series right after `flush_window` for `Window`).
+    /// A series with no samples this horizon is left out.
     pub fn snapshot(&self, horizon: Horizon) -> Snapshot {
         Snapshot {
             horizon,
@@ -280,8 +246,6 @@ impl Aggregator {
         }
     }
 
-    /// Clear the window horizon — call after emitting a window snapshot. Reuses
-    /// each reservoir's backing capacity (no per-flush realloc).
     pub fn flush_window(&mut self) {
         for s in self.series.values_mut() {
             s.window.clear();

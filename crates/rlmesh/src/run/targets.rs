@@ -1,5 +1,3 @@
-//! The model and env a run or binding takes.
-
 use std::fmt;
 
 use crate::env::client::Lendable;

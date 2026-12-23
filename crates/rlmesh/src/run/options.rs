@@ -1,5 +1,3 @@
-//! Options for runs and sessions, with their defaults and validation rules.
-
 use std::fmt;
 use std::time::Duration;
 
@@ -31,13 +29,11 @@ pub struct RunOptions<'h> {
     pub close_env: bool,
     /// Override the model's `trust_entrypoints` for this run.
     pub trust_entrypoints: Option<bool>,
-    /// Who advances the run's ticks, how often the model replans and what a
-    /// chunk's latency is. `None` is [`Clock::stepped`](crate::Clock::stepped)
-    /// with no settings: the model's own cadence and no latency.
-    /// [`Clock::Wall`](crate::Clock::Wall) drives the robot at the address given, and
-    /// takes [`duration`](Self::duration), [`mode`](Self::mode),
-    /// [`priority`](Self::priority) and [`resume`](Self::resume) where a stepped run takes
-    /// episodes.
+    /// The run's ticks, its replan cadence and its latency (`None`:
+    /// [`Clock::stepped`](crate::Clock::stepped) with no settings).
+    /// [`Clock::Wall`](crate::Clock::Wall) drives the robot at the address given, and takes
+    /// [`duration`](Self::duration), [`mode`](Self::mode), [`priority`](Self::priority) and
+    /// [`resume`](Self::resume) where a stepped run takes episodes.
     pub clock: Option<crate::Clock>,
     /// The first trial ordinal; episode `i` walks `trial_index_base + i`.
     pub trial_index_base: u64,
@@ -138,10 +134,8 @@ pub(crate) fn episode_budget(episodes: Option<u64>, seeds: Option<&[i64]>) -> Re
     }
 }
 
-/// Select the replan cadence and validate it against the model's native chunk. An explicit
-/// run value (`replan_every`) wins over the checkpoint's loaded `execution_horizon`, then the
-/// spec's `timing.execution`, then 1. A refusal names the setting the value came from.
-/// Bindings use this same Rust policy.
+/// An explicit value wins over the checkpoint's `execution_horizon`, then the spec's
+/// `timing.execution`, then 1.
 #[doc(hidden)]
 pub fn resolve_execution_horizon(
     explicit: Option<i128>,
@@ -190,8 +184,7 @@ pub(crate) fn check_horizon(horizon: u32, native_chunk: Option<u32>) -> Result<(
         .map_err(|err| Error::invalid_argument(err.to_string()))
 }
 
-/// `max_episode_seconds` as an [`RunOptions::max_episode`]: infinity is no limit, and NaN or a
-/// negative number is refused. Zero is left to the run, which refuses it.
+/// Infinity is no limit. Zero is left to the run, which refuses it.
 #[doc(hidden)]
 pub fn max_episode_from_secs(seconds: f64) -> Result<Duration> {
     if seconds.is_nan() || seconds < 0.0 {

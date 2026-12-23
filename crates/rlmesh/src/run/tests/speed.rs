@@ -203,8 +203,6 @@ struct Outcome {
     preprocessed: usize,
 }
 
-/// Runs four routes against one model: in this process, or served with predicts coalesced
-/// into batches of up to `served` routes.
 fn evaluate(served: Option<usize>, knobs: Knobs) -> Outcome {
     let actions = Actions::default();
     let servers: Vec<EnvServer> = (0..ROUTES)
@@ -351,7 +349,6 @@ fn a_stepped_runs_results_do_not_depend_on_batching_the_preprocess_stage_or_dela
     );
 }
 
-/// One action per lane from a batched `Box` action: the first value of row `lane`.
 fn lane_number(actions: &Value, lane: usize) -> f64 {
     match actions {
         Value::Tensor(tensor) => {
@@ -495,8 +492,8 @@ impl crate::VectorEnv for Walks {
     }
 }
 
-/// [`Steer`] with a chunked predict: frame `k` of a chunk steers a little less than the one
-/// before, so which frames run and when shows in the actions.
+/// Frame `k` of a chunk steers a little less than the one before, so which frames run and when
+/// shows in the actions.
 struct SteerChunks(Knobs);
 
 impl SteerChunks {
@@ -552,7 +549,6 @@ impl crate::Policy for SteerChunks {
     }
 }
 
-/// A walk that sleeps a little on some steps, as a busy env does.
 struct Slow(crate::adapters::Tagged<Walk>, Arc<AtomicU64>);
 
 impl Env for Slow {
@@ -585,8 +581,6 @@ struct Pace {
     latency: u32,
 }
 
-/// [`evaluate`] for a chunked model on `pace`'s clock, plays on or off, and with `served` and
-/// `knobs` as there; the env sleeps on some steps when `knobs.delay` is set.
 fn evaluate_paced(pace: Pace, plays: bool, served: Option<usize>, knobs: Knobs) -> Outcome {
     use crate::adapters::*;
     crate::run::runtime::override_plays(Some(plays));

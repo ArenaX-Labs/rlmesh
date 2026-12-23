@@ -1,5 +1,3 @@
-//! `Model::run` on the native runtime loop.
-
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
@@ -310,7 +308,6 @@ pub(crate) async fn run_route(
     }
 }
 
-/// A served model's handler, connecting once.
 fn served_handler(
     model: &Driven<'_>,
     trust_entrypoints: Option<bool>,
@@ -324,7 +321,6 @@ fn served_handler(
     Ok(Some(model.served(timeout)))
 }
 
-/// What builds the handler of a run's model; `served` is a served one's.
 fn make_handler(
     model: Driven<'_>,
     served: Option<crate::lockstep::ServedModel>,
@@ -360,7 +356,6 @@ fn make_handler(
     })
 }
 
-/// Refuses an address that names no robot session: a v1 endpoint, or a bare port.
 fn check_robot_address(address: &str) -> Result<()> {
     if crate::address::bare_port(address).is_some() || !crate::address::is_v2(address) {
         return Err(Error::invalid_argument(format!(
@@ -372,8 +367,7 @@ fn check_robot_address(address: &str) -> Result<()> {
     Ok(())
 }
 
-/// The robot a wall-clock run dials: an address given as one, never an env to serve. A
-/// language target is opened, which applies its run's own settings, and held to its release.
+/// A language target is opened, which applies its run's own settings, and held to its release.
 fn wall_target(env: EnvKind<'_>) -> Result<(String, Option<crate::binding::model::OwnedTarget>)> {
     let object = || {
         Error::invalid_argument(
@@ -399,7 +393,6 @@ fn wall_target(env: EnvKind<'_>) -> Result<(String, Option<crate::binding::model
     }
 }
 
-/// Runs `call` on the robot at `address`, with its run hooks around it.
 fn run_wall(
     mut call: super::wall::WallCall<'_, '_>,
     address: &str,
@@ -784,7 +777,7 @@ struct Group {
     actions: Option<Vec<Value>>,
 }
 
-/// A transformed action of one env index, waiting for its `action_received`.
+/// Waits for its `action_received`.
 pub(super) struct Acted {
     pub(super) episode_ids: Vec<String>,
     pub(super) step: i64,
@@ -799,20 +792,19 @@ pub(super) struct RelayState {
     observed: HashMap<i32, Vec<Value>>,
     pub(super) acted: HashMap<i32, VecDeque<Acted>>,
     success_keys: Vec<String>,
-    /// The word for how each env index's last step ended its episode, shown until its next step,
-    /// so the first frame of a new episode still shows how the last one ended.
+    /// Kept until the next step, so the first frame of a new episode still shows how the last one
+    /// ended.
     outcomes: HashMap<i32, &'static str>,
 }
 
-/// What hooks and the viewer asked of the loop. A reason is `None` when the viewer asked.
+/// A reason is `None` when the viewer asked.
 #[derive(Default)]
 struct Flows {
     ends: HashMap<String, Option<String>>,
     stop: Option<Option<String>>,
-    /// The end reason of each episode the loop ended as asked, by episode id.
     reasons: HashMap<String, String>,
     driver_resets: bool,
-    /// The viewer's asks, which take effect at the route's next step.
+    /// They take effect at the route's next step.
     viewer: Vec<(String, Flow)>,
 }
 
@@ -827,7 +819,7 @@ pub(crate) struct HookRelay {
     facts: Mutex<Option<HookFacts>>,
 }
 
-/// What a run's hooks do with it, as they declared before its first reset.
+/// Declared before the run's first reset.
 #[derive(Clone, Debug)]
 struct HookFacts {
     observes: bool,
@@ -839,8 +831,7 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|err| err.into_inner())
 }
 
-/// The transformed action `event` carries: the oldest one queued for its env index, episodes and
-/// step. Older entries are dropped: their action never reached the env.
+/// Older entries are dropped: their action never reached the env.
 pub(super) fn take_acted(
     state: &mut RelayState,
     event: &ActionReceivedEvent,
@@ -881,8 +872,6 @@ impl HookRelay {
         }
     }
 
-    /// Takes what the run's hooks declare, and whether the run's env is an object in this
-    /// process, for [`RuntimeHooks::stream_needs`].
     fn declare(&self, facts: HookFacts) {
         *lock(&self.facts) = Some(facts);
     }
@@ -924,7 +913,7 @@ impl HookRelay {
         self.driver.cancel();
     }
 
-    /// Notes a hook's `flow` for `episode_id`; the first ask for an episode decides.
+    /// The first ask for an episode decides.
     fn ask(&self, episode_id: Option<&str>, flow: Flow) {
         self.note(episode_id, flow, false);
     }
@@ -959,8 +948,6 @@ impl HookRelay {
         flows.ends.entry(episode_id.to_string()).or_insert(reason);
     }
 
-    /// `result` with the end reason of each episode the loop ended as asked, and the stop
-    /// reason.
     fn annotate(&self, result: &mut RunResult) {
         let state = lock(&self.state);
         let reasons: HashMap<i64, &String> = state
