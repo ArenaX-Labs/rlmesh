@@ -218,7 +218,9 @@ struct Prediction {
 
 const DEFAULT_CANCELLATION_REASON: &str = "cancelled by caller";
 
-const GONE: &str = "the served env went away before it answered";
+fn went_away() -> String {
+    format!("the served env {}", crate::lockstep::WENT_AWAY)
+}
 
 /// Drives one ready model/env session through its `reset -> predict -> step`
 /// loop. Inert until a `run*` method is awaited.

@@ -456,6 +456,15 @@ test("a step that closes its server is its environment's last, also within a chu
   assert.deepEqual(calls, ["step", "close"]);
 });
 
+test("an environment's own error stays its own, also when it speaks of a server that went away", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const step = () => {
+    throw new Error("the arm's env went away before it answered");
+  };
+  await using server = await serve(still(step), FREE);
+  await assert.rejects(run(model(), server.address), { code: "ENVIRONMENT" });
+});
+
 test("a reset that closes its server is the last of every copy, and the run says so", async () => {
   let server;
   let resets = 0;

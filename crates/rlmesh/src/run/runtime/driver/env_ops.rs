@@ -808,7 +808,7 @@ where
         let mut aux = AuxCalls::default();
         if self.env_gone {
             let error = self.gone_with.as_ref().map(ToString::to_string);
-            let error = error.unwrap_or_else(|| super::GONE.into());
+            let error = error.unwrap_or_else(super::went_away);
             for (lane, id, step) in lanes {
                 aux.miss(lane, &id, step, error.clone());
             }

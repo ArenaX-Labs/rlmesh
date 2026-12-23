@@ -3,7 +3,8 @@ use serde_json::{Value, json};
 
 use crate::{EnvironmentError, ErrorCode};
 
-/// In the text of an error whose server was reached and is gone, and in no other.
+/// In the text of an error whose server was reached and then stopped, exited or ended the
+/// connection. One that no longer answers is said to have gone silent instead.
 pub const WENT_AWAY: &str = "went away before it answered";
 
 /// The text of [`GymError::Stopped`]: a call that finds out on its own way to the env fails with it.
