@@ -115,8 +115,10 @@ fn framed(bytes: Bytes) -> Answer {
     })
 }
 
-/// A render of lane `n` answers `n` frames, lane 99 waits to be cancelled and lane 7 to be
-/// released.
+const UNTIL_CANCELLED: u32 = 99;
+const UNTIL_RELEASED: u32 = 7;
+
+/// A render of any other lane `n` answers `n` frames.
 #[derive(Default)]
 struct Env {
     ran: AtomicUsize,
@@ -136,12 +138,12 @@ impl Handler for EnvHandler {
         };
         match request.op {
             LockstepOp::Step(step) => answers.finish(Ok(echo(&step))),
-            LockstepOp::Render(99) => {
+            LockstepOp::Render(UNTIL_CANCELLED) => {
                 self.0.started.notify_one();
                 answers.cancelled().await;
                 self.0.stopped.store(true, Ordering::SeqCst);
             }
-            LockstepOp::Render(7) => {
+            LockstepOp::Render(UNTIL_RELEASED) => {
                 self.0.release.notified().await;
                 answers.finish(Ok(framed(Bytes::from_static(b"slow"))));
             }
@@ -387,7 +389,7 @@ async fn a_request_streams_several_answers_and_a_cancelled_one_stops_its_handler
     }
     assert_eq!(got, vec![1, 2, 3, 4]);
 
-    let mut waiting = client.request(render(99)).await.unwrap();
+    let mut waiting = client.request(render(UNTIL_CANCELLED)).await.unwrap();
     tokio::time::timeout(Duration::from_secs(2), env.started.notified())
         .await
         .unwrap();
@@ -413,7 +415,7 @@ async fn a_call_longer_than_the_idle_timeout_is_answered_and_the_connection_stay
         .await
         .unwrap();
     let before = serving.stats().replies;
-    let (answer, ()) = tokio::join!(client.call(render(7)), async {
+    let (answer, ()) = tokio::join!(client.call(render(UNTIL_RELEASED)), async {
         until(IDLE * 3, || serving.stats().replies >= before + 10)
             .await
             .expect("working notices and keep-alive acknowledgements");
@@ -1369,7 +1371,7 @@ async fn what_is_dropped_outside_a_runtime_still_tells_the_server() {
     let client = connect(&format!("{base}/eval/cartpole"), ServerKind::Env, riding)
         .await
         .unwrap();
-    let waiting = client.request(render(99)).await.unwrap();
+    let waiting = client.request(render(UNTIL_CANCELLED)).await.unwrap();
     env.started.notified().await;
     std::thread::spawn(move || drop(waiting)).join().unwrap();
     until(Duration::from_secs(2), || {
