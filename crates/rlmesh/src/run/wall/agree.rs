@@ -1,6 +1,6 @@
 //! Whether a model's spec and a robot's parts mean the same by their values.
 
-use rlmesh_adapters::v1::{FRAMES, ModelLeaf, ModelSpec, SpaceView};
+use rlmesh_adapters::v1::{FRAMES, ModelLeaf, ModelSpec, RotationEncoding, SpaceView};
 use rlmesh_session::spec::Projection;
 use rlmesh_session::spec::normalise::attrs::CHILD;
 use rlmesh_session::wire::{FieldSpec, PartSpec, ParticipantId};
@@ -123,7 +123,11 @@ impl Bound<'_> {
     }
 
     fn field(&self, element: usize) -> Option<&FieldSpec> {
-        let mut at = self.order.iter().position(|from| *from == element)?;
+        self.field_at(self.order.iter().position(|from| *from == element)?)
+    }
+
+    /// The field that holds the robot's own number `at`.
+    fn field_at(&self, mut at: usize) -> Option<&FieldSpec> {
         let named = fields(self.at, self.part);
         let mut each = fields_of(self.at, self.part).iter();
         each.find(|f| {
@@ -306,6 +310,45 @@ impl Open<'_> {
         };
         let range = format!("range ({splits}0 closed to 1 open on the robot)");
         self.unsaid.push(range);
+    }
+
+    fn scaled_quaternion(&mut self) {
+        let Some(own) = self.bound.quaternion() else {
+            return;
+        };
+        let scale = self.bound.leaf.own(self.bound.numbers()).slope;
+        let is = |slope: &f64, sign| finished::near(*slope, sign);
+        let all = |sign| scale.iter().all(|slope| is(slope, sign));
+        if self.bound.leaf.commands() || all(1.0) || all(-1.0) {
+            return;
+        }
+        if !scale.iter().all(|slope| is(slope, 1.0) || is(slope, -1.0)) {
+            self.wrong.push(format!(
+                "its scale changes the size of numbers of the {own} the model reads, and those of \
+                 a rotation have length 1: leave the scale out"
+            ));
+            self.bound.leaf.json.remove("scale");
+            self.bound.leaf.json.remove("axis_scale");
+            self.righted = true;
+            return;
+        }
+        // The real part against the other three.
+        let real = scale[if own == "quat_wxyz" {
+            0
+        } else {
+            scale.len() - 1
+        }];
+        let against = scale.iter().filter(|slope| !is(slope, real)).count();
+        let turn = match (scale.len(), against) {
+            (4, 3) => "the inverse rotation",
+            _ => "another rotation",
+        };
+        self.wrong.push(format!(
+            "its scale changes the sign of some numbers of the {own} the model reads and not of \
+             all, which makes it {turn}, and the run does not check that the model was trained on \
+             it. If it was, leave the scale out and turn it in an encoding of the spec's own, a \
+             CustomEncoding, which the run then names"
+        ));
     }
 
     fn unmatched(&mut self) {
@@ -649,6 +692,7 @@ fn said(
         if !seen.contains(&Aspect::Order) {
             checked.check(Aspect::Order);
         }
+        checked.scaled_quaternion();
         checked.unmatched();
         if part.kind != "gripper" {
             checked.check(Aspect::Sign);
@@ -896,6 +940,7 @@ pub(super) fn unproven(
             _ => String::new(),
         };
         let place = format!("{robot}:{} ({}{framed})", part.path, part.kind);
+        lines.extend(of().filter_map(|b| Some(format!("{place}: {}.", b.scaled()?))));
         let read = of().filter(|bound| !bound.leaf.commands());
         lines.extend(read.filter_map(|b| Some(format!("{place}: {}.", b.ordering()?))));
         lines.extend(of().filter_map(|bound| packed(&place, bound)));
@@ -1005,22 +1050,10 @@ impl Bound<'_> {
                 let unit = self.field(i).map_or("", |field| given(self.part, field));
                 pictured(*value, unit)
             });
-            let mut groups: Vec<(String, Vec<String>)> = Vec::new();
-            for (i, words) in words.enumerate() {
-                let name = self.name(i, false);
-                match groups.iter_mut().find(|(w, _)| *w == words) {
-                    Some((_, names)) => names.push(name),
-                    None => groups.push((words, vec![name])),
-                }
-            }
-            match groups.as_slice() {
-                [(words, _)] => words.clone(),
-                _ => groups
-                    .iter()
-                    .map(|(words, names)| format!("{words} of {}", names.join(" and ")))
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            }
+            let named = words
+                .enumerate()
+                .map(|(i, words)| (words, self.name(i, false)));
+            grouped(named)
         };
         let plain = line.slope.iter().all(|slope| finished::near(*slope, 1.0));
         let offset = line.zero.iter().any(|zero| *zero != 0.0);
@@ -1052,6 +1085,77 @@ impl Bound<'_> {
         (!said.is_empty()).then(|| format!("{place}: {}.", said.join("; ")))
     }
 
+    /// How many the model reads, once a rotation is in its own encoding.
+    fn numbers(&self) -> usize {
+        let Some(encoding) = self.leaf.encoding(self.encoding()).and_then(rotation) else {
+            return self.order.len();
+        };
+        let dims = encoding.dims() as usize;
+        match (self.leaf.get("index"), self.leaf.number("dim")) {
+            (Some(_), _) => 1,
+            (None, Some(dim)) => dims.min(dim as usize),
+            (None, None) => dims,
+        }
+    }
+
+    /// What a reading's own scale makes of 1.0 from the robot.
+    fn scaled(&self) -> Option<String> {
+        // A quaternion with a scale is refused, or is the same rotation.
+        let quiet = self.part.kind == "gripper" || self.quaternion().is_some();
+        if self.leaf.commands() || quiet {
+            return None;
+        }
+        let its = self.encoding();
+        let own = self.leaf.encoding(its);
+        let converts = own.is_some() && own != its;
+        let width = self.numbers();
+        let scale = self.leaf.own(width).slope;
+        if scale.iter().all(|slope| finished::near(*slope, 1.0)) {
+            return None;
+        }
+        let measured = match self.robot("unit") {
+            Some(_) => self.leaf.measured(width),
+            None => self.leaf.in_units_of(1.0).measured(width),
+        };
+        let one = |i: usize| {
+            let unit = match own {
+                Some(own) if has_angles(own) => "rad",
+                Some(_) => "",
+                None => self
+                    .field_at(self.order[i])
+                    .map_or("", |field| given(self.part, field)),
+            };
+            pictured(1.0, unit)
+        };
+        let name = |i: usize| {
+            let labels = self.leaf.labels();
+            let named = match labels {
+                Some(own) => own.get(i).map(|name| (*name).to_string()),
+                None if converts => None,
+                None => self.names.get(self.order[i]).cloned(),
+            };
+            named.unwrap_or(format!("element {i}"))
+        };
+        let reads = |value: f64, i: usize| format!("{} for {}", shown(value), one(i));
+        let ones = (0..width).map(|i| (reads(measured.slope[i] + measured.zero[i], i), name(i)));
+        let mut said = format!("the model reads {}", grouped(ones));
+        if measured.zero.iter().any(|zero| *zero != 0.0) {
+            let zeros = (0..width).map(|i| (shown(measured.zero[i]), name(i)));
+            said.push_str(&format!(", and {} for 0", grouped(zeros)));
+        }
+        Some(said)
+    }
+
+    fn quaternion(&self) -> Option<&str> {
+        let own = self.leaf.encoding(self.encoding())?;
+        let encoding = rotation(own)?;
+        matches!(
+            encoding,
+            RotationEncoding::QuatXyzw | RotationEncoding::QuatWxyz
+        )
+        .then_some(own)
+    }
+
     fn ordering(&self) -> Option<String> {
         if let Some(own) = self.leaf.labels() {
             let theirs = self.names.iter().map(String::as_str);
@@ -1073,6 +1177,28 @@ impl Bound<'_> {
             self.names.join(", ")
         ))
     }
+}
+
+fn grouped(each: impl Iterator<Item = (String, String)>) -> String {
+    let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+    for (words, name) in each {
+        match groups.iter_mut().find(|(w, _)| *w == words) {
+            Some((_, names)) => names.push(name),
+            None => groups.push((words, vec![name])),
+        }
+    }
+    match groups.as_slice() {
+        [(words, _)] => words.clone(),
+        _ => groups
+            .iter()
+            .map(|(words, names)| format!("{words} of {}", names.join(" and ")))
+            .collect::<Vec<_>>()
+            .join(", "),
+    }
+}
+
+fn rotation(encoding: &str) -> Option<RotationEncoding> {
+    serde_json::from_value(json!(encoding)).ok()
 }
 
 /// `vx, vy, vz`, and not `vx, vy, wz`.

@@ -328,6 +328,129 @@ fn a_rotation_in_another_encoding_converts_from_radians_only() {
     assert!(turns("1").is_ok());
 }
 
+fn reads(robot: &str, leaf: &str) -> std::result::Result<Vec<String>, String> {
+    let spec = format!(
+        r#"{{"input": {{"s": {{"type": "state", "components": [{{{leaf}}}]}}}},
+          "output": {{"components": [{{"dim": 1, "role": "action/gripper",
+            "polarity": "open", "range": [0, 1]}}]}}}}"#
+    );
+    let said = agreed(robot, Some(&spec))?;
+    let read = |line: &String| line.contains("the model reads");
+    Ok(said.into_iter().filter(read).collect())
+}
+
+#[test]
+fn what_a_reading_s_own_scale_makes_of_the_robot_s_numbers_is_said() {
+    let robot = r#"{
+        "arm": {"kind": "joints", "names": ["a", "b"], "hz": 50, "units": {"pos": "deg"}},
+        "tcp": {"kind": "pose", "frame": "robot_base", "child": "tool0", "hz": 50,
+                "rotation": "quat_xyzw"},
+        "wrist": {"kind": "wrench", "frame": "tool", "hz": 50},
+        "gripper": {"kind": "gripper", "hz": 50, "command": "position", "safe": "hold"}}"#;
+    let joint = r#""role": "proprio/joint_pos", "unit": 1, "labels": ["a", "b"]"#;
+    let turn =
+        r#""role": "proprio/eef_rot", "unit": 1, "frame": "robot_base", "encoding": "axis_angle""#;
+    let wrench = r#""role": "proprio/eef_wrench", "unit": 1, "frame": "tool""#;
+    for (leaf, more, said) in [
+        (joint, "", None),
+        (joint, r#", "offset": 0.5"#, None),
+        (
+            joint,
+            r#", "scale": 2"#,
+            Some("arm:arm (joints): the model reads 2 for 1 rad (57.3 degrees)."),
+        ),
+        (
+            joint,
+            r#", "axis_scale": [1, -1], "offset": 0.5"#,
+            Some(
+                "arm:arm (joints): the model reads 1.5 for 1 rad (57.3 degrees) of a, \
+                 -0.5 for 1 rad (57.3 degrees) of b, and 0.5 for 0.",
+            ),
+        ),
+        (
+            turn,
+            r#", "scale": 2"#,
+            Some("arm:tcp (pose): the model reads 2 for 1 rad (57.3 degrees)."),
+        ),
+        (
+            wrench,
+            r#", "scale": 0.5"#,
+            Some(
+                "arm:wrist (wrench): the model reads 0.5 for 1 N of fx and fy and fz, \
+                 0.5 for 1 N*m of tx and ty and tz.",
+            ),
+        ),
+    ] {
+        let lines = reads(robot, &format!("{leaf}{more}")).unwrap();
+        assert_eq!(lines, Vec::from_iter(said), "{leaf}{more}");
+    }
+}
+
+#[test]
+fn a_line_to_paste_keeps_the_signs_of_a_quaternion() {
+    let robot = r#"{"tcp": {"kind": "pose", "frame": "robot_base", "child": "tool0", "hz": 50},
+        "gripper": {"kind": "gripper", "hz": 50, "command": "position", "safe": "hold"}}"#;
+    let leaf =
+        r#""role": "proprio/eef_rot", "encoding": "quat_wxyz", "axis_scale": [1, -1, -1, -1]"#;
+    let refused = reads(robot, leaf).unwrap_err();
+    assert!(refused.contains("the inverse rotation"), "{refused}");
+    let line = refused
+        .lines()
+        .find(|line| line.trim().starts_with("State("));
+    assert!(
+        line.is_some_and(|line| line.contains("scale=[1") && line.contains("-1")),
+        "{refused}"
+    );
+}
+
+#[test]
+fn a_quaternion_is_read_with_no_scale_but_the_sign() {
+    let robot = r#"{"tcp": {"kind": "pose", "frame": "robot_base", "child": "tool0", "hz": 50},
+        "gripper": {"kind": "gripper", "hz": 50, "command": "position", "safe": "hold"}}"#;
+    for encoding in ["quat_wxyz", "quat_xyzw"] {
+        let turn = |scale: &str| {
+            let leaf = format!(
+                r#""role": "proprio/eef_rot", "frame": "robot_base", "encoding": "{encoding}"{scale}"#
+            );
+            reads(robot, &leaf)
+        };
+        for kept in [
+            "",
+            r#", "scale": 1"#,
+            r#", "scale": -1"#,
+            r#", "axis_scale": [-1, -1, -1, -1]"#,
+        ] {
+            assert_eq!(turn(kept), Ok(vec![]), "{encoding}{kept}");
+        }
+        for bent in [
+            r#", "scale": 2"#,
+            r#", "scale": -0.5"#,
+            r#", "axis_scale": [1, -1, -1, 0.5]"#,
+            r#", "index": 3, "scale": 2"#,
+        ] {
+            let refused = turn(bent).unwrap_err();
+            assert!(
+                refused.contains(&format!("changes the size of numbers of the {encoding}")),
+                "{refused}"
+            );
+            assert!(!refused.contains("scale="), "{refused}");
+        }
+        let inverse = match encoding {
+            "quat_wxyz" => ["[1, -1, -1, -1]", "[-1, 1, 1, 1]"],
+            _ => ["[-1, -1, -1, 1]", "[1, 1, 1, -1]"],
+        };
+        let other = ["[1, -1, 1, -1]", "[-1, -1, 1, 1]"];
+        let signs = inverse.map(|signs| (signs, "the inverse rotation"));
+        for (signs, turned) in signs
+            .into_iter()
+            .chain(other.map(|signs| (signs, "another rotation")))
+        {
+            let refused = turn(&format!(r#", "axis_scale": {signs}"#)).unwrap_err();
+            assert!(refused.contains(&format!("makes it {turned}")), "{refused}");
+        }
+    }
+}
+
 #[test]
 fn a_binary_gripper_splits_where_its_spec_says() {
     let robot = r#"{"gripper": {"kind": "gripper", "command": "position", "safe": "hold"}}"#;
