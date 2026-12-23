@@ -1495,7 +1495,9 @@ class ModelBase(Generic[ObsT, ActT]):
     def _class_workflow_edition(self) -> str | None:
         from .._editions import edition_declared_by
 
-        return edition_declared_by(self._edition_origin())
+        policy = self._authored_policy
+        source = self._edition_source if policy is None else policy
+        return edition_declared_by(self) or edition_declared_by(source)
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}()"

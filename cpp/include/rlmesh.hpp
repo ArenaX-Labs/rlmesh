@@ -2639,7 +2639,9 @@ using reset_options_expression = decltype((void)T::reset_options());
 template <class T>
 using edition_expression = decltype((void)T::edition());
 template <class T>
-using workflow_edition_expression = decltype((void)T::workflow_edition());
+using edition_member_expression = decltype(&T::edition);
+template <class T>
+using workflow_edition_member_expression = decltype(&T::workflow_edition);
 template <class T>
 using tag_params_expression = decltype((void)T::tag_params());
 template <class T>
@@ -3317,8 +3319,12 @@ class EnvFactory : public EnvFactoryBase {
       c.reset_options_len = reset_ptrs.size();
     }
     std::optional<std::string> edition;
-    static_assert(!detail::is_detected<detail::workflow_edition_expression, F>,
+    static_assert(!detail::is_detected<detail::workflow_edition_member_expression, F>,
                   "workflow_edition() is now called edition()");
+    static_assert(!detail::is_detected<detail::edition_member_expression, F> ||
+                      detail::is_detected<detail::edition_expression, F>,
+                  "edition must be a static function that takes nothing: static "
+                  "std::optional<std::string> edition()");
     if constexpr (detail::is_detected<detail::edition_expression, F>) {
       edition = F::edition();
       c.edition = detail::ptr(edition);
@@ -3723,8 +3729,12 @@ struct PolicyTable {
       table.has_native_chunk = P::native_chunk.has_value();
       if (P::native_chunk) table.native_chunk = *P::native_chunk;
     }
-    static_assert(!detail::is_detected<detail::workflow_edition_expression, P>,
+    static_assert(!detail::is_detected<detail::workflow_edition_member_expression, P>,
                   "workflow_edition() is now called edition()");
+    static_assert(!detail::is_detected<detail::edition_member_expression, P> ||
+                      detail::is_detected<detail::edition_expression, P>,
+                  "edition must be a static function that takes nothing: static "
+                  "std::optional<std::string> edition()");
     if constexpr (detail::is_detected<detail::edition_expression, P>) {
       edition = P::edition();
       table.edition = ptr(edition);

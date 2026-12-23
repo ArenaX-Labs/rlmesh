@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from typing import Any, cast
 
 import pytest
 import rlmesh
@@ -199,3 +200,63 @@ def test_a_model_declaring_no_edition_runs_without_a_warning() -> None:
         finally:
             authored.close()
     assert [str(warning.message) for warning in caught] == []
+
+
+def test_an_edition_on_an_instance_or_inside_a_gymnasium_wrapper_is_heard() -> None:
+    import gymnasium
+    from rlmesh._editions import edition_declared_by
+
+    class Declaring(_TinyEnv, gymnasium.Env[Any, Any]):
+        def __init__(self) -> None:
+            super().__init__()
+            self.edition = UNKNOWN_EDITION
+
+    class Factory(rlmesh.EnvFactory):
+        def __init__(self) -> None:
+            self.edition = UNKNOWN_EDITION  # pyright: ignore[reportAttributeAccessIssue]
+
+        def make(self) -> object:
+            raise AssertionError("made")
+
+    wrapped = gymnasium.Wrapper(gymnasium.Wrapper(Declaring()))
+    assert edition_declared_by(wrapped) == UNKNOWN_EDITION
+    model = rlmesh.Model(lambda _obs: 0)
+    for source in (Declaring(), wrapped, Factory()):
+        with pytest.raises(ValueError, match=UNKNOWN_EDITION):
+            model.run(cast(Any, source), episodes=1)
+    for served in (Declaring(), wrapped, [wrapped]):
+        with pytest.raises(ValueError, match=UNKNOWN_EDITION):
+            rlmesh.EnvServer(cast(Any, served), "127.0.0.1:0")
+    with pytest.raises(ValueError, match="lanes declare different editions"):
+        rlmesh.EnvServer(cast(Any, [_TinyEnv(), Declaring()]), "127.0.0.1:0")
+
+
+def test_an_edition_on_the_instance_of_a_model_or_policy_is_heard() -> None:
+    class Policy:
+        def __init__(self) -> None:
+            self.edition = UNKNOWN_EDITION
+
+        def __call__(self, observation: object) -> int:
+            return 0
+
+    class Loads(rlmesh.Model):
+        def load(self) -> None:
+            self.edition = UNKNOWN_EDITION  # pyright: ignore[reportAttributeAccessIssue]
+
+        def predict(self, observation: object) -> int:
+            return 0
+
+    late = rlmesh.Model(lambda _obs: 0)
+    late.edition = UNKNOWN_EDITION  # pyright: ignore[reportAttributeAccessIssue]
+    for model in (rlmesh.Model(Policy()), Loads(), late):
+        with pytest.raises(ValueError, match=UNKNOWN_EDITION):
+            model.run(_TinyEnv(), episodes=1)
+        with pytest.raises(ValueError, match=UNKNOWN_EDITION):
+            rlmesh.describe_json(model)
+
+
+def test_an_edition_that_is_no_string_is_refused() -> None:
+    with pytest.raises(
+        TypeError, match=r"Factory sets edition = 2026\.12; it is a string"
+    ):
+        type("Factory", (rlmesh.EnvFactory,), {"edition": 2026.12})
