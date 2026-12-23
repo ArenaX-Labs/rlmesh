@@ -131,7 +131,7 @@ RLMesh publishes wheels only. Do not build or upload an sdist. Wheel builds depe
 - macOS builds the macOS arm64 and x86_64 wheels.
 - Linux builds the Linux and Windows wheels. The Windows wheels cross-build through maturin's embedded cargo-xwin. Like the other Windows cross-builds, they archive and link with the pinned Rust toolchain's `llvm-tools` and `rust-lld` (`tools/dev/xwin-env.sh`). The host supplies only `clang`.
 
-The release jobs compile from source, with no compiler cache. They download their few tools anew and check them against `mise.lock` (`tools/release/install-tools.sh`). The one thing they take from a cache is the unpacked Windows SDK that CI on `main` keeps. `tools/release/windows_sdk.py` compares it with `tools/release/windows-sdk.sha256`, and drops one that differs, so that the build downloads it from Microsoft. After such a warning, build the Windows wheels locally, check that `python tools/release/windows_sdk.py --print` gives the digest that the warning names, and commit it.
+The release jobs compile from source and take nothing from a cache. They download their few tools anew and check them against `mise.lock` (`tools/release/install-tools.sh`). The Windows job downloads the MSVC CRT and SDK from Microsoft, and cargo-xwin checks what it gets.
 
 `python python/tools/check_python_wheels.py python/dist` checks the ABI and platform tags and the payload. Release validation rejects plain `linux_*` tags, since uploadable Linux wheels use `manylinux` or `musllinux`. The publish job validates license payloads (`tools/release/check_release_artifact_licenses.py`) over the merged wheel matrix and freshly packaged crates before anything uploads.
 

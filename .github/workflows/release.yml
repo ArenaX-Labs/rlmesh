@@ -37,17 +37,6 @@ jobs:
         with:
           tools: rust python uv maturin protoc cmake zig
 
-      - name: Restore the MSVC CRT and SDK that CI on main keeps
-        if: matrix.target == 'windows'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/cargo-xwin/xwin
-          key: xwin-${{ runner.os }}-v1
-
-      - name: Drop a restored SDK that is not the expected one
-        if: matrix.target == 'windows'
-        run: mise exec -- python tools/release/windows_sdk.py
-
       - name: Build the wheels
         env:
           TARGET: ${{ matrix.target }}
