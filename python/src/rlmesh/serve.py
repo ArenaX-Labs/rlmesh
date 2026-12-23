@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 from ._authoring import render_binding
 from ._entrypoint import resolve_entrypoint
+from .launch import HOST_IDENTITY_VAR as _HOST_IDENTITY_VAR
 
 _ENTRY = time.monotonic()
 
@@ -133,7 +134,6 @@ if TYPE_CHECKING:
 __all__ = ["main", "serve_env", "serve_model", "startup_marks"]
 
 _ADDRESS = "0.0.0.0:7447"
-_HOST_IDENTITY_VAR = "RLMESH_HOST_IDENTITY"
 _READY_FILE_VAR = "RLMESH_READY_FILE"
 _PROTECTION_VAR = "RLMESH_PAIR_PROTECTION"
 _PROTECTIONS = ("integrity", "encrypted")

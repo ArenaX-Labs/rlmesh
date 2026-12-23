@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 from .._client._endpoint import redact_address
 from .._rlmesh import names_revision_mismatch as _names_revision_mismatch
 from .._rlmesh import redact_secrets as _redact_secrets
+from ..launch import HOST_IDENTITY_VAR
 from . import _docker, _sources
 from ._sources import (
     docker_image_exists,
@@ -28,7 +29,6 @@ from ._sources import (
 #: The container answers only after the env's ``make()`` or the model's ``load()``.
 SANDBOX_REMOTE_CONNECT_TIMEOUT_SECONDS = 30.0
 
-HOST_IDENTITY_VAR = "RLMESH_HOST_IDENTITY"
 
 _READY_ATTEMPT_SECONDS = 1.0
 #: Held from picking free ports until ``docker run`` binds them.
