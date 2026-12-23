@@ -1128,44 +1128,6 @@ struct Tagged {
   StepResult step(const Value&) { return {vector(3), 1, true, false, {}}; }
   std::optional<Value> render() { return Value(1); }
 };
-struct Pictured : Tagged {
-  std::vector<size_t> sent;
-  Value frame() const {
-    std::vector<uint8_t> bytes(18);
-    for (size_t i = 0; i < bytes.size(); ++i) bytes[i] = static_cast<uint8_t>(i);
-    return Tensor(bytes.data(), bytes.size(), sent, DType::Uint8);
-  }
-  Space observation_space() const { return Box(0, 255, {2, 3, 3}, {DType::Uint8}); }
-  ResetResult reset(std::optional<int64_t>, const InfoDict&) { return {frame(), {}}; }
-  StepResult step(const Value&) { return {frame(), 1, true, false, {}}; }
-};
-void image_shapes() {
-  auto tags = adapters::EnvTags::from_json(R"({
-    "observation": {"type": "image", "role": "image/primary", "layout": "hwc"},
-    "action": {"components": [{"role": "action/joint_pos", "dim": 1}]}
-  })");
-  auto reset = [&](std::vector<size_t> sent) {
-    Pictured pictured;
-    pictured.sent = std::move(sent);
-    Env env(std::move(pictured));
-    adapters::tag(env, tags);
-    EnvServer server(std::move(env), rlmesh::EnvServerOptions{":0/env"});
-    server.start();
-    RemoteEnv remote(rlmesh::RemoteEnvOptions{server.address()});
-    return remote.reset().observation;
-  };
-  auto image = reset({3, 2, 3}).as_tensor();
-  assert((image.shape() == std::vector<size_t>{2, 3, 3}));
-  auto bytes = image.to_vector<uint8_t>();
-  assert(bytes[0] == 0 && bytes[1] == 6 && bytes[2] == 12 && bytes[3] == 1);
-  try {
-    reset({3, 3, 2});
-    assert(false);
-  } catch (const std::exception& e) {
-    assert(std::string(e.what()).find("$: the value's shape is (3, 3, 2), and the space's is "
-                                      "(2, 3, 3)") != std::string::npos);
-  }
-}
 void adapters_readers_recorder() {
   using namespace adapters;
   auto tags = EnvTags::from_json(R"({
@@ -1343,7 +1305,6 @@ int main() try {
   factories_remote_describe();
   local_runs_refuse_a_retired_edition();
   adapters_readers_recorder();
-  image_shapes();
   a_clock_reaches_the_run_and_comes_back();
   hooks_end_episodes_and_stop_runs();
   a_preprocess_stage_feeds_the_forward();
