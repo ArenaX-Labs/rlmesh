@@ -30,7 +30,6 @@ fn resume_continues_only_the_same_request_plan_and_images() {
     let plan = Plan {
         models: Vec::new(),
         workloads: vec![workload(3)],
-        execution_horizon: None,
         inference_delay: None,
         warnings: Vec::new(),
     };
@@ -49,6 +48,34 @@ fn resume_continues_only_the_same_request_plan_and_images() {
         let got = changed_since(&index, request, plan, ids).unwrap();
         assert_eq!(got.is_some(), changed, "{name}: {got:?}");
     }
+    let mut old_form = index.clone();
+    let model = json!({"label": "m", "model": "m", "checkpoint": null, "image": "m:latest",
+                       "params": {}, "gpu": false});
+    old_form["plan"]["models"] = json!([model]);
+    old_form["plan"]["executionHorizon"] = json!(null);
+    let mut other_interval = old_form.clone();
+    other_interval["plan"]["models"][0]["replan"] =
+        json!({"every": 4, "from": "its package label"});
+    let mut now = plan.clone();
+    now.models = vec![crate::eval_plan::PlanModel {
+        label: "m".into(),
+        model: "m".into(),
+        checkpoint: None,
+        image: "m:latest".into(),
+        params: Default::default(),
+        gpu: false,
+        replan: Some(Replan {
+            every: 10,
+            from: "its package label".into(),
+        }),
+    }];
+    for previous in [&old_form, &other_interval] {
+        let got = changed_since(previous, &request, &now, &ids).unwrap();
+        assert_eq!(got, Some(OTHER_INTERVAL));
+    }
+    now.workloads[0].episodes = 4;
+    let got = changed_since(&old_form, &request, &now, &ids).unwrap();
+    assert_eq!(got, Some("a run of another plan"));
     let legacy = json!({"request": request, "plan": plan});
     let got = changed_since(&legacy, &request, &plan, &ids).unwrap();
     assert!(
@@ -115,6 +142,10 @@ fn arguments_build_the_request_eval_submit_takes() {
     );
     EvalRequest::parse(&request).unwrap();
 
+    let args = run_args(&["noop/base", "noop", "--replan-every", "4"]);
+    let request = build_request(&args, &args.names[..1], "prebuilt/noop", &[]).unwrap();
+    assert_eq!(request["replanEvery"], 4);
+
     let args = run_args(&["noop/base", "noop", "--checkpoint", "best"]);
     let request = build_request(&args, &args.names[..1], "prebuilt/noop", &[]).unwrap();
     assert_eq!(
@@ -137,6 +168,44 @@ fn arguments_build_the_request_eval_submit_takes() {
             .is_err()
     );
     assert!(crate::cli::Cli::try_parse_from(["rlmesh", "eval", "run"]).is_err());
+}
+
+#[test]
+fn a_run_says_how_often_a_model_replans_and_who_said_so() {
+    for (every, says) in [
+        (
+            10,
+            "eval run: model smolvla/libero is asked to replan every 10 steps (as given)",
+        ),
+        (
+            1,
+            "eval run: model smolvla/libero is asked to replan every step (as given)",
+        ),
+    ] {
+        let replan = Replan {
+            every,
+            from: "as given".into(),
+        };
+        assert_eq!(replan_line("prebuilt/smolvla/libero", &replan), says);
+    }
+}
+
+#[test]
+fn a_models_describe_label_that_is_not_json_is_a_warning() {
+    let config = |label: &str| ImageConfig {
+        labels: [(DESCRIBE_LABEL.to_string(), label.to_string())].into(),
+        ..Default::default()
+    };
+    let mut told = Vec::new();
+    let read = model_describe("m:1", &config(r#"{"native_chunk": 8}"#), &mut told).unwrap();
+    assert_eq!((read, told.len()), (json!({"native_chunk": 8}), 0));
+    let read = model_describe("m:1", &config("{"), &mut told).unwrap();
+    let told = String::from_utf8(told).unwrap();
+    assert_eq!(read, Value::Null);
+    assert!(
+        told.starts_with("warning: m:1: its describe envelope is not JSON"),
+        "{told}"
+    );
 }
 
 #[test]
@@ -313,7 +382,6 @@ fn a_shard_runs_its_plan_seeds_when_its_trial_base_does_not_carry_its_slot() {
     let mut plan = Plan {
         models: Vec::new(),
         workloads: Vec::new(),
-        execution_horizon: None,
         inference_delay: None,
         warnings: Vec::new(),
     };

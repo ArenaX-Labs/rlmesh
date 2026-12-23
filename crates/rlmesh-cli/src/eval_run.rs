@@ -3,7 +3,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use crate::eval_plan::{self as plan, EvalRequest, ImageEntry, Images, Plan, Workload};
+use crate::eval_plan::{self as plan, EvalRequest, ImageEntry, Images, Plan, Replan, Workload};
 use anyhow::{Context, Result, bail};
 use rlmesh::binding::report::{EvalReport, read_bundles};
 use serde_json::{Value, json};
@@ -15,6 +15,8 @@ use crate::image_check::{DESCRIBE_LABEL, ImageConfig, PACKAGE_LABEL};
 const CATALOG_PREFIX: &str = "prebuilt/";
 const CATALOG_REGISTRY: &str = "registry.rlmesh.dev";
 const INDEX_SCHEMA: &str = "rlmesh.eval-run.v1";
+const OTHER_INTERVAL: &str =
+    "a run of an earlier rlmesh, or one that replanned at another interval";
 const RUN_MODULE: &str = "rlmesh._eval_run";
 
 pub(crate) fn eval_run(
@@ -44,6 +46,11 @@ pub(crate) fn eval_run(
     for warning in &plan.warnings {
         writeln!(stderr, "warning: {warning}")?;
     }
+    for model in &plan.models {
+        if let Some(replan) = &model.replan {
+            writeln!(stderr, "{}", replan_line(&model.label, replan))?;
+        }
+    }
     let gpus = match &args.gpus {
         Some(gpus) => Some(gpus.clone()),
         None => default_gpus(&plan, stderr)?,
@@ -60,10 +67,15 @@ pub(crate) fn eval_run(
         let previous: Value = serde_json::from_str(&std::fs::read_to_string(&index_path)?)
             .with_context(|| format!("reading {}", index_path.display()))?;
         if let Some(changed) = changed_since(&previous, &document, &plan, &ids)? {
-            bail!(
-                "{} holds {changed}; --resume continues only the same run",
-                args.out.display()
-            );
+            let out = args.out.display();
+            if changed == OTHER_INTERVAL {
+                bail!(
+                    "{out} holds {changed}; finish it with the rlmesh that started it, or read \
+                     what is done with `rlmesh eval report {}`",
+                    args.out.join("workloads").display()
+                );
+            }
+            bail!("{out} holds {changed}; --resume continues only the same run");
         }
     }
     std::fs::create_dir_all(args.out.join("workloads"))?;
@@ -136,6 +148,18 @@ pub(crate) fn eval_run(
     Ok(runner.unwrap_or(i32::from(!failed.is_empty())))
 }
 
+fn replan_line(model: &str, replan: &Replan) -> String {
+    let every = match replan.every {
+        1 => "every step".to_string(),
+        every => format!("every {every} steps"),
+    };
+    format!(
+        "eval run: model {} is asked to replan {every} ({})",
+        shown(model),
+        replan.from
+    )
+}
+
 fn one_worker_per_task(mut request: EvalRequest) -> EvalRequest {
     for task in &mut request.tasks {
         task.workers.get_or_insert(1);
@@ -192,7 +216,11 @@ fn build_request(
             entry
         })
         .collect();
-    Ok(json!({"models": models, "tasks": tasks}))
+    let mut request = json!({"models": models, "tasks": tasks});
+    if let Some(every) = args.replan_every {
+        request["replanEvery"] = json!(every);
+    }
+    Ok(request)
 }
 
 /// An env without scenarios runs one task named after it.
@@ -326,11 +354,34 @@ fn changed_since(
         Some("a run that recorded no image ids, so its images cannot be verified")
     } else if previous["images"] != serde_json::to_value(ids)? {
         Some("a run of other images (one was rebuilt or retagged since)")
-    } else if previous["plan"] != serde_json::to_value(plan)? {
-        Some("a run of another plan")
     } else {
-        None
+        let mut plans = [previous["plan"].clone(), serde_json::to_value(plan)?];
+        if plans[0] == plans[1] {
+            return Ok(None);
+        }
+        plans.iter_mut().for_each(strip_replans);
+        Some(match plans[0] == plans[1] {
+            true => OTHER_INTERVAL,
+            false => "a run of another plan",
+        })
     })
+}
+
+fn strip_replans(plan: &mut Value) {
+    if let Some(plan) = plan.as_object_mut() {
+        plan.remove("executionHorizon");
+        plan.remove("warnings");
+        for model in plan
+            .get_mut("models")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(model) = model.as_object_mut() {
+                model.remove("replan");
+            }
+        }
+    }
 }
 
 fn bundle_dir(out: &Path, workload: &Workload) -> PathBuf {
@@ -489,7 +540,7 @@ impl<'a> Resolver<'a> {
                 package: package_label(&image, &config)?,
                 describe: match env {
                     true => describe(&image, id, &config, stderr)?,
-                    false => Value::Null,
+                    false => model_describe(&image, &config, stderr)?,
                 },
                 image,
             };
@@ -691,16 +742,39 @@ fn package_label(image: &str, config: &ImageConfig) -> Result<Value> {
 }
 
 fn describe(image: &str, id: &str, config: &ImageConfig, stderr: &mut impl Write) -> Result<Value> {
-    let raw = match config.labels.get(DESCRIBE_LABEL) {
-        Some(raw) => raw.clone(),
-        None => {
-            let args = describe_run_args(id, config, None).with_context(|| image.to_owned())?;
-            writeln!(stderr, "eval run: describing {image}")?;
-            run_describe(&args).with_context(|| image.to_owned())?
+    if let Some(described) = describe_label(image, config)? {
+        return Ok(described);
+    }
+    let args = describe_run_args(id, config, None).with_context(|| image.to_owned())?;
+    writeln!(stderr, "eval run: describing {image}")?;
+    let raw = run_describe(&args).with_context(|| image.to_owned())?;
+    parse_describe(image, &raw)
+}
+
+/// Only its chunk is read, so one that isn't JSON doesn't stop the run.
+fn model_describe(image: &str, config: &ImageConfig, stderr: &mut impl Write) -> Result<Value> {
+    Ok(match describe_label(image, config) {
+        Ok(described) => described.unwrap_or_default(),
+        Err(error) => {
+            writeln!(
+                stderr,
+                "warning: {error}, so the model's chunk is not known"
+            )?;
+            Value::Null
         }
-    };
-    serde_json::from_str(&raw)
-        .with_context(|| format!("{image}: its describe envelope is not JSON"))
+    })
+}
+
+fn describe_label(image: &str, config: &ImageConfig) -> Result<Option<Value>> {
+    config
+        .labels
+        .get(DESCRIBE_LABEL)
+        .map(|raw| parse_describe(image, raw))
+        .transpose()
+}
+
+fn parse_describe(image: &str, raw: &str) -> Result<Value> {
+    serde_json::from_str(raw).with_context(|| format!("{image}: its describe envelope is not JSON"))
 }
 
 #[cfg(test)]

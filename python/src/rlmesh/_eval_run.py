@@ -78,6 +78,7 @@ def _run_model(
     ) as served:
         served.serve()
         cap = max(1, job.get("maxEnvs") or MAX_ENVS)
+        told: set[str] = set()
         for first in range(0, len(workloads), cap):
             _run_wave(
                 plan,
@@ -88,6 +89,7 @@ def _run_model(
                 out,
                 report,
                 job,
+                told,
             )
 
 
@@ -100,6 +102,7 @@ def _run_wave(
     out: Path,
     report: Any,
     job: dict[str, Any],
+    told: set[str],
 ) -> None:
     import rlmesh
 
@@ -130,8 +133,9 @@ def _run_wave(
                 )
         if not envs:
             return
+        replan = model["replan"]
         clock = Clock.stepped(
-            replan_every=plan["executionHorizon"], latency=plan["inferenceDelay"]
+            replan_every=replan and replan["every"], latency=plan["inferenceDelay"]
         )
         results, interrupt = served._served()._run_routes(  # pyright: ignore[reportPrivateUsage]
             [
@@ -156,12 +160,44 @@ def _run_wave(
         for _, env in envs:
             with contextlib.suppress(Exception):
                 env.close()
+    if replan is None:
+        _tell_cadence(model, envs, results, told)
     try:
         _persist(model, envs, results, out, report)
     finally:
         # A pending Ctrl-C wins over an export that failed beside it.
         if interrupt is not None:
             raise interrupt
+
+
+def _tell_cadence(
+    model: dict[str, Any],
+    envs: list[tuple[dict[str, Any], Any]],
+    results: list[Any],
+    told: set[str],
+) -> None:
+    for (workload, _), result in zip(envs, results, strict=True):
+        clock = getattr(result, "clock", None)
+        if clock is None:
+            continue
+        every, against = clock.replan_every, ""
+        if clock.note:
+            why = clock.note
+        elif every != clock.env_chunk:
+            why = "its own cadence"
+        elif every > 1:
+            why = "the env's chunk"
+            against = f" on {workload['env'].removeprefix('prebuilt/')}"
+        else:
+            why = "neither the model nor the env asks for a longer interval"
+        line = (
+            f"eval run: model {model['label'].removeprefix('prebuilt/')} replans every "
+            f"{'step' if every == 1 else f'{every} steps'}{against} ({why}; its package "
+            "label sets no interval above 1)"
+        )
+        if line not in told:
+            told.add(line)
+            print(line, file=sys.stderr, flush=True)
 
 
 def _persist(
