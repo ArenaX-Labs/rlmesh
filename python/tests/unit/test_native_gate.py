@@ -14,7 +14,7 @@ CALL = re.compile(r"gate::(?:try_)?attach\(")
 TOKEN = re.compile(
     r'//[^\n]*|r(#+)".*?"\1|"(?:\\.|[^"\\])*"|' + r"'(?:\\.|[^\\'])'|[()]", re.DOTALL
 )
-METHOD = re.compile(r"\s*\.\w+(?:::<[^(]*>)?\(")
+METHOD = re.compile(r"(?:\s|//[^\n]*\n)*\.\w+(?:::<[^(]*>)?\(")
 
 
 def _end(source: str, opening: int) -> int:
@@ -47,6 +47,7 @@ def test_the_text_of_a_python_error_is_made_through_the_gate() -> None:
     for bad in (
         "gate::attach(|py| f(py)).map_err(|err| E::new(err.to_string()))",
         'gate::attach(|py| f(")"))\n  .map(Some)\n  .map_err(|e| format!("{e}"))',
+        "gate::attach(|py| f(py))\n  // Why.\n  .map_err(|err| E::new(err.to_string()))",
     ):
         assert _texts_outside_the_gate(bad), bad
     found = {

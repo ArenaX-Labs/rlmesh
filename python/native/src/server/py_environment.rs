@@ -628,7 +628,7 @@ where
 }
 
 fn raised_at(error: &PyErr) -> Option<(Option<String>, String)> {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         if !error.is_instance_of::<pyo3::exceptions::PyException>(py) {
             return None;
         }
