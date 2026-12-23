@@ -1,5 +1,3 @@
-//! A participant's credential and the IK handshake it runs: what it attaches with.
-
 use super::local_keypair;
 use crate::crypto::StaticKeypair;
 use crate::crypto::handshake::{self, HandshakeError, IkInitiator};
@@ -9,8 +7,6 @@ use crate::wire::codec;
 use crate::wire::version::WIRE_REVISION;
 use crate::wire::{HandshakeAccept, HandshakeRequest, ParticipantId};
 
-/// What a participant attaches with: its device's static key and the host's static public
-/// key.
 #[derive(Clone)]
 pub struct Credential {
     device: StaticKeypair,
@@ -35,7 +31,6 @@ impl PartialEq for Credential {
 impl Eq for Credential {}
 
 impl Credential {
-    /// A device's key pair and the host's static public key.
     pub fn new(device: StaticKeypair, host_static: [u8; 32]) -> Self {
         Self {
             device,
@@ -43,34 +38,23 @@ impl Credential {
         }
     }
 
-    /// The `local` device of an embedded host, from its address: the local secret and the
-    /// host's static public key.
     pub fn local(secret: &[u8; 32], host_static: [u8; 32]) -> Self {
         Self::new(local_keypair(secret), host_static)
     }
 
-    /// The device's static public key.
     pub fn device_public(&self) -> &[u8; 32] {
         self.device.public()
     }
 
-    /// The device's static key pair, for a handshake other than the session's attach (the
-    /// pair channel's).
     pub fn device(&self) -> &StaticKeypair {
         &self.device
     }
 
-    /// The host's static public key.
     pub fn host_static(&self) -> &[u8; 32] {
         &self.host_static
     }
 
-    /// Starts a handshake as `participant` with the host instance `host_instance` (read from
-    /// the public `host/state`; a wrong value only makes the handshake fail): the state and msg
-    /// 1, which carries this build's [`WIRE_REVISION`].
-    ///
-    /// # Errors
-    /// [`HandshakeError`].
+    /// A wrong `host_instance`, read from the public `host/state`, only makes the handshake fail.
     pub fn start(
         &self,
         rng: &mut dyn Rng,
@@ -94,34 +78,22 @@ impl Credential {
     }
 }
 
-/// A participant's side of a completed handshake.
 #[derive(Debug)]
 pub struct Attached {
-    /// What the host issued.
     pub accept: HandshakeAccept,
-    /// `k_up`: ctl requests and heartbeats.
     pub up: SealSender,
-    /// `k_down`: ctl replies and heartbeat echoes.
     pub down: SealReceiver,
-    /// The host's broadcasts, from the authenticated instance and key.
     pub host: SignedReceiver,
 }
 
-/// Why a handshake did not leave the participant attached.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AuthError {
-    /// msg 2 failed to authenticate.
     #[error(transparent)]
     Handshake(#[from] HandshakeError),
-    /// msg 2's payload is not a `HandshakeAccept`, or names a bad key.
     #[error("malformed handshake accept: {0}")]
     Malformed(String),
 }
 
-/// Reads msg 2: the participant's keys and the host's signing key.
-///
-/// # Errors
-/// [`AuthError`].
 pub fn finish(initiator: IkInitiator, msg2: &[u8]) -> Result<Attached, AuthError> {
     let (payload, keys) = initiator.finish(msg2)?;
     let accept = codec::decode_handshake_accept(&payload)

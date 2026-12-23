@@ -1,6 +1,3 @@
-//! A participant's link to the host: its sealed verbs and heartbeats, and the replies,
-//! echoes and signed broadcasts it opens.
-
 use super::credential::Attached;
 use super::window::REQUEST_WINDOW;
 use super::{KeyError, Keyring};
@@ -19,50 +16,34 @@ use crate::wire::{
 };
 use bytes::Bytes;
 
-/// Why a [`Link`] refused to send or dropped what it received.
 #[derive(Debug, thiserror::Error)]
 pub enum LinkError {
-    /// Sealing failed (an exhausted counter, a key expression too long).
     #[error(transparent)]
     Seal(#[from] SealError),
-    /// A message under `k_down` failed to open: forged, replayed or not ours.
     #[error(transparent)]
     Open(#[from] OpenError),
-    /// A broadcast failed to verify: unsigned, another instance, or not newer than the last
-    /// taken.
     #[error(transparent)]
     Signed(#[from] SignedError),
-    /// It authenticated but did not decode.
     #[error(transparent)]
     Wire(#[from] WireError),
-    /// A delivered key's message: unknown key, out of scope, or none to send under.
     #[error(transparent)]
     Key(#[from] KeyError),
-    /// A history page answering another query.
     #[error("a page for history query {0}, not this one")]
     OtherQuery(u64),
-    /// Request `0` is still unanswered, and a new id would put it below the host's window.
+    /// A new id would put the unanswered one below the host's window.
     #[error("request {0} is still unanswered: {REQUEST_WINDOW} requests are outstanding")]
     Outstanding(u64),
 }
 
-/// What a reply on `ctl` was ([`Link::reply`], or [`Link::reply_view`] for a robot that
-/// takes its device view).
 #[derive(Debug, Clone, PartialEq)]
 pub enum ReplyOutcome<R = CtlReply> {
-    /// The host's sealed answer to the request.
     Answer(Box<R>),
-    /// The host's sealed answer to another request (an earlier attempt).
+    /// An earlier attempt's answer.
     Other(u64),
-    /// An unsealed `UNAUTHENTICATED` refusal: only a hint, since anyone can answer `ctl`; worth
-    /// reporting when no answer comes.
+    /// Unsealed, and anyone can answer `ctl`: worth reporting only when no answer comes.
     Hint(CtlError),
 }
 
-/// Verifies a `host/state` broadcast received on `keyexpr` under `host`.
-///
-/// # Errors
-/// [`LinkError`].
 pub fn open_state(
     host: &mut SignedReceiver,
     keyexpr: &str,
@@ -71,12 +52,6 @@ pub fn open_state(
     Ok(codec::decode_state(host.verify(keyexpr, msg)?.body)?)
 }
 
-/// Verifies a robot's `host/view/{robot}` broadcast received on `keyexpr` under `host`:
-/// signed by the host instance, newer than the last view taken, a device view (kind 22) and
-/// the key's robot's.
-///
-/// # Errors
-/// [`LinkError`].
 pub fn open_view(
     host: &mut SignedReceiver,
     keyexpr: &str,
@@ -98,11 +73,6 @@ fn decode_view_of(keyexpr: &str, body: &[u8]) -> Result<DeviceView, LinkError> {
     Ok(view)
 }
 
-/// Verifies the host's `host/health` broadcast received on `keyexpr` under `host`: signed
-/// by the host instance, newer than the last one taken, and a health message (kind 23).
-///
-/// # Errors
-/// [`LinkError`].
 pub fn open_health(
     host: &mut SignedReceiver,
     keyexpr: &str,
@@ -120,9 +90,6 @@ fn unauthenticated_refusal(msg: &[u8]) -> Option<CtlError> {
     codec::decode_unauthenticated(msg)
 }
 
-/// A participant generation's link to the host: `k_up` for its verbs and heartbeats,
-/// `k_down` for the replies and echoes it opens, its request ids, and the host's key,
-/// instance and last publication for the broadcasts it verifies.
 #[derive(Debug)]
 pub struct Link {
     participant: ParticipantId,
@@ -137,7 +104,6 @@ pub struct Link {
 }
 
 impl Link {
-    /// The link a completed handshake as `participant` left.
     pub fn new(participant: ParticipantId, attached: Attached) -> Self {
         Self {
             keyring: Keyring::new(Some(participant.clone()), attached.accept.generation),
@@ -152,22 +118,14 @@ impl Link {
         }
     }
 
-    /// The keys the host delivered to this generation.
     pub fn keyring(&self) -> &Keyring {
         &self.keyring
     }
 
-    /// The keys, for two-phase sealing and opening of large samples ([`Keyring::begin_sample`],
-    /// [`Keyring::begin_open_stream`]).
     pub fn keyring_mut(&mut self) -> &mut Keyring {
         &mut self.keyring
     }
 
-    /// Opens a `KeyDelivery` on `keyexpr` (`p/{self}/keys`) in place and applies it at `now_ns`
-    /// (this participant's clock): the `KeysAck` to send.
-    ///
-    /// # Errors
-    /// [`LinkError`]: it is dropped.
     pub fn keys(
         &mut self,
         keyexpr: &str,
@@ -182,16 +140,10 @@ impl Link {
         Ok(self.keyring.apply(&delivery, now_ns))
     }
 
-    /// Takes a newer authority snapshot, at `now_ns`: lease keys whose token ended go, and
-    /// every key once a newer generation took over.
     pub fn observe(&mut self, snapshot: &impl AuthorityView, now_ns: i64) {
         self.keyring.observe(snapshot, now_ns);
     }
 
-    /// Seals `chunk` for `robot` on `keyexpr` under its lease's `k_cmd`.
-    ///
-    /// # Errors
-    /// [`LinkError::Key`] without that key.
     pub fn seal_chunk(
         &mut self,
         keyexpr: &str,
@@ -201,19 +153,10 @@ impl Link {
         Ok(self.keyring.seal_chunk(keyexpr, robot, chunk)?)
     }
 
-    /// Opens a chunk to this robot on `keyexpr`: under a `k_cmd` whose part, token and sender
-    /// match it.
-    ///
-    /// # Errors
-    /// [`LinkError::Key`]: it is dropped.
     pub fn open_chunk(&mut self, keyexpr: &str, msg: Vec<u8>) -> Result<ActionChunk, LinkError> {
         Ok(self.keyring.open_chunk(keyexpr, msg)?)
     }
 
-    /// Seals one of this robot's samples (an `_applied` entry when `applied`) on `keyexpr`.
-    ///
-    /// # Errors
-    /// [`LinkError::Key`] before the stream's key arrived.
     pub fn seal_sample(
         &mut self,
         keyexpr: &str,
@@ -223,10 +166,6 @@ impl Link {
         Ok(self.keyring.seal_sample(keyexpr, sample, applied)?)
     }
 
-    /// Opens a sample of `robot` on `keyexpr`.
-    ///
-    /// # Errors
-    /// [`LinkError::Key`]: it is dropped.
     pub fn open_sample(
         &mut self,
         keyexpr: &str,
@@ -237,11 +176,6 @@ impl Link {
         Ok(self.keyring.open_sample(keyexpr, msg, robot, applied)?)
     }
 
-    /// Seals a history query on `keyexpr` (`h/{robot}/{path}`) under `k_up`, with a new request
-    /// id: the id and the bytes.
-    ///
-    /// # Errors
-    /// [`LinkError::Seal`].
     pub fn history_query(
         &mut self,
         keyexpr: &str,
@@ -261,12 +195,7 @@ impl Link {
         Ok((request_id, sealed))
     }
 
-    /// Opens one reply to history query `request_id`, received on `history_key`: the host's
-    /// page under `k_down`, or an event stream's last sample its robot sealed on `data_key`
-    /// under the stream's key (a page of one).
-    ///
-    /// # Errors
-    /// [`LinkError`]: it is dropped.
+    /// The host's page under `k_down`, or an event stream's last sample under the stream's key.
     pub fn history_page(
         &mut self,
         history_key: &str,
@@ -306,12 +235,8 @@ impl Link {
         Ok(page)
     }
 
-    /// Seals this participant's e-stop signal on `keyexpr` (`…/estop/{participant}`) under its
-    /// generation's `k_estop`: kind 13, integrity only.
-    ///
-    /// # Errors
-    /// [`LinkError::Key`] without it: this generation isn't attached (any
-    /// more), so only the robot's own stop is left.
+    /// Integrity only. Without the key this generation isn't attached any more, and only the
+    /// robot's own stop is left.
     pub fn estop_signal(
         &mut self,
         keyexpr: &str,
@@ -320,12 +245,7 @@ impl Link {
         Ok(self.keyring.seal_estop(keyexpr, signal)?)
     }
 
-    /// Opens an e-stop signal received on `keyexpr` (`…/estop/{by}`): who sent it (from the key
-    /// path, checked against its `k_estop`) and the signal.
-    ///
-    /// # Errors
-    /// [`LinkError::Key`]: it is dropped (a non-member, a forgery, an ended
-    /// generation, or a key not delivered yet).
+    /// The sender is named by the key path and checked against its `k_estop`.
     pub fn open_estop_signal(
         &mut self,
         keyexpr: &str,
@@ -339,23 +259,15 @@ impl Link {
         Ok((by, signal))
     }
 
-    /// What the host issued: generation, device, keys' ids, instance.
     pub fn accept(&self) -> &HandshakeAccept {
         &self.accept
     }
 
-    /// A verifier of the host's broadcasts with this link's floor, for a second subscriber
-    /// (each keeps its own last `seq`).
+    /// Each subscriber keeps its own last `seq`.
     pub fn host_verifier(&self) -> SignedReceiver {
         self.host.clone()
     }
 
-    /// Seals `command`, sent from `epoch`, as a new request on `keyexpr` (the session's `ctl`):
-    /// its id and the bytes.
-    ///
-    /// # Errors
-    /// [`LinkError::Seal`]; [`LinkError::Outstanding`] when an unanswered
-    /// id would fall below the host's window.
     pub fn request(
         &mut self,
         keyexpr: &str,
@@ -374,16 +286,11 @@ impl Link {
         Ok((id, sealed))
     }
 
-    /// Whether request `request_id` is still unanswered.
     pub fn unanswered(&self, request_id: u64) -> bool {
         self.unanswered.contains(&request_id)
     }
 
-    /// Seals `command` again as request `request_id`, under a fresh `seq`: a retry, which the
-    /// host answers from its reply cache.
-    ///
-    /// # Errors
-    /// [`LinkError::Seal`].
+    /// Under a fresh `seq`: the host answers a retry from its reply cache.
     pub fn resend(
         &mut self,
         keyexpr: &str,
@@ -402,11 +309,6 @@ impl Link {
             .seal(Kind::CtlRequest, keyexpr, &codec::encode_request(&request))?)
     }
 
-    /// Takes a reply on `keyexpr` to request `request_id`: opened under `k_down` in place, or,
-    /// failing that, an unsealed refusal as a hint.
-    ///
-    /// # Errors
-    /// [`LinkError`]: anything else, which is dropped.
     pub fn reply(
         &mut self,
         keyexpr: &str,
@@ -441,12 +343,7 @@ impl Link {
         }
     }
 
-    /// [`Self::reply`] for a robot that asked for its device view: the host answers it with its
-    /// view and no authority state, and this path never calls the state's decoder, so a board
-    /// that only takes views doesn't link it.
-    ///
-    /// # Errors
-    /// [`LinkError`]: anything else, which is dropped.
+    /// Never calls the state's decoder, so a board that only takes views doesn't link it.
     pub fn reply_view(
         &mut self,
         keyexpr: &str,
@@ -471,14 +368,8 @@ impl Link {
         )
     }
 
-    /// [`Self::reply_view`] with the reply's view decoded into `into`
-    /// ([`codec::decode_view_reply_into`], its parts only when `parts`): the answer is the
-    /// reply without it, and whether it carried one. The answer's keys are installed; observing
-    /// the view ([`Self::observe`]) is the caller's to do.
-    ///
-    /// # Errors
-    /// [`LinkError`]: anything else, which is dropped; `into` is then
-    /// unspecified.
+    /// Installs the answer's keys; observing the view is the caller's to do. After an error `into`
+    /// is unspecified.
     pub fn reply_view_into(
         &mut self,
         keyexpr: &str,
@@ -506,10 +397,6 @@ impl Link {
         }
     }
 
-    /// Seals a heartbeat on `keyexpr` (the participant's `hb`).
-    ///
-    /// # Errors
-    /// [`LinkError::Seal`].
     pub fn heartbeat(
         &mut self,
         keyexpr: &str,
@@ -522,21 +409,12 @@ impl Link {
         )?)
     }
 
-    /// Seals a probe of the host's datagram path on `keyexpr` (the participant's `udp`): only
-    /// it and the host hold `k_up`, so the host sends its datagrams to wherever a probe that
-    /// opened came from.
-    ///
-    /// # Errors
-    /// [`LinkError::Seal`].
+    /// Only the robot and the host hold `k_up`: the host sends its datagrams to wherever a probe
+    /// that opened came from.
     pub fn datagram_probe(&mut self, keyexpr: &str) -> Result<Vec<u8>, LinkError> {
         Ok(self.up.seal(Kind::DatagramProbe, keyexpr, &[])?)
     }
 
-    /// Seals an observer report on `keyexpr` (the participant's `report`) for the host, which
-    /// relays it in its signed health.
-    ///
-    /// # Errors
-    /// [`LinkError::Seal`].
     pub fn report(
         &mut self,
         keyexpr: &str,
@@ -549,41 +427,20 @@ impl Link {
         )?)
     }
 
-    /// Opens a heartbeat echo on `keyexpr` (the participant's `hb/echo`) in place.
-    ///
-    /// # Errors
-    /// [`LinkError`].
     pub fn echo(&mut self, keyexpr: &str, msg: &mut [u8]) -> Result<HeartbeatEcho, LinkError> {
         Ok(codec::decode_echo(self.down.open(keyexpr, msg)?.body)?)
     }
 
-    /// Verifies a `host/state` broadcast on `keyexpr`.
-    ///
-    /// # Errors
-    /// [`LinkError`].
     pub fn state(&mut self, keyexpr: &str, msg: &[u8]) -> Result<AuthoritySnapshot, LinkError> {
         open_state(&mut self.host, keyexpr, msg)
     }
 
-    /// Verifies this robot's `host/view/{robot}` broadcast on `keyexpr` ([`open_view`]).
-    ///
-    /// # Errors
-    /// [`LinkError`].
     pub fn open_view(&mut self, keyexpr: &str, msg: &[u8]) -> Result<DeviceView, LinkError> {
         open_view(&mut self.host, keyexpr, msg)
     }
 
-    /// Opens this robot's device view sealed under `k_down` on `keyexpr` (`p/{robot}/view`) in
-    /// place: what a host listing [`crate::wire::version::VIEW_DEVICE_SEALED`] sends a robot
-    /// that asked. As authentic as the signed view: the key expression is in the tag, the key ends
-    /// with the generation, and a replayed seq is refused. The view must name this robot at this
-    /// generation; checking that it is newer than the one held is the caller's.
-    ///
-    /// It lands in `into`, its parts skipped ([`codec::decode_view_into`]): nothing is allocated
-    /// once `into` has held a view of the same members.
-    ///
-    /// # Errors
-    /// [`LinkError`]: it is dropped, and `into` is unspecified.
+    /// Allocates nothing once `into` has held a view of the same members. Checking that it is newer
+    /// than the view held is the caller's; after an error `into` is unspecified.
     pub fn open_sealed_view_into(
         &mut self,
         keyexpr: &str,

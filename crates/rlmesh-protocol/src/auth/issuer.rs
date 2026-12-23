@@ -1,27 +1,5 @@
-//! The host's key schedule, sans-IO: every key it drew, who holds it, what each member
-//! still has to acknowledge, stream key rotations and the pending grants whose keys are on
-//! their way to the robots.
-//!
-//! - **Deliveries.** [`KeyIssuer::deliveries`] hands each member with something new a
-//!   `KeyDelivery`, again every [`RETRY_NS`] until its `KeysAck` clears it. A missed
-//!   acknowledgement never detaches anyone: the step waits, and [`KeyIssuer::pending`] says for
-//!   whom. The host's own receivers are one more outbox ([`KeyIssuer::host_delivery`]).
-//! - **Stream keys** go to the members whose device may read the part ([`Access::may_read`]),
-//!   and rotate only when the sender changes or a holder loses read permission
-//!   ([`KeyIssuer::reauthorize`]): the new version is installed at every receiver (the host
-//!   first, then at most [`INSTALL_WAIT_NS`] for the rest), sent to the robot, then older
-//!   versions are retired.
-//! - **Grants.** A grant's `k_cmd` goes to each robot first; once every robot
-//!   acknowledged, the host commits it ([`KeyIssuer::commit_grant`]) or refuses it and retires
-//!   them ([`KeyIssuer::refuse_grant`]). A device has at most [`DEVICE_PENDING`] grants pending
-//!   and a robot [`ROBOT_PENDING`]; a full robot evicts the newest pending grant of the lowest
-//!   class below the new one (`PREEMPTED`).
-//! - **E-stop keys.** Each generation gets a `k_estop` in its `Attach` reply
-//!   ([`KeyIssuer::estop_key`]) and every robot member receives it. Nothing waits on those
-//!   acknowledgements: an edge without the key drops the signal, and the ctl `Estop` still stops
-//!   the session.
-//!
-//! Every key is 32 random bytes from the caller's [`Rng`].
+//! A missed acknowledgement never detaches anyone: the step waits, and `KeyIssuer::pending` says
+//! for whom.
 
 use alloc::collections::{BTreeMap, BTreeSet};
 
@@ -37,108 +15,71 @@ mod delivery;
 mod grants;
 mod streams;
 
-/// How long a rotation waits for receivers to install a new version after the host did,
-/// before it switches the sender.
+/// The host installs a new version first; the other receivers get this long before the sender
+/// switches.
 pub const INSTALL_WAIT_NS: i64 = 500_000_000;
-/// How long a grant waits for its robots to install its keys.
 pub const GRANT_WAIT_NS: i64 = 2_000_000_000;
-/// How often an unacknowledged delivery is sent again.
 pub const RETRY_NS: i64 = 250_000_000;
-/// Pending grants per device.
 pub const DEVICE_PENDING: usize = 2;
-/// Pending grants per robot.
 pub const ROBOT_PENDING: usize = 4;
 
-/// A pending grant.
 pub type GrantId = u64;
 
-/// One part of a grant: a lease on `channel` of `robot`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GrantPart {
-    /// The robot that owns the part.
     pub robot: ParticipantId,
-    /// The part.
     pub channel: ChannelId,
-    /// Its transport priority (one `k_cmd` per priority).
     pub priority: ChannelPriority,
-    /// Its level.
     pub security: Security,
 }
 
-/// A participant generation taking effect ([`KeyIssuer::attach`]).
 #[derive(Clone, Copy, Debug)]
 pub struct Joining<'a> {
-    /// Who.
     pub participant: &'a ParticipantId,
-    /// Its generation.
     pub generation: u32,
-    /// Its device.
     pub device: &'a str,
-    /// It embodies a robot (its edges latch every member's e-stop).
+    /// Its edges latch every member's e-stop.
     pub robot: bool,
 }
 
-/// One declared part's stream slot ([`KeyIssuer::sync_streams`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StreamSlot {
-    /// The robot that sends it.
     pub robot: ParticipantId,
-    /// The part's path.
     pub path: String,
     /// The part's `channel` and `applied_channel`.
     pub channels: Vec<ChannelId>,
-    /// Its level.
     pub security: Security,
 }
 
-/// A grant to prepare: the parts its new token covers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GrantRequest {
-    /// The requester.
     pub holder: ParticipantId,
-    /// Its generation.
     pub holder_generation: u32,
-    /// Its device.
     pub device: String,
-    /// Its class.
     pub class: PriorityClass,
-    /// The token the grant mints.
     pub token: LeaseToken,
-    /// The parts under that token.
     pub parts: Vec<GrantPart>,
 }
 
-/// A prepared grant: its id, and the pending grants it evicted (each to be refused
-/// `PREEMPTED`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Prepared {
-    /// The grant.
     pub id: GrantId,
-    /// The grants it evicted.
     pub evicted: Vec<GrantId>,
 }
 
-/// A committed grant: the holder's keys and each part's `k_cmd` id.
 #[derive(Debug)]
 pub struct Committed {
-    /// For the holder's reply.
     pub keys: Vec<IssuedKey>,
-    /// The `Lease.key_id` of each part.
     pub key_ids: Vec<(ChannelId, u32)>,
 }
 
-/// A step still waiting for acknowledgements.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingStep {
-    /// The robot whose stream rotates.
     pub robot: ParticipantId,
-    /// The stream's parts.
     pub channels: Vec<ChannelId>,
-    /// The version it rotates to.
     pub version: u32,
     /// `install`, `send` or `retire`.
     pub stage: &'static str,
-    /// Who hasn't acknowledged.
     pub waiting: Vec<ParticipantId>,
 }
 
@@ -240,7 +181,6 @@ struct Pending {
     deadline_ns: i64,
 }
 
-/// The host's key schedule: see the module docs.
 #[derive(Debug, Default)]
 pub struct KeyIssuer {
     last_key_id: u32,
@@ -262,7 +202,6 @@ fn exhausted() -> CtlError {
 }
 
 impl KeyIssuer {
-    /// The next key id, from the one counter of this host instance.
     pub fn next_key_id(&mut self) -> Option<u32> {
         self.last_key_id = self.last_key_id.checked_add(1)?;
         Some(self.last_key_id)
@@ -320,13 +259,7 @@ impl KeyIssuer {
         }
     }
 
-    /// A participant generation took effect ([`Joining`]): it gets every stream key its device
-    /// may read and a `k_estop` of its own, a robot also every member's `k_estop`, and a
-    /// robot's streams rotate to it. Returns the pending grants its previous generation failed
-    /// ([`KeyIssuer::detach`]).
-    ///
-    /// # Errors
-    /// [`CtlError`] when no key could be drawn, with the pending grants failed all the same.
+    /// Returns the pending grants its previous generation failed; an error fails them all the same.
     pub fn attach(
         &mut self,
         rng: &mut dyn Rng,
@@ -403,8 +336,7 @@ impl KeyIssuer {
         Ok(())
     }
 
-    /// `participant`'s generation ended (detached, superseded or lost): it leaves every pending
-    /// set at once, as if it had acknowledged.
+    /// It leaves every pending set at once, as if it had acknowledged.
     pub fn detach(&mut self, participant: &ParticipantId) -> Vec<GrantId> {
         if let Some(member) = self.members.remove(participant) {
             self.forget(&[member.estop]);

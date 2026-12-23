@@ -1,29 +1,20 @@
-//! The host's per-generation request window: request ids and the reply cache that makes a
-//! retried verb idempotent.
-
 use alloc::collections::BTreeMap;
 
-/// How many request ids the host remembers per participant generation.
 pub const REQUEST_WINDOW: u64 = 64;
 
-/// What the host does with a request id ([`RequestWindow::admit`]).
 #[derive(Debug, PartialEq, Eq)]
 pub enum Admit<'a, R> {
-    /// New: apply the verb once, then [`RequestWindow::complete`] it.
+    /// Apply the verb once, then `complete` it.
     Execute,
-    /// A retry of an answered request: send this reply again.
     Done(&'a R),
-    /// A retry of a request still executing (a grant waiting for its robots' keys): it joins
-    /// that operation and gets its one reply.
+    /// It joins the running operation and gets its one reply.
     Pending,
-    /// Below the window: never applied (`EXPIRED`).
+    /// Below the window: never applied.
     Expired,
 }
 
-/// One participant generation's request ids: a window of [`REQUEST_WINDOW`] ids from a
-/// floor, each absent, pending or answered (with its reply). The host applies verbs one
-/// at a time; only a grant stays pending past its turn, while its robots install its
-/// keys.
+/// The host applies verbs one at a time; only a grant stays pending past its turn, while its robots
+/// install its keys.
 #[derive(Debug)]
 pub struct RequestWindow<R> {
     floor: u64,
@@ -42,7 +33,6 @@ impl<R> Default for RequestWindow<R> {
 }
 
 impl<R> RequestWindow<R> {
-    /// Admits request `id`.
     pub fn admit(&mut self, id: u64) -> Admit<'_, R> {
         if id < self.floor {
             return Admit::Expired;
@@ -60,12 +50,10 @@ impl<R> RequestWindow<R> {
         }
     }
 
-    /// `id` is executing past its turn: retries join it until [`complete`](Self::complete).
     pub fn begin(&mut self, id: u64) {
         self.pending.insert(id);
     }
 
-    /// Records the reply to `id`, which a retry gets again.
     pub fn complete(&mut self, id: u64, reply: R) {
         self.pending.remove(&id);
         if id >= self.floor {

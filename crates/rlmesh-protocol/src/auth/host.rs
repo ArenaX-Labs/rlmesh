@@ -1,6 +1,3 @@
-//! The host's side: its identity, and per host instance the device table, the handshakes it
-//! answers and which generation is in effect.
-
 use super::credential::Credential;
 use super::{HOST_ID_LABEL, KeyIssuer, LOCAL_DEVICE, address, local_keypair};
 use crate::authority::Access;
@@ -16,8 +13,6 @@ use crate::wire::{codec, version};
 use alloc::collections::BTreeMap;
 use zeroize::{Zeroize, Zeroizing};
 
-/// A host's long-lived keys: its static X25519 key, its Ed25519 signing key and, for an
-/// embedded host, the local secret its address carries.
 pub struct HostIdentity {
     pub(super) noise: StaticKeypair,
     sign: Zeroizing<[u8; 32]>,
@@ -34,10 +29,6 @@ impl core::fmt::Debug for HostIdentity {
 }
 
 impl HostIdentity {
-    /// A new identity from `rng`, as an embedded host draws at start.
-    ///
-    /// # Errors
-    /// [`RngError`].
     pub fn generate(rng: &mut dyn Rng) -> Result<Self, RngError> {
         let noise = StaticKeypair::generate(rng)?;
         let mut sign = Zeroizing::new([0u8; 32]);
@@ -53,9 +44,7 @@ impl HostIdentity {
         })
     }
 
-    /// The identity of these secrets (its static X25519 private key, its Ed25519 seed and its
-    /// local secret), which are wiped in place: what a launcher hands the host it starts in a
-    /// container (the workload spec).
+    /// The secrets are wiped in place.
     pub fn from_secrets(noise: &mut [u8; 32], sign: &mut [u8; 32], local: &mut [u8; 32]) -> Self {
         let noise = StaticKeypair::from_private(noise);
         let sign_bytes = Zeroizing::new(*sign);
@@ -71,96 +60,72 @@ impl HostIdentity {
         }
     }
 
-    /// The static X25519 public key participants handshake with.
     pub fn static_public(&self) -> &[u8; 32] {
         self.noise.public()
     }
 
-    /// The static X25519 key pair, for a server answering handshakes at this identity's
-    /// address other than the session host (a pair channel server).
     pub fn static_keypair(&self) -> &StaticKeypair {
         &self.noise
     }
 
-    /// The host id: `rlm-` and 6 hex digits of `BLAKE2s(lp("rlmesh/v2 host id") ‖ static key ‖
-    /// signing key)`.
+    /// `rlm-` and 6 hex digits of `BLAKE2s(lp("rlmesh/v2 host id") ‖ static key ‖ signing key)`.
     pub fn host_id(&self) -> String {
         let digest = hash_labelled(HOST_ID_LABEL, &[self.noise.public(), &self.sign_public])
             .unwrap_or_else(|_| unreachable!("a short label"));
         format!("rlm-{:02x}{:02x}{:02x}", digest[0], digest[1], digest[2])
     }
 
-    /// The local secret an embedded host's address carries.
     pub fn local_secret(&self) -> &[u8; 32] {
         &self.local
     }
 
-    /// Copies its static X25519 private key and its Ed25519 seed into `noise` and `sign`, for
-    /// storage (rlmeshd's `host.key`); wiping them is the caller's job.
+    /// Wiping the copies is the caller's job.
     pub fn write_secrets(&self, noise: &mut [u8; 32], sign: &mut [u8; 32]) {
         self.noise.write_private(noise);
         sign.copy_from_slice(&self.sign[..]);
     }
 
-    /// The password of this host's gated links ([`address::link_password`]).
     pub fn link_password(&self) -> Zeroizing<String> {
         address::link_password(&self.local)
     }
 
-    /// The `local` device's static public key.
     pub fn local_public(&self) -> [u8; 32] {
         *local_keypair(&self.local).public()
     }
 
-    /// The credential of a process holding this host's address.
     pub fn local_credential(&self) -> Credential {
         Credential::local(&self.local, *self.noise.public())
     }
 
-    /// The signer of one host instance's broadcasts.
     pub fn signer(&self, host_instance: u64) -> SignedSender {
         SignedSender::new(&self.sign, host_instance)
     }
 }
 
-/// A device the host accepts handshakes from besides `local`: its id, its static public key
-/// and its entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Device {
-    /// Its id (never `local`).
     pub id: String,
-    /// Its static X25519 public key.
     pub public: [u8; 32],
-    /// What it may do.
     pub access: crate::authority::DeviceAccess,
 }
 
-/// A handshake the host answered: keys for one participant generation, in effect once the
-/// host accepts its sealed `Attach`.
+/// In effect only once the host accepts its sealed `Attach`.
 #[derive(Debug)]
 pub struct Candidate {
-    /// The participant id it attaches as.
     pub participant: ParticipantId,
-    /// The device its static key belongs to.
     pub device: String,
-    /// Its generation.
     pub generation: u32,
-    /// The id of `k_up`.
     pub up_key_id: u32,
-    /// `k_up`: what the host opens.
     pub up: SealReceiver,
-    /// `k_down`: what the host seals.
     pub down: SealSender,
 }
 
-/// A robot name's pin.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pin {
-    /// The device that embodies it, checked at every handshake.
+    /// Checked at every handshake.
     pub device: String,
 }
 
-/// One host instance's handshakes: see the module docs.
 #[derive(Debug)]
 pub struct HostAuth {
     tenant: String,
@@ -181,7 +146,6 @@ fn refused(status: CtlStatus, message: impl core::fmt::Display) -> CtlError {
 }
 
 impl HostAuth {
-    /// Handshakes for one instance of `identity`'s host, serving `session` of `tenant`.
     pub fn new(identity: &HostIdentity, tenant: &str, session: &str, host_instance: u64) -> Self {
         let mut table = BTreeMap::new();
         table.insert(identity.local_public(), LOCAL_DEVICE.to_string());
@@ -200,29 +164,23 @@ impl HostAuth {
         }
     }
 
-    /// Offers `datagram` in every handshake from now on (`None`: offers nothing, and
-    /// participants keep every part on the session).
     pub fn offer_datagram(&mut self, datagram: Option<DatagramOffer>) {
         self.datagram = datagram;
     }
 
-    /// The host's key schedule.
     pub fn issuer(&mut self) -> &mut KeyIssuer {
         &mut self.issuer
     }
 
-    /// Accepts handshakes from the device with this static public key.
     pub fn enroll(&mut self, public: [u8; 32], device: impl Into<String>) {
         self.devices.insert(public, device.into());
     }
 
-    /// Refuses `device`'s handshakes from now on (it was revoked).
     pub fn unenroll(&mut self, device: &str) {
         self.devices.retain(|_, id| id != device);
     }
 
-    /// Pins robot name `robot` (`None`: unpins it, and the name binds to its next embodiment's
-    /// device again): the pin it had.
+    /// `None` unpins: the name binds to its next embodiment's device again.
     pub fn pin(&mut self, robot: &ParticipantId, pin: Option<Pin>) -> Option<Pin> {
         match pin {
             Some(pin) => {
@@ -236,18 +194,10 @@ impl HostAuth {
         }
     }
 
-    /// The instance these handshakes are bound to.
     pub fn host_instance(&self) -> u64 {
         self.host_instance
     }
 
-    /// Answers msg 1 with the device's cap from `access`: msg 2 and the candidate, or the
-    /// refusal to send back (`INCOMPATIBLE` for a participant on another wire revision,
-    /// `UNAUTHENTICATED` for an unknown device or a message that fails to authenticate,
-    /// `NOT_AUTHORIZED` for a participant id bound to another device).
-    ///
-    /// # Errors
-    /// The refusal.
     pub fn handshake(
         &mut self,
         rng: &mut dyn Rng,
@@ -337,17 +287,10 @@ impl HostAuth {
         }
     }
 
-    /// The generation in effect for `participant`, if any.
     pub fn current(&self, participant: &ParticipantId) -> Option<u32> {
         self.current.get(participant).copied()
     }
 
-    /// Whether generation `generation` of `participant` (on `device`) may take effect: it is
-    /// above the one in effect, and the name is free or bound to its device.
-    ///
-    /// # Errors
-    /// `UNAUTHENTICATED` for a superseded candidate, `NOT_AUTHORIZED` for a
-    /// name bound to another device.
     pub fn may_take_effect(
         &self,
         participant: &ParticipantId,
@@ -363,8 +306,6 @@ impl HostAuth {
         self.check_name(participant, device)
     }
 
-    /// Generation `generation`'s accepted `Attach` made it the one in effect, and bound the
-    /// name to `device` for this host instance.
     pub fn take_effect(&mut self, participant: &ParticipantId, device: &str, generation: u32) {
         self.current.insert(participant.clone(), generation);
         self.names

@@ -1,13 +1,9 @@
-//! Deliveries: each member's outbox handed out and acknowledged, the host's own, e-stop
-//! keys and `GetKeys`.
-
 use super::{KeyIssuer, Outbox, RETRY_NS};
 use crate::authority::Access;
 use crate::prelude::*;
 use crate::wire::{IssuedKey, KeyDelivery, KeysAck, ParticipantId};
 
 impl KeyIssuer {
-    /// What generation `generation` of `participant` acknowledged.
     pub fn ack(
         &mut self,
         participant: &ParticipantId,
@@ -28,8 +24,7 @@ impl KeyIssuer {
         self.advance(now_ns);
     }
 
-    /// The host's own receivers' delivery, if anything changed: apply it to the host's keyring
-    /// and [`Self::host_ack`] the result.
+    /// Apply it to the host's keyring, then `host_ack` the result.
     pub fn host_delivery(&mut self) -> Option<KeyDelivery> {
         if self.host.is_empty() || self.host.sent_ns.is_some() {
             return None;
@@ -38,7 +33,6 @@ impl KeyIssuer {
         Some(self.delivery(&self.host))
     }
 
-    /// What the host's own keyring did with its delivery.
     pub fn host_ack(&mut self, ack: &KeysAck, now_ns: i64) {
         self.host.take_ack(ack);
         self.host.sent_ns = None;
@@ -61,8 +55,7 @@ impl KeyIssuer {
         }
     }
 
-    /// The deliveries to send now: each member's outbox with something new, or unacknowledged
-    /// for [`RETRY_NS`].
+    /// Again every `RETRY_NS` until acknowledged.
     pub fn deliveries(&mut self, now_ns: i64) -> Vec<(ParticipantId, KeyDelivery)> {
         self.advance(now_ns);
         let due: Vec<ParticipantId> = self
@@ -86,8 +79,8 @@ impl KeyIssuer {
             .collect()
     }
 
-    /// Generation `generation` of `participant`'s own `k_estop`, to send under: what its
-    /// `Attach` reply carries.
+    /// Nothing waits on its acknowledgements: an edge without the key drops the signal, and the ctl
+    /// `Estop` still stops the session.
     pub fn estop_key(&self, participant: &ParticipantId, generation: u32) -> Option<IssuedKey> {
         let member = self
             .members
@@ -99,8 +92,7 @@ impl KeyIssuer {
         })
     }
 
-    /// Every key issued to generation `generation` of `participant` (with `send` where it is
-    /// the sender), for its `GetKeys`: stream keys only where its device may read.
+    /// Stream keys only where its device may read.
     pub fn get_keys(
         &self,
         participant: &ParticipantId,

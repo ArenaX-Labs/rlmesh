@@ -1,5 +1,5 @@
-//! Stream keys: one slot per part, its versions, and the rotation that installs, sends and
-//! retires them.
+//! A rotation installs the new version at every receiver, then switches the sender, then retires
+//! the old versions.
 
 use super::{
     INSTALL_WAIT_NS, KeyIssuer, PendingStep, Rotation, Slot, SlotState, Stage, StreamSlot,
@@ -11,11 +11,6 @@ use crate::wire::{CtlError, KeyPurpose, ParticipantId, Security};
 use alloc::collections::{BTreeMap, BTreeSet};
 
 impl KeyIssuer {
-    /// Keeps one stream slot per declared part (its `channel` and `applied_channel`), at each
-    /// part's level: a new part's slot starts at version 1, a removed part's keys are retired.
-    ///
-    /// # Errors
-    /// [`CtlError`] when no key could be drawn.
     pub fn sync_streams(
         &mut self,
         rng: &mut dyn Rng,
@@ -155,11 +150,7 @@ impl KeyIssuer {
         Ok(())
     }
 
-    /// A device's entry changed: every slot a device that holds one of its versions may no
-    /// longer read rotates, once, to the members still allowed.
-    ///
-    /// # Errors
-    /// [`CtlError`] when no key could be drawn.
+    /// Every slot the device may no longer read rotates once, to the members still allowed.
     pub fn reauthorize(
         &mut self,
         rng: &mut dyn Rng,
@@ -290,7 +281,6 @@ impl KeyIssuer {
         }
     }
 
-    /// Every rotation step still waiting, and for whom: what a revocation report names.
     pub fn pending(&self) -> Vec<PendingStep> {
         self.slots
             .iter()
