@@ -465,7 +465,7 @@ impl Authority {
     }
 
     fn forget_taken(&mut self) {
-        let mut taken = std::mem::take(&mut self.taken);
+        let mut taken = core::mem::take(&mut self.taken);
         taken.retain(|channel, t| match self.leases.get(channel) {
             Some(lease) => lease.token == t.token,
             None => self.ran_out(*channel, t.token).is_some(),
