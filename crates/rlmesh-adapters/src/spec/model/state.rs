@@ -352,27 +352,9 @@ fn serialize_concat_part<S: Serializer>(
     part: &ConcatPart,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
-    let role_only = part.role.is_some()
-        && is_observation(&part.source)
-        && part.encoding.is_none()
-        && part.dim.is_none()
-        && part.index.is_none()
-        && part.range.is_none()
-        && !part.optional
-        && is_default_fill(&part.fill)
-        && part.post_rotate.is_none()
-        && part.scale.is_none()
-        && part.offset.is_none()
-        && part.axis_scale.is_none()
-        && part.axis_offset.is_none()
-        && part.frame.is_none()
-        && part.provenance.is_none()
-        && part.part.is_none()
-        && part.labels.is_none()
-        && part.polarity.is_none()
-        && part.unit.is_none()
-        && part.unknown.is_empty();
-    if let (true, Some(role)) = (role_only, &part.role) {
+    if let Some(role) = &part.role
+        && *part == ConcatPart::new(role)
+    {
         serializer.serialize_str(role)
     } else {
         part.serialize(serializer)
