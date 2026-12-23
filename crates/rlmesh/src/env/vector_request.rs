@@ -1,3 +1,4 @@
+//! What a vector env is asked; it answers with the lockstep types.
 #![allow(missing_docs)]
 
 use rlmesh_spaces as spaces;

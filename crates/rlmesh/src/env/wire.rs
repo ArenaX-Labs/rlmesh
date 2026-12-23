@@ -6,7 +6,7 @@ use crate::{EnvironmentError, ErrorCode};
 use super::lanes::{LaneEnv, LaneReply, batch_infos, fold_phases};
 use super::request::{self, RenderRequest, RenderResult};
 use super::traits::{Env, VectorEnv};
-use super::types::{
+use super::vector_request::{
     ResetRequest as VectorResetRequest, ResetResult as VectorResetResult,
     StepRequest as VectorStepRequest,
 };
@@ -123,11 +123,11 @@ impl Conformance {
 fn finish_step(
     conformance: &Conformance,
     observation_space: &spaces::SpaceSpec,
-    mut result: super::types::StepResult,
+    mut result: super::vector_request::StepResult,
     width: usize,
     lanes: &[usize],
     mut warnings: Vec<ConformanceWarning>,
-) -> Result<super::types::StepResult, EnvironmentError> {
+) -> Result<super::vector_request::StepResult, EnvironmentError> {
     validate_count(&result.observations, width, "observations")?;
     validate_count(&result.terminated, width, "terminated values")?;
     validate_count(&result.truncated, width, "truncated values")?;
@@ -266,7 +266,7 @@ impl<E: VectorEnv> WireEnvAdapter<E> {
         &self,
         lanes: &[u32],
         actions: Vec<spaces::SpaceValue>,
-    ) -> Result<(super::types::StepResult, EndpointPhases), EnvironmentError> {
+    ) -> Result<(super::vector_request::StepResult, EndpointPhases), EnvironmentError> {
         if !lanes.is_empty() {
             return Err(EnvironmentError::of(
                 ErrorCode::Unsupported,
@@ -431,7 +431,7 @@ impl WireLaneAdapter {
         &self,
         lanes: &[u32],
         actions: Vec<spaces::SpaceValue>,
-    ) -> Result<(super::types::StepResult, EndpointPhases), EnvironmentError> {
+    ) -> Result<(super::vector_request::StepResult, EndpointPhases), EnvironmentError> {
         let lanes = self.lanes_for(lanes);
         let mut warnings = Vec::new();
         check_actions(
@@ -454,7 +454,7 @@ impl WireLaneAdapter {
         }))
         .await;
         let call_ns = elapsed_ns(call_started);
-        let mut result = super::types::StepResult::default();
+        let mut result = super::vector_request::StepResult::default();
         let mut infos = Vec::with_capacity(lanes.len());
         let mut done = Vec::with_capacity(lanes.len());
         let mut phases = Vec::with_capacity(lanes.len());

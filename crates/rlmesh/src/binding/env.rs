@@ -5,7 +5,7 @@ pub use crate::env::request::{
 };
 pub use crate::env::sync_wire::UNKNOWN_ENV_ID;
 pub use crate::env::traits::{Env, VectorEnv};
-pub use crate::env::types::{
+pub use crate::env::vector_request::{
     ResetRequest as VectorResetRequest, ResetResult as VectorResetResult,
     StepRequest as VectorStepRequest, StepResult as VectorStepResult,
 };

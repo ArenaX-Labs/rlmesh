@@ -15,7 +15,7 @@ mod single_lane;
 pub(crate) mod sync_wire;
 pub(crate) mod traits;
 mod trial;
-pub(crate) mod types;
+pub(crate) mod vector_request;
 pub(crate) mod wire;
 
 use std::sync::{Arc, Mutex};

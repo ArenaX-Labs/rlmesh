@@ -7,7 +7,7 @@ use super::error::EnvRuntimeError;
 use super::request::{
     RenderRequest, RenderResult, ResetRequest, ResetResult, StepRequest, StepResult,
 };
-use super::types::{
+use super::vector_request::{
     ResetRequest as VectorResetRequest, ResetResult as VectorResetResult,
     StepRequest as VectorStepRequest, StepResult as VectorStepResult,
 };
