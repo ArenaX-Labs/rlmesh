@@ -58,10 +58,37 @@ fn routes_of(request: &ModelRequest) -> Vec<&str> {
 }
 
 impl Remote {
+    /// The connection it holds, once it has let go of one that is no longer open: the server
+    /// may live, and keeps that one's routes for as long as somebody holds it.
     fn open(&self) -> Option<Arc<ModelConnection>> {
-        locked(&self.connection)
-            .clone()
-            .filter(|connection| connection.link.is_open())
+        let mut held = locked(&self.connection);
+        let gone = held.take_if(|connection| !connection.link.is_open());
+        let open = held.clone();
+        drop(held);
+        drop(gone);
+        open
+    }
+
+    /// The answer to a request on a route that was resolved on another connection than `on`, which
+    /// the server then no longer holds.
+    fn stale(&self, request: &ModelRequest, on: Option<u64>) -> Option<Result<ModelReply, Lost>> {
+        let route = routes_of(request).into_iter().find(|route| {
+            locked(&self.resolved)
+                .get(*route)
+                .is_some_and(|at| Some(*at) != on)
+        })?;
+        Some(match request {
+            ModelRequest::Reset { .. } => Ok(ModelReply::Done),
+            ModelRequest::Release { .. } => {
+                locked(&self.resolved).remove(route);
+                Ok(ModelReply::Done)
+            }
+            _ => Err(Lost::Other(Error::Connection(format!(
+                "route {route:?} was resolved on a connection to the served model at {} that was \
+                 lost, and the model may have lost its state: resolve the route again",
+                rlmesh_session::address::redact(&self.address)
+            )))),
+        })
     }
 
     async fn connection(&self) -> Result<Arc<ModelConnection>, Error> {
@@ -132,32 +159,15 @@ impl Remote {
         let predict = matches!(request, ModelRequest::Predict(_));
         let deadline = *locked(&self.deadline);
         let open = self.open().map(|connection| connection.link.id());
-        let stale = routes_of(&request)
-            .into_iter()
-            .find(|route| {
-                locked(&self.resolved)
-                    .get(*route)
-                    .is_some_and(|at| Some(*at) != open)
-            })
-            .map(str::to_owned);
-        if let Some(route) = stale {
-            // The server forgot the route and its episodes with the connection.
-            match &request {
-                ModelRequest::Reset { .. } => return Ok(ModelReply::Done),
-                ModelRequest::Release { .. } => {
-                    locked(&self.resolved).remove(&route);
-                    return Ok(ModelReply::Done);
-                }
-                _ => {}
-            }
-            return Err(Lost::Other(Error::Connection(format!(
-                "route {route:?} was resolved on a connection to the served model at {} that was \
-                 lost, and the model may have lost its state: resolve the route again",
-                rlmesh_session::address::redact(&self.address)
-            ))));
+        if let Some(answer) = self.stale(&request, open) {
+            return answer;
         }
         let connection = self.connection().await?;
         let on = connection.link.id();
+        // It may be another one than was open just now.
+        if let Some(answer) = self.stale(&request, Some(on)) {
+            return answer;
+        }
         let resolving = match &request {
             ModelRequest::Resolve(resolve) => Some(resolve.route.clone()),
             ModelRequest::Release { route } => {
