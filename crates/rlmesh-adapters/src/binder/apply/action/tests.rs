@@ -537,6 +537,40 @@ fn a_split_outside_the_working_range_is_advised_and_one_inside_is_not() {
 }
 
 #[test]
+fn a_split_is_called_stuck_only_when_the_model_s_values_cannot_pass_it() {
+    for (model_threshold, env_threshold) in [(Some(0.0), None), (None, Some(0.0))] {
+        let mut model = gripper(None);
+        model.binary = model_threshold.is_some();
+        model.threshold = model_threshold;
+        let mut env = gripper(Some((0.0, 1.0)));
+        env.binary = env_threshold.is_some();
+        env.threshold = env_threshold;
+        let mut advisories = Vec::new();
+        let plan = resolve(model.clone(), env.clone(), &mut advisories);
+        assert_eq!([-0.5, 0.5].map(|v| apply_one(&plan, v)), [0.0, 1.0]);
+        let said = |advisories: &[crate::advisory::Advisory]| match advisories {
+            [one] => one.message.clone(),
+            _ => panic!("{advisories:?}"),
+        };
+        assert_eq!(
+            said(&advisories),
+            "action role \"action/gripper\": its binary split is at 0, at the edge of the env's \
+             range (0, 1), and values that are all on one side of the split never move it; state \
+             the model's range to have that checked"
+        );
+        for (range, scale) in [(Some((0.0, 1.0)), None), (None, Some(0.0))] {
+            (model.range, model.scale) = (range, scale);
+            let mut advisories = Vec::new();
+            resolve(model.clone(), env.clone(), &mut advisories);
+            assert!(
+                said(&advisories).contains("always open"),
+                "{range:?} {scale:?}: {advisories:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_split_on_the_edge_every_value_opens_at_is_advised_with_a_threshold_that_works() {
     let side = |range: (f64, f64), invert: bool, threshold: Option<f64>| {
         let mut actuator = gripper(Some(range));

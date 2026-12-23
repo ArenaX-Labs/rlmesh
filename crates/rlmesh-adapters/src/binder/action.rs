@@ -460,6 +460,20 @@ fn stuck_binary_advisory(role: &str, segment: &ActionSegment, advisories: &mut V
         let at = stuck
             .split
             .map_or("nowhere".to_owned(), |split| format!("{}", split as f32));
+        let place = if stuck.at_edge {
+            "at the edge of"
+        } else {
+            "outside"
+        };
+        if !stuck.always {
+            advisories.push(Advisory::caution(format!(
+                "action role {}{element}: its binary split is at {at}, {place} the env's range \
+                 ({low}, {high}), and values that are all on one side of the split never move \
+                 it; state the model's range to have that checked",
+                quoted(role)
+            )));
+            continue;
+        }
         let fix = stuck
             .threshold
             .filter(frees_all)
@@ -475,14 +489,9 @@ fn stuck_binary_advisory(role: &str, segment: &ActionSegment, advisories: &mut V
                 )
             });
         advisories.push(Advisory::caution(format!(
-            "action role {}{element}: its binary split is at {at}, {} its range ({low}, {high}), \
-             so the command is always {}{fix}",
+            "action role {}{element}: its binary split is at {at}, {place} its range ({low}, \
+             {high}), so the command is always {}{fix}",
             quoted(role),
-            if stuck.at_edge {
-                "at the edge of"
-            } else {
-                "outside"
-            },
             if stuck.open { "open" } else { "closed" }
         )));
     }

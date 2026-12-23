@@ -153,7 +153,7 @@ A `binary` component's value is decided, then snapped. The _working range_ is th
 
 A value exactly on the split opens, with a `threshold` or without one. On a range symmetric about zero, or with no finite range, every step is the same as `invert` negating the value.
 
-A `threshold` can put the split outside the working range, so that every value in it lands on one side. The resolver keeps the rule and reports it: a `caution` advisory names the actuator, the split and the range, and `explain()` marks the action line `(always closed: split at -0.5 is outside (0.0, 1.0))`. For example, a model with `invert` against an env with `range=(0, 1), binary, threshold=0.5` is always closed.
+A `threshold` can put the split outside the working range, so that every value in it lands on one side. The resolver keeps the rule and reports it: a `caution` advisory names the actuator, the split and the range, and `explain()` marks the action line `(always closed: split at -0.5 is outside (0.0, 1.0))`. For example, a model with `range=(0, 1), invert` against an env with `range=(0, 1), binary, threshold=0.5` is always closed. For a model that states no `range`, the working range is the env's alone and its values may leave it: the advisory then says that values on one side of the split never move the gripper, and `explain()` says `unchecked` in place of `always closed`.
 
 ## Roles
 
