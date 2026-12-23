@@ -327,7 +327,7 @@ fn a_spec_that_is_true_moves_the_robot_as_it_says_or_is_refused_with_lines_that_
             json!({"polarity": "close", "range": [-1, 1], "axis_scale": [-1], "axis_offset": [1]}),
             vec![-1.0],
             vec![1.0],
-            1,
+            0,
         ),
         (
             grip,
