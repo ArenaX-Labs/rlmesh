@@ -754,7 +754,23 @@ def test_a_model_that_reads_history(
     assert list(map(summary, episodes)) == [episode.summary for episode in wanted]
 
 
-@cases(40)
+def by_index(episode: rlmesh.EpisodeResult) -> int:
+    return episode.index
+
+
+class Breaks(DigestEnv):
+    """Raises from the step ``at``, a seed and a tick."""
+
+    at: tuple[int, int] | None = None
+
+    def step(self, action: Any) -> Any:
+        episode = self.episodes[-1]
+        if self.at == (episode.seed, len(episode.steps)):
+            raise RuntimeError("enough")
+        return super().step(action)
+
+
+@cases(60)
 def test_the_recorders_files(
     r: random.Random,
     case: int,
@@ -762,32 +778,48 @@ def test_the_recorders_files(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """What a bundle holds of one run or two, also when the first one fails half way."""
     monkeypatch.chdir(tmp_path)
     observations = random_space(r, action=False)
     actions = random_space(r, action=True)
     model = random_model(r, observations, actions, 1, ["predict"])
     lanes, runs = r.choice([1, 2, 4]), r.randint(1, 2)
-    seeds = r.sample(range(1000), r.randint(runs, 8))
-    print(f"{lanes=} {runs=} {seeds=}")
+    fails = r.choice([None, "a hook", "the env"]) if runs == 2 else None
+    seeds = r.sample(range(1000), r.randint(6, 12) if fails else r.randint(runs, 8))
+    ticks = [END, 1, 2] if fails == "a hook" else [1, 1, 2, 3]
+    at = r.choice(seeds[::runs][-2:]), r.choice(ticks)
+    recorded_first = r.random() < 0.5
+    print(f"{lanes=} {runs=} {seeds=} {fails=} {at=} {recorded_first=}")
 
     recorder = rlmesh.Recorder()
     tree = recorder.record(model="tree", env="e")
     flat = recorder.capture(model="flat", env="e", cameras=[])
     stop = r.choice([None, r.choice(seeds)])
-    finished: list[rlmesh.EpisodeResult] = []
-    ordered: list[rlmesh.EpisodeResult] = []
+    kept_of: list[list[rlmesh.EpisodeResult]] = []
     for run in range(runs):
         envs = [
-            DigestEnv(observations, actions, salt=case, videos=Path())
+            Breaks(observations, actions, salt=case, videos=Path())
             for _ in range(lanes)
         ]
-        plan = {(stop, 1): rlmesh.EndEpisode}
+        plan: dict[Any, Any] = {(stop, 1): rlmesh.EndEpisode}
+        if run == 0 and fails == "a hook":
+            plan[at] = RuntimeError
+        for env in envs:
+            env.at = at if run == 0 and fails == "the env" else None
         ends = Ends("enough", plan, observations, actions)
         target = served(opened, envs) if lanes > 1 else envs[0]
-        hooks = [ends, tree, flat]
-        result = model.run(target, seeds=seeds[run::runs], hooks=hooks)
-        finished += ends.ends
-        ordered += result.episodes
+        hooks = [tree, flat, ends] if recorded_first else [ends, tree, flat]
+        try:
+            result = model.run(target, seeds=seeds[run::runs], hooks=hooks)
+        except Exception as error:
+            assert run == 0 and fails and "enough" in str(error)
+            if at[1] == END and not recorded_first:
+                ends.ends.pop()  # the recorder has not heard of its end
+            print(f"the first run failed after {len(ends.ends)} episodes")
+        else:
+            assert sorted(ends.ends, key=by_index) == list(result.episodes)
+        kept_of.append(sorted(ends.ends, key=by_index))
+    ordered = [episode for episodes in kept_of for episode in episodes]
     root = recorder.export(tmp_path / "bundle")
     recorder.close()
 
@@ -799,6 +831,11 @@ def test_the_recorders_files(
             for one in workload["episodes"]
         ]
         assert kept == [(e.seed, e.steps, e.reward, e.success) for e in ordered]
+        numbers = [one["index"] for one in workload["episodes"]]
+        assert numbers == sorted(set(numbers))
+        for episodes in kept_of:
+            shifts = {numbers.pop(0) - episode.index for episode in episodes}
+            assert len(shifts) <= 1, shifts
         for one in workload["episodes"]:
             videos = [root / media["path"] for media in one.get("media", [])]
             named = [str(one["seed"])] if one["steps"] else []
@@ -814,9 +851,9 @@ def test_the_recorders_files(
     loaded = rlmesh.RunResult.load(result.save(tmp_path / "saved"))
     assert list(map(summary, loaded.episodes)) == list(map(summary, result.episodes))
     overall = rlmesh.EvalReport.load(root).to_dict()["models"]
-    won = sum(episode.success is True for episode in finished)
+    won = sum(episode.success is True for episode in ordered)
     for one in overall:
         assert (one["overall"]["episodes"], one["overall"]["successes"]) == (
-            len(seeds),
+            len(ordered),
             won,
         )
