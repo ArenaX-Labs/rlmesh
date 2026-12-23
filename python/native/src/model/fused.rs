@@ -9,9 +9,7 @@ use super::predict::episode_context_dict;
 use crate::spaces::space_value_to_py_neutral;
 
 impl PyPredict {
-    /// Serve several spec-less groups' lanes in ONE batched corner call: `predict_batch`
-    /// without a horizon, `predict_chunk_batch` with one. Each group keeps its own
-    /// outcome; a corner failure fails every group in the call.
+    /// A failed call fails every group in it; otherwise each group has its own outcome.
     pub(super) fn predict_spec_less_fused(
         &self,
         observations: Vec<ModelObservation>,
@@ -138,8 +136,7 @@ impl PyPredict {
         })
     }
 
-    /// Append one spec-less group's lanes and per-row contexts to a fused call's lists,
-    /// returning its lane count and action space. Nothing is appended on failure.
+    /// Appends nothing on failure.
     fn stage_fused_lanes<'a>(
         &self,
         py: Python<'_>,

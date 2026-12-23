@@ -525,7 +525,7 @@ fn as_numpy<'py>(
     }
 }
 
-/// `value` as a NumPy array of `dtype`, refused when the cast would lose a value.
+/// Refused when the cast would lose a value.
 fn numpy_array<'py>(
     py: Python<'py>,
     value: &Bound<'py, PyAny>,
@@ -585,7 +585,6 @@ fn numpy_array<'py>(
     Ok(array)
 }
 
-/// Whether every value an integer or bool array can hold fits `dtype_name`.
 fn casts_exactly(
     numpy: &Bound<'_, PyModule>,
     source: &Bound<'_, PyAny>,
@@ -601,7 +600,6 @@ fn casts_exactly(
         .is_truthy()
 }
 
-/// A native tensor that already is the space's value, sharing its storage.
 fn shared_native_tensor(
     tensor: &Tensor,
     space: &SpaceSpec,

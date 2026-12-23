@@ -2,7 +2,6 @@ use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyTuple};
 use rlmesh_spaces::DType;
 
-/// Parse a tensor dtype name, rejecting anything unknown.
 pub fn parse_dtype_strict(dtype: &str) -> PyResult<DType> {
     DType::from_name(dtype).ok_or_else(|| {
         pyo3::exceptions::PyValueError::new_err(format!("unsupported tensor dtype {dtype:?}"))
@@ -57,10 +56,6 @@ where
     }
 }
 
-/// Flatten an arbitrarily nested array-like (numpy ndarray of any rank,
-/// nested lists/tuples, or a scalar) into a flat row-major `Vec<f64>`.
-/// Rank>=2 arrays are descended into, so a multi-dimensional Box keeps its
-/// per-element bounds.
 pub fn flatten_f64<'py>(obj: &Bound<'py, PyAny>) -> PyResult<Vec<f64>> {
     let mut out = Vec::new();
     flatten_f64_into(obj, &mut out)?;
@@ -78,8 +73,7 @@ fn flatten_f64_into<'py>(obj: &Bound<'py, PyAny>, out: &mut Vec<f64>) -> PyResul
     Ok(())
 }
 
-/// `gymnasium`, or `gym` where only that imports. When neither does, the error
-/// is `gymnasium`'s.
+/// When neither imports, the error is `gymnasium`'s.
 pub fn import_gym<'py>(py: Python<'py>) -> PyResult<Bound<'py, PyModule>> {
     py.import("gymnasium")
         .or_else(|err| py.import("gym").map_err(|_| err))

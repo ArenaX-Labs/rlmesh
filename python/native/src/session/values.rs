@@ -39,8 +39,7 @@ pub(crate) fn part_dict<'py>(py: Python<'py>, part: &PartSpec) -> PyResult<Bound
     Ok(d)
 }
 
-/// An `rlmesh_session::spec` tensor as a native `Tensor` (zero-copy when its buffer
-/// is 8-byte aligned; one copy otherwise).
+/// Copies only when the buffer is not aligned to 8 bytes.
 pub(crate) fn tensor_to_py<'py>(py: Python<'py>, tensor: Tensor) -> PyResult<Bound<'py, PyAny>> {
     let dtype = rlmesh_spaces::DType::from_name(tensor.dtype.name()).ok_or_else(|| {
         SessionException::new_err(format!("no tensor dtype for {}", tensor.dtype.name()))

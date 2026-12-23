@@ -10,8 +10,7 @@ use rlmesh::recorder::VideoCodec;
 use rlmesh::recorder::video::{Encoding, ThreadedVideoWriter};
 use rlmesh::viewer::{Backend, FrameFormat, Hud, Viewer};
 
-/// Native debug viewer, built by the Python `Session` when `view=` is set and fed
-/// one decoded HWC uint8 frame (the selected camera) per step.
+/// The live viewer behind ``view=``, fed one HWC uint8 frame per step.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyclass)]
 #[pyclass(module = "rlmesh._rlmesh", name = "PyViewer")]
 pub struct PyViewer {
@@ -46,34 +45,31 @@ impl PyViewer {
         }
     }
 
-    /// Declare the selectable camera labels and the initial selection index.
+    /// The camera labels to choose from, and the first one.
     fn set_sources(&self, sources: Vec<String>, default: usize) {
         if let Some(viewer) = self.lock().as_ref() {
             viewer.set_sources(sources, default);
         }
     }
 
-    /// The currently-selected source label (key thread or browser), or `None`.
+    /// The label chosen in the terminal or the browser.
     fn selected_source(&self) -> Option<String> {
         self.lock().as_ref().and_then(Viewer::selected_source)
     }
 
-    /// Whether the throttle would draw now — gate an expensive frame fetch on this.
+    /// Whether it would draw now: ask before an expensive frame.
     fn wants_frame(&self) -> bool {
         self.lock().as_ref().is_some_and(Viewer::wants_frame)
     }
 
-    /// Feed one contiguous HWC uint8 frame for the selected source.
+    /// Feed one contiguous HWC uint8 frame.
     fn feed_frame(&self, buf: Vec<u8>, width: u32, height: u32, channels: u32) {
         if let Some(viewer) = self.lock().as_ref() {
             viewer.feed_frame(&buf, width, height, channels);
         }
     }
 
-    /// Update the HUD: step, cumulative reward and outcome, plus optional debug metrics
-    /// (model and env step time, throughput, episode elapsed time, episode index and seed,
-    /// frame size, chunk replay position). Each metric defaults to a "not applicable"
-    /// sentinel; the viewer measures its own draw rate.
+    /// Update the figures it shows. Those left out are not shown.
     #[pyo3(signature = (
         step, reward, outcome, *,
         model_ms=0.0, env_ms=0.0, sps=0.0, elapsed_s=0.0,
@@ -118,20 +114,17 @@ impl PyViewer {
         }
     }
 
-    /// Whether the user asked to quit via the terminal (q / Esc / Ctrl-C). The eval
-    /// polls this each step and stops, since raw mode swallows the real SIGINT.
+    /// Whether the user quit in the terminal, whose raw mode swallows the real SIGINT.
     fn should_quit(&self) -> bool {
         self.lock().as_ref().is_some_and(Viewer::should_quit)
     }
 
-    /// Take (and clear) a pending "end this episode early" request (the `n` key or the
-    /// `/skip` route). The eval polls this each step and truncates the episode -- a
-    /// soft, non-failure advance, distinct from `should_quit` stopping the whole run.
+    /// Take a request to end only this episode (the ``n`` key or ``/skip``).
     fn take_skip(&self) -> bool {
         self.lock().as_ref().is_some_and(Viewer::take_skip)
     }
 
-    /// Setup warnings (a backend that failed to come up), surfaced once by Python.
+    /// What failed to come up.
     fn warnings(&self) -> Vec<String> {
         self.lock()
             .as_ref()
@@ -139,7 +132,7 @@ impl PyViewer {
             .unwrap_or_default()
     }
 
-    /// Tear down the viewer (restores the terminal / stops the HTTP server).
+    /// Restore the terminal and stop the HTTP server.
     fn close(&self) {
         *self.lock() = None;
     }
@@ -151,11 +144,7 @@ impl PyViewer {
     }
 }
 
-/// Native video recorder: encodes HWC uint8 frames to an `.mp4` on a
-/// dedicated encoder thread (AV1 in process, or H.264 through the user's
-/// ffmpeg), built by the Python recorder and fed one camera's frames per
-/// step. `write_frame` only copies the frame and queues it, so the eval loop
-/// overlaps env stepping with encoding.
+/// Encodes HWC uint8 frames to an ``.mp4`` on a thread of its own (AV1, or H.264 through ffmpeg).
 #[cfg_attr(feature = "stub-gen", gen_stub_pyclass)]
 #[pyclass(module = "rlmesh._rlmesh", name = "PyVideoWriter")]
 pub struct PyVideoWriter {
@@ -185,18 +174,15 @@ impl PyVideoWriter {
         })
     }
 
-    /// Raise unless `codec` can record here: H.264 needs an `ffmpeg` with
-    /// libx264 (checked once per process).
+    /// Raise unless ``codec`` can record here: H.264 needs an ``ffmpeg`` with libx264.
     #[staticmethod]
     #[pyo3(signature = (codec, ffmpeg=None))]
     fn check_codec(codec: &str, ffmpeg: Option<String>) -> PyResult<()> {
         encoding(codec, 60, ffmpeg).map(drop)
     }
 
-    /// Queue one contiguous HWC uint8 frame (`channels` = 1/3/4) for encoding.
-    ///
-    /// `buf` is any C-contiguous uint8 buffer. An encode failure is raised on a later call or
-    /// at `finish`.
+    /// Queue one contiguous HWC uint8 frame of 1, 3 or 4 channels. A later call or ``finish``
+    /// raises a failure to encode it.
     fn write_frame(
         &self,
         py: Python<'_>,
@@ -221,7 +207,7 @@ impl PyVideoWriter {
         })
     }
 
-    /// Drain the encoder and finalize the file; returns `(frame_count, width, height)`.
+    /// Finish the file; returns ``(frame_count, width, height)``.
     fn finish(&self, py: Python<'_>) -> PyResult<(u32, u32, u32)> {
         py.detach(|| {
             let mut writer = self
@@ -257,9 +243,7 @@ impl PyVideoWriter {
     }
 }
 
-/// The Python recorder's handle on a workload's per-episode artifact tree (`episodes/epNNNNNN/`).
-/// A run feeds it the loop's events; the recorder reads back each closed episode's record to
-/// bundle its files.
+/// The files of each episode of a workload (``episodes/epNNNNNN/``).
 #[cfg_attr(feature = "stub-gen", gen_stub_pyclass)]
 #[pyclass(module = "rlmesh._rlmesh", name = "PyEpisodeArtifacts")]
 pub struct PyEpisodeArtifacts {
@@ -269,8 +253,7 @@ pub struct PyEpisodeArtifacts {
 #[cfg_attr(feature = "stub-gen", gen_stub_pymethods)]
 #[pymethods]
 impl PyEpisodeArtifacts {
-    /// `record` is the `record` block as JSON; the ids land in each
-    /// `episode.json`.
+    /// ``record`` is the plan's ``record`` block as JSON; the ids go into each ``episode.json``.
     #[new]
     #[pyo3(signature = (root, record, task_id, workload_id, quality=60, codec="av1", ffmpeg=None))]
     fn new(
@@ -303,7 +286,7 @@ impl PyEpisodeArtifacts {
         self.lock().set_episode_offset(offset);
     }
 
-    /// The oldest closed episode's `episode.json` not yet taken, or `None`.
+    /// The oldest closed episode's ``episode.json`` not yet taken.
     fn take_finished(&self) -> PyResult<Option<String>> {
         self.lock()
             .take_finished()
@@ -318,7 +301,7 @@ impl PyEpisodeArtifacts {
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
 
-    /// This machine's hardware stamp as JSON (shells out to nvidia-smi).
+    /// This machine's hardware as JSON (runs nvidia-smi).
     #[staticmethod]
     fn stamp(py: Python<'_>) -> PyResult<String> {
         py.detach(|| serde_json::to_string(&rlmesh::binding::artifacts::collect_stamp()))

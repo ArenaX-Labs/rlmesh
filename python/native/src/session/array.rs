@@ -1,5 +1,4 @@
-//! Arrays from Python as session tensors, with NumPy's `same_kind` casts
-//! between their dtypes. No array library is imported.
+//! Arrays from Python with NumPy's `same_kind` casts, without importing an array library.
 
 use std::borrow::Cow;
 use std::ffi::{CStr, CString};
@@ -12,19 +11,15 @@ use rlmesh_session::wire::{DType, FieldSpec, PartSpec};
 
 use crate::spaces::{PyTensor, c_contiguous_bytes, import_tensor};
 
-/// An array read from Python: its dtype, shape and C-order element bytes,
-/// borrowed from the exporter when they can be.
 pub(crate) struct Array<'a> {
     pub(crate) dtype: DType,
     pub(crate) shape: Vec<u32>,
     pub(crate) data: Cow<'a, [u8]>,
 }
 
-/// Why a Python value is not an array the session takes.
 pub(crate) enum Refused {
-    /// An array of something other than numbers, with its dtype as Python names it.
+    /// Its dtype as Python names it.
     NotNumeric(String),
-    /// Any other refusal, already worded.
     Error(PyErr),
 }
 
@@ -34,10 +29,7 @@ impl From<PyErr> for Refused {
     }
 }
 
-/// Reads `value` as an array and hands it to `read`, trying in order: a
-/// native `Tensor`; a buffer exporter of native-endian numbers (`bytes` is
-/// 1-D `uint8`); a `__dlpack__` exporter; a Python `bool`, `int` or `float`,
-/// or a rectangular nest of lists and tuples of them.
+/// In this order: a `Tensor`, a buffer, `__dlpack__`, then numbers and nests of them.
 pub(crate) fn with_array<R>(
     entry: &str,
     value: &Bound<'_, PyAny>,
@@ -55,7 +47,7 @@ pub(crate) fn with_array<R>(
         };
         return Ok(read(Array { dtype, shape, data })?);
     }
-    // A 0-d exporter (a NumPy scalar) leaves out the shape that PyUntypedBuffer requires.
+    // A NumPy scalar's buffer has no shape, which `PyUntypedBuffer` needs.
     if let Ok(view) = PyMemoryView::from(value) {
         let format: String = view.getattr("format")?.extract()?;
         let format = CString::new(format).map_err(|err| PyValueError::new_err(err.to_string()))?;
@@ -97,10 +89,6 @@ fn c_order(value: &Bound<'_, PyAny>) -> PyResult<Vec<u8>> {
     Ok(bytes.cast_into::<PyBytes>()?.as_bytes().to_vec())
 }
 
-/// One sample of `part` from Python, one value per field in declaration
-/// order, as each field's bytes. A text part takes a `str`. Any other field
-/// takes an array of its declared element count, cast to its dtype when the
-/// cast is `same_kind`.
 pub(crate) fn sample_from_py(
     path: &str,
     part: &PartSpec,
@@ -159,7 +147,6 @@ fn cannot_publish(entry: &str, from: &str, to: DType) -> PyErr {
     PyTypeError::new_err(format!("{entry}: cannot publish {from} as {to}"))
 }
 
-/// A shape as Python writes a tuple: `()`, `(3,)`, `(2, 3)`.
 fn tuple(shape: &[u32]) -> String {
     match shape {
         [one] => format!("({one},)"),
@@ -264,11 +251,9 @@ impl Leaf {
     }
 }
 
-/// The most dimensions a nest may have, NumPy's own limit; deeper ones are refused before
-/// the recursion can exhaust the stack.
+/// NumPy's own limit; without one the recursion could exhaust the stack.
 const MAX_DIMS: usize = 64;
 
-/// The shape of a number or a rectangular nest of lists and tuples; pushes its numbers in C order.
 fn nest(
     entry: &str,
     value: &Bound<'_, PyAny>,
@@ -319,7 +304,7 @@ fn leaf(entry: &str, value: &Bound<'_, PyAny>) -> PyResult<Leaf> {
     if let Ok(number) = value.cast::<PyFloat>() {
         return Ok(Leaf::Float(number.value()));
     }
-    // A NumPy or Torch scalar inside a list: a bool, an integer (`__index__`), a float (`__float__`).
+    // A NumPy or Torch scalar inside a list.
     if let Ok(flag) = value.extract::<bool>() {
         return Ok(Leaf::Bool(flag));
     }
@@ -338,8 +323,7 @@ fn leaf(entry: &str, value: &Bound<'_, PyAny>) -> PyResult<Leaf> {
     )))
 }
 
-/// Numbers as one array: `bool` when all are, else `int64` when none is a
-/// float, else `float64`, the type of an empty nest too, as in NumPy.
+/// The type NumPy gives them; an empty nest is `float64`.
 fn pack(leaves: &[Leaf]) -> (DType, Vec<u8>) {
     if !leaves.is_empty() && leaves.iter().all(|l| matches!(l, Leaf::Bool(_))) {
         let data = leaves
@@ -359,8 +343,7 @@ fn pack(leaves: &[Leaf]) -> (DType, Vec<u8>) {
     (DType::F64, data)
 }
 
-/// NumPy's kinds, in its `same_kind` order: a cast may go to its own kind or
-/// a later one.
+/// A cast may go to its own kind or a later one.
 fn kind(dtype: DType) -> Option<u8> {
     match dtype {
         DType::Bool => Some(0),
@@ -371,7 +354,6 @@ fn kind(dtype: DType) -> Option<u8> {
     }
 }
 
-/// Whether NumPy casts `from` to `to` under `casting="same_kind"`.
 pub(crate) fn same_kind(from: DType, to: DType) -> bool {
     matches!((kind(from), kind(to)), (Some(from), Some(to)) if from <= to)
 }
@@ -428,9 +410,7 @@ fn write(dtype: DType, number: Number, out: &mut Vec<u8>) {
     }
 }
 
-/// Little-endian elements of `from` as `to`, converted as NumPy's `astype`
-/// converts them: integers wrap, int to float rounds to nearest, float
-/// narrowing rounds to nearest even.
+/// As NumPy's `astype`: integers wrap, floats round to nearest even.
 pub(crate) fn cast(data: &[u8], from: DType, to: DType) -> Vec<u8> {
     let (step, size) = (from.size() as usize, to.size() as usize);
     let mut out = Vec::with_capacity(data.len() / step * size);

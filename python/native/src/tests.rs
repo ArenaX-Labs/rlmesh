@@ -1,6 +1,4 @@
-//! No secret reaches a tracing subscriber: neither the address key, the launch identity nor the
-//! link password may appear in any event or span field, Zenoh's targets included. The capture must
-//! be the process's first global subscriber, so it runs in a child process.
+//! The capture must be the process's first global subscriber, so it runs in a child process.
 
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex};

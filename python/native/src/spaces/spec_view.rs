@@ -62,8 +62,7 @@ impl PySpaceSpec {
         space_spec_to_pydict(py, &self.inner)
     }
 
-    /// The describe-envelope JSON form of `_to_dict()` (non-finite bounds as
-    /// `null`), rendered by the same Rust function a native host uses.
+    /// ``_to_dict()`` as the describe envelope has it: a bound that is not finite is ``null``.
     fn _to_json(&self) -> PyResult<String> {
         space_spec_to_json(&self.inner)
             .map(|value| value.to_string())
@@ -128,9 +127,8 @@ impl PyEnvContract {
         self.inner.num_envs
     }
 
-    /// How the server restarts a finished lane: `"NextStep"`, `"SameStep"` or
-    /// `"Disabled"`, the values of Gymnasium's `AutoresetMode`. A served list
-    /// of environments is `"Disabled"`: reset a finished lane yourself.
+    /// How the server restarts a finished lane: ``"NextStep"``, ``"SameStep"`` or ``"Disabled"``,
+    /// as Gymnasium's ``AutoresetMode``. A served list is ``"Disabled"``: reset its lanes yourself.
     #[getter]
     fn autoreset_mode(&self) -> &'static str {
         match self.inner.autoreset_mode {
@@ -250,7 +248,7 @@ impl PySpace {
     #[pyo3(signature = (seed=None))]
     fn seed(&self, seed: Option<u64>) -> u64 {
         let seed = seed.unwrap_or_else(rand::random);
-        // Recover from a poisoned mutex: a raising sample() must not brick the RNG.
+        // A `sample()` that raised must not end the generator.
         *self.rng.lock().unwrap_or_else(|err| err.into_inner()) = ChaCha12Rng::seed_from_u64(seed);
         seed
     }
@@ -265,8 +263,7 @@ impl PySpace {
         py: Python<'_>,
         #[gen_stub(override_type(type_repr = "object", imports = ()))] value: &Bound<'_, PyAny>,
     ) -> bool {
-        // `contains` is strict: it also rejects range deviations that encoding tolerates,
-        // and a Box value must match the space's exact shape.
+        // Stricter than encoding: no value out of range, and a Box value in its space's shape.
         let Ok(value) = normalize_contains_input(value, &self.spec) else {
             return false;
         };

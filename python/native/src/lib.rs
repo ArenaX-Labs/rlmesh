@@ -43,8 +43,7 @@ Value: TypeAlias = PrimitiveValue | Tensor | list["Value"] | tuple["Value", ...]
 "#
 );
 
-/// Run the embedded `rlmesh` CLI. Feature-gated (on by default) so a lean
-/// wheel can opt out of linking `rlmesh-cli` via `--no-default-features`.
+/// Run the ``rlmesh`` CLI.
 #[cfg(feature = "cli")]
 #[cfg_attr(
     feature = "stub-gen",

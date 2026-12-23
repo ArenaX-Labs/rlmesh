@@ -112,8 +112,7 @@ def sandbox_stop_env(*, container_id: str, kill: bool = False) -> None: ...
 )]
 #[pyfunction]
 #[pyo3(signature = (*, container_id, kill=false))]
-/// Stops and removes a sandbox container; `kill` skips the stop's grace
-/// period, for one that never became ready.
+/// Stops and removes a sandbox container; ``kill`` skips the grace period.
 pub fn sandbox_stop_env(py: Python<'_>, container_id: &str, kill: bool) -> PyResult<()> {
     let container_id = container_id.to_string();
 
@@ -150,8 +149,7 @@ pub fn sandbox_reap_orphans(py: Python<'_>) -> PyResult<()> {
     Ok(())
 }
 
-/// A free port on 127.0.0.1 to publish a prebuilt container's session host
-/// on.
+/// A free port on 127.0.0.1 for a container's session host.
 #[cfg_attr(
     feature = "stub-gen",
     gen_stub_pyfunction(
@@ -166,9 +164,7 @@ pub fn sandbox_session_port() -> PyResult<u16> {
     super::docker::free_session_port().map_err(|err| PyRuntimeError::new_err(err.to_string()))
 }
 
-/// Fresh keys for the session host a prebuilt container runs: the value of
-/// `RLMESH_HOST_IDENTITY` to start it with (a secret) and the key its
-/// address carries (`127.0.0.1:{port}#{key}/{name}`).
+/// A fresh ``RLMESH_HOST_IDENTITY`` value (a secret) and the key of its address.
 #[cfg_attr(
     feature = "stub-gen",
     gen_stub_pyfunction(

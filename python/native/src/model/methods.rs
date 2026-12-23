@@ -80,9 +80,8 @@ impl PyModel {
         })
     }
 
-    /// A worker that drives the model served at the participant address
-    /// `address`, waiting up to `timeout_s` seconds to reach it. `timing_execution` is the
-    /// cadence a spec given here declares, followed when the server reports none.
+    /// Drives the model served at ``address``. ``timing_execution`` is the cadence to follow when
+    /// the server reports none.
     #[staticmethod]
     #[pyo3(signature = (address, timeout_s=30.0, timing_execution=None))]
     fn served(
@@ -121,7 +120,7 @@ impl PyModel {
         })
     }
 
-    /// The random baseline: samples the env's action space.
+    /// Samples the env's action space.
     #[staticmethod]
     fn random_sample(py: Python<'_>) -> Self {
         init_tracing("model_worker");
@@ -151,7 +150,7 @@ impl PyModel {
         }
     }
 
-    /// Language target and presentation conversion over the shared run facade.
+    /// Runs one route and returns its result.
     fn run_facade(
         &self,
         py: Python<'_>,
@@ -205,9 +204,8 @@ impl PyModel {
         }
     }
 
-    /// `Model.run_routes`: drives every `(target, options)` route at once
-    /// and returns, per route, its result dict or the exception it failed
-    /// with, and the interrupt a signal raised, if one did.
+    /// Drives every route at once. Returns each one's result or exception, and the interrupt a
+    /// signal raised.
     fn run_routes_facade(
         &self,
         py: Python<'_>,
@@ -351,15 +349,13 @@ impl PyModel {
         )
     }
 
-    /// The workers of the models this model calls from its predict, by the
-    /// Python `id` of each: a run, bind or serve of this model drives them
-    /// on its episodes.
+    /// The workers of the models this one calls from its predict, by Python ``id``.
     fn set_inner_models(&self, inners: Vec<(u64, Py<PyModel>)>) {
         *self.inners.lock().expect("inner models lock poisoned") = inners;
     }
 
-    /// Shows the garbage collector the callbacks, so that a policy which keeps a model of its own
-    /// method is collected with it. No `__clear__`: every such cycle passes through a Python object.
+    /// A policy may keep a model of its own method. No `__clear__`: every such cycle passes
+    /// through a Python object.
     fn __traverse__(&self, visit: pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
         visit.call(&self.predict_fn)?;
         let callbacks = [
@@ -387,8 +383,7 @@ impl PyModel {
         Ok(())
     }
 
-    /// Stop every serve running on this worker (drain, then return), and any
-    /// serve that starts later: the model is closing.
+    /// Drains every serve of this worker, and refuses later ones.
     fn stop_serving(&self) {
         let mut serving = self.serving.lock().expect("serving lock poisoned");
         serving.stopped = true;
@@ -397,8 +392,7 @@ impl PyModel {
         }
     }
 
-    /// Serves the model as the participant `name` in the session at
-    /// `address`, until a signal or [`stop_serving`](Self::stop_serving).
+    /// Serves the model as ``name`` at ``address``, until a signal or ``stop_serving``.
     #[pyo3(signature = (address, name, options=None, envelope=None, max_batch_size=None, batch_window_ms=None, batch_byte_budget=None, max_in_flight_batches=None, batch_records=None, workflow_edition=None))]
     #[allow(clippy::too_many_arguments)]
     fn serve(

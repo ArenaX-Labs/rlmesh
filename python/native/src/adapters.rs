@@ -140,7 +140,6 @@ mod stub_constants {
     pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "CHANNEL_ORDERS", Vec<String>);
 }
 
-/// Register the wire-vocabulary constants on the `_rlmesh` module.
 pub fn register_constants(m: &Bound<'_, PyModule>) -> PyResult<()> {
     for (name, value) in WIRE_CONSTANTS {
         m.add(*name, *value)?;
@@ -299,7 +298,6 @@ fn value_map_to_py<'py>(
     Ok(dict)
 }
 
-/// The custom-input hole, backed by host (Python) neutral callables.
 pub(crate) struct PyCustomTransform {
     customs: HashMap<String, Py<PyAny>>,
 }
@@ -332,7 +330,6 @@ impl CustomTransform for PyCustomTransform {
     }
 }
 
-/// The custom-encoding hole, backed by host (Python) neutral callables.
 pub(crate) struct PyEncodings {
     obs: Option<Py<PyAny>>,
     action: Option<Py<PyAny>>,
@@ -373,17 +370,12 @@ impl EncodingTransform for PyEncodings {
 }
 
 impl PyAdapterPlan {
-    /// The native resolved adapter (for the served engine to drive directly).
     pub(crate) fn adapter(&self) -> &ResolvedAdapter {
         &self.adapter
     }
 }
 
-/// One non-fatal adapter advisory: a message plus a severity tier.
-///
-/// `severity` is `"info"` for a benign hint and `"caution"` when the adapter substituted or
-/// fabricated model-visible data (a role-rebound camera, a zero-filled frame).
-/// `str(advisory)` is the message.
+/// One adapter advisory that stopped nothing: ``str()`` is the message.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyclass)]
 #[pyclass(module = "rlmesh._rlmesh", name = "Advisory", frozen, eq, hash)]
 #[derive(PartialEq, Eq, Hash)]
@@ -395,14 +387,15 @@ pub struct PyAdvisory {
 #[cfg_attr(not(feature = "stub-gen"), pyo3_stub_gen_derive::remove_gen_stub)]
 #[pymethods]
 impl PyAdvisory {
-    /// The severity tier: `"info"` or `"caution"`.
+    /// ``"info"``, or ``"caution"`` when the adapter substituted or made up data the
+    /// model sees (another camera, a zero-filled frame).
     #[getter]
     #[gen_stub(override_return_type(type_repr = "typing.Literal[\"info\", \"caution\"]", imports = ("typing")))]
     fn severity(&self) -> &'static str {
         self.advisory.severity.as_str()
     }
 
-    /// The human-readable note.
+    /// What the adapter did.
     #[getter]
     fn message(&self) -> &str {
         &self.advisory.message
@@ -431,12 +424,11 @@ type StateLayout = (Py<PyList>, Vec<u32>, u32);
 
 const LOCAL_EPISODE: &str = "";
 
-/// A resolved adapter plan handle backed by the `rlmesh-adapters` core.
+/// How an adapter turns one env's values into one model's, and back.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyclass)]
 #[pyclass(module = "rlmesh._rlmesh", name = "AdapterPlan", frozen)]
 pub struct PyAdapterPlan {
     adapter: ResolvedAdapter,
-    /// In-process frame windows for inputs that declare a history; empty when none is stacked.
     windows: Mutex<FrameBuffers>,
 }
 
@@ -444,14 +436,12 @@ pub struct PyAdapterPlan {
 #[cfg_attr(not(feature = "stub-gen"), pyo3_stub_gen_derive::remove_gen_stub)]
 #[pymethods]
 impl PyAdapterPlan {
-    /// Human-readable summary of the resolved transformations.
+    /// A summary of the transformations, for people.
     fn describe(&self) -> String {
         self.adapter.describe()
     }
 
-    /// Per-env data-loss / fabrication notes (zero-filled camera, aspect crop):
-    /// the "warn" subset of `describe`, empty when nothing noteworthy happened.
-    /// Each note carries a severity tier (`"info"` / `"caution"`).
+    /// What the adapter lost or made up for this env; empty when nothing.
     fn advisories(&self) -> Vec<PyAdvisory> {
         self.adapter
             .advisories()
@@ -460,8 +450,8 @@ impl PyAdapterPlan {
             .collect()
     }
 
-    /// The top-level observation keys this adapter reads. Encode only these before
-    /// `transform_obs`, so an unused, possibly unencodable key never aborts a step.
+    /// The top-level observation keys this adapter reads: encode only these, as an
+    /// unused one may not be encodable.
     fn referenced_obs_keys(&self) -> Vec<String> {
         self.adapter
             .referenced_obs_keys()
@@ -471,10 +461,8 @@ impl PyAdapterPlan {
             .collect()
     }
 
-    /// `(segments, transform)` pairs for custom-input holes, plan order.
-    ///
-    /// `segments` is the leaf's placement path: each step a `str` (`Dict` key) or `int`
-    /// (`Tuple` index); an empty list is the root.
+    /// ``(path, transform)`` per custom input. A path step is a ``Dict`` key or a
+    /// ``Tuple`` index; an empty path is the root.
     #[gen_stub(override_return_type(
         type_repr = "builtins.list[tuple[builtins.list[builtins.str | builtins.int], builtins.str]]",
         imports = ("builtins")
@@ -493,12 +481,8 @@ impl PyAdapterPlan {
             .collect()
     }
 
-    /// `(segments, part_widths, width)` per resolved state input, plan order.
-    ///
-    /// `segments` is the leaf's placement path (as in `custom_inputs`), `part_widths` the
-    /// width each declared part contributes in order, and `width` the assembled leaf's width
-    /// (its `pad_to` when it pads). A part's offset is the sum of the widths before it. A
-    /// state whose widths are not all statically known is omitted.
+    /// ``(path, part_widths, width)`` per state input; ``width`` is ``pad_to`` when it
+    /// pads. A state with a width that is not known statically is left out.
     #[gen_stub(override_return_type(
         type_repr = "builtins.list[tuple[builtins.list[builtins.str | builtins.int], \
                      builtins.list[builtins.int], builtins.int]]",
@@ -531,11 +515,8 @@ impl PyAdapterPlan {
             .collect()
     }
 
-    /// Apply the observation plans to a canonical value-tree observation map.
-    ///
-    /// Returns the assembled payload as a nested dict/list/leaf value tree in the model
-    /// spec's input shape. Custom inputs are omitted; the caller fills them from the raw
-    /// observation.
+    /// The model input for an observation, in the spec's shape. The caller fills the
+    /// custom inputs, which are left out.
     #[gen_stub(override_return_type(type_repr = "typing.Any", imports = ("typing")))]
     fn transform_obs<'py>(
         &self,
@@ -559,15 +540,14 @@ impl PyAdapterPlan {
         Ok(encode_value(py, &payload)?.unbind())
     }
 
-    /// Canonical placement strings of the inputs that hold per-episode history:
-    /// a frame window, or a part reading the model's previous action. Empty means a step that
-    /// predicts nothing has no state to advance, so `transform_history` can be skipped.
+    /// The inputs that hold per-episode history. When empty, a step that predicts
+    /// nothing can skip `transform_history`.
     fn history_keys(&self) -> Vec<String> {
         self.adapter.history_keys()
     }
 
-    /// `(key, span, frame_bytes)` per frame window held per live episode; `frame_bytes` is `0` when
-    /// the env camera resolution was not derivable.
+    /// ``(key, span, frame_bytes)`` per frame window; ``frame_bytes`` is 0 when the
+    /// camera's resolution is not known.
     fn history_windows(&self) -> Vec<(String, u32, u64)> {
         self.adapter
             .history_windows()
@@ -576,9 +556,7 @@ impl PyAdapterPlan {
             .collect()
     }
 
-    /// Advance the frame windows from a raw observation, assembling nothing. Call it for a
-    /// step that replays a queued action: the frame still goes in the window, and the local
-    /// step counter advances.
+    /// Take in the observation of a step that replays an action: its frame still counts.
     fn transform_history<'py>(&self, raw_obs: &Bound<'py, PyAny>) -> PyResult<()> {
         let raw_obs = decode_referenced_obs(raw_obs, &self.adapter.referenced_obs_keys())?;
         let mut windows = self.windows.lock().expect("frame windows");
@@ -587,14 +565,12 @@ impl PyAdapterPlan {
             .map_err(|err| PyValueError::new_err(err.message))
     }
 
-    /// Drop the in-process frame windows (and the local step counter) at an
-    /// episode boundary.
+    /// Forget the frames and the step count, at an episode's end.
     fn reset_history(&self) {
         self.windows.lock().expect("frame windows").clear();
     }
 
-    /// Apply the action plan to a canonical value-tree model action, recording it as the
-    /// action executed at the last ticked step when a state part reads the previous action.
+    /// The env action for a model action, kept for a state part that reads the previous one.
     fn transform_action<'py>(
         &self,
         py: Python<'py>,
@@ -632,10 +608,8 @@ impl PyAdapterPlan {
     }
 }
 
-/// Resolve env tags + spaces and a model spec into a plan handle.
-///
-/// `observation_space` and `action_space` are gymnasium space objects. Custom inputs resolve
-/// as trusted host-filled holes, so the caller must vet their entrypoints first.
+/// Join env tags, the env's spaces and a model spec. The caller must have vetted the
+/// entrypoints of custom inputs, which are trusted here.
 #[cfg_attr(
     feature = "stub-gen",
     gen_stub_pyfunction(
@@ -665,11 +639,8 @@ pub fn adapters_resolve(
     })
 }
 
-/// Validate env tags against the env's observation/action spaces.
-///
-/// Runs only the env side of `adapters_resolve`, so tag/space mismatches surface before any
-/// model is paired. A space may also be given as its describe-envelope dict. Returns the
-/// advisories.
+/// Check env tags against the env's spaces, with no model. A space may also be its
+/// describe-envelope dict. Returns the advisories.
 #[cfg_attr(
     feature = "stub-gen",
     gen_stub_pyfunction(
@@ -775,9 +746,7 @@ fn envelope_space_view(space: &Bound<'_, PyDict>) -> PyResult<SpaceView> {
     })
 }
 
-/// Re-encode rotations: `values` holds a whole number of rotations in `from_encoding` as
-/// little-endian `float64` bytes, and the result is the same in `to_encoding`. The adapters'
-/// codec, so a conversion here equals the one a resolved adapter applies.
+/// Re-encode rotations given as little-endian ``float64`` bytes.
 #[cfg_attr(
     feature = "stub-gen",
     gen_stub_pyfunction(
@@ -810,11 +779,8 @@ pub fn adapters_convert_rotation<'py>(
     Ok(PyBytes::new(py, &bytes))
 }
 
-/// Validate and canonicalize a spec's JSON through the Rust serde codec.
-///
-/// `side` is `"env"` (EnvTags) or `"model"` (ModelSpec). Returns the canonical JSON. With
-/// `allow_custom` false (the publish boundary), a custom input carrying an entrypoint is
-/// rejected.
+/// The canonical JSON of an ``"env"`` or ``"model"`` spec. ``allow_custom=False`` refuses a
+/// custom input with an entrypoint, which may not be published.
 #[cfg_attr(
     feature = "stub-gen",
     gen_stub_pyfunction(
@@ -883,11 +849,8 @@ pub fn adapters_spec_normalize(
     }
 }
 
-/// Build the canonical describe-envelope JSON string from gathered pieces.
-///
-/// `kind` is `"env"` or `"model"`; `pieces_json` is one JSON object of the gathered pieces.
-/// `generated_at`, if given, must be RFC 3339; none is stamped otherwise. The bytes are
-/// identical across producer languages, so persist the string verbatim.
+/// The canonical describe envelope for ``"env"`` or ``"model"``, the same bytes from every
+/// language: keep them as they are. ``generated_at`` is RFC 3339, left out unless given.
 #[cfg_attr(
     feature = "stub-gen",
     gen_stub_pyfunction(
@@ -908,8 +871,7 @@ pub fn describe_envelope_normalize(
         .map_err(|err| PyValueError::new_err(format!("invalid describe envelope: {err}")))
 }
 
-/// What to tell the author who wrote `word` in the declaration field `field`, or `None` when this
-/// build knows it.
+/// What to tell the author who wrote ``word`` in ``field``; ``None`` when this build knows it.
 #[cfg_attr(
     feature = "stub-gen",
     gen_stub_pyfunction(
@@ -924,9 +886,8 @@ pub fn adapters_unknown_word(field: &str, word: &str) -> Option<String> {
     unknown_word(field, word)
 }
 
-/// The one camera resolution a model spec asserts, as `(height, width)`, or
-/// `None` when no image input declares a `render`. Two inputs asserting different sizes
-/// raise `ValueError`.
+/// The camera size a model spec asks for, as ``(height, width)``. Raises ``ValueError``
+/// when its image inputs ask for different ones.
 #[cfg_attr(
     feature = "stub-gen",
     gen_stub_pyfunction(

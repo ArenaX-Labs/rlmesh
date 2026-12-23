@@ -1,8 +1,4 @@
-//! PyO3 bindings for real-time sessions: an embedded session host, a
-//! robot and an MCAP recorder. Every rule stays in the Rust crates.
-//!
-//! The GIL is released around every blocking wait and every network call. Edge
-//! ticks and transport callbacks never take it.
+//! Python's lock is released around every wait and network call; edge ticks never take it.
 
 use std::time::Duration;
 
@@ -31,7 +27,6 @@ mod values;
 
 pub(crate) use errors::{SessionException, gym_err};
 
-/// Registers the exception types.
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
     m.add("SessionException", py.get_type::<SessionException>())?;
@@ -49,9 +44,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
-/// The runtime every session object of this process runs on. Its first use
-/// also installs the log subscriber, so a session's warnings (a robot the
-/// host dropped, a name another process took over) reach stderr.
+/// Installs the log subscriber too, so that a session's warnings reach stderr.
 pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
     static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
     RUNTIME.get_or_init(|| {
@@ -64,8 +57,7 @@ pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
     })
 }
 
-/// Runs `work` on the session runtime with the GIL released, polling
-/// Python signals so Ctrl-C interrupts a wait.
+/// Releases Python's lock and polls its signals, so that Ctrl-C ends a wait.
 pub(crate) fn block_on<T>(
     py: Python<'_>,
     work: impl Future<Output = PyResult<T>> + Send,

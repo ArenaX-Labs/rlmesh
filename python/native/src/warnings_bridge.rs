@@ -56,7 +56,6 @@ fn warn(warning: &Warning) -> rlmesh::Result<()> {
     })
 }
 
-/// Install the bridge as the process's native warning handler.
 pub(crate) fn install() {
     rlmesh::set_warning_handler(Some(Box::new(warn)));
 }

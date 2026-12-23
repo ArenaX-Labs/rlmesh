@@ -100,7 +100,7 @@ pub async fn run_container_async(
     let container_name = format!("rlmesh-sandbox-{}-{}", spec.slug(), Uuid::new_v4().simple());
     let bootstrap_json = render_bootstrap_json(spec)?;
     let host_port = free_session_port()?;
-    // The value rides docker's environment, never its argv.
+    // The secret rides docker's environment, never its argv.
     let (identity, key) = launch_identity()?;
     let output = out_of_ctrl_c_reach(&mut Command::new("docker"))
         .env(HOST_IDENTITY_VAR, identity.as_str())
@@ -123,7 +123,7 @@ pub async fn run_container_async(
     if let Err(err) = wait_for_ready(&address, &container_id, Duration::from_secs(30)).await {
         let hint = spec.rlmesh_package.skew_hint();
         let report = startup_failure_report(&container_id, &container_name, &err, hint.as_deref());
-        // Kill, not stop: the entrypoint (PID 1) ignores SIGTERM, so stop would wait out its grace period.
+        // PID 1 ignores SIGTERM, so a stop would wait out its grace period.
         let _ = discard_container(&container_id);
         return Err(report);
     }
@@ -134,7 +134,7 @@ pub async fn run_container_async(
     })
 }
 
-/// Keeps the terminal's Ctrl-C from ending `command`, which starts or removes a container.
+/// The terminal's Ctrl-C must not end a command that starts or removes a container.
 fn out_of_ctrl_c_reach(command: &mut Command) -> &mut Command {
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(command, 0);
@@ -157,16 +157,13 @@ pub fn stop_container(container_id: &str) -> Result<()> {
     remove_container(container_id)
 }
 
-/// Best-effort reap of orphaned rlmesh-owned containers: only those whose
-/// recorded owner process is gone, never this process's; individual Docker
-/// failures are skipped.
+/// Only those whose owner process is gone.
 pub fn reap_orphaned_containers() -> Result<Vec<String>> {
     let candidates = list_owned_containers()?;
     let self_pid = std::process::id();
     let self_pid_namespace = current_pid_namespace_id();
     let mut reaped = Vec::new();
     for candidate in candidates {
-        // Never reap our own containers, even if the pid-liveness check is ambiguous.
         if candidate.owner_pid == Some(self_pid) {
             continue;
         }
@@ -204,7 +201,6 @@ fn stop_running_container(container_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Kills and removes a container at once (`docker rm -f`).
 pub fn discard_container(container_id: &str) -> Result<()> {
     let output = out_of_ctrl_c_reach(&mut Command::new("docker"))
         .args(["rm", "-f", container_id])
@@ -785,8 +781,7 @@ fn docker_run_args(
     args
 }
 
-/// A free port on 127.0.0.1 to publish a container's session host on. Free
-/// when checked: `docker run` reports a port taken since.
+/// Free when checked: `docker run` reports a port taken since.
 pub(crate) fn free_session_port() -> Result<u16> {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).context("no free local port")?;
     Ok(listener.local_addr()?.port())

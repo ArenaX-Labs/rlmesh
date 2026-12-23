@@ -27,9 +27,7 @@ pub fn init_tracing(process_role: &'static str) {
     }
 }
 
-/// Whether the phase-summary log is on. `RLMESH_PROFILE` also names the CLI's
-/// credential profile, so it only opts in when it reads as a boolean —
-/// `RLMESH_PROFILE=staging` selects a profile and enables nothing.
+/// `RLMESH_PROFILE` also names the CLI's profile, so it counts only when it reads as a boolean.
 pub fn profiling_enabled() -> bool {
     env_flag("RLMESH_PROFILE_PHASES") || env_flag("RLMESH_PROFILE")
 }
@@ -127,14 +125,11 @@ impl ProfileCollector {
         }
     }
 
-    /// Whether profiling is active.
     pub fn is_enabled(&self) -> bool {
         self.enabled
     }
 
-    /// Time a phase. Always clocked, whether or not this collector is enabled:
-    /// the endpoint stamps the phase split on every response, and only the
-    /// summary log is opt-in.
+    /// Clocked even when disabled, as `finish` returns the duration.
     pub fn start(self: &Arc<Self>, phase: &'static str) -> PhaseGuard {
         PhaseGuard {
             collector: Arc::clone(self),

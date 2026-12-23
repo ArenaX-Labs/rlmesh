@@ -106,7 +106,7 @@ pub(crate) fn result_to_py<'py>(
     Ok(out)
 }
 
-/// `RunResult.load`: the bundles at `paths` as one result.
+/// The bundles at ``paths`` as one result.
 #[cfg_attr(
     feature = "stub-gen",
     gen_stub_pyfunction(
@@ -128,7 +128,7 @@ pub(crate) fn load_run_result(
     result_to_py(py, &result)
 }
 
-/// `RunResult.merge`: telemetry rows of several results merged per series.
+/// Telemetry rows of several results, merged per series.
 #[cfg_attr(
     feature = "stub-gen",
     gen_stub_pyfunction(
@@ -174,8 +174,7 @@ pub(crate) fn merge_telemetry<'py>(
         .cast_into()?)
 }
 
-/// `EvalReport.load`: the report of the bundles at `paths`, as its JSON
-/// document and its table.
+/// The report of the bundles at ``paths``: its JSON document and its table.
 #[cfg_attr(
     feature = "stub-gen",
     gen_stub_pyfunction(
@@ -202,7 +201,7 @@ pub(crate) struct PyRunContext {
 }
 #[pymethods]
 impl PyRunContext {
-    /// Whether the run is on the wall clock, which has no episodes.
+    /// Whether the run has no episodes.
     #[getter]
     fn on_wall_clock(&self) -> bool {
         self.inner.on_wall_clock()
@@ -225,14 +224,13 @@ impl PyRunContext {
 pub(crate) struct PyFacadeHooks {
     relay: Arc<Py<PyAny>>,
     error: LastPyError,
-    /// Whether the Python hooks override a transform, asked once so a run
-    /// without one never takes the GIL for them.
+    /// Asked once, so a run without a transform never takes Python's lock for one.
     transforms: Option<bool>,
-    /// What a hook asked from a callback that returns no [`Flow`], until taken.
+    /// What a hook asked where the callback returns no [`Flow`].
     flow: Flow,
 }
 
-/// The relay's `("end" | "stop", reason)` answer as a [`Flow`].
+/// The relay answers `("end" | "stop", reason)`.
 fn flow_of(answer: &Bound<'_, PyAny>) -> PyResult<Flow> {
     Ok(
         match answer.extract::<Option<(String, Option<String>)>>()? {

@@ -25,7 +25,7 @@ fn buffer_format(dtype: DType) -> Option<&'static str> {
         DType::Uint16 => Some("H"),
         DType::Int32 => Some("i"),
         DType::Uint32 => Some("I"),
-        // 64-bit integers use q/Q: l/L are the platform `long`, 32-bit on LLP64 targets such as Windows.
+        // Not `l`/`L`, the platform's `long`, which is 32 bits on Windows.
         DType::Int64 => Some("q"),
         DType::Uint64 => Some("Q"),
         DType::Float16 => Some("e"),
@@ -90,7 +90,7 @@ impl PyTensor {
         if let Ok(bytes) = buffer.cast::<pyo3::types::PyBytes>() {
             return Self::from_parts(bytes.as_bytes(), shape, dtype);
         }
-        // Only a buffer of single bytes: a wider item is read value by value below.
+        // A wider item is read value by value below.
         let copied = with_contiguous_bytes(buffer, |view, bytes| {
             (view.item_size() == 1).then(|| Self::from_parts(bytes, shape.clone(), dtype.clone()))
         });
@@ -136,20 +136,19 @@ impl PyTensor {
             .collect()
     }
 
-    /// Device holding the tensor data. Always `"cpu"`.
+    /// Always ``"cpu"``.
     #[getter]
     fn device(&self) -> &'static str {
         "cpu"
     }
 
-    /// Whether the elements are laid out C-contiguously.
+    /// Whether the elements are C-contiguous.
     fn is_contiguous(&self) -> bool {
         self.inner.is_contiguous()
     }
 
-    /// A tensor with the same elements and a new shape. One dimension may
-    /// be ``-1`` to infer its size from the element count. Shares the
-    /// underlying data when this tensor is contiguous.
+    /// The same elements in a new shape; one dimension may be ``-1``. Shares the
+    /// data when this tensor is contiguous.
     fn reshape(&self, shape: Vec<i64>) -> PyResult<Self> {
         self.inner
             .reshape(&shape)
@@ -157,7 +156,7 @@ impl PyTensor {
             .map_err(|err| pyo3::exceptions::PyValueError::new_err(err.to_string()))
     }
 
-    /// A deep copy backed by fresh storage.
+    /// A copy with storage of its own.
     fn copy(&self) -> PyResult<Self> {
         Tensor::from_slice(
             &self.inner.to_contiguous_bytes(),
@@ -175,11 +174,11 @@ impl PyTensor {
         Ok(PyMemoryView::from(&owner)?.into_any())
     }
 
-    /// Export the tensor as a DLPack capsule.
+    /// Export as a DLPack capsule.
     ///
-    /// With `max_version` of `(1, 0)` or newer the capsule is a read-only DLPack 1.0
-    /// `DLManagedTensorVersioned`; otherwise a legacy `DLManagedTensor`. `copy=True` exports a
-    /// fresh writable buffer. Only `stream=None` and a CPU `dl_device` are accepted.
+    /// A read-only versioned one with `max_version` of `(1, 0)` or newer, else a legacy one.
+    /// `copy=True` exports a fresh writable buffer. Only `stream=None` and a CPU `dl_device` are
+    /// accepted.
     #[pyo3(signature = (*, stream=None, max_version=None, dl_device=None, copy=None))]
     #[gen_stub(override_return_type(type_repr = "object", imports = ()))]
     fn __dlpack__<'py>(
@@ -208,17 +207,15 @@ impl PyTensor {
         )
     }
 
-    /// DLPack device of the tensor data: `(kDLCPU, 0)`.
+    /// ``(kDLCPU, 0)``.
     fn __dlpack_device__(&self) -> (i32, i32) {
         rlmesh::binding::tensor_from_core(self.inner.clone())
             .expect("Python tensors have a specified dtype")
             .dlpack_device()
     }
 
-    /// Import a tensor from a DLPack capsule or any object implementing
-    /// `__dlpack__`. Accepts both legacy and versioned capsules; the
-    /// elements are always copied into fresh storage and the source
-    /// capsule is consumed.
+    /// Import a DLPack capsule, legacy or versioned, or an object with
+    /// ``__dlpack__``. The elements are copied and the capsule is consumed.
     #[staticmethod]
     fn from_dlpack(
         #[gen_stub(override_type(type_repr = "object", imports = ()))] obj: &Bound<'_, PyAny>,
@@ -230,9 +227,7 @@ impl PyTensor {
         PyBytes::new(py, &self.inner.to_contiguous_bytes())
     }
 
-    /// Expose the tensor to NumPy through the read-only buffer protocol, zero-copy. `dtype`/`copy`
-    /// follow the NumPy array protocol: a differing dtype or `copy=True` yields a fresh array;
-    /// `copy=False` raises if a copy would be required.
+    /// As NumPy's array protocol: zero-copy unless `dtype` differs or `copy=True`.
     #[gen_stub(skip)]
     #[pyo3(signature = (dtype=None, copy=None))]
     fn __array__<'py>(
@@ -248,7 +243,7 @@ impl PyTensor {
             kwargs.set_item("dtype", dtype)?;
         }
         match copy {
-            // `copy` reaches `__array__` only from NumPy >= 2.0, where copy=False means never copy.
+            // NumPy 2.0 or newer passes `copy`: `False` means never copy.
             Some(copy) => {
                 kwargs.set_item("copy", copy)?;
                 numpy.call_method("array", (view,), Some(&kwargs))
@@ -266,7 +261,7 @@ impl PyTensor {
         if view.is_null() {
             return Err(pyo3::exceptions::PyBufferError::new_err("view is null"));
         }
-        // On failure the exporter must leave view.obj null.
+        // A failed export must leave `view.obj` null.
         unsafe {
             (*view).obj = ptr::null_mut();
         }
@@ -330,8 +325,7 @@ impl PyTensor {
                 .format
                 .as_ref()
                 .map_or(ptr::null_mut(), |format| format.as_ptr() as *mut _);
-            // Without PyBUF_ND the protocol requires shape = NULL, and the consumer treats the buffer as
-            // a 1-D byte stream.
+            // Without `PyBUF_ND` the shape must be null: the buffer is a 1-D byte stream.
             if (flags & pyo3::ffi::PyBUF_ND) == pyo3::ffi::PyBUF_ND {
                 (*view).ndim = ndim as c_int;
                 (*view).shape = state.shape.as_ptr() as *mut isize;
@@ -388,8 +382,7 @@ pub(crate) fn make_tensor<'py>(
     )
 }
 
-/// Wrap an existing native tensor without copying; the Python object shares
-/// the tensor's storage (and its alignment).
+/// Shares the tensor's storage.
 pub(crate) fn wrap_native_tensor<'py>(
     py: Python<'py>,
     tensor: Tensor,
@@ -408,8 +401,6 @@ pub(crate) fn extract_tensor<'py>(
     }
 }
 
-/// Runs `read` on the view and the element bytes of a C-contiguous buffer exporter, without
-/// copying them.
 pub(crate) fn with_contiguous_bytes<R>(
     exporter: &Bound<'_, PyAny>,
     read: impl FnOnce(&pyo3::buffer::PyUntypedBuffer, &[u8]) -> R,
@@ -418,7 +409,6 @@ pub(crate) fn with_contiguous_bytes<R>(
     c_contiguous_bytes(&buffer).map(|bytes| read(&buffer, bytes))
 }
 
-/// A buffer view's element bytes, without copying them, when the view is C-contiguous.
 pub(crate) fn c_contiguous_bytes(buffer: &pyo3::buffer::PyUntypedBuffer) -> Option<&[u8]> {
     if !buffer.is_c_contiguous() {
         return None;

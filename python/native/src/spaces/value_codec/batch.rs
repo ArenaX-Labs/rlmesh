@@ -244,8 +244,7 @@ fn py_any_to_batched_space_values_unchecked(
     }
 }
 
-/// The lanes of a numeric ndarray batch of a Box space, each a view of it: no element
-/// becomes a Python object on the way. Only for an exact `numpy.ndarray`: a subclass (a
+/// Views, so no element becomes a Python object. Only for an exact `numpy.ndarray`: a subclass (a
 /// masked array) says what its elements are through its own `tolist`.
 fn array_lanes<'py>(
     py: Python<'py>,
@@ -282,8 +281,6 @@ fn array_lanes<'py>(
     Ok(Some(lanes))
 }
 
-/// Neutral-backend batched decode: native tensors stay zero-copy where the
-/// backend can hand them over directly.
 pub(crate) fn batched_space_values_to_py_neutral<'py>(
     py: Python<'py>,
     values: &[SpaceValue],

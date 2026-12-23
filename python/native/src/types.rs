@@ -65,8 +65,7 @@ EnvironmentException.__str__ = __str__
 ModelException.__str__ = __str__
 "#;
 
-/// The message an environment or model exception was raised with, without
-/// its `[CODE]` prefix (`BaseException.__str__`); `str(exc)` for any other.
+/// Without the `[CODE]` prefix.
 pub(crate) fn raw_exception_text(value: &Bound<'_, PyAny>) -> String {
     let py = value.py();
     let raw = if value.is_instance_of::<EnvironmentException>()
@@ -81,14 +80,11 @@ pub(crate) fn raw_exception_text(value: &Bound<'_, PyAny>) -> String {
     raw.unwrap_or_default()
 }
 
-/// The wire message of an author's exception: an environment or
-/// model exception's raw message, `str(exc)` for any other; no phase or type
-/// name, since the receiver adds `[CODE] ` once.
+/// Without a phase or type name: the receiver adds `[CODE] ` once.
 pub(crate) fn py_err_text(err: &PyErr) -> String {
     Python::attach(|py| raw_exception_text(err.value(py)))
 }
 
-/// The refusal of an object that a forked process inherited.
 pub fn inherited(what: &str) -> PyErr {
     let err = rlmesh_session::SessionError::Forked;
     PyRuntimeError::new_err(format!(
@@ -96,7 +92,6 @@ pub fn inherited(what: &str) -> PyErr {
     ))
 }
 
-/// Convert rlmesh facade Error to Python exception.
 pub fn to_py_err(err: Error) -> PyErr {
     match err {
         Error::Attached(attached) => Python::attach(|py| {
@@ -230,8 +225,6 @@ fn invalid_argument_to_py(err: InvalidArgumentError) -> PyErr {
     PyValueError::new_err(err.message)
 }
 
-/// The facade error a Python exception raised while resolving a route becomes: an
-/// `AdapterResolutionError` stays one; anything else is an internal failure.
 pub(crate) fn resolve_callback_error(err: &PyErr) -> Error {
     Python::attach(|py| {
         let value = err.value(py);
@@ -247,7 +240,6 @@ pub(crate) fn resolve_callback_error(err: &PyErr) -> Error {
     })
 }
 
-/// The exception to raise for a run that failed with `error` after Python raised `raised`:
 /// `raised`, unless it is a refused resolve that `error` says more about.
 pub(crate) fn said_more(py: Python<'_>, raised: PyErr, error: Error) -> PyErr {
     let text = raw_exception_text(raised.value(py));
@@ -326,9 +318,6 @@ fn foreign_exception_text(err: &PyErr) -> String {
     })
 }
 
-/// The facade error a Python exception raised by a model callback becomes: a `ModelException`
-/// keeps its recoverable flag as a model failure with code `INTERNAL`; anything else is an
-/// internal failure with the exception type, message and traceback tail ([`foreign_exception_text`]).
 pub(crate) fn model_callback_error(err: &PyErr) -> Error {
     Python::attach(|py| {
         let value = err.value(py);
@@ -349,7 +338,6 @@ pub(crate) fn model_callback_error(err: &PyErr) -> Error {
     })
 }
 
-/// Register exception types with the Python module.
 pub fn register_exceptions(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
     m.add("RLMeshException", py.get_type::<RLMeshException>())?;
@@ -374,7 +362,6 @@ pub fn register_exceptions(m: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
-/// Byte size of a single space value's payload (profiling).
 pub(crate) fn space_value_size(value: &SpaceValue) -> usize {
     match value {
         SpaceValue::Box(value) => value.nbytes(),

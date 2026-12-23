@@ -8,11 +8,10 @@ use rlmesh::ServeOptions;
 
 /// How an env or a model is served.
 ///
-/// `protection` is how a served env or model protects its drivers' requests and its
-/// answers: `"integrity"` (nobody can alter or forge them) or `"encrypted"` (nobody on the
-/// network can read observations and actions either, at about twice the cost on payloads
-/// of a megabyte and more). `None` follows `RLMESH_PAIR_PROTECTION`, else integrity when
-/// the server listens on loopback and encrypted on any other address.
+/// `protection` is `"integrity"` (nobody can alter or forge requests and answers) or
+/// `"encrypted"` (nobody on the network can read them either, at about twice the cost on
+/// payloads of a megabyte and more). `None` follows `RLMESH_PAIR_PROTECTION`, else integrity
+/// on loopback and encrypted on any other address.
 ///
 /// `close_timeout_seconds` bounds the close: `None` is 5 s for an env and 30 s for a model.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyclass)]
@@ -71,10 +70,9 @@ impl PyServeOptions {
     }
 }
 
-/// The crypto suites a server allows: those `names` lists, refused with `ValueError` for an
-/// unknown name or an empty or oversized list, or without `names` the ones a server in this
-/// process allows (as `RLMESH_PAIR_SUITES` names, else `["classical"]`; empty when the variable
-/// names an unknown suite).
+/// The crypto suites `names` lists, or without it those a server in this process allows
+/// (`RLMESH_PAIR_SUITES`, else `["classical"]`; empty when the variable names an unknown one).
+/// Raises `ValueError` for an unknown name or an empty or oversized list.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
 #[pyo3(signature = (names=None))]
@@ -91,18 +89,15 @@ pub fn pair_suites(names: Option<Vec<String>>) -> PyResult<Vec<&'static str>> {
         .map_err(|err| pyo3::exceptions::PyValueError::new_err(err.to_string()))
 }
 
-/// The newest `YYYY.MM` workflow edition this build knows: the value to paste
-/// into a declaration, the same on every build of a release line. A participant
-/// that declares none runs at the oldest edition this build knows instead.
+/// The newest `YYYY.MM` workflow edition this build knows, to paste into a declaration. A
+/// participant that declares none runs at the oldest one instead.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
 pub fn current_workflow_edition() -> &'static str {
     rlmesh::current_workflow_edition()
 }
 
-/// The identity of this build of the native core: package version, protocol
-/// generation, the workflow edition it advertises, and how that edition was
-/// spelled. Every field is fixed at compile time.
+/// This build of the native core.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyclass)]
 #[pyclass(module = "rlmesh._rlmesh", name = "BuildInfo", frozen)]
 pub struct PyBuildInfo;
@@ -110,44 +105,39 @@ pub struct PyBuildInfo;
 #[cfg_attr(feature = "stub-gen", gen_stub_pymethods)]
 #[pymethods]
 impl PyBuildInfo {
-    /// The `rlmesh` package version the native core was built as.
+    /// The package version.
     #[getter]
     fn version(&self) -> &'static str {
         rlmesh::build_info().version
     }
 
-    /// The wire protocol generation this build speaks (`rlmesh-realtime-v1`).
+    /// The wire protocol generation (`rlmesh-realtime-v1`).
     #[getter]
     fn protocol_generation(&self) -> &'static str {
         rlmesh::build_info().protocol_generation
     }
 
-    /// The session wire revision this build speaks. A 0.2 pre-release's wire
-    /// may break before 0.2.0 freezes it: two builds on different revisions
-    /// cannot talk, and `rlmesh check-image` compares an image's with this.
+    /// The session wire revision: two builds with different ones cannot talk. It may change
+    /// until 0.2.0.
     #[getter]
     fn session_wire_revision(&self) -> u32 {
         rlmesh::build_info().session_wire_revision
     }
 
-    /// The newest `YYYY.MM` workflow edition this build knows; what
-    /// `current_workflow_edition()` returns, on a release, prerelease and source
-    /// build alike.
+    /// The newest `YYYY.MM` workflow edition this build knows.
     #[getter]
     fn workflow_edition(&self) -> &'static str {
         rlmesh::build_info().workflow_edition
     }
 
-    /// How the build was made: `release` (a release build), `package` (a
-    /// published crate or a checkout without git), or `git` (a source build
-    /// stamped from its commit).
+    /// `release`, `package` (a published crate or a checkout without git) or `git` (a source
+    /// build).
     #[getter]
     fn build_source(&self) -> &'static str {
         rlmesh::build_info().build_source.as_str()
     }
 
-    /// The short commit a source build was stamped from, or `None` when the
-    /// build was not stamped from git.
+    /// The short commit of a source build.
     #[getter]
     fn git(&self) -> Option<&'static str> {
         rlmesh::build_info().git
@@ -158,24 +148,21 @@ impl PyBuildInfo {
     }
 }
 
-/// This build's identity: the package version, the protocol generation and
-/// session wire revision it speaks, and its workflow edition.
+/// This build's versions.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
 pub fn build_info() -> PyBuildInfo {
     PyBuildInfo
 }
 
-/// Refuse a workflow edition this build does not know, naming it, the editions
-/// this build knows, and the remedy; return it trimmed otherwise.
+/// The edition, trimmed; raises for one this build does not know.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
 pub fn validate_workflow_edition(edition: &str) -> PyResult<String> {
     rlmesh::binding::validate_workflow_edition(edition).map_err(crate::types::to_py_err)
 }
 
-/// The workflow edition a participant runs at: its declaration `declared`,
-/// else the oldest edition this build knows; validated and trimmed.
+/// The edition ``declared``, else the oldest one this build knows.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
 #[pyo3(signature = (declared=None))]
@@ -183,9 +170,8 @@ pub fn resolve_workflow_edition(declared: Option<&str>) -> PyResult<String> {
     rlmesh::binding::resolve_workflow_edition(declared).map_err(crate::types::to_py_err)
 }
 
-/// The `driver_defaults` JSON a describe envelope carries for `env` at `edition`:
-/// what a driver assumes for it when a run does not say otherwise. `None` for an
-/// edition this build does not know.
+/// What a driver assumes for ``env`` at ``edition`` when a run does not say, as JSON. `None`
+/// for an edition this build does not know.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
 pub fn described_driver_defaults(
@@ -196,8 +182,8 @@ pub fn described_driver_defaults(
     Ok(rlmesh::binding::described_driver_defaults(edition, mode).map(|json| json.to_string()))
 }
 
-/// Leave the signals to the program, whose robot loop makes its parts safe
-/// first, instead of to a foreground serve in another thread.
+/// Leave the signals to the program, whose robot loop makes its parts safe first, not to a
+/// foreground serve in another thread.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
 #[pyo3(signature = (held))]
@@ -213,8 +199,7 @@ pub fn stop_serves(signal: &str) {
     rlmesh::binding::stop_serves(signal);
 }
 
-/// The signal that came since the last call while the signals are held and
-/// the program handles it not.
+/// The signal that came since the last call while held, if the program does not handle it.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
 pub fn taken_signal() -> Option<i32> {
@@ -236,8 +221,8 @@ pub fn end_by_signal(signum: i32) {
     rlmesh::binding::end_by_signal(signum);
 }
 
-/// Have the RLMesh call this thread is in raise `error` at its next poll,
-/// and not the program's code that the call runs.
+/// Have the RLMesh call this thread is in raise `error` at its next poll, not the program's
+/// code that the call runs.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
 #[pyo3(signature = (error))]
@@ -252,9 +237,8 @@ pub fn waits_for_poll() -> bool {
     crate::client::interrupt_waits()
 }
 
-/// Have the main thread, `ident`, call `ask` as soon as it runs Python code,
-/// and raise what that raises. With no `ask`, only interrupt the system call
-/// it waits in.
+/// Have the main thread, `ident`, call `ask` when it next runs Python code, and raise what
+/// that raises. With no `ask`, only interrupt the system call it waits in.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
 #[pyo3(signature = (ident, ask=None))]
@@ -280,9 +264,8 @@ pub fn ask_thread(ident: u64, ask: Option<Py<PyAny>>) {
     rlmesh::binding::wake_thread(ident);
 }
 
-/// Call `hook` with `{kind, participant, address, port, pid}` as each env or
-/// model this process serves becomes able to answer (`None` clears it). The
-/// address is redacted; `python -m rlmesh.serve` prints its serving line here.
+/// Call `hook` with `{kind, participant, address, port, pid}` as each env or model of this
+/// process becomes able to answer. The address holds no key. `None` clears it.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
 #[pyo3(signature = (hook))]
@@ -301,7 +284,7 @@ pub fn set_ready_hook(hook: Option<Py<PyAny>>) {
                     Ok(())
                 };
                 let Err(err) = call() else { return };
-                // The hook runs on the serve's (main) thread, where Python can raise SIGINT mid-hook: hand it to the serve's poll.
+                // Python can raise a SIGINT inside the hook: the serve's poll takes it.
                 if err.is_instance_of::<PyKeyboardInterrupt>(py) {
                     crate::client::defer_interrupt(err);
                 } else {

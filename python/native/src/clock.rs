@@ -7,23 +7,17 @@ use pyo3_stub_gen::derive::{gen_stub_pyclass, gen_stub_pymethods};
 use rlmesh::clock::{ClockKind, ClockSummary, Span};
 
 /// Who advances a run's ticks, how often the model replans, and what lateness
-/// costs. Pass one to :meth:`Model.run` as ``clock=``.
+/// costs: the ``clock=`` of :meth:`Model.run`.
 ///
-/// ``Clock.stepped()``: the runner advances the ticks and the world waits for
-/// the model, so nothing is ever late. ``Clock.wall()``: the world advances the
-/// ticks whether or not the model has answered. Each takes only the settings
-/// its clock gives a meaning to.
+/// On ``Clock.stepped()`` the world waits for the model, so nothing is late. On
+/// ``Clock.wall()`` (experimental) it does not: :meth:`Model.run` drives a robot
+/// on it, at the robot's address.
 ///
-/// ``replan_every`` and ``latency`` take ticks (an ``int``) or a time (a
-/// string such as ``"100ms"`` or ``"0.1s"``, or a ``datetime.timedelta``).
-/// Ticks always work. A time is turned into ticks at the env's tick rate, its
-/// step rate: the env declares it as ``metadata[rlmesh.ENV_TICK_HZ_KEY]``
-/// (``tick_hz`` on an :class:`~rlmesh.EnvFactory`), or the clock gives it as
-/// ``tick_hz`` for an env that declares none. A display rate such as
-/// Gymnasium's ``render_fps`` is not it.
-///
-/// ``Clock.wall`` is experimental: :meth:`Model.run` drives a robot on it, at
-/// the robot's address.
+/// ``replan_every`` and ``latency`` take ticks (an ``int``) or a time
+/// (``"100ms"``, ``"0.1s"`` or a ``datetime.timedelta``). A time needs the env's
+/// step rate: ``metadata[rlmesh.ENV_TICK_HZ_KEY]`` (``tick_hz`` on an
+/// :class:`~rlmesh.EnvFactory`), else the clock's ``tick_hz``. Gymnasium's
+/// ``render_fps`` is a display rate and does not count.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyclass)]
 #[pyclass(
     module = "rlmesh._rlmesh",
@@ -42,26 +36,23 @@ pub struct PyClock {
 #[cfg_attr(not(feature = "stub-gen"), pyo3_stub_gen_derive::remove_gen_stub)]
 #[pymethods]
 impl PyClock {
-    /// The stepped clock: the runner advances the ticks and the world waits
-    /// for the model.
+    /// The stepped clock: the world waits for the model.
     ///
-    /// ``replan_every`` is how many ticks run from each chunk before the
-    /// model is asked again; unset, the model's own cadence (the one its
-    /// ``load()`` chose, else its spec's ``timing.execution``), else 1.
-    /// ``latency`` charges each chunk after an episode's first that many
-    /// ticks: it is computed from the observation that many ticks before it
-    /// takes effect, while the chunk before it plays. Unset, 0. It starts
-    /// with the action meant for the tick it starts on, as on the wall
-    /// clock: its first ``latency`` actions are dropped, because the chunk
-    /// before it played those ticks. So a chunk needs ``latency +
-    /// replan_every`` actions. A declared ``native_chunk`` that is shorter
-    /// is refused; an undeclared one replans early. A model that
-    /// returns one action at a time has none for a later tick, so that
-    /// action plays late. A latency may not exceed ``replan_every``, nor
-    /// equal it for a model that reads observation history. A run with a
-    /// latency is not comparable to one without. ``tick_hz`` is the env's
-    /// step rate, in steps per second, for an env that declares none: a run
-    /// refuses one that contradicts the env's.
+    /// ``replan_every`` is how many ticks run from each chunk before the model is
+    /// asked again. Unset, it is the model's own cadence (the one its ``load()``
+    /// chose, else its spec's ``timing.execution``), else 1.
+    ///
+    /// ``latency`` charges each chunk after an episode's first that many ticks: it
+    /// is computed from the observation that many ticks earlier, and its first
+    /// ``latency`` actions are dropped, because the chunk before it played those
+    /// ticks. So a chunk needs ``latency + replan_every`` actions: a shorter
+    /// declared ``native_chunk`` is refused, an undeclared one replans early, and
+    /// a model that returns one action at a time plays it late. It may not exceed
+    /// ``replan_every``, nor equal it for a model that reads observation history.
+    /// A run with a latency is not comparable to one without.
+    ///
+    /// ``tick_hz`` is the step rate, in steps per second, of an env that declares
+    /// none: a run refuses one that contradicts the env's.
     #[staticmethod]
     #[pyo3(signature = (*, replan_every=None, latency=None, tick_hz=None))]
     fn stepped(
@@ -92,24 +83,21 @@ impl PyClock {
         })
     }
 
-    /// The wall clock: the world advances the ticks whether or not the model
-    /// has answered, so latency is real and a chunk that arrives late loses
-    /// its elapsed head. :meth:`Model.run` drives a robot on it, at the
-    /// robot's address.
+    /// The wall clock: the world does not wait, and a chunk that arrives late
+    /// loses its elapsed head. :meth:`Model.run` drives a robot on it, at the
+    /// robot's address. Experimental.
     ///
     /// ``tick_hz`` is the rate the model was trained to act at, in actions per
-    /// second: each chunk's actions are that far apart. Unset, ``tick_hz`` in
-    /// the :class:`~rlmesh.adapters.Timing` of the model's spec. A run with
-    /// neither is refused. ``replan_every`` is how often a chunk starts, in ticks or a time; unset, the model's own
-    /// cadence, else every tick. ``max_age`` is the oldest input a start
-    /// takes: a start with an older one among the inputs the model reads is
-    /// skipped and counted as ``stale_input``. A part that
-    /// declares a shorter bound of its own keeps it. Unset, each part's own
-    /// bound, else three of its sample periods. A text never goes stale. A
-    /// start before an input's first sample is skipped and counted as
-    /// ``waiting_for``, with or without a bound.
+    /// second. Unset, ``tick_hz`` in the :class:`~rlmesh.adapters.Timing` of the
+    /// model's spec; a run with neither is refused. ``replan_every`` is how often a
+    /// chunk starts, in ticks or a time; unset, the model's own cadence, else every
+    /// tick.
     ///
-    /// Experimental.
+    /// ``max_age`` is the oldest input a start takes: a start with an older one
+    /// among the inputs the model reads is skipped and counted as ``stale_input``.
+    /// A part that declares a shorter bound keeps it. Unset, each part's own bound,
+    /// else three of its sample periods. A text never goes stale. A start before an
+    /// input's first sample is skipped and counted as ``waiting_for``.
     #[staticmethod]
     #[pyo3(signature = (*, replan_every=None, tick_hz=None, max_age=None))]
     fn wall(
@@ -166,7 +154,6 @@ fn rate(tick_hz: f64) -> PyResult<f64> {
     }
 }
 
-/// `Model.bind`'s `replan_every`: ticks, refused as [`span`] refuses what it is not.
 pub(crate) fn bind_ticks(value: &Bound<'_, PyAny>) -> PyResult<u32> {
     let out_of_range = |shown: String| {
         PyValueError::new_err(format!(
@@ -189,7 +176,6 @@ pub(crate) fn bind_ticks(value: &Bound<'_, PyAny>) -> PyResult<u32> {
     }
 }
 
-/// A time as a run setting takes it: seconds, a time with its unit or a timedelta.
 pub(crate) fn duration(name: &str, value: &Bound<'_, PyAny>) -> PyResult<Duration> {
     let number = value.extract::<f64>().ok();
     let time = match number {
@@ -245,9 +231,8 @@ fn span(name: &str, value: &Bound<'_, PyAny>) -> PyResult<Span> {
     )))
 }
 
-/// How a run's routes took their env's ticks: whether they could play
-/// chunks of them and, if not, why; and what they did. ``str()`` gives a
-/// line for people.
+/// How a run's routes took their env's ticks: whether they could play chunks,
+/// if not why, and what they did. ``str()`` gives a line for people.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyclass)]
 #[pyclass(module = "rlmesh._rlmesh", name = "EnvTransport", frozen)]
 pub struct PyEnvTransport {
@@ -257,9 +242,8 @@ pub struct PyEnvTransport {
 #[cfg_attr(feature = "stub-gen", gen_stub_pymethods)]
 #[pymethods]
 impl PyEnvTransport {
-    /// ``"plays"`` when the routes could play chunks, ``"per_tick"`` when
-    /// they took one request per tick (see :attr:`reason`), ``"mixed"`` when
-    /// merged routes went different ways.
+    /// ``"plays"`` when the routes could play chunks, ``"per_tick"`` when they took
+    /// one request per tick, ``"mixed"`` when merged routes differ.
     #[getter]
     fn kind(&self) -> &'static str {
         match self.transport.kind {
@@ -278,19 +262,19 @@ impl PyEnvTransport {
         self.transport.reason().map(|why| why.code())
     }
 
-    /// The plays sent.
+    /// The plays sent: requests that carry several ticks.
     #[getter]
     fn plays(&self) -> u64 {
         self.transport.plays
     }
 
-    /// The ticks plays carried that the run applied.
+    /// The ticks of those plays that the run applied.
     #[getter]
     fn played_ticks(&self) -> u64 {
         self.transport.played_ticks
     }
 
-    /// The ticks sent one request each.
+    /// The ticks sent as one request each.
     #[getter]
     fn stepped_ticks(&self) -> u64 {
         self.transport.stepped_ticks
@@ -318,9 +302,8 @@ impl PyEnvTransport {
     }
 }
 
-/// The clock a run followed, resolved against its env and model:
-/// ``print(result.clock)`` shows its tick rate, replan cadence, latency and
-/// what lateness costs.
+/// The clock a run followed, resolved against its env and model. ``str()`` gives
+/// a line for people.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyclass)]
 #[pyclass(module = "rlmesh._rlmesh", name = "ClockSummary", frozen)]
 pub struct PyClockSummary {
@@ -330,7 +313,7 @@ pub struct PyClockSummary {
 #[cfg_attr(feature = "stub-gen", gen_stub_pymethods)]
 #[pymethods]
 impl PyClockSummary {
-    /// Which clock the run followed: ``"stepped"`` or ``"wall"``.
+    /// ``"stepped"`` or ``"wall"``.
     #[getter]
     fn kind(&self) -> &'static str {
         match self.summary.kind {
@@ -339,36 +322,32 @@ impl PyClockSummary {
         }
     }
 
-    /// The tick rate in ticks per second, or ``None`` when the env declares
-    /// none and the clock gives none.
+    /// Ticks per second; ``None`` when nothing gives the rate.
     #[getter]
     fn tick_hz(&self) -> Option<f64> {
         self.summary.tick_hz
     }
 
-    /// ``True`` when the clock gave the tick rate (``tick_hz``), rather than
-    /// the env or the model's spec.
+    /// Whether the clock gave the tick rate, not the env or the model's spec.
     #[getter]
     fn tick_hz_given(&self) -> bool {
         self.summary.tick_hz_given
     }
 
-    /// Why the run followed other settings than the clock asked for (a model
-    /// with no ``predict_chunk`` replans every tick), or how merged runs'
-    /// clocks differ; ``None`` otherwise.
+    /// Why the run followed other settings than the clock asked for (a model with
+    /// no ``predict_chunk`` replans every tick), or how merged runs' clocks differ.
     #[getter]
     fn note(&self) -> Option<String> {
         self.summary.note.clone()
     }
 
-    /// Ticks between replans, as the run followed them: the actions run from
-    /// each chunk.
+    /// Ticks between replans, as the run followed them.
     #[getter]
     fn replan_every(&self) -> u32 {
         self.summary.replan_every
     }
 
-    /// The model's declared chunk length, or ``None`` when it declares none.
+    /// The chunk length the model declares, if any.
     #[getter]
     fn model_chunk(&self) -> Option<u32> {
         self.summary.model_chunk
@@ -380,15 +359,13 @@ impl PyClockSummary {
         self.summary.env_chunk
     }
 
-    /// Ticks each chunk after an episode's first was charged, as the run
-    /// followed them.
+    /// Ticks charged to each chunk after an episode's first.
     #[getter]
     fn latency(&self) -> u32 {
         self.summary.latency
     }
 
-    /// How the env took the run's ticks (:class:`EnvTransport`); ``None``
-    /// when the run never reached its first reset.
+    /// How the env took the run's ticks; ``None`` when the run never reached a reset.
     #[getter]
     fn transport(&self) -> Option<PyEnvTransport> {
         self.summary
@@ -428,8 +405,7 @@ impl PyClockSummary {
     }
 }
 
-/// The clock of several results merged into one: theirs when every result
-/// followed the same clock, else the first's with a note naming each.
+/// The clock several results share, else the first's with a note that names each.
 #[cfg_attr(
     feature = "stub-gen",
     pyo3_stub_gen::derive::gen_stub_pyfunction(module = "rlmesh._rlmesh")

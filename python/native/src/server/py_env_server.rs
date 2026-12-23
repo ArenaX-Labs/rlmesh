@@ -37,17 +37,16 @@ enum ServerState {
     StartingBackground,
     RunningForeground,
     RunningBackground(JoinHandle<ServeResult>),
-    /// Told to stop, and its env not closed yet.
+    /// Its env is not closed yet.
     Stopping,
     Stopped,
 }
 
-/// Python wrapper for the RLMesh EnvService server.
+/// Serves one env, or a list of them as the lanes of one endpoint.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyclass)]
 #[pyclass(module = "rlmesh._rlmesh")]
 pub struct PyEnvServer {
     id: u64,
-    /// The process it was created in.
     process: u32,
     state: StdMutex<ServerState>,
     address: String,
@@ -59,10 +58,7 @@ pub struct PyEnvServer {
 #[cfg_attr(not(feature = "stub-gen"), pyo3_stub_gen_derive::remove_gen_stub)]
 #[pymethods]
 impl PyVectorEnvServer {
-    /// Create a new vectorized RLMesh environment server.
-    /// # Arguments
-    /// * `env` - Python gymnasium.vector.VectorEnv object
-    /// * `address` - Optional bind address shortcut
+    /// ``env`` is a ``gymnasium.vector.VectorEnv``.
     #[new]
     #[pyo3(signature = (env, address=None, *, options=None, native_values=false, close_env_on_shutdown=true, announce=true, workflow_edition=None))]
     fn new(
@@ -192,11 +188,7 @@ fn construct_server(
 #[cfg_attr(not(feature = "stub-gen"), pyo3_stub_gen_derive::remove_gen_stub)]
 #[pymethods]
 impl PyEnvServer {
-    /// Create a new RLMesh environment server.
-    /// # Arguments
-    /// * `env` - Python gymnasium.Env object, or a list of them to serve as the
-    ///   lanes of one endpoint (`num_envs = len(list)`)
-    /// * `address` - Optional bind address shortcut
+    /// ``env`` is a ``gymnasium.Env``, or a list of them to serve as lanes.
     #[new]
     #[pyo3(signature = (env, address=None, *, options=None, native_values=false, close_env_on_shutdown=true, announce=true, workflow_edition=None))]
     #[allow(clippy::too_many_arguments)]
@@ -224,29 +216,26 @@ impl PyEnvServer {
         )
     }
 
-    /// Get the server address.
+    /// The address it serves at.
     fn address(&self) -> String {
         self.address.clone()
     }
 
-    /// Get the environment contract served by this endpoint.
+    /// The contract it serves.
     #[getter]
     #[gen_stub(override_return_type(type_repr = "EnvContract", imports = ()))]
     fn env_contract<'py>(&self, py: Python<'py>) -> PyResult<Py<PyAny>> {
         env_contract_to_py(py, &self.env_contract)
     }
 
-    /// Alias for env_contract.
+    /// Alias of ``env_contract``.
     #[getter]
     #[gen_stub(override_return_type(type_repr = "EnvContract", imports = ()))]
     fn spec<'py>(&self, py: Python<'py>) -> PyResult<Py<PyAny>> {
         env_contract_to_py(py, &self.env_contract)
     }
 
-    /// Start serving (blocking).
-    /// Releases the GIL while running so other Python threads can execute.
-    /// The env stays on this thread: every reset/step/render/close runs here,
-    /// so an env built on the main thread is driven from it.
+    /// Serve until stopped. Every call of the env runs on this thread.
     fn serve(&self, py: Python<'_>) -> PyResult<()> {
         self.refuse_inherited()?;
         let resources = take_resources(&self.state, "serve", ServerState::RunningForeground)?;
@@ -264,7 +253,7 @@ impl PyEnvServer {
         result.map_err(serve_failed)
     }
 
-    /// Start serving on a background thread.
+    /// Serve on a background thread.
     fn start(&self, py: Python<'_>) -> PyResult<()> {
         self.refuse_inherited()?;
         let resources = take_resources(&self.state, "start", ServerState::StartingBackground)?;
@@ -303,7 +292,7 @@ impl PyEnvServer {
         Ok(())
     }
 
-    /// Wait for a background server to stop.
+    /// Wait for a background server to stop; ``False`` when ``timeout`` passed first.
     #[pyo3(signature = (timeout=None))]
     fn wait(&self, py: Python<'_>, timeout: Option<f64>) -> PyResult<bool> {
         let timeout = parse_wait_timeout(timeout)?;
@@ -318,7 +307,7 @@ impl PyEnvServer {
         py.detach(|| wait_background_server(&self.state, timeout))
     }
 
-    /// Shutdown the server.
+    /// Stop the server.
     fn shutdown(&self, py: Python<'_>) -> PyResult<()> {
         if self.inherited() {
             return Ok(());
@@ -383,14 +372,13 @@ pub(crate) fn spawn_signal_shutdown(shutdown: ShutdownTrigger) {
 }
 
 impl PyEnvServer {
-    /// Ends every [`Self::wait`]: the env has closed, with `result`.
+    /// Every [`Self::wait`] ends here.
     fn closed(&self, result: PyResult<()>) -> PyResult<()> {
         *self.state.lock().expect("server state mutex poisoned") = ServerState::Stopped;
         result
     }
 
-    /// Whether a forked process inherited this server: the threads that serve and close it are its
-    /// parent's, and nothing here could wait for them.
+    /// A forked child has none of the threads that serve and close it.
     fn inherited(&self) -> bool {
         self.process != std::process::id()
     }
@@ -414,7 +402,7 @@ impl Drop for PyEnvServer {
         }
         self.shutdown.trigger("drop");
 
-        // After interpreter finalization, attaching to Python below would be unsound.
+        // Attaching to a finalized interpreter is unsound.
         if unsafe { pyo3::ffi::Py_IsInitialized() } == 0 {
             return;
         }
@@ -496,8 +484,7 @@ fn wait_background_server(
             None => Duration::from_millis(10),
         };
         std::thread::sleep(nap);
-        // Poll for a pending signal each iteration: no bytecode runs while the GIL is released,
-        // so Ctrl-C would otherwise be lost.
+        // No bytecode runs while Python's lock is released, so Ctrl-C would be lost.
         crate::client::check_signals()?;
     }
 }
@@ -539,8 +526,7 @@ fn take_resources(
     }
 }
 
-/// Serves on a thread that counts as one of the server's own: waiting for the server there would
-/// wait for itself.
+/// It counts as a thread of the server: one that waited for the server would wait for itself.
 fn run_server(
     id: u64,
     resources: ServerResources,

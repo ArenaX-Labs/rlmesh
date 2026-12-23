@@ -24,8 +24,6 @@ fn extract_optional_meta_attr(
     Ok(Some(py_any_to_meta_map(&value)?))
 }
 
-/// The contract metadata key a Gymnasium env's `EnvSpec` travels under, as
-/// `EnvSpec.to_json()` (a client strips it from the metadata it reports).
 pub(super) const GYM_SPEC_KEY: &str = "rlmesh.gym.spec";
 
 const SPEC_JSON: &std::ffi::CStr = cr#"
@@ -48,7 +46,6 @@ def spec_json(env):
         ).to_json()
 "#;
 
-/// `obj.metadata` with its `EnvSpec` (if it has one) under [`GYM_SPEC_KEY`].
 pub(super) fn extract_metadata(obj: &Bound<'_, PyAny>) -> PyResult<Option<MetaMap>> {
     let mut metadata = extract_optional_meta_attr(obj, "metadata")?;
     let py = obj.py();
@@ -82,8 +79,6 @@ pub(super) fn extract_render_mode(obj: &Bound<'_, PyAny>) -> PyResult<String> {
     value.extract::<String>()
 }
 
-/// Derive the per-lane autoreset convention from the env's `metadata["autoreset_mode"]`: a
-/// gymnasium `AutoresetMode` enum (`NextStep`/`SameStep`/`Disabled`) or that plain string.
 pub(super) fn derive_autoreset_mode(obj: &Bound<'_, PyAny>) -> PyResult<AutoresetMode> {
     if !obj.hasattr("metadata")? {
         return Ok(AutoresetMode::Disabled);
@@ -270,9 +265,7 @@ pub(super) fn legacy_vector_truncated(
     Ok(vec![false; num_envs])
 }
 
-/// `lane`'s frame of what the `render()` of a vector env of `lanes` returned: its item of the
-/// frames, one per lane, that Gymnasium's vector envs return. One frame of the whole vector is
-/// lane 0's.
+/// One frame of the whole vector is lane 0's.
 pub(super) fn lane_frame<'py>(
     rendered: &Bound<'py, PyAny>,
     lane: usize,

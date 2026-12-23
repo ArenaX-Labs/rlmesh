@@ -6,10 +6,8 @@ use rlmesh::binding::model::ModelHandler;
 use super::model_runtime;
 use crate::types::to_py_err;
 
-/// The per-predict sampling seed for an episode's `predict_index`-th re-plan.
-///
-/// The same seed the SDK stamps on `context["predict_seed"]`, for a sampler that takes a
-/// generator rather than a global seed.
+/// The sampling seed of an episode's ``predict_index``-th replan, as in
+/// ``context["predict_seed"]``, for a sampler that takes a generator.
 #[cfg_attr(
     feature = "stub-gen",
     gen_stub_pyfunction(
@@ -24,7 +22,7 @@ pub fn predict_seed(episode_seed: i64, predict_index: u64) -> i64 {
     rlmesh::predict_seed(episode_seed, predict_index)
 }
 
-/// The paired reset seed of episode `slot` under `base_seed` and `seed_key`.
+/// The reset seed of episode ``slot``, the same for every model under one base.
 #[cfg_attr(
     feature = "stub-gen",
     gen_stub_pyfunction(
@@ -39,10 +37,8 @@ pub fn episode_seed(base_seed: i64, seed_key: &str, slot: u64) -> i64 {
     rlmesh::binding::runtime::episode_seed(base_seed, seed_key, slot)
 }
 
-/// Waits up to `timeout_s` seconds for the model at the participant address
-/// `address` to answer: ConnectionError or TimeoutError when it does not yet,
-/// ProtocolException when it answered and refused for good. A sandbox's
-/// readiness check.
+/// Wait for the model at ``address`` to answer. Raises ``ConnectionError`` or
+/// ``TimeoutError`` when it does not yet, ``ProtocolException`` when it refused for good.
 #[cfg_attr(
     feature = "stub-gen",
     gen_stub_pyfunction(
@@ -75,9 +71,7 @@ pub fn model_answers(py: Python<'_>, address: &str, timeout_s: f64) -> PyResult<
     })
 }
 
-/// The describe envelope (JSON; empty when it has none) of the model at the
-/// participant address `address`, connecting for up to `timeout_s` seconds.
-/// How a sandbox env learns a served model's spec before the env is made.
+/// The describe envelope of the model at ``address``, as JSON; empty when it has none.
 #[cfg_attr(
     feature = "stub-gen",
     gen_stub_pyfunction(

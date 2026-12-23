@@ -90,7 +90,6 @@ fn py_any_to_meta_value(value: &Bound<'_, PyAny>, path: &str) -> PyResult<MetaVa
             rlmesh::binding::tensor_core(&tensor).clone(),
         ));
     }
-    // Match `bytes` before the sequence and integer paths: it is neither a list nor a scalar.
     if let Ok(bytes) = normalized.cast::<PyBytes>() {
         return Ok(MetaValue::Bytes(bytes.as_bytes().to_vec()));
     }
@@ -118,7 +117,7 @@ fn py_any_to_meta_value(value: &Bound<'_, PyAny>, path: &str) -> PyResult<MetaVa
     if let Ok(number) = normalized.extract::<i64>() {
         return Ok(MetaValue::Int(number));
     }
-    // An integer beyond i64 must not fall into the float branch and round silently.
+    // A larger integer must not become a rounded float below.
     if normalized.is_instance_of::<PyInt>() {
         return Err(PyValueError::new_err(format!(
             "metadata integer {normalized} at {path} does not fit int64; RLMesh metadata \

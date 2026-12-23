@@ -21,8 +21,7 @@ use crate::types::{space_value_size, to_py_err};
 
 const SIGNAL_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
-/// The signal poll for a blocked call, first due one interval from now: a plain `interval`
-/// ticks at once and that tick waits for the timer wheel, delaying every request.
+/// A plain `interval` ticks at once and waits for the timer wheel, which delays every request.
 pub(crate) fn signal_poll() -> tokio::time::Interval {
     tokio::time::interval_at(
         tokio::time::Instant::now() + SIGNAL_POLL_INTERVAL,
@@ -34,8 +33,7 @@ type Deferred = (std::thread::ThreadId, PyErr);
 
 static DEFERRED_INTERRUPT: std::sync::Mutex<Option<Deferred>> = std::sync::Mutex::new(None);
 
-/// Hand `interrupt`, raised in a callback native code cannot fail, to this thread's next
-/// [`check_signals`]; the SIGINT handler runs in whatever Python code runs next.
+/// For a callback native code cannot fail: this thread's next [`check_signals`] raises it.
 pub(crate) fn defer_interrupt(interrupt: PyErr) {
     let interrupt = (std::thread::current().id(), interrupt);
     let mut deferred = DEFERRED_INTERRUPT
@@ -59,9 +57,8 @@ pub(crate) fn interrupt_waits() -> bool {
         .is_some()
 }
 
-/// Poll for a pending Python signal, and for what another thread asked of the main one, from a
-/// thread blocked in native code, first raising a deferred interrupt (see [`defer_interrupt`]).
-/// Skipped once the interpreter has finalized.
+/// Also runs what another thread asked of the main one. Does nothing once the interpreter has
+/// finalized.
 #[allow(unsafe_code)]
 pub(crate) fn check_signals() -> PyResult<()> {
     take_deferred()?;
@@ -262,7 +259,7 @@ impl ClientCore {
         })
     }
 
-    /// A Ctrl-C raised once the step's method returns loses its answer: raised here instead.
+    /// A Ctrl-C raised after this method returns would lose the step's answer.
     fn interrupted_step(&mut self) -> PyResult<()> {
         check_signals().inspect_err(|_| self.client.lose_answer())
     }
@@ -333,8 +330,7 @@ macro_rules! client_class {
                 self.core.address.clone()
             }
 
-            /// This connection's container id (UUIDv7) — a stable correlation
-            /// identity, distinct from the human env name on the contract.
+            /// This connection's id (UUIDv7), not the env's name.
             fn env_id(&self) -> String {
                 self.core.client.env_id().to_string()
             }
@@ -602,9 +598,7 @@ class PyVectorEnvClient:
     }
 }
 
-/// Python's `normalize_connect_address` over the facade's one
-/// implementation (every language shares its rules and texts); the caller
-/// has checked `port`'s type and range and `transport`'s spelling.
+/// The participant address ``address`` stands for.
 #[cfg_attr(feature = "stub-gen", pyo3_stub_gen::derive::gen_stub_pyfunction)]
 #[pyfunction]
 #[pyo3(signature = (address=None))]
@@ -639,8 +633,7 @@ fn info_to_pydict<'py>(
     }
 }
 
-/// A wire PNG frame as a uint8 tensor; an undecodable frame is
-/// `ProtocolException` (RMT-P3).
+/// Raises `ProtocolException` for a frame that does not decode.
 pub(crate) fn decode_render_frame<'py>(py: Python<'py>, png: &[u8]) -> PyResult<Bound<'py, PyAny>> {
     let (shape, raw) = rlmesh::binding::env::decode_render_frame(png).map_err(to_py_err)?;
     tensor_from_shape(py, raw, shape, "uint8")

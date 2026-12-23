@@ -13,8 +13,7 @@ pub enum EnvironmentSourceRef {
 }
 
 impl EnvironmentSourceRef {
-    /// Parse a sandbox source reference (`gym://<id>`, `hf://<repo>`, or a bare
-    /// gymnasium env id).
+    /// `gym://<id>`, `hf://<repo>` or a bare Gymnasium id.
     pub fn parse(value: &str) -> std::result::Result<Self, SandboxError> {
         Self::parse_inner(value).map_err(SandboxError::invalid_source)
     }
@@ -255,7 +254,7 @@ fn validate_ref_part(label: &str, value: &str) -> Result<String> {
     if value.contains(char::is_whitespace) {
         bail!("{label} must not contain whitespace");
     }
-    // Reject a leading '-' so git never reparses the value as an option.
+    // Git must not read it as an option.
     if value.starts_with('-') {
         bail!("{label} must not start with '-'");
     }

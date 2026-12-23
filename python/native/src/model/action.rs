@@ -85,8 +85,7 @@ impl PyPredict {
         Ok(encoded)
     }
 
-    /// One lane's native chunk as its executed frames: checked against a declared
-    /// `native_chunk`, warned once per episode when short, cut to `horizon`.
+    /// Warned once per episode when shorter than `horizon`.
     pub(super) fn chunk_frames(
         &self,
         py: Python<'_>,

@@ -7,8 +7,6 @@ use super::PyPredict;
 use super::predict::{decode_rows, episode_context_dict};
 use crate::adapters::{decode_value, encode_value};
 
-/// A model's preprocess callables, one per corner they preprocess for. A corner with one takes
-/// what it returns in place of its observations.
 #[derive(Default)]
 pub(crate) struct PreprocessFns {
     pub(crate) predict: Option<Py<PyAny>>,
@@ -48,8 +46,6 @@ impl PreprocessFns {
 struct PyPreprocessed(Py<PyAny>);
 
 impl PyPredict {
-    /// What `corner`'s forward receives for `observation`: its preprocess's result, else the
-    /// observation itself.
     pub(super) fn preprocessed_arg<'py>(
         &self,
         py: Python<'py>,

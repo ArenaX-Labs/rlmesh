@@ -1,14 +1,4 @@
-//! Docker-backed packaging for RLMesh environments, and its Python functions
-//! (`sandbox_start_env`, `sandbox_stop_env`, `sandbox_reap_orphans`, `sandbox_session_port`,
-//! `sandbox_host_identity`).
-//!
-//! [`start_env`] resolves an [`EnvironmentSourceRef`] (a gymnasium env id or an `hf://` repo),
-//! builds a sandbox image around it with a pinned `rlmesh` wheel, and starts a container that
-//! serves the env in a realtime session. Runtime-only options (`gym.make` kwargs, env count,
-//! vectorization mode) ride in a run-time bootstrap payload, so changing them never rebuilds.
-//! Image identity is a content hash of the build inputs, so an unchanged spec reuses its image.
-//! `hf://` sources execute remote code and are gated behind explicit `trust_remote_code` and,
-//! unless `allow_unpinned_hf` is set, a full-SHA revision. [`reap_orphaned_containers`] removes containers whose owner is gone.
+//! Runs an env in a Docker container built around it.
 
 mod docker;
 mod error;
@@ -46,10 +36,8 @@ pub struct SandboxOptions {
     pub vectorization_mode: VectorizationMode,
     pub trust_remote_code: bool,
     pub allow_unpinned_hf: bool,
-    /// Opt-in memory ceiling for the build: a docker size string (e.g. `"20g"`) or `"auto"` routes
-    /// the build through a bounded buildx builder, so an OOM fails the build instead of freezing the
-    /// host. `None` uses the default docker builder. Host-relative, so it stays out of the build
-    /// hash.
+    /// A docker size, `"auto"` or `"off"`. Bounded, a build that runs out of memory fails and does
+    /// not freeze the host. It depends on the host, so it is not in the build hash.
     pub build_memory: Option<String>,
 }
 
@@ -110,9 +98,6 @@ impl SandboxOptions {
             .unwrap_or_else(|| DEFAULT_BASE_IMAGE.to_string())
     }
 
-    /// The requested build memory ceiling: field, else `RLMESH_SANDBOX_BUILD_MEMORY`, else `None`.
-    /// The raw value (a docker size string, `"auto"` or `"off"`) is interpreted by the docker
-    /// backend.
     pub fn resolved_build_memory(&self) -> Option<String> {
         self.build_memory
             .clone()
@@ -134,8 +119,6 @@ impl SandboxOptions {
     }
 }
 
-/// Details of a started sandbox container, returned by [`start_env`] and
-/// [`start_env_async`].
 #[derive(Clone)]
 #[must_use = "dropping a RunResult without its container_id leaks the started container"]
 #[non_exhaustive]
@@ -169,8 +152,6 @@ pub(crate) struct EffectiveSandboxSpec {
     pub kwargs: BTreeMap<String, serde_json::Value>,
     pub num_envs: usize,
     pub vectorization_mode: VectorizationMode,
-    /// Opt-in build memory ceiling (see [`SandboxOptions::build_memory`]).
-    /// Excluded from `build_hash` -- host-relative, never baked into the image.
     pub build_memory: Option<String>,
     pub build_hash: String,
 }
@@ -232,8 +213,6 @@ impl EffectiveSandboxSpec {
         self.resolved_source.slug()
     }
 
-    /// The deterministic local image reference for this spec -- the single
-    /// source of truth for both the build (`ensure_image`) and the export tag.
     pub(crate) fn image_tag(&self) -> String {
         format!(
             "rlmesh-sandbox-{}:{}",
@@ -311,14 +290,6 @@ fn resolve_source(source: &EnvironmentSourceRef) -> Result<source::ResolvedEnvir
     }
 }
 
-/// Build the sandbox image and start a container for `source`.
-///
-/// A blocking wrapper around [`start_env_async`].
-///
-/// # Panics
-///
-/// Builds its own Tokio runtime, so calling it from inside one panics; call [`start_env_async`]
-/// from async code.
 pub fn start_env(
     source: EnvironmentSourceRef,
     options: SandboxOptions,
@@ -329,14 +300,12 @@ pub fn start_env(
     runtime.block_on(start_env_async(source, options))
 }
 
-/// Build the sandbox image and start a container for `source`. Safe to call from inside a Tokio
-/// runtime.
 pub async fn start_env_async(
     source: EnvironmentSourceRef,
     options: SandboxOptions,
 ) -> std::result::Result<RunResult, SandboxError> {
     let spec = EffectiveSandboxSpec::resolve(source, options)?;
-    // A reaper failure must never fail the start.
+    // A failed reap must not fail the start.
     if let Err(err) = docker::reap_orphaned_containers() {
         tracing::debug!("orphan reap before sandbox start failed: {err:#}");
     }
@@ -357,22 +326,16 @@ pub async fn start_env_async(
     })
 }
 
-/// Stop and remove a sandbox container by id.
 pub fn stop_container(container_id: &str) -> std::result::Result<(), SandboxError> {
     docker::stop_container(container_id)
         .map_err(|err| SandboxError::from_docker_op(err, |m| SandboxError::Docker { message: m }))
 }
 
-/// Kill and remove a sandbox container by id, with no stop grace period.
 pub fn discard_container(container_id: &str) -> std::result::Result<(), SandboxError> {
     docker::discard_container(container_id)
         .map_err(|err| SandboxError::from_docker_op(err, |m| SandboxError::Docker { message: m }))
 }
 
-/// Best-effort reap of orphaned rlmesh-owned sandbox containers.
-///
-/// Only containers whose owner process has exited are removed, so it is safe while other rlmesh
-/// processes hold running sessions. Returns the removed container ids.
 pub fn reap_orphaned_containers() -> std::result::Result<Vec<String>, SandboxError> {
     docker::reap_orphaned_containers()
         .map_err(|err| SandboxError::from_docker_op(err, |m| SandboxError::Docker { message: m }))
@@ -405,7 +368,6 @@ fn build_hash(input: &BuildHashInput<'_>) -> Result<String> {
     Ok(hex(&hasher.finalize()))
 }
 
-/// Lowercase-hex encode a byte slice (e.g. a SHA-256 digest).
 pub(crate) fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
     bytes.iter().fold(String::new(), |mut acc, byte| {
@@ -414,7 +376,6 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
     })
 }
 
-/// Quote a token for safe single-argument use in a `/bin/sh` command.
 pub(crate) fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\"'\"'"))
 }

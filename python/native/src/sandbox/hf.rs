@@ -22,8 +22,7 @@ pub(crate) fn resolve_revision(source: &HfSourceRef) -> Result<String> {
 
     validate_revision(revision)?;
 
-    // Fully-qualified ref patterns, tag before branch: a revision must not expand to several refs
-    // or be read as a branch when a same-named tag exists.
+    // Full refs, tag before branch: a name must not match several, nor a branch where a tag has it.
     for ref_pattern in [
         format!("refs/tags/{revision}"),
         format!("refs/heads/{revision}"),
@@ -36,8 +35,7 @@ pub(crate) fn resolve_revision(source: &HfSourceRef) -> Result<String> {
     bail!("unable to resolve revision '{revision}' to a tag or branch for {url}");
 }
 
-// Reject option-looking and glob-bearing revisions so a hostile ref name can never be reparsed as a
-// `git` flag (e.g. `--upload-pack=<cmd>`).
+// A hostile name must not be read as a `git` flag (`--upload-pack=<cmd>`).
 fn validate_revision(revision: &str) -> Result<()> {
     if revision.starts_with('-') {
         bail!("revision must not start with '-': '{revision}'");

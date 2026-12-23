@@ -22,9 +22,7 @@ impl PyPredict {
         error
     }
 
-    /// The fused bucket a spec-less group joins at `horizon`: `1` for the batched corner,
-    /// the horizon for the batched chunk corner, `None` when it has no batched corner or
-    /// has inner models, whose predicts are scoped to one episode.
+    /// None with inner models, whose predicts belong to one episode.
     fn spec_less_bucket(&self, horizon: u32) -> Option<u32> {
         if self.nested.is_some() {
             return None;

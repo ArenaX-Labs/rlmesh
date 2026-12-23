@@ -6,12 +6,9 @@ use rlmesh_session::address::Address;
 
 use super::errors::address_err;
 
-/// Parses an address: a participant address,
-/// `[rlmesh://][host/][session/]participant`, or with `session=True` a
-/// session address, `[rlmesh://][host/][session]`, as
-/// `{"host", "port", "session", "participant"}` (`None` where it names
-/// none). A malformed or old form (`lockstep://`, a tenant segment) is the
-/// ValueError class, an upgrade's naming the new form.
+/// The ``host``, ``port``, ``session`` and ``participant`` of a participant address,
+/// ``[rlmesh://][host/][session/]participant``, or with ``session=True`` of a session address,
+/// ``[rlmesh://][host/][session]``. Raises ``ValueError`` for a malformed or old form.
 #[cfg_attr(
     feature = "stub-gen",
     gen_stub_pyfunction(
@@ -42,8 +39,7 @@ pub(super) fn parse_address<'py>(
     Ok(d)
 }
 
-/// Whether `text` is a v2 session or participant address rather than a v1
-/// endpoint (`host:port`, a port, `tcp://`, `unix://`, `https://`).
+/// Whether ``text`` is an address of 0.2, not a 0.1 endpoint (a port, ``tcp://``, ``unix://``).
 #[cfg_attr(
     feature = "stub-gen",
     gen_stub_pyfunction(
@@ -58,8 +54,7 @@ pub(super) fn is_v2_address(text: &str) -> bool {
     rlmesh_session::address::is_v2_address(text)
 }
 
-/// An env's participant address: a lone `host:port` (or `:port`, keyed, or
-/// with the scheme) is short for `host:port/env`; anything else as given.
+/// An env's participant address: a lone ``host:port`` is short for ``host:port/env``.
 #[cfg_attr(
     feature = "stub-gen",
     gen_stub_pyfunction(
@@ -74,9 +69,7 @@ pub(super) fn env_address(text: &str) -> String {
     rlmesh_session::address::defaulting_participant(text, rlmesh_session::address::DEFAULT_ENV)
 }
 
-/// A fresh session for a run's local env, served in this process and called
-/// directly by the run's driver. `model` changes nothing: a served model is
-/// reached on a connection of its own.
+/// A fresh session for a run's local env. ``model`` changes nothing.
 #[cfg_attr(
     feature = "stub-gen",
     gen_stub_pyfunction(

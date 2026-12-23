@@ -1,10 +1,5 @@
-//! A model that calls other models from its predict: `self.inner.predict(obs)` inside a run, bind
-//! or serve of the outer model runs the inner model's own handler on the episode being predicted,
-//! whether the inner model is local or served.
-//!
-//! The outer model's handler is wrapped ([`NestedHandler`]), which drops the inner models' episodes
-//! and routes with its own. The outer predict sets the episode it answers as its thread's scope
-//! ([`scoped`]), which [`nested_predict`] reads.
+//! A model that calls other models from its predict. They answer the episode it is answering, which
+//! its predict leaves in this thread's scope.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -55,7 +50,6 @@ impl Inner {
     }
 }
 
-/// The inner models of one outer model, by the Python `id` of each.
 pub(crate) struct Nested {
     inners: HashMap<u64, Inner>,
 }
@@ -89,8 +83,6 @@ thread_local! {
     static SCOPE: RefCell<Option<Scope>> = const { RefCell::new(None) };
 }
 
-/// Runs `f` with `episode` of the env `contract` as this thread's scope for
-/// inner predicts (no scope without inner models, an episode or a contract).
 pub(crate) fn scoped<R>(
     nested: Option<&Arc<Nested>>,
     episode: Option<&EpisodeInfo>,
@@ -111,9 +103,8 @@ pub(crate) fn scoped<R>(
     f()
 }
 
-/// The inner model `key`'s action for `observation` (neutral, in the env's
-/// observation space), on the episode the outer model is answering. A
-/// `LookupError` when no predict of an outer model holding it is running.
+/// The inner model ``key``'s action for the episode its outer model is answering. Raises
+/// ``LookupError`` outside such a predict.
 #[cfg_attr(
     feature = "stub-gen",
     gen_stub_pyfunction(
@@ -179,8 +170,6 @@ pub fn nested_predict(
     Ok(space_value_to_py_neutral(py, &action, &action_space)?.unbind())
 }
 
-/// An outer model's handler that also ends its inner models' episodes and
-/// routes, and closes them with it.
 pub(crate) struct NestedHandler {
     pub(crate) outer: Box<dyn ModelHandler>,
     pub(crate) nested: Arc<Nested>,

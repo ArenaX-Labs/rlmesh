@@ -1,6 +1,5 @@
 use thiserror::Error;
 
-/// Errors returned by the Docker sandbox.
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum SandboxError {
@@ -66,8 +65,6 @@ impl SandboxError {
         }
     }
 
-    /// Classify an internal docker-backend error: a failure to spawn the `docker` CLI is always
-    /// [`SandboxError::Docker`]; otherwise the supplied operation-specific variant is used.
     pub(crate) fn from_docker_op(
         err: anyhow::Error,
         operation: impl FnOnce(String) -> Self,

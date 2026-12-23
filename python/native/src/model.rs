@@ -20,8 +20,7 @@ pub(crate) use functions::{
     episode_seed, model_answers, model_describe, predict_seed, resolve_execution_horizon,
 };
 
-/// Process-wide runtime shared by model clients and served model workers: the Join response
-/// pump outlives any single client, and a per-`PyModel` runtime would leak a worker pool and fds.
+/// Shared: the pump of answers outlives a client, and a runtime for each model would leak threads.
 pub(crate) fn model_runtime() -> &'static tokio::runtime::Runtime {
     static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
     RUNTIME.get_or_init(|| {
@@ -109,10 +108,8 @@ pub struct PyModel {
     allow_fusion: bool,
     stacks_batches: bool,
     native_chunk: Option<u32>,
-    /// What the model declares about its replan cadence; a run or bind decides from it.
     cadence: rlmesh::binding::CadenceDecl,
     configure_fn: Option<Py<PyAny>>,
-    /// Gives its spec as JSON, for a run on a robot to check; `None` for a model without one.
     spec_fn: Option<Py<PyAny>>,
     on_episode_end: Option<Py<PyAny>>,
     on_close: Option<Py<PyAny>>,
@@ -124,14 +121,12 @@ pub struct PyModel {
     /// A served model's participant address and connect timeout: the
     /// worker then drives that model instead of the callbacks.
     served: Option<(String, Duration)>,
-    /// The model's `reset_options(episode)`, when it defines one.
     reset_options_fn: Option<Py<PyAny>>,
     /// The workers of the models this model calls from its predict, by the Python `id` of each.
     inners: std::sync::Mutex<Vec<(u64, Py<PyModel>)>>,
     /// The random baseline (`RANDOM_SAMPLE`) rather than the callbacks.
     random: bool,
     run_gate: Arc<std::sync::atomic::AtomicBool>,
-    /// What errors call the model (its class, or the callable it wraps).
     name: Option<String>,
 }
 

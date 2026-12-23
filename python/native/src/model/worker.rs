@@ -7,7 +7,6 @@ use super::route::{PyRouteResolver, RouteEnvs};
 use super::{LastPyError, ParsedRunOptions, PyModel, PyPredict, model_runtime};
 use crate::types::to_py_err;
 
-/// The setting `key` of `options` by its name, `names` being those it takes.
 fn named<T>(
     options: &Bound<'_, pyo3::types::PyDict>,
     key: &str,
@@ -276,7 +275,7 @@ impl PyModel {
                 let mut interrupted = None;
                 let result = loop {
                     tokio::select! {
-                        // The signal watcher can drain the serve before the poll sees the signal: check once more so Ctrl-C still raises KeyboardInterrupt.
+                        // The serve can drain before the poll sees Ctrl-C, which must still raise.
                         result = &mut serve => break interrupted
                             .map_or_else(crate::client::check_signals, Err)
                             .and_then(|()| result.map_err(crate::session::gym_err)),
@@ -298,7 +297,6 @@ impl PyModel {
     }
 }
 
-/// Run settings 0.2 removed, each with what replaces it.
 const REMOVED_RUN_SETTINGS: [(&str, &str); 3] = [
     (
         "execution_horizon",
