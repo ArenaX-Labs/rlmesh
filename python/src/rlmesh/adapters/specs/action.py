@@ -44,8 +44,7 @@ class Actuator:
             of the range's middle. ``invert`` counts as a sign change here.
         binary: Snap the command to ``+1`` (open) or ``-1`` (close), or to the
             ends of an env range that is not symmetric about zero. A value
-            exactly on a ``threshold`` opens; exactly on the split without one,
-            it passes through unsnapped.
+            exactly on the split opens.
         clip: Clamp to this actuator's ``range``, on the env side only. The
             global ``Action.clip`` cannot do this for actuators of different
             ranges.

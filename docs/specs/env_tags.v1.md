@@ -151,7 +151,7 @@ A `binary` component's value is decided, then snapped. The _working range_ is th
 3. With no `threshold`, the split is the working range's middle. The command opens when `d` is at least what the same signs and scales make of that middle. That is zero on a range symmetric about zero, so the command opens when `d >= 0` there too.
 4. An open command is `1.0`, or the high end of the env's `range` when that range is not symmetric about zero. A closed one is `-1.0`, or the low end.
 
-With no `threshold`, a value exactly on the split passes through unsnapped. On a range symmetric about zero, or with no finite range, every step is the same as `invert` negating the value.
+A value exactly on the split opens, with a `threshold` or without one. On a range symmetric about zero, or with no finite range, every step is the same as `invert` negating the value.
 
 A `threshold` can put the split outside the working range, so that every value in it lands on one side. The resolver keeps the rule and reports it: a `caution` advisory names the actuator, the split and the range, and `explain()` marks the action line `(always closed: split at -0.5 is outside (0.0, 1.0))`. For example, a model with `invert` against an env with `range=(0, 1), binary, threshold=0.5` is always closed.
 

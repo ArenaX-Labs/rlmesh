@@ -22,9 +22,9 @@ What a resolve tolerated or applied (an allowed fit, a zero-filled optional inpu
 
 `invert` on a continuous actuator reflects the value within its working range, `low + high - value`. The working range is the env actuator's (by default the action space's bounds), else the model's. On a range symmetric about zero, such as `(-1, 1)`, that is negation, as it is with no finite range. A `flip_gripper` polarity reversal reverses the command the same way, in the continuous value, the binary decision and the snap.
 
-A `binary` actuator is decided with `invert` as a sign change and both sides' `threshold` subtracted, as on a symmetric range. With no `threshold`, its split is the working range's middle. It snaps to `-1` and `+1`, or to the env range's ends when that range is not symmetric about zero. A `threshold` that puts the split outside the working range is reported as a `caution` advisory and in `explain()`. [Env tags](../specs/env_tags.v1.md#binary-decisions) gives the steps.
+A `binary` actuator is decided with `invert` as a sign change and both sides' `threshold` subtracted, as on a symmetric range. With no `threshold`, its split is the working range's middle. It snaps to `-1` and `+1`, or to the env range's ends when that range is not symmetric about zero. A command exactly on the split opens; 2026.06 sent it on unsnapped when neither side declared a `threshold`. A `threshold` that puts the split outside the working range is reported as a `caution` advisory and in `explain()`. [Env tags](../specs/env_tags.v1.md#binary-decisions) gives the steps.
 
-So on a range symmetric about zero every pairing sends what it did under 2026.06, and no `invert` or binary snap sends a value outside an asymmetric env range. `scale` is a plain multiplier: a negative `scale` on a range that is not symmetric can still leave it.
+So on a range symmetric about zero every pairing sends what it did under 2026.06, except a binary command exactly on the split, and no `invert` or binary snap sends a value outside an asymmetric env range. `scale` is a plain multiplier: a negative `scale` on a range that is not symmetric can still leave it.
 
 ## Rotation Encodings
 

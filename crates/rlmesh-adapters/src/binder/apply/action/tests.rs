@@ -155,13 +155,13 @@ fn single_segment_corrections() {
             &[(0.5, 1.0)],
         ),
         (
-            "a raw zero without a threshold stays neutral",
+            "a raw zero without a threshold opens",
             None,
             false,
             None,
             None,
             true,
-            &[(0.0, 0.0), (0.2, 1.0), (-0.2, -1.0)],
+            &[(0.0, 1.0), (0.2, 1.0), (-0.2, -1.0)],
         ),
         (
             "corrections apply in scale, invert, threshold order",
@@ -217,6 +217,7 @@ fn a_binary_command_snaps_to_its_levels_at_the_working_range_middle() {
     plan.segments[0].working_range = Some((0.0, 1.0));
     plan.segments[0].binary_levels = (0.0, 1.0);
     assert_eq!(apply_one(&plan, 0.3), 0.0);
+    assert_eq!(apply_one(&plan, 0.5), 1.0);
     assert_eq!(apply_one(&plan, 0.6), 1.0);
     plan.segments[0].threshold = Some(0.25);
     assert_eq!(apply_one(&plan, 0.3), 1.0);
@@ -264,9 +265,7 @@ fn sign_change_reference(
         segment.invert,
         segment.threshold,
     );
-    if segment.binarize
-        && (segment.threshold.is_some() || segment.model_threshold.is_some() || value != 0.0)
-    {
+    if segment.binarize {
         value = if value >= 0.0 { 1.0 } else { -1.0 };
     }
     if let Some((low, high)) = segment.clip {

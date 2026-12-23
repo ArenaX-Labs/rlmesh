@@ -53,35 +53,28 @@ impl ActionPlan {
                 map_range(&mut piece, src_range, dst_range)?;
             }
             let reflect = segment.working_range.map_or(0.0, |(low, high)| low + high);
-            let mapped = piece;
-            let mut piece = apply_corrections(segment, &mapped, reflect, true);
-            if segment.binarize {
+            let mut piece = if segment.binarize {
                 // In the decision `invert` stays a sign change, so a declared `threshold` splits
                 // where it always has. Without one the split is the range's middle, carried through
                 // the same signs and scales.
-                let mut decision = apply_corrections(segment, &mapped, 0.0, true);
+                let mut decision = apply_corrections(segment, &piece, 0.0, true);
                 let thresholded = segment.threshold.is_some() || segment.model_threshold.is_some();
                 if !thresholded && reflect != 0.0 {
-                    let middle = apply_corrections(
-                        segment,
-                        &vec![(reflect / 2.0) as f32; mapped.len()],
-                        0.0,
-                        false,
-                    );
-                    let zero = apply_corrections(segment, &vec![0.0; mapped.len()], 0.0, false);
+                    let middle = vec![(reflect / 2.0) as f32; piece.len()];
+                    let middle = apply_corrections(segment, &middle, 0.0, false);
+                    let zero = apply_corrections(segment, &vec![0.0; piece.len()], 0.0, false);
                     for ((entry, middle), zero) in decision.iter_mut().zip(middle).zip(zero) {
                         *entry -= middle - zero;
                     }
                 }
                 let (low, high) = segment.binary_levels;
-                for (entry, decided) in piece.iter_mut().zip(decision) {
-                    // TODO: a value exactly on the split passes through unsnapped; a robot is only
-                    // ever given one of the two levels.
-                    if thresholded || decided != 0.0 || plan.drops_nonfinite {
-                        *entry = if decided >= 0.0 { high } else { low } as f32;
-                    }
+                for entry in &mut decision {
+                    *entry = if *entry >= 0.0 { high } else { low } as f32;
                 }
-            }
+                decision
+            } else {
+                apply_corrections(segment, &piece, reflect, true)
+            };
             if let Some((low, high)) = segment.clip {
                 let (low, high) = (low as f32, high as f32);
                 for entry in &mut piece {
