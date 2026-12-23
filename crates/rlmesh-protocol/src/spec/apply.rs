@@ -614,17 +614,10 @@ impl InputRow {
             let values: Vec<f64> = match fill.as_slice() {
                 [one] => vec![*one; n],
                 per => {
-                    let c = per.len();
-                    let plane = if chw { n / c } else { 1 };
-                    (0..n)
-                        .map(|i| {
-                            if chw {
-                                per[(i / plane) % c]
-                            } else {
-                                per[i % c]
-                            }
-                        })
-                        .collect()
+                    let each = if chw { 2 } else { 0 };
+                    let last = d.shape.iter().rev().take(each);
+                    let plane = last.map(|x| *x as usize).product::<usize>().max(1);
+                    (0..n).map(|i| per[(i / plane) % per.len()]).collect()
                 }
             };
             Tensor::from_f64(d.dtype, d.shape.clone(), &values)

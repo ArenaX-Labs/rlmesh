@@ -217,6 +217,36 @@ fn a_blank_camera_fills_each_channel_in_either_layout() {
 }
 
 #[test]
+fn a_blank_camera_has_the_type_and_the_frames_of_a_bound_one() {
+    let cameras = |at: &str| {
+        let entry = |more: &str| {
+            format!(
+                r#"{{"kind": "camera", "at": "{at}", "optional": true, "size": [2, 2],
+                    "layout": "chw"{more}}}"#
+            )
+        };
+        bound(
+            r#"{"cam": {"kind": "camera", "width": 2, "height": 2, "hz": 10, "send": "every"}}"#,
+            &format!(
+                r#"{{"hz": 10, "inputs": {{"plain": {}, "ranged": {}, "bytes": {}, "frames": {}}},
+                    "allow": ["blank", "rescale"]}}"#,
+                entry(""),
+                entry(r#", "range": [-1, 1]"#),
+                entry(r#", "dtype": "uint8", "scale": 2"#),
+                entry(r#", "offset": [-1, -2, -3], "history": 2"#),
+            ),
+        )
+    };
+    let (there, blank) = (cameras("cam"), cameras("nope"));
+    for name in ["plain", "ranged", "bytes", "frames"] {
+        let delivers = |b: &Binding| b.input(name).expect("entry").delivers.to_string();
+        assert_eq!(delivers(&blank), delivers(&there), "{name}");
+    }
+    let frame = [[-1.0; 4], [-2.0; 4], [-3.0; 4]].concat();
+    assert_eq!(input(&blank, "frames", &[]), frame.repeat(2));
+}
+
+#[test]
 fn a_unit_change_or_cast_touches_only_its_field() {
     let b = bound(
         &GRIPPER.replace(
