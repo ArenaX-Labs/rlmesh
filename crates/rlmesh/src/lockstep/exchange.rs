@@ -128,18 +128,18 @@ type Finished = futures::future::Shared<futures::future::BoxFuture<'static, Resu
 
 /// Registered before the work starts and kept until it ends: a later call on one of its lanes
 /// (empty: every lane), through any link, waits for it.
-struct Barrier {
+struct RunningCall {
     id: u64,
     handler: Weak<dyn LockstepHandler>,
     lanes: Vec<u32>,
     finished: Finished,
 }
 
-static BARRIERS: std::sync::Mutex<Vec<Barrier>> = std::sync::Mutex::new(Vec::new());
-static BARRIER_IDS: AtomicU64 = AtomicU64::new(0);
+static RUNNING_CALLS: std::sync::Mutex<Vec<RunningCall>> = std::sync::Mutex::new(Vec::new());
+static CALL_IDS: AtomicU64 = AtomicU64::new(0);
 
-fn barriers() -> std::sync::MutexGuard<'static, Vec<Barrier>> {
-    BARRIERS
+fn running_calls() -> std::sync::MutexGuard<'static, Vec<RunningCall>> {
+    RUNNING_CALLS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -163,17 +163,17 @@ pub(crate) fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_default()
 }
 
-/// Work that panicked or was dropped leaves the barrier, which fails every later call on its lanes.
-struct Done {
+/// Work that panicked or was dropped stays listed and fails every later call on its lanes.
+struct CallGuard {
     id: u64,
     tx: Option<tokio::sync::oneshot::Sender<Result<(), String>>>,
 }
 
-impl Done {
+impl CallGuard {
     fn finish(mut self, result: Result<(), String>) {
         if result.is_ok() {
             let id = self.id;
-            barriers().retain(|barrier| barrier.id != id);
+            running_calls().retain(|call| call.id != id);
         }
         if let Some(tx) = self.tx.take() {
             let _ = tx.send(result);
@@ -181,7 +181,7 @@ impl Done {
     }
 }
 
-impl Drop for Done {
+impl Drop for CallGuard {
     fn drop(&mut self) {
         if let Some(tx) = self.tx.take() {
             let _ = tx.send(Err("it was cancelled".into()));
@@ -191,7 +191,7 @@ impl Drop for Done {
 
 struct Admitted<T> {
     work: futures::future::BoxFuture<'static, Result<T, GymError>>,
-    done: Done,
+    done: CallGuard,
 }
 
 impl<T: Send + 'static> Admitted<T> {
@@ -278,7 +278,7 @@ impl DirectLink {
         self.handler.upgrade().ok_or_else(|| GymError::Stopped)
     }
 
-    /// The check and the barrier are one step, under one lock.
+    /// The check and the listing are one step, under one lock.
     async fn admit<T, W>(&self, lanes: &[u32], work: W) -> Result<Admitted<T>, GymError>
     where
         T: Send + 'static,
@@ -289,21 +289,19 @@ impl DirectLink {
         let mut work = Some(work);
         loop {
             let waits: Vec<Finished> = {
-                let mut all = barriers();
+                let mut all = running_calls();
                 if !self.open.load(Ordering::Acquire) {
                     return Err(closed_client());
                 }
-                all.retain(|barrier| {
-                    barrier.handler.strong_count() > 0
-                        && !matches!(barrier.finished.peek(), Some(Ok(())))
+                all.retain(|call| {
+                    call.handler.strong_count() > 0 && !matches!(call.finished.peek(), Some(Ok(())))
                 });
                 let waits: Vec<Finished> = all
                     .iter()
-                    .filter(|barrier| {
-                        Weak::ptr_eq(&barrier.handler, &self.handler)
-                            && overlap(&barrier.lanes, lanes)
+                    .filter(|call| {
+                        Weak::ptr_eq(&call.handler, &self.handler) && overlap(&call.lanes, lanes)
                     })
-                    .map(|barrier| barrier.finished.clone())
+                    .map(|call| call.finished.clone())
                     .collect();
                 if waits.is_empty() {
                     let handler = self.handler()?;
@@ -313,8 +311,8 @@ impl DirectLink {
                             rx.await
                                 .unwrap_or_else(|_| Err("it ended without a word".into()))
                         });
-                    let id = BARRIER_IDS.fetch_add(1, Ordering::Relaxed);
-                    all.push(Barrier {
+                    let id = CALL_IDS.fetch_add(1, Ordering::Relaxed);
+                    all.push(RunningCall {
                         id,
                         handler: self.handler.clone(),
                         lanes: lanes.to_vec(),
@@ -322,7 +320,7 @@ impl DirectLink {
                     });
                     return Ok(Admitted {
                         work: (work.take().expect("work runs once"))(handler),
-                        done: Done { id, tx: Some(tx) },
+                        done: CallGuard { id, tx: Some(tx) },
                     });
                 }
                 waits
