@@ -495,9 +495,8 @@ struct PairShared {
 #[derive(Default)]
 struct Resets {
     generation: u32,
-    /// Whether the lanes not in `apart` were reset.
-    every: bool,
-    apart: HashSet<u32>,
+    others_reset: bool,
+    exceptions: HashSet<u32>,
 }
 
 impl Resets {
@@ -509,23 +508,23 @@ impl Resets {
             };
         }
         if lanes.is_empty() {
-            self.every = reset;
-            self.apart.clear();
+            self.others_reset = reset;
+            self.exceptions.clear();
         }
         for &lane in lanes.iter().filter(|&&lane| lane < count) {
-            if reset == self.every {
-                self.apart.remove(&lane);
+            if reset == self.others_reset {
+                self.exceptions.remove(&lane);
             } else {
-                self.apart.insert(lane);
+                self.exceptions.insert(lane);
             }
         }
     }
 
     fn missing(&self, generation: u32, lanes: &[u32], count: u32) -> Option<u32> {
         let ours = self.generation == generation;
-        let missing = |lane: &u32| !ours || self.every == self.apart.contains(lane);
+        let missing = |lane: &u32| !ours || self.others_reset == self.exceptions.contains(lane);
         match lanes {
-            [] if ours && self.every && self.apart.is_empty() => None,
+            [] if ours && self.others_reset && self.exceptions.is_empty() => None,
             [] => (0..count).find(missing),
             _ => lanes.iter().copied().find(missing),
         }
