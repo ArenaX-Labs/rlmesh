@@ -112,40 +112,36 @@ def stacked(space: Any, items: Sequence[Any]) -> Any:
     return np.stack(items)
 
 
-def holds(kind: Any, space: Any) -> bool:
+def zipped(space: Any, items: Sequence[Any]) -> Any:
+    """The parts of ``items``, each a list."""
+    if isinstance(space, spaces.Dict):
+        return {
+            key: zipped(child, [item[key] for item in items])
+            for key, child in space.items()
+        }
     if isinstance(space, spaces.Tuple):
-        return any(isinstance(part, kind) or holds(kind, part) for part in space.spaces)
-    return False
+        return tuple(map(zipped, space.spaces, zip(*items, strict=True)))
+    return list(items)
 
 
 def random_model(
     r: random.Random, observations: Any, actions: Any, length: int, corners: list[str]
-) -> tuple[Any, str]:
-    """A model with one of ``corners``, which answers as :func:`answers`, and how it writes them."""
+) -> Any:
+    """A model with one of ``corners``, which answers as :func:`answers`."""
     corner = r.choice(corners)
-    ways = ["array"]
-    if corner.endswith("batch"):
-        ways = ["array", "list"]
-        if not isinstance(actions, spaces.Tuple):
-            ways.append("tuple")
-    elif corner != "predict" and not (
-        isinstance(actions, spaces.Dict) or holds(spaces.Dict, actions)
-    ):
-        ways = ["array", "list"]
-    if (
-        corner != "predict"
-        and isinstance(actions, spaces.Tuple)
-        and not holds((spaces.Dict, spaces.Tuple), actions)
-    ):
-        ways.append("zip")
-    whole = r.choice(ways)
-    print(f"{corner}, written as {whole}: {observations} -> {actions}")
-    write = {
-        "array": lambda items: stacked(actions, items),
-        "list": list[Any],
-        "tuple": tuple[Any, ...],
-        "zip": lambda items: tuple(zip(*items, strict=True)),
-    }[whole]
+    ways: dict[str, Callable[[list[Any]], Any]] = {
+        "an array": lambda items: stacked(actions, items),
+        "a list": list,
+        "parts": lambda items: zipped(actions, items),
+    }
+    if corner.endswith("batch") and not isinstance(actions, spaces.Tuple):
+        ways["a tuple"] = tuple
+    way = r.choice(list(ways))
+    within = (
+        r.choice(["an array", "a list"]) if way in ("a list", "a tuple") else "an array"
+    )
+    print(f"{corner}, written as {way} of {within}: {observations} -> {actions}")
+    write, write_chunk = ways[way], ways[within]
     seen, drawn = copy.deepcopy(observations), copy.deepcopy(actions)
 
     def offered(observation: Any) -> list[Any]:
@@ -161,11 +157,11 @@ def random_model(
         ),
         "predict_chunk": lambda _, one: write(offered(one)),
         "predict_chunk_batch": lambda _, batch: write(
-            [stacked(actions, offered(row)) for row in rows_of(seen, batch)]
+            [write_chunk(offered(row)) for row in rows_of(seen, batch)]
         ),
     }
     members = {corner.partition(" ")[0]: corner_of[corner]}
-    return type("Digest", (rlmesh.numpy.Model,), members)(), whole
+    return type("Digest", (rlmesh.numpy.Model,), members)()
 
 
 def policy_of(observations: Any, actions: Any, length: int) -> Policy:
@@ -175,15 +171,6 @@ def policy_of(observations: Any, actions: Any, length: int) -> Policy:
         return answers(drawn, fingerprint(seen, before[-1]), length)
 
     return policy
-
-
-def may_mean_either(actions: Any, items: int, whole: str) -> bool:
-    """A list of as many tuples as a Tuple has parts, which rlmesh refuses."""
-    return (
-        isinstance(actions, spaces.Tuple)
-        and whole == "list"
-        and items == len(actions.spaces) > 1
-    )
 
 
 class Watch(rlmesh.RunHooks):
@@ -265,10 +252,7 @@ def test_run(r: random.Random, case: int, opened: ExitStack) -> None:
     corners = ["predict", "predict_batch"]
     if length > 1:
         corners = ["predict_chunk", "predict_chunk_batch"]
-    if lanes > 1 and isinstance(actions, spaces.Tuple):
-        # How many copies share a call decides whether a list of them is refused.
-        corners = corners[:1]
-    model, whole = random_model(r, observations, actions, length, corners)
+    model = random_model(r, observations, actions, length, corners)
     replan_every, latency = random_clock(r, length)
     cap = r.choice([None, None, 1, 3, 6])
     seeds = r.sample(range(1000), r.randint(1, 8))
@@ -290,21 +274,13 @@ def test_run(r: random.Random, case: int, opened: ExitStack) -> None:
     if model_served:
         runner = rlmesh.numpy.Model(opened.enter_context(served_model(model)))
     watch = Watch(observations, actions)
-
-    def run() -> rlmesh.RunResult:
-        return runner.run(
-            target,
-            seeds=seeds,
-            max_episode_steps=cap,
-            clock=rlmesh.Clock.stepped(replan_every=replan_every, latency=latency),
-            hooks=watch,
-        )
-
-    asks_for_more = "predict_chunk" in vars(type(model)) and replan_every + latency > 1
-    if asks_for_more and may_mean_either(actions, length, whole):
-        with pytest.raises(Exception, match="can mean"):
-            run()
-        return
+    result = runner.run(
+        target,
+        seeds=seeds,
+        max_episode_steps=cap,
+        clock=rlmesh.Clock.stepped(replan_every=replan_every, latency=latency),
+        hooks=watch,
+    )
     plain = DigestEnv(observations, actions, **options)
     policy = policy_of(observations, actions, length)
     wanted = [
@@ -313,7 +289,30 @@ def test_run(r: random.Random, case: int, opened: ExitStack) -> None:
         )
         for seed in seeds
     ]
-    agrees(run().episodes, watch, wanted)
+    agrees(result.episodes, watch, wanted)
+    played_only(envs, wanted)
+
+
+@cases(25)
+def test_copies_that_share_a_call(
+    r: random.Random, case: int, opened: ExitStack
+) -> None:
+    """Copies end at different times, so the number of rows in a shared call keeps changing."""
+    observations = random_space(r, action=False)
+    actions = spaces.Tuple(
+        [random_space(r, action=True) for _ in range(r.randint(1, 3))]
+    )
+    lanes = r.randint(3, 5)
+    seeds = r.sample(range(1000), 3 * lanes)
+    print(f"{lanes=} {seeds=}")
+    model = random_model(r, observations, actions, 1, ["predict_batch"])
+    envs = [DigestEnv(observations, actions, salt=case) for _ in range(lanes)]
+    watch = Watch(observations, actions)
+    result = model.run(served(opened, envs), seeds=seeds, hooks=watch)
+    plain = DigestEnv(observations, actions, salt=case)
+    policy = policy_of(observations, actions, 1)
+    wanted = [plain_episode(plain, seed, policy) for seed in seeds]
+    agrees(result.episodes, watch, wanted)
     played_only(envs, wanted)
 
 
@@ -323,7 +322,7 @@ def test_bind(r: random.Random, case: int) -> None:
     actions = random_space(r, action=True)
     length = r.choice([1, 1, 3, 5])
     corners = ["predict", "predict_batch"] if length == 1 else ["predict_chunk_batch"]
-    model, _ = random_model(r, observations, actions, length, corners)
+    model = random_model(r, observations, actions, length, corners)
     replan_every = r.randint(1, length)
     seeds = r.sample(range(1000), r.randint(1, 6))
     print(f"{length=} {replan_every=} {seeds=}")
@@ -355,7 +354,7 @@ def test_vector_env(r: random.Random, case: int, opened: ExitStack) -> None:
     actions = random_space(r, action=True)
     lanes = r.randint(2, 4)
     corners = ["predict of a vector env", "predict_batch"]
-    model, whole = random_model(r, observations, actions, 1, corners)
+    model = random_model(r, observations, actions, 1, corners)
     episodes = r.randint(1, 9)
     remote = r.random() < 0.4
     print(f"{lanes=} {episodes=} {remote=}")
@@ -368,10 +367,6 @@ def test_vector_env(r: random.Random, case: int, opened: ExitStack) -> None:
     vector = vector_of(make())
     target = served(opened, vector) if remote else vector
     watch = Watch(observations, actions)
-    if may_mean_either(actions, lanes, whole):
-        with pytest.raises(Exception, match="can mean"):
-            model.run(target, episodes=episodes)
-        return
     result = model.run(target, episodes=episodes, hooks=watch)
     agrees(
         result.episodes,
@@ -389,7 +384,7 @@ def test_chunks_on_a_vector_env(r: random.Random, case: int) -> None:
     observations = spaces.Box(-1.0, 1.0, (3,), np.float32)
     actions = spaces.Box(-1.0, 1.0, (r.randint(1, 4),), np.float32)
     lanes, length = r.randint(2, 4), r.randint(2, 8)
-    model, _ = random_model(r, observations, actions, length, ["predict_chunk_batch"])
+    model = random_model(r, observations, actions, length, ["predict_chunk_batch"])
     replan_every, latency = random_clock(r, length)
     episodes = r.randint(1, 8)
     print(f"{lanes=} {length=} {replan_every=} {latency=} {episodes=}")
@@ -463,7 +458,7 @@ def test_hooks_that_end_episodes_and_runs(
     hooks = [
         Ends(f"hook {n}", plan, observations, actions) for n, plan in enumerate(plans)
     ]
-    model, _ = random_model(r, observations, actions, 1, ["predict"])
+    model = random_model(r, observations, actions, 1, ["predict"])
     envs = [DigestEnv(observations, actions, salt=case) for _ in range(lanes)]
     target = served(opened, envs) if lanes > 1 else envs[0]
     result = model.run(target, seeds=seeds, hooks=hooks)
@@ -499,7 +494,7 @@ def test_hooks_that_end_episodes_and_runs(
 def test_run_routes(r: random.Random, case: int, opened: ExitStack) -> None:
     observations = random_space(r, action=False)
     actions = random_space(r, action=True)
-    model, _ = random_model(r, observations, actions, 1, ["predict"])
+    model = random_model(r, observations, actions, 1, ["predict"])
     routes = r.randint(1, 3)
     seeds = r.sample(range(1000), r.randint(routes, 8))
     cap = r.choice([None, 3])
@@ -633,7 +628,7 @@ def test_the_recorders_files(
     monkeypatch.chdir(tmp_path)
     observations = random_space(r, action=False)
     actions = random_space(r, action=True)
-    model, _ = random_model(r, observations, actions, 1, ["predict"])
+    model = random_model(r, observations, actions, 1, ["predict"])
     lanes, runs = r.choice([1, 2, 4]), r.randint(1, 2)
     seeds = r.sample(range(1000), r.randint(runs, 8))
     print(f"{lanes=} {runs=} {seeds=}")
