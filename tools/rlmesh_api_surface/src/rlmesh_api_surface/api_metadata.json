@@ -1074,8 +1074,6 @@
   "implementation_modules": [
     "rlmesh.adapters.adapter",
     "rlmesh.adapters.constants",
-    "rlmesh.adapters.constants.parts",
-    "rlmesh.adapters.constants.roles",
     "rlmesh.adapters.resolver",
     "rlmesh.adapters.rotations",
     "rlmesh.adapters.specs",
