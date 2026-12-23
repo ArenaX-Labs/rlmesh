@@ -1,16 +1,9 @@
 #include <math.h>
-#include <rlmesh.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-static int failures;
-#define CHECK(x)                                                                                \
-  do {                                                                                          \
-    if (!(x)) {                                                                                 \
-      fprintf(stderr, "%s:%d: %s (%s)\n", __FILE__, __LINE__, #x, rlmesh_last_error_message()); \
-      ++failures;                                                                               \
-    }                                                                                           \
-  } while (0)
+
+#include "check.h"
+
 typedef struct State {
   int resets, steps, closes, starts, ends, episode_ends, hook_steps, frees, levels;
   bool abort_step;

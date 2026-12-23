@@ -1,21 +1,14 @@
 #define _POSIX_C_SOURCE 200809L
 #include <math.h>
 #include <pthread.h>
-#include <rlmesh.h>
 #include <stdatomic.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
-static atomic_int failures;
-#define CHECK(x)                                                                                \
-  do {                                                                                          \
-    if (!(x)) {                                                                                 \
-      fprintf(stderr, "%s:%d: %s (%s)\n", __FILE__, __LINE__, #x, rlmesh_last_error_message()); \
-      atomic_fetch_add(&failures, 1);                                                           \
-    }                                                                                           \
-  } while (0)
+
+#include "check.h"
+
 typedef struct State {
   atomic_int steps;
   RLMeshRemoteEnv* remote;
@@ -342,6 +335,6 @@ int main(void) {
   rlmesh_env_free(env2);
   rlmesh_env_free(env);
   rlmesh_space_free(space);
-  if (atomic_load(&failures) == 0) puts("C remote facade OK");
-  return atomic_load(&failures) ? 1 : 0;
+  if (failures == 0) puts("C remote facade OK");
+  return failures ? 1 : 0;
 }

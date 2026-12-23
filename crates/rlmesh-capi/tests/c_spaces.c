@@ -1,18 +1,7 @@
 #include <math.h>
-#include <rlmesh.h>
-#include <stdio.h>
 #include <string.h>
 
-static int failures = 0;
-
-#define CHECK(cond)                                                                            \
-  do {                                                                                         \
-    if (!(cond)) {                                                                             \
-      fprintf(stderr, "%s:%d: CHECK(%s) failed (last error: %s)\n", __FILE__, __LINE__, #cond, \
-              rlmesh_last_error_message());                                                    \
-      ++failures;                                                                              \
-    }                                                                                          \
-  } while (0)
+#include "check.h"
 
 static int str_eq(RLMeshStr s, const char* expected) {
   return s.len == strlen(expected) && memcmp(s.data, expected, s.len) == 0;

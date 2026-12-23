@@ -1,15 +1,9 @@
-#include <rlmesh.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-static int failures, loads, loaded_reads, model_closes, model_frees, predicts;
-#define CHECK(x)                                                                                \
-  do {                                                                                          \
-    if (!(x)) {                                                                                 \
-      fprintf(stderr, "%s:%d: %s (%s)\n", __FILE__, __LINE__, #x, rlmesh_last_error_message()); \
-      ++failures;                                                                               \
-    }                                                                                           \
-  } while (0)
+
+#include "check.h"
+
+static int loads, loaded_reads, model_closes, model_frees, predicts;
 static const RLMeshValue* get(const RLMeshValue* v, const char* k) {
   const RLMeshValue* out = NULL;
   CHECK(rlmesh_value_dict_get(v, rlmesh_str(k), &out) == RLMESH_OK && out);

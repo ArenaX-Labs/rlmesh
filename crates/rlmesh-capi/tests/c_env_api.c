@@ -1,16 +1,8 @@
 #include <math.h>
-#include <rlmesh.h>
-#include <stdio.h>
 #include <string.h>
 
-static int failures;
-#define CHECK(x)                                              \
-  do {                                                        \
-    if (!(x)) {                                               \
-      fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); \
-      ++failures;                                             \
-    }                                                         \
-  } while (0)
+#include "check.h"
+
 typedef struct State {
   int closes;
   int frees;

@@ -1,19 +1,12 @@
 #define _POSIX_C_SOURCE 200809L
 #include <pthread.h>
-#include <rlmesh.h>
 #include <stdatomic.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-static atomic_int failures;
-#define CHECK(x)                                              \
-  do {                                                        \
-    if (!(x)) {                                               \
-      fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); \
-      ++failures;                                             \
-    }                                                         \
-  } while (0)
+
+#include "check.h"
+
 typedef struct State {
   RLMeshSpace* space;
   RLMeshEnvFactory* factory;
