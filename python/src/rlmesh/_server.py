@@ -240,6 +240,8 @@ class EnvServer:
         self._finalizer = weakref.finalize(
             self, _stop_server, self._server, os.getpid()
         )
+        # `_exit` stops it when the program ends, after the bindings that may use it.
+        self._finalizer.atexit = False
         env_servers.add(self)
 
     @property

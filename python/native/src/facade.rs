@@ -252,7 +252,7 @@ impl PyFacadeHooks {
         call: impl for<'py> FnOnce(Python<'py>, &Bound<'py, PyAny>) -> PyResult<()>,
     ) -> rlmesh::Result<()> {
         crate::gate::attach(|py| call(py, self.relay.bind(py))).map_err(|err| {
-            let native = rlmesh::Error::Internal(err.to_string());
+            let native = rlmesh::Error::Internal(crate::types::py_err_shown(&err));
             self.error.keep_first(err);
             native
         })
@@ -487,7 +487,7 @@ impl PyEnvTarget {
         })
     }
     fn failed(&self, err: PyErr) -> rlmesh::Error {
-        let error = rlmesh::Error::Internal(err.to_string());
+        let error = rlmesh::Error::Internal(crate::types::py_err_shown(&err));
         self.error.keep_first(err);
         error
     }

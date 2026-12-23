@@ -85,6 +85,11 @@ pub(crate) fn py_err_text(err: &PyErr) -> String {
     crate::gate::attach(|py| raw_exception_text(err.value(py)))
 }
 
+/// `err` as `Type: message`. Its `__str__` may be a user's, so this enters Python.
+pub(crate) fn py_err_shown(err: &PyErr) -> String {
+    crate::gate::attach(|_| err.to_string())
+}
+
 pub fn inherited(what: &str) -> PyErr {
     let err = rlmesh_session::SessionError::Forked;
     PyRuntimeError::new_err(format!(

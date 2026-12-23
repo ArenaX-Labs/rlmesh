@@ -43,7 +43,7 @@ impl PyPredict {
         };
         crate::gate::attach(|py| callback.call0(py))
             .map(|_| ())
-            .map_err(|err| RLMeshError::Internal(err.to_string()))
+            .map_err(|err| RLMeshError::Internal(crate::types::py_err_shown(&err)))
     }
 }
 

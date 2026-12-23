@@ -65,6 +65,10 @@ pub(crate) fn interrupt_waits() -> bool {
 #[allow(unsafe_code)]
 pub(crate) fn check_signals() -> PyResult<()> {
     take_deferred()?;
+    // A robot's call waits on; signals are the main thread's anyway.
+    if crate::gate::would_stop() {
+        return Ok(());
+    }
     crate::gate::try_attach(|py| {
         // SAFETY: attached. It does nothing in any thread but the main one.
         if unsafe { pyo3::ffi::Py_MakePendingCalls() } < 0 {

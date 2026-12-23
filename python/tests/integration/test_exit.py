@@ -8,6 +8,7 @@ import sys
 import textwrap
 
 import pytest
+import rlmesh
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX threads")
 
@@ -98,6 +99,16 @@ KINDS = {
                 stay()
         run(hooks=Hooks())
     """,
+    "an error's text": """
+        class Slow(Exception):
+            def __str__(self):
+                stay()
+                return "slow"
+        class Hooks(rlmesh.RunHooks):
+            def on_step(self, event):
+                raise Slow
+        run(hooks=Hooks())
+    """,
     "a warning": """
         import warnings
         warnings.simplefilter("always")
@@ -175,9 +186,12 @@ KINDS = {
 }
 
 
-def _ends(program: str, *, timeout: float = 30) -> subprocess.CompletedProcess[str]:
+def _ends(
+    program: str, *args: str, before: str = "", after: str = "", timeout: float = 60
+) -> subprocess.CompletedProcess[str]:
+    whole = f"{before}\n{PRELUDE}{textwrap.dedent(program)}{after}"
     return subprocess.run(
-        [sys.executable, "-c", PRELUDE + textwrap.dedent(program)],
+        [sys.executable, "-c", whole, *args],
         capture_output=True,
         text=True,
         timeout=timeout,
@@ -235,23 +249,39 @@ def test_an_idle_serve_and_an_idle_binding_are_not_waited_for() -> None:
 
 def test_a_server_is_stopped_before_the_gate_closes_whoever_registered_first() -> None:
     # The hook of `weakref` is older than rlmesh's here, so it runs after it.
-    ended = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import atexit, weakref\n"
-            "class Mine: pass\n"
-            "mine = Mine()\n"
-            "atexit.register(lambda: print(server._finalizer.alive))\n"
-            "weakref.finalize(mine, int)\n"
-            + PRELUDE
-            + "server = rlmesh.EnvServer(Env(), ':0/env')\nserver.start()\n",
-        ],
-        capture_output=True,
-        text=True,
-        timeout=60,
+    ended = _ends(
+        """
+        server = rlmesh.EnvServer(Env(), ":0/env")
+        server.start()
+        """,
+        before="""
+import atexit, weakref
+class Mine: pass
+mine = Mine()
+atexit.register(lambda: print(server._finalizer.alive))
+weakref.finalize(mine, int)
+""",
     )
     assert (ended.returncode, ended.stdout, ended.stderr) == (0, "False\n", "")
+
+
+def test_a_binding_closes_before_the_server_it_uses() -> None:
+    ended = _ends(
+        """
+        class Says(Model):
+            def on_episode_end(self, episode_id=""):
+                print("binding closes", flush=True)
+        class Closes(Env):
+            def close(self):
+                print("env closes", flush=True)
+        server = rlmesh.EnvServer(Closes(), ":0/env")
+        server.start()
+        binding = Says().bind(server.address)
+        binding.reset()
+        """
+    )
+    assert ended.returncode == 0, ended.stderr
+    assert ended.stdout == "binding closes\nenv closes\n"
 
 
 def test_a_long_wait_says_what_it_waits_for_and_a_longer_one_ends() -> None:
@@ -263,7 +293,7 @@ def test_a_long_wait_says_what_it_waits_for_and_a_longer_one_ends() -> None:
                 return super().step(action)
         run(env=Slow())
         assert inside.wait(20)
-        print(_exit._leave_python(native), flush=True)
+        print(_exit._leave_python(native, _exit._LIMIT_S), flush=True)
         os._exit(0)
     """
     waited = _ends(program.format(limit=20))
@@ -307,7 +337,7 @@ def test_a_forked_child_does_not_wait_for_its_parents_threads() -> None:
         assert inside.wait(20)
         child = os.fork()
         if child == 0:
-            print(_exit._leave_python(native), flush=True)
+            print(_exit._leave_python(native, _exit._LIMIT_S), flush=True)
             os._exit(0)
         os.waitpid(child, 0)
         os._exit(0)
@@ -355,7 +385,7 @@ def test_what_could_never_end_is_refused_once_the_gate_is_closed() -> None:
         binding = Model().bind(Env())
         binding.reset()
         server = rlmesh.EnvServer(Env(), ":0/env")
-        _exit._leave_python(native)
+        _exit._leave_python(native, _exit._LIMIT_S)
         for call in (binding.step, server.start, lambda: Model().run(Env()),
                      lambda: Model().bind(Env())):
             try:
@@ -367,3 +397,125 @@ def test_what_could_never_end_is_refused_once_the_gate_is_closed() -> None:
     )
     assert ended.returncode == 0, ended.stderr
     assert ended.stdout.count("Python is shutting down") == 4, ended.stdout
+
+
+HALT = """
+import atexit, threading, weakref
+stop, guard, made = threading.Event(), threading.Lock(), {}
+def halt():
+    stop.set()
+    made["thread"].join()
+    print("joined", flush=True)
+"""
+
+
+@pytest.mark.parametrize(
+    "older",
+    [
+        "atexit.register(halt)",
+        "class Mine: pass\nmine = Mine()\nweakref.finalize(mine, halt)",
+        "atexit.register(lambda: guard.acquire() and print('joined', flush=True))",
+    ],
+)
+def test_a_thread_goes_on_for_an_exit_hook_older_than_rlmesh(older: str) -> None:
+    program = """
+        remote = rlmesh.numpy.RemoteEnv(sys.argv[1])
+        remote.reset()
+        def drive():
+            while not stop.is_set():
+                with guard:
+                    remote.step(np.zeros(1, np.float32))
+                stepped.set()
+        stepped = threading.Event()
+        made["thread"] = threading.Thread(target=drive, daemon=True)
+        made["thread"].start()
+        assert stepped.wait(20)
+        print("ends", flush=True)
+    """
+
+    class Env:
+        observation_space = action_space = rlmesh.spaces.Box(-1, 1, (1,), "float32")
+
+        def reset(self, **_: object) -> tuple[list[float], dict[str, object]]:
+            return [0.0], {}
+
+        def step(
+            self, action: object
+        ) -> tuple[list[float], float, bool, bool, dict[str, object]]:
+            return [0.0], 0.0, False, False, {}
+
+        def close(self) -> None:
+            pass
+
+    with rlmesh.EnvServer(Env(), "127.0.0.1:0") as server:
+        server.start()
+        ended = _ends(program, server.address, before=HALT + older)
+    assert (ended.returncode, ended.stdout) == (0, "ends\njoined\n"), ended.stderr
+
+
+def test_a_robots_call_in_another_thread_goes_on_past_the_gate() -> None:
+    ended = _ends(
+        """
+        from rlmesh.numpy import realtime
+        host = realtime.Host()
+        robot = realtime.Robot("cart", session=host)
+        robot.add("wheel", {"kind": "joints", "names": ["axle"], "fields": ["pos"],
+                            "hz": 100, "command": "velocity", "safe": "brake"})
+        robot.connect()
+        robot.estop("button")
+        host.close()
+        _exit._leave_python(native, _exit._LIMIT_S)
+        # No host answers it, so it looks for signals until its timeout.
+        call = threading.Thread(target=robot.clear_estop, kwargs={"timeout": 0.5}, daemon=True)
+        call.start()
+        call.join(20)
+        print(call.is_alive(), flush=True)
+        os._exit(0)
+        """
+    )
+    assert ended.stdout == "False\n", ended.stderr
+
+
+@pytest.mark.parametrize(
+    "disturbed",
+    [
+        "sys.stderr.close()",
+        "class Stops:\n"
+        "    def _finalizer(self): raise KeyboardInterrupt\n"
+        "_exit.env_servers = [Stops()]",
+    ],
+)
+def test_the_exit_waits_for_a_step_whatever_comes_between(disturbed: str) -> None:
+    ended = _ends(
+        """
+        _exit._TELL_S = 0.05
+        class Slow(Env):
+            def step(self, action):
+                stay(1.0)
+                return super().step(action)
+        run(env=Slow())
+        assert inside.wait(20)
+        """,
+        after=disturbed + "\nprint('ends', flush=True)\n",
+    )
+    assert (ended.returncode, ended.stdout) == (0, "ends\n"), ended.stderr
+
+
+def test_ctrl_c_ends_the_wait_for_a_binding_that_does_not_close() -> None:
+    ended = _ends(
+        """
+        _exit._LIMIT_S = 1000
+        leaving, leave_python = threading.Event(), _exit._leave_python
+        _exit._leave_python = lambda *args: (leaving.set(), leave_python(*args))
+        class Stuck(Model):
+            def on_episode_end(self, episode_id=""):
+                os.kill(os.getpid(), signal.SIGINT)
+                leaving.wait()
+                os.kill(os.getpid(), signal.SIGINT)
+                threading.Event().wait()
+        binding = Stuck().bind(Env())
+        binding.reset()
+        print("ends", flush=True)
+        """
+    )
+    assert (ended.returncode, ended.stdout) == (0, "ends\n"), ended.stderr

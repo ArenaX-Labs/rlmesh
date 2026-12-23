@@ -4,8 +4,9 @@ Before 3.14 Python ends a thread that runs on past this point by unwinding its s
 aborts the process when native code called into the thread's Python. Windows ends threads
 without unwinding them, so nothing waits there.
 
-A thread whose code waits for other threads of rlmesh, a ``step`` that starts a run of its own
-for example, cannot finish then. The exit gives it up after 5 s, and the program may still abort.
+The exit gives a ``step`` up that takes longer than 5 s, or that waits for other threads of
+rlmesh, as one that starts a run of its own does. The program may then still abort. So it may when
+an older exit hook takes longer than 1 s: rlmesh's threads go on then, as it may wait for them.
 """
 
 from __future__ import annotations
@@ -31,66 +32,75 @@ serving_models: weakref.WeakValueDictionary[int, ModelBase[Any, Any]] = (
 bindings: weakref.WeakSet[Binding[Any, Any]] = weakref.WeakSet()
 env_servers: weakref.WeakSet[EnvServer] = weakref.WeakSet()
 
+#: For the bindings' close and for the threads in a user's code, together.
 _LIMIT_S = 5.0
 _TELL_S = 1.0
 
 
-def _close_bindings() -> None:
-    """Close every binding still open.
+def _at_exit() -> None:
+    left = _LIMIT_S
+    try:
+        # After a Ctrl-C the threads are still waited for; another one ends that too.
+        with contextlib.suppress(KeyboardInterrupt):
+            # A binding may drive a model or an env that this process serves.
+            left = _close_bindings(left)
+            for model in list(serving_models.values()):
+                with contextlib.suppress(Exception):
+                    model.close()
+            for server in list(env_servers):
+                # Called through `detach`, as `weakref` ends its finalizers in an exit hook of its own.
+                held = server._finalizer.detach()  # pyright: ignore[reportPrivateUsage]
+                if held is not None:
+                    with contextlib.suppress(Exception):
+                        held[1](*held[2])
+    finally:
+        native = sys.modules.get("rlmesh._rlmesh")
+        if sys.version_info < (3, 14) and os.name == "posix" and native is not None:
+            try:
+                with contextlib.suppress(KeyboardInterrupt):
+                    _leave_python(native, left)
+            finally:
+                native.close_gate(sealed=True)
+
+
+def _close_bindings(limit: float) -> float:
+    """Close every binding still open, and return what is left of ``limit``.
 
     The traceback of an uncaught error keeps a function's bindings until Python ends the threads
-    their close needs, and then the close never returns. An env or a hook that is stuck gets
-    ``_LIMIT_S`` for all of them.
+    their close needs, and then the close never returns.
     """
-    ends = time.monotonic() + _LIMIT_S
+    ends = time.monotonic() + limit
     closed = [
         binding._native.close_at_exit(max(0.0, ends - time.monotonic()))  # pyright: ignore[reportPrivateUsage]
         for binding in list(bindings)
     ]
     if not all(closed):
-        print(
-            f"rlmesh: a binding did not close within {_LIMIT_S:g} s; "
-            "the program ends without it",
-            file=sys.stderr,
-            flush=True,
-        )
+        _say(f"a binding did not close within {limit:g} s; the program ends without it")
+    return max(0.0, ends - time.monotonic())
 
 
-def _at_exit() -> None:
-    _close_bindings()
-    for model in list(serving_models.values()):
-        with contextlib.suppress(Exception):
-            model.close()
-    for server in list(env_servers):
-        with contextlib.suppress(Exception):
-            server._finalizer()  # pyright: ignore[reportPrivateUsage]
-    if sys.version_info < (3, 14) and os.name == "posix":
-        native = sys.modules.get("rlmesh._rlmesh")
-        if native is not None:
-            with contextlib.suppress(KeyboardInterrupt):
-                _leave_python(native)
-            native.close_gate(sealed=True)
-
-
-def _leave_python(native: Any) -> bool:
+def _leave_python(native: Any, limit: float) -> bool:
     """Keep rlmesh's threads out of Python from here on, once those in a user's code are out."""
     native.close_gate()
     began = time.monotonic()
     told = False
     while threads := native.threads_inside():
         waited = time.monotonic() - began
-        if waited > _LIMIT_S:
+        if waited > limit:
             return False
         if waited > _TELL_S and not told:
             told = True
-            print(
-                f"rlmesh: waiting up to {_LIMIT_S:g} s for {_what_runs(threads)} to return "
-                "before Python exits; Ctrl-C ends the wait",
-                file=sys.stderr,
-                flush=True,
+            _say(
+                f"waiting up to {limit:.0f} s for {_what_runs(threads)} to return "
+                "before Python exits; Ctrl-C ends the wait"
             )
         time.sleep(0.001)
     return True
+
+
+def _say(text: str) -> None:
+    with contextlib.suppress(Exception):
+        print(f"rlmesh: {text}", file=sys.stderr, flush=True)
 
 
 def _what_runs(threads: list[int]) -> str:
@@ -106,7 +116,8 @@ _ = atexit.register(_at_exit)
 
 
 def _forget() -> None:
-    # They serve on the parent's threads, which a forked child does not have.
+    # They run on the parent's threads, which a forked child does not have.
+    bindings.clear()
     serving_models.clear()
     env_servers.clear()
 

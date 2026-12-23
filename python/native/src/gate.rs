@@ -2,7 +2,7 @@
 //!
 //! Python before 3.14 ends a thread that asks for its lock while it shuts down by unwinding the
 //! thread's stack, which Rust frames do not survive. Once the gate is closed, every thread but
-//! the one that closed it stops here instead, for good and without Python's lock.
+//! the one that closed it stops here instead, without Python's lock.
 
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)]
 
@@ -10,7 +10,8 @@ use std::cell::Cell;
 use std::ffi::c_ulong;
 use std::sync::atomic::Ordering::SeqCst;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize};
-use std::sync::{Arc, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, MutexGuard, OnceLock, PoisonError, Weak};
+use std::time::{Duration, Instant};
 
 use pyo3::prelude::*;
 #[cfg(feature = "stub-gen")]
@@ -19,6 +20,7 @@ use pyo3_stub_gen::derive::gen_stub_pyfunction;
 static CLOSED: AtomicBool = AtomicBool::new(false);
 /// Closed also for a call from within a user's code, which may only finish before.
 static SEALED: AtomicBool = AtomicBool::new(false);
+static SEALED_AT: OnceLock<Instant> = OnceLock::new();
 static THREADS: AtomicPtr<Threads> = AtomicPtr::new(std::ptr::null_mut());
 
 struct Threads {
@@ -100,22 +102,72 @@ fn enter() -> Inside {
     });
     if stops == Ok(true) {
         park();
+        let _ = THIS.try_with(|this| this.depth.fetch_add(1, SeqCst));
     }
     Inside
 }
 
-fn park() -> ! {
+/// How long a thread stays here at least. Python begins to end threads right after our exit hook,
+/// unless hooks older than ours still run.
+const PATIENCE: Duration = Duration::from_secs(1);
+
+/// Stops for good once Python ends its threads. An older exit hook may wait for this thread, or
+/// for a lock its user's code holds: it goes on while such a hook runs.
+fn park() {
     #[cfg(unix)]
-    if holds_python() {
-        // SAFETY: it holds Python's lock, and never runs Python code again.
+    let held = holds_python().then(|| {
+        // SAFETY: it holds Python's lock.
         #[allow(unsafe_code)]
         unsafe {
-            pyo3::ffi::PyEval_SaveThread();
+            pyo3::ffi::PyEval_SaveThread()
+        }
+    });
+    while !SEALED_AT.get().is_some_and(|at| at.elapsed() > PATIENCE) || python_ends() {
+        std::thread::park_timeout(Duration::from_millis(20));
+    }
+    #[cfg(unix)]
+    if let Some(state) = held {
+        // SAFETY: the state this thread gave back above.
+        #[allow(unsafe_code)]
+        unsafe {
+            pyo3::ffi::PyEval_RestoreThread(state);
         }
     }
-    loop {
-        std::thread::park();
+}
+
+/// Whether Python has begun to end other threads, or has ended. `false` where it cannot be asked:
+/// a program that aborts is better than one that hangs.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn python_ends() -> bool {
+    use std::ffi::{c_char, c_int, c_void};
+    type Ask = extern "C" fn() -> c_int;
+    unsafe extern "C" {
+        fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
     }
+    // `RTLD_DEFAULT`
+    const EVERYWHERE: isize = if cfg!(target_os = "linux") { 0 } else { -2 };
+    // One is public from 3.13 on, the other is there before.
+    static ASK: OnceLock<Option<Ask>> = OnceLock::new();
+    let ask = ASK.get_or_init(|| {
+        [c"Py_IsFinalizing", c"_Py_IsFinalizing"]
+            .into_iter()
+            .find_map(|name| {
+                // SAFETY: a lookup by name; both are `int f(void)`, for any thread at any time.
+                unsafe {
+                    let found = dlsym(EVERYWHERE as *mut c_void, name.as_ptr());
+                    std::mem::transmute::<*mut c_void, Option<Ask>>(found)
+                }
+            })
+    });
+    // SAFETY: any thread may ask it, at any time.
+    let runs = unsafe { pyo3::ffi::Py_IsInitialized() != 0 };
+    !runs || ask.is_some_and(|ask| ask() != 0)
+}
+
+#[cfg(not(unix))]
+fn python_ends() -> bool {
+    false
 }
 
 #[cfg(unix)]
@@ -152,6 +204,11 @@ pub(crate) fn is_closed() -> bool {
     CLOSED.load(SeqCst)
 }
 
+/// Whether this thread would stop at the gate.
+pub(crate) fn would_stop() -> bool {
+    is_closed() && !CLOSED_IT.get()
+}
+
 /// Refuses `what` once the gate is closed: its threads would stop at it, and it would never end.
 pub(crate) fn check_open(what: &str) -> PyResult<()> {
     if is_closed() {
@@ -171,6 +228,9 @@ pub fn close_gate(sealed: bool) {
     CLOSED_IT.set(true);
     CLOSED.store(true, SeqCst);
     SEALED.fetch_or(sealed, SeqCst);
+    if sealed {
+        SEALED_AT.get_or_init(Instant::now);
+    }
 }
 
 /// The other threads that run Python code called from this extension, by `threading.get_ident()`.

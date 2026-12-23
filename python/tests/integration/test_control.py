@@ -818,7 +818,7 @@ class Env(gym.Env):
         time.sleep(0.3)
         return 0, 0.0, False, False, {}
 leave_python = _exit._leave_python
-_exit._leave_python = lambda native: (say("exit waits"), leave_python(native))
+_exit._leave_python = lambda *args: (say("exit waits"), leave_python(*args))
 stepping = threading.Event()
 model = rlmesh.Model(lambda _: 0)
 endless = lambda: model.run(Env(), max_episode_steps=10**9)

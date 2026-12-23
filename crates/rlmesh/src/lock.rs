@@ -28,6 +28,7 @@ pub fn lend<T, R>(slot: &Mutex<Option<T>>, call: impl FnOnce(&mut T) -> R) -> Op
 }
 
 #[cfg(debug_assertions)]
+#[allow(missing_docs)]
 mod counted {
     use std::cell::Cell;
     use std::ops::{Deref, DerefMut};

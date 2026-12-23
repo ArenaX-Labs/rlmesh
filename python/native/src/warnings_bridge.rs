@@ -52,7 +52,8 @@ fn warn(warning: &Warning) -> rlmesh::Result<()> {
         PyErr::warn(py, &category(py, warning.category), &message, stacklevel)
     })
     .map_err(|err| {
-        rlmesh::binding::AttachedError::attach(rlmesh::Error::Internal(err.to_string()), err)
+        let shown = rlmesh::Error::Internal(crate::types::py_err_shown(&err));
+        rlmesh::binding::AttachedError::attach(shown, err)
     })
 }
 
