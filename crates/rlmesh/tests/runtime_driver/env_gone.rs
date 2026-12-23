@@ -19,6 +19,8 @@ struct Leaving {
     left: Option<Arc<Notify>>,
     /// Lane 0's play sends one tick once lane 1 has left, and never ends.
     stuck: bool,
+    /// Lane 0's play fails by itself once lane 1 has left.
+    jams: bool,
 }
 
 impl Leaving {
@@ -30,6 +32,7 @@ impl Leaving {
             leave: None,
             left: None,
             stuck: false,
+            jams: false,
         }
     }
 
@@ -128,6 +131,10 @@ impl RuntimeEnv for Leaving {
         }
         if let Some(left) = &self.left {
             left.notified().await;
+        }
+        if self.jams {
+            let jammed = rlmesh::Error::environment("the gripper jammed");
+            return Err(RuntimeError::env_rpc("env.play", 0, jammed));
         }
         Ok(PlayEnded { played, stop })
     }
@@ -334,6 +341,29 @@ async fn a_reset_held_back_by_its_play_is_not_sent_once_the_env_is_gone() {
         .filter(|a| a.starts_with("reset"))
         .count();
     assert_eq!(resets, 2);
+}
+
+#[tokio::test]
+async fn an_env_s_own_error_after_the_env_is_gone_is_logged() {
+    let log = tempfile::NamedTempFile::new().expect("a log");
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(Arc::new(log.reopen().expect("a log")))
+        .with_ansi(false)
+        .finish();
+    let _logging = tracing::subscriber::set_default(subscriber);
+    let mut env = Leaving::new(&[9, 9], Duration::ZERO);
+    env.left = Some(Arc::default());
+    env.jams = true;
+    let hooks = Arc::new(Watching::new(None));
+
+    let spec = lane_spec(2, 2, Vec::new());
+    went_away(run(spec, &env, &hooks, Default::default()).await);
+
+    assert_eq!(hooks.heard(), (4, 0));
+    let log = std::fs::read_to_string(log.path()).expect("a log");
+    let told: Vec<_> = log.lines().filter(|l| l.contains("jammed")).collect();
+    assert_eq!(told.len(), 1, "{log}");
+    assert!(told[0].contains("WARN"), "{log}");
 }
 
 #[tokio::test(start_paused = true)]
