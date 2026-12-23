@@ -17,7 +17,7 @@ const WAIT: Duration = Duration::from_secs(10);
 
 const UR10E: &str = r#"{
     "arm": {"kind": "joints", "count": 6, "fields": ["pos"], "hz": 500,
-            "command": "position", "safe": "stop", "hold_max_ms": 100, "max_action_age_ms": 1000}
+            "command": "position", "safe": "stop", "hold_max_ms": 1000, "max_action_age_ms": 1000}
 }"#;
 
 const CONTROLLER: &str = r#"{

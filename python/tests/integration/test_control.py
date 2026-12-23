@@ -27,6 +27,7 @@ WHEEL = {
     "hz": 100,
     "command": "velocity",
     "safe": "brake",
+    "max_action_age_ms": 5000,
 }
 
 
@@ -72,7 +73,7 @@ class Motor:
 STOPPING = lambda name: None
 WHEEL = dict(kind="joints", names=["axle"], fields=["pos"], hz=100, command="velocity", safe="brake",
     # Long, so that a busy machine does not pass for a loop that hangs.
-    hold_max_ms=60_000)
+    hold_max_ms=60_000, max_action_age_ms=5000)
 SETUP
 cart = rlmesh.numpy.Robot("cart", session=sys.argv[1])
 left, right = cart.add("left", WHEEL), cart.add("right", WHEEL)
@@ -210,11 +211,20 @@ class Program:
         assert "Exception in thread" not in self.errors, self.errors
         if not self.hung:
             assert "overlap" not in self.lines
+        assert not self.left_moving(), (self.lines, self.errors)
         return status
 
     def after_the_last_turn(self) -> list[str]:
         turns = [i for i, line in enumerate(self.lines) if line.endswith("turn")]
         return [line for line in self.lines[turns[-1] + 1 :] if line != "here"]
+
+    def left_moving(self) -> list[str]:
+        """The motors that were not told to stop after their own last turn."""
+        last: dict[str, str] = {}
+        for name, _, what in (line.partition(" ") for line in self.lines):
+            if what in ("turn", "stop"):
+                last[name] = what
+        return [name for name, what in last.items() if what == "turn"]
 
     def close(self) -> None:
         self.process.kill()
@@ -428,7 +438,7 @@ def ended_by_signals(
     status, expected = cart.end(), -sent if sent == signal.SIGINT else 128 + sent
     after = [line for line in cart.after_the_last_turn() if line != beside]
     stops = ["right stop", "right stopped", "left stop", "left stopped"]
-    assert after[:4] == stops, cart.errors
+    assert after[:4] == stops, (cart.lines[-40:], cart.errors)
     if twice:
         assert status in (expected, -sent), cart.errors
         assert after[4:] == CLOSED[: len(after) - 4], cart.errors
@@ -1736,7 +1746,18 @@ def test_a_block_first_makes_safe_what_a_killed_program_left_moving(
         return at_first
 
     def back() -> rlmesh.numpy.Robot:
-        return connect("cart", {"left": WHEEL, "right": WHEEL}, session=host)[0]
+        joined: list[rlmesh.numpy.Robot] = []
+
+        # The host may still hear the killed one's name.
+        def join() -> bool:
+            with contextlib.suppress(rlmesh.SessionException):
+                joined.append(
+                    connect("cart", {"left": WHEEL, "right": WHEEL}, session=host)[0]
+                )
+            return bool(joined)
+
+        wait_until("the robot to join again", join)
+        return joined[0]
 
     assert block() == ["right", "left"]
     assert block() == []

@@ -505,7 +505,13 @@ async fn a_failing_model_stops_sending_and_lets_go_of_the_robot() {
     assert!(matches!(result, Err(RunError::Predict(ref e)) if e == "the model crashed"));
     assert!(!model.holds());
     assert!(model.leases().is_empty());
-    let (observation, at) = model.observe().expect("warm inputs");
+    let mut read = None;
+    wait_until("fresh inputs", || {
+        read = model.observe().ok();
+        read.is_some()
+    })
+    .await;
+    let (observation, at) = read.expect("just read");
     let wrong = Value::Tensor(Tensor::from_f64(DType::F32, vec![6], &[0.0; 6]));
     let err = model
         .send(&[("arm".into(), wrong)], &observation.meta.based_on, at)
