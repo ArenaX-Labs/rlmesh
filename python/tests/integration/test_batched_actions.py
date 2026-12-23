@@ -373,3 +373,16 @@ def test_rows_that_zip_turns_into_parts(corner: str, lanes: int) -> None:
     rows = [(10 * lane, 10 * lane + 1) for lane in range(1, lanes + 1)]
     got = taken("numpy", corner, tuple(zip(*rows, strict=True)), lanes, space)
     assert got == [[row] for row in rows]
+
+
+@pytest.mark.parametrize("corner", ["predict_batch", "predict"])
+def test_a_list_for_a_tuple_in_a_tuple_with_as_many_parts_as_lanes(corner: str) -> None:
+    space = spaces.Tuple([spaces.Tuple([spaces.Discrete(99)] * 3), spaces.Discrete(99)])
+    rows = [((lane, 10 + lane, 20 + lane), 30 + lane) for lane in range(3)]
+    assert taken("numpy", corner, rows, 3, space) == [[row] for row in rows]
+
+
+def test_a_chunk_for_a_tuple_in_a_tuple_with_as_many_parts_as_actions() -> None:
+    space = spaces.Tuple([spaces.Tuple([spaces.Discrete(99)] * 3), spaces.Discrete(99)])
+    rows = [((tick, 10 + tick, 20 + tick), 30 + tick) for tick in range(3)]
+    assert played(rows, space, 3, 3) == rows
