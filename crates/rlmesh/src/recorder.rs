@@ -341,7 +341,6 @@ impl std::fmt::Debug for Recorder {
             .finish_non_exhaustive()
     }
 }
-/// The refusal of a wall-clock run, which a bundle of episodes has no place for.
 pub(crate) fn no_episodes() -> Error {
     Error::invalid_argument(
         "a run on the wall clock has no episodes, and a result bundle holds nothing else: read \

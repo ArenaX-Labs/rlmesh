@@ -1,4 +1,3 @@
-//! Portable result bundle records.
 use crate::value::repr::{py_float, py_repr, py_str};
 use crate::{EpisodeResult, Metadata, Value};
 use std::fmt;

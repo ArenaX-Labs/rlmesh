@@ -1,4 +1,3 @@
-//! Best-effort live capture shared by both run drivers.
 use super::{EpisodeRecord, MediaRef, RecorderCaptureOptions, State, lock, os};
 use crate::value::repr::{py_repr, py_str};
 use crate::{
@@ -52,7 +51,6 @@ pub(super) struct Capture {
     captured: BTreeSet<String>,
     video_path: Option<String>,
     tap: Option<super::ArtifactTap>,
-    /// A failed `render()` of the running episode was warned about.
     render_warned: bool,
 }
 impl Capture {
@@ -120,8 +118,6 @@ impl Capture {
         }
         crate::view::read_frame(&event.read, camera)
     }
-    /// Warns, once per episode, that the env's `render()` failed on `event`'s step, which
-    /// records no frame for it.
     fn missed_render(&mut self, event: &StepEvent, err: &Error) {
         if std::mem::replace(&mut self.render_warned, true) {
             return;

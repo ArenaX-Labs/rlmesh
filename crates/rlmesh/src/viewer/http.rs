@@ -1,5 +1,3 @@
-//! HTTP backend: serves the latest frame + a poll page over `tiny_http`.
-
 use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -9,24 +7,14 @@ use tiny_http::{Header, Response, Server};
 
 use super::Hud;
 
-/// State shared between the viewer (writer) and the terminal / HTTP backends.
 pub struct HttpShared {
-    /// Latest encoded frame bytes (JPEG or PNG per `content_type`); HTTP only.
     pub latest_frame: Mutex<Vec<u8>>,
     pub hud: Mutex<Hud>,
-    /// Source selector labels; set once the sources are known.
     pub sources: Mutex<Vec<String>>,
-    /// Index into `sources` the viewer should draw. Written by the terminal key
-    /// thread and the HTTP `/select` route; read by both backends.
     pub selected: AtomicUsize,
-    /// Set by the terminal key thread when the user asks to quit (q / Esc / Ctrl-C)
-    /// or by the `/quit` route. Raw mode swallows SIGINT, so the eval reads this
-    /// each step (via the Python driver) and stops the loop; a viewer held open
-    /// after the run reads it to close.
+    /// Raw mode swallows SIGINT, so the run reads this at each step.
     pub quit: AtomicBool,
-    /// Set by the `n` key / `/skip` route to end the *current episode* early (a soft,
-    /// non-failure stop that advances to the next episode) — unlike `quit`, which stops
-    /// the whole run. Consumed once per request: the eval swaps it back to false.
+    /// Ends one episode, not the run; read once.
     pub skip: AtomicBool,
     content_type: &'static str,
 }
@@ -45,14 +33,11 @@ impl HttpShared {
     }
 }
 
-/// Lock helper that recovers from poisoning instead of panicking — a viewer must
-/// never take down the eval, and a poisoned display lock is harmless.
+/// A viewer must never take the run down, and a poisoned display lock is harmless.
 pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Bind and start serving on `port`. Returns the server handle (call
-/// [`Server::unblock`] to stop the accept loop), or `Err` if the bind failed.
 pub fn spawn(port: u16, shared: Arc<HttpShared>) -> Result<Arc<Server>, String> {
     let server = Arc::new(Server::http(("127.0.0.1", port)).map_err(|e| e.to_string())?);
     let serve_server = Arc::clone(&server);

@@ -1,6 +1,3 @@
-//! Episode videos: cameras resolved from the env's tags, one mp4 per
-//! `(camera, stream)` under `episodes/epNNNNNN/video/`.
-
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -491,8 +488,8 @@ fn value_and_space_at_path<'a>(
     value_and_space_at_path(values.get(head)?, spec.spaces.get(index)?, tail)
 }
 
-// An upside-down camera is a 180 degree rotation, not a vertical mirror: this must match the
-// model-input path (rlmesh-adapters flip_180), or recordings show a mirrored scene.
+// Upside down is a rotation, not a mirror, and must match the model-input path (`flip_180` in
+// `rlmesh-adapters`).
 fn rotate_180(frame: &mut Frame) {
     const CHANNELS: usize = 3;
     let pixels = frame.width * frame.height;

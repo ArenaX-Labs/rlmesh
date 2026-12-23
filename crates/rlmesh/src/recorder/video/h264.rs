@@ -1,10 +1,4 @@
-//! Opt-in H.264 recording through the user's own ffmpeg.
-//!
-//! rlmesh never bundles or links an H.264 encoder: `codec="h264"` runs the ffmpeg the user
-//! installed (on `PATH`, or an explicit path) as a subprocess and pipes raw RGB frames to its
-//! stdin, encoding with libx264 `ultrafast`/`zerolatency`, yuv420p, odd sides padded to even, and
-//! `+faststart` for browser playback. Writes block, so a slow encoder backpressures the caller;
-//! every frame is kept.
+//! Runs the ffmpeg the user installed: no H.264 encoder ships with rlmesh.
 
 use std::collections::HashMap;
 use std::io::{self, Read, Write};

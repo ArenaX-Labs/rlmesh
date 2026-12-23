@@ -1,5 +1,3 @@
-//! Cheap per-episode sanity checks over what the recorder already sees.
-
 use rlmesh_spaces::{DType, SpaceKind, SpaceSpec, SpaceValue, Tensor};
 use serde_json::Value;
 

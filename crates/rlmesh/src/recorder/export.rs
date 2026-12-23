@@ -1,4 +1,3 @@
-//! Bundle filesystem writer (runs as owned, cancellation-aware host work).
 use super::{State, os};
 use crate::{Error, Metadata, Result, Value};
 use std::{

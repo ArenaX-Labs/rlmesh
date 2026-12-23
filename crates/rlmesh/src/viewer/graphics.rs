@@ -1,7 +1,3 @@
-//! Image → terminal-bytes encoders: the native inline-image protocols — Kitty
-//! (Kitty, Ghostty) and iTerm2 (iTerm2, WezTerm) — with a truecolor ANSI
-//! half-block fallback, plus env-based protocol detection.
-
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -18,11 +14,8 @@ const MAX_GRAPHICS_PX: u32 = 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Graphics {
-    /// No graphics protocol — render with half-blocks.
     None,
-    /// Kitty graphics protocol (Kitty, Ghostty).
     Kitty,
-    /// iTerm2 inline-images protocol (iTerm2, WezTerm).
     Iterm,
 }
 

@@ -1,5 +1,3 @@
-//! `trajectory.parquet`: one row per step, written a row group at a time.
-
 use std::fs::File;
 use std::path::PathBuf;
 use std::sync::Arc;

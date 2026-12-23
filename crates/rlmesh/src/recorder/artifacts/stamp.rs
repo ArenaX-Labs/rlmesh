@@ -1,14 +1,10 @@
-//! The hardware stamp: what machine and software an evaluation ran on.
-
 use std::process::Command;
 
 use serde_json::Value;
 
 use super::schema::AttemptStamp;
 
-/// The stamp of this machine. Shells out to nvidia-smi (amd-smi or rocm-smi when it shows no
-/// GPU), so call it from a blocking context. The image references and the managed ABI are
-/// left for the caller to fill in.
+/// Runs `nvidia-smi` and the like: call it from a blocking context.
 pub fn collect() -> AttemptStamp {
     let query = run(
         "nvidia-smi",
