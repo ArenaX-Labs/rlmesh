@@ -14,8 +14,8 @@ use rlmesh_protocol::segments::SegmentBuf;
 use rlmesh_protocol::wire::codec;
 use rlmesh_protocol::wire::{
     ChannelId, CtlError, CtlStatus, DeviceView, EstopSignal, IssuedKey, KeyBytes, KeyDelivery,
-    KeyPurpose, LeaseToken, LockstepOp, LockstepRequest, LockstepReset, PairInfo, PairNonce,
-    PairReply, PairRequest, PairStep, ParticipantId, Security, ViewReply, WireError,
+    KeyPurpose, LeaseToken, PairInfo, PairNonce, PairReply, PairRequest, PairStep, ParticipantId,
+    Security, ViewReply, WireError,
 };
 use serde_json::Value;
 
@@ -404,21 +404,31 @@ fn key_delivery() -> KeyDelivery {
     }
 }
 
-fn lockstep_requests() -> Vec<Vec<u8>> {
-    let reset = LockstepReset {
-        lanes: vec![0, 3],
-        seeds: vec![11, 12],
-        options_json: "{}".into(),
-        episode_ids: vec![100, 101],
-    };
-    [
-        LockstepOp::Reset(reset),
-        LockstepOp::Render(2),
-        LockstepOp::Probe,
-    ]
-    .into_iter()
-    .map(|op| codec::encode_lockstep_request(&LockstepRequest { request_id: 5, op }))
-    .collect()
+const ENV: u8 = 20;
+const MODEL: u8 = 21;
+
+/// `messages` as the `arm` of a pair request with id 5, or of the last reply to it.
+fn carried(head: &[u8], arm: u8, messages: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+    messages
+        .into_iter()
+        .map(|message| [head, &field(arm, &message)].concat())
+        .collect()
+}
+
+fn field(number: u8, message: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    encode_varint(u64::from(number) << 3 | 2, &mut out);
+    encode_varint(u64::try_from(message.len()).expect("len"), &mut out);
+    out.extend_from_slice(message);
+    out
+}
+
+fn in_request(arm: u8, messages: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+    carried(&[0x08, 5], arm, messages)
+}
+
+fn in_reply(arm: u8, messages: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+    carried(&[0x08, 5, 0x10, 1, 0x28, 1], arm, messages)
 }
 
 #[test]
@@ -551,41 +561,6 @@ fn every_decoder_refuses_or_round_trips_any_mangling_of_a_valid_message() {
             |input| codec::decode_view_into(input, &mut held_lean, false).is_ok(),
         ),
         target(
-            "decode_lockstep_step",
-            take(&["lockstep_step"]),
-            codec(
-                shared(codec::decode_lockstep_step),
-                codec::encode_lockstep_step,
-            ),
-        ),
-        target(
-            "decode_lockstep_reply",
-            take(&["lockstep_reply"]),
-            codec(
-                shared(codec::decode_lockstep_reply),
-                codec::encode_lockstep_reply,
-            ),
-        ),
-        target(
-            "decode_lockstep_response",
-            take(&["lockstep_response"]),
-            codec(
-                shared(codec::decode_lockstep_response),
-                codec::encode_lockstep_response,
-            ),
-        ),
-        target(
-            "decode_lockstep_request",
-            lockstep_requests()
-                .into_iter()
-                .chain(take(&["lockstep_request"]))
-                .collect(),
-            codec(
-                shared(codec::decode_lockstep_request),
-                codec::encode_lockstep_request,
-            ),
-        ),
-        target(
             "decode_channel_handshake",
             take(&["channel_handshake"]),
             codec(
@@ -621,39 +596,70 @@ fn every_decoder_refuses_or_round_trips_any_mangling_of_a_valid_message() {
             ),
         ),
         target(
-            "decode_model_request",
-            take(&["model_request"]),
+            "decode_channel_request of an env's operation",
+            in_request(
+                ENV,
+                take(&["lockstep_step"])
+                    .iter()
+                    .map(|step| field(2, step))
+                    .chain(take(&["lockstep_request"]))
+                    .collect(),
+            ),
             codec(
-                shared(codec::decode_model_request),
-                codec::encode_model_request,
+                shared(codec::decode_channel_request),
+                codec::encode_channel_request,
             ),
         ),
         target(
-            "decode_model_request in segments",
-            take(&["model_request"]),
+            "decode_channel_request of a model's operation",
+            in_request(MODEL, take(&["model_request"])),
             codec(
-                segmented(codec::decode_model_request, |buf| {
-                    codec::decode_model_request(buf)
+                shared(codec::decode_channel_request),
+                codec::encode_channel_request,
+            ),
+        ),
+        target(
+            "decode_channel_request in segments",
+            in_request(MODEL, take(&["model_request"])),
+            codec(
+                segmented(codec::decode_channel_request, |buf| {
+                    codec::decode_channel_request(buf)
                 }),
-                codec::encode_model_request,
+                codec::encode_channel_request,
             ),
         ),
         target(
-            "decode_lockstep_response in segments",
-            take(&["lockstep_response"]),
+            "decode_channel_reply of an env's answer",
+            in_reply(
+                ENV,
+                take(&["lockstep_reply"])
+                    .iter()
+                    .map(|reply| field(2, reply))
+                    .chain(take(&["lockstep_response"]))
+                    .collect(),
+            ),
             codec(
-                segmented(codec::decode_lockstep_response, |buf| {
-                    codec::decode_lockstep_response(buf)
-                }),
-                codec::encode_lockstep_response,
+                shared(codec::decode_channel_reply),
+                codec::encode_channel_reply,
             ),
         ),
         target(
-            "decode_model_reply",
-            take(&["model_reply"]),
-            codec(shared(codec::decode_model_reply), |(reply, timing)| {
-                codec::encode_model_reply(reply, timing.as_ref())
-            }),
+            "decode_channel_reply of a model's answer",
+            in_reply(MODEL, take(&["model_reply"])),
+            codec(
+                shared(codec::decode_channel_reply),
+                codec::encode_channel_reply,
+            ),
+        ),
+        target(
+            "decode_channel_reply in segments",
+            in_reply(ENV, take(&["lockstep_response"])),
+            codec(
+                segmented(codec::decode_channel_reply, |buf| {
+                    codec::decode_channel_reply(buf)
+                }),
+                codec::encode_channel_reply,
+            ),
         ),
         target(
             "decode_sample",

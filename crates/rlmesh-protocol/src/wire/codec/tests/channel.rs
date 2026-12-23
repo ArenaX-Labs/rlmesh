@@ -413,7 +413,7 @@ fn an_env_describe_and_its_description_round_trip_on_a_pair_only() {
         op: Some(pb::lockstep_request::Op::Describe(pb::LockstepDescribe {})),
     };
     assert!(malformed(
-        decode_lockstep_request(Bytes::from(describe.encode_to_vec())),
+        super::super::lockstep::lockstep_request_from_pb(describe),
         "lockstep request",
         "a describe is a pair request"
     ));
@@ -424,7 +424,7 @@ fn an_env_describe_and_its_description_round_trip_on_a_pair_only() {
         )),
     };
     assert!(malformed(
-        decode_lockstep_response(Bytes::from(described.encode_to_vec())),
+        super::super::lockstep::lockstep_response_from_pb(described),
         "lockstep response",
         "a description answers a pair request"
     ));

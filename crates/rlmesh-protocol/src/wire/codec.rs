@@ -72,15 +72,7 @@ pub use health::{
     encode_heartbeat, encode_report,
 };
 pub use keys::{decode_key_delivery, encode_key_delivery};
-pub use lockstep::{
-    MAX_PLAY_TICKS, decode_lockstep_reply, decode_lockstep_request, decode_lockstep_response,
-    decode_lockstep_step, encode_lockstep_reply, encode_lockstep_request, encode_lockstep_response,
-    encode_lockstep_step,
-};
-pub use model::{
-    decode_model_reply, decode_model_request, encode_model_reply, encode_model_request,
-    encode_model_request_into,
-};
+pub use lockstep::MAX_PLAY_TICKS;
 pub use pair::{
     decode_pair_commit, decode_pair_nonce, decode_pair_reply, decode_pair_request,
     decode_pair_result, decode_pair_reveal, encode_pair_commit, encode_pair_nonce,

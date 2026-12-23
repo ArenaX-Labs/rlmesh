@@ -1,9 +1,6 @@
 use super::pb;
 use crate::prelude::*;
 
-use bytes::{Buf, Bytes};
-use prost::Message as _;
-
 use crate::wire::error::WireError;
 use crate::wire::ids::ChannelId;
 use crate::wire::lockstep::{
@@ -71,30 +68,6 @@ fn values_from_pb(values: Vec<pb::PartValues>) -> Vec<PartValues> {
         .collect()
 }
 
-pub fn encode_lockstep_step(step: &LockstepStep) -> Vec<u8> {
-    pb::LockstepStep {
-        epoch: 0,
-        step: step.step,
-        lease_token: 0,
-        lanes: step.lanes.clone(),
-        commands: values_to_pb(&step.commands),
-    }
-    .encode_to_vec()
-}
-
-pub fn decode_lockstep_step(buf: Bytes) -> Result<LockstepStep, WireError> {
-    let s = pb::LockstepStep::decode(buf)?;
-    Ok(LockstepStep {
-        step: s.step,
-        lanes: s.lanes,
-        commands: values_from_pb(s.commands),
-    })
-}
-
-pub fn encode_lockstep_reply(reply: &LockstepReply) -> Vec<u8> {
-    lockstep_reply_to_pb(reply).encode_to_vec()
-}
-
 fn lockstep_reply_to_pb(reply: &LockstepReply) -> pb::LockstepReply {
     pb::LockstepReply {
         epoch: 0,
@@ -109,10 +82,6 @@ fn lockstep_reply_to_pb(reply: &LockstepReply) -> pb::LockstepReply {
     }
 }
 
-pub fn decode_lockstep_reply(buf: Bytes) -> Result<LockstepReply, WireError> {
-    Ok(lockstep_reply_from_pb(pb::LockstepReply::decode(buf)?))
-}
-
 fn lockstep_reply_from_pb(r: pb::LockstepReply) -> LockstepReply {
     LockstepReply {
         step: r.step,
@@ -124,10 +93,6 @@ fn lockstep_reply_from_pb(r: pb::LockstepReply) -> LockstepReply {
         info_json: r.info_json,
         timing: r.timing.map(endpoint_timing_from_pb),
     }
-}
-
-pub fn encode_lockstep_request(request: &LockstepRequest) -> Vec<u8> {
-    lockstep_request_to_pb(request).encode_to_vec()
 }
 
 pub(super) fn lockstep_request_to_pb(request: &LockstepRequest) -> pb::LockstepRequest {
@@ -161,10 +126,6 @@ pub(super) fn lockstep_request_to_pb(request: &LockstepRequest) -> pb::LockstepR
         request_id: request.request_id,
         op: Some(op),
     }
-}
-
-pub fn decode_lockstep_request(buf: Bytes) -> Result<LockstepRequest, WireError> {
-    lockstep_request_from_pb(pb::LockstepRequest::decode(buf)?)
 }
 
 pub(super) fn lockstep_request_from_pb(
@@ -213,10 +174,6 @@ pub(super) fn lockstep_request_from_pb(
     })
 }
 
-pub fn encode_lockstep_response(response: &LockstepResponse) -> Vec<u8> {
-    lockstep_response_to_pb(response).encode_to_vec()
-}
-
 pub(super) fn lockstep_response_to_pb(response: &LockstepResponse) -> pb::LockstepResponse {
     use pb::lockstep_response::Result as R;
     let result = match &response.result {
@@ -230,11 +187,6 @@ pub(super) fn lockstep_response_to_pb(response: &LockstepResponse) -> pb::Lockst
         request_id: response.request_id,
         result: Some(result),
     }
-}
-
-/// Slabs and frames slice a `buf` that is `Bytes`, and are copied once out of any other buffer.
-pub fn decode_lockstep_response(buf: impl Buf) -> Result<LockstepResponse, WireError> {
-    lockstep_response_from_pb(pb::LockstepResponse::decode(buf)?)
 }
 
 pub(super) fn lockstep_response_from_pb(

@@ -9,7 +9,8 @@ use rlmesh_session::host::OsRng;
 use rlmesh_session::transport::{
     Transport, TransportConfig, TransportTuning, free_local_tcp_endpoints,
 };
-use rlmesh_session::wire::codec::encode_model_request;
+use rlmesh_session::wire::channel::{ChannelOp, ChannelRequest};
+use rlmesh_session::wire::codec::encode_channel_request;
 use rlmesh_session::wire::{
     ModelEpisode, ModelGroup, ModelResolve, ParticipantId, SessionId, TenantId,
 };
@@ -259,10 +260,7 @@ async fn a_model_request_and_its_reply_are_sealed_on_the_wire() {
         let replies = wire.ask(resolve.message, LONG).await;
         assert!(matches!(wire.last(replies), Some(Ok(Answer::Model(..)))));
 
-        let plain = encode_model_request(match &predict() {
-            Operation::Model(request) => request,
-            _ => unreachable!(),
-        });
+        let plain = encode_channel_request(&ChannelRequest::new(2, ChannelOp::Call(predict())));
         assert!(contains(&plain, MARKER));
         let ran = wire.model.requests.load(Ordering::SeqCst);
         assert!(
