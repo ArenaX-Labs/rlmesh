@@ -58,9 +58,7 @@ class Space(Generic[OutputT]):
 
     def to_gymnasium_space(self) -> object:
         """This space as a Gymnasium space."""
-        from ._conversion import to_gymnasium_space
-
-        return to_gymnasium_space(self)
+        return self._spec.to_gym_space()
 
     def _native_space(self) -> _SpaceHandle:
         native = self._native

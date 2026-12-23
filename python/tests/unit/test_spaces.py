@@ -361,12 +361,19 @@ def test_a_failed_gymnasium_import_is_the_error_reported(
 
     from rlmesh import spaces
 
-    spec = spaces.Discrete(3).spec
+    space = spaces.Discrete(3)
     monkeypatch.setitem(sys.modules, "gymnasium", None)
     monkeypatch.setitem(sys.modules, "gym", None)
 
-    with pytest.raises(ImportError, match="gymnasium"):
-        spec.to_gym_space()
+    for convert in (
+        space.spec.to_gym_space,
+        space.to_gymnasium_space,
+        lambda: spaces.to_gymnasium_space(space),
+        lambda: spaces.from_gymnasium_space(object()),
+    ):
+        with pytest.raises(ImportError, match=r"rlmesh\[gymnasium\]") as error:
+            convert()
+        assert isinstance(error.value.__cause__, ImportError)
 
 
 @pytest.mark.parametrize("dtype", ["int8", "uint8", "int64", "uint64"])

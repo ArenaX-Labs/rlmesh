@@ -201,6 +201,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 ### Fixed
 
 - **A `float32` or `float16` `Box` contains its own bounds, as Gymnasium's does.** `rlmesh.spaces.Box(-0.1, 0.1, (1,), "float32")` refused `np.float32(0.1)`, and an environment that returned it was warned about, since the bound was kept as a `float64`. A bound is now rounded to the dtype as NumPy rounds it, so `box.high` is `0.10000000149011612`, as `float(np.float32(0.1))` is; the space still prints as `Box(-0.1, 0.1, (1,), float32)`.
+- `rlmesh.spaces.from_gymnasium_space` and the reader of a served env are one. `from_gymnasium_space(MultiBinary(3))` has the dtype `int8`, as Gymnasium's has, where it had `uint8`. `SpaceSpec.to_gym_space()` of an integer or `bool` `Box` without bounds has the range of its dtype.
 - Python: when a sandboxed env's container dies in the middle of a run or a binding, the error says what failed and at which step, then how the container ended, with its last log lines. It said only that the container `exited … during startup`. For any env, an error while a run lets go of it no longer replaces the run's own.
 - Python: `binding.render()` returns for an env object between its steps; it never returned. For a served env it gives the frame in the model's framework, as `RemoteEnv` does, where it gave an `rlmesh.Tensor`.
 - An episode that a hook ends from `transform_observation` or `transform_action` has the success its last played step reported, in a run as in a binding. A run gave `None`, which `success_rate` counts as a failure.

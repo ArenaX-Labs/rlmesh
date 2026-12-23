@@ -51,8 +51,15 @@ pub fn dtype_name(dtype: DType) -> &'static str {
     }
 }
 
-/// When neither imports, the error is `gymnasium`'s.
 pub fn import_gym<'py>(py: Python<'py>) -> PyResult<Bound<'py, PyModule>> {
-    py.import("gymnasium")
-        .or_else(|err| py.import("gym").map_err(|_| err))
+    py.import("gymnasium").or_else(|missing| {
+        py.import("gym").map_err(|_| {
+            let err = pyo3::exceptions::PyImportError::new_err(
+                "Gymnasium space conversion requires gymnasium or gym. \
+                 Install rlmesh[gymnasium].",
+            );
+            err.set_cause(py, Some(missing));
+            err
+        })
+    })
 }
