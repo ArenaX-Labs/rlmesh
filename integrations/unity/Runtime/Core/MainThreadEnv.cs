@@ -13,7 +13,7 @@ namespace RLMesh.Unity
         public override StepResult Step(Value action) => MainThread.Run(this, () => env.Step(action));
         public override void Plan(IReadOnlyList<Value> actions) => MainThread.Run(this, () => { env.Plan(actions); return true; });
         public override Value Render() => MainThread.Run(this, env.Render);
-        public override void Close() => MainThread.Run(this, () => { env.Close(); return true; });
+        public override void Close() => MainThread.Run(this, () => { env.Close(); return true; }, last: true);
 
         public override EnvSpace ObservationSpace => env.ObservationSpace;
         public override EnvSpace ActionSpace => env.ActionSpace;

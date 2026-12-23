@@ -807,7 +807,8 @@ impl LockstepHandler for GymEnv {
     async fn render(&self, lane: u32) -> Result<Option<Bytes>, GymError> {
         self.refuse_failed(&[lane])?;
         self.refuse_stopped()?;
-        let frame = self.env.render(lane).await.map_err(GymError::Env)?;
+        let frame = self.env.render(lane).await;
+        let frame = frame.map_err(|failure| self.failed(failure))?;
         Ok(frame.map(Bytes::from))
     }
 

@@ -79,14 +79,14 @@ public sealed class MainThreadTests
     }
 
     [Fact]
-    public void StoppingWaitsForTheCallThatNeedsTheMainThread()
+    public void StoppingDropsTheCallThatStillWaitsForTheMainThread()
     {
         var scene = new Scene();
         var server = Serve(scene);
         var client = Client(server);
         Assert.True(SpinWait.SpinUntil(() => MainThread.Waiting > 0, Deadline));
         MainThread.Stop(server);
-        Assert.Equal((1, 1, false), (scene.Resets, scene.Closes, scene.Strayed));
+        Assert.Equal((0, 1, false), (scene.Resets, scene.Closes, scene.Strayed));
         MainThread.Stop(new EnvServer(new MainThreadEnv(new Scene()), server.Address[..server.Address.IndexOf('#')]));
         client.Join(Deadline);
     }
@@ -118,6 +118,80 @@ public sealed class MainThreadTests
         Assert.Equal((1, false), (scene.Steps, scene.Strayed));
         MainThread.Stop(server);
         client.Join(Deadline);
+    }
+
+    [Fact]
+    public void QuittingDropsTheCallsThatStillWaitForTheMainThread()
+    {
+        var scenes = Enumerable.Range(0, 2).Select(_ => new Scene()).ToArray();
+        var clients = scenes.Select(Serve).Select(server => Client(server)).ToArray();
+        Assert.True(SpinWait.SpinUntil(() => MainThread.Waiting == 2, Deadline));
+        Assert.True(MainThread.StopAll());
+        Assert.All(scenes, scene => Assert.Equal((0, 1), (scene.Resets, scene.Closes)));
+        foreach (var client in clients) client.Join(Deadline);
+    }
+
+    [Fact]
+    public void ACallThatWaitsForTheMainThreadIsDroppedWhenAnotherCopyStopsTheServer()
+    {
+        MainThread.Claim();
+        EnvServer server = null;
+        var scenes = Enumerable.Range(0, 2).Select(_ => new Scene { OnStep = () => server.Shutdown() }).ToArray();
+        var copies = new Queue<Env>(scenes.Select(scene => new MainThreadEnv(scene)));
+        server = new EnvServer(copies.Dequeue, 2);
+        server.Start();
+        string address = server.Address;
+        Exception failure = null;
+        var client = new Thread(() => failure = Record.Exception(() => NativeClient.Run(address, 2))) { IsBackground = true };
+        client.Start();
+        // Each copy's reset, then each copy's step.
+        for (int round = 0; round < 2; round++)
+        {
+            Assert.True(SpinWait.SpinUntil(() => MainThread.Waiting == 2, Deadline));
+            MainThread.Pump();
+        }
+        PumpUntil(() => !client.IsAlive);
+        MainThread.Stop(server);
+        Assert.Equal((1, 2, 2), (scenes.Sum(scene => scene.Steps), scenes.Sum(scene => scene.Resets), scenes.Sum(scene => scene.Closes)));
+        // A lost server, not an error of the environment.
+        Assert.IsType<IOException>(failure);
+    }
+
+    [Fact]
+    public void AStepWaitsForAnotherServerOnlyWithATimeout()
+    {
+        var other = new EnvServer(new Elsewhere());
+        other.Start();
+        // Ends a wait that was not refused.
+        using var rescue = new Timer(_ => other.Shutdown(), null, 5000, Timeout.Infinite);
+        Exception refused = null;
+        bool? early = null, late = null;
+        var scene = new Scene();
+        scene.OnStep = () =>
+        {
+            if (early != null) return;
+            refused = Record.Exception(() => other.Wait());
+            early = other.Wait(TimeSpan.FromMilliseconds(1));
+            other.Shutdown();
+            other.Wait(Deadline);
+            late = other.Wait();
+        };
+        var server = Serve(scene);
+        var client = Client(server);
+        PumpUntil(() => !client.IsAlive);
+        MainThread.Stop(server);
+        other.Dispose();
+        Assert.Contains("timeout", Assert.IsType<InvalidOperationException>(refused).Message);
+        Assert.Equal((false, true), (early, late));
+    }
+
+    /// <summary>An environment whose calls stay on RLMesh's threads.</summary>
+    private sealed class Elsewhere : Env
+    {
+        public override EnvSpace ObservationSpace => new DiscreteSpace(1);
+        public override EnvSpace ActionSpace => new DiscreteSpace(1);
+        public override ResetResult Reset(long? seed, IReadOnlyDictionary<string, Value> options) => new(0);
+        public override StepResult Step(Value action) => new(0, 0);
     }
 
     [Fact]
