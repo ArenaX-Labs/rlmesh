@@ -427,6 +427,8 @@ class Control:
             ).start()
             _signals.deliver()
         except BaseException:
+            # Before the guard wakes: this block has commanded nothing.
+            self._done = True
             self._over.set()
             self._out.set()
             _signals.give_back(self)

@@ -1347,6 +1347,40 @@ def STOPPING(name):
     assert "left may still be moving" not in cart.errors
 
 
+def test_a_ctrl_c_while_a_second_block_is_entered_runs_no_safe_function(
+    program: Callable[..., Program],
+) -> None:
+    run = """
+closed = threading.Event()
+def STOPPING(name): assert not closed.is_set()
+l, r = Motor("left"), Motor("right")
+def drive():
+    with cart.control({"right": r.stop, "left": l.stop}) as ticks:
+        for commands in ticks:
+            play(commands, {"left": l, "right": r})
+            if turns >= 10: break
+start = threading.Thread.start
+def start_and_interrupt(thread):
+    start(thread)
+    if thread.name == "rlmesh-guard":
+        os.kill(os.getpid(), signal.SIGINT)
+with cart.connect():
+    cart.arm(); drive()
+    threading.Thread.start = start_and_interrupt
+    try:
+        drive()
+    except KeyboardInterrupt:
+        closed.set(); say("interrupted")
+    threading.Thread.start = start
+    for thread in threading.enumerate():
+        if thread.name == "rlmesh-guard": thread.join()
+    say("e-stopped" if cart.mode == "estop" else "goes on")
+"""
+    cart = program("pass", run=run)
+    assert cart.end() == 0, cart.errors
+    assert cart.after_the_last_turn() == [*STOPPED, "interrupted", "goes on"]
+
+
 def test_a_stop_that_something_was_raised_into_is_done_again(
     program: Callable[..., Program],
 ) -> None:
