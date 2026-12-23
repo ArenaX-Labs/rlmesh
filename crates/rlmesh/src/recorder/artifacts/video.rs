@@ -553,3 +553,49 @@ fn normalize_rgb(shape: &[i64], data: Cow<'_, [u8]>) -> Option<Frame> {
     };
     Some(Frame { width, height, rgb })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rlmesh_spaces::{BoxSpec, Tensor};
+
+    fn frame(shape: &[i64]) -> Option<(u32, u32, Vec<u8>)> {
+        let count = shape.iter().product::<i64>() as u8;
+        let data: Vec<u8> = (0..count).collect();
+        let space = SpaceSpec {
+            shape: shape.to_vec(),
+            dtype: DType::Uint8,
+            spec: Some(SpaceKind::Box(BoxSpec { bounds: None })),
+        };
+        let value = Tensor::from_vec(data, shape.to_vec(), DType::Uint8).unwrap();
+        let frame = frame_from_value(&SpaceValue::Box(value), &space)?;
+        Some((frame.width as u32, frame.height as u32, frame.rgb))
+    }
+
+    #[test]
+    fn a_frame_of_any_image_layout_becomes_rgb() {
+        let gray = |pixels: &[u8]| pixels.iter().flat_map(|&p| [p, p, p]).collect::<Vec<_>>();
+        assert_eq!(frame(&[2, 3]), Some((3, 2, gray(&[0, 1, 2, 3, 4, 5]))));
+        assert_eq!(frame(&[2, 2, 1]), Some((2, 2, gray(&[0, 1, 2, 3]))));
+        assert_eq!(frame(&[1, 2, 3]), Some((2, 1, vec![0, 1, 2, 3, 4, 5])));
+        assert_eq!(frame(&[1, 2, 4]), Some((2, 1, vec![0, 1, 2, 4, 5, 6])));
+        assert_eq!(frame(&[1, 2, 2]), Some((2, 2, gray(&[0, 1, 2, 3]))));
+        assert_eq!(frame(&[3, 1, 2]), Some((2, 1, vec![0, 2, 4, 1, 3, 5])));
+        assert_eq!(frame(&[4, 1, 2]), Some((2, 1, vec![0, 2, 4, 1, 3, 5])));
+        assert_eq!(frame(&[3, 1, 3]), Some((1, 3, (0..9).collect())));
+        assert_eq!(frame(&[2, 2, 2]), None);
+        assert_eq!(frame(&[6]), None);
+    }
+
+    #[test]
+    fn an_upside_down_frame_is_turned_not_mirrored() {
+        for (width, height) in [(2, 2), (3, 1), (1, 3), (3, 3)] {
+            let pixels = (0..width * height).map(|p| [p as u8, 100, p as u8 + 50]);
+            let rgb: Vec<u8> = pixels.clone().flatten().collect();
+            let mut frame = Frame { width, height, rgb };
+            rotate_180(&mut frame);
+            let turned: Vec<u8> = pixels.rev().flatten().collect();
+            assert_eq!(frame.rgb, turned, "{width}x{height}");
+        }
+    }
+}
