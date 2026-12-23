@@ -3,11 +3,12 @@ use crate::abi::{
     sizing,
     status::{CapiError, RLMeshStatus, guard, guard_value},
 };
+use crate::border::{Handle, Out};
 use crate::cancel::RLMeshExtCancelToken;
 use crate::env_server::RLMeshServeOptions;
 use crate::ffi::{self, callback_result};
 use crate::spaces::RLMeshSpaceSpec;
-use crate::value::handle::{RLMeshValue, value_ref, write_out};
+use crate::value::handle::{RLMeshValue, value_ref};
 use rlmesh::binding::model::{DynPolicy, PolicyDecl, corners_from_bits, new_model};
 use rlmesh::types::{EpisodeState, PredictContext};
 use rlmesh::{Error, Metadata, Model, ModelOptions, Value};
@@ -22,20 +23,14 @@ pub(crate) use crate::adapters::RLMeshModelSpec;
 #[derive(Clone, Copy)]
 pub struct RLMeshSpecArg {
     pub kind: i32,
-    pub spec: *const RLMeshModelSpec,
+    pub spec: Handle<RLMeshModelSpec>,
 }
 impl RLMeshSpecArg {
     fn read(self) -> Result<Option<rlmesh::types::SpecArg>, CapiError> {
         match self.kind {
             1 => Ok(None),
             3 => Ok(Some(rlmesh::NO_ADAPTER)),
-            2 => Ok(Some(
-                unsafe { self.spec.as_ref() }
-                    .ok_or_else(|| CapiError::invalid_arg("null model spec"))?
-                    .0
-                    .clone()
-                    .into(),
-            )),
+            2 => Ok(Some(self.spec.require("model spec")?.0.clone().into())),
             _ => Err(CapiError::invalid_arg("invalid spec kind")),
         }
     }
@@ -60,7 +55,7 @@ impl Drop for Foreign {
 pub unsafe extern "C" fn rlmesh_episode_state_get(
     state: *const RLMeshEpisodeState,
     key: *const c_char,
-    out: *mut *mut c_void,
+    out: Out<*mut c_void>,
 ) -> bool {
     guard_value(false, || {
         let Some(state) = (unsafe { state.as_ref() }) else {
@@ -72,13 +67,7 @@ pub unsafe extern "C" fn rlmesh_episode_state_get(
         let Some(v) = state.0.get::<Foreign>(&key) else {
             return false;
         };
-        if out.is_null() {
-            return false;
-        }
-        unsafe {
-            *out = v.ptr;
-        }
-        true
+        out.write(v.ptr).is_ok()
     })
 }
 #[unsafe(no_mangle)]
@@ -280,7 +269,7 @@ pub struct RLMeshExtModelServeOptions {
 pub struct RLMeshModelServeOptions {
     pub struct_size: usize,
     pub options: *const RLMeshServeOptions,
-    pub cancel: *const RLMeshExtCancelToken,
+    pub cancel: Handle<RLMeshExtCancelToken>,
     pub ext: *const RLMeshExtModelServeOptions,
     pub name: *const c_char,
 }
@@ -631,8 +620,8 @@ impl RLMeshModel {
         }
     }
 }
-pub(crate) unsafe fn require<'a>(ptr: *const RLMeshModel) -> Result<&'a RLMeshModel, CapiError> {
-    unsafe { ptr.as_ref() }.ok_or_else(|| CapiError::invalid_arg("null model"))
+pub(crate) fn require(ptr: &Handle<RLMeshModel>) -> Result<&RLMeshModel, CapiError> {
+    ptr.require("model")
 }
 pub(crate) unsafe fn declaration(vt: RLMeshModelVtable) -> Result<PolicyDecl, CapiError> {
     let bits = u32::from(vt.predict.is_some())
@@ -676,12 +665,9 @@ unsafe fn construct(
     ud: *mut c_void,
     options: *const RLMeshModelOptions,
     config: Option<Metadata>,
-    out: *mut *mut RLMeshModel,
+    out: Out<*mut RLMeshModel>,
 ) -> Result<(), CapiError> {
-    unsafe {
-        /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-        write_out(out, std::ptr::null_mut())
-    }?;
+    out.clear()?;
     let vt = unsafe { sizing::read(vt, "RLMeshModelVtable") }?
         .ok_or_else(|| CapiError::type_error("null model vtable"))?;
     let decl = unsafe { declaration(vt) }?;
@@ -729,10 +715,7 @@ unsafe fn construct(
     let handle = RLMeshModel {
         held: Held::Local { model, info },
     };
-    unsafe {
-        /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-        write_out(out, Box::into_raw(Box::new(handle)))
-    }
+    out.give(handle)
 }
 impl Owner {
     fn ptr(&self) -> *mut c_void {
@@ -744,7 +727,7 @@ pub unsafe extern "C" fn rlmesh_model_new(
     vt: *const RLMeshModelVtable,
     ud: *mut c_void,
     opts: *const RLMeshModelOptions,
-    out: *mut *mut RLMeshModel,
+    out: Out<*mut RLMeshModel>,
 ) -> RLMeshStatus {
     guard(|| unsafe { construct(vt, ud, opts, None, out) })
 }
@@ -752,20 +735,12 @@ pub unsafe extern "C" fn rlmesh_model_new(
 pub unsafe extern "C" fn rlmesh_model_from_config(
     vt: *const RLMeshModelVtable,
     ud: *mut c_void,
-    config: *const RLMeshValue,
-    out: *mut *mut RLMeshModel,
+    config: Handle<RLMeshValue>,
+    out: Out<*mut RLMeshModel>,
 ) -> RLMeshStatus {
     guard(|| {
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, std::ptr::null_mut())
-        }?;
-        let config = unsafe {
-            // SAFETY: the FFI contract supplies live handles and writable output storage.
-            value_ref(config)
-        }?
-        .as_dict()?
-        .clone();
+        out.clear()?;
+        let config = value_ref(&config)?.as_dict()?.clone();
         unsafe { construct(vt, ud, std::ptr::null(), Some(config), out) }
     })
 }
@@ -773,13 +748,10 @@ pub unsafe extern "C" fn rlmesh_model_from_config(
 pub unsafe extern "C" fn rlmesh_model_from_address(
     address: *const c_char,
     options: *const RLMeshRemoteModelOptions,
-    out: *mut *mut RLMeshModel,
+    out: Out<*mut RLMeshModel>,
 ) -> RLMeshStatus {
     guard(|| {
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, std::ptr::null_mut())
-        }?;
+        out.clear()?;
         let address =
             unsafe { ffi::text(address) }?.ok_or_else(|| CapiError::invalid_arg("null address"))?;
         crate::abi::ignore_sigpipe();
@@ -797,26 +769,15 @@ pub unsafe extern "C" fn rlmesh_model_from_address(
                 ..Default::default()
             })?;
         }
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(
-                out,
-                Box::into_raw(Box::new(RLMeshModel {
-                    held: Held::Served(served),
-                })),
-            )
-        }
+        out.give(RLMeshModel {
+            held: Held::Served(served),
+        })
     })
 }
 #[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_model_close(model: *mut RLMeshModel) -> RLMeshStatus {
+pub extern "C" fn rlmesh_model_close(model: Handle<RLMeshModel>) -> RLMeshStatus {
     guard(|| {
-        if let Held::Local { model, .. } = &unsafe {
-            // SAFETY: the FFI contract supplies live handles and writable output storage.
-            require(model)
-        }?
-        .held
-        {
+        if let Held::Local { model, .. } = &require(&model)?.held {
             model.close()?;
         }
         Ok(())
@@ -825,16 +786,12 @@ pub extern "C" fn rlmesh_model_close(model: *mut RLMeshModel) -> RLMeshStatus {
 crate::abi::free!(rlmesh_model_free, RLMeshModel);
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_model_serve(
-    model: *mut RLMeshModel,
+    model: Handle<RLMeshModel>,
     address: *const c_char,
     options: *const RLMeshModelServeOptions,
 ) -> RLMeshStatus {
     guard(|| {
-        let model = unsafe {
-            // SAFETY: the FFI contract supplies live handles and writable output storage.
-            require(model)
-        }?
-        .local("serve")?;
+        let model = require(&model)?.local("serve")?;
         let address =
             unsafe { ffi::text(address) }?.ok_or_else(|| CapiError::invalid_arg("null address"))?;
         let options = unsafe { sizing::read(options, "RLMeshModelServeOptions") }?;
@@ -850,7 +807,7 @@ pub unsafe extern "C" fn rlmesh_model_serve(
             rlmesh::ModelServeOptions {
                 name: unsafe { ffi::text(o.name) }?,
                 options: unsafe { crate::env_server::serve_options(o.options) }?,
-                cancel: unsafe { o.cancel.as_ref() }.map(|t| t.0.clone()),
+                cancel: o.cancel.get().map(|t| t.0.clone()),
                 ext,
                 batching: None,
             }

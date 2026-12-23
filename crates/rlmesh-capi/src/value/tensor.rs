@@ -1,27 +1,20 @@
 #![allow(unsafe_code)]
 
 use super::dtype::{dtype_from_c, dtype_to_c};
-use super::handle::{RLMeshValue, into_handle, value_ref, write_out};
+use super::handle::{RLMeshValue, value_ref};
 use crate::abi::status::{CapiError, RLMeshStatus, guard, guard_ptr, guard_value};
+use crate::border::{Handle, Out};
 use crate::codec::RLMeshBytes;
 use crate::spaces::slice_arg;
 use rlmesh::{Tensor, Value};
 use std::ffi::c_void;
 
 pub struct RLMeshTensor(pub(crate) Tensor);
-pub(crate) unsafe fn tensor_ref<'a>(tensor: *const RLMeshTensor) -> Result<&'a Tensor, CapiError> {
-    Ok(&unsafe { tensor.as_ref() }
-        .ok_or_else(|| CapiError::invalid_arg("null tensor"))?
-        .0)
+pub(crate) fn tensor_ref(tensor: &Handle<RLMeshTensor>) -> Result<&Tensor, CapiError> {
+    Ok(&tensor.require("tensor")?.0)
 }
-pub(crate) fn output(out: *mut *mut RLMeshTensor, tensor: Tensor) -> Result<(), CapiError> {
-    if out.is_null() {
-        return Err(CapiError::invalid_arg("null out"));
-    }
-    unsafe {
-        /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-        write_out(out, Box::into_raw(Box::new(RLMeshTensor(tensor))))
-    }
+pub(crate) fn output(out: Out<*mut RLMeshTensor>, tensor: Tensor) -> Result<(), CapiError> {
+    out.give(RLMeshTensor(tensor))
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_tensor_new(
@@ -30,7 +23,7 @@ pub unsafe extern "C" fn rlmesh_tensor_new(
     shape: *const usize,
     ndim: usize,
     dtype: i32,
-    out: *mut *mut RLMeshTensor,
+    out: Out<*mut RLMeshTensor>,
 ) -> RLMeshStatus {
     guard(|| {
         let dtype =
@@ -48,12 +41,10 @@ pub unsafe extern "C" fn rlmesh_value_array(
     dtype: i32,
     shape: *const i64,
     shape_len: usize,
-    out: *mut *mut RLMeshValue,
+    out: Out<*mut RLMeshValue>,
 ) -> RLMeshStatus {
     guard(|| {
-        if out.is_null() {
-            return Err(CapiError::invalid_arg("null out"));
-        }
+        out.check()?;
         let dtype =
             dtype_from_c(dtype).ok_or_else(|| CapiError::invalid_arg("invalid tensor dtype"))?;
         let shape = unsafe { slice_arg(shape, shape_len, "shape") }?
@@ -69,14 +60,14 @@ pub unsafe extern "C" fn rlmesh_value_array(
             .ok_or_else(|| CapiError::invalid_arg("shape is too large"))?;
         let data = unsafe { slice_arg(data.cast::<u8>(), len, "data") }?;
         let value = Value::Tensor(Tensor::new(data, &shape, dtype)?);
-        unsafe { write_out(out, into_handle(value)) }
+        out.give(RLMeshValue::new(value))
     })
 }
 /// # Safety
 /// `value` is live and `data` has room for `count` elements of `dtype`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_value_read_array(
-    value: *const RLMeshValue,
+    value: Handle<RLMeshValue>,
     dtype: i32,
     data: *mut c_void,
     count: usize,
@@ -84,7 +75,7 @@ pub unsafe extern "C" fn rlmesh_value_read_array(
     guard(|| {
         let dtype =
             dtype_from_c(dtype).ok_or_else(|| CapiError::invalid_arg("invalid tensor dtype"))?;
-        let tensor = unsafe { value_ref(value) }?.as_tensor()?;
+        let tensor = value_ref(&value)?.as_tensor()?;
         if tensor.dtype() != dtype || tensor.size() != count {
             return Err(CapiError::type_error(format!(
                 "expected {count} {} elements, got {} {}",
@@ -104,86 +95,47 @@ pub unsafe extern "C" fn rlmesh_value_read_array(
     })
 }
 #[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_tensor_clone(tensor: *const RLMeshTensor) -> *mut RLMeshTensor {
+pub extern "C" fn rlmesh_tensor_clone(tensor: Handle<RLMeshTensor>) -> *mut RLMeshTensor {
     guard_ptr(|| {
         Ok(Box::into_raw(Box::new(RLMeshTensor(
-            unsafe {
-                // SAFETY: the FFI contract supplies live handles and writable output storage.
-                tensor_ref(tensor)
-            }?
-            .clone(),
+            tensor_ref(&tensor)?.clone(),
         ))))
     })
 }
 crate::abi::free!(rlmesh_tensor_free, RLMeshTensor);
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_tensor_shape(
-    tensor: *const RLMeshTensor,
-    out: *mut usize,
+    tensor: Handle<RLMeshTensor>,
+    out: Out<usize>,
     cap: usize,
-    out_len: *mut usize,
+    out_len: Out<usize>,
 ) -> RLMeshStatus {
-    guard(|| {
-        crate::space_handle::copy_buffer(
-            unsafe {
-                // SAFETY: the FFI contract supplies live handles and writable output storage.
-                tensor_ref(tensor)
-            }?
-            .shape(),
-            out,
-            cap,
-            out_len,
-        )
-    })
+    guard(|| out.copy_from(tensor_ref(&tensor)?.shape(), cap, out_len))
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_tensor_strides(
-    tensor: *const RLMeshTensor,
-    out: *mut usize,
+    tensor: Handle<RLMeshTensor>,
+    out: Out<usize>,
     cap: usize,
-    out_len: *mut usize,
+    out_len: Out<usize>,
 ) -> RLMeshStatus {
-    guard(|| {
-        crate::space_handle::copy_buffer(
-            &unsafe {
-                // SAFETY: the FFI contract supplies live handles and writable output storage.
-                tensor_ref(tensor)
-            }?
-            .strides(),
-            out,
-            cap,
-            out_len,
-        )
+    guard(|| out.copy_from(&tensor_ref(&tensor)?.strides(), cap, out_len))
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn rlmesh_tensor_dtype(tensor: Handle<RLMeshTensor>) -> i32 {
+    guard_value(0, || {
+        tensor_ref(&tensor).map_or(0, |t| dtype_to_c(t.dtype()))
     })
 }
 #[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_tensor_dtype(tensor: *const RLMeshTensor) -> i32 {
-    guard_value(0, || {
-        unsafe {
-            // SAFETY: the FFI contract supplies live handles and writable output storage.
-            tensor_ref(tensor)
-        }
-        .map_or(0, |t| dtype_to_c(t.dtype()))
-    })
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_tensor_device(tensor: *const RLMeshTensor) -> i32 {
-    guard_value(0, || {
-        unsafe {
-            // SAFETY: the FFI contract supplies live handles and writable output storage.
-            tensor_ref(tensor)
-        }
-        .map_or(0, |_| 1)
-    })
+pub extern "C" fn rlmesh_tensor_device(tensor: Handle<RLMeshTensor>) -> i32 {
+    guard_value(0, || tensor_ref(&tensor).map_or(0, |_| 1))
 }
 macro_rules! size_read {
     ($name:ident, $method:ident) => {
         #[unsafe(no_mangle)]
-        pub extern "C" fn $name(tensor: *const RLMeshTensor, out: *mut usize) -> RLMeshStatus {
-            guard(|| unsafe {
-                // SAFETY: the FFI contract supplies live handles and writable output storage.
-                write_out(out, tensor_ref(tensor)?.$method())
-            })
+        pub extern "C" fn $name(tensor: Handle<RLMeshTensor>, out: Out<usize>) -> RLMeshStatus {
+            guard(|| out.write(tensor_ref(&tensor)?.$method()))
         }
     };
 }
@@ -192,103 +144,61 @@ size_read!(rlmesh_tensor_size, size);
 size_read!(rlmesh_tensor_nbytes, nbytes);
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_tensor_buffer(
-    tensor: *const RLMeshTensor,
-    out_data: *mut *const c_void,
-    out_len: *mut usize,
+    tensor: Handle<RLMeshTensor>,
+    out_data: Out<*const c_void>,
+    out_len: Out<usize>,
 ) -> RLMeshStatus {
     guard(|| {
-        let data = unsafe {
-            // SAFETY: the FFI contract supplies live handles and writable output storage.
-            tensor_ref(tensor)
-        }?
-        .buffer();
-        if out_data.is_null() || out_len.is_null() {
-            return Err(CapiError::invalid_arg("null out"));
-        }
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out_data, data.as_ptr().cast())
-        }?;
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out_len, data.len())
-        }
+        let data = tensor_ref(&tensor)?.buffer();
+        out_data.check()?;
+        out_len.check()?;
+        out_data.write(data.as_ptr().cast())?;
+        out_len.write(data.len())
     })
 }
 #[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_tensor_is_contiguous(tensor: *const RLMeshTensor) -> bool {
+pub extern "C" fn rlmesh_tensor_is_contiguous(tensor: Handle<RLMeshTensor>) -> bool {
     guard_value(false, || {
-        unsafe {
-            // SAFETY: the FFI contract supplies live handles and writable output storage.
-            tensor_ref(tensor)
-        }
-        .is_ok_and(Tensor::is_contiguous)
+        tensor_ref(&tensor).is_ok_and(Tensor::is_contiguous)
     })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_tensor_reshape(
-    tensor: *const RLMeshTensor,
+    tensor: Handle<RLMeshTensor>,
     shape: *const i64,
     ndim: usize,
-    out: *mut *mut RLMeshTensor,
+    out: Out<*mut RLMeshTensor>,
 ) -> RLMeshStatus {
     guard(|| {
         output(
             out,
-            unsafe {
-                // SAFETY: the FFI contract supplies live handles and writable output storage.
-                tensor_ref(tensor)
-            }?
-            .reshape(unsafe { slice_arg(shape, ndim, "shape") }?)?,
+            tensor_ref(&tensor)?.reshape(unsafe { slice_arg(shape, ndim, "shape") }?)?,
         )
     })
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_tensor_copy(
-    tensor: *const RLMeshTensor,
-    out: *mut *mut RLMeshTensor,
+    tensor: Handle<RLMeshTensor>,
+    out: Out<*mut RLMeshTensor>,
 ) -> RLMeshStatus {
-    guard(|| {
-        output(
-            out,
-            unsafe {
-                // SAFETY: the FFI contract supplies live handles and writable output storage.
-                tensor_ref(tensor)
-            }?
-            .copy(),
-        )
-    })
+    guard(|| output(out, tensor_ref(&tensor)?.copy()))
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_tensor_tobytes(
-    tensor: *const RLMeshTensor,
-    out: *mut RLMeshBytes,
+    tensor: Handle<RLMeshTensor>,
+    out: Out<RLMeshBytes>,
 ) -> RLMeshStatus {
     guard(|| {
-        if out.is_null() {
-            return Err(CapiError::invalid_arg("null out"));
-        }
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, RLMeshBytes::from_vec(tensor_ref(tensor)?.tobytes()))
-        }
+        out.check()?;
+        out.write(RLMeshBytes::from_vec(tensor_ref(&tensor)?.tobytes()))
     })
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_tensor_repr(
-    tensor: *const RLMeshTensor,
-    out: *mut RLMeshBytes,
+    tensor: Handle<RLMeshTensor>,
+    out: Out<RLMeshBytes>,
 ) -> RLMeshStatus {
-    guard(|| {
-        crate::ffi::bytes(
-            out,
-            unsafe {
-                // SAFETY: the FFI contract supplies live handles and writable output storage.
-                tensor_ref(tensor)
-            }?
-            .to_string(),
-        )
-    })
+    guard(|| crate::ffi::bytes(out, tensor_ref(&tensor)?.to_string()))
 }
 
 #[unsafe(no_mangle)]

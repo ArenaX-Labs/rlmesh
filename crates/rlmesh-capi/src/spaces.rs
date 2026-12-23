@@ -1,12 +1,13 @@
 #![allow(unsafe_code)]
 use crate::abi::status::CapiError;
+use crate::border::Handle;
 use rlmesh_spaces::SpaceSpec;
 
 #[repr(transparent)]
 pub struct RLMeshSpaceSpec(pub(crate) SpaceSpec);
 
-pub(crate) fn spec_ref<'a>(spec: *const RLMeshSpaceSpec) -> Option<&'a SpaceSpec> {
-    unsafe { spec.cast::<SpaceSpec>().as_ref() }
+pub(crate) fn spec_ref(spec: &Handle<RLMeshSpaceSpec>) -> Option<&SpaceSpec> {
+    spec.get().map(|spec| &spec.0)
 }
 
 pub(crate) unsafe fn slice_arg<'a, T>(

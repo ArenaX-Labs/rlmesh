@@ -5,9 +5,10 @@ use crate::abi::{
     sizing,
     status::{CapiError, RLMeshStatus, guard, guard_ptr, guard_value},
 };
+use crate::border::{Handle, Out};
 use crate::codec::RLMeshBytes;
 use crate::ffi;
-use crate::value::handle::{RLMeshValue, into_handle, value_ref, write_out};
+use crate::value::handle::{RLMeshValue, value_ref};
 use rlmesh::adapters::SpecMetadata;
 use rlmesh::{Value, adapters as a};
 
@@ -128,89 +129,46 @@ pub(crate) fn view_advisory(f: &a::Advisory, message: &CStr) -> RLMeshAdvisory {
 macro_rules! value_api {
     ($ty:ident,$native:ident,$clone:ident,$free:ident,$eq:ident,$dict:ident,$json:ident,$fromdict:ident,$fromjson:ident) => {
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn $clone(p: *const $ty) -> *mut $ty {
-            guard_ptr(|| {
-                Ok(Box::into_raw(Box::new(
-                    unsafe { p.as_ref() }
-                        .ok_or_else(|| CapiError::invalid_arg("null handle"))?
-                        .clone(),
-                )))
-            })
+        pub unsafe extern "C" fn $clone(p: Handle<$ty>) -> *mut $ty {
+            guard_ptr(|| Ok(Box::into_raw(Box::new(p.require("handle")?.clone()))))
         }
         crate::abi::free!($free, $ty);
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn $eq(p: *const $ty, q: *const $ty) -> bool {
-            guard_value(false, || {
-                match (unsafe { p.as_ref() }, unsafe { q.as_ref() }) {
-                    (Some(p), Some(q)) => p.0 == q.0,
-                    _ => false,
-                }
+        pub unsafe extern "C" fn $eq(p: Handle<$ty>, q: Handle<$ty>) -> bool {
+            guard_value(false, || match (p.get(), q.get()) {
+                (Some(p), Some(q)) => p.0 == q.0,
+                _ => false,
             })
         }
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn $dict(p: *const $ty, out: *mut *mut RLMeshValue) -> RLMeshStatus {
+        pub unsafe extern "C" fn $dict(p: Handle<$ty>, out: Out<*mut RLMeshValue>) -> RLMeshStatus {
             guard(|| {
-                unsafe {
-                    // SAFETY: the FFI contract supplies live handles and writable output storage.
-                    write_out(out, std::ptr::null_mut())
-                }?;
-                let value = unsafe { p.as_ref() }
-                    .ok_or_else(|| CapiError::invalid_arg("null handle"))?
-                    .0
-                    .to_dict()?;
-                unsafe {
-                    // SAFETY: the FFI contract supplies live handles and writable output storage.
-                    write_out(out, into_handle(Value::Dict(value)))
-                }
+                out.clear()?;
+                let value = p.require("handle")?.0.to_dict()?;
+                out.give(RLMeshValue::new(Value::Dict(value)))
             })
         }
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn $json(p: *const $ty, out: *mut RLMeshBytes) -> RLMeshStatus {
-            guard(|| {
-                ffi::bytes(
-                    out,
-                    unsafe { p.as_ref() }
-                        .ok_or_else(|| CapiError::invalid_arg("null handle"))?
-                        .0
-                        .to_json()?,
-                )
-            })
+        pub unsafe extern "C" fn $json(p: Handle<$ty>, out: Out<RLMeshBytes>) -> RLMeshStatus {
+            guard(|| ffi::bytes(out, p.require("handle")?.0.to_json()?))
         }
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn $fromdict(
-            p: *const RLMeshValue,
-            out: *mut *mut $ty,
+            p: Handle<RLMeshValue>,
+            out: Out<*mut $ty>,
         ) -> RLMeshStatus {
             guard(|| {
-                unsafe {
-                    // SAFETY: the FFI contract supplies live handles and writable output storage.
-                    write_out(out, std::ptr::null_mut())
-                }?;
-                let value = a::$native::from_dict(
-                    unsafe {
-                        // SAFETY: the FFI contract supplies live handles and writable output storage.
-                        value_ref(p)
-                    }?
-                    .as_dict()?,
-                )?;
-                unsafe {
-                    // SAFETY: the FFI contract supplies live handles and writable output storage.
-                    write_out(out, Box::into_raw(Box::new($ty::new(value))))
-                }
+                out.clear()?;
+                let value = a::$native::from_dict(value_ref(&p)?.as_dict()?)?;
+                out.give($ty::new(value))
             })
         }
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn $fromjson(p: *const c_char, out: *mut *mut $ty) -> RLMeshStatus {
+        pub unsafe extern "C" fn $fromjson(p: *const c_char, out: Out<*mut $ty>) -> RLMeshStatus {
             guard(|| {
-                unsafe {
-                    // SAFETY: the FFI contract supplies live handles and writable output storage.
-                    write_out(out, std::ptr::null_mut())
-                }?;
+                out.clear()?;
                 let value = a::$native::from_json(&unsafe { required(p, "json") }?)?;
-                unsafe {
-                    // SAFETY: the FFI contract supplies live handles and writable output storage.
-                    write_out(out, Box::into_raw(Box::new($ty::new(value))))
-                }
+                out.give($ty::new(value))
             })
         }
     };
@@ -237,43 +195,20 @@ value_api!(
     rlmesh_env_tags_from_dict,
     rlmesh_env_tags_from_json
 );
-pub(crate) unsafe fn out_struct<T: Copy>(
-    out: *mut T,
-    mut value: T,
-    name: &str,
-) -> Result<(), CapiError> {
-    if out.is_null() {
-        return Err(CapiError::invalid_arg("null out"));
-    }
-    let size = unsafe { out.cast::<usize>().read_unaligned() };
-    if size < std::mem::size_of::<T>() {
-        return Err(CapiError::invalid_arg(format!(
-            "{name}.struct_size is below its minimum"
-        )));
-    }
-    unsafe {
-        std::ptr::from_mut(&mut value)
-            .cast::<usize>()
-            .write_unaligned(size);
-        out.write_unaligned(value)
-    }
-    Ok(())
-}
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_advisory_repr(
     p: *const RLMeshAdvisory,
-    out: *mut RLMeshBytes,
+    out: Out<RLMeshBytes>,
 ) -> RLMeshStatus {
     guard(|| ffi::bytes(out, format!("{:?}", unsafe { parse_advisory(p) }?)))
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_ext_register_entrypoint(
     name: *const c_char,
-    transform: *const RLMeshObsTransform,
+    transform: Handle<RLMeshObsTransform>,
 ) -> RLMeshStatus {
     guard(|| {
-        let transform = unsafe { transform.as_ref() }
-            .ok_or_else(|| CapiError::invalid_arg("null transform"))?;
+        let transform = transform.require("transform")?;
         rlmesh::ext::register_entrypoint(
             &unsafe { required(name, "entrypoint") }?,
             transform.0.clone(),
@@ -284,30 +219,30 @@ pub unsafe extern "C" fn rlmesh_ext_register_entrypoint(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_ext_unregister_entrypoint(
     name: *const c_char,
-    expected: *const RLMeshObsTransform,
-    out_removed: *mut bool,
+    expected: Handle<RLMeshObsTransform>,
+    out_removed: Out<bool>,
 ) -> RLMeshStatus {
     guard(|| {
-        unsafe { write_out(out_removed, false) }?;
+        out_removed.write(false)?;
         if name.is_null() {
             return Err(CapiError::invalid_arg("null entrypoint"));
         }
         let name = unsafe { required(name, "entrypoint") }?;
-        let expected = unsafe { expected.as_ref() }.map(|transform| &transform.0);
+        let expected = expected.get().map(|transform| &transform.0);
         let removed = rlmesh::ext::unregister_entrypoint(&name, expected)?;
-        unsafe { write_out(out_removed, removed) }
+        out_removed.write(removed)
     })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_adapters_tag(
     p: *mut crate::env_api::RLMeshEnv,
-    tags: *const RLMeshEnvTags,
+    tags: Handle<RLMeshEnvTags>,
     o: *const RLMeshTagOptions,
 ) -> RLMeshStatus {
     guard(|| {
         let h = unsafe { p.as_mut() }.ok_or_else(|| CapiError::invalid_arg("null env"))?;
         let _claim = crate::env_api::Claim::new(&h.leased)?;
-        let tags = unsafe { tags.as_ref() }.ok_or_else(|| CapiError::invalid_arg("null tags"))?;
+        let tags = tags.require("tags")?;
         let options = if o.is_null() {
             a::TagOptions::default()
         } else {
@@ -322,13 +257,13 @@ pub unsafe extern "C" fn rlmesh_adapters_tag(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_adapters_tag_vector(
     p: *mut crate::env_api::RLMeshVectorEnv,
-    tags: *const RLMeshEnvTags,
+    tags: Handle<RLMeshEnvTags>,
     o: *const RLMeshTagOptions,
 ) -> RLMeshStatus {
     guard(|| {
         let h = unsafe { p.as_mut() }.ok_or_else(|| CapiError::invalid_arg("null env"))?;
         let _claim = crate::env_api::Claim::new(&h.leased)?;
-        let tags = unsafe { tags.as_ref() }.ok_or_else(|| CapiError::invalid_arg("null tags"))?;
+        let tags = tags.require("tags")?;
         let options = if o.is_null() {
             a::TagOptions::default()
         } else {

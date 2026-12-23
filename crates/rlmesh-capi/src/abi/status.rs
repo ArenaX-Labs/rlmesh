@@ -6,6 +6,7 @@ use std::ffi::{CString, c_char, c_int, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 
+use crate::border::Out;
 use crate::value::dtype::static_str;
 use rlmesh::{ErrorClass, ErrorCode, ModelErrorCode};
 
@@ -296,9 +297,9 @@ fn take_last_payload() -> Option<OpaquePayload> {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_ext_last_error_take_payload_owned(
-    out: *mut *mut c_void,
-    free: *mut Option<unsafe extern "C" fn(*mut c_void)>,
-    tag: *mut *const c_void,
+    out: Out<*mut c_void>,
+    free: Out<Option<unsafe extern "C" fn(*mut c_void)>>,
+    tag: Out<*const c_void>,
 ) -> RLMeshStatus {
     guard(|| {
         if out.is_null() || free.is_null() || tag.is_null() {
@@ -308,20 +309,14 @@ pub unsafe extern "C" fn rlmesh_ext_last_error_take_payload_owned(
                 .with(|slot| slot.borrow().as_ref().and_then(|last| last.payload.clone()));
             return Err(error);
         }
-        // SAFETY: the caller supplies three distinct writable output slots.
-        unsafe {
-            out.write(std::ptr::null_mut());
-            free.write(None);
-            tag.write(std::ptr::null());
-        }
+        out.clear()?;
+        free.write(None)?;
+        tag.write(std::ptr::null())?;
         if let Some(mut owned) = take_last_payload() {
-            // SAFETY: these output slots were validated above; transfer only
-            // the deleter, so dropping the envelope cannot free the payload.
-            unsafe {
-                out.write(owned.pointer);
-                free.write(owned.free.take());
-                tag.write(owned.tag as *const c_void);
-            }
+            out.write(owned.pointer)?;
+            // C owns the payload with its deleter, so dropping `owned` must not free it.
+            free.write(owned.free.take())?;
+            tag.write(owned.tag as *const c_void)?;
         }
         Ok(())
     })
@@ -629,13 +624,12 @@ pub extern "C" fn rlmesh_last_error_class() -> RLMeshErrorClass {
 /// # Safety
 /// `out` is NULL or points to a writable `int32_t`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_last_error_code(out: *mut i32) -> bool {
+pub unsafe extern "C" fn rlmesh_last_error_code(out: Out<i32>) -> bool {
     let code = last_error(|slot| slot.borrow().as_ref().and_then(|last| last.code));
     match code {
         Some(code) => {
-            if let Some(out) = unsafe { out.as_mut() } {
-                *out = code.wire();
-            }
+            // NULL only asks whether there is a code.
+            let _ = out.write(code.wire());
             true
         }
         None => false,

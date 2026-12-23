@@ -1,10 +1,11 @@
 #![allow(unsafe_code)]
 
 use crate::abi::status::{CapiError, RLMeshStatus, guard, guard_ptr, guard_value};
+use crate::border::{Handle, Out};
 use crate::codec::RLMeshBytes;
 use crate::ffi;
 use crate::spaces::RLMeshSpaceSpec;
-use crate::value::handle::{RLMeshValue, into_handle, value_ref, write_out};
+use crate::value::handle::RLMeshValue;
 use rlmesh::{EnvContract, Value};
 use std::sync::Arc;
 
@@ -28,8 +29,8 @@ impl RLMeshEnvContract {
             metadata,
         }))
     }
-    pub(crate) unsafe fn as_ref<'a>(ptr: *const Self) -> Option<&'a rlmesh_spaces::EnvContract> {
-        unsafe { ptr.as_ref() }.map(|c| &c.0.wire)
+    pub(crate) fn wire(&self) -> &rlmesh_spaces::EnvContract {
+        &self.0.wire
     }
     fn facade(&self) -> Result<&EnvContract, CapiError> {
         self.0
@@ -38,19 +39,10 @@ impl RLMeshEnvContract {
             .map_err(|e| CapiError::from(e.clone()))
     }
 }
-unsafe fn require<'a>(
-    contract: *const RLMeshEnvContract,
-) -> Result<&'a RLMeshEnvContract, CapiError> {
-    unsafe { contract.as_ref() }.ok_or_else(|| CapiError::invalid_arg("null contract"))
-}
 #[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_env_contract_autoreset_mode(contract: *const RLMeshEnvContract) -> i32 {
+pub extern "C" fn rlmesh_env_contract_autoreset_mode(contract: Handle<RLMeshEnvContract>) -> i32 {
     guard_value(0, || {
-        unsafe {
-            // SAFETY: the FFI contract supplies a live handle or NULL.
-            RLMeshEnvContract::as_ref(contract)
-        }
-        .map_or(0, |contract| contract.autoreset_mode.into())
+        contract.get().map_or(0, |c| c.0.wire.autoreset_mode.into())
     })
 }
 #[unsafe(no_mangle)]
@@ -68,172 +60,115 @@ pub extern "C" fn rlmesh_autoreset_mode_str(mode: i32) -> *const std::ffi::c_cha
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_env_contract_clone(
-    contract: *const RLMeshEnvContract,
+    contract: Handle<RLMeshEnvContract>,
 ) -> *mut RLMeshEnvContract {
     guard_ptr(|| {
         Ok(Box::into_raw(Box::new(
-            unsafe {
-                // SAFETY: the FFI contract supplies live handles and writable output storage.
-                require(contract)
-            }?
-            .clone(),
+            contract.require("contract")?.clone(),
         )))
     })
 }
 crate::abi::free!(rlmesh_env_contract_free, RLMeshEnvContract);
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_env_contract_id(
-    contract: *const RLMeshEnvContract,
-    out: *mut RLMeshBytes,
+    contract: Handle<RLMeshEnvContract>,
+    out: Out<RLMeshBytes>,
 ) -> RLMeshStatus {
-    guard(|| {
-        ffi::bytes(
-            out,
-            unsafe {
-                // SAFETY: the FFI contract supplies live handles and writable output storage.
-                require(contract)
-            }?
-            .facade()?
-            .id()
-            .to_owned(),
-        )
-    })
+    guard(|| ffi::bytes(out, contract.require("contract")?.facade()?.id().to_owned()))
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_env_contract_observation_space(
-    contract: *const RLMeshEnvContract,
+    contract: Handle<RLMeshEnvContract>,
 ) -> *const RLMeshSpaceSpec {
     guard_value(std::ptr::null(), || {
-        unsafe { RLMeshEnvContract::as_ref(contract) }
-            .and_then(|c| c.observation_space.as_ref())
+        contract
+            .get()
+            .and_then(|c| c.0.wire.observation_space.as_ref())
             .map_or(std::ptr::null(), |s| std::ptr::from_ref(s).cast())
     })
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_env_contract_action_space(
-    contract: *const RLMeshEnvContract,
+    contract: Handle<RLMeshEnvContract>,
 ) -> *const RLMeshSpaceSpec {
     guard_value(std::ptr::null(), || {
-        unsafe { RLMeshEnvContract::as_ref(contract) }
-            .and_then(|c| c.action_space.as_ref())
+        contract
+            .get()
+            .and_then(|c| c.0.wire.action_space.as_ref())
             .map_or(std::ptr::null(), |s| std::ptr::from_ref(s).cast())
     })
 }
 #[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_env_contract_num_envs(contract: *const RLMeshEnvContract) -> u64 {
+pub extern "C" fn rlmesh_env_contract_num_envs(contract: Handle<RLMeshEnvContract>) -> u64 {
     guard_value(0, || {
-        unsafe { RLMeshEnvContract::as_ref(contract) }.map_or(0, |c| u64::from(c.num_envs))
+        contract.get().map_or(0, |c| u64::from(c.0.wire.num_envs))
     })
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_env_contract_render_mode(
-    contract: *const RLMeshEnvContract,
-    out_has: *mut bool,
-    out: *mut RLMeshBytes,
+    contract: Handle<RLMeshEnvContract>,
+    out_has: Out<bool>,
+    out: Out<RLMeshBytes>,
 ) -> RLMeshStatus {
     guard(|| {
-        if out_has.is_null() || out.is_null() {
-            return Err(CapiError::invalid_arg("null out"));
-        }
-        let mode = unsafe {
-            // SAFETY: the FFI contract supplies live handles and writable output storage.
-            require(contract)
-        }?
-        .facade()?
-        .render_mode();
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out_has, mode.is_some())
-        }?;
+        out_has.check()?;
+        out.check()?;
+        let mode = contract.require("contract")?.facade()?.render_mode();
+        out_has.write(mode.is_some())?;
         ffi::bytes(out, mode.unwrap_or_default().to_owned())
     })
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_env_contract_metadata(
-    contract: *const RLMeshEnvContract,
+    contract: Handle<RLMeshEnvContract>,
 ) -> *const RLMeshValue {
     guard_value(std::ptr::null(), || {
-        unsafe {
-            // SAFETY: the FFI contract supplies live handles and writable output storage.
-            require(contract)
-        }
-        .ok()
-        .and_then(|c| c.0.metadata.as_ref())
-        .map_or(std::ptr::null(), std::ptr::from_ref)
+        contract
+            .get()
+            .and_then(|c| c.0.metadata.as_ref())
+            .map_or(std::ptr::null(), std::ptr::from_ref)
     })
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_env_contract_to_dict(
-    contract: *const RLMeshEnvContract,
-    out: *mut *mut RLMeshValue,
+    contract: Handle<RLMeshEnvContract>,
+    out: Out<*mut RLMeshValue>,
 ) -> RLMeshStatus {
     guard(|| {
-        if out.is_null() {
-            return Err(CapiError::invalid_arg("null out"));
-        }
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(
-                out,
-                into_handle(Value::Dict(require(contract)?.facade()?.to_dict())),
-            )
-        }
+        out.check()?;
+        out.give(RLMeshValue::new(Value::Dict(
+            contract.require("contract")?.facade()?.to_dict(),
+        )))
     })
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_env_contract_repr(
-    contract: *const RLMeshEnvContract,
-    out: *mut RLMeshBytes,
+    contract: Handle<RLMeshEnvContract>,
+    out: Out<RLMeshBytes>,
 ) -> RLMeshStatus {
-    guard(|| {
-        ffi::bytes(
-            out,
-            unsafe {
-                // SAFETY: the FFI contract supplies live handles and writable output storage.
-                require(contract)
-            }?
-            .facade()?
-            .to_string(),
-        )
-    })
+    guard(|| ffi::bytes(out, contract.require("contract")?.facade()?.to_string()))
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_trial_index(
-    options: *const RLMeshValue,
+    options: Handle<RLMeshValue>,
     lane: *const usize,
-    out_has: *mut bool,
-    out: *mut i64,
+    out_has: Out<bool>,
+    out: Out<i64>,
 ) -> RLMeshStatus {
     guard(|| {
-        if out_has.is_null() || out.is_null() {
-            return Err(CapiError::invalid_arg("null out"));
-        }
-        let options = if options.is_null() {
-            None
-        } else {
-            Some(
-                unsafe {
-                    // SAFETY: the FFI contract supplies live handles and writable output storage.
-                    value_ref(options)
-                }?
-                .as_dict()?,
-            )
-        };
+        out_has.check()?;
+        out.check()?;
+        let options = options.get().map(|o| o.value().as_dict()).transpose()?;
         let index = rlmesh::trial_index(options, unsafe { lane.as_ref() }.copied())?;
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out_has, index.is_some())
-        }?;
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, index.unwrap_or_default())
-        }
+        out_has.write(index.is_some())?;
+        out.write(index.unwrap_or_default())
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::border::tests::{lend, out_to};
     use crate::value::handle::*;
     use RLMeshStatus as S;
     use rlmesh_spaces::spaces::DiscreteBuilder;
@@ -254,25 +189,23 @@ mod tests {
     #[test]
     fn contract_reads_use_facade_and_clones_retain_borrowed_children() {
         let c = contract();
-        let cloned = rlmesh_env_contract_clone(&c);
-        let obs = rlmesh_env_contract_observation_space(&c);
-        let metadata = rlmesh_env_contract_metadata(&c);
-        assert_eq!(rlmesh_value_kind(metadata), RLMeshValueKind::Dict);
+        let cloned = rlmesh_env_contract_clone(lend(&c));
+        let obs = rlmesh_env_contract_observation_space(lend(&c));
+        let metadata = rlmesh_env_contract_metadata(lend(&c));
+        assert_eq!(rlmesh_value_kind(lend(metadata)), RLMeshValueKind::Dict);
         let mut dict = null_mut();
-        assert_eq!(rlmesh_env_contract_to_dict(&c, &mut dict), S::Ok);
         assert_eq!(
-            unsafe {
-                // SAFETY: the FFI contract supplies live handles and writable output storage.
-                value_ref(dict)
-            }
-            .ok()
-            .unwrap(),
+            rlmesh_env_contract_to_dict(lend(&c), out_to(&mut dict)),
+            S::Ok
+        );
+        assert_eq!(
+            value_ref(&lend(dict)).ok().unwrap(),
             &Value::Dict(c.facade().ok().unwrap().to_dict())
         );
         let mut out = RLMeshBytes::from_vec(vec![]);
         let mut has = false;
         assert_eq!(
-            rlmesh_env_contract_render_mode(&c, &mut has, &mut out),
+            rlmesh_env_contract_render_mode(lend(&c), out_to(&mut has), out_to(&mut out)),
             S::Ok
         );
         assert!(has);
@@ -281,15 +214,21 @@ mod tests {
             b"rgb_array"
         );
         drop(c);
-        assert_eq!(rlmesh_env_contract_num_envs(cloned), 2);
-        assert_eq!(obs, rlmesh_env_contract_observation_space(cloned));
-        assert_eq!(metadata, rlmesh_env_contract_metadata(cloned));
-        assert_eq!(rlmesh_env_contract_id(cloned, &mut out), S::Ok);
+        assert_eq!(rlmesh_env_contract_num_envs(lend(cloned)), 2);
+        assert_eq!(obs, rlmesh_env_contract_observation_space(lend(cloned)));
+        assert_eq!(metadata, rlmesh_env_contract_metadata(lend(cloned)));
+        assert_eq!(
+            rlmesh_env_contract_id(lend(cloned), out_to(&mut out)),
+            S::Ok
+        );
         assert_eq!(
             unsafe { std::mem::replace(&mut out, RLMeshBytes::from_vec(vec![])).into_vec() },
             b"C-v1"
         );
-        assert_eq!(rlmesh_env_contract_repr(cloned, &mut out), S::Ok);
+        assert_eq!(
+            rlmesh_env_contract_repr(lend(cloned), out_to(&mut out)),
+            S::Ok
+        );
         assert!(
             unsafe { std::mem::replace(&mut out, RLMeshBytes::from_vec(vec![])).into_vec() }
                 .starts_with(b"EnvContract(")
@@ -298,7 +237,7 @@ mod tests {
             rlmesh_env_contract_free(cloned);
             rlmesh_value_free(dict);
         }
-        assert_eq!(rlmesh_env_contract_num_envs(null()), 0);
+        assert_eq!(rlmesh_env_contract_num_envs(lend(null())), 0);
     }
     #[test]
     fn optional_contract_fields_and_missing_wire_spaces() {
@@ -307,11 +246,11 @@ mod tests {
         wire.metadata = None;
         wire.render_mode.clear();
         c = RLMeshEnvContract::new(wire);
-        assert!(rlmesh_env_contract_metadata(&c).is_null());
+        assert!(rlmesh_env_contract_metadata(lend(&c)).is_null());
         let mut out = RLMeshBytes::from_vec(vec![]);
         let mut has = true;
         assert_eq!(
-            rlmesh_env_contract_render_mode(&c, &mut has, &mut out),
+            rlmesh_env_contract_render_mode(lend(&c), out_to(&mut has), out_to(&mut out)),
             S::Ok
         );
         assert!(!has);
@@ -321,10 +260,13 @@ mod tests {
         }
         let c = RLMeshEnvContract::new(WireContract::default());
         let mut dict = null_mut();
-        assert_eq!(rlmesh_env_contract_to_dict(&c, &mut dict), S::Protocol);
+        assert_eq!(
+            rlmesh_env_contract_to_dict(lend(&c), out_to(&mut dict)),
+            S::Protocol
+        );
         assert!(dict.is_null());
         assert_eq!(
-            rlmesh_env_contract_id(null(), null_mut()),
+            rlmesh_env_contract_id(lend(null()), out_to(null_mut())),
             S::InvalidArgument
         );
     }
@@ -333,7 +275,7 @@ mod tests {
         let mut has = true;
         let mut out = 99;
         assert_eq!(
-            unsafe { rlmesh_trial_index(null(), null(), &mut has, &mut out) },
+            unsafe { rlmesh_trial_index(lend(null()), null(), out_to(&mut has), out_to(&mut out)) },
             S::Ok
         );
         assert!(!has);
@@ -347,7 +289,7 @@ mod tests {
         ] {
             let o = map(v);
             assert_eq!(
-                unsafe { rlmesh_trial_index(o, null(), &mut has, &mut out) },
+                unsafe { rlmesh_trial_index(lend(o), null(), out_to(&mut has), out_to(&mut out)) },
                 S::Ok
             );
             assert_eq!(has, expected.is_some());
@@ -361,21 +303,21 @@ mod tests {
         let o = map(Value::List(vec![Value::Int(7), Value::Int(8)]));
         let lane = 1;
         assert_eq!(
-            unsafe { rlmesh_trial_index(o, &lane, &mut has, &mut out) },
+            unsafe { rlmesh_trial_index(lend(o), &lane, out_to(&mut has), out_to(&mut out)) },
             S::Ok
         );
         assert!(has);
         assert_eq!(out, 8);
         assert_eq!(
-            unsafe { rlmesh_trial_index(o, null(), &mut has, &mut out) },
+            unsafe { rlmesh_trial_index(lend(o), null(), out_to(&mut has), out_to(&mut out)) },
             S::InvalidArgument
         );
         assert_eq!(
-            unsafe { rlmesh_trial_index(o, &2, &mut has, &mut out) },
+            unsafe { rlmesh_trial_index(lend(o), &2, out_to(&mut has), out_to(&mut out)) },
             S::InvalidArgument
         );
         assert_eq!(
-            unsafe { rlmesh_trial_index(o, &lane, null_mut(), &mut out) },
+            unsafe { rlmesh_trial_index(lend(o), &lane, out_to(null_mut()), out_to(&mut out)) },
             S::InvalidArgument
         );
         unsafe {
@@ -383,7 +325,7 @@ mod tests {
         }
         let o = into_handle(Value::Bool(false));
         assert_eq!(
-            unsafe { rlmesh_trial_index(o, null(), &mut has, &mut out) },
+            unsafe { rlmesh_trial_index(lend(o), null(), out_to(&mut has), out_to(&mut out)) },
             S::Type
         );
         unsafe {

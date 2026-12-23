@@ -1,20 +1,20 @@
 #![allow(unsafe_code)]
 use crate::abi::status::{CapiError, RLMeshStatus, guard};
+use crate::border::{Handle, Out};
 use crate::space_handle::{RLMeshSpace, RLMeshStr, require_space, write_space};
-use crate::spaces::{RLMeshSpaceSpec, slice_arg, spec_ref};
-use crate::value::handle::write_out;
+use crate::spaces::{RLMeshSpaceSpec, slice_arg};
 use rlmesh_spaces::spaces::{
     MultiBinaryBuilder, MultiDiscreteBuilder, TextBuilder, TupleSpaceBuilder,
 };
 use rlmesh_spaces::{SpaceKind, SpaceSpec};
 
-fn spec_of<'a>(space: *const RLMeshSpace) -> Result<&'a SpaceSpec, CapiError> {
-    let space = unsafe { require_space(space) }?;
+fn spec_of(space: &Handle<RLMeshSpace>) -> Result<&SpaceSpec, CapiError> {
+    let space = require_space(space)?;
     Ok(rlmesh::binding::space_spec_wire(space.spec()))
 }
 fn built(
     spec: Result<SpaceSpec, rlmesh_spaces::errors::SpaceError>,
-    out: *mut *mut RLMeshSpace,
+    out: Out<*mut RLMeshSpace>,
 ) -> Result<(), CapiError> {
     let spec = spec.map_err(|e| CapiError::invalid_arg(e.to_string()))?;
     write_space(
@@ -26,7 +26,7 @@ fn built(
 pub unsafe extern "C" fn rlmesh_multi_binary_new(
     shape: *const i64,
     n: usize,
-    out: *mut *mut RLMeshSpace,
+    out: Out<*mut RLMeshSpace>,
 ) -> RLMeshStatus {
     guard(|| {
         built(
@@ -40,7 +40,7 @@ pub unsafe extern "C" fn rlmesh_multi_discrete_new(
     nvec: *const i64,
     n: usize,
     dtype: i32,
-    out: *mut *mut RLMeshSpace,
+    out: Out<*mut RLMeshSpace>,
 ) -> RLMeshStatus {
     guard(|| {
         let dtype = crate::value::dtype::dtype_from_c(dtype)
@@ -60,7 +60,7 @@ pub unsafe extern "C" fn rlmesh_text_new(
     max_length: i64,
     min_length: i64,
     charset: *const std::ffi::c_char,
-    out: *mut *mut RLMeshSpace,
+    out: Out<*mut RLMeshSpace>,
 ) -> RLMeshStatus {
     guard(|| {
         let mut b = TextBuilder::new(max_length).min_length(min_length);
@@ -72,90 +72,73 @@ pub unsafe extern "C" fn rlmesh_text_new(
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_tuple_new(
-    children: *const *const RLMeshSpaceSpec,
+    children: *const Handle<RLMeshSpaceSpec>,
     n: usize,
-    out: *mut *mut RLMeshSpace,
+    out: Out<*mut RLMeshSpace>,
 ) -> RLMeshStatus {
     guard(|| {
         let children = unsafe { slice_arg(children, n, "children") }?
             .iter()
-            .map(|&s| {
-                spec_ref(s)
-                    .cloned()
-                    .ok_or_else(|| CapiError::invalid_arg("null child"))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+            .map(|spec| Ok(spec.require("child")?.0.clone()))
+            .collect::<Result<Vec<_>, CapiError>>()?;
         built(TupleSpaceBuilder::new().extend(children).build(), out)
     })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_multi_discrete_nvec(
-    space: *const RLMeshSpace,
-    out: *mut i64,
+    space: Handle<RLMeshSpace>,
+    out: Out<i64>,
     cap: usize,
-    len: *mut usize,
+    len: Out<usize>,
 ) -> RLMeshStatus {
     guard(|| {
-        let spec = spec_of(space)?;
+        let spec = spec_of(&space)?;
         let Some(SpaceKind::MultiDiscrete(v)) = &spec.spec else {
             return Err(CapiError::type_error("not MultiDiscrete"));
         };
-        // SAFETY: the caller provides writable output storage for this call.
-        unsafe { write_out(len, v.nvec.len()) }?;
-        if out.is_null() && cap == 0 {
-            return Ok(());
-        }
-        if cap < v.nvec.len() || out.is_null() {
-            return Err(CapiError::invalid_arg("short nvec buffer"));
-        }
-        unsafe {
-            std::ptr::copy_nonoverlapping(v.nvec.as_ptr(), out, v.nvec.len());
-        }
-        Ok(())
+        len.check()?;
+        out.copy_from(&v.nvec, cap, len)
+            .map_err(|_| CapiError::invalid_arg("short nvec buffer"))
     })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_text_limits(
-    space: *const RLMeshSpace,
-    min: *mut i64,
-    max: *mut i64,
-    charset: *mut RLMeshStr,
+    space: Handle<RLMeshSpace>,
+    min: Out<i64>,
+    max: Out<i64>,
+    charset: Out<RLMeshStr>,
 ) -> RLMeshStatus {
     guard(|| {
-        let spec = spec_of(space)?;
+        let spec = spec_of(&space)?;
         let Some(SpaceKind::Text(v)) = &spec.spec else {
             return Err(CapiError::type_error("not Text"));
         };
-        // SAFETY: the caller provides writable output storage for this call.
-        unsafe {
-            write_out(min, v.min_length)?;
-            write_out(max, v.max_length)?;
-            write_out(charset, RLMeshStr::borrowed(&v.charset))
-        }
+        min.write(v.min_length)?;
+        max.write(v.max_length)?;
+        charset.write(RLMeshStr::borrowed(&v.charset))
     })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_tuple_len(
-    space: *const RLMeshSpace,
-    out: *mut usize,
+    space: Handle<RLMeshSpace>,
+    out: Out<usize>,
 ) -> RLMeshStatus {
     guard(|| {
-        let spec = spec_of(space)?;
+        let spec = spec_of(&space)?;
         let Some(SpaceKind::Tuple(v)) = &spec.spec else {
             return Err(CapiError::type_error("not Tuple"));
         };
-        // SAFETY: the caller provides writable output storage for this call.
-        unsafe { write_out(out, v.spaces.len()) }
+        out.write(v.spaces.len())
     })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_tuple_get(
-    space: *const RLMeshSpace,
+    space: Handle<RLMeshSpace>,
     index: usize,
-    out: *mut *mut RLMeshSpace,
+    out: Out<*mut RLMeshSpace>,
 ) -> RLMeshStatus {
     guard(|| {
-        let spec = spec_of(space)?;
+        let spec = spec_of(&space)?;
         let Some(SpaceKind::Tuple(v)) = &spec.spec else {
             return Err(CapiError::type_error("not Tuple"));
         };

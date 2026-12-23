@@ -3,9 +3,10 @@ use crate::abi::{
     sizing,
     status::{CapiError, RLMeshStatus, guard},
 };
+use crate::border::{Handle, Out};
 use crate::ffi::{self, callback_result};
 use crate::space_handle::RLMeshSpace;
-use crate::value::handle::{RLMeshValue, write_out};
+use crate::value::handle::RLMeshValue;
 use rlmesh::spaces::Space;
 use rlmesh::{Env, Error, InfoDict, Metadata, Value, VectorEnv, VectorSeed};
 use std::ffi::{c_char, c_void};
@@ -76,10 +77,10 @@ pub struct RLMeshVectorEnvVtable {
 #[derive(Clone, Copy)]
 pub struct RLMeshEnvAttributes {
     pub struct_size: usize,
-    pub observation_space: *const RLMeshSpace,
-    pub action_space: *const RLMeshSpace,
+    pub observation_space: Handle<RLMeshSpace>,
+    pub action_space: Handle<RLMeshSpace>,
     pub render_mode: *const c_char,
-    pub metadata: *const RLMeshValue,
+    pub metadata: Handle<RLMeshValue>,
     pub id: *const c_char,
 }
 #[repr(C)]
@@ -87,10 +88,10 @@ pub struct RLMeshEnvAttributes {
 pub struct RLMeshVectorEnvAttributes {
     pub struct_size: usize,
     pub num_envs: u64,
-    pub single_observation_space: *const RLMeshSpace,
-    pub single_action_space: *const RLMeshSpace,
+    pub single_observation_space: Handle<RLMeshSpace>,
+    pub single_action_space: Handle<RLMeshSpace>,
     pub render_mode: *const c_char,
-    pub metadata: *const RLMeshValue,
+    pub metadata: Handle<RLMeshValue>,
     pub id: *const c_char,
 }
 #[derive(Clone)]
@@ -102,17 +103,19 @@ struct Attributes {
     id: Option<String>,
 }
 unsafe fn attributes(
-    obs: *const RLMeshSpace,
-    act: *const RLMeshSpace,
+    obs: Handle<RLMeshSpace>,
+    act: Handle<RLMeshSpace>,
     render_mode: *const c_char,
-    metadata: *const RLMeshValue,
+    metadata: Handle<RLMeshValue>,
     id: *const c_char,
 ) -> Result<Attributes, CapiError> {
-    let obs = unsafe { obs.as_ref() }
+    let obs = obs
+        .get()
         .ok_or_else(|| CapiError::type_error("env must have 'observation_space'"))?
         .0
         .clone();
-    let act = unsafe { act.as_ref() }
+    let act = act
+        .get()
         .ok_or_else(|| CapiError::type_error("env must have 'action_space'"))?
         .0
         .clone();
@@ -358,12 +361,10 @@ pub unsafe extern "C" fn rlmesh_env_new(
     vt: *const RLMeshEnvVtable,
     user_data: *mut c_void,
     attrs: *const RLMeshEnvAttributes,
-    out: *mut *mut RLMeshEnv,
+    out: Out<*mut RLMeshEnv>,
 ) -> RLMeshStatus {
     guard(|| {
-        if out.is_null() {
-            return Err(CapiError::invalid_arg("null out"));
-        }
+        out.check()?;
         let vt = unsafe { sizing::read(vt, "RLMeshEnvVtable") }?
             .ok_or_else(|| CapiError::type_error("env vtable is required"))?;
         if vt.reset.is_none() || vt.step.is_none() {
@@ -393,10 +394,7 @@ pub unsafe extern "C" fn rlmesh_env_new(
             }))),
             leased: Arc::new(AtomicBool::new(false)),
         };
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, Box::into_raw(Box::new(value)))
-        }
+        out.give(value)
     })
 }
 #[unsafe(no_mangle)]
@@ -404,12 +402,10 @@ pub unsafe extern "C" fn rlmesh_vector_env_new(
     vt: *const RLMeshVectorEnvVtable,
     user_data: *mut c_void,
     attrs: *const RLMeshVectorEnvAttributes,
-    out: *mut *mut RLMeshVectorEnv,
+    out: Out<*mut RLMeshVectorEnv>,
 ) -> RLMeshStatus {
     guard(|| {
-        if out.is_null() {
-            return Err(CapiError::invalid_arg("null out"));
-        }
+        out.check()?;
         let vt = unsafe { sizing::read(vt, "RLMeshVectorEnvVtable") }?
             .ok_or_else(|| CapiError::type_error("vector env vtable is required"))?;
         if vt.reset.is_none() || vt.step.is_none() {
@@ -442,16 +438,13 @@ pub unsafe extern "C" fn rlmesh_vector_env_new(
             }))),
             leased: Arc::new(AtomicBool::new(false)),
         };
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, Box::into_raw(Box::new(value)))
-        }
+        out.give(value)
     })
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_env_close(env: *mut RLMeshEnv) -> RLMeshStatus {
+pub unsafe extern "C" fn rlmesh_env_close(env: Handle<RLMeshEnv>) -> RLMeshStatus {
     guard(|| {
-        let e = unsafe { env.as_ref() }.ok_or_else(|| CapiError::invalid_arg("null env"))?;
+        let e = env.require("env")?;
         let _lease = Claim::new(&e.leased)?;
         let inner = Arc::clone(&e.inner);
         let closed = lock(&inner).close();
@@ -460,9 +453,9 @@ pub unsafe extern "C" fn rlmesh_env_close(env: *mut RLMeshEnv) -> RLMeshStatus {
     })
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_vector_env_close(env: *mut RLMeshVectorEnv) -> RLMeshStatus {
+pub unsafe extern "C" fn rlmesh_vector_env_close(env: Handle<RLMeshVectorEnv>) -> RLMeshStatus {
     guard(|| {
-        let e = unsafe { env.as_ref() }.ok_or_else(|| CapiError::invalid_arg("null vector env"))?;
+        let e = env.require("vector env")?;
         let _lease = Claim::new(&e.leased)?;
         let inner = Arc::clone(&e.inner);
         let closed = lock(&inner).close();

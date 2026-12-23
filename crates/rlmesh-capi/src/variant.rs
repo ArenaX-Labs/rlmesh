@@ -1,5 +1,6 @@
 #![allow(unsafe_code)]
 use crate::abi::status::{CapiError, RLMeshStatus, guard};
+use crate::border::Handle;
 use crate::ffi;
 use crate::value::handle::RLMeshValue;
 use rlmesh::{Variant, VariantOptions};
@@ -10,8 +11,8 @@ pub struct RLMeshVariantSink(pub(crate) Vec<Variant>);
 pub unsafe extern "C" fn rlmesh_variant_sink_push(
     sink: *mut RLMeshVariantSink,
     id: *const c_char,
-    params: *const RLMeshValue,
-    metadata: *const RLMeshValue,
+    params: Handle<RLMeshValue>,
+    metadata: Handle<RLMeshValue>,
 ) -> RLMeshStatus {
     guard(|| {
         let sink = unsafe { sink.as_mut() }.ok_or_else(|| CapiError::invalid_arg("null sink"))?;

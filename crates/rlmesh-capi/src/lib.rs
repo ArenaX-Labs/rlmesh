@@ -4,6 +4,7 @@
 mod abi;
 mod adapters;
 mod binding_api;
+mod border;
 mod build;
 mod cancel;
 mod clock;

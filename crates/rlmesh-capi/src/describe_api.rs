@@ -3,22 +3,22 @@ use crate::abi::{
     sizing,
     status::{CapiError, RLMeshStatus, guard},
 };
+use crate::border::{Handle, Out};
 use crate::codec::RLMeshBytes;
 use crate::env_api::{Claim, RLMeshEnv, RLMeshVectorEnv};
 use crate::env_factory::{RLMeshEnvFactory, borrow_factory};
 use crate::env_server::RLMeshEnvServer;
 use crate::ffi;
 use crate::model_api::{self, RLMeshModel, RLMeshModelVtable};
-use crate::value::handle::write_out;
 use std::ffi::c_char;
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct RLMeshDescribeJsonOptions {
     pub struct_size: usize,
     pub generated_at: *const c_char,
-    pub served_env: *const *const RLMeshEnv,
+    pub served_env: *const Handle<RLMeshEnv>,
     pub served_env_len: usize,
-    pub served_vector_env: *const RLMeshVectorEnv,
+    pub served_vector_env: Handle<RLMeshVectorEnv>,
     pub kind: i32,
     pub has_kind: bool,
     pub _reserved: [u8; 3],
@@ -39,7 +39,7 @@ unsafe fn with_served<R>(
     f: impl FnOnce(Option<rlmesh::ServedEnv<'_>>) -> Result<R, CapiError>,
 ) -> Result<R, CapiError> {
     let Some(o) = o else { return f(None) };
-    if !o.served_env.is_null() && !o.served_vector_env.is_null() {
+    if !o.served_env.is_null() && o.served_vector_env.get().is_some() {
         return Err(CapiError::invalid_arg(
             "served_env and served_vector_env are mutually exclusive",
         ));
@@ -52,12 +52,10 @@ unsafe fn with_served<R>(
                 "served_env must hold at least one lane",
             ));
         }
-        for &lane in lanes {
-            if lane.is_null() {
-                return Err(CapiError::invalid_arg("null served_env lane"));
-            }
+        for lane in lanes {
+            lane.require("served_env lane")?;
         }
-        let env = unsafe { &*lanes[0] };
+        let env = lanes[0].require("served_env lane")?;
         let _claim = Claim::new(&env.leased)?;
         let guard = env.inner.try_lock().map_err(|_| {
             CapiError::from(rlmesh::Error::Runtime(
@@ -66,7 +64,7 @@ unsafe fn with_served<R>(
         })?;
         return f(Some(rlmesh::ServedEnv::Env(guard.as_ref())));
     }
-    if let Some(env) = unsafe { o.served_vector_env.as_ref() } {
+    if let Some(env) = o.served_vector_env.get() {
         let _claim = Claim::new(&env.leased)?;
         let guard = env.inner.try_lock().map_err(|_| {
             CapiError::from(rlmesh::Error::Runtime(
@@ -80,7 +78,7 @@ unsafe fn with_served<R>(
 unsafe fn json(
     obj: rlmesh::Describable<'_>,
     o: *const RLMeshDescribeJsonOptions,
-    out: *mut RLMeshBytes,
+    out: Out<RLMeshBytes>,
 ) -> Result<(), CapiError> {
     let o = unsafe { sizing::read(o, "RLMeshDescribeJsonOptions") }?;
     let mut opts = rlmesh::DescribeJsonOptions::default();
@@ -116,58 +114,45 @@ unsafe fn declaration(
 pub unsafe extern "C" fn rlmesh_model_vtable_describe_json(
     v: *const RLMeshModelVtable,
     o: *const RLMeshDescribeJsonOptions,
-    out: *mut RLMeshBytes,
+    out: Out<RLMeshBytes>,
 ) -> RLMeshStatus {
     guard(|| {
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, RLMeshBytes::from_vec(Vec::new()))
-        }?;
+        out.write(RLMeshBytes::from_vec(Vec::new()))?;
         unsafe { json(declaration(v)?, o, out) }
     })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_model_describe_json(
-    v: *const RLMeshModel,
+    v: Handle<RLMeshModel>,
     o: *const RLMeshDescribeJsonOptions,
-    out: *mut RLMeshBytes,
+    out: Out<RLMeshBytes>,
 ) -> RLMeshStatus {
     guard(|| {
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, RLMeshBytes::from_vec(Vec::new()))
-        }?;
-        unsafe { json(model_api::require(v)?.local("describe")?.into(), o, out) }
+        out.write(RLMeshBytes::from_vec(Vec::new()))?;
+        unsafe { json(model_api::require(&v)?.local("describe")?.into(), o, out) }
     })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_env_factory_describe_json(
-    v: *mut RLMeshEnvFactory,
+    v: Handle<RLMeshEnvFactory>,
     o: *const RLMeshDescribeJsonOptions,
-    out: *mut RLMeshBytes,
+    out: Out<RLMeshBytes>,
 ) -> RLMeshStatus {
     guard(|| {
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, RLMeshBytes::from_vec(Vec::new()))
-        }?;
-        let mut f = borrow_factory(v)?;
+        out.write(RLMeshBytes::from_vec(Vec::new()))?;
+        let mut f = borrow_factory(&v)?;
         let _scope = f.scope();
         unsafe { json(f.describable(), o, out) }
     })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_ext_env_server_describe_json(
-    v: *const RLMeshEnvServer,
-    out: *mut RLMeshBytes,
+    v: Handle<RLMeshEnvServer>,
+    out: Out<RLMeshBytes>,
 ) -> RLMeshStatus {
     guard(|| {
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, RLMeshBytes::from_vec(Vec::new()))
-        }?;
-        let server =
-            unsafe { v.as_ref() }.ok_or_else(|| CapiError::invalid_arg("null env server"))?;
+        out.write(RLMeshBytes::from_vec(Vec::new()))?;
+        let server = v.require("env server")?;
         ffi::bytes(
             out,
             rlmesh::binding::env_server_native_describe_json(server.facade())?,

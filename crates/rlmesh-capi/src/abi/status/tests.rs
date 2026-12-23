@@ -1,4 +1,5 @@
 use super::*;
+use crate::border::tests::out_to;
 use std::ffi::CStr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -113,13 +114,13 @@ fn codes_are_read_only_for_the_classes_that_carry_one() {
         class: None,
     }));
     let mut code = -1;
-    assert!(unsafe { rlmesh_last_error_code(&mut code) });
+    assert!(unsafe { rlmesh_last_error_code(out_to(&mut code)) });
     assert_eq!(code, 4);
     assert_eq!(text(rlmesh_last_error_code_str()).as_deref(), Some("BUSY"));
     assert_eq!(rlmesh_last_error_is_recoverable(), 1);
 
     fail_with(rlmesh::Error::model("declined"));
-    assert!(unsafe { rlmesh_last_error_code(&mut code) });
+    assert!(unsafe { rlmesh_last_error_code(out_to(&mut code)) });
     assert_eq!(code, 10);
     assert_eq!(
         text(rlmesh_last_error_code_str()).as_deref(),
@@ -129,7 +130,7 @@ fn codes_are_read_only_for_the_classes_that_carry_one() {
 
     fail_with(rlmesh::Error::Connection("reset".into()));
     let mut untouched = 77;
-    assert!(!unsafe { rlmesh_last_error_code(&mut untouched) });
+    assert!(!unsafe { rlmesh_last_error_code(out_to(&mut untouched)) });
     assert_eq!(untouched, 77);
     assert!(rlmesh_last_error_code_str().is_null());
     assert_eq!(rlmesh_last_error_is_recoverable(), 0);

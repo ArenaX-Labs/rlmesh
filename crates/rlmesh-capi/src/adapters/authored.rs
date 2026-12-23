@@ -9,8 +9,9 @@ use serde_json::{Map, Value as Json, json};
 use super::{RLMeshEnvTags, RLMeshModelSpec};
 use crate::abi::sizing::{self, SizedInput};
 use crate::abi::status::{CapiError, RLMeshStatus, guard};
+use crate::border::Out;
 use crate::spaces::slice_arg;
-use crate::value::{dtype::dtype_from_c, handle::write_out};
+use crate::value::dtype::dtype_from_c;
 
 type Result<T> = std::result::Result<T, CapiError>;
 
@@ -627,12 +628,12 @@ impl Description for RLMeshModelSpecDesc {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_env_tags_new(
     desc: *const RLMeshEnvTagsDesc,
-    out: *mut *mut RLMeshEnvTags,
+    out: Out<*mut RLMeshEnvTags>,
 ) -> RLMeshStatus {
-    guard(|| unsafe {
-        write_out(out, std::ptr::null_mut())?;
-        let tags = RLMeshEnvTags::new(Description::declare(desc)?);
-        write_out(out, Box::into_raw(Box::new(tags)))
+    guard(|| {
+        out.clear()?;
+        let tags = RLMeshEnvTags::new(unsafe { Description::declare(desc) }?);
+        out.give(tags)
     })
 }
 /// # Safety
@@ -640,11 +641,11 @@ pub unsafe extern "C" fn rlmesh_env_tags_new(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_model_spec_new(
     desc: *const RLMeshModelSpecDesc,
-    out: *mut *mut RLMeshModelSpec,
+    out: Out<*mut RLMeshModelSpec>,
 ) -> RLMeshStatus {
-    guard(|| unsafe {
-        write_out(out, std::ptr::null_mut())?;
-        let spec = RLMeshModelSpec::new(Description::declare(desc)?);
-        write_out(out, Box::into_raw(Box::new(spec)))
+    guard(|| {
+        out.clear()?;
+        let spec = RLMeshModelSpec::new(unsafe { Description::declare(desc) }?);
+        out.give(spec)
     })
 }

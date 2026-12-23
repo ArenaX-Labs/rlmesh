@@ -3,18 +3,18 @@ use crate::abi::{
     sizing,
     status::{CapiError, RLMeshStatus, guard, guard_value},
 };
+use crate::border::{Handle, Out};
 use crate::codec::RLMeshBytes;
 use crate::ffi;
 use crate::run_hooks::RLMeshRunHooks;
 use crate::run_results::{self, RLMeshRunResult};
-use crate::value::handle::{RLMeshValue, into_handle, write_out};
+use crate::value::handle::RLMeshValue;
 use rlmesh::Value;
 use rlmesh::recorder::{
     Recorder, RecorderAddOptions, RecorderCaptureOptions, RecorderExportOptions, RecorderOptions,
     RecorderToDictOptions,
 };
 use std::ffi::c_char;
-use std::ptr::null_mut;
 use std::sync::{Mutex, MutexGuard};
 
 pub struct RLMeshRecorder(Mutex<Recorder>);
@@ -32,7 +32,7 @@ pub struct RLMeshRecorderOptions {
 pub struct RLMeshRecorderAddOptions {
     pub struct_size: usize,
     pub task: *const c_char,
-    pub config: *const RLMeshValue,
+    pub config: Handle<RLMeshValue>,
     pub included_in_metrics: bool,
     pub _reserved: [u8; std::mem::size_of::<usize>() - 1],
 }
@@ -41,7 +41,7 @@ pub struct RLMeshRecorderAddOptions {
 pub struct RLMeshRecorderCaptureOptions {
     pub struct_size: usize,
     pub task: *const c_char,
-    pub config: *const RLMeshValue,
+    pub config: Handle<RLMeshValue>,
     pub cameras: *const *const c_char,
     pub cameras_len: usize,
     pub video_info_keys: *const *const c_char,
@@ -64,9 +64,9 @@ pub struct RLMeshRecorderExportOptions {
     pub archive: bool,
     pub _reserved: [u8; std::mem::size_of::<usize>() - 2],
 }
-fn lock<'a>(ptr: *const RLMeshRecorder) -> Result<MutexGuard<'a, Recorder>, CapiError> {
-    Ok(unsafe { ptr.as_ref() }
-        .ok_or_else(|| CapiError::invalid_arg("null recorder"))?
+fn lock(ptr: &Handle<RLMeshRecorder>) -> Result<MutexGuard<'_, Recorder>, CapiError> {
+    Ok(ptr
+        .require("recorder")?
         .0
         .lock()
         .unwrap_or_else(|e| e.into_inner()))
@@ -100,13 +100,10 @@ fn reserved(bytes: &[u8]) -> Result<(), CapiError> {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_recorder_new(
     options: *const RLMeshRecorderOptions,
-    out: *mut *mut RLMeshRecorder,
+    out: Out<*mut RLMeshRecorder>,
 ) -> RLMeshStatus {
     guard(|| {
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, null_mut())
-        }?;
+        out.clear()?;
         let mut options_out = RecorderOptions::default();
         if let Some(o) = unsafe { sizing::read(options, "RLMeshRecorderOptions") }? {
             reserved(&o._reserved)?;
@@ -117,21 +114,13 @@ pub unsafe extern "C" fn rlmesh_recorder_new(
                 ..RecorderOptions::default()
             };
         }
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(
-                out,
-                Box::into_raw(Box::new(RLMeshRecorder(Mutex::new(Recorder::new(
-                    options_out,
-                )?)))),
-            )
-        }
+        out.give(RLMeshRecorder(Mutex::new(Recorder::new(options_out)?)))
     })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_recorder_add(
-    ptr: *mut RLMeshRecorder,
-    result: *const RLMeshRunResult,
+    ptr: Handle<RLMeshRecorder>,
+    result: Handle<RLMeshRunResult>,
     model: *const c_char,
     env: *const c_char,
     options: *const RLMeshRecorderAddOptions,
@@ -146,29 +135,23 @@ pub unsafe extern "C" fn rlmesh_recorder_add(
                 included_in_metrics: o.included_in_metrics,
             };
         }
-        let result = unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            run_results::require(result)
-        }?;
+        let result = run_results::require(&result)?;
         let model = unsafe { text(model, "model") }?;
         let env = unsafe { text(env, "env") }?;
-        lock(ptr)?.add(result, &model, &env, opts)?;
+        lock(&ptr)?.add(result, &model, &env, opts)?;
         Ok(())
     })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_recorder_capture(
-    ptr: *mut RLMeshRecorder,
+    ptr: Handle<RLMeshRecorder>,
     model: *const c_char,
     env: *const c_char,
     options: *const RLMeshRecorderCaptureOptions,
-    out: *mut *mut RLMeshRunHooks,
+    out: Out<*mut RLMeshRunHooks>,
 ) -> RLMeshStatus {
     guard(|| {
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, null_mut())
-        }?;
+        out.clear()?;
         let mut opts = RecorderCaptureOptions::default();
         if let Some(o) = unsafe { sizing::read(options, "RLMeshRecorderCaptureOptions") }? {
             reserved(&o._reserved)?;
@@ -184,50 +167,36 @@ pub unsafe extern "C" fn rlmesh_recorder_capture(
         }
         let model = unsafe { text(model, "model") }?;
         let env = unsafe { text(env, "env") }?;
-        let hooks = lock(ptr)?.capture(&model, &env, opts)?;
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(
-                out,
-                Box::into_raw(Box::new(crate::run_hooks::native(hooks))),
-            )
-        }
+        let hooks = lock(&ptr)?.capture(&model, &env, opts)?;
+        out.give(crate::run_hooks::native(hooks))
     })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_recorder_to_dict(
-    ptr: *const RLMeshRecorder,
+    ptr: Handle<RLMeshRecorder>,
     options: *const RLMeshRecorderToDictOptions,
-    out: *mut *mut RLMeshValue,
+    out: Out<*mut RLMeshValue>,
 ) -> RLMeshStatus {
     guard(|| {
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, null_mut())
-        }?;
+        out.clear()?;
         let recorded_at = unsafe { sizing::read(options, "RLMeshRecorderToDictOptions") }?
             .map(|o| unsafe { ffi::text(o.recorded_at) })
             .transpose()?
             .flatten();
-        let value = lock(ptr)?.to_dict(RecorderToDictOptions { recorded_at });
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, into_handle(Value::Dict(value)))
-        }
+        let value = lock(&ptr)?.to_dict(RecorderToDictOptions { recorded_at });
+        out.give(RLMeshValue::new(Value::Dict(value)))
     })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_recorder_export(
-    ptr: *const RLMeshRecorder,
+    ptr: Handle<RLMeshRecorder>,
     path: *const c_char,
     options: *const RLMeshRecorderExportOptions,
-    out: *mut RLMeshBytes,
+    out: Out<RLMeshBytes>,
 ) -> RLMeshStatus {
     guard(|| {
         // An invalid output must not create files.
-        if out.is_null() {
-            return Err(CapiError::invalid_arg("null out"));
-        }
+        out.check()?;
         let path = unsafe { text(path, "path") }?;
         let mut opts = RecorderExportOptions::default();
         if let Some(o) = unsafe { sizing::read(options, "RLMeshRecorderExportOptions") }? {
@@ -237,13 +206,13 @@ pub unsafe extern "C" fn rlmesh_recorder_export(
                 archive: o.has_archive.then_some(o.archive),
             };
         }
-        let path = lock(ptr)?.export_(path, opts)?;
+        let path = lock(&ptr)?.export_(path, opts)?;
         ffi::bytes(out, path.to_string_lossy().into_owned())
     })
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_recorder_close(ptr: *mut RLMeshRecorder) -> RLMeshStatus {
-    guard(|| lock(ptr)?.close().map_err(Into::into))
+pub unsafe extern "C" fn rlmesh_recorder_close(ptr: Handle<RLMeshRecorder>) -> RLMeshStatus {
+    guard(|| lock(&ptr)?.close().map_err(Into::into))
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_recorder_free(ptr: *mut RLMeshRecorder) {
