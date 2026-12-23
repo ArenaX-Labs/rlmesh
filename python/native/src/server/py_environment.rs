@@ -892,17 +892,12 @@ impl PyEnvironment {
     }
 
     #[tracing::instrument(name = "rlmesh.server.render", skip_all, fields(num_envs = self.num_envs))]
-    async fn render_single(&mut self, req: RenderRequest) -> Result<RenderResult, EnvRuntimeError> {
-        if matches!(req.env_index, Some(index) if index != 0) {
-            return Err(EnvRuntimeError::InvalidValue(format!(
-                "single-env render only supports env_index 0, got {}",
-                req.env_index.unwrap_or_default()
-            )));
-        }
-
+    async fn render(&mut self, req: RenderRequest) -> Result<RenderResult, EnvRuntimeError> {
         let total_guard = self.profiler.start("server.render.total");
         let env = crate::gate::attach(|py| self.env.clone_ref(py));
         let profiler = Arc::clone(&self.profiler);
+        let lanes = self.num_envs;
+        let lane = (!self.uses_single_env_api()).then(|| req.env_index.unwrap_or(0));
 
         let (result, phases) =
             spawn_py(self.dispatch.clone(), self.server_id, "render", move |py| {
@@ -913,6 +908,10 @@ impl PyEnvironment {
                     let user = call_guard.finish(0);
 
                     let encode_guard = profiler.start("server.render.encode_frame");
+                    let frame = match lane {
+                        Some(lane) => lane_frame(&frame, lane, lanes)?,
+                        None => frame,
+                    };
                     let encoded = encode_render_png(py, &frame)?;
                     let encoded_len = encoded.as_ref().map(|raw| raw.len()).unwrap_or(0);
                     let encode = encode_guard.finish(encoded_len);
@@ -936,7 +935,7 @@ impl PyEnvironment {
     }
 
     #[tracing::instrument(name = "rlmesh.server.close", skip_all, fields(num_envs = self.num_envs))]
-    async fn close_single(&mut self) -> Result<(), EnvRuntimeError> {
+    async fn close(&mut self) -> Result<(), EnvRuntimeError> {
         let total_guard = self.profiler.start("server.close.total");
         let env = crate::gate::attach(|py| self.env.clone_ref(py));
         let profiler = Arc::clone(&self.profiler);
@@ -1141,65 +1140,6 @@ impl PyEnvironment {
             info,
         })
     }
-
-    #[tracing::instrument(name = "rlmesh.server.render", skip_all, fields(num_envs = self.num_envs))]
-    async fn render_vector(&mut self, req: RenderRequest) -> Result<RenderResult, EnvRuntimeError> {
-        let total_guard = self.profiler.start("server.render.total");
-        let env = crate::gate::attach(|py| self.env.clone_ref(py));
-        let profiler = Arc::clone(&self.profiler);
-        let (lane, lanes) = (req.env_index.unwrap_or(0), self.num_envs);
-
-        let (result, phases) =
-            spawn_py(self.dispatch.clone(), self.server_id, "render", move |py| {
-                let env_ref = env.bind(py);
-
-                if env_ref.hasattr("render")? {
-                    let call_guard = profiler.start("server.render.python_call");
-                    let frame = env_ref.call_method0("render")?;
-                    let user = call_guard.finish(0);
-
-                    let encode_guard = profiler.start("server.render.encode_frame");
-                    let encoded = encode_render_png(py, &lane_frame(&frame, lane, lanes)?)?;
-                    let encoded_len = encoded.as_ref().map(|raw| raw.len()).unwrap_or(0);
-                    let encode = encode_guard.finish(encoded_len);
-                    return Ok((
-                        encoded,
-                        EndpointPhases::from_durations(Duration::ZERO, user, encode),
-                    ));
-                }
-
-                Ok((None, EndpointPhases::default()))
-            })
-            .await?;
-
-        self.last_phases = phases;
-        let frame_bytes = result.as_ref().map(|raw| raw.len()).unwrap_or(0);
-        let _ = total_guard.finish(frame_bytes);
-
-        Ok(RenderResult {
-            frame: result.map(|raw| NativeRenderFrame { frame: raw }),
-        })
-    }
-
-    #[tracing::instrument(name = "rlmesh.server.close", skip_all, fields(num_envs = self.num_envs))]
-    async fn close_vector(&mut self) -> Result<(), EnvRuntimeError> {
-        let total_guard = self.profiler.start("server.close.total");
-        let env = crate::gate::attach(|py| self.env.clone_ref(py));
-        let profiler = Arc::clone(&self.profiler);
-
-        spawn_py(self.dispatch.clone(), self.server_id, "close", move |py| {
-            let env_ref = env.bind(py);
-            let call_guard = profiler.start("server.close.python_call");
-            env_ref.call_method0("close")?;
-            let _ = call_guard.finish(0);
-            Ok(())
-        })
-        .await?;
-
-        let _ = total_guard.finish(0);
-        self.profiler.log_summary_once();
-        Ok(())
-    }
 }
 
 impl Drop for PyEnvironment {
@@ -1238,11 +1178,11 @@ impl RLMeshEnv for PySingleEnv {
     }
 
     async fn render(&mut self, req: RenderRequest) -> Result<RenderResult, EnvRuntimeError> {
-        self.0.render_single(req).await
+        self.0.render(req).await
     }
 
     async fn close(&mut self) -> Result<(), EnvRuntimeError> {
-        self.0.close_single().await
+        self.0.close().await
     }
 
     fn take_last_phases(&mut self) -> EndpointPhases {
@@ -1281,11 +1221,11 @@ impl RLMeshVectorEnv for PyVectorEnv {
     }
 
     async fn render(&mut self, req: RenderRequest) -> Result<RenderResult, EnvRuntimeError> {
-        self.0.render_vector(req).await
+        self.0.render(req).await
     }
 
     async fn close(&mut self) -> Result<(), EnvRuntimeError> {
-        self.0.close_vector().await
+        self.0.close().await
     }
 
     fn take_last_phases(&mut self) -> EndpointPhases {
