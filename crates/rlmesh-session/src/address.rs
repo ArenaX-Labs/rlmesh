@@ -634,25 +634,6 @@ impl SessionAddress {
         }
     }
 
-    pub async fn reachable(&self, within: Duration) -> bool {
-        if self.hosted_here().is_some() {
-            return true;
-        }
-        let deadline = tokio::time::Instant::now() + within;
-        loop {
-            if tokio::time::timeout_at(deadline, listening(self.base))
-                .await
-                .unwrap_or(false)
-            {
-                return true;
-            }
-            if tokio::time::Instant::now() >= deadline {
-                return false;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    }
-
     fn filed(&self) -> Option<std::path::PathBuf> {
         if self.credential.is_some() || self.key.is_some() || hosted_key(self.base).is_some() {
             return None;
