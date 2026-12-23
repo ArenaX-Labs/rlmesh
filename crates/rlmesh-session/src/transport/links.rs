@@ -158,6 +158,13 @@ struct Link {
     received: u64,
 }
 
+/// `taken` grows as the peer takes bytes.
+struct Counters {
+    waiting: u64,
+    taken: u64,
+    received: u64,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Motion {
     samples: VecDeque<(Instant, u64)>,
@@ -201,8 +208,9 @@ impl LinkProbe {
     }
 
     pub(crate) fn sample(&mut self, now: Instant) -> Option<Instant> {
-        let (_, taken, received) = sys::sample(self.fd, &self.key)?;
-        self.motion.observe(now, taken.saturating_add(received))
+        let carried = sys::sample(self.fd, &self.key)?;
+        self.motion
+            .observe(now, carried.taken.saturating_add(carried.received))
     }
 
     /// How long the peer had sent nothing, if the link was reset for it. Only Linux tells.
@@ -210,6 +218,12 @@ impl LinkProbe {
         let silent = sys::silent_for(self.fd, &self.key)?;
         (silent >= silence && sys::cut(self.fd, &self.key)).then_some(silent)
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Heard {
+    received: u64,
+    silent_since: Instant,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -221,8 +235,7 @@ struct Stall {
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Watched {
-    /// What its peer had sent, and since when nothing more.
-    heard: Option<(u64, Instant)>,
+    heard: Option<Heard>,
     stall: Option<Stall>,
     dead: bool,
 }
@@ -255,12 +268,15 @@ fn find_dead(
 ) -> Option<(&'static str, Duration)> {
     let mut progress = link.taken;
     if let Some(silence) = limits.silence {
-        let since = match watched.heard {
-            Some((received, since)) if received == link.received => since,
+        let silent_since = match watched.heard {
+            Some(heard) if heard.received == link.received => heard.silent_since,
             _ => now,
         };
-        watched.heard = Some((link.received, since));
-        let silent = now.duration_since(since);
+        watched.heard = Some(Heard {
+            received: link.received,
+            silent_since,
+        });
+        let silent = now.duration_since(silent_since);
         if silent >= silence {
             // A socket its peer closed has no peer address, and only a waiting send keeps it.
             let why = if link.peer.is_none() { GONE } else { SILENT };
@@ -372,7 +388,7 @@ mod sys {
     use std::os::fd::RawFd;
     use std::time::Duration;
 
-    use super::Link;
+    use super::{Counters, Link};
 
     pub(super) const SUPPORTED: bool = true;
 
@@ -477,20 +493,23 @@ mod sys {
         Some((fd, local(fd), peer(fd)))
     }
 
-    /// Bytes waiting, taken and received.
     #[cfg(target_os = "linux")]
-    fn counters(fd: RawFd) -> Option<(u64, u64, u64)> {
+    fn counters(fd: RawFd) -> Option<Counters> {
         const BYTES_ACKED: usize = 120;
         const BYTES_RECEIVED: usize = 128;
         let info = tcp_info(fd)?;
         let count = |at: usize| Some(u64::from_ne_bytes(info.get(at..at + 8)?.try_into().ok()?));
-        let (acked, received) = (count(BYTES_ACKED)?, count(BYTES_RECEIVED)?);
+        let (taken, received) = (count(BYTES_ACKED)?, count(BYTES_RECEIVED)?);
         let mut waiting: libc::c_int = 0;
         // SAFETY: SIOCOUTQ writes one int.
         if unsafe { libc::ioctl(fd, libc::TIOCOUTQ, &raw mut waiting) } != 0 {
             return None;
         }
-        Some((u64::try_from(waiting).unwrap_or(0), acked, received))
+        Some(Counters {
+            waiting: u64::try_from(waiting).unwrap_or(0),
+            taken,
+            received,
+        })
     }
 
     #[cfg(target_os = "linux")]
@@ -529,7 +548,7 @@ mod sys {
     }
 
     #[cfg(not(target_os = "linux"))]
-    fn counters(fd: RawFd) -> Option<(u64, u64, u64)> {
+    fn counters(fd: RawFd) -> Option<Counters> {
         // SAFETY: an all-zero `tcp_connection_info` is valid.
         let mut info: libc::tcp_connection_info = unsafe { std::mem::zeroed() };
         let mut len = size_of::<libc::tcp_connection_info>() as libc::socklen_t;
@@ -543,13 +562,12 @@ mod sys {
                 &raw mut len,
             )
         } == 0;
-        ok.then(|| {
-            (
-                u64::from(info.tcpi_snd_sbbytes),
-                info.tcpi_txbytes
-                    .saturating_sub(info.tcpi_txretransmitbytes),
-                info.tcpi_rxbytes,
-            )
+        ok.then(|| Counters {
+            waiting: u64::from(info.tcpi_snd_sbbytes),
+            taken: info
+                .tcpi_txbytes
+                .saturating_sub(info.tcpi_txretransmitbytes),
+            received: info.tcpi_rxbytes,
         })
     }
 
@@ -561,7 +579,11 @@ mod sys {
                     return None;
                 }
                 let key = key(fd)?;
-                let (waiting, taken, received) = counters(fd)?;
+                let Counters {
+                    waiting,
+                    taken,
+                    received,
+                } = counters(fd)?;
                 Some(Link {
                     fd,
                     key,
@@ -585,7 +607,7 @@ mod sys {
     }
 
     /// `None` once the descriptor holds another socket.
-    pub(super) fn sample(fd: RawFd, held: &Key) -> Option<(u64, u64, u64)> {
+    pub(super) fn sample(fd: RawFd, held: &Key) -> Option<Counters> {
         (key(fd)? == *held).then(|| counters(fd)).flatten()
     }
 
@@ -658,7 +680,7 @@ mod sys {
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 mod sys {
-    use super::Link;
+    use super::{Counters, Link};
 
     pub(super) const SUPPORTED: bool = false;
     pub(super) type Key = i32;
@@ -674,7 +696,7 @@ mod sys {
         None
     }
 
-    pub(super) fn sample(_fd: i32, _key: &Key) -> Option<(u64, u64, u64)> {
+    pub(super) fn sample(_fd: i32, _key: &Key) -> Option<Counters> {
         None
     }
 
