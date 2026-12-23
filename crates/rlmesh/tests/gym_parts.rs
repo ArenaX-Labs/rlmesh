@@ -105,7 +105,7 @@ fn contract(
     let metadata = tags.map(|tags| {
         let mut metadata = MetaMap::new();
         metadata.insert(
-            rlmesh::lockstep::adapters::ENV_METADATA_KEY.to_string(),
+            rlmesh::adapters::ENV_METADATA_KEY.to_string(),
             native(&tags),
         );
         metadata
@@ -187,7 +187,7 @@ fn retagged(edit: impl FnOnce(&mut serde_json::Value)) -> EnvContract {
     let mut tags = manipulation_tags();
     edit(&mut tags);
     env.metadata = Some(MetaMap::from_iter([(
-        rlmesh::lockstep::adapters::ENV_METADATA_KEY.to_string(),
+        rlmesh::adapters::ENV_METADATA_KEY.to_string(),
         native(&tags),
     )]));
     env
@@ -835,7 +835,7 @@ fn tagged_cases() -> Vec<(&'static str, EnvContract)> {
             });
             env.action_space = Some(f32s(3));
             env.metadata = Some(MetaMap::from_iter([(
-                rlmesh::lockstep::adapters::ENV_METADATA_KEY.to_string(),
+                rlmesh::adapters::ENV_METADATA_KEY.to_string(),
                 native(&tags),
             )]));
             env

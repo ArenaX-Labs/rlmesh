@@ -134,7 +134,7 @@ fn catalog_contract(num_envs: u32) -> EnvContract {
     });
     let mut metadata = MetaMap::new();
     metadata.insert(
-        rlmesh::lockstep::adapters::ENV_METADATA_KEY.to_string(),
+        rlmesh::adapters::ENV_METADATA_KEY.to_string(),
         native(&tags),
     );
     EnvContract {
@@ -369,7 +369,7 @@ fn bimanual_contract() -> EnvContract {
     });
     let mut metadata = MetaMap::new();
     metadata.insert(
-        rlmesh::lockstep::adapters::ENV_METADATA_KEY.to_string(),
+        rlmesh::adapters::ENV_METADATA_KEY.to_string(),
         native(&tags),
     );
     EnvContract {

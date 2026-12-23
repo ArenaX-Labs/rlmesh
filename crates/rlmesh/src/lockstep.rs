@@ -16,13 +16,6 @@ pub mod session;
 pub mod space_json;
 mod stop;
 
-pub mod adapters {
-    pub use rlmesh_adapters::v1::{
-        AdapterResolutionError, ENV_METADATA_KEY, EnvTags, JoinError, ModelSpec, ResolvedAdapter,
-        join, resolve,
-    };
-}
-
 pub use client::{Keep, LeafStep, LeafTick, LockstepClient, PlayAsks};
 pub use error::{GymError, STOPPED_SERVING, WENT_AWAY};
 pub use exchange::{DirectLink, LockstepHandler, LockstepLink, Request};

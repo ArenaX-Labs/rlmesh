@@ -183,7 +183,7 @@ pub fn catalog_observation() -> SpaceSpec {
 pub fn catalog_contract(num_envs: u32, autoreset: AutoresetMode) -> EnvContract {
     let mut metadata = BTreeMap::new();
     metadata.insert(
-        rlmesh::lockstep::adapters::ENV_METADATA_KEY.to_string(),
+        rlmesh::adapters::ENV_METADATA_KEY.to_string(),
         native(&catalog_tags()),
     );
     EnvContract {
@@ -393,10 +393,10 @@ impl CatalogEnv {
     }
 
     pub fn with_tags(mut self, tags: &serde_json::Value) -> Self {
-        self.contract.metadata.get_or_insert_default().insert(
-            rlmesh::lockstep::adapters::ENV_METADATA_KEY.to_string(),
-            native(tags),
-        );
+        self.contract
+            .metadata
+            .get_or_insert_default()
+            .insert(rlmesh::adapters::ENV_METADATA_KEY.to_string(), native(tags));
         self
     }
 
