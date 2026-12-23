@@ -1433,9 +1433,9 @@ class ModelBase(Generic[ObsT, ActT]):
           the model's run stays stopped, unless its ``resume`` is ``"auto"``,
           which takes the robot again once it is free. A run whose parts
           someone else took meanwhile ends.
-        - Ctrl-C ends every run on ``Clock.wall()`` in the program and gives
-          their parts back at once, even while ``predict`` hangs. A second one
-          ends the program.
+        - Ctrl-C, SIGTERM or SIGHUP ends every run on ``Clock.wall()`` in the
+          program and gives their parts back at once, even while ``predict``
+          hangs. A second one ends the program.
         - A run waits for a robot that is not armed, that an e-stop holds, or
           that left, and warns once saying what for. Arming the robot sets any
           run that is still up moving.

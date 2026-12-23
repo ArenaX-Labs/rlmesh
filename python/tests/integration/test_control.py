@@ -424,7 +424,7 @@ def ended_by_signals(
 
     A second one may cut it short, so that a driver that hangs holds nobody up.
     """
-    status, expected = cart.end(), 143 if sent == signal.SIGTERM else -sent
+    status, expected = cart.end(), -sent if sent == signal.SIGINT else 128 + sent
     after = [line for line in cart.after_the_last_turn() if line != beside]
     stops = ["right stop", "right stopped", "left stop", "left stopped"]
     assert after[:4] == stops, cart.errors
@@ -439,7 +439,7 @@ def ended_by_signals(
 
 
 @pytest.mark.parametrize("gap", [None, 0.0, 0.3])
-@pytest.mark.parametrize("sent", [signal.SIGINT, signal.SIGTERM])
+@pytest.mark.parametrize("sent", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
 @pytest.mark.parametrize("first", ["run", "control"])
 def test_a_run_on_another_robot_gives_it_back_and_the_signal_comes_once(
     program: Callable[..., Program], first: str, sent: signal.Signals, gap: float | None

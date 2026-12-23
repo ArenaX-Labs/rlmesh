@@ -224,3 +224,33 @@ fn a_robot_loop_keeps_its_signals_when_a_serve_and_a_run_beside_it_end() {
         assert_eq!(of(signal), libc::SIG_DFL);
     }
 }
+
+#[test]
+fn a_run_on_a_robot_ends_by_sighup_and_leaves_it_to_a_program_that_ignores_it() {
+    let of = || sigaction(libc::SIGHUP, std::ptr::null()).sa_sigaction;
+    // A stop flag in place keeps a watcher from starting and acting first.
+    *STATE.lock().unwrap() = Some(Registry {
+        stop_watcher: Some(Arc::default()),
+        ..Registry::default()
+    });
+    sigaction(libc::SIGHUP, &action(programs()));
+    let trigger = crate::lifecycle::ShutdownTrigger::new();
+    let run = super::super::enter_robot(trigger.clone());
+    // SAFETY: a plain libc call; the handler in place is ours.
+    unsafe { libc::raise(libc::SIGHUP) };
+    act();
+    assert_eq!(trigger.reason().as_deref(), Some("sighup"));
+    drop(run);
+    assert_eq!(of(), programs());
+    super::super::pass_on("sighup");
+    while PROGRAMS.load(Ordering::SeqCst) == 0 {
+        std::thread::yield_now();
+    }
+
+    sigaction(libc::SIGHUP, &action(libc::SIG_IGN));
+    let run = super::super::enter_robot(crate::lifecycle::ShutdownTrigger::new());
+    assert_eq!(of(), libc::SIG_IGN);
+    drop(run);
+    assert_eq!(of(), libc::SIG_IGN);
+    sigaction(libc::SIGHUP, &action(libc::SIG_DFL));
+}

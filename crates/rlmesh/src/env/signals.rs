@@ -15,8 +15,8 @@
 //! end nothing by default: the loop asks for them ([`taken`]) and ends the program itself. On
 //! Windows nothing is installed.
 //!
-//! A run on a robot takes both signals from any handler too while it drives, so that the first one
-//! gives the robot's parts back from a thread of the library's, whatever the model's `predict` is
+//! A run on a robot takes both signals from any handler too while it drives, and SIGHUP unless it
+//! is ignored, so that the first one gives the robot's parts back from a thread of the library's, whatever the model's `predict` is
 //! doing, and the second ends the process. It then sends the signal on ([`pass_on`]), unless a
 //! robot loop had it first and sees to that.
 
@@ -88,7 +88,7 @@ pub(crate) fn enter_with(trigger: ShutdownTrigger, sigint: bool) -> SignalScope 
     enter_any(Stop::Serve(trigger), sigint)
 }
 
-/// Both signals trigger `trigger`, for a run on a robot, while the scope lives.
+/// SIGINT, SIGTERM and SIGHUP trigger `trigger`, for a run on a robot, while the scope lives.
 pub(crate) fn enter_robot(trigger: ShutdownTrigger) -> SignalScope {
     enter_any(Stop::Robot(trigger), true)
 }
@@ -134,6 +134,7 @@ pub(crate) fn pass_on(reason: &str) {
     match reason {
         "sigint" => unix::send_handled(libc::SIGINT),
         "sigterm" => unix::send(libc::SIGTERM),
+        "sighup" => unix::send(libc::SIGHUP),
         _ => {}
     }
     #[cfg(not(unix))]
@@ -208,6 +209,7 @@ mod unix {
         interrupted: Arc<AtomicBool>,
         sigint: bool,
         sigterm: bool,
+        sighup: bool,
     }
 
     /// One signal's handler while a registration needs it.
@@ -226,6 +228,12 @@ mod unix {
         /// Whether it goes back to a handler of the program's.
         fn is_programs(&self) -> bool {
             self.saved.is_some_and(|s| s.sa_sigaction != libc::SIG_DFL)
+        }
+
+        /// Takes it from any handler, but not from a program that ignores it (`nohup`).
+        fn take_unless_ignored(&mut self) {
+            let handler = sigaction(self.signal, std::ptr::null()).sa_sigaction;
+            self.take(handler != libc::SIG_IGN);
         }
 
         fn take(&mut self, from_any: bool) -> bool {
@@ -306,12 +314,15 @@ mod unix {
                 return;
             }
             let (sigint, sigterm) = (self.int.arrived(), self.term.arrived());
+            let sighup = self.hup.arrived();
             for server in self.servers.values() {
                 if sigint && server.sigint {
                     server.interrupted.store(true, Ordering::SeqCst);
                     server.stop.fire("sigint");
                 } else if sigterm && server.sigterm {
                     server.stop.fire("sigterm");
+                } else if sighup && server.sighup {
+                    server.stop.fire("sighup");
                 }
             }
         }
@@ -414,12 +425,16 @@ mod unix {
         let mut state = STATE.lock().unwrap_or_else(|err| err.into_inner());
         let registry = state.get_or_insert_with(Registry::default);
         let serve = stop.takes_any();
+        let sighup = matches!(stop, Stop::Robot(_));
         if !(registry.held && serve) {
             if sigint && !registry.int.take(serve) {
                 return None;
             }
             if sigterm {
                 registry.term.take(true);
+            }
+            if sighup {
+                registry.hup.take_unless_ignored();
             }
         }
         if registry.stop_watcher.is_none() {
@@ -439,6 +454,7 @@ mod unix {
                 interrupted,
                 sigint,
                 sigterm,
+                sighup,
             },
         );
         Some(id)
@@ -462,6 +478,9 @@ mod unix {
         }
         if !registry.held && !registry.servers.values().any(|server| server.sigterm) {
             late[1] = registry.term.give_back();
+        }
+        if !registry.held && !registry.servers.values().any(|server| server.sighup) {
+            late[2] = registry.hup.give_back();
         }
         if registry.servers.is_empty()
             && let Some(stop) = registry.stop_watcher.take()
@@ -499,6 +518,9 @@ mod unix {
             }
             if term {
                 registry.term.take(true);
+            }
+            if serves(|s| s.sighup) {
+                registry.hup.take_unless_ignored();
             }
         }
         drop(state);
