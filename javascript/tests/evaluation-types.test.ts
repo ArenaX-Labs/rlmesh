@@ -59,7 +59,6 @@ export async function checked() {
   spaces.box(0, 255, [2, 2, 3], { dtype: "uint8", role: "image/primary", frame: "world" });
   // @ts-expect-error a rotation says how it is written
   spaces.box(-1, 1, [4], { role: "proprio/eef_rot" });
-  // @ts-expect-error a sensor has no unit of command
   spaces.box(-1, 1, [4], { role: "proprio/joint_pos", unit: 0.05 });
   spaces.box(-1, 1, [4], { role: "proprio/eef_rot", encoding: "quat_xyzw" });
   spaces.box(-1, 1, [7], {

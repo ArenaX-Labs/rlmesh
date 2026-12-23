@@ -365,7 +365,8 @@ pub struct AuthoritySnapshot {
     /// Of every stream some binding has a contract on.
     pub demands: Vec<Demand>,
     pub mode_reason: Reason,
-    /// Of holders still in the roster, oldest first.
+    /// Oldest first: of holders still in the roster, and those that handed a part back to
+    /// someone who is.
     pub ended: Vec<LeaseEnd>,
     pub last_stop: LastStop,
     /// Stopped on their own, and waiting to be re-armed by name.

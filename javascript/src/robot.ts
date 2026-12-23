@@ -48,6 +48,11 @@ export interface EdgeStats {
   lost: number;
   /** How late the latest one was. */
   lateMaxMs: number;
+  /**
+   * How often `control` asked for the part in each mode. After an `estop()`, `estop` goes up by one when the
+   * part's `safe` is called, and again once that is done.
+   */
+  modes: Record<"idle" | "driving" | "hold" | "safe" | "estop", number>;
 }
 
 export interface RobotOptions {
@@ -198,7 +203,8 @@ export class ConnectedRobot<P extends Parts = Parts> implements AsyncDisposable 
 
   /**
    * Emergency stop, at once and with no network. It holds until `clearEstop()`, then `disarm()` and `arm()`.
-   * It returns before `control` has run the parts' `safe`, and `mode` only says that the session knows.
+   * It returns before `control` has run the parts' `safe`, and `mode` only says that the session knows. The
+   * `modes` of `edgeStats` say when a part is safe.
    */
   estop(reason = "estop"): void {
     callNative(() => this.native.estop(reason));

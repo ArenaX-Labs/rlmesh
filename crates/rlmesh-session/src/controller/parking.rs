@@ -37,6 +37,15 @@ impl Parked {
     }
 }
 
+/// Where the parts a run took from others went as it ended: [`Controller::hand_back`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HandedBack {
+    /// Controllers that have theirs back and take them again.
+    pub to: Vec<ParticipantId>,
+    /// Controllers that do not, and stay stopped.
+    pub not_to: Vec<ParticipantId>,
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct Taken {
     pub(super) token: LeaseToken,
@@ -107,6 +116,7 @@ impl Leases {
     /// Starts counting a run's parked time, from now when it begins parked.
     pub(super) fn begin_run(&self, now_ns: i64) {
         let parked = !self.parked().is_empty();
+        self.handed_back().clear();
         *self.over() = Over {
             since_ns: parked.then_some(now_ns),
             total_ns: 0,
@@ -124,11 +134,11 @@ impl Leases {
 
     /// Gives every held lease back: each part taken from a lower class to the controller it was
     /// taken from, which resumes it, and the others plainly. One the host will not hand back is
-    /// released.
+    /// released. The answer counts the whole run, not this call alone.
     pub(super) async fn hand_back_each(
         &self,
         participant: &Participant,
-    ) -> Result<(), SessionError> {
+    ) -> Result<HandedBack, SessionError> {
         self.want.store(false, Ordering::Relaxed);
         let mut backs: Vec<(LeaseToken, ParticipantId, Vec<ChannelId>)> = Vec::new();
         {
@@ -157,13 +167,21 @@ impl Leases {
                         self.group().released(&channels);
                         self.publishers().retain(|c, _| !channels.contains(c));
                         self.taken().retain(|c, _| !channels.contains(c));
+                        self.handed_back().insert(to, true);
                     }
                     Ok(Err(err)) => warn!(%to, %err, "not handed back; releasing the parts"),
                     Err(err) => warn!(%to, %err, "not handed back; releasing the parts"),
                 }
             }
         }
-        self.release(participant).await
+        self.release(participant).await?;
+        let handed_back = self.handed_back().clone();
+        let (to, not_to): (Vec<_>, Vec<_>) = handed_back.into_iter().partition(|(_, back)| *back);
+        let names = |of: Vec<(ParticipantId, bool)>| of.into_iter().map(|(who, _)| who).collect();
+        Ok(HandedBack {
+            to: names(to),
+            not_to: names(not_to),
+        })
     }
 
     /// Someone else who holds one of this controller's parts, or another part of one's command
@@ -292,21 +310,19 @@ impl Leases {
             {
                 continue;
             }
-            taken.remove(&lease.channel);
+            let before = taken.remove(&lease.channel);
             let preempted = reply.state.ended.iter().rev().find(|e| {
                 e.reason.code == ReasonCode::Preempted
                     && e.by
                         .as_ref()
                         .is_some_and(|by| by.channel == lease.channel && by.token == lease.token)
             });
-            if let Some(end) = preempted {
-                taken.insert(
-                    lease.channel,
-                    Taken {
-                        token: lease.token,
-                        holder: end.lease.holder.clone(),
-                    },
-                );
+            // With nobody preempted this time, an earlier one may still wait: the host knows.
+            let from = preempted.map(|end| end.lease.holder.clone());
+            if let Some(holder) = from.or(before.map(|before| before.holder)) {
+                let token = lease.token;
+                self.handed_back().insert(holder.clone(), false);
+                taken.insert(lease.channel, Taken { token, holder });
             }
         }
     }

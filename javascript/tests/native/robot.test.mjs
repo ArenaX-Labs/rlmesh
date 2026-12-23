@@ -213,6 +213,21 @@ test("an e-stop latches at once, and a robot that stopped on its own waits for r
   assert.equal(robot.mode, "armed");
 });
 
+test("the counts of a part say when its loop has applied an e-stop", async (t) => {
+  await using host = await hostSession();
+  const parts = { arm: ARM };
+  const robot = await connectRobot({ name: "arm7", parts }, { session: host });
+  t.after(() => robot.close().catch(() => {}));
+  await robot.arm();
+  robot.estop("button");
+  const seen = () => robot.edgeStats("arm").modes.estop;
+  assert.equal(seen(), 0);
+  const looped = robot.control({ arm: { command: () => {}, safe: () => {} } });
+  await until("the loop to come back", () => seen() > 1);
+  await robot.close();
+  await looped;
+});
+
 test("a clear answers for the host, and an e-stop after it stands", async (t) => {
   const host = await hostSession();
   const robot = await connectRobot({ name: "arm7", parts: PARTS }, { session: host });

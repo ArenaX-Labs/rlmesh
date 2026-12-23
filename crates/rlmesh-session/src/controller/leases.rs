@@ -33,6 +33,8 @@ pub(super) struct Leases {
     pub(super) auto_resume: AtomicBool,
     parked: Mutex<Vec<Parked>>,
     taken: Mutex<BTreeMap<ChannelId, Taken>>,
+    /// Whom this run took parts from, and whether it handed them back.
+    handed_back: Mutex<BTreeMap<ParticipantId, bool>>,
     over: Mutex<Over>,
     /// One lease was lost and they are not all held again yet: the others are given back, and
     /// they come back all together or not at all.
@@ -59,6 +61,7 @@ impl Leases {
             auto_resume: AtomicBool::new(false),
             parked: Mutex::new(Vec::new()),
             taken: Mutex::new(BTreeMap::new()),
+            handed_back: Mutex::default(),
             over: Mutex::default(),
             apart: AtomicBool::new(false),
             ends_seen: AtomicU64::new(0),
@@ -93,6 +96,12 @@ impl Leases {
 
     pub(super) fn taken(&self) -> MutexGuard<'_, BTreeMap<ChannelId, Taken>> {
         self.taken
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(super) fn handed_back(&self) -> MutexGuard<'_, BTreeMap<ParticipantId, bool>> {
+        self.handed_back
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -180,9 +189,9 @@ impl Leases {
     ) {
         let part = snapshot.part_name(channel);
         info!(participant = %me, %part, %reason, "lease lost");
-        self.taken().remove(&channel);
         let by = self.group().preempted_by(channel).cloned();
         if let Some(by) = by {
+            self.taken().remove(&channel);
             self.over().since_ns.get_or_insert(now);
             if !self.auto_resume.load(Ordering::Relaxed) {
                 self.park(snapshot, channel, &by);
@@ -409,6 +418,7 @@ impl Leases {
     async fn give_back(&self, participant: &Participant) -> Result<(), SessionError> {
         let commands = self.group().release();
         self.publishers().clear();
+        self.taken().clear();
         for command in commands {
             participant.command(command).await?;
         }

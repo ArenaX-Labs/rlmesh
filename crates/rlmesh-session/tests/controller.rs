@@ -1730,3 +1730,53 @@ async fn a_stop_from_before_a_run_ends_it_before_it_asks_for_a_lease() {
     stop.store(true, Ordering::Relaxed);
     robot_loop.join().expect("robot loop");
 }
+
+/// A model that drives, an operator that takes its part, and a lease of `whose` that runs out for a
+/// moment.
+async fn hands_back_though_a_lease_ran_out(whose: PriorityClass) {
+    let world = World::start_with(|config| config.rearm_robots = true).await;
+    let robot = world.robot().await;
+    let model = world.controller("model", PriorityClass::Model).await;
+    let operator = world.controller("operator", PriorityClass::Operator).await;
+    let (stop, log): (_, Log) = (Arc::new(AtomicBool::new(false)), Arc::default());
+    let robot_loop = spin(robot, stop.clone(), log.clone());
+    let run = run_in_thread(&model, 1.0);
+    wait_until("the model driving", || driven_to(&log, 1.0)).await;
+    let free = || world.host.snapshot().leases.is_empty();
+    if whose == PriorityClass::Operator {
+        take_leases(&operator).await;
+        let first = operator.leases()[0].token;
+        operator.participant().set_heartbeats_enabled(false);
+        wait_until("the operator's lease lapsed", free).await;
+        operator.participant().set_heartbeats_enabled(true);
+        wait_until("the operator holding it again", || {
+            operator.leases().iter().any(|l| l.token > first)
+        })
+        .await;
+    } else {
+        model.participant().set_heartbeats_enabled(false);
+        wait_until("the model's lease lapsed", free).await;
+        take_leases(&operator).await;
+        model.participant().set_heartbeats_enabled(true);
+    }
+    let handed = operator.hand_back().await.expect("handed back");
+    assert_eq!(handed.not_to, []);
+    if whose == PriorityClass::Operator {
+        assert_eq!(handed.to, [model.participant().id().clone()]);
+    }
+    wait_until("the model driving again", || driven_to(&log, 1.0)).await;
+    model.stop();
+    run.join().expect("run thread").0.expect("clean stop");
+    stop.store(true, Ordering::Relaxed);
+    robot_loop.join().expect("robot loop");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_operator_whose_lease_ran_out_for_a_moment_still_gives_the_part_back() {
+    hands_back_though_a_lease_ran_out(PriorityClass::Operator).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_part_taken_while_the_model_s_lease_had_run_out_still_goes_back_to_it() {
+    hands_back_though_a_lease_ran_out(PriorityClass::Model).await;
+}

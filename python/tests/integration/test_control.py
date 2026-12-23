@@ -1116,6 +1116,11 @@ beside_the_loop()
 if WHEN == "after it":
     over.set()
     loop.join()
+else:  # Until a guard has looked at the signals with that block gone.
+    import rlmesh._control as control
+    looks, real = [], control.taken_signal
+    control.taken_signal = lambda: (looks.append(1), real())[1]
+    while len(looks) < 3: time.sleep(0.01)
 say("now")
 done.wait()
 """.replace("WHEN", repr(when))
@@ -1141,14 +1146,15 @@ def mine(*_):
 signal.signal(signal.SIGTERM, mine)
 loop = threading.Thread(target=main)
 beside_the_loop()
+signal.raise_signal(signal.SIGTERM)
 over.set()
 loop.join()
-signal.raise_signal(signal.SIGTERM)
 """
     setup = f"{IN_A_SECOND_THREAD}\nover = threading.Event()"
     cart = program("if over.is_set(): break", setup=setup, run=run)
     assert cart.end() == 0, cart.errors
-    assert cart.lines[-3:] == ["still in the first", "handled 1", "handled 2"]
+    said = [line for line in cart.lines if "handled" in line or "first" in line]
+    assert said == ["still in the first", "handled 1", "handled 2"]
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork (POSIX)")
@@ -1194,6 +1200,80 @@ loop.join()
     assert cart.end() == 0, cart.errors
     assert cart.lines.count(f"child ended {-signal.SIGTERM}") == 6
     assert [line for line in cart.lines if "stop" in line] == STOPPED
+
+
+@pytest.mark.parametrize("then", ["threading.Event().wait()", "pass"])
+def test_a_driver_that_hangs_in_a_second_thread_does_not_keep_the_program(
+    program: Callable[..., Program], then: str
+) -> None:
+    run = (
+        "loop = threading.Thread(target=main); loop.start()\n"
+        f"try: loop.join()\nfinally:\n    say('main ends'); {then}"
+    )
+    cart = program("say('here'); threading.Event().wait()", run=run)
+    cart.until("here")
+    cart.process.send_signal(signal.SIGTERM)
+    cart.until("main ends")
+
+    wait_until("the end", lambda: ended_by_another(cart, signal.SIGTERM), interval=0.1)
+    assert cart.after_the_last_turn()[:2] == STOPPED
+
+
+@pytest.mark.parametrize("again", ["signal.raise_signal(signal.SIGTERM)", "say('off')"])
+def test_a_handler_put_on_and_taken_off_beside_a_loop_leaves_it_covered(
+    program: Callable[..., Program], again: str
+) -> None:
+    run = f"""
+loop = threading.Thread(target=main); loop.start()
+while not turns: time.sleep(0.01)
+got = threading.Event()
+before = signal.signal(signal.SIGTERM, lambda *_: got.set())
+say("on"); got.wait()
+signal.signal(signal.SIGTERM, before)
+{again}
+loop.join()
+"""
+    cart = program("say('here'); turns = -10**9", run=run)
+    cart.until("on")
+    cart.until("here")
+    cart.process.send_signal(signal.SIGTERM)
+    if "off" in again:
+        cart.until("off")
+        cart.process.send_signal(signal.SIGTERM)
+    assert cart.end() == 143, cart.errors
+    assert cart.after_the_last_turn()[:2] == STOPPED
+
+
+SLOW_TO_STOP = """
+stopping = threading.Event()
+def STOPPING(name):
+    stopping.set()
+    time.sleep(0.05)
+    say(name, "stopped")
+"""
+STOPPED_SLOWLY = ["right stop", "right stopped", "left stop", "left stopped"]
+
+
+@pytest.mark.parametrize("sent", [signal.SIGINT, signal.SIGTERM])
+@pytest.mark.parametrize(
+    ("ending", "run"),
+    [
+        ("return", "leaves_the_block_open()"),
+        ("break", "threading.Thread(target=main).start()"),
+    ],
+    ids=["a block left open", "a loop that ends in a second thread"],
+)
+def test_no_signal_cuts_a_stop_short_once_the_main_thread_is_over(
+    program: Callable[..., Program], ending: str, run: str, sent: signal.Signals
+) -> None:
+    over = "while threading.main_thread().is_alive(): time.sleep(0.001)\n"
+    ending = ending if ending == "return" else over + ending
+    cart = program(ending, setup=SLOW_TO_STOP, run=run)
+    cart.until("right stop")
+    for _ in range(2):
+        cart.process.send_signal(sent)
+    cart.end()
+    assert cart.after_the_last_turn()[:4] == STOPPED_SLOWLY
 
 
 SLOW_TO_CLOSE = """
@@ -1278,6 +1358,57 @@ def STOPPING(name):
     cart = program("break", setup=setup)
     assert cart.end() == 0, cart.errors
     assert cart.after_the_last_turn() == ["right stop", *STOPPED, *CLOSED]
+
+
+def test_a_server_that_raises_its_signal_again_cuts_no_stop_short(
+    program: Callable[..., Program],
+) -> None:
+    run = """
+loop = threading.Thread(target=main); loop.start()
+while not turns: time.sleep(0.01)
+got = threading.Event()
+before = signal.signal(signal.SIGTERM, lambda *_: got.set())
+say("on"); got.wait()
+over.set(); stopping.wait()
+signal.signal(signal.SIGTERM, before)
+signal.raise_signal(signal.SIGTERM)
+loop.join()
+"""
+    setup = f"{SLOW_TO_STOP}\nover = threading.Event()"
+    cart = program("if over.is_set(): break", setup=setup, run=run)
+    cart.until("on")
+    cart.process.send_signal(signal.SIGTERM)
+    assert cart.end() == 143, cart.errors
+    assert cart.after_the_last_turn()[:4] == STOPPED_SLOWLY
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="locks a pthread mutex twice")
+def test_a_second_signal_ends_a_program_whose_main_thread_is_stuck_in_native_code(
+    program: Callable[..., Program],
+) -> None:
+    run = """
+import ctypes
+def looped():
+    try: main()
+    finally: say("loop over")
+loop = threading.Thread(target=looped); loop.start()
+mutex, lock = ctypes.create_string_buffer(64), ctypes.CDLL(None).pthread_mutex_lock
+lock(mutex); lock(mutex)
+"""
+    cart = program("say('here'); turns = -10**9", run=run)
+    cart.until("here")
+    cart.process.send_signal(signal.SIGTERM)
+    cart.until("left closed")
+    wait_until("the loop's thread to end", lambda: "loop over" in cart.lines)
+    cart.process.send_signal(signal.SIGTERM)
+    assert cart.end() == -signal.SIGTERM, cart.errors
+    assert cart.after_the_last_turn()[:2] == STOPPED
+
+
+def ended_by_another(cart: Program, sent: signal.Signals) -> bool:
+    with contextlib.suppress(ProcessLookupError):
+        cart.process.send_signal(sent)
+    return cart.over()
 
 
 def test_a_signal_ends_a_loop_that_is_late_to_hear_of_it(

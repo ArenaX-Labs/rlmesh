@@ -275,7 +275,9 @@ def test_an_operator_run_takes_the_robot_and_gives_it_back(arm: Arm) -> None:
         closing(Policy()) as model,
         closing(Policy()) as operator,
     ):
-        run = pool.submit(model.run, arm.robot.address, clock=CLOCK, hooks=driving)
+        run = pool.submit(
+            model.run, arm.robot.address, clock=CLOCK, hooks=driving, duration=60
+        )
         assert driving.first.wait(WAIT)
         operated = operator.run(
             arm.robot.address, clock=CLOCK, priority="operator", hooks=Record(steps=8)
@@ -340,7 +342,9 @@ def test_ctrl_c_gives_the_robot_back_at_once_and_a_second_ends_the_program(
 
     clock = rlmesh.Clock.wall(tick_hz=20)
     with ThreadPoolExecutor(1) as pool, closing(model):
-        run = pool.submit(model.run, arm.robot.address, clock=clock, hooks=Until())
+        run = pool.submit(
+            model.run, arm.robot.address, clock=clock, hooks=Until(), duration=60
+        )
         operator = None
         try:
             wait_until("the model driving", lambda: 0.25 in grips)
@@ -571,7 +575,14 @@ def test_a_run_that_resumes_on_its_own_drives_again_after_an_operator_failed(
         closing(Fails()) as operator,
     ):
         address = arm.robot.address
-        run = pool.submit(model.run, address, clock=CLOCK, hooks=driving, resume="auto")
+        run = pool.submit(
+            model.run,
+            address,
+            clock=CLOCK,
+            hooks=driving,
+            resume="auto",
+            duration=60,
+        )
         assert driving.first.wait(WAIT)
         with pytest.raises(RuntimeError, match="device went away"):
             operator.run(address, clock=CLOCK, priority="operator")
