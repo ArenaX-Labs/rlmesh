@@ -6,12 +6,13 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using RLMesh;
+using RLMesh.Interop;
 using RLMesh.Tests;
 
 // Each check covers one way native code could reach a collected or closed environment.
 Action[] checks =
 {
-    Checks.CollectionDuringACall, Checks.DisposeWaitsForTheStepInProgress, Checks.StoppingInsideAStep, Checks.AStepWaitsForAnotherServer, Checks.TwoServersShareAProcess,
+    Checks.CollectionDuringACall, Checks.DisposeWaitsForTheStepInProgress, Checks.StoppingInsideAStep, Checks.AStepWaitsForAnotherServer, Checks.AStopInsideAStepReachesTheOtherLanesAtOnce, Checks.TwoServersShareAProcess,
     Checks.AForgottenServerStops, Checks.AWaitKeepsItsServer, Checks.DisposeEndsAWait, Checks.AWaitReportsAFailedCloseThatAStepAskedFor, Checks.CloseRunsOnceWhereverTheServerFails, Checks.ShutdownAllEndsEverything, Checks.ACloseThatHangsHoldsUpNobody,
 };
 if (args.Length != 0)
@@ -134,6 +135,41 @@ static class Checks
         other.Dispose();
         Must(!own, "a step does not wait for its own server");
         Must(!early && stopped, "a step waits until another server has stopped");
+    }
+
+    internal static void AStopInsideAStepReachesTheOtherLanesAtOnce()
+    {
+        using var inside = new ManualResetEventSlim();
+        using var between = new ManualResetEventSlim();
+        using var told = new ManualResetEventSlim();
+        using var late = new ManualResetEventSlim();
+        using var let = new ManualResetEventSlim();
+        var go = ServerHandle.Go;
+        EnvServer? server = null;
+        bool followed = true;
+        var stops = new Probe(null, step =>
+        {
+            if (step != 1) return;
+            inside.Set();
+            between.Wait(Deadline);
+            // The thread that shuts down starts only after this step.
+            ServerHandle.Go = work => go(() => { let.Wait(Deadline); work(); });
+            try { server!.Shutdown(); } finally { ServerHandle.Go = go; }
+            told.Set();
+            followed = late.Wait(TimeSpan.FromMilliseconds(200));
+        });
+        var other = new Probe(null, step => { if (step == 1) inside.Wait(Deadline); else late.Set(); });
+        var copies = new Queue<Env>(new Env[] { stops, other });
+        server = new EnvServer(copies.Dequeue, 2);
+        server.Start();
+        string address = server.Address;
+        // Holds the other lane between its two steps until the server was told to stop.
+        void Hold() { between.Set(); told.Wait(Deadline); }
+        var client = Go(() => { try { NativeClient.Run(address, 2, Hold); } catch (Exception) { /* The server stops under it. */ } });
+        client.Join(Deadline);
+        let.Set();
+        server.Dispose();
+        Must(told.IsSet && !followed && stops.Steps == 1 && other.Steps == 1, "no lane starts a step once another's step has stopped the server");
     }
 
     internal static void TwoServersShareAProcess()

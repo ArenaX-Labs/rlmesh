@@ -143,6 +143,8 @@ internal sealed unsafe class ServerHandle : SafeHandle
             DangerousAddRef(ref held);
         }
         foreach (var env in authored) env.Stopping = this;
+        // The other lanes start no step while the thread below starts.
+        if (Callbacks.CalledHere && Serves(Callbacks.Running)) PassOn();
         Go(() =>
         {
             try { Status.Check(Native.rlmesh_env_server_shutdown((RLMeshEnvServer*)handle)); }
@@ -152,7 +154,8 @@ internal sealed unsafe class ServerHandle : SafeHandle
     }
     /// <summary>Tells the native server to stop, from an environment's own call: there it returns at once.</summary>
     internal void PassOn() => Native.rlmesh_env_server_shutdown((RLMeshEnvServer*)handle);
-    private static void Go(ThreadStart work) => new Thread(work) { IsBackground = true, Name = "RLMesh stop" }.Start();
+    internal static Action<ThreadStart> Go = work => new Thread(work) { IsBackground = true, Name = "RLMesh stop" }.Start();
+    private bool Serves(Env? env) => authored.Exists(served => ReferenceEquals(served, env));
     private void Report()
     {
         if (Interlocked.Exchange(ref failure, null) is { } error) ExceptionDispatchInfo.Capture(error).Throw();
@@ -172,7 +175,7 @@ internal sealed unsafe class ServerHandle : SafeHandle
     {
         if (timeout == Timeout.InfiniteTimeSpan) timeout = null;
         // A server stops only after its environments' calls, and this may be one.
-        bool own = authored.Exists(env => ReferenceEquals(env, Callbacks.Running));
+        bool own = Serves(Callbacks.Running);
         if (own) timeout = TimeSpan.Zero;
         bool stopped = false;
         try

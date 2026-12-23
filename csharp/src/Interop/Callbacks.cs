@@ -46,15 +46,20 @@ internal static unsafe class Callbacks
     };
 
     /// <summary>The environment whose call this thread runs. Waiting here for its server to stop would wait for itself.</summary>
-    [ThreadStatic] internal static Env? Running;
+    internal static Env? Running => called ?? Lent;
+    /// <summary>The same on a thread of the host that runs the call while RLMesh's thread waits for it.</summary>
+    [ThreadStatic] internal static Env? Lent;
+    [ThreadStatic] private static Env? called;
     internal static bool Inside => Running != null;
+    /// <summary>Whether RLMesh made the call this thread runs, so that telling its server to stop returns at once.</summary>
+    internal static bool CalledHere => called != null;
 
     private static Env Target(IntPtr env) => (Env)GCHandle.FromIntPtr(env).Target!;
 
     [MonoPInvokeCallback(typeof(ResetFn))]
     private static RLMeshStatus Reset(IntPtr env, long* seed, RLMeshValue* options, RLMeshValue** observation, RLMeshValue** info)
     {
-        var target = Running = Target(env);
+        var target = called = Target(env);
         try
         {
             ResetResult result;
@@ -64,13 +69,13 @@ internal static unsafe class Callbacks
             return RLMeshStatus.RLMESH_OK;
         }
         catch (Exception error) { return Fail(error); }
-        finally { Running = null; }
+        finally { called = null; }
     }
 
     [MonoPInvokeCallback(typeof(StepFn))]
     private static RLMeshStatus Step(IntPtr env, RLMeshValue* action, RLMeshValue** observation, double* reward, byte* terminated, byte* truncated, RLMeshValue** info)
     {
-        var target = Running = Target(env);
+        var target = called = Target(env);
         try
         {
             StepResult result;
@@ -83,13 +88,13 @@ internal static unsafe class Callbacks
             return RLMeshStatus.RLMESH_OK;
         }
         catch (Exception error) { return Fail(error); }
-        finally { Running = null; }
+        finally { called = null; }
     }
 
     [MonoPInvokeCallback(typeof(PlanFn))]
     private static RLMeshStatus Plan(IntPtr env, RLMeshValue** actions, UIntPtr count)
     {
-        var target = Running = Target(env);
+        var target = called = Target(env);
         try
         {
             var plan = new Value[(int)count];
@@ -99,13 +104,13 @@ internal static unsafe class Callbacks
             return RLMeshStatus.RLMESH_OK;
         }
         catch (Exception error) { return Fail(error); }
-        finally { Running = null; }
+        finally { called = null; }
     }
 
     [MonoPInvokeCallback(typeof(RenderFn))]
     private static RLMeshStatus Render(IntPtr env, RLMeshValue** frame)
     {
-        var target = Running = Target(env);
+        var target = called = Target(env);
         try
         {
             Value? frameNow;
@@ -115,16 +120,16 @@ internal static unsafe class Callbacks
             return RLMeshStatus.RLMESH_OK;
         }
         catch (Exception error) { return Fail(error); }
-        finally { Running = null; }
+        finally { called = null; }
     }
 
     [MonoPInvokeCallback(typeof(CloseFn))]
     private static RLMeshStatus Close(IntPtr env)
     {
-        var target = Running = Target(env);
+        var target = called = Target(env);
         try { target.Close(); return RLMeshStatus.RLMESH_OK; }
         catch (Exception error) { return Fail(error); }
-        finally { Running = null; }
+        finally { called = null; }
     }
 
     /// <summary>Sends the library's warnings somewhere else than to stderr. Null sends them back there, and must come before an unload.</summary>

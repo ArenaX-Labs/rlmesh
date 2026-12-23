@@ -25,11 +25,11 @@ namespace RLMesh.Unity
             lock (calls) calls.Enqueue(() =>
             {
                 // Stopping a server from here would wait for this call, as it would on RLMesh's thread.
-                var outer = Callbacks.Running;
-                Callbacks.Running = env;
+                var outer = Callbacks.Lent;
+                Callbacks.Lent = env;
                 try { done.SetResult(call()); }
                 catch (Exception error) { done.SetException(error); }
-                finally { Callbacks.Running = outer; }
+                finally { Callbacks.Lent = outer; }
             });
             return done.Task.GetAwaiter().GetResult();
         }
