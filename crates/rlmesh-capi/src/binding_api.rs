@@ -6,10 +6,8 @@ use crate::abi::{
 use crate::border::{Handle, Out};
 use crate::codec::RLMeshBytes;
 use crate::contract::RLMeshEnvContract;
-use crate::env_api::{BorrowedEnv, BorrowedVectorEnv, Claim, RLMeshEnv, RLMeshVectorEnv};
-use crate::env_factory::{FactoryBorrow, Scope, borrow_factory};
 use crate::ffi;
-use crate::run_api::{RLMeshEnvTarget, RLMeshModelTarget};
+use crate::run_api::{Backing, RLMeshEnvTarget, RLMeshModelTarget};
 use crate::value::handle::RLMeshValue;
 use std::sync::{
     Arc, Mutex, Weak,
@@ -28,101 +26,6 @@ pub struct RLMeshBindOptions {
     pub hooks: Handle<crate::run_hooks::RLMeshRunHooks>,
     pub suites: *const *const std::ffi::c_char,
     pub suites_len: usize,
-}
-// Stable allocations hold the local envs a Binding<'static> borrows. Only
-// the binding touches them; it drops first, then the gates stop and drain
-// detached callbacks before the state is released.
-enum Backing {
-    None,
-    Server(Arc<crate::env_server::Served>),
-    Env {
-        ptr: *mut BorrowedEnv,
-        _claim: Claim,
-    },
-    Vector {
-        ptr: *mut BorrowedVectorEnv,
-        _claim: Claim,
-    },
-    Factory(*mut FactoryBorrow),
-}
-// These pointers own Send allocations, driven only under the binding's lock.
-unsafe impl Send for Backing {}
-impl Backing {
-    unsafe fn new(t: RLMeshEnvTarget) -> Result<Self, CapiError> {
-        Ok(match t.kind {
-            5 => {
-                let env = unsafe { Handle::of(t.handle.cast::<RLMeshEnv>()) };
-                let h = env.require("env")?;
-                let claim = Claim::new(&h.leased)?;
-                Self::Env {
-                    ptr: Box::into_raw(Box::new(BorrowedEnv {
-                        inner: Arc::clone(&h.inner),
-                        stopped: Arc::new(AtomicBool::new(false)),
-                    })),
-                    _claim: claim,
-                }
-            }
-            6 => {
-                let env = unsafe { Handle::of(t.handle.cast::<RLMeshVectorEnv>()) };
-                let h = env.require("vector env")?;
-                let claim = Claim::new(&h.leased)?;
-                Self::Vector {
-                    ptr: Box::into_raw(Box::new(BorrowedVectorEnv {
-                        inner: Arc::clone(&h.inner),
-                        stopped: Arc::new(AtomicBool::new(false)),
-                    })),
-                    _claim: claim,
-                }
-            }
-            2 => Self::Server(crate::env_server::require(&unsafe {
-                Handle::of(t.handle.cast())
-            })?),
-            7 => Self::Factory(Box::into_raw(Box::new(borrow_factory(&unsafe {
-                Handle::of(t.handle.cast())
-            })?))),
-            _ => Self::None,
-        })
-    }
-    fn scope(&self) -> Option<Scope> {
-        if let Self::Factory(p) = self {
-            Some(unsafe { FactoryBorrow::scope_static(*p) })
-        } else {
-            None
-        }
-    }
-    unsafe fn target(&self, t: RLMeshEnvTarget) -> Result<rlmesh::EnvTarget<'static>, CapiError> {
-        match self {
-            Self::Env { ptr: p, .. } => Ok(unsafe { &mut **p }.into()),
-            Self::Vector { ptr: p, .. } => Ok(rlmesh::EnvTarget::vector(unsafe { &mut **p })),
-            Self::Factory(p) => Ok(unsafe { FactoryBorrow::target_static(*p) }),
-            // SAFETY: the binding drops before this backing, which holds the server.
-            Self::Server(s) => Ok(unsafe { &*Arc::as_ptr(s) }.server().into()),
-            Self::None => match t.kind {
-                1 => Ok(unsafe { ffi::text(t.address) }?
-                    .ok_or_else(|| CapiError::invalid_arg("null address"))?
-                    .into()),
-                _ => Err(CapiError::invalid_arg("invalid or unsupported env target")),
-            },
-        }
-    }
-}
-impl Drop for Backing {
-    fn drop(&mut self) {
-        match self {
-            Self::None | Self::Server(_) => {}
-            Self::Env { ptr: p, .. } => {
-                let e = unsafe { Box::from_raw(*p) };
-                e.stopped.store(true, Ordering::Release);
-                e.finish(false);
-            }
-            Self::Vector { ptr: p, .. } => {
-                let e = unsafe { Box::from_raw(*p) };
-                e.stopped.store(true, Ordering::Release);
-                e.finish(false);
-            }
-            Self::Factory(p) => drop(unsafe { Box::from_raw(*p) }),
-        }
-    }
 }
 struct HooksBox(*mut crate::run_hooks::BoundHooks);
 // SAFETY: BoundHooks is Send; only the binding (under its lock) touches it.
@@ -242,7 +145,7 @@ pub unsafe extern "C" fn rlmesh_bind(
         let target = unsafe { crate::run_api::target(&model) };
         let backing = unsafe { Backing::new(e) }?;
         let _scope = backing.scope();
-        let binding = rlmesh::bind(target, unsafe { backing.target(e) }?, options)?;
+        let binding = rlmesh::bind(target, unsafe { backing.target() }, options)?;
         let bound = Bound {
             done: AtomicBool::new(binding.done()),
             state: Arc::new(Mutex::new(State {

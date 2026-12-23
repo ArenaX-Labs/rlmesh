@@ -465,15 +465,31 @@ impl Drop for Claim {
     }
 }
 
-#[derive(Clone)]
-pub(crate) struct BorrowedEnv {
-    pub(crate) inner: Arc<Mutex<Box<dyn Env + Send>>>,
+/// An env lent to a run or a server, until `stop` ends the callbacks they left behind.
+pub(crate) struct Borrowed<E: ?Sized> {
+    pub(crate) inner: Arc<Mutex<Box<E>>>,
     pub(crate) stopped: Arc<AtomicBool>,
 }
-#[derive(Clone)]
-pub(crate) struct BorrowedVectorEnv {
-    pub(crate) inner: Arc<Mutex<Box<dyn VectorEnv + Send>>>,
-    pub(crate) stopped: Arc<AtomicBool>,
+pub(crate) type BorrowedEnv = Borrowed<dyn Env + Send>;
+pub(crate) type BorrowedVectorEnv = Borrowed<dyn VectorEnv + Send>;
+impl<E: ?Sized> Clone for Borrowed<E> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+            stopped: Arc::clone(&self.stopped),
+        }
+    }
+}
+impl<E: ?Sized> Borrowed<E> {
+    pub(crate) fn new(inner: Arc<Mutex<Box<E>>>) -> Self {
+        Self {
+            inner,
+            stopped: Arc::new(AtomicBool::new(false)),
+        }
+    }
+    pub(crate) fn stop(&self) {
+        self.stopped.store(true, Ordering::Release);
+    }
 }
 impl BorrowedEnv {
     pub(crate) fn finish(&self, close_env: bool) {

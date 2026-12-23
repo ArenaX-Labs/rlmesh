@@ -6,7 +6,7 @@ use crate::abi::{
 use crate::border::{Handle, Out};
 use crate::codec::RLMeshBytes;
 use crate::env_api::{Claim, RLMeshEnv, RLMeshVectorEnv};
-use crate::env_factory::{RLMeshEnvFactory, borrow_factory};
+use crate::env_factory::{FactoryBorrow, RLMeshEnvFactory, borrow_factory};
 use crate::env_server::RLMeshEnvServer;
 use crate::ffi;
 use crate::model_api::{self, RLMeshModel, RLMeshModelVtable};
@@ -141,7 +141,7 @@ pub unsafe extern "C" fn rlmesh_env_factory_describe_json(
     guard(|| {
         out.write(RLMeshBytes::from_vec(Vec::new()))?;
         let mut f = borrow_factory(&v)?;
-        let _scope = f.scope();
+        let _scope = unsafe { FactoryBorrow::scope(&f) };
         unsafe { json(f.describable(), o, out) }
     })
 }

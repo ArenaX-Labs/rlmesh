@@ -266,10 +266,7 @@ impl EnvFactory for Factory {
                 match gates {
                     None => Ok(MadeEnv::env(env.inner)),
                     Some(gates) => {
-                        let borrowed = BorrowedEnv {
-                            inner: env.inner,
-                            stopped: Arc::new(AtomicBool::new(false)),
-                        };
+                        let borrowed = BorrowedEnv::new(env.inner);
                         gates
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
@@ -286,10 +283,7 @@ impl EnvFactory for Factory {
                 match gates {
                     None => Ok(MadeEnv::vector(env.inner)),
                     Some(gates) => {
-                        let borrowed = BorrowedVectorEnv {
-                            inner: env.inner,
-                            stopped: Arc::new(AtomicBool::new(false)),
-                        };
+                        let borrowed = BorrowedVectorEnv::new(env.inner);
                         gates
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
@@ -506,8 +500,8 @@ impl Drop for ServeDrain {
         let gates = self.gates.lock().unwrap_or_else(|e| e.into_inner());
         for gate in gates.iter() {
             match gate {
-                MadeGate::Env(e) => e.stopped.store(true, Ordering::Release),
-                MadeGate::Vector(e) => e.stopped.store(true, Ordering::Release),
+                MadeGate::Env(e) => e.stop(),
+                MadeGate::Vector(e) => e.stop(),
             }
         }
         for gate in gates.iter() {
@@ -526,22 +520,15 @@ pub(crate) struct FactoryBorrow {
     _busy: Busy,
 }
 impl FactoryBorrow {
-    pub(crate) fn scope(&self) -> Scope {
-        Scope::new(Arc::clone(&self.data))
-    }
-    // Lends the factory field alone for the binding's lifetime, while `scope` reads separate data.
-    // The C binding drops its facade `Binding` before this allocation.
-    pub(crate) unsafe fn scope_static(ptr: *const Self) -> Scope {
+    // Lends the factory field alone for the target's lifetime, while `scope` reads separate data.
+    pub(crate) unsafe fn scope(ptr: *const Self) -> Scope {
         Scope::new(Arc::clone(unsafe { &(*ptr).data }))
     }
-    pub(crate) unsafe fn target_static(ptr: *mut Self) -> rlmesh::EnvTarget<'static> {
+    pub(crate) unsafe fn target(ptr: *mut Self) -> rlmesh::EnvTarget<'static> {
         rlmesh::EnvTarget::factory(unsafe { &mut (*ptr).factory })
     }
     pub(crate) fn describable(&mut self) -> rlmesh::Describable<'_> {
         (&mut self.factory).into()
-    }
-    pub(crate) fn target(&mut self) -> rlmesh::EnvTarget<'_> {
-        rlmesh::EnvTarget::factory(&mut self.factory)
     }
 }
 pub(crate) fn borrow_factory(ptr: &Handle<RLMeshEnvFactory>) -> Result<FactoryBorrow, CapiError> {
