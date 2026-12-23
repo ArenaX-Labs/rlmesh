@@ -18,7 +18,6 @@ use rlmesh_session::crypto::{Security, StaticKeypair};
 use rlmesh_session::error::SessionError;
 use rlmesh_session::host::OsRng;
 use rlmesh_session::transport::{Transport, TransportConfig, TransportTuning};
-use rlmesh_session::wire::version::PAIR_PARTS;
 use rlmesh_session::wire::{
     Answer, ChannelId, ChannelLimits, CtlError, CtlStatus, LockstepOp, LockstepReply,
     LockstepRequest, LockstepResponse, LockstepResult, LockstepStep, ModelReply, ModelRequest,
@@ -1312,46 +1311,6 @@ async fn zenoh_drops_a_request_over_the_limit_before_the_server_sees_it() {
     let after = serving.stats();
     assert_eq!(after.oversized, before.oversized, "{after:?}");
     assert_eq!(after.requests, before.requests + 1, "{after:?}");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_listening_server_states_its_features_and_a_client_lacking_one_it_requires_refuses_it() {
-    let serving = listen(
-        "127.0.0.1:0/eval/policy",
-        ServerKind::Model,
-        handler_fn(|_call: Call| async { Ok(framed(Bytes::from_static(b"ok"))) }),
-        ListenOptions {
-            supports: vec!["edition:3".into()],
-            requires: vec!["chunks".into()],
-            ..options()
-        },
-    )
-    .await
-    .unwrap();
-    let invite = serving.invite().unwrap();
-    let client = connect(
-        &invite,
-        ServerKind::Model,
-        DialOptions {
-            supports: vec!["chunks".into()],
-            ..dial()
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(client.accept().supports, vec!["edition:3".to_string()]);
-    assert_eq!(
-        client.accept().requires,
-        vec![PAIR_PARTS.to_string(), "chunks".to_string()],
-        "its own besides what every pair server requires"
-    );
-    let lacking = connect(&invite, ServerKind::Model, dial())
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(&lacking, Error::Channel(ChannelError::Incompatible(why)) if why.contains("chunks")),
-        "{lacking:?}"
-    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

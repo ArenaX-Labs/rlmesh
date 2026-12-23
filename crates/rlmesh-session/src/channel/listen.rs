@@ -39,7 +39,6 @@ pub struct ListenOptions {
     pub policy: Option<Policy>,
     pub pending_handshakes: Option<usize>,
     pub supports: Vec<String>,
-    pub requires: Vec<String>,
     pub suites: Option<Suites>,
     pub post_quantum_integrity: bool,
 }
@@ -272,7 +271,6 @@ pub async fn listen<H: Handler>(
         config.candidates = pending;
     }
     add_features(&mut config.supports, &options.supports);
-    add_features(&mut config.requires, &options.requires);
     config.suites = super::allowed_suites(options.suites.as_ref())?;
     config.post_quantum_integrity = options.post_quantum_integrity;
     let server_name = config.address.server.to_string();
