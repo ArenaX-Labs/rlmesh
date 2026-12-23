@@ -109,8 +109,16 @@ fn machine_ns() -> i64 {
 /// How long the machine has been suspended since it started, on a system whose monotonic clock
 /// does not count it (Linux). Elsewhere that clock runs on, and this is 0.
 pub(crate) fn suspended_ns() -> i64 {
+    // A stop of this process between the two reads would look like a suspend.
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    return read_ns(libc::CLOCK_BOOTTIME) - read_ns(libc::CLOCK_MONOTONIC);
+    loop {
+        let before = read_ns(libc::CLOCK_MONOTONIC);
+        let since_boot = read_ns(libc::CLOCK_BOOTTIME);
+        let after = read_ns(libc::CLOCK_MONOTONIC);
+        if after - before < 10_000_000 {
+            return since_boot - after;
+        }
+    }
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     0
 }
