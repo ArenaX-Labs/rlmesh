@@ -2584,6 +2584,44 @@ uint64_t checked_num_envs(N count) {
     if (count < 0) throw ValueError("num_envs must not be negative");
   return static_cast<uint64_t>(count);
 }
+/// The attributes an env need not have. The C struct points into this.
+struct OptionalAttributes {
+  std::optional<std::string> id{}, render_mode{};
+  std::optional<Value> metadata{};
+  template <class E, class C>
+  OptionalAttributes(E& object, C& attrs) {
+    if constexpr (is_detected<id_expression, E>) id = object.id();
+    if constexpr (is_detected<render_mode_expression, E>) render_mode = object.render_mode();
+    if constexpr (is_detected<metadata_expression, E>)
+      if (std::optional<Metadata> given = object.metadata()) metadata = Value(*given);
+    attrs.id = ptr(id);
+    attrs.render_mode = ptr(render_mode);
+    if (metadata) attrs.metadata = metadata->raw();
+  }
+  OptionalAttributes(const OptionalAttributes&) = delete;
+  OptionalAttributes& operator=(const OptionalAttributes&) = delete;
+};
+template <class E>
+E& shared_object(void* u) {
+  return **static_cast<std::shared_ptr<E>*>(u);
+}
+/// The callbacks of an env's optional members, on the object `Object` finds behind the user data.
+template <class E, E& (*Object)(void*), class Vtable>
+void optional_slots(Vtable& vt) {
+  if constexpr (is_detected<render_expression, E>)
+    vt.render = [](void* u, RLMeshValue** out) noexcept {
+      return callback(
+          [&] {
+            auto v = Object(u).render();
+            if (v) *out = v->clone_raw();
+          },
+          RLMESH_ERR_ENVIRONMENT);
+    };
+  if constexpr (is_detected<close_expression, E>)
+    vt.close = [](void* u) noexcept {
+      return callback([&] { Object(u).close(); }, RLMESH_ERR_ENVIRONMENT);
+    };
+}
 inline std::vector<Value> copies_of(const RLMeshValue* const* values, size_t count) {
   std::vector<Value> out;
   out.reserve(count);
@@ -2623,24 +2661,7 @@ class Env {
     RLMeshEnvAttributes attrs = RLMESH_ENV_ATTRIBUTES_INIT;
     attrs.observation_space = observation_space.raw();
     attrs.action_space = action_space.raw();
-    std::optional<std::string> id, render_mode;
-    std::optional<Metadata> metadata;
-    std::optional<Value> metadata_value;
-    if constexpr (detail::is_detected<detail::id_expression, E>) {
-      id = object.id();
-      attrs.id = detail::ptr(id);
-    }
-    if constexpr (detail::is_detected<detail::render_mode_expression, E>) {
-      render_mode = object.render_mode();
-      attrs.render_mode = detail::ptr(render_mode);
-    }
-    if constexpr (detail::is_detected<detail::metadata_expression, E>) {
-      metadata = object.metadata();
-      if (metadata) {
-        metadata_value = Value(*metadata);
-        attrs.metadata = metadata_value->raw();
-      }
-    }
+    const detail::OptionalAttributes optional(object, attrs);
     RLMeshEnvVtable vt = RLMESH_ENV_VTABLE_INIT;
     vt.reset = [](void* u, const int64_t* seed, const RLMeshValue* options, RLMeshValue** obs,
                   RLMeshValue** info) noexcept {
@@ -2678,20 +2699,7 @@ class Env {
             },
             RLMESH_ERR_ENVIRONMENT);
       };
-    if constexpr (detail::is_detected<detail::render_expression, E>)
-      vt.render = [](void* u, RLMeshValue** out) noexcept {
-        return detail::callback(
-            [&] {
-              auto v = (**static_cast<std::shared_ptr<E>*>(u)).render();
-              if (v) *out = v->clone_raw();
-            },
-            RLMESH_ERR_ENVIRONMENT);
-      };
-    if constexpr (detail::is_detected<detail::close_expression, E>)
-      vt.close = [](void* u) noexcept {
-        return detail::callback([&] { (**static_cast<std::shared_ptr<E>*>(u)).close(); },
-                                RLMESH_ERR_ENVIRONMENT);
-      };
+    detail::optional_slots<E, detail::shared_object<E>>(vt);
     vt.free_user_data = detail::delete_state<std::shared_ptr<E>>;
     RLMeshEnv* p = nullptr;
     detail::check_status(rlmesh_env_new(&vt, state.get(), &attrs, &p));
@@ -2719,6 +2727,7 @@ class VectorEnv {
     struct State {
       std::shared_ptr<E> object;
       uint64_t num_envs;
+      static E& of(void* u) { return *static_cast<State*>(u)->object; }
     };
     const auto num_envs = detail::checked_num_envs(source->num_envs());
     auto state = std::make_unique<State>(State{std::move(source), num_envs});
@@ -2729,24 +2738,7 @@ class VectorEnv {
     attrs.single_observation_space = observation_space.raw();
     attrs.single_action_space = action_space.raw();
     attrs.num_envs = num_envs;
-    std::optional<std::string> id, render_mode;
-    std::optional<Metadata> metadata;
-    std::optional<Value> metadata_value;
-    if constexpr (detail::is_detected<detail::id_expression, E>) {
-      id = object.id();
-      attrs.id = detail::ptr(id);
-    }
-    if constexpr (detail::is_detected<detail::render_mode_expression, E>) {
-      render_mode = object.render_mode();
-      attrs.render_mode = detail::ptr(render_mode);
-    }
-    if constexpr (detail::is_detected<detail::metadata_expression, E>) {
-      metadata = object.metadata();
-      if (metadata) {
-        metadata_value = Value(*metadata);
-        attrs.metadata = metadata_value->raw();
-      }
-    }
+    const detail::OptionalAttributes optional(object, attrs);
     RLMeshVectorEnvVtable vt = RLMESH_VECTOR_ENV_VTABLE_INIT;
     vt.reset = [](void* u, const int64_t* seed, size_t seed_len, const RLMeshValue* options,
                   RLMeshValue** obs, RLMeshValue** info) noexcept {
@@ -2790,20 +2782,7 @@ class VectorEnv {
           },
           RLMESH_ERR_ENVIRONMENT);
     };
-    if constexpr (detail::is_detected<detail::render_expression, E>)
-      vt.render = [](void* u, RLMeshValue** out) noexcept {
-        return detail::callback(
-            [&] {
-              auto v = (*static_cast<State*>(u)->object).render();
-              if (v) *out = v->clone_raw();
-            },
-            RLMESH_ERR_ENVIRONMENT);
-      };
-    if constexpr (detail::is_detected<detail::close_expression, E>)
-      vt.close = [](void* u) noexcept {
-        return detail::callback([&] { (*static_cast<State*>(u)->object).close(); },
-                                RLMESH_ERR_ENVIRONMENT);
-      };
+    detail::optional_slots<E, State::of>(vt);
     vt.free_user_data = detail::delete_state<State>;
     RLMeshVectorEnv* p = nullptr;
     detail::check_status(rlmesh_vector_env_new(&vt, state.get(), &attrs, &p));
