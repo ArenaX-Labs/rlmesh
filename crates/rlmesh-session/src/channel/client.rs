@@ -38,6 +38,7 @@ use crate::wire::{
 
 const HANDSHAKE_ASK: Duration = Duration::from_secs(2);
 const CLOSE_WAIT: Duration = Duration::from_secs(1);
+const RETRIES: u32 = 2;
 const RETRY_BACKOFF: Duration = Duration::from_millis(50);
 const LINK_SAMPLE: Duration = Duration::from_millis(250);
 
@@ -58,7 +59,6 @@ pub struct DialOptions {
     pub identity: Option<StaticKeypair>,
     /// Uses the Zenoh session of a server in this process instead of a link of its own.
     pub ride: bool,
-    pub retries: u32,
     pub suites: Option<Suites>,
     pub suite: Option<Suite>,
     pub post_quantum_integrity: bool,
@@ -129,7 +129,6 @@ impl Default for DialOptions {
             build: String::new(),
             identity: None,
             ride: true,
-            retries: 2,
             suites: None,
             suite: None,
             post_quantum_integrity: false,
@@ -310,7 +309,6 @@ struct Inner {
     idle: Duration,
     hold_ns: u64,
     max_len: usize,
-    retries: u32,
 }
 
 impl Inner {
@@ -512,7 +510,7 @@ impl Inner {
         drop(state);
         if !open {
             self.give_up(request_id, Error::Closed);
-        } else if attempt > self.retries {
+        } else if attempt > RETRIES {
             self.give_up(
                 request_id,
                 Error::Gone {
@@ -1174,7 +1172,6 @@ impl Connection {
             idle: Duration::from_millis(u64::from(limits.idle_timeout_ms)),
             hold_ns: super::limits::hold_ns(limits.max_message_bytes),
             max_len: limits.max_message_bytes as usize,
-            retries: options.retries,
         });
         tokio::spawn(send_controls(Arc::downgrade(&inner), messages));
         let keeper = tokio::spawn(keep(Arc::downgrade(&inner)));
