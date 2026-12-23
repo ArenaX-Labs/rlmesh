@@ -781,7 +781,7 @@ impl SessionAddress {
             } else {
                 deadline
             };
-            match open_client(self.base, self.link_auth(), until, false).await {
+            match open_client(self.base, self.link_auth(), until).await {
                 Err(
                     SessionError::Zenoh(_) | SessionError::Rejected(_) | SessionError::Timeout(..),
                 ) if until < deadline => {}

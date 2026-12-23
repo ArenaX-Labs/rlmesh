@@ -271,7 +271,7 @@ pub(crate) fn not_session(base: SocketAddr, foreign: Foreign) -> SessionError {
 }
 
 pub async fn connect(base: SocketAddr, timeout: Duration) -> Result<Transport, SessionError> {
-    open_client(base, None, tokio::time::Instant::now() + timeout, false)
+    open_client(base, None, tokio::time::Instant::now() + timeout)
         .await
         .map_err(|err| match err {
             SessionError::Zenoh(_) => SessionError::Timeout(timeout, format!("a host at {base}")),
@@ -293,9 +293,8 @@ pub(super) async fn open_client(
     base: SocketAddr,
     link: Option<LinkAuth>,
     deadline: tokio::time::Instant,
-    one_link: bool,
 ) -> Result<Transport, SessionError> {
-    open_client_tuned(base, link, deadline, one_link, TransportTuning::default()).await
+    open_client_tuned(base, link, deadline, false, TransportTuning::default()).await
 }
 
 async fn open_client_tuned(
