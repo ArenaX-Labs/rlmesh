@@ -1,6 +1,3 @@
-//! The batched value layout a vector env sees, lane projections, and render
-//! frame encoding.
-
 use image::ImageEncoder;
 use image::codecs::png::PngEncoder;
 use rlmesh_spaces::types::SpaceKind as WireKind;
@@ -340,8 +337,7 @@ fn frame_shape(frame: &Value) -> Vec<usize> {
     }
 }
 
-/// `lane`'s frame of what the `render()` of a vector env of `lanes` returned: its item of the
-/// frames, one per lane. One frame of the whole vector is lane 0's.
+/// A single frame of the whole vector is lane 0's.
 pub(crate) fn lane_frame(rendered: Value, lane: usize, lanes: usize) -> Result<Value> {
     let listed = match &rendered {
         Value::List(items) | Value::Tuple(items) => {

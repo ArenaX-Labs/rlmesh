@@ -1,5 +1,3 @@
-//! [`RemoteEnv`]: the client for one remote env.
-
 use super::client_core::{EnvClientCore, cancellable, connect_core, teardown};
 use super::{Lendable, RemoteEnvOptions, Shared};
 use crate::drive::{block_on_library, in_library, refuse_in_async_context};

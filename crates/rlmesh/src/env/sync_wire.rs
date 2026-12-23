@@ -1,6 +1,3 @@
-//! The sync Gymnasium envs on the wire: each lane (or vector env) is driven
-//! on one thread for the server's life, and its values cross the wire's
-//! request/result shape here.
 #![allow(missing_docs)]
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -29,7 +26,6 @@ use crate::value::place::{Edge, Place};
 use crate::value::{meta_codec, space_codec};
 use crate::{Error, ErrorClass, InfoDict, Metadata, Result, Value};
 
-/// The id a served env reports when it declares none.
 pub const UNKNOWN_ENV_ID: &str = "UnknownEnv-v1";
 
 pub(crate) const AUTORESET_KEY: &str = "autoreset_mode";
@@ -60,7 +56,6 @@ pub(crate) fn autoreset_mode(metadata: Option<&Metadata>) -> Result<AutoresetMod
     }
 }
 
-/// The word [`autoreset_mode`] reads as `mode`.
 pub(crate) fn autoreset_word(mode: AutoresetMode) -> &'static str {
     match mode {
         AutoresetMode::NextStep => "NextStep",

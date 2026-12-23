@@ -1,5 +1,3 @@
-//! A one-lane vector env served as a scalar env.
-
 use super::batch::{batch1, info0, lane_frame, lane0};
 use super::sync_wire::{UNKNOWN_ENV_ID, autoreset_mode, observation_misfit};
 use super::{Env, VectorEnv, VectorSeed};

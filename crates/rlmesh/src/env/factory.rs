@@ -1,5 +1,3 @@
-//! Environment factories with type-level declarations, and catalog variants.
-
 use std::fmt;
 use std::time::Instant;
 
@@ -59,11 +57,9 @@ impl fmt::Debug for MadeEnv {
     }
 }
 
-/// Builds environments.
-///
-/// Implement [`make`](Self::make) and override the associated functions to declare the factory's
-/// contract. The provided [`EnvFactoryExt::make_env`] stamps what `make` returns (tags, branch,
-/// reset options), and every library path uses it.
+/// Builds environments: implement [`make`](Self::make), and override the associated functions to
+/// declare the contract. [`EnvFactoryExt::make_env`] stamps what `make` returns with its tags,
+/// branch and reset options.
 pub trait EnvFactory: Sized {
     /// The contract's tags (default `None`).
     fn tags() -> Option<EnvTags> {
@@ -194,10 +190,8 @@ pub trait EnvFactoryExt: EnvFactory + sealed::Sealed {
         )
     }
 
-    /// Host this factory's env on `address`, blocking. Runs the branch check
-    /// and `prepare()`, makes one env (or `num_envs` lanes), resolves the
-    /// edition, publishes the describe envelope on the handshake, and serves
-    /// in the foreground. The factory is not closed.
+    /// Host this factory's env on `address`, blocking: the branch check, `prepare()`, one env (or
+    /// `num_envs` lanes), then the serve in the foreground. The factory is not closed.
     fn serve(&mut self, address: &str, options: EnvFactoryServeOptions) -> Result<()> {
         serve_host(self, address, options, &crate::describe::Host::rust())
     }

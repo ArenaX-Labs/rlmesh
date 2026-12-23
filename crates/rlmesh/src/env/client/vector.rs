@@ -1,5 +1,3 @@
-//! [`RemoteVectorEnv`]: the client for a remote vector env.
-
 use super::client_core::{EnvClientCore, cancellable, connect_core, teardown};
 use super::link::wire_lane;
 use super::{Lendable, RemoteEnvOptions, Shared};

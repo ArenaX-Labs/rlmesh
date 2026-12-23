@@ -1,11 +1,9 @@
-//! Remote environment clients over one core supporting any number of lanes.
-
 use std::time::Duration;
 
 use crate::spaces::Space;
 use crate::{ConnectAddress, EnvContract, Error, Metadata, Result};
 
-/// How a Python server sends a Gymnasium env's registration; it is no part of the env's metadata.
+/// Sent by a Python server; no part of the env's metadata.
 const GYM_SPEC_KEY: &str = "rlmesh.gym.spec";
 
 macro_rules! client_common {

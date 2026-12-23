@@ -1,6 +1,3 @@
-//! The link a client drives its env through: the lockstep exchange, and how
-//! its failures read.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -122,7 +119,6 @@ impl Link {
             .map_err(lockstep_error)
     }
 
-    /// Sets `known` when the step failed with a known outcome.
     pub(super) async fn step(
         &mut self,
         actions: &[spaces::SpaceValue],

@@ -73,8 +73,7 @@ pub trait Env {
         Ok(None)
     }
 
-    /// Release the env's resources. The default does nothing, as
-    /// `gymnasium.Env.close` does.
+    /// Release the env's resources. The default does nothing.
     fn close(&mut self) -> Result<()> {
         Ok(())
     }

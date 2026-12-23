@@ -1,9 +1,4 @@
-//! [`LaneEnv`]: N independent scalar [`Env`]s, one actor thread each.
-//!
-//! The instances are the lanes of one `num_envs = N` endpoint. Each lane's thread owns its env
-//! and runs its jobs in order, so a lane's reset and step always run on the same OS thread
-//! (as OSMesa and Vulkan contexts expect), and lanes run concurrently with no shared lock.
-//! `N = 1` is the ordinary scalar server.
+//! Each lane's thread owns its env for good: OSMesa and Vulkan contexts belong to one thread.
 #![allow(missing_docs)]
 
 use std::collections::BTreeMap;
@@ -57,7 +52,6 @@ struct LaneActor {
     thread: std::thread::JoinHandle<()>,
 }
 
-/// N scalar environments served as the lanes of one vector endpoint.
 pub struct LaneEnv {
     lanes: Vec<LaneActor>,
     abandoned: Option<JoinThreads>,
@@ -69,16 +63,7 @@ pub struct LaneEnv {
 }
 
 impl LaneEnv {
-    /// Host `envs` as lanes `0..envs.len()`, each on its own thread. Spaces
-    /// and the contract are served from lane 0, so every lane must carry the
-    /// same contract (spaces, metadata, tags).
-    ///
-    /// # Errors
-    /// [`EnvRuntimeError::Runtime`] when a lane's
-    /// contract differs from lane 0's.
-    ///
-    /// # Panics
-    /// Panics on an empty `envs`.
+    /// Every lane must carry lane 0's contract.
     pub fn new<E: Env + 'static>(envs: Vec<E>) -> Result<Self, EnvRuntimeError> {
         let first = envs.first().expect("LaneEnv needs at least one lane");
         let observation_space = first.observation_space().clone();
@@ -124,22 +109,18 @@ impl LaneEnv {
         self
     }
 
-    /// The lane count (the endpoint's vector width).
     pub fn num_envs(&self) -> usize {
         self.lanes.len()
     }
 
-    /// One lane's observation space.
     pub fn observation_space(&self) -> &spaces::SpaceSpec {
         &self.observation_space
     }
 
-    /// One lane's action space.
     pub fn action_space(&self) -> &spaces::SpaceSpec {
         &self.action_space
     }
 
-    /// One lane's contract (spaces, id, render mode, metadata).
     pub fn env_contract(&self) -> &spaces::EnvContract {
         &self.env_contract
     }
@@ -153,7 +134,6 @@ impl LaneEnv {
         })
     }
 
-    /// Reset one lane.
     pub async fn reset(
         &self,
         lane: usize,
@@ -165,7 +145,6 @@ impl LaneEnv {
         await_reply(rx, lane).await
     }
 
-    /// Step one lane.
     pub async fn step(
         &self,
         lane: usize,
@@ -177,7 +156,6 @@ impl LaneEnv {
         await_reply(rx, lane).await
     }
 
-    /// Hand one lane the next actions of its chunk.
     pub async fn plan(
         &self,
         lane: usize,
@@ -189,14 +167,13 @@ impl LaneEnv {
         await_reply(rx, lane).await
     }
 
-    /// Render one lane.
     pub async fn render(&self, lane: usize, req: RenderRequest) -> LaneReply<RenderResult> {
         let (tx, rx) = oneshot::channel();
         self.lane(lane)?.send(Job::Render(req, tx), lane, false)?;
         await_reply(rx, lane).await
     }
 
-    /// Close every lane, side by side: the first failure in lane order, once all have closed.
+    /// The first failure in lane order, once all have closed.
     pub async fn close(&self, req: CloseRequest) -> Result<(), EnvRuntimeError> {
         let closing = self.lanes.iter().enumerate().map(|(lane, actor)| {
             let (tx, rx) = oneshot::channel();
@@ -224,8 +201,8 @@ impl Drop for LaneEnv {
             .drain(..)
             .map(|LaneActor { tx, thread }| (tx, thread))
             .unzip();
-        // Close every mailbox first so lanes wind down concurrently; the bounded join ensures each env is dropped
-        // before this returns (an unjoined lane dropping a Python env after interpreter finalization is a crash).
+        // Every mailbox first, so that lanes wind down side by side. Then a bounded join: a lane
+        // that drops a Python env after the interpreter is finalised crashes.
         drop(senders);
         let deadline = Instant::now() + self.join_grace;
         for thread in threads {
@@ -258,8 +235,8 @@ impl LaneActor {
                     .enable_all()
                     .build()
                     .expect("lane runtime");
-                // The env's calls run outside any `block_on`: a callback may block, start another runtime or
-                // block in place (Zenoh dropping a session), none of which a runtime context allows.
+                // Outside any `block_on`: a callback may block, start a runtime or block in place,
+                // which a runtime context refuses.
                 let _handle = runtime.enter();
                 for Envelope {
                     job,

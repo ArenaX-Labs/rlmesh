@@ -1,6 +1,3 @@
-//! The client's episode bookkeeping: per-lane episode ids, step counts and
-//! returns, and the completions they produce.
-
 use crate::binding::spaces;
 use crate::env::types::StepResult as VectorStepResult;
 

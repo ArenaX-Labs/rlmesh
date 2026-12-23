@@ -1,5 +1,3 @@
-//! The any-arity client core both clients wrap: connect, reset, step, render
-//! and close over a [`Link`], and its teardown.
 #![allow(missing_docs)]
 
 use std::sync::Arc;
@@ -25,18 +23,15 @@ use crate::env::wire::{validate_action_count, validate_count};
 use crate::value::{meta_codec, space_codec};
 use crate::{ConnectAddress, EnvironmentError, Error, InfoDict, Result, Value, binding::spaces};
 
-/// How [`EnvClientCore::connect_with`] dials.
 #[derive(Clone, Debug, Default)]
 pub struct CoreConnect {
-    /// Bound on the dial and handshake.
     pub connect_timeout: Option<Duration>,
-    /// Default bound on each request; also `close`'s bound.
+    /// Also `close`'s bound.
     pub request_timeout: Option<Duration>,
-    /// The crypto suites the dial's handshake may run (`None`: as `RLMESH_PAIR_SUITES` names,
-    /// else classical only).
+    /// `None`: as `RLMESH_PAIR_SUITES` names, else classical only.
     pub suites: Option<crate::PairSuites>,
-    /// Dial even though every allowed suite has a post-quantum key exchange and integrity-only
-    /// payloads are accepted, which such a key exchange does not protect.
+    /// Dials although a post-quantum key exchange does not protect payloads that are only
+    /// integrity-checked.
     pub post_quantum_integrity: bool,
 }
 
@@ -61,9 +56,6 @@ fn join_bound(connect_timeout: Duration) -> Duration {
     connect_timeout.saturating_sub((connect_timeout / 10).min(Duration::from_millis(250)))
 }
 
-/// The any-arity remote env client both [`RemoteEnv`] and
-/// [`RemoteVectorEnv`] wrap, and the Python extension drives directly. It is
-/// binding plumbing, exempt from semver.
 pub struct EnvClientCore {
     inner: Link,
     env_contract: spaces::EnvContract,
@@ -95,15 +87,11 @@ impl std::fmt::Debug for EnvClientCore {
 }
 
 impl EnvClientCore {
-    /// Dial `address` and handshake, with no token, declaration or bounds.
     pub async fn connect(address: &str) -> Result<Self> {
         Self::connect_with(address, CoreConnect::default()).await
     }
 
-    /// Dial `address` and handshake. A dial failure is the ConnectionError
-    /// class and a refused handshake the ProtocolException class. A connect
-    /// that runs out of time is the TimeoutError class, naming the address,
-    /// `connect_timeout` and what it was waiting for. It never takes longer than `connect_timeout`.
+    /// Never takes longer than `connect_timeout`.
     pub async fn connect_with(address: &str, options: CoreConnect) -> Result<Self> {
         rlmesh_session::transport::refuse_forked_child()
             .map_err(|err| Error::Runtime(err.to_string()))?;
@@ -182,7 +170,6 @@ impl EnvClientCore {
         })
     }
 
-    /// Refuse an endpoint with more than one env (`RemoteEnv`'s arity).
     pub fn require_single(&self) -> Result<()> {
         if self.num_envs != 1 {
             return Err(Error::invalid_argument(format!(
@@ -194,8 +181,6 @@ impl EnvClientCore {
         Ok(())
     }
 
-    /// Refuse an endpoint with fewer than two envs (`RemoteVectorEnv`'s
-    /// arity).
     pub fn require_vector(&self) -> Result<()> {
         if self.num_envs < 2 {
             return Err(Error::invalid_argument(
@@ -205,7 +190,6 @@ impl EnvClientCore {
         Ok(())
     }
 
-    /// The canonical connect string of the dialed endpoint.
     pub fn address(&self) -> &str {
         &self.inner.address
     }
@@ -214,53 +198,43 @@ impl EnvClientCore {
         rlmesh_session::address::redact(self.address())
     }
 
-    /// This connection's container id (UUIDv7).
     pub fn env_id(&self) -> &str {
         &self.env_id
     }
 
-    /// The handshake's wire contract.
     pub fn env_contract(&self) -> &spaces::EnvContract {
         &self.env_contract
     }
 
-    /// The wire observation space.
     pub fn observation_space(&self) -> &spaces::SpaceSpec {
         &self.observation_space
     }
 
-    /// The wire action space.
     pub fn action_space(&self) -> &spaces::SpaceSpec {
         &self.action_space
     }
 
-    /// Lanes the endpoint steps in lockstep.
     pub fn num_envs(&self) -> usize {
         self.num_envs
     }
 
-    /// The request bound every call uses unless given its own.
     pub fn request_timeout(&self) -> Option<Duration> {
         self.request_timeout
     }
 
-    /// Whether `close` ran.
     pub fn is_closed(&self) -> bool {
         self.closed
     }
 
-    /// The workflow edition the env declares.
     pub fn workflow_edition(&self) -> &str {
         &self.workflow_edition
     }
 
-    /// Leave `info` exactly as the env produced it, without the
-    /// runtime-reserved keys (a Gymnasium face's `info`).
+    /// As the env produced it, without the runtime's reserved keys.
     pub fn without_runtime_info(&mut self) {
         self.runtime_info = false;
     }
 
-    /// Name the client class closed-handle errors report.
     pub fn set_name(&mut self, name: &'static str) {
         self.name = name;
     }
@@ -318,10 +292,7 @@ impl EnvClientCore {
         }
     }
 
-    /// Reset lanes (`env_indices` empty: all of them) and return the wire
-    /// result: the observations of the lanes reset, in the order named; `info`
-    /// carries every lane's `episode_ids`. A nonzero `timeout_ms` bounds
-    /// this call instead of the client's request timeout.
+    /// No `env_indices` means every lane. A nonzero `timeout_ms` replaces the client's own bound.
     pub async fn reset(&mut self, req: VectorResetRequest) -> Result<VectorResetResult> {
         self.check_open()?;
         let timeout = self.call_timeout(req.timeout_ms);
@@ -392,7 +363,6 @@ impl EnvClientCore {
         })
     }
 
-    /// Hands a one-lane env the next actions of its chunk before the first is stepped.
     pub async fn plan(&mut self, actions: Vec<spaces::SpaceValue>) -> Result<()> {
         self.check_open()?;
         let timeout = self.call_timeout(0);
@@ -400,12 +370,8 @@ impl EnvClientCore {
         bounded(timeout, inner.plan(&actions, timeout)).await
     }
 
-    /// Apply one action per lane and return the wire transition; `info`
-    /// carries `episode_ids` and `completed_episodes`.
-    ///
-    /// Before this client's first reset of every lane (a robot needs none), after a reset that
-    /// failed, and after a step whose outcome is unknown (it timed out, was cancelled, or its
-    /// connection was lost), it fails with [`Error::Runtime`] until every lane concerned was reset.
+    /// Refused until every lane concerned was reset: before the first reset (a robot needs none),
+    /// after a reset that failed and after a step whose outcome is unknown.
     pub async fn step(&mut self, req: VectorStepRequest) -> Result<VectorStepResult> {
         self.check_open()?;
         let timeout = self.call_timeout(req.timeout_ms);
@@ -492,8 +458,6 @@ impl EnvClientCore {
         Ok(result)
     }
 
-    /// Request a render frame of lane `env_index`: the PNG bytes, or `None`
-    /// when the env has no frame.
     pub async fn render(&mut self, env_index: u64) -> Result<Option<Vec<u8>>> {
         self.check_open()?;
         let lane = wire_lane(env_index)?;
@@ -502,9 +466,7 @@ impl EnvClientCore {
         bounded(timeout, inner.render(lane, timeout)).await
     }
 
-    /// Close this client's session (idempotent). Bounded by the request
-    /// timeout, else a 5 s grace; on expiry or a lost connection it detaches
-    /// locally. It always returns `Ok`.
+    /// On its bound or a lost connection it detaches, and still returns `Ok`.
     pub async fn close(&mut self) -> Result<()> {
         if self.closed {
             return Ok(());

@@ -207,9 +207,7 @@ impl Call {
     }
 }
 
-/// Bridges a lockstep [`VectorEnv`] (a natively batched env such as a gym
-/// vector env) to the transport trait. Ops serialize on the env; a step that
-/// names lanes is refused with the `Unsupported` code.
+/// A natively batched env: its calls run one at a time, and a step that names lanes is refused.
 #[doc(hidden)]
 pub struct WireEnvAdapter<E> {
     inner: tokio::sync::Mutex<E>,
@@ -222,7 +220,6 @@ pub struct WireEnvAdapter<E> {
 }
 
 impl<E: VectorEnv> WireEnvAdapter<E> {
-    /// Wrap a [`VectorEnv`] for the wire layer.
     #[doc(hidden)]
     pub fn new(inner: E) -> Self {
         Self {
@@ -379,9 +376,7 @@ impl<E: VectorEnv> WireEnvAdapter<E> {
     }
 }
 
-/// Bridges a [`LaneEnv`] (N scalar envs, one actor each) to the transport
-/// trait: a request naming lanes fans out to those actors and gathers, a
-/// whole-vector request covers every lane. Lane ops run concurrently.
+/// Calls to different lanes run side by side.
 #[doc(hidden)]
 pub struct WireLaneAdapter {
     lanes: LaneEnv,
@@ -389,8 +384,6 @@ pub struct WireLaneAdapter {
 }
 
 impl WireLaneAdapter {
-    /// Serve `envs` as the lanes of one endpoint. Errors if the lanes disagree
-    /// on their env contract.
     pub fn new<E: Env + 'static>(envs: Vec<E>) -> Result<Self, EnvRuntimeError> {
         Ok(Self {
             lanes: LaneEnv::new(envs)?,
@@ -754,7 +747,6 @@ fn all_or_fatal<T>(
     }))
 }
 
-/// What one lane answered, its failure one the driver can recover from.
 type LaneStep<T> = Result<(T, EndpointPhases), EnvError>;
 
 fn gather_lane_results<T>(

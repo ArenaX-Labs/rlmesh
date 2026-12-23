@@ -449,7 +449,6 @@ fn a_reset_of_one_lane_answers_for_it_and_leaves_the_others_where_they_were() {
     server.shutdown().unwrap();
 }
 
-/// A counter whose resets fail while it is told so.
 struct Balks(Counter, Arc<std::sync::atomic::AtomicBool>);
 
 impl Env for Balks {

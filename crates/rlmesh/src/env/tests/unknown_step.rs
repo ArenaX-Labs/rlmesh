@@ -2,7 +2,6 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 use super::*;
 
-/// An env that counts its steps, says when one starts and holds it until it is let go.
 struct Held {
     steps: Arc<AtomicUsize>,
     entered: Sender<()>,
@@ -60,8 +59,6 @@ fn held() -> Holding {
 }
 
 impl Holding {
-    /// `remote` refuses a step without sending it, and a reset, whose answer is not the lost
-    /// step's, makes it usable again.
     fn refuses_until_a_reset(&self, remote: &mut RemoteEnv) {
         let ran = self.steps.load(Ordering::SeqCst);
         for _ in 0..2 {
@@ -135,7 +132,6 @@ fn a_new_client_resets_the_env_before_its_first_step() {
     held.server.shutdown().unwrap();
 }
 
-/// Relays TCP connections to `to` until the runtime it returns is dropped.
 fn relay(at: std::net::SocketAddr, to: std::net::SocketAddr) -> tokio::runtime::Runtime {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let listener = runtime
