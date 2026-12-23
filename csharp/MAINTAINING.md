@@ -70,5 +70,5 @@ any other message.
   that passes the pointer on ends with `GC.KeepAlive(this)`.
 - `Native`'s static constructor checks the library's version before the first call.
 
-The version comes from Cargo's workspace. `tools/version.py` generates it into `obj/` during the
-build.
+The version stands in `RLMesh.csproj`, which `tools/release/bump_version.py` keeps equal to Cargo's
+workspace. The build writes it into `obj/` for the check above.
