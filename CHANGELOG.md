@@ -315,6 +315,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - A Ctrl-C, SIGTERM or SIGHUP that comes just as a run, a foreground serve or a `Robot.control()` loop starts or ends is acted on. In rare cases it was dropped and the program went on, with a loop in a second thread still driving its robot, until a second signal.
 - One Ctrl-C or SIGTERM lets every run on a robot give its robot back, also when several run at once or a serve runs beside them. The first to end ended the process, and the others left their robots as they were.
 - A SIGTERM that reaches a foreground serve that something else has already stopped is acted on when the serve has ended. It was dropped.
+- A process forked during a foreground serve or a run on a robot, as by `multiprocessing` with `fork`, ends at its first SIGTERM. It ignored the first, so `Process.terminate()` and `join()` waited for ever.
 - A run on a robot that a signal stopped raises `Interrupted`, also when its own end came in the same moment. It sometimes returned as if it had ended well.
 - C: `rlmesh_last_error_message()` keeps the last failure through later calls that succeed, so cleanup no longer loses it. `native_chunk` counts without its `has_` flag. A description that contains itself, or is more than 100 levels deep, is an error.
 - Rust, C and C++: a model may define only `predict_chunk` (or `predict_chunk_batch`). A step then plays the first action of each chunk. It was refused.

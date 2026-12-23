@@ -614,3 +614,49 @@ fn a_sigterm_that_did_not_stop_the_serve_is_sent_on() {
     assert_eq!(ends(Some("local shutdown")), Some(libc::SIGTERM));
     assert_eq!(ends(Some("sigint")), Some(libc::SIGTERM));
 }
+
+#[test]
+fn a_forked_child_ends_by_a_signal_and_hears_of_those_for_a_run_of_its_own() {
+    let stopped = crate::lifecycle::ShutdownTrigger::new();
+    let serve = super::super::enter(stopped.clone());
+    let run = robot();
+    for signal in ALL {
+        assert_eq!(ended_by(|| raise(signal)), Some(signal));
+        let ended = ended_by(|| {
+            let (own, trigger) = robot();
+            raise(signal);
+            while trigger.reason().is_none() {
+                std::thread::yield_now();
+            }
+            std::mem::forget(own);
+        });
+        assert_eq!(ended, None, "it hears of it");
+    }
+    assert!(stopped.reason().is_none() && run.1.reason().is_none());
+    raise(libc::SIGTERM);
+    act();
+    assert!(stopped.reason().is_some(), "the parent's are as before");
+    std::mem::forget((serve, run));
+}
+
+#[test]
+fn a_forked_child_has_the_programs_handler_from_before_and_none_of_the_parents_signals() {
+    install_programs();
+    without_a_watcher();
+    let (run, _) = robot();
+    raise(libc::SIGINT);
+    let ended = ended_by(|| {
+        assert_eq!(current(), programs());
+        assert_eq!(
+            PROGRAMS.load(Ordering::SeqCst),
+            0,
+            "that one was the parent's"
+        );
+        raise(libc::SIGINT);
+        assert_eq!(PROGRAMS.load(Ordering::SeqCst), 1);
+    });
+    assert_eq!(ended, None);
+    act();
+    drop(run);
+    until_the_program_had(1);
+}

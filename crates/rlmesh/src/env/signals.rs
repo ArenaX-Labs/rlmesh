@@ -214,9 +214,10 @@ impl Drop for SignalScope {
 #[cfg(unix)]
 #[allow(unsafe_code)]
 mod unix {
+    use std::cell::UnsafeCell;
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, MutexGuard, Once};
     use std::time::Duration;
 
     use super::Stop;
@@ -281,6 +282,8 @@ mod unix {
         saved: Option<libc::sigaction>,
         /// Whether one is for the handler that comes back, though something acted on it.
         owed: bool,
+        /// [`Self::seen`] as the process last forked.
+        at_fork: usize,
         /// Whether a handler was ever put over ours, which may call ours from anywhere now.
         called: bool,
     }
@@ -383,6 +386,7 @@ mod unix {
                 under,
                 saved: None,
                 owed: false,
+                at_fork: 0,
                 called: false,
             };
             Self {
@@ -435,6 +439,20 @@ mod unix {
             }
         }
 
+        /// In a forked child: what came to it, and not to the parent, since the fork.
+        fn leave_to_the_parent(&mut self) -> [Option<libc::c_int>; 3] {
+            // Not dropped: a thread that is not here may hold a lock in them.
+            std::mem::forget(std::mem::take(&mut self.servers));
+            std::mem::forget(self.stop_watcher.take());
+            (self.held, self.held_int) = (false, false);
+            HELD.store(false, Ordering::SeqCst);
+            ENDS.store(false, Ordering::SeqCst);
+            self.each().map(|taken| {
+                (taken.acted, taken.owed) = (taken.at_fork, false);
+                taken.give_back()
+            })
+        }
+
         fn each(&mut self) -> [&mut Taken; 3] {
             [&mut self.int, &mut self.term, &mut self.hup]
         }
@@ -471,6 +489,45 @@ mod unix {
     unsafe impl Send for Registry {}
 
     static STATE: Mutex<Option<Registry>> = Mutex::new(None);
+
+    /// [`STATE`]'s lock across a fork, held and let go by the thread that forks.
+    struct Forking(UnsafeCell<Option<MutexGuard<'static, Option<Registry>>>>);
+    // SAFETY: only the thread that holds the lock in it touches it.
+    unsafe impl Sync for Forking {}
+    static FORKING: Forking = Forking(UnsafeCell::new(None));
+
+    /// A forked child has our handlers, and no thread that acts on what they count. It gets back
+    /// what was there before them, and leaves the parent's serves and runs to the parent.
+    fn mind_forks() {
+        extern "C" fn before() {
+            let mut state = STATE.lock().unwrap_or_else(|err| err.into_inner());
+            if let Some(registry) = state.as_mut() {
+                for taken in registry.each() {
+                    taken.at_fork = taken.seen.load(Ordering::SeqCst);
+                }
+            }
+            // SAFETY: this thread holds the lock.
+            unsafe { *FORKING.0.get() = Some(state) };
+        }
+        extern "C" fn in_parent() {
+            // SAFETY: as above, since `before`.
+            drop(unsafe { (*FORKING.0.get()).take() });
+        }
+        extern "C" fn in_child() {
+            // SAFETY: as above, and this thread is the one that forked.
+            let Some(mut state) = (unsafe { (*FORKING.0.get()).take() }) else {
+                return;
+            };
+            let late = state.as_mut().map(Registry::leave_to_the_parent);
+            drop(state);
+            late.into_iter().for_each(pass_on);
+        }
+        static ONCE: Once = Once::new();
+        // SAFETY: three handlers that live for ever.
+        ONCE.call_once(|| unsafe {
+            libc::pthread_atfork(Some(before), Some(in_parent), Some(in_child));
+        });
+    }
 
     extern "C" fn on_signal(signal: libc::c_int) {
         let seen = match signal {
@@ -601,6 +658,7 @@ mod unix {
         sigterm: bool,
     ) -> Option<u64> {
         let mut state = STATE.lock().unwrap_or_else(|err| err.into_inner());
+        mind_forks();
         let registry = state.get_or_insert_with(Registry::default);
         let serve = stop.takes_any();
         let sighup = matches!(stop, Stop::Robot(_));
@@ -673,6 +731,7 @@ mod unix {
 
     pub(super) fn hold(held: bool) {
         let mut state = STATE.lock().unwrap_or_else(|err| err.into_inner());
+        mind_forks();
         let registry = state.get_or_insert_with(Registry::default);
         // One that came just before is still the serves'.
         registry.act();
