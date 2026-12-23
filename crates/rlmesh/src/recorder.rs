@@ -286,22 +286,7 @@ fn document(id: &str, state: &State, recorded_at: Option<String>) -> Metadata {
     .collect()
 }
 fn json_value(record: &impl serde::Serialize) -> Value {
-    fn value(json: serde_json::Value) -> Value {
-        match json {
-            serde_json::Value::Null => Value::None,
-            serde_json::Value::Bool(b) => b.into(),
-            serde_json::Value::Number(n) => match n.as_i64() {
-                Some(i) => i.into(),
-                None => n.as_f64().unwrap_or(f64::NAN).into(),
-            },
-            serde_json::Value::String(s) => s.into(),
-            serde_json::Value::Array(items) => Value::List(items.into_iter().map(value).collect()),
-            serde_json::Value::Object(map) => {
-                Value::Dict(map.into_iter().map(|(k, v)| (k, value(v))).collect())
-            }
-        }
-    }
-    value(serde_json::to_value(record).unwrap_or_default())
+    crate::specs::json_to_value(serde_json::to_value(record).unwrap_or_default())
 }
 fn telemetry(rows: &[TelemetryRow]) -> Value {
     Value::List(
