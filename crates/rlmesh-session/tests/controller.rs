@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -584,7 +584,8 @@ async fn an_estop_returns_once_the_robots_edge_applied_it() {
         .expect("parts");
     operator.estop("test").await.expect("estop");
     let modes = robot.edge_stats("arm").expect("an edge").modes;
-    assert!(modes.iter().any(|(mode, _)| *mode == EdgeMode::Estop));
+    let stopped = modes.iter().find(|(mode, _)| *mode == EdgeMode::Estop);
+    assert!(stopped.is_some_and(|(_, stats)| stats.ticks > 0));
     stop.store(true, Ordering::Relaxed);
     robot_loop.join().expect("robot loop");
 }
@@ -1423,6 +1424,53 @@ async fn a_run_on_a_disarmed_session_says_it_waits_to_be_armed() {
         .map_err(|e| e.to_string())
         .expect("ran");
     assert_eq!(seen + waits(&controller), 1, "warned once while disarmed");
+}
+
+/// Reads one input and commands nothing.
+struct Reads(Arc<AtomicU64>);
+
+impl Predictor for Reads {
+    type Error = String;
+
+    fn predict(&mut self, _: Observation, _: i64) -> Result<Vec<(String, Value)>, String> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Ok(Vec::new())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_commands_nothing_predicts_without_a_lease_on_a_disarmed_session() {
+    let world = World::start().await;
+    let robot = world.robot().await;
+    robot.participant().disarm().await.expect("disarm");
+    let (stop, log): (_, Log) = (Arc::new(AtomicBool::new(false)), Arc::default());
+    let robot_loop = spin(robot, stop.clone(), log);
+    let watcher = world
+        .join("watcher", Role::Controller, PriorityClass::Model)
+        .await;
+    let reads =
+        r#"{"hz": 50, "inputs": {"q": {"kind": "joints", "at": "arm", "fields": ["pos"]}}}"#;
+    let watcher = Controller::bind(
+        Arc::new(watcher),
+        &ControllerSpec::parse(reads).expect("controller"),
+        &RunOptions::named("watcher").robot("ur10e").expect("robot"),
+        ControllerConfig::default(),
+    )
+    .await;
+    let watcher = Arc::new(watcher.expect("bind"));
+    let predicts = Arc::new(AtomicU64::new(0));
+    let run = {
+        let (watcher, mut reads) = (watcher.clone(), Reads(predicts.clone()));
+        std::thread::spawn(move || watcher.run(&mut reads, RunConfig::default()))
+    };
+    wait_until("predicts", || predicts.load(Ordering::Relaxed) >= 10).await;
+    assert_eq!(world.host.snapshot().mode, Mode::Disarmed);
+    assert!(world.host.snapshot().leases.is_empty());
+    assert_eq!(watcher.stats().chunks_sent, 0);
+    watcher.stop();
+    run.join().expect("run thread").expect("a clean stop");
+    stop.store(true, Ordering::Relaxed);
+    robot_loop.join().expect("robot loop");
 }
 
 #[tokio::test(flavor = "multi_thread")]
