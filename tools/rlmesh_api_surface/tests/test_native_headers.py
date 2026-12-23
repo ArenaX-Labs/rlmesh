@@ -44,9 +44,13 @@ CPP_ERROR_BASES = {
     "TimeoutError": "OSError",
     "CancelledError": "std::exception",
 }
-# Python and Rust only: neither C nor C++ has the option.
+# Python and Rust only: neither C nor C++ has the option, nor runs on the wall clock.
 NOT_NATIVE = {
     "rlmesh:Model.bind.view",
+    "rlmesh:Model.run.duration",
+    "rlmesh:Model.run.mode",
+    "rlmesh:Model.run.priority",
+    "rlmesh:Model.run.resume",
     "rlmesh:Model.run.view",
     "rlmesh:Model.serve.batching",
     "rlmesh:Recorder.capture.binding",
@@ -256,7 +260,8 @@ def test_c_options_have_pythons_keywords_and_defaults(
 def test_cpp_options_have_pythons_keywords_and_defaults(
     cpp_header: list[ci.Cursor],
 ) -> None:
-    assert default_faults(cpp_defaults(cpp_header)) == ([], NOT_NATIVE)
+    not_native = {*NOT_NATIVE, "rlmesh:RunResult.wall"}
+    assert default_faults(cpp_defaults(cpp_header)) == ([], not_native)
 
 
 def test_error_classes_have_their_numbers_and_pythons_bases(
