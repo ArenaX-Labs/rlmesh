@@ -396,16 +396,6 @@ impl PyEnvironment {
         })
     }
 
-    fn ensure_single_env(&self, action: &str) -> Result<(), EnvRuntimeError> {
-        if self.uses_single_env_api() {
-            return Ok(());
-        }
-
-        Err(EnvRuntimeError::Runtime(format!(
-            "{action} is only supported for single-env native adaptation"
-        )))
-    }
-
     fn uses_single_env_api(&self) -> bool {
         self.num_envs == 1 && !self.uses_vector_api
     }
@@ -715,8 +705,6 @@ impl PyEnvironment {
         &mut self,
         req: SingleResetRequest,
     ) -> Result<SingleResetResult, EnvRuntimeError> {
-        self.ensure_single_env("reset")?;
-
         let total_guard = self.profiler.start("server.reset.total");
         let env = crate::gate::attach(|py| self.env.clone_ref(py));
         let outgoing = Arc::clone(&self.outgoing);
@@ -785,8 +773,6 @@ impl PyEnvironment {
         &mut self,
         req: SingleStepRequest,
     ) -> Result<SingleStepResult, EnvRuntimeError> {
-        self.ensure_single_env("step")?;
-
         let mut warnings = Vec::new();
         if let Some(action) = req.action.as_ref() {
             Self::enforce(
@@ -874,7 +860,6 @@ impl PyEnvironment {
 
     /// Calls the env's `plan(actions)` when it has one, found through Gymnasium wrappers.
     async fn plan_single(&mut self, actions: Vec<SpaceValue>) -> Result<(), EnvRuntimeError> {
-        self.ensure_single_env("plan")?;
         let env = crate::gate::attach(|py| self.env.clone_ref(py));
         let action_space = self.action_space.clone();
         let value_backend = self.value_backend;
@@ -908,7 +893,6 @@ impl PyEnvironment {
 
     #[tracing::instrument(name = "rlmesh.server.render", skip_all, fields(num_envs = self.num_envs))]
     async fn render_single(&mut self, req: RenderRequest) -> Result<RenderResult, EnvRuntimeError> {
-        self.ensure_single_env("render")?;
         if matches!(req.env_index, Some(index) if index != 0) {
             return Err(EnvRuntimeError::InvalidValue(format!(
                 "single-env render only supports env_index 0, got {}",
@@ -953,8 +937,6 @@ impl PyEnvironment {
 
     #[tracing::instrument(name = "rlmesh.server.close", skip_all, fields(num_envs = self.num_envs))]
     async fn close_single(&mut self) -> Result<(), EnvRuntimeError> {
-        self.ensure_single_env("close")?;
-
         let total_guard = self.profiler.start("server.close.total");
         let env = crate::gate::attach(|py| self.env.clone_ref(py));
         let profiler = Arc::clone(&self.profiler);
