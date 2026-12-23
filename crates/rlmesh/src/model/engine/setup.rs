@@ -36,7 +36,7 @@ pub(super) struct AdaptedRouteSetup {
     pub(super) predict: Arc<dyn PredictFn>,
     pub(super) spec_less_horizons: SpecLessHorizons,
     pub(super) held: Arc<HeldCells>,
-    pub(super) history_limit: u64,
+    pub(super) history_limit: Result<u64>,
 }
 
 #[async_trait]
@@ -47,6 +47,7 @@ impl ModelRouteSetup for AdaptedRouteSetup {
         env_contract: &EnvContract,
         options: ResolveOptions,
     ) -> Result<RouteNeeds> {
+        let history_limit = self.history_limit.clone()?;
         let execution_horizon = options.execution_horizon;
         let native_chunk = self.predict.native_chunk();
         let mut needs = RouteNeeds {
@@ -116,7 +117,7 @@ impl ModelRouteSetup for AdaptedRouteSetup {
             check_history_budget(
                 env_contract.num_envs.max(1),
                 &config.adapter.history_windows(),
-                self.history_limit,
+                history_limit,
             )?;
             if options.delivers_history {
                 config.delivers_history = true;
@@ -144,7 +145,7 @@ impl ModelRouteSetup for AdaptedRouteSetup {
             total: Arc::clone(&self.held),
             published: HeldTotals::default(),
             lane_bytes,
-            history_limit: self.history_limit,
+            history_limit,
         }));
         self.routes
             .lock()

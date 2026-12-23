@@ -140,7 +140,8 @@ fn run_inner(resources: Resources, shared: &Arc<Shared>, foreground: bool) -> Re
                 (actor, Runner::None)
             };
             drive(
-                WireEnvAdapter::new(SyncVector::new(actor, &contract)?),
+                WireEnvAdapter::new(SyncVector::new(actor, &contract)?)
+                    .map_err(|err| Error::invalid_argument(err.to_string()))?,
                 runner,
                 parts,
             )

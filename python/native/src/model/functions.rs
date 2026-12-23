@@ -22,6 +22,13 @@ pub fn predict_seed(episode_seed: i64, predict_index: u64) -> i64 {
     rlmesh::predict_seed(episode_seed, predict_index)
 }
 
+/// The live episodes one model tracks before it refuses a new one.
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
+#[pyfunction]
+pub fn episode_capacity() -> PyResult<usize> {
+    rlmesh::binding::settings::episode_capacity().map_err(to_py_err)
+}
+
 /// The reset seed of episode ``slot``, the same for every model under one base.
 #[cfg_attr(
     feature = "stub-gen",

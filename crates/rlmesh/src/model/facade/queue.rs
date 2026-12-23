@@ -133,7 +133,7 @@ impl Shared {
             policy,
             corners: decl.corners,
             context: decl.context,
-            store: EpisodeStore::from_env(),
+            store: EpisodeStore::from_env()?,
             on_episode_end,
             on_close,
             closed: false,

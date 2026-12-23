@@ -204,8 +204,6 @@ async fn a_vector_env_s_step_that_holds_its_thread_does_not_withhold_the_tick_be
     let contract = vector_contract_of(&env).unwrap();
     let boxed: Box<dyn crate::VectorEnv + Send> = Box::new(env);
     let (actor, _thread) = Actor::spawn("holding".into(), boxed).unwrap();
-    on_one_worker(Arc::new(WireEnvAdapter::new(
-        SyncVector::new(actor, &contract).unwrap(),
-    )))
-    .await;
+    let vector = SyncVector::new(actor, &contract).unwrap();
+    on_one_worker(Arc::new(WireEnvAdapter::new(vector).unwrap())).await;
 }

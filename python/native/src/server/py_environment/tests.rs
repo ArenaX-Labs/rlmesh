@@ -210,7 +210,7 @@ async fn film(chunk: u32, served: &str, seeds: &[i64]) -> Vec<[i64; 3]> {
         };
         match env.unwrap() {
             PyServerEnv::Vector(vector) => {
-                Arc::new(WireEnvAdapter::new(*vector)) as Arc<dyn rlmesh::lockstep::Served>
+                Arc::new(WireEnvAdapter::new(*vector).unwrap()) as Arc<dyn rlmesh::lockstep::Served>
             }
             PyServerEnv::Lanes(lanes) => Arc::new(WireLaneAdapter::new(lanes).unwrap()),
         }
