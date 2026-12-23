@@ -1,4 +1,4 @@
-"""The Python side of the evaluation tests: `serve ADDRESS`, `run ADDRESS`, `step ADDRESS` or `ask ADDRESS`."""
+"""The Python side of the evaluation tests: a mode, then an address. See `_main`."""
 
 import json
 import sys
@@ -43,6 +43,26 @@ class _Drift:
         pass
 
 
+class _Choose:
+    """Choices of other dtypes than the usual int64: repeat the one you see."""
+
+    observation_space = spaces.Dict({"which": spaces.Discrete(5, dtype="int32")})
+    action_space = spaces.Discrete(5, dtype="uint8")
+    metadata: ClassVar = {}
+
+    def reset(self, *, seed=None, options=None):
+        self.which = seed % 5
+        return {"which": self.which}, {}
+
+    def step(self, action):
+        right = action == self.which
+        self.which = (self.which + 1) % 5
+        return {"which": self.which}, float(right), False, not right, {"success": right}
+
+    def close(self):
+        pass
+
+
 TAGS = adapters.EnvTags(
     observation={
         "at": adapters.StateTag("proprio/joint_pos"),
@@ -66,6 +86,10 @@ def _report(result):
 def _main(what, address):
     if what == "serve":
         server = rlmesh.EnvServer(_Drift(), address, tags=TAGS)
+        print(server.address, flush=True)
+        server.serve()
+    elif what == "choose":
+        server = rlmesh.EnvServer(_Choose(), address)
         print(server.address, flush=True)
         server.serve()
     elif what == "run":

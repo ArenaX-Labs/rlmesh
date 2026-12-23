@@ -395,6 +395,17 @@ test("an aborted run rejects with the reason, whatever it was waiting for", asyn
   );
 });
 
+test("a choice is one whatever integers the environment keeps it in", async (t) => {
+  const address = await python(t, "choose", FREE).line;
+  const repeat = defineModel({
+    observationSpace: { which: spaces.discrete(5) },
+    actionSpace: spaces.discrete(5),
+    predict: ({ which }) => which,
+  });
+  const { episodes } = await run(repeat, address, { seeds: [3], maxEpisodeSteps: 7 });
+  assert.deepEqual([episodes[0].steps, episodes[0].reward], [7, 7]);
+});
+
 test("an action that is a list keeps the shape of the box in it, alone and in a chunk", async () => {
   const space = {
     observationSpace: spaces.box(0, 1, [1]),
