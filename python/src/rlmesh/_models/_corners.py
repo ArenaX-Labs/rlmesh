@@ -318,7 +318,25 @@ def _rows(observation: object) -> int:
         observation = next(
             iter(items.values() if isinstance(items, Mapping) else items)
         )
-    return len(cast("Any", observation)) if hasattr(observation, "__len__") else 1
+    try:
+        return len(cast("Any", observation))
+    except TypeError:
+        return 1
+
+
+def _lanes_of(
+    chunk: object, observation: object, context: object, space_of: ActionSpace
+) -> tuple[int, object, bool]:
+    """The lanes of a batched chunk, the space of an action, and whether it is a list of lanes."""
+    if not isinstance(chunk, (Mapping, list, tuple)):
+        return 0, None, False
+    contexts = cast("Sequence[Any] | None", context)
+    rows = _rows(observation) if contexts is None else len(contexts)
+    space = space_of(contexts)
+    lanes = not isinstance(chunk, Mapping) and holds_lanes(
+        cast("Sequence[object]", chunk), rows, space, chunks=True
+    )
+    return rows, space, lanes
 
 
 def _dechunk(
@@ -359,14 +377,11 @@ def _dechunk(
             else (observation, 1)
         )
         chunk = chunk_fn(*args)
-        rows, space, lanes = 0, None, False
-        if batched and isinstance(chunk, (Mapping, list, tuple)):
-            contexts = cast("Sequence[Any] | None", context)
-            rows = _rows(observation) if contexts is None else len(contexts)
-            space = space_of(contexts)
-            lanes = not isinstance(chunk, Mapping) and holds_lanes(
-                cast("Sequence[object]", chunk), rows, space, chunks=True
-            )
+        rows, space, lanes = (
+            _lanes_of(chunk, observation, context, space_of)
+            if batched
+            else (0, None, False)
+        )
         declared = native_chunk()
         if declared is not None:
             got = (
