@@ -198,7 +198,8 @@ def _leaf_to_dict(tag: ObsLeaf) -> dict[str, Any]:
             "type": "split",
             "fields": [fields_to_wire(field) for field in tag.fields],
         }
-    return {"type": _TYPES[type(tag)], **fields_to_wire(tag)}
+    kind = next(name for leaf, name in _TYPES.items() if isinstance(tag, leaf))
+    return {"type": kind, **fields_to_wire(tag)}
 
 
 def _is_obs_leaf(node: object) -> bool:

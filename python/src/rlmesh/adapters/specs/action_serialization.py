@@ -12,8 +12,9 @@ from .action import Action, Actuator
 
 def action_to_dict(action: Action) -> dict[str, Any]:
     """Return the JSON-compatible dict form of an action layout."""
-    return fields_to_wire(action, ("clip",)) | {
-        "components": [fields_to_wire(component) for component in action.components]
+    return {
+        "components": [fields_to_wire(component) for component in action.components],
+        **fields_to_wire(action, ("clip",)),
     }
 
 

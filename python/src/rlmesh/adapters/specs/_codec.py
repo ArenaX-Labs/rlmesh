@@ -64,16 +64,27 @@ def one_or_many(value: Any) -> Any:
     return value
 
 
+# Written by an author as any iterable, a NumPy array among them.
+_SEQUENCES = frozenset(
+    {"range", "clip", "reshape", "labels", "render", "offsets", "value"}
+)
+
+
 def fields_to_wire(item: Any, names: Iterable[str] | None = None) -> dict[str, Any]:
-    """A dataclass as its wire object; the Rust codec leaves the defaults out."""
+    """A dataclass as its wire object.
+
+    A value goes as it is, and only an unset one is left out, because the Rust codec
+    is what refuses a wrong type.
+    """
     out: dict[str, Any] = {}
     for field in dataclasses.fields(item):
         value = getattr(item, field.name)
-        if value is None or (names is not None and field.name not in names):
+        unset = value is None and field.default is None
+        if unset or (names is not None and field.name not in names):
             continue
-        if field.type == "bool":
-            # A NumPy bool is true enough for Python, but not for JSON.
-            value = bool(value)
+        # An actuator's ``clip`` is a flag.
+        if field.name in _SEQUENCES and field.default is not False:
+            value = list(value)
         per_axis = field.name in ("scale", "offset") and isinstance(value, tuple)
         out[f"axis_{field.name}" if per_axis else field.name] = _value_to_wire(value)
     return out
@@ -84,8 +95,9 @@ def _value_to_wire(value: Any) -> Any:
         return encoding_to_wire(value)
     if dataclasses.is_dataclass(value):
         return fields_to_wire(value)
-    if isinstance(value, Iterable) and not isinstance(value, str):
-        return list(cast("Iterable[Any]", value))
+    # NumPy's bool, which JSON does not know.
+    if type(value).__name__ in ("bool", "bool_"):
+        return bool(value)
     return value
 
 
