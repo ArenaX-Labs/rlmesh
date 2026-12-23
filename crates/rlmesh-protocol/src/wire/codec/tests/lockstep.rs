@@ -57,11 +57,10 @@ fn lockstep_messages_round_trip() {
             payload: Bytes::from(vec![1_u8; 32]),
         }],
     };
-    let mut sent = lockstep_request_to_pb(&request(LockstepOp::Step(step.clone())));
-    let Some(pb::lockstep_request::Op::Step(sent_step)) = &mut sent.op else {
+    let sent = lockstep_request_to_pb(&request(LockstepOp::Step(step.clone())));
+    let Some(pb::lockstep_request::Op::Step(sent_step)) = &sent.op else {
         unreachable!()
     };
-    (sent_step.epoch, sent_step.lease_token) = (2, 3);
     g.add("lockstep_step", &sent_step.encode_to_vec());
     let buf = Bytes::from(sent.encode_to_vec());
     let LockstepOp::Step(decoded) = read_request(buf.clone()).expect("decode").op else {
@@ -98,9 +97,8 @@ fn lockstep_messages_round_trip() {
             request_id: 5,
             result,
         };
-        let mut sent = lockstep_response_to_pb(&response);
-        if let Some(pb::lockstep_response::Result::Obs(reply)) = &mut sent.result {
-            reply.epoch = 2;
+        let sent = lockstep_response_to_pb(&response);
+        if let Some(pb::lockstep_response::Result::Obs(reply)) = &sent.result {
             g.add("lockstep_reply", &reply.encode_to_vec());
         }
         let buf = Bytes::from(sent.encode_to_vec());
@@ -108,11 +106,7 @@ fn lockstep_messages_round_trip() {
         assert_eq!(read_response(buf).expect("decode"), response);
     }
     for op in [LockstepOp::Reset(reset), LockstepOp::Probe] {
-        let mut sent = lockstep_request_to_pb(&request(op.clone()));
-        if let Some(pb::lockstep_request::Op::Reset(reset)) = &mut sent.op {
-            (reset.epoch, reset.lease_token) = (2, 3);
-        }
-        let buf = Bytes::from(sent.encode_to_vec());
+        let buf = Bytes::from(lockstep_request_to_pb(&request(op.clone())).encode_to_vec());
         g.add("lockstep_request", &buf);
         assert_eq!(read_request(buf).expect("decode"), request(op));
     }
@@ -122,28 +116,6 @@ fn lockstep_messages_round_trip() {
     };
     g.add("lockstep_response", &response_bytes(&probed));
     g.check();
-}
-
-#[test]
-fn a_step_a_reset_and_an_answer_go_out_without_the_sessions_fields() {
-    use pb::lockstep_request::Op;
-    let sent = |op| lockstep_request_to_pb(&LockstepRequest { request_id: 0, op }).op;
-    let Some(Op::Step(step)) = sent(LockstepOp::Step(LockstepStep::default())) else {
-        panic!("not a step");
-    };
-    assert_eq!((step.epoch, step.lease_token), (0, 0));
-    let Some(Op::Reset(reset)) = sent(LockstepOp::Reset(LockstepReset::default())) else {
-        panic!("not a reset");
-    };
-    assert_eq!((reset.epoch, reset.lease_token), (0, 0));
-    let answer = lockstep_response_to_pb(&LockstepResponse {
-        request_id: 0,
-        result: LockstepResult::Obs(Box::default()),
-    });
-    let Some(pb::lockstep_response::Result::Obs(reply)) = answer.result else {
-        panic!("not an observation");
-    };
-    assert_eq!(reply.epoch, 0);
 }
 
 #[test]

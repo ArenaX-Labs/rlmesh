@@ -70,7 +70,6 @@ fn values_from_pb(values: Vec<pb::PartValues>) -> Vec<PartValues> {
 
 fn lockstep_reply_to_pb(reply: &LockstepReply) -> pb::LockstepReply {
     pb::LockstepReply {
-        epoch: 0,
         step: reply.step,
         observations: values_to_pb(&reply.observations),
         reward: reply.reward.clone(),
@@ -99,19 +98,15 @@ pub(super) fn lockstep_request_to_pb(request: &LockstepRequest) -> pb::LockstepR
     use pb::lockstep_request::Op;
     let op = match &request.op {
         LockstepOp::Step(step) => Op::Step(pb::LockstepStep {
-            epoch: 0,
             step: step.step,
-            lease_token: 0,
             lanes: step.lanes.clone(),
             commands: values_to_pb(&step.commands),
         }),
         LockstepOp::Reset(reset) => Op::Reset(pb::LockstepReset {
-            epoch: 0,
             lanes: reset.lanes.clone(),
             seeds: reset.seeds.clone(),
             options_json: reset.options_json.clone(),
             episode_ids: reset.episode_ids.clone(),
-            lease_token: 0,
         }),
         LockstepOp::Render(lane) => Op::Render(*lane),
         LockstepOp::Probe => Op::Probe(pb::LockstepProbe {}),

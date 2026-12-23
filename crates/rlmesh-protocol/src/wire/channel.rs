@@ -90,7 +90,7 @@ pub struct ChannelHello {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Operation {
-    /// Its own `request_id`, epoch and lease token are unused in a pair.
+    /// Its own `request_id` is unused in a pair.
     Env(LockstepRequest),
     Model(ModelRequest),
     /// On the wire a `LockstepRequest` whose operation is a describe.

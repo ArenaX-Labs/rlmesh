@@ -252,7 +252,6 @@ fn channel_request_to_pb(request: &ChannelRequest) -> pb::ChannelRequest {
     pb::ChannelRequest {
         request_id: request.request_id,
         op: Some(op),
-        ..pb::ChannelRequest::default()
     }
 }
 
@@ -354,7 +353,6 @@ fn channel_reply_to_pb(reply: &ChannelReply) -> pb::ChannelReply {
         message,
         index: reply.index,
         last: reply.last,
-        tick: 0,
         body,
     }
 }

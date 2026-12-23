@@ -29,7 +29,7 @@ fn a_request_that_authenticates_but_does_not_decode_is_refused_unsupported_and_c
 }
 
 #[test]
-fn a_pair_ignores_the_sessions_fields_and_hands_the_handler_none() {
+fn a_pair_skips_the_session_fields_that_earlier_builds_had() {
     let mut rig = Rig::new(ServerKind::Env);
     let mut client = rig.join(2, "driver");
     // Epoch, lease token and tick on the request, an id on the env's, epoch and lease token on

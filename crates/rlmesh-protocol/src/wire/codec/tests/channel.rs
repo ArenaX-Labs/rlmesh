@@ -225,26 +225,11 @@ fn pair_requests_and_replies_round_trip() {
         ));
         assert_eq!(decoded.expect("decode"), request);
     }
-    let session_fields = pb::ChannelRequest {
-        request_id: 9,
-        epoch: 2,
-        lease_token: 3,
-        tick: 4,
-        op: Some(pb::channel_request::Op::KeepAlive(pb::ChannelKeepAlive {})),
-    };
-    assert_eq!(
-        decode_channel_request(Bytes::copy_from_slice(
-            g.add("channel_request", &session_fields.encode_to_vec())
-        ))
-        .expect("decode"),
-        ChannelRequest::new(9, ChannelOp::KeepAlive),
-        "a pair ignores the session's fields"
-    );
     assert!(malformed(
         decode_channel_request(Bytes::from(
             pb::ChannelRequest {
                 request_id: 1,
-                ..pb::ChannelRequest::default()
+                op: None,
             }
             .encode_to_vec()
         )),
@@ -294,21 +279,6 @@ fn pair_requests_and_replies_round_trip() {
         ));
         assert_eq!(decoded.expect("decode"), r);
     }
-    let ticked = pb::ChannelReply {
-        request_id: 5,
-        status: pb::CtlStatus::Ok as i32,
-        last: true,
-        tick: 9,
-        ..pb::ChannelReply::default()
-    };
-    assert_eq!(
-        decode_channel_reply(Bytes::copy_from_slice(
-            g.add("channel_reply", &ticked.encode_to_vec())
-        ))
-        .expect("decode"),
-        reply(Ok(None), 0, true),
-        "a pair ignores the reserved tick"
-    );
     assert!(malformed(
         decode_channel_reply(Bytes::from(pb::ChannelReply::default().encode_to_vec())),
         "channel reply",
