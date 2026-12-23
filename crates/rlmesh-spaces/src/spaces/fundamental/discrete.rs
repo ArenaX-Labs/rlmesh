@@ -55,7 +55,7 @@ pub(crate) fn validate_discrete_at(space: &SpaceSpec, path: &str) -> Result<(), 
             return err_space!(
                 path,
                 "Discrete",
-                format!("Discrete.dtype must be an integer type; got {other:?}")
+                format!("Discrete.dtype must be int64, int32 or uint8; got {other}")
             );
         }
     }

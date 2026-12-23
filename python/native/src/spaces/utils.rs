@@ -28,6 +28,16 @@ pub fn extract_dtype<'py>(obj: &Bound<'py, PyAny>) -> PyResult<DType> {
     })
 }
 
+pub fn declared_dtype(space: &Bound<'_, PyAny>) -> PyResult<DType> {
+    let declared = space.getattr("dtype")?;
+    match extract_dtype(&declared)? {
+        DType::Unspecified => Err(pyo3::exceptions::PyValueError::new_err(format!(
+            "a space of dtype {declared} is not supported"
+        ))),
+        dtype => Ok(dtype),
+    }
+}
+
 pub fn dtype_to_py<'py, T>(py: Python<'py>, dt: T) -> PyResult<Bound<'py, PyAny>>
 where
     T: Into<i32>,

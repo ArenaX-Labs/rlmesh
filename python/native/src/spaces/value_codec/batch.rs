@@ -394,7 +394,8 @@ fn batched_values_to_py<'py>(
             let items = PyList::new(py, items)?;
             if backend.prefers_numpy(py)? {
                 let numpy = py.import("numpy")?;
-                return numpy.getattr("array")?.call1((items,));
+                let dtype = dtype_name(child_space.dtype);
+                return numpy.getattr("array")?.call1((items, dtype));
             }
             Ok(items.into_any())
         }
