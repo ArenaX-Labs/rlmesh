@@ -96,18 +96,6 @@ impl Attr {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FrameLaw {
-    Frameless,
-    Framed,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReferenceLaw {
-    Unreferenced,
-    Referenced,
-}
-
 #[cfg(test)]
 mod tests {
     use super::{Attr, FrameRef, PROVENANCES, Provenance};

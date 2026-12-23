@@ -3,7 +3,6 @@
 //! format: a released one is never renamed.
 
 use super::{body, core, manipulation};
-use crate::role::frames::{FrameLaw, ReferenceLaw};
 
 pub const KINDS: [&str; 5] = ["image/", "proprio/", "text/", "action/", "command/"];
 
@@ -52,8 +51,6 @@ pub struct RoleDef {
     pub name: &'static str,
     pub dim: DimLaw,
     pub doc: &'static str,
-    pub frame: FrameLaw,
-    pub reference: ReferenceLaw,
 }
 
 const DOMAINS: &[&[RoleDef]] = &[core::ROLES, manipulation::ROLES, body::ROLES];
@@ -164,40 +161,37 @@ mod tests {
 
     #[test]
     fn the_registry_holds_exactly_these_roles() {
-        use super::{FrameLaw, ReferenceLaw};
         use DimLaw::{ByEncoding, Fixed, Variable};
-        use FrameLaw::{Framed, Frameless};
-        use ReferenceLaw::{Referenced, Unreferenced};
         let expected = [
-            ("image/primary", Variable, Frameless, Unreferenced),
-            ("image/secondary", Variable, Frameless, Unreferenced),
-            ("text/instruction", Variable, Frameless, Unreferenced),
-            ("proprio/joint_pos", Variable, Frameless, Unreferenced),
-            ("proprio/joint_vel", Variable, Frameless, Unreferenced),
-            ("action/joint_pos", Variable, Frameless, Unreferenced),
-            ("action/joint_vel", Variable, Frameless, Unreferenced),
-            ("image/wrist", Variable, Frameless, Unreferenced),
-            ("proprio/eef_pos", Fixed(3), Framed, Unreferenced),
-            ("proprio/eef_rot", ByEncoding, Framed, Unreferenced),
-            ("proprio/gripper", Variable, Frameless, Unreferenced),
-            ("proprio/eef_wrench", Fixed(6), Framed, Unreferenced),
-            ("action/delta_eef_pos", Fixed(3), Frameless, Referenced),
-            ("action/delta_eef_rot", ByEncoding, Frameless, Referenced),
-            ("action/gripper", Variable, Frameless, Unreferenced),
-            ("action/eef_pos", Fixed(3), Framed, Unreferenced),
-            ("action/eef_rot", ByEncoding, Framed, Unreferenced),
-            ("proprio/base_ang_vel", Fixed(3), Framed, Unreferenced),
-            ("proprio/base_rot", ByEncoding, Framed, Unreferenced),
-            ("command/base_vel", Fixed(3), Framed, Unreferenced),
+            ("image/primary", Variable),
+            ("image/secondary", Variable),
+            ("text/instruction", Variable),
+            ("proprio/joint_pos", Variable),
+            ("proprio/joint_vel", Variable),
+            ("action/joint_pos", Variable),
+            ("action/joint_vel", Variable),
+            ("image/wrist", Variable),
+            ("proprio/eef_pos", Fixed(3)),
+            ("proprio/eef_rot", ByEncoding),
+            ("proprio/gripper", Variable),
+            ("proprio/eef_wrench", Fixed(6)),
+            ("action/delta_eef_pos", Fixed(3)),
+            ("action/delta_eef_rot", ByEncoding),
+            ("action/gripper", Variable),
+            ("action/eef_pos", Fixed(3)),
+            ("action/eef_rot", ByEncoding),
+            ("proprio/base_ang_vel", Fixed(3)),
+            ("proprio/base_rot", ByEncoding),
+            ("command/base_vel", Fixed(3)),
         ];
         let registered: Vec<_> = super::DOMAINS
             .iter()
             .copied()
             .flatten()
-            .map(|role| (role.name, role.dim, role.frame, role.reference))
+            .map(|role| (role.name, role.dim))
             .collect();
         assert_eq!(registered, expected);
-        for (name, ..) in expected {
+        for (name, _) in expected {
             assert_eq!(role_def(name).map(|role| role.name), Some(name));
         }
         for name in [
@@ -211,18 +205,6 @@ mod tests {
             "proprio/base_lin_vel",
         ] {
             assert!(!is_known_role(name), "{name}");
-        }
-    }
-
-    #[test]
-    fn no_role_is_both_framed_and_referenced() {
-        use super::{FrameLaw, ReferenceLaw};
-        for role in super::DOMAINS.iter().copied().flatten() {
-            assert!(
-                !(role.frame == FrameLaw::Framed && role.reference == ReferenceLaw::Referenced),
-                "role {:?} claims both a frame and a reference",
-                role.name
-            );
         }
     }
 
