@@ -135,6 +135,24 @@ fn axis_affine_tokens(
     tokens
 }
 
+/// In the order they are applied: `value * scale + offset`.
+fn affine_tokens(
+    (scale, axis_scale): (Option<f64>, Option<&[f64]>),
+    (offset, axis_offset): (Option<f64>, Option<&[f64]>),
+    labels: Option<&[String]>,
+) -> Vec<String> {
+    let mut tokens: Vec<String> = scale
+        .map(|scale| format!("*{}", number(scale)))
+        .into_iter()
+        .collect();
+    tokens.extend(axis_affine_tokens(axis_scale, axis_offset, labels));
+    if let Some(offset) = offset {
+        let sign = if offset.is_sign_negative() { "" } else { "+" };
+        tokens.push(format!("{sign}{}", number(offset)));
+    }
+    tokens
+}
+
 fn index_list(indices: &[u32]) -> String {
     indices
         .iter()
@@ -181,17 +199,11 @@ fn describe_segment(segment: &ActionSegment) -> String {
             quoted_range(dst_range)
         );
     }
-    let mut model_affine = axis_affine_tokens(
-        segment.model_axis_scale.as_deref(),
-        segment.model_axis_offset.as_deref(),
+    let mut model_affine = affine_tokens(
+        (segment.model_scale, segment.model_axis_scale.as_deref()),
+        (segment.model_offset, segment.model_axis_offset.as_deref()),
         segment.model_labels.as_deref(),
     );
-    if let Some(scale) = segment.model_scale {
-        model_affine.insert(0, format!("*{}", number(scale)));
-    }
-    if let Some(offset) = segment.model_offset {
-        model_affine.push(format!("+{}", number(offset)));
-    }
     let invert = match segment.working_range {
         Some(range) if range.0 + range.1 != 0.0 && !segment.binarize => {
             format!("invert within {}", quoted_range(range))
@@ -430,19 +442,11 @@ fn describe_state(plan: &StatePlan) -> String {
         if piece.post_rotate.is_some() {
             note.push_str(" (post_rotate)");
         }
-        let mut affine: Vec<String> = Vec::new();
-        if let Some(scale) = piece.scale {
-            affine.push(format!("*{}", number(scale)));
-        }
-        if let Some(offset) = piece.offset {
-            let sign = if offset.is_sign_negative() { "" } else { "+" };
-            affine.push(format!("{sign}{}", number(offset)));
-        }
-        affine.extend(axis_affine_tokens(
-            piece.axis_scale.as_deref(),
-            piece.axis_offset.as_deref(),
+        let affine = affine_tokens(
+            (piece.scale, piece.axis_scale.as_deref()),
+            (piece.offset, piece.axis_offset.as_deref()),
             piece.labels.as_deref(),
-        ));
+        );
         if !affine.is_empty() {
             let _ = write!(note, " ({})", affine.join(" "));
         }
