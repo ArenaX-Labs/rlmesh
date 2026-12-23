@@ -76,7 +76,7 @@ needs a gateway started with `--max-priority operator`. `observer` takes nothing
 `session.arm()`, `disarm()`, `rearm(robot)` and `estop(reason)` do what they do for
 [a robot](node.md#arm-and-stop), for the whole session. `estop` stops them at once, and resolves once every robot has
 stopped its motors. If one has not said so after 2 seconds, or is out of reach, it rejects with `UNSAFE` and names it: a
-person has to stop that one. An e-stop from a page is cleared by a robot on the machine that hosts the session.
+person has to stop that one. After any other error, such as `TIMEOUT`, nobody knows whether they stopped. An e-stop from a page is cleared by a robot on the machine that hosts the session.
 
 ## Render what changes
 

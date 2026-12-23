@@ -105,7 +105,7 @@ robot, leave that to the person watching it. A robot that joins a session alread
 | `reportSafe(reason)` | Say that the robot stopped on its own, such as from a watchdog. It takes no commands until `rearm()` |
 | `rearm(robot)`       | Let a robot that stopped on its own be commanded again. Default: this one                            |
 | `keep(label)`        | Keep the host's recording of the last minutes                                                        |
-| `edgeStats(path)`    | How a part's commands arrived: accepted, refused by reason, clamped, lost, and the latest            |
+| `edgeStats(path)`    | How a part's commands arrived, and in `modes.estop` how often its loop has seen an e-stop            |
 
 `robot.mode` and `robot.modeReason` are the session's.
 

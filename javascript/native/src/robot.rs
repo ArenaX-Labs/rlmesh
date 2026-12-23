@@ -52,6 +52,7 @@ pub struct EdgeStats {
     pub clamped: i64,
     pub lost: i64,
     pub late_max_ms: f64,
+    pub modes: HashMap<String, i64>,
 }
 
 #[napi]
@@ -352,6 +353,15 @@ impl NativeRobot {
             clamped: stats.clamped as i64,
             lost: i64::from(timing.lost),
             late_max_ms: f64::from(timing.late_max_us) * 1e-3,
+            modes: sdk::EDGE_MODES
+                .into_iter()
+                .map(|mode| {
+                    (
+                        sdk::mode_name(mode).to_string(),
+                        stats.mode(mode).ticks as i64,
+                    )
+                })
+                .collect(),
         })
     }
 
