@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, cast
 from ._client import normalize_bind_address
 from ._client._endpoint import redact_address
 from ._editions import declared_edition, resolve_workflow_edition
-from ._exit import env_servers
+from ._exit import env_servers, raise_after_hook
 from ._load_native import load_native
 from ._value_conversion import resolve_bridge
 from .specs import EnvContract
@@ -44,11 +44,18 @@ def _is_vector_env(env: object) -> bool:
 _FINALIZE_JOIN_SECONDS = 15.0
 
 
-def _stop_server(server: PyEnvServer, process: int) -> None:
+def _stop_server(server: PyEnvServer, process: int, *, at_exit: bool = False) -> None:
     if os.getpid() != process:  # A forked child's copy: the parent serves on.
         return
-    server.shutdown()
-    server.wait(_FINALIZE_JOIN_SECONDS)
+    try:
+        server.shutdown()
+        server.wait(_FINALIZE_JOIN_SECONDS)
+    except Exception:
+        raise
+    except BaseException as raised:
+        if at_exit or threading.current_thread() is not threading.main_thread():
+            raise
+        raise_after_hook(raised)
 
 
 #: Set while a run serves a local env itself; that server announces nothing.

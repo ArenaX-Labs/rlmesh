@@ -271,6 +271,21 @@ pub fn ask_thread(ident: u64, ask: Option<Py<PyAny>>) {
     rlmesh::binding::wake_thread(ident);
 }
 
+/// Have the main thread raise `err` when it next runs Python code, for one that can't be raised here.
+#[allow(unsafe_code)]
+pub(crate) fn raise_in_main(py: Python<'_>, err: PyErr) {
+    extern "C" fn raise(err: *mut std::ffi::c_void) -> std::ffi::c_int {
+        crate::gate::attach(|py| {
+            // SAFETY: the reference given away below, taken back once.
+            let err = unsafe { Bound::<PyAny>::from_owned_ptr(py, err.cast()) };
+            PyErr::from_value(err).restore(py);
+        });
+        -1
+    }
+    // SAFETY: as in `ask_thread`.
+    unsafe { pyo3::ffi::Py_AddPendingCall(Some(raise), err.into_value(py).into_ptr().cast()) };
+}
+
 /// Call `hook` with `{kind, participant, address, port, pid}` as each env or model of this
 /// process becomes able to answer. The address holds no key. `None` clears it.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -204,6 +205,103 @@ def test_what_ends_the_program_comes_out_as_itself(
     with pytest.raises(type(error)) as raised:
         drive(model, env)
     assert raised.value is error or raised.value.__cause__ is error
+
+
+class Read(Env):
+    """An env whose class and spec run code when a server reads them."""
+
+    @property
+    def unwrapped(self) -> Any:
+        Raises.at("unwrapped")
+        return self
+
+    @property
+    def spec(self) -> Any:
+        return Spec()
+
+
+class Spec:
+    id = ""
+
+    def to_json(self) -> str:
+        Raises.at("a spec")
+        return "{}"
+
+
+@pytest.mark.parametrize("place", ["unwrapped", "a spec"])
+def test_what_ends_the_program_while_a_server_is_made_comes_out(
+    monkeypatch: pytest.MonkeyPatch, place: str
+) -> None:
+    monkeypatch.setattr(Raises, "place", place)
+    with pytest.raises(Ends):
+        rlmesh.EnvServer(Read(), ":0")
+
+
+def _native_server() -> Any:
+    from rlmesh import _rlmesh
+
+    return _rlmesh.PyEnvServer(Env(), ":0", announce=False)
+
+
+def test_an_error_goes_on_past_a_server_that_it_drops() -> None:
+    with pytest.raises(ValueError, match="invalid literal"):
+        _ = [_native_server(), int("no number")]
+
+
+SIGNALLED = """
+import os, signal, sys, threading
+import gymnasium as gym, rlmesh
+from rlmesh import _rlmesh
+
+place, signum = sys.argv[1], getattr(signal, sys.argv[2])
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(7))
+closed = []
+
+class Spec:
+    id = ""
+    def to_json(self):
+        if place == "the start":
+            os.kill(os.getpid(), signum)
+        return "{}"
+
+class Env(gym.Env):
+    observation_space = action_space = gym.spaces.Discrete(2)
+    spec = Spec()
+    def close(self):
+        closed.append(True)
+        os.kill(os.getpid(), signum)
+
+if place == "a dropped native server":
+    server = _rlmesh.PyEnvServer(Env(), ":0", announce=False)
+else:
+    server = rlmesh.EnvServer(Env(), ":0")
+if place == "shutdown":
+    server.shutdown()
+else:
+    del server
+assert closed
+threading.Event().wait(30)
+os._exit(3)
+"""
+
+
+@pytest.mark.skipif(os.name != "posix", reason="needs a signal sent to itself (POSIX)")
+@pytest.mark.parametrize(
+    ("signum", "code"), [("SIGINT", -signal.SIGINT), ("SIGTERM", 7)]
+)
+@pytest.mark.parametrize(
+    "place", ["the start", "shutdown", "a dropped native server", "a dropped server"]
+)
+def test_a_signal_while_a_server_starts_or_stops_ends_the_program(
+    place: str, signum: str, code: int
+) -> None:
+    ran = subprocess.run(
+        [sys.executable, "-c", SIGNALLED, place, signum],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert ran.returncode == code, ran.stderr
 
 
 @pytest.mark.filterwarnings("ignore:the results are kept")
