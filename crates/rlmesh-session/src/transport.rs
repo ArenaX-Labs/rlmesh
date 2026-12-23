@@ -833,15 +833,7 @@ pub fn free_local_base(ip: IpAddr) -> Result<SocketAddr, SessionError> {
 }
 
 pub async fn open_local_listener(ip: IpAddr) -> Result<(Transport, SocketAddr), SessionError> {
-    let mut last = SessionError::Config("no free local port".into());
-    for _ in 0..16 {
-        let base = free_local_base(ip)?;
-        match Transport::open(&TransportConfig::host_tcp(base)).await {
-            Ok(transport) => return Ok((transport, base)),
-            Err(err) => last = err,
-        }
-    }
-    Err(last)
+    crate::address::open_listener(SocketAddr::new(ip, 0), None).await
 }
 
 struct ZOwner(ZBytes);
