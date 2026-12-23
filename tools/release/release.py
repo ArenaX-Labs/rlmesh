@@ -25,16 +25,13 @@ Usage:
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
-import tempfile
 import urllib.error
 import urllib.request
-from collections.abc import Callable
 from pathlib import Path
 
 import tomllib
@@ -162,99 +159,14 @@ def publish_crates(version: str) -> None:
     print(f"crates.io publish complete for {version}")
 
 
-def distribution_assets(version: str, root: Path = ROOT) -> list[Path]:
-    """0.2 publishes wheels to PyPI and crates to crates.io, without native assets."""
-    return []
-
-
-def release_scratch() -> Path:
-    path = Path.home() / ".cache/rlmesh-release/tmp"
-    path.mkdir(parents=True, exist_ok=True)
-    return path
-
-
-def _sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def _checksum_path(tarball: Path) -> Path:
-    return tarball.with_name(tarball.name + ".sha256")
-
-
-def _write_checksum(tarball: Path, digest: str) -> Path:
-    checksum = _checksum_path(tarball)
-    checksum.write_text(f"{digest}  {tarball.name}\n", encoding="utf-8")
-    return checksum
-
-
-def distribution_uploads(
-    tarball: Path, present: set[str], fetch_published: Callable[[str], Path]
-) -> list[Path]:
-    """A published distribution is never replaced (consumers pin its SHA-256) and a rebuild differs,
-    so a missing half comes from the published half.
-    """
-    checksum = _checksum_path(tarball)
-    has_tarball, has_checksum = tarball.name in present, checksum.name in present
-    if has_tarball and has_checksum:
-        return []
-    if has_tarball:
-        return [_write_checksum(tarball, _sha256(fetch_published(tarball.name)))]
-    if has_checksum:
-        published = (
-            fetch_published(checksum.name).read_text(encoding="utf-8").split()[0]
-        )
-        if published != _sha256(tarball):
-            sys.exit(
-                f"{checksum.name} on the release does not describe this build's "
-                f"{tarball.name}: delete that asset and re-run, so both come from one build"
-            )
-        return [tarball]
-    return [tarball, _write_checksum(tarball, _sha256(tarball))]
-
-
 def github_release(version: str) -> None:
     tag = f"v{version}"
-    tarballs = distribution_assets(version)
-    if (
-        subprocess.run(
-            ["gh", "release", "view", tag], cwd=ROOT, capture_output=True
-        ).returncode
-        == 0
-    ):
-        present = set(
-            out(
-                "gh", "release", "view", tag, "--json", "assets", "-q", ".assets[].name"
-            ).split()
-        )
-        with tempfile.TemporaryDirectory(dir=release_scratch()) as downloads:
-
-            def fetch_published(name: str) -> Path:
-                run(
-                    "gh",
-                    "release",
-                    "download",
-                    tag,
-                    "--pattern",
-                    name,
-                    "--dir",
-                    downloads,
-                )
-                return Path(downloads) / name
-
-            missing = [
-                str(asset)
-                for tarball in tarballs
-                for asset in distribution_uploads(tarball, present, fetch_published)
-            ]
-        if missing:
-            run("gh", "release", "upload", tag, *missing)
+    existing = subprocess.run(
+        ["gh", "release", "view", tag], cwd=ROOT, capture_output=True
+    )
+    if existing.returncode == 0:
         print(f"skip: GitHub Release {tag} already exists")
         return
-    assets = [
-        str(asset)
-        for tarball in tarballs
-        for asset in (tarball, _write_checksum(tarball, _sha256(tarball)))
-    ]
     args = [
         "gh",
         "release",
@@ -267,7 +179,7 @@ def github_release(version: str) -> None:
     ]
     if is_prerelease(version):
         args.append("--prerelease")
-    run(*args, *assets)
+    run(*args)
     print(f"cut GitHub Release {tag}")
 
 
