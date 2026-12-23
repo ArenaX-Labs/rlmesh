@@ -18,6 +18,7 @@ import atexit
 import contextlib
 import os
 import sys
+import threading
 import time
 import weakref
 from typing import TYPE_CHECKING, Any
@@ -45,6 +46,7 @@ _TELL_S = 1.0
 #: At least, also when the bindings used up the limit: such a thread only needs Python's lock.
 _ARRIVE_S = 1.0
 _IMPORTS_S = 2.0
+_PACKAGE = os.path.dirname(__file__)
 _PYTHON_STOPS_THREADS = sys.version_info >= (3, 14)
 
 
@@ -128,6 +130,58 @@ def _what_runs(threads: list[int]) -> str:
 _ = atexit.register(_at_exit)
 
 
+#: What the program's signal handlers raised in the main thread while its fork waited.
+_raised: list[BaseException] = []
+
+
+def _before_fork() -> None:
+    for _ in range(2):  # The second signal ends the wait.
+        try:
+            return _finish_imports()
+        except BaseException as raised:
+            if threading.current_thread() is not threading.main_thread():
+                raise
+            _raised.append(raised)
+
+
+def _after_fork() -> None:
+    if threading.current_thread() is threading.main_thread():
+        while _raised:
+            raise_after_fork(_raised.pop(0))
+
+
+def raise_after_fork(raised: BaseException) -> None:
+    """Raise it in the main thread once that is out of the fork's hooks, one of which calls this.
+
+    Python only prints what such a hook raises.
+    """
+    native = sys.modules.get("rlmesh._rlmesh")
+    if native is None:
+        raise raised
+    main, hook = threading.main_thread(), sys._getframe(1)  # pyright: ignore[reportPrivateUsage]
+    while hook.f_back is not None and hook.f_code.co_filename.startswith(_PACKAGE):
+        hook = hook.f_back
+    forks, at = hook, hook.f_lasti
+
+    def in_a_hook() -> bool:
+        frame = sys._current_frames().get(main.ident or 0)  # pyright: ignore[reportPrivateUsage]
+        if frame is forks or forks.f_lasti != at:
+            return False
+        while frame is not None and frame is not forks:
+            frame = frame.f_back
+        return frame is not None
+
+    def ask() -> None:
+        while in_a_hook():
+            time.sleep(0.001)
+        native.ask_thread(main.ident, tell)
+
+    def tell() -> None:
+        raise raised
+
+    threading.Thread(target=ask, daemon=True).start()
+
+
 def _finish_imports() -> None:
     """Wait for the modules of ours that another thread is importing, as a first run does.
 
@@ -148,6 +202,7 @@ def _is_ours(name: object) -> bool:
 
 
 def _forget() -> None:
+    _raised.clear()
     # They run on the parent's threads, which a forked child does not have.
     bindings.clear()
     serving_models.clear()
@@ -157,4 +212,6 @@ def _forget() -> None:
 
 
 if hasattr(os, "register_at_fork"):
-    os.register_at_fork(before=_finish_imports, after_in_child=_forget)
+    os.register_at_fork(
+        before=_before_fork, after_in_parent=_after_fork, after_in_child=_forget
+    )
