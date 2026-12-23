@@ -1,3 +1,5 @@
+#![allow(missing_docs)]
+
 use super::options::{check_horizon, resolve_execution_horizon};
 use crate::Result;
 use crate::clock::{Span, Stepped};

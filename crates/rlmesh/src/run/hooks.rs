@@ -5,6 +5,7 @@ use super::{FrameSources, ReadItem, RenderFn};
 use crate::{EnvContract, Error, Result, Value};
 
 /// The observer may draw it; episode accounting stays in the driver.
+#[allow(missing_docs)]
 pub struct RunFrame<'a> {
     pub observation: &'a Value,
     pub episode: i64,

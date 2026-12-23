@@ -3,7 +3,6 @@
 //! Every time counts nanoseconds in one participant's clock. Motion never depends on the offsets
 //! between clocks: the edge checks a command's validity in its own.
 
-
 pub mod address;
 pub use rlmesh_protocol::auth;
 pub use rlmesh_protocol::authority;

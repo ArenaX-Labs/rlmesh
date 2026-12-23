@@ -1,6 +1,8 @@
 //! Routes start together, and one that fails never stops its siblings. A served model batches
 //! across routes on its own side; an in-process [`Model`](crate::Model) drives one route at a time.
 
+#![allow(missing_docs)]
+
 use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
