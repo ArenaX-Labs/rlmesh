@@ -614,8 +614,9 @@ fn refuse_short_chunk(name: &str, every: u32, delay: u32, chunk: u64) -> Result<
         ),
     };
     Err(Error::invalid_argument(format!(
-        "model {name}: replanEvery={every}{asked} needs {} actions per predict, and one predict \
-         returns {chunk}; {fits}",
+        "model {name}: replanEvery={every}{asked} needs {} actions per predict, and its image's \
+         describe label says that one predict returns {chunk}; {fits}. If load() sets a longer \
+         native_chunk, state it on the class too and rebuild the image, so that the label has it",
         every + delay
     )))
 }

@@ -157,6 +157,41 @@ fn an_interval_of_another_label_schema_is_ignored_with_a_warning() {
 }
 
 #[test]
+fn a_plan_whose_delay_leaves_a_label_too_short_a_chunk_is_refused() {
+    let model = serde_json::json!({
+        "image": "m",
+        "package": {"schemaVersion": 1, "capabilities": {"actionHorizon": 10}},
+        "describe": {"native_chunk": 10},
+    });
+    let images = serde_json::json!({"models": {"m": model}, "envs": {"e": {"image": "e"}}});
+    let images: Images = serde_json::from_value(images).unwrap();
+    let plan = |delay: Option<u32>, every: Option<u32>| {
+        let request = serde_json::json!({
+            "models": [{"model": "m"}],
+            "tasks": [{"taskId": "t", "env": "e", "episodes": 1}],
+            "inferenceDelay": delay,
+            "replanEvery": every,
+        });
+        compile(&EvalRequest::parse(&request).unwrap(), &images)
+    };
+    for (delay, every) in [(None, None), (Some(1), Some(9))] {
+        plan(delay, every).unwrap();
+    }
+    for (delay, every, says) in [
+        (
+            Some(1),
+            None,
+            "replanEvery=10 with inferenceDelay=1 needs 11",
+        ),
+        (None, Some(11), "replanEvery=11 needs 11"),
+    ] {
+        let refused = plan(delay, every).unwrap_err().to_string();
+        assert!(refused.contains(says), "{refused}");
+        assert!(refused.contains("describe label says"), "{refused}");
+    }
+}
+
+#[test]
 fn a_chunk_too_short_for_the_interval_and_the_delay_is_refused_with_what_fits() {
     for (every, delay, chunk, says) in [
         (50, 0, 50, None),
