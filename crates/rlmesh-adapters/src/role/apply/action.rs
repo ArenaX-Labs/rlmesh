@@ -54,21 +54,21 @@ impl ActionPlan {
             }
             let reflect = segment.working_range.map_or(0.0, |(low, high)| low + high);
             let mapped = piece;
-            let mut piece = corrected(segment, &mapped, reflect, true);
+            let mut piece = apply_corrections(segment, &mapped, reflect, true);
             if segment.binarize {
                 // In the decision `invert` stays a sign change, so a declared `threshold` splits
                 // where it always has. Without one the split is the range's middle, carried through
                 // the same signs and scales.
-                let mut decision = corrected(segment, &mapped, 0.0, true);
+                let mut decision = apply_corrections(segment, &mapped, 0.0, true);
                 let thresholded = segment.threshold.is_some() || segment.model_threshold.is_some();
                 if !thresholded && reflect != 0.0 {
-                    let middle = corrected(
+                    let middle = apply_corrections(
                         segment,
                         &vec![(reflect / 2.0) as f32; mapped.len()],
                         0.0,
                         false,
                     );
-                    let zero = corrected(segment, &vec![0.0; mapped.len()], 0.0, false);
+                    let zero = apply_corrections(segment, &vec![0.0; mapped.len()], 0.0, false);
                     for ((entry, middle), zero) in decision.iter_mut().zip(middle).zip(zero) {
                         *entry -= middle - zero;
                     }
@@ -132,7 +132,8 @@ pub(in crate::role) fn stuck_splits(segment: &crate::role::plan::ActionSegment) 
         return Vec::new();
     };
     let width = (segment.stop - segment.start) as usize;
-    let decision = |segment: &_, x: f64| corrected(segment, &vec![x as f32; width], 0.0, true);
+    let decision =
+        |segment: &_, x: f64| apply_corrections(segment, &vec![x as f32; width], 0.0, true);
     let middle = (low + high) / 2.0;
     let raised = with_threshold(segment, declared + 1.0);
     let ends = decision(segment, low)
@@ -175,7 +176,7 @@ pub(in crate::role) fn stuck_splits(segment: &crate::role::plan::ActionSegment) 
 /// Each side corrects in its own convention and axis order: the model's scale, offset and invert,
 /// then unit and polarity between the two, the reorder by labels, then the env's. `reflect` is
 /// twice the centre `invert` mirrors about, so zero is a sign change.
-pub(in crate::role) fn corrected(
+pub(in crate::role) fn apply_corrections(
     segment: &crate::role::plan::ActionSegment,
     mapped: &[f32],
     reflect: f64,
