@@ -40,8 +40,8 @@ pub async fn run_cli(
     stdout_is_terminal: bool,
     stderr_is_terminal: bool,
 ) -> Result<i32> {
-    run_cli_in(
-        Settings::from_env()?,
+    run(
+        || Ok(Settings::from_env()?),
         argv,
         stdout,
         stderr,
@@ -55,6 +55,27 @@ pub async fn run_cli(
 /// or an embedder can confine it without touching the process environment.
 pub async fn run_cli_in(
     settings: Settings,
+    argv: Vec<OsString>,
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+    stdout_is_terminal: bool,
+    stderr_is_terminal: bool,
+) -> Result<i32> {
+    run(
+        || Ok(settings.clone()),
+        argv,
+        stdout,
+        stderr,
+        stdout_is_terminal,
+        stderr_is_terminal,
+    )
+    .await
+}
+
+/// `settings` is asked only by the commands that load a profile, and by `doctor`, which reports
+/// its error: a broken variable stops no other command.
+async fn run(
+    settings: impl Fn() -> Result<Settings>,
     argv: Vec<OsString>,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
@@ -94,13 +115,15 @@ pub async fn run_cli_in(
         | Command::Devices(_)
         | Command::Pair(_)
         | Command::HostIdentity(_)
+        | Command::Doctor(_)
+        | Command::Bench(_)
         | Command::Eval(cli::EvalArgs {
             command: cli::EvalCommand::Run(_) | cli::EvalCommand::Report(_),
         })
         | Command::Registry(cli::RegistryArgs {
             command: cli::RegistryCommand::Publish(_),
         }) => None,
-        _ => match ProfileStore::load(&settings) {
+        _ => match settings().and_then(|settings| ProfileStore::load(&settings)) {
             Ok(profiles) => Some(profiles),
             Err(error) => {
                 write_error(stderr, stderr_style, &error)?;
@@ -199,7 +222,7 @@ pub async fn run_cli_in(
         Command::Host(args) => host::host(&args, stdout, stderr).await.map(|()| 0),
         Command::Devices(args) => devices::devices(&args, stdout).map(|()| 0),
         Command::Pair(args) => pair::pair(&args, stdout).await.map(|()| 0),
-        Command::Doctor(args) => doctor::doctor(&args, stdout, stdout_style),
+        Command::Doctor(args) => doctor::doctor(&args, settings().err(), stdout, stdout_style),
         Command::Bench(args) => doctor::bench(&args, stdout, stdout_style),
         Command::HostIdentity(args) => host_identity::host_identity(&args, stdout).map(|()| 0),
     };

@@ -50,14 +50,14 @@ struct HostProcess {
 
 impl HostProcess {
     fn spawn() -> Self {
-        Self::spawn_with(&[], false)
+        Self::spawn_with(&[], false, &[])
     }
 
     fn spawn_logged(args: &[&str]) -> Self {
-        Self::spawn_with(args, true)
+        Self::spawn_with(args, true, &[])
     }
 
-    fn spawn_with(args: &[&str], logged: bool) -> Self {
+    fn spawn_with(args: &[&str], logged: bool, env: &[(&str, &std::ffi::OsStr)]) -> Self {
         let recordings = tempfile::tempdir().expect("tempdir");
         let state = tempfile::tempdir().expect("tempdir");
         let mut child = Command::new(env!("CARGO_BIN_EXE_rlmesh"))
@@ -67,6 +67,7 @@ impl HostProcess {
             .arg("--state-dir")
             .arg(state.path())
             .args(args)
+            .envs(env.iter().copied())
             .stdout(Stdio::piped())
             .stderr(if logged {
                 Stdio::piped()
@@ -144,6 +145,14 @@ impl Drop for HostProcess {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_host_starts_beside_a_broken_api_key() {
+    use std::os::unix::ffi::OsStrExt;
+    let broken = std::ffi::OsStr::from_bytes(b"secret\xff");
+    HostProcess::spawn_with(&[], false, &[("RLMESH_API_KEY", broken)]);
 }
 
 async fn served_from_history(
