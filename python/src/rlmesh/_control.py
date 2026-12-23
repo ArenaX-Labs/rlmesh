@@ -50,7 +50,10 @@ class UnsafeError(RLMeshException):
     """A part's safe function failed, or did not return within 1 s: the part may still be moving.
 
     The message names the part. The robot is e-stopped, so nobody can
-    command it until this program calls ``clear_estop()``.
+    command it until this program calls ``clear_estop()``. Enter
+    ``robot.control(...)`` again to retry: the block first runs the part's
+    safe function again, and raises this again if it still fails. Until it
+    worked, let a person stop the motor by its own switch.
     """
 
     __module__ = "rlmesh"
@@ -367,6 +370,7 @@ class _Signals:
                 continue
             if handler is not None:
                 signal.signal(signum, handler)
+        _unsafe.clear()
         handlers = self._handlers
         self.__init__()
         self._handlers = handlers
@@ -403,6 +407,19 @@ if hasattr(os, "register_at_fork"):
     os.register_at_fork(before=_hold, after_in_parent=_let_go, after_in_child=_forget)
 _PACKAGE = __file__.rpartition("_control")[0]
 _SHUTDOWN = getattr(getattr(threading, "_shutdown", None), "__code__", None)
+
+
+class _Unsafe:
+    """What of one robot could not be made safe yet, over every block that this process opens."""
+
+    def __init__(self) -> None:
+        self.errors: dict[str, Exception] = {}
+        #: Safe functions that did not return in time.
+        self.hung: dict[str, threading.Thread] = {}
+
+
+#: By the robot's name, as its e-stop, so that a new `Robot` of the name knows it too.
+_unsafe: dict[str, _Unsafe] = {}
 
 
 class Control:
@@ -461,10 +478,10 @@ class Control:
         self._next = self._expected = time.monotonic()
         #: When the guard last made each part safe since the loop was here.
         self._late: dict[str, float] = {}
+        #: What failed in this block.
         self._unsafe: dict[str, Exception] = {}
         self._told = 0
-        #: Safe functions that did not return in time.
-        self._hung: dict[str, threading.Thread] = {}
+        self._still = _unsafe.setdefault(robot.name, _Unsafe())
         self._stopped = self._idle = False
         self._over = threading.Event()
         #: Set once the loop has left the block.
@@ -473,6 +490,15 @@ class Control:
         robot._control = self  # pyright: ignore[reportPrivateUsage]
         try:
             _signals.take(self)
+            # Before anything is asked for, which says that the parts are safe.
+            with self._turn:
+                # A new block may have a way to the motor that does not hang.
+                for thread in self._still.hung.values():
+                    thread.join(_LIMIT_S)
+                self._still.hung.clear()
+                self._make_safe(self._still.errors, back=True)
+            if self._unsafe:
+                raise self._error() from next(iter(self._unsafe.values()))
             # Not a daemon: Python waits for it, so a program that ends some other way is covered.
             threading.Thread(
                 target=self._guard,
@@ -639,7 +665,8 @@ class Control:
         may finish first, and runs again: the loop may have undone what it did.
         """
         paths = set(paths)
-        stuck = {path for path, thread in self._hung.items() if thread.is_alive()}
+        hung = self._still.hung
+        stuck = {path for path, thread in hung.items() if thread.is_alive()}
         failed = [path for path in self._safe if path in paths]
         errors: dict[str, Exception] = {}
         for last in (False, True):
@@ -649,18 +676,21 @@ class Control:
                 if error := self._stop(path, patience_s):
                     errors[path] = error
             failed = list(errors)
+        for path in (paths & self._safe.keys()) - errors.keys():
+            self._still.errors.pop(path, None)
         if not errors:
             return
         self._unsafe.update(errors)
+        self._still.errors.update(errors)
         with contextlib.suppress(SessionException):
             self._robot.estop(f"{', '.join(errors)} may still be moving")
 
     def _stop(self, path: str, patience_s: float) -> Exception | None:
         """Run a safe function on a thread no signal interrupts, and return what went wrong."""
         hung = TimeoutError(f"it has not returned after {_LIMIT_S:g} s")
-        if path in self._hung:
-            self._hung[path].join(patience_s)
-            if self._hung[path].is_alive():
+        if before := self._still.hung.get(path):
+            before.join(patience_s)
+            if before.is_alive():
                 return hung
         errors: list[Exception] = []
 
@@ -687,7 +717,7 @@ class Control:
         else:
             thread.join(_LIMIT_S)
         if thread.is_alive():
-            self._hung[path] = thread
+            self._still.hung[path] = thread
             return hung
         return errors[0] if errors else None
 

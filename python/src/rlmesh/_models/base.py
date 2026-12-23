@@ -21,7 +21,7 @@ from typing import (
 
 from .._load_native import load_native
 from .._upgrade import PREFETCH_LEAD, model_session, removed, removed_keyword
-from .._value_conversion import ValueBridge
+from .._value_conversion import FLAT_VECTOR, ValueBridge
 from ..adapters.specs._codec import warn_unknown_words
 from ..types import EnvTarget, LocalEnvTarget, Value, ViewArg
 from ._calls import CLOSED_TEXT, ModelCalls
@@ -43,6 +43,7 @@ from ._corners import (
     _with_episode_state,  # pyright: ignore[reportPrivateUsage]
     accepts_context,
     overlapping_predicts,
+    split_lanes,
 )
 from ._episodes import EpisodeStore
 from ._instruction import text_placements, tree_set
@@ -536,6 +537,7 @@ class ModelBase(Generic[ObsT, ActT]):
                 raw_predict_batch,
                 raw_predict_chunk_batch,
                 weakly(self, self._native_chunk),
+                weakly(self, self._action_space),
             )
         )
         if raw_predict is None:
@@ -634,6 +636,14 @@ class ModelBase(Generic[ObsT, ActT]):
 
         return self.spec.timing.execution if isinstance(self.spec, ModelSpec) else None
 
+    def _action_space(self, contexts: Sequence[Any] | None) -> object:
+        from ..adapters import ModelSpec
+
+        if isinstance(self.spec, ModelSpec):
+            return FLAT_VECTOR
+        contract = contexts[0].get("env_contract") if contexts else None
+        return getattr(contract, "action_space", None)
+
     def _native_chunk(self) -> int | None:
         return self._loaded_native_chunk
 
@@ -712,7 +722,8 @@ class ModelBase(Generic[ObsT, ActT]):
     def predict_batch(self, observations: ObsT) -> ActT:
         """Optional: one forward for all lanes of a vector env, or for several envs.
 
-        Every leaf has a leading batch axis, ``{key: array[N, ...]}``, and so does what you return; a
+        Every leaf has a leading batch axis, ``{key: array[N, ...]}``, and so does what you return, or
+        return a list of N actions. For a ``Tuple`` action space return a tuple of its batched parts. A
         text leaf is a list of N strings. Plain ``rlmesh.Model`` gets and returns a list of N
         observations instead.
         """
@@ -975,6 +986,7 @@ class ModelBase(Generic[ObsT, ActT]):
 
             return fused
 
+        space_of = weakly(self, self._action_space)
         raw_predict_batch = self._raw_predict_batch
         predict_batch_neutral: (
             Callable[[Any, list[Mapping[str, Any]]], list[Value]] | None
@@ -996,7 +1008,7 @@ class ModelBase(Generic[ObsT, ActT]):
                     if batch_fn_takes_context
                     else batch_fn(batch)
                 )
-                parts = bridge.tree_unstack(actions, rows)
+                parts = split_lanes(bridge, actions, rows, space_of, context)
                 return [bridge.encode(a) for a in parts]
 
             predict_batch_neutral = _predict_batch_neutral
@@ -1036,7 +1048,9 @@ class ModelBase(Generic[ObsT, ActT]):
                     if chunk_batch_fn_takes_context
                     else chunk_batch_fn(batch, horizon)
                 )
-                parts = bridge.tree_unstack(chunks, rows, chunks=True)
+                parts = split_lanes(
+                    bridge, chunks, rows, space_of, context, chunks=True
+                )
                 return [bridge.encode(c) for c in parts]
 
             predict_chunk_batch_neutral = _predict_chunk_batch_neutral

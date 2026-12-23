@@ -7,7 +7,9 @@ use super::lent::{LentEnv, LentVectorEnv};
 use super::native::OwnedMadeEnv;
 use super::options::BindOptions;
 use super::runtime::telemetry::{Aggregator, Horizon, Source};
-use super::runtime::{SRC_TRANSFORM_ACTION, SRC_TRANSFORM_OBS, record_transform};
+use super::runtime::{
+    SRC_TRANSFORM_ACTION, SRC_TRANSFORM_OBS, record_transform, success_from_info,
+};
 use super::targets::{EnvKind, EnvTarget, ModelKind, ModelTarget};
 use super::{EpisodeResult, LoopbackEnv, RunContext, RunHooks, RunResult, StepEvent};
 use crate::drive::{
@@ -16,7 +18,8 @@ use crate::drive::{
 };
 use crate::model::handler::ModelHandler;
 use crate::value::{meta_codec, space_codec};
-use crate::{EnvContract, EnvServer, Error, InfoDict, MadeEnv, Metadata, Result, Value};
+use crate::{EnvContract, EnvServer, Error, InfoDict, MadeEnv, Result, Value};
+use rlmesh_spaces::MetaMap;
 
 enum Local<'a> {
     Borrowed(LocalEnv<'a>),
@@ -48,6 +51,9 @@ impl<'a> std::ops::DerefMut for HookSink<'a> {
 
 struct Track<'a> {
     hooks: HookSink<'a>,
+    /// Whether the hooks read the run. A step's info stays empty for them otherwise, as its
+    /// arrays would become lists for nobody.
+    observed: bool,
     success_keys: Vec<String>,
     episodes: Vec<EpisodeResult>,
     index: i64,
@@ -57,7 +63,7 @@ struct Track<'a> {
     started: Instant,
     predict_ms: Vec<f64>,
     step_ms: Vec<f64>,
-    info: InfoDict,
+    success: Option<bool>,
     last: Value,
     telemetry: Aggregator,
     asked: super::Flow,
@@ -316,6 +322,7 @@ impl<'a> Binding<'a> {
             |inner| inner.driver_defaults().success_info_keys.clone(),
         );
         let track = self.track.insert(Track {
+            observed: hooks.observes(),
             hooks,
             success_keys,
             episodes: Vec::new(),
@@ -326,7 +333,7 @@ impl<'a> Binding<'a> {
             started: Instant::now(),
             predict_ms: Vec::new(),
             step_ms: Vec::new(),
-            info: InfoDict::new(),
+            success: None,
             last: Value::None,
             telemetry: Aggregator::default(),
             asked: super::Flow::Continue,
@@ -412,6 +419,16 @@ impl<'a> Binding<'a> {
         seed: Option<i64>,
         options: Option<&InfoDict>,
     ) -> Result<(Value, InfoDict)> {
+        let (observation, info) = self.reset_wire(seed, options)?;
+        Ok((observation, meta_codec::metadata_from_wire(info)))
+    }
+
+    /// [`reset`](Self::reset), with the info as the env sent it.
+    pub(crate) fn reset_wire(
+        &mut self,
+        seed: Option<i64>,
+        options: Option<&InfoDict>,
+    ) -> Result<(Value, MetaMap)> {
         let options = options.map(meta_codec::metadata_to_wire).transpose()?;
         if self.inner.is_none() {
             return Err(closed_error());
@@ -424,7 +441,6 @@ impl<'a> Binding<'a> {
         self.done.store(false, std::sync::atomic::Ordering::Release);
         let observation =
             space_codec::value_from_space(self.contract().observation_space().wire(), observation)?;
-        let info = info.map_or_else(Metadata::new, meta_codec::metadata_from_wire);
         if let Some(track) = &mut self.track {
             track.index += 1;
             track.seed = seed;
@@ -433,7 +449,7 @@ impl<'a> Binding<'a> {
             track.started = Instant::now();
             track.predict_ms.clear();
             track.step_ms.clear();
-            track.info = info.clone();
+            track.success = None;
             track.asked = super::Flow::Continue;
             let flow = track.hooks.on_episode_start(track.index, seed)?;
             track.ask(flow);
@@ -461,12 +477,22 @@ impl<'a> Binding<'a> {
         if ended.is_some() {
             self.end_episode(false, true, ended)?;
         }
-        Ok((observation, info))
+        Ok((observation, info.unwrap_or_default()))
     }
 
     /// One env step under `action`, or the model's when `None`:
     /// `(observation, reward, terminated, truncated, info)`.
     pub fn step(&mut self, action: Option<Value>) -> Result<(Value, f64, bool, bool, InfoDict)> {
+        let (observation, reward, terminated, truncated, info) = self.step_wire(action)?;
+        let info = meta_codec::metadata_from_wire(info);
+        Ok((observation, reward, terminated, truncated, info))
+    }
+
+    /// [`step`](Self::step), with the info as the env sent it.
+    pub(crate) fn step_wire(
+        &mut self,
+        action: Option<Value>,
+    ) -> Result<(Value, f64, bool, bool, MetaMap)> {
         if self.done() {
             return Err(Error::Runtime(
                 "the episode ended; reset to start the next".into(),
@@ -487,7 +513,7 @@ impl<'a> Binding<'a> {
         {
             let observation = track.last.clone();
             self.end_episode(false, true, Some(reason))?;
-            return Ok((observation, 0.0, false, true, InfoDict::new()));
+            return Ok((observation, 0.0, false, true, MetaMap::new()));
         }
         let mut inner = self.engine()?;
         let out = self.drive(inner.step(&action));
@@ -497,9 +523,7 @@ impl<'a> Binding<'a> {
             self.contract().observation_space().wire(),
             step.observation,
         )?;
-        let info = step
-            .info
-            .map_or_else(Metadata::new, meta_codec::metadata_from_wire);
+        let info = step.info.unwrap_or_default();
         let mut truncated = step.truncated;
         let mut reason = None;
         let predict_ms = predict.as_secs_f64() * 1000.0;
@@ -509,11 +533,16 @@ impl<'a> Binding<'a> {
             track.reward += step.reward;
             track.predict_ms.push(predict_ms);
             track.step_ms.push(step_ms);
-            track.info = info.clone();
+            track.success = success_from_info(&track.success_keys, Some(&info));
             if self.context.directive()? != super::Flow::Continue {
                 truncated = true;
             }
             let context: Arc<dyn RunContext> = self.context.clone();
+            let shown = if track.observed {
+                meta_codec::metadata_from_wire(meta_codec::lowered(&info))
+            } else {
+                InfoDict::new()
+            };
             let before = std::mem::replace(&mut track.last, Value::None);
             let flow = track.hooks.on_step(&StepEvent {
                 read: super::read::read_fn(context, before.clone()),
@@ -525,7 +554,7 @@ impl<'a> Binding<'a> {
                 reward: step.reward,
                 terminated: step.terminated,
                 truncated,
-                info: info.clone(),
+                info: shown,
                 predict_ms,
                 step_ms,
                 final_observation: (step.terminated || truncated).then(|| observation.clone()),
@@ -547,7 +576,7 @@ impl<'a> Binding<'a> {
                 seed: track.seed,
                 steps: track.steps,
                 reward: track.reward,
-                outcome: outcome_word(step.terminated, step.truncated, &info, &track.success_keys),
+                outcome: outcome_word(step.terminated, step.truncated, || track.success),
                 predict_ms,
                 step_ms,
                 elapsed_s: track.started.elapsed().as_secs_f64(),
@@ -650,7 +679,7 @@ impl<'a> Binding<'a> {
             reward: track.reward,
             terminated,
             truncated,
-            success: info_success(&track.success_keys, &track.info),
+            success: track.success,
             duration_s: track.started.elapsed().as_secs_f64(),
             predict_ms: mean(&track.predict_ms),
             step_ms: mean(&track.step_ms),
@@ -801,26 +830,16 @@ impl Drop for Binding<'_> {
 pub(crate) fn outcome_word(
     terminated: bool,
     truncated: bool,
-    info: &InfoDict,
-    success_keys: &[String],
+    success: impl FnOnce() -> Option<bool>,
 ) -> &'static str {
     if !terminated && !truncated {
         return "";
     }
-    match info_success(success_keys, info) {
+    match success() {
         Some(true) => "success",
         Some(false) if terminated => "failure",
         Some(false) => "timeout",
         None if terminated => "done",
         None => "timeout",
     }
-}
-
-fn info_success(keys: &[String], info: &InfoDict) -> Option<bool> {
-    keys.iter().find_map(|key| match info.get(key.as_str())? {
-        Value::Bool(flag) => Some(*flag),
-        Value::Int(value) => Some(*value != 0),
-        Value::Float(value) => Some(*value != 0.0),
-        _ => None,
-    })
 }

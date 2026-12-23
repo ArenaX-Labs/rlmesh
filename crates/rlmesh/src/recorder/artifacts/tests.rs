@@ -444,13 +444,21 @@ impl crate::VectorEnv for Staggered {
                 terminated[lane] = self.ended[lane];
             }
         }
-        Ok((
-            lanes(2),
-            vec![1.; 2],
-            terminated,
-            vec![false; 2],
-            InfoDict::new(),
-        ))
+        let counted = |count: &u32| Value::Int(i64::from(*count));
+        let mut info = InfoDict::new();
+        info.insert(
+            "tick",
+            Value::List(self.counts.iter().map(counted).collect()),
+        );
+        info.insert(
+            "lost",
+            Value::List(vec![Value::Bool(true), Value::Bool(false)]),
+        );
+        info.insert(
+            "_lost",
+            Value::List(vec![Value::Bool(true), Value::Bool(false)]),
+        );
+        Ok((lanes(2), vec![1.; 2], terminated, vec![false; 2], info))
     }
     fn metadata(&self) -> Option<crate::Metadata> {
         let mut metadata = crate::Metadata::new();
@@ -464,10 +472,12 @@ fn lanes(count: usize) -> Value {
 }
 
 #[test]
-fn a_next_step_autoreset_roll_is_not_a_trajectory_row() {
+fn a_next_step_autoreset_roll_is_not_a_trajectory_row_and_hides_no_other_lane_s_info() {
     let mut recorder = Recorder::new(RecorderOptions::default()).unwrap();
-    let record: RecordSpec =
-        serde_json::from_value(json!({"trajectory": {"action": "raw", "obs": "raw"}})).unwrap();
+    let record: RecordSpec = serde_json::from_value(
+        json!({"trajectory": {"action": "raw", "obs": "raw", "info": true}}),
+    )
+    .unwrap();
     let mut capture = recorder
         .capture(
             "policy",
@@ -517,6 +527,7 @@ fn a_next_step_autoreset_roll_is_not_a_trajectory_row() {
         .unwrap();
         let mut steps: Vec<i64> = Vec::new();
         let mut finals: Vec<bool> = Vec::new();
+        let mut infos: Vec<Json> = Vec::new();
         for batch in reader {
             let batch = batch.unwrap();
             steps.extend(
@@ -529,6 +540,15 @@ fn a_next_step_autoreset_roll_is_not_a_trajectory_row() {
                     .values()
                     .iter(),
             );
+            let info = batch.column_by_name("info").unwrap();
+            let info = info
+                .as_any()
+                .downcast_ref::<arrow_array::StringArray>()
+                .unwrap();
+            infos.extend(
+                info.iter()
+                    .map(|row| serde_json::from_str(row.unwrap()).unwrap()),
+            );
             let column = batch.column_by_name("final_obs").unwrap();
             finals.extend((0..column.len()).map(|row| column.is_valid(row)));
         }
@@ -538,7 +558,13 @@ fn a_next_step_autoreset_roll_is_not_a_trajectory_row() {
             finals, last,
             "only an episode's last row has its final observation"
         );
-        rows.insert((episode["envIndex"].as_i64().unwrap(), steps));
+        let lane = episode["envIndex"].as_i64().unwrap();
+        let own = |&step: &i64| match lane {
+            0 => json!({"tick": step, "lost": true}),
+            _ => json!({"tick": step}),
+        };
+        assert_eq!(infos, steps.iter().map(own).collect::<Vec<_>>());
+        rows.insert((lane, steps));
     }
     assert_eq!(
         rows,

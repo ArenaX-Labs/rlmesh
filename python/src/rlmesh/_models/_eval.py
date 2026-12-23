@@ -197,6 +197,8 @@ class WallRun:
 class RunResult:
     """What a :meth:`Model.run` returns."""
 
+    #: The completed episodes by :attr:`~EpisodeResult.index`, which is the order of the seeds.
+    #: With several lanes they may finish in another order, and :class:`RunHooks` see that one.
     episodes: tuple[EpisodeResult, ...] = ()
     #: Empty for a binding.
     telemetry: tuple[TelemetryRow, ...] = ()
@@ -448,7 +450,8 @@ class StepEvent:
         reward: The step's reward.
         terminated: Whether the env reported a terminal state on this step.
         truncated: Whether this step truncated the episode.
-        info: The step's ``info``.
+        info: The step's ``info``. From a vector env, the lane's own entry of every list or array with
+            one entry per lane, and every other value as it is.
         predict_ms: Time in the predicts since the step before. Zero while a chunk is replayed;
             with a latency, the next chunk's predict is on the step it landed on. The lanes of a
             vector env share it, and ``step_ms``.
@@ -495,7 +498,8 @@ class RunHooks:
 
     They run inline, so a slow one slows the loop. An exception aborts the run, and
     :meth:`on_run_end` is still called once. To end an episode or the run without an error, raise
-    :class:`EndEpisode` or :class:`StopRun`; in a list, the first to raise one decides.
+    :class:`EndEpisode` or :class:`StopRun`; in a list, every hook is called
+    first, and then the first :class:`StopRun` counts, or else the first :class:`EndEpisode`.
 
     On ``Clock.wall()`` there are no episodes: :meth:`on_episode_start` and
     :meth:`on_episode_end` are never called, an observation holds only the parts the model
@@ -589,7 +593,11 @@ HooksArg = RunHooks | Sequence[RunHooks] | None
 
 
 class _HookList(RunHooks):
-    """``on_run_end`` reaches every hook, and the first exception is raised after the last one ran."""
+    """``on_run_end`` reaches every hook, and the first exception is raised after the last one ran.
+
+    The episode and step callbacks do so for :class:`StopRun`, which goes first, and
+    :class:`EndEpisode`.
+    """
 
     def __init__(self, hooks: Sequence[RunHooks]) -> None:
         self._hooks = tuple(hooks)
@@ -598,21 +606,35 @@ class _HookList(RunHooks):
     def hooks(self) -> tuple[RunHooks, ...]:
         return self._hooks
 
+    def _call_each(self, call: Callable[[RunHooks], None]) -> None:
+        signal: EndEpisode | StopRun | None = None
+        for hook in self._hooks:
+            try:
+                call(hook)
+            except StopRun as raised:
+                if not isinstance(signal, StopRun):
+                    signal = raised
+            except EndEpisode as raised:
+                signal = signal or raised
+        if signal is not None:
+            try:
+                raise signal
+            finally:
+                # Its traceback holds this frame, and so the event and the model.
+                del signal
+
     def on_run_start(self, context: RunContext) -> None:
         for hook in self._hooks:
             hook.on_run_start(context)
 
     def on_episode_start(self, *, episode: int, seed: int | None) -> None:
-        for hook in self._hooks:
-            hook.on_episode_start(episode=episode, seed=seed)
+        self._call_each(lambda hook: hook.on_episode_start(episode=episode, seed=seed))
 
     def on_step(self, event: StepEvent) -> None:
-        for hook in self._hooks:
-            hook.on_step(event)
+        self._call_each(lambda hook: hook.on_step(event))
 
     def on_episode_end(self, result: EpisodeResult) -> None:
-        for hook in self._hooks:
-            hook.on_episode_end(result)
+        self._call_each(lambda hook: hook.on_episode_end(result))
 
     def transform_observation(
         self, observation: Any, *, episode: int, step: int

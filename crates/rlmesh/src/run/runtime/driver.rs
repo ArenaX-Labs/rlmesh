@@ -37,6 +37,7 @@ mod error;
 mod flow;
 
 pub use error::RuntimeError;
+pub(crate) use lifecycle::{lane_final_info, success_from_info};
 
 macro_rules! fan_out_event {
     ($self:ident, $method:ident, $event:expr) => {
@@ -62,6 +63,7 @@ mod run;
 mod share;
 mod telemetry;
 
+pub(crate) use lifecycle::lane_info;
 pub(crate) use telemetry::{SRC_TRANSFORM_ACTION, SRC_TRANSFORM_OBS, record_transform};
 
 /// A reset of the requested lanes (all of them when `env_indices` is

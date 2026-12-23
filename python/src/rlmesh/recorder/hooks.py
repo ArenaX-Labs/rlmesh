@@ -8,6 +8,7 @@ import json
 import os
 import warnings
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .._models import RunContext, RunHooks
@@ -49,6 +50,12 @@ def _local_video_path(source: str) -> str | None:
         return resolved if os.path.isfile(resolved) else None
     except (OSError, ValueError):
         return None
+
+
+def _last_episode(root: str) -> int:
+    """The highest number an episode directory under ``root`` has; 0 for none."""
+    taken = Path(root, "episodes").glob("ep*")
+    return max((int(path.name[2:]) for path in taken), default=0)
 
 
 def _warn(message: str) -> None:
@@ -93,7 +100,7 @@ class CaptureHooks(RunHooks):
         self._writers: dict[str, _Cam] = {}
         self._disabled: set[str] = set()
         self._captured: set[str] = set()
-        self._video_path: str | None = None
+        self._video_paths: dict[int, str] = {}
         self._render_warned = False
 
     def on_run_start(self, context: RunContext) -> None:
@@ -103,7 +110,10 @@ class CaptureHooks(RunHooks):
         if self._binding is None:
             self._binding = context
         if self._tree is not None:
-            self._tree[0].set_episode_offset(len(self._workload.episodes))
+            tap, root, _ = self._tree
+            while tap.take_finished() is not None:  # left by a run that failed
+                pass
+            tap.set_episode_offset(_last_episode(root))
 
     def on_episode_start(self, *, episode: int, seed: int | None) -> None:
         """Reset the per-episode writers, env-video path and render warning."""
@@ -117,7 +127,7 @@ class CaptureHooks(RunHooks):
                 "episodes interleave. Pass cameras=[] to record metrics only."
             )
         self._writers = {}
-        self._video_path = None
+        self._video_paths.pop(episode, None)
         self._render_warned = False
 
     def _render_thunk(self) -> Callable[[], object] | None:
@@ -186,7 +196,7 @@ class CaptureHooks(RunHooks):
         for key in self._video_keys:
             value = info.get(key)
             if isinstance(value, str) and value:
-                self._video_path = value
+                self._video_paths[event.episode] = value
                 break
         final = self._final_event(event)
         for camera in self._cameras:
@@ -251,8 +261,9 @@ class CaptureHooks(RunHooks):
                     )
             except Exception as exc:
                 _warn(f"recorder: dropping video for {camera!r}: {exc}")
-        if self._video_path is not None:
-            source = _local_video_path(self._video_path)
+        video_path = self._video_paths.pop(result.index, None)
+        if video_path is not None:
+            source = _local_video_path(video_path)
             try:
                 ref = (
                     None
@@ -268,7 +279,7 @@ class CaptureHooks(RunHooks):
                     media.append(ref)
                 else:
                     _warn(
-                        f"recorder: env video {self._video_path!r} is not a readable "
+                        f"recorder: env video {video_path!r} is not a readable "
                         "local file under the run directory; skipping"
                     )
             except Exception as exc:
@@ -282,7 +293,6 @@ class CaptureHooks(RunHooks):
             )
         )
         self._writers = {}
-        self._video_path = None
 
     def _adopt_episode(self) -> list[MediaRef]:
         if self._tree is None:

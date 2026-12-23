@@ -17,15 +17,12 @@ use crate::run::runtime::hooks::{EpisodeCompletedEvent, EpisodeStartedEvent, Run
 use crate::run::runtime::state::{RouteState, StartedEpisode};
 use crate::run::runtime::telemetry::{Aggregator, Sample, metrics};
 
-fn success_from_final_info(keys: &[String], final_info: Option<&MetaMap>) -> Option<bool> {
-    let entries = final_info?;
-    keys.iter().find_map(|key| match entries.get(key)? {
-        MetaValue::Bool(value) => Some(*value),
-        MetaValue::Int(value) => Some(*value != 0),
-        MetaValue::Float(value) => Some(*value != 0.0),
-        _ => None,
-    })
+/// What an env's `info` says about success: the truth of the first of `keys` that has one.
+pub(crate) fn success_from_info(keys: &[String], info: Option<&MetaMap>) -> Option<bool> {
+    let info = info?;
+    keys.iter().find_map(|key| info.get(key)?.truth())
 }
+
 impl<E, M> RuntimeDriver<E, M>
 where
     E: RuntimeEnv + Clone + 'static,
@@ -185,7 +182,7 @@ where
                     terminated: completed.terminated,
                     truncated: completed.truncated,
                     duration_ms: completed.duration.as_millis() as i64,
-                    success: success_from_final_info(
+                    success: success_from_info(
                         &self.spec.driver_defaults.success_info_keys,
                         completed.final_info.as_ref(),
                     ),
@@ -205,7 +202,7 @@ where
                 terminated: completed.terminated,
                 truncated: completed.truncated,
                 duration_ms: completed.duration.as_millis() as i64,
-                success: success_from_final_info(
+                success: success_from_info(
                     &self.spec.driver_defaults.success_info_keys,
                     completed.final_info.as_ref(),
                 ),
@@ -321,13 +318,17 @@ pub(super) struct CompletedEpisode {
 
 /// A completing lane's final info from a step's `infos`, `lane` being its
 /// position among the `width` lanes the step covered.
-fn lane_final_info(info: Option<&MetaMap>, lane: usize, width: usize) -> Option<MetaMap> {
+pub(crate) fn lane_final_info(
+    info: Option<&MetaMap>,
+    lane: usize,
+    width: usize,
+) -> Option<MetaMap> {
     let info = info?;
     let Some(final_info) = info.get("final_info") else {
         if width == 1 {
             return Some(info.clone());
         }
-        let sliced = vector_info_lane(info, lane, width);
+        let sliced = vector_info_lane(info, lane, width, false);
         return (!sliced.is_empty()).then_some(sliced);
     };
     let is_present = match info.get("_final_info") {
@@ -347,25 +348,43 @@ fn lane_final_info(info: Option<&MetaMap>, lane: usize, width: usize) -> Option<
     }
 }
 
-fn vector_info_lane(info: &MetaMap, lane: usize, width: usize) -> MetaMap {
+/// `info` as the lane at position `lane` of the `width` lanes it covers has it: its own entries,
+/// and whatever is not one entry per lane.
+pub(crate) fn lane_info(info: &MetaMap, lane: usize, width: usize) -> MetaMap {
+    match width {
+        0 | 1 => info.clone(),
+        _ => vector_info_lane(info, lane, width, true),
+    }
+}
+
+/// The lane's entries of `info`, with the values all lanes share when `shared`.
+fn vector_info_lane(info: &MetaMap, lane: usize, width: usize, shared: bool) -> MetaMap {
+    let masks = |value: &MetaValue| !shared || is_mask(value, width);
     info.iter()
-        .filter(|(key, _)| {
+        .filter(|(key, value)| {
             !key.strip_prefix('_')
-                .is_some_and(|masked| info.contains_key(masked))
+                .is_some_and(|masked| info.contains_key(masked) && masks(value))
         })
         .filter(|(key, _)| {
             info.get(&format!("_{key}"))
+                .filter(|mask| masks(mask))
                 .is_none_or(|mask| meta_bool_at(mask, lane) == Some(true))
         })
         .filter_map(|(key, value)| {
             let lane_value = match value {
-                MetaValue::Map(map) => MetaValue::Map(vector_info_lane(map, lane, width)),
+                MetaValue::Map(map) => MetaValue::Map(vector_info_lane(map, lane, width, shared)),
                 MetaValue::List(items) if items.len() == width => items[lane].clone(),
+                value if shared => value.clone(),
                 _ => return None,
             };
             Some((key.clone(), lane_value))
         })
         .collect()
+}
+
+fn is_mask(value: &MetaValue, width: usize) -> bool {
+    matches!(value, MetaValue::List(items)
+        if items.len() == width && items.iter().all(|item| matches!(item, MetaValue::Bool(_))))
 }
 
 fn meta_bool_at(value: &MetaValue, lane: usize) -> Option<bool> {
@@ -380,7 +399,7 @@ fn meta_bool_at(value: &MetaValue, lane: usize) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::{lane_final_info, success_from_final_info};
+    use super::{lane_final_info, lane_info, success_from_info};
     use rlmesh_spaces::{MetaMap, MetaValue};
 
     fn keys() -> Vec<String> {
@@ -401,11 +420,11 @@ mod tests {
             ("success", MetaValue::Null),
             ("task_success", MetaValue::Int(1)),
         ]);
-        assert_eq!(success_from_final_info(&keys(), Some(&skipped)), Some(true));
+        assert_eq!(success_from_info(&keys(), Some(&skipped)), Some(true));
 
         let undecided = info(&[("is_success", MetaValue::String("True".into()))]);
-        assert_eq!(success_from_final_info(&keys(), Some(&undecided)), None);
-        assert_eq!(success_from_final_info(&keys(), None), None);
+        assert_eq!(success_from_info(&keys(), Some(&undecided)), None);
+        assert_eq!(success_from_info(&keys(), None), None);
     }
 
     #[test]
@@ -414,7 +433,7 @@ mod tests {
             ("is_success", MetaValue::Float(0.0)),
             ("success", MetaValue::Bool(true)),
         ]);
-        assert_eq!(success_from_final_info(&keys(), Some(&both)), Some(false));
+        assert_eq!(success_from_info(&keys(), Some(&both)), Some(false));
     }
 
     #[test]
@@ -444,5 +463,54 @@ mod tests {
             ("_is_success", List(vec![Bool(true), Bool(false)])),
         ]);
         assert_eq!(lane_final_info(Some(&masked_out), 1, 2), None);
+    }
+
+    #[test]
+    fn a_lane_s_info_is_its_own_entries_and_what_all_lanes_share() {
+        use MetaValue::{Bool, Float, Int, List, Map, String};
+        let step = info(&[
+            ("tick", List(vec![Int(4), Int(7)])),
+            (
+                "scores",
+                Map(info(&[
+                    ("grip", List(vec![Float(0.5), Float(0.0)])),
+                    ("_grip", List(vec![Bool(true), Bool(false)])),
+                    ("unit", String("newton".into())),
+                ])),
+            ),
+            ("_scores", List(vec![Bool(true), Bool(true)])),
+            (
+                "tool",
+                List(vec![List(vec![Int(1), Int(2)]), List(vec![Int(3), Int(4)])]),
+            ),
+            ("limits", List(vec![Int(1), Int(2), Int(3)])),
+            ("success", Bool(true)),
+            ("_success", Int(3)),
+        ]);
+        let own = |tick, tool, scores: &[(&str, MetaValue)]| {
+            info(&[
+                ("tick", Int(tick)),
+                ("scores", Map(info(scores))),
+                ("tool", List(tool)),
+                ("limits", List(vec![Int(1), Int(2), Int(3)])),
+                ("success", Bool(true)),
+                ("_success", Int(3)),
+            ])
+        };
+        let unit = ("unit", String("newton".into()));
+        let first = own(
+            4,
+            vec![Int(1), Int(2)],
+            &[("grip", Float(0.5)), unit.clone()],
+        );
+        assert_eq!(lane_info(&step, 0, 2), first);
+        assert_eq!(
+            lane_info(&step, 1, 2),
+            own(7, vec![Int(3), Int(4)], &[unit])
+        );
+        assert_eq!(lane_info(&step, 0, 1), step);
+
+        let result = lane_final_info(Some(&step), 0, 2);
+        assert_eq!(success_from_info(&keys(), result.as_ref()), None);
     }
 }
