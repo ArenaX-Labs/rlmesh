@@ -21,8 +21,7 @@ use super::core::{
 };
 use super::limits::SILENCE;
 use super::{
-    BULK_INLINE, CALL_PRIORITY, CONTROL_PRIORITY, Clock, Error, Payload, Sequencer, add_features,
-    off_thread,
+    BULK_INLINE, CALL_PRIORITY, CONTROL_PRIORITY, Clock, Error, Payload, Sequencer, off_thread,
 };
 use crate::auth::Credential;
 use crate::crypto::suite::{Suite, Suites};
@@ -55,7 +54,6 @@ pub struct DialOptions {
     pub name: Option<ParticipantId>,
     pub timeout: Duration,
     pub min_security: Security,
-    pub supports: Vec<String>,
     pub requires: Vec<String>,
     pub build: String,
     pub identity: Option<StaticKeypair>,
@@ -125,7 +123,6 @@ impl Default for DialOptions {
             name: None,
             timeout: super::listen::DIAL_TIMEOUT,
             min_security: super::core::DEFAULT_SECURITY,
-            supports: Vec::new(),
             requires: Vec::new(),
             build: String::new(),
             identity: None,
@@ -1050,7 +1047,6 @@ impl Connection {
         let session = transport.control().clone();
         let mut config = ClientConfig::new(address.clone(), client_name(&options)?);
         config.min_security = options.min_security;
-        add_features(&mut config.supports, &options.supports);
         config.requires.clone_from(&options.requires);
         config.build.clone_from(&options.build);
         config.suites = super::allowed_suites(options.suites.as_ref())?;

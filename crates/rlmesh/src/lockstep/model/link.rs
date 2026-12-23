@@ -1,4 +1,4 @@
-use rlmesh_session::wire::version::{pair_client_features, pair_server_features};
+use rlmesh_session::wire::version::pair_server_features;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, Weak};
@@ -589,7 +589,6 @@ impl ModelConnection {
                 timeout: attempt,
                 ride: !crate::lockstep::pair::in_process_wire(),
                 build: format!("rlmesh {}", env!("CARGO_PKG_VERSION")),
-                supports: pair_client_features(),
                 min_security: policy.min_security,
                 suites: Some(policy.suites.clone()),
                 post_quantum_integrity: policy.post_quantum_integrity,

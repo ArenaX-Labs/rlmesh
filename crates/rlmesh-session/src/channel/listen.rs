@@ -4,7 +4,6 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use super::Error;
-use super::add_features;
 use super::client::{Connection, DialOptions};
 use super::core::{
     Address as ChannelAddress, Clients, DEFAULT_MAX_MESSAGE_BYTES, Policy, ServerConfig,
@@ -270,7 +269,7 @@ pub async fn listen<H: Handler>(
     if let Some(pending) = options.pending_handshakes {
         config.candidates = pending;
     }
-    add_features(&mut config.supports, &options.supports);
+    config.supports.clone_from(&options.supports);
     config.suites = super::allowed_suites(options.suites.as_ref())?;
     config.post_quantum_integrity = options.post_quantum_integrity;
     let server_name = config.address.server.to_string();

@@ -88,14 +88,6 @@ impl Error {
     }
 }
 
-fn add_features(own: &mut Vec<String>, more: &[String]) {
-    for feature in more {
-        if !own.contains(feature) {
-            own.push(feature.clone());
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Clock {
     start: tokio::time::Instant,
