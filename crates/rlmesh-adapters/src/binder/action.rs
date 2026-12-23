@@ -469,7 +469,7 @@ fn stuck_binary_advisory(role: &str, segment: &ActionSegment, advisories: &mut V
             advisories.push(Advisory::caution(format!(
                 "action role {}{element}: its binary split is at {at}, {place} the env's range \
                  ({low}, {high}), and values that are all on one side of the split never move \
-                 it; state the model's range to have that checked",
+                 it; check that the model gives values on both sides",
                 quoted(role)
             )));
             continue;

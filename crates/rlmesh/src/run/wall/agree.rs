@@ -319,7 +319,8 @@ impl Open<'_> {
         let scale = self.bound.leaf.own(self.bound.numbers()).slope;
         let is = |slope: &f64, sign| finished::near(*slope, sign);
         let all = |sign| scale.iter().all(|slope| is(slope, sign));
-        if self.bound.leaf.commands() || all(1.0) || all(-1.0) {
+        let whole = scale.len() == 4;
+        if self.bound.leaf.commands() || all(1.0) || whole && all(-1.0) {
             return;
         }
         if !scale.iter().all(|slope| is(slope, 1.0) || is(slope, -1.0)) {
@@ -332,15 +333,17 @@ impl Open<'_> {
             self.righted = true;
             return;
         }
+        if !whole {
+            return self.wrong.push(format!(
+                "its scale changes the sign of only the part of the {own} that the model reads, \
+                 which is not the same rotation: read all four numbers, or leave the scale out"
+            ));
+        }
         // The real part against the other three.
-        let real = scale[if own == "quat_wxyz" {
-            0
-        } else {
-            scale.len() - 1
-        }];
+        let real = scale[if own == "quat_wxyz" { 0 } else { 3 }];
         let against = scale.iter().filter(|slope| !is(slope, real)).count();
-        let turn = match (scale.len(), against) {
-            (4, 3) => "the inverse rotation",
+        let turn = match against {
+            3 => "the inverse rotation",
             _ => "another rotation",
         };
         self.wrong.push(format!(

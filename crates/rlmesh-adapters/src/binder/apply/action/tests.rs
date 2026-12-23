@@ -555,8 +555,8 @@ fn a_split_is_called_stuck_only_when_the_model_s_values_cannot_pass_it() {
         assert_eq!(
             said(&advisories),
             "action role \"action/gripper\": its binary split is at 0, at the edge of the env's \
-             range (0, 1), and values that are all on one side of the split never move it; state \
-             the model's range to have that checked"
+             range (0, 1), and values that are all on one side of the split never move it; check \
+             that the model gives values on both sides"
         );
         for (range, scale) in [(Some((0.0, 1.0)), None), (None, Some(0.0))] {
             (model.range, model.scale) = (range, scale);

@@ -435,6 +435,11 @@ fn a_quaternion_is_read_with_no_scale_but_the_sign() {
             );
             assert!(!refused.contains("scale="), "{refused}");
         }
+        for part in [r#", "index": 3"#, r#", "dim": 3"#] {
+            assert_eq!(turn(part), Ok(vec![]), "{encoding}{part}");
+            let refused = turn(&format!(r#"{part}, "scale": -1"#)).unwrap_err();
+            assert!(refused.contains("the sign of only the part"), "{refused}");
+        }
         let inverse = match encoding {
             "quat_wxyz" => ["[1, -1, -1, -1]", "[-1, 1, 1, 1]"],
             _ => ["[-1, -1, -1, 1]", "[1, 1, 1, -1]"],
