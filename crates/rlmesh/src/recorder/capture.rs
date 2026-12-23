@@ -61,6 +61,7 @@ pub(super) struct Capture {
     writers: BTreeMap<String, Camera>,
     disabled: BTreeSet<String>,
     captured: BTreeSet<String>,
+    first_index: i64,
     video_paths: BTreeMap<i64, String>,
     tap: Option<super::ArtifactTap>,
     render_warned: bool,
@@ -86,6 +87,7 @@ impl Capture {
             writers: BTreeMap::new(),
             disabled: BTreeSet::new(),
             captured: BTreeSet::new(),
+            first_index: 0,
             video_paths: BTreeMap::new(),
             render_warned: false,
             options,
@@ -141,12 +143,15 @@ impl Capture {
             event.episode
         ));
     }
-    fn write_frame(&mut self, camera: &str, frame: crate::view::Frame) -> Result<()> {
+    fn episode_index(&self, episode: i64) -> i64 {
+        lock(&self.state).workloads[self.index].free_index(self.first_index + episode)
+    }
+    fn write_frame(&mut self, episode: i64, camera: &str, frame: crate::view::Frame) -> Result<()> {
         if !self.writers.contains_key(camera) {
+            let index = self.episode_index(episode);
             let mut state = lock(&self.state);
-            let episode = state.workloads[self.index].episodes.len() as i64;
             let (staged, rel) =
-                state.stage(&self.prefix, episode, &format!("{}.mp4", sanitize(camera)))?;
+                state.stage(&self.prefix, index, &format!("{}.mp4", sanitize(camera)))?;
             let writer = super::video::VideoWriter::create(
                 &staged,
                 frame.width,
@@ -262,12 +267,17 @@ impl RunHooks for Capture {
             self.disabled.clear();
             self.captured.clear();
         }
+        let last = lock(&self.state).workloads[self.index]
+            .episodes
+            .last()
+            .map(|e| e.index);
+        self.first_index = last.map_or(0, |index| index + 1);
         if let Some(tap) = &self.tap {
             let mut tap = lock(tap);
             // Left by a run that failed.
             while tap.take_finished().is_some() {}
-            let last = last_episode(tap.root());
-            tap.set_episode_offset(last);
+            self.first_index = self.first_index.max(last_episode(tap.root()).into());
+            tap.set_episode_offset(u32::try_from(self.first_index).unwrap_or(u32::MAX));
         }
         Ok(())
     }
@@ -313,12 +323,12 @@ impl RunHooks for Capture {
                 self.explicit || Some(camera.as_str()) != self.render_camera.as_deref()
             });
             let written = match self.read(event, &camera) {
-                Some(frame) => self.write_frame(&camera, frame),
+                Some(frame) => self.write_frame(event.episode, &camera, frame),
                 None => Ok(()),
             }
             .and_then(|()| {
                 match last.and_then(|read| crate::view::read_frame(read, &camera)) {
-                    Some(frame) => self.write_frame(&camera, frame),
+                    Some(frame) => self.write_frame(event.episode, &camera, frame),
                     None => Ok(()),
                 }
             });
@@ -334,7 +344,7 @@ impl RunHooks for Capture {
         Ok(Flow::Continue)
     }
     fn on_episode_end(&mut self, result: &EpisodeResult) -> Result<()> {
-        let index = lock(&self.state).workloads[self.index].episodes.len() as i64;
+        let index = self.episode_index(result.index);
         let (mut media, seed) = self.adopt_episode();
         for (camera, cam) in std::mem::take(&mut self.writers) {
             match cam.writer.finish() {
@@ -371,9 +381,7 @@ impl RunHooks for Capture {
         let mut record =
             EpisodeRecord::from_result(result, index, self.options.included_in_metrics, media);
         record.seed = record.seed.or(seed);
-        lock(&self.state).workloads[self.index]
-            .episodes
-            .push(record);
+        lock(&self.state).workloads[self.index].insert(record);
         Ok(())
     }
     fn on_run_end(&mut self, result: &RunResult) -> Result<()> {

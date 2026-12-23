@@ -49,7 +49,7 @@ fn records_defaults_metrics_and_document_match_python() {
     let mut snapshot = rec
         .add(&result(), "model", "env", Default::default())
         .unwrap();
-    assert_eq!(snapshot.episodes[0].index, 0);
+    assert_eq!(snapshot.episodes[0].index, 8);
     assert_eq!(snapshot.mean_reward(), 4.5);
     assert_eq!(snapshot.success_rate(), Some(1.0));
     snapshot.episodes.push(EpisodeRecord {
@@ -72,7 +72,7 @@ fn records_defaults_metrics_and_document_match_python() {
     .unwrap();
     assert_eq!(
         doc,
-        serde_json::json!({"schema": "rlmesh.result.v1", "resultSetId": "fixed", "recordedAt": "stamp", "workloads": [{"model":"model", "env":"env", "task":"env", "config": {}, "numEpisodes":1, "metrics":{"meanReward":4.5,"successRate":1.0,"totalSteps":3},"episodes":[{"index":0,"seed":7,"steps":3,"reward":4.5,"terminated":true,"truncated":false,"success":true,"durationS":0.125,"includedInMetrics":true}]}]})
+        serde_json::json!({"schema": "rlmesh.result.v1", "resultSetId": "fixed", "recordedAt": "stamp", "workloads": [{"model":"model", "env":"env", "task":"env", "config": {}, "numEpisodes":1, "metrics":{"meanReward":4.5,"successRate":1.0,"totalSteps":3},"episodes":[{"index":8,"seed":7,"steps":3,"reward":4.5,"terminated":true,"truncated":false,"success":true,"durationS":0.125,"includedInMetrics":true}]}]})
     );
     let media = MediaRef {
         camera: "cam".into(),
@@ -338,6 +338,42 @@ fn env_videos_of_overlapping_episodes_stay_with_their_own() {
         })
         .collect();
     assert_eq!(recorded, [vec!["of 0"], vec!["of 1"], vec![], vec![]]);
+}
+#[test]
+fn a_bundle_numbers_the_episodes_as_the_run_does() {
+    let mut rec = recorder();
+    let mut capture = rec
+        .capture(
+            "m",
+            "e",
+            RecorderCaptureOptions {
+                cameras: Some(vec![]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    for (indices, seeds) in [([1, 0, 3], [11, 10, 13]), ([0, 2, 1], [20, 22, 21])] {
+        capture
+            .on_run_start(Arc::new(Context { n: 3, fails: false }))
+            .unwrap();
+        for (index, seed) in indices.into_iter().zip(seeds) {
+            let ended = crate::EpisodeResult {
+                index,
+                seed: Some(seed),
+                ..Default::default()
+            };
+            capture.on_episode_end(&ended).unwrap();
+        }
+    }
+    let recorded: Vec<_> = rec.workloads()[0]
+        .episodes
+        .iter()
+        .map(|episode| (episode.index, episode.seed.unwrap()))
+        .collect();
+    assert_eq!(
+        recorded,
+        [(0, 10), (1, 11), (3, 13), (4, 20), (5, 21), (6, 22)]
+    );
 }
 #[test]
 fn capture_survives_recorder_drop_and_metrics_opt_out() {

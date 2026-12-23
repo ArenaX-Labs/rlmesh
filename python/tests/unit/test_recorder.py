@@ -580,6 +580,55 @@ def test_an_episode_is_recorded_under_the_run_s_seed_before_the_env_s(
     assert [episode["seed"] for episode in workload["episodes"]] == recorded
 
 
+def test_a_bundle_numbers_the_episodes_as_the_run_does(tmp_path: Path) -> None:
+    from rlmesh.numpy import Model
+
+    others_ended = threading.Event()
+
+    class _Env(gym.Env[Any, Any]):
+        observation_space = gym.spaces.Box(-1.0, 1.0, (1,), np.float32)
+        action_space = gym.spaces.Discrete(2)
+
+        def reset(self, *, seed: Any = None, options: Any = None) -> Any:
+            self._seed = seed
+            if seed == 12:
+                others_ended.set()
+            return np.zeros(1, np.float32), {}
+
+        def step(self, action: object) -> Any:
+            if self._seed == 10:
+                assert others_ended.wait(30)
+            return np.zeros(1, np.float32), 1.0, True, False, {}
+
+    ended: list[int | None] = []
+
+    class _Ended(rlmesh.RunHooks):
+        def on_episode_end(self, result: EpisodeResult) -> None:
+            ended.append(result.seed)
+
+    rec = Recorder()
+    record = rec.record(model="m", env="e")
+    hooks = [_Ended(), record, rec.capture(model="m", env="e", cameras=[])]
+    for seeds in ([10, 11, 12], [20, 21, 22]):
+        server = rlmesh.EnvServer([_Env(), _Env()], "127.0.0.1:0/env")
+        server.start()
+        try:
+            Model(lambda _: 0).run(server.address, seeds=seeds, hooks=hooks)
+        finally:
+            server.shutdown()
+
+    assert ended[0] == 11
+    out = rec.export(tmp_path / "bundle")
+    recorded, captured = json.loads((out / "result.json").read_text())["workloads"]
+    expected = list(enumerate([10, 11, 12, 20, 21, 22]))
+    for workload in (recorded, captured):
+        assert [(e["index"], e["seed"]) for e in workload["episodes"]] == expected
+    tree = out / recorded["artifactRoot"] / "episodes"
+    for index, seed in expected:
+        episode = json.loads((tree / f"ep{index + 1:06}" / "episode.json").read_text())
+        assert episode["seed"] == seed
+
+
 def test_another_thread_reads_the_document_while_the_recorder_warns() -> None:
     program = """
 import threading, warnings

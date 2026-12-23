@@ -15,7 +15,7 @@ from .._models import RunContext, RunHooks
 from .._models._view import FrameSources
 from .constants import DEFAULT_CAMERA, NO_EPISODES, RENDER_CAMERA
 from .frames import as_frame, read_frame
-from .schema import EpisodeRecord, MediaRef
+from .schema import EpisodeRecord, MediaRef, free_index, insert
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -96,6 +96,7 @@ class CaptureHooks(RunHooks):
         self._explicit = cameras is not None
         self._writers: dict[str, _Cam] = {}
         self._forget_sources()
+        self._first_index = 0
         self._video_paths: dict[int, str] = {}
         self._render_warned = False
 
@@ -106,11 +107,17 @@ class CaptureHooks(RunHooks):
         if not self._binding_given:
             self._binding = context
             self._forget_sources()
+        episodes = self._workload.episodes
+        self._first_index = episodes[-1].index + 1 if episodes else 0
         if self._tree is not None:
             tap, root, _ = self._tree
             while tap.take_finished() is not None:  # left by a run that failed
                 pass
-            tap.set_episode_offset(_last_episode(root))
+            self._first_index = max(self._first_index, _last_episode(root))
+            tap.set_episode_offset(self._first_index)
+
+    def _index(self, episode: int) -> int:
+        return free_index(self._workload.episodes, self._first_index + episode)
 
     def _forget_sources(self) -> None:
         if not self._explicit:
@@ -212,12 +219,12 @@ class CaptureHooks(RunHooks):
             try:
                 frame = self._read_source(event, camera)
                 if frame is not None:
-                    self._write(camera, frame)
+                    self._write(event.episode, camera, frame)
                 # A role frame is the observation before each step; the episode's
                 # last one comes back only on its final step. render() runs after it.
                 frame = None if final is None else self._read_final(final, camera)
                 if frame is not None:
-                    self._write(camera, frame)
+                    self._write(event.episode, camera, frame)
             except Exception as exc:
                 _warn(f"recorder: disabling camera {camera!r} after an error: {exc}")
                 self._disabled.add(camera)
@@ -238,13 +245,15 @@ class CaptureHooks(RunHooks):
             return None
         return read_frame(event, camera)
 
-    def _write(self, camera: str, frame: tuple[Any, int, int, int]) -> None:
+    def _write(
+        self, episode: int, camera: str, frame: tuple[Any, int, int, int]
+    ) -> None:
         data, height, width, channels = frame
         cam = self._writers.get(camera)
         if cam is None:
             writer, staged, rel = self._stager.open_video(
                 prefix=self._prefix,
-                episode_index=len(self._workload.episodes),
+                episode_index=self._index(episode),
                 camera=camera,
                 width=width,
                 height=height,
@@ -256,7 +265,7 @@ class CaptureHooks(RunHooks):
 
     def on_episode_end(self, result: EpisodeResult) -> None:
         """Finalize this episode's media and append its record to the workload."""
-        index = len(self._workload.episodes)
+        index = self._index(result.index)
         media, seed = self._adopt_episode()
         if result.seed is None:
             result = dataclasses.replace(result, seed=seed)
@@ -293,13 +302,14 @@ class CaptureHooks(RunHooks):
                     )
             except Exception as exc:
                 _warn(f"recorder: dropping env video: {exc}")
-        self._workload.episodes.append(
+        insert(
+            self._workload.episodes,
             EpisodeRecord.from_result(
                 result,
                 index=index,
                 included_in_metrics=self._included,
                 media=tuple(media),
-            )
+            ),
         )
         self._writers = {}
 

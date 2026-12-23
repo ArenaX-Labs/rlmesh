@@ -413,11 +413,15 @@ impl Recorder {
         if workload.stop_reason.is_none() {
             workload.stop_reason.clone_from(&result.stop_reason);
         }
-        workload
-            .episodes
-            .extend(result.episodes.iter().enumerate().map(|(i, e)| {
-                EpisodeRecord::from_result(e, i as i64, options.included_in_metrics, Vec::new())
-            }));
+        for e in &result.episodes {
+            let index = workload.free_index(e.index);
+            workload.insert(EpisodeRecord::from_result(
+                e,
+                index,
+                options.included_in_metrics,
+                Vec::new(),
+            ));
+        }
         Ok(workload.clone())
     }
     /// Start a workload and return independent, shareable-lifetime capture hooks.

@@ -717,9 +717,9 @@ fn a_run_after_a_failed_one_overwrites_no_episode_and_lists_its_own() {
     let listed: Vec<_> = recorder.workloads()[0]
         .episodes
         .iter()
-        .map(|episode| episode.seed)
+        .map(|episode| (episode.index + 1, episode.seed))
         .collect();
-    assert_eq!(listed, kept.map(|(_, seed)| Some(seed)));
+    assert_eq!(listed, kept.map(|(number, seed)| (number, Some(seed))));
 }
 
 struct Seeded(Scene);
