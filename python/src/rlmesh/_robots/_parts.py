@@ -1,5 +1,3 @@
-"""The part classes: one per kind, each a value :meth:`Robot.add` takes."""
-
 from __future__ import annotations
 
 import math
@@ -33,11 +31,9 @@ __all__ = [
 
 
 def array(dtype: DType, shape: int | Sequence[int] = ()) -> list[Any]:
-    """A field's element type and shape, as :class:`Custom` ``fields`` take it.
+    """A field's element type and shape, for the ``fields`` of :class:`Custom`.
 
-    ``dtype`` is a NumPy dtype, a Python type NumPy understands (``float``
-    is ``float64``) or the dtype's name; ``shape`` is a tuple of sizes, one
-    size, or ``()`` for a scalar. NumPy is needed only for the first two::
+    ::
 
         parts.array(np.float32, (17, 3))  # ["float32", [17, 3]]
         parts.array("bool", 4)  # ["bool", [4]]
@@ -85,7 +81,6 @@ class _Part:
             )
 
     def _map(self) -> dict[str, Any]:
-        """The part as the host's map takes it."""
         out: dict[str, Any] = {} if self._kind is None else {"kind": self._kind}
         for field in fields(self):
             value = getattr(self, field.name)
@@ -107,7 +102,6 @@ _QUANTITY = {Command.POSITION: "pos", Command.VELOCITY: "vel", Command.TORQUE: "
 
 
 def _joint_set(part: Joints | Hand, out: dict[str, Any]) -> dict[str, Any]:
-    """``out`` with the set's ``fields`` and its ``limits`` in the host's form, checked."""
     if isinstance(part.names, str):
         raise TypeError(f"names={part.names!r}: a list of joint names, not one string")
     if part.fields is None:
@@ -144,9 +138,8 @@ def _joint_set(part: Joints | Hand, out: dict[str, Any]) -> dict[str, Any]:
 class Camera(_Part):
     """A camera: ``image``, ``uint8 [height, width, 3]`` (``format="mono8"``: ``[..., 1]``).
 
-    ``encoding="jpeg"`` (at ``quality``, default 80) sends JPEG frames: the
-    robot encodes what it publishes, or publishes frames already encoded
-    (:meth:`rlmesh.parts.Part.publish_jpeg`).
+    ``encoding="jpeg"`` (at ``quality``, default 80) sends JPEG: publish arrays, or frames already
+    encoded with :meth:`rlmesh.parts.Part.publish_jpeg`.
     """
 
     _kind: ClassVar[str | None] = "camera"
@@ -194,11 +187,9 @@ class Depth(_Part):
 class Joints(_Part):
     """A set of joints by ``names`` (or ``count``): it publishes each joint's ``pos``.
 
-    ``fields`` publishes more: ``["pos", "vel", "effort"]``. ``command``
-    is ``POSITION``, ``VELOCITY`` or ``TORQUE``. ``limits`` gives every
-    joint's range or none, by name, in the command's quantity:
-    ``{"pan": (-0.6, 0.6), "tilt": (-0.4, 0.4)}``. A set given by
-    ``count`` takes none.
+    ``fields`` publishes more: ``["pos", "vel", "effort"]``. ``limits`` gives every joint's range or
+    none, by name, in the command's quantity: ``{"pan": (-0.6, 0.6), "tilt": (-0.4, 0.4)}``. A set
+    given by ``count`` takes none.
     """
 
     _kind: ClassVar[str | None] = "joints"

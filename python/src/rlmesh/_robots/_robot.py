@@ -1,5 +1,3 @@
-"""The robot side: a robot, its parts, and each control tick of a commanded part."""
-
 from __future__ import annotations
 
 import warnings
@@ -33,17 +31,13 @@ if TYPE_CHECKING:
 class Tick(Generic[ArrayT]):
     """One control tick of a commanded part: :attr:`Part.tick`, set by :meth:`Part.due`.
 
-    ``mode`` is ``driving``, ``hold``, ``safe``, ``estop`` or ``idle``.
-    ``value`` is the command to apply to ``path`` (one array, or a dict
-    for a multi-field command), after the edge's validation and clamping;
-    ``None`` when nothing is applied. ``safe`` names the declared safe
-    behaviour to run now. ``handover`` is ``(group, from_path, to_path)`` on
-    the tick a command-group handover starts. ``lease_token``,
-    ``chunk_seq`` and ``index`` name the chunk and action the command came
-    from, ``based_on`` the input samples it was computed from (``(path,
-    seq_first, seq_last)``), ``received_ns`` and ``slot_ns`` when the edge
-    received that chunk and when this action's slot starts (the robot's
-    clock).
+    ``mode`` is ``driving``, ``hold``, ``safe``, ``estop`` or ``idle``. ``value`` is the command to
+    apply to ``path`` (one array, or a dict for a multi-field command), after validation and
+    clamping; ``None`` when nothing is applied. ``safe`` names the declared safe behaviour to run
+    now. ``handover`` is ``(group, from_path, to_path)`` on the tick a handover starts.
+    ``lease_token``, ``chunk_seq`` and ``index`` name the chunk and action the command came from,
+    ``based_on`` the samples it was computed from (``(path, seq_first, seq_last)``), ``received_ns``
+    when the chunk arrived and ``slot_ns`` when this action's slot starts, by the robot's clock.
     """
 
     __slots__ = (
@@ -169,9 +163,8 @@ class Robot(Generic[ArrayT]):
     def add(self, path: str, part: Any) -> Part[ArrayT]:
         """Declare the part at ``path`` and return its handle, before :meth:`connect`.
 
-        ``part`` is a value from :mod:`~rlmesh.parts`, or a mapping
-        in the host's format (a map loaded from JSON). A commanded part
-        names its ``safe`` behaviour.
+        ``part`` is a value from :mod:`~rlmesh.parts`, or a mapping in the host's format (a map loaded
+        from JSON).
         """
         if self._native is not None:
             raise SessionException(
@@ -199,7 +192,7 @@ class Robot(Generic[ArrayT]):
         return Part(self, path)
 
     def connect(self) -> Self:
-        """Declare the parts and join the session. Returns the robot, so ``with robot.connect():`` closes it."""
+        """Declare the parts and join the session. ``with robot.connect():`` closes it."""
         if self._native is not None:
             raise SessionException(f"robot {self._name} is already connected")
         moving = self._unattended_handovers()
@@ -217,7 +210,7 @@ class Robot(Generic[ArrayT]):
         return self
 
     def _unattended_handovers(self) -> list[str]:
-        """The parts of a shared command group that keep moving through a handover nobody handles."""
+        """The parts of a shared group that keep moving through a handover nobody handles."""
         if self._on_handover is not None:
             return []
         groups = [part.get("group") for part in self._map.values()]
@@ -255,15 +248,14 @@ class Robot(Generic[ArrayT]):
 
     @property
     def name(self) -> str:
-        """The robot's participant id."""
+        """The robot's name in the session."""
         return self._name
 
     @property
     def address(self) -> str:
-        """The robot's participant address, with its host's real port (after :meth:`connect`).
+        """The robot's address, with its host's real port (after :meth:`connect`).
 
-        It carries its session's key: a credential, as :attr:`Host.address`
-        says.
+        It carries the session's key: a credential, as :attr:`Host.address` says.
         """
         return self._live.address
 
@@ -274,7 +266,7 @@ class Robot(Generic[ArrayT]):
 
     @property
     def parts(self) -> dict[str, str]:
-        """Each part's kind, by path, in authored order."""
+        """Each part's kind, by path."""
         return dict(self._kinds)
 
     @property
@@ -289,7 +281,7 @@ class Robot(Generic[ArrayT]):
 
     @property
     def held(self) -> list[Held]:
-        """Every robot held until re-armed by name: ``robot``, ``reason``, ``detail``, ``at_ns``, ``message``."""
+        """Every robot held until it is re-armed by name."""
         return cast("list[Held]", self._live.held)
 
     def control(self, safe: Mapping[str, Callable[[], object]]) -> Control:
@@ -389,8 +381,7 @@ class Robot(Generic[ArrayT]):
     def keep(self, label: str = "keep") -> None:
         """Ask the host to keep its recording of the last minutes as an incident named ``label``.
 
-        Kept out of the rolling purge's reach. At most every 5 s; a host
-        that records nothing refuses it.
+        At most every 5 s; a host that records nothing refuses it.
         """
         self._live.keep(label)
 
@@ -432,7 +423,7 @@ class Robot(Generic[ArrayT]):
         return self._live.now_ns()
 
     def health(self, *, wait: bool = False, timeout: float | None = None) -> Health:
-        """The session's live link health, as the host last published it (once a second)."""
+        """The health of the session's links, as the host last published it (once a second)."""
         return cast(
             "Health",
             self._live.health(wait, self._timeout if timeout is None else timeout),
@@ -464,9 +455,8 @@ class Robot(Generic[ArrayT]):
 class Part(Generic[ArrayT]):
     """One part of a :class:`Robot`: what :meth:`Robot.add` returns.
 
-    Its calls work once the robot is connected. A call the part cannot take (:meth:`due` on a part that takes no
-    commands, :meth:`publish_jpeg` on one that is not a JPEG camera) raises
-    ``TypeError``.
+    Its calls work once the robot is connected. One the part cannot take, such as :meth:`due` on a
+    part without a ``command``, raises ``TypeError``.
     """
 
     __slots__ = ("_robot", "path", "tick")
@@ -539,17 +529,13 @@ class Part(Generic[ArrayT]):
     ) -> int | None:
         """Publish one sample; never blocks on the network.
 
-        A single-field part takes the value itself (``camera.publish(frame)``,
-        ``task.publish("pick")``); a multi-field part takes one keyword per
-        field (``arm.publish(pos=q, vel=dq)``) or a dict. A value is an
-        array: an ``rlmesh.Tensor``, a NumPy, Torch or JAX array, any other
-        buffer of numbers, or a number or nested list of numbers. Values are
-        cast to the declared dtype when NumPy's ``same_kind`` rule allows the
-        cast (``float64`` to ``float32``) and must have the declared element
-        count.
-        ``capture_ns`` is ``time.monotonic_ns()`` at capture (now by
-        default). Returns the sample's seq, or ``None`` when it was
-        coalesced or handed to the image encoder.
+        A single-field part takes the value itself (``camera.publish(frame)``), a multi-field part one
+        keyword per field (``arm.publish(pos=q, vel=dq)``) or a dict. A value is an array of any
+        framework, a buffer, or numbers. It is cast to the declared dtype under NumPy's ``same_kind`` rule
+        and must have the declared element count. ``capture_ns`` is ``time.monotonic_ns()`` at capture,
+        now by default.
+
+        Returns the sample's seq, or ``None`` when it was coalesced or handed to the image encoder.
         """
         robot = self._robot
         native = robot._live  # pyright: ignore[reportPrivateUsage]
@@ -567,13 +553,9 @@ class Part(Generic[ArrayT]):
     def publish_jpeg(
         self, jpeg: bytes | bytearray | memoryview, /, *, capture_ns: int | None = None
     ) -> None:
-        """Publish one camera frame already encoded as JPEG, sent as it is.
+        """Publish one frame already encoded as JPEG, sent as it is; never blocks on the network.
 
-        For a camera that hands out JPEG (a Pi camera, a USB webcam in MJPEG
-        mode): no decode, no re-encode. The part is a camera declared
-        ``encoding="jpeg"``; the frame's header must give its declared width
-        and height. The same rate ceiling and bitrate budget apply as to
-        :meth:`publish`; never blocks on the network.
+        For a camera part with ``encoding="jpeg"``. The frame must have the declared width and height.
         """
         robot = self._robot
         native = robot._live  # pyright: ignore[reportPrivateUsage]
@@ -584,17 +566,12 @@ class Part(Generic[ArrayT]):
         native.publish_jpeg(self.path, jpeg, capture_ns)
 
     def edge_stats(self) -> EdgeStats:
-        """The counters of the part's edge.
+        """What the part's edge counted, as :class:`rlmesh.types.EdgeStats`.
 
-        Accepted, rejected (and ``rejected_by`` reason), mode ticks, and
-        ``clock_refused``: while its clock error refuses chunks, a dict of
-        ``part``, ``participant``, ``error_ms``, ``bound_ms`` and ``message``.
-        How the part's chunks arrived: ``received`` (any outcome), ``lost``
-        (gaps in their seqs under one lease), ``late_ms`` (accepted chunks
-        by lateness on arrival against their first slot, in buckets of
-        ``[0, 1)``, ``[1, 2)``, ``[2, 4)`` ... ``[64, inf)`` ms),
-        ``late_max_ms`` and ``gap_max_ms`` (the longest time between two
-        accepted chunks).
+        ``rejected_by`` counts refusals by reason, and ``clock_refused`` is set while a clock's error makes
+        the edge refuse chunks. ``lost`` are gaps in the chunks' seqs under one lease, ``late_ms`` counts
+        accepted chunks by lateness against their first slot, in buckets of ``[0, 1)``, ``[1, 2)``,
+        ``[2, 4)`` ... ``[64, inf)`` ms, and ``gap_max_ms`` is the longest time between two accepted ones.
         """
         native = self._robot._live  # pyright: ignore[reportPrivateUsage]
         self._commands("edge_stats")

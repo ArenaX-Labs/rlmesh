@@ -1,5 +1,3 @@
-"""The session host, and the addresses participants join it at."""
-
 from __future__ import annotations
 
 import enum
@@ -19,7 +17,7 @@ _log = logging.getLogger("rlmesh.robots")
 
 
 def _close_leaving(close: Callable[[], object], exc: BaseException | None) -> None:
-    """Close on leaving a ``with`` block; an exception already in flight stays the one raised."""
+    """An exception already in flight stays the one raised."""
     if exc is None:
         close()
         return
@@ -43,25 +41,17 @@ class BoardData(enum.Enum):
 
 
 class Host:
-    """The session at ``address`` (``[host/][session]``), by the hosting rule.
+    """A session at ``address`` (``[host/][session]``), for robots, models and operators to join.
 
-    ``":0"``, the default, hosts a session in this process on an OS-assigned
-    port; an address without a host joins the local host on port 7447, or
-    hosts the session here when nothing listens there. Participants
-    (robots, models, operators) connect to its ``address``, in this
-    process or another. Use it as a context manager, or ``close()``.
+    ``":0"``, the default, hosts one in this process on a free port. An address without a host joins
+    the local host on port 7447, or hosts the session here when nothing listens there.
 
-    It listens on loopback only: an address on another interface is refused
-    unless ``insecure=True`` (sessions other machines join are ``rlmesh host``'s).
-    On loopback every link presents the password the address's key derives;
-    a host bound beyond it gates no link, and only the handshake admits. It
-    signs every sample and command but does not encrypt them; ``rlmesh host``
-    encrypts beyond loopback.
+    It listens on loopback only: another interface needs ``insecure=True``, and then it gates no link
+    and only the handshake admits. It signs every sample and command but does not encrypt them.
+    For other machines use ``rlmesh host``, which encrypts.
 
-    ``board_data`` is how a session hosted here carries boards' realtime
-    parts (:class:`BoardData` or its value, ``"tcp"``); ``None`` takes
-    ``RLMESH_BOARD_DATA`` from the environment, else ``udp``, so one
-    variable sets it for every host a process starts for itself.
+    ``board_data`` is a :class:`BoardData` or its value; ``None`` follows ``RLMESH_BOARD_DATA``, else
+    ``udp``.
     """
 
     def __init__(
@@ -80,8 +70,8 @@ class Host:
     def address(self) -> str:
         """``{ip}:{port}[/{session}]#{key}``: what participants connect to.
 
-        The key is a credential (its holder attaches as device ``local``):
-        pass the address to the processes you mean to join, not to logs.
+        The key is a credential (its holder attaches as device ``local``): pass the address to the
+        processes you mean to join, not to logs.
         """
         return self._native.address
 
@@ -91,20 +81,9 @@ class Host:
     def health(self) -> list[HostLink]:
         """Each participant's link as this host measured it, about once a second.
 
-        Dicts of ``participant``, ``heartbeats``, ``rtt_ms``,
-        ``last_heartbeat_ms``, ``data_path`` (a robot's realtime parts:
-        ``"tcp"`` or ``"udp"``), ``chunks_accepted``, ``chunk_timing`` (per
-        commanded part, by ``robot:path``: ``received``, ``accepted``,
-        ``lost``, ``late_ms``, ``late_max_ms``, ``gap_max_ms``, as in
-        :meth:`Part.edge_stats`), ``datagram_board`` / ``datagram_host``
-        (each end of a board's datagram path, or ``None``), ``path_time``
-        (a robot offered the datagram path: ``udp_s`` and ``tcp_s`` its
-        realtime parts rode each path since it attached, and the host's
-        ``fallbacks`` and ``returns`` between them; else ``None``) and
-        ``datagram_relay`` (how long the host took to relay its chunks,
-        subscriber to socket: ``ms``, counts in buckets ``[0, 1)``,
-        ``[1, 2)``, ``[2, 4)`` ... ``[64, inf)`` ms, and ``max_ms``; else
-        ``None``). Empty for a session another process hosts.
+        Dicts as :class:`rlmesh.types.HostLink`; ``chunk_timing`` counts as :meth:`Part.edge_stats` does.
+        ``datagram_board``, ``datagram_host``, ``path_time`` and ``datagram_relay`` are ``None`` without a
+        datagram path. Empty for a session another process hosts.
         """
         return cast("list[HostLink]", self._native.health())
 

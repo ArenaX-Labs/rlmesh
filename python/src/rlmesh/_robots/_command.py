@@ -1,5 +1,3 @@
-"""How a part is commanded, and what it does when no one commands it."""
-
 from __future__ import annotations
 
 import enum
@@ -41,7 +39,6 @@ class Command(enum.Enum):
 
 
 def command_mode(owner: str, value: object, modes: Sequence[Command]) -> Command:
-    """``value`` as one of ``modes``; the error names ``owner`` and its modes."""
     named = [repr(mode) for mode in modes]
     listed = named[0] if len(named) == 1 else f"{', '.join(named[:-1])} or {named[-1]}"
     if not isinstance(value, Command):
@@ -54,9 +51,8 @@ def command_mode(owner: str, value: object, modes: Sequence[Command]) -> Command
 class Safe:
     """What a commanded part does when no one is commanding it.
 
-    ``Safe.STOP`` and ``Safe.HOLD`` are the common behaviours. Any other is
-    one the robot's own firmware implements: ``Safe.custom("park")``. RLMesh
-    passes the name to the robot and does not interpret it.
+    ``Safe.STOP``, ``Safe.HOLD``, or a behaviour of the robot's own firmware: ``Safe.custom("park")``,
+    whose name RLMesh passes on and does not interpret.
     """
 
     STOP: ClassVar[Safe]

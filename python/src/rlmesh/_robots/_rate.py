@@ -1,15 +1,12 @@
-"""The fixed-rate timer of a robot's control loop."""
-
 from __future__ import annotations
 
 from .._rlmesh import V2Rate
 
 
 class Rate:
-    """A fixed-rate loop timer on ``time.monotonic_ns()`` (a robot's control loop).
+    """A fixed-rate loop timer for a robot's control loop.
 
-    :meth:`sleep` waits for the next period with the GIL released; a call
-    more than a period late skips the missed periods instead of bursting.
+    A call more than a period late skips the missed periods instead of bursting.
     """
 
     __slots__ = ("_native",)

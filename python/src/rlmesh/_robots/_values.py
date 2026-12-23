@@ -1,5 +1,3 @@
-"""Values at the native boundary: part fields and JSON."""
-
 from __future__ import annotations
 
 import json
@@ -14,7 +12,6 @@ from ._command import Command, Safe
 if TYPE_CHECKING:
     from typing_extensions import TypeVar as _DefaultTypeVar
 
-    #: The array type a robot hands values out as.
     ArrayT = _DefaultTypeVar("ArrayT", default=Tensor)
 else:
     ArrayT = TypeVar("ArrayT")
@@ -33,7 +30,6 @@ def _fields(raw: Sequence[tuple[str, str, Sequence[int]]]) -> tuple[_Field, ...]
 
 
 def _plain(value: Any) -> Any:
-    """An array, a part, a ``Command`` or a ``Safe`` as plain JSON data (``json.dumps``'s default)."""
     if isinstance(value, _parts._Part):  # pyright: ignore[reportPrivateUsage]
         return value._map()  # pyright: ignore[reportPrivateUsage]
     if isinstance(value, Command):
@@ -49,7 +45,6 @@ def _plain(value: Any) -> Any:
 
 
 def _json(value: Any) -> str:  # pyright: ignore[reportUnusedFunction]
-    """A map, ``info`` or reset ``options`` as JSON; arrays become lists and numbers."""
     return json.dumps(value, default=_plain)
 
 
@@ -60,7 +55,6 @@ def _sample(  # pyright: ignore[reportUnusedFunction]
     value: object,
     fields: Mapping[str, object],
 ) -> list[object]:
-    """One sample of ``owner``'s part ``path``: its fields' values, in declaration order."""
     declared = parts.get(path)
     if declared is None:
         raise ValueError(

@@ -1,5 +1,3 @@
-"""The element types and shapes a part's fields declare."""
-
 from __future__ import annotations
 
 import numbers as _numbers
@@ -11,7 +9,6 @@ if TYPE_CHECKING:
 
     import numpy as np
 
-#: A numeric element type, by name.
 DTypeName = Literal[
     "bool",
     "uint8",
@@ -27,8 +24,6 @@ DTypeName = Literal[
     "float64",
 ]
 if TYPE_CHECKING:
-    #: A numeric element type: its name, a NumPy dtype, or a Python type
-    #: NumPy understands (``float`` is ``float64``).
     DType: TypeAlias = DTypeName | np.dtype[Any] | type[Any]
 else:
     DType = DTypeName | type
@@ -37,7 +32,6 @@ DTYPES: tuple[str, ...] = get_args(DTypeName)
 
 
 def one_of(choices: Sequence[str]) -> str:
-    """``a``, ``a or b``, ``a, b or c``."""
     quoted = [repr(c) for c in choices]
     if len(quoted) == 1:
         return quoted[0]
@@ -45,7 +39,6 @@ def one_of(choices: Sequence[str]) -> str:
 
 
 def dtype_name(name: str, value: object, *, text: bool = False) -> str:
-    """A dtype's name, from its name, a NumPy dtype or a Python type."""
     known = (*DTYPES, "utf8") if text else DTYPES
     if isinstance(value, str):
         if value not in known:
@@ -71,7 +64,6 @@ def dtype_name(name: str, value: object, *, text: bool = False) -> str:
 
 
 def shape(name: str, value: object) -> list[int]:
-    """A shape's dimensions, from a tuple of ints or one int."""
     if not isinstance(value, bool) and isinstance(value, _numbers.Integral):
         value = (value,)
     if isinstance(value, str) or not isinstance(value, Sequence):
