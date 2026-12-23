@@ -422,6 +422,43 @@ async fn a_hook_that_ends_the_episode_inside_a_cut_play_leaves_the_run_its_reaso
     }
 }
 
+/// A vector env that resets its own lanes, whose server is gone after `steps` steps.
+#[derive(Clone)]
+struct Rolling {
+    env: VectorTestEnv,
+    steps: usize,
+}
+
+#[async_trait]
+impl RuntimeEnv for Rolling {
+    async fn reset(&mut self, request: EnvResetRequest) -> Result<RuntimeEnvReset, RuntimeError> {
+        self.env.reset(request).await
+    }
+
+    async fn step(&mut self, request: EnvStepRequest) -> Result<RuntimeEnvStep, RuntimeError> {
+        if self.steps == 0 {
+            return Err(gone());
+        }
+        self.steps -= 1;
+        self.env.step(request).await
+    }
+}
+
+#[tokio::test]
+async fn episodes_that_end_on_the_last_step_before_the_env_is_gone_complete() {
+    let env = Rolling {
+        env: VectorTestEnv::new(vec![2, 2]),
+        steps: 2,
+    };
+    let hooks = Arc::new(Watching::new(None));
+    let result = new_driver(vector_spec(2, 9), env, TestModel::default(), hooks.clone())
+        .run()
+        .await;
+
+    went_away(result);
+    assert_eq!(hooks.heard(), (2, 2));
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_cancel_ends_the_wait_for_answers_of_an_env_that_is_gone() {
     let mut env = Leaving::new(&[9, 9], Duration::ZERO);

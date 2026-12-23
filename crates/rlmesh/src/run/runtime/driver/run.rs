@@ -284,6 +284,11 @@ where
                         cut |= !self
                             .take_answered(&mut groups, state, env_ops, telemetry, cancellation)
                             .await;
+                        for group in &mut groups {
+                            // Held for the roll that would have followed.
+                            let completed = std::mem::take(&mut group.pending_completed);
+                            self.fan_out_completions(completed).await;
+                        }
                         if !cut {
                             return Ok("completed requested episodes");
                         }
