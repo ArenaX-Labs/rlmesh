@@ -739,6 +739,7 @@ also = [
   "rlmesh::WallRun::shadow_predictions",
   "rlmesh::WallRun::clamped",
   "rlmesh::WallRun::lost_steps",
+  "rlmesh::WallRun::refused",
   "rlmesh::WallRun::dropped",
   "rlmesh::WallRun::waited_for",
   "rlmesh::WallRun::Display",
@@ -826,6 +827,8 @@ also_rules = { "rlmesh::WallRun" = [
 ], "rlmesh::WallRun::shadow_predictions" = [
   "RUN-38",
 ], "rlmesh::WallRun::clamped" = [
+  "RUN-38",
+], "rlmesh::WallRun::refused" = [
   "RUN-38",
 ], "rlmesh::WallRun::lost_steps" = [
   "RUN-38",

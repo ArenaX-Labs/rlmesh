@@ -1841,6 +1841,10 @@
             "kind": "attribute",
             "signature": "parked: float"
           },
+          "refused": {
+            "kind": "attribute",
+            "signature": "refused: Mapping[str, int]"
+          },
           "shadow_predictions": {
             "kind": "attribute",
             "signature": "shadow_predictions: int"
@@ -1858,7 +1862,7 @@
             "signature": "waited_for: str | None"
           }
         },
-        "signature": "WallRun(duration: float, starts: int, completions: int, skipped: Mapping[str, int], chunks_sent: int, dropped: Mapping[str, int], shadow_predictions: int, clamped: int, lost_steps: int | None, latency_p50_ms: float | None, latency_p99_ms: float | None, latency_max_ms: float | None, drifting: bool, parked: float, waited_for: str | None = None)",
+        "signature": "WallRun(duration: float, starts: int, completions: int, skipped: Mapping[str, int], chunks_sent: int, dropped: Mapping[str, int], refused: Mapping[str, int], shadow_predictions: int, clamped: int, lost_steps: int | None, latency_p50_ms: float | None, latency_p99_ms: float | None, latency_max_ms: float | None, drifting: bool, parked: float, waited_for: str | None = None)",
         "stability": "Experimental"
       },
       "WorkflowEditionWarning": {
