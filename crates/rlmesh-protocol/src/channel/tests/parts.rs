@@ -163,7 +163,7 @@ fn cutting_and_keeping_parts_copies_no_large_slab_and_reading_them_copies_each_o
     let joined = failing_from(small, || {
         let mut last = None;
         for message in messages {
-            let inbound = client.inbound_received(Box::new(message)).open();
+            let inbound = client.inbound(Box::new(message)).open();
             last = Some(client.take(inbound, rig.now).expect("takes"));
         }
         last.expect("a last part")
@@ -195,7 +195,7 @@ fn a_client_joins_parts_of_any_size() {
                     .step_by(7_001)
                     .map(|at| msg.slice(at..(at + 7_001).min(msg.len())))
                     .collect();
-                let inbound = client.inbound_received(Box::new(msg)).open();
+                let inbound = client.inbound(Box::new(msg)).open();
                 let taken = took(client.take(inbound, rig.now).expect("takes"));
                 let done = (n == sizes.len()).then(|| (answer.clone(), true));
                 assert_eq!(taken, (n as u32, done), "{sizes:?}");

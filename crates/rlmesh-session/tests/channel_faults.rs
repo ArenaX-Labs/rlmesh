@@ -114,7 +114,10 @@ async fn raw_server(fault: Fault, client: [u8; 32]) -> Raw {
                     if fault == Fault::Mute && next > 1 {
                         continue;
                     }
-                    core.receive(id, msg, now())
+                    let inbound = core.inbound(Box::new(msg)).open();
+                    let mut events = Vec::new();
+                    core.receive(id, inbound, now(), &mut events);
+                    events
                 }
                 else => return,
             };

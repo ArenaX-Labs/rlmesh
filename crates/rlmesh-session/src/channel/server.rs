@@ -347,10 +347,7 @@ impl Shared {
         };
         let len = payload.len();
         let source = query.source_info().map(|info| info.source_id().zid());
-        let inbound = self
-            .lock()
-            .core
-            .inbound_received(Box::new(Payload(payload)));
+        let inbound = self.lock().core.inbound(Box::new(Payload(payload)));
         let Some(lane) = inbound.lane() else {
             let arrival = Arrival {
                 query,
@@ -400,9 +397,7 @@ impl Shared {
         );
         state.stats.requests += 1;
         let mut events = std::mem::take(&mut state.events);
-        state
-            .core
-            .receive_inbound_into(id, inbound, now, &mut events);
+        state.core.receive(id, inbound, now, &mut events);
         route(self, &mut state, &mut events, arrival.source);
         state.events = events;
     }

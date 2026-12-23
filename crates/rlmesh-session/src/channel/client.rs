@@ -273,10 +273,7 @@ fn deliver(inner: &Weak<Inner>, call: Option<u64>, reply: &Reply) {
     let payload = sample.payload().clone();
     with(inner, |inner| {
         let len = payload.len();
-        let inbound = inner
-            .lock()
-            .core
-            .inbound_received(Box::new(Payload(payload)));
+        let inbound = inner.lock().core.inbound(Box::new(Payload(payload)));
         let Some(kind) = inbound.kind() else { return };
         let owner = Arc::downgrade(inner);
         let admit = move |event, opened| with(&owner, |inner| inner.admit(event, opened));
@@ -983,7 +980,7 @@ async fn hello(
             continue;
         };
         let payload = sample.payload();
-        match core.open(payload.to_bytes().into_owned(), clock.now_ns()) {
+        match core.open(Payload(payload.clone()), clock.now_ns()) {
             Ok(Incoming::Welcome { .. }) => {
                 return Ok(Hello::Welcomed(reply.replier_id().map(|id| id.zid())));
             }
