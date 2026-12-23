@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING, Any, Generic, TypeVar, cast, final
 from .._value_conversion import ValueBridge, from_value, to_value
 from ..numpy import NumpyArray, ensure_available
 from ..types import Value
-from .helpers import render_placement
 from .specs import ObsTransform, RotationTransform
 
 if TYPE_CHECKING:
@@ -24,6 +23,23 @@ Placement = tuple[str | int, ...]
 
 # As ``OBS_ROOT_KEY`` in the native core.
 _OBS_ROOT_KEY = "<obs>"
+
+
+def render_placement(segments: Placement) -> str:
+    """Render a tree position as the native ``NodePath`` does.
+
+    Keys are not escaped, so one with a ``.`` or ``[`` renders like the nested path it
+    spells; :meth:`Adapter.serve_route` refuses such a collision.
+    """
+    if not segments:
+        return "<root>"
+    out = ""
+    for position, segment in enumerate(segments):
+        if isinstance(segment, int):
+            out += f"[{segment}]"
+        else:
+            out += ("." if position > 0 else "") + segment
+    return out
 
 
 def _numpy_value_bridge() -> ValueBridge:

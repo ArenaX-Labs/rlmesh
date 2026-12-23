@@ -9,9 +9,8 @@ from typing import TYPE_CHECKING, Any, cast
 
 from .._entrypoint import resolve_entrypoint
 from .._rlmesh import ROTATION_DIMS, adapters_resolve
-from .adapter import ActEncShim, Adapter, ObsEncShim, Placement
+from .adapter import ActEncShim, Adapter, ObsEncShim, Placement, render_placement
 from .constants import ENV_METADATA_KEY
-from .helpers import render_placement
 from .specs import (
     Action,
     Concat,
