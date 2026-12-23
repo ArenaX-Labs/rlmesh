@@ -24,7 +24,7 @@ release builds. Scratch goes under `~/.cache`.
 ## Checks
 
 ```sh
-mise run generate:csharp     # Native.g.cs from rlmesh.h
+mise run generate:csharp     # Native.g.cs from rlmesh.h: what C# and Unity call, and its types
 mise run check:csharp        # the interop and the public API are current
 mise run test:csharp         # everything below, but NativeAOT
 mise run test:csharp:aot     # the lifetime checks under NativeAOT
