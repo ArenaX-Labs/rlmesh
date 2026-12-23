@@ -98,7 +98,9 @@ def test_a_served_model_reads_its_previous_action_through_replayed_history() -> 
                 adapt.State(adapt.JOINT_POS, dim=2),
                 adapt.Previous(adapt.ACTION_JOINT_POS),
             ),
-            output=out,
+            output=adapt.Action(
+                adapt.Actuator(adapt.ACTION_JOINT_POS, dim=2, scale=0.5)
+            ),
         )
 
         def load(self) -> None:
