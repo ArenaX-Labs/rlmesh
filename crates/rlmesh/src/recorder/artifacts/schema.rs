@@ -36,15 +36,6 @@ pub fn sanitize_path_part(value: &str) -> String {
     }
 }
 
-pub fn is_safe_relative_path(path: &str) -> bool {
-    if path.is_empty() || path.starts_with('/') || path.contains('\\') {
-        return false;
-    }
-    !path
-        .split('/')
-        .any(|part| part.is_empty() || part == "." || part == "..")
-}
-
 pub fn infer_artifact_kind(path: &str) -> &'static str {
     if path == "attempt.json" {
         return "attempt";
