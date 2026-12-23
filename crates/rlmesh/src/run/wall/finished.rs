@@ -328,9 +328,9 @@ pub(super) fn literal(key: &str, value: &Json) -> String {
         Json::Array(items) => format!("[{}]", list(items)),
         // A fixed turn, or a packing of the spec's own, which only the author's code can name.
         Json::Object(turn) if key == "post_rotate" => format!(
-            "Rotation({}, {})",
+            "Rotation(encoding={}, value={})",
             turn.get("encoding").unwrap_or(&Json::Null),
-            literal("", turn.get("value").unwrap_or(&Json::Null))
+            literal("range", turn.get("value").unwrap_or(&Json::Null))
         ),
         Json::Object(own) => own
             .get("name")

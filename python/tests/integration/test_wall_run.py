@@ -6,6 +6,7 @@ Every wait is on an event or a condition; nothing asserts on how long anything t
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import signal
 import subprocess
 import sys
@@ -455,6 +456,25 @@ def test_a_model_runs_by_the_spec_it_has_when_the_run_starts(arm: Arm) -> None:
         model.run(arm.robot.address, clock=clock, hooks=Two())
         wait_until("a command", lambda: arm.grips)
     assert set(arm.grips) == {0.0}, "one is closed to this model"
+
+
+def test_the_line_a_refusal_prints_is_python_that_the_run_takes(arm: Arm) -> None:
+    arm.robot.arm()
+    turn = adapt.Rotation(encoding="axis_angle", value=(0.0, 0.0, 1.0))
+    unsaid = adapt.State(adapt.EEF_ROT, encoding="quat_wxyz", post_rotate=turn)
+    model = rlmesh.numpy.Model(
+        lambda obs: np.zeros(1, np.float32),
+        spec=adapt.ModelSpec({"turn": unsaid}, adapt.Action(GRIPPER)),
+    )
+    clock = rlmesh.Clock.wall(tick_hz=20)
+    with closing(model):
+        with pytest.raises(adapt.AdapterResolutionError) as refused:
+            model.run(arm.robot.address, clock=clock, hooks=Two())
+        printed = [x for x in str(refused.value).splitlines() if "State(" in x]
+        said = eval(printed[0], vars(adapt))
+        assert said == dataclasses.replace(unsaid, frame="robot_base")
+        model.spec = adapt.ModelSpec({"turn": said}, adapt.Action(GRIPPER))
+        model.run(arm.robot.address, clock=clock, hooks=Two())
 
 
 def test_a_role_no_part_gives_names_the_parts_a_custom_input_reads() -> None:
