@@ -451,6 +451,7 @@ fn lockstep_runtime_error(operation: &'static str, error: GymError) -> RuntimeEr
         GymError::Env(error) => Error::Environment(error),
         GymError::Timeout(t) => Error::Timeout(t, None),
         GymError::Closed(why) => Error::Connection(why),
+        GymError::Session(_) if error.is_transient() => Error::Connection(error.to_string()),
         GymError::Stopped => Error::Connection(error.to_string()),
         other => Error::Protocol(other.to_string()),
     };
