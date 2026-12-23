@@ -195,15 +195,16 @@ async fn raw_server(fault: Fault, client: [u8; 32]) -> Raw {
     }
 }
 
+async fn link_to(endpoint: &str) -> Transport {
+    let config = TransportConfig::shared(&[], &[endpoint]).with_tuning(TransportTuning {
+        client: true,
+        ..TransportTuning::default()
+    });
+    Transport::open(&config).await.unwrap()
+}
+
 async fn dial(raw: &Raw, identity: StaticKeypair) -> Connection {
-    let transport = Transport::open(&TransportConfig::shared(&[], &[&raw.endpoint]).with_tuning(
-        TransportTuning {
-            client: true,
-            ..TransportTuning::default()
-        },
-    ))
-    .await
-    .unwrap();
+    let transport = link_to(&raw.endpoint).await;
     Connection::open(
         transport,
         true,
@@ -325,14 +326,7 @@ async fn a_clear_refusal_from_another_answerer_does_not_discard_the_servers_hand
         })
         .await
         .unwrap();
-    let raw_transport = Transport::open(&TransportConfig::shared(&[], &[&endpoint]).with_tuning(
-        TransportTuning {
-            client: true,
-            ..TransportTuning::default()
-        },
-    ))
-    .await
-    .unwrap();
+    let raw_transport = link_to(&endpoint).await;
     let connection = Connection::open(
         raw_transport,
         true,
@@ -381,14 +375,7 @@ async fn two_servers_in_one_namespace_each_accept_only_their_own_handshake() {
     )
     .await
     .unwrap();
-    let dialler = Transport::open(&TransportConfig::shared(&[], &[&endpoint]).with_tuning(
-        TransportTuning {
-            client: true,
-            ..TransportTuning::default()
-        },
-    ))
-    .await
-    .unwrap();
+    let dialler = link_to(&endpoint).await;
     let credential = Credential::new(client.clone(), server);
     for order in [[&address(), &model_address], [&model_address, &address()]] {
         for target in order {
@@ -510,14 +497,7 @@ async fn a_hybrid_only_side_started_directly_refuses_integrity_payloads_without_
         .await
         .unwrap();
 
-    let raw = Transport::open(&TransportConfig::shared(&[], &[&endpoint]).with_tuning(
-        TransportTuning {
-            client: true,
-            ..TransportTuning::default()
-        },
-    ))
-    .await
-    .unwrap();
+    let raw = link_to(&endpoint).await;
     let dial = |suites: Suites, post_quantum_integrity: bool| DialOptions {
         suites: Some(suites),
         post_quantum_integrity,
@@ -592,14 +572,7 @@ async fn a_sibling_servers_refusal_hides_neither_the_suite_redial_nor_the_hybrid
     )
     .await
     .unwrap();
-    let dialler = Transport::open(&TransportConfig::shared(&[], &[&endpoint]).with_tuning(
-        TransportTuning {
-            client: true,
-            ..TransportTuning::default()
-        },
-    ))
-    .await
-    .unwrap();
+    let dialler = link_to(&endpoint).await;
     let credential = Credential::new(client, *identity.public());
     let both = Suites::new([Suite::Classical, Suite::HybridMlKem768Experimental]).unwrap();
     for _ in 0..4 {
@@ -673,14 +646,7 @@ async fn a_busy_hybrid_dial_keeps_its_suite_redial_across_attempts_of_one_budget
     )
     .await
     .unwrap();
-    let dialler = Transport::open(&TransportConfig::shared(&[], &[&endpoint]).with_tuning(
-        TransportTuning {
-            client: true,
-            ..TransportTuning::default()
-        },
-    ))
-    .await
-    .unwrap();
+    let dialler = link_to(&endpoint).await;
     let holder_credential = Credential::new(holder.clone(), *identity.public());
     let waiter_credential = Credential::new(waiter.clone(), *identity.public());
     let open = |credential: &Credential, options: DialOptions| {
