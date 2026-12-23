@@ -26,27 +26,6 @@ pub struct PyBinding {
     render: Arc<dyn Fn() -> rlmesh::Result<rlmesh::Value> + Send + Sync>,
 }
 impl PyBinding {
-    pub(crate) fn connect(
-        py: Python<'_>,
-        model: rlmesh::binding::model::PreparedModel,
-        last_error: LastPyError,
-        address: &str,
-        replan_every: Option<u32>,
-    ) -> PyResult<Self> {
-        crate::gate::check_open("bind")?;
-        let binding = crate::gate::detach(py, || {
-            rlmesh::binding::model::bind_prepared(
-                model,
-                address.to_owned().into(),
-                rlmesh::BindOptions {
-                    replan_every,
-                    ..Default::default()
-                },
-            )
-        })
-        .map_err(to_py_err)?;
-        Self::from_binding(py, binding, last_error)
-    }
     pub(crate) fn from_binding(
         py: Python<'_>,
         binding: rlmesh::Binding<'static>,
