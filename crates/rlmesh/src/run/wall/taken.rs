@@ -139,9 +139,8 @@ impl Taken {
                 (seen.since(), seen.reports, seen.late)
             };
             let any = counts.took > 0 || !counts.refused.is_empty();
-            let fine = counts.took > 0 && counts.refused.is_empty();
             // The report under way may be from before the last chunk.
-            if fine || reports >= asked + 2 {
+            if counts.took > 0 || reports >= asked + 2 {
                 return (any || !late).then_some((counts.took, counts.refused));
             }
             if tokio::time::timeout(REPORT, reported).await.is_err() {
