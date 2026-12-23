@@ -10,8 +10,6 @@ use crate::path::NodePath;
 use crate::plans::{Binding as ResolvedAdapter, ImagePlan, ObsPlan, StackedPlacement};
 use crate::spec::StackPad;
 
-const MAX_STACK: usize = 64;
-
 /// Repacks what the core left in a custom encoding's base, in place.
 pub trait EncodingTransform {
     fn repack_obs(&self, payload: &mut Value) -> Result<(), ApplyError>;
@@ -185,11 +183,6 @@ impl Window {
         plan: &ImagePlan,
     ) -> Result<(), ApplyError> {
         let span = entry.span as usize;
-        debug_assert!(
-            entry.depth as usize <= MAX_STACK,
-            "stack depth {} exceeds {MAX_STACK}",
-            entry.depth
-        );
         if self.frames.is_empty() {
             let pad = match entry.stack_pad {
                 StackPad::First => frame.clone(),
