@@ -466,26 +466,6 @@ impl PyAdapterPlan {
             .collect()
     }
 
-    /// ``(path, transform)`` per custom input. A path step is a ``Dict`` key or a
-    /// ``Tuple`` index; an empty path is the root.
-    #[gen_stub(override_return_type(
-        type_repr = "builtins.list[tuple[builtins.list[builtins.str | builtins.int], builtins.str]]",
-        imports = ("builtins")
-    ))]
-    fn custom_inputs<'py>(&self, py: Python<'py>) -> PyResult<Vec<(Py<PyList>, String)>> {
-        self.adapter
-            .obs_plans
-            .iter()
-            .filter_map(|plan| match plan {
-                ObsPlan::Custom(custom) => Some((&custom.placement, &custom.transform)),
-                _ => None,
-            })
-            .map(|(placement, transform)| {
-                Ok((path_segments_to_py(py, placement)?, transform.clone()))
-            })
-            .collect()
-    }
-
     /// ``(path, part_widths, width)`` per state input; ``width`` is ``pad_to`` when it
     /// pads. A state with a width that is not known statically is left out.
     #[gen_stub(override_return_type(

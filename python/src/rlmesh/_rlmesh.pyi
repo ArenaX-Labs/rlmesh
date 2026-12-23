@@ -252,11 +252,6 @@ class AdapterPlan:
         The top-level observation keys this adapter reads: encode only these, as an
         unused one may not be encodable.
         """
-    def custom_inputs(self) -> builtins.list[tuple[builtins.list[builtins.str | builtins.int], builtins.str]]:
-        r"""
-        ``(path, transform)`` per custom input. A path step is a ``Dict`` key or a
-        ``Tuple`` index; an empty path is the root.
-        """
     def state_layouts(self) -> builtins.list[tuple[builtins.list[builtins.str | builtins.int], builtins.list[builtins.int], builtins.int]]:
         r"""
         ``(path, part_widths, width)`` per state input; ``width`` is ``pad_to`` when it
