@@ -44,8 +44,8 @@ pub(super) fn by_parts<'py>(
                 _ => {
                     return Err(PyValueError::new_err(format!(
                         "for a Tuple space of {parts} parts return a tuple of the parts, each \
-                         batched, as tuple(zip(*actions)) is, or a list of one tuple for each lane \
-                         or step, as list(actions) is; got a {} of {} items that is neither",
+                         batched, or a list of one tuple for each lane or step, as list(actions) \
+                         is; got a {} of {} items that is neither",
                         value.get_type().name()?,
                         value.len()?
                     )));
@@ -94,6 +94,13 @@ fn by_rows<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     match space.spec.as_ref() {
         Some(SpaceKind::Tuple(spec)) => {
+            let parts = spec.spaces.len();
+            if let Some(row) = rows.iter().find(|row| row.len().ok() != Some(parts)) {
+                return Err(PyValueError::new_err(match row.len() {
+                    Ok(given) => format!("Tuple space expected {parts} items, got {given}"),
+                    Err(_) => "Tuple space values must be a tuple or list".to_owned(),
+                }));
+            }
             let column = |(part, child)| {
                 let column = rows.iter().map(|row| row.get_item(part));
                 by_rows(py, column.collect::<PyResult<_>>()?, child)

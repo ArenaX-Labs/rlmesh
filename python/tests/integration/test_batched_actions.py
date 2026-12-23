@@ -264,6 +264,31 @@ def test_anything_else_for_a_tuple_space_is_refused(corner: str, lanes: int) -> 
                     taken("numpy", corner, given, lanes, space)
 
 
+@pytest.mark.parametrize(
+    ("pair", "given"),
+    [
+        ((1, 2, 99), "2 items, got 3"),
+        ((1,), "2 items, got 1"),
+        (1, "must be a tuple or list"),
+    ],
+    ids=["more", "fewer", "none"],
+)
+@pytest.mark.parametrize("corner", ["predict", "predict_batch", "predict_chunk"])
+def test_an_action_with_another_number_of_parts_is_refused(
+    corner: str, pair: Any, given: str
+) -> None:
+    both = spaces.Dict({"both": spaces.Tuple((NUMBER, NUMBER))})
+    for space, right, wrong in (
+        (both, {"both": (1, 2)}, {"both": pair}),
+        (spaces.Tuple((NUMBER, both)), (3, {"both": (1, 2)}), (3, {"both": pair})),
+    ):
+        with pytest.raises(Exception, match=given):
+            if corner == "predict_chunk":
+                played([right, wrong], space, 2, 2)
+            else:
+                taken("numpy", corner, [right, wrong], 2, space)
+
+
 @pytest.mark.parametrize("lanes", [1, 2, 3])
 def test_a_neutral_model_splits_the_parts_too(lanes: int) -> None:
     rows = rows_for(PAIR, lanes)

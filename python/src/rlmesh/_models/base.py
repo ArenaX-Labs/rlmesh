@@ -713,9 +713,10 @@ class ModelBase(Generic[ObsT, ActT]):
         asks again. A decoder that can stop early may take ``execution_horizon: int = 1`` as second
         or keyword-only parameter: how many actions the runtime needs.
 
-        For a ``Tuple`` action space return a tuple of the parts, each a chunk, as
-        ``tuple(zip(*actions))`` is, or a list of one tuple for each step, as ``list(actions)`` is.
-        ``tuple(actions)`` is read as the parts. A part that is itself a ``Tuple`` follows the same rule.
+        For a ``Tuple`` action space return a list of one tuple for each step, as ``list(actions)``
+        is, or a tuple of the parts, each a chunk. ``tuple(actions)`` is read as the parts. A part that
+        is itself a ``Tuple`` follows the same rule. ``tuple(zip(*actions))`` gives the parts only when
+        none of them is a ``Tuple`` or a ``Dict``.
         """
         raise NotImplementedError(
             "this model does not emit action chunks; override predict_chunk() to "
@@ -729,9 +730,10 @@ class ModelBase(Generic[ObsT, ActT]):
         return a list of N actions. A text leaf is a list of N strings. Plain ``rlmesh.Model`` gets
         and returns a list of N observations instead.
 
-        For a ``Tuple`` action space return a tuple of the parts, each batched, as
-        ``tuple(zip(*actions))`` is, or a list of one tuple for each lane, as ``list(actions)`` is.
-        ``tuple(actions)`` is read as the parts. A part that is itself a ``Tuple`` follows the same rule.
+        For a ``Tuple`` action space return a list of one tuple for each lane, as ``list(actions)``
+        is, or a tuple of the parts, each batched. ``tuple(actions)`` is read as the parts. A part that
+        is itself a ``Tuple`` follows the same rule. ``tuple(zip(*actions))`` gives the parts only when
+        none of them is a ``Tuple`` or a ``Dict``.
         """
         raise NotImplementedError(
             "this model does not define predict_batch(): on a vector env, a model with "
