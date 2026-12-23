@@ -3,7 +3,7 @@ use crate::abi::{
     sizing,
     status::{CapiError, RLMeshStatus, guard},
 };
-use crate::ffi;
+use crate::ffi::{self, callback_result};
 use crate::space_handle::RLMeshSpace;
 use crate::value::handle::{RLMeshValue, write_out};
 use rlmesh::spaces::Space;
@@ -169,13 +169,6 @@ fn open(closed: bool) -> rlmesh::Result<()> {
         Ok(())
     }
 }
-fn callback(status: i32) -> rlmesh::Result<()> {
-    if status == 0 {
-        Ok(())
-    } else {
-        Err(ffi::callback_error("env", status))
-    }
-}
 fn read_outputs(
     status: i32,
     obs: *mut RLMeshValue,
@@ -183,7 +176,7 @@ fn read_outputs(
 ) -> rlmesh::Result<(Value, InfoDict)> {
     // Reclaim both handles before inspecting callback status.
     let (obs, info) = unsafe { (ffi::take(obs), ffi::take(info)) };
-    callback(status)?;
+    callback_result("env", status)?;
     let obs = obs.ok_or_else(|| Error::Type("env callback returned no observation".into()))?;
     Ok((obs, ffi::info(info)?))
 }
@@ -196,7 +189,7 @@ fn render(ud: &UserData, slot: Option<Render>, closed: bool) -> rlmesh::Result<O
     let _callback_frame = crate::abi::status::CallbackFrame::enter();
     let status = unsafe { f(ud.ptr, &mut out) };
     let value = unsafe { ffi::take(out) };
-    callback(status)?;
+    callback_result("env", status)?;
     Ok(value)
 }
 fn close(ud: &UserData, slot: Option<Close>, closed: &mut bool) -> rlmesh::Result<()> {
@@ -205,7 +198,7 @@ fn close(ud: &UserData, slot: Option<Close>, closed: &mut bool) -> rlmesh::Resul
     }
     if let Some(f) = slot {
         let _callback_frame = crate::abi::status::CallbackFrame::enter();
-        callback(unsafe { f(ud.ptr) })?;
+        callback_result("env", unsafe { f(ud.ptr) })?;
     }
     Ok(())
 }
@@ -288,7 +281,9 @@ impl Env for CEnv {
         let actions: Vec<_> = actions.iter().cloned().map(RLMeshValue::new).collect();
         let actions: Vec<_> = actions.iter().map(std::ptr::from_ref).collect();
         let _callback_frame = crate::abi::status::CallbackFrame::enter();
-        callback(unsafe { f(self.ud.ptr, actions.as_ptr(), actions.len()) })
+        callback_result("env", unsafe {
+            f(self.ud.ptr, actions.as_ptr(), actions.len())
+        })
     }
     attrs!();
 }

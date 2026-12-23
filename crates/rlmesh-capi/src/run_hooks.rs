@@ -4,7 +4,7 @@ use crate::abi::{
     status::{CapiError, RLMeshStatus, guard, guard_ptr},
 };
 use crate::contract::RLMeshEnvContract;
-use crate::ffi;
+use crate::ffi::{self, callback_result};
 use crate::run_results::{RLMeshEpisodeResult, RLMeshRunResult};
 use crate::value::handle::{RLMeshValue, value_ref, write_out};
 use rlmesh::{Flow, RunContext, RunHooks, StepEvent, Value};
@@ -197,17 +197,10 @@ impl Drop for Hooks {
         }
     }
 }
-fn callback(s: i32) -> rlmesh::Result<()> {
-    if s == 0 {
-        Ok(())
-    } else {
-        Err(ffi::callback_error("hook", s))
-    }
-}
 fn asking(call: impl FnOnce(*mut RLMeshFlow) -> i32) -> rlmesh::Result<Flow> {
     let mut flow = RLMeshFlow(Flow::Continue);
     let _callback_frame = crate::abi::status::CallbackFrame::enter();
-    callback(call(&mut flow))?;
+    callback_result("hook", call(&mut flow))?;
     Ok(flow.0)
 }
 fn stopping(hook: &str, call: impl FnOnce(*mut RLMeshFlow) -> i32) -> rlmesh::Result<Flow> {
@@ -297,7 +290,9 @@ impl RunHooks for Hooks {
         }
         if let Some(f) = self.v.on_run_end {
             let _callback_frame = crate::abi::status::CallbackFrame::enter();
-            callback(unsafe { f(self.user as *mut c_void, &RLMeshRunResult::new(r.clone())) })?;
+            callback_result("hook", unsafe {
+                f(self.user as *mut c_void, &RLMeshRunResult::new(r.clone()))
+            })?;
         }
         Ok(())
     }

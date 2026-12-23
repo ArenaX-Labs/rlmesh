@@ -117,6 +117,13 @@ pub(crate) fn callback_error(kind: &str, status: i32) -> Error {
     };
     crate::abi::status::attach_callback_payload(error)
 }
+pub(crate) fn callback_result(kind: &str, status: i32) -> rlmesh::Result<()> {
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(callback_error(kind, status))
+    }
+}
 pub(crate) unsafe fn take(ptr: *mut RLMeshValue) -> Option<Value> {
     if ptr.is_null() {
         None

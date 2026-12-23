@@ -6,7 +6,7 @@ use crate::abi::{
 use crate::cancel::RLMeshExtCancelToken;
 use crate::env_api::{BorrowedEnv, BorrowedVectorEnv, RLMeshEnv, RLMeshVectorEnv};
 use crate::env_server::RLMeshEnvTags;
-use crate::ffi;
+use crate::ffi::{self, callback_result};
 use crate::value::handle::{RLMeshValue, value_ref, write_out};
 use crate::variant::RLMeshVariantSink;
 use rlmesh::{EnvFactory, EnvFactoryExt, Error, MadeEnv, Metadata, TagParam, Value, Variant};
@@ -174,13 +174,6 @@ fn start_gates() -> Option<GateCollection> {
 }
 #[derive(Default)]
 struct Factory;
-fn check(status: i32) -> rlmesh::Result<()> {
-    if status == 0 {
-        Ok(())
-    } else {
-        Err(ffi::callback_error("env", status))
-    }
-}
 impl EnvFactory for Factory {
     fn tags() -> Option<rlmesh::adapters::EnvTags> {
         current().tags.clone()
@@ -221,14 +214,14 @@ impl EnvFactory for Factory {
         };
         let mut sink = RLMeshVariantSink(Vec::new());
         let _callback_frame = crate::abi::status::CallbackFrame::enter();
-        check(unsafe { callback(data.ud, &mut sink) })?;
+        callback_result("env", unsafe { callback(data.ud, &mut sink) })?;
         Ok(Some(sink.0))
     }
     fn prepare(&mut self) -> rlmesh::Result<()> {
         let d = current();
         if let Some(f) = d.vt.prepare {
             let _callback_frame = crate::abi::status::CallbackFrame::enter();
-            check(unsafe { f(d.ud) })?;
+            callback_result("env", unsafe { f(d.ud) })?;
         }
         Ok(())
     }
@@ -236,7 +229,7 @@ impl EnvFactory for Factory {
         let d = current();
         if let Some(f) = d.vt.close {
             let _callback_frame = crate::abi::status::CallbackFrame::enter();
-            check(unsafe { f(d.ud) })?;
+            callback_result("env", unsafe { f(d.ud) })?;
         }
         Ok(())
     }

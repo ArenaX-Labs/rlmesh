@@ -5,7 +5,7 @@ use crate::abi::{
 };
 use crate::cancel::RLMeshExtCancelToken;
 use crate::env_server::RLMeshServeOptions;
-use crate::ffi;
+use crate::ffi::{self, callback_result};
 use crate::spaces::RLMeshSpaceSpec;
 use crate::value::handle::{RLMeshValue, value_ref, write_out};
 use rlmesh::binding::model::{DynPolicy, PolicyDecl, corners_from_bits, new_model};
@@ -331,16 +331,9 @@ struct CPolicy {
 // SAFETY: vtable pointer fields are never read after construction; strings,
 // specs and load keys have been deep-copied into the facade's PolicyDecl.
 unsafe impl Send for CPolicy {}
-fn status(s: i32) -> rlmesh::Result<()> {
-    if s == 0 {
-        Ok(())
-    } else {
-        Err(ffi::callback_error("model", s))
-    }
-}
 fn action(s: i32, out: *mut RLMeshValue) -> rlmesh::Result<Value> {
     let value = unsafe { ffi::take(out) };
-    status(s)?;
+    callback_result("model", s)?;
     value.ok_or_else(|| Error::Type("policy returned no action".into()))
 }
 impl CPolicy {
@@ -425,7 +418,7 @@ impl CPolicy {
             }
         };
         let values: Vec<_> = out.into_iter().map(|p| unsafe { ffi::take(p) }).collect();
-        status(s)?;
+        callback_result("model", s)?;
         values
             .into_iter()
             .map(|v| v.ok_or_else(|| Error::Type("policy left a batch action unset".into())))
@@ -457,7 +450,7 @@ impl rlmesh::Preprocess for CPreprocess {
             let mut out = std::ptr::null_mut();
             let s = unsafe { f(ptr, &observation, &mut out) };
             let value = unsafe { ffi::take(out) };
-            status(s)?;
+            callback_result("model", s)?;
             value.ok_or_else(|| Error::Type("preprocess wrote no value".into()))
         })
     }
@@ -474,7 +467,7 @@ impl rlmesh::Preprocess for CPreprocess {
             let mut out = vec![std::ptr::null_mut(); rows.len()];
             let s = unsafe { f(ptr, rows.as_ptr(), rows.len(), out.as_mut_ptr()) };
             let values: Vec<_> = out.into_iter().map(|p| unsafe { ffi::take(p) }).collect();
-            status(s)?;
+            callback_result("model", s)?;
             values
                 .into_iter()
                 .map(|v| v.ok_or_else(|| Error::Type("preprocess_batch left a row unset".into())))
@@ -487,7 +480,7 @@ impl DynPolicy for CPolicy {
         if let Some(load) = self.vt.load {
             let config = RLMeshValue::new(Value::Dict(config.clone()));
             let _callback_frame = crate::abi::status::CallbackFrame::enter();
-            status(unsafe { load(self.owner.ptr, &config) })?;
+            callback_result("model", unsafe { load(self.owner.ptr, &config) })?;
         } else {
             struct DefaultLoad;
             impl rlmesh::Policy for DefaultLoad {}
@@ -496,13 +489,13 @@ impl DynPolicy for CPolicy {
         if let Some(f) = self.vt.loaded_native_chunk {
             let (mut has, mut value) = (false, 0);
             let _callback_frame = crate::abi::status::CallbackFrame::enter();
-            status(unsafe { f(self.owner.ptr, &mut has, &mut value) })?;
+            callback_result("model", unsafe { f(self.owner.ptr, &mut has, &mut value) })?;
             self.native_chunk = has.then_some(value);
         }
         if let Some(f) = self.vt.loaded_execution_horizon {
             let (mut has, mut value) = (false, 0);
             let _callback_frame = crate::abi::status::CallbackFrame::enter();
-            status(unsafe { f(self.owner.ptr, &mut has, &mut value) })?;
+            callback_result("model", unsafe { f(self.owner.ptr, &mut has, &mut value) })?;
             self.execution_horizon = has.then_some(value);
         }
         Ok(())
@@ -555,7 +548,7 @@ impl DynPolicy for CPolicy {
         if let Some(f) = self.vt.on_episode_end {
             let id = CString::new(id).unwrap_or_default();
             let _callback_frame = crate::abi::status::CallbackFrame::enter();
-            status(unsafe { f(self.owner.ptr, id.as_ptr()) })?;
+            callback_result("model", unsafe { f(self.owner.ptr, id.as_ptr()) })?;
         }
         Ok(())
     }
@@ -571,7 +564,7 @@ impl DynPolicy for CPolicy {
         let _callback_frame = crate::abi::status::CallbackFrame::enter();
         let returned = unsafe { f(self.owner.ptr, &episode, &mut out) };
         let options = unsafe { ffi::take(out) };
-        status(returned)?;
+        callback_result("model", returned)?;
         match options {
             None | Some(Value::None) => Ok(None),
             Some(Value::Dict(options)) => Ok(Some(options)),
@@ -586,7 +579,7 @@ impl DynPolicy for CPolicy {
             && let Some(f) = self.vt.close
         {
             let _callback_frame = crate::abi::status::CallbackFrame::enter();
-            status(unsafe { f(self.owner.ptr) })?;
+            callback_result("model", unsafe { f(self.owner.ptr) })?;
         }
         Ok(())
     }
@@ -705,14 +698,14 @@ unsafe fn construct(
             opts.on_episode_end = Some(Box::new(move |id| {
                 let id = CString::new(id).unwrap_or_default();
                 let _callback_frame = crate::abi::status::CallbackFrame::enter();
-                status(unsafe { f(hooks.ptr(), id.as_ptr()) })
+                callback_result("model", unsafe { f(hooks.ptr(), id.as_ptr()) })
             }));
         }
         if let Some(f) = o.on_close {
             let hooks = Arc::clone(&hooks);
             opts.on_close = Some(Box::new(move || {
                 let _callback_frame = crate::abi::status::CallbackFrame::enter();
-                status(unsafe { f(hooks.ptr()) })
+                callback_result("model", unsafe { f(hooks.ptr()) })
             }));
         }
         hook_owner = Some(hooks);
