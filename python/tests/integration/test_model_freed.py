@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 import rlmesh
 from live_support import served_model, wait_until
+from rlmesh import adapters as adapt
 from rlmesh.numpy import Model
 
 
@@ -227,6 +228,47 @@ def test_a_policy_that_keeps_a_model_of_its_own_method_is_collected() -> None:
     gone = weakref.ref(agent)
 
     del agent
+    gc.collect()
+
+    assert gone() is None
+
+
+def test_a_model_whose_spec_calls_its_own_method_is_collected() -> None:
+    action = adapt.Action(adapt.Actuator(adapt.ACTION_JOINT_POS, dim=1))
+
+    class Reach(_Env):
+        observation_space = rlmesh.spaces.Dict({"joints": _Env.observation_space})
+        action_space = rlmesh.spaces.Box(0, 1, (1,), "float32")
+
+        def reset(self, **_: Any) -> tuple[Any, dict[str, Any]]:
+            observation, info = super().reset()
+            return {"joints": observation}, info
+
+        def step(self, action: Any) -> tuple[Any, float, bool, bool, dict[str, Any]]:
+            observation, reward, ended, cut, info = super().step(action)
+            return {"joints": observation}, reward, ended, cut, info
+
+    class Policy(Model):
+        def __init__(self) -> None:
+            super().__init__()
+            self.spec = adapt.ModelSpec(
+                input={"twice": adapt.Custom(self.twice)}, output=action
+            )
+
+        def twice(self, observation: Any) -> Any:
+            return observation["joints"] * 2
+
+        def predict(self, observation: Any) -> Any:
+            return observation["twice"]
+
+    tags = adapt.EnvTags(
+        observation={"joints": adapt.StateTag(adapt.JOINT_POS)}, action=action
+    )
+    model = Policy()
+    model.run(adapt.tag(Reach(), tags), episodes=1)
+    gone = weakref.ref(model)
+
+    del model
     gc.collect()
 
     assert gone() is None

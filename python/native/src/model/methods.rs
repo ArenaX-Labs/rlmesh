@@ -301,6 +301,7 @@ impl PyModel {
                 &authored.predict_batch_fn,
                 &authored.predict_chunk_batch_fn,
                 &authored.configure_fn,
+                &authored.spec_fn,
                 &authored.on_episode_end,
                 &authored.on_route_drop,
                 &authored.reset_options_fn,
