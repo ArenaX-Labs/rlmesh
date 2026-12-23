@@ -4,19 +4,25 @@ use pyo3::types::{PyDict, PyList, PyTuple};
 use rlmesh_spaces::TupleSpec;
 use rlmesh_spaces::spaces::{SpaceKind, SpaceSpec};
 
-/// A model's list of one tuple for each lane or action, as the tuple of columns that the codec
-/// reads for a Tuple space. Only for a model's answer: an env's list of tuples is read by columns,
-/// as Gymnasium's vector envs do.
+/// A model's list of one action for each lane or step, as the batched value that the codec reads.
+/// For a Tuple space a tuple is the parts. Only for a model's answer: an env's list of tuples is read
+/// by columns, as Gymnasium's vector envs do.
 pub(super) fn by_parts<'py>(
     value: &Bound<'py, PyAny>,
     space: &SpaceSpec,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = value.py();
     match space.spec.as_ref() {
-        Some(SpaceKind::Dict(spec)) if spec.spaces.iter().any(holds_tuple) => {
+        Some(SpaceKind::Dict(spec)) => {
+            if let Ok(rows) = value.cast::<PyList>() {
+                return by_rows(py, rows.iter().collect(), space);
+            }
             let Ok(given) = value.cast::<PyDict>() else {
                 return Ok(value.clone());
             };
+            if !spec.spaces.iter().any(nests) {
+                return Ok(value.clone());
+            }
             let out = given.copy()?;
             for (key, child) in spec.keys.iter().zip(&spec.spaces) {
                 if let Some(item) = given.get_item(key)? {
@@ -26,28 +32,29 @@ pub(super) fn by_parts<'py>(
             Ok(out.into_any())
         }
         Some(SpaceKind::Tuple(spec)) => {
-            let Some(items) = sequence(value) else {
-                return Ok(value.clone());
-            };
+            if let Ok(rows) = value.cast::<PyList>()
+                && rows.iter().all(|row| is_action(&row, spec))
+            {
+                return by_rows(py, rows.iter().collect(), space);
+            }
             let parts = spec.spaces.len();
-            let rows = items.iter().all(|item| is_action(item, spec));
-            if rows && items.len() != parts {
-                return by_rows(py, items, space);
-            }
-            if rows && parts > 1 && value.is_instance_of::<PyList>() {
-                return Err(PyValueError::new_err(format!(
-                    "a list of {parts} items for a Tuple space with {parts} parts can mean \
-                     {parts} actions or the parts; return a tuple of {parts} arrays, one for \
-                     each part",
-                )));
-            }
-            if items.len() != parts {
-                return Ok(value.clone());
-            }
-            let columns = items
+            let given = match value.cast::<PyTuple>() {
+                Ok(given) if given.len() == parts => given,
+                Err(_) if !value.is_instance_of::<PyList>() => return Ok(value.clone()),
+                _ => {
+                    return Err(PyValueError::new_err(format!(
+                        "for a Tuple space of {parts} parts return a tuple of the parts, each \
+                         batched, as tuple(zip(*actions)) is, or a list of one tuple for each lane \
+                         or step, as list(actions) is; got a {} of {} items that is neither",
+                        value.get_type().name()?,
+                        value.len()?
+                    )));
+                }
+            };
+            let columns = given
                 .iter()
                 .zip(&spec.spaces)
-                .map(|(column, child)| by_parts(column, child))
+                .map(|(column, child)| by_parts(&column, child))
                 .collect::<PyResult<Vec<_>>>()?;
             Ok(PyTuple::new(py, columns)?.into_any())
         }
@@ -85,41 +92,56 @@ fn by_rows<'py>(
     rows: Vec<Bound<'py, PyAny>>,
     space: &SpaceSpec,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let Some(SpaceKind::Tuple(spec)) = space.spec.as_ref() else {
-        return Ok(PyList::new(py, rows)?.into_any());
-    };
-    let columns = spec
-        .spaces
-        .iter()
-        .enumerate()
-        .map(|(part, child)| {
-            let column = rows.iter().map(|row| row.get_item(part));
-            by_rows(py, column.collect::<PyResult<_>>()?, child)
-        })
-        .collect::<PyResult<Vec<_>>>()?;
-    Ok(PyTuple::new(py, columns)?.into_any())
+    match space.spec.as_ref() {
+        Some(SpaceKind::Tuple(spec)) => {
+            let column = |(part, child)| {
+                let column = rows.iter().map(|row| row.get_item(part));
+                by_rows(py, column.collect::<PyResult<_>>()?, child)
+            };
+            let columns = spec.spaces.iter().enumerate().map(column);
+            Ok(PyTuple::new(py, columns.collect::<PyResult<Vec<_>>>()?)?.into_any())
+        }
+        Some(SpaceKind::Dict(spec)) => {
+            let out = PyDict::new(py);
+            for row in &rows {
+                // Every key, so that the codec names one that the space does not declare.
+                out.update(row.cast::<PyDict>()?.as_mapping())?;
+            }
+            for (key, child) in spec.keys.iter().zip(&spec.spaces) {
+                if out.contains(key)? {
+                    let column = rows.iter().map(|row| row.get_item(key));
+                    out.set_item(key, by_rows(py, column.collect::<PyResult<_>>()?, child)?)?;
+                }
+            }
+            Ok(out.into_any())
+        }
+        _ => Ok(PyList::new(py, rows)?.into_any()),
+    }
 }
 
-/// Whether the nesting of `item` can be that of one action of `spec`.
+/// Whether the nesting of `item` is that of one action of `spec`.
 fn is_action(item: &Bound<'_, PyAny>, spec: &TupleSpec) -> bool {
+    item.is_instance_of::<PyTuple>() && has_parts(item, spec)
+}
+
+fn has_parts(item: &Bound<'_, PyAny>, spec: &TupleSpec) -> bool {
     sequence(item).is_some_and(|parts| {
         parts.len() == spec.spaces.len()
             && parts
                 .iter()
                 .zip(&spec.spaces)
                 .all(|(part, child)| match child.spec.as_ref() {
-                    Some(SpaceKind::Tuple(inner)) => is_action(part, inner),
+                    Some(SpaceKind::Tuple(inner)) => has_parts(part, inner),
                     _ => true,
                 })
     })
 }
 
-fn holds_tuple(space: &SpaceSpec) -> bool {
-    match space.spec.as_ref() {
-        Some(SpaceKind::Tuple(_)) => true,
-        Some(SpaceKind::Dict(spec)) => spec.spaces.iter().any(holds_tuple),
-        _ => false,
-    }
+fn nests(space: &SpaceSpec) -> bool {
+    matches!(
+        space.spec.as_ref(),
+        Some(SpaceKind::Tuple(_) | SpaceKind::Dict(_))
+    )
 }
 
 fn sequence<'py>(value: &Bound<'py, PyAny>) -> Option<Vec<Bound<'py, PyAny>>> {
