@@ -5,12 +5,12 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
+use common::echo::{group, resolve, value};
 use common::echo_contract;
 use rlmesh::binding::model::{ModelHandler, ModelObservation, PredictFrames};
-use rlmesh::lockstep::map::contract_to_json;
 use rlmesh::lockstep::{ModelBinding, ModelConnection, ModelService};
-use rlmesh_session::wire::{ModelEpisode, ModelGroup, ModelReply, ModelRequest, ModelResolve};
-use rlmesh_spaces::leaves::{decode_leaf_slab, encode_leaf_slab};
+use rlmesh_session::wire::{ModelReply, ModelRequest};
+use rlmesh_spaces::leaves::decode_leaf_slab;
 use rlmesh_spaces::{DType, EnvContract, SpaceValue, Tensor};
 
 struct Echo;
@@ -46,39 +46,6 @@ impl ModelHandler for Echo {
             actions: lanes,
         })
     }
-}
-
-fn value(v: f32) -> SpaceValue {
-    let bytes = [v, -v].iter().flat_map(|x| x.to_le_bytes()).collect();
-    SpaceValue::Box(Tensor::from_vec(bytes, vec![2], DType::Float32).unwrap())
-}
-
-fn group(route: &str, values: &[f32]) -> ModelGroup {
-    let rows: Vec<SpaceValue> = values.iter().map(|v| value(*v)).collect();
-    ModelGroup {
-        route: route.into(),
-        episodes: (0..rows.len())
-            .map(|i| ModelEpisode {
-                id: format!("{route}-{i}"),
-                seed: Some(i as i64),
-            })
-            .collect(),
-        observation: encode_leaf_slab(&rows, echo_contract().observation_space.as_ref().unwrap())
-            .unwrap(),
-        history: Vec::new(),
-        step: Some(0),
-        starts: Vec::new(),
-    }
-}
-
-fn resolve(route: &str, horizon: u32) -> ModelRequest {
-    ModelRequest::Resolve(ModelResolve {
-        route: route.into(),
-        contract_json: contract_to_json(&echo_contract()).to_string(),
-        replan_every: horizon,
-        delivers_history: false,
-        reads_advisories: false,
-    })
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

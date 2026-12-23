@@ -8,19 +8,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use common::echo::{group, joined, observation, resolve, value};
 use common::echo_contract;
 use common::toy::{Steps, Toy, links_to, model};
-use rlmesh::binding::model::{
-    EpisodeInfo, ModelHandler, ModelObservation, ModelRouteContext, ResolveOptions,
-};
+use rlmesh::binding::model::{ModelHandler, ModelObservation, ResolveOptions};
 use rlmesh::lockstep::pair::IN_PROCESS_WIRE_VAR;
 use rlmesh::lockstep::{
     ModelBinding, ModelConnection, ModelServerProbe, ModelService, ServedModel, model_dials,
 };
 use rlmesh::{EnvServer, EnvServerOptions, ModelServeOptions, RunOptions};
-use rlmesh_session::wire::{ModelEpisode, ModelGroup, ModelReply, ModelRequest, ModelResolve};
-use rlmesh_spaces::leaves::encode_leaf_slab;
-use rlmesh_spaces::{DType, SpaceValue, Tensor};
+use rlmesh_session::wire::{ModelReply, ModelRequest};
+use rlmesh_spaces::SpaceValue;
 use tokio_util::sync::CancellationToken;
 
 static ENV: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -77,74 +75,8 @@ async fn serve(name: &str, handler: Slow) -> (String, ModelServerProbe, Cancella
     (address, probe, cancel)
 }
 
-fn row() -> SpaceValue {
-    let bytes = [1.0_f32, -1.0]
-        .iter()
-        .flat_map(|x| x.to_le_bytes())
-        .collect();
-    SpaceValue::Box(Tensor::from_vec(bytes, vec![2], DType::Float32).unwrap())
-}
-
-fn encoded() -> Vec<bytes::Bytes> {
-    encode_leaf_slab(
-        &[row()],
-        echo_contract().observation_space.as_ref().unwrap(),
-    )
-    .unwrap()
-}
-
-fn observation(route: &str) -> ModelObservation {
-    ModelObservation {
-        observation: Some(encoded()),
-        route: ModelRouteContext {
-            env_id: route.into(),
-            episodes: vec![EpisodeInfo::default()],
-            ..ModelRouteContext::default()
-        },
-        num_envs: 1,
-        ..ModelObservation::default()
-    }
-}
-
 fn predict(route: &str) -> ModelRequest {
-    ModelRequest::Predict(vec![ModelGroup {
-        route: route.into(),
-        episodes: vec![ModelEpisode {
-            id: format!("{route}-0"),
-            seed: Some(0),
-        }],
-        observation: encoded(),
-        history: Vec::new(),
-        step: Some(0),
-        starts: Vec::new(),
-    }])
-}
-
-fn resolve(route: &str) -> ModelRequest {
-    ModelRequest::Resolve(ModelResolve {
-        route: route.into(),
-        contract_json: rlmesh::lockstep::map::contract_to_json(&echo_contract()).to_string(),
-        replan_every: 1,
-        delivers_history: false,
-        reads_advisories: false,
-    })
-}
-
-async fn resolved(model: ServedModel, route: &str) -> ServedModel {
-    model
-        .route_setup()
-        .unwrap()
-        .resolve_adapter(
-            route,
-            &echo_contract(),
-            ResolveOptions {
-                execution_horizon: 1,
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-    model
+    ModelRequest::Predict(vec![group(route, &[1.0])])
 }
 
 #[cfg(target_os = "linux")]
@@ -157,7 +89,7 @@ async fn a_cold_driver_reaches_its_first_predict_with_one_link_one_handshake_and
     assert_eq!(links_to(port), 0);
     let dials = model_dials();
 
-    let mut model = resolved(ServedModel::new(address, Duration::from_secs(10)), "a").await;
+    let mut model = joined(ServedModel::new(address, Duration::from_secs(10)), "a").await;
     let stats = probe.stats().unwrap();
     assert_eq!(model_dials(), dials + 1, "one dial");
     assert_eq!(links_to(port), 1, "one link");
@@ -165,7 +97,10 @@ async fn a_cold_driver_reaches_its_first_predict_with_one_link_one_handshake_and
     assert_eq!(stats.requests, 2, "the hello and the resolve: {stats:?}");
     assert_eq!(probe.live().len(), 1);
 
-    assert_eq!(model.predict(observation("a")).await.unwrap(), vec![row()]);
+    assert_eq!(
+        model.predict(observation("a")).await.unwrap(),
+        vec![value(1.0)]
+    );
     let stats = probe.stats().unwrap();
     assert_eq!(stats.handshakes, 1);
     assert_eq!(stats.requests, 3, "then the predict: {stats:?}");
@@ -196,8 +131,8 @@ async fn two_drivers_use_one_model_on_their_own_connections_and_one_failing_leav
         .unwrap();
     assert_eq!(probe.live().len(), 2, "two connections");
     assert_eq!(links_to(port), 2, "two links");
-    a.link.call(resolve("a"), None).await.unwrap();
-    b.link.call(resolve("b"), None).await.unwrap();
+    a.link.call(resolve("a", 1), None).await.unwrap();
+    b.link.call(resolve("b", 1), None).await.unwrap();
 
     let b_link = b.link.clone();
     let b_predict = tokio::spawn(async move { b_link.call(predict("b"), None).await });
@@ -247,7 +182,7 @@ async fn a_served_model_rests_silent_and_a_slow_predict_keeps_its_connection_unt
     );
     assert_eq!(links_to(port), 0);
 
-    let mut model = resolved(
+    let mut model = joined(
         ServedModel::new(address.clone(), Duration::from_secs(10)),
         "a",
     )
@@ -257,7 +192,10 @@ async fn a_served_model_rests_silent_and_a_slow_predict_keeps_its_connection_unt
     // Longer than a quarter of the idle timeout (30 s), when the first working notice is due.
     slow.pause(9_000);
     let started = Instant::now();
-    assert_eq!(model.predict(observation("a")).await.unwrap(), vec![row()]);
+    assert_eq!(
+        model.predict(observation("a")).await.unwrap(),
+        vec![value(1.0)]
+    );
     assert!(started.elapsed() >= Duration::from_secs(9));
     let after = probe.stats().unwrap();
     assert_eq!(after.handshakes, before.handshakes, "the same connection");
@@ -269,7 +207,7 @@ async fn a_served_model_rests_silent_and_a_slow_predict_keeps_its_connection_unt
     model.on_close().await.unwrap();
 
     slow.pause(5_000);
-    let mut bounded = resolved(
+    let mut bounded = joined(
         ServedModel::new(address, Duration::from_secs(10))
             .with_request_timeout(Duration::from_secs(1)),
         "b",
@@ -445,7 +383,7 @@ async fn drivers_share_a_model_connection_only_under_one_policy_whatever_ignored
         dial(&extended, None, false),
         dial(&address, Some(classical.clone()), false),
     ] {
-        models.push(resolved(model, &format!("r{}", models.len())).await);
+        models.push(joined(model, &format!("r{}", models.len())).await);
     }
     assert_eq!(
         model_dials(),
@@ -457,7 +395,7 @@ async fn drivers_share_a_model_connection_only_under_one_policy_whatever_ignored
         dial(&address, Some(classical.clone()), true),
         dial(&extended, Some(classical), true),
     ] {
-        models.push(resolved(model, &format!("r{}", models.len())).await);
+        models.push(joined(model, &format!("r{}", models.len())).await);
     }
     assert_eq!(
         model_dials(),

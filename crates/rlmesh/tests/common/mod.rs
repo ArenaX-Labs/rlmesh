@@ -1,6 +1,7 @@
 #![allow(dead_code, clippy::unwrap_used)]
 
 pub mod arm;
+pub mod echo;
 pub mod golden;
 pub mod toy;
 
