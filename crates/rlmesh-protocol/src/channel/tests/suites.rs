@@ -7,8 +7,8 @@ use crate::wire::version::{PAIR_REVISION, WIRE_REVISION};
 
 const NEWER: u32 = 77;
 
-/// A handshake request whose prologue binds `bound` (suite, offer) and whose fields say `sent`,
-/// as a newer peer or an attacker on the path would make it.
+/// The prologue binds `bound` and the fields say `sent`, as a newer peer or an attacker on the path
+/// would make it.
 fn crafted(
     rig: &Rig,
     bound: (u32, &[u32]),

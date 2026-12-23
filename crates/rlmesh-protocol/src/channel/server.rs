@@ -1,5 +1,3 @@
-//! The server's side: handshakes, candidates, live connections and their requests.
-
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::sync::{Arc, Weak};
 use bytes::Bytes;
@@ -29,29 +27,23 @@ use crate::wire::version::{
 };
 use crate::wire::{CtlError, CtlStatus, Epoch, LeaseToken, LockstepOp, ParticipantId};
 
-/// The transport's handle on one received query, which the server answers through
-/// [`ServerEvent::Send`] and ends through `Send { last: true }` or [`ServerEvent::Finish`].
+/// Answered through `ServerEvent::Send`, and ended by its `last` or by `ServerEvent::Finish`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct QueryId(pub u64);
 
-/// How many clients a server serves at once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Policy {
-    /// One live connection (an env). The same client's newer connection supersedes it; another
-    /// client is refused `BUSY`. A client is a static key and a name: every holder of one
-    /// address derives the same key, so the name tells them apart.
+    /// The same client's newer connection supersedes it; another client is refused `BUSY`. A client
+    /// is a static key and a name, since every holder of one address derives the same key.
     Exclusive,
-    /// Up to `max` live connections, each with its own keys (a model).
     Shared {
-        /// The most live connections.
         max: usize,
     },
 }
 
 impl Policy {
-    /// The unconfirmed handshakes a server of this policy holds by default: a few for an
-    /// exclusive server, four for each connection a shared one may hold, so every client of a
-    /// shared server dialling at once keeps its handshake.
+    /// Four for each connection a shared server may hold, so clients dialling at once all keep
+    /// their handshake.
     pub fn candidates(self) -> usize {
         match self {
             Self::Exclusive => DEFAULT_CANDIDATES,
@@ -62,15 +54,11 @@ impl Policy {
     }
 }
 
-/// Which clients' static keys a server accepts handshakes from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Clients {
-    /// Any key at all. The server's static key is public, so this admits anyone who can reach
-    /// the request key: on an exclusive server the first such client holds it `BUSY` for
-    /// everyone else, and with the default payload level (`MAC`) anyone on the path can read
-    /// calls and answers. Use it only where reaching the server is itself the access control.
+    /// The server's static key is public, so this admits anyone who can reach the request key; at
+    /// the `Mac` level anyone on the path can read calls and answers.
     Any,
-    /// Only these keys.
     Only(Vec<[u8; 32]>),
 }
 
@@ -83,42 +71,27 @@ impl Clients {
     }
 }
 
-/// A pair server's configuration.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServerConfig {
-    /// Where it serves.
     pub address: Address,
-    /// How many clients it serves at once.
     pub policy: Policy,
-    /// Which clients it accepts.
     pub clients: Clients,
-    /// The payload level it offers; control messages are always encrypted.
+    /// Control messages are always encrypted.
     pub security: Security,
-    /// The limits it states. An idle timeout under [`MIN_IDLE_TIMEOUT_MS`] is raised to it.
+    /// An idle timeout under `MIN_IDLE_TIMEOUT_MS` is raised to it.
     pub limits: ChannelLimits,
-    /// The bytes of replies it keeps per connection.
     pub reply_window_bytes: usize,
-    /// How many unconfirmed handshakes it holds (1 to [`MAX_CANDIDATES`]): when another arrives, the oldest
-    /// is dropped, and a hello under it is answered with the clear hint to redial
-    /// ([`read_retry_hint`](super::read_retry_hint)).
+    /// At the bound the oldest is dropped, and a hello under it gets the hint to redial.
     pub candidates: usize,
-    /// How long it holds an unconfirmed handshake.
     pub handshake_timeout_ns: u64,
-    /// Features it implements.
     pub supports: Vec<String>,
-    /// Features its clients must implement, by default [`PAIR_PARTS`].
     pub requires: Vec<String>,
-    /// The crypto suites it allows; each handshake reads this list once.
     pub suites: Suites,
-    /// Serve even though every allowed suite has a post-quantum key exchange and `security` is
-    /// integrity-only, which such a key exchange does not protect ([`ServerConfig::check`]).
+    /// Serve with post-quantum suites only, although they do not protect integrity-only payloads.
     pub post_quantum_integrity: bool,
 }
 
 impl ServerConfig {
-    /// The defaults for a server at `address` accepting `clients`: exclusive for an env, shared
-    /// up to [`DEFAULT_MAX_SHARED`] for a model, holding as many unconfirmed handshakes as its
-    /// policy suits ([`Policy::candidates`]).
     pub fn new(address: Address, clients: Clients) -> Self {
         let policy = match address.kind {
             ServerKind::Env => Policy::Exclusive,
@@ -142,12 +115,7 @@ impl ServerConfig {
         }
     }
 
-    /// Whether its suites and payload level may run together: a list whose every suite has a
-    /// post-quantum key exchange protects nothing integrity-only payloads carry, so it needs
-    /// `post_quantum_integrity`. A server whose configuration fails refuses every handshake.
-    ///
-    /// # Errors
-    /// The reason, for an operator.
+    /// A server whose configuration fails refuses every handshake.
     pub fn check(&self) -> Result<(), String> {
         let features = self.supports.len() + self.requires.len();
         if features > MAX_FEATURES {
@@ -174,116 +142,80 @@ impl ServerConfig {
     }
 }
 
-/// The answer to a handshake request: the bytes to reply on `hs`, and what they say.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HandshakeAnswer {
-    /// The encoded `HandshakeReply`: msg 2, or the refusal.
     pub reply: Vec<u8>,
-    /// The candidate's generation, or why it was refused.
+    /// The candidate's generation.
     pub result: Result<u32, CtlError>,
 }
 
-/// Why a live connection ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EndReason {
-    /// The client closed it.
     Closed,
-    /// The same client's connection of this generation took over.
     Superseded(u32),
-    /// No authenticated message for the idle timeout.
     Idle,
-    /// The transport reported the client gone ([`ChannelServer::peer_lost`]).
     PeerLost,
-    /// The server sealed the most replies one connection's keys allow; the client reconnects.
+    /// The server sealed the most replies one connection's keys allow: the client reconnects.
     Exhausted,
 }
 
-/// What the server asks its caller to do.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ServerEvent {
-    /// A connection is live: its hello authenticated and was welcomed.
     Opened {
-        /// Its generation.
         generation: u32,
-        /// The client's name.
         client: ParticipantId,
-        /// The client's static key.
         key: [u8; 32],
-        /// The crypto suite its handshake ran.
         suite: Suite,
-        /// Its payload level.
         security: Security,
     },
-    /// Run `operation` for request `request_id` of connection `generation`, then answer it
-    /// with [`ChannelServer::reply`].
     Run {
-        /// The connection.
         generation: u32,
-        /// The request.
         request_id: u64,
-        /// What to run.
         operation: Operation,
     },
-    /// Reply `message` on `query`, in order; when `last`, the query is done.
+    /// In order; `last` ends the query.
     Send {
-        /// The query.
         query: QueryId,
-        /// The reply, to seal outside the server's lock.
+        /// Seal it outside the server's lock.
         message: Outgoing,
-        /// The query's final reply.
         last: bool,
     },
-    /// Reply the clear `reply` on `query` and end it: the unauthenticated hint that the
-    /// handshake a hello confirms was dropped, so its client redials.
+    /// Clear and unauthenticated: the handshake a hello confirms was dropped, so its client
+    /// redials.
     Hint {
-        /// The query.
         query: QueryId,
-        /// The encoded hint, sent as it is.
         reply: Vec<u8>,
     },
-    /// The query is done with no further reply: drop it.
+    /// No further reply: drop the query.
     Finish {
-        /// The query.
         query: QueryId,
     },
-    /// Stop running request `request_id` of connection `generation`; a reply to it is ignored.
+    /// A reply to it is ignored.
     Cancel {
-        /// The connection.
         generation: u32,
-        /// The request.
         request_id: u64,
     },
-    /// Connection `generation` ended: stop running `cancelled`, whose queries are finished.
+    /// The queries of `cancelled` are finished.
     Ended {
-        /// The connection.
         generation: u32,
-        /// Why.
         reason: EndReason,
-        /// Its requests still running.
         cancelled: Vec<u64>,
     },
 }
 
-/// What a server dropped without answering.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ServerCounters {
-    /// Sealed messages under a key id no candidate or live connection holds: unknown,
-    /// superseded, closed or expired.
+    /// No candidate or live connection holds the key id.
     pub unknown_key: u64,
-    /// Sealed messages that failed to open: forged, replayed or another key's.
+    /// Forged, replayed or another key's.
     pub unauthenticated: u64,
-    /// Messages that opened but did not decode, came under the wrong kind, or were not a hello
-    /// on a candidate.
+    /// Opened, but undecodable, of the wrong kind, or not a hello on a candidate.
     pub malformed: u64,
-    /// Handshakes refused.
     pub refused_handshakes: u64,
-    /// Candidates dropped for a newer one at the bound.
     pub candidates_evicted: u64,
-    /// Hellos under a dropped candidate answered with the clear hint to redial.
     pub retry_hints: u64,
-    /// Candidates dropped unconfirmed after the handshake timeout.
     pub candidates_expired: u64,
-    /// Handshakes refused unrun because they named another server on the shared `hs`.
+    /// They named another server on the shared `hs`.
     pub elsewhere: u64,
 }
 
@@ -292,9 +224,9 @@ struct Candidate {
     name: ParticipantId,
     key: [u8; 32],
     suite: Suite,
-    /// The offer its handshake carried, for an exact replay.
+    /// For an exact replay.
     offer: Vec<u32>,
-    /// Its msg 1 and the msg 2 that answered it, for an exact replay.
+    /// For an exact replay.
     msg1: Vec<u8>,
     msg2: Vec<u8>,
     up_key_id: u32,
@@ -305,17 +237,17 @@ struct Candidate {
 
 struct Running {
     query: QueryId,
-    /// The sealed `seq` of the attempt that owns `query`.
+    /// Of the attempt that owns `query`.
     seq: u64,
     answers: Vec<Stored>,
     bytes: usize,
-    /// Whether `answers` holds every reply so far; once a prefix overflows it is dropped.
+    /// Whether `answers` holds every reply so far: past the byte bound they are dropped.
     replayable: bool,
     next_index: u32,
     last_sent_ns: u64,
 }
 
-/// Control acknowledgements a connection keeps for a retried keep-alive or cancel.
+/// For a retried keep-alive or cancel.
 const CONTROL_ACKS: usize = 16;
 
 struct Connection {
@@ -327,17 +259,17 @@ struct Connection {
     up: SealReceiver,
     down: SealSender,
     last_heard_ns: u64,
-    /// When its last authenticated message came: link motion holds it only so long past it.
+    /// Link motion holds the connection only so long past it.
     last_message_ns: u64,
-    /// Calls run in id order (an env); otherwise within [`ReplayWindow`]'s reach.
+    /// Calls run in id order (an env), otherwise within the replay window's reach.
     ordered: bool,
     calls: ReplayWindow,
     controls: ReplayWindow,
-    /// Calls cancelled before they arrived.
+    /// Before they arrived.
     cancelled: BTreeSet<u64>,
     acks: VecDeque<(u64, Stored)>,
     running: BTreeMap<u64, Running>,
-    /// The bytes of `running`'s kept answers.
+    /// Of `running`'s kept answers.
     retained: usize,
     done: ReplyWindow,
     /// A part handed over to send is wanted while its request's entry lives.
@@ -356,8 +288,7 @@ fn wanted_again(parted: &mut BTreeMap<u64, Arc<()>>, id: u64) -> Weak<()> {
 }
 
 impl Connection {
-    /// Records call `id` as arrived: false if it may not run (seen, too old, or below the
-    /// highest call of an ordered connection).
+    /// False if it may not run: seen, too old, or below the highest call of an ordered connection.
     fn arrive(&mut self, id: u64) -> bool {
         if self.ordered && id <= self.calls.high() {
             return false;
@@ -419,12 +350,9 @@ enum Dropped {
     Malformed,
 }
 
-/// The most features (supported and required together) a server states in its accept.
 pub const MAX_FEATURES: usize = 32;
-/// The longest feature a server states, in bytes.
 pub const MAX_FEATURE_BYTES: usize = 128;
 
-/// A handshake refused: the refusal, and whether its reply names the server's suites.
 struct Refusal {
     err: CtlError,
     name_suites: bool,
@@ -439,8 +367,7 @@ impl From<CtlError> for Refusal {
     }
 }
 
-/// The suite of a pair handshake: its choice, when the offer is canonical and the choice is the
-/// best suite of the offer that `allowed` holds; otherwise the refusal, naming `allowed`.
+/// The choice must be the best suite of the offer that `allowed` holds.
 fn choose(
     address: &Address,
     request: &crate::wire::channel::ChannelHandshake,
@@ -498,7 +425,6 @@ enum Decoded {
     },
 }
 
-/// Decodes an authenticated `msg`, only if its body is within `max_body` bytes.
 fn decode(header: Header, msg: Vec<u8>, max_body: u32) -> Result<Decoded, Dropped> {
     let len = msg.len();
     let body = &msg[HEADER_LEN..len - TAG_LEN];
@@ -530,7 +456,6 @@ fn decode(header: Header, msg: Vec<u8>, max_body: u32) -> Result<Decoded, Droppe
     })
 }
 
-/// Decodes an authenticated body held where it arrived, as [`decode`] does.
 fn decode_received<B: bytes::Buf + Clone>(
     header: Header,
     body: B,
@@ -566,8 +491,7 @@ fn decode_received<B: bytes::Buf + Clone>(
     })
 }
 
-/// A sealed request on its way in ([`ChannelServer::inbound`]): [`open`](Self::open) it
-/// without the server's lock, then hand it to [`ChannelServer::receive_inbound`].
+/// `open` it without the server's lock, then hand it to `receive_inbound`.
 pub struct Inbound {
     step: Step,
 }
@@ -608,8 +532,7 @@ impl core::fmt::Debug for Inbound {
 }
 
 impl Inbound {
-    /// The key and kind it came under, once its header was read: each pair is admitted in its
-    /// own order.
+    /// Each key and kind is admitted in its own order.
     pub fn lane(&self) -> Option<(u32, Kind)> {
         match &self.step {
             Step::Opening { opening, .. } | Step::OpeningReceived { opening, .. } => {
@@ -620,8 +543,7 @@ impl Inbound {
         }
     }
 
-    /// Verifies (and decrypts) the message and decodes it: the pass over its whole body,
-    /// which needs no access to the server.
+    /// The pass over the whole body, which needs no access to the server.
     #[must_use]
     pub fn open(self) -> Self {
         let (mut msg, opening, keyexpr, max_body) = match self.step {
@@ -676,7 +598,7 @@ fn undecodable(why: &WireError) -> CtlError {
     )
 }
 
-/// Zeroes the session authority fields a pair ignores, so a handler cannot act on them.
+/// A pair ignores the session's authority fields: a handler must not act on them.
 fn strip_authority(operation: &mut Operation) {
     if let Operation::Env(env) = operation {
         env.request_id = 0;
@@ -720,8 +642,7 @@ fn final_reply(request_id: u64, result: Result<Option<ChannelBody>, CtlError>) -
     }
 }
 
-/// Sends `reply` on `query`, its sequence number taken: false, with nothing sent, once the
-/// sender is exhausted.
+/// False, with nothing sent, once the sender is exhausted.
 #[must_use]
 fn send(
     down: &mut SealSender,
@@ -742,7 +663,7 @@ fn send(
     )
 }
 
-/// [`send`] for a query no running request owns: it is finished if the seal fails.
+/// For a query no running request owns.
 fn send_or_finish(
     down: &mut SealSender,
     keyexpr: &Arc<str>,
@@ -780,7 +701,6 @@ fn send_all(
     })
 }
 
-/// A pair server: see the [module docs](super).
 pub struct ChannelServer {
     identity: StaticKeypair,
     config: ServerConfig,
@@ -788,8 +708,7 @@ pub struct ChannelServer {
     last_generation: u32,
     last_key_id: u32,
     candidates: VecDeque<Candidate>,
-    /// The up key ids of candidates dropped at the bound, newest last, each answered with one
-    /// hint at most.
+    /// Newest last, each answered with one hint at most.
     evicted: VecDeque<u32>,
     live: Vec<Connection>,
     counters: ServerCounters,
@@ -809,7 +728,6 @@ impl core::fmt::Debug for ChannelServer {
 }
 
 impl ChannelServer {
-    /// A server with static key `identity`, serving as `config` says.
     pub fn new(identity: StaticKeypair, mut config: ServerConfig) -> Self {
         config.limits.idle_timeout_ms = config.limits.idle_timeout_ms.max(MIN_IDLE_TIMEOUT_MS);
         config.candidates = config.candidates.clamp(1, MAX_CANDIDATES);
@@ -827,50 +745,40 @@ impl ChannelServer {
         }
     }
 
-    /// Its configuration, with the idle timeout at least the floor.
     pub fn config(&self) -> &ServerConfig {
         &self.config
     }
 
-    /// The key it answers requests on (`l/{name}` or `m/{name}`).
     pub fn request_key(&self) -> &str {
         &self.request_key
     }
 
-    /// What it dropped without answering.
     pub fn counters(&self) -> ServerCounters {
         self.counters
     }
 
-    /// The generations of its live connections, oldest first.
     pub fn live(&self) -> Vec<u32> {
         self.live.iter().map(|c| c.generation).collect()
     }
 
-    /// The name and static key of live connection `generation`'s client.
     pub fn client(&self, generation: u32) -> Option<(&ParticipantId, &[u8; 32])> {
         self.connection(generation).map(|c| (&c.name, &c.key))
     }
 
-    /// The crypto suite live connection `generation`'s handshake ran.
     pub fn suite(&self, generation: u32) -> Option<Suite> {
         self.connection(generation).map(|c| c.suite)
     }
 
-    /// The key live connection `generation`'s replies are sealed under
-    /// ([`Outgoing::key_id`]).
     pub fn down_key_id(&self, generation: u32) -> Option<u32> {
         self.connection(generation).map(|c| c.down.key_id())
     }
 
-    /// Seals `reply` under live connection `generation`'s down key as it is, bypassing every
-    /// check, as another implementation might.
+    /// Bypasses every check, as another implementation might.
     #[cfg(test)]
     pub(super) fn seal_raw(&mut self, generation: u32, reply: &ChannelReply) -> Vec<u8> {
         self.seal_as(generation, stored(reply).kind, reply)
     }
 
-    /// [`seal_raw`](Self::seal_raw) under `kind`, whatever the reply is.
     #[cfg(test)]
     pub(super) fn seal_as(
         &mut self,
@@ -881,7 +789,6 @@ impl ChannelServer {
         self.seal_bytes(generation, kind, &codec::encode_channel_reply(reply))
     }
 
-    /// Seals `body` under `kind` as it is.
     #[cfg(test)]
     pub(super) fn seal_bytes(
         &mut self,
@@ -911,7 +818,6 @@ impl ChannelServer {
         running.expect("running").next_index = index;
     }
 
-    /// How many handshakes wait for their hello.
     pub fn candidates(&self) -> usize {
         self.candidates.len()
     }
@@ -928,15 +834,8 @@ impl ChannelServer {
         self.live.iter().find(|c| c.generation == generation)
     }
 
-    /// Answers a `HandshakeRequest` received on `hs` at `now_ns`: msg 2 carrying the accept and
-    /// a new candidate, or a refusal (`INVALID_REQUEST` for bytes that are not one,
-    /// `INCOMPATIBLE` for another profile or pair revision, `UNAUTHENTICATED` for a msg 1 that
-    /// fails to authenticate or a client key it does not accept, `UNSUPPORTED` once every
-    /// generation or key id is used).
-    ///
-    /// A request that names another server is refused `UNAUTHENTICATED` at once, before any key
-    /// exchange: on the shared `hs` the named server's msg 2 is the answer that authenticates,
-    /// and this refusal reaches the client only when no such server answers.
+    /// A request that names another server is refused before any key exchange: on the shared `hs`
+    /// only the named server's msg 2 authenticates.
     pub fn handshake(&mut self, rng: &mut dyn Rng, request: &[u8], now_ns: u64) -> HandshakeAnswer {
         let suites = self.config.suites.clone();
         let decoded = Self::read_handshake(request);
@@ -979,7 +878,7 @@ impl ChannelServer {
         }
     }
 
-    /// The size bound, then one decoding whose repeated fields are bounded before they are read.
+    /// The size bound first, then repeated fields are bounded before they are read.
     fn read_handshake(request: &[u8]) -> Result<crate::wire::channel::ChannelHandshake, Refusal> {
         if request.len() > MAX_HANDSHAKE_REQUEST_BYTES {
             return Err(refused(
@@ -992,8 +891,8 @@ impl ChannelServer {
             .map_err(|err| refused(CtlStatus::InvalidRequest, err).into())
     }
 
-    /// Checks, after the size bound, the decoding and the named server: the profile, the pair
-    /// revision, the suite rule, the suite's msg 1 length, then the handshake.
+    /// The profile, the pair revision, the suites and msg 1's length are all checked before the
+    /// handshake runs.
     fn accept(
         &mut self,
         rng: &mut dyn Rng,
@@ -1116,7 +1015,7 @@ impl ChannelServer {
         Ok((msg2, generation))
     }
 
-    /// Ends every connection idle at `now_ns`, so nothing later in the same call reaches it.
+    /// First, so nothing later in the same call reaches an idle connection.
     fn expire_idle(&mut self, now_ns: u64, out: &mut Vec<ServerEvent>) {
         let idle = self.idle_ns();
         while let Some(at) = self
@@ -1135,8 +1034,8 @@ impl ChannelServer {
         self.evicted.push_back(up_key_id);
     }
 
-    /// A hello under a candidate dropped at the bound: the clear hint to redial, once. Any
-    /// other message under a key id it does not hold is dropped unanswered.
+    /// A hello under a dropped candidate gets the hint to redial, once; anything else is dropped
+    /// unanswered.
     fn unknown(&mut self, header: Option<Header>, query: QueryId, out: &mut Vec<ServerEvent>) {
         let evicted = header
             .filter(|header| header.kind == Kind::ChannelControl)
@@ -1160,20 +1059,14 @@ impl ChannelServer {
         self.counters.candidates_expired += (before - self.candidates.len()) as u64;
     }
 
-    /// Takes a sealed request received on the request key as `query` at `now_ns`: the three
-    /// steps of [`inbound`](Self::inbound), [`Inbound::open`] and
-    /// [`receive_inbound`](Self::receive_inbound) in one.
-    ///
-    /// Every query ends in exactly one `Send { last: true }` or `Finish`, from this call or a
-    /// later one. A message under an unknown key id, or one that fails to open or decode, is
-    /// counted ([`counters`](Self::counters)) and finished unanswered.
+    /// Every query ends in exactly one `Send { last: true }` or `Finish`, from this call or a later
+    /// one.
     pub fn receive(&mut self, query: QueryId, msg: Vec<u8>, now_ns: u64) -> Vec<ServerEvent> {
         let inbound = self.inbound(msg).open();
         self.receive_inbound(query, inbound, now_ns)
     }
 
-    /// Starts taking a sealed request: finds its key and checks its header and replay window,
-    /// without a pass over its body. [`Inbound::open`] it next, outside the server's lock.
+    /// Checks the header and the replay window only; `open` it next, outside the server's lock.
     pub fn inbound(&self, msg: Vec<u8>) -> Inbound {
         let Ok(header) = Header::parse(&msg) else {
             return Inbound {
@@ -1204,8 +1097,7 @@ impl ChannelServer {
         Inbound { step }
     }
 
-    /// [`inbound`](Self::inbound) for a request held in the buffers it arrived in: an
-    /// integrity-only one is verified there and never joined into one buffer.
+    /// An integrity-only request is verified in the buffers it arrived in.
     pub fn inbound_received(&self, msg: Box<dyn Received>) -> Inbound {
         let Ok(header) = read(msg.as_ref(), Header::parse_segments) else {
             return Inbound {
@@ -1236,9 +1128,7 @@ impl ChannelServer {
         Inbound { step }
     }
 
-    /// Takes a request [`inbound`](Self::inbound) gave as `query` at `now_ns` (opening it
-    /// first if it was not), as [`receive`](Self::receive) does. A connection that ended
-    /// meanwhile drops it, counted as an unknown key.
+    /// A connection that ended meanwhile drops it, counted as an unknown key.
     pub fn receive_inbound(
         &mut self,
         query: QueryId,
@@ -1248,8 +1138,7 @@ impl ChannelServer {
         self.receive_into(query, inbound, now_ns, Vec::with_capacity(1))
     }
 
-    /// [`receive_inbound`](Self::receive_inbound), its events appended to `out`, so a caller
-    /// that keeps `out` allocates nothing for them.
+    /// A caller that keeps `out` allocates nothing for the events.
     pub fn receive_inbound_into(
         &mut self,
         query: QueryId,
@@ -1436,9 +1325,8 @@ impl ChannelServer {
         self.live.push(connection);
     }
 
-    /// Whether `candidate` may go live under the policy: `None`, after ending the connection
-    /// it supersedes and dropping its identity's older candidates, or the refusal. An identity
-    /// is a static key and a client name: every holder of one address derives the same key.
+    /// `None`: it may go live, and its identity's older connection and candidates are gone. An
+    /// identity is a static key and a name, since every holder of one address derives the same key.
     fn admit(&mut self, candidate: &Candidate, out: &mut Vec<ServerEvent>) -> Option<CtlError> {
         let server = &self.config.address.server;
         match self.config.policy {
@@ -1492,8 +1380,7 @@ impl ChannelServer {
         }
     }
 
-    /// Ends live connection `at`, whose sender is exhausted, after finishing `query` unless a
-    /// running request owns it (the end finishes those).
+    /// Finishes `query` unless a running request owns it: the end finishes those.
     fn exhausted(&mut self, at: usize, query: QueryId, out: &mut Vec<ServerEvent>) {
         if !self.live[at].running.values().any(|r| r.query == query) {
             out.push(ServerEvent::Finish { query });
@@ -1501,8 +1388,7 @@ impl ChannelServer {
         self.end(at, EndReason::Exhausted, out);
     }
 
-    /// Takes a message for live connection `at`: false if a reply to `query` could not be
-    /// sealed.
+    /// False if a reply to `query` could not be sealed.
     fn serve(
         &mut self,
         at: usize,
@@ -1681,12 +1567,8 @@ impl ChannelServer {
         true
     }
 
-    /// Answers request `request_id` of connection `generation` at `now_ns` with an answer
-    /// (`last` when it is the request's final one) or a refusal (always final). Nothing is
-    /// sent for a request that is no longer running: cancelled, or its connection ended.
-    ///
-    /// The answers of a running request are kept for a retry up to the reply window's bytes;
-    /// past that they are dropped and a retry of it is refused `EXPIRED`.
+    /// Nothing is sent for a request that is no longer running. Answers past the reply window's
+    /// bytes are not kept, and a retry of the request is then refused `EXPIRED`.
     pub fn reply(
         &mut self,
         generation: u32,
@@ -1705,8 +1587,7 @@ impl ChannelServer {
         )
     }
 
-    /// [`reply`](Self::reply), its events appended to `out`, so a caller that keeps `out`
-    /// allocates nothing for them.
+    /// A caller that keeps `out` allocates nothing for the events.
     pub fn reply_into(
         &mut self,
         generation: u32,
@@ -1814,8 +1695,6 @@ impl ChannelServer {
         out
     }
 
-    /// Advances to `now_ns`: drops expired candidates, closes idle connections and sends a
-    /// working notice for each request that has had no reply for a quarter of the idle timeout.
     pub fn tick(&mut self, now_ns: u64) -> Vec<ServerEvent> {
         let mut out = Vec::with_capacity(1);
         self.expire(now_ns);
@@ -1856,8 +1735,7 @@ impl ChannelServer {
         out
     }
 
-    /// When [`tick`](Self::tick) next has work: a candidate expiring, a connection going idle
-    /// or a working notice falling due. A time past `u64::MAX` never falls due.
+    /// A time past `u64::MAX` never falls due.
     pub fn next_deadline(&self) -> Option<u64> {
         let idle = self.idle_ns();
         let period = self.working_ns();
@@ -1874,12 +1752,8 @@ impl ChannelServer {
         candidates.chain(connections).min()
     }
 
-    /// The transport saw each `(generation, at_ns)` connection's client move bytes on its link
-    /// at `at_ns`, while no message of it could arrive yet (a large request still on its way):
-    /// its idle timeout counts from then, as from an authenticated message, but motion counts
-    /// only up to `hold_ns` after its last authenticated message. Unknown generations are
-    /// ignored. Returns when the first live connection falls idle from then on: a transport
-    /// passes no motion (`&[]`) to learn whether any is due before it looks at its links.
+    /// Motion counts only up to `hold_ns` after a connection's last authenticated message. Returns
+    /// when the first live one falls idle; `&[]` only asks.
     pub fn peer_active(&mut self, seen: &[(u32, u64)], hold_ns: u64) -> Option<u64> {
         let idle = self.idle_ns();
         let mut seen = seen.to_vec();
@@ -1900,7 +1774,6 @@ impl ChannelServer {
             .min()
     }
 
-    /// The transport reports connection `generation`'s client gone: the connection ends.
     pub fn peer_lost(&mut self, generation: u32) -> Vec<ServerEvent> {
         let mut out = Vec::with_capacity(1);
         if let Some(at) = self.live.iter().position(|c| c.generation == generation) {

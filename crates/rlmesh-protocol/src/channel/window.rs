@@ -1,13 +1,10 @@
-//! A connection's completed requests and their replies, kept for a retry: bounded by count
-//! and by bytes, the oldest completed first out.
-
 use alloc::collections::VecDeque;
 
 use super::Plain;
 use crate::crypto::Kind;
 use crate::prelude::*;
 
-/// One reply as sent: its kind and its encoded `ChannelReply`, sealed again for each send.
+/// Encoded, and sealed again for each send.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Stored {
     pub(super) kind: Kind,
@@ -43,8 +40,8 @@ impl ReplyWindow {
             .map(|(_, replies)| replies.as_slice())
     }
 
-    /// Keeps `replies`, or an empty entry (completed, its replies not kept) when they alone
-    /// are over the byte bound, dropping the oldest entries until both bounds hold.
+    /// Replies that alone are over the byte bound leave an empty entry: completed, with nothing to
+    /// replay.
     pub(super) fn insert(&mut self, request_id: u64, mut replies: Vec<Stored>) {
         if self.max == 0 {
             return;

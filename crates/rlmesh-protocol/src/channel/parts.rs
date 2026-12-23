@@ -1,5 +1,3 @@
-//! An answer over [`PART_BYTES`] in several replies: cut on the server, joined on the client.
-
 use alloc::collections::VecDeque;
 use core::ops::Range;
 
@@ -126,7 +124,7 @@ impl core::fmt::Debug for Joining {
 }
 
 impl Joining {
-    /// The whole answer once its last part is in. A wrong part leaves `joining` as it was.
+    /// A wrong part leaves `joining` as it was.
     pub(super) fn take(
         joining: &mut Option<Self>,
         part: &ChannelPart,
@@ -175,17 +173,13 @@ impl Joining {
     }
 }
 
-/// An answer all of whose parts arrived.
 pub struct Joined {
     parts: Vec<Data>,
     server: ServerKind,
 }
 
 impl Joined {
-    /// Reads it, which copies all of it: not under the client's lock.
-    ///
-    /// # Errors
-    /// [`WireError`] for parts that join to no answer of its server's kind.
+    /// Copies all of it: not under the client's lock.
     pub fn answer(&self) -> Result<Answer, WireError> {
         let mut segments = Vec::new();
         for part in &self.parts {

@@ -189,10 +189,9 @@ fn a_working_notice_after_the_last_reply_is_stray() {
     );
 }
 
-/// Field 900 set to 1, which no message here defines.
+/// No message here defines field 900.
 const LATER_FIELD: [u8; 3] = [0xa0, 0x38, 1];
 
-/// The live connection still runs a call.
 fn still_serves(rig: &mut Rig, client: &mut ChannelClient) {
     let out = client.request(step(9), rig.now).expect("request");
     let (events, _) = rig.send(&out.message);

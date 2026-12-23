@@ -28,7 +28,6 @@ fn client(rig: &Rig, allowed: Suites, guess: Option<Suite>) -> ClientConfig {
     config
 }
 
-/// Dials as a client would: once, then once more with the suite a refusal points to.
 fn dial_with_one_redial(
     rig: &mut Rig,
     config: ClientConfig,

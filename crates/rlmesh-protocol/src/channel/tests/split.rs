@@ -161,7 +161,6 @@ fn frame_of(answer: &Answer) -> &bytes::Bytes {
     }
 }
 
-/// Cuts `msg` into pieces of `cut` bytes, as a transport may hand it over.
 fn pieces(msg: &[bytes::Bytes], cut: usize) -> Vec<bytes::Bytes> {
     let whole = bytes::Bytes::from(msg.concat());
     (0..whole.len())
