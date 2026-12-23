@@ -574,3 +574,22 @@ async fn a_server_defaults_to_integrity_on_loopback_and_encrypted_elsewhere_unle
     })
     .await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_driver_refuses_an_env_whose_chunk_its_server_cannot_hand_over() {
+    let description = LockstepDescription {
+        clocks: vec![ClockMode::Stepped],
+        chunk_ticks: 16,
+        lanes: 1,
+        ..LockstepDescription::default()
+    };
+    let earlier_build = ListenOptions {
+        supports: vec!["env.describe".into(), "replies.several".into()],
+        ..ListenOptions::default()
+    };
+    let serving = describing_as(description, earlier_build).await;
+    let refused = rlmesh::lockstep::connect(&serving.invite().unwrap(), over_the_wire()).await;
+    let why = refused.err().expect("refused").to_string();
+    assert!(why.contains("cannot hand them over"), "{why}");
+    serving.close().await;
+}
