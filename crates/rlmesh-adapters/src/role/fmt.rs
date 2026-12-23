@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use crate::role::roles::registry::is_known_role;
+use crate::roles::registry::is_known_role;
 use crate::spec::{AcceptSet, RotationEncoding};
 use rlmesh_protocol::spec::rotation::Rotation;
 

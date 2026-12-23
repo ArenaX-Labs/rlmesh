@@ -7,8 +7,8 @@ use crate::role::fmt::quoted;
 use crate::role::frames::{Attr, FrameRef, Provenance};
 use crate::role::path::NodePath;
 use crate::role::plan::{ActionPlan, AppliedProjection, Binding, ObsPlan};
-use crate::role::roles::registry;
 use crate::role::{action, custom, image, state, text};
+use crate::roles::registry;
 use crate::spec::{
     AcceptSet, Actuator, Custom, EnvFeature, EnvFeatures, EnvImage, EnvState, EnvText, Image,
     ModelLeaf, ModelSpec, PartSource, State, Text,

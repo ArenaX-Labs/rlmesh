@@ -9,13 +9,13 @@ mod join;
 mod keys;
 mod resolve;
 mod role;
+pub mod roles;
 mod rotations;
 mod space_json;
 mod space_view;
 mod spec;
 mod stateful;
 
-pub use crate::role::roles;
 use crate::role::{path, plan as plans};
 use rlmesh_spaces::advisory;
 

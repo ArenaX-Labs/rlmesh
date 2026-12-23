@@ -308,7 +308,6 @@ def test_role_constants_match_rust_crate():
         / "crates"
         / "rlmesh-adapters"
         / "src"
-        / "role"
         / "roles"
     )
     rust_roles: dict[str, str] = {}

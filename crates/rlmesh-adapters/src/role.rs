@@ -9,7 +9,6 @@ pub mod frames;
 mod image;
 pub mod path;
 pub mod plan;
-pub mod roles;
 mod state;
 mod text;
 
