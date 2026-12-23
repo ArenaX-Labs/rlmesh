@@ -233,45 +233,34 @@ pub unsafe extern "C" fn rlmesh_ext_unregister_entrypoint(
         out_removed.write(removed)
     })
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_adapters_tag(
-    p: *mut crate::env_api::RLMeshEnv,
-    tags: Handle<RLMeshEnvTags>,
-    o: *const RLMeshTagOptions,
-) -> RLMeshStatus {
-    guard(|| {
-        let h = unsafe { p.as_mut() }.ok_or_else(|| CapiError::invalid_arg("null env"))?;
-        let _claim = crate::env_api::Claim::new(&h.leased)?;
-        let tags = tags.require("tags")?;
-        let options = if o.is_null() {
-            a::TagOptions::default()
-        } else {
-            unsafe { parse_tag_options(o) }?
-        };
-        let tagged = a::tag(Arc::clone(&h.inner), &tags.0, options)
-            .map_err(|e| CapiError::from(e.into_parts().1))?;
-        h.inner = Arc::new(Mutex::new(Box::new(tagged)));
-        Ok(())
-    })
+macro_rules! tag {
+    ($name:ident, $env:ty, $tag:path) => {
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $name(
+            p: *mut $env,
+            tags: Handle<RLMeshEnvTags>,
+            o: *const RLMeshTagOptions,
+        ) -> RLMeshStatus {
+            guard(|| {
+                let h = unsafe { p.as_mut() }.ok_or_else(|| CapiError::invalid_arg("null env"))?;
+                let _claim = crate::env_api::Claim::new(&h.leased)?;
+                let tags = tags.require("tags")?;
+                let options = if o.is_null() {
+                    a::TagOptions::default()
+                } else {
+                    unsafe { parse_tag_options(o) }?
+                };
+                let tagged = $tag(Arc::clone(&h.inner), &tags.0, options)
+                    .map_err(|e| CapiError::from(e.into_parts().1))?;
+                h.inner = Arc::new(Mutex::new(Box::new(tagged)));
+                Ok(())
+            })
+        }
+    };
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_adapters_tag_vector(
-    p: *mut crate::env_api::RLMeshVectorEnv,
-    tags: Handle<RLMeshEnvTags>,
-    o: *const RLMeshTagOptions,
-) -> RLMeshStatus {
-    guard(|| {
-        let h = unsafe { p.as_mut() }.ok_or_else(|| CapiError::invalid_arg("null env"))?;
-        let _claim = crate::env_api::Claim::new(&h.leased)?;
-        let tags = tags.require("tags")?;
-        let options = if o.is_null() {
-            a::TagOptions::default()
-        } else {
-            unsafe { parse_tag_options(o) }?
-        };
-        let tagged = a::tag_vector(Arc::clone(&h.inner), &tags.0, options)
-            .map_err(|e| CapiError::from(e.into_parts().1))?;
-        h.inner = Arc::new(Mutex::new(Box::new(tagged)));
-        Ok(())
-    })
-}
+tag!(rlmesh_adapters_tag, crate::env_api::RLMeshEnv, a::tag);
+tag!(
+    rlmesh_adapters_tag_vector,
+    crate::env_api::RLMeshVectorEnv,
+    a::tag_vector
+);
