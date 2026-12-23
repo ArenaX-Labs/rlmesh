@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use crate::advisory::Advisory;
+use crate::binder::apply::cast;
 use crate::binder::bind::{LeafKey, Projections, Result, dtype, err, find_leaf};
 use crate::binder::error::ErrorCode;
 use crate::binder::fmt::{quoted, quoted_leaf_keys};
@@ -11,7 +12,7 @@ use crate::host::RESAMPLES;
 use crate::roles::registry;
 use crate::spec::{CHANNEL_ORDERS, CROP_MODES, EnvImage, Image, StackPad};
 use rlmesh_protocol::spec::controller::{ImageLayout, Resample};
-use rlmesh_protocol::spec::image::crop_cut;
+use rlmesh_protocol::spec::image::{crop_cut, normalise_table};
 use rlmesh_protocol::spec::plan::Fit;
 use rlmesh_protocol::spec::projection::Projection;
 use rlmesh_protocol::wire::part::DType;
@@ -86,7 +87,11 @@ pub(super) fn check_image(input: &Image, at: &str) -> Result<CheckedImage> {
             slice: input.crop_mode == "slice",
         });
     let dtype = dtype(&input.dtype, at)?;
-    if input.normalize.range().is_some() && !dtype.is_float() {
+    let whole = |(low, high)| {
+        let levels = normalise_table(low, high).map(f64::from);
+        cast(&levels, vec![256], dtype).is_ok()
+    };
+    if !input.normalize.range().is_none_or(whole) {
         return Err(err(
             ErrorCode::Unsupported,
             format!("model input {at}: normalize needs a float dtype; set dtype=\"float32\""),

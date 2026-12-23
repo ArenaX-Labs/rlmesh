@@ -274,6 +274,27 @@ fn every_fit_upscaling_names_the_model_knob_and_the_env_camera() {
 }
 
 #[test]
+fn normalize_refuses_an_integer_dtype_that_some_pixel_level_does_not_fit() {
+    let env = env_image(8, 8);
+    for (dtype, low, high, fits) in [
+        ("uint8", 0.0, 255.0, true),
+        ("int64", 0.0, 255.0, true),
+        ("int8", -128.0, 127.0, true),
+        ("uint8", 0.0, 1.0, false),
+        ("uint8", -128.0, 127.0, false),
+        ("int8", 0.0, 255.0, false),
+        ("int16", 0.0, 100.0, false),
+        ("float16", -1.0, 1.0, true),
+    ] {
+        let mut model = model_image(8, 8, false);
+        model.normalize = Normalize::Range(low, high);
+        model.dtype = dtype.to_owned();
+        let planned = plan(&model, &images(&env));
+        assert_eq!(planned.is_ok(), fits, "{dtype} ({low}, {high})");
+    }
+}
+
+#[test]
 fn normalize_maps_a_float_input_into_the_declared_range_and_refuses_an_integer_one() {
     let env = env_image(8, 8);
     for (normalize, expected) in [
