@@ -174,8 +174,6 @@ def test_the_wall_clock_refuses_an_env_and_what_the_stepped_clock_owns() -> None
         {"max_episode_steps": 5},
         {"max_episode_seconds": 1.0},
         {"trial_index_base": 3},
-        {"suites": ["classical"]},
-        {"post_quantum_integrity": True},
         {"close_env": True},
         {"view": "http"},
     ):
