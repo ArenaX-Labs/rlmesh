@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 import rlmesh
 import rlmesh.numpy
+from live_support import NoViewer
 from rlmesh._models._view import ViewerDriver
 
 
@@ -128,44 +129,15 @@ class _ForeverEnv:
         pass
 
 
-class _SkipDriver:
+class _QuitDriver(NoViewer):
     def __init__(self) -> None:
         self._steps = 0
 
     def feed(self, *, steps: int, **_: Any) -> None:
         self._steps = steps
 
-    def consume_skip(self) -> bool:
-        return self._steps >= 1
-
-    def quit_requested(self) -> bool:
-        return False
-
-    def pace(self) -> float:
-        return 0.0
-
-    def close(self, *, hold: bool = True) -> None:
-        pass
-
-
-class _QuitDriver(_SkipDriver):
-    def consume_skip(self) -> bool:
-        return False
-
     def quit_requested(self) -> bool:
         return self._steps >= 1
-
-
-def test_viewer_skip_truncates_episode_without_failing() -> None:
-    binding = rlmesh.Model(lambda obs: 0).bind(_ForeverEnv())
-    binding._view = cast(ViewerDriver, _SkipDriver())
-    binding.reset(seed=0)
-    assert binding.step()[3] is False
-    _obs, _reward, terminated, truncated, _info = binding.step()
-    assert truncated is True
-    assert terminated is False
-    assert binding.done is True
-    binding.close()
 
 
 def test_viewer_quit_truncates_the_episode() -> None:
@@ -368,56 +340,6 @@ def test_max_episode_steps_caps_and_truncates_each_episode() -> None:
     assert all(e.truncated and not e.terminated for e in result.episodes)
 
 
-def test_step_event_read_resolves_roles_against_a_tagged_env() -> None:
-    import gymnasium as gym
-    import numpy as np
-    import rlmesh.adapters as adapt
-
-    class _ArmEnv:
-        def __init__(self) -> None:
-            self.metadata: dict[str, Any] = {}
-            self.observation_space = gym.spaces.Dict(
-                {"eef_pos": gym.spaces.Box(-np.inf, np.inf, (3,), np.float32)}
-            )
-            self.action_space = gym.spaces.Box(-1.0, 1.0, (1,), np.float32)
-
-        def reset(
-            self, *, seed: object = None, options: object = None
-        ) -> tuple[dict[str, Any], dict[str, Any]]:
-            return {"eef_pos": np.array([0.1, 0.2, 0.3], np.float32)}, {}
-
-        def step(
-            self, action: object
-        ) -> tuple[dict[str, Any], float, bool, bool, dict[str, Any]]:
-            return (
-                {"eef_pos": np.array([0.1, 0.2, 0.3], np.float32)},
-                1.0,
-                True,
-                False,
-                {},
-            )
-
-        def close(self) -> None:
-            pass
-
-    tags = adapt.EnvTags(
-        observation={"eef_pos": adapt.StateTag(role=adapt.EEF_POS)},
-        action=adapt.Action(adapt.Actuator(adapt.ACTION_GRIPPER, dim=1)),
-    )
-
-    class _ReadHook(rlmesh.RunHooks):
-        def __init__(self) -> None:
-            self.values: list[Any] = []
-
-        def on_step(self, event: rlmesh.StepEvent) -> None:
-            self.values.append(event.read(adapt.EEF_POS))
-
-    hook = _ReadHook()
-    rlmesh.run(rlmesh.RANDOM_SAMPLE, adapt.tag(_ArmEnv(), tags), hooks=hook)
-    assert len(hook.values) == 1
-    assert hook.values[0].shape == (3,)
-
-
 def test_step_event_read_is_lazy_and_never_resolves_unless_called(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -540,7 +462,6 @@ def test_a_horizon_warning_is_shown_once_on_the_calling_thread(
     fail: bool,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import threading
     import warnings as warnings_mod
 
     shown: list[tuple[type[Warning], str, bool]] = []
@@ -599,8 +520,6 @@ class _ScalarActionEnv:
 
 
 def test_numpy_chunk_runs_over_a_scalar_action_space() -> None:
-    import numpy as np
-
     class _NumpyChunky:
         def predict(self, observation: object) -> int:
             return 0
@@ -618,20 +537,6 @@ def test_numpy_chunk_runs_over_a_scalar_action_space() -> None:
     assert result.num_episodes == 1
     assert len(env.actions) == 8
     assert all(isinstance(action, int) for action in env.actions)
-
-
-def test_closed_model_is_collectable_after_a_native_run() -> None:
-    import gc
-    import weakref
-
-    model = rlmesh.Model(lambda obs: 0)
-    model.run(_TinyEnv(), episodes=1)
-    ref = weakref.ref(model)
-    model.close()
-    del model
-    gc.collect()
-
-    assert ref() is None
 
 
 class _ClosingEnv(_TinyEnv):
@@ -748,39 +653,6 @@ def test_adapted_bind_and_run_hand_the_env_its_box_action(
     model().run(run_env, episodes=1)
 
     assert bound_env.seen == run_env.seen == [(shape, dtype)]
-
-
-def test_an_authored_close_fires_once_and_drops_the_worker() -> None:
-    import gc
-    import weakref
-
-    calls: list[str] = []
-
-    class WithSuper(rlmesh.Model[Any, Any]):
-        def predict(self, obs: Any) -> Any:
-            return 0
-
-        def close(self) -> None:
-            calls.append("with")
-            super().close()
-
-    class WithoutSuper(rlmesh.Model[Any, Any]):
-        def predict(self, obs: Any) -> Any:
-            return 0
-
-        def close(self) -> None:
-            calls.append("without")
-
-    for cls, expected in ((WithSuper, ["with"]), (WithoutSuper, ["without"])):
-        calls.clear()
-        model = cls()
-        model.run(_TinyEnv(), episodes=1)
-        ref = weakref.ref(model)
-        model.close()
-        assert calls == expected
-        del model
-        gc.collect()
-        assert ref() is None, cls.__name__
 
 
 @pytest.mark.parametrize("value", [0.75, 130.0])

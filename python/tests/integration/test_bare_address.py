@@ -58,7 +58,15 @@ def test_the_bare_form_is_the_env_participant(short: str, full: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "address", ["tcp://127.0.0.1:1", "unix:///tmp/env.sock", "https://127.0.0.1:1"]
+    "address",
+    [
+        "tcp://127.0.0.1:1",
+        "unix:///tmp/env.sock",
+        "https://127.0.0.1:1",
+        "tcp://host:1#key/env",
+        "unix:///tmp/env.sock#key/env",
+        "https://host:443#key/env",
+    ],
 )
 def test_v1_schemes_are_still_refused(address: str) -> None:
     with pytest.raises(

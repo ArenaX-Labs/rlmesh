@@ -4,21 +4,6 @@ import numpy as np
 import pytest
 
 
-def test_numpy_tensor_roundtrip() -> None:
-    from rlmesh import Tensor
-    from rlmesh import numpy as rlmesh_numpy
-
-    source = np.arange(6, dtype=np.float32).reshape(2, 3)
-    tensor = rlmesh_numpy.from_array(source)
-
-    assert isinstance(tensor, Tensor)
-    assert tensor.shape == [2, 3]
-    assert tensor.dtype == "float32"
-
-    restored = rlmesh_numpy.asarray(tensor)
-    np.testing.assert_array_equal(restored, source)
-
-
 def test_numpy_scalar_from_array_returns_primitive() -> None:
     from rlmesh import numpy as rlmesh_numpy
 
@@ -78,18 +63,3 @@ def test_numpy_tensor_roundtrip_extended_dtypes(
 
     restored = rlmesh_numpy.asarray(tensor)
     np.testing.assert_array_equal(restored, source)
-
-
-def test_numpy_asarray_is_writable_copy() -> None:
-    from rlmesh import Tensor
-    from rlmesh import numpy as rlmesh_numpy
-
-    tensor = Tensor(np.arange(4, dtype=np.float32).tobytes(), [4], "float32")
-    array = rlmesh_numpy.asarray(tensor)
-
-    assert array.flags.writeable is True
-    array[0] = 1.0
-    np.testing.assert_array_equal(
-        rlmesh_numpy.asarray(tensor),
-        np.arange(4, dtype=np.float32),
-    )

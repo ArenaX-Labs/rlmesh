@@ -12,7 +12,7 @@ from pathlib import Path
 import gymnasium  # noqa: F401
 import numpy  # noqa: F401
 import pytest
-from live_support import wait_until
+from live_support import ServedProcess, wait_until
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
 
@@ -156,55 +156,16 @@ def test_shutting_down_an_env_right_after_a_run_on_it_is_quiet(
     _quiet(output)
 
 
-class _Served:
+class _Served(ServedProcess):
     def __init__(self, project: Path, step_seconds: float = 0.0) -> None:
-        from rlmesh import launch
-
-        identity, _ = launch.launch_identity()
-        self.ready = project / "ready" / "env.json"
-        self.ready.parent.mkdir()
         self.stepping = project / "stepping"
         self.environment = {
             **_environment(project),
             "STEP_SECONDS": str(step_seconds),
             "STEP_MARK": str(self.stepping),
         }
-        self.log = project / "served.log"
-        self.process = subprocess.Popen(
-            [
-                sys.executable,
-                "-m",
-                "rlmesh.serve",
-                "--env",
-                "served:Env",
-                "--address",
-                "127.0.0.1:0",
-            ],
-            cwd=project,
-            env={
-                **self.environment,
-                "RLMESH_HOST_IDENTITY": identity,
-                "RLMESH_READY_FILE": str(self.ready),
-            },
-            stdout=self.log.open("w"),
-            stderr=subprocess.STDOUT,
-            text=True,
-        )
-        try:
-            wait_until(
-                "the env to serve",
-                lambda: self.ready.exists() or self.process.poll() is not None,
-                interval=0.05,
-            )
-        finally:
-            if not self.ready.exists():
-                self.process.kill()
-                pytest.fail(self.output())
-        port = json.loads(self.ready.read_text(encoding="utf-8"))["port"]
-        self.address = launch.launched_address(identity, f"127.0.0.1:{port}", "env")
-
-    def output(self) -> str:
-        return self.log.read_text(encoding="utf-8")
+        super().__init__(project, "--env", "served:Env", env=self.environment)
+        assert self.address, self.output()
 
     def driver(self, project: Path, episodes: int) -> subprocess.Popen[str]:
         return subprocess.Popen(

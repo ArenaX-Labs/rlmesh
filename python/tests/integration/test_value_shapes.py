@@ -29,7 +29,6 @@ class Env(gym.Env[Any, Any]):
         return self.observation, {}
 
     def step(self, action: Any) -> tuple[Any, float, bool, bool, dict[str, Any]]:
-        _ = action
         return self.later, 0.0, True, False, {}
 
 
@@ -190,7 +189,6 @@ def test_an_action_of_another_shape_is_refused_and_never_reaches_the_env(
 
         class Chunks(rlmesh.numpy.Model):
             def predict_chunk(self, observation: Any) -> Any:
-                _ = observation
                 return np.stack([action, action])
 
         return Chunks()
@@ -342,12 +340,10 @@ def test_an_action_key_the_env_does_not_have_is_dropped_and_named_once(
 
     class Spare(rlmesh.numpy.Model):
         def predict(self, observation: Any) -> Any:
-            _ = observation
             return {"arm": {"pos": STATE, "force": 1.0}}
 
     class Chunks(rlmesh.numpy.Model):
         def predict_chunk(self, observation: Any) -> Any:
-            _ = observation
             both = np.stack([STATE, STATE])
             return {"arm": {"pos": both, "force": np.ones(2)}}
 

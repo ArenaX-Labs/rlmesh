@@ -13,6 +13,34 @@ from rlmesh import _eval_run
 from rlmesh._models._eval import EpisodeResult
 
 
+class SandboxEnv:
+    def __init__(self, image: object, **kwargs: object) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+
+class SandboxModel(SandboxEnv):
+    def __enter__(self) -> SandboxModel:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        pass
+
+    def serve(self) -> None:
+        pass
+
+    def _served(self) -> SandboxModel:
+        return self
+
+    def _run_routes(self, routes: list[Any], **_: object) -> tuple[list[Any], Any]:
+        episode = EpisodeResult(
+            0, None, 5, 1.0, terminated=True, truncated=False, success=True
+        )
+        return [rlmesh.RunResult((episode,)) for _ in routes], None
+
+
 @pytest.mark.parametrize("ctrl_c", [None, "late", "cut", "all cut", "export fails"])
 def test_eval_run_waves_of_max_envs_keep_finished_bundles_past_a_failure_and_ctrl_c(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ctrl_c: str | None
@@ -29,13 +57,13 @@ def test_eval_run_waves_of_max_envs_keep_finished_bundles_past_a_failure_and_ctr
         def close(self) -> None:
             live[0] -= 1
 
-    class Served:
-        def _run_routes(self, routes: list[Any], **_: object) -> tuple[list, Any]:
+    class Model(SandboxModel):
+        def __init__(self, image: object, **kwargs: object) -> None:
+            launched.add(image)
+
+        def _run_routes(self, routes: list[Any], **_: object) -> tuple[list[Any], Any]:
             waves[0] += 1
-            episode = EpisodeResult(
-                0, None, 5, 1.0, terminated=True, truncated=False, success=True
-            )
-            results: list[Any] = [rlmesh.RunResult((episode,)) for _ in routes]
+            results, _none = super()._run_routes(routes)
             if waves[0] == 1:
                 results[1] = ValueError("the env broke")
             if waves[0] != 2 or ctrl_c is None:
@@ -46,22 +74,6 @@ def test_eval_run_waves_of_max_envs_keep_finished_bundles_past_a_failure_and_ctr
             if ctrl_c == "all cut":
                 results[0] = interrupt
             return results, interrupt
-
-    class Model:
-        def __init__(self, image: object, **kwargs: object) -> None:
-            launched.add(image)
-
-        def __enter__(self) -> Model:
-            return self
-
-        def __exit__(self, *exc: object) -> None:
-            pass
-
-        def serve(self) -> None:
-            pass
-
-        def _served(self) -> Served:
-            return Served()
 
     if ctrl_c == "export fails":
         from rlmesh.recorder import Recorder
@@ -121,36 +133,6 @@ def test_eval_run_waves_of_max_envs_keep_finished_bundles_past_a_failure_and_ctr
 def test_eval_run_resume_keeps_a_bundle_renamed_into_place_before_its_verdict(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    class Served:
-        def _run_routes(self, routes: list[Any], **_: object) -> tuple[list, Any]:
-            episode = EpisodeResult(
-                0, None, 5, 1.0, terminated=True, truncated=False, success=True
-            )
-            return [rlmesh.RunResult((episode,)) for _ in routes], None
-
-    class Model:
-        def __init__(self, image: object, **kwargs: object) -> None:
-            pass
-
-        def __enter__(self) -> Model:
-            return self
-
-        def __exit__(self, *exc: object) -> None:
-            pass
-
-        def serve(self) -> None:
-            pass
-
-        def _served(self) -> Served:
-            return Served()
-
-    class Env:
-        def __init__(self, image: object, **kwargs: object) -> None:
-            pass
-
-        def close(self) -> None:
-            pass
-
     rename = Path.rename
 
     def ctrl_c_after_rename(self: Path, target: Path) -> Path:
@@ -159,8 +141,8 @@ def test_eval_run_resume_keeps_a_bundle_renamed_into_place_before_its_verdict(
             raise KeyboardInterrupt
         return renamed
 
-    monkeypatch.setattr(rlmesh, "SandboxModel", Model)
-    monkeypatch.setattr(rlmesh, "SandboxEnv", Env)
+    monkeypatch.setattr(rlmesh, "SandboxModel", SandboxModel)
+    monkeypatch.setattr(rlmesh, "SandboxEnv", SandboxEnv)
     workloads = tmp_path / "workloads"
     status = tmp_path / "status.jsonl"
     with monkeypatch.context() as interrupted:
@@ -192,39 +174,13 @@ def test_eval_run_gives_a_shard_without_a_trial_index_its_plan_seeds(
 ) -> None:
     routes: list[dict[str, Any]] = []
 
-    class Served:
-        def _run_routes(self, given: list[Any], **_: object) -> tuple[list, Any]:
+    class Model(SandboxModel):
+        def _run_routes(self, given: list[Any], **_: object) -> tuple[list[Any], Any]:
             routes.extend(options for _, options in given)
-            episode = EpisodeResult(
-                0, 7, 5, 1.0, terminated=True, truncated=False, success=True
-            )
-            return [rlmesh.RunResult((episode,)) for _ in given], None
-
-    class Model:
-        def __init__(self, image: object, **kwargs: object) -> None:
-            pass
-
-        def __enter__(self) -> Model:
-            return self
-
-        def __exit__(self, *exc: object) -> None:
-            pass
-
-        def serve(self) -> None:
-            pass
-
-        def _served(self) -> Served:
-            return Served()
-
-    class Env:
-        def __init__(self, image: object, **kwargs: object) -> None:
-            pass
-
-        def close(self) -> None:
-            pass
+            return super()._run_routes(given)
 
     monkeypatch.setattr(rlmesh, "SandboxModel", Model)
-    monkeypatch.setattr(rlmesh, "SandboxEnv", Env)
+    monkeypatch.setattr(rlmesh, "SandboxEnv", SandboxEnv)
     job = _job(tmp_path, ["w0", "w1"])
     job["plan"]["workloads"][1]["trialIndexBase"] = None
     job["seeds"] = {"w1": [7]}
@@ -260,13 +216,10 @@ def test_eval_run_replans_as_planned_else_as_the_model_and_says_so_once(
 ) -> None:
     ran: list[int] = []
 
-    class Sim:
+    class Sim(SandboxEnv):
         observation_space = rlmesh.spaces.Discrete(2)
         action_space = rlmesh.spaces.Discrete(2)
         metadata = {rlmesh.ENV_CHUNK_KEY: chunk} if chunk > 1 else {}
-
-        def __init__(self, image: object, **kwargs: object) -> None:
-            pass
 
         def plan(self, actions: object) -> None:
             pass
@@ -277,9 +230,6 @@ def test_eval_run_replans_as_planned_else_as_the_model_and_says_so_once(
         def step(self, action: object) -> tuple[int, float, bool, bool, dict[str, Any]]:
             return 0, 0.0, True, False, {}
 
-        def close(self) -> None:
-            pass
-
     class Policy(rlmesh.numpy.Model):
         spec = rlmesh.NO_ADAPTER
         native_chunk = 8
@@ -288,23 +238,8 @@ def test_eval_run_replans_as_planned_else_as_the_model_and_says_so_once(
         def predict_chunk(self, observation: object) -> object:
             return np.zeros(8, np.int64)
 
-    class Model:
-        def __init__(self, image: object, **kwargs: object) -> None:
-            pass
-
-        def __enter__(self) -> Model:
-            return self
-
-        def __exit__(self, *exc: object) -> None:
-            pass
-
-        def serve(self) -> None:
-            pass
-
-        def _served(self) -> Model:
-            return self
-
-        def _run_routes(self, routes: list[Any], **_: object) -> tuple[list, Any]:
+    class Model(SandboxModel):
+        def _run_routes(self, routes: list[Any], **_: object) -> tuple[list[Any], Any]:
             results = [
                 Policy().run(env, episodes=1, clock=options["clock"])
                 for env, options in routes

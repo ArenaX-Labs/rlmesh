@@ -255,8 +255,11 @@ def test_close_runs_once_and_only_when_asked() -> None:
     model.run(_Env(), episodes=1)
     model.close()
     model.close()
+    gone = weakref.ref(model)
     del model
+    gc.collect()
     assert closed == ["close"]
+    assert gone() is None
 
     model = Closing()
     model.run(_Env(), episodes=1)
@@ -267,13 +270,13 @@ def test_close_runs_once_and_only_when_asked() -> None:
 
 _ENDS_WHILE_SERVING = """
 import threading, rlmesh, rlmesh.numpy
-from live_support import free_base, wait_until
+from live_support import free_host_port, wait_until
 
 class M(rlmesh.numpy.Model):
     def predict(self, observation): return 0
     def close(self): print("CLOSED", flush=True)
 
-base = free_base()
+base = free_host_port()
 def serve():
     M().serve(base, name="policy")
 threading.Thread(target=serve, daemon=True).start()

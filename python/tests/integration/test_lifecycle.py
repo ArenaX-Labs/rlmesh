@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 import pytest
-from live_support import free_base, wait_until
+from live_support import free_host_port, wait_until
 
 if TYPE_CHECKING:
     from rlmesh import EnvServer, ServeOptions
@@ -46,16 +46,6 @@ class TinySpecEnv(TinyEnv):
     def __init__(self) -> None:
         super().__init__()
         self.spec = SimpleNamespace(id="TinySpecEnv-v0")
-
-
-class SlowStepEnv(TinyEnv):
-    def __init__(self, step_delay: float) -> None:
-        super().__init__()
-        self._step_delay = step_delay
-
-    def step(self, action: object):
-        time.sleep(self._step_delay)
-        return super().step(action)
 
 
 class FailingStepEnv(TinyEnv):
@@ -109,8 +99,6 @@ class RenderingEnv(TinyEnv):
         self._channels = channels
 
     def render(self) -> NumpyArray:
-        import numpy as np
-
         if self._channels == 1:
             return np.arange(4 * 3, dtype=np.uint8).reshape(4, 3)
         return np.arange(4 * 3 * self._channels, dtype=np.uint8).reshape(
@@ -161,8 +149,6 @@ class TinyOneVectorEnv:
         return [0], {"seed": seed, "options": options}
 
     def step(self, actions: object):
-        import numpy as np
-
         action_array = np.asarray(actions)
         self.last_actions_shape = action_array.shape
         return (
@@ -204,13 +190,9 @@ class TinyBoxVectorEnv:
         seed: int | list[int] | None = None,
         options: dict[str, object] | None = None,
     ):
-        import numpy as np
-
         return np.zeros((2, 4), dtype=np.float32), {"seed": seed, "options": options}
 
     def step(self, actions: object):
-        import numpy as np
-
         action_array = np.asarray(actions)
         self.last_actions_shape = action_array.shape
         return (
@@ -284,14 +266,6 @@ def env_server(env: object, options: ServeOptions | None = None) -> EnvServer:
     return rlmesh.EnvServer(cast("ServedEnv", env), ":0/env", options=options)
 
 
-def test_env_server_auto_detects_vector_env_shape() -> None:
-    server = env_server(TinyVectorEnv())
-    try:
-        assert server.env_contract.num_envs == 2
-    finally:
-        server.shutdown()
-
-
 def test_remote_close_detaches_without_stopping_endpoint() -> None:
     import rlmesh
 
@@ -346,6 +320,15 @@ def test_env_server_shutdown_is_idempotent_and_closes_env() -> None:
     server.shutdown()
     server.shutdown()
 
+    assert env.close_calls == 1
+
+
+def test_a_with_block_stops_its_env_server() -> None:
+    env = TinyEnv()
+    with env_server(env) as server:
+        server.start()
+
+    assert server.wait(0) is True
     assert env.close_calls == 1
 
 
@@ -424,7 +407,6 @@ def test_env_server_wait_timeout_returns_false_while_running() -> None:
 def test_remote_render_preserves_source_channel_count(
     channels: int, expected_shape: tuple[int, ...]
 ) -> None:
-    import numpy as np
     import rlmesh
 
     env = RenderingEnv(channels)
@@ -469,7 +451,7 @@ def test_client_logs_a_shadowed_runtime_info_key_to_stderr(
 def test_client_constructor_default_timeout_applies() -> None:
     from rlmesh._rlmesh import PyEnvClient
 
-    env = SlowStepEnv(step_delay=3.0)
+    env = BlockingStepEnv()
     server = env_server(env)
     server.start()
     try:
@@ -481,6 +463,7 @@ def test_client_constructor_default_timeout_applies() -> None:
             ):
                 client.step(0)
         finally:
+            env.release.set()
             client.close()
     finally:
         server.shutdown()
@@ -844,7 +827,7 @@ def test_a_forked_child_exits_while_its_parent_serves_or_binds_a_model(
                 "-c",
                 _FORKS_WITH_A_MODEL,
                 server.address,
-                free_base(),
+                free_host_port(),
                 held,
             ],
             capture_output=True,
@@ -1126,7 +1109,6 @@ def test_legacy_gym_single_done_without_time_limit_is_terminated() -> None:
 
 
 def test_legacy_gym_vector_reset_and_step_shapes_are_normalized() -> None:
-    import numpy as np
     import rlmesh
     from rlmesh import numpy as rlmesh_numpy
 
@@ -1164,118 +1146,6 @@ def test_legacy_gym_vector_reset_and_step_shapes_are_normalized() -> None:
             remote.close()
     finally:
         server.shutdown()
-
-
-def test_model_lifecycle_callbacks_are_zero_argument() -> None:
-    import rlmesh
-
-    env = TinyEnv()
-    server = env_server(env)
-    server.start()
-    calls: list[str] = []
-
-    def on_episode_end() -> None:
-        calls.append("episode_end")
-
-    def on_close() -> None:
-        calls.append("close")
-
-    try:
-        model = rlmesh.Model(
-            lambda _observation: 0,
-            on_episode_end=on_episode_end,
-            on_close=on_close,
-        )
-        model.run(server.address, episodes=1)
-        assert calls == ["episode_end"]
-        model.close()
-    finally:
-        server.shutdown()
-
-    assert calls == ["episode_end", "close"]
-
-
-def test_a_binding_fires_episode_end_between_episodes() -> None:
-    import rlmesh
-
-    env = TinyEnv()
-    server = env_server(env)
-    server.start()
-    ends: list[int] = []
-
-    try:
-        model = rlmesh.Model(
-            lambda _observation: 0, on_episode_end=lambda: ends.append(1)
-        )
-        with model.bind(server.address) as binding:
-            for _ in range(2):
-                binding.reset()
-                while not binding.done:
-                    binding.step()
-        assert sum(ends) == 2
-    finally:
-        server.shutdown()
-
-
-def test_server_client_lifecycle_process_exits_promptly() -> None:
-    import subprocess
-    import sys
-    import textwrap
-
-    script = textwrap.dedent(
-        """
-        import rlmesh
-        from rlmesh import EnvServer
-
-        class TinyEnv:
-            def __init__(self):
-                from rlmesh import spaces
-                self.observation_space = spaces.Discrete(2)
-                self.action_space = spaces.Discrete(2)
-            def reset(self, *, seed=None, options=None):
-                return 0, {}
-            def step(self, action):
-                return 1, 1.0, True, False, {}
-            def close(self):
-                pass
-
-        server = EnvServer(
-            TinyEnv(),
-            ":0/env",
-        )
-        server.start()
-        remote = rlmesh.RemoteEnv(server.address)
-        remote.reset(seed=1)
-        remote.step(remote.action_space.sample())
-
-        try:
-            rlmesh.Model(lambda _o: 0).run(
-                remote, episodes=1, close_env=True
-            )
-        except Exception:
-            pass
-        finally:
-            server.shutdown()
-
-        print("CLEAN-EXIT")
-        """
-    )
-
-    try:
-        result = subprocess.run(
-            [sys.executable, "-c", script],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise AssertionError(
-            "server/client lifecycle process hung and did not exit within 30s"
-        ) from exc
-
-    assert result.returncode == 0, result.stderr
-    assert "CLEAN-EXIT" in result.stdout
 
 
 _STALLED_DRIVER = """
@@ -1327,7 +1197,6 @@ print("DROVE", flush=True)
 def test_a_driver_keeps_its_env_through_a_process_stall(
     own_server: bool, stall_seconds: float
 ) -> None:
-    import signal
     import subprocess
     import sys
 

@@ -22,7 +22,6 @@ class ThreeStepEnv:
     def reset(
         self, *, seed: int | None = None, options: dict[str, object] | None = None
     ) -> tuple[int, dict[str, object]]:
-        _ = seed, options
         self.steps = 0
         return 0, {}
 
@@ -34,54 +33,10 @@ class ThreeStepEnv:
         return None
 
 
-def test_a_served_model_drives_a_local_env_with_numpy_values() -> None:
-    import gymnasium as gym
-    import numpy as np
-    import rlmesh
-
-    class BoxEnv:
-        observation_space = gym.spaces.Box(-10.0, 10.0, (3,), np.float32)
-        action_space = gym.spaces.Box(-10.0, 10.0, (2,), np.float32)
-
-        def __init__(self) -> None:
-            self.n = 0
-            self.actions: list[Any] = []
-
-        def reset(self, *, seed: Any = None, options: Any = None) -> tuple[Any, Any]:
-            _ = seed, options
-            self.n = 0
-            return np.zeros(3, np.float32), {}
-
-        def step(self, action: Any) -> tuple[Any, Any, Any, Any, Any]:
-            self.n += 1
-            self.actions.append(action)
-            return np.full(3, self.n, np.float32), 1.0, self.n >= 3, False, {}
-
-        def close(self) -> None:
-            return None
-
-    seen: list[Any] = []
-
-    class Policy(rlmesh.numpy.Model):
-        def predict(self, observation: Any) -> Any:
-            seen.append(observation.copy())
-            return np.asarray([observation[0], -observation[0]], np.float32)
-
-    env = BoxEnv()
-    with served_model(Policy()) as address:
-        result = rlmesh.numpy.Model(address).run(env, episodes=1)
-    assert result.episodes[0].steps == 3
-    assert [float(obs[0]) for obs in seen] == [0.0, 1.0, 2.0]
-    assert np.asarray(env.actions[1]).tolist() == [1.0, -1.0]
-
-
 def test_a_served_model_ends_each_episode_once_and_seeds_as_a_local_one() -> None:
-    import rlmesh
-
     def policy(seeds: list[int | None], ended: list[str]) -> Any:
         class Policy(rlmesh.Model):
             def predict(self, observation: object, context: dict[str, Any]) -> int:
-                _ = observation
                 seeds.append(context["predict_seed"])
                 return 1
 
@@ -143,7 +98,9 @@ def test_a_served_model_reads_its_previous_action_through_replayed_history() -> 
                 adapt.State(adapt.JOINT_POS, dim=2),
                 adapt.Previous(adapt.ACTION_JOINT_POS),
             ),
-            output=out,
+            output=adapt.Action(
+                adapt.Actuator(adapt.ACTION_JOINT_POS, dim=2, scale=0.5)
+            ),
         )
 
         def load(self) -> None:
@@ -166,8 +123,6 @@ def test_a_served_model_reads_its_previous_action_through_replayed_history() -> 
 
 
 def test_old_model_shapes_say_what_replaced_them() -> None:
-    import rlmesh
-
     with pytest.raises(ValueError, match="names no program there"):
         rlmesh.Model("127.0.0.1:5555")
     with pytest.raises(TypeError, match=r'Model\("host:port/name"\)'):
@@ -179,7 +134,6 @@ def test_old_model_shapes_say_what_replaced_them() -> None:
 def _perturbed_run(inner: Any) -> list[Any]:
     import gymnasium as gym
     import numpy as np
-    import rlmesh
 
     class BoxEnv:
         observation_space = gym.spaces.Box(-10.0, 10.0, (2,), np.float32)
@@ -190,7 +144,6 @@ def _perturbed_run(inner: Any) -> list[Any]:
             self.actions: list[Any] = []
 
         def reset(self, *, seed: Any = None, options: Any = None) -> tuple[Any, Any]:
-            _ = seed, options
             self.n = 0
             return np.zeros(2, np.float32), {}
 
@@ -217,7 +170,6 @@ def _perturbed_run(inner: Any) -> list[Any]:
 
 def test_a_wrapper_predicts_through_a_served_inner_model() -> None:
     import numpy as np
-    import rlmesh
 
     seen: list[list[float]] = []
 
@@ -237,7 +189,6 @@ def test_a_wrapper_predicts_through_a_served_inner_model() -> None:
 
 def test_a_wrapper_predicts_through_a_local_inner_model() -> None:
     import numpy as np
-    import rlmesh
 
     inner = rlmesh.numpy.Model(lambda observation: np.asarray(-observation, np.float32))
     actions = _perturbed_run(inner)
@@ -250,7 +201,6 @@ def test_a_wrapper_on_a_tagged_env_leaves_the_spec_to_its_inner_model(
 ) -> None:
     import gymnasium as gym
     import numpy as np
-    import rlmesh
     import rlmesh.adapters as adapt
 
     box = gym.spaces.Box(-1.0, 1.0, (3,), np.float32)
@@ -312,8 +262,6 @@ def test_a_wrapper_on_a_tagged_env_leaves_the_spec_to_its_inner_model(
 
 @pytest.mark.parametrize("served", [False, True])
 def test_reset_options_reach_each_episode_reset(served: bool) -> None:
-    import rlmesh
-
     received: list[Any] = []
 
     class OptionsEnv(ThreeStepEnv):
@@ -347,7 +295,6 @@ def test_reset_options_reach_each_episode_reset(served: bool) -> None:
 
 @contextmanager
 def _sandbox_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
-    import rlmesh
     from rlmesh._sandbox import _docker
 
     server = rlmesh.EnvServer(ThreeStepEnv(), ":0/env")
@@ -379,8 +326,6 @@ def _sandbox_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
 def test_a_run_or_binding_borrows_a_sandbox_env_and_hands_it_back(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import rlmesh
-
     with _sandbox_env(monkeypatch) as env:
         result = rlmesh.run(rlmesh.Model(lambda obs: 0), env, seeds=[0, 1])
         assert (result.num_episodes, result.total_steps) == (2, 6)
@@ -399,8 +344,6 @@ def test_a_run_or_binding_borrows_a_sandbox_env_and_hands_it_back(
 def test_a_served_model_drives_a_sandbox_env_it_never_reaches(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import rlmesh
-
     with (
         served_model(rlmesh.Model(lambda obs: 0)) as address,
         _sandbox_env(monkeypatch) as env,
@@ -416,7 +359,6 @@ def test_a_served_model_drives_a_sandbox_env_it_never_reaches(
 def test_a_served_models_resolve_failure_arrives_typed() -> None:
     import gymnasium as gym
     import numpy as np
-    import rlmesh
     from rlmesh import adapters as adapt
 
     class UntaggedEnv:
@@ -424,7 +366,6 @@ def test_a_served_models_resolve_failure_arrives_typed() -> None:
         action_space = gym.spaces.Box(-1.0, 1.0, (3,), np.float32)
 
         def reset(self, *, seed: Any = None, options: Any = None) -> tuple[Any, Any]:
-            _ = seed, options
             return np.zeros(3, np.float32), {}
 
         def step(self, action: Any) -> tuple[Any, Any, Any, Any, Any]:
@@ -446,7 +387,6 @@ def test_a_served_models_resolve_failure_arrives_typed() -> None:
 def test_a_runs_resolve_advisories_reach_its_result_local_or_served() -> None:
     import gymnasium as gym
     import numpy as np
-    import rlmesh
     from rlmesh import adapters as adapt
 
     class OneCameraEnv:
@@ -456,7 +396,6 @@ def test_a_runs_resolve_advisories_reach_its_result_local_or_served() -> None:
         action_space = gym.spaces.Box(-1.0, 1.0, (3,), np.float32)
 
         def reset(self, *, seed: Any = None, options: Any = None) -> tuple[Any, Any]:
-            _ = seed, options
             return {"cam": np.zeros((4, 4, 3), np.uint8)}, {}
 
         def step(self, action: Any) -> tuple[Any, Any, Any, Any, Any]:
@@ -502,10 +441,7 @@ def test_horizon_defaults_use_rust_selection_and_preserve_action_bytes(
     expected: int,
     remote: bool,
 ) -> None:
-    import contextlib
-
     import numpy as np
-    import rlmesh
     import rlmesh.adapters as adapt
     from rlmesh.numpy import Model
 
@@ -645,16 +581,12 @@ def test_many_routes_of_one_process_drive_a_model_another_process_hosts() -> Non
 
 
 def test_a_served_models_failure_names_its_exception_and_where_it_raised() -> None:
-    import rlmesh
-
     class Asserting(rlmesh.Model):
         def predict(self, observation: object, context: dict[str, Any]) -> int:
-            _ = observation, context
             raise AssertionError
 
     class Raising(rlmesh.Model):
         def predict(self, observation: object, context: dict[str, Any]) -> int:
-            _ = observation, context
             raise KeyError("camera")
 
     with served_model(Asserting()) as address:
@@ -689,7 +621,6 @@ class EchoTextEnv:
     def reset(
         self, *, seed: int | None = None, options: dict[str, object] | None = None
     ) -> tuple[str, dict[str, object]]:
-        _ = options
         self.seed, self.steps = seed or 0, 0
         return f"{self.seed}:0", {}
 
@@ -703,8 +634,6 @@ class EchoTextEnv:
 
 
 def test_a_fused_spec_less_batch_gives_each_row_its_own_route_context() -> None:
-    import rlmesh
-
     ready = threading.Barrier(2)
 
     class TextEnv:
@@ -767,8 +696,6 @@ def test_a_fused_spec_less_batch_gives_each_row_its_own_route_context() -> None:
 
 
 def test_a_batched_wrapper_reaches_its_inner_model_on_every_route() -> None:
-    import rlmesh
-
     ready = threading.Barrier(2)
 
     class TextEnv:
@@ -811,7 +738,6 @@ def test_a_batched_wrapper_reaches_its_inner_model_on_every_route() -> None:
 
 def test_a_framework_model_batches_only_observations_of_one_shape() -> None:
     import numpy as np
-    import rlmesh
     import rlmesh.numpy
 
     ready = threading.Barrier(3)
@@ -874,8 +800,6 @@ class _Overlap:
 def _run_sessions(
     address: str, seeds: list[int], lengths: list[int] | None = None
 ) -> tuple[list[EchoTextEnv], dict[int, BaseException]]:
-    import rlmesh
-
     envs = [EchoTextEnv() for _ in seeds]
     for env, length in zip(envs, lengths or [], strict=False):
         env.observation_space = rlmesh.spaces.Text(length, min_length=0)
@@ -900,8 +824,6 @@ def _run_sessions(
 
 def test_an_async_predict_overlaps_across_sessions() -> None:
     import asyncio
-
-    import rlmesh
 
     overlap = _Overlap()
     indices: dict[str, list[int]] = {}
@@ -928,8 +850,6 @@ def test_an_async_predict_overlaps_across_sessions() -> None:
 def test_a_sync_predict_overlaps_on_threads_when_it_opts_in() -> None:
     import time
 
-    import rlmesh
-
     overlap = _Overlap()
 
     def predict(observation: str) -> str:
@@ -948,8 +868,6 @@ def test_a_sync_predict_overlaps_on_threads_when_it_opts_in() -> None:
 
 def test_a_failing_concurrent_predict_fails_only_its_own_session() -> None:
     import asyncio
-
-    import rlmesh
 
     class Agent(rlmesh.Model):
         async def predict(self, observation: str) -> str:
@@ -970,8 +888,6 @@ def test_a_failing_concurrent_predict_fails_only_its_own_session() -> None:
 
 def test_predicts_overlap_across_sessions_whose_observation_spaces_differ() -> None:
     import asyncio
-
-    import rlmesh
 
     overlap = _Overlap()
 

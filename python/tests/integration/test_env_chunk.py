@@ -7,6 +7,7 @@ import gymnasium as gym
 import numpy as np
 import pytest
 import rlmesh
+from live_support import NoViewer
 from rlmesh.numpy import Model
 
 CHUNK = 16
@@ -116,24 +117,12 @@ def test_a_cadence_that_does_not_divide_the_env_chunk_is_refused_before_a_reset(
     assert env.calls == [] and env.steps == 0
 
 
-class _Viewer:
+class _Viewer(NoViewer):
     def __init__(self) -> None:
         self.fed = 0
 
     def feed(self, **_frame: Any) -> None:
         self.fed += 1
-
-    def pace(self) -> float:
-        return 0.0
-
-    def consume_skip(self) -> bool:
-        return False
-
-    def quit_requested(self) -> bool:
-        return False
-
-    def close(self, *, hold: bool = True) -> None:
-        pass
 
 
 class _ObservationsOnly(rlmesh.RunHooks):

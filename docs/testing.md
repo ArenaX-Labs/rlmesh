@@ -139,7 +139,7 @@ CC=gcc CXX=g++ mise run test:cpp
 
 ## API surface tests
 
-`mise run test:python:api-surface` checks the exported symbols, the native stub exports and the stable API surface snapshot.
+`mise run test:python:api-surface` checks the exported symbols and the stable API surface snapshot.
 
 Every public Python symbol carries a stability label:
 

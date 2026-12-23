@@ -1049,8 +1049,6 @@ def test_envelope_bounds_join_like_the_live_spaces() -> None:
 
 
 def test_describe_wrapped_predict_callable_keeps_model_kind() -> None:
-    import rlmesh
-
     def predict(obs):
         return 0
 

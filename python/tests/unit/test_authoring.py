@@ -247,7 +247,6 @@ def test_env_recipe_serve_prepares_makes_and_serves(
             device: object = None,
             options: object = None,
         ) -> None:
-            _ = framework, device, options
             self.address = address
             seen.update(env=env, address=address, tags=tags)
 
@@ -603,8 +602,6 @@ def test_from_config_matches_the_served_binding() -> None:
 
 
 def test_from_config_refuses_a_framework_base_class() -> None:
-    import rlmesh.numpy
-
     for base in (rlmesh.Model, rlmesh.numpy.Model):
         with pytest.raises(TypeError, match="authored Model subclass"):
             base.from_config()

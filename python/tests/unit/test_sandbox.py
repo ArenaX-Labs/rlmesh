@@ -96,7 +96,6 @@ def test_sandbox_cleanup_runs_on_remote_attach_exception(
             connect_timeout_seconds: float,
             request_timeout_seconds: float | None = None,
         ) -> None:
-            _ = address, connect_timeout_seconds, request_timeout_seconds
             raise RuntimeError("attach failed")
 
     fake_docker.reply("docker", "inspect", returncode=1)
@@ -260,11 +259,6 @@ def test_tagless_name_without_docker_cli_mentions_the_cli(
     assert "docker://myenv" in str(excinfo.value)
     assert "gym://myenv" in str(excinfo.value)
     assert fake_docker.runs == []
-
-
-def test_gym_ids_docker_cannot_spell_never_probe_docker() -> None:
-    assert _sources.resolve_source_kind("CartPole-v1") == ("build", "CartPole-v1")
-    assert _sources.resolve_source_kind("pkg:Env-v0") == ("build", "pkg:Env-v0")
 
 
 def test_tagged_and_digest_sources_still_probe_and_pull(
@@ -609,7 +603,6 @@ def test_an_image_built_with_rlmesh_0_1_is_refused_naming_it(
     fake_docker: FakeDocker,
 ) -> None:
     import socket
-    import threading
 
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))

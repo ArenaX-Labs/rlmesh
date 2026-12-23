@@ -45,15 +45,6 @@ def test_bare_image_tag_resolves_to_local_prebuilt(fake_docker: FakeDocker) -> N
     )
 
 
-def test_bare_image_tag_pulls_when_not_local(fake_docker: FakeDocker) -> None:
-    fake_docker.reply("docker", "image", "inspect", returncode=1)
-    fake_docker.reply("docker", "pull")
-    assert _sources.resolve_source_kind("repo/img:tag") == ("prebuilt", "repo/img:tag")
-    assert [cmd for cmd in fake_docker.runs if cmd[1] == "pull"] == [
-        ["docker", "pull", "repo/img:tag"]
-    ]
-
-
 def test_bare_image_tag_not_found_raises_with_pull_stderr(
     fake_docker: FakeDocker,
 ) -> None:

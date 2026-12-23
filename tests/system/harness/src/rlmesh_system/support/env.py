@@ -4,15 +4,10 @@ import os
 import shutil
 import subprocess
 import sys
-import time
-from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TypeVar
 
 from rlmesh_system.support.command import HarnessRenderer, run_command
-
-RemoteT = TypeVar("RemoteT")
 
 
 @dataclass(frozen=True)
@@ -38,7 +33,6 @@ def prepare_installed_wheel_environment(
     wheel_dir: Path,
     fixture_dir: Path,
     work_dir: Path,
-    extra_dependencies: tuple[str, ...] = (),
     keep: bool,
     verbose: bool,
     renderer: HarnessRenderer,
@@ -76,7 +70,7 @@ def prepare_installed_wheel_environment(
     )
 
     python = venv_python(venv)
-    dependencies = (*spec.dependencies, *extra_dependencies)
+    dependencies = spec.dependencies
     if dependencies:
         run_command(
             [
@@ -229,21 +223,3 @@ def venv_python(venv: Path) -> Path:
     if sys.platform == "win32":
         return venv / "Scripts" / "python.exe"
     return venv / "bin" / "python"
-
-
-def connect_with_retry(factory: Callable[[str], RemoteT], address: str) -> RemoteT:
-    deadline = time.monotonic() + 5.0
-    last_error: BaseException | None = None
-    while time.monotonic() < deadline:
-        try:
-            return factory(address)
-        except BaseException as exc:
-            last_error = exc
-            time.sleep(0.05)
-    raise AssertionError(f"failed to connect to {address}") from last_error
-
-
-def env_server(env: object, options: object | None = None):
-    import rlmesh
-
-    return rlmesh.EnvServer(env, host="127.0.0.1", port=0, options=options)

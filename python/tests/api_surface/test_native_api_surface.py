@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import json
 import re
 from pathlib import Path
@@ -227,6 +228,7 @@ C_INCLUDE = "crates/rlmesh-capi/include"
 CPP_INCLUDE = "cpp/include"
 
 
+@functools.cache
 def _header(header: str, language: str, standard: str, namespace: str | None):
     modules = collect_header_api_surface(
         repo_root=REPO_ROOT,

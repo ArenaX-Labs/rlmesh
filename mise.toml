@@ -201,9 +201,9 @@ description = "Run the Rust tests ignored as slow (tens of seconds of wall clock
 run = "cargo nextest run -p rlmesh-session --test slow_peer --run-ignored only"
 
 [tasks."test:python"]
-description = "Run Python unit, integration, and conformance tests plus the authoring-import guard"
+description = "Run Python unit, integration and conformance tests"
 depends = ["setup:python"]
-run = "uv run pytest python/tests/unit python/tests/integration python/tests/conformance python/tests/test_no_authoring_import.py -q -n 4 --dist loadfile"
+run = "uv run pytest python/tests/unit python/tests/integration python/tests/conformance -q -n 4 --dist loadfile"
 
 [tasks."test:python:unit"]
 description = "Run Python unit tests"

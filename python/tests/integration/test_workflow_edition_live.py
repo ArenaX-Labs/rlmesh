@@ -21,13 +21,11 @@ class CountEnv:
         self.resets = 0
 
     def reset(self, *, seed: Any = None, options: Any = None) -> tuple[Any, Any]:
-        _ = seed, options
         self._t = 0
         self.resets += 1
         return np.zeros(2, np.float32), {}
 
     def step(self, action: Any) -> tuple[Any, Any, Any, Any, Any]:
-        _ = action
         self._t += 1
         return np.zeros(2, np.float32), 1.0, self._t >= 2, False, {}
 

@@ -56,8 +56,10 @@ class Steering(Model):
 
 
 class Reads(rlmesh.RunHooks):
-    def __init__(self, env: Counter | None = None, end: tuple[int, int] | None = None):
-        self.env, self.end = env, end
+    def __init__(
+        self, env: Counter | None = None, end_at: tuple[int, int] | None = None
+    ):
+        self.env, self.end_at = env, end_at
         self.shifts = False
         self.log: list[tuple[Any, ...]] = []
         self.ahead: list[tuple[int, int, int]] = []
@@ -89,7 +91,7 @@ class Reads(rlmesh.RunHooks):
             frame = int(self.env.render()[0, 0, 0])
             if self.env.steps != event.step + 1 or frame != event.step + 1:
                 self.ahead.append((event.step, self.env.steps, frame))
-        if self.end == (event.episode, event.step):
+        if self.end_at == (event.episode, event.step):
             raise rlmesh.EndEpisode("seen enough")
 
 
@@ -152,7 +154,7 @@ def test_a_hook_sees_the_same_run_both_ways_over_a_served_env(
         server = rlmesh.EnvServer(env, ":0/counter")
         server.start()
         try:
-            hooks = Reads(end=(1, 7))
+            hooks = Reads(end_at=(1, 7))
             hooks.shifts = True
             result = _run(server.address, hooks, monkeypatch, plays)
         finally:
