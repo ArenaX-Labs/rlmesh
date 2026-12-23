@@ -1,6 +1,5 @@
 //! Ending episodes and the route as an observer's [`Flow`] asks.
 
-use rlmesh_spaces::MetaMap;
 use tokio::task::JoinSet;
 
 use super::env_ops::drop_lane_replays;
@@ -77,11 +76,12 @@ where
         state: &mut RouteState,
         env_ops: &mut JoinSet<EnvOutcome<E>>,
         ended: HookEnded,
-        infos: Option<&MetaMap>,
     ) {
         let positions = groups[gid].positions.clone();
         let context = state.group_context(&positions, groups[gid].lane_group);
-        let completed = self.capped_completions(state, &positions, &[], infos, Some(&ended.lanes));
+        let infos = groups[gid].last_infos.take();
+        let completed =
+            self.capped_completions(state, &positions, &[], infos.as_ref(), Some(&ended.lanes));
         let completions = self.complete_episodes(state, &context, &completed);
         let pending = std::mem::take(&mut groups[gid].pending_completed);
         self.fan_out_completions(pending).await;

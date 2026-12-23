@@ -333,6 +333,8 @@ struct Group<E> {
     ahead: VecDeque<Ahead>,
     /// The bytes of the group's last observation.
     obs_bytes: u64,
+    /// Its last step's infos, which decide the success of an episode a hook ends before the next.
+    last_infos: Option<MetaMap>,
 }
 
 /// A reset whose episodes are staged and which waits for the env.
@@ -580,6 +582,7 @@ where
                 play: None,
                 play_generation: 0,
                 since_reset: 0,
+                last_infos: None,
                 deferred_reset: None,
                 ahead: VecDeque::new(),
                 obs_bytes: 0,

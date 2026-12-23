@@ -176,3 +176,46 @@ def test_a_binding_renders_an_env_object_between_its_steps() -> None:
         binding.reset()
         binding.step()
         assert cast("Any", binding.render()).tolist() == env.render().tolist()
+
+
+@pytest.mark.parametrize("of", [bool, np.bool_, lambda flag: np.array([flag])])
+@pytest.mark.parametrize(
+    "where", ["on_step", "transform_observation", "transform_action", "reset"]
+)
+def test_the_last_step_the_env_played_decides_an_episode_a_hook_ends(
+    where: str, of: Callable[[bool], Any]
+) -> None:
+    class Endless(Reports):
+        def step(self, action: object) -> tuple[Any, float, bool, bool, dict[str, Any]]:
+            observation, reward, _, _, _ = super().step(action)
+            flag = of(self.steps == 3)
+            return observation, reward, False, False, {"is_success": flag}
+
+    class Ends(Keeps):
+        def on_step(self, event: rlmesh.StepEvent) -> None:
+            if where == "on_step" and event.step == 2:
+                raise rlmesh.EndEpisode("enough")
+
+        def transform_observation(
+            self, observation: Any, *, episode: int, step: int
+        ) -> Any:
+            if (where, step) in (("transform_observation", 3), ("reset", 0)):
+                raise rlmesh.EndEpisode("enough")
+            return observation
+
+        def transform_action(self, action: Any, *, episode: int, step: int) -> Any:
+            if (where, step) == ("transform_action", 3):
+                raise rlmesh.EndEpisode("enough")
+            return action
+
+    model, _ = _model("numpy")
+    ran = model.run(Endless(None), episodes=2, hooks=Ends()).episodes
+    hooks = Ends()
+    with model.bind(Endless(None), hooks=hooks) as binding:
+        for _ in range(2):
+            binding.reset()
+            while not binding.done:
+                binding.step()
+    played = (0, None) if where == "reset" else (3, True)
+    for episodes in (ran, hooks.result.episodes):
+        assert [(e.steps, e.success) for e in episodes] == [played] * 2
