@@ -5,7 +5,7 @@
 use rlmesh_protocol::chunk_schedule::ChunkSchedule;
 
 use crate::clock::{ClockPlan, ClockSummary, Stepped};
-use crate::model::{ModelHandler, ResolveOptions, RouteNeeds};
+use crate::model::handler::{ModelHandler, ResolveOptions, RouteNeeds};
 use crate::run::{CadenceDecl, EnvChunk, Replan, replan_cadence};
 use crate::{Error, Result};
 

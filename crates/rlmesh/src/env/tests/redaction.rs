@@ -54,7 +54,7 @@ fn display_and_debug_leave_the_key_out() {
             "RunLocalOptions",
             format!(
                 "{:?}",
-                crate::model::RunLocalOptions::parse(&address).unwrap()
+                crate::model::worker::RunLocalOptions::parse(&address).unwrap()
             ),
         ),
         (

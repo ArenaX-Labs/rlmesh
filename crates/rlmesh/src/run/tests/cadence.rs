@@ -10,7 +10,7 @@ struct Server {
 }
 
 #[async_trait::async_trait]
-impl crate::model::ModelHandler for Server {
+impl crate::model::handler::ModelHandler for Server {
     async fn predict(&mut self, _: ModelObservation) -> Result<Vec<rlmesh_spaces::SpaceValue>> {
         unreachable!("only asked for its cadence")
     }
@@ -158,7 +158,7 @@ fn the_caller_names_the_cadence_else_the_model_its_server_first_then_its_declara
         });
         let handler = server
             .as_mut()
-            .map(|server| server as &mut dyn crate::model::ModelHandler);
+            .map(|server| server as &mut dyn crate::model::handler::ModelHandler);
         let got = crate::drive::block_on_library(replan_cadence(
             replan,
             declared,

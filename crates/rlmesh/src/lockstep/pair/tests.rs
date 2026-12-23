@@ -1366,20 +1366,20 @@ mod play {
     struct Fours;
 
     #[async_trait::async_trait]
-    impl crate::model::ModelHandler for Fours {
+    impl crate::model::handler::ModelHandler for Fours {
         async fn predict(
             &mut self,
-            observation: crate::model::ModelObservation,
+            observation: crate::model::types::ModelObservation,
         ) -> crate::Result<Vec<rlmesh_spaces::SpaceValue>> {
             Ok(self.predict_chunked(observation).await?.actions)
         }
 
         async fn predict_chunked(
             &mut self,
-            observation: crate::model::ModelObservation,
-        ) -> crate::Result<crate::model::PredictFrames> {
+            observation: crate::model::types::ModelObservation,
+        ) -> crate::Result<crate::model::handler::PredictFrames> {
             let rows = vec![crate::lockstep::served::tests::value(1.0, 0.0); observation.num_envs];
-            Ok(crate::model::PredictFrames {
+            Ok(crate::model::handler::PredictFrames {
                 actions: rows.clone(),
                 replay: vec![rows; 3],
             })

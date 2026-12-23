@@ -1,3 +1,6 @@
+use super::handler::ModelHandler;
+use super::types::ModelObservation;
+use super::worker::ModelWorker;
 use super::*;
 use crate::binding::model::{RunLocalOptions, run_model_local};
 use crate::binding::spaces;
