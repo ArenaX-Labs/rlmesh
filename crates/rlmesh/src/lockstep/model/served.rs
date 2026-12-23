@@ -292,13 +292,20 @@ impl ServedModel {
     }
 }
 
-/// `None` when it lists no corners: it has not said.
-pub(crate) fn envelope_chunks(envelope: &str) -> Result<Option<bool>, Error> {
+fn envelope_json(envelope: &str) -> Result<Option<serde_json::Value>, Error> {
     if envelope.trim().is_empty() {
         return Ok(None);
     }
-    let envelope: serde_json::Value = serde_json::from_str(envelope)
-        .map_err(|why| Error::Protocol(format!("model describe envelope: {why}")))?;
+    serde_json::from_str(envelope)
+        .map(Some)
+        .map_err(|why| Error::Protocol(format!("model describe envelope: {why}")))
+}
+
+/// `None` when it lists no corners: it has not said.
+pub(crate) fn envelope_chunks(envelope: &str) -> Result<Option<bool>, Error> {
+    let Some(envelope) = envelope_json(envelope)? else {
+        return Ok(None);
+    };
     Ok(envelope
         .get("corners")
         .and_then(serde_json::Value::as_array)
@@ -312,11 +319,9 @@ pub(crate) fn envelope_chunks(envelope: &str) -> Result<Option<bool>, Error> {
 }
 
 pub(crate) fn envelope_workflow_edition(envelope: &str) -> Result<Option<String>, Error> {
-    if envelope.trim().is_empty() {
+    let Some(envelope) = envelope_json(envelope)? else {
         return Ok(None);
-    }
-    let envelope: serde_json::Value = serde_json::from_str(envelope)
-        .map_err(|why| Error::Protocol(format!("model describe envelope: {why}")))?;
+    };
     Ok(envelope
         .pointer("/runtime/workflow_edition")
         .and_then(serde_json::Value::as_str)
@@ -325,11 +330,9 @@ pub(crate) fn envelope_workflow_edition(envelope: &str) -> Result<Option<String>
 }
 
 pub(crate) fn envelope_execution_horizon(envelope: &str) -> Result<Option<u32>, Error> {
-    if envelope.trim().is_empty() {
+    let Some(envelope) = envelope_json(envelope)? else {
         return Ok(None);
-    }
-    let envelope: serde_json::Value = serde_json::from_str(envelope)
-        .map_err(|why| Error::Protocol(format!("model describe envelope: {why}")))?;
+    };
     let declared = |name: &str, pointer: &str| {
         envelope
             .pointer(pointer)
@@ -526,13 +529,12 @@ impl ModelHandler for ServedModel {
     }
 
     async fn drives(&mut self) -> crate::Result<crate::lockstep::robot_env::Drives> {
-        let envelope = self.describe().await?;
-        if envelope.trim().is_empty() {
-            return Ok(crate::lockstep::robot_env::Drives::Unknown);
-        }
-        let envelope: serde_json::Value = serde_json::from_str(&envelope)
-            .map_err(|why| Error::Protocol(format!("model describe envelope: {why}")))?;
-        Ok(crate::lockstep::robot_env::Drives::of_envelope(&envelope))
+        let envelope = envelope_json(&self.describe().await?)?;
+        Ok(
+            envelope.map_or(crate::lockstep::robot_env::Drives::Unknown, |envelope| {
+                crate::lockstep::robot_env::Drives::of_envelope(&envelope)
+            }),
+        )
     }
 
     async fn takes_chunk_starts(&mut self) -> crate::Result<bool> {
