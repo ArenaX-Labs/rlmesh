@@ -80,6 +80,8 @@ Without them, a Python test skips. A Rust test passes, because nextest has no sk
 
 The Docker gate and the previous-release test set a longer limit with `pytest.mark.timeout`. The limit works by signal, so it cannot end a native call that never returns to Python. A bare `uv run pytest` runs in one process. Add `-n 4 --dist loadfile` to match the tasks.
 
+`python/tests/integration/test_a_run_agrees_with_a_plain_loop.py` plays random evaluations and compares each with a loop written without rlmesh (`plain_loop.py`): the steps, rewards, flags, `info`, order and recorded files. The cases come from fixed seeds. A failure prints its case and the command that repeats it. For more cases, `RLMESH_PLAIN_LOOP=5000:1000` plays the 1000 from 5000 on in every test. It does not read the rows of `trajectory.parquet`.
+
 ## Allocations per env step
 
 `crates/rlmesh/tests/step_allocations.rs` and `python/tests/integration/test_step_allocations.py` step a few workloads between two processes and count the bytes each process allocates per step. Each fails when a side goes over its budget in the test file. The budgets are a ratchet: lower one when a change saves bytes, and treat raising one as a decision. The Python check preloads `python/bench/count_allocations.c` over glibc's `malloc`, with `PYTHONMALLOC=malloc` so Python's own small objects count too. It skips off Linux. Times are never checked: `mise run bench` reports them ([`python/bench/README.md`](../python/bench/README.md)).
