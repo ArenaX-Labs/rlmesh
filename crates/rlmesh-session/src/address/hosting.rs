@@ -17,7 +17,7 @@ use crate::error::SessionError;
 use crate::host::{BoardData, HostConfig};
 use crate::server::SessionServer;
 use crate::transport::{
-    LINK_USER, LinkAuth, Transport, TransportConfig, TransportTuning, free_local_base,
+    LINK_USER, LinkAuth, Transport, TransportConfig, TransportTuning, open_on_free_port,
 };
 use crate::wire::TenantId;
 
@@ -523,23 +523,10 @@ pub(crate) async fn open_listener_tuned(
             }),
         ..tuning
     };
-    let open = |base| TransportConfig::host_tcp(base).with_tuning(tuning.clone());
     let opened = if base.port() == 0 {
-        let mut last = SessionError::Config("no free local ports".into());
-        let mut found = None;
-        for _ in 0..16 {
-            let free = free_local_base(base.ip())?;
-            match Transport::open(&open(free)).await {
-                Ok(transport) => {
-                    found = Some((transport, free));
-                    break;
-                }
-                Err(err) => last = err,
-            }
-        }
-        found.ok_or(last)
+        open_on_free_port(base.ip(), &tuning).await
     } else {
-        Transport::open(&open(base))
+        Transport::open(&TransportConfig::host_tcp(base).with_tuning(tuning))
             .await
             .map(|transport| (transport, base))
     };

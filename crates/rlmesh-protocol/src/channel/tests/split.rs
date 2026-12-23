@@ -131,7 +131,8 @@ fn a_client_seals_and_opens_outside_its_state() {
         .server
         .reply(1, prepared.request_id, Ok(frame(2)), true, rig.now);
     let reply = outgoing(&events, query).seal().expect("seal");
-    let inbound = client.inbound(Box::new(reply)).open();
+    let inbound = client.inbound(Box::new(reply.clone())).open();
+    let copy = client.inbound(Box::new(reply)).open();
     assert_eq!(
         client.take(inbound, rig.now).expect("takes"),
         Incoming::Reply {
@@ -140,6 +141,10 @@ fn a_client_seals_and_opens_outside_its_state() {
             last: true,
             result: Ok(frame(2)),
         }
+    );
+    assert!(
+        matches!(client.take(copy, rig.now), Err(ChannelError::Open(_))),
+        "the copy is a replay"
     );
 
     let again = client

@@ -48,6 +48,12 @@ fn a_model_runs_calls_out_of_order_once_each_within_its_window() {
     let (events, got) = rig.send(&late);
     assert!(runs(&events).is_empty());
     assert_eq!(status(&only(&mut client, &got)), CtlStatus::Expired);
+
+    let far = client.seal_raw(&ChannelRequest::new(81, ChannelOp::KeepAlive));
+    rig.send(&far);
+    let late = client.seal_raw(&ChannelRequest::new(11, ChannelOp::KeepAlive));
+    let (_, got) = rig.send(&late);
+    assert_eq!(status(&only(&mut client, &got)), CtlStatus::Expired);
 }
 
 #[test]

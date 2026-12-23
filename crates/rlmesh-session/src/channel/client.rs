@@ -146,12 +146,12 @@ enum Arrived {
 
 #[derive(Debug, Default)]
 struct Mailbox {
-    state: Mutex<Waiting>,
+    state: Mutex<Contents>,
     ready: Notify,
 }
 
 #[derive(Debug, Default)]
-struct Waiting {
+struct Contents {
     answers: VecDeque<Delivered>,
     closed: bool,
 }
@@ -163,7 +163,7 @@ const MAILBOXES: usize = 16;
 impl Mailbox {
     fn empty() -> Arc<Self> {
         Arc::new(Self {
-            state: Mutex::new(Waiting {
+            state: Mutex::new(Contents {
                 answers: VecDeque::with_capacity(1),
                 closed: false,
             }),
@@ -727,9 +727,9 @@ impl Inner {
             return;
         }
         {
-            let mut waiting = mailbox.state.lock().unwrap_or_else(PoisonError::into_inner);
-            waiting.answers.clear();
-            waiting.closed = false;
+            let mut contents = mailbox.state.lock().unwrap_or_else(PoisonError::into_inner);
+            contents.answers.clear();
+            contents.closed = false;
         }
         let mut state = self.lock();
         if state.mailboxes.len() < MAILBOXES {

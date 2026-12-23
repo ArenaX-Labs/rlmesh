@@ -358,6 +358,20 @@ async fn a_dropped_or_closed_client_frees_an_exclusive_server_at_once() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_listening_server_refuses_a_key_it_was_not_told_of() {
+    let (serving, _) = env_server(options()).await;
+    let stranger = DialOptions {
+        identity: Some(keypair()),
+        ..dial()
+    };
+    let refused = connect(&serving.invite().unwrap(), ServerKind::Env, stranger).await;
+    assert!(
+        matches!(&refused, Err(Error::Channel(err)) if err.to_string().contains("not accepted")),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_superseded_clients_call_ends_after_three_tries() {
     let (serving, _) = env_server(options()).await;
     let invite = serving.invite().unwrap();

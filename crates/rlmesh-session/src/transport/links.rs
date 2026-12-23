@@ -159,6 +159,7 @@ struct Link {
 }
 
 /// `taken` grows as the peer takes bytes.
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 struct Counters {
     waiting: u64,
     taken: u64,
