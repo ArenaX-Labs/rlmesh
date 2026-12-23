@@ -23,7 +23,7 @@ pub use driver::{
     EnvPlayRequest, EnvResetRequest, EnvStepRequest, PlayEnded, RuntimeDriver, RuntimeEnv,
     RuntimeEnvReset, RuntimeEnvStep, RuntimeEnvTick, RuntimeError,
 };
-pub(crate) use driver::{SRC_TRANSFORM_ACTION, SRC_TRANSFORM_OBS, record_transform};
+pub(crate) use driver::{SRC_TRANSFORM_ACTION, SRC_TRANSFORM_OBS, lane_info, record_transform};
 pub use hooks::{
     ActionReceivedEvent, EpisodeCompletedEvent, EpisodeStartedEvent, HookError, LogEvent, LogLevel,
     NoopRuntimeHooks, ObservationEmittedEvent, RenderNeeds, RuntimeEnvContext, RuntimeHooks,

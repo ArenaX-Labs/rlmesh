@@ -62,6 +62,7 @@ mod run;
 mod share;
 mod telemetry;
 
+pub(crate) use lifecycle::lane_info;
 pub(crate) use telemetry::{SRC_TRANSFORM_ACTION, SRC_TRANSFORM_OBS, record_transform};
 
 /// A reset of the requested lanes (all of them when `env_indices` is

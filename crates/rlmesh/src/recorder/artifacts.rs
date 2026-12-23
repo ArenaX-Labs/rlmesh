@@ -26,7 +26,7 @@ use crate::recorder::video::Encoding;
 use crate::run::runtime::telemetry::{Horizon, Kind};
 use crate::run::runtime::{
     ActionReceivedEvent, EpisodeCompletedEvent, EpisodeStartedEvent, ObservationEmittedEvent,
-    SessionStartedEvent, StepCompletedEvent, TelemetrySnapshotEvent,
+    SessionStartedEvent, StepCompletedEvent, TelemetrySnapshotEvent, lane_info,
 };
 use crate::{Error, Result};
 use invariants::EpisodeInvariants;
@@ -213,16 +213,6 @@ impl EpisodeArtifacts {
         };
         let lanes = usize::try_from(event.num_envs).unwrap_or(1).max(1);
         let trajectory = self.options.record.trajectory.clone();
-        let reset_seed = info_seed(event.infos.as_ref());
-        let info = trajectory
-            .info
-            .then(|| {
-                event
-                    .infos
-                    .as_ref()
-                    .map(|i| meta_map_to_json(i).to_string())
-            })
-            .flatten();
         let space = event.observation_space.clone();
         let raw_leaves = event.raw_observation.as_ref().unwrap_or(observation);
         let mut perturbed: Option<Vec<SpaceValue>> = None;
@@ -241,8 +231,10 @@ impl EpisodeArtifacts {
                 continue;
             }
             let reset = !std::mem::replace(&mut episode.observed, true);
-            if reset && reset_seed.is_some() {
-                episode.info_seed = reset_seed;
+            let info = event.infos.as_ref().filter(|_| reset);
+            let info = info.map(|info| lane_info(info, lane, lanes));
+            if let Some(seed) = info_seed(info.as_ref()) {
+                episode.info_seed = Some(seed);
             }
             episode.observed_at = Some(now);
             if let Some(primary) = &self.video.primary
@@ -252,7 +244,10 @@ impl EpisodeArtifacts {
             }
             let row = || StepRow {
                 t_ns: Utc::now().timestamp_nanos_opt().unwrap_or_default(),
-                info: reset.then(|| info.clone()).flatten(),
+                info: info
+                    .as_ref()
+                    .filter(|_| trajectory.info)
+                    .map(|info| meta_map_to_json(info).to_string()),
                 ..StepRow::default()
             };
             let wants_obs =
@@ -358,8 +353,8 @@ impl EpisodeArtifacts {
         Ok(())
     }
 
-    /// Closes every lane's open step: lane `i` takes `rewards[i]`; infos are
-    /// shared across lanes. A trajectory over its memory budget is written
+    /// Closes every lane's open step: lane `i` takes `rewards[i]` and its own
+    /// infos. A trajectory over its memory budget is written
     /// as a row group here.
     pub fn step(&mut self, event: &StepCompletedEvent) -> Result<()> {
         if let Some((started_at, env_id)) = self.warmup.take() {
@@ -374,11 +369,6 @@ impl EpisodeArtifacts {
         }
         let space = event.observation_space.clone();
         let trajectory = &self.options.record.trajectory;
-        let info_value = event.infos.as_ref().map(meta_map_to_json);
-        let info = trajectory
-            .info
-            .then(|| info_value.as_ref().map(Json::to_string))
-            .flatten();
         let lanes = event.rewards.len().max(1);
         let ended = |lane: usize| {
             !event.autoreset_roll.get(lane).copied().unwrap_or(false)
@@ -408,7 +398,8 @@ impl EpisodeArtifacts {
                 episode.open = None;
                 continue;
             }
-            if let Some(info) = &info_value {
+            let info = event.lane_info(lane).map(|info| meta_map_to_json(&info));
+            if let Some(info) = &info {
                 episode.invariants.step_info(info);
             }
             let last = finals
@@ -432,8 +423,8 @@ impl EpisodeArtifacts {
                 .reward
                 .then(|| event.rewards.get(lane).copied())
                 .flatten();
-            if info.is_some() {
-                row.info = info.clone();
+            if let Some(info) = info.filter(|_| trajectory.info) {
+                row.info = Some(info.to_string());
             }
             if trajectory.step_timing {
                 row.step_ms = episode.action_at.map(|at| at.elapsed().as_secs_f64() * 1e3);

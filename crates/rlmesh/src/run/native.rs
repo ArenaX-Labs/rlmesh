@@ -1187,10 +1187,6 @@ impl RuntimeHooks for HookRelay {
             self.record(move |artifacts| artifacts.step(&recorded))
                 .await;
         }
-        let info = event
-            .infos
-            .map(meta_codec::metadata_from_wire)
-            .unwrap_or_default();
         let mut events = Vec::new();
         let mut finals: Option<Vec<Value>> = None;
         {
@@ -1243,6 +1239,16 @@ impl RuntimeHooks for HookRelay {
                     return Ok(());
                 };
                 let observation = group.observations.get(lane).cloned().unwrap_or(Value::None);
+                let info = event
+                    .lane_info(lane)
+                    .map(meta_codec::metadata_from_wire)
+                    .unwrap_or_default();
+                let outcome = super::bind::outcome_word(
+                    event.terminated.get(lane).copied().unwrap_or_default(),
+                    event.truncated.get(lane).copied().unwrap_or_default(),
+                    &info,
+                    success_keys,
+                );
                 events.push((
                     episode_id.clone(),
                     StepEvent {
@@ -1255,7 +1261,7 @@ impl RuntimeHooks for HookRelay {
                         reward: event.rewards.get(lane).copied().unwrap_or_default(),
                         terminated: event.terminated.get(lane).copied().unwrap_or_default(),
                         truncated: event.truncated.get(lane).copied().unwrap_or_default(),
-                        info: info.clone(),
+                        info,
                         predict_ms: event.predict_ms,
                         step_ms: event.step_ms,
                         final_observation: ended(lane)
@@ -1267,15 +1273,7 @@ impl RuntimeHooks for HookRelay {
                 episode.reward += event.rewards.get(lane).copied().unwrap_or_default();
                 episode.predict_ms = event.predict_ms;
                 episode.step_ms = event.step_ms;
-                outcomes.insert(
-                    event.env_index,
-                    super::bind::outcome_word(
-                        event.terminated.get(lane).copied().unwrap_or_default(),
-                        event.truncated.get(lane).copied().unwrap_or_default(),
-                        &info,
-                        success_keys,
-                    ),
-                );
+                outcomes.insert(event.env_index, outcome);
             }
         }
         for (episode_id, step) in events {

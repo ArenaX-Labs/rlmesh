@@ -332,7 +332,9 @@ pub struct StepEvent {
     pub terminated: bool,
     /// Whether this step truncated the episode.
     pub truncated: bool,
-    /// The step's info.
+    /// The step's info. From a vector env it holds this lane's entry of every array or list with
+    /// one entry per lane, and every other value as it is; a shared list with as many entries as
+    /// there are lanes is read as one per lane.
     pub info: InfoDict,
     /// Wall time of the predict(s) charged to this step, in milliseconds.
     pub predict_ms: f64,

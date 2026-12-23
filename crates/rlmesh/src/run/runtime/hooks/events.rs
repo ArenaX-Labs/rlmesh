@@ -142,6 +142,8 @@ pub struct StepCompletedEvent {
     pub step: i64,
     pub env_index: i32,
     pub rewards: Vec<f64>,
+    /// The env's infos for all the lanes together; [`lane_info`](Self::lane_info) is one lane's.
+    /// `None` when every lane rolled.
     pub infos: Option<MetaMap>,
     /// Per lane, aligned with `rewards`: whether this step ended the lane's episode in a
     /// terminal state / by truncation (env-reported or a runtime cap), known at the step itself.
@@ -149,8 +151,7 @@ pub struct StepCompletedEvent {
     pub truncated: Vec<bool>,
     /// Per lane, aligned with `rewards`: true where this response is the lane's `NEXT_STEP`
     /// autoreset roll, the new episode's reset observation still attributed to the ended id
-    /// rather than a step. Other lanes' entries are real steps. `infos` is `None` when any lane
-    /// rolled.
+    /// rather than a step. Other lanes' entries are real steps.
     pub autoreset_roll: Vec<bool>,
     /// Wall time, in milliseconds, of the predict(s) that landed since the group's previous
     /// step (zero for a step served from chunk replay; under a latency, the next chunk's predict
@@ -174,6 +175,22 @@ pub struct StepCompletedEvent {
     /// whose env rendered nothing or failed to render (warned once per episode, also to
     /// [`RuntimeHooks::log`](super::RuntimeHooks::log)).
     pub renders: Vec<(u32, Bytes)>,
+}
+
+impl StepCompletedEvent {
+    /// The infos of the step at position `lane` of `rewards`, as its episode's result reads them;
+    /// `None` for a lane that rolled.
+    pub fn lane_info(&self, lane: usize) -> Option<MetaMap> {
+        if self.autoreset_roll.get(lane).copied().unwrap_or(false) {
+            return None;
+        }
+        let infos = self.infos.as_ref()?;
+        Some(crate::run::runtime::lane_info(
+            infos,
+            lane,
+            self.rewards.len(),
+        ))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

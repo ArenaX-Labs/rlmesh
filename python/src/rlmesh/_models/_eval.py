@@ -472,7 +472,10 @@ class StepEvent:
         reward: The step's reward.
         terminated: Whether the env reported a terminal state on this step.
         truncated: Whether this step truncated the episode.
-        info: The step's ``info`` mapping.
+        info: The step's ``info`` mapping. From a vector env it holds this lane's
+            entry of every array or list with one entry per lane, and every other
+            value as it is; a shared list with as many entries as there are lanes
+            is read as one per lane.
         predict_ms: Wall time of the predict(s) charged to this step, in
             milliseconds (see above); zero on a chunk-replay step.
         step_ms: Wall time of the env ``step`` round trip, in milliseconds.
