@@ -405,8 +405,6 @@ pub fn zenoh_config(
 pub struct Transport {
     sessions: Arc<Sessions>,
     shared: bool,
-    client: bool,
-    link: Option<LinkAuth>,
     in_process: bool,
     guard: Option<Arc<LinkGuard>>,
     dialed: Option<String>,
@@ -454,8 +452,6 @@ impl Transport {
                 debug!(zid = %opened.control().zid(), "transport open (shared)");
                 let guard = guard(std::slice::from_ref(opened.control()), config).await;
                 Ok(Self {
-                    client: config.tuning.client,
-                    link: config.tuning.link.clone(),
                     guard,
                     dialed: first_dialed(endpoints),
                     ..opened
@@ -480,8 +476,6 @@ impl Transport {
                 Ok(Self {
                     sessions: Arc::new(Sessions::of(sessions, None)),
                     shared: false,
-                    client: tuning.client,
-                    link: config.tuning.link.clone(),
                     in_process: false,
                     guard,
                     dialed: first_dialed(&classes[TrafficClass::Control.index()]),
@@ -490,16 +484,10 @@ impl Transport {
         }
     }
 
-    pub fn from_session(session: zenoh::Session) -> Self {
-        Self::from_sessions(Sessions::shared(session, None))
-    }
-
     fn from_sessions(sessions: Sessions) -> Self {
         Self {
             sessions: Arc::new(sessions),
             shared: true,
-            client: false,
-            link: None,
             in_process: false,
             guard: None,
             dialed: None,
@@ -520,14 +508,6 @@ impl Transport {
             in_process: true,
             ..self.clone()
         }
-    }
-
-    pub fn is_client(&self) -> bool {
-        self.client
-    }
-
-    pub fn link(&self) -> Option<&LinkAuth> {
-        self.link.as_ref()
     }
 
     pub(crate) fn dialed(&self) -> Option<&str> {
@@ -811,13 +791,6 @@ fn refuse_if_forked(opened_in: &OnceLock<u32>, pid: u32) -> Result<(), SessionEr
     } else {
         Err(SessionError::Forked)
     }
-}
-
-pub async fn open_session(config: zenoh::Config) -> Result<zenoh::Session, SessionError> {
-    refuse_forked_child()?;
-    off_thread(move || zenoh::Wait::wait(zenoh::open(config)))
-        .await?
-        .map_err(SessionError::from)
 }
 
 async fn guard(sessions: &[zenoh::Session], config: &TransportConfig) -> Option<Arc<LinkGuard>> {
