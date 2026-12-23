@@ -84,8 +84,6 @@ pub struct InputSnapshot {
     pub age_ns: Option<i64>,
     /// Delivered only under `allow: hold`.
     pub stale: bool,
-    /// Beyond the error bounds.
-    pub future: bool,
     /// Window slots filled by repeating the first sample.
     pub padded: u32,
     /// Bound to a constant: an absent optional part.
@@ -211,7 +209,6 @@ impl InputCache {
                     samples: Vec::new(),
                     age_ns: None,
                     stale: false,
-                    future: false,
                     padded: 0,
                     blank: true,
                 });
@@ -306,7 +303,6 @@ impl InputCache {
                 samples: window,
                 age_ns,
                 stale,
-                future,
                 padded,
                 blank: false,
             });

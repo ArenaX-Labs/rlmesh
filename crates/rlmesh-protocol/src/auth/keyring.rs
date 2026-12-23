@@ -312,7 +312,8 @@ impl Keyring {
         self.held.contains_key(&key_id)
     }
 
-    pub fn scopes(&self) -> impl Iterator<Item = (&Scope, bool)> {
+    #[cfg(test)]
+    pub(crate) fn scopes(&self) -> impl Iterator<Item = (&Scope, bool)> {
         self.held.values().map(|h| (&h.scope, h.tx.is_some()))
     }
 

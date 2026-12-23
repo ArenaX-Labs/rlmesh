@@ -135,7 +135,7 @@ fn a_stale_required_input_skips_the_start_unless_held() {
         .input("q")
         .cloned()
         .expect("q");
-    assert!(q_input.future && q_input.stale);
+    assert!(q_input.stale);
 }
 
 #[test]
