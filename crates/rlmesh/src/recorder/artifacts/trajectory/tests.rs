@@ -207,3 +207,78 @@ fn discrete_and_text_leaves_serialize_directly() {
     );
     assert!(images.expect("buffer stays available").is_empty());
 }
+
+#[test]
+fn a_tensor_of_any_dtype_is_written_as_the_same_numbers() {
+    fn bytes<const N: usize>(values: &[[u8; N]]) -> Vec<u8> {
+        values.concat()
+    }
+    let half = |value: f32| half::f16::from_f32(value).to_le_bytes();
+    for (dtype, data, text) in [
+        (DType::Bool, vec![0, 1], "[false,true]"),
+        (DType::Uint8, vec![0, 255], "[0,255]"),
+        (DType::Int8, vec![0x80, 0x7f], "[-128,127]"),
+        (
+            DType::Uint16,
+            bytes(&[0u16.to_le_bytes(), u16::MAX.to_le_bytes()]),
+            "[0,65535]",
+        ),
+        (
+            DType::Int16,
+            bytes(&[i16::MIN.to_le_bytes(), i16::MAX.to_le_bytes()]),
+            "[-32768,32767]",
+        ),
+        (
+            DType::Uint32,
+            bytes(&[0u32.to_le_bytes(), u32::MAX.to_le_bytes()]),
+            "[0,4294967295]",
+        ),
+        (
+            DType::Int32,
+            bytes(&[i32::MIN.to_le_bytes(), i32::MAX.to_le_bytes()]),
+            "[-2147483648,2147483647]",
+        ),
+        (
+            DType::Uint64,
+            bytes(&[1u64.to_le_bytes(), u64::MAX.to_le_bytes()]),
+            "[1,18446744073709551615]",
+        ),
+        (
+            DType::Int64,
+            bytes(&[i64::MIN.to_le_bytes(), i64::MAX.to_le_bytes()]),
+            "[-9223372036854775808,9223372036854775807]",
+        ),
+        (
+            DType::Float16,
+            bytes(&[half(0.1), half(f32::NAN), half(-0.0)]),
+            "[0.0999755859375,null,-0.0]",
+        ),
+        (
+            DType::Float32,
+            bytes(&[
+                0.1f32.to_le_bytes(),
+                f32::INFINITY.to_le_bytes(),
+                1e30f32.to_le_bytes(),
+            ]),
+            "[0.10000000149011612,null,1.0000000150474662e+30]",
+        ),
+        (
+            DType::Float64,
+            bytes(&[
+                0.1f64.to_le_bytes(),
+                f64::NAN.to_le_bytes(),
+                2.0f64.to_le_bytes(),
+            ]),
+            "[0.1,null,2.0]",
+        ),
+    ] {
+        let items = (data.len() / rlmesh_spaces::dtype_size(dtype)) as i64;
+        let value = SpaceValue::Box(Tensor::from_vec(data, vec![items], dtype).unwrap());
+        let row = step_value(&value, &box_spec(dtype, vec![items]), false);
+        assert_eq!(
+            String::from_utf8(row.json).unwrap(),
+            format!(r#"{{"data":{text},"shape":[{items}]}}"#),
+            "{dtype:?}"
+        );
+    }
+}
