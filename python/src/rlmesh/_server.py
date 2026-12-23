@@ -264,11 +264,14 @@ class EnvServer:
         if threading.current_thread() is not threading.main_thread():
             self._server.serve()
             return
+        from ._control import _signals  # pyright: ignore[reportPrivateUsage]
+
         interrupts = 0
 
         def on_sigint(_signum: int, _frame: object) -> None:
             nonlocal interrupts
             interrupts += 1
+            _signals.ctrl_c()
             if interrupts > 1:
                 raise KeyboardInterrupt
             self._server.shutdown()

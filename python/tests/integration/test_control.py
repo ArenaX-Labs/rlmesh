@@ -207,7 +207,9 @@ class Program:
         status = self.process.wait(timeout=30)
         for reader in self._readers:
             reader.join()
-        assert "Exception in thread" not in self.errors, self.errors
+        told = "KeyboardInterrupt: Ctrl-C ended the control loop of"
+        threads = self.errors.count("Exception in thread")
+        assert threads == self.errors.count(told), self.errors
         if not self.hung:
             assert "overlap" not in self.lines
         return status
@@ -1430,6 +1432,111 @@ sys.last_value = None
     assert cart.after_the_last_turn()[:2] == STOPPED
 
 
+SWALLOWS = """
+class Swallows:
+    def __enter__(self): pass
+    def __exit__(self, kind, error, tb): return True
+class Env:
+    metadata, render_mode = {}, None
+    observation_space = action_space = rlmesh.spaces.Discrete(2)
+    def reset(self, **_): return 0, {}
+    def step(self, action): return 0, 0.0, False, False, {}
+    def close(self): pass
+async def sleeps():
+    while True: await asyncio.sleep(0.01)
+def waits():
+    while True: time.sleep(0.01)
+"""
+
+
+@pytest.mark.parametrize(
+    "waits",
+    ["waits()", "asyncio.run(sleeps())", "rlmesh.EnvServer(Env(), ':0').serve()"],
+    ids=["Python's handler", "asyncio's", "a serve's"],
+)
+@pytest.mark.parametrize("first", ["loop", "main"])
+def test_a_ctrl_c_that_the_main_thread_swallows_ends_the_loop_and_it_may_start_again(
+    program: Callable[..., Program], waits: str, first: str
+) -> None:
+    start = "threading.Thread(target=loop).start()"
+    begins = (
+        f"{start}; up.wait()"
+        if first == "loop"
+        else "threading.Timer(0.3, loop).start()"
+    )
+    run = f"""
+up, ended, again = [threading.Event() for _ in range(3)]
+def loop():
+    l, r = Motor("left"), Motor("right")
+    try:
+        with cart.control({{"right": r.stop, "left": l.stop}}) as ticks:
+            for commands in ticks:
+                play(commands, {{"left": l, "right": r}})
+                if turns >= 10 and again.is_set(): break
+                if turns >= 10 and not up.is_set(): up.set(); say("here")
+    except KeyboardInterrupt as error: say("ended:", error)
+    ended.set()
+cart.connect().arm()
+{begins}
+with Swallows(): {waits}
+ended.wait(); say("goes on"); again.set(); turns = 0
+again_too = threading.Thread(target=loop); again_too.start(); again_too.join()
+"""
+    cart = program("pass", setup=SWALLOWS, run=run)
+    cart.until("here")
+    cart.process.send_signal(INT)
+    assert cart.end() == 0, cart.errors
+    on = cart.lines.index("goes on")
+    said = next(line for line in cart.lines if line.startswith("ended:"))
+    assert "Ctrl-C ended the control loop of cart" in said and "again" in said
+    before, then = cart.lines[:on], cart.lines[on:]
+    assert [line for line in before if line.endswith((" turn", " stop"))][
+        -2:
+    ] == STOPPED
+    assert "left turn" in then and then[-2:] == STOPPED, then[-6:]
+
+
+def test_a_ctrl_c_that_the_main_thread_swallows_ends_a_run_on_a_robot_too(
+    program: Callable[..., Program],
+) -> None:
+    setup = RUNS_AGAIN.replace("LASTS", "60").replace("while True:", "if True:")
+    run = """
+threading.excepthook = lambda error: None
+cart.connect().arm()
+def drives():
+    l, r = Motor("left"), Motor("right")
+    with cart.control({"right": r.stop, "left": l.stop}) as ticks:
+        for commands in ticks: play(commands, {"left": l, "right": r})
+threading.Thread(target=drives).start()
+while turns < 10: time.sleep(0.001)
+running = threading.Thread(target=again_and_again); running.start(); say("here")
+with Swallows(): waits()
+running.join()
+"""
+    cart = program("pass", setup=setup + SWALLOWS, run=run)
+    cart.until("here")
+    cart.process.send_signal(INT)
+    assert cart.end() == 0, cart.errors
+    assert "run Interrupted" in cart.lines
+
+
+def test_a_loop_drives_through_a_ctrl_c_that_the_program_has_a_handler_for(
+    program: Callable[..., Program],
+) -> None:
+    run = """
+heard = threading.Event()
+signal.signal(signal.SIGINT, lambda *_: heard.set())
+threading.Thread(target=main).start()
+heard.wait(); say("heard"); turns = 10
+"""
+    ending = "if globals().get('heard') and heard.is_set() and turns > 20: break\nsay('here')"
+    cart = program(ending, run=run)
+    cart.until("here")
+    cart.process.send_signal(INT)
+    assert cart.end() == 0, cart.errors
+    assert "left turn" in cart.lines[cart.lines.index("heard") :], cart.lines[-9:]
+
+
 def test_a_driver_closes_when_ctrl_c_interrupted_an_earlier_join_of_its_thread(
     program: Callable[..., Program],
 ) -> None:
@@ -1449,7 +1556,7 @@ while any(t.name == "rlmesh-guard" for t in threading.enumerate()): time.sleep(0
     cart.until("here")
     cart.process.send_signal(signal.SIGINT)
     assert cart.end() == 0, cart.errors
-    assert cart.after_the_last_turn() == [*STOPPED, *CLOSED, "after"]
+    assert cart.after_the_last_turn() == [*STOPPED, *CLOSED]
 
 
 @pytest.mark.parametrize(
@@ -2055,11 +2162,13 @@ def again_and_again():
     l, r = Motor("left"), Motor("right")
     while True:
         turns = 0
-        with cart.control({"right": r.stop, "left": l.stop}) as ticks:
-            for commands in ticks:
-                play(commands, {"left": l, "right": r})
-                if turns >= 4:
-                    say("here"); break
+        try:
+            with cart.control({"right": r.stop, "left": l.stop}) as ticks:
+                for commands in ticks:
+                    play(commands, {"left": l, "right": r})
+                    if turns >= 4:
+                        say("here"); break
+        except KeyboardInterrupt: pass
 cart.connect().arm()
 threading.Thread(target=again_and_again).start()
 while True: time.sleep(0.01)
@@ -2127,16 +2236,26 @@ def test_a_run_on_a_robot_starts_again_where_the_program_goes_on_after_a_signal(
     run = f"""
 got, ran = threading.Event(), threading.Event()
 {heeded}
-loop = threading.Thread(target=main); loop.start()
+def drives():
+    l, r = Motor("left"), Motor("right")
+    with cart.control({{"right": r.stop, "left": l.stop}}) as ticks:
+        for commands in ticks:
+            play(commands, {{"left": l, "right": r}})
+            if ran.is_set(): break
+threading.excepthook = lambda error: None
+cart.connect().arm()
+loop = threading.Thread(target=drives); loop.start()
 while turns < 10: time.sleep(0.001)
 try:
     os.kill(os.getpid(), signal.{sent})
     while not got.wait(0.01): pass
-except KeyboardInterrupt: say("caught")
+except KeyboardInterrupt:
+    say("caught"); loop.join()
+    loop = threading.Thread(target=drives); loop.start()
 runs = threading.Thread(target=again_and_again); runs.start(); runs.join()
 ran.set(); loop.join()
 """
-    cart = program("if ran.is_set(): break", setup=setup, run=run)
+    cart = program("pass", setup=setup, run=run)
     assert cart.end() == 0, cart.errors
     assert cart.lines.count("run over") == 2, cart.lines[-9:]
 

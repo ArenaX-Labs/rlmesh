@@ -113,6 +113,16 @@ def _text(error: Exception) -> str:
         return type(error).__name__
 
 
+def _is_pythons(handler: object) -> bool:
+    """Whether that handler of SIGINT is none that the program chose: Python's, asyncio's or ours."""
+    handler = getattr(handler, "func", handler)  # asyncio's is a `partial`.
+    module = getattr(handler, "__module__", None)
+    return handler is signal.default_int_handler or module in (
+        "asyncio.runners",
+        "rlmesh._server",
+    )
+
+
 _ENDING = [getattr(signal, n) for n in ("SIGTERM", "SIGHUP") if hasattr(signal, n)]
 _SIGNALS = [signal.SIGINT, *_ENDING]
 
@@ -172,9 +182,8 @@ class _Signals:
             if not self._noted:
                 self._noted = True
                 _log.warning(
-                    "robot.control() runs outside the main thread: SIGTERM and SIGHUP "
-                    "still stop its parts, but Ctrl-C reaches only the main thread, and "
-                    "one that the program catches there does not end this loop"
+                    "robot.control() runs outside the main thread: Ctrl-C, SIGTERM and "
+                    "SIGHUP end this loop too, unless the program has a handler of its own"
                 )
             ident = threading.main_thread().ident
             if ident is not None and threading.main_thread().is_alive():
@@ -189,12 +198,14 @@ class _Signals:
         """
         main = threading.main_thread()
         if threading.current_thread() is main:
+            self.error_before = None
             # An `unheeded` one still ends it.
             if self.told.is_set() and not self._loops and self.unheeded is None:
                 self.status = None
             return
         status = self.status
-        if status is None and not main.is_alive() and _was_interrupted():
+        ctrl_c = self.error_before is not None or _was_interrupted()
+        if status is None and not main.is_alive() and ctrl_c:
             status = 128 + signal.SIGINT
         if status is None:
             return
@@ -228,7 +239,7 @@ class _Signals:
             over = (
                 callable(handler)
                 if self._open or over_any
-                else handler is signal.default_int_handler
+                else signum == signal.SIGINT and _is_pythons(handler)
             )
             if handler == self._on_signal:
                 if self._open:  # A guard may have put the native one over it.
@@ -469,10 +480,8 @@ class _Signals:
             if not callable(handler):
                 self._end_loops(signum)
                 self.told.set()
-            if handler is signal.default_int_handler:
-                self.error_before = (getattr(sys, "last_value", None),)
-                for control in self._loops:
-                    control._interrupted = True  # pyright: ignore[reportPrivateUsage]
+            if signum == signal.SIGINT and _is_pythons(handler):
+                self.ctrl_c()
             # A serve in another thread left these to this module. Any other stops it by ending
             # the program, unless the program handles it.
             if signum in (signal.SIGINT, signal.SIGTERM) or not callable(handler):
@@ -490,6 +499,19 @@ class _Signals:
             else:
                 self._running[signum] = outer
             handlers.append(handler)
+
+    def ctrl_c(self) -> None:
+        """End every loop and every run on a robot in another thread, their parts safe.
+
+        For a Ctrl-C that the program has no handler for: whatever becomes of
+        the `KeyboardInterrupt` in the main thread, the robot stops.
+        """
+        self.error_before = (getattr(sys, "last_value", None),)
+        for control in list(self._loops):
+            if control not in self._open:
+                control._interrupted = True  # pyright: ignore[reportPrivateUsage]
+                control._leave()  # pyright: ignore[reportPrivateUsage]
+        wait_for_the_robots(0.0, True)
 
     def _end_loops(self, signum: int) -> None:
         """End the loops outside the main thread, their parts safe, for the program's end."""
@@ -859,12 +881,18 @@ class Control:
     def _exit(self) -> None:
         """End the loop's own thread too, when a signal ended the loop."""
         status = _signals.status
-        if self in _signals._open or status is None:  # pyright: ignore[reportPrivateUsage]
+        if self in _signals._open or (status is None and not self._interrupted):  # pyright: ignore[reportPrivateUsage]
             return
         # Again, if the guard was first: this loop may have commanded a part since.
         self._finish()
         self._out.set()
         self._idle = True
+        if status is None:
+            raise KeyboardInterrupt(
+                f"Ctrl-C ended the control loop of {self._robot.name}, and its parts are safe. "
+                "Enter robot.control() again to go on. A SIGINT handler of the program's own "
+                "keeps the loop running."
+            )
         # The main thread may wait for this one, and would go on.
         _signals.told.wait(_LIMIT_S)
         raise SystemExit(status)
@@ -1014,6 +1042,7 @@ class Control:
             and self._thread in threading.enumerate()
             and (
                 _signals.status is not None
+                or self._interrupted
                 or not (main.is_alive() and self._thread.is_alive())
             )
             and (self._out.is_set() or time.monotonic() < began + _CLOSE_S)
