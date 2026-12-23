@@ -591,10 +591,7 @@ where
                             .then(|| err.clone_ref(py))
                     })
                 {
-                    error
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .get_or_insert(interrupt);
+                    error.keep_first(interrupt);
                 }
                 result
             })

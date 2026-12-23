@@ -242,6 +242,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - An environment whose expected contract branch (`RLMESH_EXPECTED_ENV_BRANCH`) is not valid Unicode is refused. The check was skipped, and it was served. `RLMESH_API_KEY`, `RLMESH_PLATFORM_URL`, `RLMESH_GATEWAY_TOKEN`, `RLMESH_GATEWAY_ADDRESS` and `RLMESH_BOARD_DATA` are refused by name too. They counted as unset, so a signed-in profile took the place of the key. The directory and the sandbox variables no longer count as unset either.
 - A run whose model server dies raises at once. It raised after 10 seconds: it first asked the dead server to forget the episode and to release the route, 5 seconds each.
 - Python: a program no longer hangs for good when the recorder of `Recorder.record(...)` warns while another thread calls `Recorder.to_dict()` or `export()`.
+- Python: a program no longer hangs for good when two threads call bindings of one model, or one calls a binding while the other runs the model, and an env fails.
 
 ## [0.2.0-alpha.7] - 2026-12-17
 

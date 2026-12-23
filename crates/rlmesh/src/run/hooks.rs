@@ -220,13 +220,8 @@ impl LibraryContext {
         &self,
         call: impl FnOnce(&mut dyn crate::binding::model::Presentation) -> Result<R>,
     ) -> Result<R> {
-        let slot = || self.presentation.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(mut observer) = slot().take() else {
-            return Ok(R::default());
-        };
-        let out = call(&mut *observer);
-        slot().get_or_insert(observer);
-        out
+        crate::lock::lend(&self.presentation, |observer| call(&mut **observer))
+            .unwrap_or_else(|| Ok(R::default()))
     }
     pub(crate) fn frame(&self, frame: &RunFrame<'_>) -> Result<()> {
         self.present(|observer| observer.on_frame(frame))

@@ -169,7 +169,7 @@ impl PyModel {
         let parsed = self.run_options(options)?;
         let cancel = rlmesh::ext::CancelToken::new();
         let signal_cancel = cancel.clone();
-        last_error.lock().unwrap_or_else(|e| e.into_inner()).take();
+        last_error.take();
         let target = crate::facade::PyEnvTarget::new(py, target, last_error.clone())?;
         let mut hooks = crate::facade::PyFacadeHooks::new(relay, last_error.clone());
         let mut prepared = self.prepared(exclusive);
@@ -194,11 +194,7 @@ impl PyModel {
             Ok(result) => Ok(crate::facade::result_to_py(py, &result)?
                 .into_any()
                 .unbind()),
-            Err(error) => Err(last_error
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take()
-                .unwrap_or_else(|| to_py_err(error))),
+            Err(error) => Err(last_error.take_or(error)),
         }
     }
 
@@ -238,7 +234,7 @@ impl PyModel {
             } else {
                 LastPyError::default()
             };
-            error.lock().unwrap_or_else(|e| e.into_inner()).take();
+            error.take();
             let target = crate::facade::PyEnvTarget::new(py, target, error.clone())?;
             let mut model = self.prepared(exclusive);
             model.run_lease = lease.clone();
@@ -264,20 +260,10 @@ impl PyModel {
         let poll: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
             signal();
             Python::attach(|py| {
-                let mut interrupt = route_interrupt.lock().unwrap_or_else(|e| e.into_inner());
-                if interrupt.is_some() {
-                    return;
-                }
-                let raised = slots.iter().find_map(|slot| {
-                    let slot = slot.lock().unwrap_or_else(|e| e.into_inner());
-                    slot.as_ref()
-                        .filter(|err| {
-                            err.is_instance_of::<pyo3::exceptions::PyKeyboardInterrupt>(py)
-                        })
-                        .map(|err| err.clone_ref(py))
-                });
-                if let Some(raised) = raised {
-                    *interrupt = Some(raised);
+                if route_interrupt.interrupt(py).is_none()
+                    && let Some(raised) = slots.iter().find_map(|slot| slot.interrupt(py))
+                {
+                    route_interrupt.keep_first(raised);
                     cancel.cancel();
                 }
             });
@@ -287,7 +273,7 @@ impl PyModel {
                 rlmesh::binding::routes::run_routes_prepared(prepared)
             })
         });
-        let interrupt = interrupted.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let interrupt = interrupted.take();
         let outcomes: Vec<Py<PyAny>> = results
             .into_iter()
             .zip(errors)
@@ -298,13 +284,7 @@ impl PyModel {
                 (Err(rlmesh::Error::Cancelled), Some(interrupt)) => {
                     Ok(interrupt.clone_ref(py).into_value(py).into_any())
                 }
-                (Err(failure), _) => Ok(error
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .take()
-                    .unwrap_or_else(|| to_py_err(failure))
-                    .into_value(py)
-                    .into_any()),
+                (Err(failure), _) => Ok(error.take_or(failure).into_value(py).into_any()),
             })
             .collect::<PyResult<_>>()?;
         let interrupt = interrupt
@@ -331,10 +311,7 @@ impl PyModel {
         close_env: bool,
     ) -> PyResult<crate::bind::PyBinding> {
         let replan_every = replan_every.map(crate::clock::bind_ticks).transpose()?;
-        self.last_error
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
+        self.last_error.take();
         let target = crate::facade::PyEnvTarget::new(py, target, self.last_error.clone())?;
         let model = self.prepared(true);
         let result = py.detach(|| {
@@ -348,13 +325,7 @@ impl PyModel {
                 },
             )
         });
-        let binding = result.map_err(|error| {
-            self.last_error
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take()
-                .unwrap_or_else(|| to_py_err(error))
-        })?;
+        let binding = result.map_err(|error| self.last_error.take_or(error))?;
         crate::bind::PyBinding::from_binding(py, binding, self.last_error.clone())
     }
 
@@ -371,7 +342,7 @@ impl PyModel {
         crate::bind::PyBinding::connect(
             py,
             self.prepared(true),
-            Arc::clone(&self.last_error),
+            self.last_error.clone(),
             env_address,
             replan_every,
         )
@@ -507,10 +478,7 @@ impl PyModel {
             address: env_address.to_owned(),
         };
         let poll = crate::facade::signal_poll(self.last_error.clone(), move || signal.cancel());
-        self.last_error
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
+        self.last_error.take();
         let result = py
             .detach(|| {
                 rlmesh::binding::model::with_caller_poll(poll, || {
@@ -521,13 +489,7 @@ impl PyModel {
                     )
                 })
             })
-            .map_err(|error| {
-                self.last_error
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .take()
-                    .unwrap_or_else(|| to_py_err(error))
-            })?;
+            .map_err(|error| self.last_error.take_or(error))?;
         let out = crate::facade::result_to_py(py, &result)?;
         for episode in out
             .get_item("episodes")?

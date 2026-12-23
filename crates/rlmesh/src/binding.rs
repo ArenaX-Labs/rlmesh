@@ -7,6 +7,7 @@ pub mod dlpack {
 }
 
 pub mod env;
+pub use crate::lock;
 pub mod model;
 pub mod spaces;
 
