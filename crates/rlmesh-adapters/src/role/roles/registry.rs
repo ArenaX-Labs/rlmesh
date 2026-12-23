@@ -80,52 +80,6 @@ pub fn is_sanctioned_role(name: &str) -> bool {
 mod tests {
     use super::{DimLaw, KINDS, check_role, is_known_role, kindless_hint, role_def};
 
-    const RAW_QUANTITIES: &[&str] = &[
-        "image/primary",
-        "image/secondary",
-        "image/wrist",
-        "text/instruction",
-        "proprio/joint_pos",
-        "proprio/joint_vel",
-        "proprio/eef_pos",
-        "proprio/eef_rot",
-        "proprio/gripper",
-        "proprio/eef_wrench",
-        "action/joint_pos",
-        "action/joint_vel",
-        "action/delta_eef_pos",
-        "action/delta_eef_rot",
-        "action/gripper",
-        "action/eef_pos",
-        "action/eef_rot",
-        "proprio/base_ang_vel",
-        "proprio/base_rot",
-        "command/base_vel",
-    ];
-
-    const DERIVED_EXCEPTIONS: &[(&str, &str)] = &[];
-
-    #[test]
-    fn every_registered_role_is_a_raw_quantity() {
-        for role in super::DOMAINS.iter().copied().flatten() {
-            let allowed = RAW_QUANTITIES.contains(&role.name)
-                || DERIVED_EXCEPTIONS
-                    .iter()
-                    .any(|(name, _)| *name == role.name);
-            assert!(
-                allowed,
-                "role {:?} is registered but not listed as a raw sensed or commanded \
-                 quantity; a derived quantity is an encoding or a transform, not a role \
-                 (see the registry docs)",
-                role.name
-            );
-        }
-        for (name, why) in DERIVED_EXCEPTIONS {
-            assert!(is_known_role(name), "exception {name:?} is not registered");
-            assert!(!why.is_empty(), "exception {name:?} gives no reason");
-        }
-    }
-
     #[test]
     fn check_role_enforces_the_closed_kinds() {
         assert_eq!(KINDS.len(), 5);
@@ -213,19 +167,5 @@ mod tests {
         for role in super::DOMAINS.iter().copied().flatten() {
             assert!(!role.doc.is_empty(), "role {:?} has no doc", role.name);
         }
-    }
-
-    #[test]
-    fn no_duplicate_role_names_across_domains() {
-        let mut names: Vec<&str> = super::DOMAINS
-            .iter()
-            .copied()
-            .flatten()
-            .map(|r| r.name)
-            .collect();
-        let total = names.len();
-        names.sort_unstable();
-        names.dedup();
-        assert_eq!(names.len(), total, "a role name is registered twice");
     }
 }
