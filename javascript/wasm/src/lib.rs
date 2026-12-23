@@ -1,6 +1,4 @@
-//! The browser's session core: `rlmesh_protocol` behind wasm-bindgen, one instance per Worker of the
-//! `rlmesh` npm package. [`ControlSession`] is this participant's view of the authority, its clock and
-//! its leases; [`Streams`] decodes samples and applies the session's receive rules.
+//! The browser's session core, one instance per Worker of the `rlmesh` npm package.
 //!
 //! Times cross as `f64` ms since the UNIX epoch and are `i64` ns inside. Malformed input is a
 //! `JsError`, never a panic, which would end the instance.
@@ -76,7 +74,6 @@ struct Stream {
     stats: SampleStats,
 }
 
-/// The samples of one data Worker.
 #[wasm_bindgen]
 #[derive(Default)]
 pub struct Streams {
@@ -93,8 +90,7 @@ impl Streams {
         Streams::default()
     }
 
-    /// Takes the host's snapshot. Returns the streams whose part was declared again, which start over
-    /// and need a new subscription.
+    /// Returns the streams whose part was declared again, which start over and need a new subscription.
     pub fn set_state(&mut self, bytes: &[u8]) -> Result<Vec<String>, JsError> {
         let snapshot = codec::decode_state(bytes).map_err(err)?;
         if self
@@ -122,7 +118,7 @@ impl Streams {
         self.offset_ns = offset_ms.is_finite().then(|| ms_to_ns(offset_ms));
     }
 
-    /// Adds the stream at `path`; its place in the order added is its subscription id.
+    /// Its place in the order added is its subscription id.
     pub fn add_stream(&mut self, path: &str) -> Result<(), JsError> {
         let spec = self
             .state
@@ -137,7 +133,7 @@ impl Streams {
         Ok(())
     }
 
-    /// The sample in a `SAMPLE` frame, or `undefined` when the receive rules refuse it.
+    /// `undefined` when the receive rules refuse the sample.
     pub fn decode(&mut self, bytes: Vec<u8>, now_ms: f64) -> Result<JsValue, JsError> {
         if bytes.first() != Some(&frame::SAMPLE) || bytes.len() < frame::SAMPLE_HEADER {
             return Err(err("not a sample frame"));
@@ -204,7 +200,6 @@ impl Streams {
 
 const SENT: usize = 64;
 
-/// This participant: its clock, its leases and what it asks of the host.
 #[wasm_bindgen]
 pub struct ControlSession {
     me: Option<ParticipantId>,
@@ -246,7 +241,6 @@ impl ControlSession {
         Ok((self.requests, frame))
     }
 
-    /// Takes a snapshot: the leases it ends, and what it shows when something changed.
     fn take_state(&mut self, snapshot: AuthoritySnapshot, now_ns: i64, event: &Object) {
         if self
             .state
@@ -318,9 +312,8 @@ impl ControlSession {
         Ok(())
     }
 
-    /// Takes one frame of the control socket. Returns `{type, request?, error?, code?, revoked?,
-    /// changed?, again?, ...}`: the request it answers, the leases it ended, the session when it
-    /// changed, and a part to ask for again.
+    /// Returns `{type, request?, error?, code?, revoked?, changed?, again?, ...}`: the request it answers,
+    /// the leases it ended, the session when it changed, and a part to ask for again.
     pub fn on_frame(&mut self, bytes: Vec<u8>, now_ms: f64) -> Result<JsValue, JsError> {
         let now_ns = ms_to_ns(now_ms);
         let event = Object::new();
@@ -409,7 +402,6 @@ impl ControlSession {
             .map_or(f64::NAN, |e| ns_to_ms(e.offset_ns))
     }
 
-    /// The request frame that asks for the lease on `path`.
     pub fn request_lease(&mut self, path: &str, now_ms: f64) -> Result<Vec<u8>, JsError> {
         let state = self.state()?;
         let me = self.me()?.clone();
@@ -429,7 +421,7 @@ impl ControlSession {
         Ok(frame)
     }
 
-    /// Gives `path` back: the request frame, when it was held.
+    /// `None` when it was not held.
     pub fn release(&mut self, path: &str) -> Result<Option<Vec<u8>>, JsError> {
         let command = self.leases.remove(path).and_then(|mut c| c.release());
         command
@@ -497,7 +489,6 @@ impl ControlSession {
             .is_some_and(|c| matches!(c.state(ms_to_ns(now_ms)).name(), "held" | "expiring"))
     }
 
-    /// The request frame of `arm`, `disarm`, `rearm` (the robot `arg`) or `estop` (because `arg`).
     pub fn verb(&mut self, verb: &str, arg: &str) -> Result<Vec<u8>, JsError> {
         let command = match verb {
             "arm" => Command::Arm,

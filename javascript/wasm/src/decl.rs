@@ -1,5 +1,3 @@
-//! What a session declares, as JavaScript sees it, and the value codec.
-//!
 //! A part's path is `{robot}/{part}`; the commands its robot plays are the stream
 //! `{robot}/{part}/_applied`. Numbers cross as `f64`, field by field in declaration order;
 //! images and text cross as bytes.
@@ -18,7 +16,6 @@ pub fn set(o: &Object, k: &str, v: impl Into<JsValue>) {
     let _ = Reflect::set(o, &JsValue::from_str(k), &v.into());
 }
 
-/// How a stream's value reaches JS: `numbers`, `jpeg`, `rgb8` or `text`.
 pub fn format_of(spec: &StreamSpec) -> &'static str {
     match (&spec.layout, spec.encoding, spec.fields.as_slice()) {
         (Layout::Text, ..) => "text",
@@ -143,7 +140,7 @@ pub fn unpack_f64(fields: &[FieldSpec], layout: &Layout, value: &[u8], out: &mut
     }
 }
 
-/// `values` as the core packs them; one an integer field cannot hold is refused, not saturated.
+/// One that an integer field cannot hold is refused, not saturated.
 fn field_bytes(field: &FieldSpec, values: &[f64]) -> Result<Vec<u8>, String> {
     let dtype = field.dtype;
     if dtype == DType::Utf8 {

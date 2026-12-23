@@ -1,9 +1,6 @@
-//! The gateway framing: how v2 messages ride the browser's WebSockets.
-//!
-//! Binary frames are one tag byte and the message, so the gateway forwards
-//! the bytes a session peer sent without re-encoding them. Text frames are
-//! the gateway's own JSON (hello, subscribe, errors). The gateway in
-//! `rlmesh-session` keeps its own copy of the tags: change both together.
+//! The gateway framing: one tag byte, then the message, so the gateway forwards a session peer's bytes
+//! as they are. `rlmesh-session` keeps its own copy of the tags: change both together. Text frames
+//! are the gateway's own JSON.
 //!
 //! | tag | socket | direction | body |
 //! |---|---|---|---|

@@ -1,6 +1,4 @@
-//! Runs under Node through `wasm-bindgen-test-runner` (no browser):
-//! `mise run test:javascript:wasm`. Fixtures are real v2 messages, encoded by
-//! `rlmesh_protocol::wire` and normalised by `rlmesh_protocol::spec`.
+//! Runs under Node: `mise run test:javascript:wasm`.
 #![cfg(target_arch = "wasm32")]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -421,7 +419,6 @@ fn a_part_says_how_it_is_read_and_commanded() {
     assert!(get(&parts[2], "command").is_undefined());
 }
 
-/// The lease each request frame gives back, by token.
 fn given_back(c: &mut ControlSession) -> Vec<u64> {
     let frames = c.orphans(T0 + 5.0).unwrap();
     let token = |frame: &Uint8Array| match command(&frame.to_vec()) {
