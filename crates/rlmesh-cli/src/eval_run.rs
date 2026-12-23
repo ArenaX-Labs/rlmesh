@@ -3,7 +3,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use crate::eval_plan::{self as plan, EvalRequest, ImageEntry, Images, Plan, Workload};
+use crate::eval_plan::{self as plan, EvalRequest, ImageEntry, Images, Plan, Replan, Workload};
 use anyhow::{Context, Result, bail};
 use rlmesh::binding::report::{EvalReport, read_bundles};
 use serde_json::{Value, json};
@@ -43,6 +43,11 @@ pub(crate) fn eval_run(
     let plan = plan::compile(&request, &images)?;
     for warning in &plan.warnings {
         writeln!(stderr, "warning: {warning}")?;
+    }
+    for model in &plan.models {
+        if let Some(replan) = &model.replan {
+            writeln!(stderr, "{}", replan_line(&model.label, replan))?;
+        }
     }
     let gpus = match &args.gpus {
         Some(gpus) => Some(gpus.clone()),
@@ -136,6 +141,18 @@ pub(crate) fn eval_run(
     Ok(runner.unwrap_or(i32::from(!failed.is_empty())))
 }
 
+fn replan_line(model: &str, replan: &Replan) -> String {
+    let every = match replan.every {
+        1 => "every step".to_string(),
+        every => format!("every {every} steps"),
+    };
+    format!(
+        "eval run: model {} replans {every} ({})",
+        shown(model),
+        replan.from
+    )
+}
+
 fn one_worker_per_task(mut request: EvalRequest) -> EvalRequest {
     for task in &mut request.tasks {
         task.workers.get_or_insert(1);
@@ -192,7 +209,11 @@ fn build_request(
             entry
         })
         .collect();
-    Ok(json!({"models": models, "tasks": tasks}))
+    let mut request = json!({"models": models, "tasks": tasks});
+    if let Some(every) = args.replan_every {
+        request["replanEvery"] = json!(every);
+    }
+    Ok(request)
 }
 
 /// An env without scenarios runs one task named after it.
@@ -489,7 +510,7 @@ impl<'a> Resolver<'a> {
                 package: package_label(&image, &config)?,
                 describe: match env {
                     true => describe(&image, id, &config, stderr)?,
-                    false => Value::Null,
+                    false => describe_label(&image, &config)?.unwrap_or_default(),
                 },
                 image,
             };
@@ -681,16 +702,25 @@ fn package_label(image: &str, config: &ImageConfig) -> Result<Value> {
 }
 
 fn describe(image: &str, id: &str, config: &ImageConfig, stderr: &mut impl Write) -> Result<Value> {
-    let raw = match config.labels.get(DESCRIBE_LABEL) {
-        Some(raw) => raw.clone(),
-        None => {
-            let args = describe_run_args(id, config, None).with_context(|| image.to_owned())?;
-            writeln!(stderr, "eval run: describing {image}")?;
-            run_describe(&args).with_context(|| image.to_owned())?
-        }
-    };
-    serde_json::from_str(&raw)
-        .with_context(|| format!("{image}: its describe envelope is not JSON"))
+    if let Some(described) = describe_label(image, config)? {
+        return Ok(described);
+    }
+    let args = describe_run_args(id, config, None).with_context(|| image.to_owned())?;
+    writeln!(stderr, "eval run: describing {image}")?;
+    let raw = run_describe(&args).with_context(|| image.to_owned())?;
+    parse_describe(image, &raw)
+}
+
+fn describe_label(image: &str, config: &ImageConfig) -> Result<Option<Value>> {
+    config
+        .labels
+        .get(DESCRIBE_LABEL)
+        .map(|raw| parse_describe(image, raw))
+        .transpose()
+}
+
+fn parse_describe(image: &str, raw: &str) -> Result<Value> {
+    serde_json::from_str(raw).with_context(|| format!("{image}: its describe envelope is not JSON"))
 }
 
 #[cfg(test)]

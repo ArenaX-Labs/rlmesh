@@ -78,6 +78,7 @@ def _run_model(
     ) as served:
         served.serve()
         cap = max(1, job.get("maxEnvs") or MAX_ENVS)
+        told: set[int] = set()
         for first in range(0, len(workloads), cap):
             _run_wave(
                 plan,
@@ -88,6 +89,7 @@ def _run_model(
                 out,
                 report,
                 job,
+                told,
             )
 
 
@@ -100,6 +102,7 @@ def _run_wave(
     out: Path,
     report: Any,
     job: dict[str, Any],
+    told: set[int],
 ) -> None:
     import rlmesh
 
@@ -130,8 +133,9 @@ def _run_wave(
                 )
         if not envs:
             return
+        replan = model["replan"]
         clock = Clock.stepped(
-            replan_every=plan["executionHorizon"], latency=plan["inferenceDelay"]
+            replan_every=replan and replan["every"], latency=plan["inferenceDelay"]
         )
         results, interrupt = served._served()._run_routes(  # pyright: ignore[reportPrivateUsage]
             [
@@ -156,12 +160,30 @@ def _run_wave(
         for _, env in envs:
             with contextlib.suppress(Exception):
                 env.close()
+    if replan is None:
+        _tell_cadence(model, results, told)
     try:
         _persist(model, envs, results, out, report)
     finally:
         # A pending Ctrl-C wins over an export that failed beside it.
         if interrupt is not None:
             raise interrupt
+
+
+def _tell_cadence(model: dict[str, Any], results: list[Any], told: set[int]) -> None:
+    for result in results:
+        clock = getattr(result, "clock", None)
+        if clock is None or clock.replan_every in told:
+            continue
+        told.add(clock.replan_every)
+        steps = clock.replan_every
+        print(
+            f"eval run: model {model['label'].removeprefix('prebuilt/')} replans every "
+            f"{'step' if steps == 1 else f'{steps} steps'} (its package label sets no "
+            "interval: the model's own, else the env's chunk)",
+            file=sys.stderr,
+            flush=True,
+        )
 
 
 def _persist(

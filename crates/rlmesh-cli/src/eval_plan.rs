@@ -309,6 +309,15 @@ pub struct PlanModel {
     pub image: String,
     pub params: Map<String, Value>,
     pub gpu: bool,
+    /// `None` leaves it to the model's own cadence, else the env's chunk.
+    pub replan: Option<Replan>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Replan {
+    /// In steps.
+    pub every: u32,
+    pub from: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -361,7 +370,6 @@ pub struct Plan {
     pub models: Vec<PlanModel>,
     /// Models × tasks × shards, in that order.
     pub workloads: Vec<Workload>,
-    pub execution_horizon: Option<u32>,
     pub inference_delay: Option<u32>,
     pub warnings: Vec<String>,
 }
@@ -381,7 +389,6 @@ pub fn compile(request: &EvalRequest, images: &Images) -> Result<Plan> {
     let mut plan = Plan {
         models: Vec::new(),
         workloads: Vec::new(),
-        execution_horizon: request.replan_every,
         inference_delay: request.inference_delay,
         warnings: Vec::new(),
     };
@@ -410,6 +417,18 @@ pub fn compile(request: &EvalRequest, images: &Images) -> Result<Plan> {
                 ));
             }
         }
+        let replan = match request.replan_every {
+            Some(every) if every > 0 => Some(Replan {
+                every,
+                from: "as given".into(),
+            }),
+            _ => {
+                let (replan, cut) = labelled_replan(entry, checkpoint.as_deref());
+                plan.warnings
+                    .extend(cut.map(|cut| format!("{}: {cut}", model_ref.model)));
+                replan
+            }
+        };
         let model_index = plan.models.len();
         plan.models.push(PlanModel {
             label: label.clone(),
@@ -418,6 +437,7 @@ pub fn compile(request: &EvalRequest, images: &Images) -> Result<Plan> {
             image: entry.image.clone(),
             params: model_params(model_ref, package, &checkpoints, checkpoint.as_deref())?,
             gpu: package["resourceClass"] == "gpu",
+            replan,
         });
         for shard in &shards {
             let task = shard.task;
@@ -505,6 +525,33 @@ pub fn compile(request: &EvalRequest, images: &Images) -> Result<Plan> {
         }
     }
     Ok(plan)
+}
+
+/// The checkpoint's interval in the package label, else the model's; 1 or less is unset. One past
+/// the model's chunk is cut to it, with a warning.
+fn labelled_replan(
+    model: &ImageEntry,
+    checkpoint: Option<&str>,
+) -> (Option<Replan>, Option<String>) {
+    let capabilities = &model.package["capabilities"];
+    let own = checkpoint.and_then(|name| {
+        let interval = capabilities["checkpointActionHorizon"].get(name)?;
+        Some((interval, format!("checkpoint {name} in its package label")))
+    });
+    let (interval, from) =
+        own.unwrap_or_else(|| (&capabilities["actionHorizon"], "its package label".into()));
+    let Some(every) = positive_int32(interval).filter(|every| *every > 1) else {
+        return (None, None);
+    };
+    let chunk = positive_int32(&model.describe["native_chunk"]).unwrap_or(every);
+    let cut = (every > chunk).then(|| {
+        format!(
+            "its package label replans every {every} steps, but one predict returns {chunk} \
+             actions, so it replans every {chunk}"
+        )
+    });
+    let every = every.min(chunk) as u32;
+    (Some(Replan { every, from }), cut)
 }
 
 fn expand_workers(tasks: &[TaskRef]) -> Vec<TaskShard<'_>> {
@@ -1112,6 +1159,67 @@ mod tests {
             for (got, want) in got.iter().zip(want) {
                 assert!(same_json(got, want), "{name}:\n got {got}\nwant {want}");
             }
+        }
+    }
+
+    #[test]
+    fn a_model_replans_as_asked_else_as_its_checkpoints_label_else_as_its_own() {
+        let labels = serde_json::json!({
+            "actionHorizon": 10,
+            "checkpointActionHorizon": {"goal": 15, "unset": 1, "long": 80},
+        });
+        let plan = |capabilities: &Value, checkpoint: &str, asked: Option<u32>, chunk: u32| {
+            let model = serde_json::json!({
+                "image": "m",
+                "package": {"capabilities": capabilities, "checkpoints": [{"name": checkpoint}]},
+                "describe": {"native_chunk": chunk},
+            });
+            let images = serde_json::json!({"models": {"m": model}, "envs": {"e": {"image": "e"}}});
+            let request = serde_json::json!({
+                "models": [{"model": "m"}],
+                "tasks": [{"taskId": "t", "env": "e", "episodes": 1}],
+                "replanEvery": asked,
+            });
+            let request = EvalRequest::parse(&request).unwrap();
+            let plan = compile(&request, &serde_json::from_value(images).unwrap()).unwrap();
+            let replan = plan.models[0].replan.clone();
+            let replan = replan.map(|r| format!("{} {}", r.every, r.from));
+            (replan.unwrap_or_default(), !plan.warnings.is_empty())
+        };
+        for (checkpoint, asked, chunk, want, cut) in [
+            ("goal", Some(4), 50, "4 as given", false),
+            ("goal", Some(1), 50, "1 as given", false),
+            ("goal", Some(80), 50, "80 as given", false),
+            ("other", Some(0), 50, "10 its package label", false),
+            ("other", None, 50, "10 its package label", false),
+            (
+                "goal",
+                None,
+                50,
+                "15 checkpoint goal in its package label",
+                false,
+            ),
+            ("unset", None, 50, "", false),
+            (
+                "long",
+                None,
+                50,
+                "50 checkpoint long in its package label",
+                true,
+            ),
+            (
+                "long",
+                None,
+                0,
+                "80 checkpoint long in its package label",
+                false,
+            ),
+        ] {
+            let got = plan(&labels, checkpoint, asked, chunk);
+            assert_eq!(got, (want.into(), cut), "{checkpoint} {asked:?} {chunk}");
+        }
+        for unset in [Value::Null, serde_json::json!({"actionHorizon": 1})] {
+            assert_eq!(plan(&unset, "goal", None, 50).0, "", "{unset}");
         }
     }
 

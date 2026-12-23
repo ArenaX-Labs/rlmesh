@@ -5,8 +5,10 @@ import json
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 import rlmesh
+import rlmesh.numpy
 from rlmesh import _eval_run
 from rlmesh._models._eval import EpisodeResult
 
@@ -236,6 +238,86 @@ def test_eval_run_gives_a_shard_without_a_trial_index_its_plan_seeds(
     ]
 
 
+@pytest.mark.parametrize(
+    ("replan", "own", "every", "says"),
+    [
+        ({"every": 4, "from": "its package label"}, 2, 4, None),
+        (None, 2, 2, "2 steps"),
+        (None, None, 1, "step"),
+    ],
+)
+def test_eval_run_replans_as_planned_else_as_the_model_and_says_so_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    replan: dict[str, Any] | None,
+    own: int | None,
+    every: int,
+    says: str | None,
+) -> None:
+    ran: list[int] = []
+
+    class Sim:
+        observation_space = rlmesh.spaces.Discrete(2)
+        action_space = rlmesh.spaces.Discrete(2)
+
+        def __init__(self, image: object, **kwargs: object) -> None:
+            pass
+
+        def reset(self, **_: object) -> tuple[int, dict[str, Any]]:
+            return 0, {}
+
+        def step(self, action: object) -> tuple[int, float, bool, bool, dict[str, Any]]:
+            return 0, 0.0, True, False, {}
+
+        def close(self) -> None:
+            pass
+
+    class Policy(rlmesh.numpy.Model):
+        spec = rlmesh.NO_ADAPTER
+        native_chunk = 8
+        execution_horizon = own
+
+        def predict_chunk(self, observation: object) -> object:
+            return np.zeros(8, np.int64)
+
+    class Model:
+        def __init__(self, image: object, **kwargs: object) -> None:
+            pass
+
+        def __enter__(self) -> Model:
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            pass
+
+        def serve(self) -> None:
+            pass
+
+        def _served(self) -> Model:
+            return self
+
+        def _run_routes(self, routes: list[Any], **_: object) -> tuple[list, Any]:
+            results = [
+                Policy().run(env, episodes=1, clock=options["clock"])
+                for env, options in routes
+            ]
+            ran.extend(r.clock.replan_every for r in results if r.clock)
+            return results, None
+
+    monkeypatch.setattr(rlmesh, "SandboxModel", Model)
+    monkeypatch.setattr(rlmesh, "SandboxEnv", Sim)
+    job = _job(tmp_path, ["w0", "w1", "w2"])
+    job["plan"]["models"][0] |= {"replan": replan, "label": "prebuilt/pi/libero"}
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(job)))
+    assert _eval_run.main() == 0
+    assert ran == [every] * 3
+    told = [x for x in capsys.readouterr().err.splitlines() if "replans" in x]
+    assert [x.split(" (")[0] for x in told] == (
+        [f"eval run: model pi/libero replans every {says}"] if says else []
+    )
+
+
 def _job(tmp_path: Path, pending: list[str], max_envs: int = 2) -> dict[str, Any]:
     workloads = [
         {
@@ -267,11 +349,11 @@ def _job(tmp_path: Path, pending: list[str], max_envs: int = 2) -> dict[str, Any
                 "gpu": False,
                 "params": {},
                 "checkpoint": None,
+                "replan": None,
             }
         ],
         "workloads": workloads,
         "inferenceDelay": None,
-        "executionHorizon": None,
     }
     return {
         "plan": plan,

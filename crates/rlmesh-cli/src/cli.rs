@@ -297,6 +297,10 @@ pub struct EvalRunArgs {
     /// A checkpoint the model's package declares; needs exactly one model.
     #[arg(long, conflicts_with = "file")]
     pub checkpoint: Option<String>,
+    /// Steps between a model's replans. When not given, the interval the
+    /// model's package label declares, then the model's own.
+    #[arg(long, value_name = "STEPS", value_parser = clap::value_parser!(u32).range(1..), conflicts_with = "file")]
+    pub replan_every: Option<u32>,
     /// The tag of the local build a catalog name resolves to.
     #[arg(long, default_value = "latest")]
     pub tag: String,
