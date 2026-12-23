@@ -35,7 +35,7 @@ jobs:
       - name: Install the build tools
         uses: ./.github/actions/release-tools
         with:
-          tools: rust python uv maturin cmake zig
+          tools: rust python uv maturin protoc cmake zig
 
       - name: Restore the MSVC CRT and SDK that CI on main keeps
         if: matrix.target == 'windows'
@@ -74,7 +74,7 @@ jobs:
       - name: Install the build tools
         uses: ./.github/actions/release-tools
         with:
-          tools: rust python uv maturin cmake
+          tools: rust python uv maturin protoc cmake
 
       - name: Build the universal macOS CLI
         timeout-minutes: 40
@@ -161,7 +161,7 @@ jobs:
       - name: Install the packaging tools
         uses: ./.github/actions/release-tools
         with:
-          tools: rust python uv cmake
+          tools: rust python uv protoc cmake
 
       - name: Download wheel matrix
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
