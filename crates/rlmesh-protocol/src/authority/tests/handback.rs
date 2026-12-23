@@ -174,8 +174,17 @@ fn a_hand_back_is_still_told_once_the_giver_has_left() {
     hand_back(&mut f, &cmd1, "model").expect("handed back");
     f.run("operator", Command::Detach, 21).expect("detach");
     let ended = |f: &Fixture| f.auth.snapshot(Vec::new(), 22).ended;
-    let told = ended(&f);
-    assert!(told.iter().any(|e| e.to == Some(pid("model"))), "{told:?}");
+    let told = |f: &Fixture| ended(f).iter().any(|e| e.to == Some(pid("model")));
+    assert!(told(&f));
+    f.run("controller", Command::Disarm, 21).expect("disarm");
+    f.run("controller", Command::Arm, 21).expect("arm");
+    let other = f.grant("script", "cmd1", 22).expect("a free part");
+    assert!(
+        told(&f),
+        "whatever happens to the part before the model looks"
+    );
+    f.release("script", &other, 22).expect("release");
+    assert!(told(&f));
     f.run("model", Command::Detach, 23).expect("detach");
-    assert_eq!(ended(&f), []);
+    assert!(!told(&f));
 }
