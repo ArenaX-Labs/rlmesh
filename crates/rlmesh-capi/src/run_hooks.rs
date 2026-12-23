@@ -314,7 +314,7 @@ fn require(p: &Handle<RLMeshRunHooks>) -> Result<Arc<Mutex<Hooks>>, CapiError> {
     hold(p).ok_or_else(|| CapiError::invalid_arg("null hooks"))
 }
 /// For a caller that drives its hooks itself.
-unsafe fn drive(
+unsafe fn call_hook(
     p: &Handle<RLMeshRunHooks>,
     out: *mut RLMeshFlow,
     call: impl FnOnce(&mut Hooks) -> Result<Flow, CapiError>,
@@ -335,7 +335,7 @@ pub unsafe extern "C" fn rlmesh_run_hooks_on_run_start(
     out: *mut RLMeshFlow,
 ) -> RLMeshStatus {
     unsafe {
-        drive(&p, out, |hooks| {
+        call_hook(&p, out, |hooks| {
             let context = c.require("context")?;
             let hooks = hooks.inner();
             hooks.on_run_start(Arc::clone(&context.0))?;
@@ -351,7 +351,7 @@ pub unsafe extern "C" fn rlmesh_run_hooks_on_episode_start(
     out: *mut RLMeshFlow,
 ) -> RLMeshStatus {
     unsafe {
-        drive(&p, out, |hooks| {
+        call_hook(&p, out, |hooks| {
             Ok(hooks.inner().on_episode_start(e, s.as_ref().copied())?)
         })
     }
@@ -363,7 +363,7 @@ pub unsafe extern "C" fn rlmesh_run_hooks_on_step(
     out: *mut RLMeshFlow,
 ) -> RLMeshStatus {
     unsafe {
-        drive(&p, out, |hooks| {
+        call_hook(&p, out, |hooks| {
             let core = event(e)?;
             if let Hooks::C(hooks) = hooks {
                 hooks.context = (*e).context.as_ref().cloned();
@@ -379,7 +379,7 @@ pub unsafe extern "C" fn rlmesh_run_hooks_on_episode_end(
     out: *mut RLMeshFlow,
 ) -> RLMeshStatus {
     unsafe {
-        drive(&p, out, |hooks| {
+        call_hook(&p, out, |hooks| {
             let hooks = hooks.inner();
             hooks.on_episode_end(&RLMeshEpisodeResult::read(e)?)?;
             Ok(hooks.take_flow())
