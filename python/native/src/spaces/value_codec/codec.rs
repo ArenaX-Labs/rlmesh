@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyInt, PyList, PyString, PyTuple};
 use rlmesh_spaces::spaces::{SpaceKind, SpaceSpec};
-use rlmesh_spaces::{Conformance, DType, Scalar, SpaceValue, Tensor, conform};
+use rlmesh_spaces::{Conformance, DType, Scalar, SpaceValue, Tensor, conform, dtype_size};
 
 use rlmesh::binding::{Edge, Fit, Place, range};
 
@@ -451,7 +451,7 @@ pub(crate) fn decode_array_like_value_with_backend<'py>(
     space: &SpaceSpec,
     backend: ValueBackend,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let dtype = dtype_name(space.dtype as i32);
+    let dtype = dtype_name(space.dtype);
     if backend.prefers_numpy(py)? {
         return py
             .import("numpy")?
@@ -462,7 +462,7 @@ pub(crate) fn decode_array_like_value_with_backend<'py>(
 }
 
 pub(crate) fn encode_i64_sequence_bytes(values: &[i64], dtype: DType) -> PyResult<Vec<u8>> {
-    rlmesh_spaces::encode_i64_scalars(values, normalize_dtype(dtype))
+    rlmesh_spaces::encode_i64_scalars(values, dtype)
         .map_err(|err| pyo3::exceptions::PyValueError::new_err(err.to_string()))
 }
 
@@ -480,7 +480,7 @@ fn numpy_bytes(
 ) -> PyResult<Vec<u8>> {
     let shape: Vec<usize> = array.getattr("shape")?.extract()?;
     let fit = fit(place, &shape, space)?;
-    let size = dtype_size(resolve_dtype(space.dtype));
+    let size = dtype_size(space.dtype);
     if let Some(bytes) = with_contiguous_bytes(array, |_, bytes| {
         fit.arrange(bytes.into(), size).into_owned()
     }) {
@@ -521,7 +521,7 @@ fn numpy_array<'py>(
     place: &Place<'_>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let numpy = py.import("numpy")?;
-    let dtype_name = dtype_name(dtype as i32);
+    let dtype_name = dtype_name(dtype);
     let source = as_numpy(&numpy, value)?;
     let kind = source
         .getattr("dtype")?
@@ -535,7 +535,7 @@ fn numpy_array<'py>(
         let found = numpy.call_method1("extract", (others, &source))?;
         found.get_item(0).map(Some)
     };
-    let integral = resolve_dtype(dtype).is_integer();
+    let integral = dtype.is_integer();
     // The cast would wrap a number out of range (300 -> 44 for uint8) and cut a fraction.
     if integral
         && matches!(kind.as_str(), "f" | "i" | "u" | "b" | "O")
@@ -613,8 +613,8 @@ fn encode_native_tensor(
     let Some(tensor) = extract_tensor(value)? else {
         return Ok(None);
     };
-    let expected = normalize_dtype(resolve_dtype(space.dtype));
-    let actual = normalize_dtype(tensor.inner.dtype());
+    let expected = space.dtype;
+    let actual = tensor.inner.dtype();
     if actual != expected {
         return Err(pyo3::exceptions::PyValueError::new_err(format!(
             "tensor dtype {} does not match space dtype {}",
@@ -637,7 +637,7 @@ fn encode_scalars(
     let mut flattened = Vec::new();
     let mut shape = Nested::default();
     flatten_scalars(value, 0, &mut shape, &mut flattened)?;
-    let dtype = resolve_dtype(space.dtype);
+    let dtype = space.dtype;
     let mut bytes = Vec::with_capacity(flattened.len() * dtype_size(dtype));
     for item in flattened {
         pack_scalar_bytes(item.bind(value.py()), dtype, place, &mut bytes)?;
@@ -751,7 +751,7 @@ fn pack_scalar_bytes(
             };
             out.push(if flag { 1 } else { 0 });
         }
-        DType::Float32 | DType::Unspecified => {
+        DType::Float32 => {
             out.extend((real_number(value, place)? as f32).to_le_bytes());
         }
         DType::Float64 => out.extend(real_number(value, place)?.to_le_bytes()),
@@ -763,27 +763,6 @@ fn pack_scalar_bytes(
             .map_err(to_py_err)?,
     }
     Ok(())
-}
-
-fn normalize_dtype(dtype: DType) -> DType {
-    match dtype {
-        DType::Unspecified => DType::Float32,
-        other => other,
-    }
-}
-
-fn resolve_dtype<T>(dtype: T) -> DType
-where
-    T: Into<i32>,
-{
-    DType::try_from(dtype.into()).unwrap_or(DType::Float32)
-}
-
-fn dtype_size(dtype: DType) -> usize {
-    match dtype {
-        DType::Unspecified => 4,
-        other => rlmesh_spaces::dtype_size(other),
-    }
 }
 
 fn shape_to_usize(shape: &[i64]) -> PyResult<Vec<usize>> {
