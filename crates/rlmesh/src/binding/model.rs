@@ -277,6 +277,23 @@ pub fn observe_binding(
     binding.observe(hooks, presentation)
 }
 
+/// [`Binding::reset`](crate::Binding::reset), with the info as the env sent it.
+pub fn binding_reset(
+    binding: &mut crate::Binding<'_>,
+    seed: Option<i64>,
+    options: Option<&crate::InfoDict>,
+) -> crate::Result<(crate::Value, rlmesh_spaces::MetaMap)> {
+    binding.reset_wire(seed, options)
+}
+
+/// [`Binding::step`](crate::Binding::step), with the info as the env sent it.
+pub fn binding_step(
+    binding: &mut crate::Binding<'_>,
+    action: Option<crate::Value>,
+) -> crate::Result<(crate::Value, f64, bool, bool, rlmesh_spaces::MetaMap)> {
+    binding.step_wire(action)
+}
+
 /// The next manual operation's signal cancellation.
 pub fn binding_cancellation(
     binding: &mut crate::Binding<'_>,

@@ -1,7 +1,8 @@
 use crate::facade::{PyFacadeHooks, value_to_py};
 use crate::model::LastPyError;
 use crate::spaces::{
-    ValueBackend, env_contract_to_py, py_any_to_meta_map, py_any_to_space_value_with_backend,
+    ValueBackend, env_contract_to_py, meta_map_to_pydict, py_any_to_meta_map,
+    py_any_to_space_value_with_backend,
 };
 use crate::types::to_py_err;
 use pyo3::prelude::*;
@@ -120,11 +121,10 @@ impl PyBinding {
         let options = options
             .map(|v| py_any_to_meta_map(&v).map(rlmesh::binding::metadata_from_wire))
             .transpose()?;
-        let (obs, info) = self.with(py, |b| b.reset(seed, options.as_ref()))?;
-        Ok((
-            value_to_py(py, &obs)?,
-            value_to_py(py, &rlmesh::Value::Dict(info))?.cast_into()?,
-        ))
+        let (obs, info) = self.with(py, |b| {
+            rlmesh::binding::model::binding_reset(b, seed, options.as_ref())
+        })?;
+        Ok((value_to_py(py, &obs)?, meta_map_to_pydict(py, &info)?))
     }
     #[pyo3(signature = (action=None))]
     #[gen_stub(override_return_type(type_repr = "tuple[typing.Any, builtins.float, builtins.bool, builtins.bool, builtins.dict[builtins.str, typing.Any]]", imports = ("builtins", "typing")))]
@@ -148,13 +148,14 @@ impl PyBinding {
                     })
             })
             .transpose()?;
-        let (obs, reward, terminated, truncated, info) = self.with(py, |b| b.step(action))?;
+        let (obs, reward, terminated, truncated, info) =
+            self.with(py, |b| rlmesh::binding::model::binding_step(b, action))?;
         Ok((
             value_to_py(py, &obs)?,
             reward,
             terminated,
             truncated,
-            value_to_py(py, &rlmesh::Value::Dict(info))?.cast_into()?,
+            meta_map_to_pydict(py, &info)?,
         ))
     }
     fn render<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyAny>>> {

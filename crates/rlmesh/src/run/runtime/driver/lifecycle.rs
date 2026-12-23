@@ -17,15 +17,12 @@ use crate::run::runtime::hooks::{EpisodeCompletedEvent, EpisodeStartedEvent, Run
 use crate::run::runtime::state::{RouteState, StartedEpisode};
 use crate::run::runtime::telemetry::{Aggregator, Sample, metrics};
 
-fn success_from_final_info(keys: &[String], final_info: Option<&MetaMap>) -> Option<bool> {
-    let entries = final_info?;
-    keys.iter().find_map(|key| match entries.get(key)? {
-        MetaValue::Bool(value) => Some(*value),
-        MetaValue::Int(value) => Some(*value != 0),
-        MetaValue::Float(value) => Some(*value != 0.0),
-        _ => None,
-    })
+/// What an env's `info` says about success: the truth of the first of `keys` that has one.
+pub(crate) fn success_from_info(keys: &[String], info: Option<&MetaMap>) -> Option<bool> {
+    let info = info?;
+    keys.iter().find_map(|key| info.get(key)?.truth())
 }
+
 impl<E, M> RuntimeDriver<E, M>
 where
     E: RuntimeEnv + Clone + 'static,
@@ -185,7 +182,7 @@ where
                     terminated: completed.terminated,
                     truncated: completed.truncated,
                     duration_ms: completed.duration.as_millis() as i64,
-                    success: success_from_final_info(
+                    success: success_from_info(
                         &self.spec.driver_defaults.success_info_keys,
                         completed.final_info.as_ref(),
                     ),
@@ -205,7 +202,7 @@ where
                 terminated: completed.terminated,
                 truncated: completed.truncated,
                 duration_ms: completed.duration.as_millis() as i64,
-                success: success_from_final_info(
+                success: success_from_info(
                     &self.spec.driver_defaults.success_info_keys,
                     completed.final_info.as_ref(),
                 ),
@@ -321,7 +318,11 @@ pub(super) struct CompletedEpisode {
 
 /// A completing lane's final info from a step's `infos`, `lane` being its
 /// position among the `width` lanes the step covered.
-fn lane_final_info(info: Option<&MetaMap>, lane: usize, width: usize) -> Option<MetaMap> {
+pub(crate) fn lane_final_info(
+    info: Option<&MetaMap>,
+    lane: usize,
+    width: usize,
+) -> Option<MetaMap> {
     let info = info?;
     let Some(final_info) = info.get("final_info") else {
         if width == 1 {
@@ -398,7 +399,7 @@ fn meta_bool_at(value: &MetaValue, lane: usize) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::{lane_final_info, lane_info, success_from_final_info};
+    use super::{lane_final_info, lane_info, success_from_info};
     use rlmesh_spaces::{MetaMap, MetaValue};
 
     fn keys() -> Vec<String> {
@@ -419,11 +420,11 @@ mod tests {
             ("success", MetaValue::Null),
             ("task_success", MetaValue::Int(1)),
         ]);
-        assert_eq!(success_from_final_info(&keys(), Some(&skipped)), Some(true));
+        assert_eq!(success_from_info(&keys(), Some(&skipped)), Some(true));
 
         let undecided = info(&[("is_success", MetaValue::String("True".into()))]);
-        assert_eq!(success_from_final_info(&keys(), Some(&undecided)), None);
-        assert_eq!(success_from_final_info(&keys(), None), None);
+        assert_eq!(success_from_info(&keys(), Some(&undecided)), None);
+        assert_eq!(success_from_info(&keys(), None), None);
     }
 
     #[test]
@@ -432,7 +433,7 @@ mod tests {
             ("is_success", MetaValue::Float(0.0)),
             ("success", MetaValue::Bool(true)),
         ]);
-        assert_eq!(success_from_final_info(&keys(), Some(&both)), Some(false));
+        assert_eq!(success_from_info(&keys(), Some(&both)), Some(false));
     }
 
     #[test]
@@ -510,6 +511,6 @@ mod tests {
         assert_eq!(lane_info(&step, 0, 1), step);
 
         let result = lane_final_info(Some(&step), 0, 2);
-        assert_eq!(success_from_final_info(&keys(), result.as_ref()), None);
+        assert_eq!(success_from_info(&keys(), result.as_ref()), None);
     }
 }

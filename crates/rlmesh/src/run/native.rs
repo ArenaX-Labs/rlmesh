@@ -1243,12 +1243,6 @@ impl RuntimeHooks for HookRelay {
                     .lane_info(lane)
                     .map(meta_codec::metadata_from_wire)
                     .unwrap_or_default();
-                let outcome = super::bind::outcome_word(
-                    event.terminated.get(lane).copied().unwrap_or_default(),
-                    event.truncated.get(lane).copied().unwrap_or_default(),
-                    &info,
-                    success_keys,
-                );
                 events.push((
                     episode_id.clone(),
                     StepEvent {
@@ -1273,7 +1267,18 @@ impl RuntimeHooks for HookRelay {
                 episode.reward += event.rewards.get(lane).copied().unwrap_or_default();
                 episode.predict_ms = event.predict_ms;
                 episode.step_ms = event.step_ms;
-                outcomes.insert(event.env_index, outcome);
+                outcomes.insert(
+                    event.env_index,
+                    super::bind::outcome_word(
+                        event.terminated.get(lane).copied().unwrap_or_default(),
+                        event.truncated.get(lane).copied().unwrap_or_default(),
+                        || {
+                            let infos = event.infos.as_ref();
+                            let own = super::runtime::lane_final_info(infos, lane, group.ids.len());
+                            super::runtime::success_from_info(success_keys, own.as_ref())
+                        },
+                    ),
+                );
             }
         }
         for (episode_id, step) in events {

@@ -45,9 +45,9 @@ class EnvFactory(ABC):
     Reporting success: the env reports a task outcome in the ``info`` of the step
     that ends an episode (terminated or truncated; earlier steps are not read),
     under ``is_success``, ``success``, or ``task_success``, checked in that order.
-    The first key holding a bool, integer, or float decides -- a number counts as
-    success when non-zero -- and keys holding any other kind (a string such as
-    ``"False"``, ``None``, a list) are skipped. With none of them the outcome is
+    The first key holding a bool, integer, or float, or an array of one, decides --
+    a number counts as success when non-zero -- and keys holding any other kind (a
+    string such as ``"False"``, ``None``, several elements) are skipped. With none of them the outcome is
     unknown, never inferred from ``terminated``: ``success_rate`` counts it as a
     failure, and is ``None`` when no episode reported an outcome.
     """

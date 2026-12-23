@@ -67,6 +67,24 @@ impl MetaValue {
             other => other.clone(),
         }
     }
+
+    /// Whether a flag or a number is true, on its own or as the one element of an array or a
+    /// list. `None` for several elements, for none and for any other kind.
+    pub fn truth(&self) -> Option<bool> {
+        match self {
+            Self::Bool(value) => Some(*value),
+            Self::Int(value) => Some(*value != 0),
+            Self::Float(value) => Some(*value != 0.0),
+            Self::List(items) | Self::Array { items, .. } => match items.as_slice() {
+                [only] => only.truth(),
+                _ => None,
+            },
+            Self::Tensor(tensor) if tensor.shape().iter().all(|len| *len == 1) => {
+                self.lowered().truth()
+            }
+            _ => None,
+        }
+    }
 }
 
 fn nested(elements: Vec<MetaValue>, shape: &[i64]) -> MetaValue {
@@ -123,5 +141,45 @@ mod tests {
             objects.lowered(),
             MetaValue::List(vec![MetaValue::String("a".into()), MetaValue::Null])
         );
+    }
+
+    #[test]
+    fn one_element_has_a_truth_and_several_or_none_have_not() {
+        use MetaValue::{Bool, Float, Int, List};
+        let array = |bytes: &[u8], shape: &[i64], dtype| {
+            MetaValue::Tensor(Tensor::from_vec(bytes.into(), shape.into(), dtype).unwrap())
+        };
+        let object = |items: Vec<MetaValue>| MetaValue::Array {
+            shape: vec![items.len() as i64],
+            items,
+        };
+        for (value, truth) in [
+            (array(&[0], &[], DType::Bool), Some(false)),
+            (array(&[1], &[], DType::Bool), Some(true)),
+            (array(&[0], &[1], DType::Bool), Some(false)),
+            (array(&[1], &[1, 1], DType::Bool), Some(true)),
+            (array(&[0; 8], &[], DType::Int64), Some(false)),
+            (array(&[255; 8], &[], DType::Uint64), Some(true)),
+            (
+                array(&(-0.0_f32).to_le_bytes(), &[], DType::Float32),
+                Some(false),
+            ),
+            (
+                array(&f64::NAN.to_le_bytes(), &[1], DType::Float64),
+                Some(true),
+            ),
+            (array(&[1, 1], &[2], DType::Bool), None),
+            (array(&[], &[0], DType::Bool), None),
+            (List(vec![Bool(false)]), Some(false)),
+            (List(vec![List(vec![Int(2)])]), Some(true)),
+            (List(vec![Float(1.0), Float(1.0)]), None),
+            (List(vec![]), None),
+            (object(vec![Bool(false)]), Some(false)),
+            (object(vec![Bool(true), Bool(true)]), None),
+            (MetaValue::String("False".into()), None),
+            (MetaValue::Null, None),
+        ] {
+            assert_eq!(value.truth(), truth, "{value:?}");
+        }
     }
 }

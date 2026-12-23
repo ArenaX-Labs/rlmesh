@@ -37,6 +37,7 @@ mod error;
 mod flow;
 
 pub use error::RuntimeError;
+pub(crate) use lifecycle::{lane_final_info, success_from_info};
 
 macro_rules! fan_out_event {
     ($self:ident, $method:ident, $event:expr) => {
