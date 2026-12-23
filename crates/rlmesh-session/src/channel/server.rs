@@ -281,8 +281,7 @@ struct State {
 pub(super) struct Shared {
     state: Mutex<State>,
     clock: Clock,
-    request_key: String,
-    reply_key: KeyExpr<'static>,
+    request_key: KeyExpr<'static>,
     shed: AtomicU64,
     oversized: AtomicU64,
     replying: Arc<AtomicUsize>,
@@ -558,7 +557,7 @@ fn route(
             }
             ServerEvent::Hint { query, reply } => {
                 if let Some(held) = state.queries.remove(&query) {
-                    shared.reply_clear(held.query, shared.reply_key.clone(), reply, None);
+                    shared.reply_clear(held.query, shared.request_key.clone(), reply, None);
                 }
             }
             ServerEvent::Finish { query } => {
@@ -678,7 +677,7 @@ async fn deliver(shared: &Arc<Shared>, out: Out, blocking: bool) {
         shared.delivered.notify_waiters();
         return;
     }
-    let key = shared.reply_key.clone();
+    let key = shared.request_key.clone();
     let large = message.sealed_len() >= BULK_INLINE;
     #[cfg(test)]
     if large {
@@ -874,7 +873,7 @@ struct Entities {
 impl std::fmt::Debug for Serving {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Serving")
-            .field("request_key", &self.shared.request_key)
+            .field("request_key", &self.request_key())
             .field("live", &self.live())
             .finish_non_exhaustive()
     }
@@ -941,7 +940,8 @@ impl Serving {
         let limit = config.limits.max_message_bytes as usize + OVERHEAD;
         let hold_ns = super::limits::hold_ns(config.limits.max_message_bytes);
         let core = ChannelServer::new(identity, config);
-        let request_key = core.request_key().to_string();
+        let request_key =
+            KeyExpr::try_from(core.request_key().to_string()).map_err(SessionError::from)?;
         let (jobs, job_rx) = mpsc::unbounded_channel();
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
@@ -958,7 +958,6 @@ impl Serving {
             }),
             clock: Clock::new(),
             request_key: request_key.clone(),
-            reply_key: KeyExpr::try_from(request_key.clone()).map_err(SessionError::from)?,
             shed: AtomicU64::new(0),
             oversized: AtomicU64::new(0),
             replying: Arc::new(AtomicUsize::new(0)),
@@ -1053,7 +1052,7 @@ impl Serving {
     }
 
     pub fn request_key(&self) -> &str {
-        &self.shared.request_key
+        self.shared.request_key.as_str()
     }
 
     pub fn live(&self) -> Vec<u32> {

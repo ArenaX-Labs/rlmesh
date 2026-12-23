@@ -303,8 +303,7 @@ struct Inner {
     probe: Mutex<Option<LinkProbe>>,
     transport: Transport,
     owned: bool,
-    key: String,
-    query_key: KeyExpr<'static>,
+    key: KeyExpr<'static>,
     clock: Clock,
     idle: Duration,
     hold_ns: u64,
@@ -356,7 +355,7 @@ impl Inner {
     ) -> Result<(), Error> {
         let blocking = call.is_none() || len >= BULK_INLINE;
         let (session, lease) = self.ask_through();
-        let key = self.query_key.clone();
+        let key = self.key.clone();
         let queries = self.queries.clone();
         let inner = Arc::downgrade(self);
         let send = move || {
@@ -909,7 +908,7 @@ pub struct Connection {
 impl std::fmt::Debug for Connection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Connection")
-            .field("key", &self.inner.key)
+            .field("key", &self.inner.key.as_str())
             .field("generation", &self.accept.generation)
             .finish_non_exhaustive()
     }
@@ -1146,11 +1145,9 @@ impl Connection {
         let probe = server.and_then(|server| transport.link_probe(server));
         let runtime = tokio::runtime::Handle::current();
         let (controls, messages) = mpsc::unbounded_channel();
-        let query_key =
-            KeyExpr::try_from(core.request_key().to_string()).map_err(SessionError::from)?;
+        let key = KeyExpr::try_from(core.request_key().to_string()).map_err(SessionError::from)?;
         let inner = Arc::new(Inner {
-            key: core.request_key().to_string(),
-            query_key,
+            key,
             state: Mutex::new(State {
                 core,
                 requests: HashMap::new(),
@@ -1356,7 +1353,7 @@ impl Drop for Replies {
 impl std::fmt::Debug for Inner {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Inner")
-            .field("key", &self.key)
+            .field("key", &self.key.as_str())
             .finish_non_exhaustive()
     }
 }
