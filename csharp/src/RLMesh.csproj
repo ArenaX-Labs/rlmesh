@@ -9,8 +9,9 @@
     <IsAotCompatible Condition="'$(TargetFramework)' == 'net10.0'">true</IsAotCompatible>
     <IsTrimmable Condition="'$(TargetFramework)' == 'net10.0'">true</IsTrimmable>
   </PropertyGroup>
-  <Target Name="GenerateWorkspaceVersion" BeforeTargets="CoreCompile">
-    <Exec Command="python &quot;$(MSBuildProjectDirectory)/../tools/version.py&quot; &quot;$(IntermediateOutputPath)PackageVersion.g.cs&quot;" />
+  <Target Name="WritePackageVersion" BeforeTargets="CoreCompile">
+    <WriteLinesToFile File="$(IntermediateOutputPath)PackageVersion.g.cs" Overwrite="true" WriteOnlyWhenDifferent="true"
+                      Lines="namespace RLMesh.Interop%3B;internal static partial class Native { internal const string PackageVersion = &quot;$(Version)&quot;%3B }" />
     <ItemGroup>
       <Compile Include="$(IntermediateOutputPath)PackageVersion.g.cs" />
     </ItemGroup>

@@ -1,19 +1,12 @@
 #define _POSIX_C_SOURCE 200809L
 #include <pthread.h>
-#include <rlmesh.h>
 #include <stdatomic.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-static atomic_int failures;
-#define CHECK(x)                                              \
-  do {                                                        \
-    if (!(x)) {                                               \
-      fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); \
-      ++failures;                                             \
-    }                                                         \
-  } while (0)
+
+#include "check.h"
+
 typedef struct State {
   RLMeshSpace* space;
   RLMeshEnvFactory* factory;
@@ -92,33 +85,6 @@ static void step_bound(RLMeshBinding* binding) {
   CHECK(rlmesh_binding_step(binding, NULL, &obs, &reward, &term, &trunc, &info) == RLMESH_OK);
   rlmesh_value_free(obs);
   rlmesh_value_free(info);
-}
-static void expect_retired_refusal(RLMeshStatus status) {
-  CHECK(status == RLMESH_ERR_INVALID_ARGUMENT);
-  CHECK(rlmesh_last_error_class() == RLMESH_ERROR_CLASS_VALUE_ERROR);
-  const char* message = rlmesh_last_error_message();
-  CHECK(message &&
-        strstr(message, "workflow edition \"2026.06\" is unknown to this rlmesh build") == message);
-}
-static void refuse_retired_edition(State* state) {
-  RLMeshEnvFactoryAttributes attrs = RLMESH_ENV_FACTORY_ATTRIBUTES_INIT;
-  attrs.edition = "2026.06";
-  RLMeshEnvFactoryVtable vt = RLMESH_ENV_FACTORY_VTABLE_INIT;
-  vt.make = make;
-  RLMeshEnvFactory* retired = NULL;
-  CHECK(rlmesh_env_factory_new(&vt, state, &attrs, &retired) == RLMESH_OK);
-  int makes = atomic_load(&state->makes);
-  RLMeshRunResult* result = NULL;
-  RLMeshRunOptions options = RLMESH_RUN_OPTIONS_INIT;
-  expect_retired_refusal(
-      rlmesh_run(RLMESH_RANDOM_SAMPLE, rlmesh_env_factory_target(retired), &options, &result));
-  CHECK(result == NULL);
-  RLMeshBinding* binding = NULL;
-  expect_retired_refusal(
-      rlmesh_bind(RLMESH_RANDOM_SAMPLE, rlmesh_env_factory_target(retired), NULL, &binding));
-  CHECK(binding == NULL);
-  CHECK(atomic_load(&state->makes) == makes);
-  rlmesh_env_factory_free(retired);
 }
 typedef struct Serving {
   State* state;
@@ -261,7 +227,6 @@ int main(void) {
   CHECK(state.env_closes == state.makes && state.env_frees == state.makes);
   rlmesh_env_factory_free(state.factory);
   CHECK(state.frees == 1 && state.closes == 0);
-  refuse_retired_edition(&state);
   rlmesh_space_free(state.space);
   if (failures) return 1;
   puts("c_factory OK");

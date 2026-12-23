@@ -1,14 +1,7 @@
-#include <rlmesh.h>
-#include <stdio.h>
 #include <string.h>
-static int failures;
-#define CHECK(x)                                                                                \
-  do {                                                                                          \
-    if (!(x)) {                                                                                 \
-      fprintf(stderr, "%s:%d: %s (%s)\n", __FILE__, __LINE__, #x, rlmesh_last_error_message()); \
-      ++failures;                                                                               \
-    }                                                                                           \
-  } while (0)
+
+#include "check.h"
+
 static RLMeshValue* vector(double number) {
   const size_t shape[] = {1};
   RLMeshTensor* tensor = NULL;

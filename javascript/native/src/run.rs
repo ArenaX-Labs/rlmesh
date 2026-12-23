@@ -123,7 +123,7 @@ struct Hooks {
 }
 
 /// A hook's own error ends the run. The package rethrows it, so the text here is not seen.
-fn thrown(error: crate::call::Thrown) -> Error {
+fn rethrown(error: crate::call::Thrown) -> Error {
     error.in_model()
 }
 
@@ -136,7 +136,7 @@ impl RunHooks for Hooks {
             index: episode,
             seed,
         };
-        let ending = ask(hook, started, &self.stop, Duration::ZERO)?.map_err(thrown)?;
+        let ending = ask(hook, started, &self.stop, Duration::ZERO)?.map_err(rethrown)?;
         Ok(ending.flow())
     }
 
@@ -145,7 +145,7 @@ impl RunHooks for Hooks {
             return Ok(Flow::Continue);
         };
         let step = NativeStep(event.clone());
-        let ending = ask(hook, step, &self.stop, Duration::ZERO)?.map_err(thrown)?;
+        let ending = ask(hook, step, &self.stop, Duration::ZERO)?.map_err(rethrown)?;
         Ok(ending.flow())
     }
 
@@ -153,7 +153,7 @@ impl RunHooks for Hooks {
         let Some(hook) = &self.hooks.episode_end else {
             return Ok(());
         };
-        ask(hook, result.into(), &self.stop, Duration::ZERO)?.map_err(thrown)
+        ask(hook, result.into(), &self.stop, Duration::ZERO)?.map_err(rethrown)
     }
 }
 

@@ -177,10 +177,10 @@ impl NativeModel {
     }
 }
 
-/// How long the requests in flight may take once a served model closes.
+/// How long the runs that use a served model have to leave before it closes.
+const RUNS_LEAVE_WITHIN: Duration = Duration::from_millis(50);
+/// How long the requests in flight may take once it closes.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(30);
-/// How long the runs that use it have to leave before that.
-const LEAVE_TIME: Duration = Duration::from_millis(50);
 
 #[napi]
 pub struct NativeModelServer {
@@ -207,7 +207,7 @@ pub async fn serve_model(model: NativeModel, address: String) -> Result<NativeMo
     tokio::spawn(async move {
         stopped_calls.cancelled().await;
         // A run that hears of it takes its leave, and waits 5 s for a server that is gone by then.
-        tokio::time::sleep(LEAVE_TIME).await;
+        tokio::time::sleep(RUNS_LEAVE_WITHIN).await;
         closing.cancel();
     });
     tokio::spawn(async move {

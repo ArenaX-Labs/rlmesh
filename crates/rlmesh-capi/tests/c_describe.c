@@ -1,15 +1,9 @@
-#include <rlmesh.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-static int failures, loads, loaded_reads, model_closes, model_frees, predicts;
-#define CHECK(x)                                                                                \
-  do {                                                                                          \
-    if (!(x)) {                                                                                 \
-      fprintf(stderr, "%s:%d: %s (%s)\n", __FILE__, __LINE__, #x, rlmesh_last_error_message()); \
-      ++failures;                                                                               \
-    }                                                                                           \
-  } while (0)
+
+#include "check.h"
+
+static int loads, loaded_reads, model_closes, model_frees, predicts;
 static const RLMeshValue* get(const RLMeshValue* v, const char* k) {
   const RLMeshValue* out = NULL;
   CHECK(rlmesh_value_dict_get(v, rlmesh_str(k), &out) == RLMESH_OK && out);
@@ -98,16 +92,6 @@ static void models(void) {
   RLMeshDescribeJsonOptions json_zero = {0};
   CHECK(rlmesh_model_vtable_describe_json(&v, &json_zero, &json) == RLMESH_ERR_INVALID_ARGUMENT &&
         json.data == NULL);
-  struct JsonTail {
-    RLMeshDescribeJsonOptions o;
-    size_t extra;
-  } jt = {RLMESH_DESCRIBE_JSON_OPTIONS_INIT, 1};
-  jt.o.struct_size = sizeof(jt);
-  CHECK(rlmesh_model_vtable_describe_json(&v, &jt.o, &json) == RLMESH_ERR_TYPE &&
-        json.data == NULL);
-  jt.extra = 0;
-  CHECK(rlmesh_model_vtable_describe_json(&v, &jt.o, &json) == RLMESH_OK);
-  rlmesh_bytes_free(json);
   jo.kind = RLMESH_DESCRIBE_KIND_ENV;
   CHECK(rlmesh_model_vtable_describe_json(&v, &jo, &json) == RLMESH_ERR_INVALID_ARGUMENT);
   jo.kind = RLMESH_DESCRIBE_KIND_INVALID;

@@ -3,7 +3,8 @@ use crate::abi::{
     sizing,
     status::{CapiError, RLMeshStatus, guard},
 };
-use crate::codec::RLMeshBytes;
+use crate::border::Out;
+use crate::bytes::RLMeshBytes;
 use crate::ffi;
 use rlmesh::clock::{
     ClockKind, ClockSummary, EnvTransport, PerTickReason, Span, Stepped, TransportKind,
@@ -100,7 +101,7 @@ unsafe fn required(ptr: *const RLMeshClock) -> Result<Stepped, CapiError> {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_clock_repr(
     ptr: *const RLMeshClock,
-    out: *mut RLMeshBytes,
+    out: Out<RLMeshBytes>,
 ) -> RLMeshStatus {
     guard(|| ffi::bytes(out, unsafe { required(ptr) }?.to_string()))
 }
@@ -177,7 +178,7 @@ impl RLMeshEnvTransport {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_env_transport_str(
     ptr: *const RLMeshEnvTransport,
-    out: *mut RLMeshBytes,
+    out: Out<RLMeshBytes>,
 ) -> RLMeshStatus {
     guard(|| {
         ffi::bytes(
@@ -270,7 +271,7 @@ impl RLMeshClockSummary {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_clock_summary_str(
     ptr: *const RLMeshClockSummary,
-    out: *mut RLMeshBytes,
+    out: Out<RLMeshBytes>,
 ) -> RLMeshStatus {
     guard(|| {
         ffi::bytes(

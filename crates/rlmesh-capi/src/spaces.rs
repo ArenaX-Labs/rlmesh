@@ -1,12 +1,13 @@
 #![allow(unsafe_code)]
-use crate::abi::status::{CapiError, guard_value};
+use crate::abi::status::CapiError;
+use crate::border::Handle;
 use rlmesh_spaces::SpaceSpec;
 
 #[repr(transparent)]
 pub struct RLMeshSpaceSpec(pub(crate) SpaceSpec);
 
-pub(crate) fn spec_ref<'a>(spec: *const RLMeshSpaceSpec) -> Option<&'a SpaceSpec> {
-    unsafe { spec.cast::<SpaceSpec>().as_ref() }
+pub(crate) fn spec_ref(spec: &Handle<RLMeshSpaceSpec>) -> Option<&SpaceSpec> {
+    spec.get().map(|spec| &spec.0)
 }
 
 pub(crate) unsafe fn slice_arg<'a, T>(
@@ -23,13 +24,4 @@ pub(crate) unsafe fn slice_arg<'a, T>(
     Ok(unsafe { std::slice::from_raw_parts(ptr, len) })
 }
 
-/// # Safety
-/// `spec` is NULL or an owned handle this thread has not freed.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_space_spec_free(spec: *mut RLMeshSpaceSpec) {
-    guard_value((), || {
-        if !spec.is_null() {
-            drop(unsafe { Box::from_raw(spec) });
-        }
-    });
-}
+crate::abi::free!(rlmesh_space_spec_free, RLMeshSpaceSpec);

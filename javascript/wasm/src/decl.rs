@@ -7,8 +7,7 @@ use rlmesh_protocol::spec::apply::{decode, encode};
 use rlmesh_protocol::wire::part::{DType, FieldSpec, Layout};
 use rlmesh_protocol::wire::path::APPLIED;
 use rlmesh_protocol::wire::{
-    AuthoritySnapshot, ChannelPriority, CommandSpec, EdgeMode, Encoding, Mode, PartSpec,
-    ParticipantId, StreamSpec,
+    AuthoritySnapshot, ChannelPriority, CommandSpec, Encoding, PartSpec, ParticipantId, StreamSpec,
 };
 use wasm_bindgen::JsValue;
 
@@ -107,28 +106,8 @@ pub fn control<'a>(snapshot: &'a AuthoritySnapshot, path: &str) -> Option<&'a Pa
         .filter(|p| p.command.is_some())
 }
 
-pub fn mode_name(mode: Mode) -> &'static str {
-    match mode {
-        Mode::Disarmed => "disarmed",
-        Mode::Armed => "armed",
-        Mode::Active => "active",
-        Mode::Safe => "safe",
-        Mode::Estop => "estop",
-    }
-}
-
-pub fn edge_mode_name(mode: EdgeMode) -> &'static str {
-    match mode {
-        EdgeMode::Idle => "idle",
-        EdgeMode::Driving => "driving",
-        EdgeMode::Hold => "hold",
-        EdgeMode::Safe => "safe",
-        EdgeMode::Estop => "estop",
-    }
-}
-
-pub fn unpack_f64(fields: &[FieldSpec], layout: &Layout, value: &[u8], out: &mut Vec<f64>) {
-    out.clear();
+pub fn unpack_f64(fields: &[FieldSpec], layout: &Layout, value: &[u8]) -> Vec<f64> {
+    let mut out = Vec::new();
     for (i, field) in fields.iter().enumerate() {
         let Some(range) = layout.field(i) else {
             continue;
@@ -138,6 +117,7 @@ pub fn unpack_f64(fields: &[FieldSpec], layout: &Layout, value: &[u8], out: &mut
         };
         out.extend(decode(field.dtype, bytes));
     }
+    out
 }
 
 /// One that an integer field cannot hold is refused, not saturated.
@@ -245,10 +225,9 @@ mod tests {
         ]);
         let packed = pack_command(&command, &[1.0, 2.0, 3.0, 1.0]).expect("packed");
         assert_eq!(packed.len(), 24);
-        let mut out = Vec::new();
         let layout = command.layout().expect("layout");
-        unpack_f64(&command.fields, &layout, &packed, &mut out);
-        assert_eq!(out, vec![1.0, 2.0, 3.0, 1.0]);
+        let values = unpack_f64(&command.fields, &layout, &packed);
+        assert_eq!(values, [1.0, 2.0, 3.0, 1.0]);
         assert!(pack_command(&command, &[1.0]).is_err());
         assert!(pack_command(&command, &[1.0, 2.0, 3.0, 1.0, 5.0]).is_err());
     }

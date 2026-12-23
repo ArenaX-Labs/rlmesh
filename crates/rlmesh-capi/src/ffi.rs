@@ -2,8 +2,9 @@
 use crate::abi::status::{
     CapiError, callback_message, callback_recoverable, error_of_class, take_callback_class,
 };
-use crate::codec::RLMeshBytes;
-use crate::value::handle::{RLMeshValue, value_ref, write_out};
+use crate::border::{Handle, Out};
+use crate::bytes::RLMeshBytes;
+use crate::value::handle::RLMeshValue;
 use rlmesh::{Error, Metadata, Value};
 use std::ffi::{CStr, CString, c_char};
 use std::time::Duration;
@@ -26,20 +27,16 @@ pub(crate) fn lent_text(text: &str) -> CString {
 }
 /// `out` is written only when the text is present.
 pub(crate) fn optional_bytes(
-    out_has: *mut bool,
-    out: *mut RLMeshBytes,
+    out_has: Out<bool>,
+    out: Out<RLMeshBytes>,
     text: Option<&str>,
 ) -> Result<(), CapiError> {
-    if out.is_null() || out_has.is_null() {
-        return Err(CapiError::invalid_arg("null out"));
-    }
+    out.check()?;
+    out_has.check()?;
     if let Some(text) = text {
         bytes(out, text.to_owned())?;
     }
-    unsafe {
-        /* SAFETY: checked non-null; the FFI caller supplies writable output storage for this call. */
-        write_out(out_has, text.is_some())
-    }
+    out_has.write(text.is_some())
 }
 /// NULL is none given.
 pub(crate) unsafe fn suites(
@@ -63,28 +60,14 @@ pub(crate) unsafe fn suites(
         .map(Some)
         .map_err(|err| refused(&err))
 }
-pub(crate) fn dict(ptr: *const RLMeshValue) -> Result<Option<Metadata>, CapiError> {
-    if ptr.is_null() {
-        Ok(None)
-    } else {
-        Ok(Some(
-            unsafe {
-                // SAFETY: the FFI contract supplies live handles and writable output storage.
-                value_ref(ptr)
-            }?
-            .as_dict()?
-            .clone(),
-        ))
-    }
+pub(crate) fn dict(value: Handle<RLMeshValue>) -> Result<Option<Metadata>, CapiError> {
+    Ok(value
+        .get()
+        .map(|value| value.value().as_dict().cloned())
+        .transpose()?)
 }
-pub(crate) fn bytes(out: *mut RLMeshBytes, text: String) -> Result<(), CapiError> {
-    if out.is_null() {
-        return Err(CapiError::invalid_arg("null out"));
-    }
-    unsafe {
-        /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-        write_out(out, RLMeshBytes::from_vec(text.into_bytes()))
-    }
+pub(crate) fn bytes(out: Out<RLMeshBytes>, text: String) -> Result<(), CapiError> {
+    out.write(RLMeshBytes::from_vec(text.into_bytes()))
 }
 pub(crate) fn duration(value: f64, name: &str) -> Result<Duration, CapiError> {
     Duration::try_from_secs_f64(value).map_err(|_| {
@@ -116,6 +99,13 @@ pub(crate) fn callback_error(kind: &str, status: i32) -> Error {
         (_, false) => Error::model(message),
     };
     crate::abi::status::attach_callback_payload(error)
+}
+pub(crate) fn callback_result(kind: &str, status: i32) -> rlmesh::Result<()> {
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(callback_error(kind, status))
+    }
 }
 pub(crate) unsafe fn take(ptr: *mut RLMeshValue) -> Option<Value> {
     if ptr.is_null() {

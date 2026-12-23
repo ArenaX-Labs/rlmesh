@@ -5,10 +5,10 @@ use crate::abi::{
     sizing,
     status::{CapiError, RLMeshStatus, guard},
 };
-use crate::value::handle::write_out;
+use crate::border::{Handle, Out};
 use rlmesh::ext::dlpack::DLManagedTensorVersioned;
 use rlmesh::{Tensor, ToDlpackOptions};
-use std::ptr::{NonNull, null_mut};
+use std::ptr::NonNull;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -25,14 +25,11 @@ pub struct RLMeshToDlpackOptions {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_tensor_from_dlpack(
     obj: *mut DLManagedTensorVersioned,
-    out: *mut *mut RLMeshTensor,
+    out: Out<*mut RLMeshTensor>,
 ) -> RLMeshStatus {
     guard(|| {
         // Validate the output before the facade can consume the producer.
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, null_mut())
-        }?;
+        out.clear()?;
         let obj = NonNull::new(obj).ok_or_else(|| CapiError::invalid_arg("null DLPack tensor"))?;
         // SAFETY: the C caller supplies an exclusively owned live descriptor
         // and readable CPU data/metadata. The facade copies and releases it
@@ -44,15 +41,12 @@ pub unsafe extern "C" fn rlmesh_tensor_from_dlpack(
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_tensor_to_dlpack(
-    tensor: *const RLMeshTensor,
+    tensor: Handle<RLMeshTensor>,
     options: *const RLMeshToDlpackOptions,
-    out: *mut *mut DLManagedTensorVersioned,
+    out: Out<*mut DLManagedTensorVersioned>,
 ) -> RLMeshStatus {
     guard(|| {
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, null_mut())
-        }?;
+        out.clear()?;
         let options = match unsafe { sizing::read(options, "RLMeshToDlpackOptions") }? {
             None => ToDlpackOptions::default(),
             Some(o) => {
@@ -69,42 +63,24 @@ pub unsafe extern "C" fn rlmesh_tensor_to_dlpack(
                 }
             }
         };
-        let export = unsafe {
-            // SAFETY: the FFI contract supplies live handles and writable output storage.
-            tensor_ref(tensor)
-        }?
-        .to_dlpack(options)?;
+        let export = tensor_ref(&tensor)?.to_dlpack(options)?;
         // Only the successful output gives up the facade's deleter-owning RAII
         // handle. No fallible operations remain after into_raw.
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, export.into_raw().as_ptr())
-        }
+        out.write(export.into_raw().as_ptr())
     })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_tensor_dlpack_device(
-    tensor: *const RLMeshTensor,
-    out_type: *mut i32,
-    out_id: *mut i32,
+    tensor: Handle<RLMeshTensor>,
+    out_type: Out<i32>,
+    out_id: Out<i32>,
 ) -> RLMeshStatus {
     guard(|| {
-        if out_type.is_null() || out_id.is_null() {
-            return Err(CapiError::invalid_arg("null out"));
-        }
-        let (device_type, device_id) = unsafe {
-            // SAFETY: the FFI contract supplies live handles and writable output storage.
-            tensor_ref(tensor)
-        }?
-        .dlpack_device();
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out_type, device_type)
-        }?;
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out_id, device_id)
-        }
+        out_type.check()?;
+        out_id.check()?;
+        let (device_type, device_id) = tensor_ref(&tensor)?.dlpack_device();
+        out_type.write(device_type)?;
+        out_id.write(device_id)
     })
 }

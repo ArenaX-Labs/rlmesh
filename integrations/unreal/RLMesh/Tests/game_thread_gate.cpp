@@ -21,7 +21,7 @@ try
 		},
 		[env](const rlmesh::Value& Action)
 		{
-			return env->step(std::move(Action));
+			return env->step(Action);
 		});
 	parts.Render = [env]
 	{

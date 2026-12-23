@@ -10,6 +10,7 @@ pub mod codec;
 pub mod contract;
 pub mod datagram;
 pub mod error;
+pub mod gateway;
 pub mod health;
 pub mod heartbeat;
 pub mod ids;

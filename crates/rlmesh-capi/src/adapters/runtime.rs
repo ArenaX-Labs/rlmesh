@@ -1,29 +1,14 @@
 #![allow(unsafe_code)]
 use super::*;
+use crate::user_data::{Free, UserData};
 use a::AdapterBase;
-use std::sync::atomic::{AtomicBool, Ordering};
 type TransformFn =
     unsafe extern "C" fn(*mut c_void, *const RLMeshValue, *mut *mut RLMeshValue) -> i32;
-type Free = unsafe extern "C" fn(*mut c_void);
-struct Owner {
-    user: usize,
-    free: Option<Free>,
-    owned: AtomicBool,
-}
-impl Drop for Owner {
-    fn drop(&mut self) {
-        if self.owned.load(Ordering::Acquire)
-            && let Some(f) = self.free
-        {
-            unsafe { f(self.user as *mut c_void) }
-        }
-    }
-}
-fn value_call(f: TransformFn, user: usize, input: Value) -> rlmesh::Result<Value> {
+fn value_call(f: TransformFn, user: &UserData, input: Value) -> rlmesh::Result<Value> {
     let input = RLMeshValue::new(input);
     let mut out = std::ptr::null_mut();
     let _callback_frame = crate::abi::status::CallbackFrame::enter();
-    let status = unsafe { f(user as *mut c_void, &input, &mut out) };
+    let status = unsafe { f(user.ptr(), &input, &mut out) };
     let value = unsafe { ffi::take(out) };
     if status != 0 {
         return Err(ffi::callback_error("context", status));
@@ -35,38 +20,21 @@ pub unsafe extern "C" fn rlmesh_obs_transform_new(
     f: Option<TransformFn>,
     user: *mut c_void,
     free: Option<Free>,
-    out: *mut *mut RLMeshObsTransform,
+    out: Out<*mut RLMeshObsTransform>,
 ) -> RLMeshStatus {
     guard(|| {
-        unsafe {
-            // SAFETY: the FFI contract supplies live handles and writable output storage.
-            write_out(out, std::ptr::null_mut())
-        }?;
+        out.clear()?;
         let f = f.ok_or_else(|| CapiError::type_error("transform function is required"))?;
-        let owner = Arc::new(Owner {
-            user: user as usize,
-            free,
-            owned: AtomicBool::new(false),
-        });
+        let owner = Arc::new(UserData::lent(user, free));
         let captured = Arc::clone(&owner);
         let value =
-            a::ObsTransform::from(move |input: &Value| value_call(f, captured.user, input.clone()));
-        unsafe {
-            // SAFETY: the FFI contract supplies live handles and writable output storage.
-            write_out(out, Box::into_raw(Box::new(RLMeshObsTransform(value))))
-        }?;
-        owner.owned.store(true, Ordering::Release);
+            a::ObsTransform::from(move |input: &Value| value_call(f, &captured, input.clone()));
+        out.give(RLMeshObsTransform(value))?;
+        owner.own();
         Ok(())
     })
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_obs_transform_free(p: *mut RLMeshObsTransform) {
-    guard_value((), || {
-        if !p.is_null() {
-            drop(unsafe { Box::from_raw(p) })
-        }
-    })
-}
+crate::abi::free!(rlmesh_obs_transform_free, RLMeshObsTransform);
 pub struct RLMeshAdapter {
     inner: a::Adapter,
     notes: Vec<a::Advisory>,
@@ -103,17 +71,7 @@ impl RLMeshAdapter {
         Ok(f(&mut self.inner.clone())?)
     }
 }
-unsafe fn require<'a>(p: *const RLMeshAdapter) -> Result<&'a RLMeshAdapter, CapiError> {
-    unsafe { p.as_ref() }.ok_or_else(|| CapiError::invalid_arg("null adapter"))
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_adapter_free(p: *mut RLMeshAdapter) {
-    guard_value((), || {
-        if !p.is_null() {
-            drop(unsafe { Box::from_raw(p) })
-        }
-    })
-}
+crate::abi::free!(rlmesh_adapter_free, RLMeshAdapter);
 unsafe fn resolve_options(p: *const RLMeshResolveOptions) -> Result<a::ResolveOptions, CapiError> {
     if p.is_null() {
         Ok(Default::default())
@@ -123,139 +81,106 @@ unsafe fn resolve_options(p: *const RLMeshResolveOptions) -> Result<a::ResolveOp
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_adapters_resolve(
-    tags: *const RLMeshEnvTags,
-    obs: *const crate::spaces::RLMeshSpaceSpec,
-    act: *const crate::spaces::RLMeshSpaceSpec,
-    spec: *const RLMeshModelSpec,
+    tags: Handle<RLMeshEnvTags>,
+    obs: Handle<crate::spaces::RLMeshSpaceSpec>,
+    act: Handle<crate::spaces::RLMeshSpaceSpec>,
+    spec: Handle<RLMeshModelSpec>,
     options: *const RLMeshResolveOptions,
-    out: *mut *mut RLMeshAdapter,
+    out: Out<*mut RLMeshAdapter>,
 ) -> RLMeshStatus {
     guard(|| {
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, std::ptr::null_mut())
-        }?;
-        let tags = unsafe { tags.as_ref() }.ok_or_else(|| CapiError::invalid_arg("null tags"))?;
-        let spec = unsafe { spec.as_ref() }.ok_or_else(|| CapiError::invalid_arg("null spec"))?;
-        let obs = unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            crate::space_handle::require_spec(obs)
-        }?;
-        let act = unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            crate::space_handle::require_spec(act)
-        }?;
+        out.clear()?;
+        let tags = tags.require("tags")?;
+        let spec = spec.require("spec")?;
+        let obs = crate::space_handle::require_spec(&obs)?;
+        let act = crate::space_handle::require_spec(&act)?;
         let adapter = a::resolve(&tags.0, &obs, &act, &spec.0, unsafe {
             resolve_options(options)
         }?)?;
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, Box::into_raw(Box::new(RLMeshAdapter::new(adapter))))
-        }
+        out.give(RLMeshAdapter::new(adapter))
     })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_adapters_resolve_from_contract(
-    contract: *const crate::contract::RLMeshEnvContract,
-    spec: *const RLMeshModelSpec,
+    contract: Handle<crate::contract::RLMeshEnvContract>,
+    spec: Handle<RLMeshModelSpec>,
     options: *const RLMeshResolveOptions,
-    out: *mut *mut RLMeshAdapter,
+    out: Out<*mut RLMeshAdapter>,
 ) -> RLMeshStatus {
     guard(|| {
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, std::ptr::null_mut())
-        }?;
-        let spec = unsafe { spec.as_ref() }.ok_or_else(|| CapiError::invalid_arg("null spec"))?;
-        let wire = unsafe { crate::contract::RLMeshEnvContract::as_ref(contract) }
-            .ok_or_else(|| CapiError::invalid_arg("null contract"))?;
-        let contract = rlmesh::binding::env_contract_from_wire(wire)?;
+        out.clear()?;
+        let spec = spec.require("spec")?;
+        let contract = contract.require("contract")?.wire();
+        let contract = rlmesh::binding::env_contract_from_wire(contract)?;
         let adapter =
             a::resolve_from_contract(&contract, &spec.0, unsafe { resolve_options(options) }?)?;
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, Box::into_raw(Box::new(RLMeshAdapter::new(adapter))))
-        }
+        out.give(RLMeshAdapter::new(adapter))
     })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_adapter_transform_obs(
-    p: *mut RLMeshAdapter,
-    v: *const RLMeshValue,
-    out: *mut *mut RLMeshValue,
+    p: Handle<RLMeshAdapter>,
+    v: Handle<RLMeshValue>,
+    out: Out<*mut RLMeshValue>,
 ) -> RLMeshStatus {
     guard(|| {
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, std::ptr::null_mut())
-        }?;
-        let value = unsafe { value_ref(v) }?.clone();
-        let value = unsafe { require(p) }?.call(|a| a.transform_obs(value))?;
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, into_handle(value))
-        }
+        out.clear()?;
+        let value = value_ref(&v)?.clone();
+        let value = p.require("adapter")?.call(|a| a.transform_obs(value))?;
+        out.give(RLMeshValue::new(value))
     })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_adapter_transform_action(
-    p: *mut RLMeshAdapter,
-    v: *const RLMeshValue,
-    out: *mut *mut RLMeshValue,
+    p: Handle<RLMeshAdapter>,
+    v: Handle<RLMeshValue>,
+    out: Out<*mut RLMeshValue>,
 ) -> RLMeshStatus {
     guard(|| {
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, std::ptr::null_mut())
-        }?;
-        let value = unsafe { value_ref(v) }?.clone();
-        let value = unsafe { require(p) }?.call(|a| a.transform_action(value))?;
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, into_handle(value))
-        }
+        out.clear()?;
+        let value = value_ref(&v)?.clone();
+        let value = p.require("adapter")?.call(|a| a.transform_action(value))?;
+        out.give(RLMeshValue::new(value))
     })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_adapter_observe(
-    p: *mut RLMeshAdapter,
-    v: *const RLMeshValue,
+    p: Handle<RLMeshAdapter>,
+    v: Handle<RLMeshValue>,
 ) -> RLMeshStatus {
     guard(|| {
-        let value = unsafe { value_ref(v) }?.clone();
-        unsafe { require(p) }?.call(|a| a.observe(value))
+        let value = value_ref(&v)?.clone();
+        p.require("adapter")?.call(|a| a.observe(value))
     })
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_adapter_reset(p: *mut RLMeshAdapter) -> RLMeshStatus {
-    guard(|| unsafe { require(p) }?.call(AdapterBase::reset))
+pub unsafe extern "C" fn rlmesh_adapter_reset(p: Handle<RLMeshAdapter>) -> RLMeshStatus {
+    guard(|| p.require("adapter")?.call(AdapterBase::reset))
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_adapter_explain(
-    p: *const RLMeshAdapter,
-    out: *mut RLMeshBytes,
+    p: Handle<RLMeshAdapter>,
+    out: Out<RLMeshBytes>,
 ) -> RLMeshStatus {
-    guard(|| ffi::bytes(out, unsafe { require(p) }?.call(|a| a.explain())?))
+    guard(|| ffi::bytes(out, p.require("adapter")?.call(|a| a.explain())?))
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_adapter_advisories_len(p: *const RLMeshAdapter) -> usize {
-    guard_value(0, || unsafe { p.as_ref() }.map_or(0, |a| a.notes.len()))
+pub unsafe extern "C" fn rlmesh_adapter_advisories_len(p: Handle<RLMeshAdapter>) -> usize {
+    guard_value(0, || p.get().map_or(0, |a| a.notes.len()))
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_adapter_advisories_get(
-    p: *const RLMeshAdapter,
+    p: Handle<RLMeshAdapter>,
     i: usize,
-    out: *mut RLMeshAdvisory,
+    out: Out<RLMeshAdvisory>,
 ) -> RLMeshStatus {
     guard(|| {
-        let state = unsafe { require(p) }?;
+        let state = p.require("adapter")?;
         let n = state
             .notes
             .get(i)
             .ok_or_else(|| CapiError::invalid_arg("advisory index out of range"))?;
-        let mut arena = Arena::default();
-        let mut v = view_advisory(&mut arena, n);
-        v.message = state.messages[i].as_ptr();
-        unsafe { out_struct(out, v, "RLMeshAdvisory") }
+        let v = view_advisory(n, &state.messages[i]);
+        out.write_sized(v, "RLMeshAdvisory")
     })
 }

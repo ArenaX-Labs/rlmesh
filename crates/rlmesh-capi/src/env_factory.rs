@@ -1,13 +1,15 @@
 #![allow(unsafe_code)]
 use crate::abi::{
     sizing,
-    status::{CapiError, RLMeshStatus, guard, guard_value},
+    status::{CapiError, RLMeshStatus, guard},
 };
+use crate::border::{Handle, Out};
 use crate::cancel::RLMeshExtCancelToken;
 use crate::env_api::{BorrowedEnv, BorrowedVectorEnv, RLMeshEnv, RLMeshVectorEnv};
 use crate::env_server::RLMeshEnvTags;
-use crate::ffi;
-use crate::value::handle::{RLMeshValue, value_ref, write_out};
+use crate::ffi::{self, callback_result};
+use crate::user_data::UserData;
+use crate::value::handle::{RLMeshValue, value_ref};
 use crate::variant::RLMeshVariantSink;
 use rlmesh::{EnvFactory, EnvFactoryExt, Error, MadeEnv, Metadata, TagParam, Value, Variant};
 use std::cell::RefCell;
@@ -43,14 +45,14 @@ pub struct RLMeshEnvFactoryVtable {
 pub struct RLMeshTagParam {
     pub struct_size: usize,
     pub name: *const c_char,
-    pub default_: *const RLMeshValue,
-    pub choices: *const RLMeshValue,
+    pub default_: Handle<RLMeshValue>,
+    pub choices: Handle<RLMeshValue>,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct RLMeshEnvFactoryAttributes {
     pub struct_size: usize,
-    pub tags: *const RLMeshEnvTags,
+    pub tags: Handle<RLMeshEnvTags>,
     pub tag_params: *const *const RLMeshTagParam,
     pub tag_params_len: usize,
     pub reset_options: *const *const c_char,
@@ -62,8 +64,8 @@ pub struct RLMeshEnvFactoryAttributes {
 pub struct RLMeshEnvFactoryServeOptions {
     pub struct_size: usize,
     pub num_envs: i64,
-    pub make_kwargs: *const RLMeshValue,
-    pub cancel: *const RLMeshExtCancelToken,
+    pub make_kwargs: Handle<RLMeshValue>,
+    pub cancel: Handle<RLMeshExtCancelToken>,
     pub _reserved: u64,
     pub ext: *const RLMeshExtEnvFactoryServeOptions,
     #[cfg(target_pointer_width = "32")]
@@ -78,26 +80,12 @@ pub struct RLMeshExtEnvFactoryServeOptions {
 type GateCollection = Arc<Mutex<Vec<MadeGate>>>;
 struct Data {
     vt: RLMeshEnvFactoryVtable,
-    ud: *mut c_void,
-    owned: AtomicBool,
+    ud: UserData,
     tags: Option<rlmesh::adapters::EnvTags>,
     params: Vec<TagParam>,
     reset_options: Vec<String>,
     edition: Option<String>,
     serve_gates: Mutex<Option<GateCollection>>,
-}
-// SAFETY: callback state is allowed to move between threads. Exclusive factory
-// admission serializes every hook; attribute reads access only immutable copies.
-unsafe impl Send for Data {}
-unsafe impl Sync for Data {}
-impl Drop for Data {
-    fn drop(&mut self) {
-        if self.owned.load(Ordering::Acquire)
-            && let Some(f) = self.vt.free_user_data
-        {
-            unsafe { f(self.ud) };
-        }
-    }
 }
 pub struct RLMeshEnvFactory {
     data: Arc<Data>,
@@ -108,9 +96,6 @@ impl Drop for Busy {
     fn drop(&mut self) {
         self.0.store(false, Ordering::Release);
     }
-}
-unsafe fn require<'a>(ptr: *const RLMeshEnvFactory) -> Result<&'a RLMeshEnvFactory, CapiError> {
-    unsafe { ptr.as_ref() }.ok_or_else(|| CapiError::invalid_arg("null factory"))
 }
 fn enter(f: &RLMeshEnvFactory) -> Result<Busy, CapiError> {
     if f.busy
@@ -174,13 +159,6 @@ fn start_gates() -> Option<GateCollection> {
 }
 #[derive(Default)]
 struct Factory;
-fn check(status: i32) -> rlmesh::Result<()> {
-    if status == 0 {
-        Ok(())
-    } else {
-        Err(ffi::callback_error("env", status))
-    }
-}
 impl EnvFactory for Factory {
     fn tags() -> Option<rlmesh::adapters::EnvTags> {
         current().tags.clone()
@@ -202,7 +180,7 @@ impl EnvFactory for Factory {
         let params = RLMeshValue::new(Value::Dict(params.clone()));
         let mut out = std::ptr::null_mut();
         let _callback_frame = crate::abi::status::CallbackFrame::enter();
-        let status = unsafe { callback(data.ud, &params, &mut out) };
+        let status = unsafe { callback(data.ud.ptr(), &params, &mut out) };
         let error = (status != 0).then(|| ffi::callback_error("env", status));
         let tags = if out.is_null() {
             None
@@ -221,14 +199,14 @@ impl EnvFactory for Factory {
         };
         let mut sink = RLMeshVariantSink(Vec::new());
         let _callback_frame = crate::abi::status::CallbackFrame::enter();
-        check(unsafe { callback(data.ud, &mut sink) })?;
+        callback_result("env", unsafe { callback(data.ud.ptr(), &mut sink) })?;
         Ok(Some(sink.0))
     }
     fn prepare(&mut self) -> rlmesh::Result<()> {
         let d = current();
         if let Some(f) = d.vt.prepare {
             let _callback_frame = crate::abi::status::CallbackFrame::enter();
-            check(unsafe { f(d.ud) })?;
+            callback_result("env", unsafe { f(d.ud.ptr()) })?;
         }
         Ok(())
     }
@@ -236,7 +214,7 @@ impl EnvFactory for Factory {
         let d = current();
         if let Some(f) = d.vt.close {
             let _callback_frame = crate::abi::status::CallbackFrame::enter();
-            check(unsafe { f(d.ud) })?;
+            callback_result("env", unsafe { f(d.ud.ptr()) })?;
         }
         Ok(())
     }
@@ -245,8 +223,9 @@ impl EnvFactory for Factory {
         let kwargs = RLMeshValue::new(Value::Dict(kwargs.clone()));
         let (mut env, mut vector) = (std::ptr::null_mut(), std::ptr::null_mut());
         let _callback_frame = crate::abi::status::CallbackFrame::enter();
-        let status =
-            unsafe { d.vt.make.expect("validated make")(d.ud, &kwargs, &mut env, &mut vector) };
+        let status = unsafe {
+            d.vt.make.expect("validated make")(d.ud.ptr(), &kwargs, &mut env, &mut vector)
+        };
         let error = (status != 0).then(|| ffi::callback_error("env", status));
         let env = if env.is_null() {
             None
@@ -284,10 +263,7 @@ impl EnvFactory for Factory {
                 match gates {
                     None => Ok(MadeEnv::env(env.inner)),
                     Some(gates) => {
-                        let borrowed = BorrowedEnv {
-                            inner: env.inner,
-                            stopped: Arc::new(AtomicBool::new(false)),
-                        };
+                        let borrowed = BorrowedEnv::new(env.inner);
                         gates
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
@@ -304,10 +280,7 @@ impl EnvFactory for Factory {
                 match gates {
                     None => Ok(MadeEnv::vector(env.inner)),
                     Some(gates) => {
-                        let borrowed = BorrowedVectorEnv {
-                            inner: env.inner,
-                            stopped: Arc::new(AtomicBool::new(false)),
-                        };
+                        let borrowed = BorrowedVectorEnv::new(env.inner);
                         gates
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
@@ -327,12 +300,10 @@ pub unsafe extern "C" fn rlmesh_env_factory_new(
     vt: *const RLMeshEnvFactoryVtable,
     ud: *mut c_void,
     attrs: *const RLMeshEnvFactoryAttributes,
-    out: *mut *mut RLMeshEnvFactory,
+    out: Out<*mut RLMeshEnvFactory>,
 ) -> RLMeshStatus {
     guard(|| {
-        if out.is_null() {
-            return Err(CapiError::invalid_arg("null out"));
-        }
+        out.check()?;
         let vt = unsafe { sizing::read(vt, "RLMeshEnvFactoryVtable") }?
             .ok_or_else(|| CapiError::type_error("factory vtable is required"))?;
         if vt.make.is_none() {
@@ -341,7 +312,7 @@ pub unsafe extern "C" fn rlmesh_env_factory_new(
         let attrs = unsafe { sizing::read(attrs, "RLMeshEnvFactoryAttributes") }?;
         let (mut tags, mut params, mut resets, mut edition) = (None, Vec::new(), Vec::new(), None);
         if let Some(a) = attrs {
-            tags = unsafe { a.tags.as_ref() }.map(|t| t.0.clone());
+            tags = a.tags.get().map(|t| t.0.clone());
             for &ptr in
                 unsafe { crate::spaces::slice_arg(a.tag_params, a.tag_params_len, "tag_params") }?
             {
@@ -350,17 +321,8 @@ pub unsafe extern "C" fn rlmesh_env_factory_new(
                 params.push(TagParam {
                     name: unsafe { ffi::text(p.name) }?
                         .ok_or_else(|| CapiError::invalid_arg("null tag param name"))?,
-                    default_: unsafe {
-                        // SAFETY: the FFI contract supplies live handles and writable output storage.
-                        value_ref(p.default_)
-                    }?
-                    .clone(),
-                    choices: unsafe {
-                        // SAFETY: the FFI contract supplies live handles and writable output storage.
-                        value_ref(p.choices)
-                    }?
-                    .as_list()?
-                    .to_vec(),
+                    default_: value_ref(&p.default_)?.clone(),
+                    choices: value_ref(&p.choices)?.as_list()?.to_vec(),
                 });
             }
             for &ptr in unsafe {
@@ -375,8 +337,7 @@ pub unsafe extern "C" fn rlmesh_env_factory_new(
         }
         let data = Arc::new(Data {
             vt,
-            ud,
-            owned: AtomicBool::new(false),
+            ud: UserData::lent(ud, vt.free_user_data),
             tags,
             params,
             reset_options: resets,
@@ -385,42 +346,25 @@ pub unsafe extern "C" fn rlmesh_env_factory_new(
         });
         let _scope = Scope::new(Arc::clone(&data));
         rlmesh::binding::env_factory_check::<Factory>()?;
-        data.owned.store(true, Ordering::Release);
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(
-                out,
-                Box::into_raw(Box::new(RLMeshEnvFactory {
-                    data,
-                    busy: Arc::new(AtomicBool::new(false)),
-                })),
-            )
-        }
+        data.ud.own();
+        out.give(RLMeshEnvFactory {
+            data,
+            busy: Arc::new(AtomicBool::new(false)),
+        })
     })
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_env_factory_free(f: *mut RLMeshEnvFactory) {
-    guard_value((), || {
-        if !f.is_null() {
-            drop(unsafe { Box::from_raw(f) });
-        }
-    });
-}
+crate::abi::free!(rlmesh_env_factory_free, RLMeshEnvFactory);
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_env_factory_make(
-    f: *mut RLMeshEnvFactory,
-    kwargs: *const RLMeshValue,
-    out_env: *mut *mut RLMeshEnv,
-    out_vector: *mut *mut RLMeshVectorEnv,
+    f: Handle<RLMeshEnvFactory>,
+    kwargs: Handle<RLMeshValue>,
+    out_env: Out<*mut RLMeshEnv>,
+    out_vector: Out<*mut RLMeshVectorEnv>,
 ) -> RLMeshStatus {
     guard(|| {
-        if out_env.is_null() || out_vector.is_null() {
-            return Err(CapiError::invalid_arg("null out"));
-        }
-        let f = unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            require(f)
-        }?;
+        out_env.check()?;
+        out_vector.check()?;
+        let f = f.require("factory")?;
         let _busy = enter(f)?;
         let _scope = Scope::new(Arc::clone(&f.data));
         let kwargs = ffi::dict(kwargs)?.unwrap_or_default();
@@ -441,50 +385,38 @@ pub extern "C" fn rlmesh_env_factory_make(
                 })),
             ),
         };
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out_env, env)
-        }?;
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out_vector, vector)
-        }
+        out_env.write(env)?;
+        out_vector.write(vector)
     })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_env_factory_serve(
-    f: *mut RLMeshEnvFactory,
+    f: Handle<RLMeshEnvFactory>,
     address: *const c_char,
     options: *const RLMeshEnvFactoryServeOptions,
 ) -> RLMeshStatus {
     guard(|| {
-        let f = unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            require(f)
-        }?;
+        let f = f.require("factory")?;
         let _busy = enter(f)?;
         let _scope = Scope::new(Arc::clone(&f.data));
         let address =
             unsafe { ffi::text(address) }?.ok_or_else(|| CapiError::invalid_arg("null address"))?;
-        let o = unsafe { sizing::read(options, "RLMeshEnvFactoryServeOptions") }?;
-        let host = factory_host(o.as_ref())?;
-        let opts = match o {
-            None => rlmesh::EnvFactoryServeOptions::default(),
-            Some(o) => rlmesh::EnvFactoryServeOptions {
-                num_envs: o.num_envs,
-                make_kwargs: ffi::dict(o.make_kwargs)?.unwrap_or_default(),
-                cancel: unsafe { o.cancel.as_ref() }.map(|t| t.0.clone()),
-            },
-        };
+        let (opts, host) = unsafe { serve_options(options) }?;
         let _drain = ServeDrain::new(Arc::clone(&f.data));
         rlmesh::binding::env_factory_native_serve(&mut Factory, &address, opts, host)?;
         Ok(())
     })
 }
-fn factory_host(
-    options: Option<&RLMeshEnvFactoryServeOptions>,
-) -> Result<serde_json::Map<String, serde_json::Value>, CapiError> {
-    let Some(o) = options else {
+unsafe fn serve_options(
+    options: *const RLMeshEnvFactoryServeOptions,
+) -> Result<
+    (
+        rlmesh::EnvFactoryServeOptions,
+        serde_json::Map<String, serde_json::Value>,
+    ),
+    CapiError,
+> {
+    let Some(o) = unsafe { sizing::read(options, "RLMeshEnvFactoryServeOptions") }? else {
         return Ok(Default::default());
     };
     if o._reserved != 0 {
@@ -492,46 +424,40 @@ fn factory_host(
             "RLMeshEnvFactoryServeOptions._reserved must be zero",
         ));
     }
-    // SAFETY: options and its extension are caller-provided sized input structs.
-    let ext = unsafe { sizing::read(o.ext, "RLMeshExtEnvFactoryServeOptions") }?;
-    let host = ext
+    let host = unsafe { sizing::read(o.ext, "RLMeshExtEnvFactoryServeOptions") }?
         .map(|e| unsafe { ffi::text(e.host_runtime_json) })
         .transpose()?
         .flatten();
-    Ok(host
+    let host = host
         .as_deref()
-        .map(crate::describe::host_runtime)
+        .map(crate::host_runtime::parse)
         .transpose()?
         .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default())
+        .unwrap_or_default();
+    let options = rlmesh::EnvFactoryServeOptions {
+        num_envs: o.num_envs,
+        make_kwargs: ffi::dict(o.make_kwargs)?.unwrap_or_default(),
+        cancel: o.cancel.get().map(|t| t.0.clone()),
+    };
+    Ok((options, host))
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_ext_env_factory_start(
-    factory: *mut RLMeshEnvFactory,
+    factory: Handle<RLMeshEnvFactory>,
     address: *const c_char,
     options: *const RLMeshEnvFactoryServeOptions,
-    out: *mut *mut crate::env_server::RLMeshEnvServer,
+    out: Out<*mut crate::env_server::RLMeshEnvServer>,
 ) -> RLMeshStatus {
     guard(|| {
-        // SAFETY: the caller supplies writable output storage and live inputs.
-        unsafe { write_out(out, std::ptr::null_mut()) }?;
-        let f = unsafe { require(factory) }?;
+        out.clear()?;
+        let f = factory.require("factory")?;
         let _busy = enter(f)?;
         let drain = ServeDrain::independent();
         let _scope = Scope::with_gates(Arc::clone(&f.data), Arc::clone(&drain.gates));
         let address =
             unsafe { ffi::text(address) }?.ok_or_else(|| CapiError::invalid_arg("null address"))?;
-        let o = unsafe { sizing::read(options, "RLMeshEnvFactoryServeOptions") }?;
-        let host = factory_host(o.as_ref())?;
-        let opts = match o {
-            None => rlmesh::EnvFactoryServeOptions::default(),
-            Some(o) => rlmesh::EnvFactoryServeOptions {
-                num_envs: o.num_envs,
-                make_kwargs: ffi::dict(o.make_kwargs)?.unwrap_or_default(),
-                cancel: unsafe { o.cancel.as_ref() }.map(|t| t.0.clone()),
-            },
-        };
+        let (opts, host) = unsafe { serve_options(options) }?;
         let server = rlmesh::binding::env_factory_native_start(&mut Factory, &address, opts, host)?;
         crate::env_server::factory_output(server, drain, out)
     })
@@ -571,8 +497,8 @@ impl Drop for ServeDrain {
         let gates = self.gates.lock().unwrap_or_else(|e| e.into_inner());
         for gate in gates.iter() {
             match gate {
-                MadeGate::Env(e) => e.stopped.store(true, Ordering::Release),
-                MadeGate::Vector(e) => e.stopped.store(true, Ordering::Release),
+                MadeGate::Env(e) => e.stop(),
+                MadeGate::Vector(e) => e.stop(),
             }
         }
         for gate in gates.iter() {
@@ -591,29 +517,19 @@ pub(crate) struct FactoryBorrow {
     _busy: Busy,
 }
 impl FactoryBorrow {
-    pub(crate) fn scope(&self) -> Scope {
-        Scope::new(Arc::clone(&self.data))
-    }
-    // Lends the factory field alone for the binding's lifetime, while `scope` reads separate data.
-    // The C binding drops its facade `Binding` before this allocation.
-    pub(crate) unsafe fn scope_static(ptr: *const Self) -> Scope {
+    // Lends the factory field alone for the target's lifetime, while `scope` reads separate data.
+    pub(crate) unsafe fn scope(ptr: *const Self) -> Scope {
         Scope::new(Arc::clone(unsafe { &(*ptr).data }))
     }
-    pub(crate) unsafe fn target_static(ptr: *mut Self) -> rlmesh::EnvTarget<'static> {
+    pub(crate) unsafe fn target(ptr: *mut Self) -> rlmesh::EnvTarget<'static> {
         rlmesh::EnvTarget::factory(unsafe { &mut (*ptr).factory })
     }
     pub(crate) fn describable(&mut self) -> rlmesh::Describable<'_> {
         (&mut self.factory).into()
     }
-    pub(crate) fn target(&mut self) -> rlmesh::EnvTarget<'_> {
-        rlmesh::EnvTarget::factory(&mut self.factory)
-    }
 }
-pub(crate) fn borrow_factory(ptr: *const RLMeshEnvFactory) -> Result<FactoryBorrow, CapiError> {
-    let f = unsafe {
-        /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-        require(ptr)
-    }?;
+pub(crate) fn borrow_factory(ptr: &Handle<RLMeshEnvFactory>) -> Result<FactoryBorrow, CapiError> {
+    let f = ptr.require("factory")?;
     let busy = enter(f)?;
     Ok(FactoryBorrow {
         factory: Factory,

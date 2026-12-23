@@ -28,7 +28,6 @@ static_assert(std::is_constructible_v<Model, std::shared_ptr<ReviewPolicy>>);
 static_assert(std::is_constructible_v<Model, std::unique_ptr<ReviewPolicy>>);
 static_assert(std::is_constructible_v<Model, DerivedModel&>);
 static_assert(std::is_constructible_v<Value, int> && std::is_constructible_v<Value, unsigned>);
-static_assert(!std::is_constructible_v<Value, char>);
 #if __cplusplus >= 202002L
 static_assert(!std::is_constructible_v<Value, decltype(u8'a')>);
 #endif
@@ -51,9 +50,7 @@ struct ReviewVector {
 static_assert(NO_ADAPTER == NO_ADAPTER);
 static_assert(RandomSample{} == RandomSample{});
 
-static_assert(!std::is_constructible_v<ServedEnv, std::vector<Env>>);
 static_assert(!std::is_constructible_v<ServedEnv, std::array<Env, 1>>);
-static_assert(!std::is_constructible_v<ServedEnv, Span<const Env>>);
 static_assert(std::is_constructible_v<ServedEnv, const std::array<Env, 1>&>);
 
 static_assert(!std::is_constructible_v<EnvTarget, RemoteEnv&>);

@@ -1,14 +1,7 @@
-#include <rlmesh.h>
-#include <stdio.h>
 #include <string.h>
-static int failures;
-#define CHECK(x)                                                                                \
-  do {                                                                                          \
-    if (!(x)) {                                                                                 \
-      fprintf(stderr, "%s:%d: %s (%s)\n", __FILE__, __LINE__, #x, rlmesh_last_error_message()); \
-      ++failures;                                                                               \
-    }                                                                                           \
-  } while (0)
+
+#include "check.h"
+
 typedef struct State {
   int loads, closes, frees, loaded_reads;
 } State;
@@ -331,7 +324,7 @@ int main(void) {
   CHECK(rlmesh_model_new(&vt, &policy, &options, &model) == RLMESH_OK);
   rlmesh_model_free(model);
   CHECK(policy.closes == 0 && policy.frees == 1 && hook.closes == 1 && hook.frees == 1);
-  CHECK(rlmesh_predict_seed(42, 1) == rlmesh_predict_seed(42, 1));
+  CHECK(rlmesh_predict_seed(42, 1) != rlmesh_predict_seed(42, 2));
   if (failures) return 1;
   puts("c_policy OK");
   return 0;

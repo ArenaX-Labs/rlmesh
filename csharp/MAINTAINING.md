@@ -24,12 +24,15 @@ release builds. Scratch goes under `~/.cache`.
 ## Checks
 
 ```sh
-mise run generate:csharp     # Native.g.cs from rlmesh.h
+mise run generate:csharp     # Native.g.cs from rlmesh.h: what C# and Unity call, and its types
 mise run check:csharp        # the interop and the public API are current
 mise run test:csharp         # everything below, but NativeAOT
 mise run test:csharp:aot     # the lifetime checks under NativeAOT
 mise run bench:csharp        # step timings beside C++, never failing on time
 ```
+
+`generate:csharp` reads the C# and Unity sources, so write the call to a new C function first and then
+run it.
 
 `test:csharp` builds the C library into `target/csharp-native` and a Python package into
 `target/csharp-python`. Then it runs:
@@ -70,5 +73,5 @@ any other message.
   that passes the pointer on ends with `GC.KeepAlive(this)`.
 - `Native`'s static constructor checks the library's version before the first call.
 
-The version comes from Cargo's workspace. `tools/version.py` generates it into `obj/` during the
-build.
+The version stands in `RLMesh.csproj`, which `tools/release/bump_version.py` keeps equal to Cargo's
+workspace. The build writes it into `obj/` for the check above.

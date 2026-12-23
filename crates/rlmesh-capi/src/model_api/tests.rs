@@ -1,9 +1,13 @@
 use super::*;
+use crate::border::tests::{lend, out_to};
 use crate::value::handle::into_handle;
 use rlmesh::spaces::{Discrete, DiscreteOptions, Space};
 use rlmesh::{Env, InfoDict};
 use std::ptr::{null, null_mut};
-use std::sync::{Mutex, atomic::AtomicUsize};
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+};
 #[derive(Default)]
 struct Probe {
     predicts: AtomicUsize,
@@ -35,7 +39,7 @@ unsafe extern "C" fn predict(
     if p.fail.load(Ordering::Relaxed) {
         unsafe {
             *out = into_handle(Value::Int(0));
-            crate::model::rlmesh_callback_set_error_class(8, c"bad observation".as_ptr());
+            crate::callback_error::rlmesh_callback_set_error_class(8, c"bad observation".as_ptr());
         }
         return RLMeshStatus::Type as i32;
     }
@@ -48,7 +52,7 @@ unsafe extern "C" fn predict(
         );
         p.seeds.lock().unwrap().push(c.episode_seed);
         let mut ptr = null_mut();
-        if !unsafe { rlmesh_episode_state_get(c.state, c"held".as_ptr(), &mut ptr) } {
+        if !unsafe { rlmesh_episode_state_get(c.state, c"held".as_ptr(), out_to(&mut ptr)) } {
             assert_eq!(c.predict_index, 0);
             ptr = Box::into_raw(Box::new(Held { probe: p, index: 0 })).cast();
             assert_eq!(
@@ -66,21 +70,13 @@ unsafe extern "C" fn predict(
         assert_eq!(held.index, c.predict_index);
         held.index += 1;
         let mut null_value = ptr;
-        assert!(unsafe { rlmesh_episode_state_get(c.state, c"null".as_ptr(), &mut null_value) });
+        assert!(unsafe {
+            rlmesh_episode_state_get(c.state, c"null".as_ptr(), out_to(&mut null_value))
+        });
         assert!(null_value.is_null());
         assert_eq!(unsafe { rlmesh_episode_state_len(c.state) }, 2);
     }
-    assert_eq!(
-        unsafe {
-            // SAFETY: the FFI contract supplies live handles and writable output storage.
-            value_ref(obs)
-        }
-        .ok()
-        .unwrap()
-        .as_int()
-        .unwrap(),
-        0
-    );
+    assert_eq!(value_ref(&lend(obs)).ok().unwrap().as_int().unwrap(), 0);
     unsafe {
         *out = into_handle(Value::Int(0));
     }
@@ -121,7 +117,7 @@ fn vt(context: bool) -> RLMeshModelVtable {
         _reserved0: 0,
         spec: RLMeshSpecArg {
             kind: 3,
-            spec: null(),
+            spec: lend(null()),
         },
         allow_fusion: true,
         has_native_chunk: false,
@@ -179,7 +175,7 @@ fn facade_runs_c_policy_contexts_and_owns_episode_state() {
                 &vt(true),
                 std::ptr::from_ref(&p).cast_mut().cast(),
                 null(),
-                &mut m,
+                out_to(&mut m),
             )
         },
         RLMeshStatus::Ok
@@ -202,7 +198,7 @@ fn facade_runs_c_policy_contexts_and_owns_episode_state() {
     assert_eq!(p.ends.load(Ordering::Relaxed), 2);
     assert_eq!(p.states_freed.load(Ordering::Relaxed), 2);
     assert_eq!(*p.seeds.lock().unwrap(), vec![7, 7, 8, 8]);
-    assert_eq!(rlmesh_model_close(m), RLMeshStatus::Ok);
+    assert_eq!(rlmesh_model_close(lend(m)), RLMeshStatus::Ok);
     assert_eq!(p.frees.load(Ordering::Relaxed), 0);
     unsafe {
         rlmesh_model_free(m);
@@ -220,7 +216,7 @@ fn a_callback_error_keeps_its_class_and_a_slot_gets_a_context_by_default() {
                 &vt(false),
                 std::ptr::from_ref(&p).cast_mut().cast(),
                 null(),
-                &mut m,
+                out_to(&mut m),
             )
         },
         RLMeshStatus::Ok
