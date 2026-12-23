@@ -203,8 +203,7 @@ fn leaf_bytes(leaf: &map::Leaf, lanes: usize, salt: u8) -> Bytes {
 #[test]
 fn a_catalog_env_maps_to_a_robot_and_its_slabs_round_trip_bit_exact() {
     for lanes in [1_usize, 3] {
-        let mut gym = GymMap::new(info(catalog_contract(lanes as u32)), 1000.0).expect("map");
-        gym.number_channels();
+        let gym = GymMap::new(info(catalog_contract(lanes as u32)), 1000.0).expect("map");
         let paths: Vec<(&str, &str)> = gym
             .parts()
             .map(|p| (p.spec.path.as_str(), p.spec.kind.as_str()))
@@ -388,8 +387,7 @@ fn a_robot_s_parts_give_back_the_tags_its_gym_env_mapped_them_from() {
             .expect("readable")
             .expect("tags")
             .0;
-        let mut gym = GymMap::new(info(contract), 1000.0).expect("map");
-        gym.number_channels();
+        let gym = GymMap::new(info(contract), 1000.0).expect("map");
         let entries: Vec<String> = gym
             .observation
             .parts
