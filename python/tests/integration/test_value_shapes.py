@@ -244,6 +244,48 @@ def test_a_vector_envs_images_are_converted_or_refused_lane_by_lane() -> None:
         first(Vector(other))
 
 
+class GoesOn(Env):
+    def step(self, action: Any) -> tuple[Any, float, bool, bool, dict[str, Any]]:
+        observation, reward, _, _, info = super().step(action)
+        return observation, reward, False, False, info
+
+
+@pytest.mark.parametrize("state", [STATE, STATE.T], ids=["right", "wrong shape"])
+def test_the_final_obs_of_a_lane_reset_in_the_same_step_is_converted_or_refused(
+    state: Any,
+) -> None:
+    here, last = {"camera": PICTURE, "state": STATE}, {"camera": CHW, "state": state}
+    lanes = [
+        lambda: Env(image(PICTURE.shape), here, last),
+        lambda: GoesOn(image(PICTURE.shape), here),
+    ]
+    env = gym.vector.SyncVectorEnv(
+        lanes, autoreset_mode=gym.vector.AutoresetMode.SAME_STEP
+    )
+    camera = adapt.ImageTag(adapt.IMAGE_PRIMARY)
+    tags = adapt.EnvTags(observation={"camera": camera}, action=ACTION)
+    server = rlmesh.EnvServer(adapt.tag(env, tags), "127.0.0.1:0")
+    server.start()
+    try:
+        with rlmesh.numpy.RemoteVectorEnv(server.address) as remote:
+            remote.reset(seed=0)
+            action = np.zeros((2, 2), np.float32)
+            if state is not STATE:
+                with pytest.raises(
+                    ValueError, match=r"\$\.state: the value's shape is"
+                ):
+                    remote.step(action)
+                return
+            with pytest.warns(UserWarning, match=r"\$\.camera arrives as"):
+                *_, info = remote.step(action)
+    finally:
+        server.shutdown()
+    ended, goes_on = info["final_obs"]
+    assert goes_on is None
+    assert np.array_equal(ended["camera"], PICTURE)
+    assert np.array_equal(ended["state"], STATE)
+
+
 def test_a_torch_envs_image_is_converted() -> None:
     torch = pytest.importorskip("torch")
     value = {"camera": torch.from_numpy(CHW.copy()), "state": torch.from_numpy(STATE)}

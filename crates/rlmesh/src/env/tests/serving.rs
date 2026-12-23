@@ -533,13 +533,13 @@ fn autoreset_mode_follows_env_27() {
 
 struct Misfit(u64);
 
-fn floats(shape: &[i64]) -> Value {
+pub(super) fn floats(shape: &[i64]) -> Value {
     let bytes = vec![0; 4 * shape.iter().product::<i64>() as usize];
     let shape: Vec<usize> = shape.iter().map(|&dim| dim as usize).collect();
     Value::Tensor(Tensor::from_vec(bytes, &shape, DType::Float32).unwrap())
 }
 
-fn three_floats() -> Space {
+pub(super) fn three_floats() -> Space {
     crate::spaces::Box::new(-1.0, 1.0, [3], BoxOptions::default())
         .unwrap()
         .into()

@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyDict, PyList};
 use rlmesh::binding::Edge;
 use rlmesh::binding::env::{
     CloseRequest, CloseRequest as SingleCloseRequest, CloseResult as SingleCloseResult, EnvError,
@@ -16,7 +16,7 @@ use rlmesh::binding::env::{
     VectorStepResult as EnvStepResult,
 };
 use rlmesh_spaces::spaces::{PolicyOutcome, SpaceSpec, ValidationPolicy};
-use rlmesh_spaces::{EnvContract, MetaMap, MetaValue, SpaceValue};
+use rlmesh_spaces::{AutoresetMode, EnvContract, MetaMap, MetaValue, SpaceValue};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -124,6 +124,43 @@ impl Outgoing {
         let edge = Some(&self.edge);
         let encoded = values_at_edge(py, observations, &self.space, num_envs, backend, edge);
         self.told(py, encoded)
+    }
+
+    /// The `final_obs` that Gymnasium's SAME_STEP mode puts into a step's info, one entry a lane and
+    /// `None` for a lane that goes on.
+    fn encode_finals<'py>(
+        &self,
+        py: Python<'py>,
+        info: Bound<'py, PyAny>,
+        num_envs: usize,
+        backend: ValueBackend,
+    ) -> PyResult<(Bound<'py, PyAny>, Vec<SpaceValue>)> {
+        let mut encoded = Vec::new();
+        let finals = match info.cast::<PyDict>() {
+            Ok(info) => info.get_item("final_obs")?,
+            Err(_) => None,
+        };
+        let Some(finals) = finals.filter(|finals| {
+            finals.len().is_ok_and(|lanes| lanes == num_envs)
+                && (finals.is_instance_of::<PyList>()
+                    || finals
+                        .getattr("ndim")
+                        .is_ok_and(|ndim| ndim.eq(1).unwrap_or(false)))
+        }) else {
+            return Ok((info, encoded));
+        };
+        let (info, finals) = (info.call_method0("copy")?, finals.call_method0("copy")?);
+        for lane in 0..num_envs {
+            let last = finals.get_item(lane)?;
+            if !last.is_none() {
+                let last = self.encode(py, &last, backend)?;
+                let value = space_value_to_py_with_backend(py, &last, &self.space, backend)?;
+                finals.set_item(lane, value)?;
+                encoded.push(last);
+            }
+        }
+        info.set_item("final_obs", finals)?;
+        Ok((info, encoded))
     }
 
     fn told<T>(&self, py: Python<'_>, encoded: PyResult<T>) -> PyResult<T> {
@@ -1122,9 +1159,11 @@ impl PyEnvironment {
         let num_envs = self.num_envs;
         let profiler = Arc::clone(&self.profiler);
         let value_backend = self.value_backend;
+        let same_step = self.env_contract.autoreset_mode == AutoresetMode::SameStep;
 
         let (
             observations,
+            finals,
             rewards,
             terminated,
             truncated,
@@ -1163,6 +1202,11 @@ impl PyEnvironment {
                 let encode_guard = profiler.start("server.step.encode_obs");
                 let observations = outgoing.encode_batch(py, &obs, num_envs, value_backend)?;
                 let obs_bytes = observations.iter().map(native_value_size).sum::<usize>();
+                let (info, finals) = if same_step {
+                    outgoing.encode_finals(py, info, num_envs, value_backend)?
+                } else {
+                    (info, Vec::new())
+                };
                 let encode = encode_guard.finish(obs_bytes);
 
                 let info = if info.is_none() {
@@ -1173,6 +1217,7 @@ impl PyEnvironment {
 
                 Ok((
                     observations,
+                    finals,
                     rewards,
                     terminated,
                     truncated,
@@ -1188,7 +1233,7 @@ impl PyEnvironment {
         self.last_phases = phases;
         let _ = total_guard.finish(action_bytes + obs_bytes);
 
-        for observation in &observations {
+        for observation in observations.iter().chain(&finals) {
             Self::enforce(
                 self.policy,
                 &mut self.warned,
