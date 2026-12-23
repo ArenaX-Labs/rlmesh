@@ -315,6 +315,10 @@ def test_a_long_wait_says_what_it_waits_for_and_a_longer_one_ends() -> None:
     """
     waited = _ends(program.format(limit=20))
     assert waited.stdout == "True\n", waited.stderr
+    if sys.version_info >= (3, 14):
+        # Python stops that thread itself.
+        assert waited.stderr == ""
+        return
     assert "rlmesh: waiting up to 20 s for stay (<string>:" in waited.stderr
     assert waited.stderr.count("\n") == 1
     assert _ends(program.format(limit=0.1)).stdout == "False\n"
@@ -409,11 +413,45 @@ def test_the_exit_lets_a_thread_that_waits_for_pythons_lock_arrive() -> None:
         while not native.threads_inside(arriving=True):
             time.sleep(0)
         sys.setswitchinterval(0.005)
-        arrived = _exit._leave_python(native, _exit._LIMIT_S)
+        # From 3.14 on it is waited for even when the bindings used up the limit.
+        limit = 0 if sys.version_info >= (3, 14) else _exit._LIMIT_S
+        arrived = _exit._leave_python(native, limit)
         print(arrived, native.threads_inside(arriving=True), flush=True)
         """
     )
     assert (ended.returncode, ended.stdout) == (0, "True []\n"), ended.stderr
+
+
+def test_a_stopped_thread_stays_until_the_exit_is_done_however_long_that_takes() -> (
+    None
+):
+    ended = _ends(
+        """
+        steps = 0
+        class Counts(Env):
+            def step(self, action):
+                global steps
+                steps += 1
+                inside.set()
+                return super().step(action)
+        server = rlmesh.EnvServer(Counts(), ":0/env")
+        server.start()
+        run(env=server.address)
+        assert inside.wait(20)
+        native.close_gate(sealed=True)
+        while native.threads_inside():
+            time.sleep(0.001)
+        before = steps
+        time.sleep(1.5)
+        print(steps - before, flush=True)
+        native.close_gate(sealed=True, last=True)
+        while steps == before:
+            time.sleep(0.001)
+        print("goes on, as Python does not end", flush=True)
+        os._exit(0)
+        """
+    )
+    assert ended.stdout == "0\ngoes on, as Python does not end\n", ended.stderr
 
 
 def test_a_step_that_uses_rlmesh_itself_finishes() -> None:

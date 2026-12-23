@@ -1156,10 +1156,11 @@ def build_info() -> BuildInfo:
     This build's versions.
     """
 
-def close_gate(sealed: builtins.bool = ...) -> None:
+def close_gate(sealed: builtins.bool = ..., last: builtins.bool = ...) -> None:
     r"""
     Lets no thread of ours but this one into Python any more, nor back to it. A thread inside may
-    still use rlmesh to finish, until the gate is `sealed` too.
+    still use rlmesh to finish, until the gate is `sealed` too. `last` says that the exit is done:
+    from then on a stopped thread may go on if Python does not shut down.
     """
 
 def current_workflow_edition() -> builtins.str:

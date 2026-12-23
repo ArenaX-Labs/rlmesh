@@ -21,7 +21,7 @@ use pyo3_stub_gen::derive::gen_stub_pyfunction;
 static CLOSED: AtomicBool = AtomicBool::new(false);
 /// Closed also for a call from within a user's code, which may only finish before.
 static SEALED: AtomicBool = AtomicBool::new(false);
-static SEALED_AT: OnceLock<Instant> = OnceLock::new();
+static DONE_AT: OnceLock<Instant> = OnceLock::new();
 static THREADS: AtomicPtr<Threads> = AtomicPtr::new(std::ptr::null_mut());
 
 struct Threads {
@@ -132,7 +132,7 @@ fn park() {
             pyo3::ffi::PyEval_SaveThread()
         }
     });
-    while !SEALED_AT.get().is_some_and(|at| at.elapsed() > PATIENCE) || python_ends() {
+    while !DONE_AT.get().is_some_and(|at| at.elapsed() > PATIENCE) || python_ends() {
         std::thread::park_timeout(Duration::from_millis(20));
     }
     #[cfg(unix)]
@@ -240,16 +240,17 @@ pub(crate) fn check_open(what: &str) -> PyResult<()> {
 }
 
 /// Lets no thread of ours but this one into Python any more, nor back to it. A thread inside may
-/// still use rlmesh to finish, until the gate is `sealed` too.
+/// still use rlmesh to finish, until the gate is `sealed` too. `last` says that the exit is done:
+/// from then on a stopped thread may go on if Python does not shut down.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
-#[pyo3(signature = (sealed=false))]
-pub fn close_gate(sealed: bool) {
+#[pyo3(signature = (sealed=false, last=false))]
+pub fn close_gate(sealed: bool, last: bool) {
     CLOSED_IT.set(true);
     CLOSED.store(true, SeqCst);
     SEALED.fetch_or(sealed, SeqCst);
-    if sealed {
-        SEALED_AT.get_or_init(Instant::now);
+    if last {
+        DONE_AT.get_or_init(Instant::now);
     }
 }
 

@@ -8,6 +8,7 @@ user's code itself, and the exit only keeps new ones out.
 The exit gives a ``step`` up that takes longer than 5 s, or that waits for other threads of
 rlmesh, as one that starts a run of its own does. The program may then still abort. So it may when
 an older exit hook takes longer than 1 s: rlmesh's threads go on then, as it may wait for them.
+And so it may, on 3.14 too, when a Ctrl-C ends the exit's wait.
 """
 
 from __future__ import annotations
@@ -36,6 +37,8 @@ env_servers: weakref.WeakSet[EnvServer] = weakref.WeakSet()
 #: For the bindings' close and for the threads in a user's code, together.
 _LIMIT_S = 5.0
 _TELL_S = 1.0
+#: At least, also when the bindings used up the limit: such a thread only needs Python's lock.
+_ARRIVE_S = 1.0
 _PYTHON_STOPS_THREADS = sys.version_info >= (3, 14)
 
 
@@ -62,7 +65,7 @@ def _at_exit() -> None:
                 with contextlib.suppress(KeyboardInterrupt):
                     _leave_python(native, left)
             finally:
-                native.close_gate(sealed=True)
+                native.close_gate(sealed=True, last=True)
 
 
 def _close_bindings(limit: float) -> float:
@@ -84,16 +87,18 @@ def _close_bindings(limit: float) -> float:
 def _leave_python(native: Any, limit: float) -> bool:
     """Keep rlmesh's threads out of Python from here on, once those in a user's code are out."""
     native.close_gate(sealed=_PYTHON_STOPS_THREADS)
+    if _PYTHON_STOPS_THREADS:
+        limit = max(limit, _ARRIVE_S)
     began = time.monotonic()
     told = False
     while threads := native.threads_inside(arriving=_PYTHON_STOPS_THREADS):
         waited = time.monotonic() - began
         if waited > limit:
             return False
-        if waited > _TELL_S and not told:
+        if waited > _TELL_S and not told and (what := _what_runs(threads)):
             told = True
             _say(
-                f"waiting up to {limit:.0f} s for {_what_runs(threads)} to return "
+                f"waiting up to {limit:.0f} s for {what} to return "
                 "before Python exits; Ctrl-C ends the wait"
             )
         time.sleep(0.001)
