@@ -18,18 +18,18 @@ constexpr size_t field_count(Fields... fields) {
 }
 // A field added to a C struct changes its count: give the C++ struct the field too.
 static_assert(field_count<RLMeshImageTag>() == 6);
-static_assert(field_count<RLMeshStateTag>() == 11);
-static_assert(field_count<RLMeshField>() == 12);
+static_assert(field_count<RLMeshStateTag>() == 12);
+static_assert(field_count<RLMeshField>() == 13);
 static_assert(field_count<RLMeshSplit>() == 3);
 static_assert(field_count<RLMeshTextTag>() == 3);
 static_assert(field_count<RLMeshImage>() == 31);
-static_assert(field_count<RLMeshStatePart>() == 34);
+static_assert(field_count<RLMeshStatePart>() == 35);
 static_assert(field_count<RLMeshState>() == 9);
 static_assert(field_count<RLMeshText>() == 5);
 static_assert(field_count<RLMeshCustom>() == 3);
 static_assert(field_count<RLMeshActuator>() == 26);
 static_assert(field_count<RLMeshEnvTagsDesc>() == 4);
-static_assert(field_count<RLMeshModelSpecDesc>() == 12);
+static_assert(field_count<RLMeshModelSpecDesc>() == 13);
 
 void every_field_reaches_the_declaration() {
   using namespace rlmesh::adapters;
