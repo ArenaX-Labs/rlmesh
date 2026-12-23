@@ -721,7 +721,11 @@ impl HookRelay {
             return;
         };
         self.dispatch(move |_| {
-            if let Err(err) = feed(&mut lock(&tap)) {
+            let (fed, warnings) = crate::warnings::held_back(|| feed(&mut lock(&tap)));
+            for warning in warnings {
+                let _ = crate::warnings::send(warning);
+            }
+            if let Err(err) = fed {
                 crate::recorder::artifacts::warn(format!("recorder: {err}"));
             }
             Ok(())

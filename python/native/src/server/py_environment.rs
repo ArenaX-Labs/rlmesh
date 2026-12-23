@@ -586,14 +586,15 @@ where
             .run(move || {
                 let result = Python::attach(work);
                 if let Err(err) = &result
-                    && Python::attach(|py| {
+                    && let Some(interrupt) = Python::attach(|py| {
                         err.is_instance_of::<pyo3::exceptions::PyKeyboardInterrupt>(py)
+                            .then(|| err.clone_ref(py))
                     })
                 {
                     error
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .get_or_insert_with(|| Python::attach(|py| err.clone_ref(py)));
+                        .get_or_insert(interrupt);
                 }
                 result
             })

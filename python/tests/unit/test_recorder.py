@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -463,6 +465,48 @@ def test_record_writes_the_episode_artifact_tree_of_a_run(tmp_path: Path) -> Non
     media = rec.workloads[0].episodes[1].media
     assert {m.camera for m in media} == {"primary.raw", "primary.perturbed"}
     assert all((out / m.path).read_bytes()[4:8] == b"ftyp" for m in media)
+
+
+def test_another_thread_reads_the_document_while_the_recorder_warns() -> None:
+    program = """
+import threading, warnings
+import gymnasium as gym, numpy as np
+import rlmesh, rlmesh.adapters as adapt
+from rlmesh.numpy import Model
+
+class ImageEnv(gym.Env):
+    observation_space = gym.spaces.Dict(
+        {"cam": gym.spaces.Box(0, 255, (16, 16, 3), np.uint8)}
+    )
+    action_space = gym.spaces.Box(-1.0, 1.0, (1,), np.float32)
+    def reset(self, *, seed=None, options=None):
+        return {"cam": np.zeros((16, 16, 3), np.uint8)}, {}
+    def step(self, action):
+        return self.reset()[0], 0.0, True, False, {}
+
+warned, read = threading.Event(), threading.Event()
+def showwarning(*_args, **_kwargs):
+    warned.set()
+    assert read.wait(20)
+warnings.showwarning = showwarning
+warnings.simplefilter("always")
+recorder = rlmesh.Recorder()
+hooks = recorder.record(model="m", env="e", spec={"video": {"raw": ["no-such-camera"]}})
+def reader():
+    warned.wait()
+    recorder.to_dict()
+    read.set()
+threading.Thread(target=reader, daemon=True).start()
+tags = adapt.EnvTags(
+    observation={"cam": adapt.ImageTag(role=adapt.IMAGE_PRIMARY)},
+    action=adapt.Action(adapt.Actuator(adapt.ACTION_GRIPPER, dim=1)),
+)
+model = Model(lambda obs: np.zeros(1, np.float32), spec=rlmesh.NO_ADAPTER)
+model.run(adapt.tag(ImageEnv(), tags), episodes=1, hooks=hooks)
+assert warned.is_set()
+"""
+    # A process of its own: a deadlock over Python's lock could not be timed out from within.
+    subprocess.run([sys.executable, "-c", program], check=True, timeout=60)
 
 
 def test_capture_refuses_frames_from_a_vector_env() -> None:
