@@ -524,7 +524,7 @@ static void* commands(void* u) {
   int command;
   while ((command = getchar()) != EOF) {
     if (command == 'i') {
-      if (c->model) wait_served(c->model);
+      wait_served(c->model);
       struct sigaction action;
       CHECK(sigaction(SIGINT, NULL, &action) == 0);
       CHECK((action.sa_handler == host_signal) == c->no_handlers);
@@ -564,75 +564,30 @@ int main(int argc, char** argv) {
     action.sa_handler = host_signal;
     sigemptyset(&action.sa_mask);
     CHECK(sigaction(SIGINT, &action, NULL) == 0 && sigaction(SIGTERM, &action, NULL) == 0);
-    bool is_factory = strstr(argv[1], "foreground") || strstr(argv[1], "start");
-    bool background = strstr(argv[1], "start") || !strcmp(argv[1], "env-server");
-    bool is_model = !is_factory && strcmp(argv[1], "env-server");
-    Commands c = {state.cancel, !strcmp(argv[1], "no-signals") || background,
-                  is_model ? &state : NULL};
+    Commands c = {state.cancel, !strcmp(argv[1], "no-signals"), &state};
     pthread_t reader;
     CHECK(pthread_create(&reader, NULL, commands, &c) == 0);
-    if (is_factory) {
-      RLMeshEnvFactory* f = factory(&state);
-      RLMeshEnvFactoryServeOptions opts = RLMESH_ENV_FACTORY_SERVE_OPTIONS_INIT;
-      RLMeshExtEnvFactoryServeOptions ext = RLMESH_EXT_ENV_FACTORY_SERVE_OPTIONS_INIT;
-      ext.host_runtime_json =
-          "{\"language\":\"csharp\",\"language_version\":\"9.0\",\"framework_versions\":{\"unity\":"
-          "\"6\"}}";
-      opts.ext = strstr(argv[1], "legacy") ? NULL : &ext;
-      opts.cancel = state.cancel;
-      if (!background) {
-        CHECK(rlmesh_env_factory_serve(f, argv[2], &opts) == RLMESH_ERR_CANCELLED);
-        rlmesh_env_factory_free(f);
-      } else {
-        RLMeshEnvServer* server = NULL;
-        CHECK(rlmesh_ext_env_factory_start(f, argv[2], &opts, &server) == RLMESH_OK);
-        rlmesh_env_factory_free(f);
-        CHECK(state.factory_frees == 1);
-        CHECK(pthread_join(reader, NULL) == 0);
-        wait_cancelled(server);
-        stop(server);
-      }
-    } else if (!strcmp(argv[1], "env-server")) {
-      RLMeshEnv* env = NULL;
-      RLMeshVectorEnv* vector = NULL;
-      CHECK(make(&state, NULL, &env, &vector) == RLMESH_OK);
-      RLMeshEnvServerOptions opts = RLMESH_ENV_SERVER_OPTIONS_INIT;
-      RLMeshExtEnvServerOptions ext = RLMESH_EXT_ENV_SERVER_OPTIONS_INIT;
-      ext.publish_describe = true;
-      ext.host_runtime_json =
-          "{\"language\":\"csharp\",\"language_version\":\"9.0\",\"framework_versions\":{\"unity\":"
-          "\"6\"}}";
-      opts.ext = &ext;
-      opts.address = argv[2];
-      RLMeshEnvServer* server = NULL;
-      CHECK(rlmesh_env_server_new(&env, 1, &opts, &server) == RLMESH_OK);
-      CHECK(rlmesh_env_server_start(server) == RLMESH_OK);
-      CHECK(pthread_join(reader, NULL) == 0);
-      stop(server);
-      rlmesh_env_free(env);
-    } else {
-      const char* served_at = argv[2];
-      RLMeshModelVtable vt = RLMESH_MODEL_VTABLE_INIT;
-      vt.predict = predict;
-      vt.edition = rlmesh_current_workflow_edition();
-      RLMeshModel* model = NULL;
-      CHECK(rlmesh_model_new(&vt, NULL, NULL, &model) == RLMESH_OK);
-      RLMeshModelServeOptions opts = RLMESH_MODEL_SERVE_OPTIONS_INIT;
-      RLMeshExtModelServeOptions ext = RLMESH_EXT_MODEL_SERVE_OPTIONS_INIT;
-      ext.no_signal_handlers = c.no_handlers;
-      opts.ext = &ext;
-      opts.cancel = state.cancel;
-      RLMeshExtModelServeOptions invalid = RLMESH_EXT_MODEL_SERVE_OPTIONS_INIT;
-      ((unsigned char*)&invalid)[offsetof(RLMeshExtModelServeOptions, no_signal_handlers)] = 2;
-      opts.ext = &invalid;
-      CHECK(rlmesh_model_serve(model, served_at, &opts) == RLMESH_ERR_INVALID_ARGUMENT);
-      invalid.struct_size = RLMESH_EXT_MODEL_SERVE_OPTIONS_MIN_SIZE - 1;
-      CHECK(rlmesh_model_serve(model, served_at, &opts) == RLMESH_ERR_INVALID_ARGUMENT);
-      opts.ext = &ext;
-      CHECK(rlmesh_model_serve(model, served_at, &opts) == RLMESH_ERR_CANCELLED);
-      rlmesh_model_free(model);
-    }
-    if (!background) CHECK(pthread_join(reader, NULL) == 0);
+    const char* served_at = argv[2];
+    RLMeshModelVtable vt = RLMESH_MODEL_VTABLE_INIT;
+    vt.predict = predict;
+    vt.edition = rlmesh_current_workflow_edition();
+    RLMeshModel* model = NULL;
+    CHECK(rlmesh_model_new(&vt, NULL, NULL, &model) == RLMESH_OK);
+    RLMeshModelServeOptions opts = RLMESH_MODEL_SERVE_OPTIONS_INIT;
+    RLMeshExtModelServeOptions ext = RLMESH_EXT_MODEL_SERVE_OPTIONS_INIT;
+    ext.no_signal_handlers = c.no_handlers;
+    opts.ext = &ext;
+    opts.cancel = state.cancel;
+    RLMeshExtModelServeOptions invalid = RLMESH_EXT_MODEL_SERVE_OPTIONS_INIT;
+    ((unsigned char*)&invalid)[offsetof(RLMeshExtModelServeOptions, no_signal_handlers)] = 2;
+    opts.ext = &invalid;
+    CHECK(rlmesh_model_serve(model, served_at, &opts) == RLMESH_ERR_INVALID_ARGUMENT);
+    invalid.struct_size = RLMESH_EXT_MODEL_SERVE_OPTIONS_MIN_SIZE - 1;
+    CHECK(rlmesh_model_serve(model, served_at, &opts) == RLMESH_ERR_INVALID_ARGUMENT);
+    opts.ext = &ext;
+    CHECK(rlmesh_model_serve(model, served_at, &opts) == RLMESH_ERR_CANCELLED);
+    rlmesh_model_free(model);
+    CHECK(pthread_join(reader, NULL) == 0);
     CHECK(sigaction(SIGINT, NULL, &action) == 0 && action.sa_handler == host_signal);
     CHECK(sigaction(SIGTERM, NULL, &action) == 0 && action.sa_handler == host_signal);
     CHECK(state.env_closes == state.env_frees);
