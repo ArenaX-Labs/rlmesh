@@ -1156,10 +1156,11 @@ def build_info() -> BuildInfo:
     This build's versions.
     """
 
-def close_gate(sealed: builtins.bool = ...) -> None:
+def close_gate(sealed: builtins.bool = ..., last: builtins.bool = ...) -> None:
     r"""
     Lets no thread of ours but this one into Python any more, nor back to it. A thread inside may
-    still use rlmesh to finish, until the gate is `sealed` too.
+    still use rlmesh to finish, until the gate is `sealed` too. `last` says that the exit is done:
+    from then on a stopped thread may go on if Python does not shut down.
     """
 
 def current_workflow_edition() -> builtins.str:
@@ -1306,9 +1307,10 @@ def taken_signal() -> typing.Optional[builtins.int]:
 
 def text_space_spec(max_length: int, min_length: int = 1, charset: str | None = None) -> SpaceSpec: ...
 
-def threads_inside() -> builtins.list[builtins.int]:
+def threads_inside(arriving: builtins.bool = ...) -> builtins.list[builtins.int]:
     r"""
-    The other threads that run Python code called from this extension, by `threading.get_ident()`.
+    The other threads that run Python code called from this extension, by `threading.get_ident()`,
+    or only those that still wait for Python's lock to get there.
     """
 
 def tuple_space_spec(spaces: list[object]) -> SpaceSpec: ...

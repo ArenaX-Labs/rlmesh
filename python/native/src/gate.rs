@@ -1,8 +1,9 @@
 //! The one way from this extension's threads into Python, and back.
 //!
 //! Python before 3.14 ends a thread that asks for its lock while it shuts down by unwinding the
-//! thread's stack, which Rust frames do not survive. Once the gate is closed, every thread but
-//! the one that closed it stops here instead, without Python's lock.
+//! thread's stack, which Rust frames do not survive. Python 3.14 stops such a thread, but gives one
+//! that comes without a thread state a new one, and it runs in a Python that is half gone. Once the
+//! gate is closed, every thread but the one that closed it stops here instead, without Python's lock.
 
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)]
 
@@ -20,7 +21,7 @@ use pyo3_stub_gen::derive::gen_stub_pyfunction;
 static CLOSED: AtomicBool = AtomicBool::new(false);
 /// Closed also for a call from within a user's code, which may only finish before.
 static SEALED: AtomicBool = AtomicBool::new(false);
-static SEALED_AT: OnceLock<Instant> = OnceLock::new();
+static DONE_AT: OnceLock<Instant> = OnceLock::new();
 static THREADS: AtomicPtr<Threads> = AtomicPtr::new(std::ptr::null_mut());
 
 struct Threads {
@@ -32,6 +33,8 @@ struct Entrant {
     ident: c_ulong,
     /// How many calls into Python it is in, one within the other.
     depth: AtomicUsize,
+    /// It asks for Python's lock, maybe without a thread state yet.
+    arrives: AtomicBool,
 }
 
 thread_local! {
@@ -70,6 +73,7 @@ fn register() -> Arc<Entrant> {
         // SAFETY: it needs neither Python's lock nor a thread state.
         ident: unsafe { PyThread_get_thread_ident() },
         depth: AtomicUsize::new(0),
+        arrives: AtomicBool::new(false),
     });
     let mut threads = threads();
     threads.retain(|thread| thread.strong_count() > 0);
@@ -83,6 +87,10 @@ impl Drop for Inside {
     fn drop(&mut self) {
         let _ = THIS.try_with(|this| this.depth.fetch_sub(1, SeqCst));
     }
+}
+
+fn arrives(yes: bool) {
+    let _ = THIS.try_with(|this| this.arrives.store(yes, SeqCst));
 }
 
 fn enter() -> Inside {
@@ -101,8 +109,10 @@ fn enter() -> Inside {
         stops
     });
     if stops == Ok(true) {
+        let arriving = THIS.try_with(|this| this.arrives.swap(false, SeqCst));
         park();
         let _ = THIS.try_with(|this| this.depth.fetch_add(1, SeqCst));
+        arrives(arriving == Ok(true));
     }
     Inside
 }
@@ -122,7 +132,7 @@ fn park() {
             pyo3::ffi::PyEval_SaveThread()
         }
     });
-    while !SEALED_AT.get().is_some_and(|at| at.elapsed() > PATIENCE) || python_ends() {
+    while !DONE_AT.get().is_some_and(|at| at.elapsed() > PATIENCE) || python_ends() {
         std::thread::park_timeout(Duration::from_millis(20));
     }
     #[cfg(unix)]
@@ -183,14 +193,24 @@ fn holds_python() -> bool {
 
 /// [`Python::attach`], through the gate.
 pub(crate) fn attach<R>(call: impl for<'py> FnOnce(Python<'py>) -> R) -> R {
+    arrives(true);
     let _inside = enter();
-    Python::attach(call)
+    Python::attach(|py| {
+        arrives(false);
+        call(py)
+    })
 }
 
 /// [`Python::try_attach`], through the gate.
 pub(crate) fn try_attach<R>(call: impl for<'py> FnOnce(Python<'py>) -> R) -> Option<R> {
+    arrives(true);
     let _inside = enter();
-    Python::try_attach(call)
+    let out = Python::try_attach(|py| {
+        arrives(false);
+        call(py)
+    });
+    arrives(false);
+    out
 }
 
 /// [`Python::detach`], through the gate on the way back.
@@ -220,28 +240,35 @@ pub(crate) fn check_open(what: &str) -> PyResult<()> {
 }
 
 /// Lets no thread of ours but this one into Python any more, nor back to it. A thread inside may
-/// still use rlmesh to finish, until the gate is `sealed` too.
+/// still use rlmesh to finish, until the gate is `sealed` too. `last` says that the exit is done:
+/// from then on a stopped thread may go on if Python does not shut down.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
-#[pyo3(signature = (sealed=false))]
-pub fn close_gate(sealed: bool) {
+#[pyo3(signature = (sealed=false, last=false))]
+pub fn close_gate(sealed: bool, last: bool) {
     CLOSED_IT.set(true);
     CLOSED.store(true, SeqCst);
     SEALED.fetch_or(sealed, SeqCst);
-    if sealed {
-        SEALED_AT.get_or_init(Instant::now);
+    if last {
+        DONE_AT.get_or_init(Instant::now);
     }
 }
 
-/// The other threads that run Python code called from this extension, by `threading.get_ident()`.
+/// The other threads that run Python code called from this extension, by `threading.get_ident()`,
+/// or only those that still wait for Python's lock to get there.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
-pub fn threads_inside() -> Vec<c_ulong> {
+#[pyo3(signature = (arriving=false))]
+pub fn threads_inside(arriving: bool) -> Vec<c_ulong> {
     let me = THIS.with(Arc::as_ptr);
     threads()
         .iter()
         .filter_map(Weak::upgrade)
-        .filter(|thread| thread.depth.load(SeqCst) > 0 && !std::ptr::eq(Arc::as_ptr(thread), me))
+        .filter(|thread| {
+            thread.depth.load(SeqCst) > 0
+                && (!arriving || thread.arrives.load(SeqCst))
+                && !std::ptr::eq(Arc::as_ptr(thread), me)
+        })
         .map(|thread| thread.ident)
         .collect()
 }

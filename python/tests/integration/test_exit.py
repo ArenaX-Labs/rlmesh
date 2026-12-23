@@ -315,6 +315,10 @@ def test_a_long_wait_says_what_it_waits_for_and_a_longer_one_ends() -> None:
     """
     waited = _ends(program.format(limit=20))
     assert waited.stdout == "True\n", waited.stderr
+    if sys.version_info >= (3, 14):
+        # Python stops that thread itself.
+        assert waited.stderr == ""
+        return
     assert "rlmesh: waiting up to 20 s for stay (<string>:" in waited.stderr
     assert waited.stderr.count("\n") == 1
     assert _ends(program.format(limit=0.1)).stdout == "False\n"
@@ -361,6 +365,93 @@ def test_a_forked_child_does_not_wait_for_its_parents_threads() -> None:
         """
     )
     assert ended.stdout == "True\n", ended.stderr
+
+
+def test_no_thread_comes_to_python_for_the_first_time_while_it_shuts_down() -> None:
+    env = """
+        class Never(Env):
+            def step(self, action):
+                print("in a step", flush=True)
+                time.sleep(1000)
+        server = rlmesh.EnvServer(Never(), ":0/env")
+        server.start()
+        print(server.address, flush=True)
+        server.wait()
+    """
+    ended = _ends(
+        """
+        import subprocess
+        other = subprocess.Popen(
+            [sys.executable, "-c", sys.argv[1]], stdout=subprocess.PIPE, text=True
+        )
+        class Ends(Lingers):
+            def flush(self):
+                if sys.is_finalizing():
+                    # The run hears of it on a thread that Python has not seen yet.
+                    other.kill()
+                super().flush()
+        sys.stdout = Ends(sys.stdout)
+        class Told(Model):
+            def on_episode_end(self, *_):
+                os.write(1, b"told in a Python that shuts down\\n")
+        run(Told(), other.stdout.readline().strip())
+        assert other.stdout.readline() == "in a step\\n"
+        """,
+        PRELUDE + textwrap.dedent(env),
+    )
+    assert (ended.returncode, ended.stdout) == (0, ""), ended.stderr
+
+
+def test_the_exit_lets_a_thread_that_waits_for_pythons_lock_arrive() -> None:
+    ended = _ends(
+        """
+        server = rlmesh.EnvServer(Env(), ":0/env")
+        server.start()
+        run(env=server.address)
+        # From one `sleep` to the next nobody else gets the lock.
+        sys.setswitchinterval(1000)
+        while not native.threads_inside(arriving=True):
+            time.sleep(0)
+        sys.setswitchinterval(0.005)
+        # From 3.14 on it is waited for even when the bindings used up the limit.
+        limit = 0 if sys.version_info >= (3, 14) else _exit._LIMIT_S
+        arrived = _exit._leave_python(native, limit)
+        print(arrived, native.threads_inside(arriving=True), flush=True)
+        """
+    )
+    assert (ended.returncode, ended.stdout) == (0, "True []\n"), ended.stderr
+
+
+def test_a_stopped_thread_stays_until_the_exit_is_done_however_long_that_takes() -> (
+    None
+):
+    ended = _ends(
+        """
+        steps = 0
+        class Counts(Env):
+            def step(self, action):
+                global steps
+                steps += 1
+                inside.set()
+                return super().step(action)
+        server = rlmesh.EnvServer(Counts(), ":0/env")
+        server.start()
+        run(env=server.address)
+        assert inside.wait(20)
+        native.close_gate(sealed=True)
+        while native.threads_inside():
+            time.sleep(0.001)
+        before = steps
+        time.sleep(1.5)
+        print(steps - before, flush=True)
+        native.close_gate(sealed=True, last=True)
+        while steps == before:
+            time.sleep(0.001)
+        print("goes on, as Python does not end", flush=True)
+        os._exit(0)
+        """
+    )
+    assert ended.stdout == "0\ngoes on, as Python does not end\n", ended.stderr
 
 
 def test_a_step_that_uses_rlmesh_itself_finishes() -> None:
