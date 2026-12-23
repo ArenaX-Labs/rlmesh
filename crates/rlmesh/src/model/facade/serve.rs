@@ -1,5 +1,3 @@
-//! Serving a model on a session, and running it locally against an env.
-
 use std::sync::Arc;
 use std::time::Duration;
 

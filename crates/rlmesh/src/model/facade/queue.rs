@@ -1,5 +1,3 @@
-//! The model's queue and lifecycle: the [`Shared`] internals every handle
-//! holds, the FIFO of jobs its library thread runs, and close.
 #![allow(missing_docs)]
 
 use std::panic::AssertUnwindSafe;
@@ -91,7 +89,6 @@ pub(crate) struct Shared {
     running: Arc<AtomicBool>,
 }
 
-/// Holds a model's run slot; released on drop.
 pub struct RunSlot(Arc<AtomicBool>);
 
 impl RunSlot {

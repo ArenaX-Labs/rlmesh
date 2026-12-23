@@ -1,6 +1,3 @@
-//! Route setup: resolving, resetting and releasing a route's adapter, behind
-//! the resolve-time horizon doors.
-
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;

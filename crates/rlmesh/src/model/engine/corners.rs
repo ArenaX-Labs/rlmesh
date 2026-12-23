@@ -1,6 +1,3 @@
-//! Choosing and calling the model's predict corner, and capping the chunk it
-//! returns to the execution horizon.
-
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
@@ -46,7 +43,6 @@ pub(super) fn corner_for(predict: &dyn PredictFn, horizon: u32) -> Corner {
     }
 }
 
-/// One corner call's inputs: as assembled, or as the model's preprocess stage left them.
 pub(super) enum Inputs {
     Raw(Vec<Value>),
     Batch(Preprocessed),
@@ -64,7 +60,6 @@ fn check_rows(episodes: &[EpisodeInfo], num_envs: usize) -> Result<()> {
     Ok(())
 }
 
-/// The preprocess stage of one corner call, when the model has one for `corner`.
 pub(super) fn preprocess_corner(
     predict: &Arc<dyn PredictFn>,
     corner: Corner,
@@ -294,7 +289,6 @@ pub(super) fn take_prefix(
     Ok(frames)
 }
 
-/// The warning about an undeclared chunk shorter than the `horizon` actions the run asked for.
 pub fn short_chunk_text(frames: usize, horizon: impl std::fmt::Display) -> String {
     format!(
         "the model returned {frames} actions where the run asked for {horizon}, so the run \
@@ -303,7 +297,6 @@ pub fn short_chunk_text(frames: usize, horizon: impl std::fmt::Display) -> Strin
     )
 }
 
-/// The refusal of a chunk that is not as long as the model declares.
 pub fn chunk_length_text(native: u32, frames: usize, horizon: impl std::fmt::Display) -> String {
     format!(
         "the model declares native_chunk={native} but its chunk corner returned {frames} \

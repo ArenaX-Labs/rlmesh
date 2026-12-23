@@ -1,6 +1,3 @@
-//! Per-route engine state: each route's resolved config and frame windows,
-//! the endpoint-wide held-state total, and the frame-history byte budget.
-
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};

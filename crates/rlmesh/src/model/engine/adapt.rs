@@ -1,6 +1,3 @@
-//! The adapter work around a model call: assembling each lane's model input
-//! (and ingesting history rows), and applying the returned action frames.
-
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};

@@ -28,7 +28,7 @@ pub(crate) struct LocalRun {
     pub(crate) max_episode_seconds: Option<f64>,
     pub(crate) close_env: bool,
     pub(crate) clock: crate::run::runtime::ModelClock,
-    /// The pair suites and post-quantum integrity override of a dial by address.
+    /// The suites, and whether integrity-only payloads are accepted with post-quantum ones.
     pub(crate) pair: (Option<crate::PairSuites>, bool),
 }
 
@@ -44,7 +44,6 @@ where
     run_local_declared(handler, options, Declared::default(), cancellation, hooks).await
 }
 
-/// What a model declares about its chunks, for a run that knows its declaration.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Declared {
     pub(crate) model_chunk: Option<u32>,
@@ -202,26 +201,16 @@ where
     })
 }
 
-/// A lockstep env connected for the runtime driver
-/// ([`LockstepEnv::connect`]): the env, and what the connection learned.
 pub struct ConnectedEnv {
-    /// The env, for [`RuntimeDriver::new`].
     pub env: LockstepEnv,
-    /// Its contract, for [`RuntimeDriver::new`] and
-    /// [`RuntimeSessionSpec::env_contract`].
     pub contract: spaces::EnvContract,
-    /// Its lanes (at least 1): [`RuntimeSessionSpec::num_envs`].
     pub num_envs: usize,
-    /// Its lanes reset and step individually:
-    /// [`RuntimeSessionSpec::subset_step`].
     pub subset_step: bool,
     driver_defaults: DriverDefaults,
 }
 
 impl ConnectedEnv {
-    /// What a run assumes for this env when it does not say otherwise, for
-    /// [`RuntimeSessionSpec::driver_defaults`]: what the env published, else
-    /// [`DriverDefaults::unpublished`].
+    /// What the env published, else [`DriverDefaults::unpublished`].
     pub fn driver_defaults(&self) -> &DriverDefaults {
         &self.driver_defaults
     }
@@ -257,15 +246,12 @@ async fn connect_env(options: &LocalRun) -> Result<ConnectedEnv> {
     Box::pin(LockstepEnv::connect(&options.address, connect)).await
 }
 
-/// A lockstep env as the driver's env: resets and steps on leaf slabs,
-/// the env's own timing reported beside each answer.
 #[derive(Clone)]
 pub struct LockstepEnv {
     client: crate::lockstep::LockstepClient,
 }
 
 impl LockstepEnv {
-    /// The env `client` drives.
     pub fn new(client: crate::lockstep::LockstepClient) -> Self {
         Self { client }
     }
@@ -274,16 +260,8 @@ impl LockstepEnv {
         &self.client
     }
 
-    /// Connects to the lockstep env at the participant address `address` for the runtime
-    /// driver, checking what `Model.run` checks before it drives one: an autoreset mode and
-    /// spaces the driver represents, and edition values it can read.
-    ///
-    /// # Errors
-    /// [`ErrorExt::is_transient`](crate::ext::ErrorExt::is_transient) says
-    /// whether retrying can succeed: a host not
-    /// listening yet or an env not joined yet is transient; a key the host
-    /// refuses, malformed edition values, or a contract the driver
-    /// cannot represent is final.
+    /// [`ErrorExt::is_transient`](crate::ext::ErrorExt::is_transient) says whether a retry can
+    /// succeed: a host that does not listen yet is transient, a refused key is final.
     pub async fn connect(
         address: &str,
         options: crate::lockstep::ConnectOptions,
@@ -487,8 +465,6 @@ fn lockstep_runtime_error(operation: &'static str, error: GymError) -> RuntimeEr
     RuntimeError::env_rpc_with_recoverability(operation, 0, recoverable, source)
 }
 
-/// Refuses, before the first reset, a model that cannot be known to compute the chunks an env of
-/// `env_chunk` ticks needs ahead.
 pub(crate) fn empty_report() -> RuntimeReport {
     RuntimeReport {
         session_id: format!("local-{}", std::process::id()),
@@ -545,7 +521,7 @@ fn run_error(error: RuntimeError) -> Error {
     }
 }
 
-/// An info map with every array as nested lists, the form the driver reads.
+/// The driver reads arrays as nested lists.
 fn lowered(info: &rlmesh_spaces::MetaMap) -> rlmesh_spaces::MetaMap {
     info.iter()
         .map(|(key, value)| (key.clone(), value.lowered()))
@@ -609,7 +585,6 @@ mod tests {
         assert_eq!(ended.unwrap_err(), Error::Cancelled);
     }
 
-    /// A model whose route is never resolved, as when its server does not answer.
     struct Silent(Arc<tokio::sync::Notify>);
 
     #[async_trait::async_trait]

@@ -7,27 +7,19 @@ use bytes::Bytes;
 use crate::binding::spaces;
 use crate::{Error, Result};
 
-/// One row's episode identity: the runtime-minted id (UUIDv7, never repeats) and the
-/// explicit seed the episode was reset with, if any.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EpisodeInfo {
-    /// Minted by the runtime (UUIDv7); never repeats.
+    /// UUIDv7: never repeats.
     pub episode_id: String,
-    /// The explicit reset seed; `None` when the episode was not explicitly
-    /// seeded (a genuine seed of 0 is `Some(0)`).
+    /// `None` when the episode was not seeded; a seed of 0 is `Some(0)`.
     pub seed: Option<i64>,
-    /// The route (env) the row arrived on: a model's episode store tags its
-    /// entries with it, so an env's teardown drops that env's entries.
+    /// An env's teardown drops the episode state tagged with it.
     pub env_id: String,
 }
 
-/// The per-predict sampling seed: a reproducible mix of the episode's reset
-/// seed and the re-plan ordinal within that episode.
-///
-/// Each forward is reproducible on its own, whatever other episodes ran
-/// between. The SDK stamps the result on the predict context as
-/// `predict_seed`. FNV-1a over the seed and the ordinal, masked to 32 bits so
-/// every framework's seeding API accepts it.
+/// The sampling seed of one predict: FNV-1a over the episode's reset seed and the predict's ordinal
+/// in it, so that each forward is reproducible whatever other episodes ran between. Masked to 32
+/// bits, which every framework's seeding accepts.
 pub fn predict_seed(episode_seed: i64, predict_index: u64) -> i64 {
     const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
     const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
@@ -47,25 +39,19 @@ pub fn predict_seed(episode_seed: i64, predict_index: u64) -> i64 {
     (hash & u64::from(u32::MAX)) as i64
 }
 
-/// Routing metadata attached to a [`ModelObservation`].
-///
-/// Row `i` of the batched observation belongs to `episodes[i]`; there is no
-/// positional lane, so a model keys per-episode state by `episode_id`.
+/// Row `i` belongs to `episodes[i]`: key per-episode state by its id, never by lane.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ModelRouteContext {
-    /// Identifier of the session this request belongs to (correlation only).
+    /// For correlation only.
     pub session_id: String,
-    /// The connected env container (UUIDv7) this adapter serves. The routing key.
+    /// The env container (UUIDv7), and the routing key.
     pub env_id: String,
-    /// Identifier of this individual request.
     pub request_id: String,
-    /// Ordered per-row episode identity (length `== num_envs`).
     pub episodes: Vec<EpisodeInfo>,
 }
 
 impl ModelRouteContext {
-    /// The first row's episode id, or `""` if the batch is empty. The natural
-    /// choice for single-env handlers.
+    /// `""` for an empty batch.
     pub fn primary_episode_id(&self) -> &str {
         self.episodes
             .first()
@@ -73,7 +59,6 @@ impl ModelRouteContext {
             .unwrap_or("")
     }
 
-    /// The episode id of every row, in batch order.
     pub fn episode_ids(&self) -> Vec<String> {
         self.episodes
             .iter()
@@ -82,56 +67,40 @@ impl ModelRouteContext {
     }
 }
 
-/// An observation delivered to [`ModelHandler::predict`](crate::binding::model::ModelHandler::predict).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ModelObservation {
-    /// Raw per-leaf observation wire bytes, if present.
+    /// The wire bytes, one entry per leaf.
     pub observation: Option<Vec<Bytes>>,
-    /// Routing/episode metadata for this request.
     pub route: ModelRouteContext,
-    /// Number of rows (sub-environments) in this batch (`== route.episodes.len()`).
     pub num_envs: usize,
-    /// The env contract (spaces/metadata) for decoding the observation. Shared
-    /// (`Arc`) so the per-predict hot path clones a refcount, not the contract.
     pub env_contract: Option<Arc<spaces::EnvContract>>,
-    /// The env steps executed since the previous predict without one (replayed chunk
-    /// frames), oldest first. Non-empty only on a route that negotiated history;
-    /// the frame windows advance through them before this request's observation.
+    /// The env steps since the last predict, oldest first: only on a route that negotiated history.
+    /// The frame windows take them before `observation`.
     pub history: Vec<HistoryFrame>,
-    /// The producer's per-group env-step counter at `observation`; required
-    /// once history is negotiated (a gap or repeat is a rejected request).
+    /// The env-step counter at `observation`: with history, a gap or a repeat is refused.
     pub step: Option<i64>,
-    /// Rows whose last chunk the driver cut short, each with the step its next chunk starts
-    /// executing at: the model drops the actions it recorded for the row's episode from there.
+    /// Rows whose last chunk was cut short, with the step the next one starts at: the model drops
+    /// what it recorded from there.
     pub starts: Vec<(u32, i64)>,
 }
 
-/// One replayed env step delivered as history: the batched observation and
-/// the row-aligned episode identity AT THAT STEP, plus its step counter.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct HistoryFrame {
-    /// Raw per-leaf observation wire bytes (see [`ModelObservation::observation`]).
     pub observation: Option<Vec<Bytes>>,
-    /// Row `i` of `observation` belongs to `episodes[i]`.
     pub episodes: Vec<EpisodeInfo>,
-    /// The step counter this frame was observed at.
     pub step: i64,
 }
 
 impl ModelObservation {
-    /// The first row's episode id (see [`ModelRouteContext::primary_episode_id`]).
     pub fn episode_id(&self) -> &str {
         self.route.primary_episode_id()
     }
 
-    /// The episode id of every row (see [`ModelRouteContext::episode_ids`]).
     pub fn episode_ids(&self) -> Vec<String> {
         self.route.episode_ids()
     }
 
-    /// Validate the request carries everything a decode needs (observation, env contract,
-    /// observation space) WITHOUT paying the batch decode, so a malformed request
-    /// fails fast even on a chunk-replay step that skips the decode.
+    /// Without the batch decode, so that a malformed request fails on a replayed step too.
     pub fn ensure_decodable(&self) -> Result<()> {
         if self.observation.is_none() {
             return Err(Error::model(
@@ -148,11 +117,6 @@ impl ModelObservation {
         Ok(())
     }
 
-    /// Decode the observation into one typed [`SpaceValue`](spaces::SpaceValue) per lane (length
-    /// `== num_envs`), using the route's pinned observation space.
-    ///
-    /// Errors if the observation is absent; check `observation.is_some()` first for
-    /// an optional observation.
     pub fn decoded_lanes(&self) -> Result<Vec<spaces::SpaceValue>> {
         let leaves = self.observation.as_ref().ok_or_else(|| {
             Error::model("observation absent; cannot decode lanes (check is_some() first)")
@@ -160,8 +124,6 @@ impl ModelObservation {
         self.decode_rows(leaves, self.num_envs)
     }
 
-    /// Decode one history frame into one typed value per row (length `==
-    /// frame.episodes.len()`), with the same observation space as the request.
     pub fn decoded_history_lanes(&self, frame: &HistoryFrame) -> Result<Vec<spaces::SpaceValue>> {
         let leaves = frame
             .observation
@@ -183,7 +145,7 @@ impl ModelObservation {
             .map_err(|err| Error::model(err.to_string()))
     }
 
-    /// Decode a single-env observation. Errors unless exactly one lane is present.
+    /// Refuses more than one lane.
     pub fn decoded(&self) -> Result<spaces::SpaceValue> {
         let mut lanes = self.decoded_lanes()?;
         if lanes.len() != 1 {

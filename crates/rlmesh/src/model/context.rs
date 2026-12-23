@@ -1,6 +1,3 @@
-//! The per-episode context a context-reading corner receives, and the
-//! model's episode store behind it.
-
 use std::any::Any;
 use std::collections::HashMap;
 use std::fmt;

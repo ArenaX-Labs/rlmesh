@@ -1,5 +1,3 @@
-//! A handler's two predict stages: its preprocess stage outside the handler's
-//! lock, then its forward under it, timed.
 #![allow(missing_docs)]
 
 use std::sync::Arc;
@@ -11,29 +9,25 @@ use super::handler::{ModelHandler, ModelPreprocess, PredictFrames};
 use super::types::ModelObservation;
 use crate::Result;
 
-/// What one predict call spent in each stage, measured where the model runs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StageTimes {
-    /// Time in the model's preprocess stage, outside its lock (0 without one).
+    /// Outside the model's lock.
     pub preprocess_ns: u64,
-    /// Time waiting to run: for the preprocess stage to be free, then for the lock.
+    /// For the preprocess stage to be free, then for the lock.
     pub lock_wait_ns: u64,
-    /// Time in the forward, under the lock.
+    /// Under the lock.
     pub forward_ns: u64,
-    /// Rows (lanes) in the call.
     pub rows: u64,
 }
 
 impl StageTimes {
-    /// Time in the model's own code: both stages.
     pub fn user_ns(&self) -> u64 {
         self.preprocess_ns.saturating_add(self.forward_ns)
     }
 }
 
-/// The stages one handler's predicts run through. At most one batch is in the preprocess stage
-/// while one is in the forward, and batches reach the forward in the order they entered
-/// the preprocess stage.
+/// At most one batch is in the preprocess stage while one is in the forward, and batches reach the
+/// forward in the order they entered.
 pub(crate) struct Stages {
     preprocess: Option<(Arc<dyn ModelPreprocess>, Mutex<()>)>,
 }
@@ -47,8 +41,7 @@ impl Stages {
         }
     }
 
-    /// Answers `observations` with `handler`, returning its guard so the caller reads what
-    /// the call measured before another call runs.
+    /// The guard comes back so that the caller reads what this call measured before another runs.
     pub(crate) async fn predict<'a, H: ModelHandler>(
         &self,
         handler: &'a Mutex<H>,

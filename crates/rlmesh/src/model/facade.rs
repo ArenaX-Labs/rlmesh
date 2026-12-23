@@ -1,7 +1,3 @@
-//! The concrete [`Model`]: a shared handle over one [`Policy`], its episode
-//! store, its resolved declarations and its hooks, with every corner and hook
-//! call serialized through one FIFO queue run on a plain library thread.
-
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

@@ -8,65 +8,33 @@ use super::handler::ModelHandler;
 use super::local;
 use crate::{ConnectAddress, Error, Result};
 
-/// Drives a [`ModelHandler`]: [`run_local`](ModelWorker::run_local) /
-/// [`run_local_async`](ModelWorker::run_local_async) connect to a remote env
-/// and run the model/env loop in-process.
 pub struct ModelWorker<H> {
     handler: H,
 }
 
 impl<H> ModelWorker<H> {
-    /// Wrap a [`ModelHandler`] to be driven.
     pub fn new(handler: H) -> Self {
         Self { handler }
     }
 }
 
-/// Options for [`ModelWorker::run_local`] / [`ModelWorker::run_local_async`].
-///
-/// Build with [`RunLocalOptions::new`] (or [`RunLocalOptions::parse`] from a string address) and
-/// the chaining setters: episode count, seeding, episode caps, and the [`Clock`](crate::Clock)
-/// (the replan cadence and a simulated latency over the chunk replay).
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunLocalOptions {
-    /// Address of the environment server to connect to.
     pub env_address: ConnectAddress,
-    /// The exact number of episodes the run executes (see
-    /// [`RunLocalOptions::episode_budget`]): `None` runs one episode, or one per seed when
-    /// `episode_seeds` is non-empty; `Some(0)` runs nothing (the env is not even dialed);
-    /// `Some(n)` with non-empty `episode_seeds` must match the seed count.
+    /// `None` is one episode, or one per seed; `Some(0)` does not even dial.
     pub max_episodes: Option<u64>,
-    /// Base seed threaded into the runtime session for deterministic env
-    /// reset seeding; `None` leaves seeding to the env.
     pub base_seed: Option<i64>,
-    /// Explicit per-episode reset seeds, consumed in episode-start order.
-    /// Overrides `base_seed` when non-empty and requires an env with autoreset
-    /// disabled. Non-empty seeds set the episode budget when `max_episodes` is
-    /// `None` and must match it otherwise; empty means no seeds.
     pub episode_seeds: Vec<i64>,
-    /// First trial ordinal this run's episodes walk; `None` walks from 0.
-    /// Each episode's ordinal is delivered as `reset(options={"trial_index": k})`
-    /// to an env that declared the option; a non-zero base requires an env with
-    /// autoreset disabled.
     pub trial_index_base: Option<u64>,
-    /// Truncate any episode after this many steps (reported `truncated`).
-    /// Requires an env with autoreset disabled.
     pub max_episode_steps: Option<i64>,
-    /// Truncate any episode after this wall-clock duration in seconds
-    /// (reported `truncated`). Requires an env with autoreset disabled.
     pub max_episode_seconds: Option<f64>,
-    /// Ask the env to close when the run ends.
     pub close_env: bool,
-    /// Fire the handler's `on_close` when the run ends. Off by default: a run borrows the
-    /// model and the caller closes it.
+    /// A run borrows the model: its caller closes it.
     pub close_model: bool,
-    /// The run's clock: stepped, replanning every tick with no latency unless it says
-    /// otherwise. A wall clock is refused.
     pub clock: crate::Clock,
 }
 
 impl RunLocalOptions {
-    /// Run one episode against `env_address`.
     pub fn new(env_address: ConnectAddress) -> Self {
         Self {
             env_address,
@@ -82,26 +50,15 @@ impl RunLocalOptions {
         }
     }
 
-    /// Parse a string env address (e.g. `"host:7447/env"`, or `"host:7447"`
-    /// for short).
     pub fn parse(env_address: &str) -> Result<Self> {
         Ok(Self::new(ConnectAddress::env(env_address)?))
     }
 
-    /// Run exactly `max_episodes` episodes (0 runs nothing).
     pub fn for_episodes(mut self, max_episodes: u64) -> Self {
         self.max_episodes = Some(max_episodes);
         self
     }
 
-    /// The exact number of episodes this run executes: one when neither `max_episodes` nor
-    /// `episode_seeds` is given, the seed count when only seeds are, and `max_episodes`
-    /// otherwise, which must then equal the seed count (a seed per episode, no unseeded
-    /// tail).
-    ///
-    /// # Errors
-    ///
-    /// `max_episodes` and a non-empty `episode_seeds` whose counts differ.
     pub fn episode_budget(&self) -> Result<u64> {
         let seeds = self.episode_seeds.len() as u64;
         match self.max_episodes {
@@ -115,53 +72,41 @@ impl RunLocalOptions {
         }
     }
 
-    /// Set the base seed used for deterministic env reset seeding.
     pub fn base_seed(mut self, base_seed: i64) -> Self {
         self.base_seed = Some(base_seed);
         self
     }
 
-    /// Follow `clock`: its replan cadence and latency (see [`Clock::stepped`](crate::Clock::stepped)).
     pub fn clock(mut self, clock: impl Into<crate::Clock>) -> Self {
         self.clock = clock.into();
         self
     }
 
-    /// Reset each episode with the next seed from `episode_seeds`, in
-    /// episode-start order (overrides `base_seed`; autoreset-disabled envs
-    /// only).
     pub fn episode_seeds(mut self, episode_seeds: Vec<i64>) -> Self {
         self.episode_seeds = episode_seeds;
         self
     }
 
-    /// Walk trial ordinals from `trial_index_base` instead of 0, one per
-    /// episode (a non-zero base needs an autoreset-disabled env).
     pub fn trial_index_base(mut self, trial_index_base: u64) -> Self {
         self.trial_index_base = Some(trial_index_base);
         self
     }
 
-    /// Truncate any episode after `max_episode_steps` steps.
     pub fn max_episode_steps(mut self, max_episode_steps: i64) -> Self {
         self.max_episode_steps = Some(max_episode_steps);
         self
     }
 
-    /// Truncate any episode after `max_episode_seconds` of wall-clock time.
     pub fn max_episode_seconds(mut self, max_episode_seconds: f64) -> Self {
         self.max_episode_seconds = Some(max_episode_seconds);
         self
     }
 
-    /// Ask the env to close when the run ends.
     pub fn close_env(mut self, close_env: bool) -> Self {
         self.close_env = close_env;
         self
     }
 
-    /// Fire the handler's `on_close` when the run ends (off by default: the
-    /// run borrows the model; see [`close_model`](Self::close_model)).
     pub fn close_model(mut self, close_model: bool) -> Self {
         self.close_model = close_model;
         self
@@ -175,23 +120,13 @@ impl From<ConnectAddress> for RunLocalOptions {
 }
 
 impl<H: ModelHandler + 'static> ModelWorker<H> {
-    /// Run the handler in-process against a remote environment (blocking).
-    ///
-    /// Runs the episode budget ([`RunLocalOptions::episode_budget`]; one episode by default) on a
-    /// private Tokio runtime and returns the session's [`RuntimeReport`].
-    ///
-    /// # Panics
-    ///
-    /// This is a blocking entrypoint: it builds its own Tokio runtime, so
-    /// calling it from inside one panics. From async code call
-    /// [`run_local_async`](ModelWorker::run_local_async) instead.
+    /// Blocking: panics inside an async runtime.
     pub fn run_local(self, options: impl Into<RunLocalOptions>) -> Result<RuntimeReport> {
         let runtime = tokio::runtime::Runtime::new()
             .map_err(|err| Error::Internal(format!("failed to create tokio runtime: {err}")))?;
         runtime.block_on(self.run_local_async(options))
     }
 
-    /// Async variant of [`ModelWorker::run_local`].
     pub async fn run_local_async(
         self,
         options: impl Into<RunLocalOptions>,
@@ -200,10 +135,6 @@ impl<H: ModelHandler + 'static> ModelWorker<H> {
             .await
     }
 
-    /// [`run_local_async`](ModelWorker::run_local_async) with an external cancellation
-    /// token: cancelling it aborts the run between operations (the driver returns a
-    /// cancellation error) with the close hook still fired -- the seam a host binding uses
-    /// to deliver e.g.
     pub async fn run_local_cancellable_async(
         self,
         options: impl Into<RunLocalOptions>,
@@ -217,9 +148,6 @@ impl<H: ModelHandler + 'static> ModelWorker<H> {
         .await
     }
 
-    /// [`run_local_cancellable_async`](ModelWorker::run_local_cancellable_async)
-    /// with the runtime's hook seam: every per-episode event of the local
-    /// session reaches `hooks`, awaited inline by the driver.
     pub async fn run_local_hooked_async(
         mut self,
         options: impl Into<RunLocalOptions>,

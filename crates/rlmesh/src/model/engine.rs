@@ -1,7 +1,3 @@
-//! The vectorized stateful adapter engine: a [`ModelHandler`] that owns the
-//! per-lane drive, episode-keyed frame buffers, and native adapter application
-//! in pure Rust, calling back into a [`PredictFn`] only for the model's predict
-//! and into the custom/encoding holes only where a route declares them.
 #![allow(missing_docs)]
 
 use std::collections::HashMap;
@@ -33,7 +29,6 @@ use predict::{GroupLane, predict_grouped_fused, predict_route};
 use route::{HeldCells, RouteEntry, Routes, SpecLessHorizons, frame_history_limit};
 use setup::AdaptedRouteSetup;
 
-/// A served [`ModelHandler`] that drives the vectorized stateful adapter engine.
 pub struct AdaptedModelHandler {
     predict: Arc<dyn PredictFn>,
     resolver: Option<Arc<dyn RouteResolver>>,
@@ -46,7 +41,6 @@ pub struct AdaptedModelHandler {
 }
 
 impl AdaptedModelHandler {
-    /// Build a handler from the model's predict hole and an optional route resolver.
     pub fn new(predict: Arc<dyn PredictFn>, resolver: Option<Arc<dyn RouteResolver>>) -> Self {
         Self {
             predict,

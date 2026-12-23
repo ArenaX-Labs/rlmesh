@@ -3,8 +3,7 @@ use std::time::Duration;
 
 use crate::{ConnectAddress, Result};
 
-/// Options for connecting to a served model: the same as
-/// [`RemoteEnvOptions`](crate::RemoteEnvOptions) without `workflow_edition`.
+/// Options for connecting to a served model.
 #[derive(Clone, Default)]
 pub struct RemoteModelOptions {
     /// A session participant address.

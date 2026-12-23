@@ -1,4 +1,3 @@
-//! A model bound to one env, stepped by hand: `Model.bind(target)`.
 #![allow(missing_docs)]
 
 use std::collections::VecDeque;
@@ -24,23 +23,15 @@ struct Episode {
     done: bool,
 }
 
-/// One env step through a [`Binding`].
 pub struct BoundStep {
-    /// The next observation.
     pub observation: SpaceValue,
-    /// The step's reward.
     pub reward: f64,
-    /// Whether the env reported a terminal state.
     pub terminated: bool,
-    /// Whether the episode was cut short.
     pub truncated: bool,
-    /// The step's info.
     pub info: Option<MetaMap>,
-    /// The env's step round trip.
     pub env: std::time::Duration,
 }
 
-/// A model bound to one env lane.
 pub struct Binding {
     handler: Box<dyn ModelHandler>,
     setup: Option<Arc<dyn ModelRouteSetup>>,
@@ -55,10 +46,7 @@ pub struct Binding {
 }
 
 impl Binding {
-    /// Binds `handler` to the env at the session address `address` and
-    /// resolves its route. Each step runs at most the first `execution_horizon` actions of a
-    /// chunk the model returns; `None` follows the env's chunk
-    /// ([`replan_cadence`](crate::binding::replan_cadence)).
+    /// `None` for `execution_horizon` follows the env's chunk.
     pub async fn connect(
         handler: Box<dyn ModelHandler>,
         address: &str,
@@ -133,18 +121,15 @@ impl Binding {
         })
     }
 
-    /// What the binding assumes for the env when the run does not say otherwise.
     pub fn driver_defaults(&self) -> &crate::editions::DriverDefaults {
         &self.driver_defaults
     }
 
-    /// The env's contract.
     pub fn contract(&self) -> &EnvContract {
         &self.contract
     }
 
-    /// Ends the live episode, if any, and starts the next: seeded with `seed`, with the
-    /// model's reset options under the caller's `options`.
+    /// The model's reset options go under the caller's `options`.
     pub async fn reset(
         &mut self,
         seed: Option<i64>,
@@ -180,9 +165,7 @@ impl Binding {
         Ok((value, reset_info))
     }
 
-    /// The action the next step applies: `action`, or the model's (the next
-    /// of its chunk), with the predict it took (zero for a replayed or given
-    /// action).
+    /// A replayed or given action took no predict: its time is zero.
     pub async fn act(
         &mut self,
         action: Option<SpaceValue>,
@@ -233,7 +216,6 @@ impl Binding {
         Ok((action, predict))
     }
 
-    /// One env step under `action`.
     pub async fn step(&mut self, action: &SpaceValue) -> Result<BoundStep> {
         if !self.episode.as_ref().is_some_and(|episode| !episode.done) {
             return Err(Error::Runtime("reset before the first step".into()));
@@ -280,8 +262,7 @@ impl Binding {
         })
     }
 
-    /// Puts `observation` in place of the live episode's latest one: the
-    /// next predict, and the history row of its step, carry it.
+    /// The next predict, and the history row of its step, carry it.
     pub fn replace_observation(&mut self, observation: &SpaceValue) -> Result<()> {
         let space = self
             .contract
@@ -316,13 +297,10 @@ impl Binding {
         })
     }
 
-    /// The env's rendered frame (PNG), when it renders.
     pub async fn render(&self) -> Result<Option<Bytes>> {
         self.client.render(0, None).await.map_err(lockstep_error)
     }
 
-    /// Ends the live episode, releases the route and the env, and closes
-    /// what the binding opened on the model.
     pub async fn close(mut self) -> Result<()> {
         let ended = self.end().await;
         if let Some(setup) = &self.setup {

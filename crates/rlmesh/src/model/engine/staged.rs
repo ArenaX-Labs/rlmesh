@@ -1,6 +1,5 @@
-//! The split predict of a model with a preprocess stage: adapter assembly and the
-//! model's preprocess outside the handler's lock, then the forward and the action
-//! apply under it.
+//! Assembly and preprocess run outside the handler's lock; the forward and the action apply under
+//! it.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};

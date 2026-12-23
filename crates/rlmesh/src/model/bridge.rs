@@ -1,8 +1,3 @@
-//! The facade [`Model`](super::Model) on the engine's seams: a
-//! [`PredictFn`] that queues each corner and hook call on the model's
-//! thread, a [`RouteResolver`] that resolves the model's spec per route, and
-//! the route-kind dispatch of a spec-less route.
-
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -447,8 +442,7 @@ impl ModelPredict {
         })
     }
 
-    /// The fused bucket a spec-less group joins at `horizon`: `1` for the batched corner,
-    /// the horizon for the batched chunk corner, `None` when it has no batched corner.
+    /// `None` without a batched corner.
     fn spec_less_bucket(&self, horizon: u32) -> Option<u32> {
         let horizon = horizon.max(1);
         if horizon > 1 && self.shared.decl.has_chunk() {
@@ -460,9 +454,7 @@ impl ModelPredict {
         }
     }
 
-    /// Serve several spec-less groups' lanes in ONE batched corner call: `predict_batch`
-    /// without a horizon, `predict_chunk_batch` with one. Each group keeps its own
-    /// outcome; a corner failure fails every group in the call.
+    /// Each group keeps its own outcome; a corner failure fails every group in the call.
     fn predict_spec_less_fused(
         &self,
         groups: Vec<SpecLessLanes>,
@@ -543,8 +535,6 @@ impl ModelPredict {
             .collect()
     }
 
-    /// One lane's native chunk as its executed frames: checked against a declared
-    /// `native_chunk`, warned once per episode when short, cut to `horizon`.
     fn chunk_lane(
         &self,
         chunk: Value,

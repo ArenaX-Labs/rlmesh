@@ -1,6 +1,3 @@
-//! The authoring side of a model: the [`Policy`] trait, its declarations
-//! ([`Corners`], [`LoadKey`], [`SpecArg`]) and the closure forms.
-
 use std::fmt;
 
 use super::context::{BatchPredictContext, PredictContext};

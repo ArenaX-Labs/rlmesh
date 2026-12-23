@@ -1618,7 +1618,6 @@ fn g_predict(
     }
 }
 
-/// Two lanes' observation, `a` and `b`, one row each.
 fn g_pair(env_id: &str, step: i64, g: (f32, f32), rows: &[(i64, (f32, f32))]) -> ModelObservation {
     let lanes = |g: (f32, f32)| {
         let lane = |g: f32| {
@@ -1654,7 +1653,6 @@ fn g_pair(env_id: &str, step: i64, g: (f32, f32), rows: &[(i64, (f32, f32))]) ->
     }
 }
 
-/// Answers a chunk of 4 frames, or 2 for an observation `g` of 50 or more.
 struct PreviousRecorder {
     inputs: Mutex<Vec<Vec<f32>>>,
     calls: AtomicUsize,

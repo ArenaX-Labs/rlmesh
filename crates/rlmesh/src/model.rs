@@ -1,7 +1,3 @@
-//! Model authoring and serving: the [`Policy`] trait, the concrete
-//! [`Model`] handle, the per-episode context, and the engine plumbing the
-//! bindings drive (re-exported through `binding`).
-
 pub(crate) mod bind;
 pub(crate) mod bridge;
 mod context;
