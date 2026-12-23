@@ -326,7 +326,7 @@ impl CustomTransform for PyCustomTransform {
             decode_value(result.bind(py))
         })
         .map(Some)
-        .map_err(|err| ApplyError::new(err.to_string()))
+        .map_err(|err| ApplyError::new(crate::types::py_err_shown(&err)))
     }
 }
 
@@ -352,7 +352,7 @@ impl EncodingTransform for PyEncodings {
             *payload = decode_value(result.bind(py))?;
             Ok(())
         })
-        .map_err(|err| ApplyError::new(err.to_string()))
+        .map_err(|err| ApplyError::new(crate::types::py_err_shown(&err)))
     }
 
     fn repack_action(&self, action: &mut Value) -> Result<(), ApplyError> {
@@ -365,7 +365,7 @@ impl EncodingTransform for PyEncodings {
             *action = decode_value(result.bind(py))?;
             Ok(())
         })
-        .map_err(|err| ApplyError::new(err.to_string()))
+        .map_err(|err| ApplyError::new(crate::types::py_err_shown(&err)))
     }
 }
 

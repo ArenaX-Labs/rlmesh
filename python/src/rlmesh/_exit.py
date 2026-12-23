@@ -40,19 +40,19 @@ _TELL_S = 1.0
 def _at_exit() -> None:
     left = _LIMIT_S
     try:
-        # After a Ctrl-C the threads are still waited for; another one ends that too.
+        # A Ctrl-C ends one of these waits, and the next thing still closes.
+        # A binding may drive a model or an env that this process serves.
         with contextlib.suppress(KeyboardInterrupt):
-            # A binding may drive a model or an env that this process serves.
             left = _close_bindings(left)
-            for model in list(serving_models.values()):
-                with contextlib.suppress(Exception):
-                    model.close()
-            for server in list(env_servers):
-                # Called through `detach`, as `weakref` ends its finalizers in an exit hook of its own.
-                held = server._finalizer.detach()  # pyright: ignore[reportPrivateUsage]
-                if held is not None:
-                    with contextlib.suppress(Exception):
-                        held[1](*held[2])
+        for model in list(serving_models.values()):
+            with contextlib.suppress(Exception, KeyboardInterrupt):
+                model.close()
+        for server in list(env_servers):
+            # Called through `detach`, as `weakref` ends its finalizers in an exit hook of its own.
+            held = server._finalizer.detach()  # pyright: ignore[reportPrivateUsage]
+            if held is not None:
+                with contextlib.suppress(Exception, KeyboardInterrupt):
+                    held[1](*held[2])
     finally:
         native = sys.modules.get("rlmesh._rlmesh")
         if sys.version_info < (3, 14) and os.name == "posix" and native is not None:

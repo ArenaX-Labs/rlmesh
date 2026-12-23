@@ -109,6 +109,20 @@ KINDS = {
                 raise Slow
         run(hooks=Hooks())
     """,
+    "a custom input's error": """
+        class Slow(Exception):
+            def __str__(self):
+                stay()
+                return "slow"
+        def custom(observation):
+            raise Slow
+        class Custom(Model):
+            spec = adapt.ModelSpec(
+                {"a": adapt.Custom(custom)},
+                adapt.Action(adapt.Actuator(adapt.ACTION_JOINT_POS, dim=1)),
+            )
+        run(Custom(), adapt.tag(Env(), TAGS))
+    """,
     "a warning": """
         import warnings
         warnings.simplefilter("always")
@@ -456,9 +470,8 @@ def test_a_thread_goes_on_for_an_exit_hook_older_than_rlmesh(older: str) -> None
 def test_a_robots_call_in_another_thread_goes_on_past_the_gate() -> None:
     ended = _ends(
         """
-        from rlmesh.numpy import realtime
-        host = realtime.Host()
-        robot = realtime.Robot("cart", session=host)
+        host = rlmesh.Host()
+        robot = rlmesh.numpy.Robot("cart", session=host)
         robot.add("wheel", {"kind": "joints", "names": ["axle"], "fields": ["pos"],
                             "hz": 100, "command": "velocity", "safe": "brake"})
         robot.connect()
@@ -499,6 +512,26 @@ def test_the_exit_waits_for_a_step_whatever_comes_between(disturbed: str) -> Non
         after=disturbed + "\nprint('ends', flush=True)\n",
     )
     assert (ended.returncode, ended.stdout) == (0, "ends\n"), ended.stderr
+
+
+def test_ctrl_c_while_a_binding_closes_still_closes_a_served_env() -> None:
+    ended = _ends(
+        """
+        class Closes(Env):
+            def close(self):
+                print("env closes", flush=True)
+        class Stuck(Model):
+            def on_episode_end(self, episode_id=""):
+                os.kill(os.getpid(), signal.SIGINT)
+                threading.Event().wait()
+        server = rlmesh.EnvServer(Closes(), ":0/env")
+        server.start()
+        _exit._leave_python = lambda *args: True
+        binding = Stuck().bind(Env())
+        binding.reset()
+        """
+    )
+    assert (ended.returncode, ended.stdout) == (0, "env closes\n"), ended.stderr
 
 
 def test_ctrl_c_ends_the_wait_for_a_binding_that_does_not_close() -> None:
