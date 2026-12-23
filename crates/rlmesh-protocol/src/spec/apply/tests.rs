@@ -528,3 +528,56 @@ fn a_range_reaches_the_declared_one_whatever_unit_either_side_is_in() {
         }
     }
 }
+
+#[test]
+fn a_gripper_opens_and_closes_where_its_model_says_in_any_unit() {
+    for (part, wide) in [
+        ("", (0.0, 1.0)),
+        (r#", "units": {"pos": "m"}"#, (0.02, 0.1)),
+    ] {
+        let robot = format!(
+            r#"{{"g": {{"kind": "gripper", "hz": 10, "command": "position", "safe": "stop",
+                "width_m": [0.02, 0.1]{part}}}}}"#
+        );
+        for (own, (closed, open)) in [
+            (r#""open": 1, "closed": -1"#, (-1.0, 1.0)),
+            (r#""open": 0, "closed": 1"#, (1.0, 0.0)),
+            (r#""open": 255, "closed": 0"#, (0.0, 255.0)),
+            (
+                r#""open": 0.1, "closed": 0.02, "units": {"pos": "m"}"#,
+                (0.02, 0.1),
+            ),
+            (r#""open": 0.08, "units": {"pos": "m"}"#, (0.02, 0.08)),
+            (
+                r#""open": 0, "closed": 1, "units": {"pos": "m"}"#,
+                (1.0, 0.0),
+            ),
+            (
+                r#""closed": 0.5, "units": {"pos": "normalized"}"#,
+                (0.5, 1.0),
+            ),
+            (r#""units": {"pos": "m"}"#, (0.02, 0.1)),
+        ] {
+            let b = bound(
+                &robot,
+                &format!(
+                    r#"{{"hz": 10, "actions": {{"g": {{"kind": "gripper", "at": "g", {own},
+                        "chunk": 3}}}}, "allow": ["units", "rescale"]}}"#
+                ),
+            );
+            let g = b.action("g").expect("g");
+            let ways = [0.0, 0.25, 1.0];
+            let models = ways.map(|way| closed + way * (open - closed));
+            let chunk = Tensor::from_f64(DType::F32, vec![3, 1], &models);
+            let sent = g.pack(&Value::Tensor(chunk)).expect("pack");
+            let sent = &unpacked(&sent, g)[0].1;
+            for (got, way) in sent.iter().zip(ways) {
+                let want = wide.0 + way * (wide.1 - wide.0);
+                assert!(
+                    (got - want).abs() < 1e-6,
+                    "{part} {own}: {models:?} as {sent:?}"
+                );
+            }
+        }
+    }
+}
