@@ -63,8 +63,6 @@ class VecEnv:
 
 
 def _serve_env(env: VecEnv) -> Any:
-    import rlmesh
-
     server = rlmesh.EnvServer(env, ":0/env", tags=_tags())
     server.start()
     return server

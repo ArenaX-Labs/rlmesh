@@ -74,8 +74,6 @@ def test_a_server_built_inside_declaring_takes_its_declaration() -> None:
 def test_a_factory_or_model_declares_its_edition_as_edition() -> None:
     import json
 
-    import rlmesh
-
     class Factory(rlmesh.EnvFactory):
         edition = "2026.12"
 
@@ -117,8 +115,6 @@ def test_a_subclass_overrides_its_base() -> None:
 
 
 def test_an_unknown_edition_is_refused() -> None:
-    import rlmesh
-
     class Factory(rlmesh.EnvFactory):
         edition = UNKNOWN_EDITION
 
@@ -156,7 +152,6 @@ class _TinyEnv:
 
 
 def test_edition_on_a_type_rlmesh_does_not_own_counts_only_in_edition_shape() -> None:
-    import rlmesh
     from rlmesh._editions import edition_declared_by
 
     class ThirdPartyPolicy:

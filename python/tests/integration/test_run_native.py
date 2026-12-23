@@ -19,8 +19,6 @@ class CountEnv:
     def __init__(
         self, episode_len: int = 3, final_info: dict[str, Any] | None = None
     ) -> None:
-        import gymnasium as gym
-
         self.observation_space = gym.spaces.Box(-1.0, 1.0, (2,), np.float32)
         self.action_space = gym.spaces.Box(-1.0, 1.0, (2,), np.float32)
         self.episode_len = episode_len
@@ -47,8 +45,6 @@ class CountEnv:
 
 class _PosEnv(CountEnv):
     def __init__(self) -> None:
-        import gymnasium as gym
-
         super().__init__(episode_len=1)
         self.observation_space = gym.spaces.Dict(
             {"pos": gym.spaces.Box(-1.0, 1.0, (3,), np.float32)}

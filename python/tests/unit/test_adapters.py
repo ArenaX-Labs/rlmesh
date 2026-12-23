@@ -2519,7 +2519,6 @@ def test_image_stride_sugar_builds_the_declared_offsets() -> None:
 def test_frame_history_budget_is_gated_at_connect(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import rlmesh
     from rlmesh.numpy import Model
 
     env = image_env(4, 4)

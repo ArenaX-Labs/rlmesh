@@ -71,7 +71,6 @@ def test_serving_a_model_puts_its_describe_envelope_on_the_handshake(
 ) -> None:
     import json
 
-    import rlmesh
     import rlmesh._peer_info as peer_info
 
     monkeypatch.setattr(serve, "_marks", {})
@@ -110,7 +109,6 @@ def test_serving_a_model_puts_its_describe_envelope_on_the_handshake(
 def test_serving_a_specced_model_does_not_warn(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    import rlmesh
     import rlmesh._peer_info as peer_info
     import rlmesh.adapters as adapt
 
@@ -146,7 +144,6 @@ def test_serving_a_specced_model_does_not_warn(
 def test_an_undescribable_target_still_serves(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    import rlmesh
     import rlmesh._peer_info as peer_info
 
     monkeypatch.setattr(serve, "_marks", {})

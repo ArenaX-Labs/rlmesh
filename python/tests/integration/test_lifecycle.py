@@ -99,8 +99,6 @@ class RenderingEnv(TinyEnv):
         self._channels = channels
 
     def render(self) -> NumpyArray:
-        import numpy as np
-
         if self._channels == 1:
             return np.arange(4 * 3, dtype=np.uint8).reshape(4, 3)
         return np.arange(4 * 3 * self._channels, dtype=np.uint8).reshape(
@@ -151,8 +149,6 @@ class TinyOneVectorEnv:
         return [0], {"seed": seed, "options": options}
 
     def step(self, actions: object):
-        import numpy as np
-
         action_array = np.asarray(actions)
         self.last_actions_shape = action_array.shape
         return (
@@ -194,13 +190,9 @@ class TinyBoxVectorEnv:
         seed: int | list[int] | None = None,
         options: dict[str, object] | None = None,
     ):
-        import numpy as np
-
         return np.zeros((2, 4), dtype=np.float32), {"seed": seed, "options": options}
 
     def step(self, actions: object):
-        import numpy as np
-
         action_array = np.asarray(actions)
         self.last_actions_shape = action_array.shape
         return (
@@ -406,7 +398,6 @@ def test_env_server_wait_timeout_returns_false_while_running() -> None:
 def test_remote_render_preserves_source_channel_count(
     channels: int, expected_shape: tuple[int, ...]
 ) -> None:
-    import numpy as np
     import rlmesh
 
     env = RenderingEnv(channels)
@@ -1109,7 +1100,6 @@ def test_legacy_gym_single_done_without_time_limit_is_terminated() -> None:
 
 
 def test_legacy_gym_vector_reset_and_step_shapes_are_normalized() -> None:
-    import numpy as np
     import rlmesh
     from rlmesh import numpy as rlmesh_numpy
 
@@ -1198,7 +1188,6 @@ print("DROVE", flush=True)
 def test_a_driver_keeps_its_env_through_a_process_stall(
     own_server: bool, stall_seconds: float
 ) -> None:
-    import signal
     import subprocess
     import sys
 

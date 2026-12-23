@@ -122,7 +122,6 @@ def test_torch_as_tensor_shares_memory_via_dlpack() -> None:
 
 
 def test_torch_bridge_decode_is_owned_writable_copy() -> None:
-    import torch
     from rlmesh import Tensor
     from rlmesh.torch import _torch_bridge
 
@@ -134,7 +133,6 @@ def test_torch_bridge_decode_is_owned_writable_copy() -> None:
 
 
 def test_torch_decode_handles_empty_tensor_leaf() -> None:
-    import torch
     from rlmesh import Tensor
     from rlmesh.torch import _torch_bridge, as_tensor
 

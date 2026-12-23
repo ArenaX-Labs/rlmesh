@@ -75,8 +75,6 @@ def test_view_validates_fps_format_and_quality() -> None:
 
 
 def test_viewer_driver_feed_failure_warns_once_and_disables() -> None:
-    from rlmesh._models._view import ViewerDriver
-
     class _BoomPV:
         def wants_frame(self) -> bool:
             raise RuntimeError("boom-feed")

@@ -604,7 +604,6 @@ def test_an_image_built_with_rlmesh_0_1_is_refused_naming_it(
     fake_docker: FakeDocker,
 ) -> None:
     import socket
-    import threading
 
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))

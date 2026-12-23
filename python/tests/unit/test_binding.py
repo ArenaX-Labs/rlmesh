@@ -462,7 +462,6 @@ def test_a_horizon_warning_is_shown_once_on_the_calling_thread(
     fail: bool,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import threading
     import warnings as warnings_mod
 
     shown: list[tuple[type[Warning], str, bool]] = []
@@ -521,8 +520,6 @@ class _ScalarActionEnv:
 
 
 def test_numpy_chunk_runs_over_a_scalar_action_space() -> None:
-    import numpy as np
-
     class _NumpyChunky:
         def predict(self, observation: object) -> int:
             return 0
