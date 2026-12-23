@@ -215,17 +215,24 @@ impl LibraryContext {
     ) {
         *self.presentation.lock().unwrap_or_else(|e| e.into_inner()) = observer;
     }
+    /// Calls the observer with the lock released: it may run a user's code.
+    fn present<R: Default>(
+        &self,
+        call: impl FnOnce(&mut dyn crate::binding::model::Presentation) -> Result<R>,
+    ) -> Result<R> {
+        let slot = || self.presentation.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(mut observer) = slot().take() else {
+            return Ok(R::default());
+        };
+        let out = call(&mut *observer);
+        slot().get_or_insert(observer);
+        out
+    }
     pub(crate) fn frame(&self, frame: &RunFrame<'_>) -> Result<()> {
-        match &mut *self.presentation.lock().unwrap_or_else(|e| e.into_inner()) {
-            Some(observer) => observer.on_frame(frame),
-            None => Ok(()),
-        }
+        self.present(|observer| observer.on_frame(frame))
     }
     pub(crate) fn directive(&self) -> Result<Flow> {
-        match &mut *self.presentation.lock().unwrap_or_else(|e| e.into_inner()) {
-            Some(observer) => observer.directive(),
-            None => Ok(Flow::Continue),
-        }
+        self.present(|observer| observer.directive())
     }
 
     pub(crate) fn connect(&self, contract: EnvContract) {

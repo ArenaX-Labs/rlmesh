@@ -555,6 +555,7 @@ impl PyAdapterPlan {
             &NoEncodings,
         )
         .map_err(|err| PyValueError::new_err(err.message))?;
+        drop(windows);
         Ok(encode_value(py, &payload)?.unbind())
     }
 

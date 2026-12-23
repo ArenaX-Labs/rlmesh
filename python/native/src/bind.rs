@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 #[cfg_attr(feature = "stub-gen", gen_stub_pyclass)]
 #[pyclass(module = "rlmesh._rlmesh")]
 pub struct PyBinding {
+    /// `None` while a call is using it.
     inner: Mutex<Option<rlmesh::Binding<'static>>>,
     /// The process it was made in.
     process: u32,
@@ -65,6 +66,10 @@ impl PyBinding {
             last_error,
         })
     }
+    fn inner(&self) -> std::sync::MutexGuard<'_, Option<rlmesh::Binding<'static>>> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn with<R: Send>(
         &self,
         py: Python<'_>,
@@ -78,15 +83,14 @@ impl PyBinding {
             .unwrap_or_else(|e| e.into_inner())
             .take();
         let outcome = py.detach(|| {
-            let mut guard = self.inner.try_lock().map_err(|_| {
+            let mut binding = self.inner().take().ok_or_else(|| {
                 rlmesh::Error::Runtime("a binding operation is already in progress".into())
             })?;
-            let binding = guard
-                .as_mut()
-                .ok_or_else(|| rlmesh::Error::Runtime("the binding is closed".into()))?;
-            let cancel = rlmesh::binding::model::binding_cancellation(binding);
+            let cancel = rlmesh::binding::model::binding_cancellation(&mut binding);
             let poll = crate::facade::signal_poll(self.last_error.clone(), move || cancel.cancel());
-            rlmesh::binding::model::with_caller_poll(poll, || call(binding))
+            let out = rlmesh::binding::model::with_caller_poll(poll, || call(&mut binding));
+            *self.inner() = Some(binding);
+            out
         });
         outcome.map_err(|err| {
             self.last_error
