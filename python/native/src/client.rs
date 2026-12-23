@@ -12,9 +12,9 @@ use rlmesh::binding::env::{CoreConnect, EnvClientCore, VectorResetResult, Vector
 use rlmesh_spaces::spaces::SpaceSpec;
 
 use crate::spaces::{
-    ValueBackend, action_misfit, batched_space_values_to_py_neutral, env_contract_to_py,
-    make_tensor, meta_map_to_pydict, py_any_to_batched_space_values_with_backend,
-    py_any_to_meta_map, py_any_to_space_value_with_backend, space_value_to_py_neutral,
+    PyEnvContract, ValueBackend, action_misfit, batched_space_values_to_py_neutral, make_tensor,
+    meta_map_to_pydict, py_any_to_batched_space_values_with_backend, py_any_to_meta_map,
+    py_any_to_space_value_with_backend, space_value_to_py_neutral,
 };
 use crate::telemetry::{ProfileCollector, init_tracing, profiling_enabled};
 use crate::types::{space_value_size, to_py_err};
@@ -195,10 +195,6 @@ impl ClientCore {
             .map(|span| span.entered())
     }
 
-    fn env_contract_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        env_contract_to_py(py, self.client.env_contract())
-    }
-
     fn run_rpc<F, T>(&mut self, py: Python<'_>, make: F) -> PyResult<T>
     where
         F: for<'a> FnOnce(
@@ -337,9 +333,9 @@ macro_rules! client_class {
                 self.core.client.env_id().to_string()
             }
 
-            fn handshake(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+            fn handshake(&self) -> PyEnvContract {
                 let _span = self.core.span("handshake");
-                self.core.env_contract_py(py)
+                self.core.client.env_contract().into()
             }
 
             #[pyo3(signature = (env_index=0))]

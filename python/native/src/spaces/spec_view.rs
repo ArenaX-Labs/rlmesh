@@ -31,7 +31,13 @@ use crate::spaces::{
 )]
 #[derive(Clone)]
 pub struct PySpaceSpec {
-    pub(super) inner: SpaceSpec,
+    inner: SpaceSpec,
+}
+
+impl From<SpaceSpec> for PySpaceSpec {
+    fn from(inner: SpaceSpec) -> Self {
+        Self { inner }
+    }
 }
 
 #[cfg_attr(feature = "stub-gen", gen_stub_pymethods)]
@@ -70,9 +76,8 @@ impl PySpaceSpec {
             .map_err(|err| pyo3::exceptions::PyValueError::new_err(err.to_string()))
     }
 
-    #[gen_stub(override_return_type(type_repr = "Space", imports = ()))]
-    fn to_space<'py>(&self, py: Python<'py>) -> PyResult<Py<PyAny>> {
-        Py::new(py, PySpace::new(self.inner.clone())).map(|value| value.into_any())
+    fn to_space(&self) -> PySpace {
+        PySpace::new(self.inner.clone())
     }
 
     #[gen_stub(override_return_type(type_repr = "object", imports = ()))]
@@ -97,6 +102,14 @@ pub struct PyEnvContract {
     inner: EnvContract,
 }
 
+impl From<&EnvContract> for PyEnvContract {
+    fn from(contract: &EnvContract) -> Self {
+        Self {
+            inner: contract.clone(),
+        }
+    }
+}
+
 #[cfg_attr(feature = "stub-gen", gen_stub_pymethods)]
 #[cfg_attr(not(feature = "stub-gen"), pyo3_stub_gen_derive::remove_gen_stub)]
 #[pymethods]
@@ -107,15 +120,13 @@ impl PyEnvContract {
     }
 
     #[getter]
-    #[gen_stub(override_return_type(type_repr = "EnvContract", imports = ()))]
-    fn env<'py>(&self, py: Python<'py>) -> PyResult<Py<PyAny>> {
-        env_contract_to_py(py, &self.inner)
+    fn env(&self) -> PyEnvContract {
+        self.clone()
     }
 
     #[getter]
-    #[gen_stub(override_return_type(type_repr = "EnvContract", imports = ()))]
-    fn spec<'py>(&self, py: Python<'py>) -> PyResult<Py<PyAny>> {
-        env_contract_to_py(py, &self.inner)
+    fn spec(&self) -> PyEnvContract {
+        self.clone()
     }
 
     #[getter]
@@ -149,19 +160,19 @@ impl PyEnvContract {
     }
 
     #[getter]
-    #[gen_stub(override_return_type(type_repr = "SpaceSpec", imports = ()))]
-    fn observation_space<'py>(&self, py: Python<'py>) -> PyResult<Py<PyAny>> {
-        required_space_spec_to_py(
-            py,
-            self.inner.observation_space.as_ref(),
-            "observation_space",
-        )
+    fn observation_space(&self) -> PyResult<PySpaceSpec> {
+        let space = self.inner.observation_space.as_ref();
+        declared(space, "observation_space")
+            .cloned()
+            .map(PySpaceSpec::from)
     }
 
     #[getter]
-    #[gen_stub(override_return_type(type_repr = "SpaceSpec", imports = ()))]
-    fn action_space<'py>(&self, py: Python<'py>) -> PyResult<Py<PyAny>> {
-        required_space_spec_to_py(py, self.inner.action_space.as_ref(), "action_space")
+    fn action_space(&self) -> PyResult<PySpaceSpec> {
+        let space = self.inner.action_space.as_ref();
+        declared(space, "action_space")
+            .cloned()
+            .map(PySpaceSpec::from)
     }
 
     #[gen_stub(override_return_type(type_repr = "dict[str, object]", imports = ()))]
@@ -177,26 +188,13 @@ impl PyEnvContract {
                 None => py.None(),
             },
         )?;
-        let observation_space = self.inner.observation_space.as_ref().ok_or_else(|| {
-            pyo3::exceptions::PyRuntimeError::new_err(
-                "remote environment contract missing observation_space",
-            )
-        })?;
-        result.set_item(
-            "observation_space",
-            space_spec_to_pydict(py, observation_space)?
-                .into_any()
-                .unbind(),
-        )?;
-        let action_space = self.inner.action_space.as_ref().ok_or_else(|| {
-            pyo3::exceptions::PyRuntimeError::new_err(
-                "remote environment contract missing action_space",
-            )
-        })?;
-        result.set_item(
-            "action_space",
-            space_spec_to_pydict(py, action_space)?.into_any().unbind(),
-        )?;
+        for (name, space) in [
+            ("observation_space", &self.inner.observation_space),
+            ("action_space", &self.inner.action_space),
+        ] {
+            let space = space_spec_to_pydict(py, declared(space.as_ref(), name)?)?;
+            result.set_item(name, space)?;
+        }
         Ok(result)
     }
 
@@ -220,15 +218,8 @@ pub struct PySpace {
 #[pymethods]
 impl PySpace {
     #[getter]
-    #[gen_stub(override_return_type(type_repr = "SpaceSpec", imports = ()))]
-    fn spec<'py>(&self, py: Python<'py>) -> PyResult<Py<PyAny>> {
-        Py::new(
-            py,
-            PySpaceSpec {
-                inner: self.spec.clone(),
-            },
-        )
-        .map(|value| value.into_any())
+    fn spec(&self) -> PySpaceSpec {
+        self.spec.clone().into()
     }
 
     #[getter]
@@ -419,14 +410,8 @@ def space_spec_from_gym_space(space: object) -> SpaceSpec: ...
     )
 )]
 #[pyfunction]
-fn space_spec_from_gym_space(py: Python<'_>, space: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
-    Py::new(
-        py,
-        PySpaceSpec {
-            inner: parse_space(space)?,
-        },
-    )
-    .map(|value| value.into_any())
+fn space_spec_from_gym_space(space: &Bound<'_, PyAny>) -> PyResult<PySpaceSpec> {
+    parse_space(space).map(PySpaceSpec::from)
 }
 
 #[cfg_attr(
@@ -441,12 +426,11 @@ def box_space_spec(low: int | float, high: int | float, shape: list[int], dtype:
 #[pyfunction]
 #[pyo3(signature = (low, high, shape, dtype=None))]
 fn box_space_spec(
-    py: Python<'_>,
     low: &Bound<'_, PyAny>,
     high: &Bound<'_, PyAny>,
     shape: Vec<i64>,
     dtype: Option<&str>,
-) -> PyResult<Py<PyAny>> {
+) -> PyResult<PySpaceSpec> {
     let dtype = parse_dtype(dtype, DType::Float32)?;
     let dtype = rlmesh::DType::parse(dtype.name()).ok_or_else(|| {
         pyo3::exceptions::PyValueError::new_err(format!("unsupported dtype {:?}", dtype.name()))
@@ -455,8 +439,9 @@ fn box_space_spec(
     let space =
         rlmesh::binding::box_uniform(low, high, shape, rlmesh::spaces::BoxOptions { dtype })
             .map_err(crate::types::to_py_err)?;
-    let inner = rlmesh::binding::space_spec_wire(space.spec()).clone();
-    Py::new(py, PySpaceSpec { inner }).map(|value| value.into_any())
+    Ok(rlmesh::binding::space_spec_wire(space.spec())
+        .clone()
+        .into())
 }
 
 fn box_bound(value: &Bound<'_, PyAny>) -> PyResult<Result<rlmesh::spaces::Bound, f64>> {
@@ -484,14 +469,8 @@ def discrete_space_spec(n: int, start: int = 0, dtype: str | None = None) -> Spa
 )]
 #[pyfunction]
 #[pyo3(signature = (n, start=0, dtype=None))]
-fn discrete_space_spec(
-    py: Python<'_>,
-    n: i64,
-    start: i64,
-    dtype: Option<&str>,
-) -> PyResult<Py<PyAny>> {
-    space_spec_to_pyobject(
-        py,
+fn discrete_space_spec(n: i64, start: i64, dtype: Option<&str>) -> PyResult<PySpaceSpec> {
+    built(
         DiscreteBuilder::new(n)
             .start(start)
             .dtype(parse_dtype(dtype, DType::Int64)?)
@@ -510,13 +489,8 @@ def multi_binary_space_spec(shape: list[int], dtype: str | None = None) -> Space
 )]
 #[pyfunction]
 #[pyo3(signature = (shape, dtype=None))]
-fn multi_binary_space_spec(
-    py: Python<'_>,
-    shape: Vec<i64>,
-    dtype: Option<&str>,
-) -> PyResult<Py<PyAny>> {
-    space_spec_to_pyobject(
-        py,
+fn multi_binary_space_spec(shape: Vec<i64>, dtype: Option<&str>) -> PyResult<PySpaceSpec> {
+    built(
         MultiBinaryBuilder::shape(shape)
             .dtype(parse_dtype(dtype, DType::Uint8)?)
             .build(),
@@ -534,13 +508,8 @@ def multi_discrete_space_spec(nvec: list[int], dtype: str | None = None) -> Spac
 )]
 #[pyfunction]
 #[pyo3(signature = (nvec, dtype=None))]
-fn multi_discrete_space_spec(
-    py: Python<'_>,
-    nvec: Vec<i64>,
-    dtype: Option<&str>,
-) -> PyResult<Py<PyAny>> {
-    space_spec_to_pyobject(
-        py,
+fn multi_discrete_space_spec(nvec: Vec<i64>, dtype: Option<&str>) -> PyResult<PySpaceSpec> {
+    built(
         MultiDiscreteBuilder::vector(nvec)
             .dtype(parse_dtype(dtype, DType::Int64)?)
             .build(),
@@ -559,16 +528,15 @@ def text_space_spec(max_length: int, min_length: int = 1, charset: str | None = 
 #[pyfunction]
 #[pyo3(signature = (max_length, min_length=1, charset=None))]
 fn text_space_spec(
-    py: Python<'_>,
     max_length: i64,
     min_length: i64,
     charset: Option<String>,
-) -> PyResult<Py<PyAny>> {
+) -> PyResult<PySpaceSpec> {
     let mut builder = TextBuilder::new(max_length).min_length(min_length);
     if let Some(charset) = charset {
         builder = builder.charset(charset);
     }
-    space_spec_to_pyobject(py, builder.build())
+    built(builder.build())
 }
 
 #[cfg_attr(
@@ -581,7 +549,7 @@ def dict_space_spec(entries: dict[str, object]) -> SpaceSpec: ...
     )
 )]
 #[pyfunction]
-fn dict_space_spec(py: Python<'_>, entries: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+fn dict_space_spec(entries: &Bound<'_, PyAny>) -> PyResult<PySpaceSpec> {
     let dict = entries.cast::<PyDict>()?;
     let mut builder = DictSpaceBuilder::new();
     for (key, value) in dict.iter() {
@@ -593,7 +561,7 @@ fn dict_space_spec(py: Python<'_>, entries: &Bound<'_, PyAny>) -> PyResult<Py<Py
         })?;
         builder = builder.insert(key, space);
     }
-    space_spec_to_pyobject(py, builder.build())
+    built(builder.build())
 }
 
 #[cfg_attr(
@@ -606,7 +574,7 @@ def tuple_space_spec(spaces: list[object]) -> SpaceSpec: ...
     )
 )]
 #[pyfunction]
-fn tuple_space_spec(py: Python<'_>, spaces: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+fn tuple_space_spec(spaces: &Bound<'_, PyAny>) -> PyResult<PySpaceSpec> {
     let mut builder = TupleSpaceBuilder::new();
     for value in spaces.try_iter()? {
         let value = value?;
@@ -615,7 +583,7 @@ fn tuple_space_spec(py: Python<'_>, spaces: &Bound<'_, PyAny>) -> PyResult<Py<Py
         })?;
         builder = builder.with(space);
     }
-    space_spec_to_pyobject(py, builder.build())
+    built(builder.build())
 }
 
 pub fn register_classes(module: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -634,14 +602,8 @@ pub fn register_classes(module: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
-pub fn env_contract_to_py<'py>(py: Python<'py>, env_contract: &EnvContract) -> PyResult<Py<PyAny>> {
-    Py::new(
-        py,
-        PyEnvContract {
-            inner: env_contract.clone(),
-        },
-    )
-    .map(|value| value.into_any())
+pub fn env_contract_to_py(py: Python<'_>, env_contract: &EnvContract) -> PyResult<Py<PyAny>> {
+    Py::new(py, PyEnvContract::from(env_contract)).map(|value| value.into_any())
 }
 
 pub(crate) fn extract_space_spec(space: &Bound<'_, PyAny>) -> Option<SpaceSpec> {
@@ -656,12 +618,9 @@ pub(crate) fn extract_space_spec(space: &Bound<'_, PyAny>) -> Option<SpaceSpec> 
         .map(|spec| spec.inner.clone())
 }
 
-fn space_spec_to_pyobject(
-    py: Python<'_>,
-    spec: Result<SpaceSpec, rlmesh_spaces::errors::SpaceError>,
-) -> PyResult<Py<PyAny>> {
-    let inner = spec.map_err(|err| pyo3::exceptions::PyValueError::new_err(err.to_string()))?;
-    Py::new(py, PySpaceSpec { inner }).map(|value| value.into_any())
+fn built(spec: Result<SpaceSpec, rlmesh_spaces::errors::SpaceError>) -> PyResult<PySpaceSpec> {
+    spec.map(PySpaceSpec::from)
+        .map_err(|err| pyo3::exceptions::PyValueError::new_err(err.to_string()))
 }
 
 fn parse_dtype(value: Option<&str>, default: DType) -> PyResult<DType> {
@@ -674,23 +633,12 @@ fn parse_dtype(value: Option<&str>, default: DType) -> PyResult<DType> {
     })
 }
 
-fn required_space_spec_to_py<'py>(
-    py: Python<'py>,
-    spec: Option<&SpaceSpec>,
-    field: &'static str,
-) -> PyResult<Py<PyAny>> {
-    let spec = spec.ok_or_else(|| {
+fn declared<'a>(space: Option<&'a SpaceSpec>, name: &str) -> PyResult<&'a SpaceSpec> {
+    space.ok_or_else(|| {
         pyo3::exceptions::PyRuntimeError::new_err(format!(
-            "remote environment contract missing {field}"
+            "remote environment contract missing {name}"
         ))
-    })?;
-    Py::new(
-        py,
-        PySpaceSpec {
-            inner: spec.clone(),
-        },
-    )
-    .map(|value| value.into_any())
+    })
 }
 
 #[cfg(test)]
@@ -832,17 +780,14 @@ mod tests {
             .unwrap();
             let get = |name: &str| bounds.getattr(name).unwrap();
             let spec = |low: &str, high: &str, dtype: &str| {
-                super::box_space_spec(py, &get(low), &get(high), vec![1], Some(dtype))
+                super::box_space_spec(&get(low), &get(high), vec![1], Some(dtype))
             };
             let error = |low: &str, high: &str, dtype: &str| {
-                spec(low, high, dtype).unwrap_err().value(py).to_string()
+                let refused = spec(low, high, dtype).err().unwrap();
+                refused.value(py).to_string()
             };
 
-            let details = spec("MIN", "TOP", "int64")
-                .unwrap()
-                .bind(py)
-                .call_method0("_details")
-                .unwrap();
+            let details = spec("MIN", "TOP", "int64").unwrap()._details(py).unwrap();
             let edge = |key: &str| details.get_item(key).unwrap().extract::<i64>().unwrap();
             assert_eq!((edge("low"), edge("high")), (i64::MIN, i64::MAX));
             assert!(spec("FRACTION", "TOP", "float64").is_ok());

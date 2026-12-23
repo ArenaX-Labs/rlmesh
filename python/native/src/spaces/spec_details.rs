@@ -118,13 +118,7 @@ fn nested_space<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     match nested {
         NestedSpaceMode::Dict => Ok(space_spec_to_pydict(py, child)?.into_any()),
-        NestedSpaceMode::Spec => Py::new(
-            py,
-            PySpaceSpec {
-                inner: child.clone(),
-            },
-        )
-        .map(|value| value.into_bound(py).into_any()),
+        NestedSpaceMode::Spec => Ok(Bound::new(py, PySpaceSpec::from(child.clone()))?.into_any()),
     }
 }
 

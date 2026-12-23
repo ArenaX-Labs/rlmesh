@@ -11,7 +11,7 @@ mod value_codec;
 
 pub(crate) use crate::spaces::dlpack::import_tensor;
 pub use crate::spaces::space::{make_space, parse_space};
-pub use crate::spaces::spec_view::{env_contract_to_py, register_classes};
+pub use crate::spaces::spec_view::{PyEnvContract, env_contract_to_py, register_classes};
 pub(crate) use crate::spaces::tensor::{
     PyTensor, c_contiguous_bytes, extract_tensor, make_tensor, wrap_native_tensor,
 };

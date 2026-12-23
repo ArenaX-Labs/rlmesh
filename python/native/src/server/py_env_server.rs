@@ -17,7 +17,7 @@ use super::py_environment::{
     PyServerEnv, build_lane_server_env, build_vector_server_env, run_foreground,
 };
 use crate::lifecycle::PyServeOptions;
-use crate::spaces::env_contract_to_py;
+use crate::spaces::PyEnvContract;
 use crate::types::to_py_err;
 
 type ServeResult = Result<(), String>;
@@ -147,9 +147,8 @@ impl PyEnvServer {
 
     /// The contract it serves.
     #[getter]
-    #[gen_stub(override_return_type(type_repr = "EnvContract", imports = ()))]
-    fn env_contract<'py>(&self, py: Python<'py>) -> PyResult<Py<PyAny>> {
-        env_contract_to_py(py, &self.env_contract)
+    fn env_contract(&self) -> PyEnvContract {
+        (&self.env_contract).into()
     }
 
     /// Serve until stopped. Every call of the env runs on this thread, where a simulator made on
