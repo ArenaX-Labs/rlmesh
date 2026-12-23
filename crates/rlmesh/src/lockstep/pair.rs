@@ -505,7 +505,7 @@ impl EnvBinding {
                     robot,
                     invite,
                 } = *server;
-                let served = serve_ready(&ready, &robot, env, &options).await;
+                let served = serve_ready(&ready, &robot, env, &options, &shutdown).await;
                 let handler = match served {
                     Ok(handler) => handler,
                     Err(err) => {
@@ -541,7 +541,8 @@ impl EnvBinding {
                 }
             }
             Self::InProcess(server) => {
-                let handler = match serve_ready(&server.ready, &server.robot, env, &options).await {
+                let served = serve_ready(&server.ready, &server.robot, env, &options, &shutdown);
+                let handler = match served.await {
                     Ok(handler) => handler,
                     Err(err) => {
                         server.ready.send_replace(Phase::Stopped);
@@ -563,6 +564,7 @@ async fn serve_ready(
     robot: &ParticipantId,
     env: Arc<dyn Served>,
     options: &ServeOptions,
+    shutdown: &CancellationToken,
 ) -> Result<Arc<dyn LockstepHandler>, GymError> {
     let info = env_info(
         env.as_ref(),
@@ -571,7 +573,8 @@ async fn serve_ready(
     );
     let mut map = GymMap::new(info, GYM_HZ)?;
     let description = describe(robot, &mut map)?;
-    let handler: Arc<dyn LockstepHandler> = Arc::new(GymEnv::new(env, map));
+    let handler: Arc<dyn LockstepHandler> =
+        Arc::new(GymEnv::new(env, map).stopped_by(shutdown.clone()));
     ready.send_replace(Phase::Serving(Ready {
         handler: Arc::downgrade(&handler),
         description: Arc::new(description),
@@ -628,11 +631,9 @@ pub fn describe(robot: &ParticipantId, map: &mut GymMap) -> Result<LockstepDescr
 async fn plan_ahead(
     handler: &dyn LockstepHandler,
     plan: rlmesh_session::wire::LockstepPlan,
-) -> LockstepResult {
-    match handler.plan(plan).await {
-        Ok(()) => LockstepResult::Obs(Box::default()),
-        Err(err) => failure(&err),
-    }
+) -> Result<LockstepResult, GymError> {
+    handler.plan(plan).await?;
+    Ok(LockstepResult::Obs(Box::default()))
 }
 
 /// Plays `play`, its interim replies as `answers`, and returns its last.
@@ -640,12 +641,10 @@ async fn stream(
     handler: &dyn LockstepHandler,
     play: rlmesh_session::wire::LockstepPlay,
     answers: &mut Answers,
-) -> LockstepResult {
+) -> Result<LockstepResult, GymError> {
     let cancel = answers.token();
-    match handler.play(play, &mut Streamed(answers), &cancel).await {
-        Ok(ticks) => LockstepResult::Ticks(Box::new(ticks)),
-        Err(err) => failure(&err),
-    }
+    let ticks = handler.play(play, &mut Streamed(answers), &cancel).await?;
+    Ok(LockstepResult::Ticks(Box::new(ticks)))
 }
 
 /// A play's interim replies, as the channel's answers to its request.
@@ -753,24 +752,20 @@ async fn run(
     work: Work,
     arrived: std::time::Instant,
     answers: &mut Answers,
-) -> LockstepResult {
+) -> Result<LockstepResult, GymError> {
     let request = match work {
-        Work::Done(result) => return result,
+        Work::Done(result) => return Ok(result),
         Work::Render(lane) => {
-            return match handler.render(lane).await {
-                Ok(frame) => LockstepResult::Frame(frame.unwrap_or_default()),
-                Err(err) => failure(&err),
-            };
+            let frame = handler.render(lane).await?;
+            return Ok(LockstepResult::Frame(frame.unwrap_or_default()));
         }
         // Boxed, so a step's task is not sized for a plan's or a play's state.
         Work::Plan(plan) => return Box::pin(plan_ahead(handler, plan)).await,
         Work::Play(play) => return Box::pin(stream(handler, *play, answers)).await,
         Work::Request(request) => request,
     };
-    match timed(handler.handle(request), arrived, Duration::ZERO).await {
-        Ok(reply) => LockstepResult::Obs(Box::new(reply)),
-        Err(err) => failure(&err),
-    }
+    let reply = timed(handler.handle(request), arrived, Duration::ZERO).await?;
+    Ok(LockstepResult::Obs(Box::new(reply)))
 }
 
 async fn until_ready(mut ready: ReadyRx) -> Option<Ready> {
@@ -853,14 +848,14 @@ impl PairShared {
         work: Work,
         arrived: std::time::Instant,
         answers: &mut Answers,
-    ) -> LockstepResult {
+    ) -> Result<LockstepResult, GymError> {
         let lanes = match &work {
             Work::Request(Request::Reset(reset)) => reset.lanes.clone(),
             _ => Vec::new(),
         };
         self.resets().set(generation, &lanes, count, false);
         let result = run(handler, work, arrived, answers).await;
-        if matches!(result, LockstepResult::Obs(_)) {
+        if matches!(result, Ok(LockstepResult::Obs(_))) {
             self.resets().set(generation, &lanes, count, true);
         }
         result
@@ -878,8 +873,7 @@ impl PairShared {
             () = answers.cancelled() => return,
         };
         let Some(ready) = ready else {
-            answers.finish(Err(stopped()));
-            return;
+            return self.refuse_stopped(ticket, answers).await;
         };
         let work = match call.operation {
             Operation::EnvDescribe => {
@@ -899,8 +893,7 @@ impl PairShared {
             Operation::Env(LockstepRequest { op, .. }) => work(op),
         };
         let Some(ticket) = ticket else {
-            answers.finish(Err(stopped()));
-            return;
+            return self.refuse_stopped(ticket, answers).await;
         };
         tokio::select! {
             () = ticket.turn() => {}
@@ -919,8 +912,7 @@ impl PairShared {
             Phase::Binding | Phase::Stopped => None,
         };
         let Some(handler) = handler else {
-            answers.finish(Err(stopped()));
-            return;
+            return self.refuse_stopped(Some(ticket), answers).await;
         };
         let work = self.reset_first(call.generation, work, ready.description.lanes);
         let result = if matches!(work, Work::Request(Request::Reset(_))) {
@@ -936,13 +928,31 @@ impl PairShared {
         } else {
             run(handler.as_ref(), work, arrived, &mut answers).await
         };
+        if matches!(result, Err(GymError::Stopped)) {
+            return self.refuse_stopped(Some(ticket), answers).await;
+        }
         // The answer goes out before the ticket ends, so a stopping server that waits for an
         // idle queue has every answer of its last calls.
         answers.finish(Ok(Answer::Env(LockstepResponse {
             request_id: 0,
-            result,
+            result: result.unwrap_or_else(|err| failure(&err)),
         })));
         drop(ticket);
+    }
+
+    async fn refuse_stopped(&self, ticket: Option<admit::Ticket>, answers: Answers) {
+        let Some(ticket) = ticket else {
+            return answers.finish(Err(stopped()));
+        };
+        drop(ticket);
+        self.abandoned.send_modify(|n| *n += 1);
+        // A run ends at its first refusal, so it follows the steps other lanes are still in, as an
+        // answer: a refusal of the channel's own may overtake them.
+        self.admission.until_idle().await;
+        answers.finish(Ok(Answer::Env(LockstepResponse {
+            request_id: 0,
+            result: failure(&GymError::Stopped),
+        })));
     }
 }
 
@@ -1173,9 +1183,9 @@ impl PairLink {
                 result: LockstepResult::Failure(json),
                 ..
             }) => Err(
-                crate::lockstep::exchange::failure(json.as_bytes()).unwrap_or_else(|| {
-                    GymError::Malformed(format!("an env failure that does not read: {json}"))
-                }),
+                crate::lockstep::exchange::failure(json.as_bytes(), &self.robot).unwrap_or_else(
+                    || GymError::Malformed(format!("an env failure that does not read: {json}")),
+                ),
             ),
             Answer::Env(LockstepResponse { result, .. }) => Ok(result),
             other => Err(GymError::Malformed(format!(
@@ -1221,12 +1231,14 @@ impl PairLink {
                     result: LockstepResult::Failure(json),
                     ..
                 }))) => {
-                    return Err(crate::lockstep::exchange::failure(json.as_bytes())
-                        .unwrap_or_else(|| {
-                            GymError::Malformed(format!(
-                                "an env failure that does not read: {json}"
-                            ))
-                        }));
+                    return Err(
+                        crate::lockstep::exchange::failure(json.as_bytes(), &self.robot)
+                            .unwrap_or_else(|| {
+                                GymError::Malformed(format!(
+                                    "an env failure that does not read: {json}"
+                                ))
+                            }),
+                    );
                 }
                 Some(Ok(other)) => {
                     return Err(GymError::Malformed(format!("{other:?} answers a play")));
@@ -1465,7 +1477,7 @@ async fn reach_in_process(slot: Arc<Slot>, timeout: Duration) -> Result<Paired, 
                 "the in-process env to serve".into(),
             ))
         })?
-        .ok_or_else(|| GymError::Closed("the env stopped serving".into()))?;
+        .ok_or(GymError::Stopped)?;
     let busy_until = tokio::time::Instant::now() + BUSY_GRACE.min(timeout);
     while slot
         .held

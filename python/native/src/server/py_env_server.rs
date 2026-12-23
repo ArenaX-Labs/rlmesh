@@ -648,17 +648,6 @@ where
 {
     let grace = options.close_timeout.unwrap_or(DEFAULT_SHUTDOWN_GRACE);
     let env = Arc::new(env);
-    let stopping = Arc::new(std::sync::OnceLock::<std::time::Instant>::new());
-    let cancel = tokio_util::sync::CancellationToken::new();
-    let stop = {
-        let (shutdown, cancel) = (shutdown.clone(), cancel.clone());
-        let stopping = Arc::clone(&stopping);
-        tokio::spawn(async move {
-            shutdown.cancelled().await;
-            let _ = stopping.set(std::time::Instant::now());
-            cancel.cancel();
-        })
-    };
     let serve_result = binding
         .serve(
             Arc::clone(&env) as _,
@@ -671,20 +660,15 @@ where
                 announce,
                 stop_timeout: Some(grace),
             },
-            cancel,
+            shutdown.token(),
         )
         .await
         .map_err(|err| match err {
             rlmesh::lockstep::GymError::Unreachable(why) => ServeError::HostLost(why),
             other => ServeError::Failed(other.to_string()),
         });
-    stop.abort();
     // One budget from the shutdown on: the serve's stop spent part of it.
-    let close_timeout = Some(
-        stopping
-            .get()
-            .map_or(grace, |at| grace.saturating_sub(at.elapsed())),
-    );
+    let close_timeout = Some(shutdown.left_of(grace));
     let close_result = if close_env_on_shutdown {
         close_env(env, close_timeout).await
     } else {

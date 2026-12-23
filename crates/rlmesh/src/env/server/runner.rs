@@ -201,17 +201,6 @@ fn drive<E: Driven + Send + Sync + 'static>(
     let serve = move || -> Result<()> {
         runtime.block_on(async move {
             let environment = Arc::new(environment);
-            let stopping = Arc::new(std::sync::OnceLock::<std::time::Instant>::new());
-            let cancel = tokio_util::sync::CancellationToken::new();
-            let stop = {
-                let (shutdown, cancel) = (shutdown.clone(), cancel.clone());
-                let stopping = Arc::clone(&stopping);
-                tokio::spawn(async move {
-                    shutdown.cancelled().await;
-                    let _ = stopping.set(std::time::Instant::now());
-                    cancel.cancel();
-                })
-            };
             let options = crate::lockstep::ServeOptions {
                 workflow_edition: Some(workflow_edition),
                 driver_defaults: None,
@@ -222,21 +211,18 @@ fn drive<E: Driven + Send + Sync + 'static>(
                 stop_timeout: Some(close_timeout),
             };
             let serve_result = binding
-                .serve(Arc::clone(&environment) as _, options, cancel)
+                .serve(Arc::clone(&environment) as _, options, shutdown.token())
                 .await
                 .map_err(|err| match err {
                     crate::lockstep::GymError::Unreachable(why) => Error::Connection(why),
                     other => Error::server(other.to_string()),
                 });
-            stop.abort();
             // A transport failure begins stopping before close callbacks; later token firings cannot replace it.
             shutdown.trigger("serve ended");
             let close_result = if close_env_on_shutdown {
                 let close = async { crate::lockstep::Served::close(&*environment).await };
                 // One budget from the shutdown on: the serve's stop spent part of it.
-                let left = stopping.get().map_or(close_timeout, |at| {
-                    close_timeout.saturating_sub(at.elapsed())
-                });
+                let left = shutdown.left_of(close_timeout);
                 match await_close_with_timeout(close, Some(left)).await {
                     Ok(Ok(())) => Ok(()),
                     Ok(Err(err)) => Err(Error::Internal(err.message)),

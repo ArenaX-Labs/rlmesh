@@ -596,9 +596,7 @@ impl DirectLink {
     }
 
     fn handler(&self) -> Result<Arc<dyn LockstepHandler>, GymError> {
-        self.handler
-            .upgrade()
-            .ok_or_else(|| GymError::Closed("the env stopped serving".into()))
+        self.handler.upgrade().ok_or_else(|| GymError::Stopped)
     }
 
     /// Admits `work` on the handler once no earlier call on a lane of `lanes` is running,
@@ -859,7 +857,7 @@ impl ZenohLink {
                         Ok(response) if response.request_id == request_id => {
                             return match response.result {
                                 LockstepResult::Failure(json) => {
-                                    Err(failure(json.as_bytes())
+                                    Err(failure(json.as_bytes(), &self.robot)
                                         .unwrap_or(GymError::Timeout(timeout)))
                                 }
                                 result => Ok(result),
@@ -869,7 +867,7 @@ impl ZenohLink {
                         Err(err) => debug!(%err, "lockstep reply dropped"),
                     }
                 }
-                Err(err) => hint = failure(&payload_bytes(err.payload())),
+                Err(err) => hint = failure(&payload_bytes(err.payload()), &self.robot),
             }
         }
         Err(hint.unwrap_or_else(|| unanswered(&self.robot, started, timeout)))
@@ -893,10 +891,16 @@ pub(crate) fn unanswered(
 
 pub(crate) const ENDED_EARLY: Duration = Duration::from_millis(100);
 
-pub(crate) fn failure(json: &[u8]) -> Option<GymError> {
-    failure_from_json(json)
-        .filter(|f| !f.message.is_empty())
-        .map(GymError::Env)
+pub(crate) fn failure(json: &[u8], robot: &ParticipantId) -> Option<GymError> {
+    let failure = failure_from_json(json).filter(|f| !f.message.is_empty())?;
+    let stopped = GymError::Stopped.to_failure();
+    let stopped = (failure.code, &failure.message) == (stopped.code, &stopped.message);
+    Some(match stopped {
+        true => GymError::Closed(format!(
+            "the served env '{robot}' went away before it answered: its server was told to stop"
+        )),
+        false => GymError::Env(failure),
+    })
 }
 
 #[async_trait]

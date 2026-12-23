@@ -425,6 +425,7 @@ impl EnvServer {
     /// `close_env_on_shutdown`), or trigger the drain and join a started one,
     /// returning its serve error unless a `wait()` already returned it. Called
     /// from one of this server's own env callbacks, it only triggers the drain.
+    /// Either way the env finishes the reset or step it is in and gets no other.
     pub fn shutdown(&self) -> Result<()> {
         refuse_in_async_context("shutdown")?;
         self.shared.trigger_shutdown("local shutdown");

@@ -759,6 +759,7 @@ mod queued {
 mod play {
     use std::sync::atomic::Ordering;
 
+    use futures::{FutureExt as _, StreamExt as _};
     use rlmesh_session::channel::Serving;
     use rlmesh_session::channel::core::{
         Address as ChannelAddress, ChannelClient, ClientConfig, ClientHandshake, Clients, Incoming,
@@ -770,7 +771,7 @@ mod play {
         Transport, TransportConfig, TransportTuning, free_local_tcp_endpoints,
     };
     use rlmesh_session::wire::{
-        LockstepPlay, LockstepReset, LockstepTicks, PlayStop, SessionId, TenantId,
+        LockstepPlay, LockstepReset, LockstepStep, LockstepTicks, PlayStop, SessionId, TenantId,
     };
     use zenoh::query::ConsolidationMode;
 
@@ -814,17 +815,25 @@ mod play {
     }
 
     async fn served_over_pair(env: Arc<Ticker>, name: &str) -> (Paired, CancellationToken) {
+        let (paired, shutdown, _) = probed_over_pair(env, name).await;
+        (paired, shutdown)
+    }
+
+    async fn probed_over_pair(
+        env: Arc<Ticker>,
+        name: &str,
+    ) -> (Paired, CancellationToken, PairProbe) {
         let binding = bind_env(&format!("127.0.0.1:0/{name}"), false)
             .await
             .unwrap();
-        let address = binding.address();
+        let (address, probe) = (binding.address(), binding.pair_probe().unwrap());
         let shutdown = CancellationToken::new();
         tokio::spawn(binding.serve(env, ServeOptions::default(), shutdown.clone()));
         let paired = reach(&address, None, Duration::from_secs(10), false, None)
             .await
             .unwrap()
             .expect("over the pair");
-        (paired, shutdown)
+        (paired, shutdown, probe)
     }
 
     async fn reset(link: &Arc<dyn LockstepLink>, lanes: Vec<u32>) {
@@ -859,6 +868,110 @@ mod play {
         assert_eq!(last.end.unwrap().stop, PlayStop::Count);
         assert_eq!(env.steps.load(Ordering::SeqCst), 5);
         shutdown.cancel();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_ends_a_play_after_the_step_in_progress_and_every_played_tick_arrives() {
+        let go = Arc::new(tokio::sync::Semaphore::new(0));
+        let mut toy = Ticker::new(1, 100);
+        toy.chunk = Some(3);
+        toy.held_at = Some((3, Arc::clone(&go)));
+        let env = Arc::new(toy);
+        let gym = served(Arc::new(Ticker::new(1, 100)));
+        let (paired, shutdown) = served_over_pair(Arc::clone(&env), "stopped").await;
+        reset(&paired.link, Vec::new()).await;
+        let (link, whole) = (Arc::clone(&paired.link), play(&gym, Vec::new(), 0, 9));
+        let playing = tokio::spawn(async move {
+            let unsent = LockstepPlay {
+                observe_every: false,
+                max_reply_bytes: 0,
+                max_hold_us: u32::MAX,
+                ..whole
+            };
+            let mut out = Collect::default();
+            let ended = link.play(unsent, &mut out).await;
+            (ended, played(&out.ticks))
+        });
+        env.until_steps(3).await;
+        shutdown.cancel();
+        go.add_permits(1);
+
+        let (ended, ticks) = playing.await.unwrap();
+        let why = ended.expect_err("the env was stopped").to_string();
+        assert!(why.contains("went away before it answered"), "{why}");
+        assert_eq!(ticks, [0, 1, 2]);
+        assert_eq!(env.steps.load(Ordering::SeqCst), 3);
+        assert_eq!(env.plans.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_ends_the_plays_of_every_lane_and_no_tick_is_missing_or_made_up() {
+        let go = Arc::new(tokio::sync::Semaphore::new(0));
+        let mut toy = Ticker::new(3, 1000);
+        toy.held_at = Some((3, Arc::clone(&go)));
+        let env = Arc::new(toy);
+        let gym = served(Arc::new(Ticker::new(3, 1000)));
+        let (paired, shutdown) = served_over_pair(Arc::clone(&env), "stoppedlanes").await;
+        reset(&paired.link, vec![0, 1, 2]).await;
+        let plays: Vec<_> = (0..3)
+            .map(|lane| {
+                let (link, play) = (Arc::clone(&paired.link), play(&gym, vec![lane], 0, 8));
+                tokio::spawn(async move {
+                    let mut out = Collect::default();
+                    let ended = link.play(play, &mut out).await;
+                    assert!(ended.is_err(), "{ended:?}");
+                    played(&out.ticks)
+                })
+            })
+            .collect();
+        env.until_steps(9).await;
+        shutdown.cancel();
+        go.add_permits(3);
+        for play in plays {
+            assert_eq!(play.await.unwrap(), [0, 1, 2]);
+        }
+        assert_eq!(env.steps.load(Ordering::SeqCst), 9);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stopped_env_refuses_a_lane_only_once_the_steps_of_the_others_are_answered() {
+        let go = Arc::new(tokio::sync::Semaphore::new(0));
+        let mut toy = Ticker::new(2, 1000);
+        toy.held_at = Some((1, Arc::clone(&go)));
+        let env = Arc::new(toy);
+        let gym = served(Arc::new(Ticker::new(2, 1000)));
+        let (paired, shutdown, probe) = probed_over_pair(Arc::clone(&env), "refusedlast").await;
+        reset(&paired.link, vec![0, 1]).await;
+        let step = |lane: u32| {
+            let request = Request::Step(LockstepStep {
+                lanes: vec![lane],
+                commands: commands(&gym, &[1.0], 1),
+                ..LockstepStep::default()
+            });
+            let link = Arc::clone(&paired.link);
+            async move { (lane, link.call(request, None).await.is_ok()) }
+        };
+        let (stopped, once_stopped) = tokio::sync::oneshot::channel::<()>();
+        let refused = step(1);
+        let calls = [
+            step(0).boxed(),
+            async move {
+                once_stopped.await.unwrap();
+                refused.await
+            }
+            .boxed(),
+        ];
+        let calls = calls
+            .into_iter()
+            .collect::<futures::stream::FuturesUnordered<_>>();
+        let ended = tokio::spawn(calls.collect::<Vec<_>>());
+        env.until_steps(1).await;
+        shutdown.cancel();
+        stopped.send(()).unwrap();
+        probe.until_abandoned(1).await;
+        go.add_permits(1);
+        assert_eq!(ended.await.unwrap(), [(0, true), (1, false)]);
+        assert_eq!(env.steps.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

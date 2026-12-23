@@ -158,6 +158,7 @@ pub struct GymEnv {
     lanes: Arc<std::sync::Mutex<Vec<LaneTicks>>>,
     chunk: usize,
     off_runtime: bool,
+    stop: CancellationToken,
 }
 
 /// One lane's count, as plays are checked against it.
@@ -256,9 +257,18 @@ impl GymEnv {
             lanes: Arc::new(std::sync::Mutex::new(vec![LaneTicks::default(); num_envs])),
             chunk: crate::clock::declared_env_chunk(&map.info.contract).unwrap_or(1) as usize,
             off_runtime: env.steps_off_runtime(),
+            stop: CancellationToken::new(),
             env,
             map,
         }
+    }
+
+    /// Once `stop` has fired, no reset, step or plan reaches the env, nor another tick of a
+    /// play: each fails with [`GymError::Stopped`].
+    #[must_use]
+    pub fn stopped_by(mut self, stop: CancellationToken) -> Self {
+        self.stop = stop;
+        self
     }
 
     /// Tees every request and reply into a recording.
@@ -401,6 +411,13 @@ impl GymEnv {
         }
     }
 
+    fn refuse_stopped(&self) -> Result<(), GymError> {
+        match self.stop.is_cancelled() {
+            true => Err(GymError::Stopped),
+            false => Ok(()),
+        }
+    }
+
     /// Runs a played env call of the lanes at `picked` to its end whatever becomes of its play:
     /// on a task of its own, or on a blocking thread when the env's calls run on the runtime's
     /// workers. A call that panics or is lost fails those lanes before its result is read.
@@ -522,6 +539,7 @@ impl GymEnv {
             ));
         }
         let actions = self.actions(&plan.commands, plan.count as usize, lanes)?;
+        self.refuse_stopped()?;
         self.env
             .plan(&plan.lanes, actions)
             .await
@@ -582,6 +600,7 @@ impl GymEnv {
             let mut plan_ns = None;
             let chunk = self.chunk.max(1);
             if chunk > 1 && self.episode_tick(&play.lanes).is_multiple_of(chunk as u64) {
+                batch.unless(self.refuse_stopped(), out)?;
                 let block = actions[offset..count.min(offset + chunk)].to_vec();
                 let planned = std::time::Instant::now();
                 let env = Arc::clone(&self.env);
@@ -600,6 +619,7 @@ impl GymEnv {
                 }
                 plan_ns = ns(planned.elapsed());
             }
+            batch.unless(self.refuse_stopped(), out)?;
             let called = std::time::Instant::now();
             let stepping = {
                 let env = Arc::clone(&self.env);
@@ -732,6 +752,7 @@ impl GymEnv {
         let options =
             meta_json::optional_from_json(&reset.options_json).map_err(GymError::Malformed)?;
         let seeds = reset.seeds.iter().map(|s| *s as i64).collect();
+        self.refuse_stopped()?;
         let called = std::time::Instant::now();
         let ok = self
             .env
@@ -771,6 +792,7 @@ impl GymEnv {
         let actions = decode_leaf_slab(&leaves, space, lanes)
             .map_err(|e| GymError::env(ErrorCode::InvalidAction, e.to_string(), true))?;
         let decode_ns = ns(decoded.elapsed());
+        self.refuse_stopped()?;
         let called = std::time::Instant::now();
         let ok = self
             .env
@@ -991,6 +1013,18 @@ impl Batch {
             return Ok(());
         }
         out.send(self.take())
+    }
+
+    /// Fails with `refused`, once the ticks played before it are sent.
+    fn unless(
+        &mut self,
+        refused: Result<(), GymError>,
+        out: &mut (dyn TickOut + '_),
+    ) -> Result<(), GymError> {
+        if refused.is_err() {
+            self.flush(out)?;
+        }
+        refused
     }
 
     fn finish(&mut self, played: u32, stop: PlayStop) -> LockstepTicks {

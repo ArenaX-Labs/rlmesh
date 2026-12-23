@@ -51,6 +51,8 @@ pub(crate) struct Ticker {
     /// in one poll does.
     pub(crate) holds_thread: Vec<(u64, Duration)>,
     pub(crate) fail_at: Option<u64>,
+    /// Step `n` (1-based) of each lane, once counted, waits for a permit.
+    pub(crate) held_at: Option<(u64, Arc<tokio::sync::Semaphore>)>,
     /// The next reset fails once it has reset its first lane.
     pub(crate) reset_fails: std::sync::atomic::AtomicBool,
     /// Step `n` (1-based) panics.
@@ -79,6 +81,7 @@ impl Ticker {
             render_pause: Duration::ZERO,
             holds_thread: Vec::new(),
             fail_at: None,
+            held_at: None,
             reset_fails: false.into(),
             panics_at: None,
             plan_panics: false,
@@ -190,6 +193,13 @@ impl Served for Ticker {
         }
         let n = self.steps.fetch_add(1, Ordering::SeqCst) + 1;
         self.stepped.notify_waiters();
+        if let Some((at, go)) = &self.held_at {
+            let lane = self.picked(lanes)[0];
+            let tick = self.state.lock().unwrap()[lane].0 + 1;
+            if tick == *at {
+                go.acquire().await.unwrap().forget();
+            }
+        }
         assert_ne!(self.panics_at, Some(n), "the toy panicked");
         if self.fail_at == Some(n) {
             return Err(EnvironmentError {
@@ -489,6 +499,42 @@ async fn a_cancelled_play_stops_between_ticks() {
         .await;
     assert!(matches!(stopped, Err(GymError::Closed(_))), "{stopped:?}");
     assert_eq!(env.steps.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn a_stopped_server_s_env_gets_no_reset_step_or_plan() {
+    let mut toy = Ticker::new(1, 100);
+    toy.chunk = Some(1);
+    let env = Arc::new(toy);
+    let stop = CancellationToken::new();
+    let gym = served(Arc::clone(&env)).stopped_by(stop.clone());
+    let step = || {
+        Request::Step(LockstepStep {
+            commands: commands(&gym, &[1.0], 1),
+            ..LockstepStep::default()
+        })
+    };
+    gym.handle(step()).await.unwrap();
+    let before = env.state.lock().unwrap().clone();
+
+    stop.cancel();
+    let plan = LockstepPlan {
+        count: 1,
+        commands: commands(&gym, &[1.0], 1),
+        ..LockstepPlan::default()
+    };
+    let refused = [
+        gym.handle(step()).await.map(drop),
+        gym.handle(Request::Reset(LockstepReset::default()))
+            .await
+            .map(drop),
+        gym.plan(plan).await,
+    ];
+    for refused in refused {
+        assert!(matches!(refused, Err(GymError::Stopped)), "{refused:?}");
+    }
+    assert_eq!(*env.state.lock().unwrap(), before);
+    assert!(env.plans.lock().unwrap().is_empty());
 }
 
 #[tokio::test(start_paused = true)]

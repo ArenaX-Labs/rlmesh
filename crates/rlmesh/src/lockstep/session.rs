@@ -456,11 +456,12 @@ impl LockstepBinding {
         let host = (options.announce.is_some() && !self.placed.hosts())
             .then(|| (self.participant.host_present(), self.address.session.base));
         serve_while_hosted(host, &shutdown, |stop| {
+            let stopped = stop.clone();
             self.serve_map(&robot_json, options, stop, false, move |declared| {
                 let mut map = map;
                 map.bind_channels(&declared.parts)?;
                 let lanes = map.info.contract.num_envs.max(1) as usize;
-                let mut served = GymEnv::new(env, map);
+                let mut served = GymEnv::new(env, map).stopped_by(stopped);
                 if let Some(tee) = declared.tee {
                     served = served.with_tee(Tee::new(tee, declared.parts, lanes, TICK_NS));
                 }

@@ -36,6 +36,9 @@ pub enum GymError {
     /// The link is gone.
     #[error("the lockstep link is closed: {0}")]
     Closed(String),
+    /// The env's server was told to stop, so the call never reached the env.
+    #[error("the env stopped serving")]
+    Stopped,
     /// A bad address or configuration.
     #[error("{0}")]
     Config(String),
@@ -68,6 +71,7 @@ impl GymError {
             Self::Env(error) => error.clone(),
             Self::Refused(message) => failure(ErrorCode::NotReady, message.clone()),
             Self::Malformed(message) => failure(ErrorCode::InvalidAction, message.clone()),
+            Self::Stopped => failure(ErrorCode::Closed, self.to_string()),
             other => failure(ErrorCode::Internal, other.to_string()),
         }
     }
@@ -95,7 +99,7 @@ impl GymError {
     pub fn is_transient(&self) -> bool {
         match self {
             Self::Env(error) => error.is_recoverable,
-            Self::Timeout(_) | Self::Closed(_) | Self::Unreachable(_) => true,
+            Self::Timeout(_) | Self::Closed(_) | Self::Stopped | Self::Unreachable(_) => true,
             Self::Session(error) => session_transient(error),
             Self::Map(_)
             | Self::Malformed(_)
