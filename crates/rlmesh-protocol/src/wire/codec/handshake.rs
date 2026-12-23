@@ -1,5 +1,5 @@
-use super::convert::{priority_from_pb, priority_to_pb};
-use super::ctl::{status_from_pb, status_to_pb};
+use super::convert::{bytes32, priority_from_pb, priority_to_pb};
+use super::ctl::{error_from_pb, error_to_pb};
 use super::pb;
 use crate::prelude::*;
 
@@ -40,10 +40,7 @@ pub fn encode_handshake_reply(reply: &Result<Vec<u8>, CtlError>) -> Vec<u8> {
     use pb::handshake_reply::Result as Answer;
     let result = match reply {
         Ok(noise) => Answer::Noise(Bytes::copy_from_slice(noise)),
-        Err(err) => Answer::Error(pb::CtlError {
-            status: status_to_pb(err.status) as i32,
-            message: err.message.clone(),
-        }),
+        Err(err) => Answer::Error(error_to_pb(err)),
     };
     pb::HandshakeReply {
         result: Some(result),
@@ -53,10 +50,11 @@ pub fn encode_handshake_reply(reply: &Result<Vec<u8>, CtlError>) -> Vec<u8> {
 }
 
 pub fn encode_handshake_refusal_with_suites(refusal: &CtlError, suites: &[u32]) -> Vec<u8> {
-    let mut reply = pb::HandshakeReply::decode(&encode_handshake_reply(&Err(refusal.clone()))[..])
-        .unwrap_or_default();
-    reply.suites = suites.to_vec();
-    reply.encode_to_vec()
+    pb::HandshakeReply {
+        result: Some(pb::handshake_reply::Result::Error(error_to_pb(refusal))),
+        suites: suites.to_vec(),
+    }
+    .encode_to_vec()
 }
 
 /// Empty for msg 2, a refusal naming none or more than 8, and bytes that are not a reply.
@@ -75,9 +73,7 @@ pub fn decode_handshake_reply(buf: &[u8]) -> Result<Result<Vec<u8>, CtlError>, W
     match pb::HandshakeReply::decode(buf)?.result {
         Some(Answer::Noise(noise)) => Ok(Ok(noise.to_vec())),
         Some(Answer::Error(err)) => {
-            let mut refusal = status_from_pb(err.status, err.message)
-                .err()
-                .unwrap_or_else(|| CtlError::new(CtlStatus::InvalidRequest, "a refusal with OK"));
+            let mut refusal = error_from_pb(err);
             if names_revision_mismatch(&refusal.message) {
                 refusal.status = CtlStatus::Incompatible;
             }
@@ -116,9 +112,7 @@ pub fn decode_handshake_accept(buf: &[u8]) -> Result<HandshakeAccept, WireError>
             0 => None,
             raw => Some(priority_from_pb(raw)?),
         },
-        host_sign_key: accept.host_sign_key[..].try_into().map_err(|_| {
-            WireError::malformed("handshake accept", "host_sign_key is not 32 bytes")
-        })?,
+        host_sign_key: bytes32("handshake accept", "host_sign_key", &accept.host_sign_key)?,
         host_instance: accept.host_instance,
         up_key_id: accept.up_key_id,
         down_key_id: accept.down_key_id,
