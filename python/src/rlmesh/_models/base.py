@@ -1372,7 +1372,8 @@ class ModelBase(Generic[ObsT, ActT]):
 
             episodes: Env only. How many episodes the result holds. Default: one,
                 or one for each seed. ``0`` gives an empty result.
-            seeds: Env only. One reset seed for each episode.
+            seeds: Env only. One reset seed for each episode. A vectorized env
+                takes any number of them, unless it resets its episodes by itself.
             max_episode_steps: Env only. Truncates an episode. Without a cap,
                 the runtime truncates one at 100,000 steps.
             max_episode_seconds: Env only. Truncates an episode by time.
