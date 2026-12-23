@@ -444,7 +444,12 @@ test("a Worker that cannot start fails connect at once, saying so", async () => 
 });
 
 test("the session's end is told to every loop, and the gateway exits", async () => {
-  const loop = first(parts.gripper.samples(), () => false);
+  let heard = 0;
+  const loop = first(parts.gripper.samples(), () => {
+    heard += 1;
+    return false;
+  });
+  await until("the loop to run", () => heard);
   const exited = new Promise((resolve) => gateway.once("exit", resolve));
   await arm.robot.close();
   await host.close();
