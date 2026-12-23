@@ -1,12 +1,4 @@
-"""The :class:`Recorder` -- capture eval runs, export a portable bundle.
-
-:meth:`Recorder.add` records from a :class:`~rlmesh.RunResult` (from
-``rlmesh.run`` or a :class:`~rlmesh.Binding` stepped by hand).
-:meth:`Recorder.capture` returns a
-:class:`~rlmesh.RunHooks` for live per-episode capture (and media) on the
-Python-driven paths. Either way, :meth:`Recorder.export` writes a
-portable ``rlmesh.result.v1`` bundle.
-"""
+"""The :class:`Recorder`."""
 
 from __future__ import annotations
 
@@ -40,28 +32,23 @@ def _now_iso() -> str:
 
 
 class Recorder:
-    """Accumulates recorded workloads and exports them as one bundle.
+    """Records runs and exports them as one bundle.
 
-    Each :meth:`add` / :meth:`capture` starts a new workload (one model x env x
-    task cell). A single ``capture`` hooks object may drive several ``run`` calls;
-    their episodes accumulate into that one workload, uniquely indexed.
+    Each :meth:`add` or :meth:`capture` starts a workload: one model on one task of an env. Several
+    runs with the same ``capture`` hooks go into one workload.
 
-    Example -- metrics only, path-agnostic::
+    Example, results only::
 
         rec = rlmesh.Recorder()
         result = rlmesh.run(model, env, episodes=50)
         rec.add(result, model="smolvla", env="libero", task="libero-spatial-0")
         rec.export("results/run.zip")
 
-    Example -- with media::
+    Example, with video::
 
         rec = rlmesh.Recorder()
-        rlmesh.run(
-            model,
-            env,
-            episodes=50,
-            hooks=rec.capture(model="smolvla", env="libero", task="libero-spatial-0"),
-        )
+        hooks = rec.capture(model="smolvla", env="libero", task="libero-spatial-0")
+        rlmesh.run(model, env, episodes=50, hooks=hooks)
         rec.export("results/run.zip")
     """
 
@@ -76,13 +63,9 @@ class Recorder:
     ) -> None:
         """Create a recorder.
 
-        Captured frames are encoded to mp4. ``codec="av1"`` (the default)
-        encodes in process (pure Rust, no ffmpeg); ``codec="h264"`` plays in
-        every browser and runs the ``ffmpeg`` you installed (``ffmpeg`` on
-        ``PATH``, or this path), which must have libx264: rlmesh ships no
-        H.264 encoder. A missing one raises :class:`RuntimeError` here. ``fps``
-        sets the recorded playback rate and ``quality`` (1..=100, higher is
-        better/larger, AV1 only) trades file size against fidelity.
+        ``codec="av1"`` encodes in this process. ``"h264"``, which every browser plays, needs an
+        ``ffmpeg`` with libx264 on ``PATH`` or at the path given, and raises :class:`RuntimeError` without
+        it. ``quality`` is 1 to 100, for AV1 only.
         """
         if (
             not isinstance(fps, int)  # pyright: ignore[reportUnnecessaryIsInstance]
@@ -107,12 +90,12 @@ class Recorder:
 
     @property
     def result_set_id(self) -> str:
-        """The locally minted id anchoring this bundle (re-upload dedupe key)."""
+        """The bundle's id, by which an upload knows it again."""
         return self._result_set.result_set_id
 
     @property
     def workloads(self) -> tuple[WorkloadRecord, ...]:
-        """The workloads recorded so far, in the order they were started."""
+        """The workloads so far."""
         return tuple(self._result_set.workloads)
 
     def _new_workload(
@@ -141,11 +124,9 @@ class Recorder:
         config: dict[str, Any] | None = None,
         included_in_metrics: bool = True,
     ) -> WorkloadRecord:
-        """Record a completed :class:`~rlmesh.RunResult` as a new workload (no media).
+        """Record a finished run as a new workload, without media.
 
-        The post-hoc path -- works for any run's return value, including pure
-        ``rlmesh.run``. For video/frames, use :meth:`capture` instead. A run
-        on ``Clock.wall()`` has no episodes and raises ``ValueError``.
+        A run on ``Clock.wall()`` has no episodes and raises ``ValueError``.
         """
         if result.wall is not None:
             raise ValueError(NO_EPISODES)
@@ -175,28 +156,14 @@ class Recorder:
         included_in_metrics: bool = True,
         session: object = None,
     ) -> RunHooks:
-        """A :class:`~rlmesh.RunHooks` that records a live run into a new workload.
+        """Hooks that record a run into a new workload, with video.
 
-        Frame sourcing:
+        ``cameras`` names image roles, or ``"render"`` for the env's ``render()``. By default it is
+        everything the live viewer would offer; ``[]`` records results only, which a vector env needs. A
+        run reaches ``render()`` only for a local env object or a binding.
 
-        * By default the recorded sources are auto-discovered on the first step
-          from the run context driving the hooks (received via
-          :meth:`~rlmesh.RunHooks.on_run_start`): the env's ``render()`` frame
-          (when it exposes an rgb render mode) plus every declared image role,
-          each to its own video -- exactly the sources the live viewer offers,
-          under the same labels.
-        * ``cameras`` -- explicit sources to record each step: env image roles
-          (read as HWC) and/or ``"render"`` for the env's ``render()`` frame.
-          ``cameras=[]`` opts out of frames entirely (metrics only).
-        * ``binding`` -- a :class:`~rlmesh.RunContext`, only needed when
-          driving the hooks by hand (outside a run or a binding); an explicitly
-          passed one also wins over the running loop's. The ``render()`` frame
-          is reachable on a binding and, on ``Model.run``, for a local env
-          object; a vector env is refused unless ``cameras=[]``.
-
-        ``video_info_keys`` name the step-``info`` keys checked for an env-produced
-        video file path (the env renders its own video); the file is copied into the
-        bundle. Recorded frames are encoded to AV1 mp4 in process.
+        ``binding`` is for hooks you call yourself, outside a run. ``video_info_keys`` are the ``info`` keys
+        under which an env names a video of its own, which is copied.
         """
         if session is not None:
             from .._upgrade import removed
@@ -229,20 +196,12 @@ class Recorder:
         config: dict[str, Any] | None = None,
         included_in_metrics: bool = True,
     ) -> RunHooks:
-        """A :class:`~rlmesh.RunHooks` that records a run's artifact tree (Experimental).
+        """Hooks that record a run's artifact tree into a new workload (Experimental).
 
-        Writes the artifact tree under
-        ``workloads/cNNNN/attempts/a001/`` in the bundle: per episode
-        ``episodes/epNNNNNN/episode.json`` (seed, trial, verdict, timing,
-        invariant flags), ``trajectory.parquet`` and
-        ``video/{camera}.{stream}.mp4``, and the run's
-        ``telemetry/windows.jsonl``; the document carries the machine's
-        hardware stamp. ``spec`` configures recording
-        (``{"video": {...}, "trajectory": {...}}``); the default records no
-        video, and a trajectory of reward, info and step timing (no
-        observations or actions) for every episode. Raw and perturbed streams
-        differ only under a ``transform_observation`` / ``transform_action``
-        hook. Runs only, not a manual :meth:`Model.bind <rlmesh.Model.bind>`.
+        Per episode: ``episode.json``, ``trajectory.parquet`` and videos, under
+        ``workloads/cNNNN/attempts/a001/`` of the bundle. ``spec`` configures it
+        (``{"video": {...}, "trajectory": {...}}``); by default there is no video, and the trajectory has
+        reward, info and timing only. For runs, not for :meth:`Model.bind <rlmesh.Model.bind>`.
         """
         from .._rlmesh import PyEpisodeArtifacts
 
@@ -276,7 +235,7 @@ class Recorder:
         )
 
     def to_dict(self, *, recorded_at: str | None = None) -> dict[str, Any]:
-        """The ``rlmesh.result.v1`` document as a JSON-native dict."""
+        """The ``rlmesh.result.v1`` document."""
         document = self._result_set.to_dict(recorded_at=recorded_at or _now_iso())
         for workload, out in zip(
             self._result_set.workloads, document["workloads"], strict=True
@@ -300,8 +259,7 @@ class Recorder:
     ) -> Path:
         """Write the bundle to ``path`` and return it.
 
-        Writes a folder by default, or a zip when ``path`` ends ``.zip`` or
-        ``archive`` is ``True`` / ``"zip"``. ``archive=False`` forces a folder.
+        A folder, or a zip when ``path`` ends in ``.zip`` or ``archive`` is ``True`` or ``"zip"``.
         """
         if self._stager.closed and self._stager.assets:
             raise RuntimeError(
@@ -316,11 +274,7 @@ class Recorder:
         )
 
     def close(self) -> None:
-        """Remove the temp staging dir holding captured frame stacks. Idempotent.
-
-        Call after :meth:`export`. Staged files are also under the OS temp dir, so a
-        missed ``close`` is cleaned by the OS eventually.
-        """
+        """Remove the temporary files. Export first."""
         self._stager.cleanup()
 
     def __enter__(self) -> Recorder:

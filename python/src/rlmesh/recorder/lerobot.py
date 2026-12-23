@@ -1,32 +1,19 @@
 """Export recordings as a LeRobot dataset.
 
-:func:`export` takes a recording, an MCAP file
-(:class:`rlmesh.recorder.SessionRecorder`'s) or a directory of segments (what
-``rlmesh host`` records under ``rolling/{session}/``, or an incident it kept),
-and writes it as one episode of ``task``.
-
-The episode is resampled at ``fps`` on capture time (session time, as the
-recorder mapped each sample's capture), not on when the recorder received
-it. A frame holds every stream's newest sample captured at or before the
-frame's time:
-
-- ``observation.state``: the numeric streams, but the ``_applied`` ones, of
-  the robots the recorded actions drive, flattened and concatenated in
-  topic order. Another robot's streams (a leader arm's) are left out unless
-  named in ``state``, which replaces the selection. Left out when there are
-  none: a robot with no state stream (a gimbal's servos, driven open loop)
-  still exports.
-- ``action``: every ``_applied`` stream, what the edges dispatched. An edge
-  that holds dispatches nothing; its last action carries over, so one idle
-  robot never drops the others' frames.
-- ``observation.images.{path}``: every camera, as video.
-
-Frames before every stream has a value are left out. Recordings are decoded
-as they are read, one segment held at a time. The dataset is written through the
-``lerobot`` package (``pip install lerobot``), in the format that package
-writes. The exporter needs NumPy (``pip install "rlmesh[numpy]"``)::
+:func:`export` writes one recording, an MCAP file or a directory of segments, as one episode::
 
     python -m rlmesh.recorder.lerobot RECORDING OUT --repo-id me/gimbal --task "track faces"
+
+A frame holds every stream's newest sample captured at or before its time; frames before every
+stream has a value are left out.
+
+- ``observation.state``: the numbers of the robots that the recorded actions drive, in topic
+  order. Name others, such as a leader arm's, in ``state``. Left out when there are none.
+- ``action``: every ``_applied`` stream, what the edges dispatched. An edge that holds dispatches
+  nothing: its last action carries over, so one idle robot never drops the others' frames.
+- ``observation.images.{path}``: every camera, as video.
+
+It needs NumPy and the ``lerobot`` package, whose format it writes.
 """
 
 from __future__ import annotations
@@ -54,8 +41,7 @@ __all__ = ["export"]
 #: ``(name, dtype, shape, bytes)``, as :meth:`V2Recorder.samples` gives it.
 _Fields = list[tuple[str, str, list[int], bytes]]
 
-#: How late a sample may reach the recorder after its capture and still be
-#: placed by its capture time: samples are reordered within this window.
+#: How long after its capture a sample may arrive and still be placed by it.
 REORDER_NS = 1_000_000_000
 
 
@@ -69,7 +55,6 @@ def _is_image(fields: _Fields) -> bool:
 
 
 def _width(fields: _Fields) -> int:
-    """How many numbers ``fields`` flatten to (text left out)."""
     return sum(
         int(np.prod(shape)) if shape else 1
         for _, dtype, shape, _ in fields
@@ -103,11 +88,10 @@ def _names(topic: str, fields: _Fields) -> list[str]:
 def _by_capture(
     samples: Iterable[tuple[str, int, int, _Fields]],
 ) -> Iterator[tuple[int, str, _Fields] | int]:
-    """Samples as ``(capture_ns, topic, fields)`` in capture order, and watermarks.
+    """Samples in capture order, and watermarks: every sample up to one has been yielded.
 
-    A watermark (an ``int``) follows each sample read: every sample
-    captured at or before it has been yielded by then. Samples reach the recorder in log order, up to :data:`REORDER_NS` after
-    their capture; a later one is placed when it arrives.
+    Samples arrive in log order, up to :data:`REORDER_NS` after their capture; a later one is placed
+    when it arrives.
     """
     heap: list[tuple[int, int, str, _Fields]] = []
     order = itertools.count()
@@ -126,11 +110,7 @@ def _by_capture(
 def _frames(
     source: Path, fps: int, *, images: bool = True
 ) -> Iterator[dict[str, _Fields]]:
-    """The newest fields per topic at each frame time of the recording ``source``.
-
-    An ``_applied`` tick that dispatched nothing keeps the topic's last
-    dispatched fields; until the first, the topic has none.
-    """
+    """A tick that dispatched nothing keeps the topic's last fields; until the first it has none."""
     step = round(1e9 / fps)
     at: int | None = None
     latest: dict[str, _Fields] = {}
@@ -161,7 +141,6 @@ def _frames(
 def _layout(
     first: dict[str, _Fields], state: Sequence[str] | None
 ) -> tuple[list[str], list[str], dict[str, str]]:
-    """State topics, action topics and camera topics (by feature key)."""
     robots = {topic.split("/", 1)[0] for topic in first}
     numeric = sorted(
         t for t, f in first.items() if f and not _is_image(f) and _width(f)
@@ -191,10 +170,8 @@ def export(
 ) -> int:
     """Write the recording ``source`` as a LeRobot dataset at ``out``.
 
-    Returns how many episodes were written: 1, or 0 when no frame has a
-    value for every stream. ``task`` names the episode. ``state`` names the
-    ``{robot}/{path}`` streams of ``observation.state``, in place of those
-    of the robots the actions drive.
+    Returns the episodes written: 1, or 0 when no frame has a value for every stream. ``state`` names
+    the ``{robot}/{path}`` streams of ``observation.state``.
     """
     lerobot: Any = importlib.import_module("lerobot.datasets.lerobot_dataset")
     recording = Path(source)

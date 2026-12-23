@@ -1,4 +1,4 @@
-"""Recording a session to MCAP, and reading a recording back."""
+"""Recording a robot's session to MCAP, and reading a recording back."""
 
 from __future__ import annotations
 
@@ -18,16 +18,12 @@ if TYPE_CHECKING:
 
 
 class SessionRecorder:
-    """An MCAP recording of the session, attached as an observer.
+    """Records a session to an MCAP file, until :meth:`close`.
 
-    Records every robot's streams (``/{robot}/{path}``, with the edge's
-    ``/{robot}/{path}/_applied``), every action chunk sent to an edge
-    (``/{robot}/{path}/_chunks``), the authority and binding changes
-    (``/_session/authority``, ``/_session/bindings``) and the host's health
-    (``/_session/health``: every link, edge refusal and observer report),
-    each envelope as it travelled. It declares no delivery contract: a stream a model reads at
-    ``latest@R`` is recorded at the rate it is published. Use it as a
-    context manager, or :meth:`close` to finish the file.
+    It holds every robot's streams (``/{robot}/{path}``), what the edges dispatched (``.../_applied``)
+    and were sent (``.../_chunks``), who held the robot (``/_session/authority``, ``/_session/bindings``)
+    and the host's health. A stream that a model reads at ``latest@R`` is recorded at the rate it is
+    published.
     """
 
     def __init__(
@@ -66,11 +62,9 @@ class SessionRecorder:
 
 
 def read_recording(path: str | os.PathLike[str]) -> dict[str, Any]:
-    """Read a recording back: messages per topic, time ordering, the lease timeline.
+    """Read a recording back.
 
-    ``topics`` maps each topic to its ``schema``, ``messages``,
-    ``log_time_monotonic``, ``publish_time_monotonic`` and ``undecodable``
-    count; ``leases`` lists every lease change (``part``, ``holder``,
-    ``priority``, ``token``) in order.
+    ``topics`` has each topic's ``schema``, ``messages``, ``undecodable`` count and whether its times
+    only go up; ``leases`` lists every lease change in order.
     """
     return V2Recorder.read(os.fspath(path))

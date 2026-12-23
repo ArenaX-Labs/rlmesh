@@ -1,18 +1,4 @@
-"""Live capture: a :class:`~rlmesh.RunHooks` that records into a workload.
-
-Used as ``run(hooks=...)`` / ``bind(hooks=...)``. It observes the eval and, per
-episode, records the outcome plus any media the env exposes -- per-step image frames
-read through the run's own reader and streamed straight into a native AV1 writer (one
-frame in memory at a time), and/or an env-produced video file whose path the env
-leaves in the step ``info`` (that path comes from the env, which may be remote, so it
-is copied only when it names a regular file inside the run directory). The env's
-``render()`` frame is captured when the run can reach it: always on a binding, and on
-``Model.run`` for a local env object (not an address target).
-Frames come from one env: a vector env is refused unless ``cameras=[]``.
-
-All capture is best-effort: a camera that fails to read or encode is warned once and
-dropped, and the episode's outcome is still recorded -- capture never aborts the run.
-"""
+"""The hooks that record a run. A failure in them warns and drops the camera; it never ends the run."""
 
 from __future__ import annotations
 
@@ -42,24 +28,16 @@ if TYPE_CHECKING:
 
 @dataclass
 class _Cam:
-    """A camera's in-flight AV1 writer plus where its file will land in the bundle."""
-
     writer: PyVideoWriter
     staged: str
     rel: str
 
 
 def _local_video_path(source: str) -> str | None:
-    """The env-supplied video path, if it is a real file inside the run directory.
+    """The env's video path, only if it is a file inside the run directory.
 
-    ``video_keys`` reads a path out of a (possibly remote, possibly untrusted) env's
-    step ``info``, and the recorder copies that file verbatim into the exported
-    bundle -- so an env could otherwise name any file the eval process can read.
-    The path is resolved against the run directory and accepted only if it stays
-    inside it and names a regular file: an absolute path elsewhere, a ``..``
-    escape, a symlink pointing out, and a directory or device are all refused.
-    A path the OS itself rejects (an embedded NUL) and a run directory that has
-    gone away are refused the same way, never raised out of the calling hook.
+    The env may be remote and names the path itself: without this check it could have any file this
+    process can read copied into the bundle, by an absolute path, ``..`` or a symlink.
     """
     if not source:
         return None
@@ -74,12 +52,7 @@ def _local_video_path(source: str) -> str | None:
 
 
 def _warn(message: str) -> None:
-    """Emit a best-effort recorder warning that never propagates.
-
-    Capture must never abort the run (the module contract), so even under
-    warnings-as-errors (``python -W error``) a degradation notice must not raise
-    out of a hook and kill the eval.
-    """
+    """Never raises, also under ``python -W error``: a warning must not end the run."""
     try:
         warnings.warn(message, stacklevel=3)
     except Exception:
@@ -87,10 +60,7 @@ def _warn(message: str) -> None:
 
 
 class CaptureHooks(RunHooks):
-    """Accumulate episodes (and streamed media) into one :class:`WorkloadRecord`.
-
-    Internal to the recorder; construct one via :meth:`Recorder.capture`, not directly.
-    """
+    """Made by :meth:`Recorder.capture`."""
 
     def __init__(
         self,
@@ -115,7 +85,6 @@ class CaptureHooks(RunHooks):
         self._binding = binding
         self._video_keys = video_keys
         self._included = included_in_metrics
-        #: An explicit ``cameras`` list (even empty) is honored; ``None`` defers discovery to the first step.
         self._resolved = cameras is not None
         self._explicit = cameras is not None
         self._render: Callable[[], object] | None = None
@@ -128,12 +97,7 @@ class CaptureHooks(RunHooks):
         self._render_warned = False
 
     def on_run_start(self, context: RunContext) -> None:
-        """Adopt the run's context, so ``capture(binding=...)`` is optional.
-
-        An explicitly passed context wins (a hand-driven loop can still wire
-        one in); otherwise the running loop's context is used for source
-        discovery and the ``render()`` frame.
-        """
+        """Take the run's context, unless ``capture`` was given one."""
         if getattr(getattr(context, "_core", None), "on_wall_clock", False):
             raise ValueError(NO_EPISODES)
         if self._binding is None:
@@ -164,7 +128,6 @@ class CaptureHooks(RunHooks):
         return self._render
 
     def _discover(self) -> FrameSources:
-        """The run's frame sources, via the viewer's own discovery."""
         binding = self._binding
         if binding is None:
             return FrameSources(roles=(), render_label=None, render=None)
@@ -193,12 +156,7 @@ class CaptureHooks(RunHooks):
     def _read_source(
         self, event: StepEvent, camera: str
     ) -> tuple[Any, int, int, int] | None:
-        """Read one camera's frame for this step, or ``None``.
-
-        An explicit ``"render"`` camera prefers a declared image role of that
-        name (mirroring auto-discovery, where a role named ``render`` is never
-        shadowed) and only falls back to the env ``render()`` thunk.
-        """
+        """``"render"`` means a role of that name first, then the env's ``render()``."""
         if camera == self._render_camera:
             if self._explicit:
                 frame = read_frame(event, camera)
@@ -327,10 +285,6 @@ class CaptureHooks(RunHooks):
         self._video_path = None
 
     def _adopt_episode(self) -> list[MediaRef]:
-        """Bundle the tree's record of the episode that just ended.
-
-        Its files join the bundle and its videos the episode's media.
-        """
         if self._tree is None:
             return []
         tap, root, prefix = self._tree

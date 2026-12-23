@@ -1,10 +1,4 @@
-"""The ``rlmesh.result.v1`` document model.
-
-Plain dataclasses use :class:`~rlmesh.EpisodeResult` vocabulary
-(``reward``/``steps``/``duration_s``/``success``). Every ``to_dict`` emits
-JSON-native values only (str/int/float/bool/None/list/dict), so
-:func:`json.dump` needs no custom encoder.
-"""
+"""The ``rlmesh.result.v1`` document."""
 
 from __future__ import annotations
 
@@ -20,14 +14,7 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class MediaRef:
-    """A per-episode media asset referenced by a bundle-relative ``path``.
-
-    ``kind="video"`` is a video file living in the bundle at ``path`` -- either
-    recorded from the env's image observations (AV1 mp4, encoded in process) or an
-    env-produced container carried verbatim. ``frame_count``/``width``/``height``/``fps``
-    are filled for recorded videos. This is just the manifest row; the bytes are in the
-    bundle.
-    """
+    """A video of an episode, at ``path`` in the bundle; the sizes are known for recorded ones."""
 
     camera: str
     kind: str
@@ -59,12 +46,9 @@ class MediaRef:
 
 @dataclass(frozen=True)
 class EpisodeRecord:
-    """One episode's outcome plus any media captured for it.
+    """One episode's outcome and its media, as in :class:`rlmesh.EpisodeResult`.
 
-    Fields mirror :class:`rlmesh.EpisodeResult`. ``included_in_metrics`` (default
-    ``True``) lets a caller mark warmup/discarded episodes so aggregates and
-    viewers skip them. ``end_reason`` is why a run hook ended the episode, as
-    :attr:`rlmesh.EpisodeResult.end_reason`.
+    ``included_in_metrics=False`` leaves a warm-up or discarded episode out of the metrics.
     """
 
     index: int
@@ -88,12 +72,7 @@ class EpisodeRecord:
         included_in_metrics: bool = True,
         media: tuple[MediaRef, ...] = (),
     ) -> EpisodeRecord:
-        """Build a record from a :class:`~rlmesh.EpisodeResult` (drops op-latency).
-
-        ``index`` overrides the per-run episode index with a workload-stable one, so
-        episodes from several ``run`` calls into one workload stay uniquely keyed
-        within the bundle. Defaults to the result's own index.
-        """
+        """``index`` replaces the run's own, so that several runs in one workload stay apart."""
         return cls(
             index=result.index if index is None else index,
             seed=result.seed,
@@ -109,7 +88,7 @@ class EpisodeRecord:
         )
 
     def to_dict(self) -> dict[str, Any]:
-        """JSON-native episode record (SDK vocabulary; media and end reason only when present)."""
+        """This record as JSON-native data."""
         out: dict[str, Any] = {
             "index": self.index,
             "seed": self.seed,
@@ -130,13 +109,9 @@ class EpisodeRecord:
 
 @dataclass
 class WorkloadRecord:
-    """One model x env x task cell: the episodes from one or more ``run`` calls.
+    """One model on one task of an env, over one or more runs.
 
-    ``task`` is the natural workload key the dashboard groups by; it defaults to
-    ``env`` when the caller does not distinguish tasks within an env. ``config`` is
-    free-form caller metadata (seeds, horizon, notes) carried verbatim.
-    ``stop_reason`` is the first :attr:`rlmesh.RunResult.stop_reason` recorded
-    into the workload.
+    ``task`` is ``env`` when none was given. ``config`` is yours, kept as it is.
     """
 
     model: str
@@ -151,7 +126,7 @@ class WorkloadRecord:
 
     @property
     def mean_reward(self) -> float:
-        """Mean reward over metric-counted episodes (``0.0`` when none)."""
+        """Mean reward over the counted episodes (``0.0`` when none)."""
         counted = self._metric_episodes()
         if not counted:
             return 0.0
@@ -159,21 +134,16 @@ class WorkloadRecord:
 
     @property
     def success_rate(self) -> float | None:
-        """Fraction of metric-counted episodes the env reported as a success.
-
-        The same rule as :attr:`rlmesh.RunResult.success_rate` (an unknown
-        outcome counts as a failure; ``None`` when no counted episode reported
-        one), so an SDK metric and an uploaded ``successRate`` cannot drift apart.
-        """
+        """By the rule of :attr:`rlmesh.RunResult.success_rate`, over the counted episodes."""
         return success_rate(e.success for e in self._metric_episodes())
 
     @property
     def total_steps(self) -> int:
-        """Total env steps across all episodes (counted or not)."""
+        """Env steps of all episodes, counted or not."""
         return sum(e.steps for e in self.episodes)
 
     def to_dict(self) -> dict[str, Any]:
-        """JSON-native workload record with computed metrics and its episodes."""
+        """This workload as JSON-native data, with its metrics."""
         out: dict[str, Any] = {
             "model": self.model,
             "env": self.env,
@@ -194,11 +164,7 @@ class WorkloadRecord:
 
 @dataclass
 class ResultSet:
-    """The whole exported bundle: an id plus every recorded workload.
-
-    ``result_set_id`` is a locally minted identifier preserved across exports
-    of the same bundle. ``recorded_at`` is stamped at export time, not construction.
-    """
+    """A whole bundle: an id, which every export keeps, and its workloads."""
 
     result_set_id: str
     workloads: list[WorkloadRecord] = field(default_factory=list)

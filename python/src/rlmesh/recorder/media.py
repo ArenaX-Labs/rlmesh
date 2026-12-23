@@ -1,10 +1,4 @@
-"""Media staging: hold recorded videos / carried env videos until export.
-
-Frames are encoded straight into a per-episode ``.mp4`` in a temp staging dir
-as they arrive. Env-produced videos are copied into staging at episode end, so a
-path overwritten next episode cannot clobber an earlier capture. ``export``
-copies every asset into the bundle.
-"""
+"""Recorded and copied videos in a temporary folder, until the export."""
 
 from __future__ import annotations
 
@@ -22,12 +16,7 @@ if TYPE_CHECKING:
 
 
 class MediaStager:
-    """Owns one temp staging dir and the list of assets to copy into the bundle.
-
-    Recorded frames are encoded to mp4 (AV1 in process, or H.264 through the
-    user's ffmpeg); the playback ``fps`` is stamped onto each recorded video's
-    manifest row.
-    """
+    """Holds the temporary folder and the list of files for the bundle."""
 
     def __init__(
         self,
@@ -52,12 +41,7 @@ class MediaStager:
         return self._dir
 
     def _unique_rel(self, prefix: str, episode_index: int, filename: str) -> str:
-        """A bundle-relative path guaranteed not to collide with an earlier one.
-
-        Two camera names that differ only in characters :func:`sanitize_part` folds
-        away (``cam/left`` and ``cam left`` -> ``cam_left``) would otherwise share a
-        path and overwrite each other; a ``-2``/``-3`` suffix keeps them distinct.
-        """
+        """Two cameras whose names differ only in unsafe characters would share a path."""
         rel = self._rel(prefix, episode_index, filename)
         if rel not in self._used:
             self._used.add(rel)
@@ -78,11 +62,7 @@ class MediaStager:
     def open_video(
         self, *, prefix: str, episode_index: int, camera: str, width: int, height: int
     ) -> tuple[PyVideoWriter, str, str]:
-        """Open a native video writer for a camera; returns ``(writer, staged, rel)``.
-
-        The staged file is registered as an asset only once the caller commits it via
-        :meth:`commit` (a failed encode leaves no dangling manifest row).
-        """
+        """``(writer, staged, rel)``; :meth:`commit` adds the file, so a failed one leaves no trace."""
         from .._rlmesh import PyVideoWriter
 
         rel = self._unique_rel(prefix, episode_index, f"{sanitize_part(camera)}.mp4")
@@ -94,15 +74,15 @@ class MediaStager:
         return writer, staged, rel
 
     def commit(self, staged: str, rel: str) -> None:
-        """Register a finished staged file to be copied into the bundle at export."""
+        """Add a finished file to the bundle."""
         self.assets.append((staged, rel))
 
     def tree_dir(self) -> str:
-        """A fresh staging directory an artifact tree is written into."""
+        """A new folder for an artifact tree."""
         return tempfile.mkdtemp(dir=self._staging_dir())
 
     def adopt(self, staged: str, rel: str) -> None:
-        """Register a file a writer staged at ``staged`` as ``rel``, once."""
+        """Add the file at ``staged`` as ``rel``, once."""
         if rel not in self._used:
             self._used.add(rel)
             self.assets.append((staged, rel))
@@ -110,11 +90,7 @@ class MediaStager:
     def carry_file(
         self, *, prefix: str, episode_index: int, camera: str, source: str
     ) -> MediaRef | None:
-        """Copy an env-produced video into staging now; ``None`` if it is missing.
-
-        Copying eagerly (rather than referencing the path until export) means an env
-        that reuses one output path across episodes can't overwrite an earlier one.
-        """
+        """Copy the env's video now, since the env may write the next episode to the same path."""
         if not source or not os.path.isfile(source):
             return None
         ext = os.path.splitext(source)[1].lstrip(".").lower() or "bin"
@@ -147,7 +123,7 @@ class MediaStager:
         return self._closed
 
     def cleanup(self) -> None:
-        """Remove the staging dir (staged videos). Idempotent."""
+        """Remove the temporary folder."""
         self._closed = True
         if self._dir is not None:
             shutil.rmtree(self._dir, ignore_errors=True)
