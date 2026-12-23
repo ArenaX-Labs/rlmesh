@@ -1,14 +1,6 @@
 #!/usr/bin/env python3
 """The repo's one inventory: `registry.toml` joined with the Cargo workspace.
 
-`registry.toml` names each language binding and host integration
-(`[bindings.*]`, `[integrations.*]`), the CI checks tied to crates
-(`[checks.*]`), the test suites tied to paths outside them (`[suites.*]`), the
-crates `test:mutants` mutates (`[mutants.*]`) and the files that carry the
-release version. `Cargo.toml`'s
-`[workspace]` names the crates, where they live, which ones publish and the
-release version. Every script and task takes crate names and paths from here.
-
 usage: registry.py get KEY [--flag FLAG] [--sep SEP]
        registry.py crate-dirs
        registry.py publish-order [--flag FLAG]
@@ -40,8 +32,6 @@ SEMVER = re.compile(r"^(\d+)\.(\d+)\.\d+(?:-(alpha|beta|rc)\.\d+)?$")
 
 @dataclass(frozen=True)
 class Crate:
-    """One Cargo workspace member."""
-
     name: str
     dir: PurePosixPath
     version: str
@@ -56,10 +46,7 @@ class Crate:
 
 @dataclass(frozen=True)
 class VersionFile:
-    """A file holding the release version, and the text around it.
-
-    `text` is literal apart from `{version}` (SemVer) or `{pep440}`.
-    """
+    """`text` is literal apart from `{version}` (SemVer) or `{pep440}`."""
 
     path: PurePosixPath
     text: str
@@ -72,8 +59,6 @@ class VersionFile:
 
 @dataclass(frozen=True)
 class Component:
-    """A language binding, a host integration, a CI check or a test suite."""
-
     name: str
     kind: str
     path: PurePosixPath | None = None
@@ -107,11 +92,10 @@ class Registry:
 
     @property
     def version(self) -> str:
-        """The release version: `[workspace.package].version` in SemVer."""
+        """In SemVer."""
         return workspace_version(self.root)
 
     def python_package(self) -> tuple[str, str]:
-        """The PyPI name and version, from the Python binding's `pyproject.toml`."""
         path = self.component(PYTHON).path
         assert path is not None
         project = tomllib.loads(
@@ -138,7 +122,6 @@ class Registry:
 
     @property
     def components(self) -> list[Component]:
-        """Bindings and integrations: what has a directory, tests and a version."""
         return [*self.bindings, *self.integrations]
 
     def component(self, name: str) -> Component:
@@ -235,7 +218,7 @@ class Registry:
         return reached
 
     def published_crates(self) -> list[str]:
-        """The crates Cargo may publish, in dependency order."""
+        """In dependency order."""
         published = {crate.name for crate in self.crates.values() if crate.publish}
         order: list[str] = []
         remaining = set(published)
@@ -254,11 +237,6 @@ class Registry:
         return order
 
     def release_label(self, name: str) -> str:
-        """The release label of a measured binding or integration.
-
-        `label` in its `[bindings.*]` or `[integrations.*]` table, else the lowercased
-        `stability` of its `[api.*]` table, else `unreleased`.
-        """
         for table in ("bindings", "integrations"):
             raw = self.manifest.get(table, {}).get(name)
             if raw is not None and "label" in raw:
@@ -269,18 +247,13 @@ class Registry:
         return "unreleased"
 
     def version_files(self) -> list[VersionFile]:
-        """Every file outside the Cargo manifests that carries the release version."""
+        """Outside the Cargo manifests."""
         return [
             entry for component in self.components for entry in component.version_files
         ]
 
     def prose_files(self) -> list[Path]:
-        """Prose whose version literals track the release.
-
-        The docs (apart from the edition specs, which name the version they were
-        sealed in), every README of a crate, binding, integration or example, and
-        the top-level README.
-        """
+        """Without the edition specs: they name the version they were sealed in."""
         files = [self.root / "README.md"]
         files += [self.root / crate.dir / "README.md" for crate in self.crates.values()]
         files += [
@@ -305,12 +278,10 @@ class Registry:
         return value
 
     def path(self, key: str) -> Path:
-        """The repo path stored at a dotted key."""
         return self.root / self.get(key)
 
 
 def header_dirs(root: Path = ROOT) -> tuple[Path, Path]:
-    """The include directories of the C header and of the C++ wrapper over it."""
     surfaces = load(root).manifest["api"]
     return (root / surfaces["c"]["header"]).parent, (
         root / surfaces["cpp"]["header"]
@@ -323,7 +294,6 @@ def workspace_version(root: Path = ROOT) -> str:
 
 
 def release_status(version: str) -> str:
-    """`alpha`, `beta` or `rc` for a pre-release, else `stable`."""
     match = SEMVER.match(version)
     if match is None:
         raise ValueError(f"not a SemVer version: {version!r}")
@@ -331,7 +301,6 @@ def release_status(version: str) -> str:
 
 
 def package_family(version: str) -> str:
-    """`0.<minor>` before 1.0, then the major."""
     match = SEMVER.match(version)
     if match is None:
         raise ValueError(f"not a SemVer version: {version!r}")
@@ -379,7 +348,6 @@ def _dependency_names(tables: list[dict[str, Any]]) -> set[str]:
 
 
 def load_crates(root: Path) -> tuple[dict[str, Crate], frozenset[str]]:
-    """The Cargo workspace's members and its default members, read from the manifests."""
     workspace = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))[
         "workspace"
     ]

@@ -1,23 +1,6 @@
 """Check that every public Python export names a conformance capability.
 
-An export's capability is `exports["<module>.<Name>"].capability` in
-api_metadata.json, one id or a list of them; a member names its own only where
-it differs, and a re-export of a tagged object takes its tag. There is no
-module default and no module-wide pending entry, so a new export fails here
-until it is tagged or listed by name in `capability_pending`, which may hold
-at most `capability_pending_max` entries. `"none"` needs a
-`capability_reason`. `conformance_exempt` says why a tagged symbol has no
-conformance scenario; the snapshot does not carry it. The ids are the
-`[capability."<id>"]` tables of the conformance catalogue, `[conformance].path`
-in registry.toml.
-
-`--write-pending` rewrites `capability_pending` as the untagged exports,
-sorted, lowers `capability_pending_max` to their count when it is larger, and
-changes nothing else; raising the maximum stays an edit by hand.
-
-It also fails on a public module with `__all__` that is neither in
-`module_order` nor in `implementation_modules`, the modules whose exports are
-reached through a listed parent.
+docs/testing.md, "API surface tests", has the rules and `--write-pending`.
 """
 
 from __future__ import annotations
@@ -63,12 +46,10 @@ class Report:
         return f"capabilities: {self.tagged} tagged, {self.pending} pending"
 
     def lines(self) -> list[str]:
-        """The failures, the fix hint once if any failed, then the summary."""
         return [*self.errors, *([HINT] if self.errors else []), self.summary()]
 
 
 def catalogue(directory: Path) -> set[str]:
-    """The capability ids of every `*.toml` in `directory`."""
     ids: set[str] = set()
     for path in sorted(directory.glob("*.toml")):
         ids |= set(
@@ -78,7 +59,6 @@ def catalogue(directory: Path) -> set[str]:
 
 
 def public_modules(package: Path) -> set[str]:
-    """The modules under `package` with `__all__` and no `_`-prefixed part."""
     modules: set[str] = set()
     for path in sorted(package.rglob("*.py")):
         parts = [package.name, *path.relative_to(package).with_suffix("").parts]
@@ -108,10 +88,7 @@ def _defines_all(path: Path) -> bool:
 def exports(
     surface: ApiSurface, metadata: dict[str, Any]
 ) -> dict[str, tuple[str, ...]]:
-    """Each export's `<module>.<Name>` and its capabilities, own or inherited.
-
-    A listed module re-exported by its parent is left out: it is checked as a module.
-    """
+    """A listed module re-exported by its parent is left out: it is checked as a module."""
     listed = set(metadata["module_order"])
     result: dict[str, tuple[str, ...]] = {}
     for module in surface.modules:
@@ -123,7 +100,6 @@ def exports(
 
 
 def untagged(surface: ApiSurface, metadata: dict[str, Any]) -> list[str]:
-    """The exports with no capability, sorted: what `capability_pending` lists."""
     return sorted(name for name, tags in exports(surface, metadata).items() if not tags)
 
 
@@ -243,8 +219,7 @@ def _check_exempt(
 
 
 def write_pending(path: Path, pending: list[str]) -> None:
-    """Replace the `capability_pending` list in the metadata file and lower a larger
-    `capability_pending_max` to its length, keeping the rest as written."""
+    """The rest of the file stays as written."""
     text = path.read_text(encoding="utf-8")
     match = _PENDING_LIST.search(text)
     if match is None:

@@ -1,5 +1,3 @@
-"""Static public API extraction for RLMesh Python docs and snapshots."""
-
 from __future__ import annotations
 
 import argparse
@@ -299,11 +297,7 @@ def write_native_docs_api_surface(
     check: bool,
     rustdoc_json_dir: Path | None = None,
 ) -> int:
-    """Write a Rust, C, or C++ docs snapshot: the Python envelope plus `access`.
-
-    These references are early access: `access` carries the label and summary the
-    docs site shows on every page, from `[api.<language>]` in registry.toml.
-    """
+    """`access` carries the label and summary the docs site shows on every page."""
     manifest = _load_manifest(manifest_path)
     policy = _api_policy(manifest, language)
     version = package_version or registry.workspace_version(repo_root)
@@ -848,7 +842,6 @@ def _class_members(
 
 
 def capabilities(value: str | list[str] | None) -> tuple[str, ...]:
-    """A `capability` metadata value, one id or a list of them, as a tuple."""
     if value is None:
         return ()
     return (value,) if isinstance(value, str) else tuple(value)

@@ -70,7 +70,6 @@ def _protocols(root: Path) -> dict[str, dict]:
 
 
 def _frozen_paths(root: Path, entry: dict) -> tuple[Path, Path]:
-    """The live file a freeze covers and its baseline."""
     frozen = entry["freezes"]
     return root / entry["proto"] / frozen, root / entry["baseline"] / frozen
 
@@ -147,10 +146,8 @@ def verify_protocols(
 def _shipped(
     root: Path, git: Git, protocols: dict[str, dict]
 ) -> tuple[str, dict[str, dict[str, Any]]]:
-    """The highest stable release, and each entry of its registry that it had frozen.
-
-    None before the first such release: while a protocol is provisional, and in the commit
-    of the release that freezes it, whose checks run before it is tagged.
+    """None before the first such release: while a protocol is provisional, and in the commit of the
+    release that freezes it, whose checks run before it is tagged.
     """
     _last_release_tag(git)
     tag = next((tag for tag in _releases(git) if "-" not in tag), "")
@@ -173,7 +170,7 @@ def _shipped(
 def _unkept(
     root: Path, git: Git, entry: dict | None, tag: str, shipped: dict
 ) -> list[str]:
-    """What `tag` shipped frozen, by its own registry, that this tree changed or dropped."""
+    """By the release's own registry, whatever this tree's says."""
     now = entry or {"pins": []}
     kept = ("proto", "freezes", "frozen_in")
     if entry is None:
@@ -211,7 +208,6 @@ def _reader(root: Path) -> Git:
 
 
 def _at(git: Git, ref: str, path: str) -> str | None:
-    """The file `path` at `ref`, `None` where there is none."""
     try:
         return git("show", f"{ref}:{path}")
     except subprocess.CalledProcessError:
@@ -219,7 +215,7 @@ def _at(git: Git, ref: str, path: str) -> str | None:
 
 
 def _releases(git: Git) -> list[str]:
-    """Every release tag, merged here or not, the highest version first."""
+    """Merged here or not, the highest version first."""
 
     def order(tag: str) -> tuple[Any, ...]:
         match = RELEASE_RE.fullmatch(tag)
@@ -266,10 +262,7 @@ def _wire_revision(text: str) -> int | None:
 
 
 def _changed_lines(root: Path, git: Git, ref: str, paths: list[str]) -> list[str]:
-    """Those of `paths` that changed, moved or lost a line they had at `ref`.
-
-    A line only added (a new message, or a new case of an existing one) is no wire change.
-    """
+    """A line only added (a message, or a case of one) is no wire change."""
     changed = []
     for path in paths:
         now = root / path
@@ -288,7 +281,7 @@ def _files_at(git: Git, ref: str, tree: str) -> list[str]:
 
 
 def _json_break(old: Any, new: Any, at: str = "") -> list[str]:
-    """Where `new` changes or drops what `old` pinned; added keys and elements are free."""
+    """Added keys and elements are free."""
     if isinstance(old, dict) and isinstance(new, dict):
         return [
             gone
@@ -325,7 +318,6 @@ def _json_file_break(
     name: str,
     picks: Callable[[str], bool] = lambda key: True,
 ) -> list[str]:
-    """What the JSON file `name` changed or lost since `ref` under the top-level keys `picks` takes."""
     text = _at(git, ref, name)
     if text is None:
         return []
@@ -341,7 +333,7 @@ def _json_file_break(
 
 
 def _unbumped_robot_break(root: Path, git: Git, pins: list[str]) -> list[str]:
-    """The robot session's vectors, every one that is not pinned, against the last release's."""
+    """Every vector that is not pinned."""
     tag = _last_release_tag(git)
     revision = _wire_revision((root / WIRE_VERSION).read_text(encoding="utf-8"))
     if revision != _revision_at(git, tag):
@@ -393,8 +385,7 @@ def _revision_at(git: Git, ref: str) -> int | None:
 def _unbumped_wire_change(
     root: Path, entry: dict, git: Git | None = None, against: str | None = None
 ) -> list[str]:
-    """A provisional wire that changed since the last release, or since the branch's base,
-    must bump WIRE_REVISION past that commit's."""
+    """Since the last release, or since the branch's base."""
     git = git or _reader(root)
     current = _wire_revision((root / WIRE_VERSION).read_text(encoding="utf-8"))
     tag = _last_release_tag(git)
@@ -471,7 +462,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _breaking_against(root: Path, live: str, tag: str) -> int:
-    """`buf breaking` of the file `live` alone, which imports no other, against `tag`'s."""
+    """The file alone: it imports no other."""
     if not (root / live).is_file():
         print(f"{live} is gone, which {tag} shipped frozen", file=sys.stderr)
         return 1

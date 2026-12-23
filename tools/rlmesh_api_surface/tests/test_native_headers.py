@@ -120,7 +120,6 @@ def macro_stem(name: str) -> str:
 
 
 def initializers(tokens: list[str]) -> list[str]:
-    """The top-level values of `{a, b, {c}}`."""
     values, depth = [""], 0
     for token in tokens[1:-1]:
         depth += (token in "({") - (token in ")}")
@@ -132,7 +131,6 @@ def initializers(tokens: list[str]) -> list[str]:
 
 
 def options_faults(cursors: list[ci.Cursor]) -> list[str]:
-    """A sized struct leads with its size and has the two macros a caller fills it from."""
     faults = []
     known = macros(cursors)
     for name, struct in definitions(cursors, "STRUCT_DECL").items():
@@ -161,7 +159,6 @@ def enum_faults(cursors: list[ci.Cursor]) -> list[str]:
 
 
 def free_faults(cursors: list[ci.Cursor]) -> list[str]:
-    """A free callback names its argument after what it frees."""
     faults = []
     for cursor in cursors:
         freed = cursor.spelling.removeprefix("out_").removeprefix("free_")
@@ -222,7 +219,6 @@ def same(value: Any, native: str) -> bool:
 def default_faults(
     native: dict[str, dict[str, str]], prefix: str = ""
 ) -> tuple[list[str], set[str]]:
-    """Native defaults that are not Python's, and Python's keywords with no native field."""
     faults, absent = [], set()
     for entry in TYPES:
         name = entry.path.rsplit("::", 1)[-1]

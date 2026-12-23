@@ -39,7 +39,7 @@ def edit(root: Path, name: str, old: str, new: str) -> None:
 
 @pytest.fixture
 def frozen(tmp_path: Path) -> Path:
-    """A repo whose release v0.2.0 froze `PAIR` and its pins, tagged."""
+    """Release v0.2.0 froze `PAIR` and its pins."""
     files = {
         "registry.toml": f'[protocols."{NAME}"]\nproto = "proto"\n'
         'freezes = "rlmesh/pair.proto"\nbaseline = "baseline"\nfrozen_in = "v0.2.0"\n'
@@ -278,7 +278,6 @@ def commit(
     version_at: str = protocol_baseline.WIRE_VERSION,
     **files: str,
 ) -> dict[str, str]:
-    """The files of one commit: `proto`'s and `model`'s text beside the rest."""
     return {
         version_at: REVISION.format(revision),
         CRYPTO_PIN: json.dumps(crypto),
@@ -288,8 +287,6 @@ def commit(
 
 
 def fake_git(refs: dict[str, dict[str, str]]) -> Callable[..., str]:
-    """A git reader over `refs`: each ref's files."""
-
     def git(*args: str) -> str:
         if args[0] == "for-each-ref":
             return f"{TAG}\nv0.2.0-alpha.1\n"

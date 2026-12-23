@@ -42,11 +42,7 @@ def _canonical_spec_sha256(path: Path) -> str:
 
 
 def _seal_current_edition(text: str, version: str) -> str:
-    """A stable release seals a provisional current edition.
-
-    Editions do not follow versions: a new edition is cut by hand, only when a
-    default changes.
-    """
+    """Editions do not follow versions: a new one is cut by hand, only when a default changes."""
     if registry.release_status(version) != "stable":
         return text
     editions = tomllib.loads(text)["editions"]

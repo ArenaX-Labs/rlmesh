@@ -138,7 +138,6 @@ def resolve(name: str) -> Callable[..., Any]:
 
 
 def python_defaults(target: Callable[..., Any]) -> dict[str, Any]:
-    """Each keyword's default, a dataclass field's `default_factory` called."""
     factories = (
         {
             field.name: field.default_factory
@@ -158,7 +157,6 @@ def python_defaults(target: Callable[..., Any]) -> dict[str, Any]:
 def fields(
     entry: RustType, defaults: Callable[[str], dict[str, Any]]
 ) -> dict[str, tuple[str, Any]]:
-    """Each Rust field's `callable.keyword` and default."""
     found: dict[str, tuple[str, Any]] = {}
     unused = set(entry.python_only)
     for name in entry.callables:

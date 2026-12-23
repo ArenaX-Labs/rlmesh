@@ -1,12 +1,7 @@
 #!/usr/bin/env python3
 """Draft Unreleased changelog bullets from commits since the last release tag.
 
-Appends a `<!-- DRAFT -->`-marked scaffold under `## [Unreleased]` in CHANGELOG.md. It
-never writes final entries: rewrite each bullet in your own words and delete every
-`<!-- DRAFT -->` marker. `mise run release` refuses to ship while any marker remains.
-
-Usage:
-    python tools/release/changelog_draft.py
+`mise run release` refuses to ship while a `<!-- DRAFT -->` marker remains.
 """
 
 from __future__ import annotations

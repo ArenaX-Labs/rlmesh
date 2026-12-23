@@ -1,10 +1,7 @@
-"""Public API extraction for the Rust `rlmesh` facade crate, from rustdoc JSON.
+"""The API of the `rlmesh` facade crate, from rustdoc JSON.
 
-Only the facade is documented: the other workspace crates are internal, so an
-item they define appears only where the facade re-exports it. rustdoc JSON does
-not inline cross-crate re-exports, so each workspace crate the facade re-exports
-from is documented to JSON too and its items are resolved by path. Third-party
-re-exports (`async_trait`, `CancellationToken`) become stubs pointing at docs.rs.
+rustdoc JSON does not inline cross-crate re-exports, so each workspace crate the facade re-exports
+from is documented to JSON too.
 """
 
 from __future__ import annotations
@@ -500,12 +497,7 @@ _KIND_ORDER = {
 
 
 def _canonical_path(paths: list[str]) -> str:
-    """An item's home: its shallowest facade path below the crate root, else the root.
-
-    `rlmesh::RemoteEnv` and `rlmesh::env::RemoteEnv` document under `rlmesh::env`;
-    `rlmesh::spaces::SpaceSpec` beats the module-wide `rlmesh::spaces::types::SpaceSpec`.
-    First seen wins a tie.
-    """
+    """The shallowest path below the crate root, else the root; the first seen wins a tie."""
     paths = [
         path for path in paths if not path.startswith("rlmesh::prelude::")
     ] or paths
@@ -536,9 +528,7 @@ def _rust_docs(item: dict[str, Any], crate: _Crate) -> str:
 
 
 def _unwrap_intra_doc_links(docs: str, links: dict[str, Any]) -> str:
-    # rustdoc resolves [`Foo`] / [Foo](crate::Foo) against `links`; the site has
-    # no rustdoc link targets, so a resolved link keeps its text and drops the
-    # target. URLs and unresolved brackets are left alone.
+    # The site has no rustdoc link targets: a resolved link keeps its text and drops the target.
     def replace(match: re.Match[str]) -> str:
         text, target = match.group(1), match.group(3) or match.group(4)
         if target is not None and re.match(r"^[a-z]+://", target):

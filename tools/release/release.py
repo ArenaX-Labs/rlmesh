@@ -65,7 +65,6 @@ def is_prerelease(version: str) -> bool:
 
 
 def changelog_section(version: str) -> str:
-    """Extract the body of the `## [version]` changelog section (the tag message)."""
     text = CHANGELOG.read_text()
     m = re.search(
         rf"^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## |^\[[^\]]+\]: http|\Z)",
@@ -78,7 +77,6 @@ def changelog_section(version: str) -> str:
 
 
 def require_changelog_date(version: str) -> None:
-    """Reject a placeholder release date: the `## [version]` heading needs YYYY-MM-DD."""
     text = CHANGELOG.read_text()
     m = re.search(rf"^## \[{re.escape(version)}\]([^\n]*)$", text, re.MULTILINE)
     if not m:
@@ -111,9 +109,8 @@ def preflight(version: str) -> None:
 
 
 def check_wheels(version: str) -> None:
-    # Fail before the irreversible `cargo publish` if the wheels for this version
-    # are not built; match the filename version segment exactly ("0.1.0" is a
-    # substring of "0.1.0rc6").
+    # Before the irreversible `cargo publish`. The version segment must match exactly: "0.1.0" is a
+    # substring of "0.1.0rc6".
     wheel_version = pep440(version)
     dist = ROOT / "python/dist"
     if not [p for p in dist.glob("*.whl") if p.name.split("-")[1] == wheel_version]:
@@ -131,7 +128,7 @@ def check_wheels(version: str) -> None:
 
 
 def require_workspace_version(version: str) -> None:
-    """The tag names the release; Cargo.toml is what cargo publish actually ships."""
+    """Cargo.toml is what `cargo publish` ships, whatever the tag says."""
     manifest = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
     cargo_version = manifest["workspace"]["package"]["version"]
     if cargo_version != version:
@@ -142,9 +139,7 @@ def require_workspace_version(version: str) -> None:
 
 
 def crate_published(crate: str, version: str) -> bool:
-    """Ask the crates.io sparse index whether crate@version exists (a local
-    `cargo info` would resolve the workspace member and always say yes).
-    """
+    """Asks the sparse index: a local `cargo info` finds the workspace member and says yes."""
     url = f"https://index.crates.io/{crate[:2]}/{crate[2:4]}/{crate}"
     try:
         with urllib.request.urlopen(url) as response:
@@ -173,7 +168,6 @@ def distribution_assets(version: str, root: Path = ROOT) -> list[Path]:
 
 
 def release_scratch() -> Path:
-    """Keep release-driver scratch under the user's cache."""
     path = Path.home() / ".cache/rlmesh-release/tmp"
     path.mkdir(parents=True, exist_ok=True)
     return path
@@ -196,11 +190,8 @@ def _write_checksum(tarball: Path, digest: str) -> Path:
 def distribution_uploads(
     tarball: Path, present: set[str], fetch_published: Callable[[str], Path]
 ) -> list[Path]:
-    """Return missing asset/checksum halves without replacing published bytes.
-
-    A published distribution is never replaced (consumers pin its SHA-256), and
-    this run's tarball is a rebuild whose bytes can differ (archive timestamps), so
-    a missing half is derived from the published half, never from the rebuild.
+    """A published distribution is never replaced (consumers pin its SHA-256) and a rebuild differs,
+    so a missing half comes from the published half.
     """
     checksum = _checksum_path(tarball)
     has_tarball, has_checksum = tarball.name in present, checksum.name in present

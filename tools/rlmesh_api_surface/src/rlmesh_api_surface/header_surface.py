@@ -1,9 +1,6 @@
-"""Public API extraction for the C ABI (`rlmesh.h`) and C++ wrapper (`rlmesh.hpp`).
+"""The API of the C ABI (`rlmesh.h`) and the C++ wrapper (`rlmesh.hpp`), read with libclang.
 
-libclang parses each header as its consumers compile it. Documentation is the
-comment block directly above a declaration (or trailing a field/enumerator on
-its line), which is how both headers are written. A `---- name ----` divider
-comment starts a section, and each section becomes one module page.
+A `---- name ----` divider comment starts a section, and each section becomes one module page.
 """
 
 from __future__ import annotations
@@ -62,11 +59,8 @@ FALLBACK_DRIVERS = {
 
 
 def _parse(path: Path, config: HeaderSurfaceConfig) -> ci.TranslationUnit:
-    """Parse with the selected driver's headers, else with zig 0.13's.
-
-    A parse failure inside the system headers is libclang meeting a newer
-    toolchain, not a fault in the header; the fallback driver keeps the check
-    about the API. A failure in the header itself fails either way.
+    """A parse failure inside the system headers is libclang meeting a newer toolchain,
+    not a fault in the header.
     """
     try:
         return _parse_with(path, config, _driver(config.language))
@@ -156,11 +150,7 @@ def _system_includes(language: str, compiler: list[str]) -> list[str]:
 
 
 def _library_defines(language: str, compiler: list[str]) -> list[str]:
-    """Preserve driver-provided libc++ configuration (not compiler builtins).
-
-    Zig configures libc++ on the command line instead of in __config_site.
-    Feeding only its include paths to libclang loses that configuration.
-    """
+    """Zig configures libc++ on its command line: its include paths alone lose the configuration."""
     output = subprocess.run(
         [*compiler, "-dM", "-E", "-x", language, "/dev/null"],
         capture_output=True,
@@ -543,13 +533,10 @@ class _HeaderCollector:
         return "\n".join(parts)
 
     def _declaration_text(self, cursor: ci.Cursor, *, constructor: bool = False) -> str:
-        """A function's declaration: its text up to the body or `;`.
+        """Read from the source: libclang can end the cursor at the name when it skips bodies.
 
-        Read from the source rather than the cursor's extent, which libclang can
-        end at the name when it skips bodies (`template <class F> auto and_then`),
-        line by line until the declaration's own terminator, however long it is.
-        Only a constructor has a member-initializer list to drop; elsewhere a
-        top-level `:` is an expression (`-> std::integral_constant<int, c ? 1 : 2>`).
+        Only a constructor has a member-initializer list to drop; elsewhere a top-level `:` is an
+        expression (`-> std::integral_constant<int, c ? 1 : 2>`).
         """
         start = cursor.extent.start
         source = self.lines[start.line - 1][start.column - 1 :]
