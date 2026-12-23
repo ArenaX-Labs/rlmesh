@@ -8,6 +8,7 @@ use rlmesh_spaces::SpaceValue;
 
 use super::PyPredict;
 use super::action::short_chunk_key;
+use super::parts::by_parts;
 use super::route::RouteEnvs;
 use crate::adapters::{decode_value, encode_value};
 use crate::spaces::{
@@ -197,24 +198,27 @@ impl PredictFn for PyPredict {
                     .encode_action(py, action.bind(py), action_space, true)
                     .map(|action| vec![action]))
             } else {
-                values_at_edge(
-                    py,
-                    action.bind(py),
-                    action_space,
-                    observation.num_envs,
-                    ValueBackend::Native,
-                    Some(&self.edge),
-                )
-                .map_err(|err| {
-                    pyo3::exceptions::PyTypeError::new_err(format!(
-                        "predict received a batch of {} observations from a vector env and \
+                by_parts(action.bind(py), action_space)
+                    .and_then(|actions| {
+                        values_at_edge(
+                            py,
+                            &actions,
+                            action_space,
+                            observation.num_envs,
+                            ValueBackend::Native,
+                            Some(&self.edge),
+                        )
+                    })
+                    .map_err(|err| {
+                        pyo3::exceptions::PyTypeError::new_err(format!(
+                            "predict received a batch of {} observations from a vector env and \
                          must return {} actions with a leading batch axis; define \
                          predict_batch for a batched forward, or serve the env as lanes \
                          for one observation per predict ({err})",
-                        observation.num_envs, observation.num_envs
-                    ))
-                })
-                .map(|actions| self.told(py, actions))
+                            observation.num_envs, observation.num_envs
+                        ))
+                    })
+                    .map(|actions| self.told(py, actions))
             }
         })
         .map_err(|err| self.internal(err))?
