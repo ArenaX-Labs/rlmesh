@@ -4,7 +4,7 @@ What RLMesh 0.2 does in every language, beyond the defaults an [edition](../edit
 
 ## Adapter Resolution
 
-The resolver no longer makes a lossy fit between a model's spec and an env's tags silently. Each fit below fails the resolve (and a session's bind) with an adapter-resolution error unless the model spec allows it by name in `allow`:
+Each lossy fit below between a model's spec and an env's tags fails the resolve (and a session's bind) with an adapter-resolution error unless the model spec allows it by name in `allow`:
 
 | Fit                                                                                                             | Allowed by      |
 | --------------------------------------------------------------------------------------------------------------- | --------------- |
@@ -14,7 +14,7 @@ The resolver no longer makes a lossy fit between a model's spec and an env's tag
 | A model camera input is fed from the env's only camera under another role (a wrist input, a third-person view). | `rebind_camera` |
 | A model output no env actuator consumes is discarded.                                                           | `drop_action`   |
 
-Under 2026.06 the state truncation and the dropped output bound silently and the rebound camera bound with a caution; polarity and units were not declared at all. A side that declares no polarity or unit is not checked, and the resolve reports that as an info advisory.
+A side that declares no polarity or unit is not checked, and the resolve reports that as an info advisory.
 
 What a resolve tolerated or applied (an allowed fit, a zero-filled optional input) is returned to the caller in `RunResult.advisories` whether the model runs in process or is served, instead of only being logged. On a session the driver asks for them on resolve (`ModelResolve.reads_advisories`) and the model answers them on `ModelResolved.advisories`.
 
@@ -32,7 +32,7 @@ A rotation conversion between encodings computes in 64-bit floating point; 2026.
 
 ## Execution Horizon
 
-The execution horizon `h` (2026.06, Predict) is no longer only the runtime's decision. A model may state it in its spec (`Timing(execution=K)`) or set it in `load()` from its checkpoint, read once after loading, and a served model publishes the loaded value in its describe envelope. The horizon a session runs at is the first of:
+The execution horizon `h` (2026.06, Predict) is also the model's to choose. A model may state it in its spec (`Timing(execution=K)`) or set it in `load()` from its checkpoint, read once after loading, and a served model publishes the loaded value in its describe envelope. The horizon a session runs at is the first of:
 
 1. the `replan_every` the `run` or `bind` caller gives;
 2. the value the model set in `load()`;
@@ -47,9 +47,9 @@ A single-lane route whose env resets itself (an env, or a lane of a lane endpoin
 
 ## Episodes
 
-A run's runtime still mints every episode id, but it no longer hands them to the env to adopt and echo (2026.06, Reset and Step); it attributes each completion to its own ids. The Python remote env clients still add the reserved `episode_ids` info key.
+A run's runtime mints every episode id and attributes each completion to its own ids. The env neither adopts nor echoes them, unlike in 2026.06 (Reset and Step). The Python remote env clients add the reserved `episode_ids` info key.
 
-Under `AUTORESET_MODE_NEXT_STEP` the env owns its episodes, so the runtime cannot truncate one. A counted episode that reaches the default step bound without ending now fails the run, naming the lane; under 2026.06 it ran without bound. Where the runtime owns resets, the bound truncates the episode as before.
+Under `AUTORESET_MODE_NEXT_STEP` the env owns its episodes, so the runtime cannot truncate one. A counted episode that reaches the default step bound without ending fails the run, naming the lane. Where the runtime owns resets, the bound truncates the episode.
 
 `AUTORESET_MODE_SAME_STEP` is served to a `RemoteVectorEnv` with Gymnasium's own semantics. A run (`Model.run`, `rlmesh.run`) still refuses it, by name.
 
