@@ -21,8 +21,8 @@ use super::core::{
 };
 use super::limits::SILENCE;
 use super::{
-    BULK_INLINE, CALL_PRIORITY, CONTROL_PRIORITY, Clock, Error, Payload, QUERY_TIMEOUT, Sequencer,
-    add_features, bulk, off_thread,
+    BULK_INLINE, CALL_PRIORITY, CONTROL_PRIORITY, Clock, Error, Payload, Sequencer, add_features,
+    off_thread,
 };
 use crate::auth::Credential;
 use crate::crypto::suite::{Suite, Suites};
@@ -40,6 +40,8 @@ const HANDSHAKE_ASK: Duration = Duration::from_secs(2);
 const CLOSE_WAIT: Duration = Duration::from_secs(1);
 const RETRIES: u32 = 2;
 const RETRY_BACKOFF: Duration = Duration::from_millis(50);
+/// Past any call, so a call ends by its answer, its cancel or its connection, never by Zenoh.
+const QUERY_TIMEOUT: Duration = Duration::from_secs(7 * 24 * 3600);
 const LINK_SAMPLE: Duration = Duration::from_millis(250);
 
 /// Zenoh 1.10.1 keeps a task of about 650 bytes for each query until its timeout, though it was
@@ -789,7 +791,8 @@ impl Drop for Unsent<'_> {
 
 /// Outside the core's lock, which every reply and deadline needs.
 async fn seal(message: Outgoing) -> Result<ZBytes, Error> {
-    match bulk(message.sealed_len(), move || message.seal_segments()).await {
+    let blocking = message.sealed_len() >= BULK_INLINE;
+    match off_thread(blocking, move || message.seal_segments()).await {
         Some(Ok(segments)) => Ok(segmented_payload(segments)),
         Some(Err(err)) => Err(Error::Channel(ChannelError::Seal(err))),
         None => Err(Error::Closed),

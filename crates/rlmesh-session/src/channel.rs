@@ -122,9 +122,6 @@ impl Clock {
     }
 }
 
-/// Past any call, so a call ends by its answer, its cancel or its connection, never by Zenoh.
-pub(crate) const QUERY_TIMEOUT: Duration = Duration::from_secs(7 * 24 * 3600);
-
 pub(crate) struct Payload(pub(crate) zenoh::bytes::ZBytes);
 
 impl core::Received for Payload {
@@ -157,13 +154,6 @@ fn guarded<T>(work: impl FnOnce() -> T) -> Option<T> {
             None
         }
     }
-}
-
-pub(crate) async fn bulk<T: Send + 'static>(
-    len: usize,
-    work: impl FnOnce() -> T + Send + 'static,
-) -> Option<T> {
-    off_thread(len >= BULK_INLINE, work).await
 }
 
 /// Kept empty, so a steady flow allocates no queue per arrival.
