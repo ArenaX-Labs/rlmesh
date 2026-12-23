@@ -62,6 +62,12 @@ def _check_spaces(env: object, *, vector: bool) -> None:
     from ._models._connect import refuse_class
 
     refuse_class(env)
+    if hasattr(env, "make") and not hasattr(env, "reset"):
+        kind = env if isinstance(env, type) else type(env)
+        raise TypeError(
+            f"{kind.__name__} is an env factory: serve the env that it makes, "
+            f"EnvServer({kind.__name__}().make(), address)"
+        )
     names = (
         ("single_observation_space", "single_action_space")
         if vector

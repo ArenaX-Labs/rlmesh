@@ -57,7 +57,7 @@ def test_hooks_of_another_kind_are_told_what_hooks_are(
 
 def test_a_misspelt_hook_is_warned_about_and_a_method_of_its_own_is_not() -> None:
     class Misspelt(rlmesh.RunHooks):
-        def on_episode_finish(self, episode: Any) -> None: ...
+        def on_episode_begin(self, episode: Any) -> None: ...
 
     class Own(rlmesh.RunHooks):
         def on_step(self, step: Any) -> None: ...
@@ -67,7 +67,9 @@ def test_a_misspelt_hook_is_warned_about_and_a_method_of_its_own_is_not() -> Non
         def summary(self) -> None: ...
 
     with pytest.warns(
-        UserWarning, match="Misspelt.on_episode_finish is never called"
+        UserWarning,
+        match="does not call Misspelt.on_episode_begin: the hooks are on_run_start, "
+        "on_episode_start, on_step, on_episode_end, on_run_end",
     ) as seen:
         MODEL.run(Walk(), hooks=[Misspelt()])
     assert seen[0].filename == __file__
@@ -82,19 +84,49 @@ def test_an_env_class_is_refused_by_name() -> None:
             TypeError, match=r"Walk is an env class: pass an env, Walk\(\)"
         ):
             call(Walk)
+    with pytest.raises(TypeError, match="env must have 'observation_space'"):
+        rlmesh.EnvServer(cast("Any", rlmesh.Model))
 
 
-SERVE_COPIES = r"EnvServer\(\[make_env\(\) for _ in range\(2\)\]"
+class Walks(rlmesh.EnvFactory):
+    def make(self, **kwargs: Any) -> Any:
+        return Walk()
+
+
+@pytest.mark.parametrize("factory", [Walks, Walks()])
+def test_a_factory_given_to_a_server_is_told_to_make_its_env(factory: Any) -> None:
+    with pytest.raises(
+        TypeError, match=r"Walks is an env factory: .* EnvServer"
+    ) as refused:
+        rlmesh.EnvServer(factory)
+    advice = str(refused.value).partition("makes, ")[2]
+    names = {"EnvServer": rlmesh.EnvServer, "Walks": Walks, "address": ":0"}
+    with eval(advice, names) as server:
+        server.start()
+        assert MODEL.run(server.address).num_episodes == 1
+
+
+def _follow(advice: str) -> rlmesh.RunResult:
+    code = advice.partition("address: ")[2].replace("...", "seeds=range(4)")
+    start, _, run = code.rpartition("; ")
+    names = {"EnvServer": rlmesh.EnvServer, "make_env": Walk, "model": MODEL}
+    exec(start, names)
+    try:
+        return eval(run, names)
+    finally:
+        cast("Any", names["server"]).shutdown()
 
 
 def test_every_refusal_of_several_copies_shows_how_to_serve_them() -> None:
     for mode in (AutoresetMode.NEXT_STEP, AutoresetMode.DISABLED):
         vector = SyncVectorEnv([Walk] * 2, autoreset_mode=mode)
-        with pytest.raises(ValueError, match=SERVE_COPIES) as refused:
+        with pytest.raises(ValueError, match=r"in range\(2\)") as refused:
             MODEL.run(vector, seeds=range(4))
         assert "episode_seeds" not in str(refused.value)
-    with pytest.raises(TypeError, match=r"EnvServer\(\[make_env\(\) for _ in range"):
+        assert _follow(str(refused.value)).num_episodes == 4
+    with pytest.raises(TypeError, match=r"in range\(2\)") as several:
         MODEL.run([Walk(), Walk()])
+    assert _follow(str(several.value)).num_episodes == 4
 
 
 def test_an_action_outside_its_space_is_called_an_action() -> None:

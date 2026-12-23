@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
@@ -21,7 +21,7 @@ __all__ = [
 
 
 def refuse_class(env: object) -> None:
-    if isinstance(env, type):
+    if isinstance(env, type) and hasattr(env, "reset") and hasattr(env, "step"):
         raise TypeError(
             f"{env.__name__} is an env class: pass an env, {env.__name__}()"
         )
@@ -41,9 +41,11 @@ def classify_env_target(target: object) -> tuple[str, Any]:
     if isinstance(address, str):
         return ("address", address)
     if isinstance(target, (list, tuple)):
+        copies = len(cast("Sequence[Any]", target))
         raise TypeError(
             "run()/bind() take one env, not several: serve the copies together and run on "
-            'their address, EnvServer([make_env() for _ in range(4)], ":0")'
+            f"their address: server = EnvServer([make_env() for _ in range({copies})], "
+            '":0"); server.start(); model.run(server.address, ...)'
         )
     raise TypeError(
         "run()/bind() expect a live env exposing reset() and step(), an "

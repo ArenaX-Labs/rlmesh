@@ -61,7 +61,7 @@ class EpisodeResult:
         reward: Total reward.
         terminated: Whether the env reported a terminal state.
         truncated: Whether it was cut short, by the env, a cap or a hook. The env's own truncation
-            and a cap look the same: compare ``steps`` with the cap you gave.
+            and a cap look the same: compare ``steps`` or ``duration_s`` with the cap you gave.
         success: What the env reported in the last step's ``info``, under ``is_success``,
             ``success`` or ``task_success``; ``None`` when it reported nothing. Never inferred from
             ``terminated``.
@@ -676,9 +676,10 @@ def _warn_of_misspelt(hook: RunHooks) -> None:
     for name in dir(type(hook)):
         if name in known or not name.startswith(("on_", "transform_")):
             continue
-        if meant := difflib.get_close_matches(name, known, n=1, cutoff=0.7):
+        if difflib.get_close_matches(name, known, n=1, cutoff=0.7):
             warnings.warn(
-                f"{type(hook).__name__}.{name} is never called: a run calls {meant[0]}",
+                f"a run does not call {type(hook).__name__}.{name}: the hooks are "
+                f"{', '.join(known)}",
                 stacklevel=level,
             )
 

@@ -35,7 +35,7 @@ pub(super) struct Link {
     pub(super) episodes: Episodes,
 }
 
-const ENV_HINT: &str = "is the EnvServer running? It answers from start() or serve() on";
+const ENV_HINT: &str = "is the EnvServer running? Has its start() or serve() been called?";
 
 pub(crate) fn no_env_at(address: &str, error: Error) -> Error {
     match &error {

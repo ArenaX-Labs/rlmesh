@@ -95,6 +95,18 @@ def test_a_host_without_a_port_is_told_that_the_port_is_missing() -> None:
         assert "v1" not in str(why.value) and "0.1 " not in str(why.value)
 
 
+@pytest.mark.parametrize("address", ["127.0.0.1:99999", "127.0.0.1:abc"])
+def test_a_wrong_port_is_not_called_a_missing_one(address: str) -> None:
+    for refused in (
+        lambda: rlmesh.RemoteEnv(address),
+        lambda: rlmesh.EnvServer(Env(), address),
+        lambda: rlmesh.Model(lambda observation: 0).run(address),
+        lambda: rlmesh.Model(address),
+    ):
+        with pytest.raises(ValueError, match='is no address: write "host:port/'):
+            refused()
+
+
 def test_a_served_model_still_names_itself() -> None:
     with pytest.raises(ValueError, match=r'write "127\.0\.0\.1:5555/policy"'):
         rlmesh.Model("127.0.0.1:5555")

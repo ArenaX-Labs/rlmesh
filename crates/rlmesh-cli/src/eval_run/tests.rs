@@ -282,6 +282,7 @@ fn a_name_is_a_reference_a_labelled_local_build_a_local_image_or_the_registry() 
     }
     let error = found("twice", "dev").unwrap_err().to_string();
     assert!(error.contains("a:dev, b:dev"), "{error}");
+    assert!(found("walk:RC1", "dev").is_ok());
     let error = found("walk:WalkEnv", "dev").unwrap_err().to_string();
     assert!(error.contains("`rlmesh check walk:WalkEnv`"), "{error}");
     assert_eq!(request_name("sha256:abc"), "sha256:abc");

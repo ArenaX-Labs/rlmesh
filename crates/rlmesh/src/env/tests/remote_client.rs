@@ -198,7 +198,7 @@ fn a_server_that_never_answers_is_a_timeout_error_naming_the_env_server() {
         format!(
             "operation timed out after 500ms waiting for the env server at 127.0.0.1:{base}; could \
              not connect to an env at '127.0.0.1:{base}#…/env'; is the EnvServer running? \
-             It answers from start() or serve() on"
+             Has its start() or serve() been called?"
         )
     );
     assert!(waited < Duration::from_secs(10), "{waited:?}");

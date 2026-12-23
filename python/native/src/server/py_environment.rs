@@ -624,7 +624,9 @@ where
         let recoverable = py_err_is_recoverable(&e);
         let mut message = format!("{phase} failed: {}", crate::types::py_err_text(&e));
         if let Some((place, traceback)) = raised_at(&e) {
-            message.push_str(&format!(" ({place})"));
+            if let Some(place) = place {
+                message.push_str(&format!(" ({place})"));
+            }
             // A viewer or a recording asks for a frame at every step.
             if !recoverable && phase != "render" {
                 let traceback = rlmesh_session::address::redact_text(&traceback);
@@ -635,7 +637,7 @@ where
     })
 }
 
-fn raised_at(error: &PyErr) -> Option<(String, String)> {
+fn raised_at(error: &PyErr) -> Option<(Option<String>, String)> {
     Python::attach(|py| {
         if !error.is_instance_of::<pyo3::exceptions::PyException>(py) {
             return None;

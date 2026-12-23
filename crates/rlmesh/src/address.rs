@@ -32,9 +32,19 @@ pub fn refusal(text: &str, name: &str) -> Option<String> {
         )
     } else if named != shown {
         format!("{shown:?} names no program there: write {named:?}, with the name it serves under")
+    } else if let Some(host) = lone_host(&shown) {
+        format!("{shown:?} has no port: write \"{host}:7447/{name}\", with the server's port")
     } else {
-        format!("{shown:?} has no port: write \"{shown}:7447/{name}\", with the server's port")
+        format!("{shown:?} is no address: write \"host:port/{name}\", with a port of at most 65535")
     })
+}
+
+fn lone_host(text: &str) -> Option<String> {
+    if text.parse::<std::net::Ipv6Addr>().is_ok() {
+        return Some(format!("[{text}]"));
+    }
+    let bracketed = text.starts_with('[') && text.ends_with(']');
+    (bracketed || !text.is_empty() && !text.contains(':')).then(|| text.to_string())
 }
 
 pub(crate) fn is_v2(text: &str) -> bool {
@@ -142,6 +152,22 @@ mod tests {
             ConnectAddress::env("127.0.0.1").unwrap_err().to_string(),
             "\"127.0.0.1\" has no port: write \"127.0.0.1:7447/env\", with the server's port"
         );
+        for host in ["::1", "[::1]"] {
+            let why = ConnectAddress::env(host).unwrap_err().to_string();
+            assert!(why.contains("no port: write \"[::1]:7447/env\""), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_wrong_port_is_not_called_a_missing_one() {
+        for text in ["127.0.0.1:99999", "127.0.0.1:abc", "127.0.0.1:5555:5", ""] {
+            assert_eq!(
+                ConnectAddress::env(text).unwrap_err().to_string(),
+                format!(
+                    "{text:?} is no address: write \"host:port/env\", with a port of at most 65535"
+                )
+            );
+        }
     }
 
     #[test]

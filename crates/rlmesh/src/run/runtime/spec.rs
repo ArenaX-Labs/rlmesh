@@ -202,16 +202,22 @@ impl RuntimeSessionSpec {
         } else {
             "disable its autoreset".to_string()
         };
+        let cheaper = match setting {
+            "seeds" => "give episodes instead of seeds, or ",
+            _ => "",
+        };
         format!(
-            "{setting} cannot apply to an env that resets itself (NEXT_STEP autoreset): {instead}"
+            "{setting} cannot apply to an env that resets itself (NEXT_STEP autoreset): \
+             {cheaper}{instead}"
         )
     }
 
     fn serve_copies(&self) -> String {
         let copies = self.num_envs;
         format!(
-            "serve {copies} separate copies of the env and run on their address, \
-             EnvServer([make_env() for _ in range({copies})], \":0\")"
+            "serve {copies} separate copies of the env and run on their address: \
+             server = EnvServer([make_env() for _ in range({copies})], \":0\"); server.start(); \
+             model.run(server.address, ...)"
         )
     }
 
