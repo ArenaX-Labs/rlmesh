@@ -1631,10 +1631,6 @@ mod play {
             self.0.handle(request).await
         }
 
-        fn plays(&self) -> bool {
-            true
-        }
-
         async fn play(
             &self,
             _play: LockstepPlay,
@@ -1656,10 +1652,6 @@ mod play {
     impl LockstepHandler for Misframed {
         async fn handle(&self, request: Request) -> Result<LockstepReply, GymError> {
             self.gym.handle(request).await
-        }
-
-        fn plays(&self) -> bool {
-            true
         }
 
         async fn play(

@@ -32,10 +32,6 @@ impl LockstepHandler for Gated {
         Ok(LockstepReply::default())
     }
 
-    fn plays(&self) -> bool {
-        true
-    }
-
     async fn play(
         &self,
         play: LockstepPlay,
@@ -167,31 +163,6 @@ async fn a_panic_in_an_abandoned_tick_fails_every_later_call_on_its_lanes() {
         assert!(refused.to_string().contains("panicked"), "{refused}");
     }
     assert_eq!(*gated.events.lock().unwrap(), ["tick"]);
-}
-
-/// As an env does while a recorder tees it.
-struct PlansOnly;
-
-#[async_trait]
-impl LockstepHandler for PlansOnly {
-    async fn handle(&self, _request: Request) -> Result<LockstepReply, GymError> {
-        Ok(LockstepReply::default())
-    }
-
-    fn plans(&self) -> bool {
-        true
-    }
-}
-
-#[test]
-fn a_direct_link_states_plans_apart_from_plays() {
-    let handler: Arc<dyn LockstepHandler> = Arc::new(PlansOnly);
-    let link = link_to(&handler);
-    assert!(!link.plays());
-    assert!(
-        link.plans(),
-        "a chunking env still gets its plans one tick per request"
-    );
 }
 
 async fn running<'a>(

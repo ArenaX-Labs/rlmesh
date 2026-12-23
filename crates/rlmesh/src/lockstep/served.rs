@@ -793,10 +793,6 @@ impl LockstepHandler for GymEnv {
         self.env.subset_step()
     }
 
-    fn plays(&self) -> bool {
-        true
-    }
-
     async fn play(
         &self,
         play: LockstepPlay,

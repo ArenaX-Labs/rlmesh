@@ -59,14 +59,6 @@ pub trait LockstepHandler: Send + Sync + 'static {
         false
     }
 
-    fn plays(&self) -> bool {
-        false
-    }
-
-    fn plans(&self) -> bool {
-        self.plays()
-    }
-
     /// Checks `cancel` before each tick, never inside one. On a failure the ticks before it were
     /// sent.
     async fn play(
@@ -94,13 +86,9 @@ pub trait LockstepLink: Send + Sync + 'static {
     async fn render(&self, lane: u32, timeout: Option<Duration>)
     -> Result<Option<Bytes>, GymError>;
 
-    fn plays(&self) -> bool {
-        false
-    }
+    fn plays(&self) -> bool;
 
-    fn plans(&self) -> bool {
-        false
-    }
+    fn plans(&self) -> bool;
 
     fn request_limit(&self) -> u64 {
         rlmesh_session::channel::core::DEFAULT_MAX_MESSAGE_BYTES.into()
@@ -109,15 +97,11 @@ pub trait LockstepLink: Send + Sync + 'static {
     /// Dropping the future cancels the play; the env runs nothing sent later until it has stopped.
     async fn play(
         &self,
-        _play: LockstepPlay,
-        _out: &mut (dyn TickOut + '_),
-    ) -> Result<LockstepTicks, GymError> {
-        Err(no_play("play chunks"))
-    }
+        play: LockstepPlay,
+        out: &mut (dyn TickOut + '_),
+    ) -> Result<LockstepTicks, GymError>;
 
-    async fn plan(&self, _plan: LockstepPlan, _timeout: Option<Duration>) -> Result<(), GymError> {
-        Err(no_play("take plans"))
-    }
+    async fn plan(&self, plan: LockstepPlan, timeout: Option<Duration>) -> Result<(), GymError>;
 }
 
 pub(crate) async fn within<T>(
@@ -403,15 +387,11 @@ impl LockstepLink for DirectLink {
     }
 
     fn plays(&self) -> bool {
-        self.handler
-            .upgrade()
-            .is_some_and(|handler| handler.plays())
+        true
     }
 
     fn plans(&self) -> bool {
-        self.handler
-            .upgrade()
-            .is_some_and(|handler| handler.plans())
+        true
     }
 
     async fn play(
