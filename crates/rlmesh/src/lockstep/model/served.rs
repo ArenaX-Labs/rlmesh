@@ -21,10 +21,10 @@ pub struct ServedModel {
 struct Remote {
     address: String,
     timeout: Duration,
-    suites: std::sync::Mutex<Option<rlmesh_session::crypto::Suites>>,
-    post_quantum_integrity: std::sync::atomic::AtomicBool,
+    suites: Option<rlmesh_session::crypto::Suites>,
+    post_quantum_integrity: bool,
     policy: std::sync::Mutex<Option<super::link::PairPolicy>>,
-    deadline: std::sync::Mutex<Duration>,
+    deadline: Duration,
     connection: std::sync::Mutex<Option<Arc<ModelConnection>>>,
     spaces: std::sync::Mutex<HashMap<String, SpaceSpec>>,
     resolved: std::sync::Mutex<HashMap<String, u64>>,
@@ -102,12 +102,9 @@ impl Remote {
         if let Some(policy) = held.as_ref() {
             return Ok(policy.clone());
         }
-        let policy = super::link::PairPolicy::resolve(
-            locked(&self.suites).as_ref(),
-            self.post_quantum_integrity
-                .load(std::sync::atomic::Ordering::Relaxed),
-        )
-        .map_err(link_error)?;
+        let policy =
+            super::link::PairPolicy::resolve(self.suites.as_ref(), self.post_quantum_integrity)
+                .map_err(link_error)?;
         *held = Some(policy.clone());
         Ok(policy)
     }
@@ -145,7 +142,6 @@ impl Remote {
     async fn call_once(&self, request: ModelRequest) -> Result<ModelReply, Lost> {
         let describe = matches!(request, ModelRequest::Describe);
         let predict = matches!(request, ModelRequest::Predict(_));
-        let deadline = *locked(&self.deadline);
         let open = self.open().map(|connection| connection.link.id());
         if let Some(answer) = self.stale(&request, open) {
             return answer;
@@ -164,7 +160,7 @@ impl Remote {
             }
             _ => None,
         };
-        let called = connection.link.call(request, Some(deadline)).await;
+        let called = connection.link.call(request, Some(self.deadline)).await;
         let (reply, timing) = match called {
             Err(err @ GymError::Closed(_)) => {
                 self.lost(&connection);
@@ -224,10 +220,10 @@ impl ServedModel {
             remote: Arc::new(Remote {
                 address: address.into(),
                 timeout,
-                suites: std::sync::Mutex::default(),
-                post_quantum_integrity: std::sync::atomic::AtomicBool::new(false),
+                suites: None,
+                post_quantum_integrity: false,
                 policy: std::sync::Mutex::default(),
-                deadline: std::sync::Mutex::new(super::DEFAULT_TIMEOUT),
+                deadline: super::DEFAULT_TIMEOUT,
                 connection: std::sync::Mutex::default(),
                 spaces: std::sync::Mutex::default(),
                 resolved: std::sync::Mutex::default(),
@@ -237,26 +233,25 @@ impl ServedModel {
         }
     }
 
+    fn settings(&mut self) -> &mut Remote {
+        Arc::get_mut(&mut self.remote).expect("a setting comes before the first use")
+    }
+
     #[must_use]
     pub fn with_suites(
-        self,
+        mut self,
         suites: Option<rlmesh_session::crypto::Suites>,
         post_quantum_integrity: bool,
     ) -> Self {
-        *locked(&self.remote.suites) = suites;
-        self.remote
-            .post_quantum_integrity
-            .store(post_quantum_integrity, std::sync::atomic::Ordering::Relaxed);
+        let remote = self.settings();
+        remote.suites = suites;
+        remote.post_quantum_integrity = post_quantum_integrity;
         self
     }
 
     #[must_use]
-    pub fn with_request_timeout(self, deadline: Duration) -> Self {
-        *self
-            .remote
-            .deadline
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = deadline;
+    pub fn with_request_timeout(mut self, deadline: Duration) -> Self {
+        self.settings().deadline = deadline;
         self
     }
 
