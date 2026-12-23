@@ -456,6 +456,19 @@ test("a step that closes its server is its environment's last, also within a chu
   assert.deepEqual(calls, ["step", "close"]);
 });
 
+test("a reset that closes its server is the last of every copy, and the run says so", async () => {
+  let server;
+  let resets = 0;
+  const reset = () => (resets++, void server.close(), here);
+  server = await serve(still(undefined, { reset }), FREE, { numEnvs: 3 });
+  await assert.rejects(run(model(), server.address, { episodes: 3 }), ({ code, message }) => {
+    assert.match(`${code}: ${message}`, /its server was told to stop$|^DISCONNECTED: /);
+    return true;
+  });
+  await server.closed;
+  assert.equal(resets, 1);
+});
+
 test("a served environment's key is in its address, never in what inspecting shows", async () => {
   await using server = await serve(still(), FREE);
   const key = server.address.split("#")[1].split("/")[0];

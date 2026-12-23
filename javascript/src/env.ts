@@ -99,12 +99,19 @@ async function closeCopy(copy: EnvInstance<any, any>): Promise<void> {
   await within(CLOSE_MS, (async () => copy?.close?.())(), late).catch(console.error);
 }
 
-/** Makes `copies` of the environment, unless `stop` aborts. `onError` gets what its functions throw. */
+/** A call that names one copy, and waited for this thread while the server was told to stop. */
+const LATE = { observation: null, info: {}, late: true } as const;
+
+/**
+ * Makes `copies` of the environment, unless `stop` aborts. `onError` gets what its functions throw, and
+ * `toldToStop` says whether their server was told to stop.
+ */
 export async function openEnv(
   env: Env<any, any>,
   copies: number,
   stop: AbortSignal,
   onError: (error: unknown) => void,
+  toldToStop = () => false,
 ): Promise<OpenEnv> {
   const { action, json } = describeEnv(env);
   const instances: EnvInstance<any, any>[] = [];
@@ -144,12 +151,14 @@ export async function openEnv(
   const native: NativeEnv = {
     copies,
     ...json,
-    reset: toNativeCallback(onError, async ({ copy, seed = randomSeed(), options }) => {
+    reset: toNativeCallback(onError, async ({ copy, seed = randomSeed(), options, alone }) => {
+      if (alone && toldToStop()) return LATE;
       const answer = await instances[copy]!.reset({ seed, random: randomFrom(seed), options });
       checkNames("the answer of reset", answer, ["observation", "info"]);
       return arranged(answer);
     }),
     step: toNativeCallback(onError, async (call) => {
+      if (call.alone && toldToStop()) return LATE;
       const answer = await instances[call.copy]!.step(action.toProgram(call.action));
       checkNames("the answer of step", answer, STEP_NAMES);
       const { reward, terminated, truncated } = answer;

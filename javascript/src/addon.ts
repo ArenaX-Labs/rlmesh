@@ -40,6 +40,12 @@ interface NativeTransition {
   terminated?: boolean;
   truncated?: boolean;
 }
+/** What a call that came after its server was told to stop answers. */
+interface NativeLate {
+  observation: null;
+  info: Record<string, never>;
+  late: true;
+}
 /** Its spaces and tags are JSON. */
 export interface NativeEnv {
   copies: number;
@@ -51,8 +57,13 @@ export interface NativeEnv {
     copy: number;
     seed?: number;
     options: Record<string, unknown>;
-  }): Promise<CallbackResult<NativeTransition>>;
-  step(call: { copy: number; action: any }): Promise<CallbackResult<NativeTransition>>;
+    alone: boolean;
+  }): Promise<CallbackResult<NativeTransition | NativeLate>>;
+  step(call: {
+    copy: number;
+    action: any;
+    alone: boolean;
+  }): Promise<CallbackResult<NativeTransition | NativeLate>>;
   close(copy: number): Promise<CallbackResult<void>>;
 }
 

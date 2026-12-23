@@ -47,6 +47,19 @@ const LANE_JOIN_POLL: Duration = Duration::from_millis(1);
 
 pub(super) type JoinThreads = std::sync::Arc<std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>>;
 
+thread_local! {
+    static CALL_STOP: std::cell::RefCell<Option<tokio_util::sync::CancellationToken>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// On a lane's thread, in a reset, step or plan of that lane alone: what fires when its server is
+/// told to stop. A call that waits for more than its thread, such as for an interpreter's lock,
+/// looks at it after that wait and fails with
+/// [`STOPPED_SERVING`](crate::lockstep::STOPPED_SERVING).
+pub fn call_stop() -> Option<tokio_util::sync::CancellationToken> {
+    CALL_STOP.with_borrow(Clone::clone)
+}
+
 struct LaneActor {
     tx: mpsc::Sender<Envelope>,
     thread: std::thread::JoinHandle<()>,
@@ -244,7 +257,9 @@ impl LaneActor {
                     enqueued,
                 } in rx
                 {
-                    let stopped = alone && stop.get().is_some_and(|stop| stop.is_cancelled());
+                    let stop = stop.get().filter(|_| alone);
+                    let stopped = stop.is_some_and(|stop| stop.is_cancelled());
+                    CALL_STOP.set(stop.cloned());
                     let queue_ns = elapsed_ns(enqueued);
                     let stamp = |env: &mut E| {
                         let mut phases = env.take_last_phases();
@@ -305,7 +320,7 @@ impl LaneActor {
 }
 
 fn stopped_serving() -> EnvRuntimeError {
-    EnvRuntimeError::Runtime(crate::lockstep::GymError::Stopped.to_string())
+    EnvRuntimeError::Runtime(crate::lockstep::STOPPED_SERVING.into())
 }
 
 async fn await_reply<T>(rx: oneshot::Receiver<LaneReply<T>>, lane: usize) -> LaneReply<T> {

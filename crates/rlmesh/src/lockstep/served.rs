@@ -13,7 +13,7 @@ use rlmesh_spaces::leaves::{decode_leaf_slab, encode_leaf_slab};
 use rlmesh_spaces::{EnvContract, MetaMap, SpaceSpec, SpaceValue};
 use tokio_util::sync::CancellationToken;
 
-use crate::lockstep::error::GymError;
+use crate::lockstep::error::{GymError, STOPPED_SERVING};
 use crate::lockstep::exchange::{LockstepHandler, Request, TickOut};
 use crate::lockstep::map::{self, GymMap, Side};
 use crate::lockstep::meta_json;
@@ -363,7 +363,7 @@ impl GymEnv {
     }
 
     fn failed(&self, failure: EnvironmentError) -> GymError {
-        match self.stop.is_cancelled() && failure.message == GymError::Stopped.to_string() {
+        match self.stop.is_cancelled() && failure.message == STOPPED_SERVING {
             true => GymError::Stopped,
             false => GymError::Env(failure),
         }

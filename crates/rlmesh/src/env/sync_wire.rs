@@ -105,6 +105,9 @@ pub(crate) fn authored_failure(op: &str, err: &Error) -> EnvRuntimeError {
         Error::Environment(env) => (env.message.clone(), env.is_recoverable),
         _ => (err.to_string(), false),
     };
+    if message == crate::lockstep::STOPPED_SERVING {
+        return EnvRuntimeError::Runtime(message);
+    }
     let text = format!("{op} failed: {message}");
     let class = source.class();
     if matches!(

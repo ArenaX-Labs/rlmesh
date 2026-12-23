@@ -3,6 +3,9 @@ use serde_json::{Value, json};
 
 use crate::{EnvironmentError, ErrorCode};
 
+/// The text of [`GymError::Stopped`]: a call that finds out on its own way to the env fails with it.
+pub const STOPPED_SERVING: &str = "the env stopped serving";
+
 #[derive(Debug, thiserror::Error)]
 pub enum GymError {
     #[error("{0}")]
@@ -24,7 +27,7 @@ pub enum GymError {
     #[error("the lockstep link is closed: {0}")]
     Closed(String),
     /// The call never reached the env.
-    #[error("the env stopped serving")]
+    #[error("{}", STOPPED_SERVING)]
     Stopped,
     #[error("{0}")]
     Config(String),

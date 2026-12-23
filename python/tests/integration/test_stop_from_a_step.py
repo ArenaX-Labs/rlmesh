@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 import threading
 from collections.abc import Callable
 from typing import Any
@@ -74,6 +75,37 @@ def test_a_step_that_stops_its_server_is_the_last_of_its_chunk(
     assert [seen.rewards.get(lane, []) for lane in range(lanes)] == [
         [float(tick + 1) for tick in range(ticks)] for ticks in played
     ]
+
+
+def test_a_lane_that_waits_for_the_interpreter_while_another_stops_the_server_gets_no_step() -> (
+    None
+):
+    stopped, late = threading.Event(), []
+
+    def stop(ticks: int) -> None:
+        if ticks == 3:
+            server.shutdown()
+            stopped.set()
+
+    def look(ticks: int) -> None:
+        if stopped.is_set():
+            late.append(ticks)
+
+    interval = sys.getswitchinterval()
+    # So long that a step gives the interpreter up only where it blocks.
+    sys.setswitchinterval(10)
+    try:
+        for _ in range(10):
+            stopped.clear()
+            envs = [Counted(stop), Counted(look), Counted(look)]
+            server = rlmesh.EnvServer(envs, ":0/env")
+            server.start()
+            with pytest.raises(ConnectionError, match=r"went away|session closed"):
+                Chunked().run(server.address, episodes=3, max_episode_steps=16)
+            server.wait()
+    finally:
+        sys.setswitchinterval(interval)
+    assert not late
 
 
 def test_the_step_that_stops_its_server_is_answered() -> None:
