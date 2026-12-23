@@ -1,51 +1,6 @@
-//! The fallback ladder of one command group, run once per control tick on edge-local time.
-//!
-//! A group is one or more commandable parts that drive the same actuators (an ungrouped part is
-//! a group of one). The host leases at most one member at a time; only that **active** member
-//! produces output, and every other member's queue is purged on every tick.
-//!
-//! - `Idle`: no lease, or nothing applied under it yet. The wait timer is not armed, so a fresh
-//!   grant does not trip SAFE before the first chunk; a preempting holder's wait is not timed
-//!   from the old holder's last action either.
-//! - `Driving`: an action is due and dispatched. A latched part (`latch`) stays here on its last
-//!   target once its queue runs out, for as long as the lease that commanded it is held; when
-//!   that lease ends, the ladder below takes over, timed from then.
-//! - `Hold`: nothing valid is due. The edge waits at most `hold_max` for a valid action. A
-//!   position-type part (`hold_last`) repeats its last dispatched target meanwhile, after a
-//!   preemption too; any other mode runs the safe behaviour instead (an expired or preempted
-//!   velocity or torque command is never continued), and a delta mode dispatches nothing.
-//! - `Safe`: the safe behaviour, latched until the epoch moves on (a session re-arm) or the host
-//!   grants the group a lease newer than any it had seen when it latched. Entered when the wait
-//!   exceeds `hold_max`, when the lease lapses by the edge's clock, when a handover overruns
-//!   `hold_max`, or when the host says SAFE. A released (not lapsed) lease still holds and then
-//!   runs the safe behaviour, but unlatched: the next lease on the group resumes it.
-//! - `Estop`: the robot process latched a local e-stop ([`Fallback::set_latch`]), or the session
-//!   is in ESTOP. The local latch works with no network and takes precedence over having no host
-//!   view; clearing it leaves the ladder to the host's view (an edge with none stays Idle).
-//!
-//! **No silence after a command.** A motor keeps the last command it was given, so a group whose
-//! last answer was an action never answers nothing: it runs its safe behaviour first, whatever
-//! took it to `Idle` (a local e-stop set and cleared between two ticks, a lost view). Two answers
-//! are the robot's to finish and count as one: a handover, on which it neutralises the old
-//! member's target, and a delta command, a step that ends on its own. The rule outlives the
-//! ladder: one that replaces another on the same actuators is told what that one
-//! drove ([`Fallback::owe_safe`]), and its first tick is the safe behaviour, before any action
-//! already queued. One that was replaced ([`Fallback::retire`]) never dispatches again.
-//!
-//! **Handover.** When the lease moves from member A to member B, A's queue is purged and the
-//! group dispatches nothing until the robot has switched its control mode and neutralised A's
-//! target ([`Fallback::handover_done`]); if that takes longer than `hold_max`, the group goes
-//! Safe.
-//!
-//! Every deadline is absolute: the wait is measured from when the queue's coverage actually
-//! ended, so after a CPU stall the edge acts on the real elapsed time at its next tick. Behaviour
-//! during a full process stall cannot be bounded by the edge itself; that needs an external or
-//! device watchdog.
-//!
-//! **Listening.** A stalled process was not receiving either. A runtime that sees its own ticks
-//! stall may say so ([`Fallback::set_listening`]): while it does, a dry queue or a lapsed lease
-//! holds as in `Hold` without latching Safe, and nothing drives under a lease the edge cannot see
-//! as live.
+//! Run once per control tick, on the edge's own clock. A motor keeps the last command it was given,
+//! so after an action it never answers nothing. A stalled process can't bound itself: that takes a
+//! watchdog outside it.
 
 #[allow(unused_imports)]
 use crate::prelude::*;
@@ -66,25 +21,19 @@ fn mode_index(mode: EdgeMode) -> usize {
     }
 }
 
-/// Why the edge went safe.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SafeCause {
-    /// No valid action arrived within `hold_max`.
     QueueDry,
-    /// The lease expired by the edge's own clock (the host's renewals stopped reaching it), or
-    /// could no longer be timed.
+    /// By the edge's clock, or it can no longer be timed.
     LeaseLapsed,
-    /// The robot's handover between group members took longer than `hold_max`.
     HandoverTimeout,
-    /// The host's view says SAFE.
     HostSafe,
-    /// The active member's lease was released and nothing replaced it within `hold_max`
-    /// (unlatched).
+    /// Unlatched: the next lease on the group resumes it.
     Released,
 }
 
 impl SafeCause {
-    /// Causes the host has not seen yet: the edge reports them.
+    /// What the host has not seen yet.
     pub fn needs_report(self) -> bool {
         matches!(
             self,
@@ -92,7 +41,6 @@ impl SafeCause {
         )
     }
 
-    /// Its code on the wire.
     pub fn code(self) -> ReasonCode {
         match self {
             Self::QueueDry => ReasonCode::QueueDry,
@@ -116,90 +64,62 @@ impl fmt::Display for SafeCause {
     }
 }
 
-/// Entries, ticks and time in one mode.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ModeStats {
-    /// Times the mode was entered.
     pub entries: u64,
-    /// Ticks spent in it.
     pub ticks: u64,
-    /// Edge time from each tick in this mode to the next tick.
     pub time_ns: u64,
 }
 
-/// The group's active member and its lease, as the edge's clock sees it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LeaseView {
-    /// The leased member (an index into the group).
     pub member: usize,
-    /// The current token.
     pub token: LeaseToken,
-    /// Its conservative expiry in the edge clock; `None` when it cannot be timed (no clock
-    /// mapping).
+    /// `None` without a clock mapping: it can't be timed.
     pub expires_ns: Option<i64>,
 }
 
-/// What the edge's authority view says this tick.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TickView {
-    /// The epoch.
     pub epoch: Epoch,
-    /// The mode.
     pub mode: Mode,
-    /// The lease on the group's active member, if any.
     pub lease: Option<LeaseView>,
-    /// Why the host's mode is what it is (`mode_reason`).
     pub reason: ReasonCode,
 }
 
-/// How one member's actions reach the robot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MemberLadder {
-    /// Whether Hold repeats its last target (position-type modes).
+    /// Position-type modes only: a velocity or a torque is never continued.
     pub hold_last: bool,
-    /// Every tick (absolute) or once per slot (delta).
     pub delivery: Delivery,
-    /// Whether its last target stands while its lease is held.
+    /// The last target stands for as long as the lease that commanded it is held.
     pub latch: bool,
 }
 
-/// The lease moved between members of the group.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Handover {
-    /// The member that held it.
     pub from: usize,
-    /// The member that holds it now.
     pub to: usize,
 }
 
-/// One tick's decision.
 #[derive(Clone, Debug)]
 pub struct Decision {
-    /// The mode.
     pub mode: EdgeMode,
-    /// The member the decision concerns (the active or last-driven one).
     pub member: Option<usize>,
-    /// The action to dispatch: the one due (`Driving`; under [`Delivery::Once`] only on its
-    /// first tick), or the held target (`Hold`, position-type).
     pub action: Option<QueuedAction>,
-    /// Whether to run the safe behaviour this tick.
     pub run_safe: bool,
-    /// Set on the tick the edge went safe.
     pub went_safe: Option<SafeCause>,
-    /// Set on the tick a handover starts: the robot switches its control mode, then calls
-    /// [`Fallback::handover_done`].
     pub handover: Option<Handover>,
-    /// Why the edge is in its mode (Safe, Estop): its own cause, or the host's.
     pub reason: ReasonCode,
 }
 
-/// The ladder of one group.
 #[derive(Debug)]
 pub struct Fallback {
     hold_max_ns: i64,
     members: Vec<MemberLadder>,
     mode: EdgeMode,
     safe_epoch: Option<Epoch>,
+    /// Safe is latched until a later epoch or a lease newer than this.
     safe_token: LeaseToken,
     newest_token: LeaseToken,
     safe_cause: Option<SafeCause>,
@@ -207,7 +127,9 @@ pub struct Fallback {
     latch: Option<ReasonCode>,
     stopped: bool,
     stop_epoch: Option<Epoch>,
+    /// Safe after a release, which the next lease ends.
     parked: bool,
+    /// A new holder before its first action: its wait isn't timed from the old one's last.
     awaiting: Option<LeaseToken>,
     last: Option<(usize, QueuedAction)>,
     dry_since_ns: Option<i64>,
@@ -216,19 +138,16 @@ pub struct Fallback {
     handover: Option<(Handover, i64, bool)>,
     last_tick_ns: Option<i64>,
     listening: bool,
-    /// The member that dispatched last.
     driven: Option<usize>,
-    /// The last command given still stands: no safe behaviour has followed it.
+    /// No safe behaviour has followed the last command.
     moving: bool,
     owed: bool,
     retired: bool,
-    /// The last local e-stop's code.
     stop_code: ReasonCode,
     modes: [ModeStats; 5],
 }
 
 impl Fallback {
-    /// A ladder starting `Idle` for a group with `members`.
     pub fn new(hold_max_ns: i64, members: Vec<MemberLadder>) -> Self {
         Self {
             hold_max_ns: hold_max_ns.max(0),
@@ -260,33 +179,26 @@ impl Fallback {
         }
     }
 
-    /// The mode of the last tick.
     pub fn mode(&self) -> EdgeMode {
         self.mode
     }
 
-    /// Why the edge is latched safe, if it is.
     pub fn safe_cause(&self) -> Option<SafeCause> {
         self.safe_cause
     }
 
-    /// Latches (`Some`, with its code) or clears the robot process's local e-stop: from the
-    /// next tick every queue is purged and the group runs Estop until it is cleared. A clear
-    /// leaves the edge idle until the host's authority moves to a later epoch, so a lease from
-    /// before the stop never drives again; a latch cleared before the next tick still purges, and
-    /// still runs the safe behaviour on that tick if an action was the last answer.
+    /// A clear leaves the edge idle until a later epoch, so a lease from before the stop never
+    /// drives again. A stop cleared before the next tick still counts.
     pub fn set_latch(&mut self, latch: Option<ReasonCode>) {
         self.stopped |= latch.is_some();
         self.stop_code = latch.unwrap_or(self.stop_code);
         self.latch = latch;
     }
 
-    /// The local e-stop, if latched.
     pub fn latch(&self) -> Option<ReasonCode> {
         self.latch
     }
 
-    /// Entries, ticks and time per mode.
     pub fn stats(&self) -> Vec<(EdgeMode, ModeStats)> {
         EdgeMode::ALL
             .iter()
@@ -294,65 +206,50 @@ impl Fallback {
             .collect()
     }
 
-    /// The robot finished a handover: the group may dispatch again.
     pub fn handover_done(&mut self) {
         self.handover = None;
     }
 
-    /// The member that dispatched last, if any has: what a ladder that replaces this one is told
-    /// ([`Self::owe_safe`]).
     pub fn driven(&self) -> Option<usize> {
         self.driven
     }
 
-    /// The code of a local e-stop this ladder is still behind: latched, or cleared with the
-    /// host's authority not yet at a later epoch ([`Self::set_latch`]). A ladder that replaces
-    /// this one must be behind it too.
+    /// Latched, or cleared with the host's authority not yet at a later epoch.
     pub fn stopped(&self) -> Option<ReasonCode> {
         self.stopped.then_some(self.stop_code)
     }
 
-    /// This ladder replaces one that last drove `member` on the same actuators: its next tick
-    /// is the safe behaviour, and queued actions wait for the one after.
+    /// The next tick is the safe behaviour, and queued actions wait for the one after.
     pub fn owe_safe(&mut self, member: usize) {
         self.driven = Some(member);
         self.owed = true;
     }
 
-    /// Whether the next tick still has a safe behaviour to give for a member driven before
-    /// ([`Self::owe_safe`], [`Self::retire`]).
     pub fn owes_safe(&self) -> bool {
         self.owed
     }
 
-    /// The member whose last command still stands: no safe behaviour has followed it, whether
-    /// this ladder gave it or the one before.
     pub fn standing(&self) -> Option<usize> {
         self.driven.filter(|_| self.moving || self.owed)
     }
 
-    /// Another ladder replaces this one, or nothing will: it dispatches nothing more. If it
-    /// ever drove a member its next tick is the safe behaviour, and it idles after that, so it
-    /// never fights what drives the actuators next. Returns [`Self::driven`].
+    /// It idles after one safe behaviour, so it never fights what drives the actuators next.
     pub fn retire(&mut self) -> Option<usize> {
         self.retired = true;
         self.owed = self.driven.is_some();
         self.driven
     }
 
-    /// Whether the runtime is catching up after its own stall (see the module docs): a dry
-    /// queue or a lapsed lease then holds instead of latching Safe.
+    /// A stalled process was not receiving either: while it catches up, a dry queue or a lapsed
+    /// lease holds instead of latching Safe.
     pub fn set_listening(&mut self, listening: bool) {
         self.listening = listening;
     }
 
-    /// How long the group waits for a valid action before it goes Safe.
     pub fn hold_max_ns(&self) -> i64 {
         self.hold_max_ns
     }
 
-    /// Runs one tick at edge time `now_ns`: purges inactive members, fences and drains the
-    /// active member's queue against `view`, and decides what the robot dispatches.
     pub fn tick(
         &mut self,
         now_ns: i64,
@@ -475,6 +372,7 @@ impl Fallback {
             self.active = active;
             self.parked = false;
         }
+        // Nothing is dispatched until the robot has neutralised the old member's target.
         if let Some((handover, since, announced)) = self.handover.as_mut() {
             let handover = *handover;
             if now_ns.saturating_sub(*since) >= self.hold_max_ns {
@@ -499,6 +397,7 @@ impl Fallback {
             return self.hold(now_ns, view, None, queues);
         };
         match lease.expires_ns {
+            // Still catching up: it holds, but never drives under a lease it can't see as live.
             Some(expires) if now_ns > expires && self.listening && self.last.is_some() => {
                 return self.hold(now_ns, view, Some(lease), queues);
             }
@@ -538,6 +437,7 @@ impl Fallback {
             );
         }
         if self.last.is_none() {
+            // No wait is timed before the first action, so a fresh grant never trips Safe.
             return self.decision(EdgeMode::Idle, Some(lease.member), None, false);
         }
         if let Some(latched) = self.latched(now_ns, view.epoch, lease) {
@@ -573,6 +473,7 @@ impl Fallback {
         let current = lease.is_some_and(|l| {
             l.member == member && last.chunk.epoch == epoch && last.chunk.lease_token == l.token
         });
+        // From when the queue really ended, so a stall counts at its full length.
         let mut covered_until = last.end_ns().min(last.chunk.valid_until_ns);
         if let Some(latched) = self.latched_ns {
             covered_until = covered_until.max(latched);
@@ -597,6 +498,7 @@ impl Fallback {
         }
         let ladder = self.ladder(member);
         let every_tick = ladder.delivery == Delivery::EveryTick;
+        // A delta step ends on its own, so there is nothing to repeat or to stop.
         let repeat = ladder.hold_last && every_tick;
         self.decision(
             EdgeMode::Hold,

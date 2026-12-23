@@ -1,14 +1,3 @@
-//! Command validation and limits, on packed actions.
-//!
-//! Every action of a chunk is checked before anything is spliced: float values are finite,
-//! booleans are 0 or 1, a quaternion's norm is within 1 ± 1e-3 (it is renormalised, never replaced
-//! with identity), a rotation vector's norm is at most 2π (wrapped to at most π), and matrices and
-//! 6D rotations are orthonormal within 1e-3. A chunk with any invalid action is rejected whole.
-//!
-//! Then each element is clamped to its field's `limits`, a `max_norm` scales a delta vector down to
-//! the bound, and a `binary` part snaps every value to 0 or 1 at 0.5. The clamped value is what the
-//! edge dispatches and what `_applied` shows.
-
 #[allow(unused_imports)]
 use crate::prelude::*;
 
@@ -19,26 +8,18 @@ use bytes::Bytes;
 const UNIT_TOLERANCE: f64 = 1e-3;
 const PI_SLACK: f64 = 1e-6;
 
-/// Why a chunk's actions were rejected. Plain data: the message is built only when displayed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ActionError {
-    /// The payload is not `count` actions of `stride` bytes.
     #[error("{bytes} bytes for {count} actions of {stride}")]
     Length {
-        /// Payload length.
         bytes: usize,
-        /// Declared action count.
         count: usize,
-        /// Bytes per action.
         stride: usize,
     },
-    /// A bool other than 0 or 1.
     #[error("a bool other than 0 or 1")]
     Bool,
-    /// An infinite or NaN value.
     #[error("a non-finite value")]
     NonFinite,
-    /// A rotation outside its encoding's tolerance.
     #[error("an invalid {0} rotation")]
     Rotation(Rotation),
 }
@@ -52,16 +33,13 @@ struct Field {
     max_norm: Option<f64>,
 }
 
-/// What [`CommandCheck::check`] found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Checked {
-    /// The actions, clamped and renormalised (the input when unchanged).
+    /// Clamped: what is dispatched and what `_applied` shows.
     pub actions: Bytes,
-    /// Actions a limit, a norm bound or the binary snap changed.
     pub clamped: u32,
 }
 
-/// The validation and limits of one commandable part.
 #[derive(Clone, Debug)]
 pub struct CommandCheck {
     fields: Vec<Field>,
@@ -71,8 +49,6 @@ pub struct CommandCheck {
 }
 
 impl CommandCheck {
-    /// Prepares the checks of `command`; `None` for a text command (the host never declares
-    /// one).
     pub fn new(command: &CommandSpec) -> Option<Self> {
         let layout = command.layout().ok()?;
         let stride = layout.stride()?;
@@ -109,13 +85,11 @@ impl CommandCheck {
         })
     }
 
-    /// One action's packed size.
     pub fn stride(&self) -> usize {
         self.stride
     }
 
-    /// Validates `count` packed actions and applies the limits; `Err` when any action is
-    /// invalid (the chunk is rejected whole).
+    /// One invalid action refuses the whole chunk.
     pub fn check(&self, actions: &Bytes, count: usize) -> Result<Checked, ActionError> {
         if count == 0 || Some(actions.len()) != count.checked_mul(self.stride) {
             return Err(ActionError::Length {
@@ -293,6 +267,7 @@ fn validated(rotation: Rotation) -> bool {
     !matches!(rotation, Rotation::EulerXyz | Rotation::GravityXyz)
 }
 
+/// Renormalises a quaternion and wraps a vector past π: the same rotation, never another.
 fn canonical(rotation: Rotation, v: &mut [f64]) -> bool {
     let n = norm(v);
     let scale = match rotation {

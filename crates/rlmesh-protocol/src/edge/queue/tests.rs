@@ -184,8 +184,6 @@ fn an_absolute_action_already_applied_is_still_replaced_from_replace_from() {
     assert_eq!(q.due(MS).map(|d| tag(&d)), Some(50));
 }
 
-/// Every slot of a run of delta chunks delivers one step, however each chunk's start falls
-/// between the slots, and a chunk of absolute targets plays at the times it was given.
 #[test]
 fn deltas_lose_no_step_where_one_chunk_meets_the_next() {
     const TICK: i64 = MS / 10;

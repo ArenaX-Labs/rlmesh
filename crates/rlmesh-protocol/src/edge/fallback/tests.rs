@@ -493,7 +493,6 @@ fn a_group_that_loses_its_member_holds_on_it_then_runs_safe() {
     assert_eq!(f.tick(12 * MS, view(None), &mut q).mode, EdgeMode::Safe);
 }
 
-/// A velocity ladder that has just dispatched.
 fn driving() -> (Fallback, Vec<ActionQueue>) {
     let (mut f, mut queues) = ladder(10, false);
     queues[0].splice(splice(1, 0, 5, 1000), 0);
