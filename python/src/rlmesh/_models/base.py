@@ -623,7 +623,7 @@ class ModelBase(Generic[ObsT, ActT]):
             getattr(policy, "execution_horizon", None) if policy is not None else None
         )
         if loaded is not None:
-            load_native("resolve_execution_horizon")(None, loaded, None, native_chunk)
+            load_native("check_execution_horizon")(loaded, native_chunk)
         self._loaded_execution_horizon = loaded
         self._loaded_allow_fusion = allow_fusion
         if policy is not self and policy is not None:

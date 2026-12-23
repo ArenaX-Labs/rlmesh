@@ -103,13 +103,9 @@ pub fn model_describe(py: Python<'_>, address: &str, timeout_s: f64) -> PyResult
 
 #[cfg_attr(feature = "stub-gen", gen_stub_pyfunction(module = "rlmesh._rlmesh"))]
 #[pyfunction]
-#[pyo3(signature = (explicit=None, loaded=None, timing=None, native_chunk=None))]
-pub fn resolve_execution_horizon(
-    explicit: Option<i128>,
-    loaded: Option<i128>,
-    timing: Option<i128>,
-    native_chunk: Option<u32>,
-) -> PyResult<u32> {
-    rlmesh::binding::resolve_execution_horizon(explicit, loaded, timing, native_chunk)
+#[pyo3(signature = (loaded, native_chunk=None))]
+pub fn check_execution_horizon(loaded: i128, native_chunk: Option<u32>) -> PyResult<()> {
+    rlmesh::binding::resolve_execution_horizon(None, Some(loaded), None, native_chunk)
+        .map(drop)
         .map_err(to_py_err)
 }

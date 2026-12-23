@@ -95,6 +95,7 @@ __all__ = [
     "ask_thread",
     "box_space_spec",
     "build_info",
+    "check_execution_horizon",
     "close_gate",
     "current_workflow_edition",
     "describe_envelope_normalize",
@@ -127,7 +128,6 @@ __all__ = [
     "raise_at_poll",
     "redact_secrets",
     "refused_address",
-    "resolve_execution_horizon",
     "resolve_workflow_edition",
     "run_cli",
     "run_session",
@@ -635,7 +635,7 @@ class PyEpisodeArtifacts:
 class PyModel:
     def __init__(self, predict_fn: collections.abc.Callable[[Value], Value], configure_fn: collections.abc.Callable[[EnvContract], object] | None = None, on_episode_end: collections.abc.Callable[[str], None] | None = None, predict_chunk_fn: collections.abc.Callable[[Value, int], Value] | None = None, predict_batch_fn: collections.abc.Callable[[list[Value], list[dict[str, typing.Any]]], list[Value]] | None = None, predict_chunk_batch_fn: collections.abc.Callable[[list[Value], int, list[dict[str, typing.Any]]], list[Value]] | None = None, allow_fusion: bool = True, stacks_batches: bool = True, native_chunk: int | None = None, on_route_drop: collections.abc.Callable[[str], None] | None = None, reset_options_fn: collections.abc.Callable[[dict[str, typing.Any]], typing.Any] | None = None, name: str | None = None, preprocess_fn: collections.abc.Callable[[Value], typing.Any] | None = None, preprocess_chunk_fn: collections.abc.Callable[[Value], typing.Any] | None = None, preprocess_batch_fn: collections.abc.Callable[[list[Value]], typing.Any] | None = None, preprocess_chunk_batch_fn: collections.abc.Callable[[list[Value]], typing.Any] | None = None, execution_horizon: int | None = None, timing_execution: int | None = None, spec_fn: collections.abc.Callable[[], str | None] | None = None, replaces: PyModel | None = None) -> None: ...
     @staticmethod
-    def served(address: str, timeout_s: float = 30, timing_execution: int | None = None) -> PyModel: ...
+    def served(address: str, timing_execution: int | None = None) -> PyModel: ...
     def set_inner_models(self, inners: list[tuple[int, PyModel]]) -> None: ...
     @staticmethod
     def random_sample() -> PyModel: ...
@@ -1127,6 +1127,8 @@ def build_info() -> BuildInfo:
     This build's versions.
     """
 
+def check_execution_horizon(loaded: builtins.int, native_chunk: typing.Optional[builtins.int] = None) -> None: ...
+
 def close_gate(sealed: builtins.bool = ...) -> None:
     r"""
     Lets no thread of ours but this one into Python any more, nor back to it. A thread inside may
@@ -1230,8 +1232,6 @@ def raise_at_poll(error: typing.Any) -> None:
 def redact_secrets(text: str) -> str: ...
 
 def refused_address(text: str, name: str) -> str | None: ...
-
-def resolve_execution_horizon(explicit: typing.Optional[builtins.int] = None, loaded: typing.Optional[builtins.int] = None, timing: typing.Optional[builtins.int] = None, native_chunk: typing.Optional[builtins.int] = None) -> builtins.int: ...
 
 def resolve_workflow_edition(declared: typing.Optional[builtins.str] = None) -> builtins.str:
     r"""

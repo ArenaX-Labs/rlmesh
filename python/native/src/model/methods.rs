@@ -11,6 +11,8 @@ use crate::lifecycle::PyServeOptions;
 use crate::telemetry::{ProfileCollector, init_tracing};
 use crate::types::to_py_err;
 
+const SERVED_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+
 type RouteOutcomes = (Vec<Py<PyAny>>, Option<Py<PyAny>>);
 
 #[pymethods]
@@ -81,13 +83,8 @@ impl PyModel {
     /// Drives the model served at ``address``. ``timing_execution`` is the cadence to follow when
     /// the server reports none.
     #[staticmethod]
-    #[pyo3(signature = (address, timeout_s=30.0, timing_execution=None))]
-    fn served(
-        py: Python<'_>,
-        address: &str,
-        timeout_s: f64,
-        timing_execution: Option<i128>,
-    ) -> PyResult<Self> {
+    #[pyo3(signature = (address, timing_execution=None))]
+    fn served(py: Python<'_>, address: &str, timing_execution: Option<i128>) -> PyResult<Self> {
         init_tracing("model_worker");
         Ok(Self {
             predict_fn: py.None(),
@@ -108,7 +105,7 @@ impl PyModel {
             on_route_drop: None,
             profiler: ProfileCollector::new("model_worker"),
             serving: Arc::default(),
-            served: Some((address.to_string(), crate::session::timeout(timeout_s)?)),
+            served: Some((address.to_string(), SERVED_CONNECT_TIMEOUT)),
             reset_options_fn: None,
             inners: Default::default(),
             random: false,
@@ -441,7 +438,7 @@ import typing
 class PyModel:
     def __init__(self, predict_fn: collections.abc.Callable[[Value], Value], configure_fn: collections.abc.Callable[[EnvContract], object] | None = None, on_episode_end: collections.abc.Callable[[str], None] | None = None, predict_chunk_fn: collections.abc.Callable[[Value, int], Value] | None = None, predict_batch_fn: collections.abc.Callable[[list[Value], list[dict[str, typing.Any]]], list[Value]] | None = None, predict_chunk_batch_fn: collections.abc.Callable[[list[Value], int, list[dict[str, typing.Any]]], list[Value]] | None = None, allow_fusion: bool = True, stacks_batches: bool = True, native_chunk: int | None = None, on_route_drop: collections.abc.Callable[[str], None] | None = None, reset_options_fn: collections.abc.Callable[[dict[str, typing.Any]], typing.Any] | None = None, name: str | None = None, preprocess_fn: collections.abc.Callable[[Value], typing.Any] | None = None, preprocess_chunk_fn: collections.abc.Callable[[Value], typing.Any] | None = None, preprocess_batch_fn: collections.abc.Callable[[list[Value]], typing.Any] | None = None, preprocess_chunk_batch_fn: collections.abc.Callable[[list[Value]], typing.Any] | None = None, execution_horizon: int | None = None, timing_execution: int | None = None, spec_fn: collections.abc.Callable[[], str | None] | None = None, replaces: PyModel | None = None) -> None: ...
     @staticmethod
-    def served(address: str, timeout_s: float = 30.0, timing_execution: int | None = None) -> PyModel: ...
+    def served(address: str, timing_execution: int | None = None) -> PyModel: ...
     def set_inner_models(self, inners: list[tuple[int, PyModel]]) -> None: ...
     @staticmethod
     def random_sample() -> PyModel: ...
