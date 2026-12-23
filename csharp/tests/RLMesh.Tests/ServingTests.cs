@@ -29,7 +29,6 @@ public sealed class ServingTests
         public override StepResult Step(Value action) => failure == null ? new(++steps, 1, steps == 3) : throw failure;
     }
 
-    /// <summary>Overrides every member, and records what the client sends.</summary>
     private sealed class Full : Env
     {
         private int steps;

@@ -10,7 +10,6 @@
 
 namespace
 {
-// A point that moves to a target, observed as a camera image and two state vectors.
 class FReachScene
 {
 public:

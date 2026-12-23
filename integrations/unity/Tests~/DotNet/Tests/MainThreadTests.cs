@@ -14,7 +14,6 @@ public sealed class MainThreadTests
 {
     private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(30);
 
-    /// <summary>Fails when a call arrives on another thread, and counts what it is asked.</summary>
     private sealed class Scene : Env
     {
         private readonly int thread = Environment.CurrentManagedThreadId;
