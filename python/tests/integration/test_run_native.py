@@ -445,16 +445,13 @@ def test_hooks_read_a_role_off_the_observation(path: str) -> None:
             self.action_space = gym.spaces.Box(-1.0, 1.0, (1,), np.float32)
 
         def reset(self, *, seed: object = None, options: object = None) -> Any:
-            return {"eef_pos": np.array([0.1, 0.2, 0.3], np.float32)}, {}
+            self.tick = 0
+            return {"eef_pos": np.zeros(3, np.float32)}, {}
 
         def step(self, action: object) -> Any:
-            return (
-                {"eef_pos": np.array([0.1, 0.2, 0.3], np.float32)},
-                1.0,
-                True,
-                False,
-                {},
-            )
+            self.tick += 1
+            observation = {"eef_pos": np.full(3, self.tick, np.float32)}
+            return observation, 1.0, self.tick == 2, False, {}
 
         def close(self) -> None:
             pass
@@ -465,10 +462,12 @@ def test_hooks_read_a_role_off_the_observation(path: str) -> None:
     )
     from rlmesh.numpy import Model
 
+    values: list[Any] = []
+
     class _Reading(_Recorder):
         def on_step(self, event: rlmesh.StepEvent) -> None:
             super().on_step(event)
-            self.values = [event.read(adapt.EEF_POS)]
+            values.append(event.read(adapt.EEF_POS).tolist())
             context = self.contexts[0]
             self.seen = (context.num_envs, context.frame_sources().roles)
 
@@ -480,7 +479,7 @@ def test_hooks_read_a_role_off_the_observation(path: str) -> None:
         episodes=1,
         hooks=recorder,
     )
-    assert recorder.values[0].shape == (3,)
+    assert values == [[0.0] * 3, [1.0] * 3]
     assert recorder.seen == (1, ())
 
 
@@ -529,6 +528,19 @@ def test_a_list_of_hooks_each_sees_every_event_in_order(path: str) -> None:
     ]
     assert first.calls == expected
     assert second.calls == expected
+
+
+def test_a_run_of_random_actions_calls_its_hooks() -> None:
+    recorder = _Recorder()
+    rlmesh.run(rlmesh.RANDOM_SAMPLE, CountEnv(episode_len=2), seeds=[7], hooks=recorder)
+    assert recorder.calls == [
+        ("run_start",),
+        ("start", 0, 7),
+        ("step", 0, 0),
+        ("step", 0, 1),
+        ("end", 0),
+        ("run_end", 1),
+    ]
 
 
 def test_every_listed_hook_sees_the_run_end_when_one_raises() -> None:
@@ -956,6 +968,30 @@ def test_a_transform_raises_a_signal_for_its_lane(
     result = _model().run(CountEnv(episode_len=3), episodes=2, hooks=hooks)
     assert _outcomes(result) == expected
     assert result.stop_reason == stop_reason
+
+
+@pytest.mark.parametrize(
+    ("hook", "expected"),
+    [
+        ("on_episode_start", [(0, True, "enough")]),
+        ("on_step", [(1, True, "enough")]),
+        ("on_episode_end", [(3, False, None)]),
+    ],
+)
+def test_every_listed_hook_gets_the_event_that_stops_the_run(
+    hook: str, expected: list[Any]
+) -> None:
+    ends = _Signals(**{hook: (0, 0, rlmesh.EndEpisode("later"))})
+    stops = _Signals(**{hook: (0, 0, rlmesh.StopRun("enough"))})
+    also = _Signals(**{hook: (0, 0, rlmesh.StopRun("too late"))})
+    last = _Recorder()
+    hooks = [ends, stops, also, last]
+    result = _model().run(CountEnv(episode_len=3), episodes=2, hooks=hooks)
+    assert _outcomes(result) == expected
+    assert result.stop_reason == "enough"
+    assert last.calls[-1] == ("run_end", 1)
+    assert ends.calls == stops.calls == also.calls == last.calls
+    assert last.episode_results == list(result.episodes)
 
 
 @pytest.mark.parametrize("error", [ValueError("broken"), KeyboardInterrupt()])
