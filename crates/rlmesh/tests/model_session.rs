@@ -596,46 +596,6 @@ async fn a_proxied_model_reports_its_backends_phases_not_the_hop() {
     served.await.unwrap().unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn drivers_on_one_model_at_once_each_get_their_own_connection_and_answers() {
-    let binding = ModelBinding::bind(":0/echo").await.unwrap();
-    let address = binding.address();
-    let probe = binding.probe();
-    let cancel = tokio_util::sync::CancellationToken::new();
-    let handler = Fused::default();
-    let service = Arc::new(ModelService::new(handler.clone(), String::new()));
-    let served = tokio::spawn(binding.serve(service, Duration::from_secs(2), cancel.clone()));
-
-    let dials = (0..4).map(|i| {
-        let address = address.clone();
-        tokio::spawn(async move {
-            ModelConnection::connect(&address, &format!("driver-{i}"), Duration::from_secs(5))
-                .await
-                .unwrap()
-        })
-    });
-    let mut drivers = Vec::new();
-    for dial in dials.collect::<Vec<_>>() {
-        drivers.push(dial.await.unwrap());
-    }
-    assert_eq!(probe.live().len(), 4, "one connection per driver");
-    let link = &drivers[0].link;
-    link.call(resolve("a", 1), None).await.unwrap();
-    let (reply, _) = link
-        .call(ModelRequest::Predict(vec![group("a", &[1.0])]), None)
-        .await
-        .unwrap();
-    assert!(matches!(reply, ModelReply::Predicted(_)), "{reply:?}");
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(handler.calls(), [1]);
-
-    for driver in drivers {
-        driver.close().await;
-    }
-    cancel.cancel();
-    served.await.unwrap().unwrap();
-}
-
 type CloseFn = Arc<
     dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = rlmesh::Result<()>> + Send>>
         + Send

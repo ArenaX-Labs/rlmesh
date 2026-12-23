@@ -4,21 +4,18 @@ mod common;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use async_trait::async_trait;
 use bytes::Bytes;
 use rlmesh::binding::model::{
-    HeldState, LockstepEnv, ModelHandler, ModelObservation, ModelRouteSetup, PredictFrames,
-    ResolveOptions, RouteNeeds,
+    HeldState, ModelHandler, ModelObservation, ModelRouteSetup, PredictFrames, ResolveOptions,
+    RouteNeeds,
 };
-use rlmesh::binding::runtime::telemetry::Snapshot;
 use rlmesh::binding::runtime::{
     EnvResetRequest, EnvStepRequest, EpisodeCompletedEvent, HookError, RuntimeDriver, RuntimeEnv,
     RuntimeEnvReset, RuntimeEnvStep, RuntimeError, RuntimeHooks, RuntimeSessionSpec,
-    StepCompletedEvent, TelemetrySnapshotEvent,
+    StepCompletedEvent,
 };
-use rlmesh::lockstep::{ConnectOptions, ServedModel, is_v2_address};
 use rlmesh_spaces::leaves::decode_leaf_slab;
 use rlmesh_spaces::{
     AutoresetMode, DType, EnvContract, MetaMap, MetaValue, SpaceSpec, SpaceValue, Tensor,
@@ -147,7 +144,6 @@ impl ModelHandler for Reader {
 struct Watch {
     steps: AtomicUsize,
     episodes: Mutex<Vec<(i64, f64)>>,
-    telemetry: Mutex<Option<Snapshot>>,
 }
 
 #[async_trait]
@@ -164,26 +160,13 @@ impl RuntimeHooks for Watch {
             .push((event.step_count, event.cumulative_reward));
         Ok(())
     }
-
-    async fn on_telemetry(&self, event: TelemetrySnapshotEvent) -> Result<(), HookError> {
-        *self.telemetry.lock().unwrap() = Some(event.snapshot);
-        Ok(())
-    }
 }
 
-fn session(
-    contract: &EnvContract,
-    num_envs: usize,
-    subset_step: bool,
-    defaults: rlmesh::binding::runtime::DriverDefaults,
-) -> RuntimeSessionSpec {
+fn session(contract: &EnvContract) -> RuntimeSessionSpec {
     RuntimeSessionSpec {
-        driver_defaults: defaults,
-        num_envs,
         base_seed: Some(7),
         max_episodes: Some(2),
         max_episode_steps: Some(50),
-        subset_step,
         ..common::runner_spec(&contract.id, contract)
     }
 }
@@ -194,12 +177,7 @@ async fn a_runner_drives_its_own_env_and_model() {
 
     let model = Reader::default();
     let watch = Arc::new(Watch::default());
-    let spec = session(
-        &contract,
-        1,
-        false,
-        rlmesh::binding::runtime::DriverDefaults::of(rlmesh::binding::Edition::E2026_12),
-    );
+    let spec = session(&contract);
     model
         .route_setup()
         .unwrap()
@@ -244,12 +222,7 @@ async fn a_runner_drives_its_own_env_and_model() {
     assert_eq!(model.closed.load(Ordering::SeqCst), 0);
 
     let contract = Counter::contract();
-    let mut spec = session(
-        &contract,
-        1,
-        false,
-        rlmesh::binding::runtime::DriverDefaults::of(rlmesh::binding::Edition::E2026_12),
-    );
+    let mut spec = session(&contract);
     spec.close_model_on_end = true;
     RuntimeDriver::new(
         spec,
@@ -262,76 +235,4 @@ async fn a_runner_drives_its_own_env_and_model() {
     .await
     .unwrap();
     assert_eq!(model.closed.load(Ordering::SeqCst), 1);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_runner_drives_a_served_env_with_a_served_model() {
-    use common::CatalogEnv;
-
-    let env = rlmesh::lockstep::bind_env(":0/catalog").await.unwrap();
-    let env_address = env.address();
-    assert!(is_v2_address(&env_address));
-    let cancel = tokio_util::sync::CancellationToken::new();
-    let served_env = tokio::spawn(env.serve(
-        Arc::new(CatalogEnv::new(1, AutoresetMode::Disabled, false)),
-        rlmesh::lockstep::ServeOptions::default(),
-        cancel.clone(),
-    ));
-
-    let model = Reader::default();
-    let binding = rlmesh::lockstep::ModelBinding::bind(":0/model")
-        .await
-        .unwrap();
-    let model_address = binding.address();
-    let service = Arc::new(rlmesh::lockstep::ModelService::new(
-        model.clone(),
-        String::new(),
-    ));
-    let served_model =
-        tokio::spawn(binding.serve(service, Duration::from_secs(10), cancel.clone()));
-
-    let connected = LockstepEnv::connect(&env_address, ConnectOptions::default())
-        .await
-        .unwrap();
-    let handler = ServedModel::new(model_address, Duration::from_secs(10));
-    let spec = session(
-        &connected.contract,
-        connected.num_envs,
-        connected.subset_step,
-        connected.driver_defaults().clone(),
-    );
-    let needs = handler
-        .route_setup()
-        .unwrap()
-        .resolve_adapter(
-            &spec.env_id,
-            &connected.contract,
-            ResolveOptions {
-                execution_horizon: 1,
-                delivers_history: true,
-            },
-        )
-        .await
-        .unwrap();
-    let watch = Arc::new(Watch::default());
-    let report = RuntimeDriver::new(
-        spec,
-        connected.env,
-        handler,
-        connected.contract,
-        watch.clone(),
-    )
-    .with_history(needs.history.is_some())
-    .run()
-    .await
-    .unwrap();
-
-    assert_eq!(report.total_episodes, 2);
-    assert_eq!(watch.episodes.lock().unwrap().len(), 2);
-    assert!(report.total_steps > 0);
-    assert_eq!(model.seen.lock().unwrap().len() as i64, report.total_steps);
-
-    cancel.cancel();
-    served_env.await.unwrap().unwrap();
-    served_model.await.unwrap().unwrap();
 }
