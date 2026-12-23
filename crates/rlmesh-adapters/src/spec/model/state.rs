@@ -4,6 +4,7 @@ use std::fmt;
 use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::spec::leaf_codec::checked_codec;
 use crate::spec::{AcceptSet, FrameRef, Provenance, RotationLiteral, StateEncoding};
 
 fn default_float32() -> String {
@@ -30,7 +31,8 @@ fn is_observation(source: &PartSource) -> bool {
 
 /// A part with only a role is written as a bare string. One without a role is a constant: `dim`
 /// times `fill`.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self", expecting = "struct ConcatPartWire")]
 pub struct ConcatPart {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
@@ -39,13 +41,25 @@ pub struct ConcatPart {
     /// In preference order: the env's own encoding when it is listed, else the first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encoding: Option<StateEncoding>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::spec::num::de_opt_count"
+    )]
     pub dim: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::spec::num::de_opt_count"
+    )]
     pub index: Option<u32>,
     /// Maps the env's range onto this one. Without a range on the env's side it does nothing: it
     /// does not clamp.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::spec::num::de_opt_range"
+    )]
     pub range: Option<(f64, f64)>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub optional: bool,
@@ -55,14 +69,30 @@ pub struct ConcatPart {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub post_rotate: Option<RotationLiteral>,
     /// `value * scale + offset`, after the range map.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::spec::num::de_opt_number"
+    )]
     pub scale: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::spec::num::de_opt_number"
+    )]
     pub offset: Option<f64>,
     /// One value per axis, in this part's own label order.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::spec::num::de_opt_numbers"
+    )]
     pub axis_scale: Option<Vec<f64>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::spec::num::de_opt_numbers"
+    )]
     pub axis_offset: Option<Vec<f64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<FrameRef>,
@@ -80,7 +110,11 @@ pub struct ConcatPart {
     pub polarity: Option<crate::spec::Polarity>,
     /// The SI size of one unit (0.0174533 for degrees), on the env's side of this part's own
     /// `scale` and `offset`: of what they take.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::spec::num::de_opt_number"
+    )]
     pub unit: Option<f64>,
     #[serde(flatten)]
     pub unknown: BTreeMap<String, serde_json::Value>,
@@ -122,89 +156,43 @@ impl ConcatPart {
     }
 }
 
-#[derive(Deserialize)]
-struct ConcatPartWire {
-    #[serde(default)]
-    role: Option<String>,
-    #[serde(default)]
-    source: PartSource,
-    #[serde(default)]
-    encoding: Option<StateEncoding>,
-    #[serde(default, deserialize_with = "crate::spec::num::de_opt_count")]
-    dim: Option<u32>,
-    #[serde(default, deserialize_with = "crate::spec::num::de_opt_count")]
-    index: Option<u32>,
-    #[serde(default, deserialize_with = "crate::spec::num::de_opt_range")]
-    range: Option<(f64, f64)>,
-    #[serde(default)]
-    optional: bool,
-    #[serde(default)]
-    fill: f64,
-    #[serde(default)]
-    post_rotate: Option<RotationLiteral>,
-    #[serde(default, deserialize_with = "crate::spec::num::de_opt_number")]
-    scale: Option<f64>,
-    #[serde(default, deserialize_with = "crate::spec::num::de_opt_number")]
-    offset: Option<f64>,
-    #[serde(default, deserialize_with = "crate::spec::num::de_opt_numbers")]
-    axis_scale: Option<Vec<f64>>,
-    #[serde(default, deserialize_with = "crate::spec::num::de_opt_numbers")]
-    axis_offset: Option<Vec<f64>>,
-    #[serde(default)]
-    frame: Option<FrameRef>,
-    #[serde(default)]
-    provenance: Option<AcceptSet<Provenance>>,
-    #[serde(default)]
-    part: Option<String>,
-    #[serde(default)]
-    labels: Option<Vec<String>>,
-    #[serde(default)]
-    polarity: Option<crate::spec::Polarity>,
-    #[serde(default, deserialize_with = "crate::spec::num::de_opt_number")]
-    unit: Option<f64>,
-    #[serde(flatten)]
-    unknown: BTreeMap<String, serde_json::Value>,
-}
-
-impl TryFrom<ConcatPartWire> for ConcatPart {
-    type Error = String;
-
-    fn try_from(wire: ConcatPartWire) -> Result<Self, Self::Error> {
-        let locus = match &wire.role {
+impl ConcatPart {
+    fn check(&self) -> Result<(), String> {
+        let locus = match &self.role {
             Some(role) => format!("state part {role:?}"),
             None => "state part".to_owned(),
         };
-        if wire.dim.is_some() && wire.index.is_some() {
+        if self.dim.is_some() && self.index.is_some() {
             return Err(format!(
                 "{locus} sets both dim and index; index selects one element and dim truncates to \
                  the leading N -- set one, not both"
             ));
         }
-        if !wire.fill.is_finite() {
+        if !self.fill.is_finite() {
             return Err(format!("{locus} fill must be finite"));
         }
-        crate::spec::conventions::check_unit(wire.unit, &locus)?;
-        if wire.source == PartSource::Action {
-            if wire.role.is_none() {
+        crate::spec::conventions::check_unit(self.unit, &locus)?;
+        if self.source == PartSource::Action {
+            if self.role.is_none() {
                 return Err(
                     "a state part with source \"action\" needs the role of the actuator it \
                      reads"
                         .to_owned(),
                 );
             }
-            if wire.encoding.is_some()
-                || wire.index.is_some()
-                || wire.range.is_some()
-                || wire.optional
-                || wire.post_rotate.is_some()
-                || wire.scale.is_some()
-                || wire.offset.is_some()
-                || wire.axis_scale.is_some()
-                || wire.axis_offset.is_some()
-                || wire.frame.is_some()
-                || wire.provenance.is_some()
-                || wire.polarity.is_some()
-                || wire.unit.is_some()
+            if self.encoding.is_some()
+                || self.index.is_some()
+                || self.range.is_some()
+                || self.optional
+                || self.post_rotate.is_some()
+                || self.scale.is_some()
+                || self.offset.is_some()
+                || self.axis_scale.is_some()
+                || self.axis_offset.is_some()
+                || self.frame.is_some()
+                || self.provenance.is_some()
+                || self.polarity.is_some()
+                || self.unit.is_some()
             {
                 return Err(format!(
                     "{locus}: source \"action\" reads the model's own raw output and carries \
@@ -215,8 +203,8 @@ impl TryFrom<ConcatPartWire> for ConcatPart {
             }
         }
         for (name, scalar, axis) in [
-            ("scale", wire.scale.is_some(), wire.axis_scale.as_deref()),
-            ("offset", wire.offset.is_some(), wire.axis_offset.as_deref()),
+            ("scale", self.scale.is_some(), self.axis_scale.as_deref()),
+            ("offset", self.offset.is_some(), self.axis_offset.as_deref()),
         ] {
             if scalar && axis.is_some() {
                 return Err(format!(
@@ -226,15 +214,15 @@ impl TryFrom<ConcatPartWire> for ConcatPart {
             }
             crate::spec::labels::check_axis(axis, &format!("axis_{name}"), &locus)?;
         }
-        if let Some(labels) = &wire.labels {
+        if let Some(labels) = &self.labels {
             crate::spec::labels::check_labels(labels, &locus)?;
-            if wire.index.is_some() {
+            if self.index.is_some() {
                 return Err(format!(
                     "{locus}: sets both labels and index; labels name every axis of the \
                      leaf, so drop one of them"
                 ));
             }
-            if let Some(dim) = wire.dim
+            if let Some(dim) = self.dim
                 && dim as usize != labels.len()
             {
                 return Err(format!(
@@ -244,17 +232,17 @@ impl TryFrom<ConcatPartWire> for ConcatPart {
                 ));
             }
         }
-        match &wire.role {
+        match &self.role {
             Some(role) => {
-                if wire.fill != 0.0 && !wire.optional && wire.source == PartSource::Observation {
+                if self.fill != 0.0 && !self.optional && self.source == PartSource::Observation {
                     return Err(format!(
                         "state part {role:?}: fill applies only to a constant (role-less) \
                          or optional part; a roled, non-optional part takes its values \
                          from the env"
                     ));
                 }
-                if wire.post_rotate.is_some() {
-                    match &wire.encoding {
+                if self.post_rotate.is_some() {
+                    match &self.encoding {
                         None => {
                             return Err(format!(
                                 "state part {role:?}: post_rotate needs a rotation encoding"
@@ -271,25 +259,25 @@ impl TryFrom<ConcatPartWire> for ConcatPart {
                 }
             }
             None => {
-                if wire.dim.is_none() {
+                if self.dim.is_none() {
                     return Err(
                         "a constant (role-less) state part needs dim to size itself".to_owned()
                     );
                 }
-                if wire.encoding.is_some()
-                    || wire.range.is_some()
-                    || wire.optional
-                    || wire.post_rotate.is_some()
-                    || wire.scale.is_some()
-                    || wire.offset.is_some()
-                    || wire.axis_scale.is_some()
-                    || wire.axis_offset.is_some()
-                    || wire.frame.is_some()
-                    || wire.provenance.is_some()
-                    || wire.part.is_some()
-                    || wire.labels.is_some()
-                    || wire.polarity.is_some()
-                    || wire.unit.is_some()
+                if self.encoding.is_some()
+                    || self.range.is_some()
+                    || self.optional
+                    || self.post_rotate.is_some()
+                    || self.scale.is_some()
+                    || self.offset.is_some()
+                    || self.axis_scale.is_some()
+                    || self.axis_offset.is_some()
+                    || self.frame.is_some()
+                    || self.provenance.is_some()
+                    || self.part.is_some()
+                    || self.labels.is_some()
+                    || self.polarity.is_some()
+                    || self.unit.is_some()
                 {
                     return Err("a constant (role-less) state part carries only dim and \
                          fill; drop encoding/index/range/optional/post_rotate/scale/offset/\
@@ -298,28 +286,13 @@ impl TryFrom<ConcatPartWire> for ConcatPart {
                 }
             }
         }
-        Ok(ConcatPart {
-            role: wire.role,
-            source: wire.source,
-            encoding: wire.encoding,
-            dim: wire.dim,
-            index: wire.index,
-            range: wire.range,
-            optional: wire.optional,
-            fill: wire.fill,
-            post_rotate: wire.post_rotate,
-            scale: wire.scale,
-            offset: wire.offset,
-            axis_scale: wire.axis_scale,
-            axis_offset: wire.axis_offset,
-            frame: wire.frame,
-            provenance: wire.provenance,
-            part: wire.part,
-            labels: wire.labels,
-            polarity: wire.polarity,
-            unit: wire.unit,
-            unknown: wire.unknown,
-        })
+        Ok(())
+    }
+}
+
+impl Serialize for ConcatPart {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Self::serialize(self, serializer)
     }
 }
 
@@ -339,8 +312,9 @@ impl<'de> Deserialize<'de> for ConcatPart {
             }
 
             fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<ConcatPart, A::Error> {
-                let wire = ConcatPartWire::deserialize(de::value::MapAccessDeserializer::new(map))?;
-                ConcatPart::try_from(wire).map_err(de::Error::custom)
+                let part = ConcatPart::deserialize(de::value::MapAccessDeserializer::new(map))?;
+                part.check().map_err(de::Error::custom)?;
+                Ok(part)
             }
         }
 
@@ -387,20 +361,32 @@ pub enum StateContainer {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "StateWire")]
+#[serde(remote = "Self", expecting = "struct StateWire")]
 pub struct State {
     #[serde(serialize_with = "serialize_parts")]
     pub components: Vec<ConcatPart>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::spec::num::de_opt_count"
+    )]
     pub pad_to: Option<u32>,
     #[serde(default = "default_float32")]
     pub dtype: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::spec::num::de_opt_dims"
+    )]
     pub reshape: Option<Vec<i64>>,
     #[serde(default, skip_serializing_if = "is_default_container")]
     pub container: StateContainer,
     /// After every part's own transforms and before the pad, as legged_gym's `clip_obs`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::spec::num::de_opt_range"
+    )]
     pub clip: Option<(f64, f64)>,
     #[serde(flatten)]
     pub unknown: BTreeMap<String, serde_json::Value>,
@@ -424,46 +410,21 @@ fn is_default_container(container: &StateContainer) -> bool {
     *container == StateContainer::Array
 }
 
-#[derive(Deserialize)]
-struct StateWire {
-    components: Vec<ConcatPart>,
-    #[serde(default, deserialize_with = "crate::spec::num::de_opt_count")]
-    pad_to: Option<u32>,
-    #[serde(default = "default_float32")]
-    dtype: String,
-    #[serde(default, deserialize_with = "crate::spec::num::de_opt_dims")]
-    reshape: Option<Vec<i64>>,
-    #[serde(default)]
-    container: StateContainer,
-    #[serde(default, deserialize_with = "crate::spec::num::de_opt_range")]
-    clip: Option<(f64, f64)>,
-    #[serde(flatten)]
-    unknown: BTreeMap<String, serde_json::Value>,
-}
+checked_codec!(State);
 
-impl TryFrom<StateWire> for State {
-    type Error = String;
-
-    fn try_from(wire: StateWire) -> Result<Self, Self::Error> {
-        if wire.components.is_empty() {
+impl State {
+    fn check(&self) -> Result<(), String> {
+        if self.components.is_empty() {
             return Err("a state input needs at least one component".to_owned());
         }
-        if wire.components.iter().all(|part| part.role.is_none()) {
+        if self.components.iter().all(|part| part.role.is_none()) {
             return Err(
                 "a state input of only constant parts reads nothing from the env; give it \
                  at least one roled part"
                     .to_owned(),
             );
         }
-        Ok(State {
-            components: wire.components,
-            pad_to: wire.pad_to,
-            dtype: wire.dtype,
-            reshape: wire.reshape,
-            container: wire.container,
-            clip: wire.clip,
-            unknown: wire.unknown,
-        })
+        Ok(())
     }
 }
 

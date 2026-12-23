@@ -9,7 +9,7 @@ use super::AcceptSet;
 use super::FrameRef;
 use super::action::Action;
 use super::layouts::ImageLayout;
-use super::leaf_codec::leaf_codec;
+use super::leaf_codec::{checked_codec, leaf_codec};
 use super::model::{NodeShape, TreeNode, deserialize_node};
 use super::rotations::RotationEncoding;
 
@@ -115,48 +115,22 @@ impl Field {
     }
 }
 
-#[derive(Deserialize)]
-struct FieldWire {
-    #[serde(default)]
-    role: Option<String>,
-    #[serde(deserialize_with = "crate::spec::num::de_count")]
-    dim: u32,
-    #[serde(default)]
-    encoding: Option<AcceptSet<RotationEncoding>>,
-    #[serde(default, deserialize_with = "crate::spec::num::de_opt_range")]
-    range: Option<(f64, f64)>,
-    #[serde(default)]
-    frame: Option<FrameRef>,
-    #[serde(default)]
-    provenance: Option<FrameRef>,
-    #[serde(default)]
-    part: Option<String>,
-    #[serde(default)]
-    labels: Option<Vec<String>>,
-    #[serde(default)]
-    polarity: Option<Polarity>,
-    #[serde(default, deserialize_with = "crate::spec::num::de_opt_number")]
-    unit: Option<f64>,
-    #[serde(flatten)]
-    unknown: BTreeMap<String, serde_json::Value>,
-}
+checked_codec!(Field);
 
-impl TryFrom<FieldWire> for Field {
-    type Error = String;
-
-    fn try_from(wire: FieldWire) -> Result<Self, Self::Error> {
-        if wire.dim < 1 {
-            return Err(format!("state field dim must be >= 1, got {}", wire.dim));
+impl Field {
+    fn check(&self) -> Result<(), String> {
+        if self.dim < 1 {
+            return Err(format!("state field dim must be >= 1, got {}", self.dim));
         }
-        if wire.role.is_none()
-            && (wire.encoding.is_some()
-                || wire.range.is_some()
-                || wire.frame.is_some()
-                || wire.provenance.is_some()
-                || wire.part.is_some()
-                || wire.labels.is_some()
-                || wire.polarity.is_some()
-                || wire.unit.is_some())
+        if self.role.is_none()
+            && (self.encoding.is_some()
+                || self.range.is_some()
+                || self.frame.is_some()
+                || self.provenance.is_some()
+                || self.part.is_some()
+                || self.labels.is_some()
+                || self.polarity.is_some()
+                || self.unit.is_some())
         {
             return Err(
                 "a role-less field (a skip) cannot carry an encoding, range, frame, \
@@ -164,44 +138,33 @@ impl TryFrom<FieldWire> for Field {
                     .to_owned(),
             );
         }
-        let locus = format!("state field {:?}", wire.role);
-        crate::spec::conventions::check_unit(wire.unit, &locus)?;
-        if let Some(labels) = &wire.labels {
+        let locus = format!("state field {:?}", self.role);
+        crate::spec::conventions::check_unit(self.unit, &locus)?;
+        if let Some(labels) = &self.labels {
             crate::spec::labels::check_labels(labels, &locus)?;
-            if labels.len() != wire.dim as usize {
+            if labels.len() != self.dim as usize {
                 return Err(format!(
                     "{locus}: declares dim {} but names {} labels; one label per element",
-                    wire.dim,
+                    self.dim,
                     labels.len()
                 ));
             }
         }
-        Ok(Field {
-            role: wire.role,
-            dim: wire.dim,
-            encoding: wire.encoding,
-            range: wire.range,
-            frame: wire.frame,
-            provenance: wire.provenance,
-            part: wire.part,
-            labels: wire.labels,
-            polarity: wire.polarity,
-            unit: wire.unit,
-            unknown: wire.unknown,
-        })
+        Ok(())
     }
 }
 
 /// One slice of a [`SplitLayout`], placed by the widths before it. Without a role it is a skip.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "FieldWire")]
+#[serde(remote = "Self", expecting = "struct FieldWire")]
 pub struct Field {
     #[serde(default)]
     pub role: Option<String>,
+    #[serde(deserialize_with = "crate::spec::num::de_count")]
     pub dim: u32,
     #[serde(default)]
     pub encoding: Option<AcceptSet<RotationEncoding>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::spec::num::de_opt_range")]
     pub range: Option<(f64, f64)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<FrameRef>,

@@ -57,4 +57,24 @@ macro_rules! leaf_codec {
     };
 }
 
-pub(crate) use leaf_codec;
+/// Reads a struct with its derived code (`#[serde(remote = "Self")]`), then runs its `check`.
+/// `expecting` on such a struct keeps the words of its refusals.
+macro_rules! checked_codec {
+    ($($ty:ident),+) => {$(
+        impl serde::Serialize for $ty {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                Self::serialize(self, serializer)
+            }
+        }
+
+        impl<'de> serde::Deserialize<'de> for $ty {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                let read = Self::deserialize(deserializer)?;
+                read.check().map_err(serde::de::Error::custom)?;
+                Ok(read)
+            }
+        }
+    )+};
+}
+
+pub(crate) use {checked_codec, leaf_codec};
