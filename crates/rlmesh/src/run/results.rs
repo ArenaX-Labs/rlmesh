@@ -259,37 +259,7 @@ impl RunResult {
                 ]
             })
             .collect();
-        let widths: Vec<usize> = header
-            .iter()
-            .enumerate()
-            .map(|(i, title)| {
-                rows.iter()
-                    .map(|row| row[i].chars().count())
-                    .chain([title.chars().count()])
-                    .max()
-                    .unwrap_or(0)
-            })
-            .collect();
-        let line = |cells: &[String]| {
-            cells
-                .iter()
-                .enumerate()
-                .map(|(i, cell)| {
-                    let pad = widths[i].saturating_sub(cell.chars().count());
-                    if i < 3 {
-                        format!("{cell}{}", " ".repeat(pad))
-                    } else {
-                        format!("{}{cell}", " ".repeat(pad))
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join("  ")
-        };
-        let header: Vec<String> = header.iter().map(|title| title.to_string()).collect();
-        std::iter::once(line(&header))
-            .chain(rows.iter().map(|row| line(row)))
-            .collect::<Vec<_>>()
-            .join("\n")
+        super::report::align(&header, &rows, 3)
     }
 }
 
