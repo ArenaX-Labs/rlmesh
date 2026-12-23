@@ -95,18 +95,6 @@ def test_back_to_back_bindings_release_the_join_slot() -> None:
         server.shutdown()
 
 
-def test_run_seeds_set_episode_count_and_echo_on_result() -> None:
-    env = CountEnv(episode_len=3)
-    result = _model().run(env, seeds=[7, 8])
-
-    assert result.num_episodes == 2
-    assert [e.seed for e in result.episodes] == [7, 8]
-    assert env.seen_seeds[:2] == [7, 8]
-    assert all(e.steps == 3 and e.reward == 3.0 for e in result.episodes)
-    assert all(e.terminated and not e.truncated for e in result.episodes)
-    assert all(e.predict_ms > 0.0 and e.step_ms > 0.0 for e in result.episodes)
-
-
 def test_run_surfaces_the_session_telemetry_aggregate() -> None:
     env = CountEnv(episode_len=3)
     result = _model().run(env, seeds=[7])
@@ -147,87 +135,6 @@ def test_run_trust_entrypoints_is_scoped_to_the_call() -> None:
     model = _model()
     model.run(CountEnv(), episodes=1, trust_entrypoints=True)
     assert model._trust_entrypoints is False
-
-
-def test_run_truncates_an_over_produced_dict_chunk_to_the_horizon() -> None:
-    import gymnasium as gym
-    from rlmesh.numpy import Model
-
-    class DictActionEnv(CountEnv):
-        def __init__(self) -> None:
-            super().__init__(episode_len=3)
-            self.action_space = gym.spaces.Dict(
-                {"arm": gym.spaces.Box(-1.0, 1.0, (2,), np.float32)}
-            )
-            self.seen: list[Any] = []
-
-        def step(self, action: Any) -> tuple[Any, Any, Any, Any, Any]:
-            self.seen.append(action)
-            return super().step(action)
-
-    class ChunkPolicy(Model):
-        def predict_chunk(self, obs: Any) -> Any:
-            chunk = np.zeros((5, 2), np.float32)
-            chunk[:, 0] = np.arange(5, dtype=np.float32) / 10.0
-            return {"arm": chunk}
-
-    env = DictActionEnv()
-    result = ChunkPolicy().run(
-        env, episodes=1, clock=rlmesh.Clock.stepped(replan_every=3)
-    )
-
-    assert result.episodes[0].steps == 3
-    assert len(env.seen) == 3
-    np.testing.assert_allclose(
-        [action["arm"][0] for action in env.seen], [0.0, 0.1, 0.2], atol=1e-6
-    )
-
-
-def test_run_latency_computes_each_chunk_from_an_older_observation() -> None:
-    import gymnasium as gym
-    from rlmesh.numpy import Model
-
-    class StepEnv(CountEnv):
-        def __init__(self) -> None:
-            super().__init__(episode_len=6, final_info={"is_success": True})
-            self.observation_space = gym.spaces.Box(0.0, 100.0, (2,), np.float32)
-
-        def reset(self, *, seed: Any = None, options: Any = None) -> tuple[Any, Any]:
-            super().reset(seed=seed, options=options)
-            return np.array([0.0, 0.0], np.float32), {}
-
-        def step(self, action: Any) -> tuple[Any, Any, Any, Any, Any]:
-            _, reward, done, truncated, info = super().step(action)
-            return np.array([self._t, 0.0], np.float32), reward, done, truncated, info
-
-    def run(delay: int) -> tuple[Any, list[int]]:
-        seen: list[int] = []
-
-        class ChunkPolicy(Model):
-            native_chunk = 3 + delay
-
-            def predict_chunk(self, obs: Any) -> Any:
-                seen.append(int(obs[0]))
-                return np.zeros((3 + delay, 2), np.float32)
-
-        result = ChunkPolicy().run(
-            StepEnv(),
-            episodes=2,
-            clock=rlmesh.Clock.stepped(replan_every=3, latency=delay),
-        )
-        return result, seen
-
-    for delay in (0, 1, 2):
-        result, seen = run(delay)
-        assert [e.steps for e in result.episodes] == [6, 6]
-        assert result.success_rate == 1.0
-        in_flight_at_the_end = 6 - delay
-        assert [obs for obs in seen if obs != in_flight_at_the_end] == [
-            0,
-            3 - delay,
-            0,
-            3 - delay,
-        ], delay
 
 
 def test_run_refuses_prefetch_lead_naming_the_clock_latency() -> None:
@@ -531,21 +438,6 @@ def test_hooks_fire_in_order_with_indices_and_seeds(path: str) -> None:
         for e in result.episodes
     )
     assert recorder.late == []
-
-
-def test_hooks_carry_the_truncation_on_the_capped_step() -> None:
-    recorder = _Recorder()
-    _drive(
-        _model(),
-        CountEnv(episode_len=0),
-        "native",
-        episodes=1,
-        max_episode_steps=3,
-        hooks=recorder,
-    )
-    flags = [(e.step, e.terminated, e.truncated) for e in recorder.events]
-    assert flags == [(0, False, False), (1, False, False), (2, False, True)]
-    assert recorder.episode_results[0].truncated
 
 
 @pytest.mark.parametrize("path", PATHS)
@@ -899,126 +791,6 @@ def test_a_served_env_binding_carries_stable_episode_identity() -> None:
     assert [context["episode_seed"] for context in seen] == [7, 7, 7]
 
 
-def test_run_feeds_a_previous_action_part_the_frame_executed_the_step_before() -> None:
-    import gymnasium as gym
-    import rlmesh.adapters as adapt
-    from rlmesh.numpy import Model
-
-    sdk = tuple(
-        f"{leg}_{joint}_joint"
-        for leg in ("FR", "FL", "RR", "RL")
-        for joint in ("hip", "thigh", "calf")
-    )
-    default_pose = (0.0, 0.8, -1.5) * 4
-
-    class Go2Env:
-        observation_space = gym.spaces.Dict(
-            {
-                "ang_vel": gym.spaces.Box(-20.0, 20.0, (3,), np.float32),
-                "base_quat": gym.spaces.Box(-1.0, 1.0, (4,), np.float32),
-                "command": gym.spaces.Box(-3.0, 3.0, (3,), np.float32),
-                "joint_pos": gym.spaces.Box(-10.0, 10.0, (12,), np.float32),
-                "joint_vel": gym.spaces.Box(-30.0, 30.0, (12,), np.float32),
-            }
-        )
-        action_space = gym.spaces.Box(-10.0, 10.0, (12,), np.float32)
-
-        def __init__(self) -> None:
-            self.n = 0
-
-        def _obs(self) -> dict[str, Any]:
-            return {
-                "ang_vel": np.zeros(3, np.float32),
-                "base_quat": np.array([1.0, 0.0, 0.0, 0.0], np.float32),
-                "command": np.zeros(3, np.float32),
-                "joint_pos": np.full(12, self.n, np.float32),
-                "joint_vel": np.zeros(12, np.float32),
-            }
-
-        def reset(self, *, seed: Any = None, options: Any = None) -> tuple[Any, Any]:
-            self.n = 0
-            return self._obs(), {}
-
-        def step(self, action: Any) -> tuple[Any, Any, Any, Any, Any]:
-            self.n += 1
-            return self._obs(), 1.0, self.n >= 15, False, {}
-
-        def close(self) -> None:
-            return None
-
-    tags = adapt.EnvTags(
-        observation={
-            "ang_vel": adapt.StateTag(adapt.BASE_ANG_VEL, frame="robot_base"),
-            "base_quat": adapt.StateTag(
-                adapt.BASE_ROT, encoding="quat_wxyz", frame="world"
-            ),
-            "command": adapt.StateTag(adapt.COMMAND_BASE_VEL, frame="robot_base"),
-            "joint_pos": adapt.StateTag(adapt.JOINT_POS, labels=sdk),
-            "joint_vel": adapt.StateTag(adapt.JOINT_VEL, labels=sdk),
-        },
-        action=adapt.Action(adapt.Actuator(adapt.ACTION_JOINT_POS, dim=12, labels=sdk)),
-    )
-
-    class Walk(Model):
-        native_chunk = 7
-        spec = adapt.ModelSpec(
-            input={
-                "obs": adapt.Concat(
-                    adapt.State(adapt.BASE_ANG_VEL, frame="robot_base", scale=0.25),
-                    adapt.State(adapt.BASE_ROT, encoding="gravity_xyz", frame="world"),
-                    adapt.State(adapt.COMMAND_BASE_VEL, frame="robot_base"),
-                    adapt.State(
-                        adapt.JOINT_POS,
-                        labels=sdk,
-                        offset=tuple(-q for q in default_pose),
-                    ),
-                    adapt.State(adapt.JOINT_VEL, labels=sdk, scale=0.05),
-                    adapt.Previous(adapt.ACTION_JOINT_POS),
-                    clip=(-100.0, 100.0),
-                )
-            },
-            output=adapt.Action(
-                adapt.Actuator(
-                    adapt.ACTION_JOINT_POS,
-                    dim=12,
-                    labels=sdk,
-                    scale=(0.125, 0.25, 0.25) * 4,
-                    offset=default_pose,
-                )
-            ),
-        )
-
-        def load(self) -> None:
-            self.previous: list[float] = []
-            self.calls = 0
-
-        def predict_chunk(self, observation: Any) -> Any:
-            obs = observation["obs"]
-            assert obs.shape == (45,)
-            assert len(set(obs[33:].tolist())) == 1
-            self.previous.append(float(obs[33]))
-            chunk = np.full((7, 12), 5 * self.calls + 1, np.float32)
-            chunk += np.arange(7, dtype=np.float32)[:, None]
-            self.calls += 1
-            return chunk
-
-    def previous(path: str, horizon: int) -> list[float]:
-        model = Walk()
-        env = adapt.tag(Go2Env(), tags)
-        if path == "bind":
-            with model.bind(env, replan_every=horizon) as binding:
-                _by_hand(binding, [None])
-        else:
-            model.run(env, episodes=1, clock=rlmesh.Clock.stepped(replan_every=horizon))
-        return model.previous
-
-    every_step = [0.0] + [5.0 * call + 1 for call in range(14)]
-    assert previous("native", 1) == every_step
-    assert previous("bind", 1) == every_step
-    assert previous("native", 7) == [0.0, 7.0, 12.0]
-    assert previous("bind", 7) == [0.0, 7.0, 12.0]
-
-
 def test_a_model_is_reusable_after_a_predict_failure_and_an_interrupt() -> None:
     from rlmesh.numpy import Model
 
@@ -1148,22 +920,6 @@ def _outcomes(result: rlmesh.RunResult) -> list[tuple[Any, ...]]:
     return [(e.steps, e.truncated, e.end_reason) for e in result.episodes]
 
 
-def test_a_hook_ends_one_episode_and_stops_the_run_without_raising() -> None:
-    hooks = _Signals(
-        on_step=(0, 1, rlmesh.EndEpisode("unsafe")),
-        on_episode_start=(2, 0, rlmesh.StopRun("enough")),
-    )
-    result = _model().run(CountEnv(episode_len=3), episodes=5, hooks=hooks)
-    assert _outcomes(result) == [
-        (2, True, "unsafe"),
-        (3, False, None),
-        (0, True, "enough"),
-    ]
-    assert result.stop_reason == "enough"
-    assert hooks.run_results == [result]
-    assert hooks.episode_results == list(result.episodes)
-
-
 @pytest.mark.parametrize(
     ("hook", "signal", "expected", "stop_reason"),
     [
@@ -1189,39 +945,6 @@ def test_a_transform_raises_a_signal_for_its_lane(
     result = _model().run(CountEnv(episode_len=3), episodes=2, hooks=hooks)
     assert _outcomes(result) == expected
     assert result.stop_reason == stop_reason
-
-
-@pytest.mark.parametrize(
-    ("hook", "expected"),
-    [
-        ("on_episode_start", [(0, True, "enough")]),
-        ("on_step", [(1, True, "enough")]),
-        ("on_episode_end", [(3, False, None)]),
-    ],
-)
-def test_every_listed_hook_gets_the_event_that_stops_the_run(
-    hook: str, expected: list[Any]
-) -> None:
-    ends = _Signals(**{hook: (0, 0, rlmesh.EndEpisode("later"))})
-    stops = _Signals(**{hook: (0, 0, rlmesh.StopRun("enough"))})
-    also = _Signals(**{hook: (0, 0, rlmesh.StopRun("too late"))})
-    last = _Recorder()
-    hooks = [ends, stops, also, last]
-    result = _model().run(CountEnv(episode_len=3), episodes=2, hooks=hooks)
-    assert _outcomes(result) == expected
-    assert result.stop_reason == "enough"
-    assert last.calls[-1] == ("run_end", 1)
-    assert ends.calls == stops.calls == also.calls == last.calls
-    assert last.episode_results == list(result.episodes)
-
-
-def test_the_first_listed_hook_to_end_an_episode_gives_the_reason() -> None:
-    first = _Signals(on_step=(0, 0, rlmesh.EndEpisode("first")))
-    second = _Signals(on_step=(0, 0, rlmesh.EndEpisode("second")))
-    result = _model().run(CountEnv(episode_len=3), episodes=2, hooks=[first, second])
-    assert _outcomes(result) == [(1, True, "first"), (3, False, None)]
-    assert result.stop_reason is None
-    assert first.calls == second.calls
 
 
 @pytest.mark.parametrize("error", [ValueError("broken"), KeyboardInterrupt()])

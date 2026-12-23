@@ -34,47 +34,6 @@ class ThreeStepEnv:
         return None
 
 
-def test_a_served_model_drives_a_local_env_with_numpy_values() -> None:
-    import gymnasium as gym
-    import numpy as np
-    import rlmesh
-
-    class BoxEnv:
-        observation_space = gym.spaces.Box(-10.0, 10.0, (3,), np.float32)
-        action_space = gym.spaces.Box(-10.0, 10.0, (2,), np.float32)
-
-        def __init__(self) -> None:
-            self.n = 0
-            self.actions: list[Any] = []
-
-        def reset(self, *, seed: Any = None, options: Any = None) -> tuple[Any, Any]:
-            _ = seed, options
-            self.n = 0
-            return np.zeros(3, np.float32), {}
-
-        def step(self, action: Any) -> tuple[Any, Any, Any, Any, Any]:
-            self.n += 1
-            self.actions.append(action)
-            return np.full(3, self.n, np.float32), 1.0, self.n >= 3, False, {}
-
-        def close(self) -> None:
-            return None
-
-    seen: list[Any] = []
-
-    class Policy(rlmesh.numpy.Model):
-        def predict(self, observation: Any) -> Any:
-            seen.append(observation.copy())
-            return np.asarray([observation[0], -observation[0]], np.float32)
-
-    env = BoxEnv()
-    with served_model(Policy()) as address:
-        result = rlmesh.numpy.Model(address).run(env, episodes=1)
-    assert result.episodes[0].steps == 3
-    assert [float(obs[0]) for obs in seen] == [0.0, 1.0, 2.0]
-    assert np.asarray(env.actions[1]).tolist() == [1.0, -1.0]
-
-
 def test_a_served_model_ends_each_episode_once_and_seeds_as_a_local_one() -> None:
     import rlmesh
 

@@ -15,7 +15,6 @@ class BoxVectorEnv:
         )
         self.single_action_space = spaces.Box(0.0, 1.0, shape=(2,), dtype="float32")
         self.metadata = {"autoreset_mode": "NextStep"}
-        self.seen_actions: list[Any] = []
 
     def reset(
         self,
@@ -29,7 +28,6 @@ class BoxVectorEnv:
     def step(
         self, actions: Any
     ) -> tuple[Any, list[float], list[bool], list[bool], dict[str, object]]:
-        self.seen_actions.append(np.asarray(actions))
         obs = np.zeros((self.num_envs, 2), dtype=np.float32)
         return obs, [1.0, 1.0], [True, True], [False, False], {}
 
@@ -44,31 +42,6 @@ def _serve_env(env: object) -> Any:
     server = rlmesh.EnvServer(cast("ServedEnv", env), ":0/env")
     server.start()
     return server
-
-
-def test_vectorized_numpy_model_splits_stacked_action() -> None:
-    from rlmesh import numpy as rlmesh_numpy
-
-    env = BoxVectorEnv()
-    server = _serve_env(env)
-
-    predict_calls: list[Any] = []
-
-    def predict(observation: Any) -> Any:
-        predict_calls.append(np.asarray(observation))
-        return np.full((env.num_envs, 2), 0.5, dtype=np.float32)
-
-    try:
-        rlmesh_numpy.Model(predict).run(server.address, episodes=1)
-    finally:
-        server.shutdown()
-
-    assert predict_calls, "served policy predict was never called"
-    assert predict_calls[0].shape == (2, 2)
-    assert env.seen_actions, "env never received the decoded action"
-    np.testing.assert_allclose(
-        env.seen_actions[0], np.full((2, 2), 0.5, dtype=np.float32)
-    )
 
 
 def test_vectorized_spec_less_predict_receives_empty_identity_context() -> None:

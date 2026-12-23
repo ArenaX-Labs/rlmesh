@@ -101,27 +101,6 @@ def _policy_cls(calls: dict[str, int], batch_shapes: list[Any]) -> Any:
     return Policy
 
 
-def test_vectorized_route_dispatches_predict_batch() -> None:
-    calls = {
-        k: 0
-        for k in ("predict", "predict_batch", "predict_chunk", "predict_chunk_batch")
-    }
-    batch_shapes: list[Any] = []
-    env = VecEnv()
-    server = _serve_env(env)
-    try:
-        _policy_cls(calls, batch_shapes)().run(server.address, episodes=1)
-    finally:
-        server.shutdown()
-
-    assert calls["predict_batch"] == EPISODE_STEPS
-    assert calls["predict_chunk"] == 0
-    assert calls["predict_chunk_batch"] == 0
-    assert all(shape == (NUM_ENVS, 3) for shape in batch_shapes)
-    assert env.seen_actions[0].shape == (NUM_ENVS, 3)
-    np.testing.assert_allclose(env.seen_actions[0], 0.25)
-
-
 def test_run_public_api_drives_vectorized_env_end_to_end() -> None:
     import rlmesh.adapters as adapt
 

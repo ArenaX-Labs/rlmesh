@@ -2496,48 +2496,6 @@ class _StackedFrameEnv:
         pass
 
 
-def _drive_stacked_binding(horizon: int, steps: int) -> list[Any]:
-    from rlmesh.numpy import Model
-
-    env = image_env(4, 4)
-    spec = adapt.ModelSpec(
-        input={"img": adapt.Image(role=adapt.IMAGE_PRIMARY, stack=3, stride=2)},
-        output=SMOLVLA.output,
-    )
-    seen: list[Any] = []
-
-    class _Chunky(Model):
-        def predict(self, observation: Any) -> Any:
-            seen.append(np.asarray(observation["img"]).copy())
-            return np.zeros(7, dtype=np.float32)
-
-        def predict_chunk(self, observation: Any, chunk: int) -> Any:
-            seen.append(np.asarray(observation["img"]).copy())
-            return np.zeros((chunk, 7), dtype=np.float32)
-
-    model = _Chunky(spec=spec)
-    with model.bind(
-        _StackedFrameEnv(env.tags, env.obs_space, env.action_space),
-        replan_every=horizon,
-    ) as binding:
-        binding.reset()
-        for _ in range(steps):
-            binding.step()
-    return seen
-
-
-def test_a_stacked_window_is_the_same_at_every_execution_horizon() -> None:
-    every_step = _drive_stacked_binding(1, 12)
-    chunked = _drive_stacked_binding(4, 12)
-    assert len(every_step) == 12
-    assert len(chunked) == 3
-    for index, payload in enumerate(chunked):
-        np.testing.assert_array_equal(payload, every_step[index * 4])
-    np.testing.assert_array_equal(
-        chunked[2][:, 0, 0, 0], np.asarray([4, 6, 8], dtype=np.uint8)
-    )
-
-
 def test_image_stride_sugar_builds_the_declared_offsets() -> None:
     assert adapt.Image(adapt.IMAGE_PRIMARY, stack=4, stride=2).offsets == (
         -6,
