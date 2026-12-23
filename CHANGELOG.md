@@ -227,11 +227,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - An optional state part that the environment lacks gets the right fill when it has one `offset` and a `scale` for each axis: `fill * scale + offset`, as a part that is there. The offset was scaled too: `fill=1, offset=0.5, scale=[2, 3]` gave 3 and 4.5 where 2.5 and 3.5 are right.
 - The gripper polarity check sees a negative `scale` that is given for each axis, as it sees a single one. A `scale=[-1]` that reverses the gripper passed as right, and one that corrects it was refused.
 - Rust, C, C++ and C#: `polarity` or `unit` on an actuator without a role, and `polarity` on a state part that reads the previous action, are refused, the first as in Python. They were accepted and did nothing.
-- An episode's `duration_s` and `duration_ms` do not change when the system clock is set during the episode. A clock set back gave 0, one set forward too much.
+- An episode's `duration_s` and `duration_ms` do not change when the system clock is set during the episode. A clock set back gave 0, one set forward too much. The recorder's `warmup` time is measured the same way.
 - A served model that declares an `execution_horizon` or `timing.execution` out of range is refused under that name. The message named `replan_every`, which the caller never gave.
 - Python: a `Box` of a dtype that rlmesh lacks, such as `longdouble`, is refused by the dtype's name when its server is made. The message was `dtype Unspecified has no v2 code`. `adapters.resolve` refuses a `Timing(execution=...)` out of range, as publishing the spec does.
 - Python: the terminal viewer shows the steps per second. It always showed `0.0sps`.
 - C: `rlmesh_run_result_episodes_get` fills a struct whose storage is not initialised, as the other getters do. Only its `struct_size` is read.
+- The description of an adapter shows a state part's `offset` after its `scale` for each axis, in the order they apply: `(*[2.0,3.0] +0.5)`. The numbers were right.
+- Python: `State(source="action", polarity=...)` is refused when it is made. It was refused only by `resolve`.
 
 ## [0.2.0-alpha.7] - 2026-12-17
 
