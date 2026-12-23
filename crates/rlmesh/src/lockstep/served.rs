@@ -533,7 +533,7 @@ impl GymEnv {
             if cancel.is_cancelled() {
                 return Err(GymError::Closed("the play was cancelled".into()));
             }
-            if batch.held_past(hold) {
+            if batch.is_due(hold) {
                 batch.flush(out)?;
             }
             let tick = offset as u32;
@@ -550,7 +550,7 @@ impl GymEnv {
                     picked.clone(),
                     async move { env.plan(&planning, block).await },
                 );
-                let result = batch.hold(hold, out, task).await;
+                let result = batch.send_during(hold, out, task).await;
                 if let Some(err) = batch.failed.take() {
                     return Err(err);
                 }
@@ -575,7 +575,7 @@ impl GymEnv {
                     Ok(step)
                 })
             };
-            let stepped = batch.hold(hold, out, stepping).await;
+            let stepped = batch.send_during(hold, out, stepping).await;
             let completed = tokio::time::Instant::now();
             let step = match stepped {
                 Ok(step) => step,
@@ -599,7 +599,7 @@ impl GymEnv {
             }
             let encoded = std::time::Instant::now();
             let staging = self.stage(&play, &step, tick, last, lanes);
-            let staged = batch.hold(hold, out, staging).await;
+            let staged = batch.send_during(hold, out, staging).await;
             if let Some(err) = batch.failed.take() {
                 return Err(err);
             }
@@ -845,13 +845,13 @@ impl Batch {
         }
     }
 
-    fn held_past(&self, hold: std::time::Duration) -> bool {
+    fn is_due(&self, hold: std::time::Duration) -> bool {
         self.oldest.is_some_and(|oldest| oldest.elapsed() >= hold)
     }
 
     /// No played tick waits behind a slow step. A send that fails is kept: an env call is never
     /// dropped halfway.
-    async fn hold<T>(
+    async fn send_during<T>(
         &mut self,
         hold: std::time::Duration,
         out: &mut (dyn TickOut + '_),
