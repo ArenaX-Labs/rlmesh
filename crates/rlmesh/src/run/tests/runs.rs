@@ -917,6 +917,162 @@ fn run_completion_observes_a_token_fired_by_the_final_hook() {
     );
 }
 
+/// An env whose close fires the token, and then fails when it is told to.
+struct Closing(Steps, crate::ext::CancelToken, bool);
+
+impl Env for Closing {
+    fn observation_space(&self) -> Space {
+        self.0.observation_space()
+    }
+    fn action_space(&self) -> Space {
+        self.0.action_space()
+    }
+    fn reset(&mut self, seed: Option<i64>, opts: Option<&InfoDict>) -> Result<(Value, InfoDict)> {
+        self.0.reset(seed, opts)
+    }
+    fn step(&mut self, action: Option<Value>) -> Result<(Value, f64, bool, bool, InfoDict)> {
+        self.0.step(action)
+    }
+    fn close(&mut self) -> Result<()> {
+        self.1.cancel();
+        if self.2 {
+            return Err(Error::Runtime("the close was cut short".into()));
+        }
+        self.0.close()
+    }
+}
+
+#[derive(Default)]
+struct Ends(Vec<RunResult>);
+
+impl RunHooks for Ends {
+    fn on_run_end(&mut self, result: &RunResult) -> Result<()> {
+        self.0.push(result.clone());
+        Ok(())
+    }
+}
+
+#[test]
+fn a_run_cancelled_while_its_env_closes_is_whole_for_its_hooks_and_a_route_keeps_it() {
+    use crate::binding::routes::{Route, run_routes};
+
+    for (cut_short, route) in [(false, false), (true, false), (false, true), (true, true)] {
+        let token = crate::ext::CancelToken::new();
+        let mut env = Closing(Steps::new(), token.clone(), cut_short);
+        let mut hooks = Ends::default();
+        let options = RunOptions {
+            episodes: Some(2),
+            close_env: true,
+            cancel: Some(token),
+            hooks: Some(&mut hooks),
+            ..Default::default()
+        };
+        let model = ones();
+        let outcome = if route {
+            let routes = vec![Route::new(&mut env, options)];
+            run_routes(&model, routes).unwrap().remove(0)
+        } else {
+            model.run(&mut env, options)
+        };
+        let told = hooks.0.pop().expect("on_run_end");
+        assert_eq!(told.num_episodes(), 2);
+        assert!(told.clock.is_some() && !told.telemetry.is_empty());
+        let expected = if route {
+            Ok(told)
+        } else {
+            Err(Error::Cancelled)
+        };
+        assert_eq!(
+            outcome, expected,
+            "cut short: {cut_short}, a route: {route}"
+        );
+    }
+}
+
+#[test]
+fn a_close_that_fails_fails_the_run_and_its_hooks_still_get_the_whole_result() {
+    struct Stuck(Steps);
+    impl Env for Stuck {
+        fn observation_space(&self) -> Space {
+            self.0.observation_space()
+        }
+        fn action_space(&self) -> Space {
+            self.0.action_space()
+        }
+        fn reset(
+            &mut self,
+            seed: Option<i64>,
+            opts: Option<&InfoDict>,
+        ) -> Result<(Value, InfoDict)> {
+            self.0.reset(seed, opts)
+        }
+        fn step(&mut self, action: Option<Value>) -> Result<(Value, f64, bool, bool, InfoDict)> {
+            self.0.step(action)
+        }
+        fn close(&mut self) -> Result<()> {
+            Err(Error::Runtime("stuck".into()))
+        }
+    }
+    let mut hooks = Ends::default();
+    let options = RunOptions {
+        close_env: true,
+        hooks: Some(&mut hooks),
+        ..Default::default()
+    };
+    let error = ones().run(&mut Stuck(Steps::new()), options).unwrap_err();
+    assert!(error.to_string().contains("stuck"), "{error}");
+    assert!(hooks.0[0].clock.is_some());
+}
+
+#[test]
+fn an_error_of_on_run_end_that_the_run_does_not_return_is_logged() {
+    use crate::binding::routes::{Route, run_routes};
+    use std::io::{Read, Seek};
+
+    struct Fails;
+    impl RunHooks for Fails {
+        fn on_run_end(&mut self, _: &RunResult) -> Result<()> {
+            Err(Error::Runtime("the summary was not written".into()))
+        }
+    }
+    let mut log = tempfile::tempfile().unwrap();
+    let writer = log.try_clone().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(move || writer.try_clone().unwrap())
+        .finish();
+    // Not for this thread alone: a route has a thread of its own.
+    tracing::subscriber::set_global_default(subscriber).unwrap();
+    for route in [false, true] {
+        let token = crate::ext::CancelToken::new();
+        let mut env = Closing(Steps::new(), token.clone(), true);
+        let mut hooks = Fails;
+        let options = RunOptions {
+            close_env: true,
+            cancel: route.then_some(token),
+            hooks: Some(&mut hooks),
+            ..Default::default()
+        };
+        let model = ones();
+        let outcome = if route {
+            let routes = vec![Route::new(&mut env, options)];
+            run_routes(&model, routes).unwrap().remove(0)
+        } else {
+            model.run(&mut env, options)
+        };
+        match outcome {
+            Ok(result) => assert!(route && result.num_episodes() == 1),
+            Err(error) => assert!(!route && error.to_string().contains("cut short"), "{error}"),
+        }
+    }
+    let mut logged = String::new();
+    log.rewind().unwrap();
+    log.read_to_string(&mut logged).unwrap();
+    let lines = logged.matches("the summary was not written").count();
+    assert_eq!(lines, 2, "{logged}");
+}
+
 #[test]
 fn run_hook_error_wins_over_cancellation_from_on_run_end() {
     struct FailThenFire(crate::ext::CancelToken);
