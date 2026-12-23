@@ -37,7 +37,7 @@ It type-checks the crate for `x86_64-pc-windows-msvc` with cargo-xwin, the relea
 
 ## Rust tests
 
-Rust tests run under [cargo-nextest](https://nexte.st), configured in `.config/nextest.toml`. Doctests still run through `cargo test --doc`.
+Rust tests run under [cargo-nextest](https://nexte.st), configured in `.config/nextest.toml`. Doctests still run through `cargo test --doc`. Don't run the tests of `rlmesh-session` with `cargo test`: nextest gives each test a process of its own, and in one process the robots of `host_loss` share an e-stop.
 
 `test:rust` runs nextest over the workspace with default features, then over the crates of `[fenced.gateway]` in `registry.toml` with that feature on. The second run builds every target but runs only the tests its `filter` selects: those with `gateway` in their path, and the test binaries that exist only with the feature. `check:policy` fails on a test the feature gates (by its file, module, attributes or a `cfg` in its body) that the filter does not select, and on a filter term that selects no test. Put `gateway` in such a test's name.
 

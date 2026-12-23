@@ -180,6 +180,8 @@ A person at the controls is a model too. Its `predict` reads the person's device
 | The operator's run fails                      | Stays stopped. With `resume="auto"` it takes the robot again once it is free |
 | Somebody else took one of its parts meanwhile | Ends with `ConnectionError`                                                  |
 
+A hand-back works for up to 16 parts at once. An operator's run that takes more than 16 parts from one run cannot give all of them back, and that run stays stopped. Start it again.
+
 A run is refused when somebody of its own class or a higher one holds a part it needs. It never waits for its turn. The message names who holds the part.
 
 After a Ctrl-C the log says who may move the robot now. Read it before you go near the robot.
