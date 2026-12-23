@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 import rlmesh
 from rlmesh import serve
@@ -19,18 +21,10 @@ def test_marks_are_monotonic_and_prefixed(monkeypatch: pytest.MonkeyPatch) -> No
         assert int(marks["rlmesh.startup.process_ms"]) <= first
 
 
-def test_serving_a_model_stamps_the_handshake_and_prints_the_phases(
+def test_serving_a_model_prints_the_phases(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    import rlmesh._peer_info as peer_info
-
     monkeypatch.setattr(serve, "_marks", {})
-    stamped: dict[str, str] = {}
-    monkeypatch.setattr(
-        peer_info,
-        "register_python_peer_info",
-        lambda extra=None: stamped.update(extra or {}),
-    )
 
     class Served:
         def _class_workflow_edition(self) -> None:
@@ -60,60 +54,21 @@ def test_serving_a_model_stamps_the_handshake_and_prints_the_phases(
     serve.serve_model(object(), "127.0.0.1:0")
 
     assert served.address == "127.0.0.1:0"
-    assert {"rlmesh.startup.model_ms", "rlmesh.startup.listen_ms"} <= stamped.keys()
+    assert {
+        "rlmesh.startup.model_ms",
+        "rlmesh.startup.listen_ms",
+    } <= serve.startup_marks().keys()
     line = capsys.readouterr().out
     assert line.startswith("RLMesh serving model on lab:7447#…/model (startup: ")
     assert "listen " in line and "ready " in line
 
 
-def test_serving_a_model_puts_its_describe_envelope_on_the_handshake(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    import json
-
-    import rlmesh._peer_info as peer_info
-
-    monkeypatch.setattr(serve, "_marks", {})
-    stamped: dict[str, str] = {}
-    monkeypatch.setattr(
-        peer_info,
-        "register_python_peer_info",
-        lambda extra=None: stamped.update(extra or {}),
-    )
-
-    class Tiny(rlmesh.Model):
-        def predict(self, observation: object) -> int:
-            return 0
-
-        def serve(
-            self,
-            address: str,
-            *,
-            name: str,
-            options: object = None,
-            batching: object = None,
-        ) -> None:
-            pass
-
-    monkeypatch.setattr(serve, "_resolve_model", lambda source, binding: Tiny())
-
-    serve.serve_model(Tiny, "127.0.0.1:0")
-
-    envelope = json.loads(stamped[rlmesh.DESCRIBE_METADATA_KEY])
-    assert envelope["kind"] == "model"
-    assert envelope["target"]["qualname"].endswith("Tiny")
-    err = capsys.readouterr().err
-    assert err.count("\n") == 1 and "declares no spec" in err, err
-
-
 def test_serving_a_specced_model_does_not_warn(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    import rlmesh._peer_info as peer_info
     import rlmesh.adapters as adapt
 
     monkeypatch.setattr(serve, "_marks", {})
-    monkeypatch.setattr(peer_info, "register_python_peer_info", lambda extra=None: None)
 
     class Specced(rlmesh.Model):
         spec = adapt.ModelSpec(
@@ -141,83 +96,70 @@ def test_serving_a_specced_model_does_not_warn(
     assert capsys.readouterr().err == ""
 
 
-def test_an_undescribable_target_still_serves(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    import rlmesh._peer_info as peer_info
-
-    monkeypatch.setattr(serve, "_marks", {})
-    stamped: dict[str, str] = {}
-    monkeypatch.setattr(
-        peer_info,
-        "register_python_peer_info",
-        lambda extra=None: stamped.update(extra or {}),
-    )
-    served = type(
-        "Served",
-        (),
-        {
-            "serve": lambda self, address, *, name, options=None, batching=None: None,
-            "_class_workflow_edition": lambda self: None,
-            "_edition_origin": lambda self: type(self),
-        },
-    )()
-    monkeypatch.setattr(serve, "_resolve_model", lambda source, binding: served)
-
-    serve.serve_model(object(), "127.0.0.1:0")
-
-    assert rlmesh.DESCRIBE_METADATA_KEY not in stamped
-    assert "carries no describe envelope" in capsys.readouterr().err
-
-
 class _Declared(rlmesh.Model):
     edition = rlmesh.current_workflow_edition()
 
     def predict(self, observation: object) -> int:
         return 0
 
+
+class _Worker:
+    envelope: str | None = "not served"
+
     def serve(
         self,
         address: str,
-        *,
         name: str,
-        options: object = None,
-        batching: object = None,
+        options: object,
+        envelope: str | None,
+        **_: object,
     ) -> None:
-        self.options = options
+        self.envelope = envelope
+
+    def stop_serving(self) -> None: ...
 
 
-def test_envelope_edition_is_the_class_declaration(
-    monkeypatch: pytest.MonkeyPatch,
+def _served_envelope(
+    model: rlmesh.Model[Any, Any], monkeypatch: pytest.MonkeyPatch
+) -> str | None:
+    worker = _Worker()
+    monkeypatch.setattr(model, "_install_worker", lambda: worker)
+    monkeypatch.setattr(serve, "_marks", {})
+    monkeypatch.setattr(serve, "_resolve_model", lambda source, binding: model)
+    serve.serve_model(type(model), "127.0.0.1:0")
+    return worker.envelope
+
+
+def test_a_served_model_hands_its_describe_envelope_to_the_handshake(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     import json
 
-    import rlmesh._peer_info as peer_info
-    from rlmesh._rlmesh import build_info
+    envelope = json.loads(_served_envelope(_Declared(), monkeypatch) or "")
+    assert envelope["kind"] == "model"
+    assert envelope["target"]["qualname"].endswith("_Declared")
+    runtime = envelope["runtime"]
+    assert runtime["workflow_edition"] == rlmesh.build_info().workflow_edition
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1 and "declares no spec" in err, err
 
-    monkeypatch.setattr(serve, "_marks", {})
-    stamped: dict[str, str] = {}
-    monkeypatch.setattr(
-        peer_info,
-        "register_python_peer_info",
-        lambda extra=None: stamped.update(extra or {}),
-    )
-    served = _Declared()
-    monkeypatch.setattr(serve, "_resolve_model", lambda source, binding: served)
 
-    serve.serve_model(_Declared, "127.0.0.1:0")
+def test_an_undescribable_model_still_serves_and_says_so_once(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def fails(*_: object, **__: object) -> str:
+        raise RuntimeError("no metadata")
 
-    envelope = json.loads(stamped[rlmesh.DESCRIBE_METADATA_KEY])
-    assert envelope["runtime"]["workflow_edition"] == build_info().workflow_edition
+    monkeypatch.setattr("rlmesh._describe.describe_json", fails)
+    assert _served_envelope(_Declared(), monkeypatch) is None
+    said = "could not describe the served model (no metadata)"
+    assert capsys.readouterr().err.count(said) == 1
 
 
 def test_an_env_prints_no_serving_line_before_it_answers(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    import rlmesh._peer_info as peer_info
-
     monkeypatch.setattr(serve, "_marks", {})
-    monkeypatch.setattr(peer_info, "register_python_peer_info", lambda extra=None: None)
     monkeypatch.setenv("RLMESH_HOST_IDENTITY", "launched")
 
     class Server:

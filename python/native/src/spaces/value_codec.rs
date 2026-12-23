@@ -11,7 +11,7 @@ pub(crate) use self::batch::{
 };
 pub(crate) use self::codec::{
     action_misfit, py_any_to_space_value_with_backend, space_value_to_py_neutral,
-    space_value_to_py_with_backend, tensor_from_shape, value_at_edge,
+    space_value_to_py_with_backend, value_at_edge,
 };
 pub(crate) use self::metadata::{meta_map_to_pydict, py_any_to_meta_map};
 

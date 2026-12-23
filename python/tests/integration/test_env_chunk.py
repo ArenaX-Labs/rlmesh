@@ -333,12 +333,12 @@ class _CountsChunks(Model):
         return np.zeros((32, 1), np.float32)
 
 
-def test_the_low_level_bind_with_no_cadence_follows_the_envs_chunk() -> None:
+def test_a_bind_with_no_cadence_follows_the_envs_chunk() -> None:
     server = rlmesh.EnvServer(WorldModel(), ":0/world-model")
     server.start()
     model = _CountsChunks()
     try:
-        binding = model._install_worker().bind(server.address)
+        binding = model.bind(server.address)
         try:
             binding.reset(seed=1)
             for _ in range(CHUNK):

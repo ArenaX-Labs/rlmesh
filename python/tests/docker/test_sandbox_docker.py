@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 import rlmesh
 from rlmesh._rlmesh import (
-    sandbox_host_identity,
+    launch_identity,
     sandbox_session_port,
     sandbox_stop_env,
 )
@@ -126,7 +126,7 @@ def test_model_image_evaluates_env_image(gate_images: GateImages) -> None:
 
 
 def test_a_wrong_key_is_refused_at_once(gate_images: GateImages) -> None:
-    _, other = sandbox_host_identity()
+    _, other = launch_identity()
     with rlmesh.SandboxEnv(gate_images.env) as env:
         wrong = _rekeyed(env.sandbox.address, other)
         t0 = time.monotonic()
@@ -144,7 +144,7 @@ def test_a_wrong_key_is_refused_once_a_starting_host_listens(
         gate_images.env, requested_source=gate_images.env, name="env", binding={}
     )
     try:
-        _, other = sandbox_host_identity()
+        _, other = launch_identity()
         t0 = time.monotonic()
         with pytest.raises(Exception, match="Unauthenticated"):
             rlmesh.RemoteEnv(_rekeyed(info.address, other), connect_timeout_seconds=30)
@@ -175,7 +175,7 @@ def test_a_container_that_exits_reports_its_own_error(gate_images: GateImages) -
 def test_a_container_publishing_only_its_one_port_serves(
     gate_images: GateImages,
 ) -> None:
-    identity, key = sandbox_host_identity()
+    identity, key = launch_identity()
     with sandbox_session._PORTS_LOCK:  # pyright: ignore[reportPrivateUsage]
         base = sandbox_session_port()
         container = docker(

@@ -486,10 +486,6 @@ _CHILD_BOOT = (
 )
 
 
-def _no_describe(*_args: object) -> None:
-    return None
-
-
 def run_child(argv: list[str]) -> int:
     fd, target, parent = int(argv[0]), argv[1], int(argv[2])
     _die_with_parent_on_linux(parent)
@@ -500,7 +496,6 @@ def run_child(argv: list[str]) -> int:
 
     # The parent announces the endpoint; a child's own serving line would read as the endpoint's.
     serve._print_serving_line = lambda _ready: None  # pyright: ignore[reportPrivateUsage]
-    serve._handshake_describe = _no_describe  # pyright: ignore[reportPrivateUsage]
     try:
         return serve.main(["--env", target])
     finally:

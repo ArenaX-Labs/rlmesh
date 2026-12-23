@@ -26,7 +26,6 @@ fn pip_rlmesh_package() -> ResolvedRLMeshPackage {
 
 fn gym_spec() -> EffectiveSandboxSpec {
     EffectiveSandboxSpec {
-        schema_version: crate::sandbox::BOOTSTRAP_SCHEMA_VERSION,
         requested_source: EnvironmentSourceRef::parse("CartPole-v1").unwrap(),
         resolved_source: ResolvedEnvironmentSourceRef::Gym(GymSourceRef {
             env_id: "CartPole-v1".to_string(),
@@ -371,7 +370,6 @@ fn tail_text_keeps_log_tail() {
 #[test]
 fn dockerfile_copies_hf_source_and_installs_requirements() {
     let spec = EffectiveSandboxSpec {
-        schema_version: crate::sandbox::BOOTSTRAP_SCHEMA_VERSION,
         requested_source: EnvironmentSourceRef::parse("hf://org/repo@main:suite").unwrap(),
         resolved_source: ResolvedEnvironmentSourceRef::Hf(ResolvedHfSourceRef {
             repo: "org/repo".to_string(),
@@ -379,15 +377,8 @@ fn dockerfile_copies_hf_source_and_installs_requirements() {
             suite: Some("suite".to_string()),
             task: None,
         }),
-        base_image: "python:3.12-slim".to_string(),
-        rlmesh_package: pip_rlmesh_package(),
         packages: vec!["numpy==2.0.0".to_string()],
-        imports: vec![],
-        kwargs: BTreeMap::new(),
-        num_envs: 1,
-        vectorization_mode: VectorizationMode::Sync,
-        build_memory: None,
-        build_hash: "abcdef0123456789".to_string(),
+        ..gym_spec()
     };
 
     let dockerfile = render_dockerfile(&spec).unwrap();
@@ -420,7 +411,6 @@ fn dockerfile_copies_and_installs_rlmesh_wheel_package() {
 #[test]
 fn hf_bootstrap_spec_includes_suite_and_task() {
     let spec = EffectiveSandboxSpec {
-        schema_version: crate::sandbox::BOOTSTRAP_SCHEMA_VERSION,
         requested_source: EnvironmentSourceRef::parse("hf://org/repo@main:suite/0").unwrap(),
         resolved_source: ResolvedEnvironmentSourceRef::Hf(ResolvedHfSourceRef {
             repo: "org/repo".to_string(),
@@ -428,18 +418,10 @@ fn hf_bootstrap_spec_includes_suite_and_task() {
             suite: Some("suite".to_string()),
             task: Some("0".to_string()),
         }),
-        base_image: "python:3.12-slim".to_string(),
-        rlmesh_package: pip_rlmesh_package(),
-        packages: vec![],
-        imports: vec![],
-        kwargs: BTreeMap::new(),
-        num_envs: 1,
-        vectorization_mode: VectorizationMode::Sync,
-        build_memory: None,
-        build_hash: "abcdef0123456789".to_string(),
+        ..gym_spec()
     };
 
-    let BootstrapSpec::Hf(bootstrap) = BootstrapSpec::from_effective_spec(&spec).unwrap() else {
+    let BootstrapSpec::Hf(bootstrap) = BootstrapSpec::from_effective_spec(&spec) else {
         panic!("expected HF bootstrap spec");
     };
 

@@ -63,7 +63,6 @@ from ._native import (
 from ._native import (
     RemoteModel as RemoteModel,
 )
-from ._peer_info import register_python_peer_info as _register_python_peer_info
 from ._rlmesh import (
     DESCRIBE_METADATA_KEY,
     DESCRIBE_SCHEMA_VERSION,
@@ -102,8 +101,6 @@ except _PackageNotFoundError:
     __version__ = str(getattr(_rlmesh, "__version__", "0+unknown"))
 
 __doc__ = _rlmesh.__doc__
-
-_register_python_peer_info()
 
 
 # Lazy: an eager import puts rlmesh._describe in sys.modules before

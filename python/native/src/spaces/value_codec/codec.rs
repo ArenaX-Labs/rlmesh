@@ -3,12 +3,12 @@ use std::collections::BTreeMap;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyInt, PyList, PyString, PyTuple};
 use rlmesh_spaces::spaces::{SpaceKind, SpaceSpec};
-use rlmesh_spaces::{Conformance, DType, Scalar, SpaceValue, Tensor, conform};
+use rlmesh_spaces::{Conformance, DType, Scalar, SpaceValue, Tensor, conform, dtype_size};
 
 use rlmesh::binding::{Edge, Fit, Place, range};
 
 use super::ValueBackend;
-use super::normalization::normalize_space_value_input;
+use super::normalization::plain_value;
 use crate::spaces::tensor::{
     extract_tensor, make_tensor, with_contiguous_bytes, wrap_native_tensor,
 };
@@ -126,18 +126,7 @@ fn array_leaf_to_py_neutral<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     match value {
         SpaceValue::Box(value) => wrap_native_tensor(py, value.clone()),
-        SpaceValue::MultiBinary(values) => {
-            let bytes = values
-                .iter()
-                .map(|value| u8::from(*value))
-                .collect::<Vec<_>>();
-            tensor_from_array_bytes(py, bytes, space.shape.clone(), space.dtype)
-        }
-        SpaceValue::MultiDiscrete(values) => {
-            let bytes = encode_i64_sequence_bytes(values, space.dtype)?;
-            tensor_from_array_bytes(py, bytes, space.shape.clone(), space.dtype)
-        }
-        _ => unreachable!("array_leaf only dispatched for array-like kinds"),
+        value => array_leaf_to_py_with_backend(py, value, space, ValueBackend::Native),
     }
 }
 
@@ -184,11 +173,9 @@ pub(super) fn py_any_to_space_value_unchecked(
         Some(SpaceKind::MultiDiscrete(_)) => {
             SpaceValue::MultiDiscrete(integers(py, value, space, backend, place)?)
         }
-        Some(SpaceKind::Text(_)) => {
-            SpaceValue::Text(normalize_space_value_input(value)?.extract::<String>()?)
-        }
+        Some(SpaceKind::Text(_)) => SpaceValue::Text(plain_value(value)?.extract::<String>()?),
         Some(SpaceKind::Dict(spec)) => {
-            let normalized = normalize_space_value_input(value)?;
+            let normalized = plain_value(value)?;
             let dict = normalized.cast::<PyDict>()?;
             let mut values = BTreeMap::new();
             for (key, child_space) in spec.keys.iter().zip(spec.spaces.iter()) {
@@ -298,7 +285,7 @@ fn discrete(value: &Bound<'_, PyAny>, space: &SpaceSpec, place: &Place<'_>) -> P
     }
     drop(tensor);
     let unwrapped = scalar_from_native_tensor(value)?;
-    let normalized = normalize_space_value_input(unwrapped.as_ref().unwrap_or(value))?;
+    let normalized = plain_value(unwrapped.as_ref().unwrap_or(value))?;
     if normalized.is_instance_of::<PyList>() || normalized.is_instance_of::<PyTuple>() {
         let mut shape = Nested::default();
         flatten_scalars(&normalized, 0, &mut shape, &mut Vec::new())?;
@@ -442,32 +429,6 @@ fn fit(place: &Place<'_>, got: &[usize], space: &SpaceSpec) -> PyResult<Fit> {
         .map_err(to_py_err)
 }
 
-pub(crate) fn tensor_from_array_bytes<'py>(
-    py: Python<'py>,
-    bytes: Vec<u8>,
-    shape: Vec<i64>,
-    dtype: impl Into<i32>,
-) -> PyResult<Bound<'py, PyAny>> {
-    let shape = shape
-        .into_iter()
-        .map(|dim| {
-            usize::try_from(dim).map_err(|_| {
-                pyo3::exceptions::PyValueError::new_err(format!("negative shape dimension: {dim}"))
-            })
-        })
-        .collect::<PyResult<Vec<_>>>()?;
-    tensor_from_shape(py, bytes, shape, dtype_name(dtype))
-}
-
-pub(crate) fn tensor_from_shape<'py>(
-    py: Python<'py>,
-    bytes: Vec<u8>,
-    shape: Vec<usize>,
-    dtype: impl Into<String>,
-) -> PyResult<Bound<'py, PyAny>> {
-    make_tensor(py, bytes, shape, dtype)
-}
-
 pub(crate) fn encode_array_like_value_with_backend(
     py: Python<'_>,
     value: &Bound<'_, PyAny>,
@@ -490,18 +451,18 @@ pub(crate) fn decode_array_like_value_with_backend<'py>(
     space: &SpaceSpec,
     backend: ValueBackend,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let dtype = dtype_name(space.dtype as i32);
+    let dtype = dtype_name(space.dtype);
     if backend.prefers_numpy(py)? {
         return py
             .import("numpy")?
             .call_method1("frombuffer", (bytes, dtype))?
             .call_method1("reshape", (space.shape.clone(),));
     }
-    make_tensor(py, bytes.to_vec(), shape_to_usize(&space.shape)?, dtype)
+    make_tensor(py, bytes, shape_to_usize(&space.shape)?, dtype)
 }
 
 pub(crate) fn encode_i64_sequence_bytes(values: &[i64], dtype: DType) -> PyResult<Vec<u8>> {
-    rlmesh_spaces::encode_i64_scalars(values, normalize_dtype(dtype))
+    rlmesh_spaces::encode_i64_scalars(values, dtype)
         .map_err(|err| pyo3::exceptions::PyValueError::new_err(err.to_string()))
 }
 
@@ -519,7 +480,7 @@ fn numpy_bytes(
 ) -> PyResult<Vec<u8>> {
     let shape: Vec<usize> = array.getattr("shape")?.extract()?;
     let fit = fit(place, &shape, space)?;
-    let size = dtype_size(resolve_dtype(space.dtype));
+    let size = dtype_size(space.dtype);
     if let Some(bytes) = with_contiguous_bytes(array, |_, bytes| {
         fit.arrange(bytes.into(), size).into_owned()
     }) {
@@ -560,7 +521,7 @@ fn numpy_array<'py>(
     place: &Place<'_>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let numpy = py.import("numpy")?;
-    let dtype_name = dtype_name(dtype as i32);
+    let dtype_name = dtype_name(dtype);
     let source = as_numpy(&numpy, value)?;
     let kind = source
         .getattr("dtype")?
@@ -574,7 +535,7 @@ fn numpy_array<'py>(
         let found = numpy.call_method1("extract", (others, &source))?;
         found.get_item(0).map(Some)
     };
-    let integral = resolve_dtype(dtype).is_integer();
+    let integral = dtype.is_integer();
     // The cast would wrap a number out of range (300 -> 44 for uint8) and cut a fraction.
     if integral
         && matches!(kind.as_str(), "f" | "i" | "u" | "b" | "O")
@@ -652,8 +613,8 @@ fn encode_native_tensor(
     let Some(tensor) = extract_tensor(value)? else {
         return Ok(None);
     };
-    let expected = normalize_dtype(resolve_dtype(space.dtype));
-    let actual = normalize_dtype(tensor.inner.dtype());
+    let expected = space.dtype;
+    let actual = tensor.inner.dtype();
     if actual != expected {
         return Err(pyo3::exceptions::PyValueError::new_err(format!(
             "tensor dtype {} does not match space dtype {}",
@@ -676,7 +637,7 @@ fn encode_scalars(
     let mut flattened = Vec::new();
     let mut shape = Nested::default();
     flatten_scalars(value, 0, &mut shape, &mut flattened)?;
-    let dtype = resolve_dtype(space.dtype);
+    let dtype = space.dtype;
     let mut bytes = Vec::with_capacity(flattened.len() * dtype_size(dtype));
     for item in flattened {
         pack_scalar_bytes(item.bind(value.py()), dtype, place, &mut bytes)?;
@@ -790,7 +751,7 @@ fn pack_scalar_bytes(
             };
             out.push(if flag { 1 } else { 0 });
         }
-        DType::Float32 | DType::Unspecified => {
+        DType::Float32 => {
             out.extend((real_number(value, place)? as f32).to_le_bytes());
         }
         DType::Float64 => out.extend(real_number(value, place)?.to_le_bytes()),
@@ -802,32 +763,6 @@ fn pack_scalar_bytes(
             .map_err(to_py_err)?,
     }
     Ok(())
-}
-
-fn decode_scalars(bytes: &[u8], dtype: DType) -> PyResult<Vec<Scalar>> {
-    rlmesh_spaces::decode_scalars(bytes, normalize_dtype(dtype))
-        .map_err(|err| pyo3::exceptions::PyValueError::new_err(err.to_string()))
-}
-
-fn normalize_dtype(dtype: DType) -> DType {
-    match dtype {
-        DType::Unspecified => DType::Float32,
-        other => other,
-    }
-}
-
-fn resolve_dtype<T>(dtype: T) -> DType
-where
-    T: Into<i32>,
-{
-    DType::try_from(dtype.into()).unwrap_or(DType::Float32)
-}
-
-fn dtype_size(dtype: DType) -> usize {
-    match dtype {
-        DType::Unspecified => 4,
-        other => rlmesh_spaces::dtype_size(other),
-    }
 }
 
 fn shape_to_usize(shape: &[i64]) -> PyResult<Vec<usize>> {
@@ -853,21 +788,18 @@ fn scalar_from_native_tensor<'py>(
     let bytes = tensor.inner.to_contiguous_bytes().into_owned();
     let dtype = tensor.inner.dtype();
     drop(tensor);
-    match decode_scalars(&bytes, dtype)?.first() {
-        Some(scalar) => Ok(Some(scalar_to_bound(value.py(), scalar)?)),
-        None => Ok(None),
-    }
+    rlmesh_spaces::decode_scalars(&bytes, dtype)
+        .map_err(|err| pyo3::exceptions::PyValueError::new_err(err.to_string()))?
+        .first()
+        .map(|scalar| scalar_to_py(value.py(), scalar))
+        .transpose()
 }
 
-fn scalar_to_bound<'py>(py: Python<'py>, scalar: &Scalar) -> PyResult<Bound<'py, PyAny>> {
-    Ok(scalar_to_object(py, scalar)?.bind(py).clone())
-}
-
-fn scalar_to_object(py: Python<'_>, scalar: &Scalar) -> PyResult<Py<PyAny>> {
+fn scalar_to_py<'py>(py: Python<'py>, scalar: &Scalar) -> PyResult<Bound<'py, PyAny>> {
     match scalar {
-        Scalar::Bool(flag) => Ok(PyBool::new(py, *flag).to_owned().into_any().unbind()),
-        Scalar::Int(number) => Ok(number.into_pyobject(py)?.into_any().unbind()),
-        Scalar::Float(number) => Ok(number.into_pyobject(py)?.into_any().unbind()),
+        Scalar::Bool(flag) => Ok(PyBool::new(py, *flag).to_owned().into_any()),
+        Scalar::Int(number) => Ok(number.into_pyobject(py)?.into_any()),
+        Scalar::Float(number) => Ok(number.into_pyobject(py)?.into_any()),
     }
 }
 

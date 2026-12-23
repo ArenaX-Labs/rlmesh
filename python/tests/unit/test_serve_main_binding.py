@@ -280,7 +280,6 @@ def test_serve_env_reads_the_lane_mode_variable_below_its_keyword(
             pass
 
     monkeypatch.setattr(rlmesh, "EnvServer", Server)
-    monkeypatch.setattr(serve, "_stamp_startup", lambda *a, **k: None)
     monkeypatch.setenv("RLMESH_LANE_MODE", "thread")
     serve.serve_env(LaneFactory, "127.0.0.1:1/env", num_envs=2)
     assert "the lane mode is thread" in capsys.readouterr().err

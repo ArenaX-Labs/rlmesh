@@ -1,9 +1,4 @@
-//! Bindings for the `rlmesh-adapters` core: spec resolution and plan application.
-//!
-//! The env side is sparse tags (JSON) over the env's gymnasium spaces; the model side is its
-//! spec (JSON). [`adapters_resolve`] joins and resolves them into a plan handle. Values cross
-//! as the canonical Python value tree; framework conversion stays in Python. Custom inputs are
-//! never evaluated here: the plan keeps them as holes for the Python wrapper to fill.
+//! Custom inputs are never evaluated here: the plan leaves holes that Python fills.
 
 use rlmesh::binding::lock::Mutex;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -14,11 +9,12 @@ use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyT
 #[cfg(feature = "stub-gen")]
 use pyo3_stub_gen::derive::{gen_stub_pyclass, gen_stub_pyfunction, gen_stub_pymethods};
 use rlmesh_adapters::v1::{
-    Advisory, ApplyError, CustomTransform, EncodingTransform, EnvTags, FrameBuffers, InputNode,
-    ModelLeaf, ModelSpec, NoEncodings, NodePath, ObsPlan, PathSeg, ResolvedAdapter, RolePolicy,
-    SkipCustoms, SpaceView, SpaceViewKind, Value, assemble_obs, build_describe_envelope,
-    join_for_author, observe_obs, parse, record_action, reject_unknowns_env, reject_unknowns_model,
-    reject_unsanctioned_roles_env, reject_unsanctioned_roles_model, resolve, roles, unknown_word,
+    self, Advisory, ApplyError, CustomTransform, EncodingTransform, EnvTags, FrameBuffers,
+    InputNode, ModelLeaf, ModelSpec, NoEncodings, NodePath, ObsPlan, PathSeg, ResolvedAdapter,
+    RolePolicy, SkipCustoms, SpaceView, SpaceViewKind, Value, assemble_obs,
+    build_describe_envelope, join_for_author, observe_obs, parse, record_action,
+    reject_unknowns_env, reject_unknowns_model, reject_unsanctioned_roles_env,
+    reject_unsanctioned_roles_model, resolve, unknown_word,
 };
 use serde::de::DeserializeOwned;
 
@@ -34,142 +30,71 @@ fn de_spec<T: DeserializeOwned>(label: &str, json: &str) -> PyResult<T> {
     parse(json).map_err(|message| PyValueError::new_err(format!("invalid {label}: {message}")))
 }
 
-const WIRE_CONSTANTS: &[(&str, &str)] = &[
-    ("ENV_METADATA_KEY", rlmesh_adapters::v1::ENV_METADATA_KEY),
-    (
-        "ENV_BRANCH_METADATA_KEY",
-        rlmesh_adapters::v1::ENV_BRANCH_METADATA_KEY,
-    ),
-    (
-        "MODEL_METADATA_KEY",
-        rlmesh_adapters::v1::MODEL_METADATA_KEY,
-    ),
-    ("ENV_RESET_OPTIONS_KEY", rlmesh::ENV_RESET_OPTIONS_KEY),
-    ("ENV_TICK_HZ_KEY", rlmesh::ENV_TICK_HZ_KEY),
-    ("ENV_CHUNK_KEY", rlmesh::ENV_CHUNK_KEY),
-    (
-        "ENV_RENDER_PARAMS_KEY",
-        rlmesh::binding::runtime::ENV_RENDER_PARAMS_KEY,
-    ),
-    (
-        "ENV_REQUIRES_EPISODE_CAP_KEY",
-        rlmesh::binding::runtime::ENV_REQUIRES_EPISODE_CAP_KEY,
-    ),
-    (
-        "DESCRIBE_METADATA_KEY",
-        rlmesh_adapters::v1::DESCRIBE_METADATA_KEY,
-    ),
-    ("IMAGE_PRIMARY", roles::core::IMAGE_PRIMARY),
-    ("IMAGE_SECONDARY", roles::core::IMAGE_SECONDARY),
-    ("INSTRUCTION", roles::core::INSTRUCTION),
-    ("JOINT_POS", roles::core::JOINT_POS),
-    ("JOINT_VEL", roles::core::JOINT_VEL),
-    ("ACTION_JOINT_POS", roles::core::ACTION_JOINT_POS),
-    ("ACTION_JOINT_VEL", roles::core::ACTION_JOINT_VEL),
-    ("IMAGE_WRIST", roles::manipulation::IMAGE_WRIST),
-    ("EEF_POS", roles::manipulation::EEF_POS),
-    ("EEF_ROT", roles::manipulation::EEF_ROT),
-    ("GRIPPER_POS", roles::manipulation::GRIPPER_POS),
-    ("EEF_WRENCH", roles::manipulation::EEF_WRENCH),
-    ("ACTION_DELTA_POS", roles::manipulation::ACTION_DELTA_POS),
-    ("ACTION_DELTA_ROT", roles::manipulation::ACTION_DELTA_ROT),
-    ("ACTION_GRIPPER", roles::manipulation::ACTION_GRIPPER),
-    ("ACTION_EEF_POS", roles::manipulation::ACTION_EEF_POS),
-    ("ACTION_EEF_ROT", roles::manipulation::ACTION_EEF_ROT),
-    ("BASE_ANG_VEL", roles::body::BASE_ANG_VEL),
-    ("BASE_ROT", roles::body::BASE_ROT),
-    ("COMMAND_BASE_VEL", roles::body::COMMAND_BASE_VEL),
-    ("LEFT_ARM", roles::parts::LEFT_ARM),
-    ("RIGHT_ARM", roles::parts::RIGHT_ARM),
-    ("HEAD", roles::parts::HEAD),
-    ("TORSO", roles::parts::TORSO),
-    ("BASE", roles::parts::BASE),
-    ("LEFT_LEG", roles::parts::LEFT_LEG),
-    ("RIGHT_LEG", roles::parts::RIGHT_LEG),
-];
+macro_rules! constants {
+    ($($name:literal: $Type:ty = $value:expr,)*) => {
+        #[cfg(feature = "stub-gen")]
+        mod stub_constants {
+            $(pyo3_stub_gen::module_variable!("rlmesh._rlmesh", $name, $Type);)*
+        }
 
-#[cfg(feature = "stub-gen")]
-mod stub_constants {
-    pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "ENV_METADATA_KEY", String);
-    pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "ENV_BRANCH_METADATA_KEY", String);
-    pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "MODEL_METADATA_KEY", String);
-    pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "ENV_RESET_OPTIONS_KEY", String);
-    pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "ENV_TICK_HZ_KEY", String);
-    pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "ENV_CHUNK_KEY", String);
-    pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "ENV_RENDER_PARAMS_KEY", String);
-    pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "ENV_REQUIRES_EPISODE_CAP_KEY", String);
-    pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "DESCRIBE_METADATA_KEY", String);
-    pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "DESCRIBE_SCHEMA_VERSION", u32);
-    pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "SESSION_WIRE_REVISION", u32);
-    pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "IMAGE_PRIMARY", String);
-    pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "IMAGE_SECONDARY", String);
-    pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "INSTRUCTION", String);
-    pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "JOINT_POS", String);
-    pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "JOINT_VEL", String);
-    pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "ACTION_JOINT_POS", String);
-    pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "ACTION_JOINT_VEL", String);
-    pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "IMAGE_WRIST", String);
-    pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "EEF_POS", String);
-    pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "EEF_ROT", String);
-    pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "GRIPPER_POS", String);
-    pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "EEF_WRENCH", String);
-    pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "ACTION_DELTA_POS", String);
-    pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "ACTION_DELTA_ROT", String);
-    pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "ACTION_GRIPPER", String);
-    pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "ACTION_EEF_POS", String);
-    pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "ACTION_EEF_ROT", String);
-    pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "BASE_ANG_VEL", String);
-    pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "BASE_ROT", String);
-    pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "COMMAND_BASE_VEL", String);
-    pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "LEFT_ARM", String);
-    pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "RIGHT_ARM", String);
-    pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "HEAD", String);
-    pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "TORSO", String);
-    pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "BASE", String);
-    pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "LEFT_LEG", String);
-    pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "RIGHT_LEG", String);
-    pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "PARTS", Vec<String>);
-    pyo3_stub_gen::module_variable!(
-        "rlmesh._rlmesh",
-        "ROTATION_DIMS",
-        std::collections::HashMap<String, u32>
-    );
-    pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "IMAGE_LAYOUTS", Vec<String>);
-    pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "RESAMPLES", Vec<String>);
-    pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "CROP_MODES", Vec<String>);
-    pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "CHANNEL_ORDERS", Vec<String>);
+        pub fn register_constants(m: &Bound<'_, PyModule>) -> PyResult<()> {
+            $(m.add($name, $value)?;)*
+            Ok(())
+        }
+    };
 }
 
-pub fn register_constants(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    for (name, value) in WIRE_CONSTANTS {
-        m.add(*name, *value)?;
-    }
-    let rotation_dims: BTreeMap<&str, u32> = rlmesh_adapters::v1::RotationEncoding::ALL
+constants! {
+    "ENV_METADATA_KEY": String = v1::ENV_METADATA_KEY,
+    "ENV_BRANCH_METADATA_KEY": String = v1::ENV_BRANCH_METADATA_KEY,
+    "MODEL_METADATA_KEY": String = v1::MODEL_METADATA_KEY,
+    "ENV_RESET_OPTIONS_KEY": String = rlmesh::ENV_RESET_OPTIONS_KEY,
+    "ENV_TICK_HZ_KEY": String = rlmesh::ENV_TICK_HZ_KEY,
+    "ENV_CHUNK_KEY": String = rlmesh::ENV_CHUNK_KEY,
+    "ENV_RENDER_PARAMS_KEY": String = rlmesh::binding::runtime::ENV_RENDER_PARAMS_KEY,
+    "ENV_REQUIRES_EPISODE_CAP_KEY": String = rlmesh::binding::runtime::ENV_REQUIRES_EPISODE_CAP_KEY,
+    "DESCRIBE_METADATA_KEY": String = v1::DESCRIBE_METADATA_KEY,
+    "IMAGE_PRIMARY": String = v1::roles::core::IMAGE_PRIMARY,
+    "IMAGE_SECONDARY": String = v1::roles::core::IMAGE_SECONDARY,
+    "INSTRUCTION": String = v1::roles::core::INSTRUCTION,
+    "JOINT_POS": String = v1::roles::core::JOINT_POS,
+    "JOINT_VEL": String = v1::roles::core::JOINT_VEL,
+    "ACTION_JOINT_POS": String = v1::roles::core::ACTION_JOINT_POS,
+    "ACTION_JOINT_VEL": String = v1::roles::core::ACTION_JOINT_VEL,
+    "IMAGE_WRIST": String = v1::roles::manipulation::IMAGE_WRIST,
+    "EEF_POS": String = v1::roles::manipulation::EEF_POS,
+    "EEF_ROT": String = v1::roles::manipulation::EEF_ROT,
+    "GRIPPER_POS": String = v1::roles::manipulation::GRIPPER_POS,
+    "EEF_WRENCH": String = v1::roles::manipulation::EEF_WRENCH,
+    "ACTION_DELTA_POS": String = v1::roles::manipulation::ACTION_DELTA_POS,
+    "ACTION_DELTA_ROT": String = v1::roles::manipulation::ACTION_DELTA_ROT,
+    "ACTION_GRIPPER": String = v1::roles::manipulation::ACTION_GRIPPER,
+    "ACTION_EEF_POS": String = v1::roles::manipulation::ACTION_EEF_POS,
+    "ACTION_EEF_ROT": String = v1::roles::manipulation::ACTION_EEF_ROT,
+    "BASE_ANG_VEL": String = v1::roles::body::BASE_ANG_VEL,
+    "BASE_ROT": String = v1::roles::body::BASE_ROT,
+    "COMMAND_BASE_VEL": String = v1::roles::body::COMMAND_BASE_VEL,
+    "LEFT_ARM": String = v1::roles::parts::LEFT_ARM,
+    "RIGHT_ARM": String = v1::roles::parts::RIGHT_ARM,
+    "HEAD": String = v1::roles::parts::HEAD,
+    "TORSO": String = v1::roles::parts::TORSO,
+    "BASE": String = v1::roles::parts::BASE,
+    "LEFT_LEG": String = v1::roles::parts::LEFT_LEG,
+    "RIGHT_LEG": String = v1::roles::parts::RIGHT_LEG,
+    "DESCRIBE_SCHEMA_VERSION": u32 = v1::DESCRIBE_SCHEMA_VERSION,
+    "SESSION_WIRE_REVISION": u32 = rlmesh_session::wire::version::WIRE_REVISION,
+    "PARTS": Vec<String> = v1::roles::parts::PARTS.to_vec(),
+    "ROTATION_DIMS": std::collections::HashMap<String, u32> = v1::RotationEncoding::ALL
         .iter()
         .map(|encoding| (encoding.as_str(), encoding.dims()))
-        .collect();
-    m.add("ROTATION_DIMS", rotation_dims)?;
-    let layouts: Vec<&str> = rlmesh_adapters::v1::ImageLayout::ALL
+        .collect::<BTreeMap<_, _>>(),
+    "IMAGE_LAYOUTS": Vec<String> = v1::ImageLayout::ALL
         .iter()
         .map(|layout| layout.as_str())
-        .collect();
-    m.add("IMAGE_LAYOUTS", layouts)?;
-    m.add("PARTS", roles::parts::PARTS.to_vec())?;
-    m.add("RESAMPLES", rlmesh_adapters::v1::RESAMPLES.to_vec())?;
-    m.add("CROP_MODES", rlmesh_adapters::v1::CROP_MODES.to_vec())?;
-    m.add(
-        "CHANNEL_ORDERS",
-        rlmesh_adapters::v1::CHANNEL_ORDERS.to_vec(),
-    )?;
-    m.add(
-        "DESCRIBE_SCHEMA_VERSION",
-        rlmesh_adapters::v1::DESCRIBE_SCHEMA_VERSION,
-    )?;
-    m.add(
-        "SESSION_WIRE_REVISION",
-        rlmesh_session::wire::version::WIRE_REVISION,
-    )?;
-    Ok(())
+        .collect::<Vec<_>>(),
+    "RESAMPLES": Vec<String> = v1::RESAMPLES.to_vec(),
+    "CROP_MODES": Vec<String> = v1::CROP_MODES.to_vec(),
+    "CHANNEL_ORDERS": Vec<String> = v1::CHANNEL_ORDERS.to_vec(),
 }
 
 pub(crate) fn decode_value(value: &Bound<'_, PyAny>) -> PyResult<Value> {
@@ -463,26 +388,6 @@ impl PyAdapterPlan {
             .into_iter()
             .collect::<BTreeSet<String>>()
             .into_iter()
-            .collect()
-    }
-
-    /// ``(path, transform)`` per custom input. A path step is a ``Dict`` key or a
-    /// ``Tuple`` index; an empty path is the root.
-    #[gen_stub(override_return_type(
-        type_repr = "builtins.list[tuple[builtins.list[builtins.str | builtins.int], builtins.str]]",
-        imports = ("builtins")
-    ))]
-    fn custom_inputs<'py>(&self, py: Python<'py>) -> PyResult<Vec<(Py<PyList>, String)>> {
-        self.adapter
-            .obs_plans
-            .iter()
-            .filter_map(|plan| match plan {
-                ObsPlan::Custom(custom) => Some((&custom.placement, &custom.transform)),
-                _ => None,
-            })
-            .map(|(placement, transform)| {
-                Ok((path_segments_to_py(py, placement)?, transform.clone()))
-            })
             .collect()
     }
 
@@ -786,15 +691,7 @@ pub fn adapters_convert_rotation<'py>(
 
 /// The canonical JSON of an ``"env"`` or ``"model"`` spec. ``allow_custom=False`` refuses a
 /// custom input with an entrypoint, which may not be published.
-#[cfg_attr(
-    feature = "stub-gen",
-    gen_stub_pyfunction(
-        module = "rlmesh._rlmesh",
-        python = r#"
-def adapters_spec_normalize(side: str, spec_json: str, allow_custom: bool, role_policy: str = "passthrough") -> str: ...
-"#
-    )
-)]
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
 #[pyo3(signature = (side, spec_json, allow_custom, role_policy = "passthrough"))]
 pub fn adapters_spec_normalize(
@@ -856,15 +753,7 @@ pub fn adapters_spec_normalize(
 
 /// The canonical describe envelope for ``"env"`` or ``"model"``, the same bytes from every
 /// language: keep them as they are. ``generated_at`` is RFC 3339, left out unless given.
-#[cfg_attr(
-    feature = "stub-gen",
-    gen_stub_pyfunction(
-        module = "rlmesh._rlmesh",
-        python = r#"
-def describe_envelope_normalize(kind: str, pieces_json: str, generated_at: str | None = None) -> str: ...
-"#
-    )
-)]
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
 #[pyo3(signature = (kind, pieces_json, generated_at=None))]
 pub fn describe_envelope_normalize(
@@ -877,15 +766,7 @@ pub fn describe_envelope_normalize(
 }
 
 /// What to tell the author who wrote ``word`` in ``field``; ``None`` when this build knows it.
-#[cfg_attr(
-    feature = "stub-gen",
-    gen_stub_pyfunction(
-        module = "rlmesh._rlmesh",
-        python = r#"
-def adapters_unknown_word(field: str, word: str) -> str | None: ...
-"#
-    )
-)]
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
 pub fn adapters_unknown_word(field: &str, word: &str) -> Option<String> {
     unknown_word(field, word)
@@ -893,15 +774,7 @@ pub fn adapters_unknown_word(field: &str, word: &str) -> Option<String> {
 
 /// The camera size a model spec asks for, as ``(height, width)``. Raises ``ValueError``
 /// when its image inputs ask for different ones.
-#[cfg_attr(
-    feature = "stub-gen",
-    gen_stub_pyfunction(
-        module = "rlmesh._rlmesh",
-        python = r#"
-def adapters_render_size(spec_json: str) -> tuple[int, int] | None: ...
-"#
-    )
-)]
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
 pub fn adapters_render_size(spec_json: &str) -> PyResult<Option<(u32, u32)>> {
     let spec: ModelSpec = de_spec("model spec", spec_json)?;

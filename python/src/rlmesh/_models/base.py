@@ -623,7 +623,7 @@ class ModelBase(Generic[ObsT, ActT]):
             getattr(policy, "execution_horizon", None) if policy is not None else None
         )
         if loaded is not None:
-            load_native("resolve_execution_horizon")(None, loaded, None, native_chunk)
+            load_native("check_execution_horizon")(loaded, native_chunk)
         self._loaded_execution_horizon = loaded
         self._loaded_allow_fusion = allow_fusion
         if policy is not self and policy is not None:
@@ -1084,7 +1084,6 @@ class ModelBase(Generic[ObsT, ActT]):
             reset_options_fn=reset_options,
             configure_fn=configure,
             on_episode_end=self._on_episode_end,
-            on_close=None,
             predict_chunk_fn=predict_chunk_neutral,
             predict_batch_fn=predict_batch_neutral,
             predict_chunk_batch_fn=predict_chunk_batch_neutral,
@@ -1495,11 +1494,9 @@ class ModelBase(Generic[ObsT, ActT]):
         token = self._call_gate.register_serve(worker.stop_serving)
         serving_models[id(self)] = self
         try:
-            from ..serve import (
-                _handshake_describe,  # pyright: ignore[reportPrivateUsage]
-            )
+            from .._describe import handshake_envelope
 
-            envelope = _handshake_describe(self, "model", None)
+            envelope = handshake_envelope(self)
             batch = batching if batching is not None else BatchOptions()
             worker.serve(
                 address,

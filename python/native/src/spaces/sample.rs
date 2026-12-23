@@ -1,9 +1,3 @@
-//! Python binding for space sampling.
-//!
-//! Drives `rlmesh_spaces::sample` with the caller's RNG and returns the sample in the same
-//! Python form as any decoded value: a native `Tensor` for array leaves, `int`/`str` for
-//! scalars, `dict`/`tuple` for composites.
-
 use rlmesh::binding::lock::Mutex;
 
 use pyo3::prelude::*;

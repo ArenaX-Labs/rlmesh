@@ -1,12 +1,9 @@
 use std::fmt;
 
 use anyhow::{Result, bail};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
-use crate::sandbox::SandboxError;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EnvironmentSourceRef {
     Gym(GymSourceRef),
     Hf(HfSourceRef),
@@ -14,8 +11,8 @@ pub enum EnvironmentSourceRef {
 
 impl EnvironmentSourceRef {
     /// `gym://<id>`, `hf://<repo>` or a bare Gymnasium id.
-    pub fn parse(value: &str) -> std::result::Result<Self, SandboxError> {
-        Self::parse_inner(value).map_err(SandboxError::invalid_source)
+    pub fn parse(value: &str) -> Result<Self> {
+        Self::parse_inner(value).map_err(super::failed("invalid sandbox source"))
     }
 
     fn parse_inner(value: &str) -> Result<Self> {
@@ -71,12 +68,12 @@ impl fmt::Display for EnvironmentSourceRef {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct GymSourceRef {
     pub env_id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HfSourceRef {
     pub repo: String,
     pub revision: Option<String>,
@@ -118,7 +115,7 @@ impl HfSourceRef {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum ResolvedEnvironmentSourceRef {
     Gym(GymSourceRef),
@@ -163,7 +160,7 @@ impl fmt::Display for ResolvedEnvironmentSourceRef {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct ResolvedHfSourceRef {
     pub repo: String,
     pub resolved_revision: String,

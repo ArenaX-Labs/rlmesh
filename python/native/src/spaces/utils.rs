@@ -37,20 +37,15 @@ pub fn declared_dtype(space: &Bound<'_, PyAny>) -> PyResult<DType> {
     }
 }
 
-pub fn dtype_to_py<'py, T>(py: Python<'py>, dt: T) -> PyResult<Bound<'py, PyAny>>
-where
-    T: Into<i32>,
-{
-    let np = py.import("numpy")?;
-    let name = dtype_name(dt);
-    np.getattr("dtype")?.call1((name,))
+pub fn dtype_to_py(py: Python<'_>, dtype: DType) -> PyResult<Bound<'_, PyAny>> {
+    py.import("numpy")?
+        .getattr("dtype")?
+        .call1((dtype_name(dtype),))
 }
 
-pub fn dtype_name<T>(dt: T) -> &'static str
-where
-    T: Into<i32>,
-{
-    match DType::try_from(dt.into()).unwrap_or(DType::Unspecified) {
+/// `float32` for a `Dict` or `Tuple` space, which has no dtype of its own.
+pub fn dtype_name(dtype: DType) -> &'static str {
+    match dtype {
         DType::Unspecified => "float32",
         dtype => dtype.name(),
     }

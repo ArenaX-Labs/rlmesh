@@ -962,6 +962,21 @@ def test_check_passes_tags_that_fit_every_branch() -> None:
     assert _failed(_BranchedFactory) == []
 
 
+class _OddSpaceFactory(rlmesh.EnvFactory):
+    def make(self, **kwargs: Any) -> Any:
+        import gymnasium as gym
+
+        class Odd(gym.Space[int]): ...
+
+        env = _ArmEnv()
+        env.observation_space = cast("Any", Odd())
+        return env
+
+
+def test_an_env_that_cannot_be_described_fails_the_check_and_its_label() -> None:
+    assert any("Unsupported space type: Odd" in m for m in _failed(_OddSpaceFactory))
+
+
 def test_check_fails_tags_that_rlmesh_serve_would_refuse() -> None:
     assert any(
         "does not fit" in m and "width is 1" in m for m in _failed(_WrongWidthFactory)

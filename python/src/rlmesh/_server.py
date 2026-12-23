@@ -20,7 +20,7 @@ from .specs import EnvContract
 from .types import EnvLike, VectorEnvLike
 
 if TYPE_CHECKING:
-    from rlmesh._rlmesh import PyEnvServer, PyVectorEnvServer, ServeOptions
+    from rlmesh._rlmesh import PyEnvServer, ServeOptions
 
     from ._value_conversion import ValueBridge
     from .adapters import EnvTags
@@ -44,7 +44,7 @@ def _is_vector_env(env: object) -> bool:
 _FINALIZE_JOIN_SECONDS = 15.0
 
 
-def _stop_server(server: PyEnvServer | PyVectorEnvServer, process: int) -> None:
+def _stop_server(server: PyEnvServer, process: int) -> None:
     if os.getpid() != process:  # A forked child's copy: the parent serves on.
         return
     server.shutdown()
@@ -227,10 +227,10 @@ class EnvServer:
             env = prepare(env)
 
         normalized_address = normalize_bind_address(address)
-        server_cls = load_native("PyVectorEnvServer" if is_vector else "PyEnvServer")
-        self._server: PyEnvServer | PyVectorEnvServer = server_cls(
+        self._server: PyEnvServer = load_native("PyEnvServer")(
             env=env,
             address=normalized_address,
+            vector=is_vector,
             options=options,
             native_values=native_values,
             close_env_on_shutdown=close_env_on_shutdown,

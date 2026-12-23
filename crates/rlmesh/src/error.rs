@@ -537,6 +537,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_error_code_is_written_as_its_label() {
+        for (code, label) in [
+            (ErrorCode::Timeout, "TIMEOUT"),
+            (ErrorCode::InvalidAction, "INVALID_ACTION"),
+            (ErrorCode::Closed, "CLOSED"),
+        ] {
+            assert_eq!(code.to_string(), label);
+        }
+    }
+
+    #[test]
     fn an_envs_failure_keeps_its_text_class_and_recoverability() {
         let raised = |recoverable| EnvRuntimeError::Raised {
             class: "ValueError".into(),

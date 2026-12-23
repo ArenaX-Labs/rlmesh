@@ -52,11 +52,13 @@ impl PyPredict {
                     .preprocessed_arg(py, corner, inputs.into_any())
                     .and_then(|inputs| match horizon {
                         Some(h) => self
+                            .authored
                             .predict_chunk_batch_fn
                             .as_ref()
                             .expect("chunk bucket needs predict_chunk_batch")
                             .call1(py, (inputs, h, contexts)),
                         None => self
+                            .authored
                             .predict_batch_fn
                             .as_ref()
                             .expect("batch bucket needs predict_batch")

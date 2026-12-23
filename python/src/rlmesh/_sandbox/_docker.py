@@ -14,7 +14,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from .._rlmesh import (
-    sandbox_host_identity,
+    launch_identity,
     sandbox_reap_orphans,
     sandbox_session_port,
     sandbox_start_env,
@@ -53,7 +53,7 @@ class Docker:
     stop = staticmethod(sandbox_stop_env)
     reap_orphans = staticmethod(sandbox_reap_orphans)
     session_port = staticmethod(sandbox_session_port)
-    host_identity = staticmethod(sandbox_host_identity)
+    host_identity = staticmethod(launch_identity)
 
     def available(self) -> bool:
         return shutil.which("docker") is not None

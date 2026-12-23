@@ -67,7 +67,6 @@ __all__ = [
     "PyEpisodeArtifacts",
     "PyModel",
     "PyVectorEnvClient",
-    "PyVectorEnvServer",
     "PyVideoWriter",
     "PyViewer",
     "RESAMPLES",
@@ -96,6 +95,7 @@ __all__ = [
     "ask_thread",
     "box_space_spec",
     "build_info",
+    "check_execution_horizon",
     "close_gate",
     "current_workflow_edition",
     "describe_envelope_normalize",
@@ -128,11 +128,9 @@ __all__ = [
     "raise_at_poll",
     "redact_secrets",
     "refused_address",
-    "resolve_execution_horizon",
     "resolve_workflow_edition",
     "run_cli",
     "run_session",
-    "sandbox_host_identity",
     "sandbox_reap_orphans",
     "sandbox_session_port",
     "sandbox_start_env",
@@ -197,7 +195,6 @@ SESSION_WIRE_REVISION: builtins.int
 TORSO: builtins.str
 __version__: builtins.str
 
-__build__: builtins.str
 
 class RLMeshException(builtins.RuntimeError): ...
 
@@ -228,14 +225,6 @@ class SandboxRunInfo(TypedDict):
     resolved_source: str
     address: str
     container_id: str
-
-class SandboxBuildInfo(TypedDict):
-    requested_source: str
-    resolved_source: str
-    image: str
-    alias: str | None
-    image_id: str
-
 @typing.final
 class AdapterPlan:
     r"""
@@ -253,11 +242,6 @@ class AdapterPlan:
         r"""
         The top-level observation keys this adapter reads: encode only these, as an
         unused one may not be encodable.
-        """
-    def custom_inputs(self) -> builtins.list[tuple[builtins.list[builtins.str | builtins.int], builtins.str]]:
-        r"""
-        ``(path, transform)`` per custom input. A path step is a ``Dict`` key or a
-        ``Tuple`` index; an empty path is the root.
         """
     def state_layouts(self) -> builtins.list[tuple[builtins.list[builtins.str | builtins.int], builtins.list[builtins.int], builtins.int]]:
         r"""
@@ -562,9 +546,6 @@ class PyEnvClient:
     def address(self) -> str: ...
     def env_id(self) -> str: ...
     def handshake(self) -> EnvContract: ...
-    def observation_space(self) -> Space: ...
-    def action_space(self) -> Space: ...
-    def drives_view(self) -> bool: ...
     def reset(self, seeds: list[int] | None = None, options: dict[str, object] | None = None) -> tuple[Value, ResetInfo]: ...
     def plan(self, actions: list[object]) -> None: ...
     def step(self, actions: Value) -> tuple[Value, float, bool, bool, StepInfo]: ...
@@ -574,21 +555,17 @@ class PyEnvClient:
 @typing.final
 class PyEnvServer:
     r"""
-    Serves one env, or a list of them as the lanes of one endpoint.
+    Serves one env, a list of them as the lanes of one endpoint, or a vector env.
     """
     @property
     def env_contract(self) -> EnvContract:
         r"""
         The contract it serves.
         """
-    @property
-    def spec(self) -> EnvContract:
+    def __new__(cls, env: typing.Any, address: typing.Optional[builtins.str] = None, *, vector: builtins.bool = ..., options: typing.Optional[ServeOptions] = None, native_values: builtins.bool = ..., close_env_on_shutdown: builtins.bool = ..., announce: builtins.bool = ..., workflow_edition: typing.Optional[builtins.str] = None) -> PyEnvServer:
         r"""
-        Alias of ``env_contract``.
-        """
-    def __new__(cls, env: typing.Any, address: typing.Optional[builtins.str] = None, *, options: typing.Optional[ServeOptions] = None, native_values: builtins.bool = ..., close_env_on_shutdown: builtins.bool = ..., announce: builtins.bool = ..., workflow_edition: typing.Optional[builtins.str] = None) -> PyEnvServer:
-        r"""
-        ``env`` is a ``gymnasium.Env``, or a list of them to serve as lanes.
+        ``env`` is a ``gymnasium.Env``, a list of them to serve as lanes, or with ``vector`` a
+        ``gymnasium.vector.VectorEnv``.
         """
     def address(self) -> builtins.str:
         r"""
@@ -641,13 +618,12 @@ class PyEpisodeArtifacts:
 
 @typing.final
 class PyModel:
-    def __init__(self, predict_fn: collections.abc.Callable[[Value], Value], configure_fn: collections.abc.Callable[[EnvContract], object] | None = None, on_episode_end: collections.abc.Callable[[str], None] | None = None, on_close: collections.abc.Callable[[], None] | None = None, predict_chunk_fn: collections.abc.Callable[[Value, int], Value] | None = None, predict_batch_fn: collections.abc.Callable[[list[Value], list[dict[str, typing.Any]]], list[Value]] | None = None, predict_chunk_batch_fn: collections.abc.Callable[[list[Value], int, list[dict[str, typing.Any]]], list[Value]] | None = None, allow_fusion: bool = True, stacks_batches: bool = True, native_chunk: int | None = None, on_route_drop: collections.abc.Callable[[str], None] | None = None, reset_options_fn: collections.abc.Callable[[dict[str, typing.Any]], typing.Any] | None = None, name: str | None = None, preprocess_fn: collections.abc.Callable[[Value], typing.Any] | None = None, preprocess_chunk_fn: collections.abc.Callable[[Value], typing.Any] | None = None, preprocess_batch_fn: collections.abc.Callable[[list[Value]], typing.Any] | None = None, preprocess_chunk_batch_fn: collections.abc.Callable[[list[Value]], typing.Any] | None = None, execution_horizon: int | None = None, timing_execution: int | None = None, spec_fn: collections.abc.Callable[[], str | None] | None = None, replaces: PyModel | None = None) -> None: ...
+    def __init__(self, predict_fn: collections.abc.Callable[[Value], Value], configure_fn: collections.abc.Callable[[EnvContract], object] | None = None, on_episode_end: collections.abc.Callable[[str], None] | None = None, predict_chunk_fn: collections.abc.Callable[[Value, int], Value] | None = None, predict_batch_fn: collections.abc.Callable[[list[Value], list[dict[str, typing.Any]]], list[Value]] | None = None, predict_chunk_batch_fn: collections.abc.Callable[[list[Value], int, list[dict[str, typing.Any]]], list[Value]] | None = None, allow_fusion: bool = True, stacks_batches: bool = True, native_chunk: int | None = None, on_route_drop: collections.abc.Callable[[str], None] | None = None, reset_options_fn: collections.abc.Callable[[dict[str, typing.Any]], typing.Any] | None = None, name: str | None = None, preprocess_fn: collections.abc.Callable[[Value], typing.Any] | None = None, preprocess_chunk_fn: collections.abc.Callable[[Value], typing.Any] | None = None, preprocess_batch_fn: collections.abc.Callable[[list[Value]], typing.Any] | None = None, preprocess_chunk_batch_fn: collections.abc.Callable[[list[Value]], typing.Any] | None = None, execution_horizon: int | None = None, timing_execution: int | None = None, spec_fn: collections.abc.Callable[[], str | None] | None = None, replaces: PyModel | None = None) -> None: ...
     @staticmethod
-    def served(address: str, timeout_s: float = 30, timing_execution: int | None = None) -> PyModel: ...
+    def served(address: str, timing_execution: int | None = None) -> PyModel: ...
     def set_inner_models(self, inners: list[tuple[int, PyModel]]) -> None: ...
     @staticmethod
     def random_sample() -> PyModel: ...
-    def bind(self, env_address: str, replan_every: int | None = None) -> PyBinding: ...
     def run_facade(self, target: object, relay: object, options: dict[str, typing.Any]) -> dict[str, typing.Any]: ...
     def run_routes_facade(self, routes: list[tuple[object, dict[str, typing.Any]]]) -> tuple[list[typing.Any], BaseException | None]: ...
     def bind_facade(self, target: object, replan_every: int | None = None, close_env: bool = False) -> PyBinding: ...
@@ -660,30 +636,10 @@ class PyVectorEnvClient:
     def address(self) -> str: ...
     def env_id(self) -> str: ...
     def handshake(self) -> EnvContract: ...
-    def observation_space(self) -> Space: ...
-    def action_space(self) -> Space: ...
-    def drives_view(self) -> bool: ...
-    def num_envs(self) -> int: ...
     def reset(self, seeds: list[int] | None = None, options: dict[str, object] | None = None) -> tuple[Value, ResetInfo]: ...
     def step(self, actions: object) -> tuple[Value, Value, Value, Value, StepInfo]: ...
     def render(self, env_index: int = 0) -> Value | None: ...
     def close(self) -> None: ...
-
-@typing.final
-class PyVectorEnvServer:
-    @property
-    def env_contract(self) -> EnvContract: ...
-    @property
-    def spec(self) -> EnvContract: ...
-    def __new__(cls, env: typing.Any, address: typing.Optional[builtins.str] = None, *, options: typing.Optional[ServeOptions] = None, native_values: builtins.bool = ..., close_env_on_shutdown: builtins.bool = ..., announce: builtins.bool = ..., workflow_edition: typing.Optional[builtins.str] = None) -> PyVectorEnvServer:
-        r"""
-        ``env`` is a ``gymnasium.vector.VectorEnv``.
-        """
-    def address(self) -> builtins.str: ...
-    def serve(self) -> None: ...
-    def start(self) -> None: ...
-    def wait(self, timeout: typing.Optional[builtins.float] = None) -> builtins.bool: ...
-    def shutdown(self) -> None: ...
 
 @typing.final
 class PyVideoWriter:
@@ -1129,19 +1085,28 @@ class V2Samples:
         The next `(topic, log_ns, capture_ns, fields)`.
         """
 
-def _set_python_peer_info(*, language: str | None = None, language_version: str | None = None, package_version: str | None = None, os: str | None = None, os_version: str | None = None, arch: str | None = None, framework_versions: dict[str, str] | None = None, extra: dict[str, str] | None = None) -> None: ...
-
 def adapters_convert_rotation(values: bytes, from_encoding: str, to_encoding: str) -> bytes: ...
 
 def adapters_join_check(env_tags_json: str, observation_space: object, action_space: object) -> list[Advisory]: ...
 
-def adapters_render_size(spec_json: str) -> tuple[int, int] | None: ...
+def adapters_render_size(spec_json: builtins.str) -> typing.Optional[tuple[builtins.int, builtins.int]]:
+    r"""
+    The camera size a model spec asks for, as ``(height, width)``. Raises ``ValueError``
+    when its image inputs ask for different ones.
+    """
 
 def adapters_resolve(env_tags_json: str, observation_space: object, action_space: object, model_spec_json: str) -> AdapterPlan: ...
 
-def adapters_spec_normalize(side: str, spec_json: str, allow_custom: bool, role_policy: str = 'passthrough') -> str: ...
+def adapters_spec_normalize(side: builtins.str, spec_json: builtins.str, allow_custom: builtins.bool, role_policy: builtins.str = ...) -> builtins.str:
+    r"""
+    The canonical JSON of an ``"env"`` or ``"model"`` spec. ``allow_custom=False`` refuses a
+    custom input with an entrypoint, which may not be published.
+    """
 
-def adapters_unknown_word(field: str, word: str) -> str | None: ...
+def adapters_unknown_word(field: builtins.str, word: builtins.str) -> typing.Optional[builtins.str]:
+    r"""
+    What to tell the author who wrote ``word`` in ``field``; ``None`` when this build knows it.
+    """
 
 def ask_thread(ident: builtins.int, ask: typing.Optional[typing.Any] = None) -> None:
     r"""
@@ -1156,6 +1121,8 @@ def build_info() -> BuildInfo:
     This build's versions.
     """
 
+def check_execution_horizon(loaded: builtins.int, native_chunk: typing.Optional[builtins.int] = None) -> None: ...
+
 def close_gate(sealed: builtins.bool = ..., last: builtins.bool = ...) -> None:
     r"""
     Lets no thread of ours but this one into Python any more, nor back to it. A thread inside may
@@ -1169,7 +1136,11 @@ def current_workflow_edition() -> builtins.str:
     participant that declares none runs at the oldest one instead.
     """
 
-def describe_envelope_normalize(kind: str, pieces_json: str, generated_at: str | None = None) -> str: ...
+def describe_envelope_normalize(kind: builtins.str, pieces_json: builtins.str, generated_at: typing.Optional[builtins.str] = None) -> builtins.str:
+    r"""
+    The canonical describe envelope for ``"env"`` or ``"model"``, the same bytes from every
+    language: keep them as they are. ``generated_at`` is RFC 3339, left out unless given.
+    """
 
 def described_driver_defaults(edition: builtins.str, env: typing.Any) -> typing.Optional[builtins.str]:
     r"""
@@ -1179,7 +1150,7 @@ def described_driver_defaults(edition: builtins.str, env: typing.Any) -> typing.
 
 def dict_space_spec(entries: dict[str, object]) -> SpaceSpec: ...
 
-def discrete_space_spec(n: int, start: int = 0, dtype: str | None = None) -> SpaceSpec: ...
+def discrete_space_spec(n: builtins.int, start: builtins.int = ..., dtype: typing.Optional[builtins.str] = None) -> SpaceSpec: ...
 
 def end_at_next_signal() -> None:
     r"""
@@ -1198,7 +1169,10 @@ def episode_capacity() -> builtins.int:
     The live episodes one model tracks before it refuses a new one.
     """
 
-def episode_seed(base_seed: int, seed_key: str, slot: int) -> int: ...
+def episode_seed(base_seed: builtins.int, seed_key: builtins.str, slot: builtins.int) -> builtins.int:
+    r"""
+    The reset seed of episode ``slot``, the same for every model under one base.
+    """
 
 def eval_report(paths: list[str]) -> tuple[str, str]: ...
 
@@ -1208,11 +1182,21 @@ def hold_signals(held: builtins.bool) -> None:
     foreground serve in another thread.
     """
 
-def identity_key(identity: str) -> str: ...
+def identity_key(identity: builtins.str) -> builtins.str:
+    r"""
+    The address key of a host identity.
+    """
 
-def launch_identity() -> tuple[str, str]: ...
+def launch_identity() -> tuple[builtins.str, builtins.str]:
+    r"""
+    A fresh ``RLMESH_HOST_IDENTITY`` value (a secret) and the address key participants join by.
+    """
 
-def launched_address(identity: str, session: str, participant: str | None = None) -> str: ...
+def launched_address(identity: builtins.str, session: builtins.str, participant: typing.Optional[builtins.str] = None) -> builtins.str:
+    r"""
+    The keyed address of ``session`` (``host:port[/session]``) on a host run under ``identity``,
+    or of ``participant`` in it.
+    """
 
 def load_run_result(paths: list[str]) -> dict[str, typing.Any]: ...
 
@@ -1223,15 +1207,25 @@ def merge_clocks(clocks: typing.Sequence[typing.Optional[ClockSummary]]) -> typi
 
 def merge_telemetry(rows: list[dict[str, typing.Any]]) -> list[dict[str, typing.Any]]: ...
 
-def model_answers(address: str, timeout_s: float) -> None: ...
+def model_answers(address: builtins.str, timeout_s: builtins.float) -> None:
+    r"""
+    Wait for the model at ``address`` to answer. Raises ``ConnectionError`` or
+    ``TimeoutError`` when it does not yet, ``ProtocolException`` when it refused for good.
+    """
 
-def model_describe(address: str, timeout_s: float) -> str: ...
+def model_describe(address: builtins.str, timeout_s: builtins.float) -> builtins.str:
+    r"""
+    The describe envelope of the model at ``address``, as JSON; empty when it has none.
+    """
 
-def multi_binary_space_spec(shape: list[int], dtype: str | None = None) -> SpaceSpec: ...
+def multi_binary_space_spec(shape: typing.Sequence[builtins.int], dtype: typing.Optional[builtins.str] = None) -> SpaceSpec: ...
 
-def multi_discrete_space_spec(nvec: list[int], dtype: str | None = None) -> SpaceSpec: ...
+def multi_discrete_space_spec(nvec: typing.Sequence[builtins.int], dtype: typing.Optional[builtins.str] = None) -> SpaceSpec: ...
 
-def names_revision_mismatch(text: str) -> bool: ...
+def names_revision_mismatch(text: builtins.str) -> builtins.bool:
+    r"""
+    Whether a refusal says the peer is of another release, which waiting cannot change.
+    """
 
 def nested_predict(key: int, observation: typing.Any) -> typing.Any: ...
 
@@ -1249,7 +1243,11 @@ def pair_suites(names: typing.Optional[typing.Sequence[builtins.str]] = None) ->
 
 def parse_address(text: str, session: bool = False) -> dict[str, typing.Any]: ...
 
-def predict_seed(episode_seed: int, predict_index: int) -> int: ...
+def predict_seed(episode_seed: builtins.int, predict_index: builtins.int) -> builtins.int:
+    r"""
+    The sampling seed of an episode's ``predict_index``-th replan, as in
+    ``context["predict_seed"]``, for a sampler that takes a generator.
+    """
 
 def raise_at_poll(error: typing.Any) -> None:
     r"""
@@ -1257,30 +1255,38 @@ def raise_at_poll(error: typing.Any) -> None:
     code that the call runs.
     """
 
-def redact_secrets(text: str) -> str: ...
+def redact_secrets(text: builtins.str) -> builtins.str:
+    r"""
+    ``text`` with every address key and host identity in it left out.
+    """
 
 def refused_address(text: str, name: str) -> str | None: ...
-
-def resolve_execution_horizon(explicit: typing.Optional[builtins.int] = None, loaded: typing.Optional[builtins.int] = None, timing: typing.Optional[builtins.int] = None, native_chunk: typing.Optional[builtins.int] = None) -> builtins.int: ...
 
 def resolve_workflow_edition(declared: typing.Optional[builtins.str] = None) -> builtins.str:
     r"""
     The edition ``declared``, else the oldest one this build knows.
     """
 
-def run_cli(args: list[str]) -> int: ...
+def run_cli(args: typing.Sequence[builtins.str]) -> builtins.int:
+    r"""
+    Run the ``rlmesh`` CLI.
+    """
 
 def run_session(model: str | None = None) -> str: ...
 
-def sandbox_host_identity() -> tuple[str, str]: ...
-
 def sandbox_reap_orphans() -> None: ...
 
-def sandbox_session_port() -> int: ...
+def sandbox_session_port() -> builtins.int:
+    r"""
+    A free port on 127.0.0.1 for a container's session host.
+    """
 
 def sandbox_start_env(source: str, *, base_image: str | None = None, rlmesh_package: str | None = None, packages: list[str] | None = None, imports: list[str] | None = None, kwargs_json: str | None = None, num_envs: int = 1, vectorization_mode: str | None = None, trust_remote_code: bool = False, allow_unpinned_hf: bool = False, build_memory: str | None = None) -> SandboxRunInfo: ...
 
-def sandbox_stop_env(*, container_id: str, kill: bool = False) -> None: ...
+def sandbox_stop_env(*, container_id: builtins.str, kill: builtins.bool = ...) -> None:
+    r"""
+    Stops and removes a sandbox container; ``kill`` skips the grace period.
+    """
 
 def set_ready_hook(hook: typing.Optional[typing.Any]) -> None:
     r"""
@@ -1305,7 +1311,7 @@ def taken_signal() -> typing.Optional[builtins.int]:
     The signal that came since the last call while held, if the program does not handle it.
     """
 
-def text_space_spec(max_length: int, min_length: int = 1, charset: str | None = None) -> SpaceSpec: ...
+def text_space_spec(max_length: builtins.int, min_length: builtins.int = ..., charset: typing.Optional[builtins.str] = None) -> SpaceSpec: ...
 
 def threads_inside(arriving: builtins.bool = ...) -> builtins.list[builtins.int]:
     r"""

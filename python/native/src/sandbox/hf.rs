@@ -17,7 +17,8 @@ pub(crate) fn resolve_revision(source: &HfSourceRef) -> Result<String> {
     let url = hf_git_url(&source.repo);
 
     let Some(revision) = source.revision.as_deref() else {
-        return resolve_head(&url);
+        return ls_remote_exact(&url, "HEAD")?
+            .ok_or_else(|| anyhow::anyhow!("unable to resolve HEAD for {url}"));
     };
 
     validate_revision(revision)?;
@@ -63,21 +64,6 @@ fn ls_remote_exact(url: &str, ref_pattern: &str) -> Result<Option<String>> {
     parse_ls_remote_unique(&String::from_utf8_lossy(&output.stdout), ref_pattern)
 }
 
-fn resolve_head(url: &str) -> Result<String> {
-    let output = Command::new("git")
-        .args(["ls-remote", "--", url, "HEAD"])
-        .output()
-        .with_context(|| format!("failed to query {url}; is git installed?"))?;
-    if !output.status.success() {
-        bail!(
-            "git ls-remote failed for {url}: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-    }
-    parse_ls_remote_unique(&String::from_utf8_lossy(&output.stdout), "HEAD")?
-        .ok_or_else(|| anyhow::anyhow!("unable to resolve HEAD for {url}"))
-}
-
 fn parse_ls_remote_unique(stdout: &str, ref_pattern: &str) -> Result<Option<String>> {
     let mut shas = Vec::new();
     for line in stdout.lines() {
@@ -103,15 +89,6 @@ pub(crate) fn materialize_source(
     resolved_revision: &str,
     destination: &Path,
 ) -> Result<()> {
-    if destination.exists() {
-        fs::remove_dir_all(destination).with_context(|| {
-            format!(
-                "failed to clear existing HF source directory {}",
-                destination.display()
-            )
-        })?;
-    }
-
     let url = hf_git_url(&source.repo);
     let clone = Command::new("git")
         .args(["clone", "--quiet", &url])

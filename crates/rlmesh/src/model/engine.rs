@@ -262,8 +262,7 @@ impl ModelHandler for AdaptedModelHandler {
             guard.buffers.clear();
             guard.publish_held();
         }
-        let predict = Arc::clone(&self.predict);
-        crate::warnings::blocking(move || predict.on_close()).await?
+        Ok(())
     }
 }
 

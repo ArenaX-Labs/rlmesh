@@ -12,13 +12,12 @@ use rlmesh::binding::env::{CoreConnect, EnvClientCore, VectorResetResult, Vector
 use rlmesh_spaces::spaces::SpaceSpec;
 
 use crate::spaces::{
-    ValueBackend, action_misfit, batched_space_values_to_py_neutral, env_contract_to_py,
-    make_space, meta_map_to_pydict, py_any_to_batched_space_values_with_backend,
-    py_any_to_meta_map, py_any_to_space_value_with_backend, space_value_to_py_neutral,
-    tensor_from_shape,
+    PyEnvContract, ValueBackend, action_misfit, batched_space_values_to_py_neutral, make_tensor,
+    meta_map_to_pydict, py_any_to_batched_space_values_with_backend, py_any_to_meta_map,
+    py_any_to_space_value_with_backend, space_value_to_py_neutral,
 };
 use crate::telemetry::{ProfileCollector, init_tracing, profiling_enabled};
-use crate::types::{space_value_size, to_py_err};
+use crate::types::{payload_bytes, to_py_err};
 
 const SIGNAL_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -178,7 +177,7 @@ impl ClientCore {
 
     fn measure(&self, value: Option<&rlmesh_spaces::SpaceValue>) -> usize {
         if self.profiler.is_enabled() {
-            value.map_or(0, space_value_size)
+            value.map_or(0, payload_bytes)
         } else {
             0
         }
@@ -194,10 +193,6 @@ impl ClientCore {
                 )
             })
             .map(|span| span.entered())
-    }
-
-    fn env_contract_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        env_contract_to_py(py, self.client.env_contract())
     }
 
     fn run_rpc<F, T>(&mut self, py: Python<'_>, make: F) -> PyResult<T>
@@ -338,19 +333,9 @@ macro_rules! client_class {
                 self.core.client.env_id().to_string()
             }
 
-            fn handshake(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+            fn handshake(&self) -> PyEnvContract {
                 let _span = self.core.span("handshake");
-                self.core.env_contract_py(py)
-            }
-
-            fn observation_space(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-                Ok(make_space(py, &self.core.observation_space)?
-                    .into_any()
-                    .unbind())
-            }
-
-            fn action_space(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-                Ok(make_space(py, &self.core.action_space)?.into_any().unbind())
+                self.core.client.env_contract().into()
             }
 
             #[pyo3(signature = (env_index=0))]
@@ -421,7 +406,9 @@ client_class!(PyEnvClient, "env_client", "RemoteEnv", {
         let _span = this.core.span("reset");
         let total_guard = this.core.profiler.start("client.reset.total");
 
-        let options = decode_options(py, options)?;
+        let options = options
+            .map(|options| py_any_to_meta_map(options.bind(py)))
+            .transpose()?;
         let options_bytes = options.as_ref().map(|value| value.len()).unwrap_or(0);
 
         let rpc_guard = this.core.profiler.start("client.reset.rpc");
@@ -492,10 +479,6 @@ client_class!(PyEnvClient, "env_client", "RemoteEnv", {
 });
 
 client_class!(PyVectorEnvClient, "vector_env_client", "RemoteVectorEnv", {
-    fn num_envs(&self) -> usize {
-        self.core.num_envs
-    }
-
     #[pyo3(signature = (seeds=None, options=None))]
     fn reset(
         slf: &Bound<'_, Self>,
@@ -505,7 +488,9 @@ client_class!(PyVectorEnvClient, "vector_env_client", "RemoteVectorEnv", {
     ) -> PyResult<Py<PyAny>> {
         let mut this = Self::lock(slf)?;
         let _span = this.core.span("reset");
-        let options = decode_options(py, options)?;
+        let options = options
+            .map(|options| py_any_to_meta_map(options.bind(py)))
+            .transpose()?;
 
         let result = this
             .core
@@ -571,9 +556,6 @@ class PyEnvClient:
     def address(self) -> str: ...
     def env_id(self) -> str: ...
     def handshake(self) -> EnvContract: ...
-    def observation_space(self) -> Space: ...
-    def action_space(self) -> Space: ...
-    def drives_view(self) -> bool: ...
     def reset(self, seeds: list[int] | None = None, options: dict[str, object] | None = None) -> tuple[Value, ResetInfo]: ...
     def plan(self, actions: list[object]) -> None: ...
     def step(self, actions: Value) -> tuple[Value, float, bool, bool, StepInfo]: ...
@@ -592,10 +574,6 @@ class PyVectorEnvClient:
     def address(self) -> str: ...
     def env_id(self) -> str: ...
     def handshake(self) -> EnvContract: ...
-    def observation_space(self) -> Space: ...
-    def action_space(self) -> Space: ...
-    def drives_view(self) -> bool: ...
-    def num_envs(self) -> int: ...
     def reset(self, seeds: list[int] | None = None, options: dict[str, object] | None = None) -> tuple[Value, ResetInfo]: ...
     def step(self, actions: object) -> tuple[Value, Value, Value, Value, StepInfo]: ...
     def render(self, env_index: int = 0) -> Value | None: ...
@@ -612,23 +590,6 @@ pub fn normalize_connect_address(address: Option<&str>) -> PyResult<String> {
     rlmesh::binding::env::normalize_connect_address(address).map_err(to_py_err)
 }
 
-fn decode_options(
-    py: Python<'_>,
-    options: Option<Py<PyAny>>,
-) -> PyResult<Option<rlmesh_spaces::MetaMap>> {
-    match options {
-        Some(options) => {
-            let options_ref = options.bind(py);
-            if options_ref.is_none() {
-                Ok(None)
-            } else {
-                Ok(Some(py_any_to_meta_map(options_ref)?))
-            }
-        }
-        None => Ok(None),
-    }
-}
-
 fn info_to_pydict<'py>(
     py: Python<'py>,
     info: Option<&rlmesh_spaces::MetaMap>,
@@ -642,7 +603,7 @@ fn info_to_pydict<'py>(
 /// Raises `ProtocolException` for a frame that does not decode.
 pub(crate) fn decode_render_frame<'py>(py: Python<'py>, png: &[u8]) -> PyResult<Bound<'py, PyAny>> {
     let (shape, raw) = rlmesh::binding::env::decode_render_frame(png).map_err(to_py_err)?;
-    tensor_from_shape(py, raw, shape, "uint8")
+    make_tensor(py, &raw, shape, "uint8")
 }
 
 fn vector_f64_to_py<'py>(py: Python<'py>, values: &[f64]) -> PyResult<Py<PyAny>> {
@@ -650,7 +611,7 @@ fn vector_f64_to_py<'py>(py: Python<'py>, values: &[f64]) -> PyResult<Py<PyAny>>
     for value in values {
         bytes.extend(value.to_le_bytes());
     }
-    Ok(tensor_from_shape(py, bytes, vec![values.len()], "float64")?.unbind())
+    Ok(make_tensor(py, &bytes, vec![values.len()], "float64")?.unbind())
 }
 
 fn vector_bool_to_py<'py>(py: Python<'py>, values: &[bool]) -> PyResult<Py<PyAny>> {
@@ -658,5 +619,5 @@ fn vector_bool_to_py<'py>(py: Python<'py>, values: &[bool]) -> PyResult<Py<PyAny
         .iter()
         .map(|value| u8::from(*value))
         .collect::<Vec<_>>();
-    Ok(tensor_from_shape(py, bytes, vec![values.len()], "bool")?.unbind())
+    Ok(make_tensor(py, &bytes, vec![values.len()], "bool")?.unbind())
 }

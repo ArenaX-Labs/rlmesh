@@ -367,15 +367,15 @@ pub fn register_exceptions(m: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
-pub(crate) fn space_value_size(value: &SpaceValue) -> usize {
+pub(crate) fn payload_bytes(value: &SpaceValue) -> usize {
     match value {
         SpaceValue::Box(value) => value.nbytes(),
         SpaceValue::Discrete(_) => std::mem::size_of::<i64>(),
         SpaceValue::MultiBinary(values) => values.len(),
         SpaceValue::MultiDiscrete(values) => values.len() * std::mem::size_of::<i64>(),
         SpaceValue::Text(value) => value.len(),
-        SpaceValue::Dict(values) => values.values().map(space_value_size).sum(),
-        SpaceValue::Tuple(values) => values.iter().map(space_value_size).sum(),
+        SpaceValue::Dict(values) => values.values().map(payload_bytes).sum(),
+        SpaceValue::Tuple(values) => values.iter().map(payload_bytes).sum(),
     }
 }
 
@@ -480,12 +480,5 @@ mod tests {
             let (got_class, got_text, ..) = raised(error);
             assert_eq!((got_class.as_str(), got_text.as_str()), (class, text));
         }
-    }
-
-    #[test]
-    fn env_error_code_formats_with_label() {
-        assert_eq!(ErrorCode::Timeout.to_string(), "TIMEOUT");
-        assert_eq!(ErrorCode::InvalidAction.to_string(), "INVALID_ACTION");
-        assert_eq!(ErrorCode::Closed.to_string(), "CLOSED");
     }
 }

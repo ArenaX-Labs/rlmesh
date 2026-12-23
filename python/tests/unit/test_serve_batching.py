@@ -124,7 +124,6 @@ def test_serve_model_hands_batching_to_the_model(
         served.update(kwargs)
 
     monkeypatch.setattr(ModelBase, "serve", fake_serve)
-    monkeypatch.setattr(serve, "_stamp_startup", lambda *a, **k: None)
     batching = BatchOptions(max_batch_size=3)
     serve.serve_model(lambda observation: 0, "127.0.0.1:0", batching=batching)
     assert served["batching"] is batching

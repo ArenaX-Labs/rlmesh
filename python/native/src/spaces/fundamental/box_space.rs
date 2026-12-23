@@ -116,21 +116,6 @@ pub fn parse_box<'py>(space: &Bound<'py, PyAny>) -> PyResult<SpaceSpec> {
     })
 }
 
-fn is_integral_dtype(dtype: DType) -> bool {
-    matches!(
-        dtype,
-        DType::Bool
-            | DType::Uint8
-            | DType::Int8
-            | DType::Int16
-            | DType::Uint16
-            | DType::Int32
-            | DType::Uint32
-            | DType::Int64
-            | DType::Uint64
-    )
-}
-
 fn build_box_bounds<'py>(
     py: Python<'py>,
     shape: &[usize],
@@ -143,7 +128,7 @@ fn build_box_bounds<'py>(
     let low = broadcast_to(&np, low, shape)?;
     let high = broadcast_to(&np, high, shape)?;
 
-    if is_integral_dtype(dtype) {
+    if dtype.is_integer() || dtype == DType::Bool {
         return integral_box_bounds(py, &np, dtype, &low, &high);
     }
 

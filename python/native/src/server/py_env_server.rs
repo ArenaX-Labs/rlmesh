@@ -17,7 +17,7 @@ use super::py_environment::{
     PyServerEnv, build_lane_server_env, build_vector_server_env, run_foreground,
 };
 use crate::lifecycle::PyServeOptions;
-use crate::spaces::env_contract_to_py;
+use crate::spaces::PyEnvContract;
 use crate::types::to_py_err;
 
 type ServeResult = Result<(), String>;
@@ -44,180 +44,100 @@ enum ServerState {
     Stopped,
 }
 
-/// Serves one env, or a list of them as the lanes of one endpoint.
+/// Serves one env, a list of them as the lanes of one endpoint, or a vector env.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyclass)]
 #[pyclass(module = "rlmesh._rlmesh")]
 pub struct PyEnvServer {
     id: u64,
-    process: u32,
+    made_in: u32,
     state: Mutex<ServerState>,
     address: String,
     env_contract: EnvContract,
     shutdown: ShutdownTrigger,
 }
 
-#[cfg_attr(feature = "stub-gen", gen_stub_pymethods)]
-#[cfg_attr(not(feature = "stub-gen"), pyo3_stub_gen_derive::remove_gen_stub)]
-#[pymethods]
-impl PyVectorEnvServer {
-    /// ``env`` is a ``gymnasium.vector.VectorEnv``.
-    #[new]
-    #[pyo3(signature = (env, address=None, *, options=None, native_values=false, close_env_on_shutdown=true, announce=true, workflow_edition=None))]
-    fn new(
-        env: Py<PyAny>,
-        address: Option<&str>,
-        options: Option<PyServeOptions>,
-        native_values: bool,
-        close_env_on_shutdown: bool,
-        announce: bool,
-        workflow_edition: Option<String>,
-    ) -> PyResult<Self> {
-        Ok(Self {
-            inner: construct_server(
-                build_vector_server_env(env, native_values)?,
-                address,
-                options,
-                close_env_on_shutdown,
-                announce,
-                workflow_edition.as_deref(),
-            )?,
-        })
-    }
-
-    fn address(&self) -> String {
-        self.inner.address()
-    }
-
-    #[getter]
-    #[gen_stub(override_return_type(type_repr = "EnvContract", imports = ()))]
-    fn env_contract<'py>(&self, py: Python<'py>) -> PyResult<Py<PyAny>> {
-        self.inner.env_contract(py)
-    }
-
-    #[getter]
-    #[gen_stub(override_return_type(type_repr = "EnvContract", imports = ()))]
-    fn spec<'py>(&self, py: Python<'py>) -> PyResult<Py<PyAny>> {
-        self.inner.spec(py)
-    }
-
-    fn serve(&self, py: Python<'_>) -> PyResult<()> {
-        self.inner.serve(py)
-    }
-
-    fn start(&self, py: Python<'_>) -> PyResult<()> {
-        self.inner.start(py)
-    }
-
-    #[pyo3(signature = (timeout=None))]
-    fn wait(&self, py: Python<'_>, timeout: Option<f64>) -> PyResult<bool> {
-        self.inner.wait(py, timeout)
-    }
-
-    fn shutdown(&self, py: Python<'_>) -> PyResult<()> {
-        self.inner.shutdown(py)
-    }
-}
-
-#[cfg_attr(feature = "stub-gen", gen_stub_pyclass)]
-#[pyclass(module = "rlmesh._rlmesh")]
-pub struct PyVectorEnvServer {
-    inner: PyEnvServer,
-}
-
 static NEXT_SERVER_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-
-fn construct_server(
-    mut py_env: PyServerEnv,
-    address: Option<&str>,
-    options: Option<PyServeOptions>,
-    close_env_on_shutdown: bool,
-    announce: bool,
-    declared: Option<&str>,
-) -> PyResult<PyEnvServer> {
-    crate::telemetry::init_tracing("env_server");
-    let options = options.map(PyServeOptions::into_rust).unwrap_or_default();
-    let workflow_edition =
-        rlmesh::binding::resolve_workflow_edition(declared).map_err(to_py_err)?;
-    let shutdown = ShutdownTrigger::new();
-    let id = NEXT_SERVER_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    py_env.set_server_id(id);
-
-    let mut env_contract = py_env.env_contract().clone();
-    env_contract.num_envs = u32::try_from(py_env.num_envs()).unwrap_or(u32::MAX);
-
-    let runtime = tokio::runtime::Runtime::new().map_err(|e| {
-        PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(format!(
-            "failed to create tokio runtime: {}",
-            e
-        ))
-    })?;
-
-    let address = rlmesh::ext::ConnectAddress::env(address.unwrap_or(":0/env"))
-        .map_err(to_py_err)?
-        .as_str();
-    let address = address.as_str();
-    rlmesh::lockstep::check(env_contract.clone())
-        .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(e.to_string()))?;
-    // Without the GIL: the host it joins may be a Python thread of this process still starting.
-    let binding = crate::gate::attach(|py| {
-        crate::gate::detach(py, || {
-            runtime.block_on(rlmesh::lockstep::pair::bind_env_with(address, &options))
-        })
-    })
-    .map_err(|e| match e {
-        rlmesh::lockstep::GymError::Config(why) => {
-            PyErr::new::<pyo3::exceptions::PyValueError, _>(why)
-        }
-        other => PyErr::new::<pyo3::exceptions::PyConnectionError, _>(other.to_string()),
-    })?;
-    Ok(PyEnvServer {
-        process: std::process::id(),
-        id,
-        address: binding.address(),
-        env_contract,
-        state: Mutex::new(ServerState::Ready(Box::new(ServerResources {
-            env: py_env,
-            runtime,
-            binding,
-            options,
-            workflow_edition,
-            close_env_on_shutdown,
-            announce: announce.then(|| rlmesh::binding::Announce::from_env(address)),
-        }))),
-        shutdown,
-    })
-}
 
 #[cfg_attr(feature = "stub-gen", gen_stub_pymethods)]
 #[cfg_attr(not(feature = "stub-gen"), pyo3_stub_gen_derive::remove_gen_stub)]
 #[pymethods]
 impl PyEnvServer {
-    /// ``env`` is a ``gymnasium.Env``, or a list of them to serve as lanes.
+    /// ``env`` is a ``gymnasium.Env``, a list of them to serve as lanes, or with ``vector`` a
+    /// ``gymnasium.vector.VectorEnv``.
     #[new]
-    #[pyo3(signature = (env, address=None, *, options=None, native_values=false, close_env_on_shutdown=true, announce=true, workflow_edition=None))]
+    #[pyo3(signature = (env, address=None, *, vector=false, options=None, native_values=false, close_env_on_shutdown=true, announce=true, workflow_edition=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
         env: Py<PyAny>,
         address: Option<&str>,
+        vector: bool,
         options: Option<PyServeOptions>,
         native_values: bool,
         close_env_on_shutdown: bool,
         announce: bool,
         workflow_edition: Option<String>,
     ) -> PyResult<Self> {
-        let lanes: Vec<Py<PyAny>> = match env.bind(py).cast::<pyo3::types::PyList>() {
-            Ok(list) => list.iter().map(|lane| lane.unbind()).collect(),
-            Err(_) => vec![env],
+        let mut py_env = if vector {
+            build_vector_server_env(env, native_values)?
+        } else {
+            let lanes = match env.bind(py).cast::<pyo3::types::PyList>() {
+                Ok(list) => list.iter().map(|lane| lane.unbind()).collect(),
+                Err(_) => vec![env],
+            };
+            build_lane_server_env(lanes, native_values)?
         };
-        construct_server(
-            build_lane_server_env(lanes, native_values)?,
-            address,
-            options,
-            close_env_on_shutdown,
-            announce,
-            workflow_edition.as_deref(),
-        )
+        crate::telemetry::init_tracing("env_server");
+        let options = options.map(PyServeOptions::into_rust).unwrap_or_default();
+        let workflow_edition =
+            rlmesh::binding::resolve_workflow_edition(workflow_edition.as_deref())
+                .map_err(to_py_err)?;
+        let shutdown = ShutdownTrigger::new();
+        let id = NEXT_SERVER_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        py_env.set_server_id(id);
+
+        let mut env_contract = py_env.env_contract().clone();
+        env_contract.num_envs = u32::try_from(py_env.num_envs()).unwrap_or(u32::MAX);
+
+        let runtime = tokio::runtime::Runtime::new().map_err(|e| {
+            PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(format!(
+                "failed to create tokio runtime: {}",
+                e
+            ))
+        })?;
+
+        let address = rlmesh::ext::ConnectAddress::env(address.unwrap_or(":0/env"))
+            .map_err(to_py_err)?
+            .as_str();
+        let address = address.as_str();
+        rlmesh::lockstep::check(env_contract.clone())
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(e.to_string()))?;
+        // Without Python's lock: its host may be a Python thread of this process, still starting.
+        let binding = crate::gate::detach(py, || {
+            runtime.block_on(rlmesh::lockstep::pair::bind_env_with(address, &options))
+        })
+        .map_err(|e| match e {
+            rlmesh::lockstep::GymError::Config(why) => {
+                PyErr::new::<pyo3::exceptions::PyValueError, _>(why)
+            }
+            other => PyErr::new::<pyo3::exceptions::PyConnectionError, _>(other.to_string()),
+        })?;
+        Ok(Self {
+            made_in: std::process::id(),
+            id,
+            address: binding.address(),
+            env_contract,
+            state: Mutex::new(ServerState::Ready(Box::new(ServerResources {
+                env: py_env,
+                runtime,
+                binding,
+                options,
+                workflow_edition,
+                close_env_on_shutdown,
+                announce: announce.then(|| rlmesh::binding::Announce::from_env(address)),
+            }))),
+            shutdown,
+        })
     }
 
     /// The address it serves at.
@@ -227,16 +147,8 @@ impl PyEnvServer {
 
     /// The contract it serves.
     #[getter]
-    #[gen_stub(override_return_type(type_repr = "EnvContract", imports = ()))]
-    fn env_contract<'py>(&self, py: Python<'py>) -> PyResult<Py<PyAny>> {
-        env_contract_to_py(py, &self.env_contract)
-    }
-
-    /// Alias of ``env_contract``.
-    #[getter]
-    #[gen_stub(override_return_type(type_repr = "EnvContract", imports = ()))]
-    fn spec<'py>(&self, py: Python<'py>) -> PyResult<Py<PyAny>> {
-        env_contract_to_py(py, &self.env_contract)
+    fn env_contract(&self) -> PyEnvContract {
+        (&self.env_contract).into()
     }
 
     /// Serve until stopped. Every call of the env runs on this thread, where a simulator made on
@@ -293,7 +205,7 @@ impl PyEnvServer {
         };
 
         if let Some(handle) = action {
-            return self.closed(crate::gate::detach(py, || join_background_server(handle)));
+            return self.finish(crate::gate::detach(py, || join_background_server(handle)));
         }
 
         Ok(())
@@ -323,7 +235,7 @@ impl PyEnvServer {
         if crate::gate::is_closed() {
             return Ok(());
         }
-        // Never join from an env callback: shutdown would wait for that same callback.
+        // Within a callback of the env, waiting for the server would wait for this callback.
         if super::py_environment::in_server_callback(self.id) {
             let mut state = self.state.lock().expect("server state mutex poisoned");
             if matches!(*state, ServerState::RunningForeground) {
@@ -355,12 +267,12 @@ impl PyEnvServer {
 
         match action {
             ShutdownAction::None => Ok(()),
-            ShutdownAction::Cleanup(resources) => self.closed(
+            ShutdownAction::Cleanup(resources) => self.finish(
                 crate::gate::detach(py, || cleanup_ready_resources(*resources))
                     .map_err(serve_failed),
             ),
             ShutdownAction::Join(handle) => {
-                self.closed(crate::gate::detach(py, || join_background_server(handle)))
+                self.finish(crate::gate::detach(py, || join_background_server(handle)))
             }
         }
     }
@@ -383,14 +295,14 @@ pub(crate) fn spawn_signal_shutdown(shutdown: ShutdownTrigger) {
 
 impl PyEnvServer {
     /// Every [`Self::wait`] ends here.
-    fn closed(&self, result: PyResult<()>) -> PyResult<()> {
+    fn finish(&self, result: PyResult<()>) -> PyResult<()> {
         *self.state.lock().expect("server state mutex poisoned") = ServerState::Stopped;
         result
     }
 
     /// A forked child has none of the threads that serve and close it: it must not wait for them.
     fn inherited(&self) -> bool {
-        self.process != std::process::id()
+        self.made_in != std::process::id()
     }
 
     fn refuse_inherited(&self) -> PyResult<()> {
@@ -570,7 +482,7 @@ fn run_marked(
     });
     if !foreground {
         let (tx, rx) = std::sync::mpsc::channel();
-        if env.dispatch_vector(tx) {
+        if env.dispatch_background(tx) {
             std::thread::Builder::new()
                 .name("rlmesh-vector-env".to_string())
                 .spawn(move || run_foreground(rx, || {}))

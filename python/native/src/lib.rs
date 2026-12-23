@@ -8,7 +8,6 @@ mod launch;
 mod lifecycle;
 mod model;
 mod nested;
-mod peer_info;
 mod sandbox;
 mod server;
 mod session;
@@ -22,8 +21,6 @@ mod warnings_bridge;
 
 #[cfg(feature = "cli")]
 use std::ffi::OsString;
-#[cfg(feature = "stub-gen")]
-use std::path::PathBuf;
 
 #[cfg(feature = "cli")]
 use pyo3::exceptions::PyRuntimeError;
@@ -46,15 +43,7 @@ Value: TypeAlias = PrimitiveValue | Tensor | list["Value"] | tuple["Value", ...]
 
 /// Run the ``rlmesh`` CLI.
 #[cfg(feature = "cli")]
-#[cfg_attr(
-    feature = "stub-gen",
-    gen_stub_pyfunction(
-        module = "rlmesh._rlmesh",
-        python = r#"
-def run_cli(args: list[str]) -> int: ...
-"#
-    )
-)]
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
 fn run_cli(py: Python<'_>, args: Vec<String>) -> PyResult<i32> {
     let sys = py.import("sys")?;
@@ -136,7 +125,6 @@ pub fn rlmesh(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ignore_sigpipe();
     warnings_bridge::install();
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
-    m.add("__build__", ::rlmesh::binding::CURRENT_WORKFLOW_EDITION)?;
 
     types::register_exceptions(m)?;
     spaces::register_classes(m)?;
@@ -164,7 +152,6 @@ pub fn rlmesh(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(client::normalize_connect_address, m)?)?;
 
     m.add_class::<server::PyEnvServer>()?;
-    m.add_class::<server::PyVectorEnvServer>()?;
     m.add_class::<model::PyModel>()?;
     m.add_class::<bind::PyBinding>()?;
     m.add_class::<client::PyEnvClient>()?;
@@ -185,14 +172,12 @@ pub fn rlmesh(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(model::episode_seed, m)?)?;
     m.add_function(wrap_pyfunction!(model::model_answers, m)?)?;
     m.add_function(wrap_pyfunction!(model::model_describe, m)?)?;
-    m.add_function(wrap_pyfunction!(model::resolve_execution_horizon, m)?)?;
+    m.add_function(wrap_pyfunction!(model::check_execution_horizon, m)?)?;
     m.add_function(wrap_pyfunction!(nested::nested_predict, m)?)?;
-    m.add_function(wrap_pyfunction!(peer_info::set_python_peer_info, m)?)?;
     m.add_function(wrap_pyfunction!(sandbox::sandbox_start_env, m)?)?;
     m.add_function(wrap_pyfunction!(sandbox::sandbox_stop_env, m)?)?;
     m.add_function(wrap_pyfunction!(sandbox::sandbox_reap_orphans, m)?)?;
     m.add_function(wrap_pyfunction!(sandbox::sandbox_session_port, m)?)?;
-    m.add_function(wrap_pyfunction!(sandbox::sandbox_host_identity, m)?)?;
     m.add_function(wrap_pyfunction!(launch::launch_identity, m)?)?;
     m.add_function(wrap_pyfunction!(launch::identity_key, m)?)?;
     m.add_function(wrap_pyfunction!(launch::redact_secrets, m)?)?;
@@ -217,25 +202,6 @@ pub fn rlmesh(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
 #[cfg(feature = "stub-gen")]
 pub fn stub_info() -> pyo3_stub_gen::Result<pyo3_stub_gen::StubInfo> {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    pyo3_stub_gen::StubInfo::from_pyproject_toml(resolve_pyproject_toml(&manifest_dir))
-}
-
-#[cfg(feature = "stub-gen")]
-fn resolve_pyproject_toml(manifest_dir: &std::path::Path) -> PathBuf {
-    let mut candidates = vec![
-        manifest_dir.join("../pyproject.toml"),
-        PathBuf::from("python/pyproject.toml"),
-        PathBuf::from("pyproject.toml"),
-    ];
-
-    if let Ok(current_dir) = std::env::current_dir() {
-        candidates.push(current_dir.join("python/pyproject.toml"));
-        candidates.push(current_dir.join("pyproject.toml"));
-    }
-
-    candidates
-        .into_iter()
-        .find(|path| path.exists())
-        .unwrap_or_else(|| manifest_dir.join("../pyproject.toml"))
+    let pyproject = concat!(env!("CARGO_MANIFEST_DIR"), "/../pyproject.toml");
+    pyo3_stub_gen::StubInfo::from_pyproject_toml(pyproject)
 }

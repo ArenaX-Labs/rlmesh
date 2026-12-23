@@ -137,10 +137,6 @@ pub trait PredictFn: Send + Sync {
         Ok(())
     }
 
-    fn on_close(&self) -> Result<()> {
-        Ok(())
-    }
-
     /// Every episode of that env, silently: no episode-end hook fires.
     fn on_route_reset(&self, _env_id: &str) -> Result<()> {
         Ok(())
