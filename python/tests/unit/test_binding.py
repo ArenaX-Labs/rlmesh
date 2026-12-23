@@ -77,7 +77,8 @@ def test_ctrl_c_interrupts_a_step_the_env_is_stuck_in() -> None:
 
     def press() -> None:
         entered.wait()
-        _thread.interrupt_main()
+        if not release.is_set():
+            _thread.interrupt_main()
 
     with rlmesh.Model(lambda obs: 0).bind(_StuckEnv()) as binding:
         binding.reset()
@@ -92,6 +93,7 @@ def test_ctrl_c_interrupts_a_step_the_env_is_stuck_in() -> None:
         finally:
             watchdog.cancel()
             release.set()
+            entered.set()
             ctrl_c.join()
 
 
