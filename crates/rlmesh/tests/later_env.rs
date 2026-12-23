@@ -36,7 +36,7 @@ fn tagged(edit: impl FnOnce(&mut serde_json::Value)) -> LockstepDescription {
     let mut tags = common::catalog_tags();
     edit(&mut tags);
     contract.metadata.as_mut().unwrap().insert(
-        rlmesh::lockstep::adapters::ENV_METADATA_KEY.to_string(),
+        rlmesh::adapters::ENV_METADATA_KEY.to_string(),
         common::native(&tags),
     );
     let info = description.parts[0].attrs.get_mut("gym_env").unwrap();

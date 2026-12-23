@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use bytes::Bytes;
 use rlmesh_adapters::v1::{EnvTags, ObsLeaf, ObsNode, read_peer_tags};
 use rlmesh_session::wire::codec::MAX_DESCRIPTION_BYTES;
-use rlmesh_session::wire::{ChannelId, DType, Layout, PartLimits, PartSpec, ParticipantId};
+use rlmesh_session::wire::{DType, Layout, PartLimits, PartSpec, ParticipantId};
 use rlmesh_spaces::{AutoresetMode, EnvContract, SpaceKind, SpaceSpec};
 use serde_json::{Value, json};
 
@@ -869,19 +869,6 @@ impl GymMap {
             part.spec.owner = found.owner.clone();
         }
         Ok(())
-    }
-
-    /// In process no host assigns the channels.
-    pub fn number_channels(&mut self) {
-        for (i, part) in self
-            .observation
-            .parts
-            .iter_mut()
-            .chain(self.action.parts.iter_mut())
-            .enumerate()
-        {
-            part.spec.channel = ChannelId(i as u32 + 1);
-        }
     }
 }
 

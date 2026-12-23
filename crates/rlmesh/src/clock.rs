@@ -766,11 +766,7 @@ impl ClockPlan {
     ) -> Result<(ChunkSchedule, ClockSummary)> {
         let env_chunk = declared_env_chunk(contract).map_err(Error::invalid_argument)?;
         if env_chunk > 1 && self.has_chunk == Some(false) {
-            return Err(Error::invalid_argument(format!(
-                "the model defines no predict_chunk() and replans every tick; the env plays \
-                 {env_chunk} ticks per call and needs them ahead: give the model a \
-                 predict_chunk() of at least {env_chunk} actions"
-            )));
+            return Err(no_chunks(env_chunk));
         }
         let (schedule, mut summary) = self.stepped.resolve(&ClockInputs {
             declared_hz: declared_tick_hz(contract),
@@ -921,6 +917,14 @@ impl ClockPlan {
         let known = |span: Option<Span>| !matches!(span, Some(Span::Time(_))) || given;
         known(self.stepped.replan_every) && known(self.stepped.latency)
     }
+}
+
+pub(crate) fn no_chunks(env_chunk: u32) -> Error {
+    Error::invalid_argument(format!(
+        "the model defines no predict_chunk() and replans every tick; the env plays {env_chunk} \
+         ticks per call and needs them ahead: give the model a predict_chunk() of at least \
+         {env_chunk} actions"
+    ))
 }
 
 pub(crate) fn unchunked_warning(replan_every: u32) -> Result<()> {

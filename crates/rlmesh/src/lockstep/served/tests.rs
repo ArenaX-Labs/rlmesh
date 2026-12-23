@@ -860,7 +860,7 @@ async fn a_fresh_link_after_a_panic(toy: Ticker, drop_caller: bool) {
     let mut lane0 = play(&gym, 0, &[1.0, 1.0]);
     lane0.lanes = vec![0];
     let gym: Arc<dyn LockstepHandler> = Arc::new(gym);
-    let link = crate::lockstep::exchange::DirectLink::new(Arc::downgrade(&gym));
+    let link = crate::lockstep::exchange::tests::link_to(&gym);
     let caller = tokio::spawn(async move {
         use crate::lockstep::exchange::LockstepLink;
         link.play(lane0, &mut Sent::default()).await
@@ -873,7 +873,7 @@ async fn a_fresh_link_after_a_panic(toy: Ticker, drop_caller: bool) {
         let err = caller.await.unwrap().expect_err("the call panicked");
         assert!(err.to_string().contains("panicked"), "{err}");
     }
-    let fresh = crate::lockstep::exchange::DirectLink::new(Arc::downgrade(&gym));
+    let fresh = crate::lockstep::exchange::tests::link_to(&gym);
     let reset = |lane: u32| {
         Request::Reset(LockstepReset {
             lanes: vec![lane],

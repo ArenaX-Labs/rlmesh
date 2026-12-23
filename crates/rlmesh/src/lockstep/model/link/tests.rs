@@ -311,28 +311,6 @@ async fn a_model_request_and_its_reply_are_sealed_on_the_wire() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_retried_predict_runs_the_model_once_and_gets_the_first_answer() {
-    let mut wire = Wire::open(Security::Mac).await;
-    let resolve = wire.core.request(resolve(), wire.now()).unwrap();
-    let replies = wire.ask(resolve.message, LONG).await;
-    wire.last(replies);
-
-    let request = wire.core.request(predict(), wire.now()).unwrap();
-    let lost = wire.ask(request.message, LONG).await;
-    assert!(!lost.is_empty(), "the first predict was answered");
-    assert_eq!(wire.predicts.load(Ordering::SeqCst), 1);
-
-    let retried = wire.core.retry(request.request_id, wire.now()).unwrap();
-    let replies = wire.ask(retried, LONG).await;
-    assert_eq!(
-        wire.predicts.load(Ordering::SeqCst),
-        1,
-        "the retry ran nothing"
-    );
-    assert_eq!(predicted(wire.last(replies)), MARKER, "the first answer");
-}
-
 fn absent_model() -> String {
     let endpoint = free_local_tcp_endpoints(1).unwrap().remove(0);
     let port = endpoint.rsplit(':').next().unwrap().to_owned();

@@ -8,33 +8,28 @@ use rlmesh_spaces::{
 };
 use serde_json::Value as Json;
 
-#[derive(Clone, Debug, PartialEq)]
-pub enum Entry {
-    Array { dtype: DType, shape: Vec<u32> },
-    Dict(Vec<(String, DType, Vec<u32>)>),
-    Text,
-}
-
-pub fn entry_of(fields: &[FieldSpec]) -> Entry {
-    match fields {
-        [field] if field.dtype == DType::Utf8 => Entry::Text,
-        [field] => Entry::Array {
-            dtype: field.dtype,
-            shape: field.shape.clone(),
-        },
-        fields => Entry::Dict(
-            fields
-                .iter()
-                .map(|f| (f.name.clone(), f.dtype, f.shape.clone()))
-                .collect(),
-        ),
-    }
-}
-
 pub fn observed_space(part: &PartSpec) -> SpaceSpec {
     let ranges = ranges(part);
-    let bounds = |field: &str| ranges.get(field).copied();
-    entry_space(&entry_of(&part.fields), &part.fields, bounds)
+    let space = |field: &FieldSpec| {
+        let range = ranges.get(&field.name).copied();
+        array_space(field.dtype, &field.shape, range)
+    };
+    match part.fields.as_slice() {
+        [field] if field.dtype == DType::Utf8 => SpaceSpec {
+            shape: Vec::new(),
+            dtype: rlmesh_spaces::DType::Uint8,
+            spec: Some(SpaceKind::Text(TextSpec {
+                min_length: 1,
+                max_length: 4096,
+                charset: String::new(),
+            })),
+        },
+        [field] => space(field),
+        fields => dict_space(
+            fields.iter().map(|field| field.name.clone()).collect(),
+            fields.iter().map(space).collect(),
+        ),
+    }
 }
 
 pub fn concat_space(part: &PartSpec, fields: &[&str]) -> Option<SpaceSpec> {
@@ -131,37 +126,5 @@ fn array_space(dtype: DType, shape: &[u32], bounds: Option<(f64, f64)>) -> Space
         spec: Some(SpaceKind::Box(BoxSpec {
             bounds: Some(bounds),
         })),
-    }
-}
-
-pub fn entry_space(
-    entry: &Entry,
-    fields: &[FieldSpec],
-    bounds: impl Fn(&str) -> Option<(f64, f64)>,
-) -> SpaceSpec {
-    match entry {
-        Entry::Array { dtype, shape } => {
-            let field = match fields {
-                [field] => bounds(&field.name),
-                _ => None,
-            };
-            array_space(*dtype, shape, field)
-        }
-        Entry::Text => SpaceSpec {
-            shape: Vec::new(),
-            dtype: rlmesh_spaces::DType::Uint8,
-            spec: Some(SpaceKind::Text(TextSpec {
-                min_length: 1,
-                max_length: 4096,
-                charset: String::new(),
-            })),
-        },
-        Entry::Dict(fields) => dict_space(
-            fields.iter().map(|(name, _, _)| name.clone()).collect(),
-            fields
-                .iter()
-                .map(|(name, dtype, shape)| array_space(*dtype, shape, bounds(name)))
-                .collect(),
-        ),
     }
 }

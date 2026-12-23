@@ -39,12 +39,6 @@ enum Phase {
     Stopped,
 }
 
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ModelServerCounts {
-    pub requests: u64,
-}
-
 struct PairModel {
     ready: watch::Receiver<Phase>,
     order: tokio::sync::RwLock<()>,
@@ -360,10 +354,8 @@ impl ModelServerProbe {
         routes
     }
 
-    pub fn counts(&self) -> ModelServerCounts {
-        ModelServerCounts {
-            requests: self.model.requests.load(Ordering::Relaxed),
-        }
+    pub fn requests(&self) -> u64 {
+        self.model.requests.load(Ordering::Relaxed)
     }
 }
 

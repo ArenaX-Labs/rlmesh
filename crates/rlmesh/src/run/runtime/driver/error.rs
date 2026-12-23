@@ -53,14 +53,6 @@ pub enum RuntimeError {
         source: Option<BoxError>,
     },
 
-    #[error(
-        "model endpoint {component_id} returned mismatched route identity for request {request_id}"
-    )]
-    ModelRouteMismatch {
-        component_id: String,
-        request_id: String,
-    },
-
     #[error("protocol error: {0}")]
     Protocol(String),
 

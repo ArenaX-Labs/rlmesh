@@ -30,10 +30,6 @@ impl LockstepHandler for Apart {
             .expect("the env side runs")
     }
 
-    fn plays(&self) -> bool {
-        true
-    }
-
     async fn play(
         &self,
         play: LockstepPlay,

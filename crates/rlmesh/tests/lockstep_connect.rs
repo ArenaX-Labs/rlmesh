@@ -127,7 +127,7 @@ async fn a_connect_failure_says_whether_retrying_can_succeed() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_run_whose_env_never_answers_ends_as_a_timeout() {
+async fn a_driver_whose_env_never_answers_ends_as_a_timeout() {
     let (_, key) = rlmesh_session::address::launch_identity().unwrap();
     let address = format!("127.0.0.1:{}#{key}/env", unbound_port());
     let options = options(Duration::from_millis(200));

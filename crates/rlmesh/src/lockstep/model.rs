@@ -18,8 +18,7 @@ mod served;
 mod service;
 
 pub use link::{
-    DEFAULT_TIMEOUT, ModelBinding, ModelConnection, ModelLink, ModelServerCounts, ModelServerProbe,
-    model_dials,
+    DEFAULT_TIMEOUT, ModelBinding, ModelConnection, ModelLink, ModelServerProbe, model_dials,
 };
 pub use served::ServedModel;
 

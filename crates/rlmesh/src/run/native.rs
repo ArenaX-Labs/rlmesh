@@ -410,7 +410,7 @@ fn wall_target(env: EnvKind<'_>) -> Result<(String, Option<crate::binding::model
             Ok((opened.address, Some(target)))
         }
         EnvKind::Server(server) => Err(super::wall::env_refusal(server.address())),
-        EnvKind::Remote(handle) => Err(super::wall::env_refusal(handle.remote_address())),
+        EnvKind::Remote(address) => Err(super::wall::env_refusal(address)),
         EnvKind::Env(_) | EnvKind::Vector(_) | EnvKind::Factory(_) => Err(object()),
     }
 }
@@ -575,18 +575,13 @@ async fn run_body(
                 shutdown: None,
             })
         }
-        EnvKind::Remote(handle) if crate::address::is_v2(handle.remote_address()) => {
+        EnvKind::Remote(_) => {
             return Err(Error::Type(
                 "run(RemoteEnv(address)) is gone in rlmesh 0.2: an open RemoteEnv holds its \
                  env's lease, so close it and pass the address: run(address)"
                     .into(),
             ));
         }
-        EnvKind::Remote(handle) => Some(Dial {
-            address: handle.remote_address().to_string(),
-            loopback: None,
-            shutdown: None,
-        }),
         _ => None,
     };
     let served = match &env {
@@ -600,13 +595,12 @@ async fn run_body(
         made.0 = Some(mode.call(|| factory.make())?);
     }
     let built = made.0.is_some();
-    let (mut local, remote_handle) = match (&mut env, &mut made.0) {
-        (_, Some(MadeEnv::Env(env))) => (Some(LocalEnv::Env(&mut **env)), None),
-        (_, Some(MadeEnv::Vector(env))) => (Some(LocalEnv::Vector(&mut **env)), None),
-        (EnvKind::Env(env), None) => (Some(LocalEnv::Env(&mut **env)), None),
-        (EnvKind::Vector(env), None) => (Some(LocalEnv::Vector(&mut **env)), None),
-        (EnvKind::Remote(handle), None) => (None, Some(&mut **handle)),
-        _ => (None, None),
+    let mut local = match (&mut env, &mut made.0) {
+        (_, Some(MadeEnv::Env(env))) => Some(LocalEnv::Env(&mut **env)),
+        (_, Some(MadeEnv::Vector(env))) => Some(LocalEnv::Vector(&mut **env)),
+        (EnvKind::Env(env), None) => Some(LocalEnv::Env(&mut **env)),
+        (EnvKind::Vector(env), None) => Some(LocalEnv::Vector(&mut **env)),
+        _ => None,
     };
     let dial = match (remote, &local) {
         (Some(dial), _) => Dial {
@@ -718,22 +712,6 @@ async fn run_body(
         release = release.and(closed);
     }
     made.1 = true;
-    if plan.close_env
-        && let Some(handle) = remote_handle
-    {
-        let shut = match handle.lend() {
-            Ok(mut client) => {
-                let out = match mode {
-                    Mode::Sync => drive::block_on_library(client.close()),
-                    Mode::Async => client.close().await,
-                };
-                handle.give_back(client);
-                out.map(|_| ())
-            }
-            Err(err) => Err(err),
-        };
-        release = release.and(shut);
-    }
     if let Some(target) = &mut adapted {
         release = release.and(mode.call(|| target.release()));
     }
@@ -805,7 +783,7 @@ struct Group {
 }
 
 /// Waits for its `action_received`.
-pub(super) struct Acted {
+pub(super) struct PendingAction {
     pub(super) episode_ids: Vec<String>,
     pub(super) step: i64,
     pub(super) actions: Vec<Value>,
@@ -817,7 +795,7 @@ pub(super) struct RelayState {
     groups: HashMap<i32, Group>,
     results: Vec<EpisodeResult>,
     observed: HashMap<i32, Vec<Value>>,
-    pub(super) acted: HashMap<i32, VecDeque<Acted>>,
+    pub(super) pending_actions: HashMap<i32, VecDeque<PendingAction>>,
     success_keys: Vec<String>,
     /// Kept until the next step, so the first frame of a new episode still shows how the last one
     /// ended.
@@ -859,14 +837,14 @@ fn lock<T>(mutex: &Mutex<T>) -> crate::lock::MutexGuard<'_, T> {
 }
 
 /// Older entries are dropped: their action never reached the env.
-pub(super) fn take_acted(
+pub(super) fn take_pending(
     state: &mut RelayState,
     event: &ActionReceivedEvent,
 ) -> Option<Vec<Value>> {
-    let queue = state.acted.get_mut(&event.env_index)?;
-    while let Some(acted) = queue.pop_front() {
-        if acted.step == event.step && acted.episode_ids == event.episode_ids {
-            return Some(acted.actions);
+    let queue = state.pending_actions.get_mut(&event.env_index)?;
+    while let Some(pending) = queue.pop_front() {
+        if pending.step == event.step && pending.episode_ids == event.episode_ids {
+            return Some(pending.actions);
         }
     }
     None
@@ -1308,10 +1286,10 @@ impl RuntimeHooks for HookRelay {
         }
         Ok(out.and_then(|(actions, leaves)| {
             lock(&self.state)
-                .acted
+                .pending_actions
                 .entry(event.env_index)
                 .or_default()
-                .push_back(Acted {
+                .push_back(PendingAction {
                     episode_ids: event.episode_ids.clone(),
                     step: event.step,
                     actions,
@@ -1329,11 +1307,11 @@ impl RuntimeHooks for HookRelay {
             self.record(move |artifacts| artifacts.action(&recorded))
                 .await;
         }
-        let acted = take_acted(&mut lock(&self.state), &event);
+        let pending = take_pending(&mut lock(&self.state), &event);
         let Some(leaves) = event.action else {
             return Ok(());
         };
-        let decoded = match acted {
+        let decoded = match pending {
             Some(actions) => Ok(actions),
             None => decode_lanes(leaves, &event.action_space, event.episode_ids.len()),
         };
@@ -1489,18 +1467,8 @@ impl RuntimeHooks for HookRelay {
                 .await;
         }
         let result = EpisodeResult {
-            index: event.episode_index - 1,
-            seed: event.seed,
-            steps: event.step_count,
-            reward: event.cumulative_reward,
-            terminated: event.terminated,
-            truncated: event.truncated,
-            success: event.success,
-            duration_s: event.duration_ms as f64 / 1000.0,
-            predict_ms: event.predict_ms,
-            step_ms: event.step_ms,
-            trial: event.trial_index.map(|trial| trial as i64),
             end_reason,
+            ..results::episode_from_summary(&event.summary())
         };
         {
             let mut state = lock(&self.state);

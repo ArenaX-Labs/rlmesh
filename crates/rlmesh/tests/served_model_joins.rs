@@ -8,14 +8,11 @@ use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
 
+use common::echo::{joined, observation};
 use common::echo_contract;
-use rlmesh::binding::model::{
-    EpisodeInfo, ModelHandler, ModelObservation, ModelRouteContext, ResolveOptions,
-};
+use rlmesh::binding::model::{ModelHandler, ModelObservation, ResolveOptions};
 use rlmesh::lockstep::{ModelBinding, ModelService, ServedModel};
-use rlmesh_session::wire::{ModelEpisode, ModelGroup};
-use rlmesh_spaces::leaves::encode_leaf_slab;
-use rlmesh_spaces::{DType, SpaceValue, Tensor};
+use rlmesh_spaces::SpaceValue;
 
 const CHILD: &str = "RLMESH_TEST_SERVED_MODEL_CHILD";
 
@@ -104,60 +101,13 @@ impl Drop for Model {
     }
 }
 
-fn observation(route: &str) -> ModelObservation {
-    let bytes = [1.0_f32, -1.0]
-        .iter()
-        .flat_map(|x| x.to_le_bytes())
-        .collect();
-    let row = SpaceValue::Box(Tensor::from_vec(bytes, vec![2], DType::Float32).unwrap());
-    let group = ModelGroup {
-        route: route.into(),
-        episodes: vec![ModelEpisode {
-            id: format!("{route}-0"),
-            seed: Some(0),
-        }],
-        observation: encode_leaf_slab(&[row], echo_contract().observation_space.as_ref().unwrap())
-            .unwrap(),
-        history: Vec::new(),
-        step: Some(0),
-        starts: Vec::new(),
-    };
-    ModelObservation {
-        observation: Some(group.observation),
-        route: ModelRouteContext {
-            env_id: route.into(),
-            episodes: vec![EpisodeInfo::default()],
-            ..ModelRouteContext::default()
-        },
-        num_envs: 1,
-        ..ModelObservation::default()
-    }
-}
-
-async fn resolved(address: &str, route: &str) -> ServedModel {
-    resolve(ServedModel::new(address, Duration::from_secs(20)), route).await
-}
-
-async fn resolve(model: ServedModel, route: &str) -> ServedModel {
-    model
-        .route_setup()
-        .unwrap()
-        .resolve_adapter(
-            route,
-            &echo_contract(),
-            ResolveOptions {
-                execution_horizon: 1,
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-    model
+async fn dialled(address: &str, route: &str) -> ServedModel {
+    joined(ServedModel::new(address, Duration::from_secs(20)), route).await
 }
 
 async fn round(address: &str) {
-    let a = resolved(address, "a").await;
-    let mut b = resolved(address, "b").await;
+    let a = dialled(address, "a").await;
+    let mut b = dialled(address, "b").await;
     let mut a = Some(a);
     let mut predict: Pin<Box<dyn Future<Output = _>>> = Box::pin(b.predict(observation("b")));
     let actions = std::future::poll_fn(|cx| {
@@ -208,7 +158,7 @@ async fn a_predict_waits_its_own_deadline_and_fails_at_once_when_the_model_is_go
     let mut model = Model::start(Duration::from_secs(600));
     let silent = ServedModel::new(model.address(), Duration::from_secs(20))
         .with_request_timeout(Duration::from_secs(1));
-    let mut silent = resolve(silent, "a").await;
+    let mut silent = joined(silent, "a").await;
     let started = std::time::Instant::now();
     let err = silent.predict(observation("a")).await.unwrap_err();
     let waited = started.elapsed();
@@ -242,7 +192,7 @@ async fn a_predict_waits_its_own_deadline_and_fails_at_once_when_the_model_is_go
         "{text}"
     );
 
-    let mut driver = resolved(&model.address(), "b").await;
+    let mut driver = dialled(&model.address(), "b").await;
     let predict = tokio::spawn(async move { driver.predict(observation("b")).await });
     tokio::time::sleep(Duration::from_millis(500)).await;
     let killed = std::time::Instant::now();
@@ -276,9 +226,9 @@ fn a_wrong_key_refuses_every_driver_on_the_thread_at_once_and_for_good() {
         .unwrap();
     let started = std::time::Instant::now();
     let refused = runtime.block_on(async {
-        let joins = (0..3).map(|route| -> Pin<Box<dyn Future<Output = _>>> {
+        let joins = (0..3).map(|route| {
             let model = ServedModel::new(address.clone(), Duration::from_secs(600));
-            Box::pin(async move {
+            async move {
                 model
                     .route_setup()
                     .unwrap()
@@ -289,9 +239,9 @@ fn a_wrong_key_refuses_every_driver_on_the_thread_at_once_and_for_good() {
                     )
                     .await
                     .map(|_| ())
-            })
+            }
         });
-        tokio::time::timeout(Duration::from_secs(30), futures_join(joins.collect()))
+        tokio::time::timeout(Duration::from_secs(30), futures::future::join_all(joins))
             .await
             .expect("every driver is refused, none waits out its timeout")
     });
@@ -308,25 +258,4 @@ fn a_wrong_key_refuses_every_driver_on_the_thread_at_once_and_for_good() {
         assert!(text.contains("refused") && text.contains("key"), "{text}");
         assert!(!text.contains(&wrong[..20]), "the error repeats the key");
     }
-}
-
-async fn futures_join<T>(futures: Vec<Pin<Box<dyn Future<Output = T> + '_>>>) -> Vec<T> {
-    let mut futures: Vec<_> = futures.into_iter().map(Some).collect();
-    let mut out: Vec<Option<T>> = futures.iter().map(|_| None).collect();
-    std::future::poll_fn(|cx| {
-        for (future, slot) in futures.iter_mut().zip(out.iter_mut()) {
-            if let Some(polled) = future.as_mut()
-                && let Poll::Ready(value) = polled.as_mut().poll(cx)
-            {
-                *slot = Some(value);
-                *future = None;
-            }
-        }
-        if out.iter().all(Option::is_some) {
-            Poll::Ready(out.iter_mut().map(|o| o.take().unwrap()).collect())
-        } else {
-            Poll::Pending
-        }
-    })
-    .await
 }

@@ -432,7 +432,11 @@ impl EvalReport {
     }
 }
 
-fn align<const N: usize>(header: &[&str; N], rows: &[[String; N]], left: usize) -> String {
+pub(super) fn align<const N: usize>(
+    header: &[&str; N],
+    rows: &[[String; N]],
+    left: usize,
+) -> String {
     let widths: Vec<usize> = (0..N)
         .map(|i| {
             rows.iter()

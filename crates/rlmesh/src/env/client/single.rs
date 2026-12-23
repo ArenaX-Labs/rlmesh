@@ -1,5 +1,5 @@
 use super::client_core::{EnvClientCore, cancellable, connect_core, teardown};
-use super::{Lendable, RemoteEnvOptions, Shared};
+use super::{RemoteEnvOptions, Shared};
 use crate::drive::{block_on_library, in_library, refuse_in_async_context};
 use crate::spaces::{Space, SpaceSpec};
 use crate::{EnvContract, Error, InfoDict, Metadata, Result, Value};

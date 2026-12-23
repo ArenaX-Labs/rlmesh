@@ -7,7 +7,7 @@ mod common;
 
 use std::sync::Mutex;
 
-use common::toy::{Steps, Toy, model, sockets};
+use common::toy::{Declaring, Steps, Toy, model, sockets};
 use rlmesh::lockstep::pair::{
     EnvPathCounts, IN_PROCESS_WIRE_VAR, env_path_counts, in_process_wire,
 };
@@ -193,44 +193,6 @@ fn a_run_of_an_env_in_this_process_reads_no_pair_suite_setting() {
     assert_eq!(ran.episodes.len(), SEEDS.len());
 }
 
-struct Declaring(Toy);
-
-impl rlmesh::Env for Declaring {
-    fn observation_space(&self) -> rlmesh::spaces::Space {
-        self.0.observation_space()
-    }
-
-    fn action_space(&self) -> rlmesh::spaces::Space {
-        self.0.action_space()
-    }
-
-    fn metadata(&self) -> Option<rlmesh::Metadata> {
-        let mut metadata = rlmesh::Metadata::new();
-        metadata.insert(rlmesh::ENV_CHUNK_KEY, rlmesh::Value::Int(16));
-        metadata.insert(rlmesh::ENV_TICK_HZ_KEY, rlmesh::Value::Float(20.0));
-        Some(metadata)
-    }
-
-    fn reset(
-        &mut self,
-        seed: Option<i64>,
-        options: Option<&rlmesh::InfoDict>,
-    ) -> rlmesh::Result<(rlmesh::Value, rlmesh::InfoDict)> {
-        self.0.reset(seed, options)
-    }
-
-    fn step(
-        &mut self,
-        action: Option<rlmesh::Value>,
-    ) -> rlmesh::Result<(rlmesh::Value, f64, bool, bool, rlmesh::InfoDict)> {
-        self.0.step(action)
-    }
-
-    fn plan(&mut self, _actions: &[rlmesh::Value]) -> rlmesh::Result<()> {
-        Ok(())
-    }
-}
-
 fn declared(env: impl rlmesh::Env + Send + 'static) -> (u32, Option<f64>) {
     let server = EnvServer::new(
         env,
@@ -261,7 +223,12 @@ fn a_custom_driver_reads_the_env_s_declared_chunk_and_tick_rate_off_its_info() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     set(IN_PROCESS_WIRE_VAR, false);
-    assert_eq!(declared(Declaring(Toy::new())), (16, Some(20.0)));
+    let declaring = Declaring {
+        chunk: Some(16),
+        tick_hz: Some(20.0),
+        ..Declaring::default()
+    };
+    assert_eq!(declared(declaring), (16, Some(20.0)));
     assert_eq!(declared(Toy::new()), (1, None));
 }
 
