@@ -218,6 +218,8 @@ struct Prediction {
 
 const DEFAULT_CANCELLATION_REASON: &str = "cancelled by caller";
 
+const GONE: &str = "the env went away";
+
 /// Drives one ready model/env session through its `reset -> predict -> step`
 /// loop. Inert until a `run*` method is awaited.
 #[must_use = "a RuntimeDriver does nothing until one of its run methods is awaited"]
@@ -248,6 +250,10 @@ pub struct RuntimeDriver<E, M> {
     unwanted_renders: HashSet<String>,
     /// The episodes a failed render of was warned about.
     missed_frames: HashSet<String>,
+    /// The env's server went away: nothing more is sent to it.
+    env_gone: bool,
+    /// What the first request failed with that found it gone.
+    gone_with: Option<RuntimeError>,
     /// Since when the run counts, and what it learned, when its copies share predicts.
     sharing: Option<(Instant, share::Sharing)>,
 }
@@ -434,6 +440,8 @@ where
             clock: None,
             unwanted_renders: HashSet::new(),
             missed_frames: HashSet::new(),
+            env_gone: false,
+            gone_with: None,
             sharing: None,
         }
     }

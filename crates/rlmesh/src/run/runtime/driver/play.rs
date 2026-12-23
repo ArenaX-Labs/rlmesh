@@ -356,11 +356,23 @@ where
             .is_some_and(|play| play.sent.is_empty() && !play.returned)
     }
 
+    /// Whether the group's play carries ticks the run has not asked for yet.
+    pub(super) fn plays_on(group: &Group<E>) -> bool {
+        let play = group.play.as_ref();
+        play.is_some_and(|play| !play.dropped && !play.sent.is_empty())
+    }
+
     /// Parks the group with nothing left to run: no predict, and no play left holding the env.
     pub(super) fn go_idle(group: &mut Group<E>) {
         group.phase = EnvPhase::Idle;
         group.predict = super::PredictState::None;
         Self::drop_play(group);
+    }
+
+    /// Leaves the group ready with nothing to play: more was due to it, and its env is gone.
+    pub(super) fn cut_short(group: &mut Group<E>) {
+        Self::drop_play(group);
+        group.phase = EnvPhase::Ready;
     }
 
     /// Gives up on the group's play: the env stops it between two ticks, its later ticks are
@@ -880,6 +892,8 @@ where
     ) -> Result<(), RuntimeError> {
         let group = &mut groups[gid];
         group.env = Some(env);
+        // The play's own ticks come first, but no other lane sends anything meanwhile.
+        self.env_gone |= matches!(&result, Err(error) if error.is_env_gone());
         let mut failed = None;
         if let Some(play) = group
             .play
@@ -904,13 +918,22 @@ where
             } else {
                 play.done = Some(result);
             }
+        } else if let Err(error) = result
+            && error.is_env_gone()
+        {
+            self.gone_with.get_or_insert(error);
         }
         self.retire_play(gid, groups, telemetry);
         if let Some(err) = failed {
             return Err(err);
         }
         if let Some(reset) = groups[gid].deferred_reset.take() {
-            self.spawn_reset(gid, groups, env_ops, reset);
+            if self.env_gone {
+                groups[gid].pending_start = None;
+                Self::cut_short(&mut groups[gid]);
+            } else {
+                self.spawn_reset(gid, groups, env_ops, reset);
+            }
         }
         Ok(())
     }
