@@ -43,21 +43,6 @@ pub fn tensor_from_f32(shape: Vec<i64>, data: &[f32]) -> Tensor {
     Tensor::from_vec(bytes, shape, DType::Float32).expect("f32 byte length matches shape")
 }
 
-fn is_integer(dtype: DType) -> bool {
-    matches!(
-        dtype,
-        DType::Bool
-            | DType::Uint8
-            | DType::Int8
-            | DType::Int16
-            | DType::Uint16
-            | DType::Int32
-            | DType::Uint32
-            | DType::Int64
-            | DType::Uint64
-    )
-}
-
 pub fn cast(tensor: &Tensor, target: DType) -> Result<Tensor, ApplyError> {
     if tensor.dtype() == target {
         return Ok(tensor.clone());
@@ -71,7 +56,7 @@ pub fn encode_f64_to(
     shape: Vec<i64>,
     target: DType,
 ) -> Result<Tensor, ApplyError> {
-    let scalars: Vec<Scalar> = if is_integer(target) {
+    let scalars: Vec<Scalar> = if target == DType::Bool || target.is_integer() {
         let mut out = Vec::with_capacity(values.len());
         for value in values {
             if value.fract() != 0.0 {

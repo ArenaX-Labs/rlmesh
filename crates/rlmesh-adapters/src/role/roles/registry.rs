@@ -55,6 +55,13 @@ pub fn role_def(name: &str) -> Option<&'static RoleDef> {
         .find(|role| role.name == name)
 }
 
+pub fn fixed_dim(name: &str) -> Option<u32> {
+    match role_def(name)?.dim {
+        DimLaw::Fixed(dim) => Some(dim),
+        DimLaw::ByEncoding | DimLaw::Variable => None,
+    }
+}
+
 pub fn is_known_role(name: &str) -> bool {
     role_def(name).is_some()
 }

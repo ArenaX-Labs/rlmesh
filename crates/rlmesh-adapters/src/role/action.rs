@@ -20,8 +20,7 @@ fn encoding(actuator: &Actuator) -> Option<Rotation> {
 }
 
 fn check_role_dim_law(role: &str, dim: u32) -> Result<()> {
-    if let Some(def) = registry::role_def(role)
-        && let registry::DimLaw::Fixed(expected) = def.dim
+    if let Some(expected) = registry::fixed_dim(role)
         && dim != expected
     {
         return Err(err(
