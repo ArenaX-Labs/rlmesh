@@ -446,7 +446,8 @@ pub fn env_factory_native_start<F: crate::EnvFactory>(
             language: "c",
             extra: host_runtime,
         },
-    )?;
+    );
+    let server = crate::ext::or_cancelled(server, subscription.as_slice())?;
     if subscription
         .as_ref()
         .is_some_and(crate::ext::CancelSubscription::fired)

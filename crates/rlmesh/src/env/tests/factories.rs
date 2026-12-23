@@ -186,6 +186,46 @@ fn a_cancel_stops_the_serve_while_another_call_shares_its_token() {
 }
 
 #[test]
+fn a_start_that_fails_after_a_cancel_reports_the_cancel() {
+    struct Failing(Option<crate::ext::CancelToken>);
+    impl EnvFactory for Failing {
+        fn make(&mut self, _: &Kwargs) -> Result<MadeEnv> {
+            if let Some(cancel) = &self.0 {
+                cancel.cancel();
+            }
+            Err(crate::Error::Runtime("no env".into()))
+        }
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    for (cancelled, expected) in [
+        (true, ErrorClass::KeyboardInterrupt),
+        (false, ErrorClass::RuntimeError),
+    ] {
+        let cancel = crate::ext::CancelToken::new();
+        let options = || EnvFactoryServeOptions {
+            cancel: Some(cancel.clone()),
+            ..Default::default()
+        };
+        let mut factory = Failing(cancelled.then(|| cancel.clone()));
+        let blocking = factory.serve(":0/env", options());
+        let polled = runtime.block_on(factory.serve_async(":0/env", options()));
+        let native = crate::binding::env_factory_native_start(
+            &mut factory,
+            ":0/env",
+            options(),
+            Default::default(),
+        );
+        for result in [blocking, polled, native.map(|_| ())] {
+            assert_eq!(result.unwrap_err().class(), expected);
+        }
+        assert!(!cancel.take(), "the serve it was meant for used it up");
+    }
+}
+
+#[test]
 fn a_dropped_serve_async_closes_the_env_it_made() {
     struct Closing(Counter, std::sync::mpsc::Sender<()>);
     impl Env for Closing {

@@ -213,7 +213,8 @@ pub trait EnvFactoryExt: EnvFactory + sealed::Sealed {
     ) -> impl std::future::Future<Output = Result<()>> {
         async move {
             let cancels = crate::ext::subscribe_all(options.cancel.take())?;
-            let server = prepare_serve(self, address, &options, &crate::describe::Host::rust())?;
+            let server = prepare_serve(self, address, &options, &crate::describe::Host::rust());
+            let server = crate::ext::or_cancelled(server, &cancels)?;
             let watcher = CancelWatcher::start(cancels, server.shutdown_handle());
             let result = server.serve_async().await;
             let cancelled = watcher.stop();
@@ -239,7 +240,8 @@ pub(crate) fn serve_host<F: EnvFactory>(
         ));
     }
     let cancels = crate::ext::subscribe_all(options.cancel.take())?;
-    let server = prepare_serve(factory, address, &options, host)?;
+    let server = prepare_serve(factory, address, &options, host);
+    let server = crate::ext::or_cancelled(server, &cancels)?;
     let watcher = CancelWatcher::start(cancels, server.shutdown_handle());
     let result = server.serve();
     let cancelled = watcher.stop();

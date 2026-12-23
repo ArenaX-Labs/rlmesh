@@ -9,13 +9,41 @@ use super::queue::Shared;
 use super::{CancelWatcher, Model, ModelServeOptions};
 use crate::{Error, Result};
 
-pub(super) fn serve_blocking(
+pub(in crate::model) fn serve_blocking(
     shared: &Arc<Shared>,
     address: &str,
     options: ModelServeOptions,
     foreground: bool,
     cancels: Vec<crate::ext::CancelSubscription>,
 ) -> Result<()> {
+    let started = crate::ext::or_cancelled(start(shared, address, options), &cancels);
+    let (binding, service, join) = started?;
+    tracing::info!(address = %crate::address::redact(&binding.address()), "model serving");
+    let trigger = ShutdownTrigger::new();
+    let stopped = trigger.clone();
+    let serve = async move {
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let stop = cancel.clone();
+        let relay = tokio::spawn(async move {
+            stopped.cancelled_owned().await;
+            stop.cancel();
+        });
+        let result = binding.serve(service, join, cancel).await;
+        relay.abort();
+        result.map_err(crate::env::client::lockstep_error)
+    };
+    serve_until_stopped(shared, trigger, foreground, cancels, join, serve)
+}
+
+const SESSION_JOIN: Duration = Duration::from_secs(30);
+
+type Started = (
+    crate::lockstep::ModelBinding,
+    Arc<crate::lockstep::ModelService<super::super::engine::AdaptedModelHandler>>,
+    Duration,
+);
+
+fn start(shared: &Arc<Shared>, address: &str, options: ModelServeOptions) -> Result<Started> {
     let ModelServeOptions {
         name,
         options,
@@ -41,24 +69,6 @@ pub(super) fn serve_blocking(
     serve.validate()?;
     let edition =
         crate::editions::resolve_workflow_edition(shared.decl.workflow_edition.as_deref())?;
-    let batching = batching.unwrap_or_default();
-    serve_session(
-        shared, address, edition, batching, &serve, foreground, cancels,
-    )
-}
-
-const SESSION_JOIN: Duration = Duration::from_secs(30);
-
-fn serve_session(
-    shared: &Arc<Shared>,
-    address: &str,
-    edition: String,
-    batching: crate::BatchOptions,
-    serve: &crate::ServeOptions,
-    foreground: bool,
-    cancels: Vec<crate::ext::CancelSubscription>,
-) -> Result<()> {
-    let join = serve.close_timeout.unwrap_or(SESSION_JOIN);
     let handler = super::super::bridge::engine_handler(Arc::clone(shared));
     let describe = crate::describe::describe_json(
         crate::describe::Describable::built(shared),
@@ -69,26 +79,16 @@ fn serve_session(
     let service = Arc::new(
         crate::lockstep::ModelService::new(handler, describe)
             .declaring(Some(&edition))?
-            .batching(batching)?,
+            .batching(batching.unwrap_or_default())?,
     );
     let binding =
-        crate::drive::block_on_library(crate::lockstep::ModelBinding::bind_with(address, serve))
+        crate::drive::block_on_library(crate::lockstep::ModelBinding::bind_with(address, &serve))
             .map_err(crate::env::client::lockstep_error)?;
-    tracing::info!(address = %crate::address::redact(&binding.address()), "model serving");
-    let trigger = ShutdownTrigger::new();
-    let stopped = trigger.clone();
-    let serve = async move {
-        let cancel = tokio_util::sync::CancellationToken::new();
-        let stop = cancel.clone();
-        let relay = tokio::spawn(async move {
-            stopped.cancelled_owned().await;
-            stop.cancel();
-        });
-        let result = binding.serve(service, join, cancel).await;
-        relay.abort();
-        result.map_err(crate::env::client::lockstep_error)
-    };
-    serve_until_stopped(shared, trigger, foreground, cancels, join, serve)
+    Ok((
+        binding,
+        service,
+        serve.close_timeout.unwrap_or(SESSION_JOIN),
+    ))
 }
 
 fn serve_until_stopped(
@@ -99,7 +99,7 @@ fn serve_until_stopped(
     close_timeout: Duration,
     serve: impl std::future::Future<Output = Result<()>>,
 ) -> Result<()> {
-    let serve_id = shared.register_serve(trigger.clone())?;
+    let serve_id = crate::ext::or_cancelled(shared.register_serve(trigger.clone()), &cancels)?;
     let signals = foreground.then(|| crate::env::signals::enter(trigger.clone()));
     let watcher = CancelWatcher::start(cancels, trigger);
     let result = crate::drive::block_on_library(serve);

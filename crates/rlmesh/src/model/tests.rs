@@ -840,6 +840,30 @@ fn a_cancel_during_bind_stops_the_serve_while_another_call_shares_its_token() {
 }
 
 #[test]
+fn a_start_that_fails_after_a_cancel_reports_the_cancel() {
+    let model = Model::new(|_: Value| Ok(Value::Int(0)), ModelOptions::default()).unwrap();
+    for (cancelled, expected) in [
+        (true, ErrorClass::KeyboardInterrupt),
+        (false, ErrorClass::ValueError),
+    ] {
+        let cancel = crate::ext::CancelToken::new();
+        let cancels = vec![cancel.subscribe()];
+        if cancelled {
+            cancel.cancel();
+        }
+        let address = "tcp://127.0.0.1:5555";
+        let served = super::facade::serve_blocking(
+            model.shared(),
+            address,
+            quick_serve(None),
+            false,
+            cancels,
+        );
+        assert_eq!(served.unwrap_err().class(), expected);
+    }
+}
+
+#[test]
 fn dropping_a_cancel_watcher_stops_consuming_the_token() {
     let token = crate::ext::CancelToken::new();
     let trigger = crate::lifecycle::ShutdownTrigger::new();
