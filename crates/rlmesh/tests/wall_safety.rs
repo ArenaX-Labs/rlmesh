@@ -156,7 +156,8 @@ fn units_of_joints_are_stated_or_the_run_is_refused_and_convert_when_allowed() {
     );
 }
 
-/// Answers its count as the pose's step, a hundred actions long, and waits inside a predict when told.
+/// Answers its count as the pose's step, a hundred actions long, and waits inside a predict when
+/// told.
 #[derive(Clone)]
 struct Counted {
     count: Arc<Mutex<f32>>,
@@ -196,8 +197,8 @@ impl Policy for Counted {
     }
 }
 
-/// Runs a model held inside a predict while `interrupt` stops the robot and gives it back, and
-/// asserts that what it answered then never reached the robot.
+/// What the model answers after `interrupt` stopped the robot and gave it back must never reach the
+/// robot.
 fn a_chunk_from_before(interrupt: impl FnOnce(&World, &str)) {
     let world = World::start(VLA_ROBOT);
     world.arm();
@@ -274,7 +275,6 @@ fn lease_a_chunk_begun_before_an_operator_drove_is_dropped_after_the_hand_back()
     });
 }
 
-/// [`VLA_SPEC`] with its gripper output and its delta as `gripper` and `delta` say.
 fn vla(gripper: &str, delta: &str, allow: &str) -> String {
     let spec = VLA_SPEC
         .replace(
@@ -540,8 +540,7 @@ fn held_by_an_equal_after_a_person_let_go_ends_the_run_and_it_never_drives_again
     assert!(robot.of("arm").iter().all(|v| v[0] == 0.2));
 }
 
-/// A model drives `model`'s parts while an operator drives and gives back `operator`'s;
-/// `meanwhile` sees who holds what then.
+/// `meanwhile` sees who holds what while the operator drives.
 fn taken_over(
     model: (&str, usize),
     operator: (&str, usize),
@@ -601,7 +600,6 @@ fn all_or_none_of_its_parts_are_a_run_s_while_a_person_holds_one() {
     assert!(wall.parked > Duration::ZERO, "{wall:?}");
 }
 
-/// Puts a value that is not finite in the first action it sees.
 struct Breaks {
     seen: mpsc::Sender<i64>,
     broken: bool,
@@ -709,7 +707,6 @@ fn finite_once_converted_to_the_robot_s_units_or_dropped_for_every_part() {
     assert!(robot.dispatched.lock().unwrap().is_empty());
 }
 
-/// Raises the gripper reading, and notes what an observation holds.
 #[derive(Default)]
 struct Raises {
     keys: Vec<String>,
@@ -820,7 +817,6 @@ fn gripper_values_out_of_its_range_are_sent_as_its_ends_and_counted_and_lost_ste
     }
 }
 
-/// A robot commanded by an absolute pose in `rotation`, and the spec of a model that gives one.
 fn posed(rotation: &str, width: usize) -> (String, String) {
     let robot = format!(
         r#"{{"tcp": {{"kind": "pose", "frame": "robot_base", "child": "tool0", "hz": 100,

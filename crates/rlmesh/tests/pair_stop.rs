@@ -1,6 +1,3 @@
-//! A pair server stopping with a call that never ends: it stops announcing, stops listening and
-//! returns its timeout within its deadline.
-
 #![allow(clippy::unwrap_used, clippy::expect_used, unsafe_code)]
 
 mod common;
@@ -92,7 +89,6 @@ async fn a_model_server_with_a_predict_that_never_ends_stops_within_its_timeout(
     predict.abort();
 }
 
-/// A model whose route resolves wait for a permit, and that counts its releases.
 #[derive(Clone)]
 struct Routes {
     gate: Arc<tokio::sync::Semaphore>,

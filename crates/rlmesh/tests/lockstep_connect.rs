@@ -47,8 +47,7 @@ fn options(timeout: Duration) -> ConnectOptions {
     }
 }
 
-/// A loopback port nobody listens on, below the range the kernel hands to `:0` binds, so no
-/// other test is given it while this one checks that it stays unbound.
+/// Below the range the kernel hands to `:0` binds, so no other test is given it.
 fn unbound_port() -> u16 {
     let first = 20_000 + u16::try_from(std::process::id() % 10_000).unwrap_or(0);
     (first..30_000)

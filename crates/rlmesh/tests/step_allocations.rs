@@ -20,9 +20,9 @@ const WARMUP: u64 = 10;
 const STEPS: u64 = 60;
 const ATTEMPTS: usize = 3;
 
-/// Bytes a step may allocate in each process: (workload, server, client), each the highest of ten
-/// quiet runs plus twice its rise over their median, at least 1 KiB. A ratchet: lower a budget
-/// when a change saves bytes; raising one is a decision.
+/// (workload, server, client): each the highest of ten quiet runs plus twice its rise over their
+/// median, at least 1 KiB. A ratchet: lower a budget when a change saves bytes; raising one is a
+/// decision.
 const BUDGETS: [(&str, u64, u64); 4] = [
     ("small", 11_116, 13_899),
     ("image_640x480", 14_154, 942_121),
@@ -30,7 +30,7 @@ const BUDGETS: [(&str, u64, u64); 4] = [
     ("vector_16x64", 39_699, 50_750),
 ];
 
-/// Bytes a step allocates on the server and on the client, from one fresh server child.
+/// On the server and on the client, from one fresh server child.
 fn stepped(name: &str) -> (u64, u64) {
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args([

@@ -1,6 +1,3 @@
-//! This process's one connection to a served model: whose runtime runs it, and how callers with
-//! their own deadlines share a dial.
-
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;

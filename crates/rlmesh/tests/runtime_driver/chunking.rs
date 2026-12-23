@@ -197,9 +197,8 @@ fn played_delayed_alone(lane: u8, length: usize, chunk: usize, delay: usize) -> 
     played
 }
 
-/// What lane `lane` plays in an episode of `length` steps that reset on group tick `reset`, in a
-/// vector whose lanes keep in phase: its first chunk is cut to end on the group's next replan
-/// tick it can reach, and every later one ends on the group's next replan.
+/// In a vector whose lanes keep in phase, a lane's first chunk is cut to end on the group's next
+/// replan tick it can reach, and every later one ends on the group's next replan.
 fn played_in_phase(
     lane: u8,
     length: usize,
@@ -237,8 +236,7 @@ fn played_in_phase(
     played
 }
 
-/// Asserts every complete episode of every lane of `env` played its in-phase schedule; a lane's
-/// episode of `length` steps resets one roll tick after the one before it ended.
+/// A lane's episode of `length` steps resets one roll tick after the one before it ended.
 fn assert_lanes_play_in_phase(
     env: &EchoVectorEnv,
     lengths: &[usize],
@@ -248,7 +246,6 @@ fn assert_lanes_play_in_phase(
     assert_lanes_play_in_phase_reading(env, lengths, chunk, delay, false);
 }
 
-/// [`assert_lanes_play_in_phase`] for a model that reads observation history when `history`.
 fn assert_lanes_play_in_phase_reading(
     env: &EchoVectorEnv,
     lengths: &[usize],
@@ -630,8 +627,7 @@ async fn a_leftover_chunk_frame_never_crosses_a_next_step_autoreset() {
     );
 }
 
-/// Answers call `n` (from 1) with the chunk `10n, 10n + 1, ...` on every row, and records the
-/// observation bytes each call read.
+/// Answers call `n` (from 1) with the chunk `10n, 10n + 1, ...` on every row.
 #[derive(Clone, Default)]
 struct CallModel {
     chunk: usize,

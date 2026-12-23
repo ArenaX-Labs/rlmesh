@@ -61,7 +61,7 @@ fn drive(name: &str, address: &str, warmup: u64, steps: u64) {
     );
 }
 
-/// The split the server stamps on each reply, read per step through the session client.
+/// The split the server stamps on each reply.
 fn phases(name: &str, address: &str, warmup: u64, steps: u64) {
     let workload = workloads::named(name);
     let runtime = tokio::runtime::Builder::new_multi_thread()

@@ -1,9 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
-//! `Model::run` on the wall clock against a scripted robot in an in-process session.
-//!
-//! Every wait is on a condition: a hook's step count, a session snapshot, or a robot's edge
-//! counters. Nothing asserts on how long anything took.
+//! Every wait is on a condition; nothing asserts on how long anything took.
 
 mod common;
 
@@ -19,8 +16,7 @@ use rlmesh::{
     RunOptions, RunResult, StepEvent, Tensor,
 };
 
-/// [`VLA_ROBOT`] with the parts' own defaults: an action is played for 200 ms, and the next one
-/// waited for 100 ms.
+/// The parts' own defaults: an action is played for 200 ms, and the next one waited for 100 ms.
 fn on_defaults() -> World {
     let mut parts: serde_json::Value = serde_json::from_str(VLA_ROBOT).unwrap();
     for part in parts.as_object_mut().unwrap().values_mut() {
@@ -108,8 +104,7 @@ fn a_catalog_vla_spec_binds_a_robot_s_cameras_pose_and_gripper_and_commands_it()
     assert!(steady.calls.load(Ordering::SeqCst) >= 3);
 }
 
-/// Runs until a run counted a start skipped for `reason`; the test runner's timeout ends a
-/// wait that never does.
+/// The test runner's timeout ends a wait that never does.
 fn until_skipped(model: &Model, address: &str, clock: Clock, reason: &str) {
     loop {
         let result = run(
@@ -186,7 +181,6 @@ fn a_max_age_shorter_than_the_time_between_starts_is_met() {
     assert!(result.unwrap().wall.unwrap().starts >= 2);
 }
 
-/// Answers ramps: eight actions, each a step further than the one before.
 #[derive(Clone)]
 struct Ramp;
 
@@ -282,7 +276,6 @@ fn a_model_with_a_longer_native_chunk_sends_all_of_it() {
     world.until_accepted("tcp");
 }
 
-/// A guard that refuses the first action it sees by ending the run, and counts the run's ends.
 #[derive(Default)]
 struct Guard {
     asked: bool,
@@ -746,7 +739,6 @@ fn an_operator_run_cancelled_inside_its_predict_hands_the_robot_back() {
     });
 }
 
-/// Serves `Steady` from a server whose describe envelope is `envelope`, and runs it on the robot.
 fn run_served(world: &World, envelope: &str) -> rlmesh::Result<RunResult> {
     use rlmesh::binding::model::model_handler;
     use rlmesh::lockstep::{ModelBinding, ModelService};
@@ -798,7 +790,6 @@ fn a_served_model_that_does_not_say_what_it_drives_is_refused_before_any_lease()
     }
 }
 
-/// [`Steady`] until told to break, then a failing predict.
 #[derive(Clone)]
 struct Breaks(Steady, Arc<AtomicBool>);
 

@@ -1,10 +1,8 @@
-//! A deterministic toy env, a model for it, a hook that records every step, and counts of this
-//! process's sockets.
+//! The model acts on the observation alone, so a run is a function of its seeds.
 
 use rlmesh::spaces::{Discrete, DiscreteOptions, Space};
 use rlmesh::{Env, Flow, InfoDict, Model, ModelOptions, RunHooks, StepEvent, Value};
 
-/// Observations walk from the seed; the reward depends on the observation and the action.
 pub struct Toy {
     seed: i64,
     t: i64,
@@ -69,7 +67,6 @@ impl Env for Toy {
     }
 }
 
-/// Acts on the observation alone, so a run is a function of its seeds.
 pub fn model() -> Model {
     Model::new(
         |observation: Value| match observation {
@@ -81,7 +78,6 @@ pub fn model() -> Model {
     .unwrap()
 }
 
-/// Every step of a run: episode, seed, step, observation, action, reward, terminated.
 #[derive(Default)]
 pub struct Steps {
     pub rows: Vec<String>,
@@ -105,8 +101,7 @@ impl RunHooks for Steps {
     }
 }
 
-/// The TCP and UDP sockets this process holds open (Linux), else 0. A Unix socket pair (the
-/// signal driver's) is not a link.
+/// A Unix socket pair (the signal driver's) is not a link. 0 on other systems than Linux.
 pub fn sockets() -> usize {
     let inet: std::collections::HashSet<String> = [
         "/proc/net/tcp",
@@ -139,13 +134,12 @@ pub fn sockets() -> usize {
         .unwrap_or(0)
 }
 
-/// Established TCP connections this process holds to `port` (Linux): the links a driver in this
-/// process has open to a server there. The server's accepted side is not counted: a client in
-/// another process still retrying a port the kernel has since handed to this server would count.
+/// The driver's side only: a client in another process still retrying a port the kernel has since
+/// handed to this server would count on the accepted side.
 ///
-/// The kernel writes `/proc/net/tcp` a chunk at a time, so a read while other sockets open or
-/// close can list a socket twice or miss it: sockets count once by inode, and a count stands
-/// once two reads in a row agree.
+/// The kernel writes `/proc/net/tcp` a chunk at a time, so a read while other sockets open or close
+/// can list a socket twice or miss it: sockets count once by inode, and a count stands once two
+/// reads in a row agree.
 pub fn links_to(port: u16) -> usize {
     let read = || -> std::collections::BTreeSet<String> {
         let held: std::collections::HashSet<String> = std::fs::read_dir("/proc/self/fd")

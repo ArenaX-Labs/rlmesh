@@ -909,10 +909,9 @@ impl RuntimeEnv for EndlessEnv {
     }
 }
 
-/// A vector env under `NEXT_STEP` autoreset whose observation byte mixes the lane, its step in the
-/// episode and the action it last acted on, so feeding a lane any other action changes what it
-/// observes next. `played` holds, per lane, the actions each episode acted on. A request that names
-/// lanes (`env_indices`) resets or steps only those, as a lane endpoint does.
+/// The observation byte mixes the lane, its step in the episode and the action it last acted on, so
+/// feeding a lane any other action changes what it observes next. A request that names lanes resets
+/// or steps only those, as a lane endpoint does.
 #[derive(Clone)]
 pub struct EchoVectorEnv {
     pub first_lane: u8,
@@ -1020,11 +1019,10 @@ impl RuntimeEnv for EchoVectorEnv {
     }
 }
 
-/// Answers every row with a chunk derived from its own observation byte: frame `j` is
-/// `observation + j`. Records each predict's row count and, per episode, the steps it was shown.
-/// It answers `chunk + surplus` frames; a run replans every `chunk`. On a stamped route it keeps
-/// each episode's frames by the step they run at, as a previous-action adapter does: from one
-/// past its last frame or the request's step, after forgetting those the request's starts cut.
+/// Frame `j` of a row's chunk is `observation + j`. It answers `chunk + surplus` frames; a run
+/// replans every `chunk`. On a stamped route it keeps each episode's frames by the step they run
+/// at, as a previous-action adapter does: from one past its last frame or the request's step, after
+/// forgetting those the request's starts cut.
 #[derive(Clone, Default)]
 pub struct EchoModel {
     pub chunk: usize,
@@ -1035,7 +1033,7 @@ pub struct EchoModel {
     pub ledger: Arc<Mutex<std::collections::BTreeMap<String, std::collections::BTreeMap<i64, u8>>>>,
     /// Episodes the driver evicted, and those a later predict carried again.
     pub evicted: Arc<Mutex<Vec<String>>>,
-    /// Says it does not honour chunk starts, as a model server of an earlier build.
+    /// As a model server of an earlier build does not.
     pub ignores_starts: bool,
     pub revived: Arc<Mutex<Vec<String>>>,
 }
@@ -1146,7 +1144,6 @@ pub async fn echo_run(env: EchoVectorEnv, model: EchoModel, max_episodes: u64) {
     echo_run_with(env, model, max_episodes, false).await;
 }
 
-/// [`echo_run`], with each lane its own endpoint when `subset_step` is set.
 pub async fn echo_run_with(
     env: EchoVectorEnv,
     model: EchoModel,
@@ -1156,7 +1153,6 @@ pub async fn echo_run_with(
     echo_run_delayed(env, model, max_episodes, subset_step, 0).await;
 }
 
-/// [`echo_run_with`] under an inference delay of `delay` steps.
 pub async fn echo_run_delayed(
     env: EchoVectorEnv,
     model: EchoModel,
@@ -1172,7 +1168,6 @@ pub async fn echo_run_delayed(
     echo_run_scheduled(env, model, max_episodes, subset_step, (horizon, delay)).await
 }
 
-/// Runs `model`, which returns `chunk + surplus` actions whatever the `(replan_every, latency)`.
 pub async fn echo_run_scheduled(
     env: EchoVectorEnv,
     model: EchoModel,

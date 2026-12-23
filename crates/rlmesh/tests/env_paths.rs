@@ -1,5 +1,5 @@
-//! The same seeded evaluation over both env paths: in one process by a direct call, and over the
-//! pair channel. These tests set process environment variables, so they take one lock.
+//! The same seeded evaluation over both env paths. These tests set process environment variables,
+//! so they take one lock.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, unsafe_code)]
 
@@ -68,7 +68,6 @@ fn run(target: impl FnOnce(&rlmesh::Model, RunOptions<'_>) -> rlmesh::RunResult)
     }
 }
 
-/// `ran`'s result, and what it did on the env path.
 fn counted(ran: impl FnOnce() -> Ran) -> (Ran, EnvPathCounts) {
     let before = env_path_counts();
     let result = ran();
@@ -152,7 +151,6 @@ fn a_run_of_an_env_in_this_process_opens_no_socket_listener_or_link() {
     assert_eq!(sockets(), open);
 }
 
-/// A pair server whose suites the driver's settings do not allow is refused, naming the variable.
 #[test]
 fn a_run_under_suites_its_server_does_not_offer_names_the_setting() {
     let _env = ENV
@@ -195,7 +193,6 @@ fn a_run_of_an_env_in_this_process_reads_no_pair_suite_setting() {
     assert_eq!(ran.episodes.len(), SEEDS.len());
 }
 
-/// The toy, declaring a chunk of 16 ticks at 20 ticks a second.
 struct Declaring(Toy);
 
 impl rlmesh::Env for Declaring {
@@ -234,8 +231,6 @@ impl rlmesh::Env for Declaring {
     }
 }
 
-/// The chunk and tick rate a custom driver reads off the env info of `env`, served in this
-/// process and reached through `lockstep::connect`.
 fn declared(env: impl rlmesh::Env + Send + 'static) -> (u32, Option<f64>) {
     let server = EnvServer::new(
         env,

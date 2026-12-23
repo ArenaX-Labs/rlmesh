@@ -1,5 +1,5 @@
-//! A custom driver resolves its clock through the runtime's clock stages and gets the schedule,
-//! the summary and the refusals `Model.run` gives for the same env, model and clock.
+//! A custom driver gets the schedule, the summary and the refusals `Model.run` gives for the same
+//! env, model and clock.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -25,7 +25,6 @@ use rlmesh_spaces::{EnvContract, SpaceValue};
 
 const SEEDS: [i64; 3] = [3, 11, 4];
 
-/// The toy, declaring a chunk and a tick rate when given.
 struct Declaring {
     toy: Toy,
     chunk: Option<i64>,
@@ -93,7 +92,6 @@ fn serve_env(chunk: Option<i64>, tick_hz: Option<f64>) -> EnvServer {
     server
 }
 
-/// The toy model with a chunked predict.
 struct Chunked;
 
 impl rlmesh::Policy for Chunked {
@@ -128,7 +126,6 @@ struct ServedPolicy {
     thread: std::thread::JoinHandle<rlmesh::Result<()>>,
 }
 
-/// The toy model with no chunked predict.
 struct Unchunked;
 
 impl rlmesh::Policy for Unchunked {
@@ -178,7 +175,6 @@ fn options(clock: Stepped) -> RunOptions<'static> {
     }
 }
 
-/// The session a custom driver runs, as `Model.run` builds it for `options`.
 fn spec(contract: &EnvContract, connected_lanes: usize, subset_step: bool) -> RuntimeSessionSpec {
     RuntimeSessionSpec {
         num_envs: connected_lanes,
@@ -189,10 +185,8 @@ fn spec(contract: &EnvContract, connected_lanes: usize, subset_step: bool) -> Ru
     }
 }
 
-/// What a custom driver resolved and reported: the schedule, and the report's clock.
 type Driven = Result<(ChunkSchedule, ClockSummary), String>;
 
-/// A custom driver of the model served at `model` against the env at `env`, on `clock`.
 fn custom_served(model: &str, env: &str, clock: Stepped) -> Driven {
     let (model, env) = (model.to_string(), env.to_string());
     rlmesh::binding::block_on_library(async move {
@@ -249,7 +243,6 @@ fn custom_served(model: &str, env: &str, clock: Stepped) -> Driven {
     })
 }
 
-/// `Model.run`'s clock for the model served at `model` against the env at `env`.
 fn model_run_served(model: &str, env: &str, clock: Stepped) -> Result<ClockSummary, String> {
     let remote = rlmesh::RemoteModel::new(
         rlmesh::RemoteModelOptions::default()
@@ -262,7 +255,6 @@ fn model_run_served(model: &str, env: &str, clock: Stepped) -> Result<ClockSumma
         .map_err(|e| e.to_string())
 }
 
-/// `driven`'s schedule is the one its summary reports, and its summary is `Model.run`'s.
 fn assert_same(driven: Driven, ran: Result<ClockSummary, String>) -> ClockSummary {
     let (schedule, summary) = driven.unwrap();
     let ran = ran.unwrap();
@@ -351,7 +343,6 @@ fn a_model_with_no_chunk_reports_that_its_run_stepped_every_tick() {
     );
 }
 
-/// A model whose route reads observation history.
 #[derive(Clone)]
 struct ReadsHistory;
 

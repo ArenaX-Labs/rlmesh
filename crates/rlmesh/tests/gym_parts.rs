@@ -1,9 +1,9 @@
-//! What a Gym env describes as parts on the pair, and how a step's leaves lay out as part slabs,
-//! frozen for a set of env contracts shaped like the catalog's envs and the examples.
+//! What a Gym env describes as parts on the pair, frozen for env contracts shaped like the
+//! catalog's envs and the examples.
 //!
-//! A driver rebuilds an env's part map from its contract and refuses any difference, so these
-//! bytes are part of the pair in effect, though no proto field carries them. A change to this
-//! fixture is a wire change: it needs a feature the two sides negotiate, never a rewrite.
+//! A driver rebuilds an env's part map from its contract and refuses any difference, so these bytes
+//! are part of the pair in effect, though no proto field carries them. A change to this fixture is
+//! a wire change: it needs a feature the two sides negotiate, never a rewrite.
 
 mod common;
 
@@ -182,7 +182,6 @@ fn untagged(id: &str, observation: SpaceSpec, action: SpaceSpec) -> EnvContract 
     contract(id, observation, action, None, 1)
 }
 
-/// The manipulation env, its tags changed.
 fn retagged(edit: impl FnOnce(&mut serde_json::Value)) -> EnvContract {
     let mut env = manipulation(1);
     let mut tags = manipulation_tags();
@@ -194,7 +193,6 @@ fn retagged(edit: impl FnOnce(&mut serde_json::Value)) -> EnvContract {
     env
 }
 
-/// What the table does off the usual path.
 fn corner_cases() -> Vec<(&'static str, EnvContract)> {
     let one = || floats(DType::Float32, 1);
     let every_number = [
@@ -426,7 +424,6 @@ fn each(dtype: DType, shape: &[i64], low: Vec<f64>, high: Vec<f64>) -> SpaceSpec
     bounds(dtype, shape, BoxBounds::Elementwise(elementwise))
 }
 
-/// Bounds by the axis they vary along, and one space as each language declares it.
 fn bounded_cases() -> Vec<(&'static str, EnvContract)> {
     let along = |shape: &[i64], axis: usize| -> Vec<f64> {
         let step: i64 = shape[axis + 1..].iter().product();
@@ -569,7 +566,6 @@ fn bounded_cases() -> Vec<(&'static str, EnvContract)> {
     ]
 }
 
-/// A state tag with `role`, and the fields of `more`.
 fn state(role: &str, more: serde_json::Value) -> serde_json::Value {
     let mut tag = json!({"type": "state", "role": role});
     let object = tag.as_object_mut().expect("an object");
@@ -577,7 +573,6 @@ fn state(role: &str, more: serde_json::Value) -> serde_json::Value {
     tag
 }
 
-/// An env of `entries`: each observation's key, space and tag.
 fn tagged(
     id: &str,
     entries: Vec<(&str, SpaceSpec, serde_json::Value)>,
@@ -601,7 +596,6 @@ fn tagged(
     )
 }
 
-/// Each way a tag makes a part, or does not.
 fn tagged_cases() -> Vec<(&'static str, EnvContract)> {
     let f32s = |n| floats(DType::Float32, n);
     let f64s = |n| floats(DType::Float64, n);
@@ -875,7 +869,6 @@ fn tagged_cases() -> Vec<(&'static str, EnvContract)> {
     ]
 }
 
-/// What the table does with shapes, bounds and tags that no case above holds.
 fn further_cases() -> Vec<(&'static str, EnvContract)> {
     let f32s = |n| floats(DType::Float32, n);
     let f64s =
@@ -1043,7 +1036,6 @@ fn publishing(mode: AutoresetMode) -> GymEnvInfo {
     info
 }
 
-/// What an env publishes beside its spaces and tags.
 fn published() -> GymEnvInfo {
     let mut env = contract("Told-v1", floats(DType::Float32, 1), discrete(2), None, 4);
     env.render_mode = "rgb_array".into();

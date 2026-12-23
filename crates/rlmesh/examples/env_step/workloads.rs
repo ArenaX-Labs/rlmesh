@@ -54,7 +54,7 @@ fn cpu_ns() -> u64 {
 
 pub const RUN: usize = 10;
 
-/// What this process has spent so far, every thread included.
+/// Every thread included.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Spent {
     pub bytes: u64,
@@ -71,10 +71,9 @@ impl Spent {
         }
     }
 
-    /// The window cut into disjoint runs of [`RUN`] steps: the lower median run's spend, per
-    /// step. A cost every N steps shows in full at N = 1, at its average rate up to N = RUN, by
-    /// phase below 2 * RUN, and not at all from there up, since then no more than half the runs
-    /// hold it.
+    /// The window cut into disjoint runs of [`RUN`] steps: the lower median run's spend, per step.
+    /// A cost every N steps shows in full at N = 1, at its average rate up to N = RUN, by phase
+    /// below 2 * RUN, and not at all from there up, since then no more than half the runs hold it.
     pub fn typical(steps: &[Spent]) -> Spent {
         let field = |f: fn(&Spent) -> u64| {
             let mut runs: Vec<u64> = steps
@@ -245,7 +244,7 @@ pub fn named(name: &str) -> Workload {
         .unwrap_or_else(|| panic!("no workload named {name}"))
 }
 
-/// Measures each of the server's steps `from..to`; step `to` returns them in its info.
+/// Of the server's steps `from..to`; step `to` returns them in its info.
 struct Window {
     from: u64,
     to: u64,
@@ -339,8 +338,7 @@ impl VectorEnv for Lanes {
     }
 }
 
-/// Serves `name` until stdin closes, measuring the `steps` steps a [`drive`] with the same
-/// `warmup` times; `announce` gets the address once the env is reachable.
+/// `warmup` and `steps` are those of the [`drive`] it serves.
 pub fn serve(name: &str, warmup: u64, steps: u64, announce: impl FnOnce(&str)) {
     let workload = named(name);
     let window = Window {
@@ -373,8 +371,7 @@ pub struct Driven {
     pub server: Spent,
 }
 
-/// Steps the env at `address` `warmup` times, then `steps` timed and counted steps, then one
-/// more that carries the server's own count.
+/// Steps `warmup` times, then `steps` timed times, then once more for the server's own count.
 pub fn drive(name: &str, address: &str, warmup: u64, steps: u64) -> Driven {
     let workload = named(name);
     let options = RemoteEnvOptions::default().address(address);

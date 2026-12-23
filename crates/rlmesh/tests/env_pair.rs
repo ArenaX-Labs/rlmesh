@@ -1,6 +1,3 @@
-//! A served env on the pair channel: what a driver sends to reach it, what either side sends at
-//! rest, and how a killed or restarted driver hands the env on.
-
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stdout)]
 
 mod common;

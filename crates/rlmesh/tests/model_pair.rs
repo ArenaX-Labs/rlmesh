@@ -1,5 +1,3 @@
-//! A served model on the pair channel: what a driver sends to reach it, what either side sends at
-//! rest, two drivers at once, and the same evaluation with the model served or called directly.
 //! These tests set process environment variables, so they take one lock.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, unsafe_code)]
@@ -430,8 +428,6 @@ fn one_seeded_evaluation_is_the_same_with_the_model_served_on_the_pair_or_called
     }
 }
 
-/// Drivers in one process share a connection to a served model only under the same pair
-/// policy, and an address spelled with an ignored extension shares it with the plain one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn drivers_share_a_model_connection_only_under_one_policy_whatever_ignored_extension() {
     let _wire = wired().await;
@@ -475,8 +471,7 @@ async fn drivers_share_a_model_connection_only_under_one_policy_whatever_ignored
     cancel.cancel();
 }
 
-/// A served model's describe answer states the suites its listener enforces, from its options,
-/// not what the environment would give a server started without them.
+/// From its options, not what the environment would give a server started without them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_served_models_describe_states_the_suites_its_listener_enforces() {
     let _wire = wired().await;

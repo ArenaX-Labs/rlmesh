@@ -1,5 +1,5 @@
-//! A scripted robot in an in-process session, and the models that drive it, for the tests of a
-//! run on the wall clock. Every wait is on a condition; nothing asserts on how long anything took.
+//! A scripted robot in an in-process session. Every wait is on a condition; nothing asserts on how
+//! long anything took.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
@@ -52,13 +52,11 @@ pub const VLA_SPEC: &str = r#"{
     {"dim": 1, "role": "action/gripper", "polarity": "open", "range": [0, 1]}]}
 }"#;
 
-/// A model that returns a chunk of small actions and counts its calls.
 #[derive(Clone, Default)]
 pub struct Steady {
     pub calls: Arc<AtomicU64>,
 }
 
-/// [`Steady`], which always predicts eight actions and says so.
 #[derive(Clone, Default)]
 pub struct Eight(pub Steady);
 
@@ -115,7 +113,6 @@ pub fn spec_model(policy: &(impl Policy + Clone), spec: &str) -> Model {
     .unwrap()
 }
 
-/// A model that returns this many zeros per action.
 #[derive(Clone)]
 pub struct Zeros(pub usize);
 
@@ -131,7 +128,6 @@ impl Policy for Zeros {
     }
 }
 
-/// Stops the run after `limit` steps, and reports each step's count.
 pub struct StopAfter {
     pub limit: i64,
     pub seen: mpsc::Sender<i64>,
@@ -187,10 +183,9 @@ pub fn publish(robot: &Robot, path: &str, now: i64) {
     }
 }
 
-/// What a robot's edges handed it to do, in order: a part and its values.
+/// In order: a part and its values.
 pub type Dispatched = Arc<Mutex<Vec<(String, Vec<f32>)>>>;
 
-/// A running robot loop: [`World::publishing`].
 pub struct Publishing {
     pub dispatched: Dispatched,
     ticks: Arc<AtomicU64>,
@@ -200,7 +195,6 @@ pub struct Publishing {
 }
 
 impl Publishing {
-    /// Waits until the robot was handed a command `wanted` holds for.
     pub fn until(&self, path: &str, wanted: impl Fn(&[f32]) -> bool) -> Vec<f32> {
         let gives_up = std::time::Instant::now() + WAIT;
         loop {
@@ -215,7 +209,6 @@ impl Publishing {
         }
     }
 
-    /// Waits until the robot's loop ran `n` more times.
     pub fn tick(&self, n: u64) {
         let until = self.ticks.load(Ordering::SeqCst) + n;
         while self.ticks.load(Ordering::SeqCst) < until {
@@ -223,14 +216,12 @@ impl Publishing {
         }
     }
 
-    /// What the robot was handed for `path` so far.
     pub fn of(&self, path: &str) -> Vec<Vec<f32>> {
         let all = self.dispatched.lock().unwrap();
         let of = all.iter().filter(|(at, _)| at == path);
         of.map(|(_, values)| values.clone()).collect()
     }
 
-    /// From now on the samples of `paths` say they were taken `ago`.
     pub fn age(&self, paths: &[&'static str], ago: Duration) {
         let ago = i64::try_from(ago.as_nanos()).unwrap();
         *self.old.lock().unwrap() = (paths.to_vec(), ago);
@@ -252,8 +243,8 @@ pub struct World {
     pub robot: Arc<Robot>,
 }
 
-/// `robot_json` with parts that wait seconds for their next action before they stop themselves, so
-/// that a machine too busy to run the model in time does not stop the robot.
+/// With parts that wait seconds for their next action before they stop themselves, so that a
+/// machine too busy to run the model in time does not stop the robot.
 fn patient(robot_json: &str) -> String {
     let mut parts: serde_json::Map<String, serde_json::Value> =
         serde_json::from_str(robot_json).unwrap();
@@ -268,7 +259,6 @@ impl World {
         Self::declared(&patient(robot_json))
     }
 
-    /// A robot that declares `robot_json` as it is.
     pub fn declared(robot_json: &str) -> Self {
         rlmesh_session::clock::slow_down(SLOWER);
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -300,13 +290,12 @@ impl World {
         self.session().participant_invite("arm")
     }
 
-    /// Closes the session's host, as a host process that ends does.
+    /// As a host process that ends does.
     pub fn close_host(&mut self) {
         let host = self.host.take().unwrap();
         self.rt.block_on(host.close()).unwrap();
     }
 
-    /// Ends the robot's process and starts it again, declaring `robot_json`.
     pub fn restart_robot(&mut self, robot_json: &str) {
         let robot_json = &patient(robot_json);
         let session = self.session().clone();
@@ -332,7 +321,6 @@ impl World {
         self.rt.block_on(self.robot.participant().disarm()).unwrap();
     }
 
-    /// Waits until the session's state satisfies `done`.
     pub fn until(
         &self,
         what: &str,
@@ -343,9 +331,8 @@ impl World {
             .unwrap_or_else(|e| panic!("{what}: {e}"));
     }
 
-    /// A robot loop that publishes the samples of `paths` until stopped, as a robot keeps
-    /// publishing whether or not a model reads it: its period is the robot's, not a wait any
-    /// assertion depends on.
+    /// A robot keeps publishing whether or not a model reads it: the period is the robot's, no wait
+    /// an assertion depends on.
     pub fn publishing(&self, paths: &[&'static str]) -> Publishing {
         let (stop, stopped) = mpsc::channel::<()>();
         let old: Arc<Mutex<(Vec<&'static str>, i64)>> = Arc::default();
@@ -393,7 +380,6 @@ impl World {
         }
     }
 
-    /// Each leased part, by path, and who holds it.
     pub fn leased(snapshot: &rlmesh_session::wire::AuthoritySnapshot) -> Vec<(String, String)> {
         let mut leased: Vec<(String, String)> = snapshot
             .leases
@@ -408,8 +394,7 @@ impl World {
         self.robot.edge_stats(path).unwrap().accepted
     }
 
-    /// Waits until the robot's edge accepted a chunk on `path`; the test runner's timeout ends
-    /// a wait that never does.
+    /// The test runner's timeout ends a wait that never does.
     pub fn until_accepted(&self, path: &str) {
         while self.accepted(path) == 0 {
             std::thread::yield_now();
@@ -449,7 +434,6 @@ pub const GRIPPER_SPEC: &str = r#"{
     {"dim": 1, "role": "action/gripper", "polarity": "open", "range": [0, 1]}]}
 }"#;
 
-/// Runs until the gate opens, then stops at its next step.
 pub fn gated(seen: mpsc::Sender<i64>, gate: &Arc<AtomicBool>) -> StopAfter {
     StopAfter {
         limit: 1,
@@ -458,7 +442,7 @@ pub fn gated(seen: mpsc::Sender<i64>, gate: &Arc<AtomicBool>) -> StopAfter {
     }
 }
 
-/// [`Steady`], which from `hold` on says it is inside its predict and waits to be let go.
+/// From `hold` on it says that it is inside its predict and waits to be let go.
 #[derive(Clone)]
 pub struct Held {
     pub steady: Steady,
@@ -491,7 +475,6 @@ pub fn driving(hooks: &mut StopAfter) -> RunOptions<'_> {
     }
 }
 
-/// Returns the same values for every action, and a chunk of `1` of them when it says none.
 #[derive(Clone)]
 pub struct Always(pub Vec<f32>);
 
@@ -505,17 +488,13 @@ impl Policy for Always {
     }
 }
 
-/// A run in progress, for what a test does meanwhile.
 pub struct Running {
-    /// The count of each step as it ends.
     pub steps: mpsc::Receiver<i64>,
     pub cancel: rlmesh::ext::CancelToken,
-    /// Why the run failed, once it did.
     failed: Arc<Mutex<Option<String>>>,
 }
 
 impl Running {
-    /// Waits for `n` more steps.
     pub fn step(&self, n: usize) {
         for _ in 0..n {
             let step = self.steps.recv_timeout(WAIT);
@@ -524,8 +503,8 @@ impl Running {
     }
 }
 
-/// Runs `model` at `address` as `options` say while `body` runs, then stops it at its next step.
-/// A `body` that leaves the run where it steps no more cancels it.
+/// Stops the run at its next step once `body` returns. A `body` that leaves the run where it steps
+/// no more cancels it.
 pub fn during<R>(
     model: &Model,
     address: &str,
@@ -576,7 +555,6 @@ pub fn during<R>(
     })
 }
 
-/// The clock most of these runs follow.
 pub fn wall(tick_hz: f64, replan_every: u32) -> Option<Clock> {
     Clock::wall()
         .tick_hz(tick_hz)
@@ -584,7 +562,6 @@ pub fn wall(tick_hz: f64, replan_every: u32) -> Option<Clock> {
         .into()
 }
 
-/// Who holds the part at `path` of the robot `arm`.
 pub fn holder(snapshot: &rlmesh_session::wire::AuthoritySnapshot, path: &str) -> Option<String> {
     let part = format!("arm:{path}");
     let mut leased = World::leased(snapshot).into_iter();
@@ -592,7 +569,7 @@ pub fn holder(snapshot: &rlmesh_session::wire::AuthoritySnapshot, path: &str) ->
 }
 
 impl Drop for World {
-    /// Says why the robot took no commands, for a test that failed waiting for one.
+    /// For a test that failed waiting for a command.
     #[allow(clippy::print_stderr, reason = "a failing test's own output")]
     fn drop(&mut self) {
         if std::thread::panicking()

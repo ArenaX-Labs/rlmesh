@@ -1,4 +1,3 @@
-//! What a served env and model state on the pair channel, and what a driver refuses there.
 //! Some tests set process environment variables, so every test that serves takes one lock.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, unsafe_code)]
@@ -44,7 +43,6 @@ fn dial() -> DialOptions {
     }
 }
 
-/// A pair server that answers a describe with `description` and nothing else.
 async fn describing(description: LockstepDescription) -> Serving {
     describing_with(
         description,
@@ -53,7 +51,6 @@ async fn describing(description: LockstepDescription) -> Serving {
     .await
 }
 
-/// [`describing`], stating `supports` in its accept.
 async fn describing_with(description: LockstepDescription, supports: Vec<String>) -> Serving {
     describing_as(
         description,
@@ -65,7 +62,6 @@ async fn describing_with(description: LockstepDescription, supports: Vec<String>
     .await
 }
 
-/// [`describing`], listening with `options`.
 async fn describing_as(description: LockstepDescription, options: ListenOptions) -> Serving {
     let description = Arc::new(description);
     channel::listen(
@@ -91,7 +87,6 @@ async fn describing_as(description: LockstepDescription, options: ListenOptions)
     .unwrap()
 }
 
-/// What an env of `lanes` lanes, each observing `bytes` bytes, describes.
 fn observing(bytes: i64, lanes: u32) -> LockstepDescription {
     let mut contract = common::echo_contract();
     contract.observation_space = Some(common::boxed(rlmesh_spaces::DType::Uint8, &[bytes]));
@@ -126,7 +121,7 @@ async fn a_driver_takes_the_request_limit_the_server_states() {
     serving.close().await;
 }
 
-/// The most memory this process has held, in MiB.
+/// In MiB, since the process started.
 #[cfg(target_os = "linux")]
 fn peak_mib() -> u64 {
     let status = std::fs::read_to_string("/proc/self/status").unwrap();
@@ -329,7 +324,6 @@ async fn a_served_env_and_model_state_their_features_and_a_driver_requires_the_e
 
 static ENV: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// A TCP proxy that keeps every byte it carries, both ways.
 struct Tap {
     address: std::net::SocketAddr,
     seen: Arc<std::sync::Mutex<Vec<u8>>>,
@@ -369,7 +363,6 @@ impl Tap {
         Self { address, seen }
     }
 
-    /// `invite` with its host and port replaced by the tap's.
     fn route(&self, invite: &str) -> String {
         let base = rlmesh_session::address::Address::participant(invite)
             .unwrap()
@@ -595,8 +588,7 @@ async fn a_server_takes_its_default_level_from_the_environment() {
     stop_explicit.cancel();
 }
 
-/// Runs `body` as a launched server would, so a server may listen beyond loopback.
-/// The caller holds `ENV`.
+/// As a launched server, which may listen beyond loopback. The caller holds `ENV`.
 async fn launched<F: std::future::Future<Output = ()>>(body: F) {
     let (identity, _) = rlmesh_session::address::launch_identity().unwrap();
     // SAFETY: every test in this binary that reads the environment holds `ENV`.
