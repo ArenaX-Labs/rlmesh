@@ -38,7 +38,7 @@ class FakeDocker:
         self.reaps = 0
         self.port = 40000
         self.identity = ("secret", "k")
-        self.accepts: Callable[[tuple[str, int]], bool] = lambda _base: True
+        self.is_listening: Callable[[tuple[str, int]], bool] = lambda _base: True
         self.answers_v1: Callable[[tuple[str, int]], bool] = lambda _base: False
 
     def reply(

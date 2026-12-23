@@ -109,19 +109,19 @@ class SandboxInfo:
 _TRANSIENT_DIAL_ERRORS = (ConnectionError, TimeoutError, OSError)
 
 
-def _base(address: str) -> tuple[str, int]:
+def _host_and_port(address: str) -> tuple[str, int]:
     host, _, port = address.split("/", 1)[0].split("#", 1)[0].rpartition(":")
     return host, int(port)
 
 
-def _accepts(address: str) -> bool:
+def _is_listening(address: str) -> bool:
     """Until something listens, joining would host the session here instead of in the container."""
-    return _docker.DOCKER.accepts(_base(address))
+    return _docker.DOCKER.is_listening(_host_and_port(address))
 
 
 def _answers_v1(address: str) -> bool:
     """Whether the image was built with rlmesh 0.1, which serves gRPC."""
-    return _docker.DOCKER.answers_v1(_base(address))
+    return _docker.DOCKER.answers_v1(_host_and_port(address))
 
 
 def wait_serving(
@@ -137,7 +137,7 @@ def wait_serving(
     while True:
         attempt = min(_READY_ATTEMPT_SECONDS, max(deadline - time.monotonic(), 0.1))
         try:
-            if not _accepts(sandbox.address):
+            if not _is_listening(sandbox.address):
                 raise ConnectionError(
                     f"nothing listens at {redact_address(sandbox.address)} yet"
                 )
@@ -292,7 +292,7 @@ class SandboxLifecycle:
         super().close()  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType]
 
     @contextlib.contextmanager
-    def _lent(self) -> Iterator[str]:
+    def _lend_to_run(self) -> Iterator[str]:
         """Let go of the env for a run and take it back after.
 
         A second loan is refused before anything is let go.

@@ -173,7 +173,7 @@ class Docker:
             **_OUT_OF_REACH,
         )
 
-    def accepts(self, base: tuple[str, int]) -> bool:
+    def is_listening(self, base: tuple[str, int]) -> bool:
         try:
             with socket.create_connection(base, timeout=0.5):
                 return True
