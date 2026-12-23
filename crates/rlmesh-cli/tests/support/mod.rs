@@ -1,6 +1,3 @@
-//! A scriptable mock of the managed platform plus the identity provider it
-//! advertises, and a harness that confines the CLI to a temp directory.
-
 #![allow(dead_code, clippy::unwrap_used)]
 
 use axum::Router;
@@ -37,25 +34,20 @@ pub enum RevokeMode {
     MethodNotAllowed,
 }
 
-/// What the mock says next.
 pub struct Script {
-    /// Replies to successive device-code polls; an empty queue grants.
+    /// An empty queue grants.
     pub token_replies: VecDeque<TokenReply>,
-    /// The one access token the platform currently accepts.
     pub access_token: String,
-    /// The one refresh token the provider currently accepts (single use).
+    /// Single use.
     pub refresh_token: String,
-    /// Lifetime of newly minted access tokens, in seconds.
+    /// In seconds.
     pub access_ttl: i64,
-    /// The session's active organization (provider id).
     pub org_id: String,
-    /// (provider id, name) of every organization the account belongs to.
+    /// `(provider id, name)`.
     pub orgs: Vec<(String, String)>,
     pub me_email: Option<String>,
-    /// Fail the next /v1/me with a 500 (a platform that cannot confirm).
     pub me_fails_once: bool,
     pub revoke: RevokeMode,
-    /// Reject the next /v1/evaluations call with a 401.
     pub evaluations_401_once: bool,
     pub api_key: Option<String>,
     pub advertise_endpoints: bool,
@@ -130,7 +122,6 @@ pub fn now_secs() -> i64 {
     .unwrap()
 }
 
-/// An unsigned JWT with the claims the CLI reads.
 pub fn mint_jwt(sub: &str, org_id: &str, exp: i64) -> String {
     let encode =
         |value: &Value| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value.to_string());
@@ -194,8 +185,7 @@ impl Mock {
             .collect()
     }
 
-    /// Mints a session the platform accepts, with an access token that expires
-    /// `access_ttl` seconds from now (negative: already expired).
+    /// A negative `access_ttl` is already expired.
     pub fn mint_session(&self, access_ttl: i64) -> (String, String) {
         self.script().mint_with_ttl(access_ttl)
     }
@@ -436,8 +426,6 @@ async fn registry_info(State(state): State<Shared>, headers: HeaderMap) -> Respo
     axum::Json(json!({"host": script.registry_host, "namespaces": ["acme"]})).into_response()
 }
 
-/// The CLI confined to a temp directory (no real config or credentials) and
-/// pointed at a mock platform.
 pub struct Harness {
     pub dir: TempDir,
     pub settings: Settings,
@@ -480,8 +468,6 @@ impl Harness {
         )
     }
 
-    /// A subprocess invocation of one of the crate's binaries, confined to the same
-    /// directories and insulated from the developer's environment.
     pub fn command(&self, bin: &str) -> Command {
         let mut command = Command::new(bin);
         command
@@ -502,8 +488,6 @@ impl Harness {
         self.dir.path().join("data").join("credentials.json")
     }
 
-    /// Writes a config.toml with one profile pointed at the mock, pinned to the
-    /// mock's token endpoint unless `token_endpoint` overrides it.
     pub fn seed_profile(
         &self,
         name: &str,
@@ -535,7 +519,6 @@ impl Harness {
         std::fs::write(self.config_path(), text).unwrap();
     }
 
-    /// Mints a session the mock accepts and stores it for `name`.
     pub fn seed_session(&self, name: &str, access_ttl: i64) -> (String, String) {
         let (access, refresh) = self.mock.mint_session(access_ttl);
         let mut all: serde_json::Map<String, Value> = std::fs::read(self.credentials_path())

@@ -1,6 +1,4 @@
-//! The session host in its own OS process (`rlmesh host`), with participants in
-//! this one, linked over TCP on localhost (one connection per traffic class,
-//! all to the host's one port).
+//! The session host in a process of its own, with participants in this one.
 
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
@@ -38,13 +36,9 @@ struct HostProcess {
     child: Child,
     session: SessionId,
     base: std::net::SocketAddr,
-    /// Where it records its sessions.
     recordings: tempfile::TempDir,
-    /// Its state directory: its keys and device table.
     _state: tempfile::TempDir,
-    /// Its address with `local`'s key.
     address: SessionAddress,
-    /// What it wrote to stderr, when [`Self::spawn_logged`] kept it.
     log: Arc<Mutex<String>>,
 }
 

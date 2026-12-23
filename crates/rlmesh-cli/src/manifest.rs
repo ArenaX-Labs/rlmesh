@@ -1,6 +1,3 @@
-//! `rlmesh.toml`: a version's builds and its `dev.rlmesh.package` label,
-//! written once in TOML instead of as JSON in a Dockerfile.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -11,7 +8,6 @@ use crate::variant::{
     ComputeBlocks, DEFAULT_VARIANT_KEY, VERSION_PACKAGE_KEYS, parse_compute_blocks,
 };
 
-/// The file `rlmesh registry publish` reads when given no SOURCE.
 pub const FILE_NAME: &str = "rlmesh.toml";
 
 const BUILD_KEYS: [&str; 4] = ["dockerfile", "target", "context", "build_args"];
@@ -27,35 +23,24 @@ const VARIANT_KEYS: [&str; 8] = [
 ];
 const PROFILE_KEYS: [&str; 6] = ["default", "accel", "facets", "envVars", "gpu", "resources"];
 
-/// A parsed `rlmesh.toml`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Manifest {
-    /// The builds, in priority order; the first is the version's default.
+    /// In priority order; the first is the version's default.
     pub variants: Vec<VariantBuild>,
-    /// The version-level package keys (see [`VERSION_PACKAGE_KEYS`]) set at the top
-    /// level, for the index annotation; empty when none are.
     pub version: Map<String, Value>,
 }
 
-/// One variant: how to build it and the label it carries.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VariantBuild {
     pub key: String,
-    /// Resolved against the manifest's directory.
     pub dockerfile: PathBuf,
-    /// The Dockerfile stage to build (`--target`); its last stage when unset.
     pub target: Option<String>,
-    /// Resolved against the manifest's directory.
     pub context: PathBuf,
     pub build_args: BTreeMap<String, String>,
-    /// The full `dev.rlmesh.package` label.
     pub label: Map<String, Value>,
-    /// The label's `variant` and `profiles` blocks as parsed.
     pub blocks: ComputeBlocks,
 }
 
-/// Read and check the manifest at `path` (`-` reads stdin, relative to the
-/// current directory).
 pub fn load(path: &Path) -> Result<(Manifest, Vec<String>)> {
     let (raw, dir) = if path == Path::new("-") {
         let mut raw = String::new();
@@ -76,8 +61,6 @@ pub fn load(path: &Path) -> Result<(Manifest, Vec<String>)> {
     parse(&raw, &dir, &origin)
 }
 
-/// Parse a manifest whose relative paths resolve against `dir`; `origin`
-/// prefixes every message.
 pub fn parse(raw: &str, dir: &Path, origin: &str) -> Result<(Manifest, Vec<String>)> {
     let table: toml::Table =
         toml::from_str(raw).with_context(|| format!("{origin} is not valid TOML"))?;

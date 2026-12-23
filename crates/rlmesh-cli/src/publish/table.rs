@@ -1,5 +1,3 @@
-//! The variant summary a publish prints.
-
 use std::io::Write;
 
 use anyhow::Result;
@@ -90,7 +88,6 @@ pub(super) fn write_table(
     Ok(())
 }
 
-/// The builds a publish from `rlmesh.toml` would run, before any exists.
 pub(super) fn write_build_table(
     stdout: &mut impl Write,
     style: Style,

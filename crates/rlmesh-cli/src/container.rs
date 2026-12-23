@@ -1,7 +1,4 @@
-//! One prebuilt rlmesh image run for `doctor` and `bench`, the way the Python
-//! sandbox runs it (`rlmesh._sandbox.session.start_prebuilt_container`): the
-//! container hosts its session on the host's own port number, published on
-//! loopback, under keys made here, and serves in it under a participant name.
+//! Runs an image as `rlmesh._sandbox.session.start_prebuilt_container` does.
 
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::process::{Command, Stdio};
@@ -14,8 +11,6 @@ use rlmesh_session::address::{
 
 const READY_ATTEMPT: Duration = Duration::from_secs(5);
 
-/// What `docker run` adds for the image under probe, as a sandbox's run options
-/// do: its `volumes`, and its params as `RLMESH_MAKE_KWARGS`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RunExtras<'a> {
     pub volumes: &'a [String],
@@ -25,16 +20,12 @@ pub struct RunExtras<'a> {
 pub struct Container {
     id: String,
     image: String,
-    /// The participant it serves as (`env`, `model`).
     role: String,
-    /// The participant address the container serves at, with its host's key: a
-    /// credential, so print it only through `redact`.
+    /// A credential: print it only through `redact`.
     pub address: String,
 }
 
 impl Container {
-    /// `docker run -d` `image`, serving as participant `name`, with the sandbox's
-    /// hardening flags and owner labels.
     pub fn start(
         image: &str,
         name: &str,
@@ -61,9 +52,6 @@ impl Container {
         })
     }
 
-    /// Wait until `ready` (one attempt, given how long it may take) says the
-    /// container serves, or fail with its recent logs once it exits or `timeout`
-    /// passes.
     // A published port accepts TCP before the container serves and after it died, so only a real call proves it is up.
     pub fn wait_ready(
         &self,
@@ -117,8 +105,6 @@ impl Container {
         exit_report(&self.role, &self.image, short, code, &self.logs())
     }
 
-    /// The last lines the container wrote, any secret in them (its address key, its
-    /// host identity) left out.
     pub fn logs(&self) -> String {
         Command::new("docker")
             .args(["logs", "--tail", "40", &self.id])

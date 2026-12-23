@@ -1,5 +1,3 @@
-//! Tests of the image checks.
-
 use super::*;
 use rlmesh::binding::CURRENT_WORKFLOW_EDITION;
 

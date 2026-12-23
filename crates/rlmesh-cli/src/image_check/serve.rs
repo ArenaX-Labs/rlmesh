@@ -1,37 +1,24 @@
-//! The serve command: parsing an image's entrypoint and command into the serve
-//! invocation, and checking the address it binds and the port it exposes.
-
 use crate::image_check::{ADDRESS_ENV, CheckReport, ImageConfig, Kind, SERVE_PORT};
 
-/// The `python -m rlmesh.serve ...` invocation read off an image's `Entrypoint`
-/// + `Cmd`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ServeCommand {
-    /// The command's words: Docker's argv as stored, with a shell-form script split
-    /// into words (see [`parse_serve_command`]).
+    /// A shell-form script is split into words.
     pub argv: Vec<String>,
-    /// Index of the `rlmesh.serve` word in the first `-m rlmesh.serve` pair; `None`
-    /// when the command never runs the module (a custom entrypoint).
+    /// Where `rlmesh.serve` stands in `argv`; `None` for a custom entrypoint.
     pub serve: Option<usize>,
-    /// Whether `--env` is present (the image serves an environment).
     pub env: bool,
-    /// The `module:Class` the command serves.
     pub target: Option<String>,
-    /// The value of a baked `--address`, when one is present.
     pub address: Option<String>,
-    /// The value of a baked `--suites`, when one is present.
     pub suites: Option<String>,
 }
 
 impl ServeCommand {
-    /// The kind the command serves, when it runs `rlmesh.serve` at all.
     pub fn kind(&self) -> Option<Kind> {
         self.serve
             .map(|_| if self.env { Kind::Env } else { Kind::Model })
     }
 }
 
-/// Read the serve command off an image config.
 pub fn parse_serve_command(config: &ImageConfig) -> ServeCommand {
     let raw: Vec<&str> = config
         .entrypoint
@@ -120,10 +107,7 @@ fn is_command_flag(word: &str) -> bool {
         && word.contains('c')
 }
 
-/// Split a shell command string into words the way `sh -c` reads it, before any
-/// expansion: whitespace separates words; single quotes are literal; inside
-/// double quotes a backslash escapes `"`, `\`, `$`, and a backtick; outside
-/// quotes a backslash escapes the next character.
+/// As `sh -c` reads it, before any expansion.
 pub fn shell_words(script: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut word = String::new();
@@ -185,7 +169,6 @@ fn address_port(address: &str) -> Option<u16> {
     host.rsplit_once(':')?.1.parse().ok()
 }
 
-/// Check the serve command, the address it binds, and the port it exposes.
 pub fn check_serve_command(config: &ImageConfig, kind: Option<Kind>) -> CheckReport {
     let mut report = CheckReport::default();
     let command = parse_serve_command(config);

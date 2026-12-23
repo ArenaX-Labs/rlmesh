@@ -1,6 +1,3 @@
-//! `rlmesh doctor` and `rlmesh bench`: run an image on this machine and probe
-//! it with `rlmesh_doctor`, the served-peer checks.
-
 use std::io::Write;
 use std::path::Path;
 use std::time::Duration;

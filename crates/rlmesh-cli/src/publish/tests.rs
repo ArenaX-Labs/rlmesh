@@ -1,5 +1,3 @@
-//! Tests of `rlmesh registry publish`.
-
 use super::testing::*;
 use super::*;
 use serde_json::json;

@@ -1,11 +1,3 @@
-//! Pure checks over a built image's OCI config: the serve command and the
-//! address it binds, the port it exposes, its platform, its rlmesh labels
-//! (including the package label's `variant` / `profiles` blocks, see
-//! [`crate::variant`]), and whether an [`EditionTarget`] can run it: the
-//! session wire it speaks and the workflow edition it declares, against the
-//! rlmesh this CLI was built with or a platform's editions named on the command
-//! line.
-
 mod serve;
 
 pub use serve::{ServeCommand, check_serve_command, parse_serve_command, shell_words};
@@ -16,20 +8,13 @@ use rlmesh::binding::{Edition, PROTOCOL_GENERATION};
 use rlmesh_session::wire::version::{WIRE_REVISION, wire_revision_name};
 use serde::{Deserialize, Serialize};
 
-/// OCI config label carrying the describe envelope (`python -m
-/// rlmesh._describe`).
 pub const DESCRIBE_LABEL: &str = "dev.rlmesh.describe";
-/// OCI config label carrying packaged checkpoint declarations.
 pub const PACKAGE_LABEL: &str = "dev.rlmesh.package";
-/// The port `rlmesh.serve` hosts its session on when `RLMESH_ADDRESS` names
-/// none: the one port every participant dials.
 pub const SERVE_PORT: u16 = rlmesh_session::address::DEFAULT_PORT;
-/// The env var `rlmesh.serve` binds.
 pub const ADDRESS_ENV: &str = "RLMESH_ADDRESS";
-/// A variable earlier releases read a workflow edition from; nothing reads it now.
+/// Earlier releases read a workflow edition from it; nothing does now.
 pub const WORKFLOW_EDITION_ENV: &str = "RLMESH_WORKFLOW_EDITION";
 
-/// What a check found, in the buckets the CLI prints.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckReport {
     #[serde(default)]
@@ -43,14 +28,11 @@ pub struct CheckReport {
 }
 
 impl CheckReport {
-    /// Whether nothing failed (warnings and unchecked items do not block a push).
     pub fn ok(&self) -> bool {
         self.failed.is_empty()
     }
 
-    /// The report with every address key, and every other secret the session layer makes, left
-    /// out of its messages ([`rlmesh_session::address::redact_text`]): a command or an `ENV` an
-    /// image bakes may carry an invite.
+    /// A command or an `ENV` baked into an image may carry an invite.
     pub fn redacted(&self) -> CheckReport {
         let clean = |messages: &[String]| -> Vec<String> {
             messages
@@ -66,7 +48,6 @@ impl CheckReport {
         }
     }
 
-    /// Append another report's findings, bucket by bucket.
     pub fn extend(&mut self, other: CheckReport) {
         self.failed.extend(other.failed);
         self.warnings.extend(other.warnings);
@@ -75,7 +56,6 @@ impl CheckReport {
     }
 }
 
-/// What an image serves, as the describe envelope names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
@@ -92,7 +72,6 @@ impl Kind {
         }
     }
 
-    /// The describe envelope's spelling: `env` or `model`.
     pub fn name(self) -> &'static str {
         match self {
             Self::Env => "env",
@@ -101,28 +80,19 @@ impl Kind {
     }
 }
 
-/// The parts of an OCI image config the checks read.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ImageConfig {
-    /// `Os`, e.g. `linux`; empty when unknown.
     pub os: String,
-    /// `Architecture`, e.g. `amd64`; empty when unknown.
     pub architecture: String,
-    /// `Config.Entrypoint` (empty when null).
     pub entrypoint: Vec<String>,
-    /// `Config.Cmd` (empty when null).
     pub cmd: Vec<String>,
-    /// `Config.Env` as `KEY=value` strings.
     pub env: Vec<String>,
-    /// `Config.ExposedPorts` keys, e.g. `50051/tcp`.
     pub exposed_ports: Vec<String>,
-    /// `Config.Labels`.
     pub labels: BTreeMap<String, String>,
 }
 
 impl ImageConfig {
-    /// Parse the JSON `docker image inspect <ref>` prints (a one-element array; a
-    /// bare object is accepted too).
+    /// As `docker image inspect <ref>` prints it, or its one object.
     pub fn from_docker_inspect(json: &str) -> Result<Self, String> {
         let value: serde_json::Value =
             serde_json::from_str(json).map_err(|err| format!("docker inspect JSON: {err}"))?;
@@ -144,10 +114,7 @@ impl ImageConfig {
         ))
     }
 
-    /// Parse an OCI image config as a registry serves it (what `docker buildx
-    /// imagetools inspect REF --format '{{json .Image}}'` prints): lowercase `os` /
-    /// `architecture` / `config`, with the `config` keys spelled as in `docker
-    /// image inspect`.
+    /// As `docker buildx imagetools inspect REF --format '{{json .Image}}'` prints it.
     pub fn from_oci_config(json: &str) -> Result<Self, String> {
         let oci: OciConfig =
             serde_json::from_str(json).map_err(|err| format!("OCI image config JSON: {err}"))?;
@@ -175,14 +142,12 @@ impl ImageConfig {
         }
     }
 
-    /// The value of the `KEY=value` entry in `env`, when set.
     pub fn env_value(&self, key: &str) -> Option<&str> {
         self.env
             .iter()
             .find_map(|entry| entry.strip_prefix(key)?.strip_prefix('='))
     }
 
-    /// Whether `exposed_ports` lists `port` on any protocol.
     pub fn exposes_port(&self, port: u16) -> bool {
         self.exposed_ports.iter().any(|entry| {
             let (number, protocol) = entry.split_once('/').unwrap_or((entry, "tcp"));
@@ -227,8 +192,6 @@ struct InspectConfig {
     labels: Option<BTreeMap<String, String>>,
 }
 
-/// Check the image's OS/architecture against the one RLMesh deploys images to
-/// (linux/amd64).
 pub fn check_platform(config: &ImageConfig) -> CheckReport {
     let mut report = CheckReport::default();
     if config.os.is_empty() || config.architecture.is_empty() {
@@ -247,40 +210,26 @@ pub fn check_platform(config: &ImageConfig) -> CheckReport {
     report
 }
 
-/// What a describe envelope's `runtime` block says about the image's rlmesh.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DescribeRuntime {
-    /// The `rlmesh` package the image was described with.
     #[serde(default)]
     pub package_version: Option<String>,
-    /// The wire generation the image speaks (`rlmesh-realtime-v1`).
     #[serde(default)]
     pub protocol_generation: Option<String>,
-    /// The session wire revision the image's rlmesh speaks
-    /// (`rlmesh_session::wire::version::WIRE_REVISION`): builds of one
-    /// generation talk exactly when their revisions match.
     #[serde(default)]
     pub session_wire_revision: Option<u32>,
-    /// The workflow edition the image declares, resolved when it was described.
     #[serde(default)]
     pub workflow_edition: Option<String>,
-    /// The OS the envelope was generated on (`linux`); a label baked on a Mac
-    /// carries `macos` and fails validation.
     #[serde(default)]
     pub os: Option<String>,
-    /// The architecture the envelope was generated on (`x86_64` / `amd64`).
     #[serde(default)]
     pub arch: Option<String>,
 }
 
-/// What a `dev.rlmesh.describe` label says about its image.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DescribeLabel {
-    /// `kind`.
     pub kind: Option<Kind>,
-    /// `target.entrypoint`, else `target.qualname`: the `module:Class` described.
     pub target: Option<String>,
-    /// `runtime`.
     pub runtime: DescribeRuntime,
 }
 
@@ -304,8 +253,6 @@ struct RawTarget {
     qualname: Option<String>,
 }
 
-/// Parse a describe label's wrapper: schema version 1, an env/model kind, the
-/// target, and the runtime offer.
 pub fn parse_describe_label(raw: &str) -> Result<DescribeLabel, String> {
     let describe: RawDescribe = serde_json::from_str(raw)
         .map_err(|err| format!("{DESCRIBE_LABEL} is not valid JSON: {err}"))?;
@@ -357,7 +304,6 @@ fn missing_describe_note(config: &ImageConfig) -> String {
     )
 }
 
-/// Check the rlmesh labels' wrappers and read the describe label.
 pub fn check_labels(config: &ImageConfig) -> (CheckReport, Option<DescribeLabel>) {
     let mut report = CheckReport::default();
     let label = match config.labels.get(DESCRIBE_LABEL) {
@@ -408,10 +354,6 @@ pub fn check_labels(config: &ImageConfig) -> (CheckReport, Option<DescribeLabel>
     (report, label)
 }
 
-/// Check where a describe label was generated: reject a label whose
-/// `runtime.os` is not `linux` (the host's spaces, versions, and editions are
-/// not the image's), and warns on an architecture other than `x86_64` /
-/// `amd64`.
 pub fn check_label_runtime(runtime: &DescribeRuntime) -> CheckReport {
     let mut report = CheckReport::default();
     match runtime.os.as_deref().map(str::trim) {
@@ -435,21 +377,14 @@ pub fn check_label_runtime(runtime: &DescribeRuntime) -> CheckReport {
     report
 }
 
-/// What `check-image` checks an image's edition against, and how its messages
-/// name it: this rlmesh build (the default), or a target platform's editions
-/// given on the command line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditionTarget {
-    /// The workflow editions the target knows, when known.
     pub editions: Option<Vec<String>>,
-    /// The target as messages name it (`this rlmesh build`).
     pub name: String,
-    /// The session wire revision the target speaks, when known.
     pub wire_revision: Option<u32>,
 }
 
 impl EditionTarget {
-    /// The rlmesh this CLI was built with.
     pub fn this_build() -> Self {
         Self {
             editions: Some(known_editions()),
@@ -458,8 +393,6 @@ impl EditionTarget {
         }
     }
 
-    /// A target platform that knows `editions` and speaks `wire_revision`,
-    /// each when given.
     pub fn platform(editions: Option<Vec<String>>, wire_revision: Option<u32>) -> Self {
         Self {
             editions,
@@ -476,7 +409,6 @@ fn known_editions() -> Vec<String> {
         .collect()
 }
 
-/// The editions a platform says it knows, trimmed, blanks dropped.
 pub fn platform_editions(editions: &[String]) -> Vec<String> {
     editions
         .iter()
@@ -485,8 +417,6 @@ pub fn platform_editions(editions: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Check that the image's rlmesh speaks the target's protocol generation and
-/// session wire revision, and declares a workflow edition the target knows.
 pub fn check_editions(runtime: &DescribeRuntime, target: &EditionTarget) -> CheckReport {
     let mut report = CheckReport::default();
     let name = &target.name;
@@ -579,10 +509,6 @@ fn check_wire_revision(image: Option<u32>, target: &EditionTarget, report: &mut 
     }
 }
 
-/// Run every image-config check: platform, serve command, labels, the compute
-/// variant ([`crate::variant::check_variant`]: declared or inferred), and (when
-/// the describe label is there) wire and edition compatibility with `target`,
-/// or a `not_checked` note when the caller has no target to check against.
 pub fn check_image(config: &ImageConfig, target: Option<&EditionTarget>) -> CheckReport {
     let mut report = check_platform(config);
     let (labels, describe) = check_labels(config);

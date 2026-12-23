@@ -1,6 +1,3 @@
-//! Checking the children as one version: each package label, the set's row keys
-//! and kinds, and the index annotation.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, bail};
@@ -13,19 +10,15 @@ use crate::image_check::{
 };
 use crate::variant::{self, ComputeBlocks, Requires};
 
-/// A child with its package label read.
 #[derive(Debug, Clone)]
 pub(crate) struct VariantImage {
     pub child: Child,
     pub key: String,
     pub kind: Option<Kind>,
     pub blocks: ComputeBlocks,
-    /// The requires the metadata records for the base row: declared, or inferred
-    /// from the image's markers.
     pub requires: Requires,
     pub requires_inferred: bool,
     pub facets: BTreeMap<String, String>,
-    /// The row keys the parser derives (one per profile).
     pub rows: Vec<String>,
 }
 
@@ -44,8 +37,7 @@ fn image_kind(config: &ImageConfig) -> Option<Kind> {
         .or_else(|| parse_serve_command(config).kind())
 }
 
-/// The version's default row: the first `linux/amd64` child, at its default
-/// profile, as `(variant index, row index)`.
+/// `(variant index, row index)`.
 pub(crate) fn default_row(variants: &[VariantImage]) -> Option<(usize, usize)> {
     variants
         .iter()
@@ -53,10 +45,7 @@ pub(crate) fn default_row(variants: &[VariantImage]) -> Option<(usize, usize)> {
         .map(|index| (index, variants[index].blocks.default_profile().unwrap_or(0)))
 }
 
-/// Read and check each child's package label, and the set as a whole: every
-/// child needs a label with a `variant.key` (a lone child may leave it out, and
-/// is keyed `default`), its declaration must pass the validation checks, row
-/// keys are unique, kinds agree, and at least one child is `linux/amd64`.
+/// A lone child may leave out `variant.key`, and is keyed `default`.
 pub(crate) fn check_variants(
     children: Vec<Child>,
 ) -> (Vec<VariantImage>, Vec<String>, Vec<String>) {
@@ -265,7 +254,6 @@ fn unschedulable(variants: &[VariantImage]) -> Option<String> {
         .then(|| "no child is linux/amd64, so nothing in this version can be scheduled".to_owned())
 }
 
-/// Read `--index-package`: a JSON object of version-level package data.
 pub(crate) fn index_package(raw: &str, origin: &str) -> Result<(String, Vec<String>)> {
     let mut value: Value =
         serde_json::from_str(raw).with_context(|| format!("{origin} is not valid JSON"))?;
@@ -286,8 +274,6 @@ pub(crate) fn index_package(raw: &str, origin: &str) -> Result<(String, Vec<Stri
     Ok((serde_json::to_string(&value)?, warnings))
 }
 
-/// Warn for each child that sets a version-level key differently from the index
-/// annotation, which wins on the platform.
 pub(super) fn index_disagreements(annotation: &str, variants: &[VariantImage]) -> Vec<String> {
     let Ok(Value::Object(index)) = serde_json::from_str::<Value>(annotation) else {
         return Vec::new();
@@ -312,9 +298,6 @@ pub(super) fn index_disagreements(annotation: &str, variants: &[VariantImage]) -
         .collect()
 }
 
-/// Why `index` would not carry the `--index-package` annotation, if it would
-/// not: it is not an OCI image index (a Docker manifest list has no
-/// annotations), or the annotation is missing from it.
 pub(super) fn annotation_dropped(index: &Value) -> Option<String> {
     let media_type = index
         .get("mediaType")

@@ -1,7 +1,3 @@
-//! Building `rlmesh.toml`'s variants with `docker buildx build`, each loaded
-//! and described locally, then pushed under its own tag in the version's
-//! repository with its rendered package label and its describe label.
-
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -12,22 +8,15 @@ use crate::check::{describe_run_args, docker_inspect, run_describe};
 use crate::image_check::{DESCRIBE_LABEL, PACKAGE_LABEL, parse_describe_label};
 use crate::manifest::VariantBuild;
 
-/// Builds variants; a test hands in a fake.
 pub(crate) trait Builder {
-    /// Builds and pushes by digest, returning the pushed digest.
     fn build(&self, args: &[String]) -> Result<String>;
-    /// Builds into the local image store as the scratch `image`, returning its
-    /// describe envelope; the scratch image is removed either way.
     fn describe(&self, args: &[String], image: &str) -> Result<String>;
 }
 
-/// The local tag a variant is built under to be described.
 pub(crate) fn scratch_tag(key: &str) -> String {
     format!("rlmesh-publish-{}:describe-{key}", std::process::id())
 }
 
-/// `raw` if it is a describe envelope fit to label a build: a JSON object
-/// whose `env_spec` and `model_spec` carry no error badge.
 pub(crate) fn checked_envelope(raw: &str) -> Result<&str> {
     let envelope: Map<String, Value> = serde_json::from_str(raw).map_err(|_| {
         let start: String = raw.chars().take(80).collect();
@@ -46,8 +35,6 @@ pub(crate) fn checked_envelope(raw: &str) -> Result<&str> {
     Ok(raw)
 }
 
-/// The `docker buildx build` arguments that load `variant` into the local image
-/// store as `name`, to be described before anything is pushed.
 pub(crate) fn load_args(variant: &VariantBuild, name: &str) -> Vec<String> {
     let mut args = variant_args(variant);
     args.push("--output".to_owned());
@@ -56,9 +43,7 @@ pub(crate) fn load_args(variant: &VariantBuild, name: &str) -> Vec<String> {
     args
 }
 
-/// The `docker buildx build` arguments for `variant`, labelled with its
-/// `describe` envelope and pushed as `name` with OCI media types (so the index
-/// can carry its annotation), writing its metadata to `metadata`.
+/// With OCI media types, so the index can carry its annotation.
 pub(crate) fn build_args(
     variant: &VariantBuild,
     name: &str,
@@ -98,7 +83,6 @@ fn variant_args(variant: &VariantBuild) -> Vec<String> {
     args
 }
 
-/// The real builder: `docker buildx build`, its progress on stderr.
 pub(crate) struct DockerBuilder;
 
 impl Builder for DockerBuilder {
@@ -147,7 +131,6 @@ fn buildx(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// The digest in a `--metadata-file`: what was pushed.
 pub(crate) fn pushed_digest(metadata: &str) -> Result<String> {
     let metadata: Value =
         serde_json::from_str(metadata).context("the build metadata is not JSON")?;

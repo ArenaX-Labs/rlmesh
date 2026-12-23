@@ -1,17 +1,9 @@
-//! Version constraints: `>=8.0,<10.0`, a bare version meaning a minimum.
-
-/// One comparator in a version clause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Comparator {
-    /// `>=X`, or a bare `X`.
     Ge,
-    /// `>X`.
     Gt,
-    /// `<=X`.
     Le,
-    /// `<X`.
     Lt,
-    /// `==X` or `=X`.
     Eq,
 }
 
@@ -27,11 +19,9 @@ impl Comparator {
     }
 }
 
-/// One clause of a version constraint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Clause {
     pub comparator: Comparator,
-    /// Up to three dotted numeric parts.
     pub version: Vec<u64>,
 }
 
@@ -43,7 +33,6 @@ pub(super) fn dotted(version: &[u64]) -> String {
         .join(".")
 }
 
-/// Parse a dotted numeric version of one to three parts.
 pub(super) fn parse_version(raw: &str) -> Option<Vec<u64>> {
     let parts: Vec<&str> = raw.split('.').collect();
     if parts.len() > 3
@@ -68,8 +57,7 @@ fn compare(left: &[u64], right: &[u64]) -> std::cmp::Ordering {
         .unwrap_or(std::cmp::Ordering::Equal)
 }
 
-/// Parse a comma-joined version constraint: each clause an optional `>=`, `>`,
-/// `<=`, `<`, `==`, or `=` and a version; a bare version is a minimum.
+/// A bare version is a minimum.
 pub fn parse_constraint(raw: &str) -> Option<Vec<Clause>> {
     if raw.trim().is_empty() {
         return None;
@@ -106,7 +94,6 @@ fn constraint_floor(clauses: &[Clause]) -> Option<&[u64]> {
         .max_by(|a, b| compare(a, b))
 }
 
-/// Whether a constraint's upper bound already excludes `version`.
 pub(super) fn caps_below(clauses: &[Clause], version: &[u64]) -> bool {
     clauses.iter().any(|clause| match clause.comparator {
         Comparator::Lt => compare(&clause.version, version).is_le(),
@@ -115,8 +102,7 @@ pub(super) fn caps_below(clauses: &[Clause], version: &[u64]) -> bool {
     })
 }
 
-/// Whether a constraint admits some version below `version`: it has no lower
-/// bound (`<13` admits 12.2), or its tightest one sits below `version`.
+/// True without a lower bound: `<13` admits 12.2.
 pub(super) fn admits_below(clauses: &[Clause], version: &[u64]) -> bool {
     constraint_floor(clauses).is_none_or(|floor| compare(floor, version).is_lt())
 }

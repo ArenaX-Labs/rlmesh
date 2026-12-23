@@ -1,6 +1,3 @@
-//! The `variant` and `profiles` blocks as written, and the version-level keys
-//! of an index annotation.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
@@ -8,13 +5,10 @@ use serde_json::{Map, Value};
 use super::requires::{Requires, accel_vendor, parse_facets, parse_requires, valid_key};
 use crate::image_check::{ADDRESS_ENV, CheckReport};
 
-/// `variant.priority` lies in `[-MAX_PRIORITY, MAX_PRIORITY]`.
 pub const MAX_PRIORITY: i64 = 1000;
-/// The most GPUs a profile may request.
 pub const MAX_PROFILE_GPUS: u64 = 8;
 
-/// The package keys an index annotation may set for the whole version (besides
-/// `schemaVersion` and `rev`); the annotation wins over a child.
+/// The annotation wins over a child.
 pub const VERSION_PACKAGE_KEYS: [&str; 6] = [
     "name",
     "description",
@@ -35,18 +29,15 @@ const PROFILE_FIELDS: [&str; 7] = [
     "resources",
 ];
 
-/// A parsed `variant` block.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Variant {
     pub key: Option<String>,
     pub facets: BTreeMap<String, String>,
-    /// `None` when the block has no `requires`, so inference supplies them.
+    /// `None`: inferred from the image.
     pub requires: Option<Requires>,
-    /// Defaults to 0.
     pub priority: i64,
 }
 
-/// A parsed `profiles[]` entry.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Profile {
     pub key: String,
@@ -56,12 +47,10 @@ pub struct Profile {
     pub gpu_count: Option<u64>,
     /// Overrides the variant's, key by key.
     pub requires: Requires,
-    /// Whether the profile sets `resources`, which the platform validates against
-    /// its own ceilings.
+    /// Set or not: the platform checks them against its own ceilings.
     pub resources: bool,
 }
 
-/// The `variant` and `profiles` blocks of one image's package label.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ComputeBlocks {
     pub variant: Option<Variant>,
@@ -69,12 +58,10 @@ pub struct ComputeBlocks {
 }
 
 impl ComputeBlocks {
-    /// Whether the label declares either block.
     pub fn is_empty(&self) -> bool {
         self.variant.is_none() && self.profiles.is_empty()
     }
 
-    /// The index of the default profile: the one marked, else the first.
     pub fn default_profile(&self) -> Option<usize> {
         if self.profiles.is_empty() {
             return None;
@@ -82,10 +69,6 @@ impl ComputeBlocks {
         Some(self.profiles.iter().position(|p| p.default).unwrap_or(0))
     }
 
-    /// The rows the parser derives from this image, given its variant key
-    /// (declared, or synthesized by [`synth_key`](super::synth_key)): one per
-    /// profile, named `<variant.key>-<profile.key>` (the bare profile key without a
-    /// variant block), else the one key.
     pub fn row_keys(&self, base: &str) -> Vec<String> {
         if self.profiles.is_empty() {
             return vec![base.to_owned()];
@@ -100,8 +83,6 @@ impl ComputeBlocks {
     }
 }
 
-/// Parse the `variant` and `profiles` blocks out of a package label object,
-/// reporting invalid declarations in the returned report.
 pub fn parse_compute_blocks(package: &Map<String, Value>) -> (ComputeBlocks, CheckReport) {
     let mut report = CheckReport::default();
     let mut blocks = ComputeBlocks::default();
@@ -339,9 +320,6 @@ fn is_env_name(name: &str) -> bool {
         && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-/// Check an index annotation's `dev.rlmesh.package` object: it may carry only
-/// the version-level keys ([`VERSION_PACKAGE_KEYS`], plus `schemaVersion` and
-/// `rev`); the parser ignores anything else, which belongs on the child images.
 pub fn index_annotation_warnings(package: &Map<String, Value>) -> Vec<String> {
     let ignored: Vec<&str> = package
         .keys()

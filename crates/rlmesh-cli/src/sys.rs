@@ -1,7 +1,5 @@
-//! The OS calls the CLI makes through libc (Unix): the machine's host name.
 #![allow(unsafe_code)]
 
-/// This machine's host name, without its domain.
 pub fn hostname() -> Option<String> {
     let mut buf = [0_u8; 256];
     // SAFETY: `buf` is writable for its whole length.

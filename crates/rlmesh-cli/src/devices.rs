@@ -1,18 +1,3 @@
-//! `devices.toml`, rlmeshd's device table: the devices besides `local` it
-//! admits, what each may do, and the device each robot name is pinned to; and
-//! the `rlmesh devices` commands that edit it.
-//!
-//! ```toml
-//! [devices.laptop-josh]
-//! public_key = "…"            # its static X25519 key, base32
-//! max_priority = "operator"   # observer | scripted | model | operator
-//! parts = ["ur10e/**"]        # default ["**"]
-//! verbs = ["arm", "disarm"]   # default: both from operator up
-//!
-//! [robots.gimbal-1]
-//! device = "laptop-josh"      # "local": this machine
-//! ```
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::Path;
@@ -27,66 +12,50 @@ use serde::{Deserialize, Serialize};
 
 use crate::cli::{DevicesArgs, DevicesCommand};
 
-/// The table's file in the state directory.
 pub const DEVICES: &str = "devices.toml";
 const LOCK: &str = "devices.lock";
 
-/// The whole table.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Table {
-    /// Every device id revoked: never given to another device, so a later pairing
-    /// under the same name inherits none of its pins.
+    /// Never given to another device: a later pairing of that name would inherit its pins.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub revoked: BTreeSet<String>,
-    /// Device id → its entry.
     #[serde(default)]
     pub devices: BTreeMap<String, Entry>,
-    /// Robot name → its pin.
     #[serde(default)]
     pub robots: BTreeMap<String, Pin>,
 }
 
-/// One device's entry.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Entry {
-    /// Its static X25519 public key, base32.
     pub public_key: String,
-    /// What it is (`machine`), as pairing records it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
-    /// The name it gave when it paired.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// `observer`, `scripted`, `model` or `operator`.
     pub max_priority: String,
-    /// Globs over `{robot}/{path}`; `["**"]` when absent.
+    /// Globs over `{robot}/{path}`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parts: Option<Vec<String>>,
-    /// `arm`, `disarm`; both from `operator` up when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verbs: Option<Vec<String>>,
-    /// `embodiment`, `controller` (an observer always may attach); by its kind when
-    /// absent: a machine (or an entry of no kind) does both, and another kind is
-    /// refused.
+    /// By `kind` when absent: a machine or an entry of no kind does both, another kind is refused.
+    /// An observer may always attach.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roles: Option<Vec<String>>,
-    /// The day (`YYYY-MM-DD`, UTC) from which it may no longer attach; it never
-    /// expires when absent.
+    /// The first day (UTC) it may no longer attach.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires: Option<String>,
 }
 
-/// A robot name's pin.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pin {
-    /// The device that embodies it.
     pub device: String,
 }
 
-/// The class a `max_priority` names (`None`: observer).
 pub fn class(name: &str) -> Result<Option<PriorityClass>> {
     Ok(match name {
         "observer" => None,
@@ -137,7 +106,7 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     (yoe + era * 400 + i64::from(m <= 2), m, d)
 }
 
-/// Today, in days since 1970-01-01 (UTC).
+/// In days since 1970-01-01 (UTC).
 pub fn today() -> i64 {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -145,13 +114,11 @@ pub fn today() -> i64 {
     i64::try_from(secs / 86_400).unwrap_or(i64::MAX)
 }
 
-/// The `YYYY-MM-DD` date `days` from today.
 pub fn date_in(days: i64) -> String {
     let (y, m, d) = civil_from_days(today() + days);
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-/// A `YYYY-MM-DD` date, in days since 1970-01-01.
 pub fn parse_date(text: &str) -> Result<i64> {
     let bad = || format!("{text:?} is not a YYYY-MM-DD date");
     let mut parts = text.splitn(3, '-').map(str::parse::<i64>);
@@ -168,10 +135,6 @@ pub fn parse_date(text: &str) -> Result<i64> {
 }
 
 impl Entry {
-    /// Whether it has expired by `today` (days since 1970-01-01).
-    ///
-    /// # Errors
-    /// An `expires` that is not a date.
     pub fn expired(&self, today: i64) -> Result<bool> {
         match &self.expires {
             Some(date) => Ok(parse_date(date).context("expires")? <= today),
@@ -179,7 +142,6 @@ impl Entry {
         }
     }
 
-    /// What it may do.
     pub fn access(&self) -> Result<DeviceAccess> {
         let mut access = DeviceAccess::new(class(&self.max_priority)?);
         if let Some(parts) = &self.parts {
@@ -205,7 +167,6 @@ impl Entry {
 }
 
 impl Table {
-    /// The table in `dir` (none yet: empty).
     pub fn read(dir: &Path) -> Result<Self> {
         match std::fs::read_to_string(dir.join(DEVICES)) {
             Ok(text) => Self::parse(&text),
@@ -216,14 +177,12 @@ impl Table {
         }
     }
 
-    /// The table `text` holds, checked.
     pub fn parse(text: &str) -> Result<Self> {
         let table: Self = toml::from_str(text).context(DEVICES)?;
         table.host()?;
         Ok(table)
     }
 
-    /// What a host takes from it: the devices with their entries, and the pins.
     pub fn host(&self) -> Result<(Vec<Device>, BTreeMap<ParticipantId, HostPin>)> {
         let today = today();
         let mut devices: Vec<Device> = Vec::new();
@@ -260,8 +219,7 @@ impl Table {
         Ok((devices, pins))
     }
 
-    /// Whether `device`'s first embodiment of an unpinned robot pins it:
-    /// `local`, or a device with the operator verb.
+    /// Its first embodiment of an unpinned robot pins it.
     pub fn may_pin(&self, device: &str) -> bool {
         if device == LOCAL_DEVICE {
             return true;
@@ -271,9 +229,6 @@ impl Table {
             .is_some_and(|entry| entry.access().is_ok_and(|a| a.verbs.contains(&Verb::Arm)))
     }
 
-    /// A device id for a new device called `name`: its characters outside
-    /// `[A-Za-z0-9._-]` replaced by `-` (`fallback` for none), and `-2`, `-3`…
-    /// after it while that is taken, or was revoked, or a pin names it.
     pub fn free_id(&self, name: &str, fallback: &str) -> String {
         let base: String = name
             .chars()
@@ -304,11 +259,7 @@ impl Table {
         id
     }
 
-    /// Revokes device `id`: its entry goes, its id is never given out again, and
-    /// its pins stay, so its robots' names can't be taken.
-    ///
-    /// # Errors
-    /// A device not in the table.
+    /// Its pins stay, so its robots' names can't be taken.
     pub fn revoke(&mut self, id: &str) -> Result<()> {
         self.devices
             .remove(id)
@@ -322,8 +273,6 @@ impl Table {
     }
 }
 
-/// Changes the table in `dir` with `change`, under its lock, and writes it back
-/// whole (0600) unless `change` fails.
 pub fn edit<R>(dir: &Path, change: impl FnOnce(&mut Table) -> Result<R>) -> Result<R> {
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
@@ -345,7 +294,6 @@ pub fn edit<R>(dir: &Path, change: impl FnOnce(&mut Table) -> Result<R>) -> Resu
     Ok(out)
 }
 
-/// `rlmesh devices`.
 pub fn devices(args: &DevicesArgs, stdout: &mut impl Write) -> Result<()> {
     let dir = crate::host::state_dir(args.state_dir.as_deref())?;
     match &args.command {

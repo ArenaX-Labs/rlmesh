@@ -1,18 +1,12 @@
-//! What `rlmesh --version` and `rlmesh version` say about this build: its
-//! version and what kind of build it is.
-
 use std::sync::LazyLock;
 
 use rlmesh::BuildSource;
 
-/// This build's `--version` text, after the `rlmesh` clap prints first.
 pub(crate) static VERSION_LINE: LazyLock<String> = LazyLock::new(|| {
     let info = rlmesh::build_info();
     version_line(info.version, info.build_source, info.git)
 });
 
-/// `0.2.0` for a release build, `0.2.0 (1a2b3c4d5e6f)` for a dev build of that
-/// commit, else the version with its build kind.
 pub(crate) fn version_line(version: &str, source: BuildSource, git: Option<&str>) -> String {
     match (source, git) {
         (BuildSource::Release, _) => version.to_owned(),
@@ -21,10 +15,6 @@ pub(crate) fn version_line(version: &str, source: BuildSource, git: Option<&str>
     }
 }
 
-/// What kind of build this is: a release build, a dev build of a commit
-/// (`RLMESH_RELEASE_BUILD=1` makes a release build from a checkout), or a
-/// package build. Builds talk to each other when their session wire revisions
-/// match, whatever their kind.
 pub(crate) fn build_kind(source: BuildSource, git: Option<&str>) -> String {
     match (source, git) {
         (BuildSource::Release, _) => "release build".to_owned(),

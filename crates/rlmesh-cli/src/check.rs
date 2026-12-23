@@ -1,6 +1,3 @@
-//! `rlmesh check`, `rlmesh check-image`, and `rlmesh describe`: the pre-push
-//! checks.
-
 use crate::cli::{CheckArgs, CheckImageArgs, DescribeArgs};
 use crate::image_check::{
     self, CheckReport, DESCRIBE_LABEL, EditionTarget, ImageConfig, PACKAGE_LABEL,
@@ -160,13 +157,10 @@ pub(crate) fn docker_inspect(image: &str) -> Result<ImageConfig> {
         .map_err(anyhow::Error::msg)
 }
 
-/// How long describing an image may take: it runs the class's `prepare()` and
-/// `make()`.
+/// It runs the class's `prepare()` and `make()`.
 const DESCRIBE_DEADLINE: Duration = Duration::from_secs(600);
 
-/// The `docker run` arguments (after `run`) that describe what the local
-/// `image` serves, as `python -m rlmesh.serve` resolves it: the `--env` target,
-/// else `RLMESH_SERVE_TARGET`, else the model positional.
+/// Resolves the target as `python -m rlmesh.serve` does.
 pub(crate) fn describe_run_args(
     image: &str,
     config: &ImageConfig,
@@ -207,8 +201,6 @@ pub(crate) fn describe_run_args(
     Ok(args)
 }
 
-/// Run `docker run ARGS` and return what it printed, removing the container if
-/// it outlives [`DESCRIBE_DEADLINE`].
 pub(crate) fn run_describe(args: &[String]) -> Result<String> {
     static RUNS: AtomicUsize = AtomicUsize::new(0);
     let name = format!(
@@ -335,8 +327,6 @@ fn tail(stderr: &str) -> String {
     format!(":\n{}", lines[start..].join("\n"))
 }
 
-/// The interpreter carrying the rlmesh package: `RLMESH_PYTHON`, else the first
-/// of `python3` / `python` that imports `rlmesh`.
 pub(crate) fn python_command() -> Result<Command> {
     python_command_from(std::env::var_os("RLMESH_PYTHON"), imports_rlmesh)
 }

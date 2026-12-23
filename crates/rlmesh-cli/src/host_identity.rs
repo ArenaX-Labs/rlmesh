@@ -1,6 +1,4 @@
-//! `rlmesh host-identity`: the keys a launcher starts a session host under in
-//! another process (a container), and the address it dials it by, for launchers
-//! that are not written in Rust.
+//! Keys for launchers not written in Rust that start a session host in another process.
 
 use std::io::{Read, Write};
 use std::path::Path;

@@ -1,10 +1,4 @@
-//! Evaluation plans: an evaluation request (the file `rlmesh eval submit`
-//! sends) compiled into the workloads one machine runs.
-//!
-//! Models are paired with tasks, and each task's episodes are split over its `workers`: one per
-//! episode by default, capped at 300 per run. The base seed defaults to 0; each workload carries
-//! its seed key, slot offset and trial base. Environment bindings combine the scenario's make
-//! kwargs, the model's pairing refined by the scenario, and the episode cap.
+//! Compiles an evaluation request into the workloads one machine runs;
 //! `conformance/eval_plans.v1.json` pins the results.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,8 +9,6 @@ use serde_json::{Map, Value};
 use rlmesh::binding::{TRIAL_INDEX_OPTION, episode_seed};
 use rlmesh::{Error, Result};
 
-/// The env var `rlmesh serve` binds to `make(**kwargs)`; a request pins an
-/// env's or a model's make kwargs through it.
 pub const MAKE_KWARGS_VAR: &str = "RLMESH_MAKE_KWARGS";
 
 const DEFAULT_SEED: i64 = 0;
@@ -101,72 +93,50 @@ const TASK_PLATFORM_ONLY: &[(&str, &str)] = &[
     ),
 ];
 
-/// One `models[]` entry.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelRef {
-    /// The model: an image, or a catalog name (`prebuilt/<model>/<env>`).
     pub model: String,
-    /// A checkpoint the model's package label declares; absent, its default.
     #[serde(default)]
     pub checkpoint: Option<String>,
-    /// Only `RLMESH_MAKE_KWARGS` (the model's make kwargs).
     #[serde(default)]
     pub env_vars: BTreeMap<String, String>,
 }
 
-/// One `tasks[]` entry.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskRef {
-    /// The task, or for an env with scenarios the scenario it runs
-    /// (`<group>/<scenario>`).
     pub task_id: String,
-    /// The env: an image, or a catalog name (`prebuilt/<env>`).
     pub env: String,
-    /// Episodes the task runs.
     pub episodes: i64,
-    /// The request models it runs on (`model` or `model@checkpoint`); all
-    /// when empty.
+    /// `model` or `model@checkpoint`; all when empty.
     #[serde(default)]
     pub models: Vec<String>,
-    /// The seed base; 0 when neither it nor `seeds` is given.
     #[serde(default)]
     pub seed: Option<i64>,
-    /// One explicit seed per episode.
     #[serde(default)]
     pub seeds: Vec<i64>,
-    /// Only `RLMESH_MAKE_KWARGS` (the env's make kwargs).
     #[serde(default)]
     pub env_vars: BTreeMap<String, String>,
-    /// Labels; `environmentId` names the task's seed key.
     #[serde(default)]
     pub metadata: BTreeMap<String, String>,
-    /// Env workers its episodes split over.
     #[serde(default)]
     pub workers: Option<i64>,
 }
 
-/// An evaluation request a local run can honour.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EvalRequest {
-    /// The models.
     pub models: Vec<ModelRef>,
-    /// The tasks, run on every model their filter keeps.
     pub tasks: Vec<TaskRef>,
-    /// Steps between a model's replans.
     #[serde(default)]
     pub replan_every: Option<u32>,
-    /// Simulated inference delay, in steps (at most `replanEvery`).
     #[serde(default)]
     pub inference_delay: Option<u32>,
 }
 
 impl EvalRequest {
-    /// The request in `document`, validated for local execution. Every
-    /// field a local run cannot honour is refused by name, all at once,
-    /// rather than ignored.
+    /// Every field a local run cannot honour is refused by name, all at once.
     pub fn parse(document: &Value) -> Result<Self> {
         let mut refused = Vec::new();
         refuse_fields(document, "", REQUEST_FIELDS, PLATFORM_ONLY, &mut refused);
@@ -315,102 +285,65 @@ fn refuse_env_vars(object: &Value, at: &str, side: &str, refused: &mut Vec<Strin
     }
 }
 
-/// What a plan reads about one image.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct ImageEntry {
-    /// The image reference to run.
     pub image: String,
-    /// Its `dev.rlmesh.package` label, parsed; `null` when it has none.
     #[serde(default)]
     pub package: Value,
-    /// An env's describe envelope; `null` for a model.
     #[serde(default)]
     pub describe: Value,
 }
 
-/// The images a request names, keyed by the request's own `model` and `env`
-/// strings.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Images {
-    /// Per `models[].model`.
     pub models: BTreeMap<String, ImageEntry>,
-    /// Per `tasks[].env`.
     pub envs: BTreeMap<String, ImageEntry>,
 }
 
-/// One model server: a model ref at one checkpoint.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlanModel {
-    /// The result label: the request's model, `@checkpoint` when the request
-    /// runs it at several.
     pub label: String,
-    /// The request's model.
     pub model: String,
-    /// The checkpoint it runs, when its package declares any.
     pub checkpoint: Option<String>,
-    /// The image.
     pub image: String,
-    /// Its make kwargs: the package's, the request's over them, the
-    /// checkpoint's params over both.
     pub params: Map<String, Value>,
-    /// Its package declares `resourceClass: gpu`.
     pub gpu: bool,
 }
 
-/// One shard of a task split over workers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Shard {
     /// 0-based.
     pub index: u64,
-    /// The task's workers.
     pub count: u64,
 }
 
-/// One workload: one route, one env container, one result bundle.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Workload {
-    /// Stable within the request; names the workload's bundle.
     pub id: String,
     /// Index into [`Plan::models`].
     pub model: usize,
-    /// The request's `taskId`.
     pub task: String,
-    /// The shard, when the task splits over workers.
     pub shard: Option<Shard>,
-    /// The request's env.
     pub env: String,
-    /// The env image.
     pub env_image: String,
-    /// The env's make kwargs.
     pub env_params: Map<String, Value>,
-    /// The env's package declares `resourceClass: gpu`.
     pub env_gpu: bool,
-    /// The scenario (`<group>/<scenario>`), on an env that has scenarios.
     pub scenario: Option<String>,
-    /// The scenario's group, the workload's `config["suite"]`.
     pub suite: Option<String>,
-    /// Episodes the workload runs.
     pub episodes: u64,
-    /// The seed base, absent when `seeds` is given.
     pub seed: Option<i64>,
-    /// Explicit seeds, one per episode.
     pub seeds: Vec<i64>,
-    /// What the seeds key on: the env and its scenario, never the model.
+    /// The env and its scenario, never the model.
     pub seed_key: String,
-    /// The global slot of the workload's first episode within its seed key.
     pub seed_slot_offset: u64,
-    /// The trial ordinal of its first episode, for an env that takes one
-    /// (`resetOptions` names `trial_index`).
+    /// For an env whose `resetOptions` name `trial_index`.
     pub trial_index_base: Option<u64>,
-    /// The episode step cap the model's pairing (or the task) binds.
     pub max_episode_steps: Option<u64>,
 }
 
 impl Workload {
-    /// Each episode's reset seed: the explicit seeds, else derived from the
-    /// base, the seed key and the episode's slot.
     pub fn episode_seeds(&self) -> Vec<i64> {
         if !self.seeds.is_empty() {
             return self.seeds.clone();
@@ -422,19 +355,14 @@ impl Workload {
     }
 }
 
-/// A compiled request.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Plan {
-    /// One per model ref, in request order.
     pub models: Vec<PlanModel>,
     /// Models × tasks × shards, in that order.
     pub workloads: Vec<Workload>,
-    /// The request's `replanEvery`.
     pub execution_horizon: Option<u32>,
-    /// The request's `inferenceDelay`.
     pub inference_delay: Option<u32>,
-    /// What the plan could not carry over, for the caller to print.
     pub warnings: Vec<String>,
 }
 
@@ -447,7 +375,6 @@ struct TaskShard<'a> {
     metadata: BTreeMap<String, String>,
 }
 
-/// Compile `request` against the images it names.
 pub fn compile(request: &EvalRequest, images: &Images) -> Result<Plan> {
     let shards = expand_workers(&request.tasks);
     let split = checkpoint_split(&request.models);
@@ -744,10 +671,7 @@ struct Scenario {
     params: Option<Map<String, Value>>,
 }
 
-/// The scenarios `env` offers by group, each as the `<group>/<scenario>` a
-/// `taskId` names, in the env's order: its package's `scenarioGroups`, else
-/// its describe catalog, where an id without a group is in `tasks`. Empty for
-/// an env without scenarios.
+/// In the env's order; an id without a group is in `tasks`.
 pub fn scenarios(env: &ImageEntry) -> Vec<(String, Vec<String>)> {
     scenario_groups(env)
         .into_iter()

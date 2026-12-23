@@ -1,21 +1,3 @@
-//! The compute-variant blocks of the `dev.rlmesh.package` label.
-//!
-//! ```json
-//! {
-//!   "schemaVersion": 1,
-//!   "variant": {
-//!     "key": "cuda12",
-//!     "facets": {"framework": "torch", "accel": "cuda"},
-//!     "requires": {"accel.vendor": "nvidia", "accel.cuda": ">=12.4"},
-//!     "priority": 10
-//!   },
-//!   "profiles": [
-//!     {"key": "osmesa", "default": true, "envVars": {"MUJOCO_GL": "osmesa"}},
-//!     {"key": "egl", "envVars": {"MUJOCO_GL": "egl"}, "gpu": {"count": 1}}
-//!   ]
-//! }
-//! ```
-
 mod constraint;
 mod declaration;
 mod infer;
@@ -45,13 +27,9 @@ pub use requires::{
 use infer::{check_against_markers, marker_vendor_warning};
 use requires::{accel_vendor, requires_vendor, vendor_problems};
 
-/// The row key of an undeclared image.
 pub const DEFAULT_VARIANT_KEY: &str = "default";
 
-/// The requires and facets the metadata records for the image's base row: the
-/// declared requires when the variant block has them; else, when the declared
-/// `facets.accel` names a stack the markers do not show, only the vendor that
-/// stack implies; else the inferred ones.
+/// A declared `facets.accel` that the image's markers do not show requires only its vendor.
 pub fn effective(
     blocks: &ComputeBlocks,
     inferred: &Inferred,
@@ -76,15 +54,10 @@ pub fn effective(
     (requires, facets)
 }
 
-/// Whether the platform can select an image of this platform.
 pub fn selectable(os: &str, architecture: &str) -> bool {
     os == "linux" && architecture == "amd64"
 }
 
-/// The key derived for an image with no variant block: `default` when it is the
-/// only undeclared image on its platform (always, for a single image), else
-/// named for its stack (`cuda12`, `rocm6`, `cpu`); a platform the fleet cannot
-/// select is appended (`default-arm64v8`).
 pub fn synth_key(
     inferred: &Inferred,
     os: &str,
@@ -110,8 +83,7 @@ pub fn synth_key(
     key
 }
 
-/// The image's package label, when it is a JSON object (a malformed label is
-/// [`crate::image_check::check_labels`]' to report).
+/// A malformed label is [`crate::image_check::check_labels`]' to report.
 pub fn package_object(config: &ImageConfig) -> Option<Map<String, Value>> {
     match serde_json::from_str(config.labels.get(PACKAGE_LABEL)?) {
         Ok(Value::Object(package)) => Some(package),
@@ -119,9 +91,6 @@ pub fn package_object(config: &ImageConfig) -> Option<Map<String, Value>> {
     }
 }
 
-/// Check an image's compute variant: invalid `variant` and `profiles`
-/// declarations are failures; mismatches with CUDA/ROCm markers and the
-/// describe envelope are warnings.
 pub fn check_variant(config: &ImageConfig) -> CheckReport {
     let package = package_object(config).unwrap_or_default();
     let (blocks, mut report) = parse_compute_blocks(&package);

@@ -1,5 +1,3 @@
-//! The `requires` and `facets` maps of a declaration, and the key pattern.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -8,7 +6,6 @@ use serde_json::Value;
 use super::constraint::{Clause, dotted, parse_constraint};
 use super::quantity::{QuantityError, format_quantity, parse_quantity};
 
-/// The `requires` keys used for hardware matching.
 pub const REQUIRE_KEYS: [&str; 6] = [
     "accel.vendor",
     "accel.compute",
@@ -17,29 +14,22 @@ pub const REQUIRE_KEYS: [&str; 6] = [
     "accel.driver",
     "accel.vram",
 ];
-/// The `accel.vendor` values.
 pub const VENDORS: [&str; 2] = ["nvidia", "amd"];
-/// The facet keys a declaration may use.
 pub const FACET_KEYS: [&str; 3] = ["framework", "accel", "render"];
-/// The `facets.accel` values: the accelerator stack an image is built for.
 pub const ACCEL_FACETS: [&str; 3] = ["cpu", "cuda", "rocm"];
-/// The `facets.render` values: the GL backend an environment renders with.
 pub const RENDER_FACETS: [&str; 3] = ["osmesa", "egl", "none"];
-/// The longest variant, profile, or row key.
 pub const MAX_KEY_LEN: usize = 32;
 
 const NVIDIA_KEYS: [&str; 3] = ["accel.compute", "accel.cuda", "accel.driver"];
 
-/// One parsed `requires` entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Requirement {
-    /// `accel.vendor`.
     Vendor(String),
-    /// `accel.gfx`: the GPU's target must be one of these.
+    /// The GPU's target must be one of these.
     Targets(Vec<String>),
-    /// `accel.compute`, `accel.cuda`, `accel.driver`: every clause must hold.
+    /// Every clause must hold.
     Version(Vec<Clause>),
-    /// `accel.vram`: a minimum per GPU.
+    /// A minimum per GPU.
     MinBytes(u64),
 }
 
@@ -62,10 +52,8 @@ impl fmt::Display for Requirement {
     }
 }
 
-/// `requires` entries by key, in key order.
 pub type Requires = BTreeMap<String, Requirement>;
 
-/// Render `requires` as `accel.cuda>=12.4, accel.vendor=nvidia`.
 pub fn format_requires(requires: &Requires) -> String {
     requires
         .iter()
@@ -74,7 +62,6 @@ pub fn format_requires(requires: &Requires) -> String {
         .join(", ")
 }
 
-/// Render facets as `accel=cuda, framework=torch`.
 pub fn format_facets(facets: &BTreeMap<String, String>) -> String {
     facets
         .iter()
@@ -89,7 +76,6 @@ fn is_gfx_target(value: &str) -> bool {
     })
 }
 
-/// Parse one `requires` entry, with a diagnostic when it is refused.
 pub fn parse_requirement(key: &str, value: &Value) -> Result<Requirement, String> {
     match key {
         "accel.vendor" => match value.as_str() {
@@ -164,8 +150,6 @@ fn parse_vram(value: &Value) -> Result<Requirement, String> {
         })
 }
 
-/// The vendor-coherence rules on one `requires` map: NVIDIA keys under `amd`,
-/// `accel.gfx` under `nvidia`, and any hardware key without a vendor.
 pub(super) fn vendor_problems(keys: &BTreeSet<&str>, vendor: Option<&str>) -> Vec<String> {
     let mut problems = Vec::new();
     match vendor {
@@ -196,7 +180,6 @@ pub(super) fn vendor_problems(keys: &BTreeSet<&str>, vendor: Option<&str>) -> Ve
     problems
 }
 
-/// Parse a `requires` object as written: every entry and the vendor rules.
 pub(super) fn parse_requires(raw: &Value) -> (Requires, Vec<String>) {
     let Value::Object(entries) = raw else {
         return (
@@ -229,7 +212,6 @@ pub(super) fn requires_vendor(requires: &Requires) -> Option<&str> {
     }
 }
 
-/// Parse a `facets` object as written.
 pub(super) fn parse_facets(raw: &Value) -> (BTreeMap<String, String>, Vec<String>) {
     let Value::Object(entries) = raw else {
         return (BTreeMap::new(), vec!["facets is not an object".to_owned()]);
@@ -274,7 +256,6 @@ fn is_token(value: &str) -> bool {
         })
 }
 
-/// A variant, profile, or row key: `^[a-z0-9][a-z0-9-]{0,31}$`.
 pub fn valid_key(key: &str) -> bool {
     let mut bytes = key.bytes();
     key.len() <= MAX_KEY_LEN
@@ -284,7 +265,6 @@ pub fn valid_key(key: &str) -> bool {
         && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-/// The vendor a `facets.accel` value implies.
 pub(super) fn accel_vendor(accel: &str) -> Option<&'static str> {
     match accel {
         "cuda" => Some("nvidia"),

@@ -1,6 +1,3 @@
-//! `rlmesh registry publish`: assemble pushed per-variant images into one OCI
-//! image index and push it as a version.
-
 mod build;
 mod imagetools;
 mod media;
@@ -288,12 +285,9 @@ fn publish_manifest(
 
 #[derive(Debug)]
 enum ManifestPlan {
-    /// Build every variant, then publish.
     Build,
-    /// TARGET already holds the index assembled from the builds at the build tags
-    /// (each labelled as the file renders it), as an earlier publish that stopped
-    /// before pointing every tag leaves it: publish from those builds, pinned here,
-    /// without building.
+    /// TARGET already holds the index of these builds, as a publish that stopped before pointing
+    /// every tag leaves it: publish them without building.
     Finish(Vec<String>),
 }
 
@@ -313,7 +307,6 @@ fn manifest_plan(
         Unreadable(String),
         /// An earlier build of this variant, from the same label.
         Ours(Box<Child>),
-        /// Something else, at this digest.
         Other(String),
     }
     let builds: Vec<Build> = variants

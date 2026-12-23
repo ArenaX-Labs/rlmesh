@@ -660,7 +660,6 @@ impl From<BoardData> for rlmesh_session::host::BoardData {
     }
 }
 
-/// A duration flag: a number with `ms` or `s` (`250ms`, `1.5s`).
 fn duration(text: &str) -> Result<std::time::Duration, String> {
     let (number, scale) = if let Some(ms) = text.strip_suffix("ms") {
         (ms, 1e-3)
@@ -687,7 +686,6 @@ fn json_object(text: &str) -> Result<String, String> {
     }
 }
 
-/// A span flag: a number with `s`, `m`, `h` or `d` (`30m`, `14d`).
 fn span(text: &str) -> Result<std::time::Duration, String> {
     let wrong = || format!("{text:?}: a span with its unit, 90s, 30m, 2h or 14d");
     let unit = text.chars().last().ok_or_else(wrong)?;
@@ -705,8 +703,6 @@ fn span(text: &str) -> Result<std::time::Duration, String> {
     Ok(std::time::Duration::from_secs_f64(value * scale))
 }
 
-/// A size flag: a number with `B`, `KB`, `MB`, `GB` or `TB` (powers of
-/// 1000; `KiB` to `TiB` for powers of 1024).
 fn size(text: &str) -> Result<u64, String> {
     let wrong = || format!("{text:?}: a size with its unit, 500MB or 20GB");
     let upper = text.trim().to_ascii_uppercase();

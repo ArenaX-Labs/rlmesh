@@ -1,5 +1,3 @@
-//! `rlmesh eval run`: an evaluation on this machine, in Docker.
-
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -138,7 +136,6 @@ pub(crate) fn eval_run(
     Ok(runner.unwrap_or(i32::from(!failed.is_empty())))
 }
 
-/// `request` with every task that names no `workers` on one env container.
 fn one_worker_per_task(mut request: EvalRequest) -> EvalRequest {
     for task in &mut request.tasks {
         task.workers.get_or_insert(1);
@@ -146,8 +143,6 @@ fn one_worker_per_task(mut request: EvalRequest) -> EvalRequest {
     request
 }
 
-/// The request a model or env name stands for: an image reference as given,
-/// else a catalog name.
 fn request_name(name: &str) -> String {
     let reference = name.starts_with("docker://")
         || name.starts_with("sha256:")
@@ -161,7 +156,6 @@ fn request_name(name: &str) -> String {
     }
 }
 
-/// A request name as a person typed it.
 fn shown(name: &str) -> &str {
     name.strip_prefix(CATALOG_PREFIX).unwrap_or(name)
 }
@@ -201,9 +195,7 @@ fn build_request(
     Ok(json!({"models": models, "tasks": tasks}))
 }
 
-/// The task ids `asked` names on an env offering `offered`: a scenario as
-/// given, a group as each of its scenarios. An env without scenarios runs
-/// one task named after it.
+/// An env without scenarios runs one task named after it.
 fn expand_tasks(
     env: &str,
     offered: &[(String, Vec<String>)],
@@ -269,7 +261,6 @@ fn expand_tasks(
     Ok(tasks)
 }
 
-/// `all` when an image of the plan needs a GPU and Docker here has one.
 fn default_gpus(plan: &Plan, stderr: &mut impl Write) -> Result<Option<String>> {
     let mut needs = plan
         .models
@@ -452,7 +443,6 @@ fn route_seeds(plan: &Plan) -> BTreeMap<&str, Vec<i64>> {
         .collect()
 }
 
-/// What a request's model and env names run, resolved once each.
 struct Resolver<'a> {
     tag: &'a str,
     labelled: Option<Vec<Labelled>>,
@@ -460,7 +450,6 @@ struct Resolver<'a> {
     ids: BTreeMap<String, String>,
 }
 
-/// A local image whose package label names a catalog entry.
 struct Labelled {
     image: String,
     name: String,
@@ -541,10 +530,6 @@ impl<'a> Resolver<'a> {
     }
 }
 
-/// The image a request name runs, and how it was found. A catalog name
-/// (`prebuilt/<name>`) is the local image whose package label names it at
-/// `tag`, else a local image of exactly `<name>`, else the registry's; any
-/// other name is an image reference as given.
 fn locate(
     name: &str,
     tag: &str,
@@ -672,7 +657,6 @@ fn pull(image: &str) -> Result<()> {
     Ok(())
 }
 
-/// Whether Docker here can run `--gpus`: an `nvidia` runtime, or a CDI NVIDIA GPU.
 fn has_gpus(info: &Value) -> bool {
     info["Runtimes"].get("nvidia").is_some()
         || info["DiscoveredDevices"]
