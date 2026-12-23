@@ -134,3 +134,48 @@ fn a_hand_back_is_refused_with_nothing_parked_an_old_peer_or_the_robot_held() {
         "the hold stays"
     );
 }
+
+#[test]
+fn a_lease_that_only_ran_out_still_goes_back_to_whom_it_was_taken_from() {
+    enum Then {
+        Again,
+        Disarmed,
+        Another,
+    }
+    for then in [Then::Again, Then::Disarmed, Then::Another] {
+        let mut f = armed();
+        f.grant("model", "cmd1", 1).expect("model");
+        let lease = f.grant("operator", "cmd1", 2).expect("operator preempts");
+        f.auth.expire(lease.expires_ns + 1);
+        assert!(f.auth.lease(f.ch("cmd1")).is_none(), "ran out");
+        let now = lease.expires_ns + 2;
+        match then {
+            Then::Again => {}
+            Then::Disarmed => {
+                f.run("operator", Command::Disarm, now).expect("disarm");
+                f.run("operator", Command::Arm, now).expect("arm");
+            }
+            Then::Another => {
+                let other = f.grant("script", "cmd1", now).expect("a free part");
+                f.release("script", &other, now).expect("release");
+            }
+        }
+        let again = f.grant("operator", "cmd1", now).expect("free again");
+        let handed = hand_back(&mut f, &again, "model");
+        assert_eq!(handed.is_ok(), matches!(then, Then::Again), "{handed:?}");
+    }
+}
+
+#[test]
+fn a_hand_back_is_still_told_once_the_giver_has_left() {
+    let mut f = armed();
+    f.grant("model", "cmd1", 1).expect("model");
+    let cmd1 = f.grant("operator", "cmd1", 2).expect("operator preempts");
+    hand_back(&mut f, &cmd1, "model").expect("handed back");
+    f.run("operator", Command::Detach, 21).expect("detach");
+    let ended = |f: &Fixture| f.auth.snapshot(Vec::new(), 22).ended;
+    let told = ended(&f);
+    assert!(told.iter().any(|e| e.to == Some(pid("model"))), "{told:?}");
+    f.run("model", Command::Detach, 23).expect("detach");
+    assert_eq!(ended(&f), []);
+}

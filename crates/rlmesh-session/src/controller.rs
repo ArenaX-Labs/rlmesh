@@ -78,7 +78,7 @@ use crate::schedule::{RunEvent, StartSchedule};
 
 pub use self::bind::ControllerError;
 pub use self::config::{ControllerConfig, Resume, RunConfig, RunMode};
-pub use self::parking::Parked;
+pub use self::parking::{HandedBack, Parked};
 pub use self::run::{Predictor, RunError, Step, StepAction, sleep_until};
 pub use self::send::{SendError, Sent};
 

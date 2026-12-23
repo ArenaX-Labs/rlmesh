@@ -163,7 +163,11 @@ impl Authority {
         self.bindings.remove(id);
         self.needed.retain(|(p, _), _| p != id);
         self.held.remove(id);
-        self.ended.retain(|e| &e.lease.holder != id);
+        // One who is handed a part may read only the newest snapshot, after the giver left.
+        let roster = &self.roster;
+        let here = |who: &ParticipantId| who != id && roster.contains_key(who);
+        self.ended
+            .retain(|e| here(&e.lease.holder) || e.to.as_ref().is_some_and(here));
     }
 
     /// The owner changed `device`'s entry: its participants that embody a robot keep attached

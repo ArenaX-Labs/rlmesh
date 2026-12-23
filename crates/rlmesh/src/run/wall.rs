@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use rlmesh_session::SessionError;
 use rlmesh_session::address::Placed;
 use rlmesh_session::controller::{
-    Controller, ControllerConfig, ControllerError, RunConfig, RunError, SendError,
+    Controller, ControllerConfig, ControllerError, HandedBack, RunConfig, RunError, SendError,
 };
 pub use rlmesh_session::controller::{Resume, RunMode};
 use rlmesh_session::spec::Projection;
@@ -294,6 +294,26 @@ struct Release {
     watch: tokio::task::JoinHandle<()>,
 }
 
+fn given_back(HandedBack { to, not_to }: &HandedBack) -> String {
+    let names = |of: &[ParticipantId]| {
+        let names: Vec<String> = of.iter().map(ToString::to_string).collect();
+        names.join(", ")
+    };
+    let to = match (to.is_empty(), not_to.is_empty()) {
+        (true, true) => return ", and another run may move it now".into(),
+        (true, false) => String::new(),
+        (false, _) => format!(" to {}, which may move it now", names(to)),
+    };
+    match not_to.is_empty() {
+        true => to,
+        false => format!(
+            "{to}, but not to {0}, which this run took them from: start {0} again if it does not \
+             go on by itself",
+            names(not_to)
+        ),
+    }
+}
+
 impl Release {
     fn at_a_signal(
         controller: &Arc<Controller>,
@@ -312,9 +332,10 @@ impl Release {
                 return;
             }
             match controller.hand_back().await {
-                Ok(()) => tracing::warn!(
-                    "interrupted: the robot's parts are given back, and another run may move it \
-                     now. A second signal ends the program"
+                Ok(back) => tracing::warn!(
+                    "interrupted: the robot's parts are given back{}. A second signal ends the \
+                     program",
+                    given_back(&back)
                 ),
                 Err(err) => {
                     tracing::warn!(%err, "interrupted: giving the robot's parts back failed")

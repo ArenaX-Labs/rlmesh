@@ -280,10 +280,17 @@ impl Authority {
                         by_part: part,
                     }
                 }
-                None => AuthorityEvent::LeaseGranted {
-                    lease: lease.clone(),
-                    part,
-                },
+                None => {
+                    let ran_out = self.taken.get(channel).map(|t| t.token);
+                    match ran_out.filter(|t| self.ran_out(*channel, *t) == Some(from)) {
+                        Some(token) => self.retoken_taken(*channel, token, lease.token),
+                        None => _ = self.taken.remove(channel),
+                    }
+                    AuthorityEvent::LeaseGranted {
+                        lease: lease.clone(),
+                        part,
+                    }
+                }
             });
             granted.push(lease);
         }
@@ -458,9 +465,23 @@ impl Authority {
     }
 
     fn forget_taken(&mut self) {
-        let leases = &self.leases;
-        self.taken
-            .retain(|channel, t| leases.get(channel).is_some_and(|l| l.token == t.token));
+        let mut taken = std::mem::take(&mut self.taken);
+        taken.retain(|channel, t| match self.leases.get(channel) {
+            Some(lease) => lease.token == t.token,
+            None => self.ran_out(*channel, t.token).is_some(),
+        });
+        self.taken = taken;
+    }
+
+    /// Who held `channel` last, when it was under `token` and that lease only ran out.
+    fn ran_out(&self, channel: ChannelId, token: LeaseToken) -> Option<&ParticipantId> {
+        let last = self
+            .ended
+            .iter()
+            .rev()
+            .find(|e| e.lease.channel == channel)?;
+        (last.lease.token == token && last.reason.code == ReasonCode::HeartbeatLapse)
+            .then_some(&last.lease.holder)
     }
 
     pub(super) fn retoken_taken(&mut self, channel: ChannelId, from: LeaseToken, to: LeaseToken) {

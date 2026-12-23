@@ -16,7 +16,7 @@ use crate::schedule::{DropReason, PhaseAlign, RunEvent, RunStats, SkipReason, St
 
 use super::Controller;
 use super::config::{Resume, RunConfig, RunMode};
-use super::parking::HeldBy;
+use super::parking::{HandedBack, HeldBy};
 use super::send::{Packed, SendError, Sent, Under};
 use super::status::push_event;
 
@@ -697,7 +697,7 @@ impl Controller {
     /// # Errors
     ///
     /// The host could not be asked. The leases then lapse.
-    pub async fn hand_back(&self) -> Result<(), SessionError> {
+    pub async fn hand_back(&self) -> Result<HandedBack, SessionError> {
         self.leases.hand_back_each(&self.participant).await
     }
 

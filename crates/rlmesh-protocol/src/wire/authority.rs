@@ -478,8 +478,8 @@ pub struct AuthoritySnapshot {
     pub demands: Vec<Demand>,
     /// Why the mode is what it is.
     pub mode_reason: Reason,
-    /// The latest lease endings of holders still in the roster, oldest
-    /// first.
+    /// The latest lease endings, oldest first: of holders still in the roster, and those that
+    /// handed a part back to someone who is.
     pub ended: Vec<LeaseEnd>,
     /// The last entry into SAFE, DISARMED or ESTOP.
     pub last_stop: LastStop,

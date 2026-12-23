@@ -57,6 +57,7 @@ impl Authority {
                 epoch: self.epoch,
                 revision: self.revision + 1,
             };
+            self.taken.clear();
         }
         events.push(AuthorityEvent::ModeChanged {
             from: self.mode,
