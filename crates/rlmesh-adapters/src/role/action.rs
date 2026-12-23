@@ -570,8 +570,13 @@ fn check_unit(
         return Ok(None);
     }
     let factor = model_unit / delivered;
-    let means = |scale: f64| format!("1.0 from the model is {} in SI", tidy(model_unit * scale));
-    twice(
+    let means = |scale: f64| {
+        format!(
+            "1.0 from the model is {} in SI",
+            six_digits(model_unit * scale)
+        )
+    };
+    refuse_double_conversion(
         &format!("action role {}", quoted(role)),
         (model.scale, model.axis_scale.as_deref()),
         (model_unit, delivered),
@@ -596,7 +601,7 @@ fn check_unit(
 
 /// The unit is on the env's side of the scale, so a scale that already is the `factor` would
 /// convert twice, and either may be the one that was meant.
-pub(super) fn twice(
+pub(super) fn refuse_double_conversion(
     of: &str,
     (scale, axis_scale): (Option<f64>, Option<&[f64]>),
     (unit, delivered): (f64, f64),
@@ -611,8 +616,8 @@ pub(super) fn twice(
     if sizes.clone().count() == 0 || !sizes.clone().all(same) {
         return Ok(());
     }
-    let (once, both) = (tidy(factor.abs()), tidy(factor * factor));
-    let delivered = tidy(delivered);
+    let (once, both) = (six_digits(factor.abs()), six_digits(factor * factor));
+    let delivered = six_digits(delivered);
     Err(err(
         ErrorCode::ConventionMismatch,
         format!(
@@ -626,7 +631,7 @@ pub(super) fn twice(
     ))
 }
 
-pub(super) fn tidy(value: f64) -> f64 {
+pub(super) fn six_digits(value: f64) -> f64 {
     format!("{value:.5e}").parse().unwrap_or(value)
 }
 

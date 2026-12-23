@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use crate::advisory::Advisory;
-use crate::role::action::{ModelOutputs, tidy, twice};
+use crate::role::action::{ModelOutputs, refuse_double_conversion, six_digits};
 use crate::role::bind::{
     LeafKey, Projections, Result, check_geometry, check_provenance, err, seek,
 };
@@ -683,10 +683,10 @@ fn check_state_unit(
     let means = |scale: f64| {
         format!(
             "1.0 in SI reads as {} for the model",
-            tidy(scale / model_unit)
+            six_digits(scale / model_unit)
         )
     };
-    twice(
+    refuse_double_conversion(
         &format!("model input {at}: state role {}", quoted(role)),
         (component.scale, component.axis_scale.as_deref()),
         (model_unit, delivered),
