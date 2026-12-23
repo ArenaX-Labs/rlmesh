@@ -3032,5 +3032,21 @@ def test_polarity_unit_and_allow_go_through_json() -> None:
         input=adapt.Text(role=adapt.INSTRUCTION), output=action, allow=("flip_gripper",)
     )
     assert adapt.ModelSpec.from_json(spec.to_json()) == spec
-    with pytest.raises(ValueError, match="polarity must be"):
-        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, polarity="shut")  # pyright: ignore[reportArgumentType]
+
+
+@pytest.mark.parametrize(
+    ("given", "text"),
+    [
+        ({"polarity": "shut"}, "polarity must be 'open' or 'close'"),
+        ({"unit": 0}, "unit must be a positive number"),
+        ({"unit": "cm"}, "unit must be a number"),
+    ],
+    ids=["polarity", "zero unit", "unit in words"],
+)
+def test_a_wrong_polarity_or_unit_is_refused_on_both_sides(
+    given: dict[str, Any], text: str
+) -> None:
+    with pytest.raises(ValueError, match=text):
+        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, **given)
+    with pytest.raises(ValueError, match=text):
+        adapt.StateTag(adapt.GRIPPER_POS, **given)
