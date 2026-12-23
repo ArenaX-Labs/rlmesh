@@ -8,6 +8,7 @@ use rlmesh_adapters::v1::ENV_BRANCH_METADATA_KEY;
 use super::server::{EnvServer, EnvServerOptions, Publish, Tagged};
 use super::{Env, VectorEnv, VectorSeed};
 use crate::adapters::EnvTags;
+use crate::model::facade::CancelWatcher;
 use crate::spaces::Space;
 use crate::specs::value_to_json;
 use crate::value::repr::py_repr;
@@ -208,14 +209,15 @@ pub trait EnvFactoryExt: EnvFactory + sealed::Sealed {
     fn serve_async(
         &mut self,
         address: &str,
-        options: EnvFactoryServeOptions,
+        mut options: EnvFactoryServeOptions,
     ) -> impl std::future::Future<Output = Result<()>> {
         async move {
-            let cancel = options.cancel.clone();
-            let server = prepare_serve(self, address, &options, &crate::describe::Host::rust())?;
-            let watcher = cancel.map(|cancel| CancelWatcher::start(cancel, &server));
+            let cancels = crate::ext::subscribe_all(options.cancel.take())?;
+            let server = prepare_serve(self, address, &options, &crate::describe::Host::rust());
+            let server = crate::ext::or_cancelled(server, &cancels)?;
+            let watcher = CancelWatcher::start(cancels, server.shutdown_handle());
             let result = server.serve_async().await;
-            let cancelled = watcher.is_some_and(|watcher| watcher.stop());
+            let cancelled = watcher.stop();
             match result {
                 Ok(()) if cancelled => Err(Error::Cancelled),
                 other => other,
@@ -229,7 +231,7 @@ impl<F: EnvFactory> EnvFactoryExt for F {}
 pub(crate) fn serve_host<F: EnvFactory>(
     factory: &mut F,
     address: &str,
-    options: EnvFactoryServeOptions,
+    mut options: EnvFactoryServeOptions,
     host: &crate::describe::Host,
 ) -> Result<()> {
     if tokio::task::try_id().is_some() {
@@ -237,11 +239,12 @@ pub(crate) fn serve_host<F: EnvFactory>(
             "EnvFactoryExt::serve() blocks; call serve_async() from async code".to_string(),
         ));
     }
-    let cancel = options.cancel.clone();
-    let server = prepare_serve(factory, address, &options, host)?;
-    let watcher = cancel.map(|cancel| CancelWatcher::start(cancel, &server));
+    let cancels = crate::ext::subscribe_all(options.cancel.take())?;
+    let server = prepare_serve(factory, address, &options, host);
+    let server = crate::ext::or_cancelled(server, &cancels)?;
+    let watcher = CancelWatcher::start(cancels, server.shutdown_handle());
     let result = server.serve();
-    let cancelled = watcher.is_some_and(|watcher| watcher.stop());
+    let cancelled = watcher.stop();
     match result {
         Ok(()) if cancelled => Err(Error::Cancelled),
         other => other,
@@ -255,13 +258,6 @@ pub(crate) fn prepare_serve<F: EnvFactory>(
     host: &crate::describe::Host,
 ) -> Result<EnvServer> {
     let started = Instant::now();
-    if options
-        .cancel
-        .as_ref()
-        .is_some_and(crate::ext::CancelToken::take)
-    {
-        return Err(Error::Cancelled);
-    }
     check_branch_table::<F>()?;
     factory.prepare()?;
     let num_envs = options.num_envs.max(1);
@@ -350,50 +346,6 @@ fn variant_json(variant: &Variant) -> Result<serde_json::Value> {
         "params": value_to_json(&Value::Dict(variant.params.clone()))?,
         "metadata": value_to_json(&Value::Dict(variant.metadata.clone()))?,
     }))
-}
-
-struct CancelWatcher {
-    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    fired: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    thread: Option<std::thread::JoinHandle<()>>,
-}
-
-impl CancelWatcher {
-    fn start(cancel: crate::ext::CancelToken, server: &EnvServer) -> CancelWatcher {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicBool, Ordering};
-        let stop = Arc::new(AtomicBool::new(false));
-        let fired = Arc::new(AtomicBool::new(false));
-        let trigger = server.shutdown_handle();
-        let (stop_flag, fired_flag) = (Arc::clone(&stop), Arc::clone(&fired));
-        let thread = std::thread::Builder::new()
-            .name("rlmesh-cancel".to_string())
-            .spawn(move || {
-                while !stop_flag.load(Ordering::SeqCst) {
-                    if cancel.take() {
-                        fired_flag.store(true, Ordering::SeqCst);
-                        trigger.trigger("cancelled");
-                        return;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                }
-            })
-            .ok();
-        CancelWatcher {
-            stop,
-            fired,
-            thread,
-        }
-    }
-
-    fn stop(mut self) -> bool {
-        use std::sync::atomic::Ordering;
-        self.stop.store(true, Ordering::SeqCst);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-        self.fired.load(Ordering::SeqCst)
-    }
 }
 
 pub(crate) fn bind_discriminants<F: EnvFactory>(

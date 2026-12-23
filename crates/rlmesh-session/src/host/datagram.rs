@@ -274,10 +274,10 @@ impl BoardData {
     /// # Errors
     /// A value [`Self::parse`] refuses.
     pub fn from_env() -> Result<Option<Self>, String> {
-        match std::env::var(BOARD_DATA_VAR) {
-            Ok(text) if !text.is_empty() => Self::parse(&text, BOARD_DATA_VAR).map(Some),
-            _ => Ok(None),
-        }
+        crate::channel::env_text(BOARD_DATA_VAR)
+            .map_err(|err| err.to_string())?
+            .map(|text| Self::parse(&text, BOARD_DATA_VAR))
+            .transpose()
     }
 }
 

@@ -189,6 +189,16 @@ void a_factory_server_stops_with_its_token() {
   token.cancel();
   cancelled([&] { server.wait(2s); });
 }
+void a_start_that_fails_after_a_cancel_reports_the_cancel() {
+  ext::CancelToken token;
+  Factory factory;
+  factory.fire = &token;
+  factory.fail = true;
+  const auto options = with<EnvFactoryServeOptions>([&](auto& o) { o.cancel = token; });
+  cancelled([&] { ext::start(factory, ":0/env", options); });
+  factory.serve(":0/env", options);
+  CHECK(factory.builds == 2);
+}
 #ifndef _WIN32
 volatile std::sig_atomic_t handled = 0;
 void interrupted_runs() {
@@ -221,4 +231,5 @@ int main() {
   vector_calls();
   a_cancel_beats_the_answer();
   a_factory_server_stops_with_its_token();
+  a_start_that_fails_after_a_cancel_reports_the_cancel();
 }

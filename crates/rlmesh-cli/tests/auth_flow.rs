@@ -519,3 +519,59 @@ async fn registry_login_and_credential_helper_hand_docker_a_fresh_token() {
     );
     let _ = now_secs();
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_broken_variable_stops_only_the_commands_that_load_a_profile() {
+    use std::os::unix::ffi::OsStrExt;
+    let harness = Harness::new(Script::default()).await;
+    let state = harness.dir.path().join("state");
+    let state = state.to_str().unwrap();
+    let daemon = env!("CARGO_BIN_EXE_rlmeshd");
+    for var in ["RLMESH_API_KEY", "RLMESH_PLATFORM_URL"] {
+        let run = |bin: &str, args: &[&str]| {
+            let out = harness
+                .command(bin)
+                .args(args)
+                .env(var, std::ffi::OsStr::from_bytes(b"secret\xff"))
+                .env("PATH", "")
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+            assert!(!stderr.contains("secret"), "{args:?}: {stderr}");
+            (out.status.code(), stderr)
+        };
+        for (bin, args) in [
+            (RLMESH, &["--help"][..]),
+            (RLMESH, &["--version"]),
+            (RLMESH, &["version"]),
+            (RLMESH, &["host", "--help"]),
+            (RLMESH, &["devices", "--state-dir", state, "ls"]),
+            (daemon, &["--help"]),
+            (daemon, &["--version"]),
+        ] {
+            assert_eq!(run(bin, args), (Some(0), String::new()), "{bin} {args:?}");
+        }
+        for args in [["doctor", "image"], ["bench", "image"]] {
+            let (code, stderr) = run(RLMESH, &args);
+            assert_eq!(code, Some(1));
+            assert!(
+                stderr.contains("is docker installed?"),
+                "{args:?}: {stderr}"
+            );
+        }
+        for args in [
+            &["token"][..],
+            &["whoami"],
+            &["eval", "list"],
+            &["profile", "list"],
+        ] {
+            let (code, stderr) = run(RLMESH, args);
+            assert_eq!(code, Some(1));
+            assert!(
+                stderr.contains(&format!("{var} is not valid Unicode")),
+                "{stderr}"
+            );
+        }
+    }
+}

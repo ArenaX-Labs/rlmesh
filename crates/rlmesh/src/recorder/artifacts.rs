@@ -368,7 +368,7 @@ impl EpisodeArtifacts {
                 phase: "warmup".into(),
                 started_at,
                 ended_at,
-                duration_ms: (ended_at - started_at).num_milliseconds().max(0),
+                duration_ms: self.started.elapsed().as_millis() as i64,
                 env_id,
             });
         }

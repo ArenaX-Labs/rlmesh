@@ -30,6 +30,11 @@ fn served_timing_is_validated_and_loaded_timing_wins() {
         let refused = read(envelope).unwrap_err().to_string();
         assert!(refused.contains(&format!("{name} must be <=")), "{refused}");
     }
+    let refused = read(r#"{"model_spec":{"timing":{"execution":-1}}}"#).unwrap_err();
+    assert!(
+        refused.to_string().contains("timing.execution: -1"),
+        "{refused}"
+    );
 }
 
 #[test]
@@ -142,7 +147,7 @@ mod counted {
 
     const LIMIT: u32 = 8192;
 
-    fn contract() -> EnvContract {
+    pub(super) fn contract() -> EnvContract {
         let space = SpaceSpec {
             shape: vec![4],
             dtype: DType::Uint8,
@@ -260,6 +265,72 @@ mod counted {
                 );
             }
         }
+        cancel.cancel();
+    }
+}
+
+mod given_up {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use rlmesh_spaces::{EnvContract, SpaceValue};
+    use tokio_util::sync::CancellationToken;
+
+    use crate::lockstep::{ModelBinding, ModelService, ServedModel};
+    use crate::model::handler::{ModelHandler, ModelRouteSetup, ResolveOptions, RouteNeeds};
+    use crate::model::types::ModelObservation;
+
+    #[derive(Clone, Default)]
+    struct Releases(Arc<tokio::sync::Notify>);
+
+    #[async_trait::async_trait]
+    impl ModelRouteSetup for Releases {
+        async fn resolve_adapter(
+            &self,
+            _: &str,
+            _: &EnvContract,
+            _: ResolveOptions,
+        ) -> crate::Result<RouteNeeds> {
+            Ok(RouteNeeds::default())
+        }
+
+        async fn release_adapter(&self, _: &str) -> crate::Result<()> {
+            self.0.notify_one();
+            Ok(())
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl ModelHandler for Releases {
+        async fn predict(&mut self, _: ModelObservation) -> crate::Result<Vec<SpaceValue>> {
+            unreachable!("no predict")
+        }
+
+        fn route_setup(&self) -> Option<Arc<dyn ModelRouteSetup>> {
+            Some(Arc::new(self.clone()))
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_living_server_frees_the_routes_of_a_connection_its_driver_gave_up() {
+        let binding = ModelBinding::bind("127.0.0.1:0/given-up").await.unwrap();
+        let address = binding.address();
+        let releases = Releases::default();
+        let service = Arc::new(ModelService::new(releases.clone(), String::new()));
+        let cancel = CancellationToken::new();
+        tokio::spawn(binding.serve(service, Duration::from_secs(10), cancel.clone()));
+        let model = ServedModel::new(address, Duration::from_secs(10));
+        let routes = model.route_setup().unwrap();
+        routes
+            .resolve_adapter("a", &super::counted::contract(), ResolveOptions::default())
+            .await
+            .unwrap();
+        let held = super::super::locked(&model.remote.connection).clone();
+        held.unwrap().link.invalidate();
+        routes.release_adapter("a").await.unwrap();
+        tokio::time::timeout(Duration::from_secs(10), releases.0.notified())
+            .await
+            .expect("the server frees the route");
         cancel.cancel();
     }
 }

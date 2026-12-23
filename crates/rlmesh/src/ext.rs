@@ -303,10 +303,33 @@ impl CancelToken {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn take(&self) -> bool {
         let mut state = self.0.lock().unwrap_or_else(|err| err.into_inner());
         std::mem::take(&mut state.pending)
     }
+}
+
+/// Call it first in a serve: while another call shares the token, a cancel before it is lost.
+pub(crate) fn subscribe_all(
+    tokens: impl IntoIterator<Item = CancelToken>,
+) -> Result<Vec<CancelSubscription>> {
+    let cancels: Vec<_> = tokens.into_iter().map(|token| token.subscribe()).collect();
+    if cancels.iter().any(CancelSubscription::fired) {
+        return Err(crate::Error::Cancelled);
+    }
+    Ok(cancels)
+}
+
+/// A start that fails after a cancel reports the cancel, so that a caller's retry loop ends.
+pub(crate) fn or_cancelled<T>(started: Result<T>, cancels: &[CancelSubscription]) -> Result<T> {
+    started.map_err(|err| {
+        if cancels.iter().any(CancelSubscription::fired) {
+            crate::Error::Cancelled
+        } else {
+            err
+        }
+    })
 }
 
 impl CancelSubscription {

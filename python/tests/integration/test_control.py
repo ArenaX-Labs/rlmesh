@@ -674,7 +674,8 @@ def test_a_signal_cuts_no_stop_short_while_python_shuts_down(
         cart.process.send_signal(signal.SIGINT)
         cart.process.send_signal(signal.SIGTERM)
         cart.go_on()
-    assert cart.end() == 0, cart.errors
+    # Once every part is safe, a signal ends the program as it does without a loop.
+    assert cart.end() in (0, -signal.SIGTERM), cart.errors
     assert cart.after_the_last_turn() == STOPPED
 
 

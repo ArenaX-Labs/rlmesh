@@ -378,6 +378,16 @@ async fn invalid_pair_variables_are_errors_naming_them_and_blank_ones_are_unset(
         };
         assert!(err.to_string().contains(HOST_IDENTITY_VAR), "{err}");
     }
+    #[cfg(unix)]
+    {
+        use rlmesh_session::host::{BOARD_DATA_VAR, BoardData};
+        use std::os::unix::ffi::OsStrExt;
+        set(BOARD_DATA_VAR, std::ffi::OsStr::from_bytes(b"tcp\xff"));
+        let err = BoardData::from_env().unwrap_err();
+        // SAFETY: as above.
+        unsafe { std::env::remove_var(BOARD_DATA_VAR) };
+        assert!(err.contains(BOARD_DATA_VAR), "{err}");
+    }
     set(PQ_INTEGRITY_VAR, "maybe".as_ref());
     let err = pq_integrity_from_env().unwrap_err().to_string();
     assert!(err.contains(PQ_INTEGRITY_VAR), "{err}");

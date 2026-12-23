@@ -1423,6 +1423,15 @@ mod convention {
     }
 
     #[test]
+    fn describe_shows_a_state_parts_offset_after_its_scale_per_axis() {
+        let part = r#", "axis_scale": [2.0, 3.0], "offset": 0.5"#;
+        let described = resolve_pair("", "", "", "", "", part, "")
+            .expect("resolves")
+            .describe();
+        assert!(described.contains("(*[2.0,3.0] +0.5)"), "got:\n{described}");
+    }
+
+    #[test]
     fn a_reversed_gripper_command_is_refused_unless_flip_gripper_reflects_it() {
         let close = r#", "polarity": "close""#;
         let open = r#", "polarity": "open""#;

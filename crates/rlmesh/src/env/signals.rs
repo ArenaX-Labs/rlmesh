@@ -36,11 +36,13 @@ impl SignalScope {
 }
 
 /// What a signal stops.
+#[cfg(unix)]
 enum Stop {
     Serve(ShutdownTrigger),
     Run(crate::ext::CancelToken),
 }
 
+#[cfg(unix)]
 impl Stop {
     fn fire(&self, signal: &str) {
         match self {
@@ -105,7 +107,7 @@ pub(crate) fn stop_serves(signal: &str) {
 }
 
 /// The signal that came while a robot loop holds them and the program handles it not, once.
-pub(crate) fn taken() -> Option<libc::c_int> {
+pub(crate) fn taken() -> Option<std::ffi::c_int> {
     #[cfg(unix)]
     return unix::taken();
     #[cfg(not(unix))]
@@ -120,11 +122,11 @@ pub(crate) fn take_interrupt() {
 }
 
 /// Ends the process by `signal`'s default action.
-pub(crate) fn end_by(signal: libc::c_int) {
+pub(crate) fn end_by(signal: std::ffi::c_int) {
     #[cfg(unix)]
     unix::raise_default(signal);
     #[cfg(not(unix))]
-    let _ = signal;
+    std::process::exit(128 + signal);
 }
 
 /// Interrupts the system call the thread `ident` (a `pthread_t`) waits in.

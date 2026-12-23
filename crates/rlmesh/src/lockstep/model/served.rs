@@ -58,14 +58,44 @@ fn routes_of(request: &ModelRequest) -> Vec<&str> {
 }
 
 impl Remote {
+    /// The connection it holds, once it has let go of one that is no longer open: the server
+    /// may live, and keeps that one's routes for as long as somebody holds it.
+    fn open(&self) -> Option<Arc<ModelConnection>> {
+        let mut held = locked(&self.connection);
+        let gone = held.take_if(|connection| !connection.link.is_open());
+        let open = held.clone();
+        drop(held);
+        drop(gone);
+        open
+    }
+
+    /// The answer to a request on a route that was resolved on another connection than `on`, which
+    /// the server then no longer holds.
+    fn stale(&self, request: &ModelRequest, on: Option<u64>) -> Option<Result<ModelReply, Lost>> {
+        let route = routes_of(request).into_iter().find(|route| {
+            locked(&self.resolved)
+                .get(*route)
+                .is_some_and(|at| Some(*at) != on)
+        })?;
+        Some(match request {
+            ModelRequest::Reset { .. } => Ok(ModelReply::Done),
+            ModelRequest::Release { .. } => {
+                locked(&self.resolved).remove(route);
+                Ok(ModelReply::Done)
+            }
+            _ => Err(Lost::Other(Error::Connection(format!(
+                "route {route:?} was resolved on a connection to the served model at {} that was \
+                 lost, and the model may have lost its state: resolve the route again",
+                rlmesh_session::address::redact(&self.address)
+            )))),
+        })
+    }
+
     async fn connection(&self) -> Result<Arc<ModelConnection>, Error> {
         rlmesh_session::transport::refuse_forked_child()
             .map_err(|err| Error::Runtime(err.to_string()))?;
-        if let Some(open) = locked(&self.connection)
-            .as_ref()
-            .filter(|c| c.link.is_open())
-        {
-            return Ok(Arc::clone(open));
+        if let Some(open) = self.open() {
+            return Ok(open);
         }
         let policy = self.policy()?;
         let shared = super::link::shared(&self.address, self.timeout, &policy).await?;
@@ -128,30 +158,15 @@ impl Remote {
         let describe = matches!(request, ModelRequest::Describe);
         let predict = matches!(request, ModelRequest::Predict(_));
         let deadline = *locked(&self.deadline);
+        let open = self.open().map(|connection| connection.link.id());
+        if let Some(answer) = self.stale(&request, open) {
+            return answer;
+        }
         let connection = self.connection().await?;
         let on = connection.link.id();
-        if let ModelRequest::Release { route } = &request
-            && locked(&self.resolved)
-                .get(route)
-                .is_some_and(|at| *at != on)
-        {
-            locked(&self.resolved).remove(route);
-            return Ok(ModelReply::Done);
-        }
-        let stale = routes_of(&request)
-            .into_iter()
-            .find(|route| {
-                locked(&self.resolved)
-                    .get(*route)
-                    .is_some_and(|at| *at != on)
-            })
-            .map(str::to_owned);
-        if let Some(route) = stale {
-            return Err(Lost::Other(Error::Connection(format!(
-                "route {route:?} was resolved on a connection to the served model at {} that was \
-                 lost, and the model may have lost its state: resolve the route again",
-                rlmesh_session::address::redact(&self.address)
-            ))));
+        // It may be another one than was open just now.
+        if let Some(answer) = self.stale(&request, Some(on)) {
+            return answer;
         }
         let resolving = match &request {
             ModelRequest::Resolve(resolve) => Some(resolve.route.clone()),
@@ -359,21 +374,21 @@ pub(crate) fn envelope_execution_horizon(envelope: &str) -> Result<Option<u32>, 
     }
     let envelope: serde_json::Value = serde_json::from_str(envelope)
         .map_err(|why| Error::Protocol(format!("model describe envelope: {why}")))?;
-    let declared = |pointer: &str| {
+    let declared = |name: &str, pointer: &str| {
         envelope
             .pointer(pointer)
             .filter(|v| !v.is_null())
             .map(|value| {
                 value.as_u64().map(i128::from).ok_or_else(|| {
-                    Error::invalid_argument(format!("invalid model execution_horizon: {value}"))
+                    Error::invalid_argument(format!("invalid model {name}: {value}"))
                 })
             })
             .transpose()
     };
-    let loaded = declared("/execution_horizon")?;
+    let loaded = declared("execution_horizon", "/execution_horizon")?;
     let timing = match loaded {
         Some(_) => None,
-        None => declared("/model_spec/timing/execution")?,
+        None => declared("timing.execution", "/model_spec/timing/execution")?,
     };
     if loaded.or(timing).is_none() {
         return Ok(None);

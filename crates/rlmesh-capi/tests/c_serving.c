@@ -291,6 +291,17 @@ static void rejected_output_tests(State* original) {
   drive(owner);
   stop(owner);
   CHECK(s.env_closes == 4 && s.env_frees == 6);
+  s.returned_env = NULL;
+  CHECK(rlmesh_ext_cancel_token_new(&s.cancel) == RLMESH_OK);
+  RLMeshEnvFactoryServeOptions o = RLMESH_ENV_FACTORY_SERVE_OPTIONS_INIT;
+  o.cancel = s.cancel;
+  s.cancel_make = s.fail_after_make = s.makes + 1;
+  CHECK(rlmesh_ext_env_factory_start(f, ":0/env", &o, &server) == RLMESH_ERR_CANCELLED && !server);
+  CHECK(s.makes == s.cancel_make);
+  s.cancel_make = s.fail_after_make = s.makes + 1;
+  CHECK(rlmesh_env_factory_serve(f, ":0/env", &o) == RLMESH_ERR_CANCELLED);
+  CHECK(s.makes == s.cancel_make);
+  rlmesh_ext_cancel_token_free(s.cancel);
   rlmesh_env_factory_free(f);
 }
 static void start_tests(State* s) {

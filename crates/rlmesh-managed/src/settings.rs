@@ -2,6 +2,7 @@
 //! where the profile files live, and an API key and its platform that bypass
 //! profiles.
 
+use super::Error;
 use super::http::normalize_base_url;
 
 use std::fmt;
@@ -36,21 +37,31 @@ impl fmt::Debug for Settings {
 impl Settings {
     /// Reads `RLMESH_CONFIG_DIR`, `RLMESH_DATA_DIR`, `RLMESH_API_KEY` and
     /// `RLMESH_PLATFORM_URL`; blank values are unset.
-    pub fn from_env() -> Self {
-        let var = |name: &str| {
-            std::env::var(name)
-                .ok()
-                .map(|value| value.trim().to_owned())
-                .filter(|value| !value.is_empty())
+    ///
+    /// # Errors
+    /// Naming a key or URL variable that is not valid Unicode, never its value.
+    pub fn from_env() -> Result<Self, Error> {
+        let var = |name: &str| match std::env::var(name) {
+            Ok(text) => Ok(Some(text.trim().to_owned()).filter(|text| !text.is_empty())),
+            Err(std::env::VarError::NotPresent) => Ok(None),
+            Err(std::env::VarError::NotUnicode(_)) => {
+                Err(Error(anyhow::anyhow!("{name} is not valid Unicode")))
+            }
         };
-        Self {
-            config_dir: var("RLMESH_CONFIG_DIR").map(PathBuf::from),
-            data_dir: var("RLMESH_DATA_DIR").map(PathBuf::from),
-            api_key: var("RLMESH_API_KEY"),
-            platform_url: var("RLMESH_PLATFORM_URL")
+        let dir = |name: &str| match std::env::var_os(name)?.into_string() {
+            Ok(text) => Some(text.trim().to_owned())
+                .filter(|text| !text.is_empty())
+                .map(PathBuf::from),
+            Err(raw) => Some(PathBuf::from(raw)),
+        };
+        Ok(Self {
+            config_dir: dir("RLMESH_CONFIG_DIR"),
+            data_dir: dir("RLMESH_DATA_DIR"),
+            api_key: var("RLMESH_API_KEY")?,
+            platform_url: var("RLMESH_PLATFORM_URL")?
                 .map(|value| normalize_base_url(&value))
                 .filter(|value| !value.is_empty()),
-        }
+        })
     }
 
     /// Settings confined to the given directories, for a test harness or a
@@ -74,6 +85,27 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    #[allow(unsafe_code)]
+    fn a_key_or_url_that_is_not_unicode_is_refused_by_name_and_a_directory_is_kept() {
+        use std::os::unix::ffi::OsStrExt;
+        let bytes = std::ffi::OsStr::from_bytes(b"/secret\xff");
+        // SAFETY: nextest runs each test in a process of its own.
+        unsafe { std::env::set_var("RLMESH_DATA_DIR", bytes) };
+        let settings = Settings::from_env().unwrap();
+        assert_eq!(settings.data_dir, Some(PathBuf::from(bytes)));
+        for var in ["RLMESH_API_KEY", "RLMESH_PLATFORM_URL"] {
+            // SAFETY: as above.
+            unsafe { std::env::set_var(var, bytes) };
+            let err = Settings::from_env().unwrap_err();
+            assert_eq!(err.to_string(), format!("{var} is not valid Unicode"));
+            assert!(!format!("{err:?}").contains("secret"));
+            // SAFETY: as above.
+            unsafe { std::env::remove_var(var) };
+        }
+    }
 
     #[test]
     fn isolated_settings_take_their_directories_and_an_api_key() {

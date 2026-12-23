@@ -27,7 +27,7 @@ pub(crate) use serve::run_local;
 use calls::Resolved;
 use erased::Erased;
 pub(crate) use erased::check_native_chunk;
-use serve::serve_blocking;
+pub(super) use serve::serve_blocking;
 
 const SERVE_GRACE: Duration = Duration::from_secs(5);
 
@@ -302,7 +302,7 @@ impl Model {
     pub(crate) fn serve_host(
         &self,
         address: &str,
-        options: ModelServeOptions,
+        mut options: ModelServeOptions,
         foreground: bool,
     ) -> Result<()> {
         if crate::env::server::in_async_context() {
@@ -311,7 +311,8 @@ impl Model {
             ));
         }
         self.shared().check_not_reentrant("serve()")?;
-        serve_blocking(self.shared(), address, options, foreground, None)
+        let cancels = crate::ext::subscribe_all(options.cancel.take())?;
+        serve_blocking(self.shared(), address, options, foreground, cancels)
     }
 
     /// The async twin of [`serve`](Model::serve): installs no signal handlers. Dropping the
@@ -320,32 +321,22 @@ impl Model {
     pub fn serve_async(
         &self,
         address: &str,
-        options: ModelServeOptions,
+        mut options: ModelServeOptions,
     ) -> impl std::future::Future<Output = Result<()>> + Send + 'static {
         let shared = Arc::clone(self.shared());
         let address = address.to_string();
         async move {
             shared.check_not_reentrant("serve_async()")?;
-            if options
-                .cancel
-                .as_ref()
-                .is_some_and(crate::ext::CancelToken::take)
-            {
-                return Err(Error::Cancelled);
-            }
             let dropped = crate::ext::CancelToken::new();
-            let guard = DropCancels(Some(dropped.clone()));
+            let cancels = crate::ext::subscribe_all(
+                options.cancel.take().into_iter().chain([dropped.clone()]),
+            )?;
+            let guard = DropCancels(Some(dropped));
             let (tx, rx) = tokio::sync::oneshot::channel();
             std::thread::Builder::new()
                 .name("rlmesh-model-server".to_string())
                 .spawn(move || {
-                    let _ = tx.send(serve_blocking(
-                        &shared,
-                        &address,
-                        options,
-                        false,
-                        Some(dropped),
-                    ));
+                    let _ = tx.send(serve_blocking(&shared, &address, options, false, cancels));
                 })
                 .map_err(|err| {
                     Error::Internal(format!("failed to spawn the server thread: {err}"))
@@ -385,24 +376,20 @@ pub(crate) struct CancelWatcher {
 
 impl CancelWatcher {
     pub(crate) fn start(
-        tokens: Vec<crate::ext::CancelToken>,
+        cancels: Vec<crate::ext::CancelSubscription>,
         trigger: ShutdownTrigger,
     ) -> CancelWatcher {
-        let tokens: Vec<_> = tokens
-            .iter()
-            .map(crate::ext::CancelToken::subscribe)
-            .collect();
         let stop = Arc::new(AtomicBool::new(false));
         let fired = Arc::new(AtomicBool::new(false));
         let (stop_flag, fired_flag) = (Arc::clone(&stop), Arc::clone(&fired));
-        let thread = if tokens.is_empty() {
+        let thread = if cancels.is_empty() {
             None
         } else {
             std::thread::Builder::new()
                 .name("rlmesh-cancel".to_string())
                 .spawn(move || {
                     while !stop_flag.load(Ordering::SeqCst) {
-                        if tokens.iter().any(crate::ext::CancelSubscription::fired) {
+                        if cancels.iter().any(crate::ext::CancelSubscription::fired) {
                             fired_flag.store(true, Ordering::SeqCst);
                             trigger.trigger("cancelled");
                             return;

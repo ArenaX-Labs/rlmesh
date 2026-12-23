@@ -36,11 +36,7 @@ async fn main() -> std::process::ExitCode {
 }
 
 async fn run(args: Args) -> Result<(), String> {
-    let config = Config::from_args_and_env(
-        args,
-        std::env::var("RLMESH_GATEWAY_TOKEN").ok(),
-        std::env::var(rlmesh_session::gateway::ADDRESS_VAR).ok(),
-    )?;
+    let config = Config::from_env(args)?;
     let tls = match &config.tls {
         Some((cert, key)) => Some(tls::load_config(cert, key)?),
         None => None,

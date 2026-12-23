@@ -67,8 +67,8 @@ pub struct StatePiece {
     /// The output axis names (the model's labels when it declared them, else
     /// the env's), and the env leaf's own labels, for `describe`.
     pub labels: Option<Vec<String>>,
-    /// The constant this piece contributes instead of reading the env, with
-    /// `scale`/`offset` already folded in. `None` means a real env source.
+    /// The constant this piece contributes instead of reading the env, before
+    /// `axis_scale` and `axis_offset`. `None` means a real env source.
     pub fill: Option<f64>,
     /// The *absent* optional role a set `fill` stands in for (fabricated data
     /// the fit report confesses, by name), or `None` for a declared constant

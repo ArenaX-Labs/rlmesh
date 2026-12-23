@@ -96,11 +96,16 @@ impl VectorizationMode {
     }
 }
 
+/// A value that is not valid Unicode counts as set, so no default takes its place.
+fn env_text(name: &str) -> Option<String> {
+    std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
+}
+
 impl SandboxOptions {
     pub fn resolved_base_image(&self) -> String {
         self.base_image
             .clone()
-            .or_else(|| std::env::var("RLMESH_SANDBOX_BASE_IMAGE").ok())
+            .or_else(|| env_text("RLMESH_SANDBOX_BASE_IMAGE"))
             .filter(|value| !value.trim().is_empty())
             .unwrap_or_else(|| DEFAULT_BASE_IMAGE.to_string())
     }
@@ -111,7 +116,7 @@ impl SandboxOptions {
     pub fn resolved_build_memory(&self) -> Option<String> {
         self.build_memory
             .clone()
-            .or_else(|| std::env::var("RLMESH_SANDBOX_BUILD_MEMORY").ok())
+            .or_else(|| env_text("RLMESH_SANDBOX_BUILD_MEMORY"))
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
     }
@@ -121,9 +126,7 @@ impl SandboxOptions {
             .rlmesh_package
             .clone()
             .or_else(|| {
-                std::env::var("RLMESH_SANDBOX_RLMESH_PACKAGE")
-                    .ok()
-                    .filter(|value| !value.trim().is_empty())
+                env_text("RLMESH_SANDBOX_RLMESH_PACKAGE").filter(|value| !value.trim().is_empty())
             })
             .unwrap_or_else(default_rlmesh_package);
 
@@ -465,6 +468,18 @@ mod tests {
             assert!(!shown.contains(&key), "{}", shown.replace(&key, "<KEY>"));
             assert!(shown.contains("#…"));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[allow(unsafe_code)]
+    fn an_image_variable_that_is_not_unicode_does_not_mean_the_default_image() {
+        use std::os::unix::ffi::OsStrExt;
+        let bytes = std::ffi::OsStr::from_bytes(b"python:3.12\xff");
+        // SAFETY: nextest runs each test in a process of its own.
+        unsafe { std::env::set_var("RLMESH_SANDBOX_BASE_IMAGE", bytes) };
+        let image = SandboxOptions::default().resolved_base_image();
+        assert_eq!(image, "python:3.12\u{fffd}");
     }
 
     #[test]

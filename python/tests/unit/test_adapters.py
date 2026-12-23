@@ -3157,6 +3157,8 @@ def test_previous_is_an_action_source_state_part_that_round_trips() -> None:
         adapt.State(adapt.ACTION_JOINT_POS, source="action", scale=0.5)
     with pytest.raises(ValueError, match="carries only part/labels/dim/fill"):
         adapt.State(adapt.ACTION_JOINT_POS, source="action", optional=True)
+    with pytest.raises(ValueError, match="carries only part/labels/dim/fill"):
+        adapt.State(adapt.ACTION_GRIPPER, source="action", polarity="open")
     with pytest.raises(ValueError, match="'observation' or 'action'"):
         adapt.State(adapt.ACTION_JOINT_POS, source="sideways")  # type: ignore[arg-type]
     assert adapt.Previous(adapt.ACTION_JOINT_POS, fill=1.0).fill == 1.0

@@ -130,6 +130,8 @@ impl std::fmt::Debug for Args {
 /// The variable a keyed session address comes from (or `--address-file`).
 pub const ADDRESS_VAR: &str = "RLMESH_GATEWAY_ADDRESS";
 
+const TOKEN_VAR: &str = "RLMESH_GATEWAY_TOKEN";
+
 fn key_on_argv(flag: &str, instead: &str) -> String {
     format!(
         "{flag} carries the session's key (`#…`), and the command line is world-readable: \
@@ -170,6 +172,13 @@ pub fn parse_priority(name: &str) -> Result<PriorityClass, String> {
 }
 
 impl Config {
+    /// Resolves `args`, with the page token and the session's address from this process's
+    /// environment.
+    pub fn from_env(args: Args) -> Result<Self, String> {
+        let var = |name| crate::channel::env_text(name).map_err(|err| err.to_string());
+        Self::from_args_and_env(args, var(TOKEN_VAR)?, var(ADDRESS_VAR)?)
+    }
+
     /// Resolves `args`, with the page token from the environment
     /// (`env_token`) unless `--token-file` names one.
     pub fn from_args(args: Args, env_token: Option<String>) -> Result<Self, String> {
@@ -339,6 +348,22 @@ mod tests {
         assert_eq!(c.policy.max_message_bytes, 65536);
         assert_eq!(c.max_priority, PriorityClass::Model, "operator is opt-in");
         assert_eq!(c.address.session.to_string(), SESSION);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[allow(unsafe_code)]
+    fn a_token_or_address_variable_that_is_not_unicode_is_refused_by_name() {
+        use std::os::unix::ffi::OsStrExt;
+        let bytes = std::ffi::OsStr::from_bytes(b"0123456789abcdef\xff");
+        for var in [TOKEN_VAR, ADDRESS_VAR] {
+            // SAFETY: nextest runs each test in a process of its own.
+            unsafe { std::env::set_var(var, bytes) };
+            let err = Config::from_env(args("")).expect_err("refused");
+            assert!(err.contains(var) && err.contains("Unicode"), "{err}");
+            // SAFETY: as above.
+            unsafe { std::env::remove_var(var) };
+        }
     }
 
     #[test]
