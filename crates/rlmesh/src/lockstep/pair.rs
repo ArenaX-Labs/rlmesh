@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -31,6 +31,7 @@ use crate::lockstep::map::GymMap;
 use crate::lockstep::served::{GymEnv, Served};
 use crate::lockstep::session::{GYM_HZ, ServeOptions, env_info, uuid_suffix};
 use crate::lockstep::stop;
+use crate::per_process::PerProcess;
 
 mod admit;
 
@@ -107,13 +108,9 @@ struct InProcess {
     bound: HashMap<String, Arc<Slot>>,
 }
 
-fn in_process() -> &'static Mutex<InProcess> {
-    static IN_PROCESS: OnceLock<Mutex<InProcess>> = OnceLock::new();
-    IN_PROCESS.get_or_init(Mutex::default)
-}
-
 fn lock_in_process() -> std::sync::MutexGuard<'static, InProcess> {
-    in_process().lock().unwrap_or_else(PoisonError::into_inner)
+    static IN_PROCESS: PerProcess<Mutex<InProcess>> = PerProcess::new();
+    IN_PROCESS.lock()
 }
 
 /// Past it the oldest goes: a run whose setup failed before binding may never give its own back.

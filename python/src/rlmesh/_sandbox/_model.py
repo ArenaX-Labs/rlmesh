@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import threading
 from typing import TYPE_CHECKING, Any, NoReturn
 
@@ -7,6 +8,7 @@ from .._upgrade import removed
 from . import _docker
 from ._sources import looks_like_gym_id
 from .session import (
+    OF_ANOTHER_PROCESS,
     SANDBOX_REMOTE_CONNECT_TIMEOUT_SECONDS,
     SandboxRuntime,
     container_stopped,
@@ -70,6 +72,8 @@ class SandboxModel:
     first. :meth:`run` also takes a :class:`~rlmesh.SandboxEnv`.
     """
 
+    _process: int | None = None
+
     def __init__(
         self,
         source: object,
@@ -93,12 +97,15 @@ class SandboxModel:
         self._model: ModelBase[Any, Any] | None = None
         self._closed = False
         self._serving = threading.Lock()
+        self._process = os.getpid()
 
     def serve(self) -> SandboxModel:
         """Start the container and return once the model answers; a running one is kept.
 
         One that does not answer is stopped before the error is raised.
         """
+        if self._process not in (None, os.getpid()):
+            raise RuntimeError(OF_ANOTHER_PROCESS.format("SandboxModel"))
         with self._serving:
             return self._serve()
 
@@ -204,7 +211,9 @@ class SandboxModel:
         return self._container_id
 
     def shutdown(self) -> None:
-        """Stop the container, if one runs."""
+        """Stop the container, if one runs. A forked child leaves its parent's alone."""
+        if self._process not in (None, os.getpid()):
+            return
         if self._model is not None:
             self._model.close()
             self._model = None

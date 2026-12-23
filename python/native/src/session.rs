@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use rlmesh::binding::PerProcess;
 use rlmesh_session::address::Address;
 use rlmesh_session::sdk::EmbeddedHost;
 
@@ -50,7 +51,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
 /// Installs the log subscriber too, so that a session's warnings reach stderr.
 pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
-    static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+    static RUNTIME: PerProcess<tokio::runtime::Runtime> = PerProcess::new();
     RUNTIME.get_or_init(|| {
         crate::telemetry::init_tracing("session");
         tokio::runtime::Builder::new_multi_thread()

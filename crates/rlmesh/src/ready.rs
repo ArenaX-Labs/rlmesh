@@ -1,7 +1,7 @@
 #![allow(missing_docs)]
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, PoisonError, RwLock};
 
 pub const READY_FILE_ENV: &str = "RLMESH_READY_FILE";
 
@@ -71,11 +71,12 @@ impl Announce {
 
 type Hook = Arc<dyn Fn(&Ready) + Send + Sync>;
 
-static HOOK: Mutex<Option<Hook>> = Mutex::new(None);
+/// A lock that another thread reads under at a fork can still be read in the child.
+static HOOK: RwLock<Option<Hook>> = RwLock::new(None);
 
 /// `None` clears it.
 pub fn set_ready_hook(hook: Option<Hook>) {
-    *HOOK.lock().unwrap_or_else(PoisonError::into_inner) = hook;
+    *HOOK.write().unwrap_or_else(PoisonError::into_inner) = hook;
 }
 
 pub fn ready_file_from_env() -> Option<PathBuf> {
@@ -96,7 +97,7 @@ impl Drop for Announced {
 }
 
 pub(crate) fn announce(ready: &Ready, file: Option<PathBuf>) -> Announced {
-    let hook = HOOK.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let hook = HOOK.read().unwrap_or_else(PoisonError::into_inner).clone();
     if let Some(hook) = hook {
         hook(ready);
     }

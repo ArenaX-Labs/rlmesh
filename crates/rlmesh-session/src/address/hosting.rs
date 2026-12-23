@@ -304,6 +304,7 @@ async fn open_client_tuned(
     one_link: bool,
     tuning: TransportTuning,
 ) -> Result<Transport, SessionError> {
+    crate::transport::refuse_forked_child()?;
     let delayed = async {
         tokio::time::sleep(PROBE_AFTER).await;
         while !listening(base).await {

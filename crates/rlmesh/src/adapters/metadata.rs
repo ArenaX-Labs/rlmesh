@@ -1,4 +1,5 @@
 use super::core;
+use crate::per_process::PerProcess;
 use crate::specs::{json_to_value, value_to_json};
 use crate::{Error, Metadata, Result, Value};
 use serde::{Serialize, de::DeserializeOwned};
@@ -24,13 +25,10 @@ pub(crate) fn checked<T: Serialize + DeserializeOwned + PartialEq>(spec: &T) -> 
 
 /// Once in the process: a factory hands the same tags over for every env it makes.
 pub(crate) fn warn_unknown_words(declaration: &impl Serialize) -> Result<()> {
-    static WARNED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    static WARNED: PerProcess<Mutex<BTreeSet<String>>> = PerProcess::new();
     let json = serde_json::to_value(declaration).map_err(err)?;
     let mut fresh = core::unknown_words(&json);
-    fresh.retain(|text| {
-        let mut warned = WARNED.lock().unwrap_or_else(|err| err.into_inner());
-        warned.insert(text.clone())
-    });
+    fresh.retain(|text| WARNED.lock().insert(text.clone()));
     fresh
         .into_iter()
         .try_for_each(|text| crate::warnings::warn(crate::WarningCategory::UserWarning, text))

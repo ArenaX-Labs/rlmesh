@@ -172,6 +172,7 @@ mod lock;
 #[doc(hidden)]
 pub mod lockstep;
 mod model;
+mod per_process;
 pub mod prelude;
 mod ready;
 pub mod recorder;

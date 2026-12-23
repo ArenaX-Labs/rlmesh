@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import importlib
 import os
 import sys
 import time
@@ -26,6 +27,10 @@ if TYPE_CHECKING:
     from ._models.base import ModelBase
     from ._server import EnvServer
 
+#: Every model of this process, by ``id``, held weakly: one may not be hashable.
+living_models: weakref.WeakValueDictionary[int, ModelBase[Any, Any]] = (
+    weakref.WeakValueDictionary()
+)
 #: Models serving in this process, by ``id``, held weakly.
 serving_models: weakref.WeakValueDictionary[int, ModelBase[Any, Any]] = (
     weakref.WeakValueDictionary()
@@ -122,12 +127,32 @@ def _what_runs(threads: list[int]) -> str:
 _ = atexit.register(_at_exit)
 
 
+def _finish_imports() -> None:
+    """Wait for the modules of ours that another thread is importing, as a first run does.
+
+    A forked child would wait for that thread for ever.
+    """
+    locks = getattr(sys.modules.get("importlib._bootstrap"), "_module_locks", {})
+    waited: set[str] = set()
+    while names := {name for name in list(locks) if _is_ours(name)} - waited:
+        for name in names:
+            with contextlib.suppress(Exception):
+                importlib.import_module(name)
+        waited |= names
+
+
+def _is_ours(name: object) -> bool:
+    return isinstance(name, str) and name.startswith("rlmesh.")
+
+
 def _forget() -> None:
     # They run on the parent's threads, which a forked child does not have.
     bindings.clear()
     serving_models.clear()
     env_servers.clear()
+    for model in list(living_models.values()):
+        model._renew_in_child()  # pyright: ignore[reportPrivateUsage]
 
 
 if hasattr(os, "register_at_fork"):
-    os.register_at_fork(after_in_child=_forget)
+    os.register_at_fork(before=_finish_imports, after_in_child=_forget)

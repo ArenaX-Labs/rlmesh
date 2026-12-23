@@ -8,6 +8,7 @@ use pyo3::types::{PyAny, PyTuple};
 use pyo3_stub_gen::derive::{gen_methods_from_python, gen_stub_pyclass};
 #[cfg(feature = "stub-gen")]
 use pyo3_stub_gen::inventory::submit;
+use rlmesh::binding::PerProcess;
 use rlmesh::binding::env::{CoreConnect, EnvClientCore, VectorResetResult, VectorStepResult};
 use rlmesh_spaces::spaces::SpaceSpec;
 
@@ -31,32 +32,27 @@ pub(crate) fn signal_poll() -> tokio::time::Interval {
 
 type Deferred = (std::thread::ThreadId, PyErr);
 
-static DEFERRED_INTERRUPT: rlmesh::binding::lock::Mutex<Option<Deferred>> =
-    rlmesh::binding::lock::Mutex::new(None);
+fn deferred() -> rlmesh::binding::lock::MutexGuard<'static, Option<Deferred>> {
+    static DEFERRED: PerProcess<rlmesh::binding::lock::Mutex<Option<Deferred>>> = PerProcess::new();
+    let own = DEFERRED.get_or_init(|| rlmesh::binding::lock::Mutex::new(None));
+    own.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// Python raises a SIGINT in whatever code of its own runs next, here a callback that cannot fail:
 /// this thread's next [`check_signals`] raises it instead.
 pub(crate) fn defer_interrupt(interrupt: PyErr) {
     let interrupt = (std::thread::current().id(), interrupt);
-    let mut deferred = DEFERRED_INTERRUPT
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    deferred.get_or_insert(interrupt);
+    deferred().get_or_insert(interrupt);
 }
 
 fn take_deferred() -> PyResult<()> {
-    let deferred = DEFERRED_INTERRUPT
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .take_if(|(thread, _)| *thread == std::thread::current().id());
+    let deferred = deferred().take_if(|(thread, _)| *thread == std::thread::current().id());
     deferred.map_or(Ok(()), |(_, interrupt)| Err(interrupt))
 }
 
 pub(crate) fn interrupt_waits() -> bool {
-    let deferred = DEFERRED_INTERRUPT.lock();
-    deferred
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .is_some()
+    deferred().is_some()
 }
 
 /// Also runs what another thread asked of the main one. Does nothing once the interpreter has
@@ -87,7 +83,7 @@ fn single_caller_error(class: &str) -> PyErr {
 }
 
 fn shared_runtime() -> &'static tokio::runtime::Runtime {
-    static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+    static RUNTIME: PerProcess<tokio::runtime::Runtime> = PerProcess::new();
     RUNTIME.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()
