@@ -1028,11 +1028,9 @@ impl ChannelServer {
 
     /// A hello under a dropped candidate gets the hint to redial, once; anything else is dropped
     /// unanswered.
-    fn unknown(&mut self, header: Option<Header>, query: QueryId, out: &mut Vec<ServerEvent>) {
-        let evicted = header
-            .filter(|header| header.kind == Kind::ChannelControl)
-            .and_then(|header| self.evicted.iter().position(|id| *id == header.key_id));
-        let Some(at) = evicted else {
+    fn unknown(&mut self, header: Header, query: QueryId, out: &mut Vec<ServerEvent>) {
+        let evicted = self.evicted.iter().position(|id| *id == header.key_id);
+        let Some(at) = evicted.filter(|_| header.kind == Kind::ChannelControl) else {
             self.counters.unknown_key += 1;
             out.push(ServerEvent::Finish { query });
             return;
@@ -1157,7 +1155,7 @@ impl ChannelServer {
                 return self.drop_query(Dropped::Unauthenticated, query, out);
             }
             Step::UnknownKey(header) => {
-                self.unknown(Some(header), query, &mut out);
+                self.unknown(header, query, &mut out);
                 return out;
             }
         };
@@ -1173,7 +1171,7 @@ impl ChannelServer {
             }
             self.on_candidate(at, query, decoded, now_ns, &mut out);
         } else {
-            self.unknown(Some(header), query, &mut out);
+            self.unknown(header, query, &mut out);
         }
         out
     }
