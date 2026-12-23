@@ -69,6 +69,14 @@ namespace RLMesh.Unity
             return true;
         }
 
+        /// <summary>Stops every server. False when one did not stop in time.</summary>
+        internal static bool StopAll()
+        {
+            // Before the pump below, so that it drops the calls that wait.
+            EnvServer.ShutdownAll(TimeSpan.Zero);
+            return PumpUntilDone(() => EnvServer.ShutdownAll(StopTimeout), StopTimeout);
+        }
+
         /// <summary>Does work that waits for environments, such as stopping a server, and runs their calls meanwhile.</summary>
         /// <returns>Whether the work finished in time.</returns>
         internal static bool PumpUntilDone(Action work, TimeSpan timeout)

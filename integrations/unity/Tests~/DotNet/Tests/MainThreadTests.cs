@@ -121,6 +121,17 @@ public sealed class MainThreadTests
     }
 
     [Fact]
+    public void QuittingDropsTheCallsThatStillWaitForTheMainThread()
+    {
+        var scenes = Enumerable.Range(0, 2).Select(_ => new Scene()).ToArray();
+        var clients = scenes.Select(Serve).Select(server => Client(server)).ToArray();
+        Assert.True(SpinWait.SpinUntil(() => MainThread.Waiting == 2, Deadline));
+        Assert.True(MainThread.StopAll());
+        Assert.All(scenes, scene => Assert.Equal((0, 1), (scene.Resets, scene.Closes)));
+        foreach (var client in clients) client.Join(Deadline);
+    }
+
+    [Fact]
     public void ACallThatWaitsForTheMainThreadIsDroppedWhenAnotherCopyStopsTheServer()
     {
         MainThread.Claim();
@@ -142,7 +153,8 @@ public sealed class MainThreadTests
         PumpUntil(() => !client.IsAlive);
         MainThread.Stop(server);
         Assert.Equal((1, 2, 2), (scenes.Sum(scene => scene.Steps), scenes.Sum(scene => scene.Resets), scenes.Sum(scene => scene.Closes)));
-        Assert.Contains("told to stop", failure.Message);
+        // A lost server, not an error of the environment.
+        Assert.IsType<IOException>(failure);
     }
 
     [Fact]

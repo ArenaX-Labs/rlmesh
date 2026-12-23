@@ -65,6 +65,10 @@ any other message.
   C# release the environments' handles.
 - `Callbacks.Inside` marks a thread that runs an environment's call. Waiting for a server to stop there
   would wait for that same call, so `Shutdown` and `Dispose` return at once instead.
+- Unity drops each call that still waits for the main thread when its server stops. The C interface does
+  not say which calls are the parts of one, as when a client steps several copies at once, so such a call
+  would be cut in half. No Unity component serves several copies today. For one that does, the next ABI
+  has to tell the host what belongs together.
 - One thread shuts a server down, and another frees it. No caller does either itself, so a `Close` that
   hangs holds up only those who wait for that server.
 - An `EnvServer` that nobody disposed stops from its finalizer. A process that exits normally stops its

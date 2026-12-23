@@ -59,6 +59,8 @@ pub(crate) struct Ticker {
     stepped: tokio::sync::Notify,
     pub(crate) plans: Mutex<Vec<Planned>>,
     pub(crate) renders: AtomicU64,
+    /// A render finds that this fired on its way to the env.
+    pub(crate) stops_in_render: Option<CancellationToken>,
     pub(crate) chunk: Option<i64>,
 }
 
@@ -83,6 +85,7 @@ impl Ticker {
             stepped: tokio::sync::Notify::new(),
             plans: Mutex::default(),
             renders: AtomicU64::new(0),
+            stops_in_render: None,
             chunk: None,
         }
     }
@@ -217,6 +220,10 @@ impl Served for Ticker {
 
     async fn render(&self, lane: u32) -> Result<Option<Vec<u8>>, EnvironmentError> {
         nap(self.render_pause).await;
+        if let Some(stop) = &self.stops_in_render {
+            stop.cancel();
+            return Err(GymError::Stopped.to_failure());
+        }
         self.renders.fetch_add(1, Ordering::SeqCst);
         let ticks = self.state.lock().unwrap()[lane as usize].0;
         Ok(Some(format!("frame {lane} {ticks}").into_bytes()))
@@ -526,6 +533,16 @@ async fn a_stopped_server_s_env_gets_no_reset_step_plan_or_render() {
     }
     assert_eq!(*env.state.lock().unwrap(), before);
     assert!(env.plans.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_render_that_the_stop_overtakes_on_its_way_is_refused_as_the_server_s() {
+    let stop = CancellationToken::new();
+    let mut toy = Ticker::new(1, 100);
+    toy.stops_in_render = Some(stop.clone());
+    let gym = served(Arc::new(toy)).stopped_by(stop);
+    let refused = gym.render(0).await;
+    assert!(matches!(refused, Err(GymError::Stopped)), "{refused:?}");
 }
 
 #[tokio::test]
