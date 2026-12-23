@@ -95,6 +95,7 @@ class Arm:
                 command=Command.DELTA,
                 safe=Safe.STOP,
                 max_action_age_ms=5000,
+                hold_max_ms=5000,
             ),
         )
         self.gripper = self.robot.add(
@@ -104,6 +105,7 @@ class Arm:
                 command=Command.POSITION,
                 safe=Safe.HOLD,
                 max_action_age_ms=5000,
+                hold_max_ms=5000,
             ),
         )
         self.task = self.robot.add("task", parts.Text())
