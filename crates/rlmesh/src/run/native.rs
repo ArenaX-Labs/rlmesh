@@ -782,7 +782,7 @@ struct Group {
 }
 
 /// Waits for its `action_received`.
-pub(super) struct Acted {
+pub(super) struct PendingAction {
     pub(super) episode_ids: Vec<String>,
     pub(super) step: i64,
     pub(super) actions: Vec<Value>,
@@ -794,7 +794,7 @@ pub(super) struct RelayState {
     groups: HashMap<i32, Group>,
     results: Vec<EpisodeResult>,
     observed: HashMap<i32, Vec<Value>>,
-    pub(super) acted: HashMap<i32, VecDeque<Acted>>,
+    pub(super) pending_actions: HashMap<i32, VecDeque<PendingAction>>,
     success_keys: Vec<String>,
     /// Kept until the next step, so the first frame of a new episode still shows how the last one
     /// ended.
@@ -836,14 +836,14 @@ fn lock<T>(mutex: &Mutex<T>) -> crate::lock::MutexGuard<'_, T> {
 }
 
 /// Older entries are dropped: their action never reached the env.
-pub(super) fn take_acted(
+pub(super) fn take_pending(
     state: &mut RelayState,
     event: &ActionReceivedEvent,
 ) -> Option<Vec<Value>> {
-    let queue = state.acted.get_mut(&event.env_index)?;
-    while let Some(acted) = queue.pop_front() {
-        if acted.step == event.step && acted.episode_ids == event.episode_ids {
-            return Some(acted.actions);
+    let queue = state.pending_actions.get_mut(&event.env_index)?;
+    while let Some(pending) = queue.pop_front() {
+        if pending.step == event.step && pending.episode_ids == event.episode_ids {
+            return Some(pending.actions);
         }
     }
     None
@@ -1285,10 +1285,10 @@ impl RuntimeHooks for HookRelay {
         }
         Ok(out.and_then(|(actions, leaves)| {
             lock(&self.state)
-                .acted
+                .pending_actions
                 .entry(event.env_index)
                 .or_default()
-                .push_back(Acted {
+                .push_back(PendingAction {
                     episode_ids: event.episode_ids.clone(),
                     step: event.step,
                     actions,
@@ -1306,11 +1306,11 @@ impl RuntimeHooks for HookRelay {
             self.record(move |artifacts| artifacts.action(&recorded))
                 .await;
         }
-        let acted = take_acted(&mut lock(&self.state), &event);
+        let pending = take_pending(&mut lock(&self.state), &event);
         let Some(leaves) = event.action else {
             return Ok(());
         };
-        let decoded = match acted {
+        let decoded = match pending {
             Some(actions) => Ok(actions),
             None => decode_lanes(leaves, &event.action_space, event.episode_ids.len()),
         };
