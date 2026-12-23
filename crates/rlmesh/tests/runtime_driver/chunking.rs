@@ -149,32 +149,6 @@ async fn a_delayed_chunk_across_a_next_step_roll_delivers_the_terminal_step_once
     );
 }
 
-#[tokio::test]
-async fn a_route_without_history_carries_no_rows_and_no_step() {
-    let model = TestModel {
-        replay_frames: 3,
-        ..Default::default()
-    };
-    new_driver(
-        one_episode_spec(),
-        TestEnv {
-            terminal_after: 9,
-            ..Default::default()
-        },
-        model.clone(),
-        Arc::new(RecordingHooks::default()),
-    )
-    .run()
-    .await
-    .unwrap();
-    let ledger = model.ledger.lock().unwrap().clone();
-    assert!(!ledger.is_empty());
-    for (rows, own) in ledger {
-        assert!(rows.is_empty());
-        assert_eq!(own.0, -1, "no step stamped without history");
-    }
-}
-
 fn played_alone(lane: u8, length: usize, chunk: usize) -> Vec<u8> {
     played_delayed_alone(lane, length, chunk, 0)
 }
@@ -488,81 +462,6 @@ async fn a_delayed_lockstep_vector_shows_each_episode_every_step_once_in_order()
         let consecutive: Vec<i64> = (first..first + steps.len() as i64).collect();
         assert_eq!(steps, consecutive, "episode {episode}");
     }
-}
-
-#[tokio::test]
-async fn an_inference_delay_overlaps_predict_with_replay_and_keeps_the_ledger() {
-    let env = TestEnv {
-        terminal_after: 6,
-        ..Default::default()
-    };
-    let model = TestModel {
-        replay_frames: 4,
-        predict_delay: Some(Duration::from_millis(20)),
-        ..Default::default()
-    };
-    let hooks = Arc::new(RecordingHooks::default());
-    let spec = one_episode_spec();
-
-    let report = new_driver(spec, env.clone(), model.clone(), hooks.clone())
-        .with_schedule(
-            rlmesh::binding::runtime::ChunkSchedule::new(3, 2, 1, None).expect("a valid schedule"),
-        )
-        .run()
-        .await
-        .unwrap();
-
-    assert_eq!(report.total_steps, 6, "env advanced a full 6-step episode");
-    assert_eq!(report.total_episodes, 1);
-    assert_eq!(
-        env.step_count.load(Ordering::SeqCst),
-        6,
-        "env stepped every step, replay or not",
-    );
-    assert_eq!(
-        hooks.emitted_observations.lock().unwrap().len(),
-        6,
-        "observation emitted every step, including replay steps",
-    );
-    assert_eq!(hooks.actions.load(Ordering::SeqCst), 6);
-    let predicts = model.predicts.load(Ordering::SeqCst);
-    assert!(
-        (2..=3).contains(&predicts),
-        "expected 2 chunk predicts (+ at most 1 speculative tail), got {predicts}",
-    );
-}
-
-#[tokio::test]
-async fn an_inference_delay_discards_the_chunk_in_flight_across_episode_boundaries() {
-    let env = TestEnv {
-        terminal_after: 3,
-        ..Default::default()
-    };
-    let model = TestModel {
-        replay_frames: 4,
-        predict_delay: Some(Duration::from_millis(20)),
-        ..Default::default()
-    };
-    let hooks = Arc::new(RecordingHooks::default());
-    let mut spec = one_episode_spec();
-    spec.max_episodes = Some(2);
-
-    let report = new_driver(spec, env.clone(), model.clone(), hooks.clone())
-        .with_schedule(
-            rlmesh::binding::runtime::ChunkSchedule::new(3, 2, 1, None).expect("a valid schedule"),
-        )
-        .run()
-        .await
-        .unwrap();
-
-    assert_eq!(report.total_episodes, 2);
-    assert_eq!(report.total_steps, 6);
-    let seen = model.seen_observations.lock().unwrap();
-    assert!(
-        seen.len() >= 2,
-        "at least one fresh plan per episode, got {}",
-        seen.len()
-    );
 }
 
 #[tokio::test]

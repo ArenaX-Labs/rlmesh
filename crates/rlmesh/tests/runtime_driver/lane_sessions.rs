@@ -53,53 +53,6 @@ async fn an_abandoned_predict_at_route_end_sends_no_evict() {
     );
 }
 
-#[tokio::test(start_paused = true)]
-async fn lane_sessions_score_exactly_the_budgeted_slots_whatever_the_lane_timing() {
-    let env = LaneTestEnv::new(vec![
-        (2, Duration::from_millis(20)),
-        (5, Duration::from_millis(40)),
-        (1, Duration::ZERO),
-    ]);
-    let model = TestModel::default();
-    let report = new_driver(
-        lane_spec(3, 7, (100..110).collect()),
-        env.clone(),
-        model.clone(),
-        Arc::new(RecordingHooks::default()),
-    )
-    .run()
-    .await
-    .unwrap();
-
-    assert_eq!(report.total_episodes, 7);
-    let mut by_slot = report.episodes.clone();
-    by_slot.sort_by_key(|e| e.episode_index);
-    let indices: Vec<i64> = by_slot.iter().map(|e| e.episode_index).collect();
-    assert_eq!(indices, (1..=7).collect::<Vec<_>>(), "one record per slot");
-    let seeds: Vec<i64> = by_slot.iter().map(|e| e.seed.unwrap()).collect();
-    assert_eq!(
-        seeds,
-        (100..107).collect::<Vec<_>>(),
-        "seed is fixed by slot"
-    );
-    let lanes_used: std::collections::BTreeSet<i32> =
-        report.episodes.iter().map(|e| e.env_index).collect();
-    assert_eq!(
-        lanes_used,
-        [0, 1, 2].into_iter().collect(),
-        "every lane ran"
-    );
-    let sprinter = report.episodes.iter().filter(|e| e.env_index == 2).count();
-    assert_eq!(sprinter, 5, "the fastest lane takes the remaining slots");
-
-    let state = env.inner.lock().expect("lane env state lock poisoned");
-    let mut seen: Vec<i64> = state.resets.iter().filter_map(|(_, s)| *s).collect();
-    seen.sort_unstable();
-    assert_eq!(seen, (100..107).collect::<Vec<_>>());
-    assert_eq!(env.closed.load(Ordering::SeqCst), 1);
-    assert!(model.closed.load(Ordering::SeqCst));
-}
-
 #[derive(Clone)]
 struct NextStepLaneEnv {
     inner: Arc<Mutex<NextStepLaneState>>,

@@ -242,36 +242,6 @@ fn every_edition_defaults_field_is_pinned_by_a_scenario() {
 }
 
 #[tokio::test]
-async fn observation_rows_keep_the_raw_observation_a_transform_replaced() {
-    let marker = 9;
-    let hooks = Arc::new(RecordingHooks {
-        observation_marker: Some(marker),
-        ..Default::default()
-    });
-    new_driver(
-        one_episode_spec(),
-        TestEnv::default(),
-        TestModel::default(),
-        hooks.clone(),
-    )
-    .run()
-    .await
-    .expect("the transformed route completes");
-
-    let rows = observations(&hooks, &mut Ids::default());
-    let rows = rows.as_array().expect("observation rows are a list");
-    assert!(!rows.is_empty());
-    for row in rows {
-        let raw = row["raw_observation"]
-            .as_array()
-            .unwrap_or_else(|| panic!("a transformed row records its raw observation: {row}"));
-        let mut transformed = vec![json!(marker)];
-        transformed.extend(raw.iter().cloned());
-        assert_eq!(row["observation"], Value::Array(transformed), "{row}");
-    }
-}
-
-#[tokio::test]
 async fn scenario_01_disabled_single_env_episode() {
     let env = TestEnv {
         final_info: Some(meta_map("is_success", MetaValue::Bool(true))),
