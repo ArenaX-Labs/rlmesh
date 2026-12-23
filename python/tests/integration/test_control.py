@@ -744,7 +744,7 @@ def control_again():
             if blocks == 6: return
             if ANEW:
                 cart.close()
-                cart = realtime.Robot("cart", session=sys.argv[1])
+                cart = rlmesh.numpy.Robot("cart", session=sys.argv[1])
                 left, right = cart.add("left", WHEEL), cart.add("right", WHEEL)
                 cart.connect()
 """
@@ -757,7 +757,7 @@ def test_a_new_block_calls_its_own_safe_function_after_one_that_hung(
     run = """
 try: main()
 except rlmesh.UnsafeError: pass
-cart = realtime.Robot("cart", session=sys.argv[1])
+cart = rlmesh.numpy.Robot("cart", session=sys.argv[1])
 cart.add("left", WHEEL); cart.add("right", WHEEL); cart.connect()
 with cart.control({"right": lambda: say("new stop"), "left": lambda: None}) as ticks:
     next(ticks)
