@@ -1,4 +1,4 @@
-use super::steps::field_range;
+use super::steps::shared_range;
 use super::table::{InputRow, Status};
 use super::{Binder, Slot, joint_count};
 use crate::prelude::*;
@@ -60,6 +60,7 @@ impl<'a> Binder<'a> {
         let mut delivered: Vec<Delivered>;
         let mut elements: Option<u64> = None;
         if kind.is_image() {
+            self.united(slot, kind, &source_fields, "it does not deliver")?;
             delivered = self.image(slot, input, part, kind, &source_fields[0], &path, &mut plan)?;
         } else {
             let wanted: Vec<String> = match (&input.fields, &slot.entry.schema) {
@@ -118,19 +119,7 @@ impl<'a> Binder<'a> {
                 }
                 plan.steps.push(Step::Names(order));
             }
-            for (field, _) in &slot.entry.units {
-                if !fields.iter().any(|f| &f.name == field) {
-                    self.incompatible(
-                        slot,
-                        format!(
-                            "{}: units on {field}, which it does not deliver.",
-                            slot.name()
-                        ),
-                        Vec::new(),
-                    );
-                    return None;
-                }
-            }
+            self.united(slot, kind, &fields, "it does not deliver")?;
             for f in &mut fields {
                 if quantity(kind, &f.name, &f.unit) == Quantity::None {
                     continue;
@@ -213,31 +202,28 @@ impl<'a> Binder<'a> {
                 }
             }
             if let Some(to) = slot.entry.range {
-                let from = fields
+                let ranges = fields
                     .iter()
-                    .map(|f| {
+                    .filter_map(|f| {
                         let declared = source_fields.iter().find(|d| d.name == f.name)?;
-                        field_range(part, kind, declared, &f.unit)
+                        Some((declared, f.unit.clone()))
                     })
-                    .collect::<Option<Vec<_>>>()
-                    .and_then(|r| {
-                        r.first()
-                            .copied()
-                            .filter(|first| r.iter().all(|x| x == first))
-                    });
-                let Some(from) = from else {
-                    self.incompatible(
-                        slot,
-                        format!(
-                            "{}: the model wants range {}…{}, but {path} declares no range for {}.",
-                            slot.name(),
-                            num(to.0),
-                            num(to.1),
-                            wanted.join(", ")
-                        ),
-                        Vec::new(),
-                    );
-                    return None;
+                    .collect::<Vec<_>>();
+                let from = match shared_range(part, kind, &ranges) {
+                    Ok(from) => from,
+                    Err(why) => {
+                        self.incompatible(
+                            slot,
+                            format!(
+                                "{}: the model wants range {}…{}, but {path} {why}.",
+                                slot.name(),
+                                num(to.0),
+                                num(to.1)
+                            ),
+                            Vec::new(),
+                        );
+                        return None;
+                    }
                 };
                 if from != to {
                     if !self.allowed(slot.entry, Allow::Rescale) {

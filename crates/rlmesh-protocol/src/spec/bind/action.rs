@@ -1,4 +1,4 @@
-use super::steps::field_range;
+use super::steps::{field_range, shared_range};
 use super::table::ActionRow;
 use super::table::Status;
 use super::{Binder, Slot, joint_count};
@@ -156,49 +156,69 @@ impl<'a> Binder<'a> {
             Ok(None) => {}
             Err(()) => return None,
         }
-        if kind == Kind::Gripper {
-            let (open, closed) = (action.open.unwrap_or(1.0), action.closed.unwrap_or(0.0));
-            if (open, closed) != (1.0, 0.0) {
+        if let (Kind::Gripper, true) = (kind, action.open.or(action.closed).is_some()) {
+            if slot.entry.range.is_some() {
+                self.incompatible(
+                    slot,
+                    format!(
+                        "{}: open and closed are the gripper's range: give them or range, not both.",
+                        slot.name()
+                    ),
+                    Vec::new(),
+                );
+                return None;
+            }
+            let unit = slot.unit(kind, &fields[0]);
+            let Some(to) = field_range(part, kind, &fields[0], &unit) else {
+                self.incompatible(
+                    slot,
+                    format!(
+                        "{}: {path} declares no width_m, so metres cannot be mapped.",
+                        slot.name()
+                    ),
+                    Vec::new(),
+                );
+                return None;
+            };
+            let from = (action.closed.unwrap_or(to.0), action.open.unwrap_or(to.1));
+            if from != to {
                 if !self.allowed(slot.entry, Allow::Rescale) {
                     self.not_allowed(
                         slot,
                         format!(
-                            "the model's gripper is closed at {} and open at {}; {path} is 0 closed … 1 open",
-                            num(closed),
-                            num(open)
+                            "the model's gripper is closed at {} and open at {}; {path} is {} closed … {} open",
+                            num(from.0),
+                            num(from.1),
+                            num(to.0),
+                            num(to.1)
                         ),
                         Allow::Rescale,
                     );
                     return None;
                 }
-                plan.steps.push(Step::Rescale {
-                    from: (closed, open),
-                    to: (0.0, 1.0),
-                });
+                plan.steps.push(Step::Rescale { from, to });
             }
         }
         if let Some(from) = slot.entry.range {
-            let to = fields
+            let ranges = fields
                 .iter()
-                .map(|f| field_range(part, kind, f, &slot.unit(kind, f)))
-                .collect::<Option<Vec<_>>>()
-                .and_then(|r| {
-                    r.first()
-                        .copied()
-                        .filter(|first| r.iter().all(|x| x == first))
-                });
-            let Some(to) = to else {
-                self.incompatible(
-                    slot,
-                    format!(
-                        "{}: the model emits range {}…{}, but {path} declares no range.",
-                        slot.name(),
-                        num(from.0),
-                        num(from.1)
-                    ),
-                    Vec::new(),
-                );
-                return None;
+                .map(|f| (f, slot.unit(kind, f)))
+                .collect::<Vec<_>>();
+            let to = match shared_range(part, kind, &ranges) {
+                Ok(to) => to,
+                Err(why) => {
+                    self.incompatible(
+                        slot,
+                        format!(
+                            "{}: the model emits range {}…{}, but {path} {why}.",
+                            slot.name(),
+                            num(from.0),
+                            num(from.1)
+                        ),
+                        Vec::new(),
+                    );
+                    return None;
+                }
             };
             if from != to {
                 if !self.allowed(slot.entry, Allow::Rescale) {
@@ -240,19 +260,7 @@ impl<'a> Binder<'a> {
                 Err(()) => return None,
             }
         }
-        for (field, _) in &slot.entry.units {
-            if !fields.iter().any(|f| &f.name == field) {
-                self.incompatible(
-                    slot,
-                    format!(
-                        "{}: units on {field}, which {path} does not take.",
-                        slot.name()
-                    ),
-                    Vec::new(),
-                );
-                return None;
-            }
-        }
+        self.united(slot, kind, &fields, &format!("{path} does not take"))?;
         for f in &fields {
             let q = quantity(kind, &f.name, &f.unit);
             if q == Quantity::None {

@@ -7,6 +7,7 @@ use crate::wire::part::{DType, FieldSpec, PartSpec};
 use serde_json::Value;
 
 use crate::spec::controller::{Allow, Names};
+use crate::spec::explain::num;
 use crate::spec::kinds::{Kind, quantity};
 use crate::spec::normalise::attrs;
 use crate::spec::plan::{Order, Step};
@@ -42,6 +43,30 @@ pub(super) fn field_range(
     Some((r.get(0)?.as_f64()? * factor, r.get(1)?.as_f64()? * factor))
 }
 
+/// The one range `fields` declare, each in the unit beside it, or why there is none.
+pub(super) fn shared_range(
+    part: &PartSpec,
+    kind: Kind,
+    fields: &[(&FieldSpec, String)],
+) -> Result<(f64, f64), String> {
+    let mut ranges = Vec::with_capacity(fields.len());
+    for (field, unit) in fields {
+        let Some(range) = field_range(part, kind, field, unit) else {
+            return Err(format!("declares no range for {}", field.name));
+        };
+        ranges.push(range);
+    }
+    let first = ranges.first().copied().ok_or("has no field")?;
+    if ranges.iter().all(|range| *range == first) {
+        return Ok(first);
+    }
+    let each = fields.iter().zip(&ranges);
+    let each: Vec<String> = each
+        .map(|((f, unit), (low, high))| format!("{} {}…{} {unit}", f.name, num(*low), num(*high)))
+        .collect();
+    Err(format!("declares ranges that differ: {}", each.join(", ")))
+}
+
 impl Slot<'_> {
     /// The unit the entry is in for `field`: the one it names, else SI, else the part's own.
     pub(super) fn unit(&self, kind: Kind, field: &FieldSpec) -> String {
@@ -55,6 +80,33 @@ impl Slot<'_> {
 }
 
 impl<'a> Binder<'a> {
+    /// Refuses a unit the entry names for a field that is not there, as `absent` says, or that has
+    /// none.
+    pub(super) fn united(
+        &mut self,
+        slot: &Slot<'_>,
+        kind: Kind,
+        fields: &[FieldSpec],
+        absent: &str,
+    ) -> Option<()> {
+        for (name, unit) in &slot.entry.units {
+            let why = match fields.iter().find(|f| &f.name == name) {
+                None => format!("units on {name}, which {absent}"),
+                Some(f) if quantity(kind, name, &f.unit) != Quantity::None => continue,
+                Some(f) if f.rotation.is_empty() => {
+                    format!("units {unit:?} on {name}, which has none")
+                }
+                Some(f) => format!(
+                    "units {unit:?} on {name}, which has none: it is a rotation, given as {}",
+                    f.rotation
+                ),
+            };
+            self.incompatible(slot, format!("{}: {why}.", slot.name()), Vec::new());
+            return None;
+        }
+        Some(())
+    }
+
     pub(super) fn frames(
         &mut self,
         slot: &Slot<'_>,

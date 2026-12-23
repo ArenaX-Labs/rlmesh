@@ -1624,3 +1624,46 @@ fn windows_over_the_ring_budget_are_refused() {
     };
     assert!(text.contains("at most 512 MiB per controller"), "{text}");
 }
+
+#[test]
+fn a_unit_on_a_field_without_one_and_two_ranges_for_one_are_refused_by_name() {
+    let robot = r#"{"tcp": {"kind": "pose", "frame": "f", "child": "c", "hz": 10,
+            "rotation": "axis_angle", "command": "absolute", "safe": "stop",
+            "range": {"pos": [-1, 1], "rot": [-3, 3]}},
+        "on": {"kind": "switch", "hz": 10, "command": "set", "safe": "stop"},
+        "arm": {"kind": "joints", "count": 1, "fields": ["pos", "vel"], "hz": 10,
+            "units": {"pos": "deg"}, "range": {"pos": [-90, 90], "vel": [-2, 2]}}}"#;
+    let refused = |dir: &str, entry: &str| {
+        let controller = format!(
+            r#"{{"hz": 10, "{dir}": {{"e": {{{entry}}}}}, "allow": ["units", "rescale"]}}"#
+        );
+        on_inline(robot, &controller).expect_err(entry).to_string()
+    };
+    for dir in ["inputs", "actions"] {
+        for unit in ["deg", "rad", "banana"] {
+            let entry = format!(r#""kind": "pose", "at": "tcp", "units": {{"rot": "{unit}"}}"#);
+            let text = refused(dir, &entry);
+            let said = format!("units \"{unit}\" on rot, which has none: it is a rotation");
+            assert!(text.contains(&said), "{dir}: {text}");
+        }
+        let text = refused(dir, r#""kind": "switch", "at": "on", "units": {"on": "V"}"#);
+        assert!(
+            text.contains("units \"V\" on on, which has none"),
+            "{dir}: {text}"
+        );
+        let text = refused(dir, r#""kind": "pose", "at": "tcp", "range": [-1, 1]"#);
+        assert!(
+            text.contains("declares ranges that differ: pos -1…1 m, rot -3…3"),
+            "{text}"
+        );
+    }
+    let text = refused(
+        "inputs",
+        r#""kind": "joints", "at": "arm", "range": [-1, 1]"#,
+    );
+    assert!(text.contains("ranges that differ: pos -1.57"), "{text}");
+    let both = r#"{"hz": 10, "actions": {"g": {"kind": "gripper", "at": "gripper", "open": 1,
+        "range": [0, 1]}}}"#;
+    let text = refusal_text(both, "ur10e");
+    assert!(text.contains("give them or range, not both"), "{text}");
+}
