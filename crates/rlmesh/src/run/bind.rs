@@ -771,11 +771,12 @@ impl<'a> Binding<'a> {
         self.context.close();
         let mut result = ended.and(self.drive(inner.close()));
         self.queue = caller_channel().1;
+        let mut let_go = Ok(());
         if let Some(server) = self.loopback.take() {
-            result = result.and(server.shutdown());
+            let_go = server.shutdown();
         }
         if let Some(server) = self.shutdown.take() {
-            result = result.and(server.shutdown());
+            let_go = let_go.and(server.shutdown());
         }
         let closed = match self.local.take() {
             Some(Local::Made(mut made)) => {
@@ -790,9 +791,9 @@ impl<'a> Binding<'a> {
             Some(Local::Borrowed(LocalEnv::Vector(env))) if self.close_env => env.close(),
             _ => Ok(()),
         };
-        let mut result = result.and(closed);
+        let_go = let_go.and(closed);
         if let Some(mut target) = self.adapted.take() {
-            result = result.and(target.release());
+            let_go = let_go.and(target.release());
         }
         if let Some(mut track) = self.track.take() {
             let episodes = track.episodes;
@@ -806,6 +807,7 @@ impl<'a> Binding<'a> {
             }));
         }
         self.context.set_presentation(None);
+        super::native::keep_results(let_go);
         result
     }
 }

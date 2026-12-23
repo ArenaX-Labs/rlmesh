@@ -396,14 +396,34 @@ def test_an_env_that_dies_in_use_is_the_error_with_its_containers_end(
     assert _stopped(fake_docker) == ["container-1"]
 
 
-def test_an_env_that_cannot_be_taken_back_after_a_good_run_is_an_error(
+def test_a_good_run_keeps_its_result_when_the_env_cannot_be_taken_back(
     fake_docker: FakeDocker,
 ) -> None:
     fake_docker.reply("docker", "inspect", stdout="true 0\n")
     fake_docker.reply("docker", "logs", stdout="")
+    with (
+        _lent_session("lives") as session,
+        pytest.warns(RuntimeWarning, match="results are kept.*did not become ready"),
+    ):
+        result = rlmesh.Model(lambda _: 1).run(session, max_episode_steps=5)
+    assert result.num_episodes == 1
+
+
+def test_a_container_that_dies_after_a_good_run_is_said_at_its_next_use(
+    fake_docker: FakeDocker,
+) -> None:
+    fake_docker.reply("docker", "inspect", stdout="false 137\n")
+    fake_docker.reply("docker", "logs", stdout="Killed\n")
+    model = rlmesh.Model(lambda _: 1)
+    ended = "the env container exited with code 137 during use"
     with _lent_session("lives") as session:
-        failed = _run(rlmesh.Model(lambda _: 1), session)
-    assert "did not become ready" in str(failed)
+        with pytest.warns(RuntimeWarning, match=f"results are kept.*{ended}") as said:
+            result = model.run(session, max_episode_steps=5)
+        assert result.num_episodes == 1
+        assert len(said) == 1
+        for use in (lambda: model.run(session), lambda: session._client.reset()):
+            with pytest.raises(RuntimeError, match=ended):
+                use()
 
 
 def test_attach_failure_with_failing_stop_leaves_session_retryable(

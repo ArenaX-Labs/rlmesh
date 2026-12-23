@@ -12,7 +12,7 @@ import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, fields
 from os import PathLike, fspath
-from typing import TYPE_CHECKING, TypedDict, cast
+from typing import TYPE_CHECKING, Any, TypedDict, cast
 
 from .._client._endpoint import redact_address
 from .._rlmesh import names_revision_mismatch as _names_revision_mismatch
@@ -267,6 +267,16 @@ def _add_text(exc: BaseException, text: str) -> None:
         add_note(text)
 
 
+class _Dead:
+    """Stands in for the client of a sandbox whose container died: any use of it says how."""
+
+    def __init__(self, death: str) -> None:
+        self._death = death
+
+    def __getattr__(self, name: str) -> Any:
+        raise RuntimeError(self._death)
+
+
 class SandboxLifecycle:
     """Mixed into a remote env: closing it also stops the container."""
 
@@ -276,6 +286,7 @@ class SandboxLifecycle:
     sandbox: SandboxInfo
     _on_loan: bool = False
     _death: str | None = None
+    _client: Any
 
     if TYPE_CHECKING:
 
@@ -296,6 +307,8 @@ class SandboxLifecycle:
 
         A second loan is refused before anything is let go.
         """
+        if self._death is not None:
+            raise RuntimeError(self._death)
         if self._on_loan:
             raise RuntimeError(
                 "the env is held by another driver (a binding, a run or a "
@@ -307,9 +320,10 @@ class SandboxLifecycle:
             yield self.sandbox.address
         finally:
             self._on_loan = False
-            if self._died() is not None:
+            if (died := self._died()) is not None:
                 self._discard()
-                raise RuntimeError(self._death)
+                self._client = _Dead(died)
+                raise RuntimeError(died)
             if not self._closed:
                 self._attach(self._connect_timeout)
 

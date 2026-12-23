@@ -990,7 +990,7 @@ fn a_run_cancelled_while_its_env_closes_is_whole_for_its_hooks_and_a_route_keeps
 }
 
 #[test]
-fn a_close_that_fails_fails_the_run_and_its_hooks_still_get_the_whole_result() {
+fn a_close_that_fails_warns_and_leaves_the_whole_result() {
     struct Stuck(Steps);
     impl Env for Stuck {
         fn observation_space(&self) -> Space {
@@ -1019,18 +1019,63 @@ fn a_close_that_fails_fails_the_run_and_its_hooks_still_get_the_whole_result() {
         hooks: Some(&mut hooks),
         ..Default::default()
     };
-    let error = ones().run(&mut Stuck(Steps::new()), options).unwrap_err();
-    assert!(error.to_string().contains("stuck"), "{error}");
-    assert!(hooks.0[0].clock.is_some());
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let heard = Arc::clone(&said);
+    crate::set_warning_handler(Some(Box::new(move |warning| {
+        heard.lock().unwrap().push(warning.message.clone());
+        Err(Error::Runtime("a warning is an error here".into()))
+    })));
+    let result = ones().run(&mut Stuck(Steps::new()), options).unwrap();
+    assert_eq!((result.num_episodes(), &result), (1, &hooks.0[0]));
+    let said = said.lock().unwrap();
+    assert!(
+        matches!(&said[..], [only] if only.contains("stuck")),
+        "{said:?}"
+    );
 }
 
 #[test]
-fn an_error_of_on_run_end_that_the_run_does_not_return_is_logged() {
+fn an_error_of_on_run_end_is_the_runs_though_the_close_fails_too() {
     use crate::binding::routes::{Route, run_routes};
+
+    struct Fails;
+    impl RunHooks for Fails {
+        fn on_run_end(&mut self, _: &RunResult) -> Result<()> {
+            Err(Error::Runtime("the summary was not written".into()))
+        }
+    }
+    for route in [false, true] {
+        let mut env = Closing(Steps::new(), crate::ext::CancelToken::new(), true);
+        let mut hooks = Fails;
+        let options = RunOptions {
+            close_env: true,
+            hooks: Some(&mut hooks),
+            ..Default::default()
+        };
+        let model = ones();
+        let outcome = if route {
+            let routes = vec![Route::new(&mut env, options)];
+            run_routes(&model, routes).unwrap().remove(0)
+        } else {
+            model.run(&mut env, options)
+        };
+        let error = outcome.unwrap_err().to_string();
+        assert!(
+            error.contains("the summary was not written"),
+            "{route}: {error}"
+        );
+    }
+}
+
+#[test]
+fn an_error_of_on_run_end_after_a_failed_run_is_logged() {
     use std::io::{Read, Seek};
 
     struct Fails;
     impl RunHooks for Fails {
+        fn on_step(&mut self, _: &StepEvent) -> Result<Flow> {
+            Err(Error::Runtime("the step was not kept".into()))
+        }
         fn on_run_end(&mut self, _: &RunResult) -> Result<()> {
             Err(Error::Runtime("the summary was not written".into()))
         }
@@ -1042,35 +1087,22 @@ fn an_error_of_on_run_end_that_the_run_does_not_return_is_logged() {
         .with_max_level(tracing::Level::WARN)
         .with_writer(move || writer.try_clone().unwrap())
         .finish();
-    // Not for this thread alone: a route has a thread of its own.
-    tracing::subscriber::set_global_default(subscriber).unwrap();
-    for route in [false, true] {
-        let token = crate::ext::CancelToken::new();
-        let mut env = Closing(Steps::new(), token.clone(), true);
-        let mut hooks = Fails;
-        let options = RunOptions {
-            close_env: true,
-            cancel: route.then_some(token),
-            hooks: Some(&mut hooks),
-            ..Default::default()
-        };
-        let model = ones();
-        let outcome = if route {
-            let routes = vec![Route::new(&mut env, options)];
-            run_routes(&model, routes).unwrap().remove(0)
-        } else {
-            model.run(&mut env, options)
-        };
-        match outcome {
-            Ok(result) => assert!(route && result.num_episodes() == 1),
-            Err(error) => assert!(!route && error.to_string().contains("cut short"), "{error}"),
-        }
-    }
+    let mut hooks = Fails;
+    let options = RunOptions {
+        hooks: Some(&mut hooks),
+        ..Default::default()
+    };
+    let error = tracing::subscriber::with_default(subscriber, || {
+        ones().run(&mut Steps::new(), options).unwrap_err()
+    });
+    assert!(
+        error.to_string().contains("the step was not kept"),
+        "{error}"
+    );
     let mut logged = String::new();
     log.rewind().unwrap();
     log.read_to_string(&mut logged).unwrap();
-    let lines = logged.matches("the summary was not written").count();
-    assert_eq!(lines, 2, "{logged}");
+    assert!(logged.contains("the summary was not written"), "{logged}");
 }
 
 #[test]

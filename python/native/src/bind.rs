@@ -5,6 +5,7 @@ use crate::spaces::{
     py_any_to_space_value_with_backend,
 };
 use crate::types::to_py_err;
+use pyo3::exceptions::PyKeyboardInterrupt;
 use pyo3::prelude::*;
 #[cfg(feature = "stub-gen")]
 use pyo3_stub_gen::derive::{gen_stub_pyclass, gen_stub_pymethods};
@@ -89,7 +90,12 @@ impl PyBinding {
         let (out, kept) = outcome.ok_or_else(|| {
             pyo3::exceptions::PyRuntimeError::new_err("a binding operation is already in progress")
         })?;
-        out.map_err(|err| kept.unwrap_or_else(|| to_py_err(err)))
+        match (out, kept) {
+            // A Ctrl-C the env took while it closed, which a binding's close outlives.
+            (Ok(_), Some(kept)) if kept.is_instance_of::<PyKeyboardInterrupt>(py) => Err(kept),
+            (Ok(out), _) => Ok(out),
+            (Err(err), kept) => Err(kept.unwrap_or_else(|| to_py_err(err))),
+        }
     }
 }
 #[cfg_attr(feature = "stub-gen", gen_stub_pymethods)]
