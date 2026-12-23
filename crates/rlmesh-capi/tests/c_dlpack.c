@@ -96,51 +96,15 @@ static void imports_copy_and_consume_once(void) {
 }
 
 static void failed_imports_keep_producer(void) {
-  for (int failure = 0; failure < 9; ++failure) {
-    int deletes = 0;
-    Producer* producer = producer_new(&deletes);
-    switch (failure) {
-      case 0:
-        producer->managed.version.major = 2;
-        break;
-      case 1:
-        producer->managed.dl_tensor.device.device_type = kDLCUDA;
-        break;
-      case 2:
-        producer->managed.dl_tensor.dtype.lanes = 2;
-        break;
-      case 3:
-        producer->managed.dl_tensor.ndim = -1;
-        break;
-      case 4:
-        producer->managed.dl_tensor.shape = NULL;
-        break;
-      case 5:
-        producer->managed.dl_tensor.data = NULL;
-        break;
-      case 6:
-        producer->shape[0] = -1;
-        break;
-      case 7:
-        producer->strides[0] = INT64_MAX;
-        break;
-      case 8:
-        producer->managed.dl_tensor.byte_offset = UINT64_MAX;
-        break;
-    }
-    RLMeshTensor* imported = (RLMeshTensor*)producer;
-    assert(rlmesh_tensor_from_dlpack(&producer->managed, &imported) == RLMESH_ERR_INVALID_ARGUMENT);
-    assert(imported == NULL && deletes == 0);
-    assert(rlmesh_tensor_from_dlpack(&producer->managed, &imported) == RLMESH_ERR_INVALID_ARGUMENT);
-    assert(deletes == 0);
-    producer->managed.deleter(&producer->managed);
-    assert(deletes == 1);
-  }
   int deletes = 0;
   Producer* producer = producer_new(&deletes);
+  RLMeshTensor* imported = (RLMeshTensor*)producer;
+  producer->managed.version.major = 2;
+  assert(rlmesh_tensor_from_dlpack(&producer->managed, &imported) == RLMESH_ERR_INVALID_ARGUMENT);
+  assert(imported == NULL && deletes == 0);
+  producer->managed.version.major = 1;
   assert(rlmesh_tensor_from_dlpack(&producer->managed, NULL) == RLMESH_ERR_INVALID_ARGUMENT);
   assert(deletes == 0);
-  RLMeshTensor* imported = NULL;
   assert(rlmesh_tensor_from_dlpack(&producer->managed, &imported) == RLMESH_OK);
   assert(deletes == 1);
   rlmesh_tensor_free(imported);

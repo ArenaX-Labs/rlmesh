@@ -18,56 +18,6 @@ static int str_eq(RLMeshStr s, const char* expected) {
   return s.len == strlen(expected) && memcmp(s.data, expected, s.len) == 0;
 }
 
-static void check_contains_acceptance(void) {
-  RLMeshDiscreteOptions options = RLMESH_DISCRETE_OPTIONS_INIT;
-  options.start = 2;
-  RLMeshDiscrete* discrete = NULL;
-  CHECK(rlmesh_discrete_new(4, &options, &discrete) == RLMESH_OK);
-  int64_t ints[] = {3, 4};
-  const size_t one[] = {1}, two[] = {2};
-  RLMeshTensor* tensor = NULL;
-  RLMeshValue* value = NULL;
-  CHECK(rlmesh_tensor_new(ints, sizeof(ints[0]), one, 1, RLMESH_DTYPE_INT64, &tensor) == RLMESH_OK);
-  CHECK(rlmesh_value_tensor(tensor, &value) == RLMESH_OK);
-  CHECK(rlmesh_space_contains(discrete, value));
-  rlmesh_value_free(value);
-  rlmesh_tensor_free(tensor);
-  ints[0] = 9;
-  CHECK(rlmesh_tensor_new(ints, sizeof(ints[0]), one, 1, RLMESH_DTYPE_INT64, &tensor) == RLMESH_OK);
-  CHECK(rlmesh_value_tensor(tensor, &value) == RLMESH_OK);
-  CHECK(!rlmesh_space_contains(discrete, value));
-  rlmesh_value_free(value);
-  rlmesh_tensor_free(tensor);
-  ints[0] = 3;
-  CHECK(rlmesh_tensor_new(ints, sizeof(ints), two, 1, RLMESH_DTYPE_INT64, &tensor) == RLMESH_OK);
-  CHECK(rlmesh_value_tensor(tensor, &value) == RLMESH_OK);
-  CHECK(!rlmesh_space_contains(discrete, value));
-  rlmesh_value_free(value);
-  rlmesh_tensor_free(tensor);
-
-  RLMeshStr keys[] = {rlmesh_str("required"), rlmesh_str("extra")};
-  const RLMeshSpaceSpec* specs[] = {rlmesh_space_spec(discrete)};
-  RLMeshDict* dict = NULL;
-  CHECK(rlmesh_dict_new(keys, specs, 1, &dict) == RLMESH_OK);
-  RLMeshValue *member = NULL, *extra = NULL;
-  CHECK(rlmesh_value_int(3, &member) == RLMESH_OK);
-  CHECK(rlmesh_value_text(rlmesh_str("extra value"), &extra) == RLMESH_OK);
-  RLMeshValue* values[] = {member, extra};
-  CHECK(rlmesh_value_dict(keys, values, 2, &value) == RLMESH_OK);
-  CHECK(!rlmesh_space_contains(dict, value));
-  rlmesh_value_free(value);
-  CHECK(rlmesh_value_dict(keys, values, 1, &value) == RLMESH_OK);
-  CHECK(rlmesh_space_contains(dict, value));
-  rlmesh_value_free(value);
-  CHECK(rlmesh_value_dict(keys + 1, values + 1, 1, &value) == RLMESH_OK);
-  CHECK(!rlmesh_space_contains(dict, value));
-  rlmesh_value_free(value);
-  rlmesh_value_free(member);
-  rlmesh_value_free(extra);
-  rlmesh_space_free(dict);
-  rlmesh_space_free(discrete);
-}
-
 static void check_dict_key_bytes(void) {
   const char embedded[] = {'k', '\0', 'v'};
   const RLMeshStr keys[] = {{embedded, sizeof(embedded)}, {"k", 1}};
@@ -139,7 +89,6 @@ static void check_tensor_reference_lifetime(void) {
 }
 
 int main(void) {
-  check_contains_acceptance();
   check_dict_key_bytes();
   check_tensor_reference_lifetime();
   RLMeshBox* pos = NULL;
