@@ -134,8 +134,7 @@ def _gather(
         native_chunk = _declared_native_chunk(obj, corners)
         if native_chunk is not None:
             pieces["native_chunk"] = native_chunk
-        built = obj if spec_of is None else spec_of
-        loaded = getattr(built, "_loaded_execution_horizon", None)
+        loaded = getattr(described, "_loaded_execution_horizon", None)
         if loaded is not None:
             pieces["execution_horizon"] = loaded
     return pieces
@@ -399,7 +398,7 @@ def _build_env(
     spec: Any,
     target: Callable[..., object],
     catalog_fn: Callable[..., Any] | None,
-    branch: Mapping[str, Any] | None = None,
+    branch: Mapping[str, Any] | None,
 ) -> tuple[Any, Callable[[], object]]:
     factory = obj() if isinstance(obj, type) else obj
     prepare = getattr(factory, "prepare", None)
@@ -420,7 +419,7 @@ def _make_kwargs(
     spec: Any,
     target: Callable[..., object],
     catalog_fn: Callable[..., Any] | None,
-    branch: Mapping[str, Any] | None = None,
+    branch: Mapping[str, Any] | None,
 ) -> dict[str, Any]:
     """``make``'s declared defaults, else the first variant's params."""
     branch = branch or {}
@@ -458,7 +457,7 @@ def _collect_peer_info() -> Mapping[str, Any]:
     return collect_peer_info()
 
 
-def _wire_identity(obj: object, model: object = None) -> dict[str, Any]:
+def _wire_identity(obj: object, model: object) -> dict[str, Any]:
     from ._editions import edition_declared_by, resolve_workflow_edition
     from ._load_native import load_native
     from ._models.base import ModelBase
@@ -483,19 +482,17 @@ def _resolve_target(
     Any, Callable[..., object], Callable[..., Any] | None, Callable[..., Any] | None
 ]:
     if isinstance(obj, type):
-        spec = getattr(obj, "params", None)
-        target = _signature_target(obj, method)
-        enumerate_fn = _enumerate(obj)
-        catalog_fn = _enumerate_variants(obj)
+        cls, target = obj, _signature_target(obj, method)
     else:
-        spec = getattr(type(obj), "params", None)
-        target = getattr(obj, method, None)
-        enumerate_fn = _enumerate(type(obj))
-        catalog_fn = _enumerate_variants(type(obj))
-
+        cls, target = type(obj), getattr(obj, method, None)
     if not callable(target):
         return None, _as_callable(obj), None, None
-    return spec, target, enumerate_fn, catalog_fn
+    return (
+        getattr(cls, "params", None),
+        target,
+        _optional_call(cls, "enumerate_params"),
+        _optional_call(cls, "enumerate_variants"),
+    )
 
 
 def _signature_target(cls: type, method: str) -> Callable[..., object] | None:
@@ -515,13 +512,8 @@ def _signature_target(cls: type, method: str) -> Callable[..., object] | None:
     return None
 
 
-def _enumerate(cls: type) -> Callable[..., Any] | None:
-    fn = getattr(cls, "enumerate_params", None)
-    return fn if callable(fn) else None
-
-
-def _enumerate_variants(cls: type) -> Callable[..., Any] | None:
-    fn = getattr(cls, "enumerate_variants", None)
+def _optional_call(cls: type, name: str) -> Callable[..., Any] | None:
+    fn = getattr(cls, name, None)
     return fn if callable(fn) else None
 
 
