@@ -1682,3 +1682,39 @@ fn a_unit_on_a_field_without_one_and_two_ranges_for_one_are_refused_by_name() {
     let text = refusal_text(both, "ur10e");
     assert!(text.contains("give them or range, not both"), "{text}");
 }
+
+#[test]
+fn a_gripper_whose_ends_do_not_say_how_it_closes_is_refused_by_name() {
+    for part in ["", r#", "units": {"pos": "m"}"#] {
+        let robot = format!(
+            r#"{{"g": {{"kind": "gripper", "hz": 10, "command": "position", "safe": "stop",
+                "width_m": [0.02, 0.1]{part}}}}}"#
+        );
+        for (ends, unit, said) in [
+            (r#""open": 0.02"#, "m", "give closed too"),
+            (r#""open": 0.01"#, "m", "give closed too"),
+            (r#""open": 0.08"#, "m", "give closed too"),
+            (r#""closed": 0.2"#, "m", "give open too"),
+            (r#""closed": 0"#, "m", "give open too"),
+            (r#""open": 1, "closed": 0"#, "m", "open 1 is in m"),
+            (r#""open": 0, "closed": 1"#, "m", "closed 1 is in m"),
+            (r#""open": 0.08, "closed": -40"#, "m", "closed -40 is in m"),
+            (r#""open": 0.05, "closed": 0.05"#, "m", "must differ"),
+            (r#""open": 0"#, "normalized", "must differ"),
+            (r#""closed": 1"#, "normalized", "must differ"),
+        ] {
+            let controller = format!(
+                r#"{{"hz": 10, "actions": {{"g": {{"kind": "gripper", "at": "g", {ends},
+                    "units": {{"pos": "{unit}"}}}}}}, "allow": ["units", "rescale"]}}"#
+            );
+            let why = match ControllerSpec::parse(&controller) {
+                Err(why) => why,
+                Ok(_) => match on_inline(&robot, &controller) {
+                    Err(why) => why.to_string(),
+                    Ok(b) => panic!("{ends} in {unit} binds: {}", b.action("g").unwrap().plan),
+                },
+            };
+            assert!(why.contains(said), "{ends} in {unit}: {why}");
+        }
+    }
+}

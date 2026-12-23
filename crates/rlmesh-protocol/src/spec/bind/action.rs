@@ -14,7 +14,40 @@ use crate::spec::kinds::{Kind, quantity};
 use crate::spec::plan::{Delivered, Delivery, Order, Plan, Step};
 use crate::spec::projection::Projection;
 use crate::spec::rotation::Rotation;
-use crate::spec::units::Quantity;
+use crate::spec::units::{NORMALIZED, Quantity};
+
+/// The model's values of a closed and an open gripper, in the entry's `unit`, on a part that is
+/// `part` closed and open. One left out is the part's own, but never in metres: the model's hand
+/// is not the part's.
+fn gripper_ends(action: &Action, unit: &str, part: (f64, f64)) -> Result<(f64, f64), String> {
+    let ends = (action.closed, action.open);
+    if unit != NORMALIZED {
+        let (Some(closed), Some(open)) = ends else {
+            let missing = if ends.0.is_none() { "closed" } else { "open" };
+            return Err(format!(
+                "units {unit:?} needs both open and closed: give {missing} too, the model's own \
+                 value for it in {unit}"
+            ));
+        };
+        for (name, end) in [("open", open), ("closed", closed)] {
+            if end.abs() >= 1.0 {
+                return Err(format!(
+                    "{name} {} is in {unit}, and no gripper is that wide: give the opening in \
+                     {unit}, or leave units out if the model gives 0 closed to 1 open",
+                    num(end)
+                ));
+            }
+        }
+    }
+    let (closed, open) = (ends.0.unwrap_or(part.0), ends.1.unwrap_or(part.1));
+    if closed == open {
+        return Err(format!(
+            "open and closed are both {}: give the model's value for each",
+            num(open)
+        ));
+    }
+    Ok((closed, open))
+}
 
 impl<'a> Binder<'a> {
     fn grid(&self, action: &Action, replan: f64) -> (f64, bool, Duration) {
@@ -180,7 +213,13 @@ impl<'a> Binder<'a> {
                 );
                 return None;
             };
-            let from = (action.closed.unwrap_or(to.0), action.open.unwrap_or(to.1));
+            let from = match gripper_ends(action, &unit, to) {
+                Ok(ends) => ends,
+                Err(why) => {
+                    self.incompatible(slot, format!("{}: {why}.", slot.name()), Vec::new());
+                    return None;
+                }
+            };
             if from != to {
                 if !self.allowed(slot.entry, Allow::Rescale) {
                     self.not_allowed(
