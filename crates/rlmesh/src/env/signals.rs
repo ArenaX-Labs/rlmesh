@@ -425,6 +425,8 @@ mod unix {
                 let taken = &mut *self.each()[n];
                 if taken.owed || (owed && taken.acted > 0) {
                     server.hear(n);
+                    // Not twice.
+                    server.owes[n] &= !taken.owed;
                 } else if taken.saved.is_some() {
                     let acted = std::mem::take(&mut taken.acted);
                     taken.seen.fetch_sub(acted, Ordering::SeqCst);
