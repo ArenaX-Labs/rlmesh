@@ -334,7 +334,8 @@ class Robot(Generic[ArrayT]):
         motor to stand still: after 1 s a function counts as hung and the next
         one runs. One that raises is called once more. If a part may still be
         moving, the robot is e-stopped, so that nobody can command it, and the
-        block raises :class:`rlmesh.UnsafeError`, which names the part.
+        block raises :class:`rlmesh.UnsafeError`, which names the part. The next
+        block of this robot first runs that function again.
 
         SIGTERM and SIGHUP end the program as ``sys.exit`` does, once the parts
         of every open loop are safe, in whichever thread a loop runs. If a
