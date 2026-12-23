@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 import pytest
-from live_support import free_base, wait_until
+from live_support import free_host_port, wait_until
 
 if TYPE_CHECKING:
     from rlmesh import EnvServer, ServeOptions
@@ -818,7 +818,7 @@ def test_a_forked_child_exits_while_its_parent_serves_or_binds_a_model(
                 "-c",
                 _FORKS_WITH_A_MODEL,
                 server.address,
-                free_base(),
+                free_host_port(),
                 held,
             ],
             capture_output=True,

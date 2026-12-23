@@ -41,7 +41,7 @@ def session_of(address: str) -> str:
     return address.rsplit("/", 1)[0]
 
 
-def free_base() -> str:
+def free_host_port() -> str:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         return f"127.0.0.1:{probe.getsockname()[1]}"
@@ -49,7 +49,7 @@ def free_base() -> str:
 
 @contextmanager
 def served_model(model: Any, name: str = "policy", **options: Any) -> Iterator[str]:
-    base = free_base()
+    base = free_host_port()
     thread = threading.Thread(
         target=model.serve, args=(base,), kwargs={"name": name, **options}
     )
